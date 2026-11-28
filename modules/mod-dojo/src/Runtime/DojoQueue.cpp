@@ -1,6 +1,7 @@
 // This file is part of leeroy, released under the GNU GPL v2. See LICENSE.
 #include "DojoQueue.h"
-#if DOJO_TRAINING_BUILD && defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
+#if DOJO_TRAINING_BUILD
+#if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
 #include "AccountMgr.h"
@@ -291,6 +292,9 @@ public:
 };
 }
 void AddSC_dojo_queue() { new Commands(); new Ticks(); }
+#else
+void AddSC_dojo_queue() { }
+#endif
 #else
 void AddSC_dojo_queue() { }
 #endif
