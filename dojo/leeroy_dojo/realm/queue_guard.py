@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 import uuid
@@ -58,6 +59,11 @@ def parse_status(text):
     return json.loads(rows[0])
 
 
+def admission_code(text):
+    rows = [line[len("dojo queue: "):] for line in text.splitlines() if line.startswith("dojo queue: ")]
+    return rows[0] if len(rows) == 1 and re.fullmatch(r"[a-z_]{1,64}", rows[0]) else "invalid_reply"
+
+
 def run(layout, *, log=print, before_case=None):
     if world.running(layout):
         raise world.WorldError("queue acceptance needs a stopped dedicated dojo instance")
@@ -87,7 +93,8 @@ def run(layout, *, log=print, before_case=None):
         world.start(layout, log=log)
         with world.ra(layout) as client:
             reply = client.command(f"dojo queue start {token}")
-            if "dojo queue: started" not in reply:
+            report["admission_code"] = admission_code(reply)
+            if report["admission_code"] != "started":
                 raise world.WorldError("native queue start refused")
             deadline = time.monotonic() + 380
             with (out / "observations.jsonl").open("w", encoding="utf-8") as trace:

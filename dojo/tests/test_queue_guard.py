@@ -15,6 +15,11 @@ def queue_observation():
 
 
 class QueueProofTest(unittest.TestCase):
+    def test_admission_preserves_only_one_content_free_code(self):
+        self.assertEqual(queue_guard.admission_code("prompt\ndojo queue: fixture_not_clean\n"), "fixture_not_clean")
+        for reply in ("started", "dojo queue: started\ndojo queue: started", "dojo queue: unexpected text"):
+            self.assertEqual(queue_guard.admission_code(reply), "invalid_reply")
+
     def test_control_and_every_guard_are_required(self):
         self.assertTrue(queue_guard.verdict(queue_observation(), token="abc")["ok"])
         for field, value in (("control_queued", False), ("control_left", False), ("cleanup", False),
