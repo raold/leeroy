@@ -30,6 +30,13 @@ string(FIND "${standing_text}" "void AddSC_leeroy_pvp_standing()" standing_end)
 math(EXPR standing_size "${standing_end}-${standing_begin}")
 string(SUBSTRING "${standing_text}" ${standing_begin} ${standing_size} standing_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/PvpStanding.inc" "${standing_body}")
+# Compile the actual instance-map feed against fakes that refuse reads of players on another map.
+set(instance_map_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyInstanceMap.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${instance_map_source}")
+file(READ "${instance_map_source}" instance_map_text)
+string(FIND "${instance_map_text}" "namespace Leeroy::InstanceMap" instance_map_begin)
+string(SUBSTRING "${instance_map_text}" ${instance_map_begin} -1 instance_map_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/InstanceMap.inc" "${instance_map_body}")
 
 # Exercise the actual damage hook with strict unit/ownership boundaries.
 set(hazard_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/HazardJob.cpp")
