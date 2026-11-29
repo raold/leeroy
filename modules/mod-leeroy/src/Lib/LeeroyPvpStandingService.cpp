@@ -12,14 +12,6 @@ namespace Leeroy::PvpStanding
 {
 namespace
 {
-std::int64_t UtcDay(std::int64_t unixTime)
-{
-    std::int64_t day = unixTime / 86400;
-    if (unixTime % 86400 < 0)
-        --day;
-    return day;
-}
-
 std::string Join(std::vector<std::string> const& values)
 {
     std::string out;
@@ -43,6 +35,23 @@ std::vector<std::string> Batches(std::vector<Row> const& rows, std::size_t rowsP
     }
     return statements;
 }
+}
+
+std::int64_t UtcDay(std::int64_t unixTime)
+{
+    std::int64_t day = unixTime / 86400;
+    if (unixTime % 86400 < 0)
+        --day;
+    return day;
+}
+
+std::uint32_t HonorEarned(HonorSample const& last, std::uint32_t today, std::uint32_t yesterday, std::int64_t utcDay)
+{
+    if (utcDay <= last.utcDay)
+        return today >= last.today ? today - last.today : today;
+    if (utcDay == last.utcDay + 1)
+        return (yesterday >= last.today ? yesterday - last.today : 0) + today;
+    return today;
 }
 
 std::optional<std::uint8_t> TeamForRace(std::uint8_t race)
@@ -83,20 +92,20 @@ ApplyPlan PlanApply(PlayerRanks const& player, std::uint8_t rank, std::uint8_t s
     plan.setChosen = plan.chosenTitle != player.chosenTitle;
     plan.lifetimeByte = LifetimeRankByte(plan.highest);
     plan.setLifetimeByte = plan.lifetimeByte != player.lifetimeByte;
-    for (std::uint8_t reached = 1; reached <= plan.highest; ++reached)
+    for (std::uint8_t reached = 1; reached <= plan.highest && !player.botAccount; ++reached)
         if (!player.rankQuest[reached])
             plan.rewardQuests.push_back(kRankQuestBase + reached);
     return plan;
 }
 
-void PendingLedger::Add(std::uint32_t guid, std::uint32_t day, double honor)
+void PendingLedger::Add(std::uint32_t guid, std::uint32_t day, double honor, std::uint32_t kills)
 {
     if (!std::isfinite(honor) || honor < 0.0)
         honor = 0.0;
     std::lock_guard<std::mutex> guard(_lock);
     Cell& cell = _cells[{guid, day}];
     cell.honor += honor;
-    ++cell.kills;
+    cell.kills += kills;
 }
 
 std::vector<LedgerRow> PendingLedger::Take()

@@ -131,13 +131,17 @@ LEEROY_TEST(PvpStandingLedger_OneCellPerGuidAndDay)
 {
     PendingLedger ledger;
     CHECK(ledger.Empty());
-    ledger.Add(7, 100, 10.0);
-    ledger.Add(7, 100, 5.0);
-    ledger.Add(7, 101, 3.0);
-    ledger.Add(8, 100, std::numeric_limits<double>::quiet_NaN());
-    ledger.Add(8, 100, -4.0);
+    ledger.Add(7, 100, 10.0, 1);
+    ledger.Add(7, 100, 5.0, 1);
+    ledger.Add(7, 101, 3.0, 1);
+    ledger.Add(8, 100, std::numeric_limits<double>::quiet_NaN(), 1);
+    ledger.Add(8, 100, -4.0, 1);
+    ledger.Add(9, 100, 0.0, 1);  // a kill (the HK hook)
+    ledger.Add(9, 100, 25.0, 0); // sampled honor
     auto const rows = ledger.Take();
-    CHECK_EQ(rows.size(), std::size_t(3));
+    CHECK_EQ(rows.size(), std::size_t(4));
+    CHECK(rows[3].honor == 25.0);
+    CHECK_EQ(rows[3].kills, 1u);
     CHECK(ledger.Empty());
     CHECK_EQ(rows[0].guid, 7u);
     CHECK_EQ(rows[0].day, 100u);
@@ -176,7 +180,7 @@ LEEROY_TEST(PvpStandingLedger_ConcurrentAddsDuringTakesLoseAndDoubleNothing)
         adders.emplace_back([&ledger, t]()
         {
             for (int i = 0; i < PerThread; ++i)
-                ledger.Add(std::uint32_t(1 + (i % 7)), std::uint32_t(500 + t % 2), 2.0);
+                ledger.Add(std::uint32_t(1 + (i % 7)), std::uint32_t(500 + t % 2), 2.0, 1);
         });
     for (std::thread& adder : adders)
         adder.join();
@@ -351,4 +355,40 @@ LEEROY_TEST(PvpStandingSql_StatementsCarryOnlyNumbersAndAddIncrements)
     CHECK_EQ(PruneStatement(500, 7), std::string("DELETE FROM `leeroy_pvp_honor` WHERE `day` < 487"));
     CHECK(std::string(kSeedQuery).find("SELECT CAST(0 AS UNSIGNED) AS `guid`") == 0);
     CHECK(Contains(kCreateRankTable, "`rank` TINYINT UNSIGNED"));
+}
+
+LEEROY_TEST(PvpStandingApply_BotAccountsGetTheByteButNoRankQuests)
+{
+    PlayerRanks bot = Ranks(0, {3}, 3, 0, 0);
+    bot.botAccount = true;
+    ApplyPlan const plan = PlanApply(bot, 9, 4);
+    CHECK_EQ(plan.highest, R(9));
+    CHECK_EQ(plan.lifetimeByte, R(13));
+    CHECK_EQ(plan.grantTitle, 9u);
+    CHECK(plan.removeTitles == Ids{3});
+    CHECK_EQ(plan.chosenTitle, 9u);
+    CHECK(plan.rewardQuests.empty());
+    bot.botAccount = false;
+    CHECK_EQ(PlanApply(bot, 9, 4).rewardQuests.size(), std::size_t(9));
+}
+
+LEEROY_TEST(PvpStandingHonor_DeltaFollowsTheCoreFieldAndItsUtcRollover)
+{
+    std::int64_t const day = 20786;
+    HonorSample const last{100, day};
+    CHECK_EQ(HonorEarned(last, 130, 7, day), 30u);  // the same UTC day: growth
+    CHECK_EQ(HonorEarned(last, 100, 7, day), 0u);
+    CHECK_EQ(HonorEarned(last, 20, 7, day), 20u);   // a drop within the day is a reset: the new value is new
+    CHECK_EQ(HonorEarned(last, 130, 7, day - 1), 30u); // a clock set back: still growth
+    // The next UTC day: the core moved today's value (with what came after the sample) into yesterday's.
+    CHECK_EQ(HonorEarned(last, 30, 120, day + 1), 50u);
+    CHECK_EQ(HonorEarned(last, 0, 120, day + 1), 20u);
+    CHECK_EQ(HonorEarned(last, 0, 100, day + 1), 0u);
+    CHECK_EQ(HonorEarned(last, 5, 0, day + 1), 5u);  // yesterday's field lower than the sample: nothing from it
+    CHECK_EQ(HonorEarned(last, 7, 400, day + 3), 7u); // days without a sample: today's only
+    CHECK_EQ(HonorEarned({0, day}, 0, 0, day), 0u);
+    CHECK_EQ(UtcDay(0), std::int64_t(0));
+    CHECK_EQ(UtcDay(86399), std::int64_t(0));
+    CHECK_EQ(UtcDay(86400), std::int64_t(1));
+    CHECK_EQ(UtcDay(-1), std::int64_t(-1));
 }

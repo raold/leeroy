@@ -1207,7 +1207,8 @@ refused=<code=n,...>`; counts and codes only. **Native rebuild required.**
 The "HK: <rank>" line after an honorable kill is the victim's rank (`SMSG_PVP_CREDIT`), and no bot ever had
 one, so every kill said "HK: Private". `Guild/PvpStanding.cpp` (pure parts `Lib/LeeroyPvpStandingPolicy` and
 `Lib/LeeroyPvpStandingService`) gives players and bots alike vanilla's ranks: each faction is ranked on the honor
-its characters earned from honorable kills over the last `Leeroy.PvpStanding.WindowDays` (default 7) day keys,
+its characters earned over the last `Leeroy.PvpStanding.WindowDays` (default 7) day keys, as the core awards it
+(kills after the group split and the rate, battleground bonus honor, quest honor),
 with vanilla's brackets (rank 14 the top 0.3% of the faction's eligible characters, 13 the top 0.8%, 12 2%, 11
 3.5%, 10 6%, 9 10%, 8 15.9%, 7 22.8%, 6 32.7%, 5 43.6%, 4 56.6%, 3 69.7%, 2 84.5%, 1 everyone else; ties share the
 better rank; ten eligible characters make the best rank 9). Fewer than `Leeroy.PvpStanding.MinKills` (default 15)
@@ -1216,18 +1217,27 @@ honorable kills in the window, or no honor, means no rank.
 - **Ledger.** Two characters-DB tables, created at startup (`CREATE TABLE IF NOT EXISTS`, only with the feature
   on): `leeroy_pvp_honor (guid, day, honor, kills)` and `leeroy_pvp_rank (guid, team, rank, highest, honor7,
   kills7, computed_at)`. A day key starts at `Leeroy.PvpStanding.ResetHour` (default 6, like the mind's
-  `Guild.ResetHour`) in local server time. `OnPlayerVictimRewardAfter` (map threads) adds the kill's honor (the
-  core's per-kill honor before the group split and the rate) and one kill to the killer's pending cell under a
-  mutex; every 60 s the world thread takes the cells whole and writes them as one async transaction (`honor =
-  honor + VALUES(honor)`), one flush at a time. A failed flush is logged and not run again (a COMMIT lost on the
-  way may have been written). Shutdown queues what is still pending behind it.
+  `Guild.ResetHour`) in local server time. `OnPlayerVictimRewardAfter` (map threads) adds one kill to the
+  killer's pending cell under a mutex; the kill counts only toward `MinKills`. The honor is sampled from the core's
+  own `PLAYER_FIELD_TODAY_CONTRIBUTION`, right after `Player::UpdateHonorFields` (so the core's lazy UTC rollover,
+  today's value into yesterday's, has happened): on the world tick every 60 s and right before a ranking for
+  everyone in the world, and at each logout in its hook. What the field gained since the character's last sample
+  goes on today's day key: within the same UTC day the growth (a drop is a reset, the new value counts); on the
+  next UTC day what the old day still gained (now in `PLAYER_FIELD_YESTERDAY_CONTRIBUTION`) plus today's. A login
+  only takes the baseline: whatever the field holds then was counted already, by the seed (the first start, when
+  nobody was online) or by the session that earned it (its last sample at its logout). Turning the feature off drops
+  every baseline, so honor earned while off is never recorded. Every 60 s the world thread takes the pending cells
+  whole and writes them as one async transaction (`honor = honor + VALUES(honor)`, `kills = kills +
+  VALUES(kills)`), one flush at a time. A failed flush is logged and not run again (a COMMIT lost on the way may
+  have been written). Shutdown samples everyone (still logged in then) and queues what is pending behind it.
 - **Seed.** On the first start (both tables empty) every character's own honor columns go into the ledger by the
   core's own rule (`Player::UpdateHonorFields`, UTC days): saved in the current UTC day, `todayHonorPoints` /
   `todayKills` go on today's day key and the yesterday columns on yesterday's; saved the UTC day before, the today
   columns go on yesterday's key; earlier, nothing. Zero rows are skipped. So the first ranking already counts the
   last two days.
 - **Ranking.** At startup and once whenever the day key moves on (the clock passed `ResetHour`): the pending cells
-  are flushed first (waiting for a flush already writing), then one async read sums each character's window
+  are sampled and flushed first (waiting for a flush already writing), then one async read sums each character's
+  window
   joined to `characters.race` for the team (Alliance 1, 3, 4, 7, 11; Horde 2, 5, 6, 8, 10), together with every
   character that already has a rank row; `AssignRanks` ranks each faction (each guid once); `leeroy_pvp_rank` is
   written (`highest` only ever grows: `GREATEST(highest, ...)`; a character with no kills in the window gets rank 0
@@ -1242,11 +1252,12 @@ honorable kills in the window, or no honor, means no rank.
   credits its achievement, and achievements are never taken away); a chosen rank title follows the rank (none when
   unranked) and any other chosen title is kept; the lifetime rank byte (`PLAYER_FIELD_BYTES` offset 3, which
   mod-individual-progression's equip check reads) and the hidden rank quests 66101 .. 66100 + highest follow the
-  highest rank ever reached, never the current one, so rank gear stays usable after a drop. The quests already
-  rewarded count toward that highest (the owner keeps his High Warlord's gear rights), and they are never removed;
-  a raised highest is written back. At most 25 characters and 25 quest rewards a tick (a reward saves the
-  character), the rest the next tick. `pvp_standing_applied players= titles= quests= highest_raised=` at most once a
-  minute.
+  highest rank ever reached, never the current one, so rank gear stays usable after a drop. The quests are rewarded
+  only off playerbots' accounts (`Realm::IsOnRandomBotAccount`): each reward saves the whole character and today no
+  `conditions` row reads them, so bots get the titles, the byte and the HK rank only. The quests already rewarded
+  count toward that highest (the owner keeps his High Warlord's gear rights), and they are never removed; a raised
+  highest is written back. At most 25 characters and 25 quest rewards a tick, the rest the next tick.
+  `pvp_standing_applied players= titles= quests= highest_raised=` at most once a minute.
 - **The HK line.** `OnPlayerVictimRewardBefore` sets the victim rank to the victim's current rank (client rank
   5..18; 0 when unranked), so killing a Grand Marshal says so.
 - **Switches.** `Leeroy.PvpStanding.Enable` (default 1; `Leeroy.Enable = 0` stops it too): 0 records nothing,

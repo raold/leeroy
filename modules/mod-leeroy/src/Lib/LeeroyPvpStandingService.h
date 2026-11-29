@@ -31,11 +31,14 @@ struct PlayerRanks
     std::uint32_t chosenTitle = 0;                  // PLAYER_CHOSEN_TITLE
     std::array<bool, kMaxRank + 1> rankQuest{};     // by rank 1..14: its hidden quest is rewarded
     std::uint8_t lifetimeByte = 0;                  // PLAYER_FIELD_BYTES_OFFSET_LIFETIME_MAX_PVP_RANK
+    bool botAccount = false;                        // a playerbots account: no hidden rank quests
 };
 
 // The changes that bring a character to its standing. Titles: the current rank's title known, every other
 // rank title of either team gone. Gear: the lifetime byte and the hidden quests follow the highest rank
-// ever reached, which also counts the quests already rewarded (they are never taken back).
+// ever reached, which also counts the quests already rewarded (they are never taken back). The quests are only for
+// characters on accounts that are not playerbots' (each reward saves the whole character, and today they gate no
+// vendor); bots get the titles, the byte and the HK rank.
 struct ApplyPlan
 {
     std::uint8_t highest = 0;
@@ -63,12 +66,13 @@ struct LedgerRow
     std::uint32_t kills = 0;
 };
 
-// Honor recorded on map threads, taken whole by the world thread's flush. A kill added while a flush takes the
-// cells lands either in the taken batch or in the next one, never in both and never in neither.
+// Kills (map threads) and sampled honor (the world thread, logouts), taken whole by the world thread's flush. An
+// addition made while a flush takes the cells lands either in the taken batch or in the next one, never in both and
+// never in neither.
 class PendingLedger
 {
 public:
-    void Add(std::uint32_t guid, std::uint32_t day, double honor);
+    void Add(std::uint32_t guid, std::uint32_t day, double honor, std::uint32_t kills);
     std::vector<LedgerRow> Take();
     bool Empty();
 
@@ -96,6 +100,19 @@ private:
     std::uint32_t _day = 0;
     std::uint64_t _retryAt = 0;
 };
+
+// The honor a character really earned, as the core awards it (kills after the group split and the rate, battleground
+// bonus honor, quest honor): PLAYER_FIELD_TODAY_CONTRIBUTION, sampled right after Player::UpdateHonorFields so the
+// core's own UTC day rollover (today's value moved into yesterday's, today's reset) has already happened.
+std::int64_t UtcDay(std::int64_t unixTime);
+struct HonorSample
+{
+    std::uint32_t today = 0;  // PLAYER_FIELD_TODAY_CONTRIBUTION at the sample
+    std::int64_t utcDay = 0;  // the core's UTC day that value belongs to
+};
+// Earned since last: the same UTC day, the growth (a drop is a reset: the new value is new); the next UTC day, what
+// the old day still gained (now in yesterday's field) plus today's; later than that, today's only.
+std::uint32_t HonorEarned(HonorSample const& last, std::uint32_t today, std::uint32_t yesterday, std::int64_t utcDay);
 
 // characters' own honor columns as saved, for the one-time seed.
 struct CharacterHonor

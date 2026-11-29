@@ -1,10 +1,12 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
-// Vanilla PvP ranks by standing (Leeroy.PvpStanding.Enable): honor from honorable kills goes into a ledger, every
-// faction is ranked on its last WindowDays days once a day and at start (Lib/LeeroyPvpStandingPolicy), and each
-// character gets its rank title, lifetime rank byte and hidden rank quests (Lib/LeeroyPvpStandingService).
+// Vanilla PvP ranks by standing (Leeroy.PvpStanding.Enable): the honor each character really earns and its honorable
+// kills go into a ledger, every faction is ranked on its last WindowDays days once a day and at start
+// (Lib/LeeroyPvpStandingPolicy), and each character gets its rank title, lifetime rank byte and, off playerbots'
+// accounts, the hidden rank quests (Lib/LeeroyPvpStandingService).
 #include "LeeroyModule.h"
 #include "LeeroyPvpStandingPolicy.h"
 #include "LeeroyPvpStandingService.h"
+#include "Realm/RealmPorts.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameTime.h"
@@ -60,6 +62,11 @@ std::uint64_t NowMs()
     return std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
+
+bool OnBotAccount(std::uint32_t guid)
+{
+    return Leeroy::Realm::IsOnRandomBotAccount(guid);
+}
 }
 
 namespace Leeroy::Guild
@@ -98,8 +105,10 @@ std::int64_t Now()
     return std::int64_t(GameTime::GetGameTime().count());
 }
 
-// Shared with the map threads (the kill hooks) and the login hook.
+// Shared with the map threads (the kill hooks) and the login and logout hooks.
 PendingLedger pending;
+std::mutex sampleLock;             // each character's last honor sample since its login
+std::unordered_map<std::uint32_t, HonorSample> samples;
 std::atomic<bool> active{false};  // started and switched on: record, show ranks, apply
 std::atomic<bool> cacheReady{false}; // the cache holds a finished recompute
 std::atomic<int> resetHour{6};
@@ -188,6 +197,59 @@ void PollIo()
         readIo->callback->InvokeIfReady();
     if (rankIo && !rankIo->committed)
         rankIo->callback->InvokeIfReady();
+}
+
+// The world thread, or the character's own login or logout hook. Forcing the core's honor-field update first makes
+// a UTC day rollover since the last sample visible (today's value moved into yesterday's).
+HonorSample ReadHonor(Player* player, std::uint32_t& yesterday)
+{
+    player->UpdateHonorFields();
+    yesterday = player->GetUInt32Value(PLAYER_FIELD_YESTERDAY_CONTRIBUTION);
+    return {player->GetUInt32Value(PLAYER_FIELD_TODAY_CONTRIBUTION), UtcDay(Now())};
+}
+
+// At login: whatever the field holds now was counted already, by the seed (the first start, when nobody was online)
+// or by the samples of the session that earned it (the last one at its logout), so it is only the baseline.
+void Baseline(Player* player)
+{
+    std::uint32_t yesterday = 0;
+    HonorSample const sample = ReadHonor(player, yesterday);
+    std::lock_guard<std::mutex> guard(sampleLock);
+    samples[player->GetGUID().GetCounter()] = sample;
+}
+
+// The honor earned since the last sample goes on today's day key. A character with no sample yet (the feature was
+// off at its login) gets its baseline.
+void Sample(Player* player, bool leaving)
+{
+    std::uint32_t const guid = player->GetGUID().GetCounter();
+    std::uint32_t yesterday = 0;
+    HonorSample const now = ReadHonor(player, yesterday);
+    std::uint32_t earned = 0;
+    {
+        std::lock_guard<std::mutex> guard(sampleLock);
+        auto const [found, fresh] = samples.try_emplace(guid, now);
+        if (!fresh)
+        {
+            earned = HonorEarned(found->second, now.today, yesterday, now.utcDay);
+            found->second = now;
+        }
+        if (leaving)
+            samples.erase(found);
+    }
+    if (earned)
+        pending.Add(guid, DayKey(Now(), resetHour.load()), double(earned), 0);
+}
+
+// World thread: everyone in the world (one being teleported is sampled next time, nothing is lost).
+void SampleAll()
+{
+    for (std::uint32_t guid : OnlineGuids())
+    {
+        Presence presence = Presence::Gone;
+        if (Player* player = FindForApply(guid, presence))
+            Sample(player, false);
+    }
 }
 
 void Mark(std::uint32_t guid)
@@ -285,6 +347,7 @@ void Advance(std::uint32_t today)
             if (!recomputeFlushed)
             {
                 recomputeFlushed = true;
+                SampleAll();
                 if (Flush())
                     return;
             }
@@ -315,6 +378,7 @@ PlayerRanks ReadRanks(Player* player, std::uint8_t team)
 {
     PlayerRanks ranks;
     ranks.team = team;
+    ranks.botAccount = OnBotAccount(player->GetGUID().GetCounter());
     for (std::uint32_t id = 1; id <= kRankTitles; ++id)
         if (CharTitlesEntry const* entry = TitleEntry(id))
             ranks.knownTitle[id] = player->HasTitle(entry);
@@ -525,6 +589,12 @@ void Sync()
         return;
     }
     active.store(next.on);
+    if (!next.on && wasOn)
+    {
+        // Off records nothing: whoever is online when it comes back starts from a new baseline.
+        std::lock_guard<std::mutex> guard(sampleLock);
+        samples.clear();
+    }
     if (next.on && !wasOn && cacheReady.load())
         MarkAllOnline();
 }
@@ -538,6 +608,8 @@ void Tick(std::uint32_t diff)
     if ((flushTimer += diff) >= FlushIntervalMs)
     {
         flushTimer = 0;
+        if (settings.on)
+            SampleAll();
         Flush();
         LogApplied();
     }
@@ -547,11 +619,14 @@ void Tick(std::uint32_t diff)
     ApplyQueued();
 }
 
-// Shutdown: whatever is pending is queued behind any flush still writing; the pool drains it before closing.
+// Shutdown (the world has stopped, everyone is still logged in): the last samples and whatever is pending are queued
+// behind any flush still writing; the pool drains it before closing.
 void Stop()
 {
     if (!started)
         return;
+    if (settings.on)
+        SampleAll();
     std::vector<LedgerRow> const rows = pending.Take();
     if (rows.empty())
         return;
@@ -561,11 +636,12 @@ void Stop()
     CharacterDatabase.CommitTransaction(transaction);
 }
 
-// Map threads: the killer's honor and kill, and the victim's current rank for the "HK: <rank>" line.
-void Record(Player* killer, float honor)
+// Map threads: the killer's honorable kill (its honor comes with the samples), and the victim's current rank for
+// the "HK: <rank>" line.
+void Record(Player* killer)
 {
     if (killer && active.load())
-        pending.Add(killer->GetGUID().GetCounter(), DayKey(Now(), resetHour.load()), double(honor));
+        pending.Add(killer->GetGUID().GetCounter(), DayKey(Now(), resetHour.load()), 0.0, 1);
 }
 
 void ShowRank(Player* victim, int32& victimRank)
@@ -596,12 +672,29 @@ class PvpStandingPlayerScript : public PlayerScript
 {
 public:
     PvpStandingPlayerScript() : PlayerScript("LeeroyPvpStandingPlayerScript",
-        {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_VICTIM_REWARD_BEFORE, PLAYERHOOK_ON_VICTIM_REWARD_AFTER}) { }
+        {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_ON_VICTIM_REWARD_BEFORE,
+         PLAYERHOOK_ON_VICTIM_REWARD_AFTER}) { }
 
     void OnPlayerLogin(Player* player) override
     {
-        if (player && active.load())
-            Mark(player->GetGUID().GetCounter());
+        if (!player || !active.load())
+            return;
+        Baseline(player);
+        Mark(player->GetGUID().GetCounter());
+    }
+
+    // Before the session goes: what was earned since the last sample.
+    void OnPlayerLogout(Player* player) override
+    {
+        if (!player)
+            return;
+        if (active.load())
+            Sample(player, true);
+        else
+        {
+            std::lock_guard<std::mutex> guard(sampleLock);
+            samples.erase(player->GetGUID().GetCounter());
+        }
     }
 
     void OnPlayerVictimRewardBefore(Player* /*killer*/, Player* victim, uint32& /*killerTitle*/,
@@ -611,9 +704,9 @@ public:
     }
 
     void OnPlayerVictimRewardAfter(Player* killer, Player* /*victim*/, uint32& /*killerTitle*/,
-        int32& /*victimRank*/, float& honor) override
+        int32& /*victimRank*/, float& /*honor*/) override
     {
-        Record(killer, honor);
+        Record(killer);
     }
 };
 }

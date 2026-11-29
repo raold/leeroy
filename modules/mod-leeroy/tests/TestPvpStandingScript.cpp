@@ -203,7 +203,9 @@ struct Database
 enum TeamId { TEAM_ALLIANCE = 0, TEAM_HORDE = 1, TEAM_NEUTRAL = 2 };
 enum QuestStatus { QUEST_STATUS_NONE = 0, QUEST_STATUS_COMPLETE = 1, QUEST_STATUS_INCOMPLETE = 3,
     QUEST_STATUS_REWARDED = 6 };
-enum EUnitFields { PLAYER_FIELD_BYTES = 1153, PLAYER_CHOSEN_TITLE = 1189 };
+enum EUnitFields { PLAYER_FIELD_BYTES = 1153, PLAYER_CHOSEN_TITLE = 1189, PLAYER_FIELD_TODAY_CONTRIBUTION = 1206,
+    PLAYER_FIELD_YESTERDAY_CONTRIBUTION = 1207 };
+std::int64_t gameNow = 20786LL * 86400 + 15 * 3600; // 2026-11-29 15:00 UTC
 enum PlayerFieldBytesOffsets { PLAYER_FIELD_BYTES_OFFSET_LIFETIME_MAX_PVP_RANK = 3 };
 enum AchievementCriteriaTypes { ACHIEVEMENT_CRITERIA_TYPE_OWN_RANK = 44 };
 
@@ -257,6 +259,32 @@ struct Player : Object
     bool logFull = false;
     unsigned ownRankUpdates = 0;
     unsigned rewards = 0;
+    uint32 todayHonor = 0;
+    uint32 yesterdayHonor = 0;
+    std::int64_t lastHonorUpdate = gameNow;
+    unsigned honorUpdates = 0;
+
+    // Player::UpdateHonorFields as the core has it: UTC days, rolled over lazily.
+    void UpdateHonorFields()
+    {
+        ++honorUpdates;
+        std::int64_t const today = gameNow / 86400 * 86400;
+        if (lastHonorUpdate < today)
+        {
+            if (lastHonorUpdate >= today - 86400)
+                yesterdayHonor = todayHonor;
+            else
+                yesterdayHonor = 0;
+            todayHonor = 0;
+        }
+        lastHonorUpdate = gameNow;
+    }
+    // What Player::RewardHonor does to the field (a kill after the split and the rate, BG bonus or quest honor).
+    void Earn(uint32 honor)
+    {
+        UpdateHonorFields();
+        todayHonor += honor;
+    }
 
     ObjectGuid GetGUID() const { return {guid}; }
     TeamId GetTeamId(bool original) const
@@ -285,8 +313,13 @@ struct Player : Object
     }
     uint32 GetUInt32Value(uint16 index) const
     {
-        CHECK(index == PLAYER_CHOSEN_TITLE);
-        return chosen;
+        switch (index)
+        {
+            case PLAYER_CHOSEN_TITLE: return chosen;
+            case PLAYER_FIELD_TODAY_CONTRIBUTION: return todayHonor;
+            case PLAYER_FIELD_YESTERDAY_CONTRIBUTION: return yesterdayHonor;
+            default: CHECK(false); return 0;
+        }
     }
     void SetCurrentTitle(CharTitlesEntry const* title, bool clear = false) { chosen = clear ? 0 : title->bit_index; }
     uint8 GetByteValue(uint16 index, uint8 offset) const
@@ -349,8 +382,9 @@ std::vector<std::uint32_t> OnlineGuids()
     return guids;
 }
 std::uint64_t NowMs() { return steadyMs; }
+std::set<uint32> botAccounts;
+bool OnBotAccount(std::uint32_t guid) { return botAccounts.count(guid) != 0; }
 
-std::int64_t gameNow = 20786LL * 86400 + 15 * 3600; // 2026-11-29 15:00 UTC
 namespace GameTime
 {
 struct Seconds
@@ -381,7 +415,7 @@ struct LeeroyModule
 };
 
 enum WorldHook { WORLDHOOK_ON_UPDATE = 7, WORLDHOOK_ON_STARTUP = 8, WORLDHOOK_ON_SHUTDOWN = 9 };
-enum PlayerHook { PLAYERHOOK_ON_LOGIN = 28, PLAYERHOOK_ON_VICTIM_REWARD_BEFORE = 37,
+enum PlayerHook { PLAYERHOOK_ON_LOGIN = 28, PLAYERHOOK_ON_LOGOUT = 30, PLAYERHOOK_ON_VICTIM_REWARD_BEFORE = 37,
     PLAYERHOOK_ON_VICTIM_REWARD_AFTER = 38 };
 struct WorldScript
 {
@@ -398,11 +432,12 @@ struct PlayerScript
 {
     PlayerScript(char const*, std::vector<uint16> hooks)
     {
-        CHECK(hooks == (std::vector<uint16>{PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_VICTIM_REWARD_BEFORE,
-            PLAYERHOOK_ON_VICTIM_REWARD_AFTER}));
+        CHECK(hooks == (std::vector<uint16>{PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOGOUT,
+            PLAYERHOOK_ON_VICTIM_REWARD_BEFORE, PLAYERHOOK_ON_VICTIM_REWARD_AFTER}));
     }
     virtual ~PlayerScript() = default;
     virtual void OnPlayerLogin(Player*) { }
+    virtual void OnPlayerLogout(Player*) { }
     virtual void OnPlayerVictimRewardBefore(Player*, Player*, uint32&, int32&) { }
     virtual void OnPlayerVictimRewardAfter(Player*, Player*, uint32&, int32&, float&) { }
 };
@@ -454,6 +489,8 @@ struct Rig
         Service::flushIo.reset();
         Service::rankIo.reset();
         Service::readIo.reset();
+        Service::samples.clear();
+        botAccounts.clear();
         CharacterDatabase = {};
         LeeroyModule::Instance() = {};
         world.clear();
@@ -562,22 +599,60 @@ struct Rig
         hooks.OnPlayerVictimRewardBefore(nullptr, victim, title, rank);
         return rank;
     }
-    void Kill(Player* killer, float honor)
+    // An honorable kill: the core adds the honor it really awards to the field, and the hook counts the kill
+    // (the honor_f the hook passes is the unsplit per-kill value, which the service ignores).
+    void Kill(Player* killer, uint32 honor)
     {
+        killer->Earn(honor);
         uint32 title = 0;
         int32 rank = 0;
-        hooks.OnPlayerVictimRewardAfter(killer, nullptr, title, rank, honor);
+        float unsplit = 999.0f;
+        hooks.OnPlayerVictimRewardAfter(killer, nullptr, title, rank, unsplit);
+    }
+    void Login(Player& player)
+    {
+        world[player.guid] = &player;
+        hooks.OnPlayerLogin(&player);
+    }
+    void Logout(Player& player)
+    {
+        hooks.OnPlayerLogout(&player);
+        world.erase(player.guid);
     }
 };
 
-uint32 KillsIn(std::vector<std::string> const& statements, uint32 guid, uint32 day, std::string const& honor)
+// The ledger cells for one character in ledger statements: day -> honor, kills.
+struct LedgerCell
 {
-    std::string const cell = "(" + std::to_string(guid) + ", " + std::to_string(day) + ", " + honor + ", ";
+    double honor = 0;
     uint32 kills = 0;
+};
+std::map<uint32, LedgerCell> CellsOf(std::vector<std::string> const& statements, uint32 guid)
+{
+    std::map<uint32, LedgerCell> cells;
+    std::string const head = "(" + std::to_string(guid) + ", ";
     for (std::string const& sql : statements)
-        for (std::size_t at = sql.find(cell); at != std::string::npos; at = sql.find(cell, at + 1))
-            kills += uint32(std::stoul(sql.substr(at + cell.size())));
-    return kills;
+    {
+        if (sql.find("INSERT INTO `leeroy_pvp_honor`") != 0)
+            continue;
+        for (std::size_t at = sql.find(head); at != std::string::npos; at = sql.find(head, at + 1))
+        {
+            std::size_t const close = sql.find(')', at);
+            std::string const tuple = sql.substr(at + 1, close - at - 1);
+            std::size_t const a = tuple.find(", "), b = tuple.find(", ", a + 2), c = tuple.find(", ", b + 2);
+            LedgerCell& cell = cells[uint32(std::stoul(tuple.substr(a + 2, b - a - 2)))];
+            cell.honor += std::stod(tuple.substr(b + 2, c - b - 2));
+            cell.kills += uint32(std::stoul(tuple.substr(c + 2)));
+        }
+    }
+    return cells;
+}
+std::vector<std::string> AllWrites(std::vector<std::shared_ptr<WriteJob>> const& jobs)
+{
+    std::vector<std::string> all;
+    for (auto const& job : jobs)
+        all.insert(all.end(), job->statements.begin(), job->statements.end());
+    return all;
 }
 }
 
@@ -601,10 +676,11 @@ LEEROY_TEST(PvpStandingScript_StartupSeedsRanksThenAppliesToPlayersAndBots)
         Policy::LedgerStatements({{1, today, 300, 20}, {1, today - 1, 100, 5}}).at(0));
     CHECK(Logged("pvp_standing_seeded characters=2 rows=2"));
 
-    // The owner's High Warlord from the kill-count ladder, and two bots.
+    // The owner's High Warlord from the kill-count ladder, and two bots on playerbots accounts.
     Player& owner = rig.Add(1, TEAM_HORDE, {28}, 28, 14, 0);
     Player& scout = rig.Add(3, TEAM_ALLIANCE);
     Player& faded = rig.Add(2, TEAM_ALLIANCE, {5}, 5, 5, 9);
+    botAccounts = {2, 3};
     rig.hooks.OnPlayerLogin(&owner);
     CHECK_EQ(rig.HkRank(&owner), 18); // no ranks read yet: the core's line stands
     rig.Tick();
@@ -628,12 +704,12 @@ LEEROY_TEST(PvpStandingScript_StartupSeedsRanksThenAppliesToPlayersAndBots)
     CHECK(CharacterDatabase.executed == (std::vector<std::string>{
         Policy::RaiseHighestStatement(1, {1, 1, 14}, uint32(gameNow))}));
     CHECK_EQ(Service::cache.at(1).highest, uint8(14));
-    // An Alliance bot at rank 1: Private, its quest, no chosen title.
+    // An Alliance bot at rank 1: Private and its byte, no chosen title, no rank quest (bot account).
     CHECK(scout.titles == std::set<uint32>{1});
     CHECK_EQ(scout.chosen, 0u);
     CHECK_EQ(scout.lifetime, uint8(5));
-    CHECK_EQ(scout.GetQuestStatus(66101), QUEST_STATUS_REWARDED);
-    CHECK_EQ(scout.rewards, 1u);
+    CHECK_EQ(scout.GetQuestStatus(66101), QUEST_STATUS_NONE);
+    CHECK_EQ(scout.rewards, 0u);
     // Unranked now: the title goes, the gear rights stay.
     CHECK(faded.titles.empty());
     CHECK_EQ(faded.chosen, 0u);
@@ -647,13 +723,13 @@ LEEROY_TEST(PvpStandingScript_StartupSeedsRanksThenAppliesToPlayersAndBots)
     stranger.guid = 99;
     CHECK_EQ(rig.HkRank(&stranger), 0);
 
-    // Kills are recorded and flushed once a minute.
-    rig.Kill(&scout, 12.0f);
-    rig.Kill(&scout, 12.0f);
+    // Kills and the honor really awarded (here 12 each after the split) are flushed once a minute.
+    rig.Kill(&scout, 12);
+    rig.Kill(&scout, 12);
     rig.Tick(60000);
     auto flush = rig.Write();
     CHECK(flush->statements == Policy::LedgerStatements({{3, today, 24, 2}}));
-    CHECK(Logged("pvp_standing_applied players=3 titles=3 quests=1 highest_raised=1"));
+    CHECK(Logged("pvp_standing_applied players=3 titles=3 quests=0 highest_raised=1"));
     rig.Commit(ranks);
     rig.Commit(flush);
     rig.Tick();
@@ -670,22 +746,22 @@ LEEROY_TEST(PvpStandingScript_HonorDuringTheDailyRecomputeIsNeitherLostNorDouble
     uint32 const day1 = Rig::Today();
 
     // A periodic flush is still writing when the reset hour passes.
-    rig.Kill(&bot, 10.0f);
+    rig.Kill(&bot, 10);
     rig.Tick(60000);
     auto periodic = rig.Write();
     gameNow += 86400;
     uint32 const day2 = Rig::Today();
     CHECK_EQ(day2, day1 + 1);
-    rig.Kill(&bot, 10.0f);
-    rig.Kill(&bot, 10.0f);
+    rig.Kill(&bot, 10); // the core rolls its UTC day over here: 10 moves to yesterday's field
+    rig.Kill(&bot, 10);
     rig.Tick();
     CHECK(CharacterDatabase.reads.empty()); // waits for the flush already writing
     CHECK(CharacterDatabase.writes.empty());
     rig.Commit(periodic);
     rig.Tick();
-    auto own = rig.Write();                 // then flushes what is pending now
+    auto own = rig.Write();                 // then samples and flushes what is pending now
     CHECK(CharacterDatabase.reads.empty());
-    rig.Kill(&bot, 10.0f);                  // recorded while that flush writes
+    rig.Kill(&bot, 10);                     // earned while that flush writes
     rig.Tick();
     CHECK(CharacterDatabase.reads.empty());
     rig.Commit(own);
@@ -697,14 +773,14 @@ LEEROY_TEST(PvpStandingScript_HonorDuringTheDailyRecomputeIsNeitherLostNorDouble
     rig.Tick(60000);
     auto later = rig.Write();
 
-    std::vector<std::string> all = periodic->statements;
-    all.insert(all.end(), own->statements.begin(), own->statements.end());
-    all.insert(all.end(), later->statements.begin(), later->statements.end());
-    CHECK_EQ(KillsIn(all, 3, day1, "10"), 1u);
-    CHECK_EQ(KillsIn(all, 3, day2, "20"), 1u + 1u);
-    CHECK_EQ(KillsIn(all, 3, day2, "10"), 1u);
-    CHECK_EQ(KillsIn(own->statements, 3, day2, "20"), 2u);
-    CHECK_EQ(KillsIn(later->statements, 3, day2, "10"), 1u);
+    auto const cells = CellsOf(AllWrites({periodic, own, later}), 3);
+    CHECK_EQ(cells.size(), std::size_t(2));
+    CHECK(cells.at(day1).honor == 10.0);
+    CHECK_EQ(cells.at(day1).kills, 1u);
+    CHECK(cells.at(day2).honor == 30.0);
+    CHECK_EQ(cells.at(day2).kills, 3u);
+    CHECK(CellsOf(own->statements, 3).at(day2).honor == 20.0);
+    CHECK(CellsOf(later->statements, 3).at(day2).honor == 10.0);
     CHECK(Service::pending.Empty());
 }
 
@@ -748,7 +824,7 @@ LEEROY_TEST(PvpStandingScript_OffRecordsNothingAndLeavesTheHkLine)
         rig.Start({});
         CHECK(Logged("pvp_standing off"));
         CHECK(CharacterDatabase.direct.empty() && CharacterDatabase.asked.empty());
-        rig.Kill(&bot, 10.0f);
+        rig.Kill(&bot, 10);
         rig.hooks.OnPlayerLogin(&bot);
         CHECK_EQ(rig.HkRank(&bot), 18);
         rig.Tick(60000);
@@ -769,7 +845,7 @@ LEEROY_TEST(PvpStandingScript_OffRecordsNothingAndLeavesTheHkLine)
         LeeroyModule::Instance().enabled = false; // Leeroy.Enable = 0 stops it too
         rig.Tick();
         CHECK_EQ(rig.HkRank(&bot), 18);
-        rig.Kill(&bot, 10.0f);
+        rig.Kill(&bot, 10);
         CHECK(Service::pending.Empty());
         bot.titles = {6};
         rig.hooks.OnPlayerLogin(&bot);
@@ -781,6 +857,11 @@ LEEROY_TEST(PvpStandingScript_OffRecordsNothingAndLeavesTheHkLine)
         rig.Tick();
         CHECK(bot.titles == std::set<uint32>{1});
         CHECK_EQ(CharacterDatabase.reads.size(), std::size_t(1)); // and the missed day is ranked
+        CHECK(CharacterDatabase.writes.empty()); // the honor earned while off was not recorded
+        rig.Kill(&bot, 4);
+        rig.Tick(60000);
+        auto const cells = CellsOf(rig.Write()->statements, 3);
+        CHECK(cells.at(Rig::Today()).honor == 4.0);
     }
 }
 
@@ -792,10 +873,15 @@ LEEROY_TEST(PvpStandingScript_RankQuestsSpreadOverTicksAndNeverTwice)
     Player& a = rig.Add(10, TEAM_ALLIANCE);
     Player& b = rig.Add(11, TEAM_ALLIANCE);
     Player& c = rig.Add(12, TEAM_HORDE);
+    Player& bot = rig.Add(13, TEAM_HORDE);
+    botAccounts = {13};
     c.logFull = true;
     rig.Start({});
     rig.Tick();
-    rig.AnswerStanding({{10, 1, 0, 0, 14}, {11, 1, 0, 0, 14}, {12, 2, 0, 0, 14}});
+    rig.AnswerStanding({{10, 1, 0, 0, 14}, {11, 1, 0, 0, 14}, {12, 2, 0, 0, 14}, {13, 2, 0, 0, 14}});
+    CHECK_EQ(bot.rewards, 0u); // bots get the byte, never the quests
+    CHECK_EQ(bot.lifetime, uint8(18));
+    CHECK_EQ(bot.GetQuestStatus(66101), QUEST_STATUS_NONE);
     CHECK_EQ(a.rewards, 13u);
     CHECK_EQ(b.rewards, 12u); // the tick's 25 rewards ran out
     CHECK_EQ(c.rewards, 0u);
@@ -855,7 +941,7 @@ LEEROY_TEST(PvpStandingScript_StartupReadsOnlyTablesItHasSeen)
         CHECK(Logged("pvp_standing_unavailable reason=tables"));
         CHECK(CharacterDatabase.asked == std::vector<std::string>{Policy::kTablesQuery});
         Player& bot = rig.Add(3, TEAM_ALLIANCE);
-        rig.Kill(&bot, 10.0f);
+        rig.Kill(&bot, 10);
         CHECK(Service::pending.Empty());
         CHECK_EQ(rig.HkRank(&bot), 18);
         rig.Tick();
@@ -889,12 +975,123 @@ LEEROY_TEST(PvpStandingScript_ShutdownWritesWhatIsPendingBehindAWritingFlush)
     Rig rig;
     Player& bot = rig.Add(3, TEAM_ALLIANCE);
     rig.Ready({{3, 1, 50, 15, 0}});
-    rig.Kill(&bot, 7.0f);
+    rig.Kill(&bot, 7);
     rig.Tick(60000);
     auto writing = rig.Write();
-    rig.Kill(&bot, 5.0f);
+    rig.Kill(&bot, 5);
     rig.worldScript.OnShutdown();
     CHECK(CharacterDatabase.committed == Policy::LedgerStatements({{3, Rig::Today(), 5, 1}}));
     CHECK(writing->statements == Policy::LedgerStatements({{3, Rig::Today(), 7, 1}}));
     CHECK(Service::pending.Empty());
+}
+
+LEEROY_TEST(PvpStandingScript_HonorAcrossTheCoreUtcRolloverIsCountedOnce)
+{
+    Rig rig;
+    gameNow = 20786LL * 86400 + 23 * 3600 + 58 * 60; // 23:58 UTC
+    Player& late = rig.Add(3, TEAM_ALLIANCE);
+    Player& quiet = rig.Add(4, TEAM_HORDE);
+    rig.Ready({{3, 1, 50, 15, 0}, {4, 2, 50, 15, 0}});
+    std::vector<std::shared_ptr<WriteJob>> flushes;
+    auto tick = [&]()
+    {
+        rig.Tick(60000);
+        while (!CharacterDatabase.writes.empty())
+        {
+            flushes.push_back(rig.Write());
+            rig.Commit(flushes.back());
+            rig.Tick();
+        }
+    };
+    late.Earn(100);  // a battleground's bonus honor: no kill
+    quiet.Earn(40);
+    tick();          // sampled at 23:58
+    late.Earn(20);   // still the old UTC day, after the sample
+    quiet.Earn(5);
+    gameNow += 180;  // 00:01 UTC: the core's day changed
+    late.Earn(30);   // its UpdateHonorFields moves 120 into yesterday's field, today's starts at 30
+    tick();          // quiet has earned nothing since midnight: the sample's own update rolls it over
+    CHECK_EQ(quiet.yesterdayHonor, 45u);
+    CHECK_EQ(quiet.todayHonor, 0u);
+    gameNow += 120;
+    tick();          // nothing new
+
+    auto const all = AllWrites(flushes);
+    double lateTotal = 0, quietTotal = 0;
+    uint32 kills = 0;
+    for (auto const& [day, cell] : CellsOf(all, 3))
+    {
+        lateTotal += cell.honor;
+        kills += cell.kills;
+    }
+    for (auto const& [day, cell] : CellsOf(all, 4))
+        quietTotal += cell.honor;
+    CHECK(lateTotal == 150.0);
+    CHECK(quietTotal == 45.0);
+    CHECK_EQ(kills, 0u); // honor without kills: the kill count comes from the HK hook only
+    CHECK(late.honorUpdates > 0);
+}
+
+LEEROY_TEST(PvpStandingScript_LoginsNeverCountHonorTwice)
+{
+    Rig rig;
+    uint32 const today = Rig::Today();
+    Store store;
+    store.honorRows = 0;
+    store.rankRows = 0;
+    store.seed = {{1, 300, 0, 20, 0, uint64(gameNow - 60)}};
+    rig.Start(store);
+    CHECK_EQ(CharacterDatabase.direct.at(2), Policy::LedgerStatements({{1, today, 300, 20}}).at(0));
+    rig.Tick();
+    rig.AnswerStanding({{1, 2, 300, 20, 0}});
+    rig.Commit(rig.Write());
+    rig.Tick();
+    std::vector<std::shared_ptr<WriteJob>> flushes;
+    auto tick = [&]()
+    {
+        rig.Tick(60000);
+        while (!CharacterDatabase.writes.empty())
+        {
+            flushes.push_back(rig.Write());
+            rig.Commit(flushes.back());
+            rig.Tick();
+        }
+        while (!CharacterDatabase.reads.empty()) // a ranking the day change started
+            rig.AnswerStanding({{1, 2, 300, 20, 0}});
+        while (!CharacterDatabase.writes.empty())
+        {
+            rig.Commit(rig.Write());
+            rig.Tick();
+        }
+    };
+
+    // Login on the seed's day: the 300 the seed counted is the baseline.
+    Player& owner = rig.Add(1, TEAM_HORDE);
+    owner.todayHonor = 300;
+    rig.Login(owner);
+    owner.Earn(50);
+    tick();
+    CHECK(CellsOf(AllWrites(flushes), 1).at(today).honor == 50.0);
+
+    // Logout takes what was earned since the last sample; the relog's 360 is only the baseline.
+    owner.Earn(10);
+    rig.Logout(owner);
+    rig.Login(owner);
+    tick();
+    CHECK(CellsOf(AllWrites(flushes), 1).at(today).honor == 60.0);
+
+    // Back on a later UTC day: the core's login rollover leaves 0 in today's field.
+    rig.Logout(owner);
+    gameNow += 86400;
+    owner.UpdateHonorFields(); // Player::LoadFromDB
+    CHECK_EQ(owner.todayHonor, 0u);
+    rig.Login(owner);
+    owner.Earn(5);
+    tick();
+    auto const cells = CellsOf(AllWrites(flushes), 1);
+    CHECK(cells.at(today).honor == 60.0);
+    CHECK(cells.at(Rig::Today()).honor == 5.0);
+    CHECK(Service::samples.count(1) == 1);
+    rig.Logout(owner);
+    CHECK(Service::samples.count(1) == 0);
 }
