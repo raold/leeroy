@@ -80,6 +80,8 @@ jobs:
           ./t/leeroy_tests
       - name: bridge smoke tool parses
         run: python3 -m py_compile modules/mod-leeroy/tools/bridge_smoke.py
+      - name: instance map generator tests
+        run: python3 -m unittest discover -s modules/mod-leeroy/tools -p 'test_instance_maps.py'
 
   mind:
     runs-on: ubuntu-latest
