@@ -114,6 +114,15 @@ function Core.useOurMap(feed, data, now)
     return type(m) == "table" and type(m.regions) == "table" and #m.regions > 0
 end
 
+-- Was a map frame open when the world map's OnShow runs? In the full-size and the advanced windowed map modes
+-- ShowUIPanel(WorldMapFrame) first closes every UISpecialFrames frame (CloseAllWindows / CloseWindows), so a frame
+-- hidden in this very frame counts as open: GetTime() does not change within a frame, and nothing else (Escape
+-- included) both hides it and opens the world map in the same frame.
+function Core.wasOpen(shown, hiddenAt, now)
+    if shown then return true end
+    return hiddenAt ~= nil and hiddenAt == now
+end
+
 -- The open map's "position lost" line: no P yet, or the last one is over LOST_SECONDS old.
 function Core.positionLost(feed, now)
     return not (feed and feed.time) or now - feed.time > Core.LOST_SECONDS

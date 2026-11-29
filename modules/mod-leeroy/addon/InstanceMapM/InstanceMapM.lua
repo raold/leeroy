@@ -12,6 +12,7 @@ local SKULL_TEXTURE = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8"
 local feed = Core.newFeed()
 local db = { scale = 1, zoom = 1 } -- InstanceMapMDB once ADDON_LOADED has run
 local current = {}                 -- what the frame draws: mapId, region (its index) and r (the region)
+local hiddenAt, atlasHiddenAt      -- GetTime() of the last hide of this frame and of Atlas (Core.wasOpen)
 
 local function mapData()
     if type(InstanceMapMData) == "table" then return InstanceMapMData end
@@ -275,6 +276,14 @@ local function openAtlas()
     ShowUIPanel(AtlasFrame)
 end
 
+local atlasHooked = false
+local function hookAtlas()
+    if atlasHooked or not AtlasFrame then return end
+    atlasHooked = true
+    AtlasFrame:HookScript("OnHide", function() atlasHiddenAt = GetTime() end)
+end
+hookAtlas()
+
 atlasButton:SetScript("OnClick", function()
     frame:Hide()
     if atlasReady() then openAtlas() end
@@ -285,6 +294,10 @@ frame:SetScript("OnShow", function(self)
     zoomText:SetText(string.format("%gx", db.zoom))
     self.lost = nil
     layout()
+end)
+
+frame:SetScript("OnHide", function()
+    hiddenAt = GetTime()
 end)
 
 frame:SetScript("OnUpdate", function(self)
@@ -312,17 +325,21 @@ view:SetScript("OnMouseWheel", function(_, delta)
 end)
 
 -- M: the world map's OnShow decides, as the addon always has; M again (or Escape) closes whichever map it opened.
+-- In the full-size and advanced windowed map modes ShowUIPanel has already hidden this frame and Atlas (both in
+-- UISpecialFrames) by now, so "was open" also counts a hide in this same frame (Core.wasOpen).
 WorldMapFrame:HookScript("OnShow", function()
-    if frame:IsShown() then
+    local now = GetTime()
+    if Core.wasOpen(frame:IsShown(), hiddenAt, now) then
         HideUIPanel(WorldMapFrame)
         frame:Hide()
         return
     end
     local inInstance, kind = IsInInstance()
     if not inInstance or (kind ~= "party" and kind ~= "raid") then return end
-    if Core.useOurMap(feed, mapData(), GetTime()) then
+    local atlasWasOpen = AtlasFrame ~= nil and Core.wasOpen(AtlasFrame:IsShown(), atlasHiddenAt, now)
+    if Core.useOurMap(feed, mapData(), now) then
         HideUIPanel(WorldMapFrame)
-        if AtlasFrame and AtlasFrame:IsVisible() then
+        if atlasWasOpen then
             HideUIPanel(AtlasFrame)
         else
             frame:Show()
@@ -333,7 +350,7 @@ WorldMapFrame:HookScript("OnShow", function()
     SetMapToCurrentZone()
     if (GetNumDungeonMapLevels() or 0) ~= 0 then return end
     HideUIPanel(WorldMapFrame)
-    if AtlasFrame:IsVisible() then
+    if atlasWasOpen then
         HideUIPanel(AtlasFrame)
     else
         openAtlas()
@@ -389,6 +406,7 @@ events:SetScript("OnEvent", function(self, event, a1, a2, a3, a4)
         frame:Hide()
     elseif event == "ADDON_LOADED" and a1 == ADDON then
         self:UnregisterEvent("ADDON_LOADED")
+        hookAtlas()
         loadSaved()
     end
 end)
