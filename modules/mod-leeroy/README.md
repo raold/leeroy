@@ -397,6 +397,46 @@ holds both lists in one `Keeper` each; pure policy `Lib/LeeroyOwnerAuras`).
 
 **Native rebuild required.**
 
+# His instance map (`Leeroy.InstanceMap.Enable`)
+
+The 3.3.5 client has no map for many dungeons and raids (Molten Core, Blackwing Lair, the Ahn'Qiraj
+raids, Karazhan, ...). The `InstanceMapM` addon draws such an instance's floor from
+the server's navmesh and needs to know where he is, which the client cannot tell it there; so
+mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and his group's
+(`LeeroyInstanceMap.cpp`, a `PlayerScript` on `PLAYERHOOK_ON_UPDATE`; pure policy
+`Lib/LeeroyInstanceMapPolicy`).
+
+- **When.** While he is in the world on a map whose `Map::IsDungeon()` is true (dungeons and raids;
+  never battlegrounds, arenas or the open world): at once on his first update on a map instance
+  (entering, logging in inside, moving to another instance), then every
+  `Leeroy.InstanceMap.IntervalMs` (default 500, clamped to 200..5000). Uneven world ticks carry
+  their remainder over; a long stall sends once, never a burst. Leaving the instance stops the feed,
+  and entering again sends at once. Nobody else gets anything, and nothing is logged.
+- **What** (the instance-map plan's Contract A). Addon whispers, `CHAT_MSG_WHISPER` + `LANG_ADDON`
+  from him to himself, so his client fires `CHAT_MSG_ADDON("LIM1", body, "WHISPER", <his name>)`.
+  The text is `LIM1\t<body>`, at most 254 bytes in all; numbers have one decimal place with `.`
+  whatever the locale, rounded half away from zero, and anything that rounds to zero is `0.0`.
+  - `P <tick> <mapId> <x> <y> <z>`: his position. `tick` is a uint32 that goes up by one per `P`
+    (and wraps) for the whole login, also across instances; a new login starts it again at 1.
+  - Right after each `P`, zero or more `G <tick> <entries>` with the same tick: `entries` are
+    `;`-joined `<guidLow>,<x>,<y>,<dead>` (`dead` 0 or 1) for every other member of his group in
+    the world on the very same `Map` object (the same instance), packed greedily into as many `G`
+    messages as the 254-byte limit needs, an entry never split. No `G` when there is nobody.
+    Members elsewhere are never read: his update runs on his map's thread, which owns only the
+    players on that map.
+  - Example: `LIM1\tP 17 409 1073.3 -488.8 -102.0`, then `LIM1\tG 17 77,1070.0,-490.0,0;78,1100.0,-500.0,1`.
+- **The maps.** `modules/mod-leeroy/tools/instance_maps.py` (Python 3, standard library only) draws
+  every instance the client has no map for:
+  `python modules/mod-leeroy/tools/instance_maps.py --out <addon dir> [--maps 409,249] [--size 512] [--no-db] [--data <server Data dir>] [--conf <worldserver.conf>] [--install <addon source dir>]`.
+  `--data` and `--conf` default to `F:/azerothcore/build/bin/RelWithDebInfo` (`Data/`,
+  `configs/worldserver.conf`), both read only; the boss labels come from one read-only query of
+  the world database (`--no-db` leaves them out). It writes only `<out>/Maps/<mapId>-<region>.tga`
+  and `<out>/MapData.lua`, and nothing it draws from game data belongs in this repository.
+- **Rollback.** `Leeroy.InstanceMap.Enable = 0`, then `.reload config`: nothing more is sent
+  (`Leeroy.Enable = 0` stops it too). The addon then has no position and M opens Atlas as before.
+
+**Native rebuild required.**
+
 # Gear-up and the one-time regear
 
 Playerbots' `autogear bis <ilvl>` destroys everything equipped and every weapon and armour

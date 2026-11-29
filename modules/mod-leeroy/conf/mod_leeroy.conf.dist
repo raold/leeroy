@@ -145,6 +145,13 @@ Leeroy.Invites.Enable = 1
 # .reload config; 0 refuses new leads and ends the one in force.
 Leeroy.Lead.Enable = 1
 
+# His instance map: while the owner's character (Leeroy.HumanGuid) is in a dungeon or raid (not a battleground or
+# arena), he gets his own position at once on entering and then every IntervalMs (clamped to 200-5000), plus those of
+# his group's members in the same instance, as addon whispers from himself (prefix LIM1) for the InstanceMapM addon.
+# Nobody else gets anything; nothing outside instances. Reloadable with .reload config; 0 sends nothing.
+Leeroy.InstanceMap.Enable = 1
+Leeroy.InstanceMap.IntervalMs = 500
+
 # Pin every cast member as an online random bot.
 Leeroy.BringCastOnline = 1
 

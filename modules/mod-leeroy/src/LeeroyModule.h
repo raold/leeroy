@@ -34,6 +34,8 @@ struct LeeroyConfig
     bool castGuard = true;
     bool queueFence = true;
     bool castArenaTeamsLeave = true;
+    bool instanceMapEnable = true;
+    uint32 instanceMapIntervalMs = 500;
     std::string realmPlacesFile = "leeroy_places.csv";
     std::string realmItemsFile = "leeroy_items.csv";
 };
@@ -51,6 +53,8 @@ public:
     uint32 GuildId() const { return _guildId.load(); }
     uint32 HumanGuid() const { return _humanGuid.load(); }
     bool ExcludeFromOllama() const { return _excludeFromOllama.load(); }
+    bool InstanceMapEnabled() const { return _instanceMapEnabled.load(); }       // any thread
+    uint32 InstanceMapIntervalMs() const { return _instanceMapIntervalMs.load(); }
 
     LeeroyCastRegistry& Cast() { return _cast; }
     Leeroy::Bridge& Bridge() { return _bridge; }
@@ -74,6 +78,8 @@ private:
     std::atomic<uint32> _guildId{21};
     std::atomic<uint32> _humanGuid{1};
     std::atomic<bool> _excludeFromOllama{true};
+    std::atomic<bool> _instanceMapEnabled{true};
+    std::atomic<uint32> _instanceMapIntervalMs{500};
     LeeroyCastRegistry _cast;
     Leeroy::Bridge _bridge;
 };
