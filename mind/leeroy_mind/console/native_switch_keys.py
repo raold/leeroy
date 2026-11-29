@@ -21,6 +21,7 @@ Leeroy.ExcludeFromOllamaChat
 Leeroy.GroupRez.Enable
 Leeroy.GuildAdd.FollowRoster
 Leeroy.Hazards.Enable
+Leeroy.InstanceMap.Enable
 Leeroy.Invites.Enable
 Leeroy.KeepCast
 Leeroy.Lead.Enable
