@@ -271,41 +271,61 @@ LEEROY_TEST(InstanceMap_StepTickWraps)
 // The script itself, compiled against strict fakes of the core.
 namespace InstanceMapTest
 {
+using uint8 = std::uint8_t;
 using uint16 = std::uint16_t;
 using uint32 = std::uint32_t;
 enum ChatMsg { CHAT_MSG_SAY = 0x01, CHAT_MSG_WHISPER = 0x07 };
 enum Language : std::uint32_t { LANG_UNIVERSAL = 0, LANG_ADDON = 0xFFFFFFFF };
 enum PlayerHook { PLAYERHOOK_ON_LEVEL_CHANGED = 3, PLAYERHOOK_ON_UPDATE = 17 };
+enum Opcode { NULL_OPCODE = 0, SMSG_MESSAGECHAT = 0x096, SMSG_GM_MESSAGECHAT = 0x3B3 };
+enum class Overload { None, Guid, Object };
 
 struct WorldObject
 {
     virtual ~WorldObject() = default;
 };
-struct WorldPacket
-{
-    ChatMsg type = CHAT_MSG_SAY;
-    Language language = LANG_UNIVERSAL;
-    WorldObject const* sender = nullptr;
-    WorldObject const* receiver = nullptr;
-    std::string text;
-};
-struct ChatHandler
-{
-    static std::size_t BuildChatPacket(WorldPacket& data, ChatMsg chatType, Language language,
-        WorldObject const* sender, WorldObject const* receiver, std::string_view message)
-    {
-        data.type = chatType;
-        data.language = language;
-        data.sender = sender;
-        data.receiver = receiver;
-        data.text = std::string(message);
-        return 0;
-    }
-};
 struct ObjectGuid
 {
     uint32 low = 0;
     uint32 GetCounter() const { return low; }
+};
+struct WorldPacket
+{
+    Opcode opcode = NULL_OPCODE;
+    Overload overload = Overload::None;
+    ChatMsg type = CHAT_MSG_SAY;
+    Language language = LANG_UNIVERSAL;
+    uint32 senderGuid = 0;
+    uint32 receiverGuid = 0;
+    std::string senderName;
+    std::string receiverName;
+    uint8 chatTag = 0xFF;
+    bool gm = true;
+    std::string text;
+};
+// Both of the core's overloads (Chat.h): the object one flags a sender with GM chat permission, as Chat.cpp does.
+struct ChatHandler
+{
+    static std::size_t BuildChatPacket(WorldPacket& data, ChatMsg chatType, Language language, ObjectGuid senderGUID,
+        ObjectGuid receiverGUID, std::string_view message, uint8 chatTag, std::string const& senderName = "",
+        std::string const& receiverName = "", uint32 = 0, bool gmMessage = false, std::string const& = "")
+    {
+        data.opcode = gmMessage ? SMSG_GM_MESSAGECHAT : SMSG_MESSAGECHAT;
+        data.overload = Overload::Guid;
+        data.type = chatType;
+        data.language = language;
+        data.senderGuid = senderGUID.GetCounter();
+        data.receiverGuid = receiverGUID.GetCounter();
+        data.senderName = senderName;
+        data.receiverName = receiverName;
+        data.chatTag = chatTag;
+        data.gm = gmMessage;
+        data.text = std::string(message);
+        return 0;
+    }
+    static std::size_t BuildChatPacket(WorldPacket& data, ChatMsg chatType, Language language,
+        WorldObject const* sender, WorldObject const* receiver, std::string_view message, uint32 = 0,
+        std::string const& = "", int = 0);
 };
 struct WorldSession { int unused = 0; };
 struct Map
@@ -340,11 +360,14 @@ struct Player : WorldObject
     bool alive = true;
     float x = 0, y = 0, z = 0;
     Group* group = nullptr;
+    std::string name = "Leeroy";
+    bool gmChat = true; // the owner is a GM
     mutable std::vector<WorldPacket> received;
 
     // Only a player on the updating map may be read: another map's thread owns the rest.
     void Owned() const { CHECK(inWorld && map && map == updating); }
     ObjectGuid GetGUID() const { return {guid}; }
+    std::string const& GetName() const { return name; }
     WorldSession* GetSession() const { return session; }
     bool IsInWorld() const { return inWorld; }
     Map* FindMap() const { return map; }
@@ -356,6 +379,16 @@ struct Player : WorldObject
     Group* GetGroup() { return group; }
     void SendDirectMessage(WorldPacket const* data) const { received.push_back(*data); }
 };
+std::size_t ChatHandler::BuildChatPacket(WorldPacket& data, ChatMsg chatType, Language language,
+    WorldObject const* sender, WorldObject const* receiver, std::string_view message, uint32, std::string const&, int)
+{
+    auto const* from = dynamic_cast<Player const*>(sender);
+    auto const* to = dynamic_cast<Player const*>(receiver);
+    BuildChatPacket(data, chatType, language, from ? from->GetGUID() : ObjectGuid{}, to ? to->GetGUID() : ObjectGuid{},
+        message, 0, from ? from->name : "", to ? to->name : "", 0, from && from->gmChat);
+    data.overload = Overload::Object;
+    return 0;
+}
 struct PlayerScript
 {
     PlayerScript(char const*, std::vector<uint16> hooks)
@@ -449,10 +482,33 @@ LEEROY_TEST(InstanceMapScript_SendsHimHisPositionThenHisGroupOnThisMapOnly)
     {
         CHECK(p.type == CHAT_MSG_WHISPER);
         CHECK(p.language == LANG_ADDON);
-        CHECK(p.sender == &rig.him);
-        CHECK(p.receiver == &rig.him);
+        CHECK_EQ(p.senderGuid, 1u);
+        CHECK_EQ(p.receiverGuid, 1u);
     }
     CHECK(rig.healer.received.empty());
+}
+
+LEEROY_TEST(InstanceMapScript_AGmOwnerStillGetsPlainChatPackets)
+{
+    using namespace InstanceMapTest;
+    Rig rig;
+    CHECK(rig.him.gmChat);
+    // The fake's object overload behaves as the core's: his GM permission would make it a GM message.
+    WorldPacket probe;
+    ChatHandler::BuildChatPacket(probe, CHAT_MSG_WHISPER, LANG_ADDON, &rig.him, &rig.him, "x");
+    CHECK(probe.opcode == SMSG_GM_MESSAGECHAT);
+
+    rig.Update(rig.him, 16);
+    CHECK_EQ(rig.him.received.size(), std::size_t(2));
+    for (WorldPacket const& p : rig.him.received)
+    {
+        CHECK(p.overload == Overload::Guid);
+        CHECK(p.opcode == SMSG_MESSAGECHAT);
+        CHECK(!p.gm);
+        CHECK_EQ(int(p.chatTag), 0);
+        CHECK_EQ(p.senderName, std::string("Leeroy"));
+        CHECK_EQ(p.receiverName, std::string("Leeroy"));
+    }
 }
 
 LEEROY_TEST(InstanceMapScript_FollowsTheIntervalFromTheModule)

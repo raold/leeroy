@@ -414,6 +414,8 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
   and entering again sends at once. Nobody else gets anything, and nothing is logged.
 - **What** (the instance-map plan's Contract A). Addon whispers, `CHAT_MSG_WHISPER` + `LANG_ADDON`
   from him to himself, so his client fires `CHAT_MSG_ADDON("LIM1", body, "WHISPER", <his name>)`.
+  Always `SMSG_MESSAGECHAT` with no chat tag, even though he is a GM (the GUID overload of
+  `ChatHandler::BuildChatPacket`; the WorldObject one would send a GM's as `SMSG_GM_MESSAGECHAT`).
   The text is `LIM1\t<body>`, at most 254 bytes in all; numbers have one decimal place with `.`
   whatever the locale, rounded half away from zero, and anything that rounds to zero is `0.0`.
   - `P <tick> <mapId> <x> <y> <z>`: his position. `tick` is a uint32 that goes up by one per `P`

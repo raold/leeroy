@@ -71,10 +71,15 @@ public:
 
 private:
     // An addon whisper from him to himself: the client fires CHAT_MSG_ADDON("LIM1", body, "WHISPER", his name).
+    // The GUID overload with no chat tag and no GM flag: the WorldObject one sends a GM's whisper as
+    // SMSG_GM_MESSAGECHAT, and the owner is a GM; this is always SMSG_MESSAGECHAT.
     static void Send(Player* player, std::string const& body)
     {
         WorldPacket data;
-        ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, player, player, AddonText(body));
+        ObjectGuid const guid = player->GetGUID();
+        std::string const& name = player->GetName();
+        ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, guid, guid, AddonText(body), uint8(0), name,
+            name, 0, false);
         player->SendDirectMessage(&data);
     }
 
