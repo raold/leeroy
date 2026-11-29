@@ -37,8 +37,7 @@ class RoomTogether:
             if (guid == human or guid in app.world.afk
                     or (app.world.in_group(human) and app.world.in_group(guid))):
                 continue
-            people = getattr(ext, "_tick_people", None)
-            p = people.get(guid) if people is not None else app.personas.get(guid)
+            p = app.personas.get(guid)
             if p is not None and p.identity.player_gender == "female" and p.romance.stance in {"fond", "drawn", "lust"}:
                 out[guid] = (room, app.session_id, human)
         return out

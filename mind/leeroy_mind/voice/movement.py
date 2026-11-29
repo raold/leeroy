@@ -220,10 +220,6 @@ class Movement:
                       and ext.rooms.where[g] not in (*PRIVATE, "afk")
                       and g not in self.visits and g not in self.invites)
 
-    def _persona(self, guid):
-        people = getattr(self.ext, "_tick_people", None)
-        return people.get(guid) if people is not None else self.ext.app.personas.get(guid)
-
     def _visit(self, guid, room, duration, kind, now, by=0):
         previous = self.ext.rooms.where[guid]
         if self.move(guid, room, by):
@@ -277,7 +273,7 @@ class Movement:
             return
         if ended_debrief and phase not in _BUSY:
             for guid in self._members():
-                p = self._persona(guid)
+                p = app.personas.get(guid)
                 if app.world.in_group(guid) and p and p.play.raid_role == "healer":
                     self._visit(guid, "healers", self.rng.uniform(*HEALER_HUDDLE_S), "healers", now)
         if now < self._next_tick:
@@ -310,7 +306,7 @@ class Movement:
         for guid in self._members():
             if app.world.in_group(guid):
                 continue
-            p = self._persona(guid)
+            p = app.personas.get(guid)
             if p is None:
                 continue
             if late and substance_of(p, app.engine._altered_of(guid), local) in {"tobacco", "weed", "alcohol"}:

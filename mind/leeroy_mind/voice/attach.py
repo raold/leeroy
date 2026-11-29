@@ -24,8 +24,6 @@ from leeroy_mind.clock import night_of
 from leeroy_mind.config import ConfigError
 from leeroy_mind.lifecycle import release_voice_hold, voice_hold
 from leeroy_mind.logs import log as event
-from leeroy_mind.personas.io import PersonaCache
-from leeroy_mind.storage.reads import read
 from leeroy_mind.voice import wire
 from leeroy_mind.voice.brief import SpecWatch, load_specs
 from leeroy_mind.voice.client import VoiceClient, VoiceDown
@@ -49,6 +47,7 @@ START_GRACE_S = 90.0  # a launch loads its models before it listens: no second o
 RELAUNCH_BACKOFF_S = (120.0, 300.0, 600.0, 1800.0)  # between its own launches; the last repeats
 STABLE_S = 600.0  # up this long, the next outage starts the backoff afresh (a crash loop doesn't)
 TICK_S = 1.0
+TICK_FAIL_LOG_S = 60.0  # a ticker failing every tick: one line a minute per ticker and code
 RESTORE_S = 1800.0  # seats saved at a clean stop are restored if he is back within this
 STOP_KEY = "voice_stop_seats"  # meta: the seats at the last clean stop
 VOICE_GPU = "voice_gpu"  # independent of the human's live-model lease
@@ -66,7 +65,9 @@ class VoiceExtension:
         self.cfg = cfg
         self.run_id = f"{int(app.clock.now()):x}"
         self.specs: dict[int, dict] = {}  # read at each session start (snapshot)
-        self._tick_people: dict | None = None
+        self._ticking = False
+        self._tick_officers: frozenset[int] | None = None  # read once a tick, on the first ask
+        self._tick_failures: dict[tuple[str, str], list] = {}  # (ticker, code): [logged, repeats]
         self.rooms = RoomState(officers=self._officers, human=lambda: app.human_guid)
         self.on_comms: set[int] = set()  # tonight's roll, for the session in progress
         self.store: VoiceStore | None = VoiceStore(app.store) if cfg.enabled else None
@@ -95,7 +96,7 @@ class VoiceExtension:
                                            rng=random.Random())
             self.hotmic = HotMic(self, per_month=cfg.hot_mic_per_month, rng=random.Random())
             self.movement = Movement(self, rng=random.Random())
-            self.tickers.append(lambda: self.movement.tick(app.clock.now()))
+            self.tickers.append(self._tick_movement)
         self._service_checked = False
         # The supervisor (autostart): clock times, except _greeted_wall (a hold file's mtime
         # is compared with it)
@@ -261,24 +262,46 @@ class VoiceExtension:
         event("voice_handler_failed", level=logging.WARNING, hook=hook,
               reason=type(exc).__name__)
 
-    def _officers(self) -> set[int]:
-        people = self._tick_people if self._tick_people is not None else self.app.personas.all()
-        return {g for g, p in people.items() if p.play.guild_role == "officer"}
+    def _officers(self) -> frozenset[int]:
+        """The officers, from the live persona cache. Inside a tick they are walked once, on
+        the first ask, and kept until it ends: a tick never awaits, so nothing changes them
+        meanwhile. Every ask outside a tick (an explicit room operation) walks them afresh."""
+        if self._tick_officers is not None:
+            return self._tick_officers
+        officers = frozenset(g for g, p in self.app.personas.all().items()
+                             if p.play.guild_role == "officer")
+        if self._ticking:
+            self._tick_officers = officers
+        return officers
 
-    async def _tick_once(self) -> None:
-        # One read for the entire tick, not a full persona walk for each member
-        # of each room-policy comprehension. The snapshot never survives an
-        # await or a tick, so explicit room operations still see current roles.
-        people = await read(self.app.store, lambda store: PersonaCache(store).all())
-        self._tick_people = people
+    def _tick_movement(self) -> None:
+        self.movement.tick(self.app.clock.now())
+
+    def _tick_once(self) -> None:
+        """Every ticker, each on its own: one that fails, or whose roster read fails, never
+        skips the others."""
+        self._ticking = True
         try:
             for tick in list(self.tickers):
                 try:
                     tick()
                 except Exception as exc:
-                    self._failed("tick", exc)
+                    self._tick_failed(tick, exc)
         finally:
-            self._tick_people = None
+            self._ticking, self._tick_officers = False, None
+
+    def _tick_failed(self, tick, exc: Exception) -> None:
+        """Logged by ticker name and exception type, never its text; a ticker that fails every
+        tick logs once a minute per code, with how many failures that line stands for."""
+        name = getattr(tick, "__name__", type(tick).__name__).lstrip("_")
+        key, now = (name, type(exc).__name__), self.app.clock.now()
+        seen = self._tick_failures.get(key)
+        if seen is not None and now < seen[0] + TICK_FAIL_LOG_S:
+            seen[1] += 1
+            return
+        event("voice_tick_failed", level=logging.WARNING, ticker=name, reason=key[1],
+              repeats=0 if seen is None else seen[1])
+        self._tick_failures[key] = [now, 0]
 
     # -- his session: the rooms and who is on comms --------------------------------------
 
@@ -628,10 +651,7 @@ class VoiceExtension:
     async def _tick_loop(self) -> None:
         while True:
             await self.app.clock.sleep(TICK_S)
-            try:
-                await self._tick_once()
-            except Exception as exc:
-                self._failed("tick_read", exc)
+            self._tick_once()
             # Model calls must not stall raid updates or service acknowledgements.
             for name in ("elsewhere", "hotmic", "invites"):
                 policy = self.movement if name == "invites" else getattr(self, name)

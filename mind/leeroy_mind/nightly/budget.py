@@ -325,6 +325,10 @@ async def plan_night(ctx: "NightContext", *, stages: frozenset[str] | None = Non
     if load_world(ctx.settings.data_dir / "mind.toml").enabled:
         from leeroy_mind.world.counting import prepare
         await prepare(ctx)
+    from leeroy_mind.nightly import human_world
+    if ((stages is None or human_world.STAGE in stages)
+            and (COUNTERS.get("follow") is _follow or COUNTERS.get("profile") is _profile)):
+        await human_world.prepare_counts(ctx)  # their provenance walks stay off the loop
     base = ctx.settings
     hours = (ctx.window[1] - ctx.window[0]) / 3600
     work = replace(base, encounters_per_night=round(
@@ -369,6 +373,7 @@ async def plan_night(ctx: "NightContext", *, stages: frozenset[str] | None = Non
     changed = {f.name: getattr(work, f.name) for f in fields(work)
                if getattr(work, f.name) != getattr(base, f.name)}
     units = {stage: n for stage, n in _counts(ctx, failed, stages).items() if n}
+    ctx._memo.pop(human_world.COUNTS, None)  # read for this plan only, never by a later stage
     plan = {"settings": changed, "estimate_s": round(est, 1), "budget_s": round(budget, 1),
             "steps": steps, "units": units}
     if stages is not None:
