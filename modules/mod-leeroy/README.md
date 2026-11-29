@@ -1234,7 +1234,14 @@ honorable kills in the window, or no honor, means no rank.
   core's own rule (`Player::UpdateHonorFields`, UTC days): saved in the current UTC day, `todayHonorPoints` /
   `todayKills` go on today's day key and the yesterday columns on yesterday's; saved the UTC day before, the today
   columns go on yesterday's key; earlier, nothing. Zero rows are skipped. So the first ranking already counts the
-  last two days.
+  last two days. Two one-time inaccuracies of the first week, accepted:
+  - The core's UTC days do not line up with the local reset-hour day keys, so a seeded day can sit up to about a
+    day off at the window's edge.
+  - A character back after two or more UTC days keeps its old day's `todayHonorPoints` (`Player::UpdateHonorFields`
+    zeroes the kills and yesterday's honor only), and later saves write it with a current `logout_time`. A row of
+    today's honor with no kills and nothing yesterday is that shape and is not seeded. Stale honor mixed with new
+    kills cannot be told apart from the database, so it is seeded as it stands: a one-time overcount in the first
+    week. Online, the sampling never counts it (a login only takes the baseline).
 - **Ranking.** At startup and once whenever the day key moves on (the clock passed `ResetHour`): the pending cells
   are sampled and flushed first (waiting for a flush already writing), then one async read sums each character's
   window

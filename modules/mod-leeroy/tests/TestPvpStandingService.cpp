@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <thread>
 using namespace Leeroy::PvpStanding;
 namespace
@@ -391,4 +392,24 @@ LEEROY_TEST(PvpStandingHonor_DeltaFollowsTheCoreFieldAndItsUtcRollover)
     CHECK_EQ(UtcDay(86399), std::int64_t(0));
     CHECK_EQ(UtcDay(86400), std::int64_t(1));
     CHECK_EQ(UtcDay(-1), std::int64_t(-1));
+}
+
+LEEROY_TEST(PvpStandingSeed_DropsTheStaleTodayHonorTheCoreKeepsAfterDaysAway)
+{
+    constexpr std::int64_t Day = 86400;
+    std::int64_t const now = 20500 * Day + 15 * 3600;
+    std::uint32_t const today = 900;
+    std::vector<CharacterHonor> characters = {
+        {1, 700, 0, 0, 0, now - 60},             // the else branch's shape, saved today: dropped
+        {2, 700, 0, 0, 0, 20500 * Day - 60},     // the same shape saved yesterday: dropped
+        {3, 700, 0, 3, 0, now - 60},             // kills today: kept
+        {4, 700, 50, 0, 0, now - 60},            // honor yesterday: kept
+        {5, 700, 0, 0, 2, now - 60},             // kills yesterday: kept
+    };
+    auto const rows = SeedRows(characters, now, today);
+    std::set<std::uint32_t> guids;
+    for (LedgerRow const& row : rows)
+        guids.insert(row.guid);
+    CHECK(guids == (std::set<std::uint32_t>{3, 4, 5}));
+    CHECK_EQ(rows.size(), std::size_t(5)); // 3 today; 4 today and yesterday; 5 today and yesterday
 }

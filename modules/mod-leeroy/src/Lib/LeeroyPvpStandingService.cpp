@@ -137,6 +137,11 @@ std::vector<LedgerRow> SeedRows(std::vector<CharacterHonor> const& characters, s
     {
         if (!c.guid || !seen.insert(c.guid).second)
             continue;
+        // Back after two or more UTC days, Player::UpdateHonorFields zeroes the kills and yesterday's honor but keeps
+        // the old day's today honor, which later saves write with a current logout_time: today's honor with nothing
+        // else is that stale value (or pure battleground or quest honor, which goes with it).
+        if (c.todayHonor && !c.todayKills && !c.yesterdayKills && !c.yesterdayHonor)
+            continue;
         std::int64_t const savedDay = UtcDay(c.logoutTime);
         std::uint32_t honor = 0, kills = 0, yesterdayHonor = 0, yesterdayKills = 0;
         if (savedDay >= nowDay)

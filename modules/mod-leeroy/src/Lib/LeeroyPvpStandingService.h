@@ -127,7 +127,8 @@ struct CharacterHonor
 
 // The core's own rule (Player::UpdateHonorFields, on UTC days): saved in the current UTC day, the columns are
 // today's and yesterday's; saved the day before, the today columns are yesterday's; earlier, nothing counts.
-// Today's values go on today's day key, yesterday's on the key before; zero rows are skipped.
+// Today's values go on today's day key, yesterday's on the key before; zero rows are skipped, and so is today's honor
+// with no kills and nothing yesterday (the stale value the core keeps after two or more UTC days away).
 std::vector<LedgerRow> SeedRows(std::vector<CharacterHonor> const& characters, std::int64_t now, std::uint32_t today);
 
 // A character's window as read back for a recompute.

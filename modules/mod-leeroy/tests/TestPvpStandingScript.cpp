@@ -272,10 +272,12 @@ struct Player : Object
         if (lastHonorUpdate < today)
         {
             if (lastHonorUpdate >= today - 86400)
+            {
                 yesterdayHonor = todayHonor;
+                todayHonor = 0;
+            }
             else
-                yesterdayHonor = 0;
-            todayHonor = 0;
+                yesterdayHonor = 0; // the core keeps the old today value here (PlayerUpdates.cpp:1226-1231)
         }
         lastHonorUpdate = gameNow;
     }
@@ -1094,4 +1096,52 @@ LEEROY_TEST(PvpStandingScript_LoginsNeverCountHonorTwice)
     CHECK(Service::samples.count(1) == 1);
     rig.Logout(owner);
     CHECK(Service::samples.count(1) == 0);
+}
+
+LEEROY_TEST(PvpStandingScript_StaleTodayHonorAfterDaysAwayIsOnlyTheBaseline)
+{
+    Rig rig;
+    rig.Ready({});
+    uint32 const today = Rig::Today();
+    std::vector<std::shared_ptr<WriteJob>> flushes;
+    auto tick = [&]()
+    {
+        rig.Tick(60000);
+        while (!CharacterDatabase.writes.empty())
+        {
+            flushes.push_back(rig.Write());
+            rig.Commit(flushes.back());
+            rig.Tick();
+        }
+        while (!CharacterDatabase.reads.empty()) // a ranking the day change started
+            rig.AnswerStanding({});
+        while (!CharacterDatabase.writes.empty())
+        {
+            rig.Commit(rig.Write());
+            rig.Tick();
+        }
+    };
+
+    // Last saved three UTC days ago with 500 honor that day: Player::LoadFromDB's update takes the else branch.
+    Player& back = rig.Add(1, TEAM_HORDE);
+    back.todayHonor = 500;
+    back.lastHonorUpdate = gameNow - 3 * 86400;
+    back.UpdateHonorFields();
+    CHECK_EQ(back.todayHonor, 500u); // stale, as the core leaves it
+    CHECK_EQ(back.yesterdayHonor, 0u);
+    rig.Login(back);
+    back.Earn(20);
+    tick();
+    CHECK(CellsOf(AllWrites(flushes), 1).at(today).honor == 20.0);
+
+    // Its next UTC day: the core moves the stale value with the new 20 into yesterday's field.
+    gameNow += 86400;
+    back.Earn(7);
+    CHECK_EQ(back.yesterdayHonor, 520u);
+    tick();
+    double total = 0;
+    for (auto const& [day, cell] : CellsOf(AllWrites(flushes), 1))
+        total += cell.honor;
+    CHECK(total == 27.0);
+    CHECK(CellsOf(AllWrites(flushes), 1).at(Rig::Today()).honor == 7.0);
 }
