@@ -34,6 +34,10 @@ struct LeeroyConfig
     bool castGuard = true;
     bool queueFence = true;
     bool castArenaTeamsLeave = true;
+    bool pvpStandingEnable = true;
+    uint32 pvpStandingMinKills = 15;
+    uint32 pvpStandingWindowDays = 7;
+    uint32 pvpStandingResetHour = 6;
     std::string realmPlacesFile = "leeroy_places.csv";
     std::string realmItemsFile = "leeroy_items.csv";
 };

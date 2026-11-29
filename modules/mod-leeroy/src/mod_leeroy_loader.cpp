@@ -8,6 +8,7 @@ void AddSC_leeroy_training();
 void AddSC_leeroy_realm();
 void AddSC_leeroy_queue_fence();
 void AddSC_leeroy_raid_completion();
+void AddSC_leeroy_pvp_standing();
 
 void Addmod_leeroyScripts()
 {
@@ -19,4 +20,5 @@ void Addmod_leeroyScripts()
     AddSC_leeroy_realm();
     AddSC_leeroy_queue_fence();
     AddSC_leeroy_raid_completion();
+    AddSC_leeroy_pvp_standing();
 }

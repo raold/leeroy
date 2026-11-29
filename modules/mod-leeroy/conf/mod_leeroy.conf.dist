@@ -155,6 +155,19 @@ Leeroy.ExcludeFromOllamaChat = 1
 # Applies on .reload config; 0 disables both refusal and safe queue withdrawal.
 Leeroy.QueueFence.Enable = 1
 
+# Vanilla PvP ranks by standing, for players and bots alike: honor from honorable kills is recorded per character
+# and day, and once a day when the clock passes ResetHour (local server time) and at start each faction is ranked on
+# the last WindowDays days with vanilla's brackets (rank 14 the top 0.3%, 13 the top 0.8%, ... 1 everyone else
+# ranked); fewer than MinKills honorable kills in those days means no rank. A character shows only its current
+# rank's title, and the "HK: <rank>" after a kill names the victim's current rank; rank gear stays usable up to the
+# highest rank ever reached. 0 stops recording, ranking and applying, and leaves the HK line to the core.
+# Enable applies on .reload config when it was on at start (turning it on otherwise needs a restart);
+# MinKills (1-1000), WindowDays (1-60) and ResetHour (0-23) apply on .reload config from the next ranking.
+Leeroy.PvpStanding.Enable = 1
+Leeroy.PvpStanding.MinKills = 15
+Leeroy.PvpStanding.WindowDays = 7
+Leeroy.PvpStanding.ResetHour = 6
+
 # Take pinned cast members out of rated arena teams the owner does not captain, so a
 # bot team captain cannot pull them out of a group (logged with guid and team id).
 # Applies on .reload config.
