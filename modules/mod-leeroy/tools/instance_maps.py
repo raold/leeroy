@@ -31,6 +31,7 @@ SEED_XY = 5.0       # a spawn stands on a polygon at most this far away horizont
 SEED_BELOW = 3.0    # at most this far below its floor
 SEED_ABOVE = 10.0   # or this far above it (creatures hover, teleport targets sit high)
 LINK_CLIMB = 3.0    # yards of height two polygons' shared tile-border edges may differ by
+PICK_Z_SLACK = 5.0  # the addon's Core.Z_SLACK: yards his z may miss a region's z range by and still be in it
 DETOUR_VERSION = 7
 HEADER_SIZE = 100   # dtMeshHeader
 EXT_LINK = 0x8000   # dtPoly.neis flag: the edge is on the tile border; low byte = side (0, 2, 4, 6)
@@ -343,6 +344,33 @@ def region_extent(polys):
             "minZ": round(min(zs), 1), "maxZ": round(max(zs), 1), "span": span}
 
 
+def distinct_regions(regions):
+    """Regions the addon can tell apart. It picks, among the extents holding him whose z range fits (PICK_Z_SLACK),
+    the smallest; so a smaller region whose square holds another's floor at a fitting height would show its picture
+    there. Two such regions are drawn as one."""
+    while True:
+        exts = [region_extent(rp) for rp in regions]
+        clash = None
+        for i, rp in enumerate(regions):
+            side = exts[i]["maxX"] - exts[i]["minX"]
+            for j, e in enumerate(exts):
+                other = e["maxX"] - e["minX"]
+                if j == i or other > side or (other == side and j > i):
+                    continue
+                if any(e["minX"] <= x <= e["maxX"] and e["minY"] <= y <= e["maxY"]
+                       and e["minZ"] - PICK_Z_SLACK <= z <= e["maxZ"] + PICK_Z_SLACK
+                       for x, y, z in map(_centre, rp)):
+                    clash = (i, j)
+                    break
+            if clash:
+                break
+        if not clash:
+            return regions
+        joined = regions[clash[0]] + regions[clash[1]]
+        regions = [rp for k, rp in enumerate(regions) if k not in clash] + [joined]
+        regions.sort(key=lambda g: -sum(poly_area(p) for p in g))
+
+
 def pick_size(span, requested):
     return max(requested, 1024) if span > BIG_SPAN else requested
 
@@ -598,7 +626,7 @@ def main(argv=None, print_fn=print, runner=None):
         else:
             kept = used_floor(polys, links, seeds.get(mid, []))
             floor = "floor walkable from %d spawns and entrances" % len(seeds.get(mid, []))
-        regions = split_regions(kept)
+        regions = distinct_regions(split_regions(kept))
         entry = {"name": names[mid], "regions": [], "bosses": []}
         for i, rp in enumerate(regions, 1):
             ext = region_extent(rp)

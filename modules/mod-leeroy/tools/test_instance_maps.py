@@ -181,6 +181,23 @@ class RegionTests(unittest.TestCase):
         self.assertEqual((im.REACH, im.SEED_XY, im.SEED_BELOW, im.SEED_ABOVE, im.LINK_CLIMB),
                          (150.0, 5.0, 3.0, 10.0, 3.0))
 
+    def test_pick_slack_is_the_addons(self):
+        core = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addon", "InstanceMapM", "Core.lua")
+        self.assertIn("Core.Z_SLACK = %g " % im.PICK_Z_SLACK, get(core, "r"))
+
+    def test_regions_the_addon_cannot_tell_apart_are_one(self):
+        # A long hall and, 80 yd off, a long thin wing: separate floors, but the wing's square reaches over the hall
+        # and is the smaller, so the addon would show the wing's picture on that part of the hall.
+        hall = strip(0, 0, 20, step_x=1)                   # x 0..400, y 0..20
+        wing = strip(150, 100, 10, step_x=1, base=20)      # x 150..350, y 100..120
+        polys = hall[0] + wing[0]
+        self.assertEqual(len(im.split_regions(polys)), 2)
+        self.assertEqual([len(r) for r in im.distinct_regions(im.split_regions(polys))], [30])
+        # the same wing 100 yd higher: its z range does not fit the hall, so the addon tells them apart
+        high = strip(150, 100, 10, z=100.0, step_x=1, base=20)
+        regions = im.distinct_regions(im.split_regions(hall[0] + high[0]))
+        self.assertEqual([len(r) for r in regions], [20, 10])
+
 
 class FloorTests(unittest.TestCase):
     def test_plane_above_and_far_terrain_dropped_corridor_between_spawns_kept(self):
