@@ -122,6 +122,13 @@ to its upstream by the `patches` and `build` workflows) teach dungeon-clear both
 Neither raid is in the default rotation: add `toc10`, `ulduar10` (or the 25-man keys) to `[guild] offline_rotation` once
 a run has been watched live.
 
+**Mimiron's completion credit (`LeeroyRaidCompletion.cpp`).** Both Mimiron rows of DungeonEncounter.dbc (754/768)
+credit the Leviathan Mk II (33432), which despawns alive: the core's script sets Mimiron DONE and awards his
+achievement, but the kill never reaches `UpdateEncounterState`, so the save's `completedEncounters` lacked bit 10
+while every other Ulduar boss had its bit (the owner's 2026-11-29 save read 15359, not 16383). A map-update hook on
+Ulduar (603) sets the missing bit, persisted, once boss slot 10 reads DONE, also repairing a save loaded that way;
+it replays no kill, loot or achievement and logs `raid_completion_reconciled map= instance= boss= mask=`.
+
 # Offline raids dungeon-clear cannot run, and named stalls
 
 Dungeon-clear drives the offline raid's tank, so a raid it cannot route is a raid the guild

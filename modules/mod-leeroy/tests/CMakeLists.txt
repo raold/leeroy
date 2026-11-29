@@ -12,6 +12,14 @@ file(GLOB LEEROY_LIB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../s
 
 add_executable(leeroy_tests ${LEEROY_TEST_SOURCES} ${LEEROY_LIB_SOURCES})
 
+# Compile the actual Mimiron reconciliation against a strict persistence fake.
+set(completion_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyRaidCompletion.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${completion_source}")
+file(READ "${completion_source}" completion_text)
+string(FIND "${completion_text}" "namespace Leeroy::RaidCompletion" completion_begin)
+string(SUBSTRING "${completion_text}" ${completion_begin} -1 completion_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/RaidCompletion.inc" "${completion_body}")
+
 # Exercise the actual damage hook with strict unit/ownership boundaries.
 set(hazard_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/HazardJob.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hazard_source}")

@@ -7,6 +7,7 @@ void AddSC_leeroy_guild_life();
 void AddSC_leeroy_training();
 void AddSC_leeroy_realm();
 void AddSC_leeroy_queue_fence();
+void AddSC_leeroy_raid_completion();
 
 void Addmod_leeroyScripts()
 {
@@ -17,4 +18,5 @@ void Addmod_leeroyScripts()
     AddSC_leeroy_training();
     AddSC_leeroy_realm();
     AddSC_leeroy_queue_fence();
+    AddSC_leeroy_raid_completion();
 }
