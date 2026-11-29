@@ -28,6 +28,7 @@ import logging
 from pathlib import Path
 
 from leeroy_mind.discord import store as dstore
+from leeroy_mind.storage.reads import read
 
 log = logging.getLogger(__name__)
 
@@ -272,17 +273,21 @@ class ServerBots:
         try:
             c = self._context(now)
             if not self._quiet():
-                self._post(c)
+                posts = await read(app.store, lambda store: due_posts(store.conn, c))
+                if not (self._closed or app.stopping or not self.config.enabled or self._quiet()):
+                    self._post(c, posts)
         finally:
             if not app.store.in_unit:
                 app.store.conn.commit()  # end a read outside a unit, so it never pins a snapshot
 
-    def _post(self, c: _Context) -> None:
+    def _post(self, c: _Context, posts: list[Post]) -> None:
         app = self.app
         posted = 0
-        for post in due_posts(app.store.conn, c):
+        for post in posts:
             if posted >= PER_TICK or self._closed:
                 break
+            if not post.due <= app.clock.now() < post.until:
+                continue
             if _screened_out(post.text, c.ident):
                 if settle_refused(app.store, post, "real_name"):
                     log.info("culture_bot_refused bot=%s code=real_name", post.bot)

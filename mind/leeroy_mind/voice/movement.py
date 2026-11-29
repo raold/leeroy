@@ -281,8 +281,9 @@ class Movement:
         self._next_tick = now + TICK_S
         if phase in _BUSY:
             return
+        officer_guids = ext._officers()
         if now >= self._next_huddle:
-            officers = [g for g in self._members() if g in ext._officers() and g != app.raid.lead()]
+            officers = [g for g in self._members() if g in officer_guids and g != app.raid.lead()]
             if len(officers) >= 2:
                 chosen = self.rng.sample(officers, self.rng.randint(2, min(4, len(officers))))
                 duration = self.rng.uniform(*HUDDLE_S)
@@ -290,8 +291,8 @@ class Movement:
                     self._visit(guid, "officers", duration, "officers", now)
                 self._next_huddle = now + HUDDLE_EVERY_S
         night = night_of(app.clock.local())
-        officers = [g for g in self._members() if g in ext._officers()]
-        victims = [g for g in self._members() if g not in ext._officers() and ext.rooms.where[g] in {HOME, "raid"}]
+        officers = [g for g in self._members() if g in officer_guids]
+        victims = [g for g in self._members() if g not in officer_guids and ext.rooms.where[g] in {HOME, "raid"}]
         if night != self._penalty_night and officers and victims:
             self._penalty_night = night
             if self.rng.random() < PENALTY_P:
