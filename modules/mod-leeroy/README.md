@@ -466,7 +466,7 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
     Molten Core and the other classic instances map levels without a player position, so with the
     feed running the floor plan takes over there. The WotLK instances have no entry in
     `MapData.lua` and keep the normal world map.
-  - **The frame** (about 700 px square, draggable; position, scale and zoom kept in
+  - **The frame** (540 x 560 at scale 1, draggable; position, scale and zoom kept in
     `InstanceMapMDB`; `/imm scale <0.5-2>`): the instance's name; the picture of the region (wing)
     he is in, the one whose extent holds him and whose z range fits (the smallest such extent when
     several do, else the nearest extent); his arrow, turned by `GetPlayerFacing()` every frame;

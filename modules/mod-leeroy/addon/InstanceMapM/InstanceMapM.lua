@@ -5,7 +5,7 @@
 local Core = InstanceMapMCore
 local ADDON = "InstanceMapM"
 local PREFIX = "LIM1"
-local MAP_SIZE = 672
+local MAP_SIZE = 520 -- the frame is 540 x 560 at scale 1; /imm scale resizes it
 local ARROW_TEXTURE = "Interface\\Minimap\\MinimapArrow"
 local SKULL_TEXTURE = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8"
 
