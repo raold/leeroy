@@ -1,6 +1,7 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 
 #include "LeeroyModule.h"
+#include "LeeroyInstanceMapPolicy.h"
 #include "LeeroyRealmCommands.h"
 
 #include "Config.h"
@@ -58,6 +59,9 @@ void LeeroyModule::LoadConfig(bool /*reload*/)
     cfg.castGuard = sConfigMgr->GetOption<bool>("Leeroy.CastGuard", true);
     cfg.queueFence = sConfigMgr->GetOption<bool>("Leeroy.QueueFence.Enable", true);
     cfg.castArenaTeamsLeave = sConfigMgr->GetOption<bool>("Leeroy.CastArenaTeams.Leave", true);
+    cfg.instanceMapEnable = sConfigMgr->GetOption<bool>("Leeroy.InstanceMap.Enable", true);
+    cfg.instanceMapIntervalMs = Leeroy::InstanceMap::ClampIntervalMs(
+        sConfigMgr->GetOption<uint32>("Leeroy.InstanceMap.IntervalMs", Leeroy::InstanceMap::kDefaultIntervalMs));
     // Relative whitelist paths name files beside mod_leeroy.conf, where the core loads module configs from.
     std::string const moduleConfigDir = sConfigMgr->GetConfigPath() + "modules/";
     cfg.realmPlacesFile = Leeroy::Realm::ResolveCsvPath(moduleConfigDir,
@@ -71,6 +75,8 @@ void LeeroyModule::LoadConfig(bool /*reload*/)
     _guildId = cfg.guildId;
     _humanGuid = cfg.humanGuid;
     _excludeFromOllama = cfg.excludeFromOllamaChat;
+    _instanceMapEnabled = cfg.instanceMapEnable;
+    _instanceMapIntervalMs = cfg.instanceMapIntervalMs;
 }
 
 bool LeeroyModule::IsTracked(uint32 lowGuid) const

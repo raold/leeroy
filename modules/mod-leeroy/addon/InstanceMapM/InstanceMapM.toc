@@ -1,0 +1,8 @@
+## Interface: 30300
+## Title: Instance Map on M
+## Notes: M in a dungeon or raid the game has no map for: its floor plan with your arrow, your group and the bosses (from mod-leeroy's position feed); otherwise Atlas as before.
+## OptionalDeps: Atlas
+## SavedVariables: InstanceMapMDB
+MapData.lua
+Core.lua
+InstanceMapM.lua
