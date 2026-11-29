@@ -4,8 +4,12 @@
 Writes <out>/Maps/<mapId>-<region>.tga and <out>/MapData.lua (format pinned in the instance-map plan,
 Contract B) for the InstanceMapM addon. Standard library only. Nothing is written outside --out and
 nothing derived from game data belongs in the repository.
+
+Only floor the instance uses is drawn: the navmesh polygons connected to a creature spawn or an entrance
+(areatrigger_teleport target) within REACH yards of walking. Without the database (--no-db) every polygon is.
 """
 import argparse
+import heapq
 import math
 import os
 import re
@@ -22,8 +26,14 @@ DILATE = 20.0       # yards each footprint grows so a corridor or doorway joins 
 MIN_AREA = 400.0    # square yards of floor under which a component is an unreachable scrap
 MARGIN = 0.08       # share of the image kept empty on each side
 BIG_SPAN = 600.0    # yards; a wider region gets a 1024 image
+REACH = 150.0       # yards of walking from the nearest spawn or entrance that a kept polygon may be
+SEED_XY = 5.0       # a spawn stands on a polygon at most this far away horizontally,
+SEED_BELOW = 3.0    # at most this far below its floor
+SEED_ABOVE = 10.0   # or this far above it (creatures hover, teleport targets sit high)
+LINK_CLIMB = 3.0    # yards of height two polygons' shared tile-border edges may differ by
 DETOUR_VERSION = 7
 HEADER_SIZE = 100   # dtMeshHeader
+EXT_LINK = 0x8000   # dtPoly.neis flag: the edge is on the tile border; low byte = side (0, 2, 4, 6)
 ADDON_FILES = ("InstanceMapM.toc", "Core.lua", "InstanceMapM.lua")
 
 
@@ -60,8 +70,9 @@ def select_maps(map_dbc, wma_dbc):
 
 # ---------------------------------------------------------------- navmesh
 
-def parse_tile(data):
-    """Polygons of one .mmtile as lists of (x, y, z) in WoW coordinates; off-mesh polys skipped."""
+def read_tile(data):
+    """One .mmtile: (polys as lists of (x, y, z) in WoW coordinates, off-mesh polys skipped; per poly the
+    indices of its neighbours in this tile; its tile-border edges as (poly index, side, vertex a, vertex b))."""
     base = data.find(b"VAND")
     if base < 0:
         raise TileError("no-magic")
@@ -76,7 +87,7 @@ def parse_tile(data):
     if poly_count < 0 or vert_count < 0 or len(data) < polys_at + poly_count * 32:
         raise TileError("short")
     verts = struct.unpack_from("<%df" % (vert_count * 3), data, verts_at)
-    out = []
+    polys, neis, index = [], [], {}
     for i in range(poly_count):
         rec = struct.unpack_from("<I6H6HHBB", data, polys_at + i * 32)
         idx, nvert, area_type = rec[1:7], rec[14], rec[15]
@@ -84,27 +95,140 @@ def parse_tile(data):
             continue
         if any(v >= vert_count for v in idx[:nvert]):
             raise TileError("vertex-index")
+        index[i] = len(polys)
         # Detour order is (wow Y, wow Z, wow X)
-        out.append([(verts[v * 3 + 2], verts[v * 3], verts[v * 3 + 1]) for v in idx[:nvert]])
-    return out
+        polys.append([(verts[v * 3 + 2], verts[v * 3], verts[v * 3 + 1]) for v in idx[:nvert]])
+        neis.append(rec[7:7 + nvert])
+    links, border = [], []
+    for k, ns in enumerate(neis):
+        mine = []
+        for j, n in enumerate(ns):
+            if n & EXT_LINK:
+                if (n & 0xFF) in (0, 2, 4, 6):
+                    border.append((k, n & 0xFF, polys[k][j], polys[k][(j + 1) % len(ns)]))
+            elif n and n - 1 in index:
+                mine.append(index[n - 1])
+        links.append(mine)
+    return polys, links, border
 
 
-def load_map_polys(mmaps_dir, map_id):
-    """(polys, codes of skipped tiles) for every tile of one map."""
+def parse_tile(data):
+    """Polygons of one .mmtile as lists of (x, y, z) in WoW coordinates; off-mesh polys skipped."""
+    return read_tile(data)[0]
+
+
+def join_borders(border, links):
+    """Link polygons of neighbouring tiles whose border edges lie on the same line, overlap along it and meet
+    within LINK_CLIMB in height. Sides 0/4 are the tile's max/min wow Y, 2/6 its max/min wow X."""
+    lines = {}
+    for k, side, a, b in border:
+        on_y = side in (0, 4)
+        at = (a[1] + b[1]) / 2.0 if on_y else (a[0] + b[0]) / 2.0
+        s0, s1 = (a[0], b[0]) if on_y else (a[1], b[1])
+        h0, h1 = a[2], b[2]
+        if s0 > s1:
+            s0, s1, h0, h1 = s1, s0, h1, h0
+        lines.setdefault((on_y, round(at, 1)), ([], []))[side in (4, 6)].append((s0, s1, h0, h1, k))
+
+    def height(e, s):
+        return e[2] if e[1] == e[0] else e[2] + (s - e[0]) * (e[3] - e[2]) / (e[1] - e[0])
+    for at_max, at_min in lines.values():
+        at_min.sort()
+        for e in at_max:
+            for f in at_min:
+                if f[0] >= e[1]:
+                    break
+                lo, hi = max(e[0], f[0]), min(e[1], f[1])
+                mid = (lo + hi) / 2.0
+                if hi - lo > 0.05 and abs(height(e, mid) - height(f, mid)) <= LINK_CLIMB:
+                    links[e[4]].append(f[4])
+                    links[f[4]].append(e[4])
+
+
+def load_map_mesh(mmaps_dir, map_id):
+    """(polys, links: per poly its neighbours' indices across the whole map, codes of skipped tiles)."""
     pat = re.compile(r"^(\d{3})(\d{2})(\d{2})\.mmtile$")
-    polys, skipped = [], []
+    polys, links, border, skipped = [], [], [], []
     for name in sorted(os.listdir(mmaps_dir)):
         m = pat.match(name)
         if not m or int(m.group(1)) != map_id:
             continue
         try:
             with open(os.path.join(mmaps_dir, name), "rb") as f:
-                polys.extend(parse_tile(f.read()))
+                tp, tl, tb = read_tile(f.read())
         except TileError as e:
             skipped.append(e.code)
+            continue
         except (OSError, struct.error):
             skipped.append("read")
-    return polys, skipped
+            continue
+        off = len(polys)
+        polys.extend(tp)
+        links.extend([[off + n for n in ns] for ns in tl])
+        border.extend((off + k, side, a, b) for k, side, a, b in tb)
+    join_borders(border, links)
+    return polys, links, skipped
+
+
+def _centre(poly):
+    n = len(poly)
+    return sum(p[0] for p in poly) / n, sum(p[1] for p in poly) / n, sum(p[2] for p in poly) / n
+
+
+def _edge_dist(px, py, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    ll = dx * dx + dy * dy
+    t = 0.0 if ll == 0 else max(0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / ll))
+    return math.hypot(px - a[0] - t * dx, py - a[1] - t * dy)
+
+
+def seed_polys(polys, seeds):
+    """Indices of the polygons the seeds (x, y, z) stand on: within SEED_XY horizontally and SEED_BELOW/SEED_ABOVE
+    of the polygon's height range; the closest one per seed. Seeds over no floor land nowhere."""
+    cell = 32.0
+    grid = {}
+    for i, poly in enumerate(polys):
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        for gx in range(math.floor((min(xs) - SEED_XY) / cell), math.floor((max(xs) + SEED_XY) / cell) + 1):
+            for gy in range(math.floor((min(ys) - SEED_XY) / cell), math.floor((max(ys) + SEED_XY) / cell) + 1):
+                grid.setdefault((gx, gy), []).append(i)
+    out = set()
+    for x, y, z in seeds:
+        best, best_score = None, None
+        for i in grid.get((math.floor(x / cell), math.floor(y / cell)), ()):
+            poly = polys[i]
+            zs = [p[2] for p in poly]
+            if not min(zs) - SEED_BELOW <= z <= max(zs) + SEED_ABOVE:
+                continue
+            d = 0.0 if _inside(poly, x, y) else min(
+                _edge_dist(x, y, poly[j], poly[(j + 1) % len(poly)]) for j in range(len(poly)))
+            if d > SEED_XY:
+                continue
+            score = (d, abs(z - sum(zs) / len(zs)))
+            if best_score is None or score < best_score:
+                best, best_score = i, score
+        if best is not None:
+            out.add(best)
+    return out
+
+
+def used_floor(polys, links, seeds):
+    """The polygons walkable from a seed polygon (spawns, entrances) within REACH yards, in their original order.
+    Surface terrain, filler planes and roofs not joined to the floor the instance uses are left out."""
+    centres = [_centre(p) for p in polys]
+    dist = {i: 0.0 for i in seed_polys(polys, seeds)}
+    heap = [(0.0, i) for i in dist]
+    while heap:
+        d, i = heapq.heappop(heap)
+        if d > dist[i]:
+            continue
+        for j in links[i]:
+            nd = d + math.dist(centres[i], centres[j])
+            if nd <= REACH and nd < dist.get(j, math.inf):
+                dist[j] = nd
+                heapq.heappush(heap, (nd, j))
+    return [polys[i] for i in sorted(dist)]
 
 
 # ---------------------------------------------------------------- regions
@@ -346,6 +470,21 @@ def fetch_bosses(map_ids, runner):
     return out
 
 
+def fetch_seeds(map_ids, runner):
+    """{mapId: [(x, y, z)]}: every creature spawn on the maps plus the entrances (areatrigger_teleport targets)."""
+    ids = ",".join(str(int(i)) for i in sorted(map_ids))
+    sql = ("SELECT map, position_x, position_y, position_z FROM creature WHERE map IN (" + ids + ") "
+           "UNION ALL SELECT target_map, target_position_x, target_position_y, target_position_z "
+           "FROM areatrigger_teleport WHERE target_map IN (" + ids + ")")
+    out = {}
+    for line in runner(sql).splitlines():
+        f = line.split("\t")
+        if len(f) < 4:
+            continue
+        out.setdefault(int(f[0]), []).append((float(f[1]), float(f[2]), float(f[3])))
+    return out
+
+
 def assign_region(boss, regions, floors=None):
     """1-based region for a boss. With floors (per region, polygon centres as (x, y)) the region whose floor
     is nearest wins, since wing extents overlap; otherwise the nearest extent."""
@@ -413,9 +552,10 @@ def main(argv=None, print_fn=print, runner=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", default=DEFAULT_ROOT + "/Data", help="server Data directory")
     ap.add_argument("--out", required=True, help="output directory (the addon folder)")
-    ap.add_argument("--maps", help="comma-separated map ids (default: every map without a client map)")
+    ap.add_argument("--maps", help="comma-separated map ids (default: every map without a client map); "
+                                   "MapData.lua then lists only these")
     ap.add_argument("--size", type=int, default=512)
-    ap.add_argument("--no-db", action="store_true", help="skip boss labels")
+    ap.add_argument("--no-db", action="store_true", help="no database: no boss labels, and all floor drawn")
     ap.add_argument("--conf", default=DEFAULT_ROOT + "/configs/worldserver.conf")
     ap.add_argument("--install", help="addon source directory whose files are copied into --out")
     args = ap.parse_args(argv)
@@ -439,16 +579,27 @@ def main(argv=None, print_fn=print, runner=None):
             if os.path.isfile(src):
                 shutil.copyfile(src, os.path.join(out, n))
 
+    seeds, bosses, note = None, {}, None
+    if not args.no_db and names:
+        try:
+            run = runner or mysql_runner(args.conf)
+            seeds = fetch_seeds(list(names), run)
+            bosses = fetch_bosses(list(names), run)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+            seeds, bosses = None, {}
+            note = "database: query failed (%s); all floor drawn, labels left out" % type(e).__name__
+
     mmaps = os.path.join(args.data, "mmaps")
     maps = {}
-    stats = {}
-    floors = {}
     for mid in sorted(names):
-        polys, skipped = load_map_polys(mmaps, mid)
-        regions = split_regions(polys)
+        polys, links, skipped = load_map_mesh(mmaps, mid)
+        if seeds is None:
+            kept, floor = polys, "all floor: --no-db" if args.no_db else "all floor: query failed"
+        else:
+            kept = used_floor(polys, links, seeds.get(mid, []))
+            floor = "floor walkable from %d spawns and entrances" % len(seeds.get(mid, []))
+        regions = split_regions(kept)
         entry = {"name": names[mid], "regions": [], "bosses": []}
-        floors[mid] = [[(sum(p[0] for p in q) / len(q), sum(p[1] for p in q) / len(q)) for q in rp]
-                       for rp in regions]
         for i, rp in enumerate(regions, 1):
             ext = region_extent(rp)
             size = pick_size(ext.pop("span"), args.size)
@@ -456,23 +607,15 @@ def main(argv=None, print_fn=print, runner=None):
                       render_region(rp, ext, size))
             entry["regions"].append(ext)
         if entry["regions"]:
+            floors = [[_centre(q)[:2] for q in rp] for rp in regions]
+            for b in bosses.get(mid, []):
+                entry["bosses"].append({"name": b["name"], "x": b["x"], "y": b["y"],
+                                        "region": assign_region(b, entry["regions"], floors)})
             maps[mid] = entry
-        stats[mid] = (len(regions), len(polys), ",".join(skipped) or "0")
-
-    note = None
-    if not args.no_db and maps:
-        try:
-            run = runner or mysql_runner(args.conf)
-            for mid, bosses in fetch_bosses(list(maps), run).items():
-                for b in bosses:
-                    maps[mid]["bosses"].append({"name": b["name"], "x": b["x"], "y": b["y"],
-                                                "region": assign_region(b, maps[mid]["regions"], floors[mid])})
-        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
-            note = "bosses: query failed (%s); labels left out" % type(e).__name__
-    for mid in sorted(names):
-        nb = len(maps[mid]["bosses"]) if mid in maps else 0
-        print_fn("map %d %s: regions %d, polys %d, bosses %d, skipped tiles %s" % (
-            mid, names[mid], stats[mid][0], stats[mid][1], nb, stats[mid][2]))
+        sides = ", ".join("%.0f" % (e["maxX"] - e["minX"]) for e in entry["regions"])
+        print_fn("map %d %s: regions %d%s, polys %d of %d (%s), bosses %d, skipped tiles %s" % (
+            mid, names[mid], len(regions), " (%s yd)" % sides if sides else "", len(kept), len(polys), floor,
+            len(entry["bosses"]), ",".join(skipped) or "0"))
     if note:
         print_fn(note)
     with open(os.path.join(out, "MapData.lua"), "w", encoding="utf-8", newline="\n") as f:
