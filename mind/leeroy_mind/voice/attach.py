@@ -24,6 +24,8 @@ from leeroy_mind.clock import night_of
 from leeroy_mind.config import ConfigError
 from leeroy_mind.lifecycle import release_voice_hold, voice_hold
 from leeroy_mind.logs import log as event
+from leeroy_mind.personas.io import PersonaCache
+from leeroy_mind.storage.reads import read
 from leeroy_mind.voice import wire
 from leeroy_mind.voice.brief import SpecWatch, load_specs
 from leeroy_mind.voice.client import VoiceClient, VoiceDown
@@ -64,6 +66,7 @@ class VoiceExtension:
         self.cfg = cfg
         self.run_id = f"{int(app.clock.now()):x}"
         self.specs: dict[int, dict] = {}  # read at each session start (snapshot)
+        self._tick_people: dict | None = None
         self.rooms = RoomState(officers=self._officers, human=lambda: app.human_guid)
         self.on_comms: set[int] = set()  # tonight's roll, for the session in progress
         self.store: VoiceStore | None = VoiceStore(app.store) if cfg.enabled else None
@@ -259,7 +262,23 @@ class VoiceExtension:
               reason=type(exc).__name__)
 
     def _officers(self) -> set[int]:
-        return {g for g, p in self.app.personas.all().items() if p.play.guild_role == "officer"}
+        people = self._tick_people if self._tick_people is not None else self.app.personas.all()
+        return {g for g, p in people.items() if p.play.guild_role == "officer"}
+
+    async def _tick_once(self) -> None:
+        # One read for the entire tick, not a full persona walk for each member
+        # of each room-policy comprehension. The snapshot never survives an
+        # await or a tick, so explicit room operations still see current roles.
+        people = await read(self.app.store, lambda store: PersonaCache(store).all())
+        self._tick_people = people
+        try:
+            for tick in list(self.tickers):
+                try:
+                    tick()
+                except Exception as exc:
+                    self._failed("tick", exc)
+        finally:
+            self._tick_people = None
 
     # -- his session: the rooms and who is on comms --------------------------------------
 
@@ -609,11 +628,10 @@ class VoiceExtension:
     async def _tick_loop(self) -> None:
         while True:
             await self.app.clock.sleep(TICK_S)
-            for tick in list(self.tickers):
-                try:
-                    tick()
-                except Exception:
-                    log.exception("voice_tick_failed")
+            try:
+                await self._tick_once()
+            except Exception as exc:
+                self._failed("tick_read", exc)
             # Model calls must not stall raid updates or service acknowledgements.
             for name in ("elsewhere", "hotmic", "invites"):
                 policy = self.movement if name == "invites" else getattr(self, name)

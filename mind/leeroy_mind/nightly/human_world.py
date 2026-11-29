@@ -299,11 +299,12 @@ def _input_plan(ctx):
     return {"window": list(ctx.window), "facts": facts, "reactions": observed}
 
 
-def _inputs(ctx):
+def _inputs(ctx, plan=None):
     key = _PREFIX + "inputs:" + ctx.night
-    plan = _input_plan(ctx)
     if ctx.store.get_meta(key) is not None:
-        return plan
+        return _input_plan(ctx)  # a concurrent attempt's durable plan wins
+    if plan is None:
+        plan = _input_plan(ctx)
     if not ctx.commit(STAGE, "inputs", lambda store: store.set_meta(key, json.dumps(plan))):
         return None
     return plan
@@ -603,7 +604,8 @@ async def _profile(ctx, records):
 
 
 async def stage_human_world(ctx):
-    plan = _inputs(ctx)
+    from leeroy_mind.nightly.reads import read_context
+    plan = _inputs(ctx, await read_context(ctx, _input_plan))
     if plan is None:
         return
     if not ctx.done(STAGE, "follow_done"):

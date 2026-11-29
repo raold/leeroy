@@ -220,6 +220,10 @@ class Movement:
                       and ext.rooms.where[g] not in (*PRIVATE, "afk")
                       and g not in self.visits and g not in self.invites)
 
+    def _persona(self, guid):
+        people = getattr(self.ext, "_tick_people", None)
+        return people.get(guid) if people is not None else self.ext.app.personas.get(guid)
+
     def _visit(self, guid, room, duration, kind, now, by=0):
         previous = self.ext.rooms.where[guid]
         if self.move(guid, room, by):
@@ -273,7 +277,7 @@ class Movement:
             return
         if ended_debrief and phase not in _BUSY:
             for guid in self._members():
-                p = app.personas.get(guid)
+                p = self._persona(guid)
                 if app.world.in_group(guid) and p and p.play.raid_role == "healer":
                     self._visit(guid, "healers", self.rng.uniform(*HEALER_HUDDLE_S), "healers", now)
         if now < self._next_tick:
@@ -281,8 +285,9 @@ class Movement:
         self._next_tick = now + TICK_S
         if phase in _BUSY:
             return
+        officer_guids = ext._officers()
         if now >= self._next_huddle:
-            officers = [g for g in self._members() if g in ext._officers() and g != app.raid.lead()]
+            officers = [g for g in self._members() if g in officer_guids and g != app.raid.lead()]
             if len(officers) >= 2:
                 chosen = self.rng.sample(officers, self.rng.randint(2, min(4, len(officers))))
                 duration = self.rng.uniform(*HUDDLE_S)
@@ -290,8 +295,8 @@ class Movement:
                     self._visit(guid, "officers", duration, "officers", now)
                 self._next_huddle = now + HUDDLE_EVERY_S
         night = night_of(app.clock.local())
-        officers = [g for g in self._members() if g in ext._officers()]
-        victims = [g for g in self._members() if g not in ext._officers() and ext.rooms.where[g] in {HOME, "raid"}]
+        officers = [g for g in self._members() if g in officer_guids]
+        victims = [g for g in self._members() if g not in officer_guids and ext.rooms.where[g] in {HOME, "raid"}]
         if night != self._penalty_night and officers and victims:
             self._penalty_night = night
             if self.rng.random() < PENALTY_P:
@@ -305,7 +310,7 @@ class Movement:
         for guid in self._members():
             if app.world.in_group(guid):
                 continue
-            p = app.personas.get(guid)
+            p = self._persona(guid)
             if p is None:
                 continue
             if late and substance_of(p, app.engine._altered_of(guid), local) in {"tobacco", "weed", "alcohol"}:
