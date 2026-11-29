@@ -52,7 +52,7 @@ std::vector<std::string> FormatGroup(std::uint32_t tick, std::vector<GroupEntry>
 // Where he is on one of his updates.
 struct Where
 {
-    std::uint64_t session = 0;   // his login (the session object); a new one starts the feed over
+    std::uint64_t session = 0;   // his connection (the session object); a new one starts the feed over
     std::uint32_t guid = 0;
     bool active = false;         // the switch on, in world, on a dungeon or raid map
     std::uint64_t map = 0;       // the Map object, with mapId and instanceId naming one map instance
@@ -74,7 +74,9 @@ struct FeedState
 
 // One of his updates. The tick to send now, or nothing: at once on the first update on a map instance (entering,
 // or moving to another), then each interval. An inactive update ends the instance and its timer, so entering again
-// sends at once; the tick keeps counting (and wraps) for the whole login, which a new session or guid restarts.
+// sends at once; the tick keeps counting (and wraps) for the whole session, which a new session or guid restarts.
+// A relog through character select keeps the session and runs no update in between, so back on the same map
+// instance the tick goes on and the first send waits for the running interval.
 std::optional<std::uint32_t> Step(FeedState& state, Where const& where, std::uint32_t elapsedMs,
     std::uint32_t intervalMs);
 }

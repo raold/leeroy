@@ -408,10 +408,13 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
 
 - **When.** While he is in the world on a map whose `Map::IsDungeon()` is true (dungeons and raids;
   never battlegrounds, arenas or the open world): at once on his first update on a map instance
-  (entering, logging in inside, moving to another instance), then every
+  (entering, moving to another instance, logging in inside on a new connection), then every
   `Leeroy.InstanceMap.IntervalMs` (default 500, clamped to 200..5000). Uneven world ticks carry
   their remainder over; a long stall sends once, never a burst. Leaving the instance stops the feed,
-  and entering again sends at once. Nobody else gets anything, and nothing is logged.
+  and entering again sends at once. A relog through character select keeps the connection (the
+  `WorldSession`) and the feed's state, so back in the same instance the tick goes on and the first
+  `P` waits for the running interval (one interval at most). Nobody else gets anything, and nothing
+  is logged.
 - **What** (the instance-map plan's Contract A). Addon whispers, `CHAT_MSG_WHISPER` + `LANG_ADDON`
   from him to himself, so his client fires `CHAT_MSG_ADDON("LIM1", body, "WHISPER", <his name>)`.
   Always `SMSG_MESSAGECHAT` with no chat tag, even though he is a GM (the GUID overload of
@@ -419,7 +422,8 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
   The text is `LIM1\t<body>`, at most 254 bytes in all; numbers have one decimal place with `.`
   whatever the locale, rounded half away from zero, and anything that rounds to zero is `0.0`.
   - `P <tick> <mapId> <x> <y> <z>`: his position. `tick` is a uint32 that goes up by one per `P`
-    (and wraps) for the whole login, also across instances; a new login starts it again at 1.
+    (and wraps) for the whole connection, also across instances and across a relog through
+    character select; a new connection starts it again at 1.
   - Right after each `P`, zero or more `G <tick> <entries>` with the same tick: `entries` are
     `;`-joined `<guidLow>,<x>,<y>,<dead>` (`dead` 0 or 1) for every other member of his group in
     the world on the very same `Map` object (the same instance), packed greedily into as many `G`
@@ -431,9 +435,26 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
   every instance the client has no map for:
   `python modules/mod-leeroy/tools/instance_maps.py --out <addon dir> [--maps 409,249] [--size 512] [--no-db] [--data <server Data dir>] [--conf <worldserver.conf>] [--install <addon source dir>]`.
   `--data` and `--conf` default to `F:/azerothcore/build/bin/RelWithDebInfo` (`Data/`,
-  `configs/worldserver.conf`), both read only; the boss labels come from one read-only query of
-  the world database (`--no-db` leaves them out). It writes only `<out>/Maps/<mapId>-<region>.tga`
-  and `<out>/MapData.lua`, and nothing it draws from game data belongs in this repository.
+  `configs/worldserver.conf`), both read only. It draws only the floor the instance uses: the
+  navmesh polygons walkable within 150 yards (neighbour links, joined across tile borders) from a
+  creature spawn or an entrance (`areatrigger_teleport` target), so the terrain copied around a
+  dungeon, filler planes and roofs stay out. Floor apart by about 40 yards or more is a separate
+  region (wing), but regions the addon could not tell apart (a smaller one's square over another's
+  floor at a height that fits) are drawn as one. The spawns and the boss labels come from two
+  read-only queries of the world database; `--no-db` (or a failed query) draws all floor with no
+  labels, and each map's printed line says which, with its regions' sides in yards. It writes only
+  `<out>/Maps/<mapId>-<region>.tga` and `<out>/MapData.lua`, and nothing it draws from game data
+  belongs in this repository (`.gitignore` keeps both out of the addon's source folder).
+  - **`MapData.lua`** (the instance-map plan's Contract B) sets one global, `InstanceMapMData`,
+    keyed by map id: `[409] = { name = "Molten Core", regions = { { tex =
+    "Interface\\AddOns\\InstanceMapM\\Maps\\409-1", minX = ..., maxX = ..., minY = ..., maxY = ...,
+    minZ = ..., maxZ = ... }, ... }, bosses = { { name = "Lucifron", x = ..., y = ..., region = 1 },
+    ... } }`. Regions are largest first; a boss's `region` indexes them. Each region's extent is
+    square (`maxX - minX == maxY - minY`) and is the whole image, `minZ`..`maxZ` its floor's height
+    range. The image is north (+X) up and east (-Y) right: `u = (maxY - y) / (maxY - minY)` and
+    `v = (maxX - x) / (maxX - minX)`, with `(u, v) = (0, 0)` its top-left corner. `tex` names
+    `Maps/<mapId>-<region>.tga` beside `MapData.lua` without the extension (32-bit uncompressed,
+    square: `--size` pixels, at least 1024 when the floor spans over 600 yards; bottom-left origin).
 - **The addon** (`modules/mod-leeroy/addon/InstanceMapM`: `InstanceMapM.toc`; `Core.lua`, pure,
   tested by `tests/test_core.lua` under `lua5.1` in CI; `InstanceMapM.lua`, the frames). It takes
   only `CHAT_MSG_ADDON` with prefix `LIM1`, distribution `WHISPER` and his own name as sender.
@@ -463,7 +484,10 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
   `python modules/mod-leeroy/tools/instance_maps.py --install modules/mod-leeroy/addon/InstanceMapM --out "<WoW>/Interface/AddOns/InstanceMapM"`
   (copies `InstanceMapM.toc`, `Core.lua` and `InstanceMapM.lua`, then draws the maps beside them),
   then restart WoW: a running client does not see new files. Without `MapData.lua` the addon
-  behaves as before.
+  behaves as before. Leave out `--maps` here: it draws only the maps it names and rewrites
+  `MapData.lua` with only those, so every other instance loses its floor plan (M falls back to
+  Atlas or the world map there, and their old pictures in `Maps/` go unused) until a run without
+  it.
 - **Rollback.** `Leeroy.InstanceMap.Enable = 0`, then `.reload config`: nothing more is sent
   (`Leeroy.Enable = 0` stops it too). The addon then has no position and M behaves as before:
   Atlas where the client has no map levels, else the normal world map.
