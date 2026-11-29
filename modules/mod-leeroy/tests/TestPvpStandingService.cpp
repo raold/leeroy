@@ -83,7 +83,8 @@ LEEROY_TEST(PvpStandingApply_UnrankedLosesEveryRankTitleOfEitherTeam)
 
 LEEROY_TEST(PvpStandingApply_NonPvpChosenTitleIsKept)
 {
-    ApplyPlan const plan = PlanApply(Ranks(1, {16}, 42, 2, 6), 5, 2); // a Horde Grunt showing "Jenkins"
+    // A Horde Grunt showing a non-PvP title (the field's bit index 42, past the rank titles' 1..28).
+    ApplyPlan const plan = PlanApply(Ranks(1, {16}, 42, 2, 6), 5, 2);
     CHECK_EQ(plan.grantTitle, 19u);
     CHECK(plan.removeTitles == Ids{16});
     CHECK_EQ(plan.chosenTitle, 42u);
@@ -313,6 +314,12 @@ LEEROY_TEST(PvpStandingWindow_BoundsMatchInWindow)
             CHECK(keep <= start);
             if (keep > 0)
                 CHECK_EQ(today - keep + 1, 2 * window);
+            // A ranking reads the window's complete days before today plus today so far, and the prune keeps them.
+            std::uint32_t const ranked = today >= window ? today - window : 0;
+            CHECK_EQ(WindowStart(today, window + 1), ranked);
+            CHECK(keep <= ranked);
+            CHECK(Contains(StandingQuery(today, window), "WHERE `day` >= " + std::to_string(ranked) + " AND `day` <= "
+                + std::to_string(today) + " GROUP BY"));
         }
     CHECK_EQ(WindowStart(500, 7), 494u);
     CHECK_EQ(KeepFrom(500, 7), 487u);
@@ -338,7 +345,8 @@ LEEROY_TEST(PvpStandingSql_StatementsCarryOnlyNumbersAndAddIncrements)
 
     std::string const query = StandingQuery(500, 7);
     CHECK(query.find("SELECT CAST(0 AS UNSIGNED) AS `guid`") == 0);
-    CHECK(Contains(query, "WHERE `day` >= 494 AND `day` <= 500 GROUP BY `guid`"));
+    CHECK(Contains(query, "WHERE `day` >= 493 AND `day` <= 500 GROUP BY `guid`")); // 7 whole days and today
+    CHECK(Contains(StandingQuery(500, 1), "WHERE `day` >= 499 AND `day` <= 500 GROUP BY `guid`"));
     CHECK(Contains(query, "WHERE h.`guid` IS NOT NULL OR p.`guid` IS NOT NULL"));
 
     auto const ranks = RankStatements({{5, 1, 14, 14, 3000, 90}}, 1795982935u);

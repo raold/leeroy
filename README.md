@@ -43,6 +43,9 @@ What the player sees:
   composition, forms and summons the raid, and a raid leader calls each boss.
   Loot goes through master loot and DKP. `.playerbots bot add10` fills his
   group from the guild rather than with strangers.
+- **PvP ranks**: players and bots alike hold vanilla's ranks again, from their
+  standing in their faction on the last week's honor, so "HK: <rank>" after a
+  kill names the victim's real rank.
 - **Voice rooms**: members speak aloud, each in a voice of her own, and he
   answers with push-to-talk.
 - **The guild's Discord**, a private server inside the console: members talk
@@ -547,7 +550,7 @@ Apply them to a checkout of each module with
 | `patches/mod-playerbots/` | Local playerbots commits, as `git format-patch` output |
 | `patches/mod-ollama-chat/` | Local mod-ollama-chat commits, same format |
 | `patches/mod-dungeon-clear/` | Local mod-dungeon-clear commits, same format |
-| `patches/mod-individual-progression/` | Local mod-individual-progression commit (level 80 and above enter WotLK Onyxia), same format |
+| `patches/mod-individual-progression/` | Local mod-individual-progression commits (level 80 and above enter WotLK Onyxia; `IndividualProgression.VanillaPvpRanks.Enable` turns its kill-count PvP rank titles off, so mod-leeroy's weekly standing owns them), same format |
 | `patches/dojo/mod-playerbots/` | The dojo's own playerbots commit (an external-controller hook), applied on top of the local commits in the dojo's isolated checkout only |
 | `modules/mod-leeroy/` | The guild module and its bridge, with unit tests and a smoke test in `tools/` |
 | `modules/mod-dojo/` | The dojo's native module, built only into the dojo's isolated core (the CI build compiles its disabled variant) |

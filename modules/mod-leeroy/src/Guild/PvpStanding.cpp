@@ -1,12 +1,13 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 // Vanilla PvP ranks by standing (Leeroy.PvpStanding.Enable): the honor each character really earns and its honorable
-// kills go into a ledger, every faction is ranked on its last WindowDays days once a day and at start
-// (Lib/LeeroyPvpStandingPolicy), and each character gets its rank title, lifetime rank byte and, off playerbots'
-// accounts, the hidden rank quests (Lib/LeeroyPvpStandingService).
+// kills go into a ledger, every faction is ranked on its last WindowDays days before today plus today so far, once a
+// day and at start (Lib/LeeroyPvpStandingPolicy), and each character gets its rank title, lifetime rank byte and, off
+// random-bot accounts, the hidden rank quests (Lib/LeeroyPvpStandingService).
 #include "LeeroyModule.h"
 #include "LeeroyPvpStandingPolicy.h"
 #include "LeeroyPvpStandingService.h"
 #include "Realm/RealmPorts.h"
+#include "Config.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameTime.h"
@@ -67,6 +68,13 @@ bool OnBotAccount(std::uint32_t guid)
 {
     return Leeroy::Realm::IsOnRandomBotAccount(guid);
 }
+
+// mod-individual-progression's kill-count rank titles (its local patch's switch, on by default). Its own read logs a
+// missing key, so this one stays quiet.
+bool IndividualProgressionRanksOn()
+{
+    return sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpRanks.Enable", true, false);
+}
 }
 
 namespace Leeroy::Guild
@@ -121,6 +129,7 @@ std::unordered_set<std::uint32_t> queued;
 // World thread only.
 Settings settings;
 bool started = false;
+bool storeFailed = false; // on at start, but the tables could not be opened: off until a restart
 bool warnedRestart = false;
 RecomputeClock recomputeClock;
 enum class Stage { Idle, Flushing, Reading, Writing };
@@ -382,6 +391,8 @@ PlayerRanks ReadRanks(Player* player, std::uint8_t team)
     for (std::uint32_t id = 1; id <= kRankTitles; ++id)
         if (CharTitlesEntry const* entry = TitleEntry(id))
             ranks.knownTitle[id] = player->HasTitle(entry);
+    // PLAYER_CHOSEN_TITLE holds a CharTitles bit index, not an ID. For the rank titles 1..28 the two are equal
+    // (checked against the live CharTitles.dbc); any other chosen title is only kept, so it is never looked up.
     ranks.chosenTitle = player->GetUInt32Value(PLAYER_CHOSEN_TITLE);
     for (std::uint8_t rank = 1; rank <= kMaxRank; ++rank)
         ranks.rankQuest[rank] = player->GetQuestStatus(kRankQuestBase + rank) == QUEST_STATUS_REWARDED;
@@ -413,7 +424,8 @@ bool ApplyTo(Player* player, std::uint32_t& questBudget)
         player->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_OWN_RANK);
         ++applied.titles;
     }
-    // Removing the chosen title clears it, so compare with what the character shows now.
+    // Removing the chosen title clears it, so compare with what the character shows now. The field is a bit index
+    // and plan.chosenTitle an ID: equal for the rank titles 1..28, and a kept title compares its own bit index.
     if (player->GetUInt32Value(PLAYER_CHOSEN_TITLE) != plan.chosenTitle)
     {
         if (!plan.chosenTitle)
@@ -568,7 +580,13 @@ void Start()
         return;
     }
     if (!OpenStore())
+    {
+        storeFailed = true;
         return;
+    }
+    // Both would write the rank titles and the lifetime byte: its live conf needs the key at 0.
+    if (IndividualProgressionRanksOn())
+        LOG_WARN("module.leeroy", "pvp_standing_ipp_ranks_still_on");
     started = true;
     active.store(true);
 }
@@ -581,7 +599,7 @@ void Sync()
     resetHour.store(next.resetHour);
     if (!started)
     {
-        if (next.on && !warnedRestart)
+        if (next.on && !warnedRestart && !storeFailed)
         {
             warnedRestart = true;
             LOG_WARN("module.leeroy", "pvp_standing_needs_restart");

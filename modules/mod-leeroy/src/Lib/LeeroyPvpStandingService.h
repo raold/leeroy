@@ -31,14 +31,14 @@ struct PlayerRanks
     std::uint32_t chosenTitle = 0;                  // PLAYER_CHOSEN_TITLE
     std::array<bool, kMaxRank + 1> rankQuest{};     // by rank 1..14: its hidden quest is rewarded
     std::uint8_t lifetimeByte = 0;                  // PLAYER_FIELD_BYTES_OFFSET_LIFETIME_MAX_PVP_RANK
-    bool botAccount = false;                        // a playerbots account: no hidden rank quests
+    bool botAccount = false;                        // a random-bot account: no hidden rank quests
 };
 
 // The changes that bring a character to its standing. Titles: the current rank's title known, every other
 // rank title of either team gone. Gear: the lifetime byte and the hidden quests follow the highest rank
 // ever reached, which also counts the quests already rewarded (they are never taken back). The quests are only for
-// characters on accounts that are not playerbots' (each reward saves the whole character, and today they gate no
-// vendor); bots get the titles, the byte and the HK rank.
+// characters off random-bot accounts (each reward saves the whole character, and today they gate no vendor); random
+// bots get the titles, the byte and the HK rank.
 struct ApplyPlan
 {
     std::uint8_t highest = 0;
@@ -186,7 +186,9 @@ extern char const* const kCountsQuery;   // one row: ledger rows, rank rows
 extern char const* const kSeedQuery;     // a guid 0 row first, so an empty result is a failed read
 std::string FormatHonor(double honor);
 std::vector<std::string> LedgerStatements(std::vector<LedgerRow> const& rows, std::size_t rowsPerStatement = 500);
-std::string StandingQuery(std::uint32_t today, std::uint32_t windowDays); // a guid 0 row first, likewise
+// The windowDays complete day keys before today plus today itself (WindowStart(today, windowDays + 1)), so a ranking
+// at the reset hour still counts windowDays whole days; a guid 0 row first, likewise.
+std::string StandingQuery(std::uint32_t today, std::uint32_t windowDays);
 std::vector<std::string> RankStatements(std::vector<RankRow> const& rows, std::uint32_t computedAt,
     std::size_t rowsPerStatement = 500);
 std::string RaiseHighestStatement(std::uint32_t guid, Standing const& standing, std::uint32_t computedAt);

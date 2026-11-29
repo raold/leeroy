@@ -286,6 +286,8 @@ std::vector<std::string> LedgerStatements(std::vector<LedgerRow> const& rows, st
 
 std::string StandingQuery(std::uint32_t today, std::uint32_t windowDays)
 {
+    // The windowDays complete days before today plus today so far: at the reset hour today is seconds old.
+    std::uint32_t const from = WindowStart(today, std::max<std::uint32_t>(windowDays, 1) + 1);
     return "SELECT CAST(0 AS UNSIGNED) AS `guid`, CAST(0 AS UNSIGNED) AS `race`, CAST(0 AS UNSIGNED) AS `honor7`, "
         "CAST(0 AS UNSIGNED) AS `kills7`, CAST(0 AS UNSIGNED) AS `highest` "
         "UNION ALL "
@@ -294,7 +296,7 @@ std::string StandingQuery(std::uint32_t today, std::uint32_t windowDays)
         "CAST(COALESCE(p.`highest`, 0) AS UNSIGNED) "
         "FROM `characters` c "
         "LEFT JOIN (SELECT `guid`, SUM(`honor`) AS `honor`, SUM(`kills`) AS `kills` FROM `leeroy_pvp_honor` "
-        "WHERE `day` >= " + std::to_string(WindowStart(today, windowDays)) + " AND `day` <= " + std::to_string(today)
+        "WHERE `day` >= " + std::to_string(from) + " AND `day` <= " + std::to_string(today)
         + " GROUP BY `guid`) h ON h.`guid` = c.`guid` "
         "LEFT JOIN `leeroy_pvp_rank` p ON p.`guid` = c.`guid` "
         "WHERE h.`guid` IS NOT NULL OR p.`guid` IS NOT NULL";

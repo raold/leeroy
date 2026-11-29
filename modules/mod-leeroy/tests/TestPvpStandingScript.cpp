@@ -386,6 +386,8 @@ std::vector<std::uint32_t> OnlineGuids()
 std::uint64_t NowMs() { return steadyMs; }
 std::set<uint32> botAccounts;
 bool OnBotAccount(std::uint32_t guid) { return botAccounts.count(guid) != 0; }
+bool ipRanksOn = false; // IndividualProgression.VanillaPvpRanks.Enable as the live conf will have it
+bool IndividualProgressionRanksOn() { return ipRanksOn; }
 
 namespace GameTime
 {
@@ -480,6 +482,7 @@ struct Rig
         Service::queued.clear();
         Service::settings = {};
         Service::started = false;
+        Service::storeFailed = false;
         Service::warnedRestart = false;
         Service::recomputeClock = {};
         Service::stage = Service::Stage::Idle;
@@ -493,6 +496,7 @@ struct Rig
         Service::readIo.reset();
         Service::samples.clear();
         botAccounts.clear();
+        ipRanksOn = false;
         CharacterDatabase = {};
         LeeroyModule::Instance() = {};
         world.clear();
@@ -947,7 +951,9 @@ LEEROY_TEST(PvpStandingScript_StartupReadsOnlyTablesItHasSeen)
         CHECK(Service::pending.Empty());
         CHECK_EQ(rig.HkRank(&bot), 18);
         rig.Tick();
+        rig.Tick();
         CHECK(CharacterDatabase.reads.empty());
+        CHECK_EQ(LoggedCount("pvp_standing_needs_restart"), std::size_t(0)); // it was on: the store failed
     }
     {
         Rig rig;
@@ -1144,4 +1150,39 @@ LEEROY_TEST(PvpStandingScript_StaleTodayHonorAfterDaysAwayIsOnlyTheBaseline)
         total += cell.honor;
     CHECK(total == 27.0);
     CHECK(CellsOf(AllWrites(flushes), 1).at(Rig::Today()).honor == 7.0);
+}
+
+LEEROY_TEST(PvpStandingScript_WarnsOnceWhenIndividualProgressionStillRanks)
+{
+    {
+        Rig rig;
+        ipRanksOn = true; // its live conf still at the dist default 1 (or the key missing)
+        rig.Start({});
+        CHECK_EQ(LoggedCount("pvp_standing_ipp_ranks_still_on"), std::size_t(1));
+        rig.Tick();
+        rig.Tick(60000);
+        CHECK_EQ(LoggedCount("pvp_standing_ipp_ranks_still_on"), std::size_t(1));
+        CHECK_EQ(CharacterDatabase.reads.size(), std::size_t(1)); // it still runs
+    }
+    {
+        Rig rig;
+        rig.Start({}); // the key at 0
+        rig.Tick();
+        CHECK_EQ(LoggedCount("pvp_standing_ipp_ranks_still_on"), std::size_t(0));
+    }
+    {
+        Rig rig;
+        ipRanksOn = true;
+        LeeroyModule::Instance().cfg.pvpStandingEnable = false; // off: nothing to fight over
+        rig.Start({});
+        CHECK_EQ(LoggedCount("pvp_standing_ipp_ranks_still_on"), std::size_t(0));
+    }
+    {
+        Rig rig;
+        ipRanksOn = true;
+        Store store;
+        store.tables = 1; // the store failed: off until a restart
+        rig.Start(store);
+        CHECK_EQ(LoggedCount("pvp_standing_ipp_ranks_still_on"), std::size_t(0));
+    }
 }

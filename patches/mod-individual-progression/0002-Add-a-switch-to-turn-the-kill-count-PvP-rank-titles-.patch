@@ -1,0 +1,72 @@
+From 624188bcbeac0971dc41a058bbe9450d7ec80bde Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 15:50:52 -0500
+Subject: [PATCH] Add a switch to turn the kill-count PvP rank titles off
+
+---
+ conf/individualProgression.conf.dist | 11 +++++++++++
+ src/IndividualProgression.cpp        |  1 +
+ src/IndividualProgression.h          |  2 +-
+ src/IndividualProgressionPlayer.cpp  |  2 +-
+ 4 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/conf/individualProgression.conf.dist b/conf/individualProgression.conf.dist
+index 2810ce1..dd2e478 100644
+--- a/conf/individualProgression.conf.dist
++++ b/conf/individualProgression.conf.dist
+@@ -435,6 +435,17 @@ IndividualProgression.VanillaPvpEarnTitlesAfterVanilla = 0
+ #
+ IndividualProgression.VanillaPvpKeepAllEarnedTitles = 0
+ 
++# IndividualProgression.VanillaPvpRanks.Enable
++#
++#        Description: Award and clean up the Vanilla PvP rank titles from lifetime kill counts.
++#                     Turn this off when another system (such as a weekly standing ranking) owns
++#                     the rank titles. The equip check and the .ipp command are not affected.
++#
++#        Default:     1 - Enabled
++#                     0 - Disabled
++#
++IndividualProgression.VanillaPvpRanks.Enable = 1
++
+ # IndividualProgression.BotAccountsEarnPvPTitles
+ #
+ #        Description: Enable / Disable bot accounts earning pvp titles.
+diff --git a/src/IndividualProgression.cpp b/src/IndividualProgression.cpp
+index 8655605..66a051f 100644
+--- a/src/IndividualProgression.cpp
++++ b/src/IndividualProgression.cpp
+@@ -1137,6 +1137,7 @@ private:
+         sIndividualProgression->VanillaPvpTitlesKeepPostVanilla = sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpTitlesPersistAfterVanilla", true);
+         sIndividualProgression->VanillaPvpTitlesEarnPostVanilla = sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpEarnTitlesAfterVanilla", false);
+         sIndividualProgression->VanillaPvpKeepAllEarnedTitles = sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpKeepAllEarnedTitles", false);
++        sIndividualProgression->VanillaPvpRanksEnable = sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpRanks.Enable", true);
+         sIndividualProgression->BotAccountsEarnPvPTitles = sConfigMgr->GetOption<bool>("IndividualProgression.BotAccountsEarnPvPTitles", false);
+         sIndividualProgression->DisableRDF = sConfigMgr->GetOption<bool>("IndividualProgression.DisableRDF", false);
+         sIndividualProgression->DisableQuestMarkers = sConfigMgr->GetOption<bool>("IndividualProgression.DisableQuestMarkers", true);
+diff --git a/src/IndividualProgression.h b/src/IndividualProgression.h
+index 5108963..ef273db 100644
+--- a/src/IndividualProgression.h
++++ b/src/IndividualProgression.h
+@@ -409,7 +409,7 @@ public:
+     std::map<uint32, uint8> customProgressionMap;
+     questXpMapType questXpMap;
+     float vanillaPowerAdjustment, tbcPowerAdjustment, vanillaHealingAdjustment, tbcHealingAdjustment;
+-    bool enabled, questXpFix, enforceGroupRules, EnableSetRepCommand, EnableAllSpellRanks, LimitedSetRepCommand, fishingFix, simpleConfigOverride, MaxMonsterSight, questMoneyAtLevelCap, repeatableVanillaQuestsXp, disableDefaultProgression, earlyDungeonSet2, earlyScourgeBosses, requireNaxxStrath, doableNaxx40Bosses_4H, doableNaxx40Bosses_Gluth, doableNaxx40Bosses_Patchwerk, doableNaxx40Bosses_Razuvious, DisableQuestMarkers, DisableRDF, VanillaPvpTitlesKeepPostVanilla, VanillaPvpTitlesEarnPostVanilla, VanillaPvpKeepAllEarnedTitles, BotAccountsEarnPvPTitles, BotOnlyAdjustments;
++    bool enabled, questXpFix, enforceGroupRules, EnableSetRepCommand, EnableAllSpellRanks, LimitedSetRepCommand, fishingFix, simpleConfigOverride, MaxMonsterSight, questMoneyAtLevelCap, repeatableVanillaQuestsXp, disableDefaultProgression, earlyDungeonSet2, earlyScourgeBosses, requireNaxxStrath, doableNaxx40Bosses_4H, doableNaxx40Bosses_Gluth, doableNaxx40Bosses_Patchwerk, doableNaxx40Bosses_Razuvious, DisableQuestMarkers, DisableRDF, VanillaPvpTitlesKeepPostVanilla, VanillaPvpTitlesEarnPostVanilla, VanillaPvpKeepAllEarnedTitles, VanillaPvpRanksEnable, BotAccountsEarnPvPTitles, BotOnlyAdjustments;
+     int progressionLimit, startingProgression, tbcRacesProgressionLevel, tbcRacesStartingProgression, deathKnightProgressionLevel, deathKnightStartingProgression, RequiredZulGurubProgression, RequiredZulAmanProgression, tbcArenaSeason, wotlkArenaSeason, BotAccountsMaxLevel;
+     uint32 VanillaPvpKillRank1, VanillaPvpKillRank2, VanillaPvpKillRank3, VanillaPvpKillRank4, VanillaPvpKillRank5, VanillaPvpKillRank6, VanillaPvpKillRank7, VanillaPvpKillRank8, VanillaPvpKillRank9, VanillaPvpKillRank10, VanillaPvpKillRank11, VanillaPvpKillRank12, VanillaPvpKillRank13, VanillaPvpKillRank14;
+     std::string excludedAccountsRegex, botAccountsRegex, sharedFactionIdsRegex;
+diff --git a/src/IndividualProgressionPlayer.cpp b/src/IndividualProgressionPlayer.cpp
+index f072353..dc35fb0 100644
+--- a/src/IndividualProgressionPlayer.cpp
++++ b/src/IndividualProgressionPlayer.cpp
+@@ -1206,7 +1206,7 @@ public:
+         if (sIndividualProgression->isNormalAccount(player))
+             sIndividualProgression->checkIPProgression(player);
+ 
+-        if (!sIndividualProgression->isBotAccount(player) || sIndividualProgression->BotAccountsEarnPvPTitles)
++        if (sIndividualProgression->VanillaPvpRanksEnable && (!sIndividualProgression->isBotAccount(player) || sIndividualProgression->BotAccountsEarnPvPTitles))
+         {
+             sIndividualProgression->AwardEarnedVanillaPvpTitles(player);
+             sIndividualProgression->CleanUpVanillaPvpTitles(player);
