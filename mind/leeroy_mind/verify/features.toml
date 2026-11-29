@@ -1224,3 +1224,54 @@ log = "mind"
 token = "playstyle_table_refused"
 pattern = '^playstyle_table_refused error=(?P<code>[A-Za-z0-9_:.,-]+) mode=legacy'
 example = '{"ts": "2026-11-25T20:01:02.123-05:00", "level": "INFO", "event": "playstyle_table_refused", "error": "playstyle_table_off", "mode": "legacy"}'
+
+[[feature]]
+id = "pvp_standing"
+name = "Vanilla PvP ranks by weekly standing, for players and bots alike"
+prs = [531]
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.PvpStanding.Enable"
+default = true
+
+[[feature.evidence]]
+id = "recomputed"
+kind = "working"
+what = "both factions were ranked on their honor window (pvp_standing_recomputed)"
+log = "server"
+token = "pvp_standing_recomputed "
+pattern = '^pvp_standing_recomputed alliance_ranked=\d+ horde_ranked=\d+ unranked=\d+ top14=\d+'
+example = "2026-11-28 06:00:12 pvp_standing_recomputed alliance_ranked=812 horde_ranked=790 unranked=958 top14=6"
+
+[[feature.evidence]]
+id = "unavailable"
+kind = "failed"
+what = "its tables could not be opened at startup: off until a restart (pvp_standing_unavailable; code: the step)"
+log = "server"
+token = "pvp_standing_unavailable "
+pattern = '^pvp_standing_unavailable reason=(?P<code>tables|counts)'
+example = "2026-11-28 05:59:58 pvp_standing_unavailable reason=tables"
+
+[[feature.evidence]]
+id = "recompute_failed"
+kind = "failed"
+what = "a ranking's read or its rank write failed (pvp_standing_recompute_failed; code: the stage)"
+log = "server"
+token = "pvp_standing_recompute_failed "
+pattern = '^pvp_standing_recompute_failed stage=(?P<code>read|write)'
+example = "2026-11-28 06:00:12 pvp_standing_recompute_failed stage=read retry_s=300"
+
+[[feature.evidence]]
+id = "flush_failed"
+kind = "failed"
+what = "a minute's recorded honor and kills could not be written (pvp_standing_flush_failed)"
+log = "server"
+token = "pvp_standing_flush_failed "
+pattern = '^pvp_standing_flush_failed cells=\d+'
+example = "2026-11-28 12:01:00 pvp_standing_flush_failed cells=14"

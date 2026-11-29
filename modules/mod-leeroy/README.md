@@ -1298,3 +1298,116 @@ table is bound to the command's own connection serial, never to the one that rep
 playstyle_table dropped styles=N why=mind|off`, and at most once a minute, when a style was added or
 the styled count moved, `mod-leeroy: playstyle_table styles= styled= tried= applied=
 refused=<code=n,...>`; counts and codes only. **Native rebuild required.**
+
+# Vanilla PvP ranks by standing (`Leeroy.PvpStanding.Enable`)
+
+The "HK: <rank>" line after an honorable kill is the victim's rank (`SMSG_PVP_CREDIT`), and no bot ever had
+one, so every kill said "HK: Private". `Guild/PvpStanding.cpp` (pure parts `Lib/LeeroyPvpStandingPolicy` and
+`Lib/LeeroyPvpStandingService`) gives players and bots alike vanilla's ranks: each faction is ranked on the honor
+its characters earned over the last `Leeroy.PvpStanding.WindowDays` (default 7) days before the current day key, plus
+the current day so far (a ranking at the reset hour still counts 7 whole days), as the core awards it
+(kills after the group split and the rate, battleground bonus honor, quest honor),
+with vanilla's brackets (rank 14 the top 0.3% of the faction's eligible characters, 13 the top 0.8%, 12 2%, 11
+3.5%, 10 6%, 9 10%, 8 15.9%, 7 22.8%, 6 32.7%, 5 43.6%, 4 56.6%, 3 69.7%, 2 84.5%, 1 everyone else; ties share the
+better rank; ten eligible characters make the best rank 9). Fewer than `Leeroy.PvpStanding.MinKills` (default 15)
+honorable kills in the window, or no honor, means no rank.
+
+- **Ledger.** Two characters-DB tables, created at startup (`CREATE TABLE IF NOT EXISTS`, only with the feature
+  on): `leeroy_pvp_honor (guid, day, honor, kills)` and `leeroy_pvp_rank (guid, team, rank, highest, honor7,
+  kills7, computed_at)`. A day key starts at `Leeroy.PvpStanding.ResetHour` (default 6, like the mind's
+  `Guild.ResetHour`) in local server time. `OnPlayerVictimRewardAfter` (map threads) adds one kill to the
+  killer's pending cell under a mutex; the kill counts only toward `MinKills`. The honor is sampled from the core's
+  own `PLAYER_FIELD_TODAY_CONTRIBUTION`, right after `Player::UpdateHonorFields` (so the core's lazy UTC rollover,
+  today's value into yesterday's, has happened): on the world tick every 60 s and right before a ranking for
+  everyone in the world, and at each logout in its hook. What the field gained since the character's last sample
+  goes on today's day key: within the same UTC day the growth (a drop is a reset, the new value counts); on the
+  next UTC day what the old day still gained (now in `PLAYER_FIELD_YESTERDAY_CONTRIBUTION`) plus today's. A login
+  only takes the baseline: whatever the field holds then was counted already, by the seed (the first start, when
+  nobody was online) or by the session that earned it (its last sample at its logout). Turning the feature off drops
+  every baseline, so honor earned while off is never recorded. Every 60 s the world thread takes the pending cells
+  whole and writes them as one async transaction (`honor = honor + VALUES(honor)`, `kills = kills +
+  VALUES(kills)`), one flush at a time. A failed flush is logged and not run again (a COMMIT lost on the way may
+  have been written). Shutdown samples everyone (still logged in then) and queues what is pending behind it.
+- **Seed.** On the first start (both tables empty) every character's own honor columns go into the ledger by the
+  core's own rule (`Player::UpdateHonorFields`, UTC days): saved in the current UTC day, `todayHonorPoints` /
+  `todayKills` go on today's day key and the yesterday columns on yesterday's; saved the UTC day before, the today
+  columns go on yesterday's key; earlier, nothing. Zero rows are skipped. So the first ranking already counts the
+  last two days. Two one-time inaccuracies of the first week, accepted:
+  - The core's UTC days do not line up with the local reset-hour day keys, so a seeded day can sit up to about a
+    day off at the window's edge.
+  - A character back after two or more UTC days keeps its old day's `todayHonorPoints` (`Player::UpdateHonorFields`
+    zeroes the kills and yesterday's honor only), and later saves write it with a current `logout_time`. A row of
+    today's honor with no kills and nothing yesterday is that shape and is not seeded. Stale honor mixed with new
+    kills cannot be told apart from the database, so it is seeded as it stands: a one-time overcount in the first
+    week. Online, the sampling never counts it (a login only takes the baseline).
+- **Ranking.** At startup and once whenever the day key moves on (the clock passed `ResetHour`): the pending cells
+  are sampled and flushed first (waiting for a flush already writing), then one async read sums each character's
+  window
+  joined to `characters.race` for the team (Alliance 1, 3, 4, 7, 11; Horde 2, 5, 6, 8, 10), together with every
+  character that already has a rank row; `AssignRanks` ranks each faction (each guid once); `leeroy_pvp_rank` is
+  written (`highest` only ever grows: `GREATEST(highest, ...)`; a character with no kills in the window gets rank 0
+  and keeps its highest) and ledger rows older than two windows are pruned. The in-memory standings are swapped,
+  every online character is queued for the apply, and `pvp_standing_recomputed alliance_ranked= horde_ranked=
+  unranked= top14=` is logged. The read carries a guid 0 row, so an empty result is a failed read: the old
+  standings stay and it is tried again 5 minutes later. Until the first ranking is in, nothing is applied and the
+  HK line is the core's.
+- **Apply.** On the world tick, for each queued character in the world (after a ranking, at login; one being
+  teleported waits): the current rank's title known and every other rank title of either team removed (vanilla
+  showed only the current rank; the new title is granted before the old ones go, so `ACHIEVEMENT_CRITERIA_TYPE_OWN_RANK`
+  credits its achievement, and achievements are never taken away); a chosen rank title follows the rank (none when
+  unranked) and any other chosen title is kept; the lifetime rank byte (`PLAYER_FIELD_BYTES` offset 3, which
+  mod-individual-progression's equip check reads) and the hidden rank quests 66101 .. 66100 + highest follow the
+  highest rank ever reached, never the current one, so rank gear stays usable after a drop. The quests are rewarded
+  only off random-bot accounts (`Realm::IsOnRandomBotAccount`): each reward saves the whole character and today no
+  `conditions` row reads them, so random bots get the titles, the byte and the HK rank only (characters on any other
+  account, the owner's and his alt bots' among them, still get the quests). The quests already rewarded
+  count toward that highest (the owner keeps his High Warlord's gear rights), and they are never removed; a raised
+  highest is written back. At most 25 characters and 25 quest rewards a tick, the rest the next tick.
+  `pvp_standing_applied players= titles= quests= highest_raised=` at most once a minute.
+- **The HK line.** `OnPlayerVictimRewardBefore` sets the victim rank to the victim's current rank (client rank
+  5..18; 0 when unranked), so killing a Grand Marshal says so.
+- **Switches.** `Leeroy.PvpStanding.Enable` (default 1; `Leeroy.Enable = 0` stops it too): 0 records nothing,
+  ranks and applies nothing and leaves the HK line to the core; on `.reload config` it stops at once and resumes
+  (applying everyone online again) when it was on at start; turned on when it was off at start it logs
+  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60) and `ResetHour` (0-23) are clamped and apply
+  from the next ranking.
+- **Logs.** Also `pvp_standing_seeded characters= rows=`, `pvp_standing_unavailable reason=tables|counts` (the
+  feature stays off until a restart, and no `pvp_standing_needs_restart` follows it; a table that is not there is
+  never read, which would stop the core), `pvp_standing_seed_failed`, `pvp_standing_flush_failed cells=`,
+  `pvp_standing_recompute_failed stage=read retry_s=` / `stage=write rows=`, `pvp_standing_rank_quest_missing
+  quest=` and `pvp_standing_ipp_ranks_still_on` (below); counts and codes only. The verification ledger
+  (`leeroy_mind verify status`, the console's Ops tab, feature `pvp_standing`) counts `pvp_standing_recomputed` as
+  working and `pvp_standing_unavailable`, `pvp_standing_recompute_failed` and `pvp_standing_flush_failed` as failed.
+- **mod-individual-progression.** Its kill-count ranks would fight this: on every map change it awards non-bot
+  characters the rank titles of their lifetime kills, removes rank quests above that rank and resets the byte. Its
+  local patch `patches/mod-individual-progression/0002-Add-a-switch-to-turn-the-kill-count-PvP-rank-titles-.patch`
+  adds `IndividualProgression.VanillaPvpRanks.Enable` (default 1, upstream's behaviour). At 0 its
+  `OnPlayerMapChanged` skips `AwardEarnedVanillaPvpTitles` and `CleanUpVanillaPvpTitles` for everyone and nothing
+  else changes: its equip check keeps reading the byte this feature sets, and `.ipp` works as before. At startup,
+  with this feature on, `pvp_standing_ipp_ranks_still_on` (a warning, once) means that key still reads 1 or is
+  missing from its live conf. A missing patch cannot be detected this way.
+
+**Native rebuild required.**
+
+## Releasing vanilla PvP ranks
+
+A native release, while the owner is offline:
+
+1. Before the release, add `IndividualProgression.VanillaPvpRanks.Enable = 0` to the live
+   `configs/modules/individualProgression.conf`. The running binary ignores the key, and the release restarts the
+   servers itself.
+2. The four `Leeroy.PvpStanding.*` keys need no edit: their compiled defaults (`Enable = 1`, `MinKills = 15`,
+   `WindowDays = 7`, `ResetHour = 6`) apply while the live `mod_leeroy.conf` lacks them. Adding them there is
+   optional documentation.
+3. `ac-release.sh --native <merge commit>` rehearses and applies the IP patch 0002 inside its journal (0001, the
+   Onyxia patch, is installed already), builds and restarts; a failed release rolls the module back with the rest.
+4. Server.log then shows `pvp_standing_seeded` (the first start only) and `pvp_standing_recomputed`, and no
+   `pvp_standing_ipp_ranks_still_on`.
+5. Afterwards run `scripts/ac-snapshot.sh` and open a snapshot PR, so `config/` carries the IP key (and the
+   `Leeroy.PvpStanding.*` keys, if added) and `patches/` the commit as exported from the live checkout. `config/` is
+   never edited by hand.
+
+Rollback: `Leeroy.PvpStanding.Enable = 0` with `.reload config` (or a restart) stops recording, ranking, applying
+and the HK line at once; titles already applied stay. Setting the IP key back to 1 (with `.reload config`) returns
+the ranks to its kill-count ladder at each character's next map change. The two tables stay and are never read while
+the feature is off.

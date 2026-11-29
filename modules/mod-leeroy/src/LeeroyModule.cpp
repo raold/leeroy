@@ -10,6 +10,19 @@
 #include <utility>
 #include <algorithm>
 
+namespace
+{
+uint32 ClampedOption(char const* key, uint32 fallback, uint32 low, uint32 high)
+{
+    uint32 const value = sConfigMgr->GetOption<uint32>(key, fallback);
+    if (value >= low && value <= high)
+        return value;
+    uint32 const kept = std::clamp(value, low, high);
+    LOG_ERROR("module.leeroy", "mod-leeroy: {} {} is out of range {}..{}, using {}", key, value, low, high, kept);
+    return kept;
+}
+}
+
 LeeroyModule& LeeroyModule::Instance()
 {
     static LeeroyModule instance;
@@ -59,6 +72,10 @@ void LeeroyModule::LoadConfig(bool /*reload*/)
     cfg.castGuard = sConfigMgr->GetOption<bool>("Leeroy.CastGuard", true);
     cfg.queueFence = sConfigMgr->GetOption<bool>("Leeroy.QueueFence.Enable", true);
     cfg.castArenaTeamsLeave = sConfigMgr->GetOption<bool>("Leeroy.CastArenaTeams.Leave", true);
+    cfg.pvpStandingEnable = sConfigMgr->GetOption<bool>("Leeroy.PvpStanding.Enable", true);
+    cfg.pvpStandingMinKills = ClampedOption("Leeroy.PvpStanding.MinKills", 15, 1, 1000);
+    cfg.pvpStandingWindowDays = ClampedOption("Leeroy.PvpStanding.WindowDays", 7, 1, 60);
+    cfg.pvpStandingResetHour = ClampedOption("Leeroy.PvpStanding.ResetHour", 6, 0, 23);
     cfg.instanceMapEnable = sConfigMgr->GetOption<bool>("Leeroy.InstanceMap.Enable", true);
     cfg.instanceMapIntervalMs = Leeroy::InstanceMap::ClampIntervalMs(
         sConfigMgr->GetOption<uint32>("Leeroy.InstanceMap.IntervalMs", Leeroy::InstanceMap::kDefaultIntervalMs));

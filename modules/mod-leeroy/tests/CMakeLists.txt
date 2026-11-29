@@ -20,6 +20,16 @@ string(FIND "${completion_text}" "namespace Leeroy::RaidCompletion" completion_b
 string(SUBSTRING "${completion_text}" ${completion_begin} -1 completion_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/RaidCompletion.inc" "${completion_body}")
 
+# Compile the actual PvP standing service against strict database, player and script fakes. Only the core
+# boundary above its namespace (player lookups, the steady clock) and its includes are replaced.
+set(standing_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/PvpStanding.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${standing_source}")
+file(READ "${standing_source}" standing_text)
+string(FIND "${standing_text}" "namespace Leeroy::Guild" standing_begin)
+string(FIND "${standing_text}" "void AddSC_leeroy_pvp_standing()" standing_end)
+math(EXPR standing_size "${standing_end}-${standing_begin}")
+string(SUBSTRING "${standing_text}" ${standing_begin} ${standing_size} standing_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/PvpStanding.inc" "${standing_body}")
 # Compile the actual instance-map feed against fakes that refuse reads of players on another map.
 set(instance_map_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyInstanceMap.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${instance_map_source}")

@@ -30,6 +30,7 @@ Leeroy.Mechanics.Enable
 Leeroy.MemberDungeon.Enable
 Leeroy.PlayStyle.Enable
 Leeroy.PlayStyle.Table
+Leeroy.PvpStanding.Enable
 Leeroy.QueueFence.Enable
 Leeroy.RaidLead.Enable
 Leeroy.Realm.Announce
