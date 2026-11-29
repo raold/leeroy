@@ -434,8 +434,39 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
   `configs/worldserver.conf`), both read only; the boss labels come from one read-only query of
   the world database (`--no-db` leaves them out). It writes only `<out>/Maps/<mapId>-<region>.tga`
   and `<out>/MapData.lua`, and nothing it draws from game data belongs in this repository.
+- **The addon** (`modules/mod-leeroy/addon/InstanceMapM`: `InstanceMapM.toc`; `Core.lua`, pure,
+  tested by `tests/test_core.lua` under `lua5.1` in CI; `InstanceMapM.lua`, the frames). It takes
+  only `CHAT_MSG_ADDON` with prefix `LIM1`, distribution `WHISPER` and his own name as sender.
+  - **M** inside a party or raid instance: when a `P` for a map `MapData.lua` has arrived in the
+    last 5 seconds, M opens the floor plan instead of the world map (M again, Escape or the close
+    button shuts it; with Atlas open, M closes Atlas). Otherwise as before: Atlas where the client
+    has no map levels for the instance (`GetNumDungeonMapLevels() == 0`), else the normal world
+    map. The client's world-map patch (`Data\enUS\patch-enUS-M.MPQ`, since 2026-11-28) gives
+    Molten Core and the other classic instances map levels without a player position, so with the
+    feed running the floor plan takes over there. The WotLK instances have no entry in
+    `MapData.lua` and keep the normal world map.
+  - **The frame** (about 700 px square, draggable; position, scale and zoom kept in
+    `InstanceMapMDB`; `/imm scale <0.5-2>`): the instance's name; the picture of the region (wing)
+    he is in, the one whose extent holds him and whose z range fits (the smallest such extent when
+    several do, else the nearest extent); his arrow, turned by `GetPlayerFacing()` every frame;
+    his group as squares in their class colour (grey when dead, the name on mouse-over); skulls
+    with the bosses' names; an Atlas button when Atlas is loaded; "position lost" once the last `P`
+    is over 3 seconds old. A `P` for another map or region switches the picture and clears the
+    dots; a loading screen forgets the position and closes the frame, so a previous instance's
+    map or dots never show.
+  - **Zoom.** The mouse wheel over the map steps 1x, 1.5x, 2x, 3x, 4x, centred on him and held
+    inside the picture. The dots and skulls follow the same view and hide outside it; his arrow
+    stays on the view's edge when he stands beyond the picture.
+  - Bosses without a spawn row (summoned by a script, such as Ragnaros and Majordomo Executus in
+    Molten Core) have no label in this version.
+- **Install.** From the repository root:
+  `python modules/mod-leeroy/tools/instance_maps.py --install modules/mod-leeroy/addon/InstanceMapM --out "<WoW>/Interface/AddOns/InstanceMapM"`
+  (copies `InstanceMapM.toc`, `Core.lua` and `InstanceMapM.lua`, then draws the maps beside them),
+  then restart WoW: a running client does not see new files. Without `MapData.lua` the addon
+  behaves as before.
 - **Rollback.** `Leeroy.InstanceMap.Enable = 0`, then `.reload config`: nothing more is sent
-  (`Leeroy.Enable = 0` stops it too). The addon then has no position and M opens Atlas as before.
+  (`Leeroy.Enable = 0` stops it too). The addon then has no position and M behaves as before:
+  Atlas where the client has no map levels, else the normal world map.
 
 **Native rebuild required.**
 
