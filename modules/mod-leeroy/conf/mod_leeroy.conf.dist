@@ -3,7 +3,7 @@
 [worldserver]
 
 # mod-leeroy configuration.
-# Leeroy.Bridge.Host and Leeroy.Bridge.Port need a worldserver restart;
+# Leeroy.Bridge.Host, Leeroy.Bridge.Port and Leeroy.WaterElemental.Range need a worldserver restart;
 # every other key applies on `.reload config`.
 
 # Master switch for the module (1 = on, 0 = off).
@@ -89,6 +89,29 @@ Leeroy.OwnerAuras = ""
 # .reload config. A value takes no comment after it on the same line, so write it alone.
 # Example: Leeroy.OwnerPetAuras = "6560, 51040"
 Leeroy.OwnerPetAuras = ""
+
+# Waterbolt's range in whole yards (spells 31707 and 72898; stock 45); 0 keeps stock. A Water Elemental stands off
+# and casts from this far. It takes the SpellRange.dbc row with no minimum and this maximum both ways (50 is row 37,
+# 45 is stock row 36); with none it logs water_elemental_range_invalid yards= and keeps stock. Spell data is shared,
+# so this is every Water Elemental on the realm (other mages' and bots' too), not only the owner's. Read once while
+# the spells load at startup (logs water_elemental_range yards= spells=): a change needs a worldserver restart,
+# .reload config does not apply it.
+Leeroy.WaterElemental.Range = 50
+
+# The owner's Water Elemental (his controlled pet, entry 37994 from Glyph of Eternal Water or the summoned 510) gets
+# this many times its spell power; 1 or less is off. Every 2 s, while he can take his own auras and the pet is his,
+# alive and not charmed away (as for Leeroy.OwnerPetAuras), the hidden passive aura 43922 on the pet carries the rest
+# of its spell power (33% of his frost spell power plus what Leeroy.OwnerPetAuras adds) times (scale - 1). Nobody
+# else's pet. Logs owner_pet_scale_applied entry= sp= haste_pct= at most once a minute, owner_pet_scale_refused
+# spell= entry= when the aura would not go on. Reloadable with .reload config; turned off, its aura comes off his pet
+# on the next pass (owner_pet_scale_removed spell= entry=).
+Leeroy.WaterElemental.OwnerSpellPowerScale = 2.0
+
+# The same pet's haste times this; 1 or less is off. The hidden passive aura 44400 on it adds (scale - 1) x 100 %
+# casting speed, kept the same way, and its GCD follows its casting speed below the core's 1 s minimum, down to
+# 250 ms (never longer than the core's). With 6560 in Leeroy.OwnerPetAuras and 2.0, Waterbolt casts in 0.42 s on a
+# 0.25 s GCD: about 2.4 casts a second instead of 1. Reloadable with .reload config, like the spell power scale.
+Leeroy.WaterElemental.OwnerHasteScale = 2.0
 
 # Ground hazards in the owner's group. Cast bots of his group with him as master get playerbots'
 # avoid aoe out of combat as well (stock adds it to the combat engine only); with the local playerbots

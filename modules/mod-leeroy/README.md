@@ -395,6 +395,60 @@ holds both lists in one `Keeper` each; pure policy `Lib/LeeroyOwnerAuras`).
   pet stays (the core saves it with the pet like any aura) until it comes off: a dispel, the pet's
   death, or `.unaura` with the pet targeted. `Leeroy.Enable = 0` stops it.
 
+## His Water Elemental (`Leeroy.WaterElemental.*`)
+
+Three keys for the owner's Water Elemental (the permanent one, entry 37994 from Glyph of Eternal
+Water, or the summoned 510), all on by default (`Guild/OwnerAuras`, pure policy
+`Lib/LeeroyOwnerPet`).
+
+- **Range** (`Leeroy.WaterElemental.Range = 50`, whole yards; 0 keeps the stock 45). A Water
+  Elemental stands off at Waterbolt's maximum range (`PetAI::_canMeleeAttack` takes
+  `GetMaxRange()` of 31707 / 72898, `SpellRange.dbc` row 36, 45 yd). A `GlobalScript`
+  `OnLoadSpellCustomAttr` hook points both spells' `RangeEntry` at the row with no minimum and the
+  configured yards as both maxima (`PickSpellRange`: 50 is row 37 "Extended Range"); with no such
+  row it logs `water_elemental_range_invalid yards=` and keeps stock, and in force it logs
+  `water_elemental_range yards=50 spells=31707,72898` once at startup. Spell data is shared, so
+  **every** Water Elemental on the realm gets it (other mages', bots'), and it is read only while
+  the spells load: a change needs a worldserver restart (`.reload config` does not apply it).
+  `Leeroy.Enable = 0` at startup keeps stock too.
+- **Spell power** (`Leeroy.WaterElemental.OwnerSpellPowerScale = 2.0`; 1 or less is off). The pet
+  inherits 33% of his frost spell power (aura 35657, `spell_mage_pet_scaling`, every 2 s), plus
+  what `Leeroy.OwnerPetAuras` adds (live: 51040 + 31750, +3000). A pass of its own on the world
+  tick (every 2 s; sooner when his Water Elemental is summoned or comes back after a teleport)
+  keeps aura 43922 "Increase Spell Dam 473" (passive and hidden, `MOD_DAMAGE_DONE` for every magic
+  school) on his controlled pet (his pet slot, `GetPetGUID()`, entry 510 or 37994: `GetPet()` never
+  returns the summoned 510, a controllable guardian) at `PetSpellPowerCarrier`: (total - carrier) x
+  (scale - 1), total being the pet's `SpellBaseDamageBonusDone(frost)`, so the carrier never feeds
+  itself; at 2.0 it equals the rest, doubling it. The amount changes (`AuraEffect::ChangeAmount`)
+  only when it differs. Same conditions as his pet's auras: he can take his own auras
+  (`OwnerAuraBlock`) and the pet is in the world, his, alive and not charmed away.
+- **Haste** (`Leeroy.WaterElemental.OwnerHasteScale = 2.0`; 1 or less is off). The same pass keeps
+  aura 44400 "Netherwind Presence" (passive and hidden, `MOD_CASTING_SPEED_NOT_STACK`) on it at
+  (scale - 1) x 100 % (100 at 2.0; at most 999, since 1000 makes the core cast instantly).
+  Cast-speed percents multiply `UNIT_MOD_CAST_SPEED`, so this doubles whatever haste it has. That
+  alone would change nothing: 6560 (+200%) already brings Waterbolt's 2.5 s cast to 0.83 s, and
+  the core hastes a 1.5 s GCD the same way and then clamps it to 1 s
+  (`Spell::TriggerGlobalCooldown`), so the pet was GCD-bound at one cast a second. An
+  `AllSpellScript` `OnSpellPrepare` hook (map threads, right after the core set the GCD) therefore
+  gives his Water Elemental's casts (`StartRecoveryTime` > 0, not `TRIGGERED_IGNORE_GCD`, not
+  charmed away) `PetGcdMs`: start recovery x `UNIT_MOD_CAST_SPEED`, at least 250 ms, and only when
+  that is shorter than what is left of the GCD running now (`PetGcdToSet`: never a new GCD, never a
+  longer one). With 6560 and 2.0: cast
+  speed 1/3 x 1/2 = 1/6, Waterbolt casts in 0.42 s (416 ms) on a 0.25 s GCD, so the pet is
+  cast-time bound at about 2.4 Waterbolts a second against 1 before. Without 6560: 1.25 s casts on a
+  0.75 s GCD. The GCD follows its actual cast speed, whatever auras it has at the time. Each
+  Waterbolt costs 1% of the pet's base mana, so it spends mana about 2.4 times as fast.
+- **Logs.** `owner_pet_scale sp_scale= haste_scale=` at each config load (`owner_pet_scale off`
+  when both go off); `owner_pet_scale_applied entry= sp= haste_pct=` when a pass put a carrier on or
+  changed its amount (at most once a minute); `owner_pet_scale_refused spell= entry=` when a carrier
+  would not go on and `owner_pet_scale_removed spell= entry=` when one was taken off (each at most
+  once a minute per carrier). The GCD hook does not log.
+- **Reload and rollback.** Both scales are read at every config load: set one to 1 (or 0) and
+  `.reload config`; the next pass takes its carrier off his pet, and for haste the GCD hook stops at
+  once. The range needs `Leeroy.WaterElemental.Range = 0` and a worldserver restart.
+  `Leeroy.Enable = 0` stops the passes and the GCD hook; carriers already on stay until the pet is
+  next summoned (passive auras are not saved with it).
+
 **Native rebuild required.**
 
 # His instance map (`Leeroy.InstanceMap.Enable`)
