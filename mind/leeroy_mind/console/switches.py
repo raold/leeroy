@@ -61,7 +61,7 @@ SWITCHES = (
     ('decisions','bank_requests',"Decisions: members' bank requests",
      'decisions.enabled; realm.enabled; Leeroy.Decisions.BankMail.Enable = 1 to hand items over',True),
     ('voice','enabled','Voice comms','the voice service',True),
-    ('voice','autostart','Voice service autostart','voice.enabled',True),
+    ('voice','autostart','Voice service autostart','voice.enabled'),
     ('voice_notes','enabled','Voice notes','restart voice, mind and console together',True),
     ('romance','activities','Romance activities','realm.enabled; native rebuild',True),
     ('romance','realism','Romance realism','',True),

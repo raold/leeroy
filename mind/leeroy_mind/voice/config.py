@@ -13,7 +13,8 @@ class VoiceCfg:
     enabled: bool = True
     host: str = "127.0.0.1"  # loopback only
     port: int = 7879
-    autostart: bool = True  # start leeroy-voice when nothing listens on the port
+    # start leeroy-voice when nothing listens on the port; off by the owner's ruling (2026-11-30)
+    autostart: bool = False
     on_comms_raider: float = 0.9  # chance a raider is on comms tonight (Task 13)
     on_comms_social: float = 0.6
     hot_mic_per_month: float = 1.0

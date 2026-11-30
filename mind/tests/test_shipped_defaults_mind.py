@@ -40,7 +40,7 @@ def test_every_shipped_feature_on_without_its_prerequisites_starts_and_stops(tmp
         task = None
         try:
             assert app.disabled_features == {}  # every feature attached
-            assert app.voice.cfg.enabled and app.voice.cfg.autostart and app.selfies.cfg.enabled
+            assert app.voice.cfg.enabled and not app.voice.cfg.autostart and app.selfies.cfg.enabled
             for name in ("server", "photos", "outreach", "decisions", "godmode", "raidlead",
                          "realm", "world_people", "banter", "playstyle", "training"):
                 assert getattr(app, name) is not None, name
@@ -57,5 +57,5 @@ def test_every_shipped_feature_on_without_its_prerequisites_starts_and_stops(tmp
 
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
         asyncio.run(main())
-    assert "voice_autostart_skipped" in caplog.text  # its venv missing: said so, nothing started
+    assert "voice_autostart" not in caplog.text  # autostart off by default (owner, 2026-11-30)
     assert "feature_off" not in caplog.text

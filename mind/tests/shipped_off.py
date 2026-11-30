@@ -31,7 +31,7 @@ SHIPPED = {
     "talk": ("aware", "coherence", "combat_quiet", "intent", "realism", "recall_diversity", "shape",
              "situation", "texture"),
     "training": ("enabled", "playbooks"), "turing": ("enabled",), "videos": ("enabled",),
-    "voice": ("enabled", "autostart"), "voice_notes": ("enabled",), "watchdog": ("enabled",),
+    "voice": ("enabled",), "voice_notes": ("enabled",), "watchdog": ("enabled",),
     "world": ("enabled", "realm", "selfies"),
 }
 # [drama] threads: a mode, "record" by default since 2026-11-25
