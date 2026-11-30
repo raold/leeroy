@@ -5,9 +5,12 @@
 namespace Leeroy::Guild
 {
 // Leeroy.OwnerAuras: the owner's character keeps the listed auras; Leeroy.OwnerPetAuras: his pet and his
-// guardians keep theirs (pure policy: LeeroyOwnerAuras).
+// guardians keep theirs (pure policy: LeeroyOwnerAuras). Leeroy.WaterElemental.*: Waterbolt's range, and his Water
+// Elemental's spell power, haste and GCD (pure policy: LeeroyOwnerPet).
 void ReloadOwnerAuras();
 void TickOwnerAuras(std::uint32_t diffMs);
+// At startup, once the spells are loaded: the one water_elemental_range line.
+void ReportWaterElementalRange();
 void AddOwnerAuraScripts();
 }
 #endif

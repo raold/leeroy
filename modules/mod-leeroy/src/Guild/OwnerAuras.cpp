@@ -2,8 +2,11 @@
 #include "OwnerAuras.h"
 #include "GuildPorts.h"
 #include "LeeroyOwnerAuras.h"
+#include "LeeroyOwnerPet.h"
+#include "CharmInfo.h"
 #include "Config.h"
 #include "Creature.h"
+#include "DBCStores.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -12,15 +15,19 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
+#include "Spell.h"
 #include "SpellAuraDefines.h"
+#include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Leeroy::Guild
@@ -281,6 +288,176 @@ void TickPets(std::uint32_t diffMs)
     }
 }
 
+// His Water Elemental (Leeroy.WaterElemental.*; pure policy: LeeroyOwnerPet).
+//
+// Range: world thread at startup only, inside SpellMgr::LoadSpellInfoCustomAttributes (the module configs and the
+// DBC stores are loaded by then). Spell data is shared, so it is every Water Elemental's range.
+struct WaterboltRange
+{
+    bool resolved = false;
+    std::uint32_t yards = 0;
+    SpellRangeEntry const* entry = nullptr;
+    std::vector<std::uint32_t> spells;
+};
+WaterboltRange waterboltRange;
+
+SpellRangeEntry const* FindSpellRange(std::uint32_t yards)
+{
+    std::vector<SpellRangeRow> rows;
+    for (std::uint32_t i = 0; i < sSpellRangeStore.GetNumRows(); ++i)
+        if (SpellRangeEntry const* range = sSpellRangeStore.LookupEntry(i))
+            rows.push_back({range->ID, range->RangeMin[0], range->RangeMin[1], range->RangeMax[0], range->RangeMax[1]});
+    std::uint32_t const id = PickSpellRange(rows, yards);
+    return id ? sSpellRangeStore.LookupEntry(id) : nullptr;
+}
+
+void SpellLoaded(SpellInfo* spell)
+{
+    if (!spell || !IsWaterbolt(spell->Id))
+        return;
+    WaterboltRange& range = waterboltRange;
+    if (!range.resolved)
+    {
+        range.resolved = true;
+        range.yards = sConfigMgr->GetOption<std::uint32_t>("Leeroy.WaterElemental.Range", kWaterElementalRangeDefault);
+        if (range.yards && GuildEnabled())
+        {
+            range.entry = FindSpellRange(range.yards);
+            if (!range.entry)
+                LOG_WARN("module.leeroy", "water_elemental_range_invalid yards={}", range.yards);
+        }
+    }
+    if (!range.entry)
+        return;
+    spell->RangeEntry = range.entry;
+    range.spells.push_back(spell->Id);
+}
+
+// Spell power and haste: read at each config load (world thread). The carriers are kept on his controlled Water
+// Elemental by a pass of their own on the world tick; the GCD hook (map threads) reads the haste scale.
+float spellPowerScale = 0.0f;
+std::atomic<float> hasteScale{0.0f};
+bool scaleSweep = false;   // a scale was turned off: its carrier comes off his pet on the next pass
+OwnerAuraPass scalePass;
+std::atomic<bool> scaleWoken{false};
+OwnerAuraLogGate scaleGate;   // applied (spell 0), removed (the carrier) and refused (the carrier)
+
+void ReloadScales()
+{
+    float const sp = sConfigMgr->GetOption<float>("Leeroy.WaterElemental.OwnerSpellPowerScale", kPetScaleDefault);
+    float const haste = sConfigMgr->GetOption<float>("Leeroy.WaterElemental.OwnerHasteScale", kPetScaleDefault);
+    bool const wasOn = PetScaleOn(spellPowerScale) || PetScaleOn(hasteScale.load());
+    if ((PetScaleOn(spellPowerScale) && !PetScaleOn(sp)) || (PetScaleOn(hasteScale.load()) && !PetScaleOn(haste)))
+        scaleSweep = true;
+    spellPowerScale = sp;
+    hasteScale.store(haste);
+    scaleWoken.store(true);
+    if (PetScaleOn(sp) || PetScaleOn(haste))
+        LOG_INFO("module.leeroy", "owner_pet_scale sp_scale={} haste_scale={}", sp, haste);
+    else if (wasOn)
+        LOG_INFO("module.leeroy", "owner_pet_scale off");
+}
+
+std::int32_t CarrierAmount(Unit* pet, std::uint32_t spell)
+{
+    AuraEffect const* effect = pet->GetAuraEffect(spell, EFFECT_0);
+    return effect ? effect->GetAmount() : 0;
+}
+
+// Puts the carrier on his pet when it lacks it, then sets its amount to what `want` gives for the current one:
+// true when this pass put it on or changed it.
+bool Carry(Creature* pet, std::uint32_t spell, std::uint64_t now, std::function<std::int32_t(std::int32_t)> const& want)
+{
+    bool put = false;
+    AuraEffect* effect = pet->GetAuraEffect(spell, EFFECT_0);
+    if (!effect)
+    {
+        put = Put(pet, spell);
+        effect = put ? pet->GetAuraEffect(spell, EFFECT_0) : nullptr;
+        if (!effect)
+        {
+            if (scaleGate.Allow(spell, true, now))
+                LOG_INFO("module.leeroy", "owner_pet_scale_refused spell={} entry={}", spell, pet->GetEntry());
+            return false;
+        }
+    }
+    std::int32_t const amount = want(effect->GetAmount());
+    if (amount == effect->GetAmount())
+        return put;
+    effect->ChangeAmount(amount);
+    return true;
+}
+
+void TakeOff(Creature* pet, std::uint32_t spell, std::uint64_t now)
+{
+    if (!pet->HasAura(spell))
+        return;
+    pet->RemoveAurasDueToSpell(spell);
+    if (scaleGate.Allow(spell, false, now))
+        LOG_INFO("module.leeroy", "owner_pet_scale_removed spell={} entry={}", spell, pet->GetEntry());
+}
+
+void TickScales(std::uint32_t diffMs)
+{
+    float const spScale = spellPowerScale;
+    float const haste = hasteScale.load();
+    bool const spOn = PetScaleOn(spScale);
+    bool const hasteOn = PetScaleOn(haste);
+    if ((!spOn && !hasteOn && !scaleSweep) || !GuildEnabled() || !scalePass.Due(diffMs, scaleWoken.exchange(false)))
+        return;
+    bool const sweep = std::exchange(scaleSweep, false);
+    Player* player = FindOnline(HumanGuid());
+    // His controlled pet by its slot, not GetPet(): the summoned 510 is a controllable guardian, never a Pet.
+    Creature* pet = player ? ObjectAccessor::GetCreatureOrPetOrVehicle(*player, player->GetPetGUID()) : nullptr;
+    if (!pet || !IsWaterElemental(pet->GetEntry()))
+        return;
+    OwnerPetState const petState = PetStateOf(player, pet);
+    std::uint64_t const now = NowMs();
+    // Taking a carrier off never waits for him: a passive aura is not saved with the pet, so a pet that is not in
+    // the world now comes back without it.
+    if (sweep && petState.present && petState.his)
+    {
+        if (!spOn)
+            TakeOff(pet, kPetSpellPowerCarrier, now);
+        if (!hasteOn)
+            TakeOff(pet, kPetHasteCarrier, now);
+    }
+    if ((!spOn && !hasteOn) || !OwnerPetAuraBlock(StateOf(player), petState).empty())
+        return;
+
+    bool changed = false;
+    if (spOn && Carry(pet, kPetSpellPowerCarrier, now, [pet, spScale](std::int32_t carrierNow) {
+            return PetSpellPowerCarrier(pet->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_FROST), carrierNow, spScale);
+        }))
+        changed = true;
+    if (hasteOn && Carry(pet, kPetHasteCarrier, now, [haste](std::int32_t) { return PetHasteCarrier(haste); }))
+        changed = true;
+    if (changed && scaleGate.Allow(0, false, now))
+        LOG_INFO("module.leeroy", "owner_pet_scale_applied entry={} sp={} haste_pct={}", pet->GetEntry(),
+            CarrierAmount(pet, kPetSpellPowerCarrier), CarrierAmount(pet, kPetHasteCarrier));
+}
+
+// Map thread, right after Spell::prepare gave the caster its GCD: his Water Elemental's GCD follows its cast speed
+// below the core's 1 s minimum, down to kPetGcdFloorMs. Only ever shortens a GCD that is running.
+void PetSpellPrepared(Spell* spell, Unit* caster, SpellInfo const* info)
+{
+    if (!spell || !caster || !info || !info->StartRecoveryTime || !PetScaleOn(hasteScale.load())
+        || !caster->IsCreature() || !IsWaterElemental(caster->GetEntry()) || !IsHis(caster->GetOwnerGUID())
+        || spell->HasTriggeredCastFlag(TRIGGERED_IGNORE_GCD) || !GuildEnabled())
+        return;
+    ObjectGuid const charmer = caster->GetCharmerGUID();
+    if (!charmer.IsEmpty() && charmer != caster->GetOwnerGUID())
+        return;
+    CharmInfo* charm = caster->GetCharmInfo();
+    if (!charm)
+        return;
+    GlobalCooldownMgr& gcds = charm->GetGlobalCooldownMgr();
+    std::uint32_t const left = gcds.HasGlobalCooldown(info) ? gcds.GetGlobalCooldown(info) : 0;
+    std::uint32_t const gcd = PetGcdToSet(info->StartRecoveryTime, caster->GetFloatValue(UNIT_MOD_CAST_SPEED), left);
+    if (gcd)
+        gcds.AddGlobalCooldown(info, gcd);
+}
+
 // Map thread (or world thread): never re-applies inside a removal, only notes it and wakes the next tick.
 void AuraRemoved(Unit* unit, AuraApplication* app, AuraRemoveMode mode)
 {
@@ -300,8 +477,12 @@ void AuraRemoved(Unit* unit, AuraApplication* app, AuraRemoveMode mode)
 // Map thread: a pet or guardian of his just summoned, resummoned or loaded after a teleport.
 void PetArrived(Unit* pet)
 {
-    if (pets.Any() && pet && IsHis(pet->GetOwnerGUID()))
+    if (!pet || !IsHis(pet->GetOwnerGUID()))
+        return;
+    if (pets.Any())
         pets.Wake();
+    if (IsWaterElemental(pet->GetEntry()))
+        scaleWoken.store(true);
 }
 
 class OwnerAuraUnitScript : public UnitScript
@@ -321,23 +502,56 @@ public:
     void OnInitStatsForLevel(Guardian* guardian, uint8 /*petlevel*/) override { PetArrived(guardian); }
     void OnPetAddToWorld(Pet* pet) override { PetArrived(pet); }
 };
+
+class OwnerPetSpellLoadScript : public GlobalScript
+{
+public:
+    OwnerPetSpellLoadScript() : GlobalScript("LeeroyOwnerPetSpellLoad", {GLOBALHOOK_ON_LOAD_SPELL_CUSTOM_ATTR}) { }
+
+    void OnLoadSpellCustomAttr(SpellInfo* spell) override { SpellLoaded(spell); }
+};
+
+class OwnerPetSpellScript : public AllSpellScript
+{
+public:
+    OwnerPetSpellScript() : AllSpellScript("LeeroyOwnerPetSpell", {ALLSPELLHOOK_ON_PREPARE}) { }
+
+    void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* info) override
+    {
+        PetSpellPrepared(spell, caster, info);
+    }
+};
 }
 
 void ReloadOwnerAuras()
 {
     own.Reload();
     pets.Reload();
+    ReloadScales();
 }
 
 void TickOwnerAuras(std::uint32_t diffMs)
 {
     TickOwn(diffMs);
     TickPets(diffMs);
+    TickScales(diffMs);
+}
+
+void ReportWaterElementalRange()
+{
+    if (waterboltRange.spells.empty())
+        return;
+    std::string list;
+    for (std::uint32_t spell : waterboltRange.spells)
+        list += (list.empty() ? "" : ",") + std::to_string(spell);
+    LOG_INFO("module.leeroy", "water_elemental_range yards={} spells={}", waterboltRange.yards, list);
 }
 
 void AddOwnerAuraScripts()
 {
     new OwnerAuraUnitScript();
     new OwnerPetAuraScript();
+    new OwnerPetSpellLoadScript();
+    new OwnerPetSpellScript();
 }
 }
