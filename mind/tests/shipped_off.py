@@ -10,7 +10,8 @@ import tomllib
 from leeroy_mind.sandbox.prepare import dump_toml
 
 # table -> its switches that default on since 2026-11-25: every switch the live mind.toml set true
-# then, but [training] lab (on before) and [selfies] descriptive_prompts (not on main)
+# then, but [training] lab (on before) and [selfies] descriptive_prompts (not on main); [voice]
+# autostart is off again by the owner's ruling of 2026-11-30 (test_shipped_defaults.RULED_OFF)
 SHIPPED = {
     "bakeoff": ("capture",), "banter": ("enabled",), "callbacks": ("enabled",), "claims": ("enabled",),
     "control": ("ops_actions",),
@@ -31,7 +32,7 @@ SHIPPED = {
     "talk": ("aware", "coherence", "combat_quiet", "intent", "realism", "recall_diversity", "shape",
              "situation", "texture"),
     "training": ("enabled", "playbooks"), "turing": ("enabled",), "videos": ("enabled",),
-    "voice": ("enabled", "autostart"), "voice_notes": ("enabled",), "watchdog": ("enabled",),
+    "voice": ("enabled",), "voice_notes": ("enabled",), "watchdog": ("enabled",),
     "world": ("enabled", "realm", "selfies"),
 }
 # [drama] threads: a mode, "record" by default since 2026-11-25

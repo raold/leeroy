@@ -261,6 +261,7 @@ It also renders members' voice notes for Discord DMs and transcribes the ones
 he records back. Playback keeps each engine's native sound. Every voice is a blend of synthetic
 stock voices, none cloned from a real person.
 
+Off by default (owner, 2026-11-30): start it from the console or with `ac-voice.sh start`.
 With `[voice] autostart = true` in `mind.toml` the mind starts it, and starts it
 again whenever it has been unreachable for a minute (then 2, 5, 10 and every 30
 minutes while it stays down; `voice_relaunched` in the mind's log). A stop asked

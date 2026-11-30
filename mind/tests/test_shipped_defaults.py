@@ -8,9 +8,9 @@ import pytest
 from leeroy_mind.config import ConfigError, load_config
 from shipped_off import SHIPPED, off
 
-# the owner's rulings of 2026-11-25: these stay off when missing
+# the owner's rulings of 2026-11-25 (and [voice] autostart, 2026-11-30): these stay off when missing
 RULED_OFF = (("talk", "coherence_length"), ("talk", "dm_own_time"), ("heat", "public_cap"),
-             ("lab", "promote"))
+             ("lab", "promote"), ("voice", "autostart"))
 
 
 def _reader(table):
@@ -144,5 +144,4 @@ def test_off_turns_every_shipped_switch_off_but_those_a_test_sets(tmp_path):
     path.write_text(off(), encoding="utf-8")
     assert read(path, "drama", "threads") == "off"
     path.write_text(off("[voice]\n", keep={"voice"}), encoding="utf-8")
-    assert [(table, key) for table, key in CASES if read(path, table, key)] == [
-        ("voice", "enabled"), ("voice", "autostart")]
+    assert [(table, key) for table, key in CASES if read(path, table, key)] == [("voice", "enabled")]
