@@ -494,6 +494,54 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
 
 **Native rebuild required.**
 
+# The aura browser (client addon)
+
+`modules/mod-leeroy/addon/AuraBrowser` is a client addon for a GM account (the owner's): a window
+(`/auras`, the minimap button, or a key binding) that lists helpful auras, puts one on a unit with a
+click and can keep it there. It needs no native code: it drives the core's own `.aura` and
+`.unaura` (security 2) through the core's addon command channel (`AddonChannelCommandHandler`): the
+addon whispers itself `AzerothCore	i<4-digit echo><command>` and the server answers on that
+prefix with `a<echo>`, `m<echo><text>` lines, then `o<echo>` or `f<echo>`. Nothing shows in chat
+and the mind never sees it (commands are consumed before any chat hook).
+
+- **Tabs.** *Recommended* (`Picks.lua`, the mage list checked against this server's Spell.dbc on
+  2026-11-30, with a note each), *Autocast* (every kept aura and its state) and ten stat
+  categories from `AuraData.lua`: damage, spell power, crit, haste, stats, mana, hit and
+  penetration, survival, speed, ratings, strongest first. The search box searches all of them
+  (name, summary, note, or an exact spell id). Each row shows the duration and "arena" when
+  arena entry keeps the aura; its tooltip is the spell's own plus those facts. A name in green is
+  on the unit a click would reach right now.
+- **Clicks.** Click: `.aura <id>`; right-click: `.unaura <id>` (and stops that aura's autocast on
+  that unit); shift-click links it in chat. *Cast on Target* puts it on the target, or on him
+  with no target; *Cast on Me* always means him: with something else targeted the click waits
+  up to 60 s for the target to clear (repeat clicks replace it), because both commands act on the
+  selection. The browser takes the first Esc, so clear the target by clicking the ground or a
+  second Esc.
+- **Autocast.** The Auto box keeps an aura on whoever a click would reach, and shows and changes only
+  that recipient's autocast (the same aura can be kept on several units): him and his pet by role
+  (a resummoned Water Elemental keeps them), anyone else by GUID. Every 0.25 s the addon reads the
+  unit's auras (`UnitAura`, spell id) and re-sends `.aura` when the aura is gone or about to end:
+  "Renew seconds early" (default 30), shortened to a fifth of a short aura's duration (at least
+  1.5 s, never more than half); 0 means only once it is gone. A permanent aura is put back only when it is gone (death,
+  arena entry, a dispel). It sends only while the server would act on that unit (the unit
+  targeted, or him with nothing targeted) and otherwise shows "waiting". A passive aura is never
+  sent to the client and logout drops it, so it is applied once and again after each loading
+  screen, a pet resummon, or the unit leaving sight and coming back. An autocast pauses after 3 refusals in a row (the server's words in chat) or 5 accepted
+  sends the aura never showed after; untick and tick it to retry. "Autocast on" stops all of them.
+  Unlike `Leeroy.OwnerAuras` this also works in battlegrounds and arenas, and only while he is
+  online with the addon.
+- **Saved.** `AuraBrowserDB` (window, mode, lead, minimap) per account, `AuraBrowserCharDB.auto`
+  (the autocasts) per character.
+- **Install.** From the repository root:
+  `python modules/mod-leeroy/tools/aura_catalog.py --install modules/mod-leeroy/addon/AuraBrowser --out "<WoW>/Interface/AddOns/AuraBrowser"`
+  copies the addon's files and writes `AuraData.lua` (about 3,500 auras from the server's
+  `Data/dbc/Spell.dbc`: every spell whose effects all apply helpful stat auras, without ones that
+  end on moving, casting or the like, deduplicated by name and summary; plus every pick). It
+  refuses `--out` set to the source folder: that file is game data and stays out of the repo. Then
+  restart WoW. Without `AuraData.lua` only *Recommended* and *Autocast* have rows.
+- **Rollback.** Untick "Autocast on", or delete the addon folder. An aura already on stays until it
+  ends or `.unaura`.
+
 # Gear-up and the one-time regear
 
 Playerbots' `autogear bis <ilvl>` destroys everything equipped and every weapon and armour

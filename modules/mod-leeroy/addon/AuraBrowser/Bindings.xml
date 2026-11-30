@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="AURABROWSER_TOGGLE" header="AURABROWSER">
+        AuraBrowser_Toggle()
+    </Binding>
+</Bindings>
