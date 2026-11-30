@@ -18,7 +18,11 @@ constexpr uint32 MimironMask = 1u << MimironSlot;
 
 void Reconcile(Map* map)
 {
-    if (!map || map->GetId() != UlduarMap || !map->IsDungeon())
+    // OnMapUpdate also runs for the MapInstanced parent that holds every Ulduar instance (MapInstanced::Update calls
+    // Map::Update on itself). It has the same map id and IsDungeon(), but it is not an InstanceMap, so ToInstanceMap()
+    // would reinterpret it and GetInstanceScript() read garbage: the worldserver crashed here on 2026-11-30. Only a
+    // real instance has an instance id; the parent's is always 0 (MapInstanced's constructor).
+    if (!map || map->GetId() != UlduarMap || !map->IsDungeon() || !map->GetInstanceId())
         return;
     InstanceMap* instance = map->ToInstanceMap();
     InstanceScript* script = instance ? instance->GetInstanceScript() : nullptr;
