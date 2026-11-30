@@ -10,8 +10,7 @@ import tomllib
 from leeroy_mind.sandbox.prepare import dump_toml
 
 # table -> its switches that default on since 2026-11-25: every switch the live mind.toml set true
-# then, but [training] lab (on before) and [selfies] descriptive_prompts (not on main); [voice]
-# autostart is off again by the owner's ruling of 2026-11-30 (test_shipped_defaults.RULED_OFF)
+# then, but [training] lab (on before) and [selfies] descriptive_prompts (not on main)
 SHIPPED = {
     "bakeoff": ("capture",), "banter": ("enabled",), "callbacks": ("enabled",), "claims": ("enabled",),
     "control": ("ops_actions",),
