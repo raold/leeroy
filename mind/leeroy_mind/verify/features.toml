@@ -714,6 +714,61 @@ pattern = '^owner_pet_aura_invalid (?:spell=\d+ reason=(?P<code>[a-z_]+)|entry=)
 example = "2026-11-25 17:03:01 owner_pet_aura_invalid spell=12345 reason=not_an_aura"
 
 [[feature]]
+id = "water_elemental"
+name = "Water Elemental: 50 yd Waterbolt realm-wide; his own at double spell power and haste"
+prs = [535]
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.evidence]]
+id = "range"
+kind = "observed"
+what = "the worldserver set Waterbolt's range at startup (water_elemental_range yards= spells=)"
+log = "server"
+token = "water_elemental_range "
+pattern = '^water_elemental_range yards=\d+ spells='
+example = "2026-11-30 22:00:00 water_elemental_range yards=50 spells=31707,72898"
+
+[[feature.evidence]]
+id = "range_invalid"
+kind = "failed"
+what = "no SpellRange entry has the configured yards, Waterbolt kept its own (water_elemental_range_invalid)"
+log = "server"
+token = "water_elemental_range_invalid "
+pattern = '^water_elemental_range_invalid yards=\d+'
+example = "2026-11-30 22:00:00 water_elemental_range_invalid yards=47"
+
+[[feature.evidence]]
+id = "scales"
+kind = "observed"
+what = "the worldserver read his Water Elemental's spell power and haste scales (owner_pet_scale)"
+log = "server"
+token = "owner_pet_scale "
+pattern = '^owner_pet_scale (?:sp_scale=|off$)'
+example = "2026-11-30 22:00:01 owner_pet_scale sp_scale=2 haste_scale=2"
+
+[[feature.evidence]]
+id = "applied"
+kind = "working"
+what = "his Water Elemental carries the spell power and haste carriers (owner_pet_scale_applied)"
+log = "server"
+token = "owner_pet_scale_applied "
+pattern = '^owner_pet_scale_applied entry=\d+ sp=\d+ haste_pct=\d+'
+example = "2026-11-30 22:05:00 owner_pet_scale_applied entry=37994 sp=4900 haste_pct=100"
+
+[[feature.evidence]]
+id = "refused"
+kind = "failed"
+what = "a carrier would not stay on his Water Elemental (owner_pet_scale_refused)"
+log = "server"
+token = "owner_pet_scale_refused "
+pattern = '^owner_pet_scale_refused spell=\d+ entry=\d+'
+example = "2026-11-30 22:05:00 owner_pet_scale_refused spell=43922 entry=37994"
+
+[[feature]]
 id = "offline_toc"
 name = "Offline raids in Trial of the Crusader"
 prs = [397, 410]
