@@ -94,6 +94,9 @@ class Phase:
     name: str
     hp_below: int | None = None
     after: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))  # by difficulty
+    # Nobody can tank the boss or stand behind it in this phase (training/checks.py exempts its seconds
+    # from the behind and aggro checks). Only on a phase whose start and end the data places.
+    no_tank: bool = False
 
 
 @dataclass(frozen=True)
@@ -499,6 +502,11 @@ def _respond(raw, where, kind, handled, roles, only, spells, numbers):
     return area, respond_roles, respond_spells, landing, anchors
 
 
+def _placed(phase: Phase, diffs: tuple[str, ...]) -> bool:
+    """Whether the data gives a phase's start at every difficulty: a health mark or a time."""
+    return phase.hp_below is not None or all(d in phase.after for d in diffs)
+
+
 def _boss(raw, where: str, raid_key: str, map_id: int, diffs: tuple[str, ...]) -> Boss:
     if not isinstance(raw, dict):
         _fail(where, "expected a table")
@@ -536,19 +544,30 @@ def _boss(raw, where: str, raid_key: str, map_id: int, diffs: tuple[str, ...]) -
         pw = f"{where}.phase[{i}]"
         if not isinstance(p, dict):
             _fail(pw, "expected a table")
-        _known(p, {"id", "name", "hp_below", "after"}, pw)
+        _known(p, {"id", "name", "hp_below", "after", "no_tank"}, pw)
         pid = _text(p.get("id"), f"{pw}.id", limit=40)
         if not _ID.fullmatch(pid) or pid == "all":
             _fail(pw, "phase id must be lower_snake and not all")
         hp = p.get("hp_below")
         after = p.get("after")
+        no_tank = p.get("no_tank", False)
+        if type(no_tank) is not bool:
+            _fail(pw, "no_tank must be a boolean")
         phases.append(Phase(pid, _text(p.get("name"), f"{pw}.name", limit=80),
                             None if hp is None else _int(hp, f"{pw}.hp_below", 1, 100),
                             MappingProxyType({} if after is None else
-                                             _per_difficulty(after, f"{pw}.after", diffs, _number))))
+                                             _per_difficulty(after, f"{pw}.after", diffs, _number)),
+                            no_tank))
     phase_ids = {p.id for p in phases}
     if len(phase_ids) != len(phases):
         _fail(where, "phase ids must be unique")
+    for i, phase in enumerate(phases):
+        # The checker places a phase only from the data: from the pull's start (the first phase), its
+        # after or its hp_below, until the next phase's start or the pull's end.
+        if phase.no_tank and not ((i == 0 or _placed(phase, diffs))
+                                  and (i == len(phases) - 1 or _placed(phases[i + 1], diffs))):
+            _fail(f"{where}.phase[{i}]", "no_tank needs a phase the data places: the first phase or one with "
+                                         "hp_below or after, followed by none or by one with hp_below or after")
     mechanics = tuple(_mechanic(m, f"{where}.mechanic[{i}]", diffs, phase_ids, prefix)
                       for i, m in enumerate(raw.get("mechanic", [])))
     checks = tuple(_check(c, f"{where}.check[{i}]", prefix) for i, c in enumerate(raw.get("check", [])))

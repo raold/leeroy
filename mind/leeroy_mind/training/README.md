@@ -118,6 +118,23 @@ after `passed_at` (`store.full_since_ms`): the Realm's "faster than us"
 (`realm/race.py` `_guild_best`) and the lead's "fastest kill yet"
 (`facts.TalkHook`). Medians and descriptive counts may still use the sample.
 
+# Untanked seconds
+
+The generic `behind` (melee in the boss's front half for more than 30% of the
+time) and `aggro` (a non-tank held by the boss for 2 s or more) checks leave out
+every second nobody can tank the boss (`checks.untanked_seconds`): each observed
+second the boss track names no player victim (not attackable, in the air, in the
+other realm, holding no one), and with `[training] playbooks` each second of a
+playbook phase marked `no_tank` (raidplay README; today Kel'Thuzad's phase one).
+The `behind` share is of the remaining seconds. Pulls store checks version 3, or
+4 with the playbooks (1 and 2 before); every stored pull below it is rechecked
+once, by `rescore_stored` in the training ground's load step at the next mind
+start (after the spell book loads, with him offline and no raid running) or by
+`training rescore` with the mind stopped. A recheck zeroes the pull's old
+`tg_failure` counts and writes the new ones. Tracks older than 30 days are
+pruned at 04:30, so a pull rechecked after that has no positions: its `behind`,
+`aggro` and `spread` failures become `*:tracks` coverage gaps, not passes.
+
 # What hurt them
 
 `python -m leeroy_mind training hurt [--context MAP:BOSS:DIFFICULTY|MAP:*:DIFFICULTY]
