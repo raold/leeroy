@@ -67,7 +67,11 @@ cost nor hide it. The fail-closed verdict is unchanged: the mean of at least
 `gate_pulls` differences (each one boss context within one kind, so a boss
 measured in both kinds counts twice), `passed` at most `gate_max_ms`, `failed`
 final, after which nothing is armed. The pass time is saved (`tg_gate`
-`passed_at`).
+`passed_at`). Every reader of the verdict (the applier through the gate's phase,
+trials, spread and the report's overhead milestone) uses the gate's one rule,
+`gate.verdict_passes`: a finite mean at most `gate_max_ms`. The sign is not part
+of it, so a passed gate with a negative mean (noise around zero) opens trials and
+spread exactly as a positive one does.
 
 `training_gate_waiting` reports raid count, paired and unmatched boss contexts,
 the required context count and rejected fight receipts whenever those counts

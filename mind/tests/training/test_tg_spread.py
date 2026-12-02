@@ -426,6 +426,13 @@ def test_all_weekly_admission_requirements_are_binding(fake, weekly, condition):
     assert _receipt(fake, week) is None
 
 
+def test_a_negative_passed_verdict_admits_the_week_like_any_pass(fake, weekly):
+    # The gate's own rule (gate.verdict_passes): finite and at most gate_max_ms, whatever the sign.
+    applier, proof, week = weekly
+    _put_meta(fake, "tg_gate", {"phase": "passed", "verdict_ms": -3.2})
+    assert asyncio.run(run_week(fake, applier, week, schedule=lambda: proof, rng=NoExplore())) == 2
+
+
 def test_current_identity_and_holder_exclusion_are_not_defaults(fake, weekly):
     applier, proof, week = weekly
     # Leave only two eligible members: no population group may be formed.

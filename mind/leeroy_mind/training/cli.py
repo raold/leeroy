@@ -223,7 +223,8 @@ def training_main(argv=None):
                     result = {"loaded": sorted(book.loaded), "spells": {name: sorted(book.ids(name)) for name in names}}
                 else:
                     week = args.week if args.command == "report" else _week()
-                    result = training_section(conn, week, now=SystemClock().now(), names=lambda guid: str(guid))
+                    result = training_section(conn, week, now=SystemClock().now(), names=lambda guid: str(guid),
+                                              gate_max_ms=load_training_config(root / "mind.toml").gate_max_ms)
                     if args.command == "status":
                         result["checklist"] = [
                             f"[{'x' if item['done'] else ' '}] {item['label']}"

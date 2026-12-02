@@ -140,10 +140,19 @@ def test_benchmark_and_other_backlogs_cannot_age_observation(fake):
     assert section(fake)["contexts"][0]["baseline_pulls"] == 10
 
 
-@pytest.mark.parametrize("value", [-1, True, "0.4", float("nan")])
-def test_malformed_or_negative_gate_does_not_pass(fake, value):
+@pytest.mark.parametrize("value", [True, "0.4", float("nan"), 1.5])
+def test_malformed_or_over_limit_gate_does_not_pass(fake, value):
     meta(fake, "tg_gate", {"phase": "passed", "verdict_ms": value})
     assert not section(fake)["done_when"]["gate_within_1ms"]
+
+
+def test_a_negative_passed_verdict_counts_as_the_gate_passing(fake):
+    # The gate passes any finite mean at most gate_max_ms; a negative mean is noise, not a failure.
+    meta(fake, "tg_gate", {"phase": "passed", "verdict_ms": -1})
+    assert section(fake)["done_when"]["gate_within_1ms"]
+    meta(fake, "tg_gate", {"phase": "passed", "verdict_ms": 1.5})
+    assert not section(fake)["done_when"]["gate_within_1ms"]
+    assert report.training_section(fake.conn, WEEK, now=NOW, names=str, gate_max_ms=2.0)["done_when"]["gate_within_1ms"]
 
 
 def test_voice_send_receipts_are_diagnostics_never_acceptance(fake):

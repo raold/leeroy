@@ -24,6 +24,7 @@ from leeroy_mind.wow import is_raid_fight
 from .score import strategy_id
 from . import store
 from .cards import CLASSES, LEVERS
+from .gate import gate_passed
 from .ledger import combat_role
 from .levers import MemberInfo
 from .score import is_farm
@@ -474,8 +475,7 @@ def _admitted(ports, applier, week, schedule):
         gate = json.loads(gate[0]) if gate else None
     except (TypeError, ValueError):
         return None
-    if (not isinstance(gate, dict) or gate.get("phase") != "passed"
-            or not _number(gate.get("verdict_ms")) or not 0 <= gate["verdict_ms"] <= ports.cfg.gate_max_ms):
+    if not gate_passed(gate, ports.cfg.gate_max_ms):
         return None
     return proof
 
