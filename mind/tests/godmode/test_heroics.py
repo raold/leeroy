@@ -155,6 +155,7 @@ class Rig:
         app.raid = SimpleNamespace(phase=lambda now: "idle")
         app.engine.register_source = lambda source: None
         app.arbiter = None
+        app.server = SimpleNamespace(engine=SimpleNamespace(_blocked=lambda now: None))  # the engine is posting
         app.writer = MemoryWriter(store, None, clock)
         app.guild = install(app, armory=SimpleNamespace(available=False))
         self.realm = app.realm = attach_realm(app)
@@ -674,3 +675,53 @@ def test_initial_receipt_failure_stays_sent_until_deferred_ack_or_absence(tmp_pa
         assert rig.h.row(rig.ident)["returned"] and not heroics.holds(store.conn)
 
     asyncio.run(go())
+
+
+def test_offer_window_is_three_hours_and_offers_stay_inside_the_engines_active_hours():
+    from types import SimpleNamespace
+    from datetime import datetime, time, timezone
+    from leeroy_mind.server.clock import in_window
+    assert heroics.WINDOW >= 3 * 3600 and heroics.MAX_OFFERS == 3
+    quiet = (time(3), time(8))
+    # the replayed dead hours (21:00-04:00) were never offered into only because the engine was held then
+    late = SimpleNamespace(server=SimpleNamespace(engine=SimpleNamespace(_blocked=lambda now: "window")))
+    live = SimpleNamespace(server=SimpleNamespace(engine=SimpleNamespace(_blocked=lambda now: None)))
+    assert not heroics.server_posting(late, NOW) and heroics.server_posting(live, NOW)
+    assert not heroics.server_posting(SimpleNamespace(server=None), NOW)
+    assert in_window(datetime(2026, 11, 29, 3, 30), quiet) and not in_window(datetime(2026, 11, 29, 9), quiet)
+
+
+def test_three_tries_a_day_spaced_after_each_lapse_and_none_after_a_run(store):
+    group = propose(store)
+    day = "2026-11-29"
+    assert heroics.offer_day(store.conn, 3, 1, day, NOW) == day
+    first = heroics.offer(store, group, day=day, now=NOW, guild=3, human=1)
+    assert first and heroics.offer_day(store.conn, 3, 1, day, NOW + 10) is None  # still open
+    store.conn.execute("UPDATE member_heroic SET phase='talk_only',reason='expired' WHERE id=?", (first,))
+    lapse = NOW + heroics.WINDOW
+    assert heroics.offer_day(store.conn, 3, 1, day, lapse) is None  # too soon after the lapse
+    later = lapse + heroics.RETRY_GAP
+    assert heroics.offer_day(store.conn, 3, 1, day, later) == day + "#2"
+    assert heroics.offer(store, group, day=day + "#2", now=later, guild=3, human=1)
+    store.conn.execute("UPDATE member_heroic SET phase='talk_only' WHERE day=?", (day + "#2",))
+    later += heroics.WINDOW + heroics.RETRY_GAP
+    assert heroics.offer_day(store.conn, 3, 1, day, later) == day + "#3"
+    assert heroics.offer(store, group, day=day + "#3", now=later, guild=3, human=1)
+    store.conn.execute("UPDATE member_heroic SET phase='talk_only' WHERE day=?", (day + "#3",))
+    assert heroics.offer_day(store.conn, 3, 1, day, later + 10 * heroics.WINDOW) is None  # three made
+    assert heroics.offer_day(store.conn, 3, 1, "2026-11-30", later) == "2026-11-30"
+    ran = heroics.offer(store, group, day="2026-12-01", now=NOW, guild=3, human=1)
+    store.conn.execute("UPDATE member_heroic SET phase='terminal',sent=? WHERE id=?", (NOW, ran))
+    assert heroics.offer_day(store.conn, 3, 1, "2026-12-01", NOW + 10 * heroics.WINDOW) is None
+
+
+def test_roster_rotates_toward_members_not_asked_lately(store):
+    cast = {g: m for g, m in roster().items()}
+    cast.update({g: replace(cast[g - 10], guid=g, name=f"Member{g}") for g in (21, 22, 23, 24, 25)})
+    states = {g: heroics.Candidate(True) for g in cast}
+    first = heroics.propose_group(store.conn, cast, states, now=NOW)["members"]
+    assert first == [11, 12, 13, 14, 15]
+    heroics.offer(store, {"map": 602, "members": first, "roles": {}, "bench": []}, day="d1", now=NOW, guild=3, human=1)
+    asked = heroics.recently_asked(store.conn, 3, 1)
+    second = heroics.propose_group(store.conn, cast, states, now=NOW, recent=asked)["members"]
+    assert not set(second) & set(first) and set(second) <= set(cast)

@@ -1,6 +1,8 @@
 """The night makes one schedule for each pair, using only named places and activities."""
+from collections import Counter
 from datetime import date, datetime, time, timedelta
 import json
+import zlib
 from itertools import combinations
 from zoneinfo import ZoneInfo
 
@@ -16,6 +18,8 @@ PAIRINGS = {"city": ("city",), "inn": ("inn",), "fishing": ("fish",),
             "holiday": ("holiday",), "offline": (), "questing": ("camp",)}
 HOLIDAYS = {"brewfest_durotar": "brewfest", "org_bonfire": "midsummer"}
 SLOTS = tuple(range(8, 26, 2))
+AWAY_MAX = 20  # members away at once; the planner fills no slot beyond it, and the run defers past it
+MIN_LEFT = 3600  # a slot with less than this left is not worth planning
 
 
 def boundary(night, hour):
@@ -27,14 +31,22 @@ def window(night):
     return boundary(night, 8), boundary(night, 26)
 
 
-def slots_for(conn, night):
+def slots_for(conn, night, now=None):
+    """The night's slots; with `now`, only those that still have MIN_LEFT seconds to run."""
     start, end = window(night)
     # An earlier raid on this calendar day can still be going when the first slot opens.
     cutoff = conn.execute("SELECT min(at) FROM realm_calendar WHERE kind='raid' AND state='posted' "
                           "AND at>=? AND at<?", (boundary(night, 0), end)).fetchone()[0]
     limit = end if cutoff is None else cutoff
     return {f"{h % 24:02}": (a, b) for h in SLOTS
-            if (a := boundary(night, h)) < (b := boundary(night, h+2)) <= limit}
+            if (a := boundary(night, h)) < (b := boundary(night, h+2)) <= limit
+            and (now is None or b - max(a, now) >= MIN_LEFT)}
+
+
+def away_load(conn, night):
+    """Members already planned away (anything but offline) at each slot start."""
+    return Counter({r[0]: r[1] for r in conn.execute(
+        "SELECT starts,count(*) FROM day_plan WHERE night=? AND activity!='offline' GROUP BY starts", (night,))})
 
 
 def holidays(store, now):
@@ -61,12 +73,13 @@ def choices(places, *, holiday, paired):
 
 
 def schema(options, slots):
+    slots = tuple(slots)
     def enum(values):
         return {"type": "string", "enum": list(values)}
     block = {"slot": enum(slots), "activity": enum(options),
              "place": enum(sorted({p for places in options.values() for p in places}))}
     return {"title": "day_plans", "type": "object", "additionalProperties": False, "required": ["blocks"],
-            "properties": {"blocks": {"type": "array", "minItems": 2, "maxItems": 4,
+            "properties": {"blocks": {"type": "array", "minItems": min(2, len(slots)), "maxItems": 4,
                 "items": {"type": "object", "additionalProperties": False,
                           "properties": block, "required": list(block)}}}}
 
@@ -79,7 +92,7 @@ def completed_units(ctx):
 def remaining_schedule(ctx, *, exclude=()):
     """Choose unfinished, reciprocal cohorts before either reserving or spending model time."""
     conn = ctx.store.conn
-    slots = slots_for(conn, ctx.night)
+    slots = slots_for(conn, ctx.night, ctx.clock.now())
     if len(slots) < 2:
         return slots, [], {}
     planned = {r[0] for r in conn.execute("SELECT DISTINCT member FROM day_plan WHERE night=?", (ctx.night,))}
@@ -105,6 +118,9 @@ def remaining_schedule(ctx, *, exclude=()):
             cohorts.append((a, b))
             available.difference_update((a, b))
     cohorts.extend((g,) for g in sorted(available))
+    if sum(map(len, cohorts)) > AWAY_MAX:  # more members than a slot holds: the night picks where the list starts
+        turn = zlib.crc32(ctx.night.encode()) % len(cohorts)
+        cohorts = cohorts[turn:] + cohorts[:turn]
     return slots, cohorts, edits
 
 
@@ -157,9 +173,15 @@ async def stage_day_plans(ctx, places, *, enabled=lambda: True):
         members = cohorts.pop(0)
         unit = str(members[0])
         options = choices(places, holiday=active, paired=len(members) == 2)
-        layout = schema(options, slots)
+        load = away_load(ctx.store.conn, ctx.night)
+        room = {k: v for k, v in slots.items() if load[v[0]] + len(members) <= AWAY_MAX}
+        if not room:  # every slot is full: nobody more could be away then, so the model is not asked
+            attempted.update(members)
+            ctx.skip("day_plans", unit)
+            continue
+        layout = schema(options, room)
         question = json.dumps({"members": [preferences(ctx.persona(g), edits[g]) for g in members],
-                               "pairings": options, "start_hours": list(slots)})
+                               "pairings": options, "start_hours": list(room)})
         try:
             answer = await ctx.reasoner.json(system, question, layout, before_call=reserve_call)
             check_schema(layout, answer)
@@ -183,8 +205,11 @@ async def stage_day_plans(ctx, places, *, enabled=lambda: True):
 
         def write(store):
             validate_pair()
-            current = slots_for(store.conn, ctx.night)
-            if any(b["slot"] not in current for b in blocks):
+            current = slots_for(store.conn, ctx.night, ctx.clock.now())
+            load = away_load(store.conn, ctx.night)
+            if any(b["slot"] not in current for b in blocks) or any(
+                    b["activity"] != "offline" and load[current[b["slot"]][0]] + len(members) > AWAY_MAX
+                    for b in blocks):
                 return
             for b in blocks:
                 for member in members:
@@ -224,7 +249,9 @@ def attach(runner, settings, places):
                 await stage_day_plans(ctx, places(), enabled=lambda: current(ctx))
 
         stage = run
-        runner.add_stage("day_plans", run, after="life", model="reflection", wants_gpu=current)
+        # Early, before the long reflect stage: an owner login pauses that one for a day, and a plan
+        # written after its day has begun is born expired.
+        runner.add_stage("day_plans", run, after="tier0", model="reflection", wants_gpu=current)
 
     configure(settings.day_plans)
     return configure

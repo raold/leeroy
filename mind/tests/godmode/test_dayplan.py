@@ -269,3 +269,36 @@ def test_correction_and_resume_spend_the_saved_day_call_reservation(h):
     assert resumed.plan["day_calls"] == 3 and len(plan.remaining_schedule(resumed)[1]) == 1
     asyncio.run(plan.stage_day_plans(resumed, Places.load(DIST)))
     assert not resumed.reasoner.llm.calls
+
+
+def test_late_night_replay_plans_only_slots_that_still_have_time(store):
+    night = "2026-11-25"
+    all_slots = plan.slots_for(store.conn, night)
+    # the replayed lateness: the night's stage ran at 05:41 two days on, after the whole day had passed
+    assert plan.slots_for(store.conn, night, datetime(2026, 11, 27, 5, 41, tzinfo=ZONE).timestamp()) == {}
+    # written the same day at 11:30: the 08 and 10 slots are over or too short, the rest remain
+    left = plan.slots_for(store.conn, night, datetime(2026, 11, 26, 11, 30, tzinfo=ZONE).timestamp())
+    assert set(left) == set(all_slots) - {"08", "10"} and left["12"] == all_slots["12"]
+    assert set(plan.slots_for(store.conn, night, datetime(2026, 11, 26, 3, 0, tzinfo=ZONE).timestamp())) == set(all_slots)
+
+
+def test_day_plans_stage_sits_before_the_long_nightly_stages():
+    from leeroy_mind.nightly.pipeline import STAGES
+    from leeroy_mind.nightly.runner import NightRunner
+    runner = NightRunner(STAGES, lambda *a: None)
+    plan.attach(runner, SimpleNamespace(day_plans=True), lambda: None)
+    names = [s.name for s in runner.stages]
+    assert names.index("day_plans") < names.index("enrich") < names.index("reflect")
+
+
+def test_planner_fills_no_slot_past_the_away_cap(h, monkeypatch):
+    places = Places.load(DIST)
+    inn = places.by_kind("inn")[0].name
+    monkeypatch.setattr(plan, "AWAY_MAX", 4)
+    ctx = h.ctx({"day_plans": [{"blocks": [{"slot": "08", "activity": "inn", "place": inn},
+                                           {"slot": "10", "activity": "inn", "place": inn}]}] * 5})
+    ctx.settings = replace(ctx.settings, day_plans=True)
+    asyncio.run(plan.stage_day_plans(ctx, places))
+    rows = h.store.conn.execute("SELECT starts,count(*) FROM day_plan WHERE activity!='offline' "
+                                "GROUP BY starts").fetchall()
+    assert rows and all(n <= 4 for _, n in rows)

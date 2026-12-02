@@ -154,7 +154,7 @@ Enable `[life] day_plans = true` for the nightly reflection stage and `[realm] e
 The native worldserver also needs `Leeroy.DayPlans.Enable = 1` and `Leeroy.Realm.Enable = 1`. The day switches
 default on and work independently of godmode edits. The mind applies `life.day_plans` on its normal nightly
 and presence configuration reload. Disabling it stops new schedules, body commands and day projections.
-Previously journaled work still reconciles. The native key reloads with `.reload config`. A fresh
+Previously journaled work still reconciles. The stage runs right after `tier0`, before the long reflect stage, and plans only slots with an hour or more left. It plans at most 20 members away per slot (the native cap), and the run defers a start that finds the cap full, retrying until the slot ends. The native key reloads with `.reload config`. A fresh
 bridge greeting advertises `day_plan_handoff_v1` for admission.
 
 The night selects two to four blocks for the following server-calendar day between 08:00 and 02:00 in
@@ -197,7 +197,7 @@ Migration `0064_day_plans.sql` adds the plan, permit, step and handoff tables. D
 
 Enable `[life] dungeons = true` and `Leeroy.MemberDungeon.Enable = 1`. The Discord conversation uses the server and its guards. Apply the native key with `.reload config`. The mind rereads its switch on session start and nightly configuration reload. Day planning and godmode edits have their own switches.
 
-While the owner is away, a tank can invite four level-80 guild members to Halls of Lightning heroic in `#lfg-and-alts`. The party needs one tank, one healer and three damage dealers. The proposal prefers the tank's friends and avoids rivals and open feuds in either direction. It expires in an hour. Each local calendar day has at most one proposal for this guild and owner.
+While the owner is away, a tank can invite four level-80 guild members to Halls of Lightning heroic in `#lfg-and-alts`. The party needs one tank, one healer and three damage dealers. The proposal prefers the tank's friends and avoids rivals and open feuds in either direction. It expires in three hours. It is offered only while the Discord server engine would post (it is on, outside its quiet window and not held) and the owner is away. Each local calendar day has at most three proposals for this guild and owner, the next only 30 minutes after the last lapsed unanswered and never after one ran (later ones are keyed `day#2`, `day#3`). Members asked least lately are picked first, so the roster rotates.
 
 Four different members of the final five must post through the guarded Discord conversation. A dropped turn can bring in a matching bench member. The new roster must agree again and every replacement must post. A deleted post loses its vote. If the conversation ends early, the proposal ends `talk_only`.
 
