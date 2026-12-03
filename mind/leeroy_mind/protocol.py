@@ -201,11 +201,21 @@ class DcStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class AckUnavailable:
+    guid: int
+    code: str
+
+
+@dataclass(frozen=True, slots=True)
 class Ack:
     ts: int
     id: str
     ok: bool
     error: str
+    # A start_offline_raid refused for a roster body: every unavailable roster member with its code
+    # (dead, in_combat, in_instance, ...), not only the one `error` names. Empty from an older native
+    # and on every other ack.
+    unavailable: tuple[AckUnavailable, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

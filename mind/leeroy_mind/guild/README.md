@@ -45,3 +45,26 @@ needed; native creates its table asynchronously on the first opted-in give.
 ## His own group's raid record
 
 When he leads a group built with `.playerbots bot addN` into a raid instance, the mind adopts it as a raid record. An earlier record for the same raid and instance blocks a new one only while it is open or ended less than an hour ago (`RECORD_GRACE_S`), so a re-entry or a brief disband the same night never doubles a raid, while a new night on a carried-over lockout gets its own record.
+
+## Offline raid admission
+
+An offline raid start refused for roster members, or a setup that could not use them, is replanned from the
+bench a minute later (`RETRY_S`) without every member native named: the refusal's own guid, the ack's
+`unavailable` list (native lists every unavailable roster member at once) and a failed setup's skipped
+members. A start refused by its day-plan owner check names only the one member in its error. A member owned elsewhere
+(`busy:realm_owner`, `busy:realm_group`, a dummy trial's `busy`, `not_cast`) stays out for the rest of the
+day (day receipt `excluded`); one named for her body's state now (`dead`, `in_combat`, `in_pvp`,
+`in_flight`, `in_bg`, `in_instance` and the rest) is held out for `HOLD_S` (15 minutes, day receipt
+`held`). The quarter-hour wait (`BUSY_RETRY_S`, `offline_raid_waiting reason=too_few`) is kept only for a
+cast genuinely too small, or without a tank, once they are left out; the holds lapse during it. A refusal
+naming nobody in the roster (`busy`, `training_*`, his come_to_me stay without a list) waits as before.
+Logs: `offline_raid_refused error= retry= excluded=<guids> held=<guids>`, `offline_raid_setup_excluded
+excluded= held=`. Each start is still one of the day's `MAX_ATTEMPTS` (8).
+
+Before planning, the planner asks native for a fresh cast snapshot (`get_cast`: every online member's live
+map and zone) and plans a tick later, once it has landed in the store, so `in_dungeon` sees members still
+inside an instance; with no snapshot in `CAST_WAIT_S` (10 s) or a failed request it plans from the stored
+one. The snapshot has no dead, combat, battleground or flight state: those come from native's refusal list.
+On 2026-11-29 six members inside his ICC copy cost 92 minutes, one refusal a quarter hour; on 2026-11-30
+three `setup:grouping:too_few` (dead, in combat, in flight, the reserves in PvP) named nobody and the same
+roster went again a quarter hour later, 60 minutes in all.

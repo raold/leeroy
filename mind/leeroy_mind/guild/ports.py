@@ -368,9 +368,24 @@ class LivePorts:
         from leeroy_mind.nightly.store import active_away
         return active_away(self.app.store)
 
+    async def refresh_cast(self):
+        """Ask native for a fresh cast snapshot (get_cast: every online member's live map and zone).
+        Its ack comes when the snapshot is read; the snapshot itself reaches the store through the
+        app's event queue, so cast_updated() says when it has landed."""
+        from leeroy_mind.protocol import GetCast
+        if not self.enabled:
+            raise TransportUnavailable("guild transport unavailable")
+        await self.app.bridge.send(GetCast(""))
+
+    def cast_updated(self):
+        """When the stored cast last took a snapshot (mind seconds; 0 when it has none)."""
+        row = self.conn.execute("SELECT MAX(updated) FROM cast_member").fetchone()
+        return row[0] or 0
+
     def in_dungeon(self):
         """Cast members the last cast snapshot put in a raid or 5-man map who have not changed
-        zone since: zone events are live, the snapshot's map is not, so a moved member is unknown."""
+        zone since: zone events are live, the snapshot's map is not, so a moved member is unknown.
+        Offline planning asks for a fresh snapshot first (refresh_cast), so its maps are live."""
         from .offline import INSTANCE_MAPS
         live = self.app.world.members
         return {g for g, m in self.app.store.cast().items()
