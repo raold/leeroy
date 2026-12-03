@@ -885,6 +885,8 @@ class Realm:
             self._completed.popitem(last=False)
 
     def _queued_receipt(self, command_id, *, stage, ok, reason, ts, value=0):
+        if self.queue.holding:
+            return None  # the lock is busy: the journal's receipt waits in the queue, this diagnostic is skipped
         record = self.action_store.get(command_id)
         if record is not None:
             return store.record_receipt(self.ports.conn, command_id=command_id, kind=record.kind,

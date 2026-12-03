@@ -204,6 +204,39 @@ about 7 s a tick (2026-11-22, 05:39-06:20: control endpoint, bridge pings and Ol
 out). The body ledger logs `bodies_refresh_slow ms= rows= source= source_ms= refreshes= slow=` (at
 most once a minute) for a refresh over 50 ms: counts and the slowest source's name only.
 
+## Writing the journal: the lock first, and receipts kept
+
+On 2026-12-02 (08:49:48, after a release restart) a rearm's done `realm_job` (145 members, 102
+skipped) never reached the journal: `_save`'s `UPDATE` raised "database is locked" in the same
+millisecond as the line it logged after its own reads, so no lock was waited for (busy_timeout is
+5 s). The canonical connection has `autocommit=False`; a unit that reads before it writes asks
+SQLite to upgrade its WAL snapshot, and SQLite refuses an upgrade at once whenever another
+connection holds the write lock (`SQLITE_BUSY`) or has committed since the snapshot began
+(`SQLITE_BUSY_SNAPSHOT`). The signals' capture thread is such a connection: it took the lock for
+each of 13 `group` events in the 0.65 s before. The root stayed dispatched, holding its members,
+until a later worldserver start (the restart release below).
+
+* Every `ActionStore` unit is a `write_unit()`: it ends any snapshot an earlier read left open, then
+  takes the lock with a write that changes nothing, before it reads, so it waits its turn instead.
+  `realm.store`'s receipt, kick and place writes, the forget receipt and the direct ledger's
+  ack/job/send-error units do the same. A realm or bot job, ack or pvp status nobody in the journal
+  owns takes no lock; neither does the queue's prune when it has nothing to delete.
+* A receipt (ack, send error, `realm_job`, `job`, `realm_pvp`) whose journal unit still meets the
+  lock past busy_timeout (`storage.db.TRANSIENT_CODES`) is kept by the queue, in arrival order,
+  with every later receipt behind it. The queue's tick tries again once a second, each try waiting
+  at most 50 ms for the lock; the receipts are idempotent, so a duplicate (an ACK also returned by
+  the send) changes nothing. Logs: `realm_receipt_held id= kind= code= held=`, then
+  `realm_receipt_applied id= kind= tries= held_s=`; a fault that is not a lock is
+  `realm_receipt_failed` and dropped, as it was before. At most 512 wait (`realm_receipt_lost
+  code=full`). Closing tries once more with the full busy_timeout; what still waits is logged
+  `realm_receipt_lost code=closing` and stays held in the journal until a later native start.
+* Native has no query for an ordinary job's result by command id (`get_realm_pvp` answers only
+  Wintergrasp owners, `realm_forget` releases a retained reservation rather than reading it), so a
+  dispatched, acked root whose terminal was lost anyway is never called done: it holds until a
+  later native start releases it as `restart_released`.
+
+Mind-only, no migration.
+
 # The calendar desk and body fences
 
 A calendar post, update or signup moves no body, so native refuses one only for identity (the
