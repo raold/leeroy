@@ -24,6 +24,12 @@ if TYPE_CHECKING:
 
 COVARIATES = ("ilvl", "healers", "drunk", "flask_skips", "human_in_raid", "assisted")
 SCORE_BASES = frozenset({"deaths_time", "mechanics_deaths_time"})
+# A trivial pull carries no signal about the cast: it lasted under TRIVIAL_S seconds, or he did at
+# least CARRIED_SHARE of the boss damage. It keeps its checks but gets no score (score_basis
+# TRIVIAL_BASIS), so it stays out of every score and farm status.
+TRIVIAL_BASIS = "trivial"
+TRIVIAL_S = 10.0
+CARRIED_SHARE = 0.99
 
 
 def _finite(value):
@@ -31,6 +37,35 @@ def _finite(value):
         return isinstance(value, (int, float)) and math.isfinite(value)
     except OverflowError:
         return False
+
+
+def owner_guid(conn) -> int:
+    """His guid as the last hello stored it (meta human_guid), else 0."""
+    row = conn.execute("SELECT value FROM meta WHERE key='human_guid'").fetchone()
+    try:
+        value = int(row[0]) if row else 0
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
+def trivial_reason(duration_s, damage_boss, owner: int) -> str | None:
+    """"short" (under TRIVIAL_S seconds), "carried" (he did at least CARRIED_SHARE of the recorded
+    boss damage) or None. ``damage_boss`` maps each member's guid to their boss damage (requested
+    amounts: a share, not health lost)."""
+    if not _finite(duration_s) or duration_s < TRIVIAL_S:
+        return "short"
+    amounts = {g: v for g, v in damage_boss.items() if type(v) is int and v > 0}
+    total = sum(amounts.values())
+    if owner > 0 and total > 0 and amounts.get(owner, 0) >= CARRIED_SHARE * total:
+        return "carried"
+    return None
+
+
+def stored_trivial(conn, row, owner: int | None = None) -> str | None:
+    """trivial_reason for a stored pull, from its tg_member rows."""
+    damage = dict(conn.execute("SELECT guid, damage_boss FROM tg_member WHERE pull=?", (row["id"],)).fetchall())
+    return trivial_reason(_duration(row), damage, owner_guid(conn) if owner is None else owner)
 
 
 def pull_score(outcome: str, deaths: int, failed_mechanics: int, kill_s: float,
@@ -216,8 +251,8 @@ async def score_pull(ports, rec, ctx, result: CheckResult) -> float | None:
     if not rec.complete or not _eligible(row):
         return None
     version = getattr(result, "version", 1)
-    if (row["checks_version"] >= version and row["score"] is not None
-            and row["score_basis"] in SCORE_BASES):
+    if row["checks_version"] >= version and (row["score"] is not None and row["score_basis"] in SCORE_BASES
+                                             or row["score_basis"] == TRIVIAL_BASIS):
         return row["score"]
     store.set_checks(conn, row["id"], result.failures, result.causes,
                      deaths=row["deaths"], failed=result.failed_mechanics, version=version,
@@ -225,6 +260,9 @@ async def score_pull(ports, rec, ctx, result: CheckResult) -> float | None:
     # Read back the committed check version: stale callbacks cannot overwrite a
     # newer result. Exclude this pull and later observations from its reference.
     row = dict(conn.execute("SELECT * FROM tg_pull WHERE id=?", (row["id"],)).fetchone())
+    if stored_trivial(conn, row) is not None:
+        store.set_score(conn, row["id"], None, basis=TRIVIAL_BASIS)
+        return None
     basis = "mechanics_deaths_time" if row["checks_complete"] else "deaths_time"
     history = [dict(r) for r in _context_rows(conn, row["context"])
                if r["start_ms"] < row["start_ms"] and r["received"] <= row["received"]

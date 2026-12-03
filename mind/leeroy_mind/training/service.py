@@ -29,7 +29,7 @@ from .mechanics import watch_names
 from .native_cleanup import NativeCleanup
 from .ports import LivePorts
 from .report import training_section
-from .score import score_pull
+from .score import TRIVIAL_BASIS, score_pull
 from .spells import SpellBook, load_spellbook, read_bonus_data
 from .vocab import Vocab, refresh, suspend_missing
 from .voice_lead import VoiceLead
@@ -69,7 +69,8 @@ async def rescore_stored(ports, book, *, playbooks=None):
     playbooks = playbooks_on(ports) if playbooks is None else playbooks
     count = 0
     for row in store.pull_rows(ports.conn, scoreable=True):
-        if row["checks_version"] >= checks_version(playbooks) and row["score"] is not None:
+        if row["checks_version"] >= checks_version(playbooks) and (row["score"] is not None
+                                                                   or row["score_basis"] == TRIVIAL_BASIS):
             continue
         record, roles = _restore(ports.conn, row)
         result = run_checks(record, roles, book, playbooks=playbooks)

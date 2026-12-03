@@ -795,6 +795,7 @@ class Benchmarks:
                 continue
             guild = [dict(r) for r in self.conn.execute("SELECT * FROM tg_pull WHERE map=? AND boss_id=? "
                 "AND size=? AND difficulty=? AND kind IN ('his','offline') AND complete=1 AND scoreable=1 "
+                "AND score_basis<>'trivial' "
                 "AND assisted=0 AND outcome IN ('killed','wiped') AND end_ms>start_ms AND end_ms<=? AND received<=? "
                 "ORDER BY start_ms,id", (state["map"], boss, state["size"],
                     _difficulty(state["size"], state["heroic"]), int(state["started"] * 1000), state["started"]))]
