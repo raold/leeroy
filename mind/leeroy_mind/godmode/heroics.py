@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from datetime import timedelta
 from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
@@ -110,7 +111,18 @@ def server_posting(app, now):
     """True while the Discord server engine would post: it is on, outside its quiet window and not held."""
     ext = getattr(app, "server", None)
     engine = getattr(ext, "engine", None)
-    return engine is not None and not engine._blocked(now)
+    if engine is None or engine._blocked(now):
+        return False
+    quiet = getattr(getattr(engine, "config", None), "quiet_window", None)
+    return not (quiet and quiet_begins_within(app.clock.local(), quiet, WINDOW))
+
+
+def quiet_begins_within(local, quiet, span):
+    """True when the engine's quiet window opens within `span` seconds, which would cut the offer short."""
+    begin = local.replace(hour=quiet[0].hour, minute=quiet[0].minute, second=0, microsecond=0)
+    if begin <= local:
+        begin += timedelta(days=1)
+    return (begin - local).total_seconds() < span
 
 
 def offer(store, group, *, day, now, guild, human):
@@ -361,6 +373,22 @@ class Heroics:
             free = g in competing and not (competing[g] - ({days[g]} if g in days else set()))
             states[g] = Candidate(free, p.play.raid_role)
         return cast, states
+
+    def on_discord(self, g):
+        """The test the lfg conversation's cast applies: online or idle on Discord right now."""
+        from leeroy_mind.discord.presence import RNG_SEED, her_local, presence_of
+
+        p, member = self.ports.persona(g), self.app.world.members.get(g)
+        if p is None:
+            return False
+        state = presence_of(
+            p,
+            local=her_local(self.app.clock.local(), p),
+            body_online=g in self.app.world.online,
+            body_zone=getattr(member, "zone", 0),
+            rng_seed=RNG_SEED,
+        ).state
+        return state in ("online", "idle")
 
     def current(self, r):
         if not (
@@ -661,6 +689,8 @@ class Heroics:
             key = offer_day(self.conn, guild, human, day, now)
             if key:
                 cast, states = self.states()
+                # The party must be at its keyboards to talk it over: draw it from whoever is present now.
+                states = {g: c if self.on_discord(g) else replace(c, free=False) for g, c in states.items()}
                 group = propose_group(self.conn, cast, states, now=now,
                                       recent=recently_asked(self.conn, guild, human))
                 if group:

@@ -302,3 +302,22 @@ def test_planner_fills_no_slot_past_the_away_cap(h, monkeypatch):
     rows = h.store.conn.execute("SELECT starts,count(*) FROM day_plan WHERE activity!='offline' "
                                 "GROUP BY starts").fetchall()
     assert rows and all(n <= 4 for _, n in rows)
+
+
+def test_a_resumed_night_whose_day_is_over_plans_tonights_day(h):
+    from leeroy_mind.nightly.scheduler import tonight
+    places = Places.load(DIST)
+    inn = places.by_kind("inn")[0].name
+    old = "2026-10-20"  # the night an interrupted run resumes in a later window: its day is long over
+    ctx = h.ctx({"day_plans": [{"blocks": [{"slot": "12", "activity": "inn", "place": inn},
+                                           {"slot": "14", "activity": "offline", "place": "none"}]}] * 5}, night=old)
+    ctx.settings = replace(ctx.settings, day_plans=True)
+    assert len(plan.slots_for(ctx.store.conn, old, ctx.clock.now())) < 2
+    tonights = tonight(ctx.clock.local(), ctx.settings)
+    assert tonights > old and len(plan.slots_for(ctx.store.conn, tonights, ctx.clock.now())) >= 2
+    asyncio.run(plan.stage_day_plans(ctx, places))
+    nights = {r[0] for r in ctx.store.conn.execute("SELECT night FROM day_plan")}
+    assert nights == {tonights}
+    calls = len(ctx.reasoner.llm.calls)
+    asyncio.run(plan.stage_day_plans(ctx, places))  # the pass is idempotent
+    assert len(ctx.reasoner.llm.calls) == calls

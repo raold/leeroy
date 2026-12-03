@@ -1,6 +1,8 @@
 """The consent and receipt journal works across message delivery and process restart."""
 
+import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -677,18 +679,95 @@ def test_initial_receipt_failure_stays_sent_until_deferred_ack_or_absence(tmp_pa
     asyncio.run(go())
 
 
-def test_offer_window_is_three_hours_and_offers_stay_inside_the_engines_active_hours():
-    from types import SimpleNamespace
-    from datetime import datetime, time, timezone
-    from leeroy_mind.server.clock import in_window
+def test_offer_window_is_three_hours():
     assert heroics.WINDOW >= 3 * 3600 and heroics.MAX_OFFERS == 3
+
+
+def test_server_posting_needs_the_engine_and_a_quiet_window_not_about_to_open():
+    from types import SimpleNamespace
+    from datetime import datetime, time
     quiet = (time(3), time(8))
-    # the replayed dead hours (21:00-04:00) were never offered into only because the engine was held then
-    late = SimpleNamespace(server=SimpleNamespace(engine=SimpleNamespace(_blocked=lambda now: "window")))
-    live = SimpleNamespace(server=SimpleNamespace(engine=SimpleNamespace(_blocked=lambda now: None)))
-    assert not heroics.server_posting(late, NOW) and heroics.server_posting(live, NOW)
+    clock = lambda h: SimpleNamespace(local=lambda: datetime(2026, 11, 29, h, 0))
+    def app(blocked, hour):
+        engine = SimpleNamespace(_blocked=lambda now: blocked, config=SimpleNamespace(quiet_window=quiet))
+        return SimpleNamespace(server=SimpleNamespace(engine=engine), clock=clock(hour))
+    assert heroics.server_posting(app(None, 12), NOW)
+    assert not heroics.server_posting(app("window", 12), NOW)
+    assert not heroics.server_posting(app(None, 1), NOW)  # 03:00 falls inside a 3 h offer window from 01:00
+    assert heroics.server_posting(app(None, 23), NOW)  # 23:00 + 3 h = 02:00, before the quiet window
     assert not heroics.server_posting(SimpleNamespace(server=None), NOW)
-    assert in_window(datetime(2026, 11, 29, 3, 30), quiet) and not in_window(datetime(2026, 11, 29, 9), quiet)
+
+
+def _offers(store):
+    return [(r["day"], json.loads(r["roster"])) for r in
+            store.conn.execute("SELECT day,roster FROM member_heroic ORDER BY created")]
+
+
+def test_tick_makes_no_offer_while_the_engine_is_held(tmp_path, store, clock):
+    import asyncio
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        rig.app.server.engine._blocked = lambda now: "window"
+        await rig.connect()
+        await rig.h.tick()
+        assert _offers(store) == []
+        rig.app.server.engine._blocked = lambda now: None
+        await rig.h.tick()
+        assert len(_offers(store)) == 1
+    asyncio.run(go())
+
+
+def test_tick_makes_no_offer_when_the_quiet_window_opens_inside_the_offer_window(tmp_path, store, clock):
+    import asyncio
+    from datetime import time
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        rig.app.server.engine.config = SimpleNamespace(quiet_window=(time(22), time(23, 59)))  # clock is 20:00
+        await rig.connect()
+        await rig.h.tick()
+        assert _offers(store) == []
+        rig.app.server.engine.config = SimpleNamespace(quiet_window=(time(3), time(8)))
+        await rig.h.tick()
+        assert len(_offers(store)) == 1
+    asyncio.run(go())
+
+
+def test_tick_offers_only_to_a_party_that_is_on_discord(tmp_path, store, clock, monkeypatch):
+    import asyncio
+    from leeroy_mind.discord import presence as discord_presence
+    here = set()
+    real = discord_presence.presence_of
+    def fake(p, **kw):
+        return SimpleNamespace(state="online" if p.guid in here else "offline")
+    monkeypatch.setattr(discord_presence, "presence_of", fake)
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        await rig.connect()
+        await rig.h.tick()
+        assert _offers(store) == []  # everyone is asleep: the midnight offer that used to be wasted
+        here.update({11, 12, 13, 14, 16, 17})
+        rig.h.offer_at = 0
+        await rig.h.tick()
+        (day, party), = _offers(store)
+        assert party == [11, 12, 13, 14, 16]  # 15 is not here: the party is drawn from those who are
+    asyncio.run(go())
+
+
+def test_tick_retries_as_day_hash_two_after_a_lapse(tmp_path, store, clock):
+    import asyncio
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        await rig.connect()
+        await rig.h.tick()
+        (first, _), = _offers(store)
+        clock._t += heroics.WINDOW + 1
+        rig.h.offer_at = 0
+        await rig.h.tick()  # the first lapses; the retry is not due yet
+        assert [d for d, _ in _offers(store)] == [first]
+        clock._t += heroics.RETRY_GAP + 1
+        await rig.h.tick()
+        assert [d for d, _ in _offers(store)] == [first, first + "#2"]
+    asyncio.run(go())
 
 
 def test_three_tries_a_day_spaced_after_each_lapse_and_none_after_a_run(store):
