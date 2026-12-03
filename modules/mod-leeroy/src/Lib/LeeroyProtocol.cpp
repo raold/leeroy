@@ -547,10 +547,22 @@ std::string EncodeAfk(std::int64_t ts, std::uint32_t guid, bool on)
 
 std::string EncodeAck(std::int64_t ts, std::string_view id, bool ok, std::string_view error)
 {
+    return EncodeAck(ts, id, ok, error, {});
+}
+
+std::string EncodeAck(std::int64_t ts, std::string_view id, bool ok, std::string_view error,
+    std::vector<std::pair<std::uint32_t, std::string>> const& unavailable)
+{
     json j = Envelope(ts, "ack");
     j["id"] = id;
     j["ok"] = ok;
     j["error"] = error;
+    if (!unavailable.empty())
+    {
+        j["unavailable"] = json::array();
+        for (auto const& [guid, code] : unavailable)
+            j["unavailable"].push_back({{"guid", guid}, {"code", code}});
+    }
     return DumpLine(j);
 }
 

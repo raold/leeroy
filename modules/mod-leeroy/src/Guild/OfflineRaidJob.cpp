@@ -335,16 +335,21 @@ bool Inside(Job const& job, Player* player)
     return InsideRunInstance(ReadRunBody(job, player, InJobGroup(job, player)));
 }
 
+// In a dungeon, or teleporting into one.
+bool BodyInInstance(uint32 low)
+{
+    Player* player = ObjectAccessor::FindConnectedPlayer(Guid(low));
+    if (!player) return false;
+    MapEntry const* destination = player->IsBeingTeleported()
+        ? sMapStore.LookupEntry(player->GetTeleportDest().GetMapId()) : nullptr;
+    return (player->IsInWorld() && player->GetMap()->IsDungeon()) || (destination && destination->IsDungeon());
+}
+
 std::string InstanceConflict(OfflineRaidCmd const& cmd)
 {
     for (uint32 low : Requested(cmd))
-        if (Player* player = ObjectAccessor::FindConnectedPlayer(Guid(low)))
-        {
-            MapEntry const* destination = player->IsBeingTeleported()
-                ? sMapStore.LookupEntry(player->GetTeleportDest().GetMapId()) : nullptr;
-            if ((player->IsInWorld() && player->GetMap()->IsDungeon()) || (destination && destination->IsDungeon()))
-                return "in_instance:" + std::to_string(low);
-        }
+        if (BodyInInstance(low))
+            return "in_instance:" + std::to_string(low);
     return {};
 }
 
@@ -373,6 +378,48 @@ std::string Unusable(Player* player, std::string const& dayToken = {})
         Realm::RealmModule::Instance().Holder(player->GetGUID().GetCounter()), player)))
         return "in_combat";
     return {};
+}
+
+// Every requested body an offline start or setup cannot use now, with its code (OfflineBodyCode), in request
+// order. A refusal for one body carries them all, so the mind replans without every one of them at once.
+std::vector<std::pair<uint32, std::string>> UnavailableRoster(OfflineRaidCmd const& cmd,
+    Realm::DayOwnerCheck const* check)
+{
+    std::vector<OfflineBodyFacts> bodies;
+    for (uint32 low : Requested(cmd))
+    {
+        auto token = check ? check->Token(low) : std::string{};
+        Player* player = FindOnline(low);
+        if (!player && !token.empty()) player = ObjectAccessor::FindConnectedPlayer(Realm::PlayerGuid(low));
+        OfflineBodyFacts body;
+        body.guid = low;
+        body.realmOwner = Realm::RealmOwns(low) && token.empty();
+        body.realmGroup = player && GroupHasRealmOwner(player->GetGroup());
+        body.dummyTrial = Training::DummyTrialOwns(low);
+        body.stringStay = StringStayHeld(low);
+        body.notCast = low == HumanGuid() || !IsCast(low);
+        body.inInstance = BodyInInstance(low);
+        if (!body.notCast) body.unusable = Unusable(player, token);
+        bodies.push_back(std::move(body));
+    }
+    return OfflineUnavailable(bodies);
+}
+
+// An offline start refused for a roster body: the ack lists every unavailable roster member too.
+LeeroyCommandResult RefuseRoster(std::string reason, RaidJobMode mode, OfflineRaidCmd const& cmd,
+    Realm::DayOwnerCheck const* check)
+{
+    LeeroyCommandResult result{false, std::move(reason)};
+    if (mode == RaidJobMode::Offline) result.unavailable = UnavailableRoster(cmd, check);
+    return result;
+}
+
+// A setup failure for one body, before any was examined: the failed job's skipped members are every unavailable
+// roster member, as a start refusal's list is.
+void ReportUnavailable(Job& job)
+{
+    if (job.mode == RaidJobMode::Offline && job.event.skipped.empty() && job.members.empty())
+        job.event.skipped = UnavailableRoster(job.command, nullptr);
 }
 
 RecallPvp ReadRecallPvp(Player* player);
@@ -662,6 +709,7 @@ void Grouping(Job& job)
     }
     if (auto const conflict = InstanceConflict(job.command); !conflict.empty())
     {
+        ReportUnavailable(job);
         SetupFailure(job, conflict);
         return;
     }
@@ -686,6 +734,7 @@ void Grouping(Job& job)
         auto* player = FindOnline(low);
         if (Realm::RealmOwns(low) || (player && GroupHasRealmOwner(player->GetGroup())))
         {
+            ReportUnavailable(job);
             SetupFailure(job, "busy:realm_owner:" + std::to_string(low));
             return;
         }
@@ -1282,6 +1331,16 @@ void RecallStrays(Job& job, Player* leader, uint32 diff)
     }
 }
 
+// Dungeon-clear's next boss (creature entry, as its roster keys them), 0 when it has none.
+uint32 DcTargetEntry(Player* leader)
+{
+    PlayerbotAI* ai = leader ? GET_PLAYERBOT_AI(leader) : nullptr;
+    auto* value = ai ? ai->GetAiObjectContext()->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)
+                     : nullptr;
+    std::optional<DungeonBossInfo> const target = value ? value->Get() : std::nullopt;
+    return target ? target->entry : 0;
+}
+
 // Type `dc skip` for a boss dungeon-clear cannot reach (OfflineDcPassDue), as its own stall message asks a
 // player to. Read once a second: dungeon-clear recomputes its target every two.
 void PassUnreachableTarget(Job& job, Player* leader, bool enabled, bool paused, std::optional<bool> engaged,
@@ -1362,7 +1421,10 @@ void Running(Job& job, uint32 diff)
             job.dcPhase = phase;
         }
         engaged = BossEngaged(job);
-        held = job.dcHold.Observe(phase, engaged, diff);
+        // The hold counts for one target until real progress (lastProgressTs: a boss engaged, killed or wiped).
+        // The target is read only while held: that is when the time counts.
+        bool const holding = phase == DcPhase::Door || phase == DcPhase::Paused || phase == DcPhase::Stalled;
+        held = job.dcHold.Observe(phase, engaged, diff, holding ? DcTargetEntry(leader) : 0, job.lastProgressTs);
         // Nobody inside is alive to run dungeon-clear's rez recovery or wipe regroup: switch it off, and the
         // dc_stopped restart below revives the raid at the entrance.
         if (job.fullWipe.Observe(leaderPresent ? present : 0, deadInside, enabled, engaged, diff))
@@ -2115,33 +2177,35 @@ LeeroyCommandResult StartRaidJob([[maybe_unused]] std::string const& id,
     if (benchmark && !Pins().Owned(kPinOwnerBenchmark).empty()) return Fail("pin_owner_busy");
     if (HumanConnected(HumanGuid()))
         return Fail("human_online");
+    // A refusal naming one roster body also lists every unavailable roster member (RefuseRoster).
+    auto const refuse = [&](std::string reason) { return RefuseRoster(std::move(reason), mode, *cmd, check); };
     for (uint32 low : Requested(*cmd))
     {
         if (Realm::RealmOwns(low) && (!check || check->Token(low).empty()))
-            return Fail("busy:realm_owner:" + std::to_string(low));
+            return refuse("busy:realm_owner:" + std::to_string(low));
         if (auto* player = FindOnline(low); player && GroupHasRealmOwner(player->GetGroup()))
-            return Fail("busy:realm_group:" + std::to_string(low));
-        if (Training::DummyTrialOwns(low)) return Fail("busy:" + std::to_string(low));
+            return refuse("busy:realm_group:" + std::to_string(low));
+        if (Training::DummyTrialOwns(low)) return refuse("busy:" + std::to_string(low));
         // His come_to_me's stay, at most 10 minutes: busy:string:<guid>, which the mind retries rather than
         // leaving her out of the day's plans.
-        if (StringStayHeld(low)) return Fail("busy:string:" + std::to_string(low));
+        if (StringStayHeld(low)) return refuse("busy:string:" + std::to_string(low));
         if (benchmark)
         {
             if (IsCast(low)) return Fail("cast:" + std::to_string(low));
             if (!Training::RivalAvailable(FindOnline(low), 80)) return Fail("not_rival:" + std::to_string(low));
             if (!Training::RivalBindingsSafe(FindOnline(low), cmd->mapId)) return Fail("foreign_bind:" + std::to_string(low));
         }
-        else if (low == HumanGuid() || !IsCast(low)) return Fail("not_cast:" + std::to_string(low));
+        else if (low == HumanGuid() || !IsCast(low)) return refuse("not_cast:" + std::to_string(low));
     }
     if (auto const conflict = InstanceConflict(*cmd); !conflict.empty())
-        return Fail(conflict);
+        return refuse(conflict);
     Player* leader = FindOnline(cmd->leaderGuid);
     auto dayToken = check ? check->Token(cmd->leaderGuid) : std::string{};
     if (!leader && !dayToken.empty()) leader = ObjectAccessor::FindConnectedPlayer(Realm::PlayerGuid(cmd->leaderGuid));
     if (!leader || (!benchmark && !Controlled(leader)) || !PlayerbotAI::IsTank(leader, true))
         return Fail("leader_not_tank");
     if (auto const reason = benchmark ? std::string{} : Unusable(leader, dayToken); !reason.empty())
-        return Fail("leader_unavailable:" + reason);
+        return refuse("leader_unavailable:" + reason);
     if (benchmark)
         for (uint32 low : Requested(*cmd))
             if (FindOnline(low)->GetTeamId() != leader->GetTeamId()) return Fail("faction:" + std::to_string(low));

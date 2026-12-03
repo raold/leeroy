@@ -152,14 +152,22 @@ char const* DcPhaseCode(DcPhase phase); // The heartbeat's dc_state: unknown, of
 // or dc_unreachable). Nothing in an offline raid opens such a door: on 2026-11-13 Ulduar's Flame Leviathan
 // gate, which only the siege-vehicle event opens, held a 25-man run until the mind's 30-minute
 // watchdog stopped it. A training boss hold resumes within 20 s, so only a stuck one stops as
-// dc_paused; dungeon-clear clears a route stall itself as soon as it moves again. An engaged or
-// unreadable encounter, or any other phase, resets the clock.
+// dc_paused. The clock counts held time (a door, a pause or a route stall, every boss disengaged) for
+// one dungeon-clear target until the run makes real progress: dungeon-clear clears a route stall
+// itself whenever it moves again, so a stall that comes and goes before the same boss still ends after
+// 5 held minutes (2026-11-27, Naxx 10: 4 minutes stalled before Gluth, 9 s on, then held at his door,
+// and the reset cost the run 4 more minutes). Real progress (a boss engaged, killed or wiped: the job's
+// progress mark moves), an engaged boss or a new target resets it; time in any other phase is not
+// counted, nor lost. targetEntry 0 is a target not read this tick and changes nothing.
 inline constexpr std::uint32_t OfflineDcHoldStopMs = 300000;
 inline constexpr char const* OfflineDcUnreachable = "dc_unreachable";
 struct DcHold
 {
     std::uint32_t heldMs = 0;
-    std::string Observe(DcPhase phase, std::optional<bool> bossEngaged, std::uint32_t diffMs);
+    std::uint32_t target = 0;   // dungeon-clear's next boss (creature entry) the held time belongs to
+    std::int64_t progress = 0;  // the run's progress mark the held time was counted after
+    std::string Observe(DcPhase phase, std::optional<bool> bossEngaged, std::uint32_t diffMs,
+        std::uint32_t targetEntry = 0, std::int64_t progressMark = 0);
 };
 
 // Instance-script boss indices dungeon-clear cannot reach on a map. Naxxramas (533): Gothik the
@@ -203,6 +211,23 @@ std::vector<std::string> DcRaidFeatures(bool trialOfTheCrusader, bool ulduar);
 // special phase (a manual `dc skip` or a teleporter used after all opened the way) never claim it.
 bool ClearedReachable(std::vector<std::uint8_t> const& bossStates, std::vector<std::uint32_t> const& unreachable);
 inline constexpr char const* OfflineClearedReachable = "cleared_reachable";
+
+// One requested body at an offline raid start, as the start reads it. OfflineBodyCode names it by the first
+// fact that applies, in the order the start checks them (the Realm owns it, its group has a Realm owner, a
+// dummy trial owns it, his come_to_me stay holds it, it is not the cast's, it is in or bound for a dungeon),
+// then the body's own state (Unusable: offline, not_available, in_bg, dead, in_flight, in_lfg, teleporting,
+// in_instance, in_combat); empty: usable. A start refused for one body lists every requested body with a code
+// (OfflineUnavailable), so the mind leaves them all out of its next plan at once: on 2026-11-29 six members
+// still inside his ICC copy were refused one a quarter hour, and the first pull came 92 minutes late.
+struct OfflineBodyFacts
+{
+    std::uint32_t guid = 0;
+    bool realmOwner = false, realmGroup = false, dummyTrial = false, stringStay = false, notCast = false;
+    bool inInstance = false;
+    std::string unusable;
+};
+std::string OfflineBodyCode(OfflineBodyFacts const& facts);
+std::vector<std::pair<std::uint32_t, std::string>> OfflineUnavailable(std::vector<OfflineBodyFacts> const& bodies);
 
 // Empty error admits. Repeated stops during our teardown are no-ops; a finished or foreign job is refused.
 std::string OfflineStopError(bool connected, bool owned, bool finished, bool tearingDown,
