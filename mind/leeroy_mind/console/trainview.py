@@ -1,11 +1,12 @@
 """The Training tab's read-only question to mind.db: what `training status`, `gate`, `trials`,
-`cards` and `hurt` print, shared with the CLI through training/inspect.py and training/hurt.py.
-Nothing here writes or migrates."""
+`cards`, `hurt` and `fixes` print, shared with the CLI through training/inspect.py, training/hurt.py
+and training/fixes.py. Nothing here writes or migrates."""
 import math
 from datetime import datetime, timezone
 
 from leeroy_mind.realm.race import mode_label
 from leeroy_mind.training import inspect
+from leeroy_mind.training.fixes import fixes_report
 from leeroy_mind.training.hurt import SpellNames, hurt_report, stored_names
 from leeroy_mind.training.report import BASELINE_SECONDS, training_section
 from leeroy_mind.wow import boss_name
@@ -80,6 +81,11 @@ def training_view(conn, *, now: float) -> dict:
                        names=views.names(conn), top=HURT_TOP, max_contexts=HURT_CONTEXTS)
     for c in hurt["contexts"]:
         c["mode"] = _scope(c["context"])["mode"]
+    # What to fix first: the same join as `training fixes`, without the native logs (the console
+    # reads mind.db only), so responder activations are left unread.
+    fixes = fixes_report(conn, spells=SpellNames(None, stored_names(conn)))
+    for item in fixes["items"]:
+        item["modes"] = [_scope(c)["mode"] for c in item["contexts"]]
 
     return {"setup": True, "why": "", "week": week, "since": since, "days_observed": observed,
             "days_left": left, "four_weeks": section["done_when"].get("four_weeks") is True,
@@ -89,4 +95,4 @@ def training_view(conn, *, now: float) -> dict:
             "contexts": section["contexts"], "trials": trials,
             "trials_open": sum(t["status"] == "open" for t in all_trials), "cards": cards,
             "checklist": inspect.checklist(section["done_when"]), "evidence": section["evidence"],
-            "hurt": hurt}
+            "hurt": hurt, "fixes": fixes}

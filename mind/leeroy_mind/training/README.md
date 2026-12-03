@@ -150,7 +150,46 @@ database login); without it, from meta `tg:spell_names`, which the training
 ground fills with the names of the spells its stored pulls name and of every
 avoidable effect's spells. Its pass at each book load reads only pulls stored
 since the last one (meta `tg:spell_names:rowid`). The console's Training tab
-shows the same report for the 12 most recently fought bosses.
+shows the same report for the 12 most recently fought bosses. Each context also
+counts its trivial pulls (`trivial_pulls`, `trivial` by reason), see below.
+
+# Trivial pulls
+
+A pull is trivial when it lasted under 10 s or he did at least 99% of the
+recorded boss damage (`score.trivial_reason`; damage is requested, so this is a
+share, and his guid is meta `human_guid`). It carries no signal about the cast:
+its checks are stored as usual, but it gets no score (`score` NULL,
+`score_basis = "trivial"`), so it stays out of every score, the weekly report's
+contexts, the coach and every farm status (listener, experiments, report, and
+new benchmark baselines). Stored pulls get it when they are next scored, which
+the checks version bump forces once for all of them. `hurt` and `fixes` still
+read trivial pulls and label them, since a death in a pull he carried is still
+a death. "Carried" also catches a long pull in which the bots did no boss damage.
+
+# What to fix first
+
+`python -m leeroy_mind training fixes [--since DAYS] [--no-logs]
+[--native-log-dir PATH]` (read-only, never migrates) joins what hurt the cast
+in his raids and offline raids (`tg_death`, recorded hits by avoidable
+mechanics, `tg_failure`, and the native responder's `mechanic_response`
+activations from the retained native logs) against the raid playbooks and
+prints the top 10 (`training/fixes.py`). Each item names its class: `unnamed`
+(no mechanic of the boss names the spell), `stock_claims` (the playbook says
+stock playerbots handles it, yet it kills), `rule_fires` (the responder answers
+it, yet hits continue; with its activations), `unhandled` (named, nothing
+handles it), `threat_tank` (melee killing blows, tank swaps, `behind`, `aggro`,
+`tank_range`) or `throughput` (enrage, raid-wide spikes, `healer_oom`); its
+deaths, hits, failures, pull count, wipes, trivial pulls and contexts. Items rank
+by deaths times the pulls they showed in. A spell id the playbook lacks but
+whose name a mechanic shares is its own `unnamed` item with `like` set, never
+merged; `data_gaps` lists those and the stock mechanics with deaths. When one
+spell id belongs to several mechanics of a boss, the one it lands as at that
+difficulty wins, then the one the responder answers. Logs: newest first, at most
+4 GiB and 120 s; an activation counts only when its whole logged second lies in
+exactly one stored pull of that instance and the mechanic is in that boss's
+playbook (the debrief's rule), and the counts are lower bounds. The console's
+Training tab shows the same list ("What to fix first") from mind.db only,
+without the logs' activations.
 
 The rotation lab (`[training] lab`) starts a night only after this process has seen a hello whose
 `features` list `dummy_party_on_arrival` (`lab_runner.DUMMY_FEATURE`). A native without it formed each

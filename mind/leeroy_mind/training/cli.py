@@ -107,6 +107,13 @@ def _last(value):
     return number
 
 
+def _days(value):
+    number = int(value)
+    if not 1 <= number <= 365:
+        raise argparse.ArgumentTypeError("--since takes 1 to 365 days")
+    return number
+
+
 async def _rescore(conn, root):
     playbooks = load_training_config(root / "mind.toml").playbooks
     book = await asyncio.to_thread(load_book, root)
@@ -120,7 +127,7 @@ def training_main(argv=None):
     _add_data_dir(parser)
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("status", "gate", "rescore", "report", "spells", "cards", "lessons", "voicecheck",
-                 "trials", "rollback", "stock", "lab", "lab-clear", "hurt", "debrief"):
+                 "trials", "rollback", "stock", "lab", "lab-clear", "hurt", "fixes", "debrief"):
         sub = subs.add_parser(name)
         _add_data_dir(sub, after_action=True)
         if name == "gate":
@@ -138,6 +145,10 @@ def training_main(argv=None):
             sub.add_argument("--context")
             sub.add_argument("--last", type=_last)
             sub.add_argument("--kind", action="append", choices=("his", "offline", "benchmark"))
+        elif name == "fixes":
+            sub.add_argument("--since", type=_days, help="only pulls from the last N days")
+            sub.add_argument("--no-logs", action="store_true", help="skip the native logs' responder activations")
+            sub.add_argument("--native-log-dir", type=Path, help="directory containing Server.log and its rotations")
         elif name == "debrief":
             sub.add_argument("--raid", type=int, help="saved raid ID; defaults to latest completed raid")
             sub.add_argument("--native-log-dir", type=Path, help="directory containing Server.log and its rotations")
@@ -207,6 +218,19 @@ def training_main(argv=None):
                     book = _spell_book(root)
                     result = hurt_report(conn, context=context, last=args.last, kinds=args.kind or KINDS,
                                          spells=SpellNames(book, stored_names(conn)), names=names(conn))
+                elif args.command == "fixes":
+                    from .fixes import fixes_report, responder_counts
+                    from .hurt import SpellNames, stored_names
+                    since = int((time.time() - args.since * 86400) * 1000) if args.since else None
+                    responses = coverage = None
+                    if not args.no_logs:
+                        responses, coverage = responder_counts(
+                            conn, args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo", root,
+                            since_ms=since)
+                    result = fixes_report(conn, since_ms=since, spells=SpellNames(_spell_book(root), stored_names(conn)),
+                                          responses=responses)
+                    if coverage is not None:
+                        result["logs"] = coverage
                 elif args.command == "cards":
                     result = cards_view(conn, args.context)
                 elif args.command == "lessons":

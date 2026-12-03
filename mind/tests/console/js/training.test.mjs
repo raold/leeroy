@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { adaptText, gateText, changeText, deathsText, coverageText, evidenceNotes, trialText, scopeText,
-  spellText, hurtHead, deathsBy, hitHardest, mechanicsText, avoidText, playbookGroups, playbookTotals }
+  spellText, hurtHead, deathsBy, hitHardest, mechanicsText, avoidText, playbookGroups, playbookTotals,
+  fixClass, fixHead, fixText, fixWhere }
   from "../../../leeroy_mind/console/static/js/trainmodel.mjs";
 
 test("days until tactics may adapt", () => {
@@ -90,4 +91,25 @@ test("what hurt them reads as short lines of numbers and spell names", () => {
 test("hurt headings identify a played guild strategy", () => {
   assert.match(hurtHead({pulls:1,guild_strategy:19}), /guild strategy #19/);
   assert.doesNotMatch(hurtHead({pulls:1}), /guild strategy/);
+});
+
+test("hurt headings label trivial pulls", () => {
+  assert.match(hurtHead({ pulls: 3, trivial_pulls: 2 }), /2 trivial pulls \(under 10 s or carried by him; no score\)$/);
+  assert.doesNotMatch(hurtHead({ pulls: 3, trivial_pulls: 0 }), /trivial/);
+});
+
+test("what to fix first, one line a thing", () => {
+  const f = { rank: 1, cls: "rule_fires", title: "Death and Decay", boss: "Lady Deathwhisper", deaths: 5, members_dead: 5,
+    tank_deaths: 0, hits: 670, members_hit: 43, failures: {}, pulls: 7, wipes: 4, trivial_pulls: 1, activations: 16,
+    modes: ["10-man", "25-man", "10-man"] };
+  assert.equal(fixClass(f), "rule fires, still hits");
+  assert.equal(fixHead(f), "#1 Death and Decay · Lady Deathwhisper");
+  assert.equal(fixText(f), "5 deaths (5 members) · 670 hits on 43 members · in 7 pulls (4 wipes), 1 trivial · responder fired 16 times");
+  assert.equal(fixWhere(f), "10-man, 25-man");
+  const t = { rank: 2, cls: "threat_tank", title: "Threat and tanking", boss: "Grobbulus", deaths: 1, members_dead: 1,
+    tank_deaths: 1, failures: { behind: 229, aggro: 90 }, pulls: 1, activations: null, like: null };
+  assert.equal(fixText(t), "1 death (1 member, 1 tank) · aggro ×90, behind ×229 · in 1 pull");
+  assert.equal(fixText({ cls: "unnamed", pulls: 1, deaths: 1, members_dead: 1, like: "icc.festergut.vile_gas" }),
+    "1 death (1 member) · in 1 pull · named like icc.festergut.vile_gas");
+  assert.equal(fixClass({ cls: "new" }), "new");
 });

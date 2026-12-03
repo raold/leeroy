@@ -96,6 +96,7 @@ export function hurtHead(c) {
   var deaths = obj(c.deaths);
   parts.push((typeof deaths.per_pull === "number" ? deaths.per_pull.toFixed(2) : "-") + " deaths a pull");
   if (num(c.incomplete_pulls)) { parts.push(plural(num(c.incomplete_pulls), "incomplete pull") + " not read"); }
+  if (num(c.trivial_pulls)) { parts.push(plural(num(c.trivial_pulls), "trivial pull") + " (under 10 s or carried by him; no score)"); }
   return parts.join(" · ");
 }
 
@@ -131,6 +132,47 @@ export function avoidText(c, n) {
       return who(m) + " " + plural(num(m.hits), "hit") + (num(m.over_allowance) ? " (" + num(m.over_allowance) + " over)" : "");
     }).join(", ");
   });
+}
+
+// -- what to fix first (the `fixes` report): one line per thing, ranked ------------------------------
+
+var FIX_CLASSES = {
+  unnamed: "no mechanic names it", stock_claims: "stock claims it", rule_fires: "rule fires, still hits",
+  unhandled: "nothing handles it", threat_tank: "threat and tanking", throughput: "throughput"
+};
+
+// The class as a short chip
+export function fixClass(f) {
+  f = obj(f);
+  return FIX_CLASSES[f.cls] || str(f.cls);
+}
+
+// "#1 Fiery Combustion · Halion"
+export function fixHead(f) {
+  f = obj(f);
+  return "#" + num(f.rank) + " " + str(f.title) + " · " + str(f.boss);
+}
+
+// What the records show: deaths, avoidable hits, failed checks, the pulls and responder activations
+export function fixText(f) {
+  f = obj(f);
+  var parts = [];
+  if (num(f.deaths)) { parts.push(plural(num(f.deaths), "death") + " (" + plural(num(f.members_dead), "member") + (num(f.tank_deaths) ? ", " + plural(num(f.tank_deaths), "tank") : "") + ")"); }
+  if (num(f.hits)) { parts.push(plural(num(f.hits), "hit") + " on " + plural(num(f.members_hit), "member")); }
+  var fails = Object.keys(obj(f.failures)).sort().map(function (k) { return k + " ×" + num(f.failures[k]); });
+  if (fails.length) { parts.push(fails.join(", ")); }
+  parts.push("in " + plural(num(f.pulls), "pull") + (num(f.wipes) ? " (" + plural(num(f.wipes), "wipe") + ")" : "")
+    + (num(f.trivial_pulls) ? ", " + num(f.trivial_pulls) + " trivial" : ""));
+  if (typeof f.activations === "number") { parts.push("responder fired " + plural(f.activations, "time")); }
+  if (f.like) { parts.push("named like " + str(f.like)); }
+  return parts.join(" · ");
+}
+
+// The modes it covers, each once: "25 heroic, 10"
+export function fixWhere(f) {
+  var seen = [];
+  arr(obj(f).modes).forEach(function (m) { if (m && seen.indexOf(m) < 0) { seen.push(m); } });
+  return seen.join(", ");
 }
 
 var KIND_WORDS = {
