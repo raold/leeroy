@@ -1,4 +1,4 @@
-From c44043ace8032face1ea465f2ac190b281f4ff9e Mon Sep 17 00:00:00 2001
+From 4669744ff18423053d78dbb9e35071461b9b2db1 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 06:28:41 -0500
 Subject: [PATCH 69/69] fix(AI/Movement): Keep the hazard exit's tick while the
@@ -12,20 +12,21 @@ lower movers in the same tick. A mover that installs its generator directly
 walk 0.1 s in, leaving the bot where the hazard reaches it.
 
 The exit remembers the spot it last set out for and owns the tick only while
-the bot still walks there; a fresh answer elsewhere during that walk is set out
-for at once. Any other mover's walk keeps the tick for the other actions, as
-before. A spot refused only as a duplicate of an exit walked earlier, after
-another mover took the bot elsewhere, is set out for again.
+the bot still walks there. While its own move is the last one recorded, that
+wait and that duplicate are the exit's: they are cleared and it sets out, for
+a fresh answer during its walk or after a mover that records none took the bot
+elsewhere. Another mover's recorded walk leaves the tick to the other actions,
+as before.
 ---
- src/Ai/Base/Actions/MovementActions.cpp | 40 ++++++++++++++++++++++++-
+ src/Ai/Base/Actions/MovementActions.cpp | 36 ++++++++++++++++++++++++-
  src/Ai/Base/Actions/MovementActions.h   |  4 +++
- 2 files changed, 43 insertions(+), 1 deletion(-)
+ 2 files changed, 39 insertions(+), 1 deletion(-)
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index c3d3011d..91a3c2bc 100644
+index c3d3011d..767ed2d2 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -1920,7 +1920,45 @@ bool AvoidAoeAction::AvoidFilteredHazard()
+@@ -1920,7 +1920,41 @@ bool AvoidAoeAction::AvoidFilteredHazard()
      if (!filter || !filter->HazardExit(bot, x, y, z))
          return false;
  
@@ -45,30 +46,26 @@ index c3d3011d..91a3c2bc 100644
 +    // MoveTo refuses the exit while the walk the bot is on still runs (that walk's own wait) and the same spot for
 +    // MaxWaitForMove (a duplicate). While that walk is the exit's own (it still heads for the spot the exit last set
 +    // out for), keep the tick: a lower mover that sets its generator directly (a module's follow or glide) would
-+    // otherwise replace it before the bot is out. A fresh answer elsewhere is set out for at once.
-+    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
++    // otherwise replace it before the bot is out.
 +    float dx = 0.0f;
 +    float dy = 0.0f;
 +    float dz = 0.0f;
-+    if (exitSet && bot->isMoving() && bot->GetMotionMaster()->GetDestination(dx, dy, dz) &&
-+        std::hypot(dx - exitX, dy - exitY) < 1.0f)
-+    {
-+        if (std::hypot(x - exitX, y - exitY) >= 0.5f)
-+        {
-+            last.lastdelayTime = 0.0f; // the wait is the exit's own walk's
-+            setOut();
-+        }
++    bool const ownWalk = exitSet && bot->isMoving() && bot->GetMotionMaster()->GetDestination(dx, dy, dz) &&
++                         std::hypot(dx - exitX, dy - exitY) < 1.0f;
++    if (ownWalk && std::hypot(x - exitX, y - exitY) < 0.5f)
 +        return true;
-+    }
 +
-+    // Another mover's walk: the tick goes on to the other actions, as before. The spot of an exit walked earlier is
-+    // no duplicate once another mover has taken the bot elsewhere: set out again (still refused while that other
-+    // walk's own wait runs).
-+    if (last.lastMoveShort.GetMapId() != bot->GetMapId() || last.lastMoveShort.GetExactDist2d(x, y) >= 0.5f)
++    // The last move recorded is the exit's own (its spot): that wait and that duplicate are the exit's. Clear them and
++    // set out, for a fresh answer during its walk, or when a mover that records none (a module's point move, a follow
++    // or a glide) has taken the bot elsewhere. Another mover's recorded walk keeps the tick for the other actions.
++    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
++    if (!exitSet || last.lastMoveShort.GetMapId() != bot->GetMapId() ||
++        last.lastMoveShort.GetExactDist2d(exitX, exitY) >= 0.5f)
 +        return false;
 +
++    last.lastdelayTime = 0.0f;
 +    last.setShort(WorldPosition());
-+    return setOut();
++    return setOut() || ownWalk;
  }
  
  bool AvoidAoeAction::AvoidAuraWithDynamicObj()

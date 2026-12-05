@@ -111,27 +111,27 @@ int main()
     check(action.AvoidFilteredHazard());
     check(bot.motion.walking && std::fabs(bot.motion.x - filter.x) < 0.01f);
     check(action.AvoidFilteredHazard()); // and that walk owns the tick in turn
-    // Another mover's walk at combat priority (a rezzer walking to a body, a raid strategy's forced move): MoveTo
-    // refuses the exit while that walk's wait runs, and the tick goes on to the other actions, as before.
+    // A mover that records no walk (a module's point move, a follow, a glide) takes the bot elsewhere while the exit's
+    // own wait still runs: that wait is the exit's, so it sets out again, for the same spot or a new one.
+    bot.Walk(3100.0f, -3140.0f);
+    check(action.AvoidFilteredHazard() && bot.motion.walking && std::fabs(bot.motion.x - filter.x) < 0.01f);
+    bot.Walk(3100.0f, -3140.0f);
+    filter.x += 3.0f;
+    check(action.AvoidFilteredHazard() && std::fabs(bot.motion.x - filter.x) < 0.01f);
+    // ...and when it was stopped where it stands.
+    bot.motion.walking = false;
+    filter.x += 3.0f;
+    check(action.AvoidFilteredHazard() && bot.motion.walking && std::fabs(bot.motion.x - filter.x) < 0.01f);
+    // Another mover's recorded walk at combat priority (a rezzer walking to a body, a raid strategy's forced move):
+    // MoveTo refuses the exit while that walk's wait runs, and the tick goes on to the other actions, as before.
     bot.Walk(3100.0f, -3140.0f);
     action.lastMovement.lastMoveShort = {533, 3100.0f, -3140.0f};
     action.lastMovement.lastdelayTime = 1000;
     filter.x += 3.0f;
     check(!action.AvoidFilteredHazard());
-    // ...also when the exit answers the spot it walked to before.
-    filter.x -= 3.0f;
+    filter.x -= 3.0f; // also for the spot it walked to before
     check(!action.AvoidFilteredHazard());
-    // Another mover's generator with no walk recorded (a follow): no tick taken.
-    action.lastMovement.lastdelayTime = 0;
-    filter.x += 3.0f;
-    action.lastMovement.lastMoveShort = {533, filter.x, filter.y}; // and the exit's spot a duplicate
-    bot.Walk(3100.0f, -3140.0f);
-    // The spot of an exit walked earlier is no duplicate once another mover has taken the bot elsewhere: set out.
-    check(action.AvoidFilteredHazard() && bot.motion.walking && std::fabs(bot.motion.x - filter.x) < 0.01f);
-    // Standing, not walking: a refused exit takes no tick.
-    bot.motion.walking = false;
-    action.lastMovement.lastdelayTime = 1000;
-    filter.x += 3.0f;
+    bot.motion.walking = false; // and standing
     check(!action.AvoidFilteredHazard());
     std::cout << "hazard exit tick production-method regressions passed\n";
 }
