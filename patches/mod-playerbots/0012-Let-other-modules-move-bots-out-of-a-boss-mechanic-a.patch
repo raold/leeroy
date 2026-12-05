@@ -1,4 +1,4 @@
-From 00a33e8d75ee71920987e994f6bc54b0614ce837 Mon Sep 17 00:00:00 2001
+From d4011ecb618fe07197f1bac6f25a7a02feda6863 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 08:26:51 -0500
 Subject: [PATCH 12/12] Let other modules move bots out of a boss mechanic as
@@ -44,7 +44,7 @@ index 7e1bb342..f0f4f5a4 100644
      static Action* combat_formation_move(PlayerbotAI* botAI) { return new CombatFormationMoveAction(botAI); }
      static Action* tank_face(PlayerbotAI* botAI) { return new TankFaceAction(botAI); }
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index e1ce1eb3..fb759365 100644
+index d72235a4..19736cb9 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
 @@ -21,6 +21,7 @@
@@ -71,7 +71,7 @@ index e1ce1eb3..fb759365 100644
      UpdateMovementState();
      if (!IsMovingAllowed())
      {
-@@ -1821,6 +1831,31 @@ bool FleeWithPetAction::Execute(Event /*event*/)
+@@ -1870,6 +1880,31 @@ bool FleeWithPetAction::Execute(Event /*event*/)
      return Flee(AI_VALUE(Unit*, "current target"));
  }
  
@@ -104,10 +104,10 @@ index e1ce1eb3..fb759365 100644
  {
      if (getMSTime() - moveInterval < uint32(lastMoveTimer))
 diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
-index ffaf6aae..adb7e075 100644
+index 4630865a..abed4deb 100644
 --- a/src/Ai/Base/Actions/MovementActions.h
 +++ b/src/Ai/Base/Actions/MovementActions.h
-@@ -102,6 +102,17 @@ public:
+@@ -105,6 +105,17 @@ public:
      bool Execute(Event event) override;
  };
  
@@ -204,7 +204,7 @@ index 6d14608f..49cdd10c 100644
          new TriggerNode(
              "combat stuck",
 diff --git a/src/Ai/Base/Trigger/GenericTriggers.cpp b/src/Ai/Base/Trigger/GenericTriggers.cpp
-index d144882d..dfa8629f 100644
+index 7dbc98f2..4241a65d 100644
 --- a/src/Ai/Base/Trigger/GenericTriggers.cpp
 +++ b/src/Ai/Base/Trigger/GenericTriggers.cpp
 @@ -14,6 +14,7 @@

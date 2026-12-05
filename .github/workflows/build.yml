@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: mod-playerbots/azerothcore-wotlk
-          ref: 32fd3472aa74961c91cb9bc942ee3e0a44b36779
+          ref: 03fe795879c9b076116d7fcbc19499dfc871a48c
           path: core
 
       - uses: actions/checkout@v7
@@ -53,7 +53,7 @@ jobs:
 
       - name: Clone mod-playerbots and apply the local patches
         env:
-          PLAYERBOTS_SHA: ecc4a537a3b43056e412fae63fb4a4271849b472
+          PLAYERBOTS_SHA: b239315262c40ddb968ed6f14878aded345e908a
         run: |
           git clone --filter=blob:none https://github.com/mod-playerbots/mod-playerbots.git core/modules/mod-playerbots
           git -C core/modules/mod-playerbots checkout -q "$PLAYERBOTS_SHA"
@@ -66,12 +66,12 @@ jobs:
       # Directory names must be exactly the module names (CLAUDE.md, build trap 1).
       - name: Clone mod-ollama-chat, mod-dungeon-clear and mod-transmog
         env:
-          # 906eb2a: upstream main tip that the two patches in patches/mod-ollama-chat apply to (the live
+          # 906eb2a: upstream main tip that the patches in patches/mod-ollama-chat apply to (the live
           # checkout's merge-base, the same tip the `patches` workflow clones).
           OLLAMA_SHA: 906eb2a45f5b3b815a281977005371193517eb32
-          # 142732c: the upstream master tip the live server builds (jrad7/mod-dungeon-clear, 2026-11-14), which the
+          # 92b250f: the upstream master tip (jrad7/mod-dungeon-clear, 2026-12-02, its SpellHistory shim) that the
           # patches in patches/mod-dungeon-clear apply to.
-          DC_SHA: 142732c59ce1597e6407ec5a23c6b308a9d4b219
+          DC_SHA: 92b250f98829f3334f29fe9f68fef7e21f7d141e
           # d309745: upstream azerothcore/mod-transmog master tip when this was written. Live uses a zip
           # extraction of an older snapshot, so CI builds upstream, not the identical files.
           TRANSMOG_SHA: d309745c9151ff2ea4202204c1efa991848414bf
@@ -83,7 +83,8 @@ jobs:
           clone mod-ollama-chat DustinHendrickson/mod-ollama-chat "$OLLAMA_SHA"
           clone mod-dungeon-clear jrad7/mod-dungeon-clear "$DC_SHA"
           clone mod-transmog azerothcore/mod-transmog "$TRANSMOG_SHA"
-          git -C core/modules/mod-ollama-chat -c user.name=leeroy-ci -c user.email=ci@invalid             am --3way "$GITHUB_WORKSPACE"/leeroy/patches/mod-ollama-chat/*.patch
+          # --keep-cr: mod-ollama-chat_handler.cpp is CRLF upstream, and git am strips CRs from a patch by default.
+          git -C core/modules/mod-ollama-chat -c user.name=leeroy-ci -c user.email=ci@invalid             am --3way --keep-cr "$GITHUB_WORKSPACE"/leeroy/patches/mod-ollama-chat/*.patch
           git -C core/modules/mod-dungeon-clear -c user.name=leeroy-ci -c user.email=ci@invalid \
             am --3way "$GITHUB_WORKSPACE"/leeroy/patches/mod-dungeon-clear/*.patch
           # -Werror stays on for mod-leeroy and mod-dojo. The one exception is in mod-dungeon-clear's own files,

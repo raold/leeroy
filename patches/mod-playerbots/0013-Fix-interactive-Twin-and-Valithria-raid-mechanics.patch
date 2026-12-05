@@ -1,4 +1,4 @@
-From 0b560903062afa70d073b042c9b017adffc9e25e Mon Sep 17 00:00:00 2001
+From 893d63a8ab702fbf1f3a3998095164bb3ab79716 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 09:45:55 -0500
 Subject: [PATCH] Fix interactive Twin and Valithria raid mechanics
@@ -296,7 +296,7 @@ index 36de887e..c7f1140c 100644
  
  bool IccValithriaDreamCloudAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
-index 98a622bd..79ef001d 100644
+index aacc3c7d..8e4c64c9 100644
 --- a/src/Ai/Raid/ICC/ICCShared.cpp
 +++ b/src/Ai/Raid/ICC/ICCShared.cpp
 @@ -5,14 +5,17 @@
@@ -586,10 +586,10 @@ index 00000000..202e7572
 +
 +#endif
 diff --git a/src/Ai/Raid/RaidStrategyContext.h b/src/Ai/Raid/RaidStrategyContext.h
-index 4d236f0f..65b024c3 100644
+index 9735815f..e94016a7 100644
 --- a/src/Ai/Raid/RaidStrategyContext.h
 +++ b/src/Ai/Raid/RaidStrategyContext.h
-@@ -21,6 +21,7 @@
+@@ -22,6 +22,7 @@
  #include "OSStrategy.h"
  #include "OnyStrategy.h"
  #include "RSStrategy.h"
@@ -597,7 +597,7 @@ index 4d236f0f..65b024c3 100644
  #include "SSCStrategy.h"
  #include "Strategy.h"
  #include "TKStrategy.h"
-@@ -53,6 +54,7 @@ public:
+@@ -55,6 +56,7 @@ public:
          creators["ulduar"] = &RaidStrategyContext::ulduar;
          creators["onyxia"] = &RaidStrategyContext::onyxia;
          creators["icc"] = &RaidStrategyContext::icc;
@@ -605,7 +605,7 @@ index 4d236f0f..65b024c3 100644
          creators["rs"] = &RaidStrategyContext::rs;
      }
  
-@@ -76,6 +78,7 @@ private:
+@@ -79,6 +81,7 @@ private:
      static Strategy* onyxia(PlayerbotAI* botAI) { return new RaidOnyxiaStrategy(botAI); }
      static Strategy* ulduar(PlayerbotAI* botAI) { return new RaidUlduarStrategy(botAI); }
      static Strategy* icc(PlayerbotAI* botAI) { return new RaidIccStrategy(botAI); }
@@ -798,10 +798,10 @@ index 00000000..3ee12e72
 +    return true;
 +}
 diff --git a/src/Bot/Engine/BuildSharedActionContexts.cpp b/src/Bot/Engine/BuildSharedActionContexts.cpp
-index 5532c7d2..60046748 100644
+index a575cab4..0b706df9 100644
 --- a/src/Bot/Engine/BuildSharedActionContexts.cpp
 +++ b/src/Bot/Engine/BuildSharedActionContexts.cpp
-@@ -21,6 +21,7 @@
+@@ -22,6 +22,7 @@
  #include "OSActionContext.h"
  #include "OnyActionContext.h"
  #include "RSActionContext.h"
@@ -809,7 +809,7 @@ index 5532c7d2..60046748 100644
  #include "SSCActionContext.h"
  #include "TKActionContext.h"
  #include "TbcDungeonActionContext.h"
-@@ -54,6 +55,7 @@ void AiObjectContext::BuildSharedActionContexts(
+@@ -56,6 +57,7 @@ void AiObjectContext::BuildSharedActionContexts(
      actionContexts.Add(new RaidUlduarActionContext());
      actionContexts.Add(new RaidOnyxiaActionContext());
      actionContexts.Add(new RaidIccActionContext());
@@ -818,10 +818,10 @@ index 5532c7d2..60046748 100644
      actionContexts.Add(new TbcDungeonAuchenaiCryptsActionContext());
      actionContexts.Add(new TbcDungeonSethekkHallsActionContext());
 diff --git a/src/Bot/Engine/BuildSharedTriggerContexts.cpp b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
-index 1d376560..d9fdb587 100644
+index 0dd2eb97..ccf95fc2 100644
 --- a/src/Bot/Engine/BuildSharedTriggerContexts.cpp
 +++ b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
-@@ -20,6 +20,7 @@
+@@ -21,6 +21,7 @@
  #include "OSTriggerContext.h"
  #include "OnyTriggerContext.h"
  #include "RSTriggerContext.h"
@@ -829,7 +829,7 @@ index 1d376560..d9fdb587 100644
  #include "SSCTriggerContext.h"
  #include "TKTriggerContext.h"
  #include "TbcDungeonTriggerContext.h"
-@@ -54,6 +55,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
+@@ -56,6 +57,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
      triggerContexts.Add(new RaidUlduarTriggerContext());
      triggerContexts.Add(new RaidOnyxiaTriggerContext());
      triggerContexts.Add(new RaidIccTriggerContext());
@@ -838,10 +838,10 @@ index 1d376560..d9fdb587 100644
      triggerContexts.Add(new TbcDungeonAuchenaiCryptsTriggerContext());
      triggerContexts.Add(new TbcDungeonSethekkHallsTriggerContext());
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 774ccbcf..222c425f 100644
+index 543da040..36a6ce14 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
-@@ -1745,7 +1745,7 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
+@@ -1758,7 +1758,7 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
          "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos", "wotlk-dtk",
          "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex", "wotlk-occ",
          "wotlk-ok", "wotlk-os", "wotlk-pos", "wotlk-toc", "wotlk-uk", "wotlk-up", "wotlk-vh",
@@ -850,7 +850,7 @@ index 774ccbcf..222c425f 100644
      };
  
      for (std::string const& strat : allInstanceStrategies)
-@@ -1871,6 +1871,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
+@@ -1887,6 +1887,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
          case 632:
              strategyName = "wotlk-fos";  // The Forge of Souls
              break;
@@ -1001,6 +1001,3 @@ index 00000000..8caf2fa6
 +    std::cout << checks - failures << " checks passed, " << failures << " failed\n";
 +    return failures ? 1 : 0;
 +}
--- 
-2.56.0.windows.2
-

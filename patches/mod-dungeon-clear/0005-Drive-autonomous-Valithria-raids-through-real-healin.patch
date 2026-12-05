@@ -1,4 +1,4 @@
-From ee9825c49d2a303bdc5d30cce229328c337d7b9c Mon Sep 17 00:00:00 2001
+From effce2d42bcb553cc9fef620cef86d05839c19a2 Mon Sep 17 00:00:00 2001
 From: raold <oldham@hey.com>
 Date: Sun, 22 Nov 2026 14:42:06 -0500
 Subject: [PATCH] Drive autonomous Valithria raids through real healing
@@ -400,6 +400,3 @@ index 86d6b21..69bbb4d 100644
 +    EXPECT_EQ(event->steps[3].bossStateClearMask, DcBossStateBit(3));
 +    EXPECT_EQ(event->steps[3].restartOnBossStateMask, DcBossStateBit(0) | DcBossStateBit(2));
 +}
--- 
-2.56.0.windows.2
-

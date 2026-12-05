@@ -1,4 +1,4 @@
-From 98d48d532eb0a3d46c9e6810f3a1a3222d13eb58 Mon Sep 17 00:00:00 2001
+From 51fa213a09608992837b5623234fb55abb9d5627 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 13:25:50 -0500
 Subject: [PATCH] Stop repeated Gunship rocket-pack equip whispers
@@ -9,7 +9,7 @@ Subject: [PATCH] Stop repeated Gunship rocket-pack equip whispers
  2 files changed, 27 insertions(+), 11 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_GSB.cpp b/src/Ai/Raid/ICC/Action/ICCActions_GSB.cpp
-index 77753346..a24be4c7 100644
+index bfc00e31..06814e91 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_GSB.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_GSB.cpp
 @@ -4,10 +4,10 @@
