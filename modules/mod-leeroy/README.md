@@ -91,6 +91,21 @@ ownership, cleanup and attendance; unused members report `reserve_unused` and
 remain on the bench. The log reports admitted counts as
 `leeroy: raid <id> reserves=<n> members=<n> minimum=<n>`.
 
+# Offline raid admission: every unavailable member at once
+
+A `start_offline_raid` refused for one roster body (`busy:realm_owner:<guid>`, `busy:realm_group:<guid>`,
+`busy:<guid>`, `busy:string:<guid>`, `not_cast:<guid>`, `in_instance:<guid>` or
+`leader_unavailable:<code>`) keeps that error and adds `"unavailable": [{"guid", "code"}, ...]` to its ack:
+every requested body the start cannot use now, in request order, coded by the first check that applies
+(pure `OfflineBodyCode`: the Realm, its group's Realm owner, a dummy trial, his come_to_me stay, not the
+cast's, in or bound for a dungeon, then `offline`, `not_available`, `in_bg`, `dead`, `in_flight`,
+`in_lfg`, `teleporting`, `in_instance` or `in_combat`). A Grouping failure for one body (in or bound for
+a dungeon, a Realm owner) puts the same list in the failed job's `skipped`; `too_few` already lists every
+skip. The field is additive: an older mind ignores it. On 2026-11-29 six members still inside his ICC copy
+were refused one at a time, a quarter hour apart, and the first pull came 92 minutes late; the mind now
+holds every listed member out and replans from the bench a minute later (`guild/README.md`). **Native
+rebuild and updated mind required; no migration.**
+
 # Trial of the Crusader and Ulduar offline raids (patches/mod-dungeon-clear)
 
 The local mod-dungeon-clear commits (`patches/mod-dungeon-clear`, exported by `scripts/ac-snapshot.sh` and applied
@@ -159,8 +174,15 @@ an offline raid, so `paused` is dungeon-clear's null-door
 fallback or, once the Training Ground acts (`[training] act` and 28 days of pulls), its boss hold:
 the training listener sets WaitAtBoss on every offline run's tank and releases each hold, native
 resuming it after 20 s, so `dc_phase=paused` then appears at every boss and only a stuck hold
-reaches the 5 minutes. An engaged or unreadable encounter, or any other phase, restarts the clock;
-every existing stop and restart rule still wins. Benchmarks keep their own rules (the hold stop,
+reaches the 5 minutes. The clock counts held time for one dungeon-clear target (its next boss, read
+while held) until the run makes real progress: a boss engaged, killed or wiped, an engaged boss or a
+new target restarts it, while time in any other phase is neither counted nor lost (pure `DcHold`).
+Dungeon-clear clears a route stall itself whenever it moves again, so a stall that comes and goes before
+the same boss still ends after 5 held minutes: on 2026-11-27 a Naxx 10 run sat 4 minutes stalled
+before Gluth, 9 s on, then held at his door, and the reset cost it 4 more minutes. It does not stop a
+run that stays `on` without progress (2026-11-30, Naxx 10: 21 minutes en route to Gluth, one 23 s
+stall, 9 minutes replanning its route): that remains the 30-minute no-progress stop's. Every existing
+stop and restart rule still wins. Benchmarks keep their own rules (the hold stop,
 the reachable clear and the phase are offline only; the roster check applies to both).
 
 Naxxramas's Sapphiron and Kel'Thuzad (instance bosses 13 and 14) are reached only by the hub's

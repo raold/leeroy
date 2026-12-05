@@ -1,4 +1,6 @@
-"""A start refused for one named member is replanned without that member, never resent that day."""
+"""A start refused for named members is replanned from the bench without them within a minute: an owned body
+(the Realm's, a dummy trial's, no longer the cast's) is left out for the day, a body's state (dead, in combat, in an
+instance, ...) is held out for HOLD_S."""
 
 from collections import deque
 from datetime import datetime, timezone
@@ -7,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from leeroy_mind.guild.offline import (BUSY_RETRY_S, INSTANCE_MAPS, MAX_ATTEMPTS, RETRY_S, OfflineRaids,
-                                       refused_member)
+from leeroy_mind.guild.offline import (BUSY_RETRY_S, HOLD_S, INSTANCE_MAPS, MAX_ATTEMPTS, RETRY_S, OfflineRaids,
+                                       refused_member, refused_members)
 from leeroy_mind.guild.ports import LivePorts
 from leeroy_mind.guild.protocol import StartOfflineRaid
 from leeroy_mind.guild.session import RaidPlan
@@ -59,6 +61,31 @@ def test_refused_member_reads_only_a_roster_member(error, guid):
     assert refused_member(error, PLAN) == guid
 
 
+@pytest.mark.parametrize("error, named", [
+    ("in_instance:113", {113: "in_instance"}), ("busy:realm_owner:120", {120: "busy:realm_owner"}),
+    ("busy:realm_group:113", {113: "busy:realm_group"}), ("busy:104", {104: "busy"}),
+    ("not_cast:113", {113: "not_cast"}), ("leader_unavailable:in_combat", {101: "in_combat"}),
+    ("leader_unavailable:in_bg", {101: "in_bg"}), ("setup:grouping:in_instance:113", {113: "in_instance"}),
+    ("setup:teleporting:busy:realm_owner:120", {120: "busy:realm_owner"}), ("busy:string:113", {}),
+    ("in_instance:999", {}), ("setup:grouping:too_few", {}), ("busy", {}),
+])
+def test_refused_members_reads_each_named_members_code(error, named):
+    assert refused_members(error, PLAN) == named
+
+
+def test_refused_members_adds_natives_whole_list_and_ignores_what_it_cannot_use():
+    from leeroy_mind.guild.protocol import JobSkip
+    from leeroy_mind.protocol import AckUnavailable
+    listed = (AckUnavailable(113, "in_instance"), AckUnavailable(120, "dead"), AckUnavailable(999, "dead"),
+              AckUnavailable(104, "Dead text"), AckUnavailable(101, "in_combat"))
+    assert refused_members("in_instance:113", PLAN, (), listed) == {113: "in_instance", 120: "dead", 101: "in_combat"}
+    # A failed setup's skipped members (JobSkip, or the saved terminal's dicts), reserves included.
+    skips = (JobSkip(104, "in_flight"), JobSkip(130, "in_pvp"), JobSkip(131, "reserve_unused"),
+             {"guid": 120, "reason": "busy:string"}, {"guid": 113, "reason": "cleanup:restore"})
+    assert refused_members("setup:grouping:too_few", PLAN, (130, 131), skips) == {
+        104: "in_flight", 130: "in_pvp", 120: "busy:string"}
+
+
 def test_his_come_to_me_stay_is_retried_not_a_days_exclusion():
     """busy:string:<guid> (Guild/Strings.cpp): a 10-minute fence, so the start is retried and she
     stays in the day's plans."""
@@ -76,11 +103,12 @@ async def test_a_refused_member_is_replaced_from_the_bench(setup):
     refused = ports.sent[-1]
     gone = a_member(refused)
     day = controller._day_state()
-    assert day["excluded"] == [gone] and not day["blocked"] and day["refused"] == f"in_instance:{gone}"
-    await advance(ports, BUSY_RETRY_S - 60)
+    assert day["held"] == [[gone, ports.clock.now() + HOLD_S]] and "excluded" not in day
+    assert not day["blocked"] and day["refused"] == f"in_instance:{gone}"
+    await advance(ports, RETRY_S - 1)
     await controller.tick()
-    assert len(ports.sent) == 1  # The other bodies keep the busy pace.
-    await advance(ports, 60)
+    assert len(ports.sent) == 1
+    await advance(ports, 1)
     await controller.tick()
     second = ports.sent[-1]
     assert len(ports.sent) == 2 and gone not in roster(second)
@@ -96,17 +124,21 @@ async def test_a_refused_leader_is_replaced_by_another_tank(setup, error):
     ports.acks["start_offline_raid"].append((False, error))
     await controller.tick()
     assert ports.sent[-1].leader_guid == 101
-    await advance(ports, BUSY_RETRY_S)
+    await advance(ports, RETRY_S)
     await controller.tick()
     second = ports.sent[-1]
     assert len(ports.sent) == 2 and 101 not in roster(second)
     assert second.leader_guid in {103, 105, 106, 107}
 
 
+def realm_owned(cmd):
+    return f"busy:realm_owner:{a_member(cmd)}"
+
+
 @_run_async
-async def test_a_refused_member_is_never_resent_that_day_and_may_return_the_next(setup):
+async def test_an_owned_member_is_never_resent_that_day_and_may_return_the_next(setup):
     ports, _, controller = setup
-    refuse(ports, "in_instance:101", in_instance, in_instance, in_instance)
+    refuse(ports, "busy:realm_owner:101", realm_owned, realm_owned, realm_owned)
     await controller.tick()
     for _ in range(3):
         await advance(ports, BUSY_RETRY_S)
@@ -131,13 +163,14 @@ async def test_member_refusals_are_still_bounded_by_the_attempts(setup):
     refuse(ports, *[in_instance] * (MAX_ATTEMPTS + 2))
     for _ in range(MAX_ATTEMPTS + 2):
         await controller.tick()
-        await advance(ports, BUSY_RETRY_S)
+        await advance(ports, RETRY_S)
     assert len(ports.sent) == MAX_ATTEMPTS and controller._day_state()["blocked"]
-    assert len(controller._day_state()["excluded"]) == MAX_ATTEMPTS
+    assert len(controller._day_state()["held"]) == MAX_ATTEMPTS
 
 
 @_run_async
 async def test_a_roster_below_the_minimum_waits_instead_of_sending(setup):
+    """The long wait is kept for a cast genuinely too small: the held member's hold lapses during it."""
     ports, _, controller = setup
     ports.away_set = set(range(121, 131))  # Exactly the 25-man minimum of 20 is left.
     refuse(ports, in_instance)
@@ -145,18 +178,21 @@ async def test_a_roster_below_the_minimum_waits_instead_of_sending(setup):
     first = ports.sent[-1]
     assert len(roster(first)) == 20
     gone = a_member(first)
+    await advance(ports, RETRY_S)
+    await controller.tick()             # Nineteen: never sent, the planner waits BUSY_RETRY_S.
+    waited_from = ports.clock.now()
     for _ in range(3):
-        await advance(ports, BUSY_RETRY_S)
+        await advance(ports, (BUSY_RETRY_S - 1) // 3)
         await controller.tick()
-    assert len(ports.sent) == 1  # Nineteen are never sent.
+    assert len(ports.sent) == 1
     day = controller._day_state()
-    assert not day["blocked"] and day["attempts"] == 1 and day["excluded"] == [gone]
+    assert not day["blocked"] and day["attempts"] == 1 and "excluded" not in day
+    assert day["next_try"] == waited_from + BUSY_RETRY_S
     assert ports.gpu == ["acquire:offline_raid", "release:offline_raid"]
-    # Someone back from away makes twenty again, without the refused member.
-    ports.away_set = set(range(122, 131))
-    await advance(ports, BUSY_RETRY_S)
+    await advance(ports, waited_from + BUSY_RETRY_S - ports.clock.now())
     await controller.tick()
-    assert len(ports.sent) == 2 and gone not in roster(ports.sent[-1]) and 121 in roster(ports.sent[-1])
+    # The hold lapsed during the wait: twenty again, and the refused member is planned again.
+    assert len(ports.sent) == 2 and gone in roster(ports.sent[-1]) and len(roster(ports.sent[-1])) == 20
 
 
 @_run_async
@@ -216,8 +252,8 @@ async def test_a_setup_failure_naming_a_member_leaves_it_out_of_the_next_try(set
     await controller.on_job(event(controller, state="failed", stage="", reason=f"setup:{stage}:in_instance:{gone}",
                                   instance=77 if stage == "teleporting" else 0))
     await controller.tick()
-    assert controller._day_state()["excluded"] == [gone]
-    await advance(ports, BUSY_RETRY_S)
+    assert [guid for guid, _ in controller._day_state()["held"]] == [gone]
+    await advance(ports, RETRY_S)
     await controller.tick()
     assert len(ports.sent) == 2 and gone not in roster(ports.sent[-1])
 

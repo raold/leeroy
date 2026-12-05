@@ -45,14 +45,43 @@ char const* DcPhaseCode(DcPhase phase)
     return "unknown";
 }
 
-std::string DcHold::Observe(DcPhase phase, std::optional<bool> bossEngaged, std::uint32_t diffMs)
+std::string DcHold::Observe(DcPhase phase, std::optional<bool> bossEngaged, std::uint32_t diffMs,
+    std::uint32_t targetEntry, std::int64_t progressMark)
 {
+    if (progressMark != progress || bossEngaged == true || (targetEntry && target && targetEntry != target))
+        heldMs = 0;
+    progress = progressMark;
+    if (targetEntry) target = targetEntry;
     bool const held = (phase == DcPhase::Door || phase == DcPhase::Paused || phase == DcPhase::Stalled)
         && bossEngaged == false;
-    heldMs = held ? AdvanceElapsed(heldMs, diffMs) : 0;
+    if (!held) return {};
+    heldMs = AdvanceElapsed(heldMs, diffMs);
     if (heldMs < OfflineDcHoldStopMs) return {};
     if (phase == DcPhase::Door) return "dc_door_blocked";
     return phase == DcPhase::Stalled ? OfflineDcUnreachable : "dc_paused";
+}
+
+std::string OfflineBodyCode(OfflineBodyFacts const& facts)
+{
+    if (facts.realmOwner) return "busy:realm_owner";
+    if (facts.realmGroup) return "busy:realm_group";
+    if (facts.dummyTrial) return "busy";
+    if (facts.stringStay) return "busy:string";
+    if (facts.notCast) return "not_cast";
+    if (facts.inInstance) return "in_instance";
+    return facts.unusable;
+}
+
+std::vector<std::pair<std::uint32_t, std::string>> OfflineUnavailable(std::vector<OfflineBodyFacts> const& bodies)
+{
+    std::vector<std::pair<std::uint32_t, std::string>> out;
+    for (auto const& body : bodies)
+    {
+        if (std::any_of(out.begin(), out.end(), [&](auto const& seen) { return seen.first == body.guid; }))
+            continue; // A guid requested twice is listed once.
+        if (auto code = OfflineBodyCode(body); !code.empty()) out.emplace_back(body.guid, std::move(code));
+    }
+    return out;
 }
 
 std::vector<std::uint32_t> DcUnreachableBosses(std::uint32_t mapId)

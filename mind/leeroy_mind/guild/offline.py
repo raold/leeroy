@@ -10,6 +10,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, time, timedelta
 import logging
 import math
+import re
 from uuid import uuid4
 
 from leeroy_mind.llm.client import GpuPaused
@@ -31,6 +32,21 @@ HOLDER = "offline_raid"
 MAX_ATTEMPTS = 8
 RETRY_S = 60
 BUSY_RETRY_S = 15 * 60
+# A member a refusal or a setup skip named for her body's state now (dead, in combat, in PvP, in flight,
+# in a battleground or an instance, ...) is held out of the plans this long, so the next plan (RETRY_S
+# later, from the bench) and its quick successors leave her out; a too-small cast's wait
+# (BUSY_RETRY_S) outlasts the hold, so she is planned again after it.
+HOLD_S = BUSY_RETRY_S
+# Codes that leave a member out for the rest of the day: the Realm or a dummy trial owns the body
+# (busy:<guid>), or it is no longer the cast's.
+DAY_CODES = frozenset({"not_cast", "busy:realm_owner", "busy:realm_group", "busy"})
+# Setup skips that name nobody unavailable: a reserve the raid did not need.
+NOT_UNAVAILABLE = frozenset({"reserve_unused"})
+CODE = re.compile(r"[a-z_]{1,40}(?::[a-z_]{1,40}){0,2}")
+# get_cast's fresh snapshot (every online member's live map and zone) lands in the store through the
+# app's event queue, normally within a poll or two; past CAST_WAIT_S the stored one plans.
+CAST_WAIT_S = 10
+CAST_POLL_S = 0.2
 NO_FRESH_RAID = "setup:starting:no_fresh_encounters"
 # Setup proved, before anyone fought, that this raid has nothing the runner can kill today: its copy
 # has no fresh boss, or dungeon-clear finds no boss on the map. The raid is passed over for the day.
@@ -99,7 +115,8 @@ def retry_after(error: str) -> int | None:
 
     The driver logs in within seconds. A busy runner, or a cast body that is in combat, dead,
     travelling, in a dungeon or held by the Realm or training, is usually free within minutes.
-    Configuration, map and roster refusals would repeat, so they end the day.
+    Configuration, map and roster refusals would repeat, so they end the day. A refusal that names
+    roster members (refused_members) is replanned without them after RETRY_S instead.
     """
     if error == "driver_pending":
         return RETRY_S
@@ -163,6 +180,32 @@ def refused_member(error: str, plan: RaidPlan, reserves=()) -> int | None:
         return None
     guid = int(tail)
     return guid if guid in plan.members or guid in reserves else None
+
+
+def refused_members(error: str, plan: RaidPlan, reserves=(), unavailable=()) -> dict[int, str]:
+    """Every member of the sent roster a refusal names, each with its code (a DAY_CODES code leaves
+    her out for the day, any other holds her out for HOLD_S).
+
+    `error` names one (refused_member); `unavailable` is native's full list: Ack.unavailable for a
+    start, the failed job's skipped members for a setup (2026-11-30: too_few with dead, in_combat
+    and in_pvp skips, which named nobody, and the same roster was sent again 15 minutes later).
+    Anyone outside the roster, a malformed entry and a reserve the raid did not use are ignored.
+    """
+    roster = set(plan.members) | set(reserves)
+    named = {}
+    guid = refused_member(error, plan, reserves)
+    if guid is not None:
+        inner = error.split(":", 2)[2] if error.startswith("setup:") and error.count(":") >= 2 else error
+        named[guid] = (inner.removeprefix("leader_unavailable:") if inner.startswith("leader_unavailable:")
+                       else inner.rsplit(":", 1)[0])
+    for item in unavailable:
+        g = item.get("guid") if isinstance(item, dict) else getattr(item, "guid", None)
+        code = item.get("code", item.get("reason")) if isinstance(item, dict) else getattr(
+            item, "code", getattr(item, "reason", None))
+        if (type(g) is int and g in roster and isinstance(code, str) and CODE.fullmatch(code)
+                and code not in NOT_UNAVAILABLE and not code.startswith("cleanup:") and g not in named):
+            named[g] = code
+    return {g: code for g, code in named.items() if CODE.fullmatch(code)}
 
 
 def runnable(raid_key: str, features=frozenset()) -> bool:
@@ -349,21 +392,38 @@ class OfflineRaids:
         self._features = features
 
     def _busy(self):
-        """Members to leave out of today's plans: those a refusal named today (never sent again
-        that day) and those the world already shows in a dungeon."""
+        """Members to leave out of the plans now: those a refusal or a setup skip named today (for
+        the rest of the day, or held for HOLD_S) and those the world already shows in a dungeon."""
         known = getattr(self.ports, "in_dungeon", None)
         try:
             inside = set(known()) if known is not None else set()
         except Exception as e:
             log.warning("offline_raid_dungeon_check_failed error=%s", type(e).__name__)
             inside = set()
-        return set(self._day_state().get("excluded", [])), inside
+        day = self._day_state()
+        return set(day.get("excluded", [])) | self._held(day), inside
 
-    def _exclude(self, guid):
-        """Leave a refused member out of every plan for the rest of the command's day."""
-        excluded = self._day_state(self._owned["day"]).get("excluded", [])
-        if guid not in excluded:
-            self._update_day(excluded=sorted([*excluded, guid]))
+    def _held(self, day):
+        now = self.ports.clock.now()
+        return {guid for guid, until in day.get("held", []) if until > now}
+
+    def _leave_out(self, named):
+        """Leave the members a refusal named out of the next plans: a DAY_CODES member for the rest
+        of the command's day, any other held out for HOLD_S. The bench fills their seats."""
+        day = self._day_state(self._owned["day"])
+        excluded = set(day.get("excluded", []))
+        now = self.ports.clock.now()
+        until = now + HOLD_S
+        held = {guid: end for guid, end in day.get("held", []) if end > now}
+        for guid, code in named.items():
+            if code in DAY_CODES:
+                excluded.add(guid)
+            else:
+                held[guid] = max(held.get(guid, 0), until)
+        changes = dict(held=sorted([g, end] for g, end in held.items() if g not in excluded))
+        if excluded:
+            changes["excluded"] = sorted(excluded)
+        self._update_day(**changes)
 
     def _plan(self, key, saved=frozenset(), busy=frozenset()):
         """`saved` are members saved to a copy of this raid that he is saved to: native would
@@ -382,6 +442,41 @@ class OfflineRaids:
             raise ValueError("too few available participants")
         return RaidPlan(raid.key, size, heroic, True, leads.tank_guid, leads.tank_guid,
                         leads.loot_guid, comp.members, comp.bench, False)
+
+    async def _fresh_cast(self):
+        """Plan from the world as it is now. The stored cast is the snapshot of the last hello or
+        roster change, so its `map` is stale (2026-11-29: in_dungeon saw none of the six members still
+        inside his ICC copy). get_cast answers with every online member's live map and zone; it lands
+        in the store through the app's event queue, so this waits for it in the same tick, polling
+        without blocking the loop. Without the port, a failed request or no fresh snapshot within
+        CAST_WAIT_S, it plans from the stored one as before."""
+        refresh = getattr(self.ports, "refresh_cast", None)
+        if refresh is None:
+            return
+        asked = self.ports.clock.now()
+        try:
+            await refresh()
+        except Exception as e:
+            log.info("offline_raid_cast_refresh_failed error=%s", type(e).__name__)
+            return
+        while True:
+            try:
+                if self.ports.cast_updated() >= asked:
+                    return
+            except Exception:
+                return
+            if self.ports.clock.now() - asked >= CAST_WAIT_S:
+                log.info("offline_raid_cast_refresh_late wait_s=%d", CAST_WAIT_S)
+                return
+            await self.ports.clock.sleep(CAST_POLL_S)
+
+    def retry_at(self):
+        """When the day's next start may go (its receipt's next_try), for the guild service's 60 s
+        search gate to wake on time; None while a run is owned, the day is held or nothing waits."""
+        if self.active:
+            return None
+        day = self._day_state()
+        return None if day["blocked"] else day.get("next_try") or None
 
     def _plans_without(self, key, saved):
         try:
@@ -753,8 +848,9 @@ class OfflineRaids:
             plan = self._plan(key, saved, busy)
         except (ValueError, NoTankError):
             if busy and self._plans_without(key, saved):
-                # Only the members a refusal named or a dungeon holds are missing: wait for them,
-                # never sending a roster below the minimum or without a leader.
+                # Only the members a refusal named or a dungeon holds are missing: the cast is too
+                # small right now. Wait for them (the holds lapse meanwhile), never sending a roster
+                # below the minimum or without a leader.
                 log.info("offline_raid_waiting reason=too_few excluded=%d in_dungeon=%d",
                          len(busy & excluded), len(busy - excluded))
                 self._hold_today(next_try=self.ports.clock.now() + BUSY_RETRY_S)
@@ -833,7 +929,7 @@ class OfflineRaids:
                 self._save()
                 return await self.ports.send(original, **guard)
 
-            admission_refusal = ""
+            admission_refusal, admission_unavailable = "", ()
             if runner is None:
                 ack = await send_original(command)
             else:
@@ -854,6 +950,8 @@ class OfflineRaids:
                     ack = await runner.handoff(command, plan.members, "offline_raid", valid, send_original)
                 except ActionRejected as exc:
                     admission_refusal = str(exc)
+                    # A day-plan owner check runs the start's own admission: its refusal lists them all too.
+                    admission_unavailable = getattr(exc, "unavailable", ())
                     ack = None
             if not admission_refusal and (ack is None or ack.id != command.id):
                 self._owned["phase"] = "uncertain"
@@ -863,22 +961,26 @@ class OfflineRaids:
             elif admission_refusal or ack.ok is not True:
                 self._owned["phase"] = "rejected"
                 refused = (admission_refusal or str(ack.error or ""))[:REASON_LIMIT]
-                member = None if self._owned["cancelled"] else refused_member(refused, plan, reserves)
+                listed = admission_unavailable if admission_refusal else getattr(ack, "unavailable", ())
+                named = {} if self._owned["cancelled"] else refused_members(refused, plan, reserves, listed)
                 delay = None if self._owned["cancelled"] else retry_after(refused)
                 if not self._owned["cancelled"] and admission_refusal in {"day_check_unknown", "no_link"}:
                     delay = RETRY_S  # Only the control was uncertain; the next scheduled request gets a fresh ID.
-                if member is not None and delay is None:
-                    delay = RETRY_S  # not_cast: the stale member leaves the plan, nothing else waits.
-                log.info("offline_raid_refused error=%s retry=%s excluded=%s", refused, delay is not None,
-                         member if member is not None else "")
+                if named:
+                    # Native names every unavailable roster member at once: the next plan leaves them
+                    # all out and fills their seats from the bench within a minute (2026-11-29: six
+                    # in_instance refusals, one a quarter hour, cost the first 92 minutes).
+                    delay = RETRY_S
+                log.info("offline_raid_refused error=%s retry=%s excluded=%s held=%s", refused, delay is not None,
+                         ",".join(str(g) for g, code in sorted(named.items()) if code in DAY_CODES),
+                         ",".join(str(g) for g, code in sorted(named.items()) if code not in DAY_CODES))
                 changes = dict(blocked=delay is None or self._day_state(self._owned["day"])["attempts"] >= MAX_ATTEMPTS,
                                refused=refused)
                 if delay is not None:
                     changes["next_try"] = self.ports.clock.now() + delay
                 self._update_day(**changes)
-                if member is not None:
-                    # The next plan replaces this member from the bench; it is never sent again today.
-                    self._exclude(member)
+                if named:
+                    self._leave_out(named)
                 await self._release()
             else:
                 self._owned["phase"] = "accepted"
@@ -1118,12 +1220,18 @@ class OfflineRaids:
             # Nobody fought, and the day's one raid is still to come.
             self._void_run(raid_id, RETRY_S, skip_raid=True)
         elif busy is not None:
-            self._void_run(raid_id, busy)
-            member = refused_member(str(terminal.get("reason") or ""), RaidPlan(**self._owned["plan"]),
-                                    self._owned.get("reserves", ()))
-            if member is not None:
-                log.info("offline_raid_setup_excluded guid=%d", member)
-                self._exclude(member)
+            # Native lists every member it could not use (the skipped members, and with a newer
+            # native every unavailable roster member when setup fails for one): leave them all out
+            # and replan from the bench within a minute; the long wait is the planner's, when the
+            # cast is too small without them.
+            named = refused_members(str(terminal.get("reason") or ""), RaidPlan(**self._owned["plan"]),
+                                    self._owned.get("reserves", ()), terminal.get("skipped") or ())
+            self._void_run(raid_id, RETRY_S if named else busy)
+            if named:
+                log.info("offline_raid_setup_excluded excluded=%s held=%s",
+                         ",".join(str(g) for g, code in sorted(named.items()) if code in DAY_CODES),
+                         ",".join(str(g) for g, code in sorted(named.items()) if code not in DAY_CODES))
+                self._leave_out(named)
         elif terminal["state"] == "failed":
             self._update_day(blocked=True)
         self._owned["phase"] = "complete"
@@ -1203,7 +1311,9 @@ class OfflineRaids:
                             await self.session.tick()
                     return
                 if self._due():
-                    await self._start()
+                    await self._fresh_cast()
+                    if self._due():
+                        await self._start()
             except asyncio.CancelledError:
                 self._cancel()
                 await self._release()

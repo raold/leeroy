@@ -71,6 +71,11 @@ LEEROY_TEST(Protocol_EventShapes)
     CHECK_EQ(json::parse(EncodeLogin(1, false, 7, true))["type"], "logout");
     auto a = json::parse(EncodeAck(1, "c1", true, ""));
     CHECK_EQ(a["id"], "c1"); CHECK_EQ(a["ok"], true); CHECK_EQ(a["error"], "");
+    CHECK(!a.contains("unavailable"));
+    CHECK_EQ(EncodeAck(1, "c1", false, "busy", {}), EncodeAck(1, "c1", false, "busy")); // An empty list: the plain ack.
+    auto r = json::parse(EncodeAck(1, "c2", false, "in_instance:3112", {{3112, "in_instance"}, {1101, "dead"}}));
+    CHECK_EQ(r["error"], "in_instance:3112");
+    CHECK_EQ(r["unavailable"], json::parse(R"([{"guid":3112,"code":"in_instance"},{"guid":1101,"code":"dead"}])"));
     CHECK_EQ(json::parse(EncodePong(1, "p"))["id"], "p");
     CHECK_EQ(json::parse(EncodeDcStatus(1, 9, true, false, "STATUS\tx"))["payload"], "STATUS\tx");
     auto dc = json::parse(EncodeDcStatus(1, 9, false, false, ""));   // a run's edge has no addon payload

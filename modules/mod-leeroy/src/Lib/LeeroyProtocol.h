@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -202,6 +203,10 @@ std::string EncodeTextEmote(std::int64_t ts, std::uint32_t guid, std::string_vie
     bool viaBridge);
 std::string EncodeAfk(std::int64_t ts, std::uint32_t guid, bool on);
 std::string EncodeAck(std::int64_t ts, std::string_view id, bool ok, std::string_view error);
+// The same ack plus "unavailable": [{"guid", "code"}, ...], every body a refusal could name (an offline raid start
+// refused for one roster member lists them all). Omitted when empty, so the line is the plain ack.
+std::string EncodeAck(std::int64_t ts, std::string_view id, bool ok, std::string_view error,
+    std::vector<std::pair<std::uint32_t, std::string>> const& unavailable);
 std::string EncodePong(std::int64_t ts, std::string_view id);
 std::string EncodeError(std::int64_t ts, std::string_view message, std::string_view id = {});   // "id" only if set
 std::string EncodeEvent(std::int64_t ts, nlohmann::json body);   // body carries "type"; adds "v" and "ts"

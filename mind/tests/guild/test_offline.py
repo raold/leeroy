@@ -6,7 +6,7 @@ import random
 import pytest
 
 from leeroy_mind.guild.config import GuildConfig
-from leeroy_mind.guild.offline import OfflineRaids, is_due, next_raid_key
+from leeroy_mind.guild.offline import RETRY_S, OfflineRaids, is_due, next_raid_key
 from leeroy_mind.guild.protocol import JobSkip, StartOfflineRaid
 from leeroy_mind.guild.session import RaidSession
 from leeroy_mind.protocol import Boss, Death, Login, Logout
@@ -475,11 +475,10 @@ def test_next_raid_key_skips_raids_proved_unusable_today():
         next_raid_key(("icc25",), {}, skip={"icc25"})
 
 
-@pytest.mark.parametrize("reason", ["leader_unavailable:in_combat", "leader_unavailable:dead",
-                                    "busy", "busy:realm_owner:113", "in_instance:113",
-                                    "training_commands_pending"])
+@pytest.mark.parametrize("reason", ["busy", "training_commands_pending", "busy:string:113", "in_instance:999"])
 @_run_async
 async def test_busy_refusal_is_retried_later_that_day_and_the_raid_starts(setup, reason):
+    """A refusal that names no roster member: the same roster may be sent again, so it waits."""
     ports, _, controller = setup
     heard = Heard()
     controller.add_listener(heard)
@@ -500,6 +499,36 @@ async def test_busy_refusal_is_retried_later_that_day_and_the_raid_starts(setup,
     await controller.tick()
     assert heard.events == [("start", "icc", 25)]
     assert controller.session.ctx.instance_id == 77
+    assert ports.gpu == ["acquire:offline_raid", "release:offline_raid", "acquire:offline_raid"]
+
+
+@pytest.mark.parametrize("reason", ["leader_unavailable:in_combat", "leader_unavailable:dead",
+                                    "busy:realm_owner:{member}", "in_instance:{member}"])
+@_run_async
+async def test_a_refusal_naming_roster_members_is_replanned_within_a_minute_and_the_raid_starts(setup, reason):
+    ports, _, controller = setup
+    heard = Heard()
+    controller.add_listener(heard)
+    send, pending = ports.send, [reason]
+
+    async def refusing(cmd):
+        if isinstance(cmd, StartOfflineRaid) and pending:
+            member = next(g for g in cmd.members if g != cmd.loot_master_guid)
+            ports.acks["start_offline_raid"].appendleft((False, pending.pop().format(member=member)))
+        return await send(cmd)
+
+    ports.send = refusing
+    await controller.tick()
+    assert len(ports.sent) == 1 and not controller._day_state()["blocked"]
+    await advance(ports, RETRY_S - 1)
+    await controller.tick()
+    assert len(ports.sent) == 1
+    await advance(ports, 1)
+    await controller.tick()
+    assert len(ports.sent) == 2 and ports.sent[1].id != ports.sent[0].id
+    await controller.on_job(event(controller))
+    await controller.tick()
+    assert heard.events == [("start", "icc", 25)]
     assert ports.gpu == ["acquire:offline_raid", "release:offline_raid", "acquire:offline_raid"]
 
 
@@ -755,9 +784,8 @@ async def test_a_plan_failure_without_a_fence_still_ends_the_day(setup):
     assert not ports.sent
 
 
-@pytest.mark.parametrize("reason", ["setup:grouping:too_few", "setup:grouping:in_instance:113",
-                                    "setup:grouping:busy:realm_owner:113", "setup:grouping:busy:realm_owner",
-                                    "setup:teleporting:in_instance:113"])
+@pytest.mark.parametrize("reason", ["setup:grouping:too_few", "setup:grouping:busy:realm_owner",
+                                    "setup:grouping:in_instance:999"])
 @_run_async
 async def test_a_setup_that_met_a_busy_body_is_tried_again_later_that_day(setup, reason):
     ports, _, controller = setup
@@ -781,6 +809,37 @@ async def test_a_setup_that_met_a_busy_body_is_tried_again_later_that_day(setup,
     await controller.on_job(event(controller))
     await controller.tick()
     # A teleporting failure has a closed record, so the rotation may move on to the next raid.
+    assert [kind for kind, *_ in heard.events] == ["start"]
+
+
+@pytest.mark.parametrize("reason", ["setup:grouping:in_instance:{member}", "setup:grouping:busy:realm_owner:{member}",
+                                    "setup:teleporting:in_instance:{member}", "setup:grouping:too_few"])
+@_run_async
+async def test_a_setup_that_named_members_is_replanned_within_a_minute(setup, reason):
+    ports, _, controller = setup
+    heard = Heard()
+    controller.add_listener(heard)
+    await start(setup)
+    sent = ports.sent[-1]
+    member = next(g for g in sent.members if g != sent.loot_master_guid)
+    teleporting = reason.startswith("setup:teleporting:")
+    if teleporting:
+        await controller.on_job(event(controller, stage="teleporting"))
+        await controller.tick()
+    skipped = (JobSkip(member, "dead"),) if reason.endswith("too_few") else ()
+    await controller.on_job(event(controller, state="failed", stage="", reason=reason.format(member=member),
+                                  instance=77 if teleporting else 0, skipped=skipped,
+                                  **({} if teleporting else dict(guids=()))))
+    await controller.tick()
+    assert not controller.active and not controller._day_state()["blocked"]
+    await advance(ports, RETRY_S - 1)
+    await controller.tick()
+    assert len(ports.sent) == 1
+    await advance(ports, 1)
+    await controller.tick()
+    assert len(ports.sent) == 2 and member not in {ports.sent[-1].leader_guid, *ports.sent[-1].members}
+    await controller.on_job(event(controller))
+    await controller.tick()
     assert [kind for kind, *_ in heard.events] == ["start"]
 
 
