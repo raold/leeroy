@@ -2,6 +2,9 @@
 import asyncio
 import json
 import random
+import sqlite3
+import threading
+import time
 from dataclasses import replace
 
 import pytest
@@ -883,3 +886,24 @@ def test_effective_scope_reads_the_stored_check_and_walks_only_without_one(rig):
     conn.execute("UPDATE memory SET scope='secret' WHERE id=?", (private,))
     assert conn.execute('SELECT derived_at FROM memory WHERE id=?', (top,)).fetchone()[0] is None
     assert audience.Visibility(conn, guid=101, channel='guild', to_guid=0)._effective(top) == ('secret', 1)
+
+
+def test_a_turns_learning_choice_waits_for_another_writers_lock(rig):
+    """CI 2026-12-05: the signals' capture thread held the lock (its observation of his line) while
+    his reply was composed; the choice read, then seeded its arms, and the refused write killed the
+    turn at once. Taking the lock first, it waits its turn instead."""
+    path = rig.store.conn.execute('PRAGMA database_list').fetchone()[2]
+    other = sqlite3.connect(path, isolation_level=None, timeout=5.0, check_same_thread=False)
+    try:
+        other.execute('BEGIN IMMEDIATE')
+        release = threading.Timer(0.3, lambda: other.execute('COMMIT'))
+        started = time.monotonic()
+        release.start()
+        try:
+            _, meta, _ = compose(rig)
+        finally:
+            release.join()
+        assert meta.learning is not None and time.monotonic() - started >= 0.25
+        assert rig.store.conn.execute('SELECT count(*) FROM learn_arm').fetchone()[0] > 0
+    finally:
+        other.close()

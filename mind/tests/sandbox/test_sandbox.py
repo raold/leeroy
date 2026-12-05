@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import time
 import tomllib
 from datetime import datetime
 from pathlib import Path
@@ -431,6 +432,30 @@ def test_sandbox_talk_runs_a_script(tmp_path):
     assert any(line.strip().startswith("|   ") for line in printed)  # --prompts
     saved.unlink()
     talk.unlink()
+
+
+def test_a_whisper_is_answered_while_signals_holds_the_lock(tmp_path, monkeypatch):
+    """CI run 47512484843: the signals' capture thread was writing its observation of his whisper
+    (its own connection, holding the write lock) while the reply was composed; the turn died on
+    "database is locked" and he was never answered. Now the reply waits for the lock."""
+    from leeroy_mind.signals import capture
+    live, store = make_live(tmp_path)
+    store.close()
+    layout = prepared(tmp_path, live)
+    apply = capture.Capture._apply
+
+    def slow(self, conn, item):  # its own thread, inside its BEGIN IMMEDIATE
+        if item.kind == "owner":
+            time.sleep(0.5)
+        return apply(self, conn, item)
+    monkeypatch.setattr(capture.Capture, "_apply", slow)
+
+    async def body(sandbox, api, call):
+        await call("POST", "/login", {})
+        whisper = await call("POST", "/say", {"channel": "whisper", "to": 101, "text": "hi"})
+        [answer] = whisper["answers"]
+        assert answer["latency_s"] < 3
+    run(tmp_path, layout, body, real_clock=True, quick=True)
 
 
 def test_fast_answers_in_model_time(tmp_path):

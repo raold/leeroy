@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .direct import busy
+from .store import write_unit  # the snapshot _row() left open ends first
 
 log = logging.getLogger(__name__)
 
@@ -347,7 +348,7 @@ class Steps:
             self._note("realm_step_plan_unreadable", name)
             return
         if doc["step"] != name or digest(doc) != sha:
-            with conn:
+            with write_unit(conn):
                 conn.execute(
                     "INSERT INTO realm_step(name,sha256,approved,result) VALUES (?,?,?,?) "
                     "ON CONFLICT(name,sha256) DO UPDATE SET result=excluded.result "
@@ -355,7 +356,7 @@ class Steps:
                     (name, sha, approved_at, json.dumps({"refused": _REFUSED})))
             log.warning("%s step=%s", _REFUSED, name)
             return
-        with conn:
+        with write_unit(conn):
             conn.execute("INSERT INTO realm_step(name,sha256,approved) VALUES (?,?,?) "
                          "ON CONFLICT(name,sha256) DO NOTHING", (name, sha, approved_at))
         apply = self._applies.get(name)
@@ -372,13 +373,13 @@ class Steps:
         except Exception as error:
             attempts = (row[1].get("attempts", 0) if row is not None else 0)
             attempts = attempts + 1 if type(attempts) is int else 1
-            with conn:
+            with write_unit(conn):
                 conn.execute("UPDATE realm_step SET result=? WHERE name=? AND sha256=? AND applied IS NULL",
                              (json.dumps({"attempts": attempts, "error": type(error).__name__}), name, sha))
             log.warning("realm_step_failed step=%s attempts=%d error=%s", name, attempts,
                         type(error).__name__)
             return
-        with conn:
+        with write_unit(conn):
             conn.execute("UPDATE realm_step SET applied=?,result=? WHERE name=? AND sha256=? "
                          "AND applied IS NULL", (self.realm.app.clock.now(), text, name, sha))
         log.info("realm_step_applied step=%s", name)

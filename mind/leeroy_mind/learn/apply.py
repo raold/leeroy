@@ -129,6 +129,10 @@ async def prepare(engine, turn, meta, persona, *, now):
     human = engine.human.guid
     context = context_for(engine, turn, persona, cfg, readers)
     with engine.store.transaction():
+        # The lock first: choose reads, then seeds the arms. Read first, its write would be refused
+        # at once, not waited for, whenever the signals' capture thread holds the lock (his line's
+        # own observation, in the same moment): the turn, a reply he is owed, would be lost.
+        engine.store.write_first()
         selected = bandit.choose(engine.store.conn, turn.speaker, context, rng=engine.rng, now=now)
         registry = {a.id:a for a in arms.read(engine.store.conn)}
     lab = getattr(meta, 'lab', None)

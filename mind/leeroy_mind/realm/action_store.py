@@ -1,4 +1,4 @@
-"""Durable Realm ownership reducers. Every write owns ``with conn``.
+"""Durable Realm ownership reducers. Every write owns one ``write_unit()``.
 
 Call outside Store.transaction(): canonical connections use autocommit=False.
 There is deliberately no generic release API. Typed correlated evidence alone
@@ -7,6 +7,7 @@ apart from abandon(): the operator's release of one unknown body move, with
 the mind stopped (`realm release`), and a proved later native process start.
 Both releases keep a permanent meta receipt and never claim operation success.
 """
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 import json
 import logging
@@ -17,6 +18,7 @@ import sqlite3
 from leeroy_mind.bodies import BodyEvidenceUnavailable, BodyHold, RANKS
 from leeroy_mind.guild.protocol import Job, JobSkip
 from leeroy_mind.protocol import Ack
+from leeroy_mind.storage.db import TRANSIENT_CODES, error_code
 from . import protocol as p
 from .action_policy import Classified, classify, decode, document, identity, integer, members, text, token, U64
 
@@ -368,6 +370,58 @@ class ActionStore:
         self.conn = conn
         self._journal_cache = None
         self._holds_cache = None  # (journal, holds) for the cached journal only
+        self._waits = []  # busy_timeout (ms) before each open lock_wait bound, outermost first
+
+    @contextmanager
+    def write_unit(self):
+        """One outermost write unit that takes the write lock before it reads anything.
+
+        On the canonical connection (autocommit=False) a read leaves a WAL snapshot open, and a
+        unit that reads before it writes asks SQLite to upgrade that snapshot at its first write.
+        SQLite refuses an upgrade at once, without busy_timeout ("database is locked"), when
+        another connection holds the write lock (SQLITE_BUSY) or has committed since the snapshot
+        began (SQLITE_BUSY_SNAPSHOT); the signals' writer thread is such a connection. Ending any
+        snapshot an earlier read left open, then writing first, makes the unit wait its turn
+        (busy_timeout) on a snapshot no other commit can be newer than."""
+        self.conn.commit()
+        with self.conn:
+            self.conn.execute("UPDATE realm_action SET seq = seq WHERE 0")  # changes nothing; takes the lock
+            yield
+
+    @contextmanager
+    def lock_wait(self, seconds):
+        """Bound this connection's wait for another connection's write lock to `seconds`, and put
+        the wait it had back afterwards, also when the block raises. None inside a bound waits the
+        connection's own busy_timeout again (what a replayed receipt's owner does next, such as
+        Recall's next command, is not the receipt's write); outside any bound it changes nothing."""
+        before = int(self.conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        if seconds is None and not self._waits:
+            yield
+            return
+        ms = self._waits[0] if seconds is None else max(0, round(seconds * 1000))
+        self._waits.append(before)
+        self.conn.execute(f"PRAGMA busy_timeout={ms}")
+        try:
+            yield
+        finally:
+            self._waits.pop()
+            self.conn.execute(f"PRAGMA busy_timeout={before}")
+
+    def lock_free(self, seconds=None):
+        """Whether this connection can take the write lock within `seconds` (busy_timeout when None).
+        It is released at once: nothing is written."""
+        try:
+            if seconds is None:
+                with self.write_unit():
+                    pass
+            else:
+                with self.lock_wait(seconds), self.write_unit():
+                    pass
+        except sqlite3.Error as error:
+            if error_code(error) in TRANSIENT_CODES:
+                return False
+            raise
+        return True
 
     def _validate(self, r, *, stored=False):
         identity(r.command_id)
@@ -697,7 +751,7 @@ class ActionStore:
         if type(spec) is not ActionSpec or spec.role != "root" or spec.parent_id is not None: raise ValueError("invalid root action")
         self._validate(ActionRecord(**asdict(spec), seq=0, native_manifest=None, state="prepared", transport_state="not_entered",
              process_id="", connection_epoch=0, send_error="", evidence="{}", result_ok=None, result_reason="", created=now, updated=now, dispatched=None))
-        with self.conn:
+        with self.write_unit():
             self._prune(now=now)
             if len(self.unresolved()) >= 128: raise ActionCapacity("realm action capacity")
             roots = tuple(r for r in self.records() if r.role == "root")
@@ -710,7 +764,7 @@ class ActionStore:
     def begin_dispatch(self, command_id, *, payload, process_id, connection_epoch, now, started_ms=0):
         now = _now(now); text(process_id, 1, 256); integer(connection_epoch, 1, U64)
         integer(started_ms, 0, 0x7FFFFFFFFFFFFFFF)
-        with self.conn:
+        with self.write_unit():
             r = self.get(command_id)
             if r is None or r.state != "prepared" or r.payload != payload: raise ValueError("invalid action dispatch")
             # Historical v1 Announce can be read/recovered but never replayed.
@@ -757,7 +811,7 @@ class ActionStore:
 
     def predispatch_failed(self, command_id, *, reason, now):
         now = _now(now); text(reason, 1, 64)
-        with self.conn:
+        with self.write_unit():
             old = self.get(command_id)
             if old is None or old.state != "prepared": return Transition(False)
             new = self._save(replace(old, state="not_sent", result_ok=False, result_reason=reason, updated=now))
@@ -932,7 +986,7 @@ class ActionStore:
         text(ack.error, 0, 256)
         if ack.ok and ack.error: raise ValueError("invalid positive action ack")
         now = _now(now)
-        with self.conn:
+        with self.write_unit():
             old = self.get(ack.id)
             if old is None or old.transport_state == "not_entered": return Transition(False)
             ev = json.loads(old.evidence); incoming = {"ok": ack.ok, "error": ack.error}
@@ -943,7 +997,7 @@ class ActionStore:
     def observe_send_error(self, command_id, safe_type, *, now):
         if type(safe_type) is not str or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", safe_type) is None: raise ValueError("invalid safe transport error")
         now = _now(now)
-        with self.conn:
+        with self.write_unit():
             old = self.get(command_id)
             if old is None or old.transport_state == "not_entered": return Transition(False)
             ev = json.loads(old.evidence)
@@ -959,7 +1013,8 @@ class ActionStore:
         if type(ev) is not p.RealmJob: return Transition(False)
         integer(ev.ts, 0, 0x7FFFFFFFFFFFFFFF)
         now = _now(now); incoming = json.loads(document(_evidence(ev), limit=32768)); _realm_job(incoming, ev.id)
-        with self.conn:
+        if self.get(ev.id) is None: return Transition(False)  # another part's job takes no journal lock
+        with self.write_unit():
             old = self.get(ev.id)
             if old is None or old.transport_state == "not_entered" or old.kind != ev.kind or old.policy in {"ack", "query", "defaults"} or _day_fishing(old): return Transition(False)
             # Only an ordinary leave or a rearm skips members, and only members of its own manifest.
@@ -994,8 +1049,8 @@ class ActionStore:
         # Job is shared with Guild progress and scoped Training mutations.
         # Establish our dispatched command and exact receipt namespace before
         # applying the narrower terminal/default-accounting validator.
-        if type(ev.id) is not str: return Transition(False)
-        with self.conn:
+        if type(ev.id) is not str or self.get(ev.id) is None: return Transition(False)
+        with self.write_unit():
             old = self.get(ev.id)
             if (old is None or old.role != "root" or (old.policy != "defaults" and not _day_fishing(old))
                     or old.transport_state == "not_entered" or ev.kind != old.kind
@@ -1012,7 +1067,7 @@ class ActionStore:
     def prepare_query(self, origin_id, query, *, now):
         now = _now(now); c = classify(query, child=True)
         if type(query) is not p.GetRealmPvp or query.origin_id != origin_id or query.pvp_owner: raise ValueError("invalid recovery query")
-        with self.conn:
+        with self.write_unit():
             root = self.get(origin_id)
             if root is None or root.policy != "wg" or root.state in TERMINAL or root.transport_state == "not_entered": raise ValueError("invalid query origin")
             if self.get(query.id) is not None: raise ValueError("query identity already enrolled")
@@ -1031,7 +1086,8 @@ class ActionStore:
         if type(ev) is not p.RealmPvp: return Transition(False)
         integer(ev.ts, 0, 0x7FFFFFFFFFFFFFFF)
         now = _now(now); incoming = json.loads(document(_evidence(ev), limit=32768)); _status(incoming, ev.id)
-        with self.conn:
+        if self.get(ev.id) is None: return Transition(False)
+        with self.write_unit():
             query = self.get(ev.id)
             if query is None or query.policy != "query" or query.transport_state == "not_entered": return Transition(False)
             root = self.get(query.parent_id); data = json.loads(root.evidence)
@@ -1117,7 +1173,7 @@ class ActionStore:
     def prepare_cleanup(self, origin_id, command, *, now):
         now = _now(now); c = classify(command, child=True)
         if type(command) is not p.LeavePvp or c.policy != "cleanup": raise ValueError("invalid cleanup command")
-        with self.conn:
+        with self.write_unit():
             root = self.get(origin_id)
             if root is None or root.policy != "wg" or root.state in TERMINAL or root.state == "conflict": raise ValueError("invalid cleanup origin")
             data = json.loads(root.evidence); binding = data.get("binding"); status = data.get("status")
@@ -1134,7 +1190,7 @@ class ActionStore:
 
     def recover(self, *, process_id, now):
         text(process_id, 1, 256); now = _now(now)
-        with self.conn:
+        with self.write_unit():
             self.holds()
             for old in self.records():
                 if old.state == "prepared": self._save(replace(old, state="not_sent", result_ok=False, result_reason="restart_not_sent", updated=now))
@@ -1169,7 +1225,7 @@ class ActionStore:
         if not started_ms:
             return ()
         freed = []
-        with self.conn:
+        with self.write_unit():
             self.holds()  # unreadable or inconsistent history fails closed
             for old in self.unresolved():
                 ev = json.loads(old.evidence)
@@ -1195,7 +1251,7 @@ class ActionStore:
         the time, his reason and the row as it was; the prune never deletes the row."""
         identity(command_id); now = _now(now)
         if not release_reason(reason): raise ValueError("a release needs a reason of 1 to 200 printable characters")
-        with self.conn:
+        with self.write_unit():
             self.holds()  # the whole journal reads before one row of it changes
             old = self.get(command_id)
             if old is None: raise ValueError("no such root")
@@ -1214,7 +1270,8 @@ class ActionStore:
             self.conn.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (key, document(receipt)))
             return new
 
-    def _prune(self, keep=256, now=None):
+    def _prunable(self, keep, now):
+        """The settled roots the prune deletes now, children and all; none of them in flight."""
         roots = tuple(r for r in self._records("role='root' AND state IN ('completed','not_sent')") if not _durable(r))
         if any(r.owner.startswith("day:") and json.loads(r.payload).get("day_permit") for r in roots):
             pending_days = {r[0] for r in self.conn.execute("SELECT s.id FROM day_step s JOIN day_permit p "
@@ -1225,11 +1282,13 @@ class ActionStore:
                      or leave_skipped_guids(r) and (now is None or skipped_backoff(r, now))}
         newest = sorted((r for r in roots if r.command_id not in protected), key=lambda r: (r.updated, r.seq), reverse=True)
         retain = protected | {r.command_id for r in newest[:max(0, keep-len(protected))]}
-        remove = tuple(r for r in roots if r.command_id not in retain)
+        return tuple(r for r in roots if r.command_id not in retain and r.transport_state != "inflight"
+                     and not any(c.transport_state == "inflight"
+                                 for c in self._records("parent_id=?", (r.command_id,))))
+
+    def _prune(self, keep=256, now=None):
         count = 0
-        for root in remove:
-            children = self._records("parent_id=?", (root.command_id,))
-            if any(c.transport_state == "inflight" for c in children) or root.transport_state == "inflight": continue
+        for root in self._prunable(keep, now):
             count += self.conn.execute("DELETE FROM realm_action WHERE parent_id=?", (root.command_id,)).rowcount
             count += self.conn.execute("DELETE FROM realm_action WHERE command_id=?", (root.command_id,)).rowcount
         return count
@@ -1237,4 +1296,5 @@ class ActionStore:
     def prune(self, *, keep=256, now=None):
         integer(keep, 0, 256)
         if now is not None: now = _now(now)
-        with self.conn: return self._prune(keep, now)
+        if not self._prunable(keep, now): return 0  # read only: the queue's tick takes no lock for nothing
+        with self.write_unit(): return self._prune(keep, now)
