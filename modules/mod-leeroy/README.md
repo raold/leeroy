@@ -451,6 +451,61 @@ Water, or the summoned 510), all on by default (`Guild/OwnerAuras`, pure policy
 
 **Native rebuild required.**
 
+## His instant bolts (`Leeroy.Owner.InstantBolts`)
+
+Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner's character
+(`Leeroy.HumanGuid`, a mage) and for nobody else, so he casts them on the move
+(`Leeroy.Owner.InstantBolts = 1`, on by default, `.reload config`; `Guild/OwnerAuras`, pure policy
+`Lib/LeeroyOwnerBolts`).
+
+- **Why `.cheat casttime` does not do it.** It zeroes only the server's cast time (`Spell::prepare`);
+  his client keeps its own cast time, shows the bar and stops the cast when he moves. The server
+  refuses a cast on the move only for a spell with a cast time (`SPELL_FAILED_MOVING` in
+  `Spell::prepare`, the cancel in `Spell::update`), so both sides need a cast time of 0.
+- **How.** A spell modifier, as Presence of Mind's: `SPELL_AURA_ADD_PCT_MODIFIER`,
+  `SPELLMOD_CASTING_TIME`, -100 %, on the three bolts' mage family bits: Fireball 0x1 and Frostbolt
+  0x20 of the first word, Frostfire Bolt 0x1000 of the second (never the third word's 0x8, which
+  they share with Pyroblast, Presence of Mind and most mage spells). `Player::AddSpellMod` sends it to
+  his client (`SMSG_SET_PCT_SPELL_MODIFIER`), so his client casts them with no bar, the server's
+  `m_casttime` is 0, and neither moving check applies. Nothing else he casts has those bits (his
+  spellbook against Spell.dbc; the other mage-family spells with them are npc and test spells), nor
+  does anything his Water Elemental (warlock family) or Mirror Images (no family) cast.
+- **The carrier.** 45365 "Mod Crowd Damage Test", a mage-family test aura: passive (so never sent to
+  a client and never saved), hidden, permanent, one `ADD_PCT_MODIFIER` effect on its caster, and
+  given by nothing on the realm (no item, trainer, talent, glyph, item set, script or world database
+  row). A `GlobalScript` `OnLoadSpellCustomAttr` hook rewrites that effect while the spells load (the
+  op, -100 and the mask), whatever the switch says, so turning it on needs no restart.
+  `InstantBoltsCarrierProblem` refuses a carrier that is not such an aura: then nothing is rewritten
+  or applied, and startup logs `owner_instant_bolts_invalid spell= reason=`. In force, startup logs
+  `owner_instant_bolts_carrier spell=45365 bolts=34` (the bolt ranks the modifier reaches).
+- **Keeping it on him.** A pass like `Leeroy.OwnerAuras`' (every 2 s; sooner when it comes off him):
+  while he can take his own auras (`OwnerAuraBlock`) and is a mage, the carrier goes on him
+  (`AddAura`) when he lacks it. A passive aura survives death and teleports and is not saved, so it
+  goes on again within about 2 s of each login; `.unaura` is undone the same way. Not a mage, it
+  comes off (his client would read the mage bits as his own class's spells).
+- **Only him.** An `OnAuraApply` hook (map threads) queues any other player that gets the carrier (a
+  GM's `.aura` or `.learn`) and the next world tick takes it off (`reason=not_his`). A creature
+  takes no spell modifier (`Player::AddSpellMod` only), so it never casts faster for it.
+- **GCD and procs.** The GCD stays (1.5 s, hasted, at least 1 s), so a bolt every GCD. Hot Streak is
+  Pyroblast's alone and untouched. Brain Freeze ("Fireball!", 57761) is still spent by his next
+  Fireball or Frostfire Bolt, and its cost half (-100 % mana) still makes that bolt free. Presence
+  of Mind: `Player::ApplySpellMod` skips a casting-time modifier once the cast time is already 0, but
+  it visits a player's modifiers in an `unordered_set`, so with Presence of Mind up a bolt sometimes
+  spends it and sometimes leaves it for his next spell with a cast time. That order is the core's
+  and is not changed here: keep Presence of Mind for Pyroblast, Arcane Blast or Polymorph.
+- **Logs.** `owner_instant_bolts on spell=45365` at each config load (`owner_instant_bolts off` when it
+  goes off); `owner_instant_bolts_applied spell=`, `owner_instant_bolts_refused spell=` (`AddAura`
+  gave nothing) and `owner_instant_bolts_removed spell= reason=off|not_mage|not_his guid=`, each at
+  most once a minute.
+- **Check in game.** `/run for _, id in ipairs({42833, 42842, 47610}) do print(id, select(7,
+  GetSpellInfo(id))) end` prints a cast time of 0 for Fireball 16, Frostbolt 16 and Frostfire Bolt
+  2 (`GetSpellInfo(133)` for rank 1 the same), and each casts while he runs.
+- **Reload and rollback.** `Leeroy.Owner.InstantBolts = 0` and `.reload config`: the next pass takes
+  the carrier off him and the bolts have their cast times again. `Leeroy.Enable = 0` stops the pass;
+  a carrier already on stays until he logs out.
+
+**Native rebuild required.**
+
 # His instance map (`Leeroy.InstanceMap.Enable`)
 
 The 3.3.5 client has no map for many dungeons and raids (Molten Core, Blackwing Lair, the Ahn'Qiraj

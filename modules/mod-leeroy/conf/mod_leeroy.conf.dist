@@ -113,6 +113,17 @@ Leeroy.WaterElemental.OwnerSpellPowerScale = 2.0
 # 0.25 s GCD: about 2.4 casts a second instead of 1. Reloadable with .reload config, like the spell power scale.
 Leeroy.WaterElemental.OwnerHasteScale = 2.0
 
+# Fireball, Frostbolt and Frostfire Bolt (every rank) cast instantly for the owner's character (Leeroy.HumanGuid, a
+# mage) and for nobody else, so he can cast them on the move; the GCD stays. About every 2 s, while he can take his
+# own auras (as for Leeroy.OwnerAuras), the hidden passive aura 45365 is kept on him: its one effect, rewritten while
+# the spells load, is a -100% casting-time modifier on those three spells' mage family bits, which the core also sends
+# to his client. Logs owner_instant_bolts_carrier spell= bolts= once at startup (owner_instant_bolts_invalid spell=
+# reason= when the carrier cannot be used), owner_instant_bolts_applied spell= and owner_instant_bolts_refused spell=
+# at most once a minute. Reloadable with .reload config; turned off, the aura comes off him on the next pass
+# (owner_instant_bolts_removed spell= reason=off guid=). Any other player that gets it loses it on the next world
+# tick (reason=not_his).
+Leeroy.Owner.InstantBolts = 1
+
 # Ground hazards in the owner's group. Cast bots of his group with him as master get playerbots'
 # avoid aoe out of combat as well (stock adds it to the combat engine only); with the local playerbots
 # patch (PlayerbotHazardFilter) their follow spots also skip a hazard for the nearest safe spot, follow walks
