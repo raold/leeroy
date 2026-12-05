@@ -15,7 +15,10 @@ ids name them (``leeroy_mind.raidplay``). Each item says why it is not handled:
   the boss, melee in front, tanks dying out of healer range (an add's melee
   kill goes to its mechanic, any other creature's to its own ``unnamed`` item,
   by ``tg_death.source``, the killer's creature entry);
-- ``throughput``: enrage timers, raid-wide damage spikes, healers out of mana.
+- ``throughput``: enrage timers, raid-wide damage spikes, healers out of mana;
+- ``shared``: a proved failure of a check several mechanics share that matches
+  none of them alone (it stays on its check, with ``candidates``; when they all
+  have one class the item takes that class instead).
 
 Items rank by recurring deaths, ``deaths x pulls`` (the pulls it showed in): a
 fix is worth the deaths it would prevent in later pulls, and a killer seen in
@@ -52,6 +55,7 @@ CLASSES = {
     "unhandled": "a mechanic names it and nothing handles it",
     "threat_tank": "threat and tanking",
     "throughput": "throughput: enrage, damage spikes, healer mana",
+    "shared": "a failed check several mechanics share, the failure naming none of them",
 }
 # Mechanic kinds whose recorded hits a body could have avoided (soak and stack hits are meant).
 AVOIDABLE = frozenset({"avoid_ground", "move_out_cone", "run_out_debuff", "los", "spread", "kite", "face_away"})
@@ -89,7 +93,7 @@ class _Boss:
     the boss's own creatures and its adds' creatures to their mechanic."""
 
     def __init__(self, boss, spells: SpellNames):
-        self.boss = boss
+        self.boss, self.spells = boss, spells
         self.by_id, self.by_name, self.by_check, self.by_add = defaultdict(list), {}, {}, {}
         self.creatures = frozenset(boss.creatures) if boss else frozenset()
         for m in boss.mechanics if boss else ():
@@ -101,12 +105,35 @@ class _Boss:
                 if name:
                     self.by_name.setdefault(name.casefold(), m)
         for c in boss.checks if boss else ():
-            first = next((m for m in boss.mechanics if m.check == c.id), None)
-            if first is not None:
-                for key in (*c.names, *(("spread",) if c.kind == "spread" else ())):
-                    self.by_check.setdefault((c.kind, key), first)
-                for entry in c.entries:  # an adds check names its creatures
-                    self.by_add.setdefault(entry, first)
+            mapped = tuple(m for m in boss.mechanics if m.check == c.id)
+            if not mapped:
+                continue
+            for key in (*c.names, *(("spread",) if c.kind == "spread" else ())):
+                self.by_check.setdefault((c.kind, key), (c, mapped))
+            if len(mapped) == 1:  # an adds check names its creatures; shared, it says not whose
+                for entry in c.entries:
+                    self.by_add.setdefault(entry, mapped[0])
+
+    def _names(self, mechanic):
+        return {n.casefold() for n in (mechanic.name, *(self.spells.name(i) for i in mechanic.all_ids())) if n}
+
+    def failure(self, kind, key):
+        """(check, the mechanics a proved failure belongs to) or None. A check several mechanics
+        share is resolved by the failure itself, never by playbook order: the mechanics the check
+        exempts drop out (Lana'thel's spread check exempts Pact of the Darkfallen), then the one
+        named like the failure's key (Burning Bile, not Paralytic Toxin), then, for a spread
+        failure, a spread mechanic. More than one left means the failure stays on its check."""
+        found = self.by_check.get((kind, key))
+        if found is None:
+            return None
+        check, mapped = found
+        exempt = {n.casefold() for n in check.exempt}
+        for keep in (lambda m: not self._names(m) & exempt,
+                     lambda m: key.casefold() in self._names(m),
+                     lambda m: kind == "spread" and m.kind == "spread"):
+            if len(mapped) > 1:
+                mapped = tuple(m for m in mapped if keep(m)) or mapped
+        return check, mapped
 
     def mechanic(self, spell, difficulty):
         """The mechanic whose spell ids name this spell, or None. When several do (Grobbulus's
@@ -127,7 +154,7 @@ def _item(key, cls, *, boss_key, title, mechanic=None):
                 mechanic=mechanic.id if mechanic else None, kind=mechanic.kind if mechanic else None,
                 handled_by=mechanic.handled_by if mechanic else None, deaths=0, members_dead=set(),
                 tank_deaths=0, hits=0, members_hit=set(), failures=Counter(), pulls=set(), wipes=set(), trivial=set(),
-                contexts=set(), spells=set(), like=None, activations=None, moved=None)
+                contexts=set(), spells=set(), like=None, candidates=[], activations=None, moved=None)
 
 
 def _pulls(conn, kinds, since_ms, owner):
@@ -247,8 +274,15 @@ def fixes_report(conn, *, since_ms: int | None = None, kinds=KINDS, spells: Spel
                 item = threat(boss_key)
             elif f["kind"] == "healer_oom":
                 item = get(("throughput",) + boss_key, "throughput", boss_key, "Healers out of mana")
-            elif (mechanic := book.by_check.get((f["kind"], f["key"]))) is not None:
-                item = mechanic_item(boss_key, mechanic)
+            elif (found := book.failure(f["kind"], f["key"])) is not None:
+                check, mapped = found
+                if len(mapped) == 1:
+                    item = mechanic_item(boss_key, mapped[0])
+                else:  # still shared: kept on its check, with every mechanic it could be
+                    classes = {classify(m) for m in mapped}
+                    item = get(("check", check.id, f["key"]), classes.pop() if len(classes) == 1 else "shared",
+                               boss_key, f"{f['key']} ({check.id})")
+                    item["candidates"] = [m.id for m in mapped]
             else:
                 continue
             item["failures"][f["kind"]] += f["count"]
@@ -284,7 +318,7 @@ def _public(item, rank, pulls):
                 members_hit=len(item["members_hit"]), failures=dict(sorted(item["failures"].items())),
                 pulls=len(item["pulls"]), wipes=len(item["wipes"]), trivial_pulls=len(item["trivial"]), contexts=order,
                 by_kind=dict(sorted(Counter(pulls[p]["kind"] for p in item["pulls"]).items())),
-                spells=sorted(item["spells"]), like=item["like"],
+                spells=sorted(item["spells"]), like=item["like"], candidates=item["candidates"],
                 activations=item["activations"], moved=item["moved"])
 
 

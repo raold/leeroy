@@ -112,4 +112,5 @@ test("what to fix first, one line a thing", () => {
   assert.equal(fixText({ cls: "unnamed", pulls: 1, deaths: 1, members_dead: 1, like: "icc.festergut.vile_gas" }),
     "1 death (1 member) · in 1 pull · named like icc.festergut.vile_gas");
   assert.equal(fixClass({ cls: "new" }), "new");
+  assert.equal(fixClass({ cls: "shared" }), "shared check");
 });

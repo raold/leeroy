@@ -138,7 +138,8 @@ export function avoidText(c, n) {
 
 var FIX_CLASSES = {
   unnamed: "no mechanic names it", stock_claims: "stock claims it", rule_fires: "rule fires, still hits",
-  unhandled: "nothing handles it", threat_tank: "threat and tanking", throughput: "throughput"
+  unhandled: "nothing handles it", threat_tank: "threat and tanking", throughput: "throughput",
+  shared: "shared check"
 };
 
 // The class as a short chip

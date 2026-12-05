@@ -176,3 +176,38 @@ def test_an_adds_check_names_its_creatures_too():
     assert book.by_add[37890].id == "icc.deathwhisper.cult_adds"
     assert book.by_add[38222].id == "icc.deathwhisper.cult_adds"  # only the adds check lists it
     assert 36855 in book.creatures and 36829 not in book.by_add
+
+
+def test_a_shared_check_gives_each_failure_to_the_mechanic_it_names():
+    # Codex review on #540: never by playbook order. The Beasts' toxin check is shared by Paralytic
+    # Toxin and Burning Bile; Lana'thel's spread check by Pact (which it exempts) and Twilight Bloodbolt.
+    from leeroy_mind.training.fixes import _Boss
+    pb = raidplay.load()
+    beasts = _Boss(pb.boss(649, 0), SpellNames())
+    check, [bile] = beasts.failure("debuff", "Burning Bile")
+    assert (check.id, bile.id) == ("toc.beasts.check_toxin", "toc.beasts.burning_bile")
+    assert [m.id for m in beasts.failure("debuff", "Paralytic Toxin")[1]] == ["toc.beasts.paralytic_toxin"]
+    lanathel = _Boss(pb.boss(631, 8), SpellNames())
+    assert [m.id for m in lanathel.failure("spread", "spread")[1]] == ["icc.lanathel.twilight_bloodbolt"]
+    # Nothing tells the Horsemen's two mark mechanics apart without spell names: kept on the check.
+    horsemen = _Boss(pb.boss(533, 12), SpellNames())
+    assert sorted(m.id for m in horsemen.failure("debuff", "Mark of Korth'azz")[1]) == [
+        "naxx.horsemen.marks", "naxx.horsemen.marks_slow"]
+    assert beasts.failure("debuff", "Not a key") is None
+
+
+def test_shared_check_failures_reach_the_right_item(fake):
+    spells = _seed(fake)
+    save(fake, "lt", boss=8, start=T0 + 4_000_000, kind="offline", members=((101, "ranged", ()),),
+         failures=(("spread", "spread", 101, 30),))
+    save(fake, "hm", boss=12, start=T0 + 4_100_000, kind="offline", members=((103, "tank", ()),),
+         failures=(("debuff", "Mark of Korth'azz", 103, 2),))
+    with fake.conn:  # save() writes ICC rows; make this one the Four Horsemen (Naxx 10)
+        fake.conn.execute("UPDATE tg_pull SET map=533, context='533:12:0' WHERE id='hm'")
+    items = _by_title(fixes_report(fake.conn, spells=spells, top=50))
+    bolt = items["Blood-Queen Lana'thel", "Twilight Bloodbolt"]
+    assert (bolt["mechanic"], bolt["failures"]) == ("icc.lanathel.twilight_bloodbolt", {"spread": 30})
+    assert ("Blood-Queen Lana'thel", "Pact of the Darkfallen") not in items
+    marks = items["the Four Horsemen", "Mark of Korth'azz (naxx.horsemen.check_marks)"]
+    assert (marks["cls"], marks["mechanic"], marks["failures"]) == ("threat_tank", None, {"debuff": 2})
+    assert marks["candidates"] == ["naxx.horsemen.marks", "naxx.horsemen.marks_slow"]

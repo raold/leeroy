@@ -192,7 +192,11 @@ by deaths times the pulls they showed in. A melee killing blow goes by its
 killer (`tg_death.source`, a creature entry): the boss's creatures to
 `threat_tank`, a mechanic's adds (its `adds`, or an adds check's `entries`) to
 that mechanic, any other creature to its own `unnamed` item ("Melee by creature
-N"). A spell id the playbook lacks but
+N"). A proved check failure goes to the mechanic it belongs to: when several
+mechanics share the check, the ones the check exempts drop out, then the one named
+like the failure's key wins, then (for `spread`) a spread mechanic; never playbook
+order. A failure still shared after that stays on its check (`candidates` lists
+the mechanics; class `shared` unless they agree on one). A spell id the playbook lacks but
 whose name a mechanic shares is its own `unnamed` item with `like` set, never
 merged; `data_gaps` lists those and the stock mechanics with deaths. When one
 spell id belongs to several mechanics of a boss, the one it lands as at that
