@@ -929,7 +929,7 @@ class OfflineRaids:
                 self._save()
                 return await self.ports.send(original, **guard)
 
-            admission_refusal = ""
+            admission_refusal, admission_unavailable = "", ()
             if runner is None:
                 ack = await send_original(command)
             else:
@@ -950,6 +950,8 @@ class OfflineRaids:
                     ack = await runner.handoff(command, plan.members, "offline_raid", valid, send_original)
                 except ActionRejected as exc:
                     admission_refusal = str(exc)
+                    # A day-plan owner check runs the start's own admission: its refusal lists them all too.
+                    admission_unavailable = getattr(exc, "unavailable", ())
                     ack = None
             if not admission_refusal and (ack is None or ack.id != command.id):
                 self._owned["phase"] = "uncertain"
@@ -959,7 +961,7 @@ class OfflineRaids:
             elif admission_refusal or ack.ok is not True:
                 self._owned["phase"] = "rejected"
                 refused = (admission_refusal or str(ack.error or ""))[:REASON_LIMIT]
-                listed = () if admission_refusal else getattr(ack, "unavailable", ())
+                listed = admission_unavailable if admission_refusal else getattr(ack, "unavailable", ())
                 named = {} if self._owned["cancelled"] else refused_members(refused, plan, reserves, listed)
                 delay = None if self._owned["cancelled"] else retry_after(refused)
                 if not self._owned["cancelled"] and admission_refusal in {"day_check_unknown", "no_link"}:

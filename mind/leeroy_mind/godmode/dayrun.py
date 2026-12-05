@@ -615,7 +615,10 @@ class DayRun:
                 except TimeoutError:
                     pass
 
+            unavailable = ()  # an offline start's check names every unavailable roster member (Ack.unavailable)
+
             async def control(check):
+                nonlocal unavailable
                 if not current():
                     raise ActionRejected("day_takeover_expired")
                 def verify_permits():
@@ -638,6 +641,7 @@ class DayRun:
                     # The admission check could have revoked its permits. No original write was entered.
                     verify_permits()
                     raise ActionRejected("day_check_unknown")
+                unavailable = () if ack.ok else getattr(ack, "unavailable", ())
                 return "" if ack.ok else check_refusal(check, ack.error)
 
             # The opening row is committed before its spawned DayBegin reaches the writer. Only
@@ -669,7 +673,9 @@ class DayRun:
                         check = replace(check, id=uuid4().hex)
                         refusal = await control(check)
                 if refusal:
-                    raise ActionRejected(refusal)
+                    rejected = ActionRejected(refusal)
+                    rejected.unavailable = unavailable
+                    raise rejected
                 for p in active:
                     self.close(p["plan"], "preempted", reason, notify=False)
                 command = replace(command, day_prepared=check.id)

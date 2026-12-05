@@ -50,8 +50,8 @@ When he leads a group built with `.playerbots bot addN` into a raid instance, th
 
 An offline raid start refused for roster members, or a setup that could not use them, is replanned from the
 bench a minute later (`RETRY_S`) without every member native named: the refusal's own guid, the ack's
-`unavailable` list (native lists every unavailable roster member at once) and a failed setup's skipped
-members. A start refused by its day-plan owner check names only the one member in its error. A member owned elsewhere
+`unavailable` list (native lists every unavailable roster member at once; a start checked by a day-plan
+owner check carries its list through `ActionRejected.unavailable`) and a failed setup's skipped members. A member owned elsewhere
 (`busy:realm_owner`, `busy:realm_group`, a dummy trial's `busy`, `not_cast`) stays out for the rest of the
 day (day receipt `excluded`); one named for her body's state now (`dead`, `in_combat`, `in_pvp`,
 `in_flight`, `in_bg`, `in_instance` and the rest) is held out for `HOLD_S` (15 minutes, day receipt
