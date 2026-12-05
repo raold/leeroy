@@ -207,6 +207,7 @@ std::unordered_map<std::uint32_t, HazardDetourTrack> detourTracks;
 std::set<std::uint32_t> spotMembers; // members whose follow spot moved, for the minute's summary
 std::set<std::uint32_t> exitMembers;
 std::set<std::uint32_t> detourMembers;
+std::set<std::uint32_t> escapeMembers; // members an exit took off a moving npc's way
 
 MapKey KeyOf(Player* player) { return {player->GetMapId(), player->GetInstanceId()}; }
 
@@ -384,8 +385,9 @@ struct HazardScanner
             next = HazardPoint{point.x, point.y, point.z};
             speed = spline->Velocity();
         }
-        zones.push_back(HazardLeadZone({unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ(), radius,
-            unit->GetGUID().GetRawValue(), unit->GetPhaseMask(), false, false}, next, speed));
+        HazardZone const led = HazardLeadZone({unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ(), radius,
+            unit->GetGUID().GetRawValue(), unit->GetPhaseMask(), false, false}, next, speed);
+        zones.push_back(rule.walks ? HazardHaltedZone(led) : led); // at its path's end it is still a mover
     }
 
     void Visit(DynamicObjectMapType& m)
@@ -586,28 +588,33 @@ void Summarise(std::uint64_t windowMs)
     std::size_t spots = 0;
     std::size_t exits = 0;
     std::size_t detours = 0;
+    std::size_t escapes = 0;
     {
         std::lock_guard<std::mutex> lock(memoLock);
         spots = spotMembers.size();
         exits = exitMembers.size();
         detours = detourMembers.size();
+        escapes = escapeMembers.size();
         spotMembers.clear();
         exitMembers.clear();
         detourMembers.clear();
+        escapeMembers.clear();
     }
     std::shared_ptr<Snapshot const> current;
     {
         std::lock_guard<std::mutex> lock(snapshotLock);
         current = snapshot;
     }
-    if (spots || exits || detours)
-        LOG_INFO("module.leeroy", "hazards_minute aware={} zones={} spot_members={} detour_members={} exit_members={}",
+    if (spots || exits || detours || escapes)
+        LOG_INFO("module.leeroy",
+            "hazards_minute aware={} zones={} spot_members={} detour_members={} exit_members={} escape_members={}",
             current ? current->aware.size() : std::size_t(0), current ? current->zoneCount : std::size_t(0), spots,
-            detours, exits);
+            detours, exits, escapes);
 }
 
 #if LEEROY_HAS_HAZARD_FILTER
 constexpr std::size_t kCandidates = 6; // safe spots tried against the navmesh per answer
+constexpr std::size_t kEscapeCandidates = 12; // escapes from moving npcs: walls beside a lane clip more of them
 constexpr float kMemoYards = 0.5f;
 
 // How near the bot's follow walks it before it stops, from its edge: its formation's own distance (chaos, the
@@ -681,6 +688,27 @@ bool FirstReachable(Player* bot, HazardPoint from, std::vector<HazardPoint> cons
         float const shift = std::hypot(landed.x - from.x, landed.y - from.y);
         if (!HazardClear(landed, zones, reach) || shift > kHazardMaxShiftYards || shift < minShift
             || (lineMustBeClear && !HazardSegmentClear(from, landed, zones, reach)))
+            continue;
+        out = landed;
+        return true;
+    }
+    return false;
+}
+
+// The first escape spot (HazardEscapeSpots) the navmesh reaches straight from `from` that still is one where it
+// landed (HazardEscapeClear).
+bool FirstEscape(Player* bot, HazardPoint from, std::vector<HazardPoint> const& candidates,
+    std::vector<HazardZone> const& zones, float reach, HazardPoint& out)
+{
+    for (HazardPoint const& candidate : candidates)
+    {
+        float x = candidate.x;
+        float y = candidate.y;
+        float z = candidate.z;
+        if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, from.x, from.y, from.z, x, y, z))
+            continue;
+        HazardPoint const landed{x, y, z};
+        if (!HazardEscapeClear(from, landed, zones, reach))
             continue;
         out = landed;
         return true;
@@ -816,7 +844,19 @@ public:
         for (HazardZone const& zone : *zones)
             if (InHazard(at, zone, reach))
                 standing.push_back(zone);
-        if (standing.empty())
+        // A moving npc coming onto the bot's spot, unless another mover's walk (not this exit's own) leaves in time.
+        std::optional<HazardPoint> heading;
+        if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
+        {
+            G3D::Vector3 const end = bot->movespline->FinalDestination();
+            heading = HazardPoint{end.x, end.y, end.z};
+            std::lock_guard<std::mutex> lock(memoLock);
+            if (auto const exit = exitMemo.find(guid); exit != exitMemo.end() && exit->second.moved
+                && std::hypot(exit->second.answer.x - end.x, exit->second.answer.y - end.y) < 2.0f)
+                heading.reset();
+        }
+        bool const threat = HazardMovingThreat(at, heading, *zones, reach);
+        if (standing.empty() && !threat)
         {
             std::lock_guard<std::mutex> lock(memoLock);
             exitMemo.erase(guid);
@@ -856,7 +896,12 @@ public:
             LOG_INFO("module.leeroy", "hazard_exit_yield guid={} zones={}", guid, standing.size());
         if (yielded)
             return false;
-        if (previous && previous->moved && HazardClear(previous->answer, *zones, reach)
+        // Near a moving npc the exit escapes as the step aside does: to a spot to wait on, by a walk it never meets.
+        bool const moving = threat || std::any_of(standing.begin(), standing.end(),
+            [](HazardZone const& zone) { return zone.moving; });
+        if (previous && previous->moved
+            && (moving ? HazardEscapeClear(at, previous->answer, *zones, reach, true)
+                       : HazardClear(previous->answer, *zones, reach))
             && std::hypot(previous->answer.x - at.x, previous->answer.y - at.y) <= kHazardMaxShiftYards)
         {
             memo = *previous;
@@ -869,13 +914,17 @@ public:
             HazardPoint toward = goal.value_or(at);
             if (Player* master = ai->GetMaster(); !goal && master && master->IsInMap(bot))
                 toward = PointOf(master);
-            auto const candidates = HazardExitSpots(at, goal, toward, *zones, reach, kCandidates);
-            memo.moved =
-                !candidates.empty() && FirstReachable(bot, at, candidates, *zones, reach, false, 0.0f, memo.answer);
+            bool const escaped = moving
+                && FirstEscape(bot, at, HazardEscapeSpots(at, toward, *zones, reach, kEscapeCandidates), *zones, reach,
+                    memo.answer);
+            auto const candidates = escaped || standing.empty() ? std::vector<HazardPoint>{}
+                : HazardExitSpots(at, goal, toward, *zones, reach, kCandidates);
+            memo.moved = escaped || (!candidates.empty()
+                && FirstReachable(bot, at, candidates, *zones, reach, false, 0.0f, memo.answer));
             std::lock_guard<std::mutex> lock(memoLock);
             exitMemo[guid] = memo;
             if (memo.moved)
-                exitMembers.insert(guid);
+                (escaped ? escapeMembers : exitMembers).insert(guid);
         }
         if (!memo.moved)
             return false;

@@ -777,8 +777,9 @@ training state or pending bot command leaves the body to its owner (nothing adde
   still qualifies (`hazard_avoid_readded`, the first and every 50th), and a member who stops qualifying (left
   his group, another master, key off) loses only ours (`hazard_avoid_off guid= reason=`). A logout forgets it;
   a member between maps is decided when it lands.
-- **Zones** (needs the local playerbots patch `0011`, `PlayerbotHazardFilter`; without it the start log says the
-  filter is unavailable and only the non-combat strategy works). Each pass scans 70 yards around him and around
+- **Zones** (needs the local playerbots patch `0011`, `PlayerbotHazardFilter`, and `0069` for an exit that holds
+  against other modules' movers; without `0011` the start log says the filter is unavailable and only the
+  non-combat strategy works). Each pass scans 70 yards around him and around
   any member farther than 15 yards from him for the three kinds stock knows, measured as stock measures them:
   a hostile persistent area dealing damage (`DynamicObject` radius; dummy marker areas are left to stock's
   reactive case), a damaging trap that a player can see (half its diameter), and an unselectable hostile trigger
@@ -836,7 +837,29 @@ training state or pending bot command leaves the body to its owner (nothing adde
   hazard's third entry within 20 seconds yields it to the bot's own movers for 20
   seconds; a bot standing only in yielded hazards is let through, overlapping ones included
   (`hazard_exit_yield guid= zones=`).
-- Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=`.
+- **The exit guards against moving npcs, whoever moves the bot** (2026-12-05). In a dungeon-clear run follow never
+  runs (dungeon-clear zeroes playerbots' `FollowAction` for every member of an active run and holds, rests, rezzes
+  and glides the group itself), so the follow rules above never reached his bots: dungeon-clear parked them where
+  the Living Poison lanes end and each slime walked onto them, its 5-yard blast catching several (28 hits, 9 deaths
+  in two minutes). So the exit also answers when a moving npc will come onto the bot's spot, within its own radius,
+  the bot's reach and 1.5 yards in the next 2 s, and the walk another mover has the bot on does not reach a spot
+  to wait on first (`HazardMovingThreat`; the bot's own movement's end, unless it is the exit's own walk). Near a
+  moving npc, in its zone or so threatened, it escapes as the step aside does (`HazardEscapeSpots`): rings of 2
+  yards out to 10, to a spot no npc comes near for the rest of its walk, by a walk that crosses no zone it is not in
+  and never comes nearer a moving npc than its radius plus the bot's reach (or than it is now), so never "straight
+  out" down a lane ahead of the slime; navmesh-checked, 12 candidates; the escape under way is kept while its spot
+  stays one to wait on and the rest of the walk keeps out of the npc's own radius. A Living Poison at its lane's end
+  (it stands there until it despawns) stays a mover (`ProximityHazardRule::walks`, `HazardHaltedZone`): never
+  yielded, no spot near it one to wait on. The local playerbots patch 0069 keeps the exit's tick while the bot walks
+  it (dungeon-clear's follow-tank, relevance 25, otherwise replaced the walk 0.1 s in), and sets out again for a
+  spot refused only as a duplicate of an earlier exit. A replay of the dungeon-clear rest
+  (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a rezzer
+  and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught; the
+  guard alone 759; the kept tick alone 257; both 0, the party within 12 yards of its park 97% of the time. The
+  dojo's hall crossing replay with the guard still sets none off and stalls no crossing. Moving npcs elsewhere
+  (Yogg-Saron's Ominous Clouds) now move bots out of their way before they arrive, too.
+- Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
+  escape_members=` (escapes from moving npcs).
 - Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=`
   for the hazard-aware bots of the owner's group, including zero-hit windows with observed poison. Counts come
   from positive native damage events by creature 16027, before final health application; they are not damage
