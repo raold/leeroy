@@ -1,0 +1,48 @@
+From ed2e7d300817f1e9b7f467efc0f5b2c187cf518b Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 15:27:25 -0500
+Subject: [PATCH 3/3] Read the Aqual Quintessence cooldown through SpellHistory
+
+AzerothCore #28578 moved player cooldowns to SpellHistory and removed
+Player::GetSpellCooldownDelay and Player::ModifySpellCooldown, so the
+Molten Core rune script no longer compiled. With SpellHistory.h in the
+core, the rune reads and shortens the cooldown through
+GetSpellHistory(); an older core keeps the old calls.
+---
+ src/vanillaScripts/instance_molten_core.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/vanillaScripts/instance_molten_core.cpp b/src/vanillaScripts/instance_molten_core.cpp
+index 1e5c8ad..f1dea8f 100644
+--- a/src/vanillaScripts/instance_molten_core.cpp
++++ b/src/vanillaScripts/instance_molten_core.cpp
+@@ -26,6 +26,9 @@
+ #include "GridNotifiersImpl.h"
+ #include "ObjectDefines.h"
+ #include "ObjectMgr.h"
++#if __has_include("SpellHistory.h")
++#include "SpellHistory.h"
++#endif
+ #include "molten_core.h"
+ 
+ #include "ProgressionSystem.h"
+@@ -513,11 +516,19 @@ public:
+             instance->DoAction(ACTION_CHECK_RUNES);
+         }
+ 
++#if __has_include("SpellHistory.h")
++        if (uint32 cooldown = player->GetSpellHistory()->GetRemainingCooldown(SPELL_AQUAL_QUINTESSENCE))
++        {
++            int32 cooldownredux = sConfigMgr->GetOption<int>("IndividualProgression.MoltenCore.AqualEssenceCooldownReduction", 0);
++            player->GetSpellHistory()->ModifyCooldown(SPELL_AQUAL_QUINTESSENCE, -(cooldownredux * MINUTE * IN_MILLISECONDS));
++        }
++#else
+         if (uint32 cooldown = player->GetSpellCooldownDelay(SPELL_AQUAL_QUINTESSENCE))
+         {
+             int32 cooldownredux = sConfigMgr->GetOption<int>("IndividualProgression.MoltenCore.AqualEssenceCooldownReduction", 0);
+             player->ModifySpellCooldown(SPELL_AQUAL_QUINTESSENCE, -(cooldownredux * MINUTE * IN_MILLISECONDS));
+         }
++#endif
+ 
+         return true;
+     }
