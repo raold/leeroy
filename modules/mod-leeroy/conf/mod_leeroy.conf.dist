@@ -122,7 +122,8 @@ Leeroy.WaterElemental.OwnerHasteScale = 2.0
 # at most once a minute. Reloadable with .reload config; turned off, the aura comes off him on the next pass that
 # finds him in the world (owner_instant_bolts_removed spell= reason=off guid=). Any other player that gets it loses
 # it on the next world tick it is in the world (reason=not_his). 45365 in Leeroy.OwnerAuras or Leeroy.OwnerPetAuras
-# is skipped (owner_aura_invalid reason=reserved).
+# is skipped (owner_aura_invalid reason=reserved). A value that is not a boolean (1/0, yes/no, on/off, true/false)
+# is off, with one owner_instant_bolts_invalid reason=switch_not_boolean line per config load; unset is on.
 Leeroy.Owner.InstantBolts = 1
 
 # Ground hazards in the owner's group. Cast bots of his group with him as master get playerbots'

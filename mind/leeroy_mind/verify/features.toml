@@ -795,11 +795,11 @@ example = "2026-12-05 22:00:00 owner_instant_bolts_carrier spell=45365 bolts=34"
 [[feature.evidence]]
 id = "invalid"
 kind = "failed"
-what = "the carrier aura could not carry the modifier, so nothing is instant (owner_instant_bolts_invalid)"
+what = "the carrier aura could not carry the modifier, or the switch is not a boolean: off (owner_instant_bolts_invalid)"
 log = "server"
 token = "owner_instant_bolts_invalid "
-pattern = '^owner_instant_bolts_invalid spell=\d+ reason=(?P<code>[a-z_]+)'
-example = "2026-12-05 22:00:00 owner_instant_bolts_invalid spell=45365 reason=not_passive"
+pattern = '^owner_instant_bolts_invalid (?:spell=\d+ )?reason=(?P<code>[a-z_]+)'
+example = "2026-12-05 22:00:00 owner_instant_bolts_invalid reason=switch_not_boolean"
 
 [[feature.evidence]]
 id = "switch"

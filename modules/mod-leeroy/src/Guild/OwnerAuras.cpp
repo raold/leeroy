@@ -4,6 +4,7 @@
 #include "LeeroyOwnerAuras.h"
 #include "LeeroyOwnerBolts.h"
 #include "LeeroyOwnerPet.h"
+#include "LeeroySwitch.h"
 #include "CharmInfo.h"
 #include "Config.h"
 #include "Creature.h"
@@ -27,7 +28,9 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -351,9 +354,21 @@ std::mutex boltsStrayLock;
 std::vector<ObjectGuid> boltsStrays;
 std::atomic<bool> boltsStrayQueued{false};
 
+// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
+// take `def` for it. A config value never holds a line break, so one stands for an unset key.
+SwitchValue BoolSwitch(char const* key, bool def)
+{
+    static std::string const unset = "\n";
+    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
+    return ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
+}
+
 void ReloadInstantBolts()
 {
-    bool const on = sConfigMgr->GetOption<bool>("Leeroy.Owner.InstantBolts", true);
+    SwitchValue const value = BoolSwitch("Leeroy.Owner.InstantBolts", true);
+    bool const on = value.on;
+    if (value.invalid)
+        LOG_WARN("module.leeroy", "owner_instant_bolts_invalid reason=switch_not_boolean");
     if (boltsOn && !on)
         boltsSweep = true;
     if (on)

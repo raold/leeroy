@@ -509,6 +509,10 @@ Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner
   GetSpellInfo(id))) end` prints a cast time of 0 for Fireball 16, Frostbolt 16 and Frostfire Bolt
   2 (`GetSpellInfo(133)` for rank 1 the same), their tooltips say Instant, and each casts while he
   runs.
+- **The switch.** Read at each config load as the core reads a boolean (1/0, y/n, yes/no, on/off,
+  true/false, any case), except that any other value is off rather than the default: `GetOption<bool>`
+  would fall back to on, so the switch is read as text (`BoolSwitch`, pure `Lib/LeeroySwitch`) and
+  logs `owner_instant_bolts_invalid reason=switch_not_boolean` once per load. Unset is on.
 - **Reload and rollback.** `Leeroy.Owner.InstantBolts = 0` and `.reload config`: the next pass takes
   the carrier off him and the bolts have their cast times again. On a loading screen he is out of the
   world but still carries it (a passive aura survives a map change), so the passes go on every 2 s
