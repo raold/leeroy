@@ -61,6 +61,17 @@ def _number(value):
         return False
 
 
+def verdict_passes(verdict_ms, max_ms) -> bool:
+    """The gate's one rule: a finite mean difference at most ``gate_max_ms`` passes. Its sign is
+    not part of the rule; a negative mean is noise around zero, never a failure."""
+    return _number(verdict_ms) and verdict_ms <= max_ms
+
+
+def gate_passed(saved, max_ms) -> bool:
+    """A stored ``tg_gate`` state that passed by the gate's own rule (``verdict_passes``)."""
+    return isinstance(saved, dict) and saved.get("phase") == "passed" and verdict_passes(saved.get("verdict_ms"), max_ms)
+
+
 @dataclass
 class _Fight:
     id: str
@@ -500,7 +511,7 @@ class Gate:
             self._reported_progress = progress
         if len(differences) >= self.ports.cfg.gate_pulls:
             self._verdict_ms = fmean(differences)
-            self._phase = "passed" if self._verdict_ms <= self.ports.cfg.gate_max_ms else "failed"
+            self._phase = "passed" if verdict_passes(self._verdict_ms, self.ports.cfg.gate_max_ms) else "failed"
             if self._phase == "passed":
                 self._passed_at = self.ports.clock.now()
             self._fence()

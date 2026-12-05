@@ -12,19 +12,24 @@ import json
 import math
 from typing import TYPE_CHECKING, Literal
 
+from leeroy_mind.raidplay import DIFFICULTIES
 from leeroy_mind.wow import is_raid_fight
 
 from . import protocol as p, store
 from .ledger import PullRecord
-from .mechanics import boss_mechanics, no_behind
+from .mechanics import boss_mechanics, no_behind, no_tank_phases
 
 if TYPE_CHECKING:
     from .spells import SpellBook
 
 
-CHECKS_VERSION = 1
+# Stored checks versions. 1 and 2 scored behind and aggro in every second the boss was alive;
+# 3 and 4 leave out the seconds nobody can tank it (untanked_seconds). Stored pulls below the
+# current version are rechecked at the next mind start (service.rescore_stored) or by
+# `training rescore` with the mind stopped.
+CHECKS_VERSION = 3
 # The raid playbooks' further checks ([training] playbooks) are a newer contract.
-PLAYBOOK_CHECKS_VERSION = 2
+PLAYBOOK_CHECKS_VERSION = 4
 
 
 def checks_version(playbooks: bool = False) -> int:
@@ -81,6 +86,7 @@ def run_checks(record: PullRecord, roles: dict[int, str], book: SpellBook, *,
                for g in members}
     boss = _samples(record.tracks.get((0, h.boss_entry), {}), ("xs", "ys", "hp", "o", "target"), duration)
     expected = math.ceil(duration)
+    untanked = untanked_seconds(no_tank_phases(playbooks).get((h.map, h.boss_id), ()), h.difficulty, boss, duration)
 
     def add(kind, key, guid, count):
         if count > 0:
@@ -157,7 +163,7 @@ def run_checks(record: PullRecord, roles: dict[int, str], book: SpellBook, *,
                 missing.add(f"behind:tracks:{guid}")
             bad = []
             for t, point in living.items():
-                if t not in boss or boss[t]["hp"] == 0:
+                if t not in boss or boss[t]["hp"] == 0 or t in untanked:
                     continue
                 dx, dy = point["xs"] - boss[t]["xs"], point["ys"] - boss[t]["ys"]
                 if dx == dy == 0:
@@ -166,12 +172,14 @@ def run_checks(record: PullRecord, roles: dict[int, str], book: SpellBook, *,
                 facing = boss[t]["o"] / 100
                 if dx * math.cos(facing) + dy * math.sin(facing) > 0:
                     bad.append(t)
-            if sum(_interval(t, duration) for t in bad) > .3 * _possible_alive(own, duration):
+            # The share is of the seconds the boss could be tanked, not of the whole pull.
+            if sum(_interval(t, duration) for t in bad) > .3 * _possible_alive(own, duration, untanked):
                 add("behind", "behind", guid, len(bad))
         if role != "tank":
             if len(own) < expected or len(boss) < expected:
                 missing.add(f"aggro:tracks:{guid}")
-            seconds = [t for t in living if t in boss and boss[t]["hp"] > 0 and boss[t]["target"] == guid]
+            seconds = [t for t in living if t in boss and boss[t]["hp"] > 0 and boss[t]["target"] == guid
+                       and t not in untanked]
             longest = _longest(seconds, duration)
             if longest >= 2:
                 add("aggro", "aggro", guid, math.floor(longest))
@@ -204,6 +212,41 @@ def run_checks(record: PullRecord, roles: dict[int, str], book: SpellBook, *,
     ordered = tuple(failures[key] for key in sorted(failures))
     failed = sum(f.kind in {"avoid", "debuff", "buff", "spread", "behind", "adds"} for f in ordered)
     return CheckResult(ordered, causes, failed, tuple(sorted(missing)), not missing, version)
+
+
+def untanked_seconds(phases, difficulty, boss, duration) -> frozenset[int]:
+    """Seconds nobody can tank the boss or stand behind it, so the behind and aggro checks leave
+    them out: every observed second it has no player victim (not attackable, in the air, gone to
+    another realm, or holding no one), and every second of a playbook phase marked ``no_tank``.
+
+    A phase is placed only from the data: it starts at the pull's start (the first phase), after
+    its ``after`` seconds or at the first observed second the boss is below its ``hp_below``,
+    whichever comes first, and lasts until the next phase starts or the pull ends. A no_tank
+    phase the pull never reached exempts nothing."""
+    seconds = {t for t, point in boss.items() if point["target"] == 0}
+    key = DIFFICULTIES.get(difficulty)
+    starts = [_phase_start(i, phase, key, boss) for i, phase in enumerate(phases)]
+    end_of_pull = math.ceil(duration)
+    for i, phase in enumerate(phases):
+        if not phase.no_tank or starts[i] is None:
+            continue
+        end = starts[i + 1] if i + 1 < len(phases) and starts[i + 1] is not None else end_of_pull
+        seconds.update(range(math.ceil(starts[i]), min(end_of_pull, math.ceil(end))))
+    return frozenset(seconds)
+
+
+def _phase_start(index, phase, difficulty, boss):
+    """Where the data places a phase's start in this pull, in seconds; None if never reached."""
+    if index == 0 and phase.hp_below is None and not phase.after:
+        return 0
+    found = []
+    if difficulty in phase.after:
+        found.append(phase.after[difficulty])
+    if phase.hp_below is not None:
+        below = next((t for t in sorted(boss) if boss[t]["hp"] < phase.hp_below), None)
+        if below is not None:
+            found.append(below)
+    return min(found) if found else None
 
 
 def _samples(data, fields, duration):

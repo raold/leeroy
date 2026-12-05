@@ -16,6 +16,7 @@ from leeroy_mind.guild.raids import CATALOG
 from .score import strategy_id
 from . import bandit, drift, store
 from .cards import Card, LEVERS, stock_card
+from .gate import gate_passed
 from .report import _meta
 from .score import COVARIATES, SCORE_BASES, _duration, _finite, _scored_rows, adjusted, context_stats, is_farm, pull_score, standardize
 
@@ -55,8 +56,7 @@ class Experimenter:
         return bool(self.cfg.enabled and self.cfg.act and self.cfg.experiments
                     and _finite(first) and 0 <= first <= now - age
                     and rows and max(r["received"] for r in rows) - min(r["received"] for r in rows) >= age
-                    and isinstance(gate, dict) and gate.get("phase") == "passed"
-                    and _finite(gate.get("verdict_ms")) and 0 <= gate["verdict_ms"] <= self.cfg.gate_max_ms)
+                    and gate_passed(gate, self.cfg.gate_max_ms))
 
     def _farm(self, context, basis):
         return is_farm([r["outcome"] for r in self._rows(context, basis)])

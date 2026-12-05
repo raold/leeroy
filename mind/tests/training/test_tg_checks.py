@@ -60,6 +60,9 @@ def record(*members, boss=0, map_id=631, seconds=20, deaths=(), tracks=None, cas
         tuple(replace(d, pull=h.id) for d in deaths), tracks or {}, casts, True)
 
 
+TANK = 1199  # the boss's victim: a boss with a player victim is being tanked
+
+
 def kinds(result, kind):
     return [f for f in result.failures if f.kind == kind]
 
@@ -106,14 +109,14 @@ def test_absent_or_partial_watched_buff_cannot_prove_missing_stack(book):
 
 
 def test_melee_in_front_uses_orientation_and_tenths_of_a_yard(book):
-    tracks = {(1101, 0): track(x=30), (0, 36612): track()}
+    tracks = {(1101, 0): track(x=30), (0, 36612): track(target=TANK)}
     result = run_checks(record(member(), tracks=tracks), {1101: "melee"}, book)
     assert len(kinds(result, "behind")) == 1
     tracks[1101, 0] = track(x=-30)
     assert not kinds(run_checks(record(member(), tracks=tracks), {1101: "melee"}, book), "behind")
     tracks[1101, 0] = track(x=30)
     assert not kinds(run_checks(record(member(), boss=2, tracks=tracks), {1101: "melee"}, book), "behind")
-    tracks[0, 36612] = track(o=314)
+    tracks[0, 36612] = track(o=314, target=TANK)
     assert not kinds(run_checks(record(member(), tracks=tracks), {1101: "melee"}, book), "behind")
 
 
@@ -168,7 +171,7 @@ def test_sparse_positions_use_possible_alive_time_not_observed_denominator(book)
     result = run_checks(record(member(), tracks=tracks), {1101: "melee"}, book)
     assert not kinds(result, "behind")
     assert not result.complete and "behind:tracks:1101" in result.coverage
-    tracks = {(1101, 0): track(range(7), x=30), (0, 36612): track(range(7))}
+    tracks = {(1101, 0): track(range(7), x=30), (0, 36612): track(range(7), target=TANK)}
     result = run_checks(record(member(), tracks=tracks), {1101: "melee"}, book)
     assert len(kinds(result, "behind")) == 1
     assert not result.complete
@@ -300,3 +303,46 @@ def test_mechanic_names_resolve():
     book = load_spellbook(Path(directory))
     names = {name for rows in BOSS_MECHANICS.values() for row in rows for name in (*row.names, *row.exempt)}
     assert not sorted(name for name in names if not book.ids(name))
+
+
+def test_behind_leaves_out_seconds_the_boss_has_no_player_victim(book):
+    # No player victim: not attackable, in the air, in another realm or holding no one.
+    # Nobody can stand behind a boss nobody tanks, so those seconds are not scored.
+    tracks = {(1101, 0): track(x=30), (0, 36612): track()}
+    assert not kinds(run_checks(record(member(), tracks=tracks), {1101: "melee"}, book), "behind")
+    tracks[0, 36612]["target"][10:] = [TANK] * 10
+    result = run_checks(record(member(), tracks=tracks), {1101: "melee"}, book)
+    assert [(f.kind, f.count) for f in kinds(result, "behind")] == [("behind", 10)]
+
+
+def _kelthuzad(seconds, *, target, melee_x=30):
+    tracks = {(1101, 0): track(range(seconds), x=melee_x), (0, 15990): track(range(seconds), target=target)}
+    rec = record(member(), map_id=533, boss=14, seconds=seconds, tracks=tracks)
+    return replace(rec, header=replace(rec.header, boss_entry=15990))
+
+
+def test_a_no_tank_playbook_phase_exempts_behind_and_aggro(book):
+    # Kel'Thuzad's phase one (data: the first phase, ended by phase two after 228 s) is no_tank.
+    rec = _kelthuzad(240, target=1101)
+    on = run_checks(rec, {1101: "melee"}, book, playbooks=True)
+    assert [(f.kind, f.count) for f in on.failures if f.kind in ("behind", "aggro")] == [
+        ("aggro", 12), ("behind", 12)]
+    off = run_checks(rec, {1101: "melee"}, book)  # the marker is playbook data, scored with playbooks
+    assert [(f.kind, f.count) for f in off.failures if f.kind in ("behind", "aggro")] == [
+        ("aggro", 240), ("behind", 240)]
+    wipe = _kelthuzad(200, target=1101)  # never reached phase two: every second stays exempt
+    assert not [f for f in run_checks(wipe, {1101: "melee"}, book, playbooks=True).failures
+                if f.kind in ("behind", "aggro")]
+
+
+def test_untanked_seconds_places_phases_only_from_the_data():
+    from leeroy_mind.raidplay import Phase
+    from leeroy_mind.training.checks import untanked_seconds
+    boss = {t: {"hp": 100 - t, "target": TANK} for t in range(60)}
+    boss[3]["target"] = 0
+    phases = (Phase("one", "One"), Phase("air", "Air", hp_below=80, no_tank=True),
+              Phase("last", "Last", after={"10": 50, "25": 45}))
+    assert untanked_seconds(phases, 0, boss, 60) == frozenset({3, *range(21, 50)})
+    assert untanked_seconds(phases, 1, boss, 60) == frozenset({3, *range(21, 45)})
+    assert untanked_seconds(phases, 0, {t: boss[t] for t in range(15)}, 15) == frozenset({3})
+    assert untanked_seconds((), 0, boss, 60) == frozenset({3})
