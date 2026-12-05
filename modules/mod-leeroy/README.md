@@ -486,7 +486,9 @@ Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner
 - **Only him.** An `OnAuraApply` hook (map threads) queues any other player that gets the carrier (a
   GM's `.aura` or `.learn`) and the next world tick takes it off (`reason=not_his`). A creature
   takes no spell modifier (`Player::AddSpellMod` only), so it never casts faster for it.
-- **GCD and procs.** The GCD stays (1.5 s, hasted, at least 1 s), so a bolt every GCD. Hot Streak is
+- **GCD and procs.** The GCD stays (1.5 s, hasted, at least 1 s), so a bolt every GCD, each with its
+  full damage: the spell power coefficient is the spell's own (`BonusMultiplier`,
+  `spell_bonus_data`), never taken from the cast time he gets. Hot Streak is
   Pyroblast's alone and untouched. Brain Freeze ("Fireball!", 57761) is still spent by his next
   Fireball or Frostfire Bolt, and its cost half (-100 % mana) still makes that bolt free. Presence
   of Mind: `Player::ApplySpellMod` skips a casting-time modifier once the cast time is already 0, but
@@ -499,7 +501,8 @@ Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner
   most once a minute.
 - **Check in game.** `/run for _, id in ipairs({42833, 42842, 47610}) do print(id, select(7,
   GetSpellInfo(id))) end` prints a cast time of 0 for Fireball 16, Frostbolt 16 and Frostfire Bolt
-  2 (`GetSpellInfo(133)` for rank 1 the same), and each casts while he runs.
+  2 (`GetSpellInfo(133)` for rank 1 the same), their tooltips say Instant, and each casts while he
+  runs.
 - **Reload and rollback.** `Leeroy.Owner.InstantBolts = 0` and `.reload config`: the next pass takes
   the carrier off him and the bolts have their cast times again. `Leeroy.Enable = 0` stops the pass;
   a carrier already on stays until he logs out.

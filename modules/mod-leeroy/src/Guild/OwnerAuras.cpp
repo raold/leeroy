@@ -364,8 +364,8 @@ bool IsHisCharacter(Unit const* unit)
 }
 
 // Map threads: only he carries it. Any other player that gets it (a GM's .aura or .learn) loses it on the next world
-// tick; never inside the application, where the core is still working on his aura lists. A creature takes no spell
-// modifier at all (Player::AddSpellMod), so one never casts faster for it.
+// tick, never inside the application, while the core is still working on that player's aura lists. A creature takes
+// no spell modifier at all (Player::AddSpellMod), so one never casts faster for it.
 void BoltsAuraApplied(Unit* unit, Aura* aura)
 {
     if (!aura || aura->GetId() != kInstantBoltsCarrier || !unit || !unit->IsPlayer() || IsHisCharacter(unit))
