@@ -155,16 +155,18 @@ counts its trivial pulls (`trivial_pulls`, `trivial` by reason), see below.
 
 # Trivial pulls
 
-A pull is trivial when it lasted under 10 s or he did at least 99% of the
-recorded boss damage (`score.trivial_reason`; damage is requested, so this is a
-share, and his guid is meta `human_guid`). It carries no signal about the cast:
+A pull is trivial when it is a kill with no recorded death (his included) and
+either lasted under 10 s or he did at least 99% of the recorded boss damage
+(`score.trivial_reason`; damage is requested, so this is a share, and his guid
+is meta `human_guid`). A wipe, or any pull with a death, is never trivial (PM
+ruling 2026-12-05): a wipe he carried, such as an H25 Lich King wipe with 30
+deaths, keeps its score. A trivial pull carries no signal about the cast:
 its checks are stored as usual, but it gets no score (`score` NULL,
 `score_basis = "trivial"`), so it stays out of every score, the weekly report's
 contexts, the coach and every farm status (listener, experiments, report, and
 new benchmark baselines). Stored pulls get it when they are next scored, which
 the checks version bump forces once for all of them. `hurt` and `fixes` still
-read trivial pulls and label them, since a death in a pull he carried is still
-a death. "Carried" also catches a long pull in which the bots did no boss damage.
+read trivial pulls and label them.
 
 # What to fix first
 

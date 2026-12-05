@@ -94,10 +94,16 @@ def test_responder_activations_join_by_context_and_mechanic(fake):
 def test_trivial_pulls_still_count_and_are_labelled(fake):
     spells = _seed(fake)
     with fake.conn:
-        fake.conn.execute("UPDATE tg_pull SET end_ms=start_ms+5000 WHERE id='dw2'")
+        fake.conn.execute("UPDATE tg_pull SET end_ms=start_ms+5000 WHERE id='dw2'")  # a 5 s wipe: never trivial
+    save(fake, "dwkill", boss=1, start=T0 + 2_000_000, outcome="killed", kind="offline",
+         members=((101, "ranged", ((DND, 500, 1),)),))
+    with fake.conn:
+        fake.conn.execute("UPDATE tg_pull SET end_ms=start_ms+2000 WHERE id='dwkill'")  # a 2 s deathless kill
     report = fixes_report(fake.conn, spells=spells)
-    aura = _by_title(report)["Lady Deathwhisper", "Aura of Darkness"]
-    assert aura["deaths"] == 6 and aura["trivial_pulls"] == 1
+    items = _by_title(report)
+    assert items["Lady Deathwhisper", "Aura of Darkness"]["trivial_pulls"] == 0
+    dnd = items["Lady Deathwhisper", "Death and Decay"]
+    assert (dnd["pulls"], dnd["hits"], dnd["trivial_pulls"]) == (4, 25, 1)
     assert report["trivial_pulls"] == 1 and report["trivial"] == {"short": 1}
 
 

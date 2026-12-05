@@ -96,7 +96,7 @@ export function hurtHead(c) {
   var deaths = obj(c.deaths);
   parts.push((typeof deaths.per_pull === "number" ? deaths.per_pull.toFixed(2) : "-") + " deaths a pull");
   if (num(c.incomplete_pulls)) { parts.push(plural(num(c.incomplete_pulls), "incomplete pull") + " not read"); }
-  if (num(c.trivial_pulls)) { parts.push(plural(num(c.trivial_pulls), "trivial pull") + " (under 10 s or carried by him; no score)"); }
+  if (num(c.trivial_pulls)) { parts.push(plural(num(c.trivial_pulls), "trivial pull") + " (deathless kills under 10 s or carried by him; no score)"); }
   return parts.join(" · ");
 }
 

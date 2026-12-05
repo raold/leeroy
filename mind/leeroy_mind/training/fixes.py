@@ -21,9 +21,9 @@ many pulls will likely kill again, while one pull's deaths may be the cascade of
 a wipe already lost. Ties go to deaths, then pulls, then members touched, then
 hits and failure counts. No weight is fitted. The owner is left out of
 every count. Only complete killed or wiped pulls of his raids and offline raids
-are read. Trivial pulls (``score.trivial_reason``: no score, no farm status) are
-still read here, because a death in a pull he carried is still a death; the
-report and each item count them. Bases stay as ``hurt`` labels them: a killing
+are read. Trivial pulls (``score.trivial_reason``: deathless kills, no score, no
+farm status) are still read here for their hits and failures; the report and
+each item count them. Bases stay as ``hurt`` labels them: a killing
 blow is best-effort attribution, a hit is a recorded damage request, a responder
 activation is a command issued, not an arrival.
 """
@@ -63,8 +63,9 @@ EVIDENCE = {
     "failures": HURT_EVIDENCE["mechanics"],
     "responder": "completed responder activations from native logs, assigned to a pull only when the whole "
                  "logged second lies in exactly one stored pull of that instance; lower bounds",
-    "trivial": "trivial pulls (under 10 s, or he did at least 99% of the boss damage) have no score; their "
-               "deaths, hits and failures still count here and each item says how many of its pulls were trivial",
+    "trivial": "trivial pulls (a kill with no death, under 10 s or with at least 99% of the boss damage his) have "
+               "no score; their hits and failures still count here and each item says how many of its pulls were "
+               "trivial",
     "like": "an unnamed spell sharing its name with a mechanic of the boss (like): perhaps an id the playbook "
             "lacks, perhaps another caster's spell; never merged into that mechanic's counts",
 }
@@ -135,7 +136,8 @@ def _pulls(conn, kinds, since_ms, owner):
             break
         read += 1
         damage = dict(conn.execute("SELECT guid, damage_boss FROM tg_member WHERE pull=?", (row["id"],)).fetchall())
-        reason = trivial_reason((row["end_ms"] - row["start_ms"]) / 1000, damage, owner)
+        deaths = conn.execute("SELECT count(*) FROM tg_death WHERE pull=?", (row["id"],)).fetchone()[0]
+        reason = trivial_reason(row["outcome"], deaths, (row["end_ms"] - row["start_ms"]) / 1000, damage, owner)
         if reason:
             trivial[row["id"]] = reason
         rows.append(row)

@@ -24,9 +24,10 @@ if TYPE_CHECKING:
 
 COVARIATES = ("ilvl", "healers", "drunk", "flask_skips", "human_in_raid", "assisted")
 SCORE_BASES = frozenset({"deaths_time", "mechanics_deaths_time"})
-# A trivial pull carries no signal about the cast: it lasted under TRIVIAL_S seconds, or he did at
-# least CARRIED_SHARE of the boss damage. It keeps its checks but gets no score (score_basis
-# TRIVIAL_BASIS), so it stays out of every score and farm status.
+# A trivial pull carries no signal about the cast: a kill with no member death that lasted under
+# TRIVIAL_S seconds, or in which he did at least CARRIED_SHARE of the boss damage. A wipe or any
+# death is never trivial (PM ruling 2026-12-05). A trivial pull keeps its checks but gets no score
+# (score_basis TRIVIAL_BASIS), so it stays out of every score and farm status.
 TRIVIAL_BASIS = "trivial"
 TRIVIAL_S = 10.0
 CARRIED_SHARE = 0.99
@@ -49,10 +50,13 @@ def owner_guid(conn) -> int:
     return value if value > 0 else 0
 
 
-def trivial_reason(duration_s, damage_boss, owner: int) -> str | None:
-    """"short" (under TRIVIAL_S seconds), "carried" (he did at least CARRIED_SHARE of the recorded
-    boss damage) or None. ``damage_boss`` maps each member's guid to their boss damage (requested
-    amounts: a share, not health lost)."""
+def trivial_reason(outcome, deaths, duration_s, damage_boss, owner: int) -> str | None:
+    """For a kill with no recorded death: "short" (under TRIVIAL_S seconds) or "carried" (he did at
+    least CARRIED_SHARE of the recorded boss damage); None otherwise, and always for a wipe or a pull
+    with any death. ``deaths`` counts every recorded death of the pull; ``damage_boss`` maps each
+    member's guid to their boss damage (requested amounts: a share, not health lost)."""
+    if outcome != "killed" or deaths != 0:
+        return None
     if not _finite(duration_s) or duration_s < TRIVIAL_S:
         return "short"
     amounts = {g: v for g, v in damage_boss.items() if type(v) is int and v > 0}
@@ -63,9 +67,10 @@ def trivial_reason(duration_s, damage_boss, owner: int) -> str | None:
 
 
 def stored_trivial(conn, row, owner: int | None = None) -> str | None:
-    """trivial_reason for a stored pull, from its tg_member rows."""
+    """trivial_reason for a stored pull, from its tg_death and tg_member rows."""
+    deaths = conn.execute("SELECT count(*) FROM tg_death WHERE pull=?", (row["id"],)).fetchone()[0]
     damage = dict(conn.execute("SELECT guid, damage_boss FROM tg_member WHERE pull=?", (row["id"],)).fetchall())
-    return trivial_reason(_duration(row), damage, owner_guid(conn) if owner is None else owner)
+    return trivial_reason(row["outcome"], deaths, _duration(row), damage, owner_guid(conn) if owner is None else owner)
 
 
 def pull_score(outcome: str, deaths: int, failed_mechanics: int, kill_s: float,

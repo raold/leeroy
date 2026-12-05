@@ -94,7 +94,7 @@ test("hurt headings identify a played guild strategy", () => {
 });
 
 test("hurt headings label trivial pulls", () => {
-  assert.match(hurtHead({ pulls: 3, trivial_pulls: 2 }), /2 trivial pulls \(under 10 s or carried by him; no score\)$/);
+  assert.match(hurtHead({ pulls: 3, trivial_pulls: 2 }), /2 trivial pulls \(deathless kills under 10 s or carried by him; no score\)$/);
   assert.doesNotMatch(hurtHead({ pulls: 3, trivial_pulls: 0 }), /trivial/);
 });
 

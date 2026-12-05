@@ -193,19 +193,53 @@ def test_new_check_version_resets_score_and_recomputes_basis(fake):
     (300, {1: 989, 2: 11}, None), (300, {2: 100}, None), (300, {}, None), (300, {1: 0, 2: 0}, None)])
 def test_trivial_reason(duration_s, damage, reason):
     from leeroy_mind.training.score import trivial_reason
-    assert trivial_reason(duration_s, damage, owner=1) == reason
-    assert trivial_reason(300, {1: 990, 2: 10}, owner=0) is None  # no known owner, nobody carried it
+    assert trivial_reason("killed", 0, duration_s, damage, owner=1) == reason
+    assert trivial_reason("killed", 0, 300, {1: 990, 2: 10}, owner=0) is None  # no known owner, nobody carried it
+
+
+# PM ruling 2026-12-05: only a deathless kill can be trivial. The live pulls that pinned it (his
+# share of requested boss damage, recorded deaths, seconds) are not trivial; the 1-3 s H25 kills are.
+@pytest.mark.parametrize("pull, outcome, deaths, seconds, damage, reason", [
+    ("H25 Lich King wipe", "wiped", 30, 71.0, {1: 999_900, 2: 100}, None),
+    ("Thorim 10 kill", "killed", 9, 603.8, {1: 999_600, 2: 400}, None),
+    ("Yogg-Saron 10 kill", "killed", 4, 197.8, {1: 1_000_000}, None),
+    ("H25 Marrowgar kill", "killed", 0, 1.5, {1: 999_900, 2: 100}, "short"),
+    ("H25 Lana'thel kill", "killed", 0, 1.7, {1: 1_000_000}, "short"),
+    ("Mimiron 10 kill", "killed", 0, 130.9, {1: 1_000_000}, "carried"),
+    ("H25 Saurfang wipe", "wiped", 0, 0.9, {1: 97_590, 2: 2_410}, None),
+    ("a short kill with only his death", "killed", 1, 2.0, {1: 1_000_000}, None)])
+def test_a_wipe_or_any_death_is_never_trivial(pull, outcome, deaths, seconds, damage, reason):
+    from leeroy_mind.training.score import trivial_reason
+    assert trivial_reason(outcome, deaths, seconds, damage, owner=1) == reason, pull
+
+
+def test_his_carried_pulls_with_deaths_keep_their_score(fake):
+    # He did all the boss damage (owner 101), but a member died: a 20 s kill scores -8, a wipe -100.
+    with fake.conn:
+        fake.conn.execute("INSERT INTO meta(key,value) VALUES ('human_guid','101')")
+    result = SimpleNamespace(failures=(), causes=("unknown",), failed_mechanics=0)
+    for ident, outcome, expected in (("1000-77-0", "killed", -8), ("3000-77-0", "wiped", -100)):
+        rec, ctx = record(ident, outcome=outcome, end=LONG), context()
+        store.put_pull(fake.conn, rec, ctx, {101: "tank"}, received=10)
+        assert asyncio.run(score_pull(fake, rec, ctx, result)) == expected
+    assert {r["score_basis"] for r in store.pull_rows(fake.conn)} == {"deaths_time"}
+
+
+def _deathless(rec):
+    rec.deaths = ()
+    rec.header = dataclasses.replace(rec.header, deaths=0)
+    return rec
 
 
 def test_a_trivial_pull_keeps_its_checks_but_gets_no_score_and_no_farm(fake):
-    # Three of his carried kills: no score, basis "trivial", so they cannot make the boss farm.
+    # Three of his carried kills with no death: no score, basis "trivial", so they cannot make the boss farm.
     from leeroy_mind.training.score import TRIVIAL_BASIS
     from leeroy_mind.training.service import rescore_stored
     with fake.conn:
         fake.conn.execute("INSERT INTO meta(key,value) VALUES ('human_guid','101')")
-    result = SimpleNamespace(failures=(), causes=("unknown",), failed_mechanics=0)
+    result = SimpleNamespace(failures=(), causes=(), failed_mechanics=0)
     for i in range(3):
-        rec, ctx = record(f"{1000 + i * 1000}-77-0", end=LONG + i * 1000), context()
+        rec, ctx = _deathless(record(f"{1000 + i * 1000}-77-0", end=LONG + i * 1000)), context()
         rec.header = dataclasses.replace(rec.header, start_ms=1000 + i * 1000)
         store.put_pull(fake.conn, rec, ctx, {101: "tank"}, received=10 + i)
         assert asyncio.run(score_pull(fake, rec, ctx, result)) is None

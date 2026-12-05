@@ -226,7 +226,8 @@ def test_hurt_separates_the_played_guild_strategy(fake):
 
 
 def test_trivial_pulls_are_labelled(pulls):
-    # Under 10 s, or he did at least 99% of the boss damage: still read and counted, but labelled.
+    # A deathless kill under 10 s, or one he did at least 99% of the boss damage in: still read and
+    # counted, but labelled.
     from dataclasses import replace
     save(pulls, "4000-77-4", start=4_000_000, outcome="killed", members=((101, "ranged", ()),))
     with pulls.conn:
@@ -235,7 +236,14 @@ def test_trivial_pulls_are_labelled(pulls):
     with pulls.conn:
         pulls.conn.execute("UPDATE tg_member SET damage_boss=CASE guid WHEN 1 THEN 99000 ELSE 900 END "
                            "WHERE pull='5000-77-4'")
+    # A 4-second wipe he carried, with a death: never trivial (a wipe or a death carries signal).
+    save(pulls, "6000-77-4", start=6_000_000, outcome="wiped", members=((101, "ranged", ()), (OWNER, "melee", ())),
+         deaths=((101, VILE_GAS),))
+    with pulls.conn:
+        pulls.conn.execute("UPDATE tg_pull SET end_ms=start_ms+4000 WHERE id='6000-77-4'")
+        pulls.conn.execute("UPDATE tg_member SET damage_boss=CASE guid WHEN 1 THEN 99000 ELSE 0 END "
+                           "WHERE pull='6000-77-4'")
     fester = by_context(hurt_report(pulls.conn, spells=SpellNames(book())))["631:4:0"]
-    assert fester["pulls"] == 4 and fester["trivial_pulls"] == 2
+    assert fester["pulls"] == 5 and fester["trivial_pulls"] == 2
     assert fester["trivial"] == {"carried": 1, "short": 1}
     assert by_context(hurt_report(pulls.conn))["631:5:0"]["trivial_pulls"] == 0
