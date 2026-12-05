@@ -4,6 +4,8 @@ are separate evidence: a proposal alone never reserves a member."""
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from datetime import timedelta
 from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
@@ -22,7 +24,10 @@ CHANNEL = "lfg-and-alts"
 MAP, NAME = 602, "Halls of Lightning"
 BOSSES = {0: "General Bjarngrim", 3: "Volkhan", 1: "Ionar", 2: "Loken"}
 # Running heartbeats arrive every 60 seconds. Keep a 15-second delivery margin.
-WINDOW, DRIVER_GAP, MAX_DRIVER, HEARTBEAT_FRESH = 3600, 60, 8, 75
+WINDOW, DRIVER_GAP, MAX_DRIVER, HEARTBEAT_FRESH = 3 * 3600, 60, 8, 75
+# Up to MAX_OFFERS a day (the first keyed by the day, later ones `day#2`, `day#3`), the next only
+# RETRY_GAP after the last one lapsed unanswered.
+MAX_OFFERS, RETRY_GAP = 3, 1800
 HELD = "sent IS NOT NULL AND returned=0 AND phase IN ('sent','running','terminal')"
 
 
@@ -43,7 +48,7 @@ def _compatible(ties, a, rest):
     )
 
 
-def propose_group(conn, cast, states, *, now):
+def propose_group(conn, cast, states, *, now, recent=()):
     """Select a tank-led legal party, preferring the starter's friends within each role."""
     roles = {
         g: role_of(member.class_, member.spec_tab, states[g].raid_role)
@@ -59,12 +64,14 @@ def propose_group(conn, cast, states, *, now):
         candidates = [
             g for g in roles if g not in party and roles[g] == order[len(party)] and _compatible(ties, g, party)
         ]
-        candidates.sort(key=lambda g: (-_friendly(ties, party[0], g) if party else 0, g))
+        # Among equals, whoever was asked least lately goes first, so the lowest guids are not always the party.
+        candidates.sort(key=lambda g: (-_friendly(ties, party[0], g) if party else 0, recent.get(g, 0), g))
         for g in candidates:
             if result := fill([*party, g]):
                 return result
         return None
 
+    recent = Counter(recent)
     if any(list(roles.values()).count(role) < order.count(role) for role in set(order)):
         return None
     members = fill([])
@@ -76,6 +83,46 @@ def propose_group(conn, cast, states, *, now):
             bench=sorted(set(roles) - set(members)),
         )
     return None
+
+
+def recently_asked(conn, guild, human, limit=12):
+    """How often each member was on a recent offer's roster (the last `limit` offers)."""
+    asked = Counter()
+    for (roster,) in conn.execute("SELECT roster FROM member_heroic WHERE guild=? AND human=? "
+                                  "ORDER BY created DESC LIMIT ?", (guild, human, limit)):
+        asked.update(json.loads(roster))
+    return asked
+
+
+def offer_day(conn, guild, human, day, now):
+    """The key for a new offer today, or None: one still in flight, one that ran, three made, or too soon."""
+    rows = conn.execute("SELECT phase,sent,expires FROM member_heroic WHERE guild=? AND human=? AND "
+                        "(day=? OR day LIKE ?)", (guild, human, day, day + "#%")).fetchall()
+    if not rows:
+        return day
+    if len(rows) >= MAX_OFFERS or any(r["phase"] != "talk_only" or r["sent"] is not None for r in rows):
+        return None
+    if now < max(r["expires"] for r in rows) + RETRY_GAP:
+        return None
+    return f"{day}#{len(rows) + 1}"
+
+
+def server_posting(app, now):
+    """True while the Discord server engine would post: it is on, outside its quiet window and not held."""
+    ext = getattr(app, "server", None)
+    engine = getattr(ext, "engine", None)
+    if engine is None or engine._blocked(now):
+        return False
+    quiet = getattr(getattr(engine, "config", None), "quiet_window", None)
+    return not (quiet and quiet_begins_within(app.clock.local(), quiet, WINDOW))
+
+
+def quiet_begins_within(local, quiet, span):
+    """True when the engine's quiet window opens within `span` seconds, which would cut the offer short."""
+    begin = local.replace(hour=quiet[0].hour, minute=quiet[0].minute, second=0, microsecond=0)
+    if begin <= local:
+        begin += timedelta(days=1)
+    return (begin - local).total_seconds() < span
 
 
 def offer(store, group, *, day, now, guild, human):
@@ -326,6 +373,22 @@ class Heroics:
             free = g in competing and not (competing[g] - ({days[g]} if g in days else set()))
             states[g] = Candidate(free, p.play.raid_role)
         return cast, states
+
+    def on_discord(self, g):
+        """The test the lfg conversation's cast applies: online or idle on Discord right now."""
+        from leeroy_mind.discord.presence import RNG_SEED, her_local, presence_of
+
+        p, member = self.ports.persona(g), self.app.world.members.get(g)
+        if p is None:
+            return False
+        state = presence_of(
+            p,
+            local=her_local(self.app.clock.local(), p),
+            body_online=g in self.app.world.online,
+            body_zone=getattr(member, "zone", 0),
+            rng_seed=RNG_SEED,
+        ).state
+        return state in ("online", "idle")
 
     def current(self, r):
         if not (
@@ -614,19 +677,24 @@ class Heroics:
             return
         day = self.app.clock.local().date().isoformat()
         r = self.conn.execute(
-            "SELECT * FROM member_heroic WHERE guild=? AND human=? AND "
-            "(day=? OR phase IN ('offered','chat','agreed')) ORDER BY created DESC LIMIT 1",
-            (guild, human, day),
+            "SELECT * FROM member_heroic WHERE guild=? AND human=? AND phase IN ('offered','chat','agreed') "
+            "ORDER BY created DESC LIMIT 1",
+            (guild, human),
         ).fetchone()
         if r:
             if r["phase"] == "agreed" and now >= r["next_try"]:
                 await self.prepare(r)
-        elif now >= self.offer_at:
+        elif now >= self.offer_at and server_posting(self.app, now):
             self.offer_at = now + 60
-            cast, states = self.states()
-            group = propose_group(self.conn, cast, states, now=now)
-            if group:
-                offer(self.store, group, day=day, now=now, guild=guild, human=human)
+            key = offer_day(self.conn, guild, human, day, now)
+            if key:
+                cast, states = self.states()
+                # The party must be at its keyboards to talk it over: draw it from whoever is present now.
+                states = {g: c if self.on_discord(g) else replace(c, free=False) for g, c in states.items()}
+                group = propose_group(self.conn, cast, states, now=now,
+                                      recent=recently_asked(self.conn, guild, human))
+                if group:
+                    offer(self.store, group, day=key, now=now, guild=guild, human=human)
 
     def boss(self, ev):
         if (
