@@ -1400,3 +1400,27 @@ log = "server"
 token = "pvp_standing_flush_failed "
 pattern = '^pvp_standing_flush_failed cells=\d+'
 example = "2026-11-28 12:01:00 pvp_standing_flush_failed cells=14"
+
+[[feature]]
+id = "machine_text"
+name = "His addon pastes, boss-mod announces and GM commands are machine text, never his speech"
+prs = []
+note = "No log line marks a machine row answered as his speech: S2 (game.machine_rows_answered) on the nightly speech panel measures that."
+
+[[feature.evidence]]
+id = "paste_answered"
+kind = "working"
+what = "a burst of his meter or check rows was answered once, as one paste (paste_burst; code: the channel)"
+log = "mind"
+token = "paste_burst"
+pattern = '^paste_burst channel=(?P<code>[a-z][a-z0-9_:]*) rows=\d+ guid=\d+'
+example = '{"ts": "2026-12-05T20:01:02.123-05:00", "level": "INFO", "event": "paste_burst", "channel": "raid", "rows": 10, "guid": 1618}'
+
+[[feature.evidence]]
+id = "machine_skipped"
+kind = "working"
+what = "a boss-mod announce or GM command of his was left unanswered (machine_line_skipped; code: the kind)"
+log = "mind"
+token = "machine_line_skipped"
+pattern = '^machine_line_skipped line=\d+ kind=(?P<code>dbm|gm)'
+example = '{"ts": "2026-12-05T20:01:02.123-05:00", "level": "INFO", "event": "machine_line_skipped", "line": 41, "kind": "dbm"}'

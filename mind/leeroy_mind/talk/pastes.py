@@ -1,22 +1,59 @@
-"""Addon pastes in his chat (variety track D1): Recount, RBS, flask checks and numbered
-damage lines, so a burst of them can be answered once."""
+"""Machine text in his chat (variety track D1; human-likeness round 1, Task 1): his addons'
+pastes (Details!, Recount and Skada meters, RBS, flask and food checks), boss-mod announces and
+GM dot-commands. A burst of pastes is answered once; announces and commands never."""
 import random
 import re
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Literal, Sequence
 
 from leeroy_mind.storage.rows import ChatLineRow
 
-ADDON_RE = re.compile(
-    r"^\s*(\d+\.\s+\S+\s+[\d.,]+[kKmM]?\s*\(|Recount - |Skada: |Details!|RBS::|<Flask|<Food|\[RBS\])", re.I)
-NUMBERED_RE = re.compile(r"^\s*\d+\.\s+(\S+)\s+[\d.,]+[kKmM]?\s*\(", re.I)
+# The fixed openings of an addon paste, named by its kind.
+ADDON_RE = re.compile(r"^\s*(?:(?P<meter>Recount - |Skada: )|(?P<check>RBS::|<Flask|<Food|\[RBS\]))", re.I)
+# A Details! report's head; its time is effective (EF) or activity (AC) time.
+DETAILS_HEAD_RE = re.compile(r"^\s*Details!:\s*(?P<metric>.+?)\s+for\s+(?P<segment>.+?)\s*"
+                             r"\[(?P<m>\d+):(?P<s>\d\d)(?:\s*(?:EF|AC))?\]", re.I)
+# A meter row, Details! dot leaders included: "1. Name ...... 5.13M (327.4k, 91.8%)".
+NUMBERED_RE = re.compile(r"^\s*(?P<rank>\d+)\.\s+(?P<name>\S+)\s+(?:\.{2,}\s*)?[\d.,]+[kKmMbB]?\s*\(", re.I)
+# A buff check row: "<Flask or two Elixirs>: Belra, Dunna". A status tag of his own is not one.
+CHECK_TAG_RE = re.compile(r"^\s*<(?P<tag>[^<>]{2,40})>\s*:\s*\S", re.I)
+OWNER_TAGS = ("AFK", "DND", "Away", "Busy")
+_OWNER_TAGS = frozenset(t.casefold() for t in OWNER_TAGS)
+# A boss-mod announce. The generic "X on Name" form is left out on purpose: a typed line of his
+# taken for one costs more than a few missed announces.
+DBM_RE = re.compile(r"^\s*\{(?:rt[1-8]|star|circle|diamond|triangle|moon|square|cross|x|skull)\}"
+                    r"|\bcombat starts in \d+|\brespawns? in \d+:\d\d\b|^\s*(?:DBM|BigWigs|BW)\b", re.I)
+GM_RE = re.compile(
+    r"^\s*\.{1,2}(?:gm|go|tele|instance|lookup|additem|learn|modify|npc|reload|server|aura|unaura|revive|die"
+    r"|summon|appear|playerbots|account|ban|kick|mute|reset|list|debug|cheat|morph|demorph|levelup"
+    r"|achievement|quest|character|pet|gobject|event|wp|honor|arena|bf|mmap|titles|transmog|leeroy|bot)\b",
+    re.I)
+
+MachineKind = Literal["meter", "check", "dbm", "gm"]
 
 PASTE_BURST_S = 60.0
 PASTE_SETTLE_S = 5.0
 
 
+def machine_kind(text: str) -> MachineKind | None:
+    """What machine wrote this line of his: "meter" or "check" (an addon paste), "dbm" (a
+    boss-mod announce) or "gm" (a GM command); None for his own words."""
+    if DETAILS_HEAD_RE.match(text) or NUMBERED_RE.match(text):
+        return "meter"
+    if m := ADDON_RE.match(text):
+        return m.lastgroup
+    if (m := CHECK_TAG_RE.match(text)) and m["tag"].strip().casefold() not in _OWNER_TAGS:
+        return "check"
+    if DBM_RE.search(text):
+        return "dbm"
+    if GM_RE.match(text):
+        return "gm"
+    return None
+
+
 def is_addon_row(text: str) -> bool:
-    return bool(ADDON_RE.match(text))
+    """Machine text of any kind (machine_kind): never his speech."""
+    return machine_kind(text) is not None
 
 
 # His addons' automatic whispers (2026-11-15: on 11-09, 40 boss-mod auto-replies such as "<DBM>
@@ -38,12 +75,9 @@ def is_addon_whisper(text: str) -> bool:
     return bool(_ADDON_TAG.match(text) or _AUTO_REPLY.match(text))
 
 
-_CHECK_RE = re.compile(r"^\s*(RBS::|<Flask|<Food|\[RBS\])", re.I)
-
-
 def paste_kind(text: str) -> str:
-    """"check" for an RBS, flask or food check, else "meter" (damage and healing meters)."""
-    return "check" if _CHECK_RE.match(text) else "meter"
+    """"check" for a buff, flask or food check, else "meter" (damage and healing meters)."""
+    return "check" if machine_kind(text) == "check" else "meter"
 
 
 @dataclass
@@ -68,7 +102,7 @@ def row_members(row: ChatLineRow, by_name: dict[str, int]) -> list[int]:
     Flask row's marker."""
     m = NUMBERED_RE.match(row.text)
     if m:
-        tokens = [m.group(1)]
+        tokens = [m["name"]]
     else:
         m = _RBS_RE.match(row.text) or _FLASK_RE.match(row.text)
         tokens = re.split(r"[\s,]+", m.group(1)) if m else []

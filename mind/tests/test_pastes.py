@@ -4,7 +4,8 @@ import random
 import pytest
 
 from leeroy_mind.storage.rows import ChatLineRow
-from leeroy_mind.talk.pastes import PASTE_BURST_S, PASTE_SETTLE_S, PasteBurst, focus_row, is_addon_row, named
+from leeroy_mind.talk.pastes import (NUMBERED_RE, PASTE_BURST_S, PASTE_SETTLE_S, PasteBurst, focus_row,
+                                     is_addon_row, machine_kind, named, paste_kind)
 
 
 def row(i, text):
@@ -47,3 +48,56 @@ def test_named_reads_rbs_and_flask_rows():
     rows = [row(1, "RBS:: missing flask: Zan"), row(2, "<Flask of the Frost Wyrm> Testmage-Realm,")]
     assert named(rows, names) == [101, 102]
     assert named([row(3, "RBS:: missing flask: Nobody")], names) == []
+
+
+DETAILS = ["Details!: Damage Done for Trash Cleanup [0:16 EF]",
+           "1. Qanyu ............... 5.13M (327.4k, 91.8%)", "2. Belra ........... 168.7K (10.8k, 3.0%)"]
+RECOUNT = ["Recount - Damage Done for Overall Data", "1. Qanyu 5229432 (200591.9, 94%)"]
+CHECKS = [" <Flask or two Elixirs>: Belra, Dunna", "<Food>: Qanyu", "RBS::Missing: Belra"]
+SPEECH = ["<3 you", "<AFK> back in 5", "... ok", "..ok then", "1. tank pulls 2. we nuke",
+          "instance reset?", "go away lol", "server down?", "lol...", "kiss on the cheek"]
+
+
+def test_details_and_recount_rows_are_meter():
+    assert all(machine_kind(t) == "meter" for t in DETAILS + RECOUNT)
+
+
+def test_a_details_header_in_activity_time_is_meter():
+    assert machine_kind("Details!: Healing Done for Overall [2:05 AC]") == "meter"
+
+
+def test_buff_check_rows_are_check():
+    assert all(machine_kind(t) == "check" for t in CHECKS)
+    assert machine_kind(" <Power Word: Fortitude>: Belra") == "check"
+
+
+def test_his_own_status_tag_is_never_a_check():
+    assert machine_kind("<AFK>: back in 5") is None and machine_kind("<busy>: brb") is None
+
+
+def test_dbm_and_gm_lines():
+    assert machine_kind("{rt8} Combat starts in 5") == "dbm"
+    assert machine_kind("Gormok respawn in 0:45") == "dbm"
+    assert machine_kind(".instance unbind all") == "gm" and machine_kind("..gm on") == "gm"
+
+
+def test_typed_speech_is_never_machine():
+    assert [machine_kind(t) for t in SPEECH] == [None] * len(SPEECH)
+
+
+def test_numbered_re_reads_dot_leader_names():
+    assert NUMBERED_RE.match(DETAILS[1]).group(2) == "Qanyu"
+    m = NUMBERED_RE.match(DETAILS[2])
+    assert (m.group("rank"), m.group("name")) == ("2", "Belra")
+
+
+def test_every_machine_kind_is_an_addon_row_and_pastes_keep_their_kind():
+    for text in DETAILS + RECOUNT + CHECKS + ["{rt8} Combat starts in 5", ".instance unbind all"]:
+        assert is_addon_row(text), text
+    assert not any(is_addon_row(t) for t in SPEECH)
+    assert [paste_kind(t) for t in (DETAILS[1], CHECKS[0])] == ["meter", "check"]
+
+
+def test_named_reads_dot_leader_rows():
+    names = {101: "Qanyu", 102: "Belra"}
+    assert named([row(i, t) for i, t in enumerate(DETAILS)], names) == [101, 102]
