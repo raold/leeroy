@@ -87,6 +87,7 @@ struct ProximityHazardRule
     float trigger = 0;       // how near sets it off, centre to centre
     bool edges = false;      // its check counts its own reach on top (SelectNearbyTarget), not centre to centre
     std::uint32_t blast = 0; // the spell it then casts, whose radius counts when larger; 0: the trigger alone
+    bool walks = false;      // it walks a path and stands at its end until it despawns (HazardHaltedZone)
 };
 std::optional<ProximityHazardRule> ProximityHazardFor(std::uint32_t entry);
 // Its zone: the trigger distance (plus its own reach for an `edges` check), or the blast's radius when larger, up
@@ -115,6 +116,10 @@ struct HazardZone
 // path makes for, at `speed` yards a second, never past that point. Unchanged when it stands still.
 inline constexpr float kHazardLeadSeconds = 1.0f;
 HazardZone HazardLeadZone(HazardZone zone, std::optional<HazardPoint> next, float speed);
+// A mover that walked to its path's end and stands there (a slime at its lane's end, until it despawns) is still
+// judged as one: never yielded to another mover, no spot near it one to wait on, and waited for rather than given up
+// on as a pocket. Its velocity is nought, its own radius unchanged.
+HazardZone HazardHaltedZone(HazardZone zone);
 // A walk meets a moving npc as both move: the bot at kHazardWalkSpeed from start to end, then standing
 // kHazardStandAfter at the end (until its next leg), the npc on its way from a pass up to kHazardScanAge old. The
 // walk crosses its zone when the two come within the npc's own radius plus the bot's reach at any moment; passing
@@ -203,6 +208,63 @@ bool HazardFirstCrossingMoves(HazardPoint from, HazardPoint goal, std::vector<Ha
 std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std::optional<HazardPoint> waypoint,
     std::vector<HazardZone> const& zones, float reach, float minLeg,
     std::function<bool(HazardPoint const&)> const& reachable = {});
+
+// The exit also guards a bot from moving npcs whoever moves it: in a dungeon-clear run follow never asks the follow
+// spot (dungeon-clear holds, rests, rezzes and glides his group itself), and a bot parked in a slime's lane met each
+// slime there. A moving npc will come onto the bot's spot (HazardStandClear's test: its own radius plus the bot's
+// reach plus kHazardMarginYards within kHazardStandSeconds), and the walk the bot is on (to `heading`, another
+// mover's) does not reach a spot to wait on, within kHazardMovingNearYards, before it meets anything.
+bool HazardMovingThreat(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+    float reach);
+// A spot to leave such a threat, or a moving npc's zone, for: one to wait on (HazardStandClear) that no moving npc
+// comes near (its radius, the reach and kHazardMarginYards) for the rest of its walk, so the bot leaves the lane and
+// not just the next two seconds of it; walked to without crossing a zone that stays and the bot is not in already,
+// and never nearer a moving npc than its radius plus the bot's reach, or than it is now when it is that near
+// already, nor within its radius, as both move. With `kept` (an escape under way, so a fresh pass does not plan the
+// bot onto another spot mid-walk; or none found that way): the walk need only keep out of the npc's radius, or
+// never come nearer than it is now.
+bool HazardEscapeClear(HazardPoint at, HazardPoint spot, std::vector<HazardZone> const& zones, float reach,
+    bool kept = false);
+// The step-aside search (HazardMovingLeg's): such spots in rings round the bot out to kHazardAsideYards, nearest
+// ring first and in it nearest `toward`; at most `limit`. `kept`: none passed the strict test and these pass the
+// `kept` one (a bot already that near a slime), which a caller re-checking a landed spot must use too. With
+// `keptTier`, the `kept` ones straight away (walls clipped every strict one).
+struct HazardEscapes
+{
+    std::vector<HazardPoint> spots;
+    bool kept = false;
+};
+HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones, float reach,
+    std::size_t limit, bool keptTier = false);
+
+// A bot cannot move while it casts (playerbots waits a cast out before any action), so the guard cannot reach it.
+// A moving npc comes within its radius, the reach and kHazardMarginYards of p within `seconds`: a cast that ends
+// later than the npc's arrival less kHazardEscapeAfterCast (the escape it then needs) is not begun there, and one in
+// progress is interrupted.
+inline constexpr float kHazardEscapeAfterCast = 1.0f;
+bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds);
+// Whether to interrupt a member's cast for a moving npc.
+// - Preparing: a cast-time spell (playerbots waits it out before any action, so the exit cannot even ask): when a
+//   moving npc reaches the spot before `castLeft` seconds plus kHazardEscapeAfterCast, unless the exit found no way
+//   out from here (it would only loop).
+// - Channel: a channel holds the bot where it stands (Unit::IsMovementPreventedByCasting), its AI still turning: only
+//   when the exit would move it now, a moving npc coming within the guard's kHazardStandSeconds and the exit having a
+//   spot for it, so a long channel (a cooldown, or mana paid up front) is not cut seconds early.
+// - MovableChannel: one with the action-allowed attribute moves as it channels: never.
+enum class HazardCast : std::uint8_t
+{
+    Preparing,
+    Channel,
+    MovableChannel,
+};
+enum class HazardExitState : std::uint8_t
+{
+    Unknown, // the exit has not answered from here
+    Moves,   // it has a spot for the bot from here
+    None,    // it found no way out from here
+};
+bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
+    float castLeft, HazardExitState exit);
 
 // One bot's recent exits, counted per hazard, so an exit never loops with another mover (follow, dungeon-clear's
 // route) that walks it back into the same hazards, overlapping ones included.

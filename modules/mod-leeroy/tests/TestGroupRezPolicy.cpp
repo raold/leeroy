@@ -386,3 +386,42 @@ LEEROY_TEST(GroupRez_CasterMemoryIsPrunedOnceNothingIsLeft)
     PruneGroupRezCasters(casters, kGroupRezRefusedMs);
     CHECK(casters.empty());
 }
+
+// A rezzer cannot move while it casts (playerbots waits a cast out), so a 10 s rez is not begun where a moving npc
+// comes first (a Living Poison lane, 2026-12-05: rezzed members died again two seconds after standing up). A safe
+// rezzer casts instead; with none, the one in range walks on toward the body, to a spot it may cast from (left
+// standing, follow took it back out of range: fix round 2).
+LEEROY_TEST(GroupRez_NoRezBeginsWhereAMovingNpcArrivesFirst)
+{
+    GroupRezMemory m;
+    auto lane = Rezzer(7, 5.0f);
+    lane.hazard = true;
+    auto d = Decide(Bot(), false, {lane}, m, 0);
+    CHECK(d.step == GroupRezStep::Approach);
+    CHECK_EQ(d.caster, 7u);
+    CHECK_EQ(Code(d), std::string("hazard"));
+    // On no approach clock: however long slimes keep passing, it is never benched as unreachable (fix round 3).
+    GroupRezBody naxx = Bot();
+    naxx.instance = true; // inside an instance a body waits for a rez
+    for (std::uint64_t now = 1000; now <= 3 * kGroupRezApproachMs; now += 1000)
+    {
+        d = Decide(naxx, false, {lane}, m, now);
+        CHECK(d.step == GroupRezStep::Approach && d.caster == 7u);
+    }
+    CHECK(m.unreachableAt.empty() && !m.approachCaster);
+    lane.hazard = false; // the lane clear: it casts from where it stands
+    d = Decide(naxx, false, {lane}, m, 3 * kGroupRezApproachMs + 1000);
+    CHECK(d.step == GroupRezStep::Cast);
+    CHECK_EQ(d.caster, 7u);
+    lane.hazard = true;
+    m = {};
+    CHECK_EQ(std::string(GroupRezBlockCode(GroupRezBlock::Hazard)), std::string("hazard"));
+    d = Decide(Bot(), false, {lane, Rezzer(9, 25.0f)}, m, 0);
+    CHECK(d.step == GroupRezStep::Cast);
+    CHECK_EQ(d.caster, 9u);
+    GroupRezMemory later;
+    lane.hazard = false; // stepped aside
+    d = Decide(Bot(), false, {lane}, later, 0);
+    CHECK(d.step == GroupRezStep::Cast);
+    CHECK_EQ(d.caster, 7u);
+}

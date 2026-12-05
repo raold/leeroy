@@ -1,6 +1,7 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "GroupRezJob.h"
 #include "GuildPorts.h"
+#include "HazardJob.h"
 #include "LeeroyGroupRezPolicy.h"
 #include "Realm/RealmPorts.h"
 #include "CombatManager.h"
@@ -236,6 +237,8 @@ bool Approach(Player* caster, Player* body, float castRange)
         motion->MovePoint(kApproachPointId, end.x, end.y, end.z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
         walkingTo[id] = target;
     }
+    // Held (ReleaseThreatenedWalkers lets it go the moment a moving npc threatens it, for the hazard exit to step it
+    // aside: left free near a lane regardless, follow took the walk back each tick and it never came into range).
     if (PlayerbotAI* ai = GET_PLAYERBOT_AI(caster))
         ai->SetNextCheckDelay(kApproachHoldMs);
     return true;
@@ -299,6 +302,19 @@ void ReloadGroupRez()
     untilPass = 0;
 }
 
+namespace
+{
+// Every world tick: a walker whose AI the walk-in holds is let go once a moving npc threatens it (HazardThreatenedFor),
+// so the hazard exit can step it aside before the hold runs out.
+void ReleaseThreatenedWalkers()
+{
+    for (auto const& item : walkingTo)
+        if (Player* bot = FindOnline(item.first))
+            if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot); ai && ai->IsActionDurationActive() && HazardThreatenedFor(bot))
+                ai->SetNextCheckDelay(0);
+}
+}
+
 void TickGroupRez(std::uint32_t diffMs)
 {
     if (!enabled || !GuildEnabled())
@@ -306,6 +322,7 @@ void TickGroupRez(std::uint32_t diffMs)
         Forget();
         return;
     }
+    ReleaseThreatenedWalkers();
     if (diffMs < untilPass) { untilPass -= diffMs; return; }
     untilPass = 1000;
 
@@ -337,6 +354,7 @@ void TickGroupRez(std::uint32_t diffMs)
 
     auto const now = NowMs();
     std::set<std::uint32_t> lying, used;
+    std::set<std::uint32_t> walkingOn; // rezzers in range walking on past a slime, on no approach clock
     std::map<GroupRezBlock, std::uint32_t> blocked;
     std::set<std::string> fences;
     for (Player* body : members)
@@ -382,6 +400,10 @@ void TickGroupRez(std::uint32_t diffMs)
                 candidate.busy = member->IsNonMeleeSpellCast(false) || member->GetVehicle() || member->IsInFlight()
                     || member->IsBeingTeleported() || used.contains(id)
                     || (other != claimed.end() && other->second != guid);
+                // It cannot move while it casts: no rez begins where a moving npc arrives first.
+                candidate.hazard = candidate.distance <= kGroupRezReachYards
+                    && HazardMovingComesFor(member,
+                        static_cast<float>(rezzer.info->CalcCastTime(member)) / 1000.0f + kHazardEscapeAfterCast);
                 auto const power = Powers(rezzer.info->PowerType);
                 if (power < MAX_POWERS)
                 {
@@ -415,7 +437,9 @@ void TickGroupRez(std::uint32_t diffMs)
                 used.insert(decision.caster);
                 if (path)
                     claimed[decision.caster] = guid;
-                else
+                if (decision.block == GroupRezBlock::Hazard) // in range, waiting out a slime: never benched
+                    walkingOn.insert(decision.caster);
+                else if (!path)
                     NoteGroupRezUnreachable(memories[guid], decision.caster, now);
                 if (approachesLogged.emplace(guid, decision.caster).second)
                     LOG_INFO("module.leeroy", "group_rez_approach guid={} body={} yards={} path={}", decision.caster,
@@ -487,7 +511,7 @@ void TickGroupRez(std::uint32_t diffMs)
     // is, out of combat, so the walker does not go on to a body it will not rez.
     std::erase_if(walkingTo, [&](auto const& item) {
         auto const memory = memories.find(item.second);
-        if (memory != memories.end() && memory->second.approachCaster == item.first)
+        if ((memory != memories.end() && memory->second.approachCaster == item.first) || walkingOn.contains(item.first))
             return false;
         if (auto const walker = rezzers.find(item.first); walker != rezzers.end())
             if (Player* bot = walker->second.player; !bot->IsInCombat()

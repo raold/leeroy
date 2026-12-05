@@ -29,7 +29,12 @@ extract_method("${icc}/ICCTriggers.cpp" "bool IccGunshipRocketPackSetupTrigger::
 extract_method("${icc}/Action/ICCActions_GSB.cpp" "bool IccGunshipRocketPackSetupAction::Execute(" Execute)
 extract_method("${icc}/Action/ICCActions_GSB.cpp" "Item* IccGunshipRocketPackSetupAction::FindRocketPack() const" Find)
 extract_method("${icc}/Action/ICCActions_GSB.cpp" "bool IccGunshipRocketPackSetupAction::EquipRocketPack()" Equip)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "bool AvoidAoeAction::AvoidFilteredHazard()"
+    AvoidFilteredHazard)
 add_executable(rocket_pack_test RocketPack.cpp)
 target_include_directories(rocket_pack_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(hazard_exit_tick_test HazardExitTick.cpp)
+target_include_directories(hazard_exit_tick_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
+add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)

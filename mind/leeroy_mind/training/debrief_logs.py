@@ -22,7 +22,7 @@ RULES = (
     ("mechanic_response", re.compile(rf"mechanic_response id=(?P<id>{CODE}) spell=(?P<spell>\d+) kind=(?P<kind>{CODE}) members=(?P<members>\d+) map=(?P<map>\d+) instance=(?P<instance>\d+) cancelled=(?P<cancelled>true|false|0|1)")),
     ("group_rez_blocked", re.compile(rf"group_rez_blocked reason=(?P<reason>{CODE}) dead=(?P<dead>\d+) casters=(?P<casters>\d+)(?: fence=(?P<fence>{CODE}(?:,{CODE}){{0,15}}))?")),
     ("hazard_exit_yield", re.compile(r"hazard_exit_yield guid=(?P<guid>\d+) zones=(?P<zones>\d+)")),
-    ("hazards_minute", re.compile(r"hazards_minute aware=(?P<aware>\d+) zones=(?P<zones>\d+) spot_members=(?P<spot_members>\d+) detour_members=(?P<detour_members>\d+) exit_members=(?P<exit_members>\d+)")),
+    ("hazards_minute", re.compile(r"hazards_minute aware=(?P<aware>\d+) zones=(?P<zones>\d+) spot_members=(?P<spot_members>\d+) detour_members=(?P<detour_members>\d+) exit_members=(?P<exit_members>\d+)(?: escape_members=(?P<escape_members>\d+))?(?: interrupt_members=(?P<interrupt_members>\d+))?")),
     ("hazard_avoid_on", re.compile(r"hazard_avoid_on guid=(?P<guid>\d+)")),
     ("hazard_avoid_readded", re.compile(r"hazard_avoid_readded guid=(?P<guid>\d+) readds=(?P<readds>\d+)")),
     ("hazard_avoid_off", re.compile(rf"hazard_avoid_off guid=(?P<guid>\d+) reason=(?P<reason>{CODE})")),
@@ -36,7 +36,7 @@ MIND_RULES = (
     ("offline_raid_stop", re.compile(rf"offline_raid_stop raid_id=(?P<raid_id>\d+) reason=(?P<reason>{CODE}) cause=(?P<cause>{CODE}|-) idle_s=(?P<idle_s>\d+) inside=(?P<inside>\d+) members=(?P<members>\d+)")),
     ("offline_raid_terminal_lost", re.compile(r"offline_raid_terminal_lost raid_id=(?P<raid_id>\d+) members=(?P<members>\d+)")),
 )
-NUMERIC = frozenset("spell members map instance dead casters guid zones aware spot_members detour_members exit_members readds elapsed_ms inside restarts kills present min wipes raid_id idle_s".split())
+NUMERIC = frozenset("spell members map instance dead casters guid zones aware spot_members detour_members exit_members escape_members interrupt_members readds elapsed_ms inside restarts kills present min wipes raid_id idle_s".split())
 BOOL = frozenset(("cancelled", "leader_present", "retained", "raided"))
 
 

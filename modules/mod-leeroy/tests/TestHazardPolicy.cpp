@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <optional>
 #include <random>
 #include <vector>
@@ -888,7 +889,7 @@ std::vector<HazardZone> PoisonZones(float t)
     float const radius = HazardProximityRadius(*ProximityHazardFor(16027), 5.0f, 1.5f);
     std::vector<HazardZone> zones;
     for (Poison const& p : PoisonsAt(t))
-        zones.push_back(HazardLeadZone({p.at.x, p.at.y, p.at.z, radius, p.id}, p.next, kPoisonSpeed));
+        zones.push_back(HazardHaltedZone(HazardLeadZone({p.at.x, p.at.y, p.at.z, radius, p.id}, p.next, kPoisonSpeed)));
     return zones;
 }
 
@@ -1011,7 +1012,7 @@ constexpr float kRunSpeed = 7.0f;
 struct Mover
 {
     HazardPoint at;
-    std::optional<HazardPoint> dest;
+    std::optional<HazardPoint> dest = std::nullopt;
     float until = -1.0f;
     float issued = -10.0f;
     int priority = 0; // 1 follow, 2 avoid aoe
@@ -1062,7 +1063,7 @@ struct HallRun
 // reached or the zones change (follow stops FollowDistance, 1.5, from the bot's edge; with `chaos`, the default formation,
 // a spot up to 3.5 yards off and the stop that much wider, drawn afresh every 3 s), and, with `movingRules`, the moving-npc rules (HazardMovingLeg, and no pocket
 // given up while a moving npc is the one in the way); without them, as #424 released it. `aware` false walks as stock.
-HallRun DojoHall(float start, bool aware, bool movingRules, bool chaos = false)
+HallRun DojoHall(float start, bool aware, bool movingRules, bool chaos = false, bool withGuard = false)
 {
     float const reach = 1.5f;
     float followStop = 1.5f; // Playerbots.FollowDistance
@@ -1130,17 +1131,30 @@ HallRun DojoHall(float start, bool aware, bool movingRules, bool chaos = false)
             for (HazardZone const& zone : zones)
                 if (InHazard(bot.at, zone, reach))
                     inside.push_back(zone);
+            // With `withGuard`, the exit also guards against moving npcs (HazardMovingThreat), follow's leg being the
+            // walk under way unless it is the exit's own.
+            std::optional<HazardPoint> heading = bot.dest;
+            if (heading && leave && Dist(*heading, *leave) < 2.0f)
+                heading.reset();
+            bool const threat = withGuard && HazardMovingThreat(bot.at, heading, zones, reach);
+            bool const moving = threat
+                || std::any_of(inside.begin(), inside.end(), [](HazardZone const& z) { return z.moving; });
             bool avoided = false;
-            if (inside.empty())
+            if (inside.empty() && !threat)
             {
                 leave.reset();
                 guard.standing.clear();
             }
             else if (t - lastAvoid >= 1.0f && NoteHazardZoneEntry(guard, inside, now) == HazardEntry::Exit)
             {
-                if (!leave || !HazardClear(*leave, zones, reach))
+                if (!leave
+                    || !(withGuard && moving ? HazardEscapeClear(bot.at, *leave, zones, reach, true)
+                                             : HazardClear(*leave, zones, reach)))
                 {
-                    auto const exits = HazardExitSpots(bot.at, goal, goal, zones, reach, 1);
+                    auto exits = withGuard && moving ? HazardEscapeSpots(bot.at, goal, zones, reach, 1).spots
+                                                     : std::vector<HazardPoint>{};
+                    if (exits.empty() && !inside.empty())
+                        exits = HazardExitSpots(bot.at, goal, goal, zones, reach, 1);
                     leave = exits.empty() ? std::nullopt : std::optional<HazardPoint>(exits.front());
                 }
                 if (leave && bot.Move(*leave, 2, t))
@@ -1185,12 +1199,13 @@ LEEROY_TEST(Hazard_TheDojoHallCrossingSetsNoSlimeOff)
         float const start = 20.0f + static_cast<float>(offset) * 0.025f; // every phase of the 5 s waves
         ++runs;
         for (bool chaos : {false, true}) // near or arrow; chaos, playerbots' default
-        {
-            HallRun const run = DojoHall(start, true, true, chaos);
-            hits += run.hits;
-            nearest = std::min(nearest, run.nearest);
-            fewCrossings += run.crossings < 2 ? 1 : 0;
-        }
+            for (bool withGuard : {false, true}) // and with the exit's guard against moving npcs
+            {
+                HallRun const run = DojoHall(start, true, true, chaos, withGuard);
+                hits += run.hits;
+                nearest = std::min(nearest, run.nearest);
+                fewCrossings += run.crossings < 2 ? 1 : 0;
+            }
         withoutHits += DojoHall(start, true, false).hits;
         straightHits += DojoHall(start, false, false).hits;
     }
@@ -1199,4 +1214,626 @@ LEEROY_TEST(Hazard_TheDojoHallCrossingSetsNoSlimeOff)
     CHECK_EQ(hits, 0);
     CHECK(nearest > 2.0f);       // measured 2.37
     CHECK_EQ(fewCrossings, 0);
+}
+
+// A bot another mover holds on a slime's lane (dungeon-clear resting or rezzing his group in the hall, 2026-12-05):
+// the exit as released waited until the slime's zone reached it, a second or so before it went off. The guard
+// moves it while the slime is still on its way, unless the walk it is on leaves in time.
+LEEROY_TEST(Hazard_AMovingNpcComingOntoAHeldBotIsAThreatBeforeItArrives)
+{
+    float const reach = 1.5f;
+    HazardZone const slime = HazardLeadZone({0, 10, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // walking south
+    std::vector<HazardZone> const zones{slime};
+    HazardPoint const parked{0, 0, 0};
+    CHECK(!HazardAt(parked, zones, reach).has_value()); // the released exit does nothing yet
+    CHECK(HazardMovingThreat(parked, std::nullopt, zones, reach));
+    CHECK(!HazardMovingThreat({5, 0, 0}, std::nullopt, zones, reach)); // beside the lane, past the margin
+    HazardZone const distant = HazardLeadZone({0, 20, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f);
+    CHECK(!HazardMovingThreat(parked, std::nullopt, {distant}, reach)); // more than 2 s away
+    HazardZone gone = slime;
+    gone.y = -10.0f;
+    gone.py = -11.25f; // past the bot, going away
+    CHECK(!HazardMovingThreat(parked, std::nullopt, {gone}, reach));
+    CHECK(!HazardMovingThreat(parked, HazardPoint{6, 0, 0}, zones, reach)); // another mover walks it off in time
+    CHECK(HazardMovingThreat(parked, HazardPoint{0, 3, 0}, zones, reach)); // up the lane to meet it: no
+    CHECK(HazardMovingThreat({6, 0, 0}, HazardPoint{0, 0, 0}, zones, reach) == false); // its spot is clear
+    // Only npcs that move: a zone that stays is the exit's as before.
+    CHECK(!HazardMovingThreat(parked, std::nullopt, {{0, 3, 0, 1.5f, 2}}, reach));
+}
+
+// Out of a slime's lane, never ahead of it: the released exit stepped "straight out" of its led circle, which on
+// the lane is down it, where the slime arrives two seconds later; the escape steps aside, away from the slime.
+LEEROY_TEST(Hazard_AnEscapeLeavesTheLaneAndNeverWalksAheadOfTheSlime)
+{
+    float const reach = 1.5f;
+    HazardZone const slime = HazardLeadZone({0, 4, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f);
+    std::vector<HazardZone> const zones{slime};
+    HazardPoint const parked{0, 0, 0};
+    CHECK(HazardAt(parked, zones, reach).has_value());
+    auto const released = HazardExitSpots(parked, std::nullopt, parked, zones, reach, 1);
+    CHECK(!released.empty());
+    CHECK(std::fabs(released.front().x) < 0.01f && released.front().y < -2.0f); // down the lane
+    CHECK(!HazardStandClear(released.front(), zones, reach));                   // where the slime comes
+    HazardPoint const toward{-20, 0, 0};
+    auto const escapes = HazardEscapeSpots(parked, toward, zones, reach, 3).spots;
+    CHECK(escapes.size() == 3u);
+    for (HazardPoint const& spot : escapes)
+    {
+        CHECK(std::fabs(spot.x) >= 4.5f);          // its radius, the reach and the margin off the lane
+        CHECK(spot.y <= 0.01f);                     // never toward the slime
+        CHECK(HazardStandClear(spot, zones, reach));
+        CHECK(HazardEscapeClear(parked, spot, zones, reach));
+    }
+    CHECK(escapes.front().x < 0.0f); // ties go toward his side
+    // Straight across, the slime gains on the bot as it goes: no; under way, only its own radius counts.
+    CHECK(!HazardEscapeClear(parked, {6, 0, 0}, zones, reach));
+    CHECK(HazardEscapeClear(parked, {6, 0, 0}, zones, reach, true));
+    // Never into another lane's slime, nor across a zone that stays.
+    HazardZone const other = HazardLeadZone({-8, 2, 0, 1.5f, 2}, HazardPoint{-8, -40, 0}, 2.5f);
+    for (HazardPoint const& spot : HazardEscapeSpots(parked, toward, {slime, other}, reach, 8).spots)
+        CHECK(std::fabs(spot.x + 8.0f) >= 4.5f && HazardStandClear(spot, {slime, other}, reach));
+    HazardZone const pool{-7, -4, 0, 2, 3};
+    for (HazardPoint const& spot : HazardEscapeSpots(parked, toward, {slime, pool}, reach, 8).spots)
+        CHECK(HazardSegmentClear(parked, spot, {pool}, reach));
+    CHECK(!HazardEscapeSpots(parked, toward, zones, reach, 1).kept);
+    // Already nearer a slime than its radius plus the reach (the pass as old as it may be): no walk keeps that far,
+    // so the escape takes one that never comes nearer, and says so, for the caller's landed re-check.
+    HazardZone const close = HazardLeadZone({0, 2.6f, 0, 1.5f, 4}, HazardPoint{0, -40, 0}, 2.5f);
+    HazardEscapes const tight = HazardEscapeSpots(parked, toward, {close}, reach, 1);
+    CHECK(tight.kept && tight.spots.size() == 1u);
+    CHECK(!HazardEscapeClear(parked, tight.spots.front(), {close}, reach));
+    CHECK(HazardEscapeClear(parked, tight.spots.front(), {close}, reach, true));
+    // An escape under way still never crosses a zone that stays and that it is not in.
+    HazardZone const cloud{-3, -3, 0, 1.0f, 5};
+    CHECK(!HazardEscapeClear(parked, {-6, -6, 0}, {slime, cloud}, reach, true));
+}
+
+namespace
+{
+// A member of his group in a dungeon-clear run, as playerbots and dungeon-clear move it. Dungeon-clear holds it on a
+// slot (follow-tank's MoveFollow, installed straight on the MotionMaster) on every tick avoid aoe does not take. The
+// exit takes a tick when MovementAction::MoveTo sets out at combat priority; MoveTo refuses a new spot while the last
+// walk's own wait runs (its walk time) and the same spot for MaxWaitForMove (5 s). With `keepTick` (playerbots patch
+// 0069) the exit also takes the tick while the bot walks its own last spot, and, its own move being the last
+// recorded, clears that wait and duplicate to set out for a fresh answer or after another mover took the bot away.
+struct Held
+{
+    HazardPoint at, slot;
+    std::optional<HazardPoint> dest;
+    bool exitWalk = false;
+    std::optional<HazardPoint> sent;
+    float until = -1.0f, issued = -10.0f;
+    bool memo = false, moved = false, alive = true;
+    float castEnd = -1.0f;   // casting until then: playerbots waits a cast out, so nothing moves it
+    float channelEnd = -1.0f; // channelling until then: held where it stands, its AI still turning
+    float heldUntil = -1.0f; // group rez holds its AI until then (SetNextCheckDelay)
+    std::uint64_t version = 0;
+    HazardPoint asked, answer;
+    HazardExitGuard guard;
+};
+
+struct RestRun
+{
+    int raised = 0;   // runs in which the body stood up
+    int setOff = 0;   // slimes a member set off
+    int hits = 0;     // members caught in their blasts (5 yards)
+    int samples = 0;  // member samples once the walk in is over (10 s on)
+    int channels = 0; // channels run to their end
+    int cuts = 0;     // channels interrupted
+    int channelled = 0; // tenths of a second spent channelling (what the channels' mana and cooldowns bought)
+    int nearSlot = 0; // of which within 12 yards of the slot dungeon-clear holds it on
+};
+
+// HazardJob's exit for one member, as released (`guardRules` false) or with the moving-npc guard and escapes.
+std::optional<HazardPoint> ExitFor(Held& bot, std::vector<HazardZone> const& zones, std::uint64_t version,
+    std::uint64_t now, HazardPoint goal, bool guardRules)
+{
+    float const reach = 1.5f;
+    std::vector<HazardZone> inside;
+    for (HazardZone const& zone : zones)
+        if (InHazard(bot.at, zone, reach))
+            inside.push_back(zone);
+    std::optional<HazardPoint> heading = bot.dest;
+    if (heading && bot.memo && bot.moved && Dist(bot.answer, *heading) < 2.0f)
+        heading.reset(); // the exit's own walk
+    bool const threat = guardRules && HazardMovingThreat(bot.at, heading, zones, reach);
+    if (inside.empty() && !threat)
+    {
+        bot.memo = false;
+        bot.guard.standing.clear();
+        return std::nullopt;
+    }
+    if (NoteHazardZoneEntry(bot.guard, inside, now) != HazardEntry::Exit)
+    {
+        bot.memo = false;
+        return std::nullopt;
+    }
+    bool const moving =
+        threat || std::any_of(inside.begin(), inside.end(), [](HazardZone const& z) { return z.moving; });
+    if (bot.memo && bot.moved
+        && (guardRules && moving ? HazardEscapeClear(bot.at, bot.answer, zones, reach, true)
+                                 : HazardClear(bot.answer, zones, reach))
+        && Dist(bot.answer, bot.at) <= kHazardMaxShiftYards)
+        return bot.answer;
+    if (bot.memo && !bot.moved && bot.version == version && Dist(bot.asked, bot.at) < 0.5f)
+        return std::nullopt;
+    std::vector<HazardPoint> spots;
+    if (guardRules && moving) // FirstEscape: no walls here, so the landed spot is the candidate
+        spots = HazardEscapeSpots(bot.at, goal, zones, reach, 1).spots;
+    if (spots.empty() && !inside.empty())
+        spots = HazardExitSpots(bot.at, goal, goal, zones, reach, 1);
+    bot.memo = true;
+    bot.version = version;
+    bot.asked = bot.at;
+    bot.moved = !spots.empty();
+    if (bot.moved)
+        bot.answer = spots.front();
+    return bot.moved ? std::optional<HazardPoint>(bot.answer) : std::nullopt;
+}
+
+// One AI turn of a member (every 0.1 s): the exit (as released, or with the guard), MoveTo's waits and duplicates, and
+// with `keepTick` playerbots patch 0069; whenever the exit does not take the turn, dungeon-clear's follow walks the
+// member to its slot.
+void AiTurn(Held& bot, std::vector<HazardZone> const& zones, std::uint64_t version, std::uint64_t now, float t,
+    HazardPoint goal, bool guardRules, bool keepTick)
+{
+    bool owned = false;
+    auto const to = ExitFor(bot, zones, version, now, goal, guardRules);
+    if (to)
+    {
+        bool const waiting = t < bot.until;
+        bool const duplicate = bot.sent && Dist(*bot.sent, *to) < 0.01f && t < bot.issued + 5.0f;
+        if (!waiting && !duplicate && Dist(bot.at, *to) > 0.01f)
+        {
+            bot.dest = bot.sent = *to;
+            bot.exitWalk = true;
+            bot.issued = t;
+            bot.until = t + std::min(Dist(bot.at, *to) / kRunSpeed, 5.0f);
+            owned = true;
+        }
+        else if (keepTick)
+        {
+            // Walking the exit's own last spot: it keeps the tick. Otherwise the last recorded move is the
+            // exit's own (dungeon-clear and group rez record none here): its wait and duplicate are cleared
+            // and it sets out, for a fresh answer or after another mover took the bot elsewhere.
+            if (bot.dest && bot.exitWalk && bot.sent && Dist(*bot.sent, *to) < 0.5f)
+                owned = true;
+            else if (bot.sent && Dist(bot.at, *to) > 0.01f)
+            {
+                bot.dest = bot.sent = *to;
+                bot.issued = t;
+                bot.until = t + std::min(Dist(bot.at, *to) / kRunSpeed, 5.0f);
+                bot.exitWalk = true;
+                owned = true;
+            }
+        }
+    }
+    if (!owned)
+    {
+        bot.dest = Dist(bot.at, bot.slot) > 1.0f ? std::optional<HazardPoint>(bot.slot) : std::nullopt;
+        bot.exitWalk = false;
+    }
+}
+
+HazardPoint OnLane(int lane, float walked)
+{
+    PoisonLane const& l = kPoisonLanes[lane];
+    float const length = Dist(l.start, l.end);
+    return {l.start.x + (l.end.x - l.start.x) * walked / length, l.start.y + (l.end.y - l.start.y) * walked / length,
+        l.start.z};
+}
+
+// Dungeon-clear rests his group in the hall (2026-12-05 04:59:40, "Smart Rest", then a rez in a lane): the tank
+// parked on `lane` `walked` yards from its pipe, six members in a ring 3.5 yards round it, a rezzer by a body lying
+// further down the lane and the member it raises standing up on that body for 8 s; 30 s, from the walk in. Each
+// 0.05 s a slime goes off
+// when a member's centre comes within 1.5 yards and hits every member within 5; each member's AI runs every 0.1 s,
+// the scan every 0.5 s (a new version each pass while slimes move).
+// `channelRule`: one ring member channels an 8 s spell (Blizzard) each second it is not on an exit walk, held where it
+// stands as it channels (its AI still turns, nothing moves it): 0 none; 1 never interrupted (round 2); 2 cut when a
+// moving npc would outlast the channel (round 1); 3 cut only when the exit would move it now (HazardCast::Channel).
+RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTick, bool rezCast = false,
+    bool castRules = false, int channelRule = 0)
+{
+    HazardPoint const tank = OnLane(lane, walked);
+    HazardPoint const body = OnLane(lane, std::min(walked + 3.0f, 33.0f));
+    HazardPoint const goal{3108.0f, -3141.0f, 293.34f}; // his side: he trails at the hall's west end
+    std::vector<Held> party;
+    // Dungeon-clear walks each member in from the hall's west end to its slot; the raised one stands up on the body.
+    auto add = [&](HazardPoint slot)
+    {
+        Held held;
+        float const i = static_cast<float>(party.size());
+        held.at = {3110.0f + i * 0.7f, -3139.0f - std::fmod(i, 3.0f) * 1.5f, slot.z};
+        held.slot = slot;
+        held.dest = slot;
+        party.push_back(held);
+    };
+    add(tank);
+    for (int i = 0; i < 6; ++i)
+    {
+        float const angle = static_cast<float>(i) * 2.39996323f;
+        add({tank.x + 3.5f * std::cos(angle), tank.y + 3.5f * std::sin(angle), tank.z});
+    }
+    add({body.x + 1.5f, body.y, body.z}); // the rezzer, in rez range of the body
+    add(body);                            // raised where it died, once no slime stands on the body
+    party.back().at = body;
+    party.back().dest.reset();
+    party.back().alive = false;
+    int raised = -1;
+    HazardPoint const raisedSlot{tank.x - 2.0f, tank.y + 2.0f, tank.z};
+    RestRun out;
+    std::vector<std::uint64_t> gone;
+    std::vector<HazardZone> zones;
+    std::uint64_t version = 0;
+    float const dt = 0.05f;
+    for (int tick = 0; tick < 600; ++tick)
+    {
+        float const t = start + static_cast<float>(tick) * dt;
+        auto const now = static_cast<std::uint64_t>(t * 1000.0f);
+        Held& corpse = party.back();
+        Held& rezzer = party[party.size() - 2];
+        std::vector<Poison> const slimes = PoisonsAt(t);
+        bool const bodyClear = std::none_of(slimes.begin(), slimes.end(), [&](Poison const& p)
+            { return std::find(gone.begin(), gone.end(), p.id) == gone.end() && Dist(p.at, body) < 4.0f; });
+        if (rezCast)
+        {
+            // Group rez (GroupRezJob, each second, once the party has settled on its park): a 10 s rez from where the
+            // rezzer stands, motion cleared, once it is in range; with
+            // `castRules` only where no moving npc comes before the cast's end plus the escape it then needs
+            // (HazardMovingComesFor), and each pass a cast that a moving npc would outlast is interrupted.
+            if (rezzer.castEnd >= 0.0f && t >= rezzer.castEnd)
+            {
+                rezzer.castEnd = -1.0f;
+                if (!corpse.alive)
+                    raised = -2; // accepted: up as soon as no slime stands on the body
+            }
+            if (castRules && rezzer.castEnd >= 0.0f && tick % 10 == 0 && HazardInterruptCast(rezzer.at, zones, 1.5f,
+                    HazardCast::Preparing, rezzer.castEnd - t, HazardExitState::Unknown))
+                rezzer.castEnd = -1.0f; // InterruptDoomedCasts
+            if (!corpse.alive && raised == -1 && rezzer.castEnd < 0.0f && tick % 20 == 0 && tick >= 140
+                && Dist(rezzer.at, body) <= 30.0f)
+            {
+                if (!castRules || !HazardMovingComes(rezzer.at, zones, 1.5f, 10.0f + kHazardEscapeAfterCast))
+                {
+                    rezzer.castEnd = t + 10.0f;
+                    rezzer.dest.reset();
+                    rezzer.exitWalk = false;
+                }
+                else // a moving npc comes first: it walks on toward the body, held as group rez holds a walk-in
+                {
+                    rezzer.dest = body;
+                    rezzer.exitWalk = false;
+                    rezzer.heldUntil = t + 1.5f;
+                }
+            }
+            if (!corpse.alive && raised == -2 && bodyClear)
+            {
+                corpse.alive = true;
+                raised = tick;
+                ++out.raised;
+            }
+        }
+        else if (!corpse.alive && tick >= 40 && bodyClear)
+        {
+            corpse.alive = true;
+            raised = tick;
+            ++out.raised;
+        }
+        if (raised >= 0 && tick == raised + 160)
+            corpse.slot = raisedSlot; // up, and back to the ring
+        for (Poison const& p : slimes)
+        {
+            if (std::find(gone.begin(), gone.end(), p.id) != gone.end())
+                continue;
+            if (std::none_of(party.begin(), party.end(),
+                    [&](Held const& m) { return m.alive && Dist(m.at, p.at) <= 1.5f; }))
+                continue;
+            ++out.setOff;
+            gone.push_back(p.id);
+            out.hits += static_cast<int>(std::count_if(party.begin(), party.end(),
+                [&](Held const& m) { return m.alive && Dist(m.at, p.at) <= 5.0f; }));
+        }
+        if (tick % 10 == 0)
+        {
+            zones.clear();
+            for (HazardZone const& zone : PoisonZones(t))
+                if (std::find(gone.begin(), gone.end(), zone.id) == gone.end())
+                    zones.push_back(zone);
+            ++version;
+        }
+        if (channelRule)
+        {
+            Held& mage = party[1];
+            out.channelled += mage.channelEnd >= 0.0f && tick % 2 == 0 ? 1 : 0;
+            if (mage.channelEnd >= 0.0f && t >= mage.channelEnd)
+            {
+                mage.channelEnd = -1.0f;
+                ++out.channels;
+            }
+            if (mage.channelEnd >= 0.0f && tick % 10 == 0 && channelRule > 1)
+            {
+                // InterruptDoomedCasts: round 1 by the time the channel has left, now by the exit's own answer.
+                HazardExitState const exit = !mage.memo || Dist(mage.asked, mage.at) >= 0.5f ? HazardExitState::Unknown
+                    : mage.moved ? HazardExitState::Moves : HazardExitState::None;
+                bool const cut = channelRule == 2
+                    ? HazardInterruptCast(mage.at, zones, 1.5f, HazardCast::Preparing, mage.channelEnd - t, exit)
+                    : HazardInterruptCast(mage.at, zones, 1.5f, HazardCast::Channel, mage.channelEnd - t, exit);
+                if (cut)
+                {
+                    mage.channelEnd = -1.0f;
+                    ++out.cuts;
+                }
+            }
+            if (mage.channelEnd < 0.0f && tick >= 140 && tick % 20 == 0 && !mage.exitWalk)
+            {
+                mage.channelEnd = t + 8.0f;
+                mage.dest.reset();
+                mage.exitWalk = false;
+            }
+        }
+        // ReleaseThreatenedWalkers, each world tick: a held walker a moving npc threatens is let go.
+        for (Held& bot : party)
+            if (t < bot.heldUntil && HazardMovingThreat(bot.at, bot.dest, zones, 1.5f))
+                bot.heldUntil = -1.0f;
+        if (tick % 2 == 0)
+            for (Held& bot : party)
+            {
+                if (!bot.alive || bot.castEnd >= 0.0f || t < bot.heldUntil)
+                    continue;
+                if (bot.channelEnd >= 0.0f) // its AI turns, but 0069 sends no move and nothing else moves it
+                {
+                    ExitFor(bot, zones, version, now, goal, guardRules);
+                    continue;
+                }
+                AiTurn(bot, zones, version, now, t, goal, guardRules, keepTick);
+            }
+        if (tick >= 200)
+            for (Held const& bot : party)
+                if (bot.alive)
+                {
+                    ++out.samples;
+                    out.nearSlot += Dist(bot.at, bot.slot) <= 12.0f ? 1 : 0;
+                }
+        for (Held& bot : party)
+        {
+            if (!bot.dest || !bot.alive || bot.castEnd >= 0.0f || bot.channelEnd >= 0.0f)
+                continue;
+            float const left = Dist(bot.at, *bot.dest);
+            float const move = std::min(left, kRunSpeed * dt);
+            if (left > 0.001f)
+            {
+                bot.at.x += (bot.dest->x - bot.at.x) / left * move;
+                bot.at.y += (bot.dest->y - bot.at.y) / left * move;
+            }
+            if (left - move < 0.001f)
+            {
+                bot.dest.reset();
+                bot.exitWalk = false;
+            }
+        }
+    }
+    return out;
+}
+}
+
+// A cast-time spell holds a bot until it ends (playerbots waits it out), so it is interrupted when a moving npc would
+// outlast it. A channel holds the bot where it stands too (Unit::IsMovementPreventedByCasting), but its AI still
+// turns: it is cut only when the exit would move the bot now, so a long channel is not cut seconds early (round 2
+// never cut it, leaving the channeller frozen in the lane; round 1 cut it at its remaining time plus 1 s). One with
+// the action-allowed attribute moves as it channels: never.
+LEEROY_TEST(Hazard_ACastIsInterruptedOnlyWhenTheBotMustMoveBeforeItEnds)
+{
+    float const reach = 1.5f;
+    HazardPoint const at{0, 0, 0};
+    HazardZone const coming = HazardLeadZone({0, 12, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // ~4 s away
+    HazardZone const close = HazardLeadZone({0, 7, 0, 1.5f, 2}, HazardPoint{0, -40, 0}, 2.5f);   // within 2 s
+    auto const cut = [&](HazardZone const& zone, HazardCast cast, float left, HazardExitState exit)
+    { return HazardInterruptCast(at, {zone}, reach, cast, left, exit); };
+    CHECK(cut(coming, HazardCast::Preparing, 10.0f, HazardExitState::Unknown)); // a 10 s rez would still run
+    CHECK(!cut(coming, HazardCast::Preparing, 0.5f, HazardExitState::Unknown)); // one ending in time is left alone
+    CHECK(!cut(coming, HazardCast::Preparing, 10.0f, HazardExitState::None));  // no way out from here: no loop
+    CHECK(!cut(coming, HazardCast::Channel, 8.0f, HazardExitState::Moves));    // not yet: the channel runs on
+    CHECK(cut(close, HazardCast::Channel, 8.0f, HazardExitState::Moves));      // the exit must move it now
+    CHECK(!cut(close, HazardCast::Channel, 8.0f, HazardExitState::Unknown));   // the exit has not answered yet
+    CHECK(!cut(close, HazardCast::Channel, 8.0f, HazardExitState::None));
+    CHECK(!cut(close, HazardCast::MovableChannel, 8.0f, HazardExitState::Moves)); // it walks as it channels
+    CHECK(!HazardInterruptCast({6, 0, 0}, {close}, reach, HazardCast::Preparing, 10.0f, HazardExitState::Unknown));
+    CHECK(!HazardInterruptCast(at, {}, reach, HazardCast::Channel, 8.0f, HazardExitState::Moves));
+}
+
+namespace
+{
+struct ApproachRun
+{
+    int rezzed = 0;   // runs in which the rez went off
+    int setOff = 0;   // slimes the rezzer set off
+};
+
+// Group rez walking a rezzer in from out of range (GroupRezJob::Approach) while dungeon-clear holds it on a slot at the
+// hall's west end. Each second group rez sends it toward a body lying in a lane and holds its AI 1.5 s; whenever its
+// AI turns, the exit may take the turn, else dungeon-clear's follow takes it back toward its slot. In range, a 10 s rez
+// begins where no moving npc comes first (else it walks on toward the body), and a cast a moving npc would outlast is
+// interrupted; an approach that has not led to a rez in 25 s is given up. 40 s. `holdRule` false: round 1's rule, no
+// hold within 20 yards of a moving npc; true: held, and let go once a moving npc threatens it (ReleaseThreatenedWalkers).
+ApproachRun RezApproach(int lane, float walked, float start, bool holdRule)
+{
+    float const reach = 1.5f;
+    HazardPoint const goal{3108.0f, -3141.0f, 293.34f};
+    HazardPoint const body = OnLane(lane, walked);
+    Held rezzer;
+    rezzer.at = rezzer.slot = goal;
+    ApproachRun out;
+    std::vector<std::uint64_t> gone;
+    std::vector<HazardZone> zones;
+    std::uint64_t version = 0;
+    std::optional<float> approachSince;
+    float const dt = 0.05f;
+    for (int tick = 0; tick < 800 && !out.rezzed; ++tick)
+    {
+        float const t = start + static_cast<float>(tick) * dt;
+        auto const now = static_cast<std::uint64_t>(t * 1000.0f);
+        for (Poison const& p : PoisonsAt(t))
+            if (std::find(gone.begin(), gone.end(), p.id) == gone.end() && Dist(rezzer.at, p.at) <= 1.5f)
+            {
+                ++out.setOff;
+                gone.push_back(p.id);
+            }
+        if (tick % 10 == 0)
+        {
+            zones.clear();
+            for (HazardZone const& zone : PoisonZones(t))
+                if (std::find(gone.begin(), gone.end(), zone.id) == gone.end())
+                    zones.push_back(zone);
+            ++version;
+            if (rezzer.castEnd >= 0.0f && HazardInterruptCast(rezzer.at, zones, reach, HazardCast::Preparing,
+                    rezzer.castEnd - t, HazardExitState::Unknown))
+                rezzer.castEnd = -1.0f;
+        }
+        if (rezzer.castEnd >= 0.0f && t >= rezzer.castEnd)
+        {
+            out.rezzed = 1;
+            break;
+        }
+        if (tick % 20 == 0 && rezzer.castEnd < 0.0f && (!approachSince || t - *approachSince < 25.0f))
+        {
+            if (Dist(rezzer.at, body) <= 30.0f
+                && !HazardMovingComes(rezzer.at, zones, reach, 10.0f + kHazardEscapeAfterCast))
+            {
+                rezzer.castEnd = t + 10.0f;
+                rezzer.dest.reset();
+                rezzer.exitWalk = false;
+            }
+            else // out of range, or in range where a moving npc comes first: it walks on toward the body
+            {
+                if (!approachSince)
+                    approachSince = t;
+                rezzer.dest = body;
+                rezzer.exitWalk = false;
+                bool const hold = holdRule || std::none_of(zones.begin(), zones.end(), [&](HazardZone const& z)
+                    { return z.moving && Dist({z.x, z.y, z.z}, rezzer.at) <= 20.0f; });
+                if (hold)
+                    rezzer.heldUntil = t + 1.5f;
+            }
+        }
+        if (holdRule && t < rezzer.heldUntil && HazardMovingThreat(rezzer.at, rezzer.dest, zones, reach))
+            rezzer.heldUntil = -1.0f;
+        if (tick % 2 == 0 && rezzer.castEnd < 0.0f && t >= rezzer.heldUntil)
+            AiTurn(rezzer, zones, version, now, t, goal, true, true);
+        if (rezzer.castEnd < 0.0f && rezzer.dest)
+        {
+            float const left = Dist(rezzer.at, *rezzer.dest);
+            float const move = std::min(left, kRunSpeed * dt);
+            if (left > 0.001f)
+            {
+                rezzer.at.x += (rezzer.dest->x - rezzer.at.x) / left * move;
+                rezzer.at.y += (rezzer.dest->y - rezzer.at.y) / left * move;
+            }
+            if (left - move < 0.001f)
+            {
+                rezzer.dest.reset();
+                rezzer.exitWalk = false;
+            }
+        }
+    }
+    return out;
+}
+}
+
+// A rezzer walked in from out of range toward a body in a lane, dungeon-clear holding it on its slot at the hall's
+// west end. Round 1 left its AI free within 20 yards of a moving npc, so follow took the walk back on its next turn and
+// the approach ran out; holding it, and letting it go only once a slime threatens it, brings it in, with nothing set
+// off.
+LEEROY_TEST(Hazard_AGroupRezWalkInNearALaneStillComesIntoRange)
+{
+    ApproachRun free, held;
+    int runs = 0;
+    for (int lane = 1; lane < 3; ++lane)
+        for (float walked : {27.0f, 30.0f})
+            for (int phase = 0; phase < 20; ++phase)
+            {
+                float const start = 20.0f + static_cast<float>(phase) * 0.25f;
+                ++runs;
+                ApproachRun const a = RezApproach(lane, walked, start, false);
+                ApproachRun const b = RezApproach(lane, walked, start, true);
+                free.rezzed += a.rezzed;
+                free.setOff += a.setOff;
+                held.rezzed += b.rezzed;
+                held.setOff += b.setOff;
+            }
+    std::printf("rez walk-in over %d runs: rezzed / set off: round 1 rule %d/%d, held, let go on a threat %d/%d\n",
+        runs, free.rezzed, free.setOff, held.rezzed, held.setOff);
+    CHECK(held.rezzed > free.rezzed);
+    CHECK(held.rezzed * 10 >= runs * 9);
+    CHECK_EQ(held.setOff, 0);
+}
+
+// The 2026-12-05 failure, replayed: dungeon-clear parks his group where the lanes end and holds it there. As
+// released the exit loses each walk to dungeon-clear's follow 0.1 s in and the members stay where every slime
+// reaches them; each blast catches several. The guard alone still loses its walks to dungeon-clear. With 0069 as
+// finished (its own wait cleared once a mover that records none took the bot away) the released exit alone also
+// clears this open-floor rest; the guard is still what keeps a cast out of a slime's way, steps sideways rather than
+// down a lane against the hall's walls, and lets group rez's walk-in through (the rez variants and the walk-in).
+LEEROY_TEST(Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff)
+{
+    RestRun released, guardOnly, tickOnly, fixed;
+    // The rez cast in the lane (group rez casting at 04:59:56-05:00:02): the rezzer frozen for 10 s where it stands.
+    RestRun castReleased, castUnruled, castFixed;
+    // An 8 s channel (Blizzard) on a ring member's slot, with every other fix on.
+    RestRun channelNever, channelEarly, channelNow;
+    int runs = 0;
+    for (int lane = 0; lane < 3; ++lane)
+        for (float walked : {27.0f, 30.0f})
+            for (int phase = 0; phase < 20; ++phase)
+            {
+                float const start = 20.0f + static_cast<float>(phase) * 0.25f; // every phase of the 5 s waves
+                ++runs;
+                auto add = [](RestRun& total, RestRun const& run)
+                {
+                    total.raised += run.raised;
+                    total.setOff += run.setOff;
+                    total.hits += run.hits;
+                    total.samples += run.samples;
+                    total.nearSlot += run.nearSlot;
+                    total.channels += run.channels;
+                    total.cuts += run.cuts;
+                    total.channelled += run.channelled;
+                };
+                add(released, DcRest(lane, walked, start, false, false));
+                add(guardOnly, DcRest(lane, walked, start, true, false));
+                add(tickOnly, DcRest(lane, walked, start, false, true));
+                add(fixed, DcRest(lane, walked, start, true, true));
+                add(castReleased, DcRest(lane, walked, start, false, false, true, false));
+                add(castUnruled, DcRest(lane, walked, start, true, true, true, false));
+                add(castFixed, DcRest(lane, walked, start, true, true, true, true));
+                add(channelNever, DcRest(lane, walked, start, true, true, true, true, 1));
+                add(channelEarly, DcRest(lane, walked, start, true, true, true, true, 2));
+                add(channelNow, DcRest(lane, walked, start, true, true, true, true, 3));
+            }
+    std::printf("dc rest over %d runs: set off / caught: released %d/%d, guard only %d/%d, 0069 only %d/%d, both %d/%d "
+                "(near park %d/%d); rez cast: released %d/%d, no cast rules %d/%d, all %d/%d (raised %d)\n",
+        runs, released.setOff, released.hits, guardOnly.setOff, guardOnly.hits, tickOnly.setOff, tickOnly.hits,
+        fixed.setOff, fixed.hits, fixed.nearSlot, fixed.samples, castReleased.setOff, castReleased.hits,
+        castUnruled.setOff, castUnruled.hits, castFixed.setOff, castFixed.hits, castFixed.raised);
+    CHECK(released.setOff > runs);           // the live shape: slime after slime
+    CHECK(released.hits > released.setOff);   // and each blast hits several
+    CHECK(guardOnly.setOff > runs);
+    CHECK_EQ(fixed.setOff, 0);
+    CHECK_EQ(fixed.hits, 0);
+    CHECK(fixed.nearSlot * 100 >= fixed.samples * 95); // the party stays round its park
+    CHECK(castReleased.setOff > runs);
+    CHECK(castUnruled.setOff > 0);           // a rezzer frozen in a lane for its cast
+    CHECK_EQ(castFixed.setOff, 0);
+    CHECK_EQ(castFixed.hits, 0);
+    CHECK(castFixed.raised * 10 >= runs * 8); // and the body still stands up within the 30 s (104 of 120)
+    std::printf("channel over %d runs: set off / caught / channels run out / cut / seconds channelled: never cut "
+                "%d/%d/%d/%d/%d, cut at its remaining time %d/%d/%d/%d/%d, cut when it must move %d/%d/%d/%d/%d\n",
+        runs, channelNever.setOff, channelNever.hits, channelNever.channels, channelNever.cuts,
+        channelNever.channelled / 10, channelEarly.setOff, channelEarly.hits, channelEarly.channels, channelEarly.cuts,
+        channelEarly.channelled / 10, channelNow.setOff, channelNow.hits, channelNow.channels, channelNow.cuts,
+        channelNow.channelled / 10);
+    CHECK(channelNever.setOff > 0);           // round 2: the channeller frozen in the lane
+    CHECK_EQ(channelNow.setOff, 0);
+    CHECK_EQ(channelNow.hits, 0);
+    CHECK(channelNow.channelled > channelEarly.channelled); // and more of each channel's cost spent channelling
 }

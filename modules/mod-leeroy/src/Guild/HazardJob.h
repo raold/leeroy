@@ -27,5 +27,11 @@ void DojoHazardOwner(std::uint32_t guid);
 // anchor on the reference's map, measured as it measures them, in every phase (each zone keeps its phase mask:
 // HazardZonesFor gives one body its share). The mechanic responder keeps its spots clear of them.
 std::vector<HazardZone> ScanHazardZones(Player* reference, std::vector<HazardPoint> const& anchors);
+// World thread, from the last pass, for a member it found aware (false otherwise): a moving npc comes onto the bot's
+// spot within `seconds` (HazardMovingComes); or the exit's guard would move it (HazardMovingThreat, its walk's end as
+// the heading). A playerbot cannot move while it casts, nor while a module holds its AI: GroupRezJob neither begins a
+// rez where a moving npc comes first nor keeps a walker's AI held once it is threatened, and leaves the exit to move it.
+bool HazardMovingComesFor(Player* bot, float seconds);
+bool HazardThreatenedFor(Player* bot);
 }
 #endif

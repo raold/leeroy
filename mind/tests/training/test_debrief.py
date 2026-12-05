@@ -110,6 +110,18 @@ def test_all_rez_reasons_and_hazards_stay_unassigned_and_counts_are_lower_bounds
     assert "unassigned" in r["evidence"]["hazards"]
 
 
+def test_hazard_minutes_carry_escapes_and_interrupts(sample):
+    _, root = sample
+    lines = [native(START+40, "hazards_minute aware=9 zones=6 spot_members=0 detour_members=0 exit_members=0 "
+                              "escape_members=8 interrupt_members=1"),
+             native(START+100, "hazards_minute aware=9 zones=2 spot_members=1 detour_members=2 exit_members=3")]
+    (root/"native"/"Server.log").write_text("".join(lines), encoding="utf-8")
+    [h] = [h for h in report(sample)["hazards"] if h["event"] == "hazards_minute"]
+    assert h["records"] == 2
+    assert h["maxima"] == dict(aware=9, zones=6, spot_members=1, detour_members=2, exit_members=3,
+                               escape_members=8, interrupt_members=1)
+
+
 def test_rotations_mind_native_bound_stop_short_full_wipe_and_terminal(sample):
     fake, root = sample
     fake.conn.execute("DELETE FROM meta WHERE key='guild:offline:owned'")
