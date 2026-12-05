@@ -61,10 +61,13 @@ naming nobody in the roster (`busy`, `training_*`, his come_to_me stay without a
 Logs: `offline_raid_refused error= retry= excluded=<guids> held=<guids>`, `offline_raid_setup_excluded
 excluded= held=`. Each start is still one of the day's `MAX_ATTEMPTS` (8).
 
-Before planning, the planner asks native for a fresh cast snapshot (`get_cast`: every online member's live
-map and zone) and plans a tick later, once it has landed in the store, so `in_dungeon` sees members still
-inside an instance; with no snapshot in `CAST_WAIT_S` (10 s) or a failed request it plans from the stored
-one. The snapshot has no dead, combat, battleground or flight state: those come from native's refusal list.
+The guild service searches for a new offline run once a minute, and wakes once more as soon as the day's
+`next_try` passes (`OfflineRaids.retry_at`), so a `RETRY_S` replan goes about 60 s after the refusal instead of
+the next minute tick after it (11-29: a 60 s `driver_pending` retry went 120 s later). Before planning, the
+same tick asks native for a fresh cast snapshot (`get_cast`: every online member's live map and zone) and
+waits for it to land in the store (polling every `CAST_POLL_S`, at most `CAST_WAIT_S`, 10 s), so
+`in_dungeon` sees members still inside an instance; with no snapshot in time or a failed request it plans
+from the stored one. The snapshot has no dead, combat, battleground or flight state: those come from native's refusal list.
 On 2026-11-29 six members inside his ICC copy cost 92 minutes, one refusal a quarter hour; on 2026-11-30
 three `setup:grouping:too_few` (dead, in combat, in flight, the reserves in PvP) named nobody and the same
 roster went again a quarter hour later, 60 minutes in all.

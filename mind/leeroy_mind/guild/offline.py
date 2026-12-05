@@ -43,8 +43,10 @@ DAY_CODES = frozenset({"not_cast", "busy:realm_owner", "busy:realm_group", "busy
 # Setup skips that name nobody unavailable: a reserve the raid did not need.
 NOT_UNAVAILABLE = frozenset({"reserve_unused"})
 CODE = re.compile(r"[a-z_]{1,40}(?::[a-z_]{1,40}){0,2}")
-# get_cast's fresh snapshot (every online member's live map and zone) normally lands within a tick.
+# get_cast's fresh snapshot (every online member's live map and zone) lands in the store through the
+# app's event queue, normally within a poll or two; past CAST_WAIT_S the stored one plans.
 CAST_WAIT_S = 10
+CAST_POLL_S = 0.2
 NO_FRESH_RAID = "setup:starting:no_fresh_encounters"
 # Setup proved, before anyone fought, that this raid has nothing the runner can kill today: its copy
 # has no fresh boss, or dungeon-clear finds no boss on the map. The raid is passed over for the day.
@@ -284,7 +286,6 @@ class OfflineRaids:
         self._online = ports.human_online()
         self._lease = False
         self._gpu_waiting = False  # logged the owner's GPU pause holding the day's raid back
-        self._cast_asked = None  # when _fresh_cast asked native for a live cast snapshot
         self._unsupported_logged = set()
         # The last hello's features: which raids beyond the baseline the runner can run (RUNNABLE_WITH).
         # Empty before the first hello, so a restarted mind plans only the baseline until native greets it.
@@ -446,31 +447,36 @@ class OfflineRaids:
         """Plan from the world as it is now. The stored cast is the snapshot of the last hello or
         roster change, so its `map` is stale (2026-11-29: in_dungeon saw none of the six members still
         inside his ICC copy). get_cast answers with every online member's live map and zone; it lands
-        in the store through the event queue, so the plan waits a tick for it. Without the port, or
-        with no fresh snapshot within CAST_WAIT_S, it plans from the stored one as before."""
+        in the store through the app's event queue, so this waits for it in the same tick, polling
+        without blocking the loop. Without the port, a failed request or no fresh snapshot within
+        CAST_WAIT_S, it plans from the stored one as before."""
         refresh = getattr(self.ports, "refresh_cast", None)
         if refresh is None:
-            return True
-        now = self.ports.clock.now()
-        asked = self._cast_asked
-        if asked is not None and 0 <= now - asked < CAST_WAIT_S:
-            try:
-                fresh = self.ports.cast_updated() >= asked
-            except Exception:
-                fresh = True
-            if not fresh:
-                return False
-        if asked is not None:
-            self._cast_asked = None
-            return True
-        self._cast_asked = now
+            return
+        asked = self.ports.clock.now()
         try:
             await refresh()
         except Exception as e:
             log.info("offline_raid_cast_refresh_failed error=%s", type(e).__name__)
-            self._cast_asked = None
-            return True
-        return False
+            return
+        while True:
+            try:
+                if self.ports.cast_updated() >= asked:
+                    return
+            except Exception:
+                return
+            if self.ports.clock.now() - asked >= CAST_WAIT_S:
+                log.info("offline_raid_cast_refresh_late wait_s=%d", CAST_WAIT_S)
+                return
+            await self.ports.clock.sleep(CAST_POLL_S)
+
+    def retry_at(self):
+        """When the day's next start may go (its receipt's next_try), for the guild service's 60 s
+        search gate to wake on time; None while a run is owned, the day is held or nothing waits."""
+        if self.active:
+            return None
+        day = self._day_state()
+        return None if day["blocked"] else day.get("next_try") or None
 
     def _plans_without(self, key, saved):
         try:
@@ -1302,8 +1308,10 @@ class OfflineRaids:
                         elif self.session is not None and not self._owned["cancelled"]:
                             await self.session.tick()
                     return
-                if self._due() and await self._fresh_cast():
-                    await self._start()
+                if self._due():
+                    await self._fresh_cast()
+                    if self._due():
+                        await self._start()
             except asyncio.CancelledError:
                 self._cancel()
                 await self._release()
