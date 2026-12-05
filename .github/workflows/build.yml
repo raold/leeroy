@@ -35,11 +35,16 @@ jobs:
       CCACHE_MAXSIZE: 3G
       CXXFLAGS: "-Wall -Wextra -Winit-self -Woverloaded-virtual -Werror -Wno-error=deprecated-declarations -Wno-error=array-bounds"
     steps:
+      # The core and mod-playerbots are pinned to the live install's own bases, so a PR's native build checks the
+      # code that will ship, and an upstream move cannot fail every PR. Drift against upstream tips is the nightly
+      # `patches` workflow's job. Bump both after `ac-update.sh` moves the live checkouts:
+      #   core:        git -C azerothcore-wotlk rev-parse HEAD (no local commits on it)
+      #   playerbots:  git -C azerothcore-wotlk/modules/mod-playerbots merge-base HEAD origin/master
       - name: Checkout the mod-playerbots fork of AzerothCore
         uses: actions/checkout@v7
         with:
           repository: mod-playerbots/azerothcore-wotlk
-          ref: Playerbot
+          ref: 32fd3472aa74961c91cb9bc942ee3e0a44b36779
           path: core
 
       - uses: actions/checkout@v7
@@ -47,8 +52,11 @@ jobs:
           path: leeroy
 
       - name: Clone mod-playerbots and apply the local patches
+        env:
+          PLAYERBOTS_SHA: ecc4a537a3b43056e412fae63fb4a4271849b472
         run: |
-          git clone --filter=blob:none --branch master https://github.com/mod-playerbots/mod-playerbots.git core/modules/mod-playerbots
+          git clone --filter=blob:none https://github.com/mod-playerbots/mod-playerbots.git core/modules/mod-playerbots
+          git -C core/modules/mod-playerbots checkout -q "$PLAYERBOTS_SHA"
           git -C core/modules/mod-playerbots -c user.name=leeroy-ci -c user.email=ci@invalid \
             am --3way "$GITHUB_WORKSPACE"/leeroy/patches/mod-playerbots/*.patch
 
