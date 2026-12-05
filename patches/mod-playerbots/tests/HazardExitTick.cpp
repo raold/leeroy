@@ -7,21 +7,31 @@
 using uint32 = std::uint32_t;
 
 void check(bool pass) { if (!pass) throw std::runtime_error("hazard exit tick regression"); }
-enum MovementGeneratorType { IDLE_MOTION_TYPE, FOLLOW_MOTION_TYPE, POINT_MOTION_TYPE, ESCORT_MOTION_TYPE };
 enum class MovementPriority { MOVEMENT_IDLE, MOVEMENT_NORMAL, MOVEMENT_COMBAT, MOVEMENT_FORCED };
+// MotionMaster::GetDestination: the final point of the spline the bot walks, while it walks one.
 struct MotionMaster
 {
-    MovementGeneratorType type = IDLE_MOTION_TYPE;
-    MovementGeneratorType GetCurrentMovementGeneratorType() const { return type; }
+    bool walking = false;
+    float x = 0, y = 0;
+    bool GetDestination(float& ox, float& oy, float& oz)
+    {
+        ox = x;
+        oy = y;
+        oz = 0;
+        return walking;
+    }
 };
 struct Player
 {
     uint32 map = 533;
-    bool moving = false;
     MotionMaster motion;
     uint32 GetMapId() const { return map; }
-    bool isMoving() const { return moving; }
+    bool isMoving() const { return motion.walking; }
     MotionMaster* GetMotionMaster() { return &motion; }
+    void Walk(float x, float y)
+    {
+        motion = {true, x, y};
+    }
 };
 struct WorldPosition
 {
@@ -33,6 +43,7 @@ struct WorldPosition
 struct LastMovement
 {
     WorldPosition lastMoveShort;
+    float lastdelayTime = 0; // above nought: the last MoveTo's own wait still runs
     void setShort(WorldPosition point) { lastMoveShort = point; }
 };
 class PlayerbotHazardFilter
@@ -51,8 +62,8 @@ public:
     static PlayerbotHazardFilter* Get() { return Slot(); }
 };
 #define AI_VALUE(type, name) this->lastMovement
-// MovementAction::MoveTo and IsWaitingForLastMove as far as the exit meets them: a new spot is refused while the
-// last combat walk's own wait runs, and the same spot as the last one is refused as a duplicate.
+// MovementAction::MoveTo as the exit meets it: refused while the last move's own wait runs (IsWaitingForLastMove,
+// combat priority) and for the same spot as the last move (IsDuplicateMove).
 class AvoidAoeAction
 {
 public:
@@ -63,22 +74,18 @@ public:
         ++moves;
         bool const duplicate = lastMovement.lastMoveShort.GetMapId() == mapId
             && lastMovement.lastMoveShort.GetExactDist2d(x, y) < 0.01f;
-        if (waiting || duplicate)
+        if (lastMovement.lastdelayTime > 0 || duplicate)
             return false;
         lastMovement.lastMoveShort = {mapId, x, y};
-        bot->moving = true;
-        bot->motion.type = POINT_MOTION_TYPE;
-        waiting = true;
+        lastMovement.lastdelayTime = 1000;
+        bot->Walk(x, y);
         return true;
-    }
-    bool IsWaitingForLastMove(MovementPriority priority)
-    {
-        check(priority == MovementPriority::MOVEMENT_COMBAT);
-        return waiting;
     }
     Player* bot = nullptr;
     LastMovement lastMovement;
-    bool waiting = false; // the last walk's own wait still runs
+    bool exitSet = false;
+    float exitX = 0.0f;
+    float exitY = 0.0f;
     int moves = 0;
 };
 #include "AvoidFilteredHazard.inc"
@@ -99,25 +106,32 @@ int main()
     // mover (dungeon-clear's follow-tank installs MoveFollow or a glide directly) replaces it.
     for (int tick = 0; tick < 10; ++tick)
         check(action.AvoidFilteredHazard());
-    // A fresh pass plans another spot while the first walk's wait runs: that walk still owns the tick.
+    // A fresh pass answers another spot during the exit's own walk: set out for it at once.
     filter.x += 3.0f;
     check(action.AvoidFilteredHazard());
-    // Its wait over, the new spot sets out.
-    action.waiting = false;
-    int const moves = action.moves;
-    check(action.AvoidFilteredHazard() && action.moves == moves + 1);
-    check(action.lastMovement.lastMoveShort.GetExactDist2d(filter.x, filter.y) < 0.01f);
-    // Another mover took the bot elsewhere: the tick goes on to the other actions, as before...
-    action.waiting = true;
-    bot.motion.type = FOLLOW_MOTION_TYPE;
+    check(bot.motion.walking && std::fabs(bot.motion.x - filter.x) < 0.01f);
+    check(action.AvoidFilteredHazard()); // and that walk owns the tick in turn
+    // Another mover's walk at combat priority (a rezzer walking to a body, a raid strategy's forced move): MoveTo
+    // refuses the exit while that walk's wait runs, and the tick goes on to the other actions, as before.
+    bot.Walk(3100.0f, -3140.0f);
+    action.lastMovement.lastMoveShort = {533, 3100.0f, -3140.0f};
+    action.lastMovement.lastdelayTime = 1000;
     filter.x += 3.0f;
     check(!action.AvoidFilteredHazard());
-    bot.moving = false;
-    bot.motion.type = IDLE_MOTION_TYPE;
-    check(!action.AvoidFilteredHazard());
-    // ...but the spot of an exit walked before is no duplicate once its wait is over: it sets out again.
+    // ...also when the exit answers the spot it walked to before.
     filter.x -= 3.0f;
-    action.waiting = false;
-    check(action.AvoidFilteredHazard() && bot.moving && bot.motion.type == POINT_MOTION_TYPE);
+    check(!action.AvoidFilteredHazard());
+    // Another mover's generator with no walk recorded (a follow): no tick taken.
+    action.lastMovement.lastdelayTime = 0;
+    filter.x += 3.0f;
+    action.lastMovement.lastMoveShort = {533, filter.x, filter.y}; // and the exit's spot a duplicate
+    bot.Walk(3100.0f, -3140.0f);
+    // The spot of an exit walked earlier is no duplicate once another mover has taken the bot elsewhere: set out.
+    check(action.AvoidFilteredHazard() && bot.motion.walking && std::fabs(bot.motion.x - filter.x) < 0.01f);
+    // Standing, not walking: a refused exit takes no tick.
+    bot.motion.walking = false;
+    action.lastMovement.lastdelayTime = 1000;
+    filter.x += 3.0f;
+    check(!action.AvoidFilteredHazard());
     std::cout << "hazard exit tick production-method regressions passed\n";
 }
