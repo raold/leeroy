@@ -3,6 +3,7 @@
 import asyncio
 from collections import deque
 import logging
+import sqlite3
 from dataclasses import asdict
 
 from leeroy_mind.protocol import event_type
@@ -65,17 +66,26 @@ def playbooks_on(ports) -> bool:
 
 
 async def rescore_stored(ports, book, *, playbooks=None):
-    """Checks invalidate scores; always restore the matching score in this pass."""
+    """Checks invalidate scores; always restore the matching score in this pass.
+
+    Each pull is its own unit, and score_pull takes the write lock before it reads. A pull whose
+    lock another connection keeps past busy_timeout is left as it was (logged
+    training_rescore_deferred) and rechecked on the next pass, so one busy pull never takes the
+    training ground down."""
     playbooks = playbooks_on(ports) if playbooks is None else playbooks
     count = 0
     for row in store.pull_rows(ports.conn, scoreable=True):
         if row["checks_version"] >= checks_version(playbooks) and (row["score"] is not None
                                                                    or row["score_basis"] == TRIVIAL_BASIS):
             continue
-        record, roles = _restore(ports.conn, row)
-        result = run_checks(record, roles, book, playbooks=playbooks)
-        if await score_pull(ports, record, None, result) is not None:
-            count += 1
+        try:
+            record, roles = _restore(ports.conn, row)
+            result = run_checks(record, roles, book, playbooks=playbooks)
+            if await score_pull(ports, record, None, result) is not None:
+                count += 1
+        except sqlite3.OperationalError as error:
+            ports.conn.rollback()
+            log.warning("training_rescore_deferred pull=%s error=%s", row["id"], type(error).__name__)
         await asyncio.sleep(0)
     return count
 

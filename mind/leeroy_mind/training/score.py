@@ -242,13 +242,36 @@ def bootstrap_diff(before, after, *, seed: str, n=2000, level=0.9) -> tuple[floa
             _quantile(draws, tail), _quantile(draws, 1 - tail))
 
 
+def _write_first(conn):
+    """End this connection's read snapshot and take the write lock before reading, as
+    storage.Store.write_first does: a unit that reads and then writes on an older WAL snapshot
+    fails at once with "database is locked" when another connection (the signals capture thread)
+    commits in between, and busy_timeout cannot help. A writer elsewhere now waits its turn, and
+    this one waits for it at most busy_timeout."""
+    conn.commit()
+    conn.execute("UPDATE meta SET value = value WHERE key = ''")
+
+
 async def score_pull(ports, rec, ctx, result: CheckResult) -> float | None:
     """Persist checks then score a committed eligible pull, respecting ledger vetoes.
 
     Deaths and duration remain observable when damage/spell attribution is unknown.
-    CheckResult supplies only failures supported by its own evidence checks.
+    CheckResult supplies only failures supported by its own evidence checks. Each of its two
+    write units (checks, then score) takes the write lock before it reads (_write_first); a lock
+    it cannot get raises sqlite3.OperationalError with nothing written.
     """
     conn = ports.conn
+    _write_first(conn)
+    try:
+        return _score_locked(conn, rec, result)
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.commit()  # an early return still holds the write lock: give it back
+
+
+def _score_locked(conn, rec, result):
     saved = conn.execute("SELECT * FROM tg_pull WHERE id=?", (rec.header.id,)).fetchone()
     if saved is None:
         raise ValueError("cannot score an uncommitted pull")
@@ -262,6 +285,7 @@ async def score_pull(ports, rec, ctx, result: CheckResult) -> float | None:
     store.set_checks(conn, row["id"], result.failures, result.causes,
                      deaths=row["deaths"], failed=result.failed_mechanics, version=version,
                      complete=getattr(result, "complete", False), coverage=getattr(result, "coverage", ()))
+    _write_first(conn)  # set_checks committed, so the score unit takes the lock again first
     # Read back the committed check version: stale callbacks cannot overwrite a
     # newer result. Exclude this pull and later observations from its reference.
     row = dict(conn.execute("SELECT * FROM tg_pull WHERE id=?", (row["id"],)).fetchone())

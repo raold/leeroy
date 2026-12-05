@@ -59,3 +59,50 @@ def test_pulls_checked_before_untanked_seconds_were_exempt_are_rechecked_once(fa
     row = store.pull_rows(fake.conn)[0]
     assert row["checks_version"] == PLAYBOOK_CHECKS_VERSION > 2 and row["score"] is not None
     assert asyncio.run(rescore_stored(fake, Book())) == 0
+
+
+def _other(fake):
+    """A second real connection to the same WAL file, as the signals capture thread has."""
+    import sqlite3
+    path = fake.conn.execute("PRAGMA database_list").fetchone()[2]
+    return sqlite3.connect(path, autocommit=True, timeout=5.0)
+
+
+def test_a_commit_elsewhere_between_the_recheck_reads_and_writes_cannot_fail_it(fake, monkeypatch):
+    # 2026-12-02 realm incident: a unit that reads on an older WAL snapshot and then writes fails at
+    # once with "database is locked" when another connection commits in between. The recheck of
+    # every stored pull at mind start reads (the pull, its parts) before it writes its checks.
+    from leeroy_mind.training import service
+    _gluth(fake)
+    other = _other(fake)
+    real = service.run_checks
+
+    def checks_then_another_commit(*args, **kwargs):
+        other.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('tg:probe', 'x')")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(service, "run_checks", checks_then_another_commit)
+    try:
+        assert asyncio.run(rescore_stored(fake, Book())) == 1
+    finally:
+        other.close()
+    assert store.pull_rows(fake.conn)[0]["checks_version"] == CHECKS_VERSION
+
+
+def test_a_pull_whose_lock_stays_taken_is_deferred_not_fatal(fake, caplog):
+    # Another connection holds the write lock past busy_timeout: that pull is left as it was and
+    # logged, the pass returns, and the next pass rechecks it.
+    _gluth(fake)
+    fake.conn.execute("PRAGMA busy_timeout=50")
+    other = _other(fake)
+    other.execute("BEGIN IMMEDIATE")
+    try:
+        with caplog.at_level("WARNING", logger="leeroy_mind.training.service"):
+            assert asyncio.run(rescore_stored(fake, Book())) == 0
+    finally:
+        other.rollback()
+        other.close()
+    [line] = [r.getMessage() for r in caplog.records if "training_rescore_deferred" in r.getMessage()]
+    assert line == "training_rescore_deferred pull=1000-77-2 error=OperationalError"
+    assert store.pull_rows(fake.conn)[0]["checks_version"] == 0
+    assert asyncio.run(rescore_stored(fake, Book())) == 1
+    assert store.pull_rows(fake.conn)[0]["checks_version"] == CHECKS_VERSION

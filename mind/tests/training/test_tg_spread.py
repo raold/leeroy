@@ -504,3 +504,22 @@ def test_weekly_uses_installed_always_open_transaction_connection(fake, weekly):
     fake.conn.rollback()  # The operation already committed its rows and receipt together.
     assert _receipt(fake, week)["state"] == "desired"
     assert fake.conn.execute("SELECT COUNT(*) FROM tg_setup").fetchone()[0] == 10
+
+
+def test_trivial_pulls_count_toward_no_farm_and_no_healer_score(fake, weekly):
+    # A deathless kill under 10 s carries no signal (score.trivial_reason): it makes no context
+    # farm, and its healing never becomes an HPS (a 0.014 s kill divides healing by 0.014 s).
+    _, _, week = weekly
+    now = fake.clock.now()
+    assert len(score_evidence(fake.conn, week, now=now, tz=timezone.utc)) == 8
+    with fake.conn:
+        fake.conn.execute("UPDATE tg_pull SET start_ms=end_ms-2000 WHERE id IN "
+                          "('old','history-0','history-1','history-2')")
+        fake.conn.execute("UPDATE tg_pull SET start_ms=end_ms-14 WHERE id='week-3'")
+    ids = {r["id"] for r in spread._guild_pulls(fake.conn, now)}
+    assert ids == {"week-0", "week-1", "week-2"}
+    # With the short kills gone, week-0..2 have no farm history before them: nothing is scored.
+    assert score_evidence(fake.conn, week, now=now, tz=timezone.utc) == {}
+    with fake.conn:  # a short wipe, or a short kill with a death, is never trivial
+        fake.conn.execute("UPDATE tg_pull SET outcome='wiped' WHERE id='history-0'")
+    assert "history-0" in {r["id"] for r in spread._guild_pulls(fake.conn, now)}

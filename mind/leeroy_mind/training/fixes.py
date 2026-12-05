@@ -11,8 +11,10 @@ ids name them (``leeroy_mind.raidplay``). Each item says why it is not handled:
   or ``partial`` without a responder rule), yet it kills or hits;
 - ``rule_fires``: the native responder has a rule for it, yet hits continue;
 - ``unhandled``: a mechanic names it and says nothing handles it;
-- ``threat_tank``: melee killing blows, tank swaps, non-tanks holding the boss,
-  melee in front, tanks dying out of healer range;
+- ``threat_tank``: the boss's melee killing blows, tank swaps, non-tanks holding
+  the boss, melee in front, tanks dying out of healer range (an add's melee
+  kill goes to its mechanic, any other creature's to its own ``unnamed`` item,
+  by ``tg_death.source``, the killer's creature entry);
 - ``throughput``: enrage timers, raid-wide damage spikes, healers out of mana.
 
 Items rank by recurring deaths, ``deaths x pulls`` (the pulls it showed in): a
@@ -83,14 +85,18 @@ def classify(mechanic) -> str:
 
 
 class _Boss:
-    """One boss's playbook lookups: spell id to mechanic, names to mechanics, checks to mechanics."""
+    """One boss's playbook lookups: spell id to mechanic, names to mechanics, checks to mechanics,
+    the boss's own creatures and its adds' creatures to their mechanic."""
 
     def __init__(self, boss, spells: SpellNames):
         self.boss = boss
-        self.by_id, self.by_name, self.by_check = defaultdict(list), {}, {}
+        self.by_id, self.by_name, self.by_check, self.by_add = defaultdict(list), {}, {}, {}
+        self.creatures = frozenset(boss.creatures) if boss else frozenset()
         for m in boss.mechanics if boss else ():
             for spell in sorted(m.all_ids()):
                 self.by_id[spell].append(m)
+            for entry in m.adds:
+                self.by_add.setdefault(entry, m)
             for name in {m.name, *(spells.name(i) for i in m.all_ids())}:
                 if name:
                     self.by_name.setdefault(name.casefold(), m)
@@ -99,6 +105,8 @@ class _Boss:
             if first is not None:
                 for key in (*c.names, *(("spread",) if c.kind == "spread" else ())):
                     self.by_check.setdefault((c.kind, key), first)
+                for entry in c.entries:  # an adds check names its creatures
+                    self.by_add.setdefault(entry, first)
 
     def mechanic(self, spell, difficulty):
         """The mechanic whose spell ids name this spell, or None. When several do (Grobbulus's
@@ -126,7 +134,7 @@ def _pulls(conn, kinds, since_ms, owner):
     marks = ",".join("?" * len(kinds))
     rows, trivial, read = [], {}, 0
     for row in conn.execute(
-            "SELECT id, context, map, boss_id, difficulty, instance_id, outcome, start_ms, end_ms, kind, complete "
+            "SELECT id, context, map, boss_id, boss_entry, difficulty, instance_id, outcome, start_ms, end_ms, kind, complete "
             f"FROM tg_pull WHERE kind IN ({marks}) AND start_ms>=? ORDER BY start_ms DESC, id DESC",
             (*kinds, since_ms or 0)):
         if (not row["complete"] or row["outcome"] not in ("killed", "wiped") or row["difficulty"] not in DIFFICULTIES
@@ -171,6 +179,16 @@ def fixes_report(conn, *, since_ms: int | None = None, kinds=KINDS, spells: Spel
     def threat(boss_key):
         return get(("threat_tank",) + boss_key, "threat_tank", boss_key, "Threat and tanking")
 
+    def melee(row, boss_key, book, creature):
+        """A melee killing blow by its killer: the boss (threat and tanking), an add of a mechanic
+        (that mechanic), or any other creature (its own item)."""
+        if creature and (creature in book.creatures or creature == row["boss_entry"]):
+            return threat(boss_key)
+        if creature in book.by_add:
+            return mechanic_item(boss_key, book.by_add[creature])
+        title = f"Melee by creature {creature}" if creature else "Melee or untagged, no creature"
+        return get(("melee",) + boss_key + (creature,), "unnamed", boss_key, title)
+
     def unnamed(boss_key, book, spell):
         name = spells.name(spell)
         label = name or f"spell {spell}"
@@ -212,7 +230,7 @@ def fixes_report(conn, *, since_ms: int | None = None, kinds=KINDS, spells: Spel
                 continue
             spell = d["spell"] if _int(d["spell"]) else 0
             if spell in MELEE_SPELLS:
-                item = threat(boss_key)
+                item = melee(row, boss_key, book, d["source"] if _int(d["source"]) else 0)
             elif (mechanic := book.mechanic(spell, level)) is not None:
                 item = mechanic_item(boss_key, mechanic)
             else:

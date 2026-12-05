@@ -148,3 +148,31 @@ def test_cli_fixes_is_read_only(fake, tmp_path, capsys, monkeypatch):
     assert result["items"][0]["title"] == "Aura of Darkness" and result["responder"] == "not_read"
     assert "logs" not in result
     assert hashlib.sha256(path.read_bytes()).digest() == before and not (tmp_path / "mind.lock").exists()
+
+
+def test_melee_deaths_go_to_their_killer(fake):
+    # tg_death.source is the killer's creature entry: the boss's melee is threat and tanking, a
+    # mechanic's add's melee is that mechanic, any other creature's is its own item.
+    spells = _seed(fake)
+    with fake.conn:
+        for guid, source in ((104, 36855), (105, 37890), (106, 36829), (107, 36829), (108, 0)):
+            fake.conn.execute("INSERT INTO tg_death(pull,guid,at_ms,spell,source,x,y,hits) "
+                              "VALUES ('dw1',?,2000,6603,?,0,0,'[]')", (guid, source))
+    items = _by_title(fixes_report(fake.conn, spells=spells, top=50))
+    boss = items["Lady Deathwhisper", "Threat and tanking"]
+    assert (boss["deaths"], boss["members_dead"]) == (1, 1)
+    adds = items["Lady Deathwhisper", "Cult Fanatics and Adherents"]
+    assert (adds["mechanic"], adds["cls"], adds["deaths"]) == ("icc.deathwhisper.cult_adds", "stock_claims", 1)
+    other = items["Lady Deathwhisper", "Melee by creature 36829"]
+    assert (other["cls"], other["deaths"], other["members_dead"], other["mechanic"]) == ("unnamed", 2, 2, None)
+    assert items["Lady Deathwhisper", "Melee or untagged, no creature"]["deaths"] == 1
+    # Festergut's tank was killed by Festergut himself (36626): threat and tanking, as before.
+    assert items["Festergut", "Threat and tanking"]["tank_deaths"] == 1
+
+
+def test_an_adds_check_names_its_creatures_too():
+    from leeroy_mind.training.fixes import _Boss
+    book = _Boss(raidplay.load().boss(631, 1), SpellNames())
+    assert book.by_add[37890].id == "icc.deathwhisper.cult_adds"
+    assert book.by_add[38222].id == "icc.deathwhisper.cult_adds"  # only the adds check lists it
+    assert 36855 in book.creatures and 36829 not in book.by_add

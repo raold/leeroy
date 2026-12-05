@@ -231,7 +231,7 @@ def _deathless(rec):
     return rec
 
 
-def test_a_trivial_pull_keeps_its_checks_but_gets_no_score_and_no_farm(fake):
+def test_a_trivial_pull_keeps_its_checks_but_gets_no_score_and_no_farm(fake, monkeypatch):
     # Three of his carried kills with no death: no score, basis "trivial", so they cannot make the boss farm.
     from leeroy_mind.training.score import TRIVIAL_BASIS
     from leeroy_mind.training.service import rescore_stored
@@ -246,7 +246,14 @@ def test_a_trivial_pull_keeps_its_checks_but_gets_no_score_and_no_farm(fake):
     rows = store.pull_rows(fake.conn)
     assert {(r["score"], r["score_basis"]) for r in rows} == {(None, TRIVIAL_BASIS)}
     assert all(r["checks_version"] >= 1 for r in rows)
-    assert asyncio.run(score_pull(fake, rec, ctx, result)) is None  # settled: not rescored again
+    # Settled: a trivial pull at the current version is neither checked nor scored again, by
+    # score_pull or by the pass at mind start (both would have to reach these to do so).
+    from leeroy_mind.training import service
+
+    def never(*args, **kwargs):
+        raise AssertionError("a settled trivial pull was checked again")
+    monkeypatch.setattr(store, "set_checks", never)
+    assert asyncio.run(score_pull(fake, rec, ctx, result)) is None
     fake.cfg = dataclasses.replace(fake.cfg, playbooks=False)
 
     class Book:
@@ -254,7 +261,9 @@ def test_a_trivial_pull_keeps_its_checks_but_gets_no_score_and_no_farm(fake):
             return frozenset()
     with fake.conn:
         fake.conn.execute("UPDATE tg_pull SET checks_version=99")
+    monkeypatch.setattr(service, "run_checks", never)
     assert asyncio.run(rescore_stored(fake, Book())) == 0
+    monkeypatch.undo()
     # Every farm reader takes scored rows only (_scored_rows: experiments, report; listener and
     # coach test score is not None), so three trivial kills are no farm.
     from leeroy_mind.training.score import _scored_rows

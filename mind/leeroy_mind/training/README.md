@@ -131,7 +131,12 @@ The `behind` share is of the remaining seconds. Pulls store checks version 3, or
 once, by `rescore_stored` in the training ground's load step at the next mind
 start (after the spell book loads, with him offline and no raid running) or by
 `training rescore` with the mind stopped. A recheck zeroes the pull's old
-`tg_failure` counts and writes the new ones. Tracks older than 30 days are
+`tg_failure` counts and writes the new ones. Each pull is its own unit and takes
+the write lock before it reads (`score._write_first`, as `Store.write_first`): a
+read-then-write unit on an older WAL snapshot fails at once with `database is
+locked` when another connection commits in between. A pull whose lock another
+connection keeps past `busy_timeout` is left as it was, logged
+`training_rescore_deferred pull=`, and rechecked on the next pass. Tracks older than 30 days are
 pruned at 04:30, so a pull rechecked after that has no positions: its `behind`,
 `aggro` and `spread` failures become `*:tracks` coverage gaps, not passes.
 
@@ -163,8 +168,9 @@ ruling 2026-12-05): a wipe he carried, such as an H25 Lich King wipe with 30
 deaths, keeps its score. A trivial pull carries no signal about the cast:
 its checks are stored as usual, but it gets no score (`score` NULL,
 `score_basis = "trivial"`), so it stays out of every score, the weekly report's
-contexts, the coach and every farm status (listener, experiments, report, and
-new benchmark baselines). Stored pulls get it when they are next scored, which
+contexts, the coach and every farm status (listener, experiments, report, new
+benchmark baselines, and spread, whose farm history and healer HPS skip it in
+`spread._guild_pulls`). Stored pulls get it when they are next scored, which
 the checks version bump forces once for all of them. `hurt` and `fixes` still
 read trivial pulls and label them.
 
@@ -179,10 +185,14 @@ prints the top 10 (`training/fixes.py`). Each item names its class: `unnamed`
 (no mechanic of the boss names the spell), `stock_claims` (the playbook says
 stock playerbots handles it, yet it kills), `rule_fires` (the responder answers
 it, yet hits continue; with its activations), `unhandled` (named, nothing
-handles it), `threat_tank` (melee killing blows, tank swaps, `behind`, `aggro`,
-`tank_range`) or `throughput` (enrage, raid-wide spikes, `healer_oom`); its
+handles it), `threat_tank` (the boss's own melee killing blows, tank swaps,
+`behind`, `aggro`, `tank_range`) or `throughput` (enrage, raid-wide spikes, `healer_oom`); its
 deaths, hits, failures, pull count, wipes, trivial pulls and contexts. Items rank
-by deaths times the pulls they showed in. A spell id the playbook lacks but
+by deaths times the pulls they showed in. A melee killing blow goes by its
+killer (`tg_death.source`, a creature entry): the boss's creatures to
+`threat_tank`, a mechanic's adds (its `adds`, or an adds check's `entries`) to
+that mechanic, any other creature to its own `unnamed` item ("Melee by creature
+N"). A spell id the playbook lacks but
 whose name a mechanic shares is its own `unnamed` item with `like` set, never
 merged; `data_gaps` lists those and the stock mechanics with deaths. When one
 spell id belongs to several mechanics of a boss, the one it lands as at that
