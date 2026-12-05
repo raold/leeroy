@@ -39,9 +39,10 @@ bool IsOwnerCharacter(bool player, std::uint64_t counter, std::uint32_t humanGui
     return player && humanGuid && counter == humanGuid;
 }
 
-InstantBoltsPlan InstantBoltsNext(bool on, OwnerAuraState const& state, bool mage, bool has)
+InstantBoltsPlan InstantBoltsNext(bool on, OwnerAuraState const& state, bool connected, bool mage, bool has)
 {
     InstantBoltsPlan plan;
+    plan.settled = state.online || !connected;
     if (!state.online)
     {
         plan.reason = OwnerAuraBlock(state);
@@ -62,5 +63,19 @@ InstantBoltsPlan InstantBoltsNext(bool on, OwnerAuraState const& state, bool mag
     if (plan.reason.empty())
         plan.step = InstantBoltsStep::Apply;
     return plan;
+}
+
+InstantBoltsStray InstantBoltsStrayStep(bool connected, bool inWorld, bool his, bool has)
+{
+    if (!connected || his)
+        return InstantBoltsStray::Drop;
+    if (!inWorld)
+        return InstantBoltsStray::Wait;
+    return has ? InstantBoltsStray::Remove : InstantBoltsStray::Drop;
+}
+
+OwnerAuraSpell ReserveInstantBoltsCarrier(std::uint32_t spell, OwnerAuraSpell found)
+{
+    return spell == kInstantBoltsCarrier ? OwnerAuraSpell::Reserved : found;
 }
 }

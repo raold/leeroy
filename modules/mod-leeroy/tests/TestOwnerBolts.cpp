@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <set>
 #include <string_view>
+#include <utility>
 #include <vector>
 // The worldserver includes windows.h before this header; its macros must not break it.
 #define near
@@ -108,6 +109,12 @@ bool Same(InstantBoltsPlan const& plan, InstantBoltsStep step, std::string_view 
 {
     return plan.step == step && plan.reason == reason;
 }
+
+// What the owner-aura check makes of each id, the instant-bolts carrier reserved.
+OwnerAuraSpell Lookup(std::uint32_t spell)
+{
+    return ReserveInstantBoltsCarrier(spell, spell == 1 ? OwnerAuraSpell::Unknown : OwnerAuraSpell::Ok);
+}
 }
 
 LEEROY_TEST(OwnerBolts_KnowsEveryRankOfTheThreeBolts)
@@ -192,38 +199,85 @@ LEEROY_TEST(OwnerBolts_OnlyHisCharacterIsHis)
 
 LEEROY_TEST(OwnerBolts_PutsTheCarrierOnHimWhenNothingBlocks)
 {
-    CHECK(Same(InstantBoltsNext(true, Free(), true, false), InstantBoltsStep::Apply, ""));
-    CHECK(Same(InstantBoltsNext(true, Free(), true, true), InstantBoltsStep::None, ""));
+    CHECK(Same(InstantBoltsNext(true, Free(), true, true, false), InstantBoltsStep::Apply, ""));
+    CHECK(Same(InstantBoltsNext(true, Free(), true, true, true), InstantBoltsStep::None, ""));
 
     OwnerAuraState state = Free();
     state.alive = false;
-    CHECK(Same(InstantBoltsNext(true, state, true, false), InstantBoltsStep::None, "dead"));
+    CHECK(Same(InstantBoltsNext(true, state, true, true, false), InstantBoltsStep::None, "dead"));
     state = Free();
     state.taxi = true;
-    CHECK(Same(InstantBoltsNext(true, state, true, false), InstantBoltsStep::None, "taxi"));
+    CHECK(Same(InstantBoltsNext(true, state, true, true, false), InstantBoltsStep::None, "taxi"));
     state = Free();
     state.battleground = true;
-    CHECK(Same(InstantBoltsNext(true, state, true, false), InstantBoltsStep::None, "battleground"));
+    CHECK(Same(InstantBoltsNext(true, state, true, true, false), InstantBoltsStep::None, "battleground"));
     state = Free();
     state.bot = true;
-    CHECK(Same(InstantBoltsNext(true, state, true, false), InstantBoltsStep::None, "bot"));
-    CHECK(Same(InstantBoltsNext(true, OwnerAuraState{}, true, false), InstantBoltsStep::None, "offline"));
+    CHECK(Same(InstantBoltsNext(true, state, true, true, false), InstantBoltsStep::None, "bot"));
+    CHECK(Same(InstantBoltsNext(true, OwnerAuraState{}, false, true, false), InstantBoltsStep::None, "offline"));
     // Not a mage: his client would read the mage bits as other spells of his own class.
-    CHECK(Same(InstantBoltsNext(true, Free(), false, false), InstantBoltsStep::None, ""));
+    CHECK(Same(InstantBoltsNext(true, Free(), true, false, false), InstantBoltsStep::None, ""));
 }
 
 LEEROY_TEST(OwnerBolts_TakesTheCarrierOffWhenOffOrNotAMage)
 {
-    CHECK(Same(InstantBoltsNext(false, Free(), true, true), InstantBoltsStep::Remove, "off"));
-    CHECK(Same(InstantBoltsNext(true, Free(), false, true), InstantBoltsStep::Remove, "not_mage"));
-    CHECK(Same(InstantBoltsNext(false, Free(), false, true), InstantBoltsStep::Remove, "off"));
+    CHECK(Same(InstantBoltsNext(false, Free(), true, true, true), InstantBoltsStep::Remove, "off"));
+    CHECK(Same(InstantBoltsNext(true, Free(), true, false, true), InstantBoltsStep::Remove, "not_mage"));
+    CHECK(Same(InstantBoltsNext(false, Free(), true, false, true), InstantBoltsStep::Remove, "off"));
     // Taking it off never waits for him.
     OwnerAuraState state = Free();
     state.alive = false;
     state.ghost = true;
     state.battleground = true;
-    CHECK(Same(InstantBoltsNext(false, state, true, true), InstantBoltsStep::Remove, "off"));
+    CHECK(Same(InstantBoltsNext(false, state, true, true, true), InstantBoltsStep::Remove, "off"));
     // Off and without it: nothing to do.
-    CHECK(Same(InstantBoltsNext(false, Free(), true, false), InstantBoltsStep::None, ""));
-    CHECK(Same(InstantBoltsNext(false, OwnerAuraState{}, true, true), InstantBoltsStep::None, "offline"));
+    CHECK(Same(InstantBoltsNext(false, Free(), true, true, false), InstantBoltsStep::None, ""));
+    CHECK(Same(InstantBoltsNext(false, OwnerAuraState{}, false, true, true), InstantBoltsStep::None, "offline"));
+}
+
+LEEROY_TEST(OwnerBolts_ASwitchOffSweepWaitsOutALoadingScreen)
+{
+    // Off with the carrier while he is on a loading screen (connected, out of the world): nothing to do yet, and the
+    // sweep is not done, since the carrier survives the map change.
+    InstantBoltsPlan plan = InstantBoltsNext(false, OwnerAuraState{}, true, true, true);
+    CHECK(Same(plan, InstantBoltsStep::None, "offline"));
+    CHECK(!plan.settled);
+    // Back in the world, the next pass takes it off and settles the sweep.
+    plan = InstantBoltsNext(false, Free(), true, true, true);
+    CHECK(Same(plan, InstantBoltsStep::Remove, "off"));
+    CHECK(plan.settled);
+    // Blocked in the world still settles: taking it off never waits.
+    OwnerAuraState state = Free();
+    state.teleporting = true;
+    plan = InstantBoltsNext(false, state, true, true, true);
+    CHECK(plan.step == InstantBoltsStep::Remove && plan.settled);
+    // Logged out: the passive aura went with the character.
+    plan = InstantBoltsNext(false, OwnerAuraState{}, false, true, false);
+    CHECK(plan.step == InstantBoltsStep::None && plan.settled);
+    // In the world without it: settled too.
+    CHECK(InstantBoltsNext(false, Free(), true, true, false).settled);
+    CHECK(InstantBoltsNext(true, Free(), true, true, false).settled);
+}
+
+LEEROY_TEST(OwnerBolts_AStrayKeepsItsPlaceThroughALoadingScreen)
+{
+    CHECK(InstantBoltsStrayStep(true, true, false, true) == InstantBoltsStray::Remove);
+    CHECK(InstantBoltsStrayStep(true, false, false, false) == InstantBoltsStray::Wait);
+    CHECK(InstantBoltsStrayStep(false, false, false, false) == InstantBoltsStray::Drop);   // logged out
+    CHECK(InstantBoltsStrayStep(true, true, true, true) == InstantBoltsStray::Drop);      // him
+    CHECK(InstantBoltsStrayStep(true, false, true, false) == InstantBoltsStray::Drop);
+    CHECK(InstantBoltsStrayStep(true, true, false, false) == InstantBoltsStray::Drop);    // already gone
+}
+
+LEEROY_TEST(OwnerBolts_TheOwnerAuraListsNeverKeepTheCarrier)
+{
+    OwnerAuraChecked const checked = CheckOwnerAuras({6560, kInstantBoltsCarrier, 1}, Lookup);
+    CHECK(checked.spells == std::vector<std::uint32_t>{6560});
+    CHECK_EQ(checked.invalid.size(), std::size_t{2});
+    CHECK(checked.invalid[0] == std::make_pair(kInstantBoltsCarrier, OwnerAuraSpell::Reserved));
+    CHECK(std::string_view(OwnerAuraSpellName(checked.invalid[0].second)) == "reserved");
+    CHECK(checked.invalid[1] == std::make_pair(std::uint32_t{1}, OwnerAuraSpell::Unknown));
+    // Whatever the spell store says of it.
+    CHECK(ReserveInstantBoltsCarrier(kInstantBoltsCarrier, OwnerAuraSpell::Ok) == OwnerAuraSpell::Reserved);
+    CHECK(ReserveInstantBoltsCarrier(6560, OwnerAuraSpell::NotAnAura) == OwnerAuraSpell::NotAnAura);
 }

@@ -343,7 +343,9 @@ he dies like any aura. `Leeroy.OwnerAuras` (a comma list of spell ids, default e
 - **Checks.** The ids are read at each config load and checked against the spell store on the
   next tick (at startup the config loads before the spells): an unknown id or one with no
   unit aura effect is skipped with one `owner_aura_invalid spell= reason=unknown_spell|not_an_aura`
-  line, an entry that is not a positive number with `owner_aura_invalid entry= reason=not_a_spell_id`;
+  line, 45365 (the carrier of `Leeroy.Owner.InstantBolts`, which keeps it itself) with
+  `reason=reserved`, an entry that is not a positive number with
+  `owner_aura_invalid entry= reason=not_a_spell_id`;
   the ids in force are logged `owner_auras spells=6560`.
 - **Logs.** `owner_aura_reapplied spell= why=`, and `owner_aura_refused spell= why=` when
   `AddAura` gave nothing (immunity, a spell that cannot apply to him), each at most once a minute
@@ -382,8 +384,9 @@ holds both lists in one `Keeper` each; pure policy `Lib/LeeroyOwnerAuras`).
   (`OnPetAddToWorld`: a resummon after a death, or the pet coming back after a teleport or a
   zone change). Passes stay at least 500 ms apart; a dead pet waits until it is alive or summoned
   again.
-- **Checks.** As for his own list: `owner_pet_aura_invalid spell= reason=unknown_spell|not_an_aura`
-  once per load, `owner_pet_aura_invalid entry= reason=not_a_spell_id` for an entry that is not a
+- **Checks.** As for his own list:
+  `owner_pet_aura_invalid spell= reason=unknown_spell|not_an_aura|reserved` once per load,
+  `owner_pet_aura_invalid entry= reason=not_a_spell_id` for an entry that is not a
   positive number (so a comment written after the value shows up here: config values take no inline
   comments), and `owner_pet_auras spells=6560,51040,31750` for the ids in force (`owner_pet_auras
   off` when emptied).
@@ -484,7 +487,10 @@ Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner
   goes on again within about 2 s of each login; `.unaura` is undone the same way. Not a mage, it
   comes off (his client would read the mage bits as his own class's spells).
 - **Only him.** An `OnAuraApply` hook (map threads) queues any other player that gets the carrier (a
-  GM's `.aura` or `.learn`) and the next world tick takes it off (`reason=not_his`). A creature
+  GM's `.aura` or `.learn`) and the next world tick takes it off (`reason=not_his`); one on a loading
+  screen stays queued until it is back in the world, or logs out (the passive goes with it). Listed
+  in `Leeroy.OwnerAuras` or `Leeroy.OwnerPetAuras`, 45365 is skipped (`reason=reserved`), so the two
+  keepers never fight over it. A creature
   takes no spell modifier (`Player::AddSpellMod` only), so it never casts faster for it.
 - **GCD and procs.** The GCD stays (1.5 s, hasted, at least 1 s), so a bolt every GCD, each with its
   full damage: the spell power coefficient is the spell's own (`BonusMultiplier`,
@@ -504,7 +510,9 @@ Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner
   2 (`GetSpellInfo(133)` for rank 1 the same), their tooltips say Instant, and each casts while he
   runs.
 - **Reload and rollback.** `Leeroy.Owner.InstantBolts = 0` and `.reload config`: the next pass takes
-  the carrier off him and the bolts have their cast times again. `Leeroy.Enable = 0` stops the pass;
+  the carrier off him and the bolts have their cast times again. On a loading screen he is out of the
+  world but still carries it (a passive aura survives a map change), so the passes go on every 2 s
+  until one finds him in the world, or he logs out. `Leeroy.Enable = 0` stops the pass;
   a carrier already on stays until he logs out.
 
 **Native rebuild required.**

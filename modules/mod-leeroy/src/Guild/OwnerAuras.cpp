@@ -41,7 +41,7 @@ std::uint64_t NowMs()
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-OwnerAuraSpell Lookup(std::uint32_t spell)
+OwnerAuraSpell LookupSpell(std::uint32_t spell)
 {
     SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
     if (!info)
@@ -50,6 +50,12 @@ OwnerAuraSpell Lookup(std::uint32_t spell)
         if (info->Effects[i].IsUnitOwnedAuraEffect() && info->Effects[i].ApplyAuraName != SPELL_AURA_NONE)
             return OwnerAuraSpell::Ok;
     return OwnerAuraSpell::NotAnAura;
+}
+
+// The instant-bolts carrier listed is skipped with owner_aura_invalid reason=reserved, once per config load.
+OwnerAuraSpell Lookup(std::uint32_t spell)
+{
+    return ReserveInstantBoltsCarrier(spell, LookupSpell(spell));
 }
 
 // One configured list: his own auras (Leeroy.OwnerAuras) or his pets' (Leeroy.OwnerPetAuras). The world
@@ -363,19 +369,25 @@ bool IsHisCharacter(Unit const* unit)
     return IsOwnerCharacter(unit->IsPlayer(), unit->GetGUID().GetCounter(), HumanGuid());
 }
 
+void QueueBoltStray(ObjectGuid guid)
+{
+    {
+        std::lock_guard<std::mutex> guard(boltsStrayLock);
+        if (std::find(boltsStrays.begin(), boltsStrays.end(), guid) == boltsStrays.end())
+            boltsStrays.push_back(guid);
+    }
+    boltsStrayQueued.store(true);
+}
+
 // Map threads: only he carries it. Any other player that gets it (a GM's .aura or .learn) loses it on the next world
-// tick, never inside the application, while the core is still working on that player's aura lists. A creature takes
-// no spell modifier at all (Player::AddSpellMod), so one never casts faster for it.
+// tick it is in the world (it stays queued through a loading screen), never inside the application, while the core
+// is still working on that player's aura lists. A creature takes no spell modifier at all (Player::AddSpellMod), so
+// one never casts faster for it.
 void BoltsAuraApplied(Unit* unit, Aura* aura)
 {
     if (!aura || aura->GetId() != kInstantBoltsCarrier || !unit || !unit->IsPlayer() || IsHisCharacter(unit))
         return;
-    {
-        std::lock_guard<std::mutex> guard(boltsStrayLock);
-        if (std::find(boltsStrays.begin(), boltsStrays.end(), unit->GetGUID()) == boltsStrays.end())
-            boltsStrays.push_back(unit->GetGUID());
-    }
-    boltsStrayQueued.store(true);
+    QueueBoltStray(unit->GetGUID());
 }
 
 void SweepBoltStrays(std::uint64_t now)
@@ -387,13 +399,24 @@ void SweepBoltStrays(std::uint64_t now)
     }
     for (ObjectGuid const& guid : strays)
     {
-        Player* player = ObjectAccessor::FindPlayer(guid);
-        if (!player || IsHisCharacter(player) || !player->HasAura(kInstantBoltsCarrier))
-            continue;
-        player->RemoveAurasDueToSpell(kInstantBoltsCarrier);
-        if (boltsGate.Allow(BoltsRemovedNotHis, false, now))
-            LOG_INFO("module.leeroy", "owner_instant_bolts_removed spell={} reason=not_his guid={}",
-                kInstantBoltsCarrier, guid.GetCounter());
+        // A loading screen takes a player out of the world but keeps the character; a logout deletes it.
+        Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+        bool const inWorld = player && player->IsInWorld() && !player->IsDuringRemoveFromWorld();
+        switch (InstantBoltsStrayStep(player != nullptr, inWorld, player && IsHisCharacter(player),
+            inWorld && player->HasAura(kInstantBoltsCarrier)))
+        {
+            case InstantBoltsStray::Drop:
+                break;
+            case InstantBoltsStray::Wait:
+                QueueBoltStray(guid);
+                break;
+            case InstantBoltsStray::Remove:
+                player->RemoveAurasDueToSpell(kInstantBoltsCarrier);
+                if (boltsGate.Allow(BoltsRemovedNotHis, false, now))
+                    LOG_INFO("module.leeroy", "owner_instant_bolts_removed spell={} reason=not_his guid={}",
+                        kInstantBoltsCarrier, guid.GetCounter());
+                break;
+        }
     }
 }
 
@@ -403,10 +426,14 @@ void TickInstantBolts(std::uint32_t diffMs)
         SweepBoltStrays(NowMs());
     if ((!boltsOn && !boltsSweep) || !GuildEnabled() || !boltsPass.Due(diffMs, boltsWoken.exchange(false)))
         return;
-    boltsSweep = false;
     Player* player = FindOnline(HumanGuid());
-    InstantBoltsPlan const plan = InstantBoltsNext(boltsOn && boltsCarrier.ready, StateOf(player),
+    // On a loading screen he is out of the world yet still carries it: a switch-off sweep waits for the next pass.
+    bool const connected = player
+        || ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(HumanGuid()));
+    InstantBoltsPlan const plan = InstantBoltsNext(boltsOn && boltsCarrier.ready, StateOf(player), connected,
         player && player->getClass() == CLASS_MAGE, player && player->HasAura(kInstantBoltsCarrier));
+    if (plan.settled)
+        boltsSweep = false;
     if (plan.step == InstantBoltsStep::None)
         return;
 

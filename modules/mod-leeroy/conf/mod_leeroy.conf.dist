@@ -119,9 +119,10 @@ Leeroy.WaterElemental.OwnerHasteScale = 2.0
 # the spells load, is a -100% casting-time modifier on those three spells' mage family bits, which the core also sends
 # to his client. Logs owner_instant_bolts_carrier spell= bolts= once at startup (owner_instant_bolts_invalid spell=
 # reason= when the carrier cannot be used), owner_instant_bolts_applied spell= and owner_instant_bolts_refused spell=
-# at most once a minute. Reloadable with .reload config; turned off, the aura comes off him on the next pass
-# (owner_instant_bolts_removed spell= reason=off guid=). Any other player that gets it loses it on the next world
-# tick (reason=not_his).
+# at most once a minute. Reloadable with .reload config; turned off, the aura comes off him on the next pass that
+# finds him in the world (owner_instant_bolts_removed spell= reason=off guid=). Any other player that gets it loses
+# it on the next world tick it is in the world (reason=not_his). 45365 in Leeroy.OwnerAuras or Leeroy.OwnerPetAuras
+# is skipped (owner_aura_invalid reason=reserved).
 Leeroy.Owner.InstantBolts = 1
 
 # Ground hazards in the owner's group. Cast bots of his group with him as master get playerbots'

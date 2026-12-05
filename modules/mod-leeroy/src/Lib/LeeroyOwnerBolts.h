@@ -75,10 +75,25 @@ struct InstantBoltsPlan
 {
     InstantBoltsStep step = InstantBoltsStep::None;
     std::string_view reason;   // Remove: "off" or "not_mage"; None: what blocks him, if anything
+    // The pass saw him in the world, or logged out (a passive aura goes with the character), so a switch-off sweep is
+    // done. Connected but not in the world (a loading screen) is neither: the carrier survives the map change, so the
+    // sweep must wait for the next pass.
+    bool settled = false;
 };
 
-// One pass over his character. On, a mage, nothing blocking him (OwnerAuraBlock) and without the carrier: Apply.
-// With the carrier while off or not a mage: Remove, whatever blocks him (offline excepted). Else None.
-InstantBoltsPlan InstantBoltsNext(bool on, OwnerAuraState const& state, bool mage, bool has);
+// One pass over his character (`connected`: his character exists, in the world or not). On, a mage, nothing blocking
+// him (OwnerAuraBlock) and without the carrier: Apply. With the carrier while off or not a mage: Remove, whatever
+// blocks him (out of the world excepted). Else None.
+InstantBoltsPlan InstantBoltsNext(bool on, OwnerAuraState const& state, bool connected, bool mage, bool has);
+
+enum class InstantBoltsStray { Drop, Wait, Remove };
+
+// A player queued for getting the carrier who is not him. Logged out (the passive went with the character), him, or
+// without it: Drop. Connected but not in the world: Wait, still queued. Else Remove.
+InstantBoltsStray InstantBoltsStrayStep(bool connected, bool inWorld, bool his, bool has);
+
+// Leeroy.OwnerAuras and Leeroy.OwnerPetAuras never keep the carrier: with Leeroy.Owner.InstantBolts off, that keeper
+// would put back what this one takes off.
+OwnerAuraSpell ReserveInstantBoltsCarrier(std::uint32_t spell, OwnerAuraSpell found);
 }
 #endif
