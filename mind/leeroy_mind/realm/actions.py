@@ -78,6 +78,7 @@ class ActionQueue:
         self._cleanup_wanted = set(); self._probe_ids = set(); self._probe_at = 0.0
         self._native_start = None  # adopted connection identity and its native started_ms
         self._restart_retry_at = None
+        self.receipt_held = lambda command_id: False  # the Realm's: whether a receipt of it waits for the lock
         self._wake = asyncio.Event(); self._running = False
         self._context()
 
@@ -443,9 +444,11 @@ class ActionQueue:
         try:
             ack = await self.send(cmd)
             # Adapters may return the same ACK after their settlement callback;
-            # duplicate evidence is idempotent. A missing barrier never sends.
+            # duplicate evidence is idempotent. A missing barrier never sends. Only a transport the
+            # callback left in flight needs it, and not while the Realm keeps that ACK for the lock.
             record = self.store.get(cmd.id)
-            if record.transport_state != "not_entered" and ack is not None: self.on_ack(cmd, ack)
+            if record.transport_state == "inflight" and ack is not None and not self.receipt_held(cmd.id):
+                self.on_ack(cmd, ack)
             elif record.state == "prepared": self._after(self.store.predispatch_failed(cmd.id, reason="barrier_missing", now=self.clock.now()))
         except asyncio.CancelledError:
             # The actual shielded transport may still be active. Only callbacks

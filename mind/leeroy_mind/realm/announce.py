@@ -328,6 +328,9 @@ class Announcer:
     def abandon_unsent(self, cmd, *, now) -> bool:
         """Close a row whose send never reached the barrier (cancelled, disabled, failed)."""
         self._own_unit()
+        row = self._row(cmd)
+        if row is None or row["state"] != "prepared":
+            return False  # nothing to close: no lock to take
         with self._store.transaction():
             self._store.write_first()
             row = self._row(cmd)

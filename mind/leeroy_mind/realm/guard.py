@@ -560,6 +560,9 @@ class KickGuard:
         """Close an admission whose send never reached the barrier (cancelled, disabled, failed)."""
         self._own_unit()
         now = self._now_ms()
+        row = self._admission(cmd)
+        if row is None or row["admission_state"] != "prepared":
+            return False  # nothing to close (it is called after every send): no lock to take
         with self._store.transaction():
             self._store.write_first()
             row = self._admission(cmd)

@@ -29,7 +29,7 @@ from leeroy_mind.realm.steps import Steps
 from realm.fakes import RealmApp
 from realm.test_realm_actions import Harness
 from test_realm_announce import THU, Herald
-from test_realm_direct import PROCESS, _dispatched, _job, _post
+from test_realm_direct import LIVE, PROCESS, _dispatched, _job, _post
 from test_realm_guard import CONTEXT as GUARD_CONTEXT, Rig, mind_line, raid_lead
 from test_realm_live_proof import roster  # noqa: F401 (fixture)
 from test_realm_steps import FakeLedger, FakeRealm, approved, rows, tick_after
@@ -111,6 +111,15 @@ def test_terminal_waits_its_turn_for_another_writers_lock(ledger, other):
     transition, took = waits_for(other, lambda: ledger.observe_realm_job(done(), now=110))
     assert transition.matched and took >= 0.25  # it waited (busy_timeout) instead of failing at once
     assert state(ledger) == ("completed", True, "")
+
+
+def test_direct_barrier_waits_its_turn_for_another_writers_lock(roster, other):
+    direct = DirectLedger(roster, process_id=PROCESS, clock=roster.clock)
+    cmd = _post()
+    assert direct.prepare(cmd, owner="calendar", ref="raid:tue", context=LIVE, expects_job=True) == cmd.id
+    direct.state("calendar", "raid:tue")
+    _, took = waits_for(other, lambda: direct.before_send(cmd, context=LIVE))
+    assert took >= 0.25 and direct.state("calendar", "raid:tue")[0] == "dispatched"
 
 
 def test_direct_job_waits_its_turn_for_another_writers_lock(roster, other):
@@ -225,13 +234,14 @@ def test_realm_keeps_refused_receipts_of_every_ledger_and_applies_them_in_order(
     other.execute("BEGIN IMMEDIATE")
     assert realm.on_job(done()) is True  # waited busy_timeout, then kept
     assert realm.receipts.holding and state(realm.action_store) == ("dispatched", None, "")
-    assert realm.on_job(p.RealmJob(1, post.id, "calendar_post", "done", "", 201, 4242)) is True  # behind it
+    # Kept too: its probe (at most PROBE_S) found the lock still busy, so it waits untried.
+    assert realm.on_job(p.RealmJob(1, post.id, "calendar_post", "done", "", 201, 4242)) is True
     foreign = Job(0, "guild-job", "bot_do", "done", "", "", (5,), (), 0, 0, 0, 0, 0, 0)
     assert realm.on_bot_job(foreign) is False  # Guild's or Training's job: not the Realm's to keep
     assert held(realm.action_store) == set(CAST)
     run(clock.advance(0.5, step=0.5))
     realm.receipts.replay()  # before its retry time: no try
-    assert realm.receipts._held[0].tries == 1
+    assert realm.receipts._held[0].tries == 2  # its own try, then the second receipt's probe
     run(clock.advance(0.5, step=0.5))
     started = time.monotonic()
     realm.receipts.replay()  # still locked: one short try
@@ -249,7 +259,7 @@ def test_realm_keeps_refused_receipts_of_every_ledger_and_applies_them_in_order(
     assert {tuple(r) for r in roster.conn.execute("SELECT command_id,stage FROM realm_receipt")} >= {
         ("rearm", "job"), (post.id, "job")}  # the diagnostic rows came with them
     assert caplog.text.count("realm_receipt_held id=rearm kind=realm_job code=busy") == 1
-    assert "realm_receipt_applied id=rearm kind=realm_job tries=3" in caplog.text
+    assert "realm_receipt_applied id=rearm kind=realm_job tries=4" in caplog.text
     assert f"realm_receipt_applied id={post.id} kind=realm_job" in caplog.text
     receipts = [m for m in caplog.messages if m.startswith("realm_receipt_")]
     assert all("skipped" not in m and str(CAST[0]) not in m for m in receipts)  # ids and codes only
@@ -359,6 +369,163 @@ def test_replay_keeps_arrival_times_and_spends_a_bounded_turn():
     hold.replay()
     assert applied == [(f"r{n}", 10.0 + n) for n in range(5)]  # each at its own arrival time
     assert not hold.holding
+
+
+def kept_unrelated(realm, roster, other):
+    """One unrelated journal receipt kept for the lock, then the lock free again, its retry not due."""
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    rearm(realm.action_store)
+    other.execute("BEGIN IMMEDIATE")
+    assert realm.on_job(done()) is True
+    other.execute("COMMIT")
+    assert realm.receipts.holding
+
+
+def asked(roster):
+    raid_lead(roster)
+    rig = Rig(roster)
+    assert rig.kick()
+    intent = rig.ask()
+    return rig, intent
+
+
+def test_a_question_recorded_while_an_unrelated_receipt_waits_is_delivered(realm, roster, other):
+    kept_unrelated(realm, roster, other)
+    rig, intent = asked(roster)
+    assert rig.guard.before_transport(intent, context=GUARD_CONTEXT)
+    line = mind_line(rig.store, speaker=intent.lead_guid, text=intent.text)
+    ack = Ack(int(rig.clock.t * 1000), "m1", True, "")
+    # What Realm._ask's recorded hook does, then its done callback right after the say returns.
+    assert realm.receipts.receive(intent.ask_id, "guard_recorded",
+                                  lambda at: realm.guard.on_recorded(intent, line, ack)) is True
+    assert realm.guard.settle_question(intent) == "delivered"  # not closed unknown before it landed
+    assert not realm.receipts.holding  # the unrelated one went first, the lock being free
+
+
+def test_a_refused_readmission_while_an_unrelated_receipt_waits_is_read_at_once(realm, roster, other):
+    kept_unrelated(realm, roster, other)
+    raid_lead(roster)
+    rig = Rig(roster)
+    rig.asked(rank=4)
+    admission = rig.answer("yes")
+    cmd = rig.guard.admission_command(admission)
+    rig.guard.before_admission(cmd, context=GUARD_CONTEXT)
+    realm.on_ack(cmd, Ack(0, cmd.id, False, "guild_full"))
+    # What Realm._readmit reads after its send, to whisper the fallback.
+    assert realm.guard.admission_state(admission.episode_id) == ("refused", "guild_full")
+
+
+def test_an_ask_leaves_a_question_whose_recorded_receipt_waits(realm, roster, other, clock, monkeypatch):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    rig, intent = asked(roster)
+    monkeypatch.setattr(realm, "_valid_ticket", lambda: (lambda: True))
+
+    async def say(guid, channel, text, *, to_guid, kind, before_transport, on_recorded):
+        assert rig.guard.before_transport(intent, context=GUARD_CONTEXT)  # its barrier, passed
+        line = mind_line(rig.store, speaker=intent.lead_guid, text=intent.text)
+        other.execute("BEGIN IMMEDIATE")
+        on_recorded(line, Ack(int(rig.clock.t * 1000), "m1", True, ""))  # the lock refuses it: kept
+        other.execute("COMMIT")  # free again before the ask's done callback
+    monkeypatch.setattr(realm.ports, "say", say)
+
+    async def go():
+        realm._ask(intent)
+        await asyncio.gather(*tuple(realm._children))
+        await asyncio.sleep(0)  # the done callback
+    asyncio.run(go())
+    assert realm.receipts.holds(intent.ask_id)
+    assert rig.row()["ask_state"] == "reserved"  # the ask did not settle it unknown
+    run(clock.advance(1, step=1))
+    realm.receipts.replay()
+    assert rig.guard.settle_question(intent) == "delivered"
+
+
+def test_a_readmission_reads_its_outcome_once_its_kept_ack_lands(realm, roster, other, clock, monkeypatch):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    raid_lead(roster)
+    rig = Rig(roster)
+    rig.asked(rank=4)
+    admission = rig.answer("yes")
+    said = []
+    monkeypatch.setattr(realm, "_valid_ticket", lambda: (lambda: True))
+    monkeypatch.setattr(realm, "_speakable", lambda: True)
+
+    async def send(cmd):
+        rig.guard.before_admission(cmd, context=GUARD_CONTEXT)  # its barrier, passed
+        ack = Ack(0, cmd.id, False, "guild_full")
+        other.execute("BEGIN IMMEDIATE")
+        realm.on_ack(cmd, ack)  # the lock refuses it: kept
+        other.execute("COMMIT")
+        return ack
+
+    async def say(guid, channel, text, *, to_guid, kind, before_transport, **_):
+        if before_transport():
+            said.append((guid, to_guid))
+    monkeypatch.setattr(realm.ports, "send", send)
+    monkeypatch.setattr(realm.ports, "say", say)
+
+    async def go():
+        realm._readmit(admission)
+        await asyncio.sleep(0.01)
+        assert realm.receipts.holds(admission.command_id)
+        assert rig.states()[2] == "dispatched" and said == []  # not read yet: no fallback on a guess
+        for _ in range(80):  # its ack lands at the next try; the fallback then waits its own retries
+            if not realm._children:
+                break
+            await clock.advance(1, step=1)
+            realm.receipts.replay()
+        assert not realm._children
+    asyncio.run(go())
+    assert rig.states()[2] == "refused"
+    assert said == [(admission.lead, admission.human)]  # the fallback whisper, once
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_the_sends_duplicate_ack_is_skipped_once_settled_or_while_the_realm_keeps_it(ledger, held):
+    h = Harness(ledger)
+    calls = []
+    applied = h.queue.on_ack
+
+    def on_ack(cmd, ack, now=None):
+        calls.append(cmd.id)
+        return None if held else applied(cmd, ack, now)  # held: the Realm kept it, still in flight
+    h.queue.on_ack = on_ack
+    h.queue.receipt_held = lambda command_id: held
+
+    async def scenario():
+        h.queue.submit(p.RealmMove("r0", 2, "home"), owner="realm_day")
+        await h.cycle(0)
+        h.ack("r0")
+        await h.cycle(0.5)
+        await h.finish()
+    run(scenario())
+    assert calls == ["r0"]  # the settlement callback's, never the send's duplicate
+
+
+def test_a_probe_fault_is_logged_and_never_the_callers(caplog):
+    clock = type("C", (), {"now": lambda self: 10.0})()
+
+    def broken(seconds):
+        raise sqlite3.OperationalError("disk I/O error")
+    hold = ReceiptHold(clock, broken)
+    calls = []
+
+    def apply(at):
+        calls.append(at)
+        raise sqlite3.OperationalError("database is locked")
+    assert hold.receive("r0", "realm_job", apply) is True
+    assert hold.replay(force=True) is False
+    assert "realm_receipt_probe_failed code=other held=1" in caplog.text
+    assert hold.holding and calls == [10.0]
+
+
+def test_the_realm_tick_survives_a_failing_replay(realm, monkeypatch, caplog):
+    def broken():
+        raise RuntimeError("replay")
+    monkeypatch.setattr(realm.receipts, "replay", broken)
+    run(realm.tick())
+    assert "realm_receipts_failed: RuntimeError" in caplog.text
+    monkeypatch.undo()  # the fixture's close replays for real
 
 
 # -- an already stuck root: no native query, so no guess ----------------------------------------

@@ -144,6 +144,7 @@ class Realm:
         self.recall = Recall(self.ports, self.queue, self.bodies, app.clock)
         # Acks, send errors and job terminals a busy write lock refused, for every ledger above.
         self.receipts = ReceiptHold(app.clock, self.action_store.lock_free)
+        self.queue.receipt_held = self.receipts.holds
         self._raid_state = self.ports.raid_state()
         app.bodies = self.bodies
 
@@ -649,6 +650,8 @@ class Realm:
                 self._asking = None
             if not task.cancelled() and task.exception() is not None:
                 log.debug("realm_guard_question_unsent: %s", type(task.exception()).__name__)
+            if self.receipts.holds(intent.ask_id):
+                return  # its recorded receipt waits for the lock: delivered once it lands, not unknown now
             try:
                 guard.settle_question(intent)
             except Exception as error:  # Startup recovery makes a reserved row unknown.
@@ -672,6 +675,8 @@ class Realm:
                 except Exception as error:
                     log.debug("realm_guard_readmit_unsent: %s", type(error).__name__)
                 guard.abandon_admission(cmd)  # Only a row that never reached its barrier.
+                while valid() and self.receipts.holds(cmd.id):  # its ack waits for the lock: read it once it lands
+                    await self.app.clock.sleep(1)
             state = guard.admission_state(admission.episode_id)
             if state is not None and state[0] == "refused":
                 await self._fallback(admission, valid)
@@ -777,7 +782,10 @@ class Realm:
     async def tick(self):
         # Retained reservations and provider releases continue to be observed
         # while disabled. Callbacks still cannot admit local-disabled work.
-        self.receipts.replay()
+        try:
+            self.receipts.replay()
+        except Exception as error:  # Never the Realm loop's failure; the receipts wait for the next tick.
+            log.warning("realm_receipts_failed: %s", type(error).__name__)
         self.bodies.poll()
         if not self._stopping:
             try:

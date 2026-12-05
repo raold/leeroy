@@ -222,16 +222,23 @@ until a later worldserver start (the restart release below).
   writes and the approved steps' `realm_step` rows, and `Store.write_first()` first in the direct
   ledger's, the announcer's and the kick guard's barrier, ack, send-error and abandon units (and
   the guard's recorded question). A realm or bot job, ack or pvp status nobody in the journal owns
-  takes no journal lock; neither does the queue's prune when it has nothing to delete.
+  takes no journal lock; neither does the queue's prune when it has nothing to delete, nor an
+  abandon with nothing prepared to close (the guard's runs after every readmission send).
 * A receipt the Realm routes (`Realm.on_ack`, `on_send_error`, `on_job`, `on_bot_job`,
   `on_realm_pvp`, and the guard's recorded question) whose ledger unit still meets the lock past
   busy_timeout (`storage.db.TRANSIENT_CODES`) rolls back whole and is kept by the Realm's one
-  receipt hold (`receipts.ReceiptHold`), in arrival order, with every later receipt behind it; one
-  FIFO covers the action journal, the direct ledger, announcements and the guard. It is routed
-  again, at its arrival time, from the Realm's tick and before each new receipt: a try first takes
-  and releases the lock waiting at most 50 ms (the event loop is never held long), and a turn does
-  at most 100 ms of work. A ledger that does not own a receipt writes nothing and the owning one
-  takes the same evidence twice without change, so routing again is safe. The diagnostic
+  receipt hold (`receipts.ReceiptHold`), in arrival order; one FIFO covers the action journal, the
+  direct ledger, announcements and the guard. A later receipt of the same command waits behind it;
+  any other is applied at once when the lock is free (kept behind an unrelated one, a delivered kick
+  question would be settled unknown by its ask before it landed). Kept receipts are routed again, at
+  their arrival time, from the Realm's tick and before each new receipt: a try first takes and
+  releases the lock waiting at most 50 ms (the event loop is never held long; a probe fault is
+  logged `realm_receipt_probe_failed`), and a turn does at most 100 ms of work. While its recorded
+  receipt waits, the kick question's ask does not settle it, and a readmission reads its outcome
+  (for the fallback whisper) only once its ack has landed; the queue skips the ACK a send returns
+  while the Realm keeps that ACK, or once the callback settled it. A ledger that does not own a
+  receipt writes nothing and the owning one takes the same evidence twice without change, so
+  routing again is safe. The diagnostic
   `realm_receipt` row is written with it, or skipped on a busy lock (`realm_receipt_row_skipped`),
   never holding the receipt. Logs: `realm_receipt_held id= kind= code= held=`, then
   `realm_receipt_applied id= kind= tries= held_s=`; a fault that is not a lock is
