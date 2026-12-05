@@ -24,10 +24,12 @@ struct MotionMaster
 struct Player
 {
     uint32 map = 533;
+    bool channelling = false; // a channel that holds it where it stands (Unit::IsMovementPreventedByCasting)
     MotionMaster motion;
     uint32 GetMapId() const { return map; }
     bool isMoving() const { return motion.walking; }
     MotionMaster* GetMotionMaster() { return &motion; }
+    bool IsMovementPreventedByCasting() const { return channelling; }
     void Walk(float x, float y)
     {
         motion = {true, x, y};
@@ -74,7 +76,7 @@ public:
         ++moves;
         bool const duplicate = lastMovement.lastMoveShort.GetMapId() == mapId
             && lastMovement.lastMoveShort.GetExactDist2d(x, y) < 0.01f;
-        if (lastMovement.lastdelayTime > 0 || duplicate)
+        if (lastMovement.lastdelayTime > 0 || duplicate || refuse)
             return false;
         lastMovement.lastMoveShort = {mapId, x, y};
         lastMovement.lastdelayTime = 1000;
@@ -87,6 +89,7 @@ public:
     float exitX = 0.0f;
     float exitY = 0.0f;
     int moves = 0;
+    bool refuse = false; // MoveTo refuses for another reason (cannot move, no height)
 };
 #include "AvoidFilteredHazard.inc"
 
@@ -121,6 +124,23 @@ int main()
     // ...and when it was stopped where it stands.
     bot.motion.walking = false;
     filter.x += 3.0f;
+    check(action.AvoidFilteredHazard() && bot.motion.walking && std::fabs(bot.motion.x - filter.x) < 0.01f);
+    // A fresh answer MoveTo refuses for another reason: the exit's own walk still keeps the tick, tick after tick.
+    float const walkingTo = bot.motion.x;
+    action.refuse = true;
+    filter.x += 3.0f;
+    for (int tick = 0; tick < 5; ++tick)
+        check(action.AvoidFilteredHazard() && std::fabs(bot.motion.x - walkingTo) < 0.01f);
+    action.refuse = false;
+    // A channel that holds the bot where it stands stalls any move: none is sent, tick after tick, and the tick goes
+    // to the other actions until the channel ends.
+    bot.motion.walking = false;
+    bot.channelling = true;
+    int const sent = action.moves;
+    for (int tick = 0; tick < 5; ++tick)
+        check(!action.AvoidFilteredHazard());
+    check(action.moves == sent);
+    bot.channelling = false;
     check(action.AvoidFilteredHazard() && bot.motion.walking && std::fabs(bot.motion.x - filter.x) < 0.01f);
     // Another mover's recorded walk at combat priority (a rezzer walking to a body, a raid strategy's forced move):
     // MoveTo refuses the exit while that walk's wait runs, and the tick goes on to the other actions, as before.
