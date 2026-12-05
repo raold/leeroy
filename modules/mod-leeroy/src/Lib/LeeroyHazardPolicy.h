@@ -226,9 +226,22 @@ bool HazardMovingThreat(HazardPoint at, std::optional<HazardPoint> heading, std:
 bool HazardEscapeClear(HazardPoint at, HazardPoint spot, std::vector<HazardZone> const& zones, float reach,
     bool kept = false);
 // The step-aside search (HazardMovingLeg's): such spots in rings round the bot out to kHazardAsideYards, nearest
-// ring first and in it nearest `toward`, `kept` ones when there are no others; at most `limit`.
-std::vector<HazardPoint> HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones,
-    float reach, std::size_t limit);
+// ring first and in it nearest `toward`; at most `limit`. `kept`: none passed the strict test and these pass the
+// `kept` one (a bot already that near a slime), which a caller re-checking a landed spot must use too.
+struct HazardEscapes
+{
+    std::vector<HazardPoint> spots;
+    bool kept = false;
+};
+HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones, float reach,
+    std::size_t limit);
+
+// A bot cannot move while it casts (playerbots waits a cast out before any action), so the guard cannot reach it.
+// A moving npc comes within its radius, the reach and kHazardMarginYards of p within `seconds`: a cast that ends
+// later than the npc's arrival less kHazardEscapeAfterCast (the escape it then needs) is not begun there, and one in
+// progress is interrupted.
+inline constexpr float kHazardEscapeAfterCast = 1.0f;
+bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds);
 
 // One bot's recent exits, counted per hazard, so an exit never loops with another mover (follow, dungeon-clear's
 // route) that walks it back into the same hazards, overlapping ones included.

@@ -74,6 +74,7 @@ char const* GroupRezBlockCode(GroupRezBlock block)
         case GroupRezBlock::Unreachable: return "unreachable";
         case GroupRezBlock::CasterCombat: return "caster_combat";
         case GroupRezBlock::CastersBusy: return "casters_busy";
+        case GroupRezBlock::Hazard: return "hazard";
     }
     return "unknown";
 }
@@ -102,7 +103,7 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
 
     std::erase_if(memory.unreachableAt, [now](auto const& item) { return now - item.second >= kGroupRezUnreachableMs; });
 
-    bool inReach = false, oom = false, unreachable = false, combat = false;
+    bool inReach = false, oom = false, unreachable = false, combat = false, hazard = false;
     GroupRezCandidate const* walking = nullptr; // already walking in to this body
     GroupRezCandidate const* ready = nullptr;   // nearest within its spell's range and in sight
     GroupRezCandidate const* nearest = nullptr;
@@ -119,6 +120,11 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
         if (c.combat)
         {
             combat = true;
+            continue;
+        }
+        if (c.hazard)
+        {
+            hazard = true;
             continue;
         }
         if (memory.unreachableAt.contains(c.guid))
@@ -180,6 +186,8 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
         block = GroupRezBlock::Unreachable;
     else if (combat)
         block = GroupRezBlock::CasterCombat;
+    else if (hazard)
+        block = GroupRezBlock::Hazard;
     if (thirsty)
         return {GroupRezStep::Drink, thirsty->guid, block};
     return {GroupRezStep::None, 0, block};

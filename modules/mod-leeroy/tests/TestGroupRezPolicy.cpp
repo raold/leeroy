@@ -386,3 +386,25 @@ LEEROY_TEST(GroupRez_CasterMemoryIsPrunedOnceNothingIsLeft)
     PruneGroupRezCasters(casters, kGroupRezRefusedMs);
     CHECK(casters.empty());
 }
+
+// A rezzer cannot move while it casts (playerbots waits a cast out), so a 10 s rez is not begun where a moving npc
+// comes first (a Living Poison lane, 2026-12-05: rezzed members died again two seconds after standing up). A safe
+// rezzer casts instead; with none, the body waits while the hazard exit moves the rezzer.
+LEEROY_TEST(GroupRez_NoRezBeginsWhereAMovingNpcArrivesFirst)
+{
+    GroupRezMemory m;
+    auto lane = Rezzer(7, 5.0f);
+    lane.hazard = true;
+    auto d = Decide(Bot(), false, {lane}, m, 0);
+    CHECK(d.step == GroupRezStep::None);
+    CHECK_EQ(Code(d), std::string("hazard"));
+    CHECK_EQ(std::string(GroupRezBlockCode(GroupRezBlock::Hazard)), std::string("hazard"));
+    d = Decide(Bot(), false, {lane, Rezzer(9, 25.0f)}, m, 0);
+    CHECK(d.step == GroupRezStep::Cast);
+    CHECK_EQ(d.caster, 9u);
+    GroupRezMemory later;
+    lane.hazard = false; // stepped aside
+    d = Decide(Bot(), false, {lane}, later, 0);
+    CHECK(d.step == GroupRezStep::Cast);
+    CHECK_EQ(d.caster, 7u);
+}

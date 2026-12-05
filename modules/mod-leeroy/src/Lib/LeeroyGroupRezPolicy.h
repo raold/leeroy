@@ -64,6 +64,8 @@ struct GroupRezCandidate
     bool combat = false;   // still in combat, so it cannot cast an out-of-combat rez
     bool busy = false;     // casting, in a vehicle, on a taxi, teleporting or already used
     bool fenced = false;   // a Realm lease or training owns it
+    bool hazard = false;   // a moving npc reaches where it stands before a rez from there would end (it cannot
+                           // move while it casts): the hazard exit moves it first
 };
 
 // Per rezzer, across every body: a refusal or a drink applies to all of them.
@@ -108,6 +110,7 @@ enum class GroupRezBlock : std::uint8_t
     Unreachable,     // every free rezzer in reach failed to walk in to range and sight
     CasterCombat,    // every rezzer in reach is still in combat
     CastersBusy,     // every rezzer in reach is casting, travelling, airborne, fenced or passed over
+    Hazard,          // every free rezzer in reach stands where a moving npc comes before its rez would end
 };
 char const* GroupRezBlockCode(GroupRezBlock block);
 

@@ -22,6 +22,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -208,6 +209,7 @@ std::set<std::uint32_t> spotMembers; // members whose follow spot moved, for the
 std::set<std::uint32_t> exitMembers;
 std::set<std::uint32_t> detourMembers;
 std::set<std::uint32_t> escapeMembers; // members an exit took off a moving npc's way
+std::set<std::uint32_t> interruptMembers; // world thread: members whose cast a moving npc would have ended
 
 MapKey KeyOf(Player* player) { return {player->GetMapId(), player->GetInstanceId()}; }
 
@@ -564,6 +566,57 @@ void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
     snapshot = std::move(next);
 }
 
+// The zones of the bot's map that move and concern it (its phases, its tank reading), from a published snapshot;
+// none when the last pass did not find it aware.
+std::vector<HazardZone> MovingZonesFor(std::shared_ptr<Snapshot const> const& current, Player* bot)
+{
+    std::vector<HazardZone> out;
+    if (!current)
+        return out;
+    std::uint32_t const guid = bot->GetGUID().GetCounter();
+    auto const member = current->aware.find(guid);
+    if (member == current->aware.end() || member->second != KeyOf(bot))
+        return out;
+    auto const zones = current->zones.find(member->second);
+    if (zones == current->zones.end())
+        return out;
+    bool const tank = current->tanks.contains(guid);
+    for (HazardZone const& zone : zones->second)
+        if (zone.moving && HazardApplies(zone, bot->GetPhaseMask(), tank))
+            out.push_back(zone);
+    return out;
+}
+
+// World thread, after a pass: playerbots waits a cast out before any action, so the exit cannot move a member that
+// casts. One whose cast would still run when a moving npc arrives (less the escape it then needs) is interrupted
+// through playerbots, on its next update.
+void InterruptDoomedCasts(std::vector<Player*> const& aware)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    for (Player* bot : aware)
+    {
+        Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!spell || spell->getState() != SPELL_STATE_PREPARING)
+            spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (!spell)
+            continue;
+        std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
+        float const left = static_cast<float>(std::max(0, spell->GetCastTimeRemaining())) / 1000.0f;
+        if (zones.empty()
+            || !HazardMovingComes(PointOf(bot), zones, bot->GetCombatReach(), left + kHazardEscapeAfterCast))
+            continue;
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+        {
+            ai->RequestSpellInterrupt();
+            interruptMembers.insert(bot->GetGUID().GetCounter());
+        }
+    }
+}
+
 void Summarise(std::uint64_t windowMs)
 {
     std::map<MapKey, PoisonWindow> poison;
@@ -589,6 +642,8 @@ void Summarise(std::uint64_t windowMs)
     std::size_t exits = 0;
     std::size_t detours = 0;
     std::size_t escapes = 0;
+    std::size_t const interrupts = interruptMembers.size();
+    interruptMembers.clear();
     {
         std::lock_guard<std::mutex> lock(memoLock);
         spots = spotMembers.size();
@@ -605,11 +660,12 @@ void Summarise(std::uint64_t windowMs)
         std::lock_guard<std::mutex> lock(snapshotLock);
         current = snapshot;
     }
-    if (spots || exits || detours || escapes)
+    if (spots || exits || detours || escapes || interrupts)
         LOG_INFO("module.leeroy",
-            "hazards_minute aware={} zones={} spot_members={} detour_members={} exit_members={} escape_members={}",
+            "hazards_minute aware={} zones={} spot_members={} detour_members={} exit_members={} escape_members={} "
+            "interrupt_members={}",
             current ? current->aware.size() : std::size_t(0), current ? current->zoneCount : std::size_t(0), spots,
-            detours, exits, escapes);
+            detours, exits, escapes, interrupts);
 }
 
 #if LEEROY_HAS_HAZARD_FILTER
@@ -696,11 +752,11 @@ bool FirstReachable(Player* bot, HazardPoint from, std::vector<HazardPoint> cons
 }
 
 // The first escape spot (HazardEscapeSpots) the navmesh reaches straight from `from` that still is one where it
-// landed (HazardEscapeClear).
-bool FirstEscape(Player* bot, HazardPoint from, std::vector<HazardPoint> const& candidates,
-    std::vector<HazardZone> const& zones, float reach, HazardPoint& out)
+// landed (HazardEscapeClear, by the same test the spots passed).
+bool FirstEscape(Player* bot, HazardPoint from, HazardEscapes const& escapes, std::vector<HazardZone> const& zones,
+    float reach, HazardPoint& out)
 {
-    for (HazardPoint const& candidate : candidates)
+    for (HazardPoint const& candidate : escapes.spots)
     {
         float x = candidate.x;
         float y = candidate.y;
@@ -708,7 +764,7 @@ bool FirstEscape(Player* bot, HazardPoint from, std::vector<HazardPoint> const& 
         if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, from.x, from.y, from.z, x, y, z))
             continue;
         HazardPoint const landed{x, y, z};
-        if (!HazardEscapeClear(from, landed, zones, reach))
+        if (!HazardEscapeClear(from, landed, zones, reach, escapes.kept))
             continue;
         out = landed;
         return true;
@@ -1074,6 +1130,31 @@ void TickHazards(std::uint32_t diffMs)
             aware.push_back(bot);
     }
     Publish(owner, aware, on);
+    InterruptDoomedCasts(aware);
+}
+
+bool HazardMovingComesFor(Player* bot, float seconds)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
+    return !zones.empty() && HazardMovingComes(PointOf(bot), zones, bot->GetCombatReach(), seconds);
+}
+
+bool HazardMovingNearFor(Player* bot)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    HazardPoint const at = PointOf(bot);
+    std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
+    return std::any_of(zones.begin(), zones.end(), [&](HazardZone const& zone)
+        { return std::hypot(zone.x - at.x, zone.y - at.y) <= kHazardMovingNearYards; });
 }
 
 void AddHazardScripts() { new HazardDamage(); }

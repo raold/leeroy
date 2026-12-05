@@ -313,8 +313,9 @@ and waits to be accepted), `self_res` (a soulstone or reincarnation to use), `no
 living rezzer on its map), `no_caster_in_range` (none within 100 yards), `all_oom` (every free
 one in reach is short of mana; they are asked to drink), `unreachable` (every free one in reach
 failed to walk in to range and sight), `caster_combat` (every one in reach is still in combat),
-`casters_busy` (every one in reach is busy). A rez being cast or the 3 s gap between casts on
-one body logs nothing.
+`casters_busy` (every one in reach is busy), `hazard` (every free one in reach stands where a moving
+npc such as a Living Poison comes before its rez would end; the hazard exit moves it first). A rez
+being cast or the 3 s gap between casts on one body logs nothing.
 
 A bot outside a dungeon or raid that has lain dead through `Leeroy.GroupRez.ReleaseSeconds`
 (default 60, at most 600, 0 never) of quiet with no rez under way or waiting releases as
@@ -838,28 +839,37 @@ training state or pending bot command leaves the body to its owner (nothing adde
   seconds; a bot standing only in yielded hazards is let through, overlapping ones included
   (`hazard_exit_yield guid= zones=`).
 - **The exit guards against moving npcs, whoever moves the bot** (2026-12-05). In a dungeon-clear run follow never
-  runs (dungeon-clear zeroes playerbots' `FollowAction` for every member of an active run and holds, rests, rezzes
-  and glides the group itself), so the follow rules above never reached his bots: dungeon-clear parked them where
-  the Living Poison lanes end and each slime walked onto them, its 5-yard blast catching several (28 hits, 9 deaths
-  in two minutes). So the exit also answers when a moving npc will come onto the bot's spot, within its own radius,
-  the bot's reach and 1.5 yards in the next 2 s, and the walk another mover has the bot on does not reach a spot
-  to wait on first (`HazardMovingThreat`; the bot's own movement's end, unless it is the exit's own walk). Near a
-  moving npc, in its zone or so threatened, it escapes as the step aside does (`HazardEscapeSpots`): rings of 2
-  yards out to 10, to a spot no npc comes near for the rest of its walk, by a walk that crosses no zone it is not in
-  and never comes nearer a moving npc than its radius plus the bot's reach (or than it is now), so never "straight
-  out" down a lane ahead of the slime; navmesh-checked, 12 candidates; the escape under way is kept while its spot
-  stays one to wait on and the rest of the walk keeps out of the npc's own radius. A Living Poison at its lane's end
-  (it stands there until it despawns) stays a mover (`ProximityHazardRule::walks`, `HazardHaltedZone`): never
-  yielded, no spot near it one to wait on. The local playerbots patch 0069 keeps the exit's tick while the bot walks
-  it (dungeon-clear's follow-tank, relevance 25, otherwise replaced the walk 0.1 s in), and sets out again for a
-  spot refused only as a duplicate of an earlier exit. A replay of the dungeon-clear rest
-  (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a rezzer
-  and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught; the
-  guard alone 759; the kept tick alone 257; both 0, the party within 12 yards of its park 97% of the time. The
-  dojo's hall crossing replay with the guard still sets none off and stalls no crossing. Moving npcs elsewhere
-  (Yogg-Saron's Ominous Clouds) now move bots out of their way before they arrive, too.
+  runs (dungeon-clear zeroes playerbots' `FollowAction` for every member of an active run and holds, rests, rezzes and
+  glides the group itself), so the follow rules above never reached his bots: dungeon-clear parked them where the
+  Living Poison lanes end and each slime walked onto them, its 5-yard blast catching several (28 hits, 9 deaths
+  between 04:52 and 05:00, 23 of the hits in the last minute). So the exit also answers when a moving npc will come
+  onto the bot's spot, within its own radius, the bot's reach and 1.5 yards in the next 2 s, and the walk another
+  mover has the bot on does not reach a spot to wait on first (`HazardMovingThreat`; the bot's own movement's end,
+  unless it is the exit's own walk). Near a moving npc, in its zone or so threatened, it escapes as the step aside
+  does (`HazardEscapeSpots`): rings of 2 yards out to 10, to a spot no npc comes near for the rest of its walk, by a
+  walk that crosses no zone it is not in and never comes nearer a moving npc than its radius plus the bot's reach (or,
+  a bot already that near, than it is now), not "straight out" down a lane ahead of the slime; navmesh-checked by the
+  same test, 12 candidates; the escape under way is kept while its spot stays one to wait on and the rest of the walk
+  keeps out of the npc's own radius and crosses no zone that stays. Only a bot standing in a zone with no escape at
+  all falls back to the exit as before. A Living Poison at its lane's end (it stands there until it despawns) stays a
+  mover (`ProximityHazardRule::walks`, `HazardHaltedZone`): never yielded, no spot near it one to wait on. The local
+  playerbots patch 0069 keeps the exit's tick while the bot walks to the spot the exit last set out for
+  (dungeon-clear's follow-tank, relevance 25, otherwise replaced the walk 0.1 s in), sets out at once for a fresh
+  answer elsewhere, and again for a spot refused only as a duplicate of an earlier exit; another mover's walk, at any
+  priority, leaves the tick to the other actions as before (and a combat or forced walk is not replaced until its own
+  wait ends). A bot cannot move while it casts (playerbots waits a cast out): each pass interrupts a member's cast
+  that would still run when a moving npc arrives, less the escape it then needs (`RequestSpellInterrupt`;
+  `interrupt_members=`), and group rez neither begins a rez where a moving npc comes first (`group_rez_blocked
+  reason=hazard`) nor holds a walker's AI within 20 yards of one. A replay of the dungeon-clear rest
+  (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a rezzer and
+  a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught; the guard
+  alone 759; the kept tick alone 192; both 0, the party within 12 yards of its park 97% of the time. With the rezzer's
+  10 s rez cast modelled: as released 710 set off, 4764 caught; guard and 0069 without the cast rules 10 and 51 (the
+  rezzer frozen in a lane); all 0, the body raised within the 30 s in 104 of 120 runs. The dojo's hall crossing replay
+  with the guard still sets none off and stalls no crossing. Moving npcs elsewhere (Yogg-Saron's Ominous Clouds) now
+  move bots out of their way before they arrive, too.
 - Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
-  escape_members=` (escapes from moving npcs).
+  escape_members= interrupt_members=` (escapes from moving npcs; casts they would have outlasted).
 - Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=`
   for the hazard-aware bots of the owner's group, including zero-hit windows with observed poison. Counts come
   from positive native damage events by creature 16027, before final health application; they are not damage

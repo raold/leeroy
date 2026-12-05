@@ -1,6 +1,7 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "GroupRezJob.h"
 #include "GuildPorts.h"
+#include "HazardJob.h"
 #include "LeeroyGroupRezPolicy.h"
 #include "Realm/RealmPorts.h"
 #include "CombatManager.h"
@@ -236,7 +237,8 @@ bool Approach(Player* caster, Player* body, float castRange)
         motion->MovePoint(kApproachPointId, end.x, end.y, end.z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
         walkingTo[id] = target;
     }
-    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(caster))
+    // Near a moving npc (a Living Poison lane) the AI is left free, so the hazard exit can step the walker aside.
+    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(caster); ai && !HazardMovingNearFor(caster))
         ai->SetNextCheckDelay(kApproachHoldMs);
     return true;
 }
@@ -382,6 +384,10 @@ void TickGroupRez(std::uint32_t diffMs)
                 candidate.busy = member->IsNonMeleeSpellCast(false) || member->GetVehicle() || member->IsInFlight()
                     || member->IsBeingTeleported() || used.contains(id)
                     || (other != claimed.end() && other->second != guid);
+                // It cannot move while it casts: no rez begins where a moving npc arrives first.
+                candidate.hazard = candidate.distance <= kGroupRezReachYards
+                    && HazardMovingComesFor(member,
+                        static_cast<float>(rezzer.info->CalcCastTime(member)) / 1000.0f + kHazardEscapeAfterCast);
                 auto const power = Powers(rezzer.info->PowerType);
                 if (power < MAX_POWERS)
                 {

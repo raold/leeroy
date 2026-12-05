@@ -202,13 +202,13 @@ std::vector<std::pair<float, HazardPoint>> ClearCandidates(HazardPoint p, Hazard
     return sorted;
 }
 
-// A moving npc comes within its own radius plus the reach plus kHazardMarginYards of p within kHazardStandSeconds.
-bool MovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach)
+// A moving npc comes within its own radius plus the reach plus kHazardMarginYards of p within `seconds`.
+bool MovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds = kHazardStandSeconds)
 {
     return std::any_of(zones.begin(), zones.end(), [&](HazardZone const& zone)
         {
             return zone.moving && SameFloor(p, zone)
-                && Approach(p, p, zone, kHazardStandSeconds) < zone.core + reach + kHazardMarginYards;
+                && Approach(p, p, zone, seconds) < zone.core + reach + kHazardMarginYards;
         });
 }
 
@@ -607,8 +607,8 @@ bool HazardEscapeClear(HazardPoint at, HazardPoint spot, std::vector<HazardZone>
     {
         if (!zone.moving)
         {
-            // Leaving a zone it stands in is the point; crossing another is not.
-            if (!kept && !InHazard(at, zone, reach) && Crosses(at, spot, zone, reach, 0.0f))
+            // Leaving a zone it stands in is the point; crossing another is not, under way too.
+            if (!InHazard(at, zone, reach) && Crosses(at, spot, zone, reach, 0.0f))
                 return false;
             continue;
         }
@@ -629,17 +629,26 @@ bool HazardEscapeClear(HazardPoint at, HazardPoint spot, std::vector<HazardZone>
     return true;
 }
 
-std::vector<HazardPoint> HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones,
-    float reach, std::size_t limit)
+HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones, float reach,
+    std::size_t limit)
 {
-    std::vector<HazardPoint> spots = AsideSpots(at, toward, zones, reach,
+    HazardEscapes out;
+    out.spots = AsideSpots(at, toward, zones, reach,
         [&](HazardPoint const& spot) { return HazardEscapeClear(at, spot, zones, reach); });
-    if (spots.empty()) // already that near one: any walk that keeps out of its own radius
-        spots = AsideSpots(at, toward, zones, reach,
+    if (out.spots.empty()) // already that near one: any walk that keeps out of its own radius
+    {
+        out.kept = true;
+        out.spots = AsideSpots(at, toward, zones, reach,
             [&](HazardPoint const& spot) { return HazardEscapeClear(at, spot, zones, reach, true); });
-    if (spots.size() > limit)
-        spots.resize(limit);
-    return spots;
+    }
+    if (out.spots.size() > limit)
+        out.spots.resize(limit);
+    return out;
+}
+
+bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds)
+{
+    return MovingComes(p, zones, reach, seconds);
 }
 
 bool HazardExitYielded(HazardExitGuard const& guard, std::vector<std::uint64_t> const& zones, std::uint64_t now)
