@@ -11,24 +11,13 @@ from dataclasses import dataclass
 import json
 import logging
 import math
-import sqlite3
 import uuid
 
-from leeroy_mind.storage.db import TRANSIENT_CODES, error_code
-
 from .action_policy import classify, integer, members, text, U64
-from .action_store import (ActionCapacity, ActionSpec, ActionUnavailable, TERMINAL, Transition, failed_backoff,
-                           leave_refusal_guids, skipped_backoff)
+from .action_store import ActionCapacity, ActionSpec, TERMINAL, Transition, failed_backoff, leave_refusal_guids, skipped_backoff
 from .protocol import GetRealmPvp, LeavePvp, Rearm, RealmActors
 
 log = logging.getLogger(__name__)
-# A native receipt (ack, send error, job terminal, pvp status) arrives once. When the journal
-# cannot take it because another connection kept the write lock past busy_timeout, the queue
-# keeps it, in arrival order, and tick tries again: once a second, each try waiting at most
-# HELD_WAIT_S for the lock so the event loop is never held for long. At most HELD_CAP wait.
-HELD_CAP = 512
-HELD_RETRY_S = 1.0
-HELD_WAIT_S = 0.05
 
 
 class _DispatchDeferred(Exception):
@@ -57,16 +46,6 @@ class ActionContext:
         integer(self.connection_epoch, 0, U64); integer(self.guild, 0); integer(self.human, 0)
         if self.presence_known and (not self.connected or not self.connection_epoch or not self.guild or not self.human):
             raise ValueError("invalid action presence")
-
-
-@dataclass(slots=True)
-class _Held:
-    command_id: str
-    kind: str  # ack, send_error, realm_job, job or realm_pvp: a code for the log
-    observe: object  # () -> Transition: the receipt's one journal unit
-    after: object  # (Transition) -> matched: what the queue does once the journal has it
-    since: float
-    tries: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +78,6 @@ class ActionQueue:
         self._cleanup_wanted = set(); self._probe_ids = set(); self._probe_at = 0.0
         self._native_start = None  # adopted connection identity and its native started_ms
         self._restart_retry_at = None
-        self._held = deque(); self._held_at = None  # receipts the journal could not take yet
         self._wake = asyncio.Event(); self._running = False
         self._context()
 
@@ -110,11 +88,6 @@ class ActionQueue:
 
     def wake(self):
         self._wake.set()
-
-    @property
-    def holding(self):
-        """Whether receipts wait for the journal's write lock (see _receive)."""
-        return bool(self._held)
 
     def owns_command(self, cmd):
         try: c = classify(cmd, child=True)
@@ -291,81 +264,10 @@ class ActionQueue:
         if times is not None: times.append(now)
         self._pending.pop(cmd.id, None)
 
-    def _receive(self, command_id, kind, observe, after, *, owned=None):
-        """One native receipt into the journal, then the queue's follow-up. The bridge delivers it
-        once: when another connection keeps the write lock past busy_timeout (TRANSIENT_CODES),
-        the queue keeps it for tick instead of losing it, and every receipt after it waits behind
-        it, in arrival order. True when the queue keeps one it owns."""
-        if not self._held:
-            try:
-                transition = observe()
-            except sqlite3.Error as error:
-                code = error_code(error)
-                if code not in TRANSIENT_CODES or self.closed: raise
-            else:
-                return after(transition)
-        else:
-            code = "behind"
-        if owned is None:
-            try:
-                owned = type(command_id) is str and self.store.get(command_id) is not None
-            except ActionUnavailable:
-                owned = True  # unreadable now: keep it rather than lose it
-        if not owned:
-            return False
-        if len(self._held) >= HELD_CAP:
-            log.warning("realm_receipt_lost id=%s kind=%s code=full held=%d", command_id, kind, len(self._held))
-            return True
-        self._held.append(_Held(command_id, kind, observe, after, self.clock.now()))
-        if code != "behind":
-            log.warning("realm_receipt_held id=%s kind=%s code=%s held=%d", command_id, kind, code, len(self._held))
-        if self._held_at is None:
-            self._held_at = self.clock.now() + HELD_RETRY_S
-        return True
-
-    def _replay(self, now, *, wait_s=HELD_WAIT_S):
-        """The held receipts, oldest first, until the lock refuses one again (it waits for the next
-        try). A receipt the journal refuses for any other reason is a fault, logged and dropped, as
-        it would have been had it been taken at once."""
-        while self._held:
-            held = self._held[0]
-            try:
-                if wait_s is None:
-                    transition = held.observe()
-                else:
-                    with self.store.lock_wait(wait_s):
-                        transition = held.observe()
-            except sqlite3.Error as error:
-                code = error_code(error)
-                if code in TRANSIENT_CODES:
-                    held.tries += 1
-                    self._held_at = now + HELD_RETRY_S
-                    return
-                self._held.popleft()
-                log.warning("realm_receipt_failed id=%s kind=%s code=%s tries=%d", held.command_id, held.kind,
-                            code, held.tries + 1)
-                continue
-            except Exception as error:
-                self._held.popleft()
-                log.warning("realm_receipt_failed id=%s kind=%s code=%s tries=%d", held.command_id, held.kind,
-                            type(error).__name__, held.tries + 1)
-                continue
-            self._held.popleft()
-            log.info("realm_receipt_applied id=%s kind=%s tries=%d held_s=%.1f", held.command_id, held.kind,
-                     held.tries + 1, max(0.0, now - held.since))
-            try:
-                held.after(transition)
-            except Exception as error:  # the journal has it; the rest of the queue goes on
-                log.warning("realm_receipt_after_failed id=%s kind=%s code=%s", held.command_id, held.kind,
-                            type(error).__name__)
-        self._held_at = None
-
-    def on_ack(self, cmd, ack):
+    # Receipts take `now`: when the Realm's receipt hold applies one again, the time it arrived.
+    def on_ack(self, cmd, ack, now=None):
         if not self.owns_command(cmd) or ack.id != cmd.id: return False
-        return self._receive(cmd.id, "ack", lambda: self.store.observe_ack(ack, now=self.clock.now()),
-                             lambda transition: self._after_ack(cmd, ack, transition), owned=True)
-
-    def _after_ack(self, cmd, ack, transition):
+        transition = self.store.observe_ack(ack, now=self.clock.now() if now is None else now)
         record = self.store.get(cmd.id)
         if transition.matched and record.role != "root": self._entries.pop(cmd.id, None)
         if transition.matched and not ack.ok and ack.error == "realm_off":
@@ -380,30 +282,23 @@ class ActionQueue:
         self._restart_release(record)
         return matched
 
-    def on_send_error(self, cmd, safe_type):
+    def on_send_error(self, cmd, safe_type, now=None):
         if not self.owns_command(cmd): return False
-        return self._receive(cmd.id, "send_error",
-                             lambda: self.store.observe_send_error(cmd.id, safe_type, now=self.clock.now()),
-                             lambda transition: self._after_send_error(cmd, transition), owned=True)
-
-    def _after_send_error(self, cmd, transition):
+        transition = self.store.observe_send_error(cmd.id, safe_type, now=self.clock.now() if now is None else now)
         if transition.matched and self.store.get(cmd.id).role != "root": self._entries.pop(cmd.id, None)
         self._probe_ids.discard(cmd.id)
         matched = self._after(transition)
         self._restart_release(self.store.get(cmd.id))
         return matched
 
-    def on_realm_job(self, ev):
-        return self._receive(getattr(ev, "id", None), "realm_job",
-                             lambda: self.store.observe_realm_job(ev, now=self.clock.now()), self._after)
+    def on_realm_job(self, ev, now=None):
+        return self._after(self.store.observe_realm_job(ev, now=self.clock.now() if now is None else now))
 
-    def on_job(self, ev):
-        return self._receive(getattr(ev, "id", None), "job",
-                             lambda: self.store.observe_bot_job(ev, now=self.clock.now()), self._after)
+    def on_job(self, ev, now=None):
+        return self._after(self.store.observe_bot_job(ev, now=self.clock.now() if now is None else now))
 
-    def on_realm_pvp(self, ev):
-        return self._receive(getattr(ev, "id", None), "realm_pvp",
-                             lambda: self.store.observe_pvp(ev, now=self.clock.now()), self._after)
+    def on_realm_pvp(self, ev, now=None):
+        return self._after(self.store.observe_pvp(ev, now=self.clock.now() if now is None else now))
 
     def on_hello(self, ev):
         c = self._context()
@@ -488,8 +383,6 @@ class ActionQueue:
 
     def tick(self):
         """Synchronous bounded scheduling; receipts only wake, never call tick."""
-        if self._held and (self._held_at is None or self.clock.now() >= self._held_at):
-            self._replay(self.clock.now())  # settlement goes on while disabled or disconnected
         self.context_changed(_wake=False)
         c = self._context(); now = self.clock.now()
         if self.closed or not _live(c): return
@@ -588,12 +481,6 @@ class ActionQueue:
 
     async def close(self):
         self.closed = True; self._cleanup_wanted.clear(); self.wake()
-        if self._held:  # a last try, waiting busy_timeout; what still waits is lost with the process
-            self._replay(self.clock.now(), wait_s=None)
-            for held in self._held:
-                log.warning("realm_receipt_lost id=%s kind=%s code=closing tries=%d", held.command_id, held.kind,
-                            held.tries)
-            self._held.clear(); self._held_at = None
         for command_id in tuple(self._pending):
             self.store.predispatch_failed(command_id, reason="queue_closed", now=self.clock.now())
         self._pending.clear(); self._entries.clear()

@@ -18,6 +18,7 @@ import sqlite3
 from leeroy_mind.bodies import BodyEvidenceUnavailable, BodyHold, RANKS
 from leeroy_mind.guild.protocol import Job, JobSkip
 from leeroy_mind.protocol import Ack
+from leeroy_mind.storage.db import TRANSIENT_CODES, error_code
 from . import protocol as p
 from .action_policy import Classified, classify, decode, document, identity, integer, members, text, token, U64
 
@@ -395,6 +396,22 @@ class ActionStore:
             yield
         finally:
             self.conn.execute(f"PRAGMA busy_timeout={before}")
+
+    def lock_free(self, seconds=None):
+        """Whether this connection can take the write lock within `seconds` (busy_timeout when None).
+        It is released at once: nothing is written."""
+        try:
+            if seconds is None:
+                with self.write_unit():
+                    pass
+            else:
+                with self.lock_wait(seconds), self.write_unit():
+                    pass
+        except sqlite3.Error as error:
+            if error_code(error) in TRANSIENT_CODES:
+                return False
+            raise
+        return True
 
     def _validate(self, r, *, stored=False):
         identity(r.command_id)

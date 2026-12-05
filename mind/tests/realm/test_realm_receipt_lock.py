@@ -1,4 +1,4 @@
-"""A native receipt the journal's write meets another connection's lock (2026-12-02, invented data).
+"""A native receipt whose ledger write meets another connection's lock (2026-12-02, invented data).
 
 The live mind lost a rearm's done receipt: its unit read first, so SQLite refused the write
 at once ("database is locked") when the signals' writer connection held the lock, and the root
@@ -10,16 +10,29 @@ import logging
 import sqlite3
 import threading
 import time
+import uuid
 
 import pytest
 
+from conftest import run
+from leeroy_mind.guild.protocol import Job
 from leeroy_mind.protocol import Ack
 from leeroy_mind.realm import protocol as p
 from leeroy_mind.realm import store as realm_store
 from leeroy_mind.realm.action_policy import classify
 from leeroy_mind.realm.action_store import ActionSpec, ActionStore
-from leeroy_mind.realm.actions import HELD_WAIT_S
+from leeroy_mind.realm.actions import ActionContext
+from leeroy_mind.realm.direct import DirectLedger
+from leeroy_mind.realm.receipts import PROBE_S, ReceiptHold
+from leeroy_mind.realm.service import attach_realm
+from leeroy_mind.realm.steps import Steps
+from realm.fakes import RealmApp
 from realm.test_realm_actions import Harness
+from test_realm_announce import THU, Herald
+from test_realm_direct import PROCESS, _dispatched, _job, _post
+from test_realm_guard import CONTEXT as GUARD_CONTEXT, Rig, mind_line, raid_lead
+from test_realm_live_proof import roster  # noqa: F401 (fixture)
+from test_realm_steps import FakeLedger, FakeRealm, approved, rows, tick_after
 
 CAST = tuple(range(1101, 1246))  # 145 invented members
 START = 1_796_219_305_687  # the native process the root was dispatched to (ms)
@@ -42,14 +55,15 @@ def other(store):
     conn.close()
 
 
-def rearm(ledger, command_id="rearm", guids=CAST, now=100.0):
+def rearm(ledger, command_id="rearm", guids=CAST, now=100.0, *, ack=True):
     cmd = p.Rearm(command_id, guids)
     c = classify(cmd)
     record = ledger.prepare(ActionSpec(cmd.id, None, "root", c.policy, "realm_day", 4, c.kind, c.payload,
                                        c.reserved_manifest, 50, 1), now=now)
     ledger.begin_dispatch(cmd.id, payload=record.payload, process_id="process", connection_epoch=1,
                           now=now + 1, started_ms=START)
-    ledger.observe_ack(Ack(0, cmd.id, True, ""), now=now + 2)
+    if ack:
+        ledger.observe_ack(Ack(0, cmd.id, True, ""), now=now + 2)
     return cmd
 
 
@@ -66,7 +80,21 @@ def state(ledger, command_id="rearm"):
     return row.state, row.result_ok, row.result_reason
 
 
-# -- the lock: a unit that read first could not wait for it -------------------------------------
+def waits_for(other, act, *, hold_s=0.3):
+    """`act()` while `other` holds the write lock for `hold_s`: its result and how long it took.
+    Before the fix every unit below failed at once here ("database is locked")."""
+    other.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(hold_s, lambda: other.execute("COMMIT"))
+    started = time.monotonic()
+    release.start()
+    try:
+        result = act()
+    finally:
+        release.join()
+    return result, time.monotonic() - started
+
+
+# -- the lock first: every realm receipt unit waits its turn ------------------------------------
 
 def test_terminal_after_another_connections_commit_past_an_open_snapshot(ledger, other):
     rearm(ledger)
@@ -80,23 +108,83 @@ def test_terminal_after_another_connections_commit_past_an_open_snapshot(ledger,
 def test_terminal_waits_its_turn_for_another_writers_lock(ledger, other):
     rearm(ledger)
     ledger.get("rearm")  # a read first, as the live unit did
-    other.execute("BEGIN IMMEDIATE")
-    release = threading.Timer(0.3, lambda: other.execute("COMMIT"))
-    started = time.monotonic()
-    release.start()
-    try:
-        assert ledger.observe_realm_job(done(), now=110).matched
-    finally:
-        release.join()
-    assert time.monotonic() - started >= 0.25  # it waited (busy_timeout) instead of failing at once
+    transition, took = waits_for(other, lambda: ledger.observe_realm_job(done(), now=110))
+    assert transition.matched and took >= 0.25  # it waited (busy_timeout) instead of failing at once
     assert state(ledger) == ("completed", True, "")
 
 
-def test_receipt_row_after_another_connections_commit_past_an_open_snapshot(store, other):
-    store.conn.execute("SELECT count(*) FROM realm_receipt").fetchone()
+def test_direct_job_waits_its_turn_for_another_writers_lock(roster, other):
+    direct = DirectLedger(roster, process_id=PROCESS, clock=roster.clock)
+    cmd = _dispatched(direct, _post(), "raid:tue", owner="calendar", expects_job=True)
+    direct.state("calendar", "raid:tue")
+    settled, took = waits_for(other, lambda: direct.on_job(_job(cmd, value=4242)))
+    assert settled and took >= 0.25
+    assert direct.state("calendar", "raid:tue") == ("acked", None, 4242)
+
+
+def test_announcement_ack_waits_its_turn_for_another_writers_lock(roster, other):
+    h = Herald(roster)
+    plan = h.kill(THU, difficulty=1)
+    cmd = h.send(plan)
+    assert h.row(plan)[2] == "dispatched"
+    settled, took = waits_for(other, lambda: h.announcer.on_ack(cmd, Ack(0, cmd.id, True, ""), now=THU + 2))
+    assert settled and took >= 0.25
+    assert h.row(plan)[2:] == ("sent", "none")
+
+
+def test_readmission_ack_waits_its_turn_for_another_writers_lock(roster, other):
+    raid_lead(roster)
+    rig = Rig(roster)
+    rig.asked(rank=4)
+    cmd = rig.guard.admission_command(rig.answer("yes"))
+    rig.guard.before_admission(cmd, context=GUARD_CONTEXT)
+    assert rig.states()[2] == "dispatched"
+    settled, took = waits_for(other, lambda: rig.guard.on_admission_ack(cmd, Ack(1, cmd.id, True, "")))
+    assert settled and took >= 0.25
+    assert rig.states()[2] == "admitted"
+
+
+def test_recorded_kick_question_waits_its_turn_for_another_writers_lock(roster, other):
+    raid_lead(roster)
+    rig = Rig(roster)
+    assert rig.kick()
+    intent = rig.ask()
+    assert rig.guard.before_transport(intent, context=GUARD_CONTEXT)
+    line = mind_line(rig.store, speaker=intent.lead_guid, text=intent.text)
+    ack = Ack(int(rig.clock.t * 1000), "m1", True, "")
+    recorded, took = waits_for(other, lambda: rig.guard.on_recorded(intent, line, ack))
+    assert recorded and took >= 0.25
+    assert rig.guard.settle_question(intent) == "delivered"
+
+
+def test_step_is_marked_applied_after_another_connections_commit(tmp_path, store, clock, other):
+    realm = FakeRealm(tmp_path, store, clock, FakeLedger())
+
+    async def apply(plan, progress):
+        store.conn.execute("SELECT count(*) FROM realm_step").fetchone()  # a read leaves the snapshot open
+        other.execute("INSERT INTO meta(key,value) VALUES ('probe','1')")
+        return {"ok": True}
+    steps = Steps(realm)
+    steps.register("rivals", apply)
+    approved(tmp_path, clock, {"names": []})
+    tick_after(steps, clock)
+    [(_, _, _, applied, result)] = rows(store)
+    assert applied == clock.now() and json.loads(result) == {"ok": True}  # applied once, and recorded
+
+
+@pytest.mark.parametrize("write", ["receipt", "kick", "place"])
+def test_realm_store_writes_after_another_connections_commit_past_an_open_snapshot(roster, other, write):
+    roster.conn.execute("SELECT count(*) FROM realm_actor").fetchone()
     other.execute("INSERT INTO meta(key,value) VALUES ('probe','1')")
-    assert realm_store.record_receipt(store.conn, command_id="rearm", kind="rearm", stage="job", ok=True,
-                                      reason="", ts=110.0)
+    if write == "receipt":
+        assert realm_store.record_receipt(roster.conn, command_id="rearm", kind="rearm", stage="job", ok=True,
+                                          reason="", ts=110.0)
+    elif write == "kick":
+        realm_store.record_kick(roster.conn, 301, 110.0, 4)
+        assert realm_store.kicked(roster.conn) == {301}
+    else:
+        realm_store.set_actor_place(roster.conn, 201, "uc_bank", 110.0)
+        assert realm_store.actor_places(roster.conn)[201] == ("uc_bank", 110.0)
 
 
 def test_prune_with_nothing_to_delete_takes_no_lock(ledger, other):
@@ -108,97 +196,169 @@ def test_prune_with_nothing_to_delete_takes_no_lock(ledger, other):
     assert time.monotonic() - started < 1
 
 
-# -- durability: a receipt the lock refuses past busy_timeout is kept -------------------------
+# -- durability: the Realm keeps a receipt the lock refuses past busy_timeout ---------------------
 
 @pytest.fixture
-def locked(ledger, other):
-    ledger.conn.execute("PRAGMA busy_timeout=100")  # the live 5 s, shortened
-    rearm(ledger)
-    rearm(ledger, "rearm2", CAST[:10], now=103.0)
-    other.execute("BEGIN IMMEDIATE")
-    return other
+def realm(tmp_path, roster, clock):
+    realm = attach_realm(RealmApp(tmp_path, roster, clock))
+    yield realm
+    if realm._close_task is None:
+        asyncio.run(realm.close())
 
 
-def test_terminal_refused_by_the_lock_is_kept_and_applied_in_order_once_it_is_free(ledger, locked, caplog):
+def calendar_post(realm, ref="raid:tue"):
+    direct = realm.parts["direct"]
+    context = ActionContext(True, True, True, 3, realm._process_id, 11, 50, 10)
+    cmd = p.CalendarPost(uuid.uuid4().hex, 201, "Raid night", event_type="raid", at=1800000000)
+    assert direct.prepare(cmd, owner="calendar", ref=ref, context=context, expects_job=True) == cmd.id
+    direct.before_send(cmd, context=context)
+    return cmd
+
+
+def test_realm_keeps_refused_receipts_of_every_ledger_and_applies_them_in_order(realm, roster, other, clock,
+                                                                               caplog):
     caplog.set_level(logging.INFO)
-    h = Harness(ledger)
-    assert h.queue.on_realm_job(done()) is True
-    assert state(ledger) == ("dispatched", None, "")  # nothing written, nothing lost
-    assert h.queue.holding  # the service skips its diagnostic receipt row meanwhile
-    assert h.queue.on_realm_job(done("rearm2", ())) is True  # behind it, in arrival order
-    assert h.queue.on_realm_job(done("someone-else", ())) is False  # not the journal's: routed on
-    assert held(ledger) == set(CAST)
-    h.clock.value = 0.5
-    h.queue.tick()  # before its retry time
-    h.clock.value = 1.0
+    roster.conn.execute("PRAGMA busy_timeout=1000")  # the live 5 s, shortened
+    rearm(realm.action_store)
+    post = calendar_post(realm)
+    arrived = clock.now()
+    other.execute("BEGIN IMMEDIATE")
+    assert realm.on_job(done()) is True  # waited busy_timeout, then kept
+    assert realm.receipts.holding and state(realm.action_store) == ("dispatched", None, "")
+    assert realm.on_job(p.RealmJob(1, post.id, "calendar_post", "done", "", 201, 4242)) is True  # behind it
+    foreign = Job(0, "guild-job", "bot_do", "done", "", "", (5,), (), 0, 0, 0, 0, 0, 0)
+    assert realm.on_bot_job(foreign) is False  # Guild's or Training's job: not the Realm's to keep
+    assert held(realm.action_store) == set(CAST)
+    run(clock.advance(0.5, step=0.5))
+    realm.receipts.replay()  # before its retry time: no try
+    assert realm.receipts._held[0].tries == 1
+    run(clock.advance(0.5, step=0.5))
     started = time.monotonic()
-    h.queue.tick()  # still locked: one short try
-    assert time.monotonic() - started < 1 + HELD_WAIT_S
-    assert ledger.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 100
-    assert [x.command_id for x in h.queue._held] == ["rearm", "rearm2"]
-    locked.execute("COMMIT")
-    h.clock.value = 2.0
-    h.queue.tick()
-    assert state(ledger) == ("completed", True, "")
-    assert state(ledger, "rearm2") == ("completed", True, "")
-    assert held(ledger) == set() and not h.queue.holding
+    realm.receipts.replay()  # still locked: one short try
+    assert time.monotonic() - started < PROBE_S + 0.2  # not the connection's 1 s busy_timeout
+    assert roster.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 1000
+    assert [h.ident for h in realm.receipts._held] == ["rearm", post.id]
+    other.execute("COMMIT")
+    run(clock.advance(1, step=1))
+    run(realm.tick())  # the Realm's tick applies them
+    assert not realm.receipts.holding
+    assert state(realm.action_store) == ("completed", True, "")
+    assert realm.action_store.get("rearm").updated == arrived  # stamped when it arrived, not replayed
+    assert held(realm.action_store) == set()
+    assert realm.parts["direct"].state("calendar", "raid:tue") == ("acked", None, 4242)
+    assert {tuple(r) for r in roster.conn.execute("SELECT command_id,stage FROM realm_receipt")} >= {
+        ("rearm", "job"), (post.id, "job")}  # the diagnostic rows came with them
     assert caplog.text.count("realm_receipt_held id=rearm kind=realm_job code=busy") == 1
     assert "realm_receipt_applied id=rearm kind=realm_job tries=3" in caplog.text
-    assert "realm_receipt_applied id=rearm2 kind=realm_job" in caplog.text
+    assert f"realm_receipt_applied id={post.id} kind=realm_job" in caplog.text
     receipts = [m for m in caplog.messages if m.startswith("realm_receipt_")]
     assert all("skipped" not in m and str(CAST[0]) not in m for m in receipts)  # ids and codes only
 
 
-def test_ack_refused_by_the_lock_is_kept_and_settles_the_transport(ledger, other):
-    ledger.conn.execute("PRAGMA busy_timeout=100")
-    cmd = p.Rearm("late", CAST[:5])
-    c = classify(cmd)
-    record = ledger.prepare(ActionSpec(cmd.id, None, "root", c.policy, "realm_day", 4, c.kind, c.payload,
-                                       c.reserved_manifest, 50, 1), now=100)
-    ledger.begin_dispatch(cmd.id, payload=record.payload, process_id="process", connection_epoch=1, now=101,
-                          started_ms=START)
-    h = Harness(ledger)
+def test_a_kept_ack_settles_the_transport_and_its_terminal_waits_behind_it(realm, roster, other, clock):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    cmd = rearm(realm.action_store, "late", CAST[:5], ack=False)
     other.execute("BEGIN IMMEDIATE")
-    assert h.queue.on_ack(cmd, Ack(0, "late", True, "")) is True
-    assert ledger.get("late").transport_state == "inflight"
-    assert h.queue.on_realm_job(done("late", ())) is True  # its terminal waits behind the ack
+    assert realm.on_ack(cmd, Ack(0, "late", True, "")) is True
+    assert realm.action_store.get("late").transport_state == "inflight"
+    assert realm.on_job(done("late", ())) is True
     other.execute("COMMIT")
-    h.clock.value = 1.0
-    h.queue.tick()
-    row = ledger.get("late")
+    run(clock.advance(1, step=1))
+    realm.receipts.replay()
+    row = realm.action_store.get("late")
     assert (row.transport_state, row.state, row.result_ok) == ("settled", "completed", True)
     assert json.loads(row.evidence)["ack"] == {"ok": True, "error": ""}
 
 
-def test_close_tries_once_more_and_names_what_it_still_could_not_keep(ledger, locked, caplog):
-    h = Harness(ledger)
-    h.queue.on_realm_job(done())
-    h.queue.on_realm_job(done("rearm2", ()))
-    asyncio.run(h.queue.close())
+def test_realm_keeps_refused_announcement_and_readmission_acks(realm, roster, other, clock):
+    raid_lead(roster)
+    h, rig = Herald(roster), Rig(roster)
+    announce = h.send(plan := h.kill(THU, difficulty=1))
+    rig.asked(rank=4)
+    readmit = rig.guard.admission_command(rig.answer("yes"))
+    rig.guard.before_admission(readmit, context=GUARD_CONTEXT)
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    other.execute("BEGIN IMMEDIATE")
+    assert realm.on_ack(announce, Ack(0, announce.id, True, "")) is True
+    assert realm.on_ack(readmit, Ack(0, readmit.id, True, "")) is True
+    assert h.row(plan)[2] == "dispatched" and rig.states()[2] == "dispatched"
+    other.execute("COMMIT")
+    run(clock.advance(1, step=1))
+    realm.receipts.replay()
+    assert h.row(plan)[2:] == ("sent", "none")
+    assert rig.states()[2] == "admitted"
+
+
+def test_a_kept_terminal_after_a_restart_release_stays_released(realm, roster, other, clock):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    rearm(realm.action_store)
+    other.execute("BEGIN IMMEDIATE")
+    assert realm.on_job(done()) is True
+    other.execute("COMMIT")
+    assert realm.action_store.restart_release(started_ms=NEXT_START, guild=50, human=1,
+                                              now=clock.now()) == ("rearm",)
+    run(clock.advance(1, step=1))
+    realm.receipts.replay()
+    assert state(realm.action_store) == ("completed", False, "restart_released")  # never turned done
+    assert "job" in json.loads(realm.action_store.get("rearm").evidence) and held(realm.action_store) == set()
+
+
+def test_close_tries_once_more_and_names_what_it_still_could_not_keep(realm, roster, other, caplog):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    rearm(realm.action_store)
+    other.execute("BEGIN IMMEDIATE")
+    realm.on_job(done())
+    realm.receipts.close()
     assert "realm_receipt_lost id=rearm kind=realm_job code=closing" in caplog.text
-    assert "realm_receipt_lost id=rearm2 kind=realm_job code=closing" in caplog.text
-    assert not h.queue._held
-    assert state(ledger) == ("dispatched", None, "")  # held until a later native start frees it
+    assert not realm.receipts.holding
+    assert state(realm.action_store) == ("dispatched", None, "")  # held until a later native start frees it
+    other.execute("COMMIT")
 
 
-def test_close_applies_what_the_lock_no_longer_refuses(ledger, locked):
-    h = Harness(ledger)
-    h.queue.on_realm_job(done())
-    locked.execute("COMMIT")
-    asyncio.run(h.queue.close())
-    assert state(ledger) == ("completed", True, "")
+def test_realm_close_applies_what_the_lock_no_longer_refuses(realm, roster, other):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    rearm(realm.action_store)
+    other.execute("BEGIN IMMEDIATE")
+    realm.on_job(done())
+    other.execute("COMMIT")
+    asyncio.run(realm.close())
+    assert state(realm.action_store) == ("completed", True, "")
 
 
-def test_a_non_transient_fault_is_not_kept(ledger, monkeypatch):
-    rearm(ledger)
-    h = Harness(ledger)
-
+def test_a_fault_that_is_not_a_busy_lock_is_not_kept(realm, monkeypatch):
     def broken(*args, **kwargs):
         raise sqlite3.DatabaseError("database disk image is malformed")
-    monkeypatch.setattr(ledger, "observe_realm_job", broken)
+    monkeypatch.setattr(realm.queue, "on_realm_job", broken)
     with pytest.raises(sqlite3.DatabaseError):
-        h.queue.on_realm_job(done())
-    assert not h.queue._held
+        realm.on_job(done())
+    assert not realm.receipts.holding
+
+
+def test_replay_keeps_arrival_times_and_spends_a_bounded_turn():
+    clock, tick = type("C", (), {"t": 10.0, "now": lambda self: self.t})(), [0.0]
+    applied, free = [], [False]
+
+    def monotonic():
+        return tick[0]
+
+    def apply_at(name):
+        def apply(at):
+            if not free[0]:
+                raise sqlite3.OperationalError("database is locked")
+            applied.append((name, at))
+            tick[0] += 0.04  # each receipt's work
+        return apply
+    hold = ReceiptHold(clock, lambda seconds: free[0], monotonic=monotonic)
+    for n in range(5):
+        clock.t = 10.0 + n
+        assert hold.receive(f"r{n}", "realm_job", apply_at(f"r{n}")) is True
+    free[0] = True
+    clock.t = 20.0
+    hold.replay()
+    assert [name for name, _ in applied] == ["r0", "r1", "r2"]  # 0.1 s of work, then the next turn
+    hold.replay()
+    assert applied == [(f"r{n}", 10.0 + n) for n in range(5)]  # each at its own arrival time
+    assert not hold.holding
 
 
 # -- an already stuck root: no native query, so no guess ----------------------------------------

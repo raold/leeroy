@@ -348,6 +348,7 @@ class KickGuard:
         self._own_unit()
         now = self._now_ms()
         with self._store.transaction():
+            self._store.write_first()  # lock first: a read first cannot wait for another writer
             row = self._reserved(intent)
             if row is None or row["ask_state"] != "reserved" or row["dispatched_ms"] is not None:
                 return False
@@ -372,6 +373,7 @@ class KickGuard:
             return False
         now = self._now_ms()
         with self._store.transaction():
+            self._store.write_first()
             conn = self._store.conn
             row = self._reserved(intent)
             if row is None or row["ask_state"] != "reserved" or row["dispatched_ms"] is None:
@@ -508,6 +510,7 @@ class KickGuard:
         self._own_unit()
         now = self._now_ms()
         with self._store.transaction():
+            self._store.write_first()
             row = self._admission(cmd)
             if row is None:
                 raise GuardRefused("not_owned")
@@ -524,6 +527,7 @@ class KickGuard:
         self._own_unit()
         now = self._now_ms()
         with self._store.transaction():
+            self._store.write_first()
             row = self._admission(cmd)
             if (row is None or row["admission_state"] != "dispatched" or type(ack) is not Ack
                     or ack.id != cmd.id or type(ack.ok) is not bool or type(ack.error) is not str):
@@ -542,6 +546,7 @@ class KickGuard:
         self._own_unit()
         now = self._now_ms()
         with self._store.transaction():
+            self._store.write_first()
             row = self._admission(cmd)
             if row is None or row["admission_state"] != "dispatched":
                 return False
@@ -556,6 +561,7 @@ class KickGuard:
         self._own_unit()
         now = self._now_ms()
         with self._store.transaction():
+            self._store.write_first()
             row = self._admission(cmd)
             if row is None or row["admission_state"] != "prepared":
                 return False

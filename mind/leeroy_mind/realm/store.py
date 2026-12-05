@@ -1,6 +1,6 @@
 """Realm storage on the mind connection; no game-facing operations.
 
-Each public write owns one ``_unit(conn)``. Call these only outside
+Each public write owns one ``write_unit(conn)``. Call these only outside
 ``Store.transaction()``: the canonical connection has ``autocommit=False``,
 so ``conn.in_transaction`` cannot identify a nested Store unit of work.
 Receipts are bounded diagnostics, never movement, ownership or release authority.
@@ -62,7 +62,7 @@ def _text(value: object, name: str, *, nonempty: bool = False) -> None:
 
 
 @contextmanager
-def _unit(conn: sqlite3.Connection):
+def write_unit(conn: sqlite3.Connection):
     """A unit whose first statement writes. A read earlier on the connection may have left a WAL
     snapshot open (autocommit=False); a write in it is refused at once, without busy_timeout, when
     another connection holds the lock or has committed since. End it first."""
@@ -76,7 +76,7 @@ def record_kick(conn: sqlite3.Connection, guid: int, ts: float, rank: int) -> No
     _integer(guid, "guid", 1)
     _integer(rank, "rank", 0)
     ts = _timestamp(ts)
-    with _unit(conn):
+    with write_unit(conn):
         conn.execute(
             "INSERT INTO realm_kick(guid,ts,rank) VALUES (?,?,?) "
             "ON CONFLICT(guid) DO UPDATE SET ts=excluded.ts,rank=excluded.rank",
@@ -98,7 +98,7 @@ def set_actor_place(conn: sqlite3.Connection, guid: int, place: str, ts: float) 
     _integer(guid, "guid", 1)
     _text(place, "place")
     ts = _timestamp(ts)
-    with _unit(conn):
+    with write_unit(conn):
         changed = conn.execute(
             "UPDATE realm_actor SET place=?,placed=? WHERE guid=?", (place, ts, guid)).rowcount
         if not changed:
@@ -129,7 +129,7 @@ def record_receipt(conn: sqlite3.Connection, *, command_id: str, kind: str, stag
     _text(reason, "reason")
     _integer(value, "value", 0, _UINT64_MAX)
     ts = _timestamp(ts)
-    with _unit(conn):
+    with write_unit(conn):
         inserted = conn.execute(
             "INSERT INTO realm_receipt(command_id,kind,stage,ok,reason,value,ts) "
             "VALUES (?,?,?,?,?,?,?) ON CONFLICT(command_id,stage) DO NOTHING",
