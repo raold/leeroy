@@ -71,8 +71,16 @@ jobs:
         if: ${{ !cancelled() && steps.plan.conclusion == 'success' && contains(steps.plan.outputs.checks, 'identifiers') }}
         run: bash "$RUNNER" --ci --only identifiers "$BASE" | tee -a "$RUNNER_TEMP/verify.txt"
 
+      # The series apply to the live install's upstream bases (the same pins as build.yml), so a PR is judged on what
+      # ships and an upstream move cannot fail every PR. Drift against the upstream tips is the nightly `patches`
+      # workflow's job. Bump these with build.yml's pins after `ac-update.sh` moves the live checkouts:
+      #   git -C azerothcore-wotlk/modules/<module> merge-base HEAD origin/master
       - name: Patch series on upstream, with the pin guard
         if: ${{ !cancelled() && steps.plan.conclusion == 'success' && contains(steps.plan.outputs.checks, 'patches') }}
+        env:
+          VERIFY_UPSTREAM_PLAYERBOTS_REF: ecc4a537a3b43056e412fae63fb4a4271849b472
+          VERIFY_UPSTREAM_DUNGEON_CLEAR_REF: 142732c59ce1597e6407ec5a23c6b308a9d4b219
+          VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF: e1795553d381e561ab5f37585566c22e23cdff73
         run: bash "$RUNNER" --ci --only patches "$BASE" | tee -a "$RUNNER_TEMP/verify.txt"
 
       - name: Migrations on a fixture database at the base's schema
