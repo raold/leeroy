@@ -243,12 +243,28 @@ HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<
 // progress is interrupted.
 inline constexpr float kHazardEscapeAfterCast = 1.0f;
 bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds);
-// Whether to interrupt a member's cast for a moving npc. Only a cast still preparing: playerbots waits that out before
-// any action, while a channel leaves the AI running and the exit's own walk ends it at the guard's 2 s horizon (cutting
-// it earlier wastes its mana and its cooldown). It is interrupted when a moving npc reaches the spot before `castLeft`
-// seconds plus kHazardEscapeAfterCast, unless the exit found no way out from here (`noExit`: it would only loop).
-bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, bool preparing,
-    float castLeft, bool noExit);
+// Whether to interrupt a member's cast for a moving npc.
+// - Preparing: a cast-time spell (playerbots waits it out before any action, so the exit cannot even ask): when a
+//   moving npc reaches the spot before `castLeft` seconds plus kHazardEscapeAfterCast, unless the exit found no way
+//   out from here (it would only loop).
+// - Channel: a channel holds the bot where it stands (Unit::IsMovementPreventedByCasting), its AI still turning: only
+//   when the exit would move it now, a moving npc coming within the guard's kHazardStandSeconds and the exit having a
+//   spot for it, so a long channel (a cooldown, or mana paid up front) is not cut seconds early.
+// - MovableChannel: one with the action-allowed attribute moves as it channels: never.
+enum class HazardCast : std::uint8_t
+{
+    Preparing,
+    Channel,
+    MovableChannel,
+};
+enum class HazardExitState : std::uint8_t
+{
+    Unknown, // the exit has not answered from here
+    Moves,   // it has a spot for the bot from here
+    None,    // it found no way out from here
+};
+bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
+    float castLeft, HazardExitState exit);
 
 // One bot's recent exits, counted per hazard, so an exit never loops with another mover (follow, dungeon-clear's
 // route) that walks it back into the same hazards, overlapping ones included.

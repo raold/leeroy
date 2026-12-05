@@ -1305,6 +1305,7 @@ struct Held
     float until = -1.0f, issued = -10.0f;
     bool memo = false, moved = false, alive = true;
     float castEnd = -1.0f;   // casting until then: playerbots waits a cast out, so nothing moves it
+    float channelEnd = -1.0f; // channelling until then: held where it stands, its AI still turning
     float heldUntil = -1.0f; // group rez holds its AI until then (SetNextCheckDelay)
     std::uint64_t version = 0;
     HazardPoint asked, answer;
@@ -1317,6 +1318,9 @@ struct RestRun
     int setOff = 0;   // slimes a member set off
     int hits = 0;     // members caught in their blasts (5 yards)
     int samples = 0;  // member samples once the walk in is over (10 s on)
+    int channels = 0; // channels run to their end
+    int cuts = 0;     // channels interrupted
+    int channelled = 0; // tenths of a second spent channelling (what the channels' mana and cooldowns bought)
     int nearSlot = 0; // of which within 12 yards of the slot dungeon-clear holds it on
 };
 
@@ -1425,8 +1429,11 @@ HazardPoint OnLane(int lane, float walked)
 // 0.05 s a slime goes off
 // when a member's centre comes within 1.5 yards and hits every member within 5; each member's AI runs every 0.1 s,
 // the scan every 0.5 s (a new version each pass while slimes move).
+// `channelRule`: one ring member channels an 8 s spell (Blizzard) each second it is not on an exit walk, held where it
+// stands as it channels (its AI still turns, nothing moves it): 0 none; 1 never interrupted (round 2); 2 cut when a
+// moving npc would outlast the channel (round 1); 3 cut only when the exit would move it now (HazardCast::Channel).
 RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTick, bool rezCast = false,
-    bool castRules = false)
+    bool castRules = false, int channelRule = 0)
 {
     HazardPoint const tank = OnLane(lane, walked);
     HazardPoint const body = OnLane(lane, std::min(walked + 3.0f, 33.0f));
@@ -1481,8 +1488,8 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
                 if (!corpse.alive)
                     raised = -2; // accepted: up as soon as no slime stands on the body
             }
-            if (castRules && rezzer.castEnd >= 0.0f && tick % 10 == 0
-                && HazardMovingComes(rezzer.at, zones, 1.5f, rezzer.castEnd - t + kHazardEscapeAfterCast))
+            if (castRules && rezzer.castEnd >= 0.0f && tick % 10 == 0 && HazardInterruptCast(rezzer.at, zones, 1.5f,
+                    HazardCast::Preparing, rezzer.castEnd - t, HazardExitState::Unknown))
                 rezzer.castEnd = -1.0f; // InterruptDoomedCasts
             if (!corpse.alive && raised == -1 && rezzer.castEnd < 0.0f && tick % 20 == 0 && tick >= 140
                 && Dist(rezzer.at, body) <= 30.0f)
@@ -1535,6 +1542,36 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
                     zones.push_back(zone);
             ++version;
         }
+        if (channelRule)
+        {
+            Held& mage = party[1];
+            out.channelled += mage.channelEnd >= 0.0f && tick % 2 == 0 ? 1 : 0;
+            if (mage.channelEnd >= 0.0f && t >= mage.channelEnd)
+            {
+                mage.channelEnd = -1.0f;
+                ++out.channels;
+            }
+            if (mage.channelEnd >= 0.0f && tick % 10 == 0 && channelRule > 1)
+            {
+                // InterruptDoomedCasts: round 1 by the time the channel has left, now by the exit's own answer.
+                HazardExitState const exit = !mage.memo || Dist(mage.asked, mage.at) >= 0.5f ? HazardExitState::Unknown
+                    : mage.moved ? HazardExitState::Moves : HazardExitState::None;
+                bool const cut = channelRule == 2
+                    ? HazardInterruptCast(mage.at, zones, 1.5f, HazardCast::Preparing, mage.channelEnd - t, exit)
+                    : HazardInterruptCast(mage.at, zones, 1.5f, HazardCast::Channel, mage.channelEnd - t, exit);
+                if (cut)
+                {
+                    mage.channelEnd = -1.0f;
+                    ++out.cuts;
+                }
+            }
+            if (mage.channelEnd < 0.0f && tick >= 140 && tick % 20 == 0 && !mage.exitWalk)
+            {
+                mage.channelEnd = t + 8.0f;
+                mage.dest.reset();
+                mage.exitWalk = false;
+            }
+        }
         // ReleaseThreatenedWalkers, each world tick: a held walker a moving npc threatens is let go.
         for (Held& bot : party)
             if (t < bot.heldUntil && HazardMovingThreat(bot.at, bot.dest, zones, 1.5f))
@@ -1544,6 +1581,11 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
             {
                 if (!bot.alive || bot.castEnd >= 0.0f || t < bot.heldUntil)
                     continue;
+                if (bot.channelEnd >= 0.0f) // its AI turns, but 0069 sends no move and nothing else moves it
+                {
+                    ExitFor(bot, zones, version, now, goal, guardRules);
+                    continue;
+                }
                 AiTurn(bot, zones, version, now, t, goal, guardRules, keepTick);
             }
         if (tick >= 200)
@@ -1555,7 +1597,7 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
                 }
         for (Held& bot : party)
         {
-            if (!bot.dest || !bot.alive || bot.castEnd >= 0.0f)
+            if (!bot.dest || !bot.alive || bot.castEnd >= 0.0f || bot.channelEnd >= 0.0f)
                 continue;
             float const left = Dist(bot.at, *bot.dest);
             float const move = std::min(left, kRunSpeed * dt);
@@ -1575,21 +1617,29 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
 }
 }
 
-// Only a cast still preparing is interrupted: playerbots waits that out before any action, while a channel leaves the
-// AI running and the exit's own walk ends it at the guard's 2 s horizon; cutting it earlier wastes its mana and its
-// cooldown (round 1 cut channels up to their whole length early, again on each recast).
-LEEROY_TEST(Hazard_OnlyAPreparingCastAMovingNpcWouldOutlastIsInterrupted)
+// A cast-time spell holds a bot until it ends (playerbots waits it out), so it is interrupted when a moving npc would
+// outlast it. A channel holds the bot where it stands too (Unit::IsMovementPreventedByCasting), but its AI still
+// turns: it is cut only when the exit would move the bot now, so a long channel is not cut seconds early (round 2
+// never cut it, leaving the channeller frozen in the lane; round 1 cut it at its remaining time plus 1 s). One with
+// the action-allowed attribute moves as it channels: never.
+LEEROY_TEST(Hazard_ACastIsInterruptedOnlyWhenTheBotMustMoveBeforeItEnds)
 {
     float const reach = 1.5f;
-    HazardZone const slime = HazardLeadZone({0, 12, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // ~4 s away
-    std::vector<HazardZone> const zones{slime};
     HazardPoint const at{0, 0, 0};
-    CHECK(HazardInterruptCast(at, zones, reach, true, 10.0f, false));   // a 10 s rez would still run
-    CHECK(!HazardInterruptCast(at, zones, reach, true, 0.5f, false));   // one ending in time is left alone
-    CHECK(!HazardInterruptCast(at, zones, reach, false, 8.0f, false));  // a channel: the exit's walk ends it
-    CHECK(!HazardInterruptCast(at, zones, reach, true, 10.0f, true));   // no way out from here: no loop
-    CHECK(!HazardInterruptCast({6, 0, 0}, zones, reach, true, 10.0f, false)); // beside the lane
-    CHECK(!HazardInterruptCast(at, {}, reach, true, 10.0f, false));
+    HazardZone const coming = HazardLeadZone({0, 12, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // ~4 s away
+    HazardZone const close = HazardLeadZone({0, 7, 0, 1.5f, 2}, HazardPoint{0, -40, 0}, 2.5f);   // within 2 s
+    auto const cut = [&](HazardZone const& zone, HazardCast cast, float left, HazardExitState exit)
+    { return HazardInterruptCast(at, {zone}, reach, cast, left, exit); };
+    CHECK(cut(coming, HazardCast::Preparing, 10.0f, HazardExitState::Unknown)); // a 10 s rez would still run
+    CHECK(!cut(coming, HazardCast::Preparing, 0.5f, HazardExitState::Unknown)); // one ending in time is left alone
+    CHECK(!cut(coming, HazardCast::Preparing, 10.0f, HazardExitState::None));  // no way out from here: no loop
+    CHECK(!cut(coming, HazardCast::Channel, 8.0f, HazardExitState::Moves));    // not yet: the channel runs on
+    CHECK(cut(close, HazardCast::Channel, 8.0f, HazardExitState::Moves));      // the exit must move it now
+    CHECK(!cut(close, HazardCast::Channel, 8.0f, HazardExitState::Unknown));   // the exit has not answered yet
+    CHECK(!cut(close, HazardCast::Channel, 8.0f, HazardExitState::None));
+    CHECK(!cut(close, HazardCast::MovableChannel, 8.0f, HazardExitState::Moves)); // it walks as it channels
+    CHECK(!HazardInterruptCast({6, 0, 0}, {close}, reach, HazardCast::Preparing, 10.0f, HazardExitState::Unknown));
+    CHECK(!HazardInterruptCast(at, {}, reach, HazardCast::Channel, 8.0f, HazardExitState::Moves));
 }
 
 namespace
@@ -1636,8 +1686,8 @@ ApproachRun RezApproach(int lane, float walked, float start, bool holdRule)
                 if (std::find(gone.begin(), gone.end(), zone.id) == gone.end())
                     zones.push_back(zone);
             ++version;
-            if (rezzer.castEnd >= 0.0f
-                && HazardInterruptCast(rezzer.at, zones, reach, true, rezzer.castEnd - t, false))
+            if (rezzer.castEnd >= 0.0f && HazardInterruptCast(rezzer.at, zones, reach, HazardCast::Preparing,
+                    rezzer.castEnd - t, HazardExitState::Unknown))
                 rezzer.castEnd = -1.0f;
         }
         if (rezzer.castEnd >= 0.0f && t >= rezzer.castEnd)
@@ -1729,6 +1779,8 @@ LEEROY_TEST(Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff)
     RestRun released, guardOnly, tickOnly, fixed;
     // The rez cast in the lane (group rez casting at 04:59:56-05:00:02): the rezzer frozen for 10 s where it stands.
     RestRun castReleased, castUnruled, castFixed;
+    // An 8 s channel (Blizzard) on a ring member's slot, with every other fix on.
+    RestRun channelNever, channelEarly, channelNow;
     int runs = 0;
     for (int lane = 0; lane < 3; ++lane)
         for (float walked : {27.0f, 30.0f})
@@ -1743,6 +1795,9 @@ LEEROY_TEST(Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff)
                     total.hits += run.hits;
                     total.samples += run.samples;
                     total.nearSlot += run.nearSlot;
+                    total.channels += run.channels;
+                    total.cuts += run.cuts;
+                    total.channelled += run.channelled;
                 };
                 add(released, DcRest(lane, walked, start, false, false));
                 add(guardOnly, DcRest(lane, walked, start, true, false));
@@ -1751,6 +1806,9 @@ LEEROY_TEST(Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff)
                 add(castReleased, DcRest(lane, walked, start, false, false, true, false));
                 add(castUnruled, DcRest(lane, walked, start, true, true, true, false));
                 add(castFixed, DcRest(lane, walked, start, true, true, true, true));
+                add(channelNever, DcRest(lane, walked, start, true, true, true, true, 1));
+                add(channelEarly, DcRest(lane, walked, start, true, true, true, true, 2));
+                add(channelNow, DcRest(lane, walked, start, true, true, true, true, 3));
             }
     std::printf("dc rest over %d runs: set off / caught: released %d/%d, guard only %d/%d, 0069 only %d/%d, both %d/%d "
                 "(near park %d/%d); rez cast: released %d/%d, no cast rules %d/%d, all %d/%d (raised %d)\n",
@@ -1768,4 +1826,14 @@ LEEROY_TEST(Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff)
     CHECK_EQ(castFixed.setOff, 0);
     CHECK_EQ(castFixed.hits, 0);
     CHECK(castFixed.raised * 10 >= runs * 8); // and the body still stands up within the 30 s (104 of 120)
+    std::printf("channel over %d runs: set off / caught / channels run out / cut / seconds channelled: never cut "
+                "%d/%d/%d/%d/%d, cut at its remaining time %d/%d/%d/%d/%d, cut when it must move %d/%d/%d/%d/%d\n",
+        runs, channelNever.setOff, channelNever.hits, channelNever.channels, channelNever.cuts,
+        channelNever.channelled / 10, channelEarly.setOff, channelEarly.hits, channelEarly.channels, channelEarly.cuts,
+        channelEarly.channelled / 10, channelNow.setOff, channelNow.hits, channelNow.channels, channelNow.cuts,
+        channelNow.channelled / 10);
+    CHECK(channelNever.setOff > 0);           // round 2: the channeller frozen in the lane
+    CHECK_EQ(channelNow.setOff, 0);
+    CHECK_EQ(channelNow.hits, 0);
+    CHECK(channelNow.channelled > channelEarly.channelled); // and more of each channel's cost spent channelling
 }

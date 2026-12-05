@@ -65,7 +65,8 @@ struct GroupRezCandidate
     bool busy = false;     // casting, in a vehicle, on a taxi, teleporting or already used
     bool fenced = false;   // a Realm lease or training owns it
     bool hazard = false;   // a moving npc reaches where it stands before a rez from there would end (it cannot
-                           // move while it casts): it walks on toward the body, to a spot it may cast from
+                           // move while it casts): it walks on toward the body, to a spot it may cast from, on
+                           // no approach clock and never benched as unreachable for it
 };
 
 // Per rezzer, across every body: a refusal or a drink applies to all of them.

@@ -652,10 +652,20 @@ bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, floa
     return MovingComes(p, zones, reach, seconds);
 }
 
-bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, bool preparing,
-    float castLeft, bool noExit)
+bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
+    float castLeft, HazardExitState exit)
 {
-    return preparing && !noExit && MovingComes(at, zones, reach, std::max(0.0f, castLeft) + kHazardEscapeAfterCast);
+    switch (cast)
+    {
+        case HazardCast::Preparing:
+            return exit != HazardExitState::None
+                && MovingComes(at, zones, reach, std::max(0.0f, castLeft) + kHazardEscapeAfterCast);
+        case HazardCast::Channel:
+            return exit == HazardExitState::Moves && MovingComes(at, zones, reach);
+        case HazardCast::MovableChannel:
+            break;
+    }
+    return false;
 }
 
 bool HazardExitYielded(HazardExitGuard const& guard, std::vector<std::uint64_t> const& zones, std::uint64_t now)

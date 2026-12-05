@@ -147,7 +147,14 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
 
     if (GroupRezCandidate const* pick = ready ? ready : walking ? walking : nearest)
     {
-        if (InReachOfSpell(*pick) && !pick->hazard)
+        // In range where a moving npc comes first: it walks on toward the body to a spot it may cast from (the hazard
+        // exit steps it aside meanwhile), on no approach clock, so a passing slime never benches it as unreachable.
+        if (InReachOfSpell(*pick) && pick->hazard)
+        {
+            memory.approachCaster.reset();
+            return {GroupRezStep::Approach, pick->guid, GroupRezBlock::Hazard};
+        }
+        if (InReachOfSpell(*pick))
         {
             memory.approachCaster.reset();
             if (memory.lastCast && now - *memory.lastCast < kGroupRezRetryMs)
@@ -167,7 +174,7 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
             memory.approachCaster.reset();
             return {};
         }
-        return {GroupRezStep::Approach, pick->guid, pick->hazard ? GroupRezBlock::Hazard : GroupRezBlock::None};
+        return {GroupRezStep::Approach, pick->guid, GroupRezBlock::None};
     }
     memory.approachCaster.reset();
 

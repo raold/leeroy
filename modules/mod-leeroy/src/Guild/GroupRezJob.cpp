@@ -354,6 +354,7 @@ void TickGroupRez(std::uint32_t diffMs)
 
     auto const now = NowMs();
     std::set<std::uint32_t> lying, used;
+    std::set<std::uint32_t> walkingOn; // rezzers in range walking on past a slime, on no approach clock
     std::map<GroupRezBlock, std::uint32_t> blocked;
     std::set<std::string> fences;
     for (Player* body : members)
@@ -436,7 +437,9 @@ void TickGroupRez(std::uint32_t diffMs)
                 used.insert(decision.caster);
                 if (path)
                     claimed[decision.caster] = guid;
-                else
+                if (decision.block == GroupRezBlock::Hazard) // in range, waiting out a slime: never benched
+                    walkingOn.insert(decision.caster);
+                else if (!path)
                     NoteGroupRezUnreachable(memories[guid], decision.caster, now);
                 if (approachesLogged.emplace(guid, decision.caster).second)
                     LOG_INFO("module.leeroy", "group_rez_approach guid={} body={} yards={} path={}", decision.caster,
@@ -508,7 +511,7 @@ void TickGroupRez(std::uint32_t diffMs)
     // is, out of combat, so the walker does not go on to a body it will not rez.
     std::erase_if(walkingTo, [&](auto const& item) {
         auto const memory = memories.find(item.second);
-        if (memory != memories.end() && memory->second.approachCaster == item.first)
+        if ((memory != memories.end() && memory->second.approachCaster == item.first) || walkingOn.contains(item.first))
             return false;
         if (auto const walker = rezzers.find(item.first); walker != rezzers.end())
             if (Player* bot = walker->second.player; !bot->IsInCombat()

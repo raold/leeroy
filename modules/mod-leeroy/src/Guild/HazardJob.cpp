@@ -587,10 +587,9 @@ std::vector<HazardZone> MovingZonesFor(std::shared_ptr<Snapshot const> const& cu
     return out;
 }
 
-// World thread, after a pass: playerbots waits a cast still preparing out before any action, so the exit cannot move
-// a member that casts. One whose cast would still run when a moving npc arrives (less the escape it then needs) is
-// interrupted through playerbots, on its next update (HazardInterruptCast: never a channel, which the exit's own walk
-// ends in time, and not when the exit found no way out from where the bot stands).
+// World thread, after a pass: the exit cannot move a member while it casts (playerbots waits a cast-time spell out, and
+// a channel holds the bot where it stands). HazardInterruptCast decides; the cast is interrupted through playerbots,
+// on the bot's next update.
 void InterruptDoomedCasts(std::vector<Player*> const& aware)
 {
     std::shared_ptr<Snapshot const> current;
@@ -600,23 +599,28 @@ void InterruptDoomedCasts(std::vector<Player*> const& aware)
     }
     for (Player* bot : aware)
     {
+        HazardCast cast = HazardCast::Preparing;
         Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (!spell)
-            continue;
+        if (!spell || spell->getState() != SPELL_STATE_PREPARING)
+        {
+            spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!spell || !spell->IsChannelActive())
+                continue;
+            cast = spell->GetSpellInfo()->IsActionAllowedChannel() ? HazardCast::MovableChannel : HazardCast::Channel;
+        }
         std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
         if (zones.empty())
             continue;
         HazardPoint const at = PointOf(bot);
-        bool noExit = false;
+        HazardExitState exit = HazardExitState::Unknown;
         {
             std::lock_guard<std::mutex> lock(memoLock);
-            if (auto const exit = exitMemo.find(bot->GetGUID().GetCounter()); exit != exitMemo.end())
-                noExit = !exit->second.moved
-                    && std::hypot(exit->second.asked.x - at.x, exit->second.asked.y - at.y) < 0.5f;
+            if (auto const memo = exitMemo.find(bot->GetGUID().GetCounter()); memo != exitMemo.end()
+                && std::hypot(memo->second.asked.x - at.x, memo->second.asked.y - at.y) < 0.5f)
+                exit = memo->second.moved ? HazardExitState::Moves : HazardExitState::None;
         }
         float const left = static_cast<float>(std::max(0, spell->GetCastTimeRemaining())) / 1000.0f;
-        if (!HazardInterruptCast(at, zones, bot->GetCombatReach(), spell->getState() == SPELL_STATE_PREPARING, left,
-                noExit))
+        if (!HazardInterruptCast(at, zones, bot->GetCombatReach(), cast, left, exit))
             continue;
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
         {

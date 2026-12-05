@@ -400,6 +400,20 @@ LEEROY_TEST(GroupRez_NoRezBeginsWhereAMovingNpcArrivesFirst)
     CHECK(d.step == GroupRezStep::Approach);
     CHECK_EQ(d.caster, 7u);
     CHECK_EQ(Code(d), std::string("hazard"));
+    // On no approach clock: however long slimes keep passing, it is never benched as unreachable (fix round 3).
+    GroupRezBody naxx = Bot();
+    naxx.instance = true; // inside an instance a body waits for a rez
+    for (std::uint64_t now = 1000; now <= 3 * kGroupRezApproachMs; now += 1000)
+    {
+        d = Decide(naxx, false, {lane}, m, now);
+        CHECK(d.step == GroupRezStep::Approach && d.caster == 7u);
+    }
+    CHECK(m.unreachableAt.empty() && !m.approachCaster);
+    lane.hazard = false; // the lane clear: it casts from where it stands
+    d = Decide(naxx, false, {lane}, m, 3 * kGroupRezApproachMs + 1000);
+    CHECK(d.step == GroupRezStep::Cast);
+    CHECK_EQ(d.caster, 7u);
+    lane.hazard = true;
     m = {};
     CHECK_EQ(std::string(GroupRezBlockCode(GroupRezBlock::Hazard)), std::string("hazard"));
     d = Decide(Bot(), false, {lane, Rezzer(9, 25.0f)}, m, 0);
