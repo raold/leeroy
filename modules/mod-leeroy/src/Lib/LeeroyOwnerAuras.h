@@ -31,7 +31,8 @@ struct OwnerAuraList
 // "6560, 1234" -> 6560, 1234. Blank means none; an id written twice counts once.
 OwnerAuraList ParseOwnerAuras(std::string_view text);
 
-enum class OwnerAuraSpell { Ok, Unknown, NotAnAura };
+// Reserved: a spell another keeper owns (Leeroy.Owner.InstantBolts' carrier), never kept from a list.
+enum class OwnerAuraSpell { Ok, Unknown, NotAnAura, Reserved };
 char const* OwnerAuraSpellName(OwnerAuraSpell check);
 
 struct OwnerAuraChecked

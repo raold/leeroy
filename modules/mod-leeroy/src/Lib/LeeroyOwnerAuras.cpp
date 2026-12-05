@@ -60,6 +60,7 @@ char const* OwnerAuraSpellName(OwnerAuraSpell check)
         case OwnerAuraSpell::Ok: return "ok";
         case OwnerAuraSpell::Unknown: return "unknown_spell";
         case OwnerAuraSpell::NotAnAura: return "not_an_aura";
+        case OwnerAuraSpell::Reserved: return "reserved";
     }
     return "unknown_spell";
 }

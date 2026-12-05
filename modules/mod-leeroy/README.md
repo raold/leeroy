@@ -365,7 +365,9 @@ he dies like any aura. `Leeroy.OwnerAuras` (a comma list of spell ids, default e
 - **Checks.** The ids are read at each config load and checked against the spell store on the
   next tick (at startup the config loads before the spells): an unknown id or one with no
   unit aura effect is skipped with one `owner_aura_invalid spell= reason=unknown_spell|not_an_aura`
-  line, an entry that is not a positive number with `owner_aura_invalid entry= reason=not_a_spell_id`;
+  line, 45365 (the carrier of `Leeroy.Owner.InstantBolts`, which keeps it itself) with
+  `reason=reserved`, an entry that is not a positive number with
+  `owner_aura_invalid entry= reason=not_a_spell_id`;
   the ids in force are logged `owner_auras spells=6560`.
 - **Logs.** `owner_aura_reapplied spell= why=`, and `owner_aura_refused spell= why=` when
   `AddAura` gave nothing (immunity, a spell that cannot apply to him), each at most once a minute
@@ -404,8 +406,9 @@ holds both lists in one `Keeper` each; pure policy `Lib/LeeroyOwnerAuras`).
   (`OnPetAddToWorld`: a resummon after a death, or the pet coming back after a teleport or a
   zone change). Passes stay at least 500 ms apart; a dead pet waits until it is alive or summoned
   again.
-- **Checks.** As for his own list: `owner_pet_aura_invalid spell= reason=unknown_spell|not_an_aura`
-  once per load, `owner_pet_aura_invalid entry= reason=not_a_spell_id` for an entry that is not a
+- **Checks.** As for his own list:
+  `owner_pet_aura_invalid spell= reason=unknown_spell|not_an_aura|reserved` once per load,
+  `owner_pet_aura_invalid entry= reason=not_a_spell_id` for an entry that is not a
   positive number (so a comment written after the value shows up here: config values take no inline
   comments), and `owner_pet_auras spells=6560,51040,31750` for the ids in force (`owner_pet_auras
   off` when emptied).
@@ -470,6 +473,73 @@ Water, or the summoned 510), all on by default (`Guild/OwnerAuras`, pure policy
   once. The range needs `Leeroy.WaterElemental.Range = 0` and a worldserver restart.
   `Leeroy.Enable = 0` stops the passes and the GCD hook; carriers already on stay until the pet is
   next summoned (passive auras are not saved with it).
+
+**Native rebuild required.**
+
+## His instant bolts (`Leeroy.Owner.InstantBolts`)
+
+Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner's character
+(`Leeroy.HumanGuid`, a mage) and for nobody else, so he casts them on the move
+(`Leeroy.Owner.InstantBolts = 1`, on by default, `.reload config`; `Guild/OwnerAuras`, pure policy
+`Lib/LeeroyOwnerBolts`).
+
+- **Why `.cheat casttime` does not do it.** It zeroes only the server's cast time (`Spell::prepare`);
+  his client keeps its own cast time, shows the bar and stops the cast when he moves. The server
+  refuses a cast on the move only for a spell with a cast time (`SPELL_FAILED_MOVING` in
+  `Spell::prepare`, the cancel in `Spell::update`), so both sides need a cast time of 0.
+- **How.** A spell modifier, as Presence of Mind's: `SPELL_AURA_ADD_PCT_MODIFIER`,
+  `SPELLMOD_CASTING_TIME`, -100 %, on the three bolts' mage family bits: Fireball 0x1 and Frostbolt
+  0x20 of the first word, Frostfire Bolt 0x1000 of the second (never the third word's 0x8, which
+  they share with Pyroblast, Presence of Mind and most mage spells). `Player::AddSpellMod` sends it to
+  his client (`SMSG_SET_PCT_SPELL_MODIFIER`), so his client casts them with no bar, the server's
+  `m_casttime` is 0, and neither moving check applies. Nothing else he casts has those bits (his
+  spellbook against Spell.dbc; the other mage-family spells with them are npc and test spells), nor
+  does anything his Water Elemental (warlock family) or Mirror Images (no family) cast.
+- **The carrier.** 45365 "Mod Crowd Damage Test", a mage-family test aura: passive (so never sent to
+  a client and never saved), hidden, permanent, one `ADD_PCT_MODIFIER` effect on its caster, and
+  given by nothing on the realm (no item, trainer, talent, glyph, item set, script or world database
+  row). A `GlobalScript` `OnLoadSpellCustomAttr` hook rewrites that effect while the spells load (the
+  op, -100 and the mask), whatever the switch says, so turning it on needs no restart.
+  `InstantBoltsCarrierProblem` refuses a carrier that is not such an aura: then nothing is rewritten
+  or applied, and startup logs `owner_instant_bolts_invalid spell= reason=`. In force, startup logs
+  `owner_instant_bolts_carrier spell=45365 bolts=34` (the bolt ranks the modifier reaches).
+- **Keeping it on him.** A pass like `Leeroy.OwnerAuras`' (every 2 s; sooner when it comes off him):
+  while he can take his own auras (`OwnerAuraBlock`) and is a mage, the carrier goes on him
+  (`AddAura`) when he lacks it. A passive aura survives death and teleports and is not saved, so it
+  goes on again within about 2 s of each login; `.unaura` is undone the same way. Not a mage, it
+  comes off (his client would read the mage bits as his own class's spells).
+- **Only him.** An `OnAuraApply` hook (map threads) queues any other player that gets the carrier (a
+  GM's `.aura` or `.learn`) and the next world tick takes it off (`reason=not_his`); one on a loading
+  screen stays queued until it is back in the world, or logs out (the passive goes with it). Listed
+  in `Leeroy.OwnerAuras` or `Leeroy.OwnerPetAuras`, 45365 is skipped (`reason=reserved`), so the two
+  keepers never fight over it. A creature
+  takes no spell modifier (`Player::AddSpellMod` only), so it never casts faster for it.
+- **GCD and procs.** The GCD stays (1.5 s, hasted, at least 1 s), so a bolt every GCD, each with its
+  full damage: the spell power coefficient is the spell's own (`BonusMultiplier`,
+  `spell_bonus_data`), never taken from the cast time he gets. Hot Streak is
+  Pyroblast's alone and untouched. Brain Freeze ("Fireball!", 57761) is still spent by his next
+  Fireball or Frostfire Bolt, and its cost half (-100 % mana) still makes that bolt free. Presence
+  of Mind: `Player::ApplySpellMod` skips a casting-time modifier once the cast time is already 0, but
+  it visits a player's modifiers in an `unordered_set`, so with Presence of Mind up a bolt sometimes
+  spends it and sometimes leaves it for his next spell with a cast time. That order is the core's
+  and is not changed here: keep Presence of Mind for Pyroblast, Arcane Blast or Polymorph.
+- **Logs.** `owner_instant_bolts on spell=45365` at each config load (`owner_instant_bolts off` when it
+  goes off); `owner_instant_bolts_applied spell=`, `owner_instant_bolts_refused spell=` (`AddAura`
+  gave nothing) and `owner_instant_bolts_removed spell= reason=off|not_mage|not_his guid=`, each at
+  most once a minute.
+- **Check in game.** `/run for _, id in ipairs({42833, 42842, 47610}) do print(id, select(7,
+  GetSpellInfo(id))) end` prints a cast time of 0 for Fireball 16, Frostbolt 16 and Frostfire Bolt
+  2 (`GetSpellInfo(133)` for rank 1 the same), their tooltips say Instant, and each casts while he
+  runs.
+- **The switch.** Read at each config load as the core reads a boolean (1/0, y/n, yes/no, on/off,
+  true/false, any case), except that any other value is off rather than the default: `GetOption<bool>`
+  would fall back to on, so the switch is read as text (`BoolSwitch`, pure `Lib/LeeroySwitch`) and
+  logs `owner_instant_bolts_invalid reason=switch_not_boolean` once per load. Unset is on.
+- **Reload and rollback.** `Leeroy.Owner.InstantBolts = 0` and `.reload config`: the next pass takes
+  the carrier off him and the bolts have their cast times again. On a loading screen he is out of the
+  world but still carries it (a passive aura survives a map change), so the passes go on every 2 s
+  until one finds him in the world, or he logs out. `Leeroy.Enable = 0` stops the pass;
+  a carrier already on stays until he logs out.
 
 **Native rebuild required.**
 

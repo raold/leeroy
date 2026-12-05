@@ -1,6 +1,7 @@
 """Named native booleans only; never infer a switch from a numeric config value.
 
-Leeroy keys come from GetOption<bool> in modules/mod-leeroy/src. Playerbots keys
+Leeroy keys come from GetOption<bool> and BoolSwitch (which reads an invalid value
+as off) in modules/mod-leeroy/src. Playerbots keys
 come from GetOption<bool> in the pinned mod-playerbots source and the reviewed
 raid additions queued with this console change (2026-11-22).
 Keep this allowlist when updating that pin; numeric modes, counts, identifiers,
@@ -28,6 +29,7 @@ Leeroy.Lead.Enable
 Leeroy.LootReceipts.Enable
 Leeroy.Mechanics.Enable
 Leeroy.MemberDungeon.Enable
+Leeroy.Owner.InstantBolts
 Leeroy.PlayStyle.Enable
 Leeroy.PlayStyle.Table
 Leeroy.PvpStanding.Enable

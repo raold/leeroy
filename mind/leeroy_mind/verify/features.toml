@@ -769,6 +769,75 @@ pattern = '^owner_pet_scale_refused spell=\d+ entry=\d+'
 example = "2026-11-30 22:05:00 owner_pet_scale_refused spell=43922 entry=37994"
 
 [[feature]]
+id = "instant_bolts"
+name = "His Fireball, Frostbolt and Frostfire Bolt cast instantly (Leeroy.Owner.InstantBolts)"
+prs = []
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Owner.InstantBolts"
+default = true
+
+[[feature.evidence]]
+id = "carrier"
+kind = "observed"
+what = "the worldserver turned the carrier aura into the casting-time modifier at startup (owner_instant_bolts_carrier)"
+log = "server"
+token = "owner_instant_bolts_carrier "
+pattern = '^owner_instant_bolts_carrier spell=\d+ bolts=\d+'
+example = "2026-12-05 22:00:00 owner_instant_bolts_carrier spell=45365 bolts=34"
+
+[[feature.evidence]]
+id = "invalid"
+kind = "failed"
+what = "the carrier aura could not carry the modifier, or the switch is not a boolean: off (owner_instant_bolts_invalid)"
+log = "server"
+token = "owner_instant_bolts_invalid "
+pattern = '^owner_instant_bolts_invalid (?:spell=\d+ )?reason=(?P<code>[a-z_]+)'
+example = "2026-12-05 22:00:00 owner_instant_bolts_invalid reason=switch_not_boolean"
+
+[[feature.evidence]]
+id = "switch"
+kind = "observed"
+what = "the worldserver read the switch (owner_instant_bolts on|off)"
+log = "server"
+token = "owner_instant_bolts "
+pattern = '^owner_instant_bolts (?:on spell=\d+|off$)'
+example = "2026-12-05 22:00:00 owner_instant_bolts on spell=45365"
+
+[[feature.evidence]]
+id = "applied"
+kind = "working"
+what = "he carries the instant-bolts aura (owner_instant_bolts_applied)"
+log = "server"
+token = "owner_instant_bolts_applied "
+pattern = '^owner_instant_bolts_applied spell=\d+'
+example = "2026-12-05 22:00:03 owner_instant_bolts_applied spell=45365"
+
+[[feature.evidence]]
+id = "refused"
+kind = "failed"
+what = "the instant-bolts aura would not go on him (owner_instant_bolts_refused)"
+log = "server"
+token = "owner_instant_bolts_refused "
+pattern = '^owner_instant_bolts_refused spell=\d+'
+example = "2026-12-05 22:00:03 owner_instant_bolts_refused spell=45365"
+
+[[feature.evidence]]
+id = "removed"
+kind = "observed"
+what = "the aura came off him (switched off, not a mage) or off another player (owner_instant_bolts_removed; code: why)"
+log = "server"
+token = "owner_instant_bolts_removed "
+pattern = '^owner_instant_bolts_removed spell=\d+ reason=(?P<code>[a-z_]+) guid=\d+'
+example = "2026-12-05 22:10:00 owner_instant_bolts_removed spell=45365 reason=off guid=1"
+
+[[feature]]
 id = "offline_toc"
 name = "Offline raids in Trial of the Crusader"
 prs = [397, 410]

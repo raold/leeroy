@@ -66,6 +66,7 @@ public:
         Leeroy::Guild::RegisterLeadHandler();
         Leeroy::PlayStyle::RegisterTableHandler();
         Leeroy::Guild::ReportWaterElementalRange();
+        Leeroy::Guild::ReportInstantBolts();
     }
 
     void OnUpdate(uint32 diff) override
