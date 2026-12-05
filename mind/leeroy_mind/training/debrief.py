@@ -241,7 +241,8 @@ def raid_debrief(conn, *, data: Path, native_dir: Path, raid_id=None, now=None, 
         key = (e["event"], e.get("guid"), e.get("reason"))
         h = hazard_groups.setdefault(key, dict(event=key[0], guid=key[1], reason=key[2], records=0, maxima={}))
         h["records"] += 1
-        for field in ("aware", "zones", "spot_members", "detour_members", "exit_members", "readds"):
+        for field in ("aware", "zones", "spot_members", "detour_members", "exit_members", "escape_members",
+                      "interrupt_members", "readds"):
             if field in e:
                 h["maxima"][field] = max(h["maxima"].get(field, 0), e[field])
     result["hazards"] = list(hazard_groups.values())
