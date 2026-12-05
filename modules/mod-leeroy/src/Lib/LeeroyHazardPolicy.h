@@ -227,14 +227,15 @@ bool HazardEscapeClear(HazardPoint at, HazardPoint spot, std::vector<HazardZone>
     bool kept = false);
 // The step-aside search (HazardMovingLeg's): such spots in rings round the bot out to kHazardAsideYards, nearest
 // ring first and in it nearest `toward`; at most `limit`. `kept`: none passed the strict test and these pass the
-// `kept` one (a bot already that near a slime), which a caller re-checking a landed spot must use too.
+// `kept` one (a bot already that near a slime), which a caller re-checking a landed spot must use too. With
+// `keptTier`, the `kept` ones straight away (walls clipped every strict one).
 struct HazardEscapes
 {
     std::vector<HazardPoint> spots;
     bool kept = false;
 };
 HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones, float reach,
-    std::size_t limit);
+    std::size_t limit, bool keptTier = false);
 
 // A bot cannot move while it casts (playerbots waits a cast out before any action), so the guard cannot reach it.
 // A moving npc comes within its radius, the reach and kHazardMarginYards of p within `seconds`: a cast that ends
@@ -242,6 +243,12 @@ HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<
 // progress is interrupted.
 inline constexpr float kHazardEscapeAfterCast = 1.0f;
 bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds);
+// Whether to interrupt a member's cast for a moving npc. Only a cast still preparing: playerbots waits that out before
+// any action, while a channel leaves the AI running and the exit's own walk ends it at the guard's 2 s horizon (cutting
+// it earlier wastes its mana and its cooldown). It is interrupted when a moving npc reaches the spot before `castLeft`
+// seconds plus kHazardEscapeAfterCast, unless the exit found no way out from here (`noExit`: it would only loop).
+bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, bool preparing,
+    float castLeft, bool noExit);
 
 // One bot's recent exits, counted per hazard, so an exit never loops with another mover (follow, dungeon-clear's
 // route) that walks it back into the same hazards, overlapping ones included.

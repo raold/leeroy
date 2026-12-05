@@ -103,7 +103,7 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
 
     std::erase_if(memory.unreachableAt, [now](auto const& item) { return now - item.second >= kGroupRezUnreachableMs; });
 
-    bool inReach = false, oom = false, unreachable = false, combat = false, hazard = false;
+    bool inReach = false, oom = false, unreachable = false, combat = false;
     GroupRezCandidate const* walking = nullptr; // already walking in to this body
     GroupRezCandidate const* ready = nullptr;   // nearest within its spell's range and in sight
     GroupRezCandidate const* nearest = nullptr;
@@ -122,11 +122,6 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
             combat = true;
             continue;
         }
-        if (c.hazard)
-        {
-            hazard = true;
-            continue;
-        }
         if (memory.unreachableAt.contains(c.guid))
         {
             unreachable = true;
@@ -143,7 +138,8 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
         }
         if (memory.approachCaster == c.guid)
             walking = &c;
-        if (InReachOfSpell(c) && Closer(c, ready))
+        // Where a moving npc comes first it walks on toward the body instead (to a spot it may cast from).
+        if (InReachOfSpell(c) && !c.hazard && Closer(c, ready))
             ready = &c;
         if (Closer(c, nearest))
             nearest = &c;
@@ -151,7 +147,7 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
 
     if (GroupRezCandidate const* pick = ready ? ready : walking ? walking : nearest)
     {
-        if (InReachOfSpell(*pick))
+        if (InReachOfSpell(*pick) && !pick->hazard)
         {
             memory.approachCaster.reset();
             if (memory.lastCast && now - *memory.lastCast < kGroupRezRetryMs)
@@ -171,7 +167,7 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
             memory.approachCaster.reset();
             return {};
         }
-        return {GroupRezStep::Approach, pick->guid, GroupRezBlock::None};
+        return {GroupRezStep::Approach, pick->guid, pick->hazard ? GroupRezBlock::Hazard : GroupRezBlock::None};
     }
     memory.approachCaster.reset();
 
@@ -186,8 +182,6 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
         block = GroupRezBlock::Unreachable;
     else if (combat)
         block = GroupRezBlock::CasterCombat;
-    else if (hazard)
-        block = GroupRezBlock::Hazard;
     if (thirsty)
         return {GroupRezStep::Drink, thirsty->guid, block};
     return {GroupRezStep::None, 0, block};

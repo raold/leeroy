@@ -587,9 +587,10 @@ std::vector<HazardZone> MovingZonesFor(std::shared_ptr<Snapshot const> const& cu
     return out;
 }
 
-// World thread, after a pass: playerbots waits a cast out before any action, so the exit cannot move a member that
-// casts. One whose cast would still run when a moving npc arrives (less the escape it then needs) is interrupted
-// through playerbots, on its next update.
+// World thread, after a pass: playerbots waits a cast still preparing out before any action, so the exit cannot move
+// a member that casts. One whose cast would still run when a moving npc arrives (less the escape it then needs) is
+// interrupted through playerbots, on its next update (HazardInterruptCast: never a channel, which the exit's own walk
+// ends in time, and not when the exit found no way out from where the bot stands).
 void InterruptDoomedCasts(std::vector<Player*> const& aware)
 {
     std::shared_ptr<Snapshot const> current;
@@ -600,14 +601,22 @@ void InterruptDoomedCasts(std::vector<Player*> const& aware)
     for (Player* bot : aware)
     {
         Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (!spell || spell->getState() != SPELL_STATE_PREPARING)
-            spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         if (!spell)
             continue;
         std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
+        if (zones.empty())
+            continue;
+        HazardPoint const at = PointOf(bot);
+        bool noExit = false;
+        {
+            std::lock_guard<std::mutex> lock(memoLock);
+            if (auto const exit = exitMemo.find(bot->GetGUID().GetCounter()); exit != exitMemo.end())
+                noExit = !exit->second.moved
+                    && std::hypot(exit->second.asked.x - at.x, exit->second.asked.y - at.y) < 0.5f;
+        }
         float const left = static_cast<float>(std::max(0, spell->GetCastTimeRemaining())) / 1000.0f;
-        if (zones.empty()
-            || !HazardMovingComes(PointOf(bot), zones, bot->GetCombatReach(), left + kHazardEscapeAfterCast))
+        if (!HazardInterruptCast(at, zones, bot->GetCombatReach(), spell->getState() == SPELL_STATE_PREPARING, left,
+                noExit))
             continue;
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
         {
@@ -970,9 +979,12 @@ public:
             HazardPoint toward = goal.value_or(at);
             if (Player* master = ai->GetMaster(); !goal && master && master->IsInMap(bot))
                 toward = PointOf(master);
-            bool const escaped = moving
-                && FirstEscape(bot, at, HazardEscapeSpots(at, toward, *zones, reach, kEscapeCandidates), *zones, reach,
-                    memo.answer);
+            HazardEscapes const escapes =
+                moving ? HazardEscapeSpots(at, toward, *zones, reach, kEscapeCandidates) : HazardEscapes{};
+            bool escaped = moving && FirstEscape(bot, at, escapes, *zones, reach, memo.answer);
+            if (moving && !escaped && !escapes.kept) // walls clipped every strict spot: the other tier, as with none
+                escaped = FirstEscape(bot, at, HazardEscapeSpots(at, toward, *zones, reach, kEscapeCandidates, true),
+                    *zones, reach, memo.answer);
             auto const candidates = escaped || standing.empty() ? std::vector<HazardPoint>{}
                 : HazardExitSpots(at, goal, toward, *zones, reach, kCandidates);
             memo.moved = escaped || (!candidates.empty()
@@ -1144,17 +1156,26 @@ bool HazardMovingComesFor(Player* bot, float seconds)
     return !zones.empty() && HazardMovingComes(PointOf(bot), zones, bot->GetCombatReach(), seconds);
 }
 
-bool HazardMovingNearFor(Player* bot)
+bool HazardThreatenedFor(Player* bot)
 {
     std::shared_ptr<Snapshot const> current;
     {
         std::lock_guard<std::mutex> lock(snapshotLock);
         current = snapshot;
     }
-    HazardPoint const at = PointOf(bot);
-    std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
-    return std::any_of(zones.begin(), zones.end(), [&](HazardZone const& zone)
-        { return std::hypot(zone.x - at.x, zone.y - at.y) <= kHazardMovingNearYards; });
+    if (MovingZonesFor(current, bot).empty())
+        return false;
+    auto const member = current->aware.find(bot->GetGUID().GetCounter());
+    auto const zones = current->zones.find(member->second);
+    std::vector<HazardZone> const mine = HazardZonesFor(zones->second, bot->GetPhaseMask(),
+        current->tanks.contains(member->first));
+    std::optional<HazardPoint> heading;
+    if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
+    {
+        G3D::Vector3 const end = bot->movespline->FinalDestination();
+        heading = HazardPoint{end.x, end.y, end.z};
+    }
+    return HazardMovingThreat(PointOf(bot), heading, mine, bot->GetCombatReach());
 }
 
 void AddHazardScripts() { new HazardDamage(); }

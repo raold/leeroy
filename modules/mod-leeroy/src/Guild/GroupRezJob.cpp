@@ -237,8 +237,9 @@ bool Approach(Player* caster, Player* body, float castRange)
         motion->MovePoint(kApproachPointId, end.x, end.y, end.z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
         walkingTo[id] = target;
     }
-    // Near a moving npc (a Living Poison lane) the AI is left free, so the hazard exit can step the walker aside.
-    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(caster); ai && !HazardMovingNearFor(caster))
+    // Held (ReleaseThreatenedWalkers lets it go the moment a moving npc threatens it, for the hazard exit to step it
+    // aside: left free near a lane regardless, follow took the walk back each tick and it never came into range).
+    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(caster))
         ai->SetNextCheckDelay(kApproachHoldMs);
     return true;
 }
@@ -301,6 +302,19 @@ void ReloadGroupRez()
     untilPass = 0;
 }
 
+namespace
+{
+// Every world tick: a walker whose AI the walk-in holds is let go once a moving npc threatens it (HazardThreatenedFor),
+// so the hazard exit can step it aside before the hold runs out.
+void ReleaseThreatenedWalkers()
+{
+    for (auto const& item : walkingTo)
+        if (Player* bot = FindOnline(item.first))
+            if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot); ai && ai->IsActionDurationActive() && HazardThreatenedFor(bot))
+                ai->SetNextCheckDelay(0);
+}
+}
+
 void TickGroupRez(std::uint32_t diffMs)
 {
     if (!enabled || !GuildEnabled())
@@ -308,6 +322,7 @@ void TickGroupRez(std::uint32_t diffMs)
         Forget();
         return;
     }
+    ReleaseThreatenedWalkers();
     if (diffMs < untilPass) { untilPass -= diffMs; return; }
     untilPass = 1000;
 
