@@ -143,7 +143,7 @@ class Realm:
                                  actor_probe=self._actor_probe)
         self.recall = Recall(self.ports, self.queue, self.bodies, app.clock)
         # Acks, send errors and job terminals a busy write lock refused, for every ledger above.
-        self.receipts = ReceiptHold(app.clock, self.action_store.lock_free)
+        self.receipts = ReceiptHold(app.clock, self.action_store.lock_free, lock_wait=self.action_store.lock_wait)
         self.queue.receipt_held = self.receipts.holds
         self._raid_state = self.ports.raid_state()
         app.bodies = self.bodies

@@ -370,6 +370,7 @@ class ActionStore:
         self.conn = conn
         self._journal_cache = None
         self._holds_cache = None  # (journal, holds) for the cached journal only
+        self._waits = []  # busy_timeout (ms) before each open lock_wait bound, outermost first
 
     @contextmanager
     def write_unit(self):
@@ -389,12 +390,21 @@ class ActionStore:
 
     @contextmanager
     def lock_wait(self, seconds):
-        """Bound this connection's wait for another connection's write lock to `seconds`."""
+        """Bound this connection's wait for another connection's write lock to `seconds`, and put
+        the wait it had back afterwards, also when the block raises. None inside a bound waits the
+        connection's own busy_timeout again (what a replayed receipt's owner does next, such as
+        Recall's next command, is not the receipt's write); outside any bound it changes nothing."""
         before = int(self.conn.execute("PRAGMA busy_timeout").fetchone()[0])
-        self.conn.execute(f"PRAGMA busy_timeout={max(0, round(seconds * 1000))}")
+        if seconds is None and not self._waits:
+            yield
+            return
+        ms = self._waits[0] if seconds is None else max(0, round(seconds * 1000))
+        self._waits.append(before)
+        self.conn.execute(f"PRAGMA busy_timeout={ms}")
         try:
             yield
         finally:
+            self._waits.pop()
             self.conn.execute(f"PRAGMA busy_timeout={before}")
 
     def lock_free(self, seconds=None):

@@ -177,7 +177,8 @@ class ActionQueue:
         c = self._context()
         if self.closed or not _live(c) or not _same(entry.context, c): return
         try:
-            result = entry.callback(transition.result_ok, transition.reason, transition.value)
+            with self.store.lock_wait(None):  # the configured wait, even inside a replayed receipt's bound
+                result = entry.callback(transition.result_ok, transition.reason, transition.value)
             # Async callbacks would be outside the synchronous commit boundary.
             if asyncio.iscoroutine(result):
                 result.close(); log.warning("realm_action_callback_failed")

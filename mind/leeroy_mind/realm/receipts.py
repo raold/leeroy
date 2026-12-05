@@ -38,10 +38,11 @@ class _Held:
 
 
 class ReceiptHold:
-    def __init__(self, clock, lock_free, *, monotonic=time.monotonic):
+    def __init__(self, clock, lock_free, *, lock_wait=None, monotonic=time.monotonic):
         """`lock_free(seconds)`: whether the write lock can be taken within `seconds` (None: the
-        connection's own busy_timeout), released at once."""
-        self.clock, self.lock_free, self.monotonic = clock, lock_free, monotonic
+        connection's own busy_timeout), released at once. `lock_wait(seconds)`: a block whose
+        writes wait at most `seconds` for another connection's lock, restoring the wait after."""
+        self.clock, self.lock_free, self.lock_wait, self.monotonic = clock, lock_free, lock_wait, monotonic
         self._held = deque()
         self._retry_at = None
         self.closed = False
@@ -86,7 +87,9 @@ class ReceiptHold:
         """The kept receipts, oldest first, once the lock is free again; stops at the first one the
         lock refuses again, and after `budget_s` of work (the next turn goes on). False when the
         lock refused this turn (its probe or a receipt); a probe that fails otherwise is logged and
-        counts as refused, never the caller's failure."""
+        counts as refused, never the caller's failure. Each receipt's writes wait for the lock at
+        most what is left of the turn's budget: another writer that takes it right after the probe
+        (or between two receipts) refuses the receipt within the turn, which keeps it, in order."""
         if not self._held:
             return True
         now = self.clock.now()
@@ -107,8 +110,13 @@ class ReceiptHold:
                 self._retry_at = now
                 return True
             held = self._held[0]
+            left = None if budget_s is None else budget_s - (self.monotonic() - started)
             try:
-                held.apply(held.at)
+                if left is None or self.lock_wait is None:
+                    held.apply(held.at)
+                else:
+                    with self.lock_wait(left):
+                        held.apply(held.at)
             except sqlite3.Error as error:
                 code = error_code(error)
                 if code in TRANSIENT_CODES:

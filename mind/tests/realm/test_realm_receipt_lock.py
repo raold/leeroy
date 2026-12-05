@@ -23,7 +23,7 @@ from leeroy_mind.realm.action_policy import classify
 from leeroy_mind.realm.action_store import ActionSpec, ActionStore
 from leeroy_mind.realm.actions import ActionContext
 from leeroy_mind.realm.direct import DirectLedger
-from leeroy_mind.realm.receipts import PROBE_S, ReceiptHold
+from leeroy_mind.realm.receipts import BUDGET_S, PROBE_S, ReceiptHold
 from leeroy_mind.realm.service import attach_realm
 from leeroy_mind.realm.steps import Steps
 from realm.fakes import RealmApp
@@ -500,6 +500,59 @@ def test_the_sends_duplicate_ack_is_skipped_once_settled_or_while_the_realm_keep
         await h.finish()
     run(scenario())
     assert calls == ["r0"]  # the settlement callback's, never the send's duplicate
+
+
+def test_a_writer_taking_the_lock_after_the_probe_keeps_the_receipt_within_the_turn(realm, roster, other,
+                                                                                    clock):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    rearm(realm.action_store)
+    other.execute("BEGIN IMMEDIATE")
+    assert realm.on_job(done()) is True
+    other.execute("COMMIT")
+    roster.conn.execute("PRAGMA busy_timeout=3000")  # a long configured wait, as the live 5 s
+    probe = realm.receipts.lock_free
+
+    def then_taken(seconds):  # the signals writer takes the lock right after the probe released it
+        free = probe(seconds)
+        other.execute("BEGIN IMMEDIATE")
+        return free
+    realm.receipts.lock_free = then_taken
+    run(clock.advance(1, step=1))
+    started = time.monotonic()
+    assert realm.receipts.replay() is False
+    assert time.monotonic() - started < PROBE_S + BUDGET_S + 0.3  # the turn's budget, not 3 s
+    assert realm.receipts.holds("rearm") and state(realm.action_store) == ("dispatched", None, "")
+    assert roster.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 3000  # restored
+    other.execute("COMMIT")
+    realm.receipts.lock_free = probe
+    run(clock.advance(1, step=1))
+    assert realm.receipts.replay() is True
+    assert state(realm.action_store) == ("completed", True, "")
+
+
+def test_a_bound_is_restored_after_a_fault_and_a_callback_waits_the_configured_lock(ledger):
+    configured = ledger.conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    with pytest.raises(RuntimeError):
+        with ledger.lock_wait(0.05):
+            assert ledger.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 50
+            with ledger.lock_wait(None):  # what a receipt's owner does next
+                assert ledger.conn.execute("PRAGMA busy_timeout").fetchone()[0] == configured
+            raise RuntimeError("apply failed")
+    assert ledger.conn.execute("PRAGMA busy_timeout").fetchone()[0] == configured
+    h, seen = Harness(ledger), []
+
+    async def scenario():
+        h.queue.submit(p.RealmMove("r0", 2, "home"), owner="realm_day",
+                       on_done=lambda ok, reason, value: seen.append(
+                           ledger.conn.execute("PRAGMA busy_timeout").fetchone()[0]))
+        await h.cycle(0)
+        h.ack("r0")
+        await h.cycle(0.5)
+        with ledger.lock_wait(0.05):  # a replayed receipt's bound: Recall's next step keeps its wait
+            h.queue.on_realm_job(p.RealmJob(0, "r0", "realm_move", "done", "", 2, 0))
+        await h.finish()
+    run(scenario())
+    assert seen == [configured]
 
 
 def test_a_probe_fault_is_logged_and_never_the_callers(caplog):

@@ -233,7 +233,11 @@ until a later worldserver start (the restart release below).
   question would be settled unknown by its ask before it landed). Kept receipts are routed again, at
   their arrival time, from the Realm's tick and before each new receipt: a try first takes and
   releases the lock waiting at most 50 ms (the event loop is never held long; a probe fault is
-  logged `realm_receipt_probe_failed`), and a turn does at most 100 ms of work. While its recorded
+  logged `realm_receipt_probe_failed`), and a turn does at most 100 ms of work: each receipt's own
+  writes wait for the lock at most what is left of it (`ActionStore.lock_wait`, restored after, also
+  on a fault), so another writer taking the lock right after the probe only keeps the receipt for
+  the next try; what its owner does next (the queue's delivery to Recall) keeps the configured
+  wait. While its recorded
   receipt waits, the kick question's ask does not settle it, and a readmission reads its outcome
   (for the fallback whisper) only once its ack has landed; the queue skips the ACK a send returns
   while the Realm keeps that ACK, or once the callback settled it. A ledger that does not own a
