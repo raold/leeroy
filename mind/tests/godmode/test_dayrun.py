@@ -462,7 +462,32 @@ def test_twenty_away_includes_opening_and_unresolved_permits(tmp_path, store, cl
         await rig.tick()
         assert store.conn.execute("SELECT count(*) FROM day_permit").fetchone()[0] == 20
         assert len([cmd for cmd in rig.app.sent if isinstance(cmd, dayrun.DayBegin)]) == 20
-        assert store.conn.execute("SELECT reason FROM day_plan WHERE member=121").fetchone()[0] == "away_cap"
+        late = store.conn.execute("SELECT status,reason,action_ref FROM day_plan WHERE member=121").fetchone()
+        assert tuple(late) == ("planned", None, None)  # deferred, not skipped for good
+        await rig.realm.close()
+    asyncio.run(go())
+
+
+def test_away_cap_is_a_deferral_retried_inside_the_slot(tmp_path, store, clock):
+    import asyncio
+    async def go():
+        rig = Rehearsal(tmp_path, store, clock)
+        await rig.connect()
+        for guid in range(101, 122):
+            rig.plan(members=(guid,))
+        await rig.tick()
+        assert store.conn.execute("SELECT count(*) FROM day_permit").fetchone()[0] == 20
+        # one permit closes (as at a slot edge); the waiting row takes the place on the next tick
+        store.conn.execute("UPDATE day_permit SET state='closed' WHERE plan=1")
+        await rig.tick()
+        row = store.conn.execute("SELECT status,reason,action_ref FROM day_plan WHERE member=121").fetchone()
+        assert row["action_ref"] is not None and row["reason"] != "away_cap"
+        assert store.conn.execute("SELECT count(*) FROM day_permit WHERE state!='closed'").fetchone()[0] == 20
+        # the slot ends with nobody having made room for the rest: only then do they expire
+        rig.plan(members=(130,))
+        store.conn.execute("UPDATE day_plan SET ends=? WHERE member=130", (clock.now() - 1,))
+        await rig.tick()
+        assert store.conn.execute("SELECT reason FROM day_plan WHERE member=130").fetchone()[0] == "expired"
         await rig.realm.close()
     asyncio.run(go())
 
