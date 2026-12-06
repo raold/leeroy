@@ -93,6 +93,8 @@ export function chartPoints(values) {
     +(pad+(1-Math.max(0,Math.min(1,v)))*(height-2*pad)).toFixed(1)] : null).filter(Boolean);
 }
 const STATUS = {too_few:'too few lines to compare', one_class:'only one side spoke'};
+// A code's words from a fixed table: its own keys only, so "constructor" or "__proto__" is no key.
+const word=(table, code, fallback) => typeof code==='string' && Object.hasOwn(table, code) ? table[code] : fallback;
 export const PAIRS_HINT = 'Forced-choice judge: your line against a member’s from the same private chat, asked in both orders. '
   +'The rate is how often her line was picked as typed by a person: 50% means members read like you. '
   +'A night counts only when the judge proves itself that night: her raw first drafts caught at least 70% (at least 5 scored) '
@@ -103,7 +105,7 @@ const PAIR_REASONS = {drafts_too_few:'fewer than 5 scored raw-draft pairs', call
   incomplete:'only partly scored'};
 const isRecord=x => !!x && typeof x==='object' && !Array.isArray(x);
 const count=n => Number.isSafeInteger(n) && n>=0 ? n : 0;
-const reasonWords=code => PAIR_REASONS[code] || 'not counted';
+const reasonWords=code => word(PAIR_REASONS, code, 'not counted');
 const night=x => typeof x==='string' && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : '?';
 function band(r) {
   if (!isRecord(r) || !count(r.n)) { return 'n/a'; }
@@ -118,7 +120,7 @@ export function pairsView(p) {
     const neg=isRecord(n.negative) ? n.negative : {}, at=isRecord(n.position) ? n.position : {}, own=isRecord(n.positive) ? n.positive : {};
     const ok=n.status==='ok';
     return [night(n.night),
-      ok ? PAIR_STATUS.ok : (PAIR_STATUS[n.status] || 'not counted')+': '+reasonWords(n.reason),
+      ok ? PAIR_STATUS.ok : word(PAIR_STATUS, n.status, 'not counted')+': '+reasonWords(n.reason),
       'members picked as human '+(ok ? band(n.tests) : 'n/a'+(isRecord(n.tests) && count(n.tests.n) ? ' in '+count(n.tests.n)+' pairs' : '')),
       count(neg.n) ? 'raw drafts caught '+pct(neg.caught)+' of '+count(neg.n) : 'raw drafts: none',
       count(at.n) ? 'first excerpt picked '+pct(at.first)+' of '+count(at.n)+' answers' : 'no answers',
@@ -145,7 +147,7 @@ export function turingView(value) {
     const headline=!latest ? 'No style measurement stored yet.' : latest.status==='ok'
       ? 'AUC '+fixed(latest.auc)+(Number.isFinite(latest.low) && Number.isFinite(latest.high) ? ' (approx. '+fixed(latest.low)+'–'+fixed(latest.high)+')' : '')
         +' on '+latest.night+' · '+latest.sample+' lines each'
-      : 'Not measured on '+latest.night+': '+(STATUS[latest.status] || latest.status)+' ('+latest.human_lines+' of yours, '+latest.member_lines+' of theirs)';
+      : 'Not measured on '+latest.night+': '+word(STATUS, latest.status, String(latest.status))+' ('+latest.human_lines+' of yours, '+latest.member_lines+' of theirs)';
     // Balanced accuracy, never raw: members are most speakers, so an always-AI judge scores high raw.
     const sides=[Number.isSafeInteger(judge.members) && judge.members>0 ? 'members called AI '+pct(judge.members_ai)+' of '+judge.members+' times' : '',
       Number.isSafeInteger(judge.his) && judge.his>0 ? 'you called human '+pct(judge.his_human)+' of '+judge.his+' times' : ''].filter(Boolean);

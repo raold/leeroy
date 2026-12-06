@@ -480,8 +480,8 @@ def test_a_baseline_whose_rows_have_no_score_is_not_one(store):
     assert tstore.night_status(store.conn, "2026-10-01") == "ok"
     assert tstore.baselines(store.conn) == [("2026-10-01", 4, 0)]
     assert not tstore.has_baseline(store.conn)
-    put(store, "2026-10-01", "b1", "baseline", "his", "his")  # two of four scored: still short
-    put(store, "2026-10-01", "b2", "baseline", "his", "his")
+    put(store, "2026-10-01", "b1", "baseline", "his", "his")  # two of four scored: within the
+    put(store, "2026-10-01", "b2", "baseline", "his", "his")  # 2-pair slack, so it counts
     assert tstore.has_baseline(store.conn) and tstore.baselines(store.conn)[0][2] == 2
 
 

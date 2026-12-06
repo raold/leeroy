@@ -41,6 +41,10 @@ test('a family not measured says why, and an unjudged one says so',() => {
   assert.equal(f.headline,'Not measured on 2026-11-14: too few lines to compare (5 of yours, 1004 of theirs)');
   assert.equal(f.verdict,'Retired blind judge (uncalibrated): no windows judged.');
   assert.equal(turingView({available:true,families:[{label:'Game chat'}]}).families[0].headline,'No style measurement stored yet.');
+  for (const code of ['constructor','toString','__proto__']) {
+    const h=turingView({available:true,families:[{label:'x',latest:{night:'2026-11-14',status:code,human_lines:1,member_lines:2}}]}).families[0].headline;
+    assert.equal(h,'Not measured on 2026-11-14: '+code+' (1 of yours, 2 of theirs)');
+  }
 });
 
 test('the judge is charted and headlined as balanced accuracy, never raw accuracy',() => {
@@ -65,6 +69,7 @@ test('the forced-choice judge reads per night: status and reason, the counted ra
       {night:'2026-12-09',status:'too_few',reason:'drafts_too_few',tests:{rate:null,low:null,high:null,n:1},
         negative:{caught:null,n:0},position:{first:0.5,n:2},positive:{share:null,ties:null,n:0}},
       {night:'not a date <b>',status:'mystery',reason:'<script>',tests:{rate:0.9,n:3},negative:{},position:{},positive:{}},
+      ...['constructor','toString','__proto__'].map(code => ({night:'2026-12-10',status:code,reason:code,tests:{n:2},negative:{},position:{},positive:{}})),
       'junk'],
     pooled:{rate:0.31,low:0.22,high:0.4,n:40,nights:1},
     baseline:{night:'2026-12-07',complete:true,status:'ok',reason:null,rate:0.19,low:0.12,high:0.27,n:40},
@@ -76,7 +81,9 @@ test('the forced-choice judge reads per night: status and reason, the counted ra
     '2026-12-08 · invalid controls, not counted: the first excerpt picked outside 40–60%: the judge follows the position · members picked as human n/a in 38 pairs · raw drafts caught 50% of 6 · first excerpt picked 90% of 100 answers · you against you 50% of 6, 100% ties',
     '2026-12-09 · too few controls, not counted: fewer than 5 scored raw-draft pairs · members picked as human n/a in 1 pairs · raw drafts: none · first excerpt picked 50% of 2 answers · you against you: none',
     // anything the panel does not know reads as fixed words, never the text it was sent
-    '? · not counted: not counted · members picked as human n/a in 3 pairs · raw drafts: none · no answers · you against you: none']);
+    '? · not counted: not counted · members picked as human n/a in 3 pairs · raw drafts: none · no answers · you against you: none',
+    // a code that names an object's own machinery is no key either
+    ...Array(3).fill('2026-12-10 · not counted: not counted · members picked as human n/a in 2 pairs · raw drafts: none · no answers · you against you: none')]);
   assert.equal(p.headline,'Valid nights: members picked as human 31% (95% 22%–40%) in 40 pairs over 1 nights');
   assert.equal(p.baseline,'Before the typing texture (baseline scored 2026-12-07): 19% (95% 12%–27%) in 40 pairs · valid nights since: +12 points');
 });
