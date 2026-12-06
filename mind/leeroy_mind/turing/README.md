@@ -162,8 +162,11 @@ share and answered calls); never text.
 `[turing] enabled`. One unit per source, each computed on a read-only connection over the
 night's window (since the last night) and written in its own transaction to `turing_panel`
 (migration `*_turing_panel.sql`: night, metric, family, value, n, where n is the sample the
-value was measured on): `perception` now, `speech` and `play` later. A failed unit writes
+value was measured on): `perception` and `speech` now, `play` later. A failed unit writes
 nothing and runs again on a resumed night. Log: `turing_panel` (night, unit, metric count).
+Every unit is called as `compute(conn, *, human, start, end, names)` (his names); a unit with
+other keywords gets an adapter in `panel.py`. `panel.TARGETS` holds each metric's id, baseline
+and target from the round's measurement map, and whether a gate may use it.
 
 **`perception.*`** (`leeroy_mind.perception`): what a reply prompt to him carried of what he had
 just seen. A reply prompt is a captured `bakeoff_turn` on a game channel, of kind
@@ -198,6 +201,23 @@ card:
 - `tokens_<channel>`: the median estimated tokens (characters / 4) of the system message plus
   the prompt.
 
+**Speech** (`speech_panel.py`, the definitions table in its docstring): S1-S24 and F1, the
+before and after numbers of the speech-restraint work, on the corpus's typed lines (machine
+text, spoken and deleted lines left out). A reply to him is a member line whose previous line in
+its whisper pair or DM is his; an episode a member opens is her line after 2 h of silence there;
+play hours are his sessions'. Among them: his paste bursts' replies (`game.replies_per_paste`,
+gathered as the engine gathers a burst, counted by the lines' recorded trigger) and the replies
+planned on his machine rows (`game.machine_rows_answered`); DM length against his
+(`dm.ratio_median`, `dm.shorter_share`, `dm.p90_words`); false absence (`private.absence_*`);
+who opens private talk (`private.openers_per_play_hour`, `private.opener_members_7d`, and
+`private.opener_circle_share` over his close circle, `talk/circle.py close_circle` with
+`CIRCLE_N = 8` at the window's end); private typography; stage directions, his names, epithets,
+hedges and "honestly" (the detectors in `talk/restraint.py`); costume density; disagreement per
+agreement between members in guild chat and on Discord; and the KEEP FAST guard,
+`dm.latency_p50` and `whisper.latency_p50`. `dm.hedged` (S19) and `flags.per100` (F1) are
+reported only, never a target or a gate. The `_7d` metrics read the 7 days before the window's
+end whatever the window.
+
 ## Reading it
 
 - `python -m leeroy_mind turing report [--days 14] [--json] --data-dir D`: the forced-choice
@@ -222,7 +242,8 @@ card:
   model's drafts change once textured lines are its chat history. Read only, numbers only.
 - `python -m leeroy_mind turing perception [--days 14] [--json] [--turn ID] --data-dir D`: the
   perception report now (`--turn`: one captured prompt's categories as 0/1 counts), and
-  `turing panel [--days 14] [--json]`: every panel metric now. Both compute from the source
+  `turing panel [--days 14] [--json]`: every panel metric now, unit by unit, each with its id,
+  baseline and target from the measurement map (or "report only"). Both compute from the source
   tables on mind.db opened read-only and never need `turing_panel`, so they run on a database
   that has not migrated yet. Counts and rates only, never text.
 - The console's Lab tab, panel **Turing**: first the forced-choice judge, once a pair is stored
