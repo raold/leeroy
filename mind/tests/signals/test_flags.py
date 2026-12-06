@@ -255,3 +255,15 @@ def test_only_the_flag_code_touches_the_owner_flag_tables():
     hits = {p.relative_to(root).as_posix() for p in root.rglob("*")
             if p.suffix in (".py", ".sql") and pattern.search(p.read_text(encoding="utf-8", errors="ignore"))}
     assert hits <= allowed and "signals/flags.py" in hits, hits
+
+
+def test_the_console_payload_marks_a_flagged_message_for_him_only(store, clock):
+    from leeroy_mind.console.discordview import with_reactions
+    app = app_with_signals(store, clock)
+    mid, _ = member_message(app, "dm:101")
+    other, _ = member_message(app, "dm:101")
+    react(app, mid)
+    rows_ = [dict(r) for r in (dstore.messages(store.conn, "dm:101"))]
+    out = {m["id"]: m for m in with_reactions(store.conn, rows_)}
+    assert out[mid]["bot_flagged"] is True and "bot_flagged" not in out[other]
+    assert out[mid]["reactions"] == []

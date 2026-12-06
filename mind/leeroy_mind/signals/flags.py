@@ -67,3 +67,14 @@ def flags(conn, *, start: float, end: float) -> list[dict]:
 def unmatched_count(conn, *, start: float, end: float) -> int:
     return conn.execute("SELECT count(*) FROM owner_flag_unmatched WHERE ts >= ? AND ts < ?",
                         (start, end)).fetchone()[0]
+
+
+def flagged_messages(conn, ids) -> set[int]:
+    """Which of these Discord message ids he has flagged (for his console only)."""
+    ids = list(ids)
+    if not ids or not conn.execute("SELECT 1 FROM sqlite_master WHERE name='owner_flag'").fetchone():
+        return set()
+    refs = {f"d:{i}": i for i in ids}
+    rows = conn.execute(f"SELECT ref FROM owner_flag WHERE ref IN ({','.join('?' * len(refs))})",
+                        list(refs)).fetchall()
+    return {refs[r[0]] for r in rows}

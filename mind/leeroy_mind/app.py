@@ -991,7 +991,8 @@ class MindApp:
                     # only his own get an answer; the row id is the night's receipt key
                     await self.engine.on_text_emote(ev, now, event_id=event_id)
         elif isinstance(ev, OwnerFlag):
-            self._on_owner_flag(ev, self._event_at(ev, now, backlog))
+            at = self._event_at(ev, now, backlog)  # None for a live event: it is now
+            self._on_owner_flag(ev, now if at is None else at)
         elif isinstance(ev, Error):
             log.warning("bridge_error: message=%r", ev.message)
         elif name not in CORE_EVENT_TYPES:
