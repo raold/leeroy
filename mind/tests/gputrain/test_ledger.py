@@ -1,0 +1,103 @@
+from dataclasses import replace
+
+import pytest
+
+from leeroy_mind.gputrain.ledger import (LEDGER, OUTCOMES, Receipt, clear_active, go_digest,
+                                         next_attempt, plans, read_active, record_go, write_active,
+                                         write_receipt)
+from leeroy_mind.gputrain.plan import PlanError
+
+from .conftest import PICKER_1, replace_plan, write_plan
+
+RECEIPT = Receipt(
+    id="picker-1", attempt=1, track="picker", digest="ab" * 32, outcome="login_abort", code="login",
+    started=100.0, ended=160.0, phases=[{"name": "bench", "state": "stopped"}], quiet_s=60.0,
+    vram_peak_mb=18000, last_checkpoint=None, outputs={"model": "cd" * 32}, metrics={"auc": 0.8},
+    kill_ms=3200, restore_ms=11000, live_gpu=True, by="console")
+
+
+def ledger_lines(tmp_path):
+    return (tmp_path / LEDGER).read_text(encoding="utf-8").splitlines()
+
+
+def test_go_is_recorded_against_the_digest(tmp_path):
+    record_go(tmp_path, "picker-1", "ab" * 32, by="console", now=1.0)
+    assert go_digest(tmp_path, "picker-1") == "ab" * 32 and go_digest(tmp_path, "photo-pilot") is None
+
+
+def test_the_newest_go_wins_so_a_changed_plan_needs_a_new_go(tmp_path):
+    record_go(tmp_path, "picker-1", "ab" * 32, by="console", now=1.0)
+    record_go(tmp_path, "picker-1", "cd" * 32, by="cli", now=2.0)
+    assert go_digest(tmp_path, "picker-1") == "cd" * 32
+
+
+@pytest.mark.parametrize("pid, dig", [("../x", "ab" * 32), ("picker-1", "xyz")])
+def test_go_refuses_a_bad_id_or_digest(tmp_path, pid, dig):
+    with pytest.raises(ValueError):
+        record_go(tmp_path, pid, dig, by="cli", now=1.0)
+
+
+def test_receipt_writes_file_ledger_line_and_row(tmp_path, migrated_db):
+    write_receipt(tmp_path, RECEIPT, migrated_db)
+    assert (tmp_path / "gputrain/runs/picker-1/1/receipt.json").is_file()
+    assert migrated_db.execute("SELECT run, attempt, outcome FROM gpu_run").fetchall() == [("picker-1", 1, "login_abort")]
+    assert len(ledger_lines(tmp_path)) == 1
+
+
+def test_receipt_without_a_table_or_connection_still_writes_the_file(tmp_path):
+    import sqlite3
+    write_receipt(tmp_path, RECEIPT, sqlite3.connect(":memory:"))
+    write_receipt(tmp_path, replace(RECEIPT, attempt=2))
+    assert len(ledger_lines(tmp_path)) == 2
+
+
+@pytest.mark.parametrize("bad", [dict(metrics={"auc": "high"}), dict(metrics={"auc": float("nan")}),
+                                 dict(metrics={"auc": float("inf")}), dict(metrics={"auc": True}),
+                                 dict(outputs={"model": "not-a-digest"}), dict(outcome="crashed"),
+                                 dict(attempt=0), dict(id="../evil")])
+def test_receipt_refuses_text_or_unknown_outcomes(tmp_path, bad):
+    with pytest.raises(ValueError):
+        write_receipt(tmp_path, replace(RECEIPT, **bad))
+    assert not (tmp_path / LEDGER).exists()
+
+
+def test_every_outcome_is_accepted_including_the_owner_stop(tmp_path, migrated_db):
+    assert "stopped_by_owner" in OUTCOMES
+    for n, outcome in enumerate(OUTCOMES, 1):
+        write_receipt(tmp_path, replace(RECEIPT, attempt=n, outcome=outcome), migrated_db)
+    assert migrated_db.execute("SELECT count(*) FROM gpu_run").fetchone() == (len(OUTCOMES),)
+
+
+def test_a_receipt_is_never_overwritten(tmp_path):
+    write_receipt(tmp_path, RECEIPT)
+    with pytest.raises(FileExistsError):
+        write_receipt(tmp_path, replace(RECEIPT, outcome="done"))
+    assert len(ledger_lines(tmp_path)) == 1
+
+
+def test_ledger_is_append_only(tmp_path):
+    write_receipt(tmp_path, RECEIPT)
+    first = ledger_lines(tmp_path)
+    write_receipt(tmp_path, replace(RECEIPT, attempt=2))
+    assert ledger_lines(tmp_path)[:1] == first and len(ledger_lines(tmp_path)) == 2
+
+
+def test_next_attempt_counts_past_receipts(tmp_path):
+    assert next_attempt(tmp_path, "picker-1") == 1
+    write_receipt(tmp_path, RECEIPT)
+    assert next_attempt(tmp_path, "picker-1") == 2 and next_attempt(tmp_path, "photo-pilot") == 1
+
+
+def test_active_round_trip_and_clear(tmp_path):
+    write_active(tmp_path, {"id": "picker-1", "state": "RUNNING"})
+    assert read_active(tmp_path)["state"] == "RUNNING"
+    clear_active(tmp_path)
+    assert read_active(tmp_path) is None
+    clear_active(tmp_path)
+
+
+def test_plans_lists_good_and_refused_files(tmp_path):
+    good = write_plan(tmp_path, PICKER_1)
+    bad = write_plan(tmp_path, replace_plan(PICKER_1, dict(id="no-checks", checks=())))
+    found = dict(plans(tmp_path))
+    assert found[good] == PICKER_1 and isinstance(found[bad], PlanError) and found[bad].code == "no_checks"
