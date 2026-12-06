@@ -196,6 +196,32 @@ def test_a_failed_call_fails_its_unit_only(h):
     assert len(judged_units(h)) == len(planned_units(h)) - 1
 
 
+def test_an_answer_off_the_schema_fails_its_unit_with_a_code_and_the_night_goes_on(h, caplog):
+    end = chats(h, h.T)
+    h.clock.set(end + 7200)
+
+    def off_schema_for_the_dm(prompt):
+        # every pair from the Discord DM gets an answer the schema refuses, retry included
+        if "how lovely" in prompt.split("matching this schema:")[0]:
+            return {"why": "no idea", "human": "3"}
+        return judge_reply(prompt)
+    ctx = ctx_for(h, default=off_schema_for_the_dm)
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(night.make_stage(CFG)(ctx))  # nothing raised: the night goes on
+    saved = json.loads(h.store.get_meta(tstore.PAIRS_KEY + h.night))["pairs"]
+    failed = {p["unit"] for p in saved} - set(judged_units(h))
+    assert failed and failed == {p["unit"] for p in saved if p["conv"] == "dm:104"}
+    assert ctx.failures["turing"] == len(failed)  # each one a counted unit failure
+    logged = [r.getMessage() for r in caplog.records
+              if r.getMessage().startswith("nightly_unit_failed")]
+    assert len(logged) == len(failed)
+    assert all("stage=turing" in m and "error=ReflectionError" in m
+               and "message=turing_pair_failed" in m for m in logged)
+    assert all(r["score"] is not None for r in rows(h))  # the other units were judged
+    again = ctx_for(h)  # a resumed night asks them again
+    assert night.count(again) == len(failed)
+
+
 def test_gpu_pause_passes_through_untouched(h):
     end = chats(h, h.T)
     h.clock.set(end + 7200)

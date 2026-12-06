@@ -146,13 +146,20 @@ def test_decisions_invalid_as_its_loader_says(tmp_path, text):
     ("[culture]\nenabled=true\nmemes_per_week=15", "culture"), ("[culture]\nbots=1", "culture"),
     ("[groups]\nmax_open=13", "groups"), ("[groups]\nenabled=true\nextra=1", "groups"),
     ("[voice_notes]\nshare=0.6", "voice_notes"), ("[voice_notes]\nmax_words=4", "voice_notes"),
-    ("[turing]\nwindows=61", "turing"), ("[turing]\ndays=0", "turing"),
+    ("[turing]\nwindows=61", "turing"), ("[turing]\ndays=0", "turing"), ("[turing]\npairs=121", "turing"),
     ("[outreach]\nenabled=1", "outreach"), ("[godmode]\nenabled=true\nx=1", "godmode"),
     ("[voice]\nport=0", "voice"), ("[prune]\nrows_per_night=0", "prune"), ("[tuning]\nnudge_memories=1", "tuning")])
 def test_new_tables_are_invalid_as_their_loaders_say(tmp_path, text, invalid):
     (tmp_path / "mind.toml").write_text(text)
     rows = ops.switches_view(tmp_path, deadline(), mind_started=None)["rows"]
     assert all(r["state"] == "invalid" for r in rows if r["table"] == invalid)
+
+
+def test_turing_pairs_is_a_known_key_and_windows_still_reads(tmp_path):
+    (tmp_path / "mind.toml").write_text("[turing]\nenabled=true\nwindows=8\npairs=40\ndays=14\n")
+    rows = ops.switches_view(tmp_path, deadline(), mind_started=None)["rows"]
+    turing = [r for r in rows if r["table"] == "turing"]
+    assert turing and not [r for r in turing if r["state"] in ("invalid", "unknown")]
 
 
 def test_live_shaped_config_has_no_invalid_or_unknown_row(tmp_path):

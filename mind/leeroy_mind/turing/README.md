@@ -19,7 +19,8 @@ off with the defaults. Restart the mind after changing it. Migration `*_turing.s
 
 `pairs` fails on its own: an invalid value (not a whole number 0-120) turns only the judge off
 (no judge calls, the stylometry still runs) and is logged once as `turing_config_invalid
-key=pairs`. Each test pair comes with the night's 12 control pairs, and each pair is two judge
+key=pairs`; the console's Ops tab knows the key and shows the whole `[turing]` row invalid for
+such a value. Each test pair comes with the night's 12 control pairs, and each pair is two judge
 calls, so the default is about 104 calls a night (the budget may lower `pairs`, never under 20),
 plus 80 once for the baseline. Migration `*_turing_pair.sql` adds `turing_pair`. An older
 `[turing]` loader reads `pairs` as an unknown key and turns all of `[turing]` off: leave it out
@@ -204,8 +205,8 @@ card:
   that has not migrated yet. Counts and rates only, never text.
 - The console's Lab tab, panel **Turing**: per family a trend chart (solid: style AUC; dotted:
   the old judge's balanced accuracy; dashed: 0.50, chance for both), the latest headline, the
-  style tells, what the old judge caught and the nights. It does not show the forced-choice
-  section yet; read that with `turing report`.
+  style tells, what the old judge caught and the nights. The forced-choice section is not on
+  the panel: that is deferred to a later task. Until then read it with `turing report`.
 
 ## Limits
 
