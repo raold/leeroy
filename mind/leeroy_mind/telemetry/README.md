@@ -74,7 +74,18 @@ he plays `owner_move_stored batches= samples= dropped= gaps= invalid= failed=`.
 
 Read path, read-only: `python -m leeroy_mind telemetry move --data-dir D [--since DAYS] [--json]`:
 samples and batches, hours covered (silences over 5 s are not), the moving share of that time, and the
-median and p90 turn rate and ground speed between his packets at most 1 s apart.
+median and p90 of these, over steps between two of his packets at most 1 s apart:
+
+- `turn_rate_moving_deg_s` ("turn rate over all moving steps"): every step from a moving packet, a
+  straight one counting as 0 deg/s: how much he turns while he moves.
+- `turn_rate_turning_deg_s` ("turn rate over turning steps only"): only the steps his facing changed
+  in, moving or standing (a mouse turn on the spot included): how fast he turns when he turns.
+- `speed_yd_s`: ground speed over the moving steps (above 100 yd/s is a blink or a teleport, left out).
+
+A step is timed by his client's clock (`ct`) when both packets carry it and it agrees the step is at
+most 1 s long; otherwise by the server's `t`, which is stamped when his map updates and jitters by a
+world tick (about 45-113 ms). Exit codes: 0 printed (also with no move.db yet), 1 the file could not
+be read, 2 not a move.db this code reads (a newer schema, or no owner movement tables).
 
 ## The bots' heading (tg_track)
 

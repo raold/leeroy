@@ -12,6 +12,8 @@ from .protocol import COLUMNS, MOVING, PACKET, TAXI
 SCHEMA_VERSION = 1
 GAP_MS = 5000   # a longer silence is not covered time: he was away, offline or the tap was off
 STEP_MS = 1000  # turn rate and speed come from his packets at most this far apart
+_CLIENT_WRAP = 1 << 32  # his client's ms counter is 32 bits
+TABLES = frozenset({"batch", "sample"})
 WRITE_TIMEOUT_S = 0.5  # the mind writes on its event loop: a locked file fails the batch, never stalls it
 _SCHEMA = """
 CREATE TABLE batch (
@@ -76,6 +78,28 @@ def open_read(path) -> sqlite3.Connection:
     return sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
 
 
+def schema_problem(conn: sqlite3.Connection) -> str | None:
+    """Why this file is not a move.db this code reads, in words; None when it is."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        return f"move.db schema {version} is newer than {SCHEMA_VERSION}: update the mind"
+    names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if version != SCHEMA_VERSION or not TABLES <= names:
+        return "the file has no owner movement tables (schema version 0 or tables missing)"
+    return None
+
+
+def step_ms(t: int, ct: int, prev_t: int, prev_ct: int) -> int:
+    """A step's length between two of his packets: his client's spacing when both carry its clock
+    and it agrees the step is at most STEP_MS long (it restarts or jumps otherwise), else the server's.
+    The server stamps a packet when its map update runs, so its spacing jitters by a world tick."""
+    if ct and prev_ct:
+        client = (ct - prev_ct) % _CLIENT_WRAP
+        if 0 < client <= STEP_MS:
+            return client
+    return t - prev_t
+
+
 def insert(conn: sqlite3.Connection, ev, *, received_ms: int) -> int:
     """One batch and its samples, in one transaction. Returns the samples kept."""
     with conn:
@@ -114,13 +138,16 @@ class _Histogram:
 
 def stats(conn: sqlite3.Connection, since_ms: int | None = None) -> dict:
     """Counts, covered hours, the moving share of that time, and his turn rate and ground speed
-    between consecutive packets of his (a world-tick read repeats the server's last position)."""
+    between consecutive packets of his (a world-tick read repeats the server's last position).
+
+    Two turn rates: over every step from a moving packet (a straight step counts as 0), and over
+    only the steps his facing changed in, moving or standing (a mouse turn on the spot)."""
     where, args = ("WHERE t >= ?", (since_ms,)) if since_ms is not None else ("", ())
-    turn, speed = _Histogram(0.5, 3600), _Histogram(0.05, 100)
+    turn_moving, turn_turning, speed = _Histogram(0.5, 3600), _Histogram(0.5, 3600), _Histogram(0.05, 100)
     samples = packets = covered = moving = 0
     first = last = prev = step = None
-    for row in conn.execute(f"SELECT t,guid,map,x,y,o,f FROM sample {where} ORDER BY t,rowid", args):
-        t, guid, map_id, x, y, o, f = row
+    for row in conn.execute(f"SELECT t,guid,map,x,y,o,f,ct FROM sample {where} ORDER BY t,rowid", args):
+        t, guid, map_id, x, y, o, f, ct = row
         samples += 1
         first = t if first is None else first
         last = t
@@ -134,11 +161,13 @@ def stats(conn: sqlite3.Connection, since_ms: int | None = None) -> dict:
         packets += 1
         if (step is not None and step[1] == guid and step[2] == map_id and 0 < t - step[0] <= STEP_MS
                 and not (f | step[6]) & TAXI):
-            seconds = (t - step[0]) / 1000
+            seconds = step_ms(t, ct, step[0], step[7]) / 1000
             turned = ((o - step[5]) / 1000 + math.pi) % (2 * math.pi) - math.pi
+            rate = math.degrees(abs(turned)) / seconds
             if turned:
-                turn.add(math.degrees(abs(turned)) / seconds)
+                turn_turning.add(rate)
             if step[6] & MOVING:
+                turn_moving.add(rate)
                 pace = math.hypot(x - step[3], y - step[4]) / 100 / seconds
                 if pace <= 100:   # faster is a blink, a charge or a teleport, not his running
                     speed.add(pace)
@@ -154,12 +183,14 @@ def stats(conn: sqlite3.Connection, since_ms: int | None = None) -> dict:
         seq = (guid, number)
     return {"db": True, "samples": samples, "packets": packets, "batches": batches,
             "hours": covered / 3_600_000, "moving_share": moving / covered if covered else 0.0,
-            "turn_rate_deg_s": turn.report(), "speed_yd_s": speed.report(),
+            "turn_rate_moving_deg_s": turn_moving.report(), "turn_rate_turning_deg_s": turn_turning.report(),
+            "speed_yd_s": speed.report(),
             "dropped": dropped, "gaps": gaps, "first_ms": first, "last_ms": last, "since_ms": since_ms}
 
 
 def empty(since_ms: int | None = None) -> dict:
     none = {"median": None, "p90": None, "n": 0}
     return {"db": False, "samples": 0, "packets": 0, "batches": 0, "hours": 0.0, "moving_share": 0.0,
-            "turn_rate_deg_s": dict(none), "speed_yd_s": dict(none), "dropped": 0, "gaps": 0,
+            "turn_rate_moving_deg_s": dict(none), "turn_rate_turning_deg_s": dict(none),
+            "speed_yd_s": dict(none), "dropped": 0, "gaps": 0,
             "first_ms": None, "last_ms": None, "since_ms": since_ms}

@@ -1,6 +1,8 @@
 """python -m leeroy_mind telemetry move: what the owner movement tap has kept (README.md).
 
-Read-only: it opens move.db read-only and never makes it. Counts, hours and rates only."""
+Read-only: it opens move.db read-only and never makes it. Counts, hours and rates only.
+Exit 0: printed (no move.db yet included); 1: the file could not be read; 2: it is not a move.db
+this code reads (a newer schema, or no owner movement tables)."""
 import argparse
 import json
 import sqlite3
@@ -42,7 +44,8 @@ def text(out: dict) -> str:
         f"owner move: {out['samples']} samples ({share:.0%} from his packets) in {out['batches']} batches, "
         f"{out['hours']:.2f} h covered, {_when(out['first_ms'])} to {_when(out['last_ms'])}",
         f"moving {out['moving_share']:.0%} of the covered time",
-        _rate("turn rate", "deg/s", out["turn_rate_deg_s"]),
+        _rate("turn rate over all moving steps (a straight one counts 0)", "deg/s", out["turn_rate_moving_deg_s"]),
+        _rate("turn rate over turning steps only (his facing changed)", "deg/s", out["turn_rate_turning_deg_s"]),
         _rate("speed", "yd/s", out["speed_yd_s"]),
         f"dropped {out['dropped']} samples natively, {out['gaps']} batches never arrived",
     ))
@@ -64,6 +67,9 @@ def telemetry_main(argv=None) -> int:
         if path.is_file():
             conn = movedb.open_read(path)
             try:
+                if (problem := movedb.schema_problem(conn)) is not None:
+                    print(f"telemetry move: {problem}", file=sys.stderr)
+                    return 2
                 out = movedb.stats(conn, since)
             finally:
                 conn.close()

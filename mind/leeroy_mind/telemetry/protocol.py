@@ -62,7 +62,7 @@ def _int(value, low, high) -> bool:
 
 def problem(ev: OwnerMove) -> str | None:
     """Why a batch cannot be kept, as a code (header, shape, range); None when it can."""
-    if not (_int(ev.guid, 1, _U32) and _int(ev.seq, 1, _I64) and _int(ev.hz, 2, 20)
+    if not (_int(ev.ts, 0, _I64) and _int(ev.guid, 1, _U32) and _int(ev.seq, 1, _I64) and _int(ev.hz, 2, 20)
             and _int(ev.dropped, 0, _U32)):
         return "header"
     n = len(ev.t)

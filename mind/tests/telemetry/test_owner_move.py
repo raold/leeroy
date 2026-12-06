@@ -107,6 +107,8 @@ def test_the_arm_command_is_the_line_native_parses():
     ({"speed": (0, 65536, 0)}, "range"),
     ({"spell": (0, -1, 0)}, "range"),
     ({"f": (0, True, 0)}, "range"),
+    ({"ts": 1 << 63}, "header"),
+    ({"ts": -1}, "header"),
     ({"hz": 1}, "header"),
     ({"guid": 0}, "header"),
     ({"seq": 0}, "header"),
@@ -197,16 +199,32 @@ def test_an_older_native_is_never_sent_the_command(tmp_path, caplog):
         "owner_move_native_unsupported"]
 
 
-def test_a_refused_arm_is_logged_by_its_code(tmp_path, caplog):
+@pytest.mark.parametrize("error,code", [
+    ("not_connected", "not_connected"), ("disabled", "disabled"), ("bad field: on", "arm_bad_field"),
+    ("handler error", "handler_error"), ("unknown type: owner_move", "unknown_type_owner_move"),
+    ("", "other"), ("%%%", "other"),
+])
+def test_a_refused_arm_is_logged_by_a_code_the_ledger_matches(tmp_path, caplog, error, code):
+    from leeroy_mind.verify import ledger
     async def scenario():
-        app, tap, sent = rig(tmp_path, refuse="not_connected")
+        app, tap, sent = rig(tmp_path, refuse=error or "x")
+        if not error:
+            async def send(cmd, **kwargs):
+                from leeroy_mind.protocol import Ack
+                sent.append((cmd, kwargs))
+                return Ack(0, cmd.id, False, "")
+            app.bridge = SimpleNamespace(send=send)
         await tap.connection(True)
         await tap.on_event(hello(mp.FEATURE))
         await settle(tap)
         assert len(sent) == 1
     caplog.set_level(logging.INFO, "leeroy_mind")
     run(scenario())
-    assert "owner_move_refused: code=not_connected" in caplog.text
+    assert f"owner_move_refused: code={code}" in caplog.text
+    feature = next(f for f in ledger.load_features() if f.id == "owner_move")
+    refused = next(e for e in feature.evidence if e.id == "refused")
+    found = refused.pattern.search(f"owner_move_refused code={code}")
+    assert found and found.group("code") == code
 
 
 def test_each_batch_is_kept_in_move_db(tmp_path, caplog):
@@ -252,6 +270,23 @@ def test_the_summary_counts_each_ten_minutes_gaps_and_refusals(tmp_path, caplog)
                      "owner_move_batch_invalid: code=shape",
                      "owner_move_stored: batches=3 samples=9 dropped=2 gaps=2 invalid=2 failed=0"]
     assert len(stored(tmp_path)) == 12
+
+
+def test_a_batch_sqlite_cannot_hold_is_refused_not_a_database_failure(tmp_path, caplog):
+    async def scenario():
+        app, tap, sent = rig(tmp_path)
+        await tap.on_event(batch(seq=3))
+        conn = tap.conn
+        await tap.on_event(batch(seq=4, ts=1 << 63))
+        assert tap.conn is conn and not tap.failing   # the connection stays open
+        await tap.on_event(batch(seq=5))
+        await tap.close()
+    caplog.set_level(logging.INFO, "leeroy_mind")
+    run(scenario())
+    lines = [r.getMessage() for r in caplog.records if "owner_move" in r.getMessage()]
+    assert "owner_move_batch_invalid: code=header" in lines
+    assert not any("db_failed" in line for line in lines)
+    assert len(stored(tmp_path)) == 6
 
 
 def test_a_move_db_that_cannot_be_written_is_counted_never_raised(tmp_path, caplog):
@@ -316,12 +351,14 @@ def test_the_switch_off_attaches_nothing(tmp_path):
 # -- the read path ---------------------------------------------------------------------------------
 
 def write(tmp_path, samples, *, guid=1, seqs=None):
-    """samples: (t_ms, x, y, o_mrad, f) rows, one batch each unless seqs says otherwise."""
+    """samples: (t_ms, x, y, o_mrad, f[, ct]) rows, one batch each unless seqs says otherwise; ct is
+    his client's ms, 0 (a world-tick read) when left out."""
     conn = movedb.open_db(movedb.path_for(tmp_path))
     try:
-        for i, (t, x, y, o, f) in enumerate(samples):
-            ev = batch(guid=guid, seq=(seqs[i] if seqs else i + 1), t=(t,), ct=(0,), map=(571,), x=(x,), y=(y,),
-                       z=(0,), o=(o,), f=(f,), speed=(700,), target=(0,), target_entry=(0,), spell=(0,))
+        for i, (t, x, y, o, f, *ct) in enumerate(samples):
+            ev = batch(guid=guid, seq=(seqs[i] if seqs else i + 1), t=(t,), ct=(ct[0] if ct else 0,), map=(571,),
+                       x=(x,), y=(y,), z=(0,), o=(o,), f=(f,), speed=(700,), target=(0,), target_entry=(0,),
+                       spell=(0,))
             movedb.insert(conn, ev, received_ms=t)
     finally:
         conn.close()
@@ -346,14 +383,51 @@ def test_the_read_path_reports_hours_moving_share_turn_rate_and_speed(tmp_path, 
     assert out["samples"] == 8 and out["batches"] == 8 and out["packets"] == 5
     assert out["hours"] == pytest.approx(4000 / 3_600_000)
     assert out["moving_share"] == pytest.approx(0.5)
-    assert out["turn_rate_deg_s"]["n"] == 4
-    assert out["turn_rate_deg_s"]["median"] == pytest.approx(17.2, abs=1)
+    assert out["turn_rate_moving_deg_s"]["n"] == out["turn_rate_turning_deg_s"]["n"] == 4
+    assert out["turn_rate_moving_deg_s"]["median"] == pytest.approx(17.2, abs=1)
+    assert out["turn_rate_turning_deg_s"]["median"] == pytest.approx(17.2, abs=1)
     assert out["speed_yd_s"]["n"] == 4
     assert out["speed_yd_s"]["median"] == pytest.approx(7.0, abs=0.1)
     assert out["gaps"] == 0 and out["dropped"] == 0
     assert cli(tmp_path) == 0
     text = capsys.readouterr().out
-    assert "8 samples" in text and "moving 50%" in text and "turn rate" in text
+    assert "8 samples" in text and "moving 50%" in text
+    assert "turn rate over all moving steps" in text and "turn rate over turning steps only" in text
+
+
+def test_step_rates_are_timed_by_his_client_clock(tmp_path, capsys):
+    """The server stamps a packet when its map update runs (one world tick of jitter); his client
+    stamps it when he pressed or turned. Steps between two packets use the client's spacing."""
+    forward = mp.FORWARD | mp.PACKET
+    base, client = 1_700_000_000_000, 5_000_000
+    samples, t = [(base, 0, 0, 0, forward, client)], base
+    for i, jitter in enumerate((450, 550, 450, 550, 450, 550), start=1):
+        t += jitter
+        samples.append((t, 350 * i, 0, 150 * i, forward, client + 500 * i))
+    # his client restarted: its clock went back, so this step falls back to the server's spacing
+    samples.append((t + 500, 350 * 7, 0, 150 * 7, forward, 100))
+    write(tmp_path, samples)
+    assert cli(tmp_path, "--json") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["speed_yd_s"]["n"] == 7
+    assert out["speed_yd_s"]["median"] == out["speed_yd_s"]["p90"] == pytest.approx(7.0, abs=0.1)
+    assert out["turn_rate_moving_deg_s"]["p90"] == pytest.approx(17.2, abs=0.5)
+
+
+def test_the_turn_rate_over_moving_steps_and_over_turning_steps(tmp_path, capsys):
+    forward = mp.FORWARD | mp.PACKET
+    base = 1_700_000_000_000
+    rows = [(0, 0, forward), (500, 150, forward), (1000, 300, forward), (1500, 300, forward),
+            (2000, 300, mp.PACKET), (2500, 600, mp.PACKET | mp.FACING)]
+    write(tmp_path, [(base + t, 0, 0, o, f, 1000 + t) for t, o, f in rows])
+    assert cli(tmp_path, "--json") == 0
+    out = json.loads(capsys.readouterr().out)
+    moving, turning = out["turn_rate_moving_deg_s"], out["turn_rate_turning_deg_s"]
+    # every step from a moving packet, a straight one counting as 0: two turns, two straight
+    assert moving["n"] == 4 and moving["median"] == pytest.approx(0.25) and moving["p90"] == pytest.approx(17.25)
+    # only the steps his facing changed in, moving or standing (the mouse turn at 34 deg/s)
+    assert turning["n"] == 3 and turning["median"] == pytest.approx(17.25)
+    assert turning["p90"] == pytest.approx(34.25)
 
 
 def test_the_read_path_counts_only_the_days_asked(tmp_path, capsys):
@@ -363,6 +437,22 @@ def test_the_read_path_counts_only_the_days_asked(tmp_path, capsys):
     assert cli(tmp_path, "--json", "--since", "2") == 0
     out = json.loads(capsys.readouterr().out)
     assert out["samples"] == 2 and out["hours"] == pytest.approx(1000 / 3_600_000)
+
+
+@pytest.mark.parametrize("setup,words", [
+    ("PRAGMA user_version=2", "schema 2 is newer than 1"),
+    ("CREATE TABLE other(x)", "no owner movement tables"),
+    ("CREATE TABLE sample(t);PRAGMA user_version=1", "no owner movement tables"),
+])
+def test_the_read_path_refuses_a_file_it_cannot_read_by_name(tmp_path, capsys, setup, words):
+    path = movedb.path_for(tmp_path)
+    path.parent.mkdir(parents=True)
+    conn = sqlite3.connect(path)
+    conn.executescript(setup)
+    conn.close()
+    assert cli(tmp_path, "--json") == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and words in captured.err and "Error" not in captured.err
 
 
 def test_the_read_path_without_move_db_says_so(tmp_path, capsys):

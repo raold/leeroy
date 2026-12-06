@@ -13,12 +13,16 @@ from .config import load_telemetry_config
 from .protocol import FEATURE, TYPE, OwnerMove, OwnerMoveArm, problem, register
 
 SUMMARY_S = 600   # owner_move_stored: what was kept in the last ten minutes
-_CODE = re.compile(r"[A-Za-z0-9_:.,-]{1,64}")
 
 
-def _code(value) -> str:
-    text = str(value or "")[:64]
-    return text if _CODE.fullmatch(text) else "?"
+def _code(error) -> str:
+    """Native's refusal as a [a-z_]+ code: a field the arm parser refused is arm_bad_field (native
+    says "bad field: on"), any other words joined by underscores, "other" when none are left."""
+    text = str(error or "")
+    if text.startswith("bad field:"):
+        return "arm_bad_field"
+    code = re.sub(r"[^a-z]+", "_", text.lower()).strip("_")[:64].strip("_")
+    return code or "other"
 
 
 class OwnerMoveTap:
