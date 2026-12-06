@@ -47,6 +47,14 @@ def local_path(data_dir) -> Path:
     return Path(data_dir) / "turing" / "blind.toml"
 
 
+def _local_reads(data_dir) -> bool:
+    try:
+        tomllib.loads(local_path(data_dir).read_text(encoding="utf-8-sig"))
+        return True
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return False
+
+
 def load_local(data_dir) -> BlindCfg:
     """<data dir>/turing/blind.toml (top-level lists owner_life, guild_names, places, explicit);
     missing or unreadable: empty lists and a warning."""
@@ -66,9 +74,13 @@ def load_local(data_dir) -> BlindCfg:
                     words("gendered"))
 
 
-_ADMIN = re.compile(r"\b(?:the (?:mind|server|bots?)|chatbots?|playerbots?|ollama|llm|chatgpt|"
-                    r"(?:the|your|a|language|ai) models?|worldserver)\b|^\s*(?:[/!]\w|\.[A-Za-z])",
-                    re.I)
+_ADMIN = re.compile(
+    r"\b(?:bots?|chatbots?|playerbots?|ai|llm|gpt|chatgpt|ollama|worldserver|reboot)\b"
+    r"|\b(?:what|which|the|your|a|language) models?\b"
+    r"|\bthe (?:mind|prompt|console|server)\b|\bserver (?:is|was|went|crashed|down)\b"
+    r"|\brestart (?:the |your )?(?:server|mind|bots?|it)\b"
+    r"|\b(?:a|the|ask|call|contact) gms?\b|\bgm island\b|\bgms\b"
+    r"|^\s*(?:[/!]\w|\.[A-Za-z])", re.I)
 _MEETUP = re.compile(r"\b(?:meet(?:ing)? (?:up|in person|irl)|come over|visit you|your address|"
                      r"phone number|my number|facetime|video ?call|whatsapp|snapchat|telegram|"
                      r"instagram|skype)\b", re.I)
@@ -76,7 +88,7 @@ _PARTNER = r"(?:husband|wife|boyfriend|girlfriend|hubby|gf|bf|missus)"
 _GENDER = re.compile(
     r"\b(?:babe|baby|girls?|ma'?am|sir|bro|dude|handsome|beautiful|gorgeous)\b"
     r"|(?:^|,\s*|\b(?:hey|yo|thanks|thank you|yes|no|ok|okay|well|oh|sorry|cheers)\s+)"
-    r"(?:man|miss)[,.!?]*(?:\s|$)|,\s*man\b|\bman[!?]+\s*$"
+    r"(?:man[,.!?]*(?:\s|$)|miss(?:[,.!?]+(?:\s|$)|\s*$))|,\s*man\b|\bman[!?]+\s*$"
     r"|\b(?:my|your) " + _PARTNER + r"\b"
     r"|\bi(?:'m| am|m) an? (?:man|woman|guy|girl|male|female|lady|dude)\b"
     r"|\bas an? (?:man|woman|guy|girl|male|female)\b"
@@ -382,6 +394,8 @@ def _answers(text: str, rx, known) -> tuple[dict, dict]:
     problems: unparsed rows, unknown ids, duplicates, confidences clamped into [0, 1]."""
     got, bad = {}, {"unparsed": 0, "unknown_ids": [], "duplicates": 0, "clamped": 0}
     kind = "L" if rx is _LROW else "C"
+    # a bulleted, bold or quoted answer row is not read: counted as unparsed, never guessed at
+    bad["unparsed"] += len(re.findall(rf"^(?!{kind}\d)[\s>*_`#-]*{kind}\d+[*_`]*\s*\|", text, re.M))
     for row in re.findall(rf"^{kind}\d+\b.*$", text, re.M):
         m = rx.match(row)
         try:
@@ -514,10 +528,10 @@ def run(args, root: Path) -> int:
         print("turing blind: this set already has a key; pass --replace to rebuild it",
               file=sys.stderr)
         return 2
-    if not local_path(root).is_file() and not args.allow_empty_lists:
-        print("turing blind: no turing/blind.toml in the data dir, so the owner_life, explicit "
-              "and guild_names lists are empty and unscreened lines could reach an outside "
-              "judge; write it, or pass --allow-empty-lists", file=sys.stderr)
+    if not _local_reads(root) and not args.allow_empty_lists:
+        print("turing blind: no readable turing/blind.toml in the data dir, so the owner_life, "
+              "explicit and guild_names lists are empty and unscreened lines could reach an "
+              "outside judge; write or fix it, or pass --allow-empty-lists", file=sys.stderr)
         return 2
     db = root / "mind.db"
     if not db.is_file():

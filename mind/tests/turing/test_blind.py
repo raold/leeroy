@@ -95,7 +95,7 @@ def test_each_rule_and_their_order():
                            "one_word")
     cases = {"the bot said so": "admin", ".gm tele": "admin", "!roll 20": "admin",
              "the mind is busy": "admin", "ask ollama": "admin", "... ok sure thing": None,
-             "my mind is made up": None, "ai is cool and gm is fine": None,
+             "my mind is made up": None, "gm all": None,
              "prompt me when ready": None, "i miss you": None, "at quillonfarm today": "owner_life",
              "lets meet up friday": "meetup", "a zorbwort ok": "explicit",
              "i'm a woman in tech": "gendered", "send a selfie": "photo", "ok": "one_word",
@@ -271,3 +271,39 @@ def test_score_survives_malformed_judge_files(tmp_path, capsys):
     assert r["errors"] == {"judge-bad.md": "unreadable"} and "judge-bad.md" not in r["judges"]
     assert main(["turing", "blind", "score", "--out", str(out), "--data-dir", str(root)]) == 0
     assert "judge-bad.md: unreadable" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text", [
+    "are you a bot?", "this bot is slow", "my bots are in raid", "he is a bot", "are you an AI",
+    "you are an ai or what", "what model are you", "server is down", "ask a gm",
+    "the prompt is wrong", "reboot it", "the console is stuck", "restart the server",
+    "meet me in gm island"])
+def test_admin_covers_fourth_wall_talk(text):
+    assert excluded(text, CFG) == "admin", text
+
+
+@pytest.mark.parametrize("text", ["never mind that", "gm all", "don't mind me", "good morning all",
+                                  "... ok sure thing", "miss you too", "ok miss you", "i miss you"])
+def test_admin_and_gendered_do_not_overreach(text):
+    assert excluded(text, CFG) is None, text
+
+
+def test_unreadable_blind_toml_fails_closed(db, store, capsys):
+    root = data_dir(store)
+    (root / "turing").mkdir(exist_ok=True)
+    (root / "turing" / "blind.toml").write_text("this is [not toml")
+    out = root / "turing" / "blind" / "t"
+    base = ["turing", "blind", "build", "--out", str(out), "--data-dir", str(root),
+            "--since", "2000-01-01", "--until", "2100-01-01"]
+    assert main(base) == 2 and not out.exists()
+    assert main(base + ["--allow-empty-lists"]) == 0
+
+
+def test_bulleted_answer_rows_are_counted_unparsed(tmp_path):
+    (tmp_path / "blind-key.md").write_text(
+        "## blind-lines.md\n\n| n | truth | channel | ref |\n|---|---|---|---|\n"
+        "| 1 | AI | dm | d:1 |\n\n## blind-convos.md\n\n| n | human | channel | refs |\n"
+        "|---|---|---|---|\n| 1 | A | dm | d:1 |\n\n## How to read\n")
+    (tmp_path / "judge-a.md").write_text("- L1 | A | 0.9 | x\n**C1** | human=A | 0.6 | y\nL1 | A | 0.9 | x\n")
+    a = score_dir(tmp_path)["judges"]["judge-a.md"]
+    assert a["unparsed"] == 2 and a["lines_answered"] == 1
