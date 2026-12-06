@@ -86,8 +86,31 @@ def turing_main(argv=None) -> int:
     p.add_argument("--days", type=_days, default=14)
     p.add_argument("--json", action="store_true")
     p.add_argument("--data-dir", default=argparse.SUPPRESS)
+    p = sub.add_parser("blind", help="the external blind set (masked lines for fresh judges) and "
+                                     "its scorer; kept only under <data dir>/turing/blind/")
+    bsub = p.add_subparsers(dest="blind_action", required=True)
+    for bname in ("build", "score"):
+        bp = bsub.add_parser(bname)
+        bp.add_argument("--out", required=True, help="the set's directory, under "
+                        "<data dir>/turing/blind/")
+        bp.add_argument("--json", action="store_true")
+        bp.add_argument("--data-dir", default=argparse.SUPPRESS)
+        if bname == "build":
+            bp.add_argument("--since", type=_date, help="default: 30 days before the run")
+            bp.add_argument("--until", type=_date, help="default: the time of the run")
+            bp.add_argument("--seed", default="blind")
+            bp.add_argument("--lines", type=int, default=60)
+            bp.add_argument("--convos", type=int, default=10)
+            bp.add_argument("--replace", action="store_true",
+                            help="overwrite a set that already has a key")
+            bp.add_argument("--allow-empty-lists", action="store_true",
+                            help="build without turing/blind.toml (its word lists empty)")
+            bp.add_argument("--skip", help="an earlier set's name: its lines are left out")
     args = parser.parse_args(argv)
     root = Path(args.data_dir).resolve() if args.data_dir else default_data_dir()
+    if args.action == "blind":
+        from . import blind
+        return blind.run(args, root)
     db = root / "mind.db"
     if not db.is_file():
         print(f"turing: no mind.db in {root}", file=sys.stderr)

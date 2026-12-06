@@ -260,3 +260,49 @@ card:
   lines)` scores the replies of a window of `corpus.Line` 1-5 on the live model (lab/README.md,
   "The judge"). It is below the lab's bar for agreement with a strong grader, so nothing here
   reads it yet.
+
+## The external blind set (`turing blind`)
+
+The in-house judge is no evidence of progress, so the experiment of 2026-12-05 is re-runnable:
+fresh judges with no context see masked lines and say which are his. `turing blind build --out
+<data dir>/turing/blind/<name> [--since YYYY-MM-DD] [--seed S] [--skip <earlier name>]` writes
+`blind-lines.md` (60 single whispers and DMs: 15 his and 15 members' in each medium, one line per
+member a side, none inside an excerpt), `blind-convos.md` (10 excerpts of 4-8 lines, 8 DM and 2
+whisper, the human's letter drawn, real `(m:ss)` times), `blind-key.md` (the truth, never shown),
+`manifest.json` (counts, and lines left out per rule and side) and `JUDGE.md` (the answer format
+`L<n> | H|A | confidence | tell`, `C<n> | human=A|B | confidence | tell`). The same seed and data
+give byte-identical files. Give the judges the first three of those files (JUDGE.md, lines,
+convos), save each one's answers as `judge-<name>.md` beside the key and run `turing blind score
+--out <that dir>`: per judge lines correct, balanced accuracy, AUC, excerpts, by medium, and the
+items every judge got right or wrong. Re-run it after each phase; the baseline is 93% for the
+strongest judge.
+
+Left out of both sides by the same rules, in order: `admin` (the bot setup: "the mind", "the
+server", "the bot(s)", chatbot, ollama, "the model", /cmd, !cmd and .dotcommands; not "..."),
+`owner_life`, `meetup`, `explicit`, `gendered` (words that give a sex away: babe, baby, girl(s),
+ma'am, miss and man as address, sir, bro, dude, handsome, beautiful, gorgeous, my or your
+gf/bf/wife/husband/hubby, and self statements such as "i'm a woman"; curly apostrophes count;
+extra terms in `gendered` of blind.toml), `photo`, `one_word`. The word
+lists for `owner_life`, `explicit`, `places` and `guild_names` come from the local
+`mind-data/turing/blind.toml` (top-level lists `owner_life`, `explicit`, `places`, `guild_names`,
+`gendered`; never committed). Without the file `build` refuses (exit 2), since a set without those
+lists could carry unscreened lines to an outside judge; `--allow-empty-lists` overrides. `explicit` only keeps such lines out of a set shown to outside judges; it never touches
+what the guild says. Names (cast, real names, his, persona relationships) become `[NAME]`, home
+states and `places` `[PLACE]`, guilds `[GUILD]`. **Pet and family names are NOT masked**
+(persona facts hold them only as free text), and no regex catches every leak.
+
+**A person must read every set (lines and excerpts) before it goes to outside judges**, and
+remove or replace what leaks a name, a pet, a family member, a place or a private detail
+(rebuild with a new `--seed` or add the word to `blind.toml`).
+
+`build` also refuses a set directory that already has a key unless `--replace`; `--lines` must be
+a multiple of 4; the manifest records the seed and the `--since`/`--until` window (defaults
+resolved at run time: 30 days back, now), so the same seed, window and database give the same
+set; `--skip <name>` leaves an earlier set's lines out and no excerpt reaches across them. `score`
+reports an unreadable judge file by name and goes on, counts unparsed rows, unknown ids and
+duplicate answers (kept out of the denominators), clamps confidence into [0, 1], and exits 1 when
+there are no judge files.
+
+A set holds masked chat lines, so `--out` must lie below `<data dir>/turing/blind/` and be
+reached through no link or junction (anything else, a git checkout included, exits 2); output
+carries counts only. Read only on mind.db. Mind-only, no switch.
