@@ -12,7 +12,7 @@ from pathlib import Path
 
 from leeroy_mind import protocol
 from leeroy_mind.perception.coverage import covered
-from leeroy_mind.perception.observed import ENGAGE_S, GUARD_S, Observed
+from leeroy_mind.perception.observed import ENGAGE_S, GUARD_S, Observed, answered_line
 from leeroy_mind.text import strip_wow_markup
 
 from .runtime import SANDBOX_OWNED
@@ -86,16 +86,11 @@ def prompt_of(conn: sqlite3.Connection, turn_id: int) -> str:
 
 def _his_line(conn, turn_id: int, speaker: int, channel: str, line_id: int, ts: float,
               human: int) -> dict:
-    """The line of his the turn answered: the trigger of the speaker's utterance on that channel
-    that became the turn's first line (the same words; else the nearest in time)."""
-    text = conn.execute("SELECT text FROM chat_line WHERE id=?", (line_id,)).fetchone()
-    trigger = conn.execute(
-        "SELECT trigger_line FROM utterance WHERE guid=? AND channel=? AND trigger_line IS NOT "
-        "NULL AND ts BETWEEN ? AND ? ORDER BY text IS ? DESC, abs(ts - ?), id LIMIT 1",
-        (speaker, channel, ts - 600, ts + 600, text[0] if text else None, ts)).fetchone()
-    row = conn.execute(
-        f"SELECT {', '.join(LINE)} FROM chat_line WHERE id=? AND from_guid=? AND origin='human'",
-        (trigger[0] if trigger else None, human)).fetchone()
+    """The line of his the turn answered, by perception's rule (observed.answered_line: the
+    trigger of the speaker's utterance on that channel that became the turn's first line)."""
+    found = answered_line(conn, line_id, speaker, channel, ts, human)
+    row = conn.execute(f"SELECT {', '.join(LINE)} FROM chat_line WHERE id=?",
+                       (found[0],)).fetchone() if found else None
     if row is None:
         raise LookupError(f"bakeoff_turn {turn_id} answers no line of his")
     return dict(zip(LINE, row))

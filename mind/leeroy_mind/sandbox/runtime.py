@@ -759,8 +759,10 @@ def _bridge_event(i: int, e) -> protocol.Event:
 
 def _stored(app, ev) -> bool:
     """Whether the mind keeps the event as a game_event row (MindApp._row): every core event but
-    a text emote echoing the mind's own, an extension's unless its rows are skipped."""
-    if isinstance(ev, protocol.TextEmote) and ev.via_bridge:
+    a text emote echoing the mind's own and his owner flag (kept in owner_flag only), an
+    extension's unless its rows are skipped."""
+    if isinstance(ev, protocol.OwnerFlag) or (isinstance(ev, protocol.TextEmote)
+                                              and ev.via_bridge):
         return False
     name = protocol.event_type(ev)
     return name in protocol.CORE_EVENT_TYPES or name not in app.skip_event_rows

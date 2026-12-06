@@ -538,6 +538,23 @@ def test_event_endpoint_pushes_a_boss_event_the_mind_stores(tmp_path):
     run(tmp_path, layout, body, real_clock=True, quick=True)
 
 
+def test_event_does_not_wait_for_his_owner_flag(tmp_path, monkeypatch):
+    """His .bot is kept in owner_flag, never game_event (app.py _on_owner_flag): /event has no
+    row of it to wait for."""
+    from leeroy_mind.sandbox import runtime
+    monkeypatch.setattr(runtime, "EVENTS_WAIT_S", 2.0)
+    live, store = make_live(tmp_path)
+    store.close()
+    layout = prepared(tmp_path, live)
+
+    async def body(sandbox, api, call):
+        flag = {"type": "owner_flag", "ts": int(sandbox.app.clock.now() * 1000), "guid": 101}
+        status, reply = await post_status(api.port, "/event", {"events": [flag]})
+        assert (status, reply) == (200, {"ok": True, "pushed": 1})
+        assert count(sandbox, "game_event", "type='owner_flag'") == 0
+    run(tmp_path, layout, body, real_clock=True, quick=True)
+
+
 def test_event_endpoint_refuses_hello_and_cast(tmp_path):
     live, store = make_live(tmp_path)
     store.close()

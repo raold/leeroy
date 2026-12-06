@@ -100,13 +100,14 @@ def prompt_turns(conn: sqlite3.Connection, *, start: float, end: float,
     return out
 
 
-def _answered(conn, line: int, guid: int, channel: str, ts: float, human: int) -> float | None:
-    """When his line the turn answers was said: the trigger of the speaker's utterance on that
+def answered_line(conn, line: int, guid: int, channel: str, ts: float,
+                  human: int) -> tuple[int, float] | None:
+    """His line the turn answers, (id, ts): the trigger of the speaker's utterance on that
     channel that became the turn's first line. No utterance holds a line or capture id, so the
     row's own is the one with the line's words logged in its second; then any with its words;
     then one said by the line's time, the nearest first; never one after LATE_S. The first whose
-    trigger is a line of his, on that channel, from before the row's, wins; none: None.
-    TODO(unify with the sandbox replay's rule once Task 3 merges)"""
+    trigger is a line of his, on that channel, from before the row's, wins; none: None. The
+    sandbox replay finds the line it replays by this rule too."""
     text = conn.execute("SELECT text FROM chat_line WHERE id=?", (line,)).fetchone()
     text = text[0] if text else None
     for (trigger,) in conn.execute(
@@ -117,8 +118,14 @@ def _answered(conn, line: int, guid: int, channel: str, ts: float, human: int) -
         row = conn.execute("SELECT ts FROM chat_line WHERE id=? AND origin='human' AND from_guid=? "
                            "AND channel=? AND ts<=?", (trigger, human, channel, ts)).fetchone()
         if row:
-            return row[0]
+            return trigger, row[0]
     return None
+
+
+def _answered(conn, line: int, guid: int, channel: str, ts: float, human: int) -> float | None:
+    """When his line the turn answers was said (answered_line), if found."""
+    found = answered_line(conn, line, guid, channel, ts, human)
+    return found[1] if found else None
 
 
 def cutoff(turn: PromptTurn) -> float:
