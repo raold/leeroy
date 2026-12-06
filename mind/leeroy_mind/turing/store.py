@@ -2,8 +2,12 @@
 units' transactions; readers check the tables exist and never migrate."""
 import json
 import sqlite3
+from typing import TYPE_CHECKING
 
 from .corpus import FAMILIES, tables
+
+if TYPE_CHECKING:
+    from .panel import Metric
 
 PLAN_KEY = "turing:plan:"  # meta: the night's chosen windows, so a resumed run judges the same
 
@@ -69,3 +73,14 @@ def judged_refs(conn: sqlite3.Connection) -> set[str]:
         except (ValueError, TypeError):
             continue
     return out
+
+
+def put_panel(conn: sqlite3.Connection, night: str, metrics: "dict[str, Metric]", *, now: float,
+              family: str = "") -> None:
+    """A panel unit's metrics for the night (migration *_turing_panel.sql); a metric written again
+    for the same night and family replaces its row."""
+    conn.executemany(
+        "INSERT INTO turing_panel(night, metric, family, value, n, ts) VALUES (?,?,?,?,?,?) "
+        "ON CONFLICT(night, metric, family) DO UPDATE SET value=excluded.value, n=excluded.n, "
+        "ts=excluded.ts",
+        [(night, name, family, m.value, int(m.n), now) for name, m in metrics.items()])

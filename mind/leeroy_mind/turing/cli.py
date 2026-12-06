@@ -70,6 +70,22 @@ def turing_main(argv=None) -> int:
                    "the day the texture went on, since a line typed with it would get it twice")
     p.add_argument("--json", action="store_true")
     p.add_argument("--data-dir", default=argparse.SUPPRESS)
+    p = sub.add_parser("perception", help="how often reply prompts carried what he saw (no model, "
+                                          "nothing written)")
+    p.add_argument("--days", type=_days, default=14)
+    p.add_argument("--turn", type=int, help="one captured prompt's categories, as counts")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--data-dir", default=argparse.SUPPRESS)
+    p = sub.add_parser("panel", help="the nightly panel's metrics, computed now (no model, nothing "
+                                     "written)")
+    p.add_argument("--days", type=_days, default=14)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--data-dir", default=argparse.SUPPRESS)
+    p = sub.add_parser("flags", help="his bot-moment flags: counts by source and family, and the "
+                                     "game flags that matched no line (no text, nothing written)")
+    p.add_argument("--days", type=_days, default=14)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--data-dir", default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     root = Path(args.data_dir).resolve() if args.data_dir else default_data_dir()
     db = root / "mind.db"
@@ -90,6 +106,10 @@ def turing_main(argv=None) -> int:
                                       until=until, his_names=_his_names(conn, root))
                 print(json.dumps(data, sort_keys=True) if args.json else texture.render(data))
                 return 0
+            if args.action == "flags":
+                return _flags(conn, args)
+            if args.action in ("perception", "panel"):
+                return _panel(conn, args, root)
             data = stylo.compute(conn, human=_human(conn), end=time.time(), days=args.days,
                                  his_names=_his_names(conn, root))
             print(json.dumps(data, sort_keys=True) if args.json else reporting.render_run(data))
@@ -99,3 +119,66 @@ def turing_main(argv=None) -> int:
     except (sqlite3.Error, ValueError, OSError) as exc:
         print(f"turing {args.action} failed: {type(exc).__name__}", file=sys.stderr)
         return 1
+
+
+def _flags(conn, args) -> int:
+    from leeroy_mind.signals import flags
+    end = time.time()
+    start = end - args.days * 86400
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='owner_flag'").fetchone():
+        print("turing flags: no owner_flag table yet (run db migrate)", file=sys.stderr)
+        return 1
+    rows = flags.flags(conn, start=start, end=end + 1)
+    counts: dict[str, int] = {}
+    for r in rows:
+        key = f"{r['source']}/{r['family']}"
+        counts[key] = counts.get(key, 0) + 1
+    data = {"days": args.days, "total": len(rows), "by": counts, "members": len({r["guid"] for r in rows}),
+            "unmatched": flags.unmatched_count(conn, start=start, end=end + 1)}
+    if args.json:
+        print(json.dumps(data, sort_keys=True))
+    else:
+        print(f"flags in {args.days} days: {data['total']} on {data['members']} members, "
+              f"{data['unmatched']} unmatched")
+        for key, n in sorted(counts.items()):
+            print(f"  {key}: {n}")
+    return 0
+
+
+def _panel(conn, args, root: Path) -> int:
+    """`perception` and `panel`, computed now from the source tables: neither needs turing_panel,
+    so both run on a mind.db that has not migrated yet. Counts and rates only, never text."""
+    from leeroy_mind.perception import report as perception
+    from leeroy_mind.perception.coverage import zone_maps
+    from leeroy_mind.perception.observed import prompt_turns
+    human, names, now = _human(conn), _his_names(conn, root), time.time()
+    if args.action == "panel":
+        from .panel import UNITS
+        metrics = {}
+        for compute in UNITS.values():
+            metrics.update(compute(conn, human=human, start=now - args.days * 86400, end=now,
+                                   names=names))
+        if args.json:
+            print(json.dumps({k: {"value": m.value, "n": m.n} for k, m in metrics.items()},
+                             sort_keys=True))
+        else:
+            for k, m in metrics.items():
+                value = ("-" if m.value is None else f"{m.value:g}" if ".tokens_" in k
+                         else f"{m.value:.1%}")
+                print(f"{k}: {value} (n {m.n})")
+        return 0
+    if args.turn is not None:
+        row = conn.execute("SELECT ts FROM bakeoff_turn WHERE id=?", (args.turn,)).fetchone()
+        turn = next((t for t in prompt_turns(conn, start=row[0], end=row[0], kinds=None,
+                                             human=human)
+                     if t.id == args.turn), None) if row else None
+        if turn is None:
+            print(f"turing perception: no captured game prompt {args.turn}", file=sys.stderr)
+            return 1
+        data = perception.turn_report(conn, turn, human=human, names=names,
+                                      maps=zone_maps(conn))
+        print(json.dumps(data, sort_keys=True) if args.json else perception.render_turn(data))
+        return 0
+    data = perception.report(conn, human=human, start=now - args.days * 86400, end=now, names=names)
+    print(json.dumps(data, sort_keys=True) if args.json else perception.render(data))
+    return 0

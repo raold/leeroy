@@ -1426,6 +1426,46 @@ pattern = '^machine_line_skipped line=\d+ kind=(?P<code>dbm|gm)'
 example = '{"ts": "2026-12-05T20:01:02.123-05:00", "level": "INFO", "event": "machine_line_skipped", "line": 41, "kind": "dbm"}'
 
 [[feature]]
+id = "turing_panel"
+name = "The nightly Turing panel measures what reply prompts carried of what he saw"
+prs = [548]
+note = "Model-free. `turing perception` and `turing panel` compute the same numbers on demand, read-only, without the table."
+
+[[feature.switch]]
+source = "mind"
+key = "turing.enabled"
+
+[[feature.evidence]]
+id = "panel_rows"
+kind = "working"
+what = "a night wrote its panel metrics (turing_panel rows; code: the unit)"
+db = { from = "turing_panel", time = "ts", unit = "s", code = "substr(metric, 1, instr(metric, '.') - 1)" }
+
+[[feature.evidence]]
+id = "unit_failed"
+kind = "failed"
+what = "a panel unit could not be computed or written (nightly_unit_failed stage=turing_panel; code: the unit)"
+log = "mind"
+token = "nightly_unit_failed"
+pattern = '^nightly_unit_failed night=\S+ stage=turing_panel unit=(?P<code>[a-z]+)'
+example = '{"ts": "2026-12-06T03:10:02.123-05:00", "level": "WARNING", "event": "nightly_unit_failed", "night": "2026-12-06", "stage": "turing_panel", "unit": "perception", "error": "ValueError", "message": "turing_panel_failed"}'
+
+[[feature]]
+id = "owner_flag"
+name = "His bot-moment flags are recorded from Discord reactions and the game event"
+prs = [551]
+note = "A 🤖 reaction on a member's message, or the bridge owner_flag event (the in-game command lands natively later), is stored in owner_flag only; no flag reaches a card or a prompt."
+
+[[feature.evidence]]
+id = "flag_logged"
+kind = "working"
+what = "a flag of his was recorded (owner_flag, source game)"
+log = "mind"
+token = "owner_flag: source=game guid="
+pattern = '^owner_flag: source=game guid=[0-9]+'
+example = '{"ts": "2026-12-06T21:10:02.123-05:00", "level": "INFO", "event": "log", "msg": "owner_flag: source=game guid=101"}'
+
+[[feature]]
 id = "owner_move"
 name = "His own movement recorded finely for a later movement model (the owner movement tap)"
 prs = [552]
