@@ -9,7 +9,7 @@ from conftest import HUMAN, seed_test_cast
 from leeroy_mind.awareness import CardContext
 from leeroy_mind.awareness import card as awareness_card_fn
 from leeroy_mind.discord import store as dstore
-from leeroy_mind.protocol import Chat, OwnerFlag
+from leeroy_mind.protocol import Chat, Group, OwnerFlag
 from leeroy_mind.signals import flags
 
 from tests.discord.test_desk_signals import app_with_signals, member_message
@@ -82,11 +82,15 @@ def line(store, t, who, text, channel, to=0, audience=(HUMAN,), origin="mind"):
                                   origin=origin, ts=t, audience=audience)
 
 
+_STORE = [None]
+
+
 @pytest.fixture
 def db(store, clock):
     seed_test_cast(store)
     t = clock.now()
     store.conn.execute("INSERT INTO session(started) VALUES (?)", (t - 7200,))
+    store.insert_game_event(Group(0, HUMAN, True, (HUMAN, 101, 102)), session_id=None, ts=t - 3000)
     ids = {
         "old": line(store, t - 200, 101, "invented a", "raid", audience=(101, 102)),
         "new": line(store, t - 30, 102, "invented b", "raid", audience=(101, 102)),
@@ -94,6 +98,7 @@ def db(store, clock):
         "mm": line(store, t - 10, 101, "invented d", "whisper", to=102, audience=(101, 102)),
         "his": line(store, t - 5, HUMAN, "invented e", "raid", audience=(101,), origin="human"),
     }
+    _STORE[0] = store
     return store.conn, t, ids
 
 
@@ -157,7 +162,7 @@ def test_the_app_stores_a_matched_flag_and_counts_an_unmatched_one(db, store, cl
     text = caplog.text
     assert "owner_flag: source=game guid=102" in text and "owner_flag_unmatched: source=game" in text
     assert "invented" not in text
-    assert conn.execute("SELECT count(*) FROM game_event").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM game_event WHERE type = 'owner_flag'").fetchone()[0] == 0
 
 
 def test_a_flag_never_reaches_the_awareness_card(db, store, clock):
@@ -190,3 +195,29 @@ def test_turing_flags_counts_by_source_and_family_with_the_unmatched(store, caps
         "by": {"discord/private": 1, "game/game": 1}, "days": 14, "members": 2, "total": 2, "unmatched": 1}
     assert main(["turing", "flags", "--data-dir", str(root)]) == 0
     assert "2 on 2 members, 1 unmatched" in capsys.readouterr().out
+
+
+def test_an_officer_line_said_during_his_session_matches(db):
+    conn, t, _ = db
+    oid = line(conn_store(conn), t - 3, 103, "invented", "officer", audience=(101,))
+    assert flags.game_target(conn, human=HUMAN, guid=0, now=t) == (f"c:{oid}", 103, "game")
+
+
+def test_a_party_line_relayed_from_another_group_does_not_match(db):
+    conn, t, _ = db
+    line(conn_store(conn), t - 3, 104, "invented", "party", audience=(104, 105))
+    assert flags.game_target(conn, human=HUMAN, guid=104, now=t) is None
+    assert flags.game_target(conn, human=HUMAN, guid=0, now=t)[1] == 102
+
+
+def test_say_yell_and_voice_lines_never_match(db):
+    conn, t, _ = db
+    for ch in ("say", "yell", "voice:raid"):
+        line(conn_store(conn), t - 3, 101, "invented", ch, audience=(101,))
+    assert flags.game_target(conn, human=HUMAN, guid=101, now=t)[0] != "c:99"
+    assert conn.execute("SELECT count(*) FROM chat_line WHERE channel IN ('say','yell','voice:raid')").fetchone()[0] == 3
+    assert flags.game_target(conn, human=HUMAN, guid=0, now=t)[1] == 102
+
+
+def conn_store(conn):
+    return _STORE[0]

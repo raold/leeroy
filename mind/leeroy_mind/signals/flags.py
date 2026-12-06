@@ -5,9 +5,12 @@ reach an awareness card or a prompt. Ids, counts and codes only; the reads give 
 BOT_EMOJI = frozenset({"🤖"})
 ANY_WINDOW_S = 120.0
 NAMED_WINDOW_S = 600.0
-# Game rooms whose line he reads whenever he is online; say/yell/officer/voice need his place
-# or rank at the time, which a stored line does not carry, so they never match.
-SEEN_CHANNELS = ("guild", "party", "raid", "raid_warning")
+# Game rooms he reads whenever he is online (he is the guild master, so officer too). Party and
+# raid lines count only from a member of his group at the time (his latest `group` event), which
+# keeps out a line relayed from another group. Say, yell and voice have no reliable range data,
+# so they never match.
+SEEN_CHANNELS = ("guild", "officer")
+GROUP_CHANNELS = ("party", "raid", "raid_warning")
 
 
 def flag(conn, *, ref: str, guid: int, family: str, source: str, now: float) -> bool:
@@ -32,15 +35,20 @@ def game_target(conn, *, human: int, guid: int, now: float) -> tuple[str, int, s
     raid line said while he was online (a session) that had readers."""
     window = NAMED_WINDOW_S if guid > 0 else ANY_WINDOW_S
     marks = ",".join("?" * len(SEEN_CHANNELS))
+    groups = ",".join("?" * len(GROUP_CHANNELS))
     row = conn.execute(
         "SELECT l.id, l.from_guid, l.channel FROM chat_line l WHERE l.ts BETWEEN ? AND ? "
         "AND l.from_guid > 0 AND l.from_guid != ? AND l.origin != 'human' "
         "AND (? <= 0 OR l.from_guid = ?) "
         f"AND ((l.channel = 'whisper' AND l.to_guid = ?) OR (l.channel IN ({marks}) "
-        "AND l.audience IS NOT NULL AND l.audience != '[]')) "
+        "AND l.audience IS NOT NULL AND l.audience != '[]') "
+        f"OR (l.channel IN ({groups}) AND l.audience IS NOT NULL AND l.audience != '[]' "
+        "AND l.from_guid IN (SELECT j.value FROM json_each((SELECT g.payload FROM game_event g "
+        "WHERE g.type = 'group' AND g.ts <= l.ts AND json_valid(g.payload) "
+        "ORDER BY g.ts DESC, g.id DESC LIMIT 1), '$.members') j))) "
         "AND EXISTS (SELECT 1 FROM session s WHERE s.started <= l.ts AND (s.ended IS NULL OR s.ended >= l.ts)) "
         "ORDER BY l.ts DESC, l.id DESC LIMIT 1",
-        (now - window, now, human, guid, guid, human, *SEEN_CHANNELS)).fetchone()
+        (now - window, now, human, guid, guid, human, *SEEN_CHANNELS, *GROUP_CHANNELS)).fetchone()
     if row is None:
         return None
     return f"c:{row[0]}", row[1], "private" if row[2] == "whisper" else "game"
