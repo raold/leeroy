@@ -1255,9 +1255,11 @@ def test_a_blind_detector_ends_the_hold_after_fifteen_minutes_with_a_marker(rig)
         assert not task.done() and rig.host.paused and rig.runner.status()["state"] == "FOREIGN_ABORT"
         await rig.clock.advance(10)
         r = await task
-        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "detector_blind", True) and not rig.host.paused
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "sample_failed", True) and not rig.host.paused
+        assert r.metrics["restore/detector_blind"] == 1.0
         marker = json.loads((rig.data_dir / DETECTOR_BLIND).read_text(encoding="utf-8"))
-        assert marker["id"] == "hang-blindhold" and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+        assert marker["id"] == "hang-blindhold" and marker["code"] == "detector_blind"
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
     go(body())
 
 
@@ -1396,8 +1398,8 @@ def test_a_flaky_detector_still_ends_the_hold_after_fifteen_minutes_without_a_fi
         assert not task.done() and rig.host.paused
         await rig.clock.advance(10)
         r = await task
-        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "detector_blind", True) and not rig.host.paused
-        assert (rig.data_dir / DETECTOR_BLIND).exists()
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "foreign", True) and not rig.host.paused
+        assert r.metrics["restore/detector_blind"] == 1.0 and (rig.data_dir / DETECTOR_BLIND).exists()
     go(body())
 
 
@@ -1487,4 +1489,49 @@ def test_a_reused_pid_is_not_a_survivor(rig):
         r = await rig.run(rig.plan)
         assert r.kill_failed and r.outcome == "owner_abort" and rig.states.count("FOREIGN_ABORT") == 0
         assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+# -- review fix round 3: probes N1, N2 and the blind code ---------------------------------------------------
+
+def test_a_long_survivors_wait_then_a_clean_hold_clears_without_a_marker(rig):                    # probe N1
+    async def body():
+        rig.plan, rig.path = rig.make("surv-hold", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.kill_fails = 2
+        rig.detector.finding_from(state="RUNNING", count=1)
+        rig.when("RUNNING", lambda: setattr(rig, "survive_until", rig.clock.monotonic() + 1000))
+        task = rig.start(rig.plan)
+        await rig.clock.advance(BLIND_HOLD_S + 60)
+        assert not task.done() and rig.runner.status()["state"] == "FOREIGN_ABORT"   # in the hold's clear
+        await rig.clock.advance(CLEAR_S)
+        r = await task
+        assert (r.outcome, r.code, r.kill_failed) == ("foreign_abort", "foreign", True)
+        assert "restore/detector_blind" not in r.metrics and not (rig.data_dir / DETECTOR_BLIND).exists()
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_his_abort_during_the_survivors_wait_skips_the_foreign_hold(rig):                         # probe N2
+    async def body():
+        rig.plan, rig.path = rig.make("surv-abort", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.kill_fails = 2
+        rig.detector.finding_from(state="RUNNING")                       # his game keeps running
+        rig.when("RUNNING", lambda: setattr(rig, "survive_until", rig.clock.monotonic() + 200))
+        task = rig.start(rig.plan)
+        await rig.clock.advance(30)
+        assert rig.runner.status()["state"] == "FOREIGN_ABORT" and rig.runner.stop("owner") is True
+        await rig.clock.advance(WATCH_S)
+        r = await task
+        assert (r.outcome, r.code, r.kill_failed) == ("foreign_abort", "foreign", True)
+        assert rig.host.calls == ["pause", "resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_a_blind_hold_keeps_the_runs_first_code(rig):
+    async def body():
+        rig.detector.fail_from(state="RESTORING")
+        r = await rig.run(rig.plan_with("--fail", "oom"))
+        assert (r.outcome, r.code) == ("failed", "oom") and r.metrics["restore/detector_blind"] == 1.0
+        marker = json.loads((rig.data_dir / DETECTOR_BLIND).read_text(encoding="utf-8"))
+        assert marker["code"] == "detector_blind" and r.live_gpu is True
     go(body())

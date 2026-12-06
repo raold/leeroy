@@ -251,6 +251,7 @@ class _Run:
     kill_failed: bool = False
     foreign: Finding | None = None
     last_found: float | None = None         # when a real Finding or a foreign model was last seen
+    abort_hold: bool = False                # his Abort or Resume came during the survivors wait: no hold
     blind_since: float | None = None
     suspended: bool = False
     vram_peak: int | None = None
@@ -1095,6 +1096,7 @@ class Runner:
                     return False
                 if reason == "owner" and code != FREE_GPU:
                     log("gpu_run_survivors_left", level=logging.WARNING, id=r.plan.id, pids=len(r.survivors))
+                    r.abort_hold = True        # his Abort wins: a foreign hold that follows goes to the restore
                     return True
                 if reason in ("login", "discord"):
                     r.quiet_end = self.clock.monotonic()
@@ -1151,8 +1153,10 @@ class Runner:
         if r.gpu_over or (not r.paused and not r.ollama_stopped):
             r.back.set()                       # nothing of the GPU to give back
             return
-        if r.survivors and not await self._outlive(r):
-            return
+        if r.survivors:
+            if not await self._outlive(r):
+                return
+            r.last_found = r.blind_since = None    # the wait broke any streak: the hold starts its own clocks
         if end.state in (State.LOGIN_ABORT, State.INTERRUPTED):
             if end.state is State.LOGIN_ABORT:
                 r.quiet_end = r.quiet_end or self.clock.monotonic()
@@ -1170,13 +1174,17 @@ class Runner:
 
     async def _hold(self, r: _Run) -> bool:
         """The GPU kept free and the mind paused until CLEAR_S pass with no Finding, no failed sample and no
-        foreign model in Ollama. True: go on with the restore (clear; his Abort or Resume; or BLIND_HOLD_S with no
-        real Finding while failed samples keep the clear clock from running out, which writes the detector_blind
-        marker). False: a stop handed the GPU to the mind's own path (his login, post or Free GPU) or the mind is
-        stopping."""
+        foreign model in Ollama. True: go on with the restore (clear; his Abort or Resume, now or during the
+        survivors wait before it; or BLIND_HOLD_S with no real Finding while samples that failed keep the clear
+        clock from running out, which writes the detector_blind marker). False: a stop handed the GPU to the mind's
+        own path (his login, post or Free GPU) or the mind is stopping."""
+        if r.abort_hold:
+            r.abort_hold = False
+            return True                        # his Abort or Resume during the survivors wait: the restore now
         self._set(r, State.FOREIGN_ABORT)
         last_bad = self.clock.monotonic()
         seen = next((t for t in (r.last_found, r.blind_since) if t is not None), last_bad)
+        blind = r.blind_since is not None and r.last_found is None   # failed samples since `seen` already
         while True:
             stop = self._take(r)
             if stop is not None:
@@ -1196,12 +1204,14 @@ class Runner:
             bad, failed = out
             now = self.clock.monotonic()
             if bad:
-                seen = now
+                seen, blind = now, False
+            if failed:
+                blind = True
             if bad or failed:
                 last_bad = now
             elif now - last_bad >= CLEAR_S:
                 return True
-            if now - seen >= BLIND_HOLD_S:
+            if blind and now - seen >= BLIND_HOLD_S:
                 self._blind(r)
                 return True
             await self._wait(r, WATCH_S)
@@ -1210,8 +1220,8 @@ class Runner:
         """The detector gave no good sample for BLIND_HOLD_S: the hold ends, the marker stays until cleared."""
         log("gpu_run_blind_hold", level=logging.WARNING, id=r.plan.id, code="detector_blind",
             s=int(BLIND_HOLD_S))
-        r.code = "detector_blind"
-        self._write(DETECTOR_BLIND, r)
+        r.metrics["restore/detector_blind"] = 1.0  # the run's own code (foreign, sample_failed, oom...) stays
+        self._write(DETECTOR_BLIND, r, "detector_blind")
 
     async def _foreign_now(self, r: _Run) -> tuple[bool, bool]:
         """(bad, failed): bad while anything but the desktop uses the GPU (a Finding, a foreign model in Ollama);
@@ -1270,13 +1280,13 @@ class Runner:
         if not (r.outcome is State.FAILED and r.code in RESTORE_CODES):
             r.outcome, r.code = State.FAILED, code
 
-    def _write(self, rel: str, r: _Run) -> None:
+    def _write(self, rel: str, r: _Run, code: str | None = None) -> None:
         marker = Path(self.host.data_dir) / rel
         try:
             marker.parent.mkdir(parents=True, exist_ok=True)
             tmp = marker.with_name(marker.name + ".tmp")
             tmp.write_text(json.dumps({"id": r.plan.id, "attempt": r.attempt, "at": self.clock.now(),
-                                       "code": r.code}), encoding="utf-8")
+                                       "code": code or r.code}), encoding="utf-8")
             os.replace(tmp, marker)
         except OSError as e:
             log("gpu_run_marker_failed", level=logging.WARNING, id=r.plan.id, error=type(e).__name__)

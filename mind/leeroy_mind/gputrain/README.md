@@ -114,9 +114,11 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
   paused until five minutes pass with no Finding, failed sample or foreign model in Ollama (the
   host's `bot_chat_model`, mod-ollama-chat's own, does not count here or in the restore's check). 15
   minutes (`BLIND_HOLD_S`) with no real Finding while failed samples keep the clear clock from running
-  out end the hold with the restore and `detector_blind.json`. A tree that outlives a failed kill (the
+  out end the hold with the restore and `detector_blind.json` (the run's own code stays; the receipt
+  gets the metric `restore/detector_blind`). A tree that outlives a failed kill (the
   same pid with the same creation time) keeps Ollama down until it is gone; his login, post or Free GPU
-  hands the GPU back at once (Ollama started), the mind stopping starts Ollama and writes the marker.
+  hands the GPU back at once (Ollama started), his Abort goes straight to the restore (no hold after
+  it), the mind stopping starts Ollama and writes the marker.
   A cancel absorbed by the end's cleanup counts as the mind stopping.
 - `stop(reason, code=)`: `login`/`discord` (LOGIN_ABORT; the mind's own resume and hand-over bring
   the live model; ignored once the GPU part is over), `owner` (his Abort: OWNER_ABORT, outcome
