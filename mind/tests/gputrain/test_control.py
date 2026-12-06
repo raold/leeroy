@@ -24,8 +24,8 @@ from leeroy_mind.gputrain import control, fake_trainer
 from leeroy_mind.gputrain import host as hostmod
 from leeroy_mind.gputrain.control import GpuRuns, arguments
 from leeroy_mind.gputrain.host import MindHost, chat_model, local_host
-from leeroy_mind.gputrain.ledger import (ACTIVE, DETECTOR_BLIND, LEDGER, RESTORE_FAILED, STOP, read_active,
-                                         write_active)
+from leeroy_mind.gputrain.ledger import (ACTIVE, ATTACH_FAILED, DETECTOR_BLIND, LEDGER, RESTORE_FAILED, STOP,
+                                         read_active, write_active)
 from leeroy_mind.gputrain.foreign import Finding
 from leeroy_mind.gputrain.plan import Phase, Plan, digest, dump
 from leeroy_mind.gputrain.procs import OllamaError
@@ -899,6 +899,63 @@ def test_the_release_lock_is_resolved_off_the_event_loop(tmp_path, monkeypatch):
         r = await (await rig.go("rehearsal-1", args=("--steps", "2", "--every-ms", "5")))
         assert r.outcome == "done" and runs_git == [False]
     rig_run(tmp_path, body)
+
+
+def test_show_resolves_the_release_lock_off_the_event_loop(tmp_path, monkeypatch):           # review 2, item 2
+    runs_git = []
+    real = hostmod.subprocess.run
+
+    def run_(argv, **kw):
+        if argv[:1] == ["git"]:
+            runs_git.append(threading.current_thread() is threading.main_thread())
+        return real(argv, **kw)
+    monkeypatch.setattr(hostmod.subprocess, "run", run_)
+
+    async def body(rig):
+        rig.host._release_lock = None
+        rig.plan("rehearsal-1")
+        assert (await rig.runs.action({"action": "show", "id": "rehearsal-1"}))["ok"]
+        assert runs_git == [False]
+    rig_run(tmp_path, body)
+
+
+def test_an_attach_that_fails_says_gpu_runs_could_not_start(tmp_path, monkeypatch):          # review 2, item 3
+    from leeroy_mind.health import FAIL, _gpu_run
+
+    def broken(self, app, **kw):
+        raise RuntimeError("invented attach failure")
+    monkeypatch.setattr(GpuRuns, "__init__", broken)
+
+    async def go():
+        data = tmp_path / "mind-data"
+        data.mkdir()
+        app = known_offline(mind_app(data, prepare=lambda s: s.set_meta(
+            KEY, json.dumps({"at": 1.0, "run": "rehearsal-1"}))))
+        try:
+            assert app.gpu_runs is None and not app.gpu.paused  # the run's pause ended all the same
+            assert not (data / RESTORE_FAILED).exists()
+            marker = json.loads((data / ATTACH_FAILED).read_text(encoding="utf-8"))
+            assert (marker["id"], marker["code"]) == ("rehearsal-1", "attach_failed")
+            check = _gpu_run(data)
+            assert check.status == FAIL and check.text.startswith("GPU runs could not start in this mind")
+            assert "restore" not in check.text and "clear" in check.text  # the op that would clear it is off
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_a_start_that_attaches_gpu_runs_ends_an_attach_failed_marker(tmp_path):             # review 2, item 3
+    marker = tmp_path / "mind-data" / ATTACH_FAILED
+    marker.parent.mkdir(parents=True)
+    marker.write_text('{"id": null, "code": "attach_failed"}', encoding="utf-8")
+
+    async def go():
+        rig = Rig(tmp_path)
+        try:
+            assert not marker.exists()
+        finally:
+            await rig.app.stop()
+    run(go())
 
 
 @pytest.mark.parametrize("stored, paused_after", [({"at": 1.0, "run": "rehearsal-1"}, False), ({"at": 1.0}, True)])

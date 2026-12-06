@@ -1461,15 +1461,19 @@ def _gpu_pause(conn, now):
 
 
 def _gpu_run(data: Path) -> Check:
-    """GPU runs (gputrain): a FAIL while gputrain/restore_failed.json says a run's live model was
-    not restored (code restore_failed, with the code the marker names) and while
+    """GPU runs (gputrain): a FAIL while gputrain/attach_failed.json says GPU runs could not start in
+    this mind (code attach_failed; the next start that attaches them removes it), while
+    gputrain/restore_failed.json says a run's live model was not restored (code restore_failed, with the code the marker names) and while
     gputrain/detector_blind.json says a run held the GPU with its foreign detector blind (code
     detector_blind: the next clean preflight or the console's clear ends it); a note while
     gputrain/active.json says a run is under way. Reads only: ids and codes, never more."""
-    from .gputrain.ledger import ACTIVE, DETECTOR_BLIND, RESTORE_FAILED, read_active, read_marker
+    from .gputrain.ledger import ACTIVE, ATTACH_FAILED, DETECTOR_BLIND, RESTORE_FAILED, read_active, read_marker
     from .gputrain.plan import ID_RE
     from .gputrain.runner import State
     fails = []
+    if read_marker(data, ATTACH_FAILED) is not None:
+        fails.append("GPU runs could not start in this mind (attach_failed): no run can go, and the gpu_run op "
+                     "that clears markers is off, until a mind start attaches them, which removes this")
     restore = read_marker(data, RESTORE_FAILED)
     if restore is not None:
         fails.append(f"live model not restored after GPU run {restore['id'] or '?'} "

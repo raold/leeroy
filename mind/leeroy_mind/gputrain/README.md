@@ -199,7 +199,11 @@ At the next start:
 - A stored pause that names a run is cleared once no `active.json` remains, and the live model is
   then confirmed (`ensure_live`), else `restore_failed.json` code `recovery`.
 - If recovery itself breaks, a stored pause that names a run still ends (his own stays), and
-  `restore_failed.json` gets code `recover_failed`.
+  `restore_failed.json` gets code `recover_failed`. If GPU runs cannot be built at all, the same pause
+  ends and `attach_failed.json` says GPU runs could not start (health FAIL); the next start that
+  attaches them removes it, since the `gpu_run` op is off meanwhile.
+- GpuControl's worldserver check (`WorldWatch`) dials in a worker thread; an answer older than 10 s
+  counts as unknown, so an old "down" never makes his presence offline.
 
 A clean go preflight clears `detector_blind.json`. Health's `gpu-run` line FAILs on either marker,
 each named by its code, and is a note while a run is active. `ac-release.sh` refuses while

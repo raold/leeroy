@@ -83,25 +83,26 @@ def arguments(args):
 
 
 class WorldWatch:
-    """Whether the worldserver's port answers, without a dial on the event loop: a dial in a worker
-    thread at most WORLD_TTL_S old, started when the answer is stale. Until the first one lands, and
-    while a fresh one runs, the last answer stands (at first True: his presence then stays unknown,
-    never offline by default). With no event loop running, the dial is made at once."""
+    """Whether the worldserver's port answers, without a dial on the event loop: the answer of a dial
+    in a worker thread while it is at most WORLD_TTL_S old. With no fresh answer (none yet, or an old
+    one, while a new dial runs) it says True: his presence then stays unknown, and an old "down" never
+    counts as offline. With no event loop running, the dial is made at once."""
 
     def __init__(self, conf):
         self._conf = conf
         self._up, self._at, self._task = True, -math.inf, None
 
     def __call__(self):
-        if time.monotonic() - self._at < WORLD_TTL_S or (self._task is not None and not self._task.done()):
+        if time.monotonic() - self._at < WORLD_TTL_S:
             return self._up
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             self._up, self._at = world_server_listening(self._conf()), time.monotonic()
             return self._up
-        self._task = loop.create_task(self._refresh(), name='gpu-world-check')
-        return self._up
+        if self._task is None or self._task.done():
+            self._task = loop.create_task(self._refresh(), name='gpu-world-check')
+        return True  # no fresh answer: unknown, the fail-safe side
 
     async def _refresh(self):
         try:

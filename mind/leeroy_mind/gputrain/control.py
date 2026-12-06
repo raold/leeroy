@@ -37,7 +37,8 @@ Ollama is started in the background if it is not running (`restore_failed.json`,
 stopped mid-run came to this start), the live model is then confirmed (MindHost.ensure_live), else
 `restore_failed.json` code `recovery`. A recovery that breaks (or a GpuRuns that cannot be built)
 still ends a stored pause that names a run, never his own, and writes `restore_failed.json` (code
-`recover_failed` / `attach_failed`). A CLI run whose owner is alive is asked to stop
+`recover_failed`), or `attach_failed.json` when GPU runs could not be built at all (the next start
+that attaches them removes it). A CLI run whose owner is alive is asked to stop
 (`gputrain/stop.request`) and waited for, CLI_STOP_WAIT_S at most, blocking the start; one that
 does not stop is left alone with its active.json. A stored pause that names a run ends when no
 active.json remains; his own Free GPU, which names none, stays.
@@ -58,8 +59,9 @@ from pathlib import Path
 
 from leeroy_mind.gputrain.foreign import Detector, PdhSource
 from leeroy_mind.gputrain.host import MindHost
-from leeroy_mind.gputrain.ledger import (DETECTOR_BLIND, PLANS, RESTORE_FAILED, RUNS, STOP, Receipt, clear_active,
-                                         go_digest, plans, read_active, read_marker, record_go, write_receipt)
+from leeroy_mind.gputrain.ledger import (ATTACH_FAILED, DETECTOR_BLIND, PLANS, RESTORE_FAILED, RUNS, STOP, Receipt,
+                                         clear_active, go_digest, plans, read_active, read_marker, record_go,
+                                         write_receipt)
 from leeroy_mind.gputrain.plan import ID_RE, Check, Plan, PlanError, digest, load, preview, quiet_min
 from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib
 from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, PRESENCE, RAM_MARGIN_GIB,
@@ -443,6 +445,7 @@ class GpuRuns:
         if action == "plans":
             return self._plans()
         if action == "show":
+            await self.host.resolve_locks()  # its checks read the locks: git, once, off the event loop
             return self._show(args["id"])
         if action == "status":
             return self._status()
@@ -578,8 +581,11 @@ class GpuRuns:
 
 
 def _recovery_failed(app, code: str, error: BaseException) -> None:
-    """Recovery broke: the guild must not start paused for a run nobody will end. A stored pause that
-    names a run ends (his own Free GPU stays), and the marker says the live model is not known to be back."""
+    """Recovery broke (`recover_failed`) or GPU runs could not be built (`attach_failed`): the guild must
+    not start paused for a run nobody will end, so a stored pause that names a run ends (his own Free GPU
+    stays). `recover_failed` writes restore_failed.json (the live model is not known to be back);
+    `attach_failed` writes attach_failed.json (GPU runs could not start in this mind; the next start that
+    attaches them ends it, since the op that clears markers is off meanwhile)."""
     log("gpu_run_recover_failed", level=logging.WARNING, code=code, error=type(error).__name__)
     run = None
     try:
@@ -592,7 +598,8 @@ def _recovery_failed(app, code: str, error: BaseException) -> None:
         now = app.clock.now()
     except Exception:
         now = time.time()
-    _write_marker(Path(app.data_dir), RESTORE_FAILED, run, None, code, now)
+    _write_marker(Path(app.data_dir), ATTACH_FAILED if code == "attach_failed" else RESTORE_FAILED, run, None,
+                  code, now)
 
 
 def attach(app) -> GpuRuns:
@@ -602,6 +609,9 @@ def attach(app) -> GpuRuns:
     except Exception as e:
         _recovery_failed(app, "attach_failed", e)
         raise  # the feature is off (features.guard), the guild is not left paused
+    if (Path(app.data_dir) / ATTACH_FAILED).exists():  # an earlier start's failure: GPU runs start now
+        (Path(app.data_dir) / ATTACH_FAILED).unlink(missing_ok=True)
+        log("gpu_run_marker_cleared", marker="attach_failed", existed=1, by="attach")
     try:
         runs.recover()
     except Exception as e:

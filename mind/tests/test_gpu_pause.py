@@ -925,6 +925,32 @@ def test_the_world_port_comes_from_worldserver_conf_only(tmp_path):
     assert not listening(port)
 
 
+def test_a_stale_worldserver_answer_is_unknown_never_offline(tmp_path, monkeypatch):
+    """Past WORLD_TTL_S a "down" answer no longer counts: the check says "unknown" (True: listening, so
+    presence stays unknown) and dials again in a worker thread."""
+    import time
+    from leeroy_mind import gpucontrol
+    from leeroy_mind.gpucontrol import WORLD_TTL_S, WorldWatch
+
+    def dial(conf=None):
+        time.sleep(0.2)
+        return False  # the worldserver is down
+    monkeypatch.setattr(gpucontrol, 'world_server_listening', dial)
+
+    async def go():
+        watch = WorldWatch(lambda: tmp_path / 'worldserver.conf')
+        assert watch() is True  # no answer yet
+        await asyncio.wait_for(watch._task, 5)
+        assert watch() is False  # a fresh "down"
+        watch._at -= WORLD_TTL_S + 1  # that answer grows old
+        assert watch() is True and not watch._task.done()  # unknown, and a new dial under way
+        assert watch() is True  # still unknown while it runs
+        await asyncio.wait_for(watch._task, 5)
+        assert watch() is False
+        await watch.close()
+    run(go())
+
+
 def test_his_free_gpu_during_a_runs_pause_takes_it_over_and_unloads_nothing(tmp_path):
     async def go():
         app = app_at(tmp_path)

@@ -818,6 +818,12 @@ def test_gpu_run_is_a_note_while_a_run_is_active_and_fails_on_each_marker_by_its
     (rig.data / DETECTOR_BLIND).write_text("not json, maybe <private>", encoding="utf-8")
     check = rig.run()["gpu-run"]
     assert check.status == FAIL and "private" not in check.text and "GPU run ? held" in check.text
+    (rig.data / DETECTOR_BLIND).unlink()
+    from leeroy_mind.gputrain.ledger import ATTACH_FAILED
+    (rig.data / ATTACH_FAILED).write_text(json.dumps({"id": None, "code": "attach_failed"}), encoding="utf-8")
+    check = rig.run()["gpu-run"]
+    assert check.status == FAIL and check.text.startswith("GPU runs could not start in this mind (attach_failed)")
+    assert "restore" not in check.text
 
 
 def test_gpu_run_check_reads_only(rig):

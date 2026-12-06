@@ -19,6 +19,7 @@ ACTIVE = "gputrain/active.json"
 STOP = "gputrain/stop.request"
 RESTORE_FAILED = "gputrain/restore_failed.json"
 DETECTOR_BLIND = "gputrain/detector_blind.json"
+ATTACH_FAILED = "gputrain/attach_failed.json"  # GPU runs could not start in this mind
 OUTCOMES = ("done", "login_abort", "foreign_abort", "owner_abort", "stopped_by_owner",
             "failed", "interrupted")
 
