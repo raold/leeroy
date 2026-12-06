@@ -13,7 +13,7 @@ class FakeSource:
         return {pid: ProcUse(pid, mb, util) for pid, (mb, util) in s.items()}
 
 
-def detector(samples, own=(), images=None, used=None, baseline_mb=0, parents=None):
+def detector(samples, own=(), images=None, used=None, baseline_mb=0, parents=None, baseline_pids=()):
     images = images or {}
     usedq = list(used) if used else None
     d = Detector(FakeSource(samples), own=lambda: frozenset(own),
@@ -21,6 +21,7 @@ def detector(samples, own=(), images=None, used=None, baseline_mb=0, parents=Non
                  parents=lambda: dict(parents or {}),
                  used=(lambda: usedq.pop(0) if len(usedq) > 1 else usedq[0]) if usedq else (lambda: None))
     d.baseline_mb = baseline_mb
+    d.baseline_pids = frozenset(baseline_pids)
     return d
 
 
@@ -121,7 +122,7 @@ def test_ollama_ancestry_is_bounded_and_survives_cycles():
 
 def test_proposed_idle_desktop_apps_are_not_foreign():
     idle = {1: (7000, 0.0), 2: (1200, 0.0), 3: (166, 24.0), 4: (64, 7.0)}
-    d = detector(samples=[idle] * 3)
+    d = detector(samples=[idle] * 3, baseline_pids=idle)
     assert [d.observe() for _ in range(3)] == [None] * 3
 
 
@@ -132,6 +133,41 @@ def test_proposed_active_game_or_render_is_foreign():
 
 
 def test_proposed_idle_load_growth_is_caught_by_the_cross_check():
-    d = detector(samples=[{9: (5000, 0.0)}] * 2, used=[2500 + 5000 + 100 + 1600] * 2, baseline_mb=2600)
+    d = detector(samples=[{9: (5000, 0.0)}] * 2, used=[2500 + 5000 + 100 + 1600] * 2, baseline_mb=2600, baseline_pids={9})
     d.observe()
     assert d.observe().cross is True
+
+
+def test_a_new_pid_at_1_1_gb_and_3_percent_is_foreign():
+    d = detector(samples=[{5: (1126, 3.0)}] * 2)
+    d.observe()
+    assert d.observe().pids == (5,)
+
+
+def test_a_baseline_pid_at_1_1_gb_and_3_percent_is_not_foreign():
+    d = detector(samples=[{5: (1126, 3.0)}] * 3, baseline_pids={5})
+    assert [d.observe() for _ in range(3)] == [None] * 3
+
+
+def test_a_baseline_browser_at_24_percent_is_not_foreign():
+    d = detector(samples=[{6: (166, 24.0)}] * 3, baseline_pids={6})
+    assert [d.observe() for _ in range(3)] == [None] * 3
+
+
+def test_a_new_pid_at_20_percent_sustained_is_foreign():
+    d = detector(samples=[{7: (100, 20.0)}] * 2, baseline_pids={6})
+    assert d.observe() is None and d.observe().pids == (7,)
+
+
+def test_wow_is_foreign_on_its_first_sample_even_as_a_baseline_pid():
+    d = detector(samples=[{55: (200, 1.0)}], images={55: "wow.exe"}, baseline_pids={55})
+    assert d.observe().pids == (55,)
+
+
+def test_preflight_records_the_pids_present_at_the_baseline():
+    async def sleep(s):
+        pass
+
+    d = detector(samples=[{1: (100, 0.0)}, {1: (100, 0.0), 2: (100, 0.0)}], used=[5000])
+    asyncio.run(d.preflight(sleep))
+    assert d.baseline_pids == {1, 2}

@@ -22,8 +22,9 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
 FOREIGN_MB = 1024
-FOREIGN_UTIL = 40.0  # PROPOSED (was 15.0): his idle browser sits at 15-24% for minutes
-ACTIVE_UTIL = 5.0  # PROPOSED: a process holding FOREIGN_MB must also be doing this much work
+FOREIGN_UTIL = 15.0  # strict bar, for pids that started after the baseline
+BASELINE_UTIL = 40.0  # relaxed bar for pids present at the baseline: his idle browser sits at 15-24% for minutes
+ACTIVE_UTIL = 5.0  # a baseline pid holding FOREIGN_MB must also be doing this much work
 SUSTAIN = 2
 CROSS_MB = 1536
 SAMPLE_S = 5.0
@@ -47,10 +48,14 @@ def parse_instance(name: str) -> tuple[int, str | None] | None:
     return (int(m.group(1)), m.group(2)) if m else None
 
 
-def _over(u: ProcUse) -> bool:
-    """PROPOSED rule: heavy work, or a big allocation that is also active. A big allocation sitting idle (0% util)
-    is baseline, and anything it grows by is caught by the unattributed-VRAM cross-check."""
-    return u.util >= FOREIGN_UTIL or (u.dedicated_mb >= FOREIGN_MB and u.util >= ACTIVE_UTIL)
+def _over(u: ProcUse, baseline: bool = False) -> bool:
+    """Two bars. A pid not present at the baseline sample (it started after the go: a game, a render) uses the strict
+    bar: FOREIGN_MB dedicated or FOREIGN_UTIL percent. A pid present at the baseline (his idle desktop) uses the
+    relaxed bar: BASELINE_UTIL percent, or FOREIGN_MB together with ACTIVE_UTIL percent; its idle allocation is
+    baseline, and growth beyond it is caught by the unattributed-VRAM cross-check."""
+    if baseline:
+        return u.util >= BASELINE_UTIL or (u.dedicated_mb >= FOREIGN_MB and u.util >= ACTIVE_UTIL)
+    return u.dedicated_mb >= FOREIGN_MB or u.util >= FOREIGN_UTIL
 
 
 def _counted(engtype: str) -> bool:
@@ -231,6 +236,7 @@ class Detector:
         self._used = used
         self._parents = parents
         self.baseline_mb = 0
+        self.baseline_pids: frozenset[int] = frozenset()
         self._streak: dict[int, int] = {}
         self._cross_streak = 0
         self.last_foreign = 0
@@ -266,15 +272,18 @@ class Detector:
     async def preflight(self, sleep: Callable[[float], Awaitable[None]]) -> Finding | None:
         found: Finding | None = None
         bases: list[int] = []
+        seen: set[int] = set()
         for i in range(PREFLIGHT_SAMPLES):
             if i:
                 await sleep(SAMPLE_S)
             procs = self.source.sample()
             used = self._used()
+            seen |= set(procs)
             found = self._classify(procs, None) or found  # no cross-check while the baseline is measured
             b = self.baseline_of(procs, used)
             if b is not None:
                 bases.append(b)
+        self.baseline_pids = frozenset(seen)
         if bases:
             self.baseline_mb = int(statistics.median(bases))
         return found
@@ -293,7 +302,7 @@ class Detector:
             if images.get(pid) in ALWAYS_FOREIGN:
                 hot.append(u)
                 continue
-            if _over(u):
+            if _over(u, pid in self.baseline_pids):
                 streak[pid] = self._streak.get(pid, 0) + 1
                 if streak[pid] >= SUSTAIN:
                     hot.append(u)
@@ -332,9 +341,10 @@ def main(argv: list[str] | None = None) -> int:
         used = det._used()
         if first:
             det.baseline_mb = det.baseline_of(procs, used) or 0
+            det.baseline_pids = frozenset(procs)
             first = False
         f = det._classify(procs, used)
-        over = [u for u in procs.values() if _over(u)]
+        over = [u for u in procs.values() if _over(u, u.pid in det.baseline_pids)]
         line = (f"pids_over={len(over)} max_mb={max((u.dedicated_mb for u in procs.values()), default=0)} "
                 f"max_util={max((u.util for u in procs.values()), default=0.0):.1f} used_mb={used} "
                 f"foreign={det.last_foreign} own={det.last_own} cross={bool(f and f.cross)}")
