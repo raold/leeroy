@@ -2,8 +2,10 @@
 his line, replayed in a sandbox on invented rows (the test cast, the owner guid 1, FakeLLM)."""
 import asyncio
 import dataclasses
+import http.server
 import json
 import sqlite3
+import threading
 import time
 from contextlib import closing
 
@@ -12,8 +14,8 @@ import pytest
 from dbtemplate import open_migrated
 from perception.conftest import HUMAN, Rows, people, prompt
 from leeroy_mind.perception.observed import Observed
-from leeroy_mind.sandbox import replay
 from leeroy_mind.config import load_config
+from leeroy_mind.sandbox import cli, replay
 from leeroy_mind.sandbox.cli import fake_llm, replay_main
 from leeroy_mind.storage.db import checkpoint
 from leeroy_mind.storage.store import Store
@@ -37,6 +39,8 @@ def recorded(r: Rows, base: float) -> dict:
     r.event(base - 100, "zone", {"guid": HUMAN, "zone_id": 3358, "zone_name": "Arathi Basin"},
             guid=HUMAN)
     r.event(base - 60, "login", {"guid": HUMAN, "human": True}, guid=HUMAN)  # the replay sets it
+    r.event(base - 55, "login", {"guid": 777, "human": True}, guid=777)  # an alt of his: never him
+    r.event(base - 40, "login", {"guid": 103, "human": False}, guid=103)  # a member's: replayed
     r.event(base - 30, "guild_mvp", {"winner": 101}, guid=101)  # the mind's own: no bridge event
     r.event(base - 20, "bg_end", {"bg_type": 3, "winner": "horde", "members": [HUMAN, 101, 104]})
     r.event(base - 2, "zone", {"guid": 104, "zone_id": 1637, "zone_name": "Orgrimmar"}, guid=104,
@@ -63,15 +67,29 @@ def test_episode_reads_only_events_before_the_turn(rows):
     ep = replay.episode(rows.conn, ids["turn"], human=HUMAN)
     turn_ts_ms = BASE * 1000
     assert ep.events and all(e["ts"] <= turn_ts_ms for e in ep.events)
-    assert [e["type"] for e in ep.events] == ["zone", "bg_end"]
+    assert [e["type"] for e in ep.events] == ["zone", "login", "bg_end"]
+    assert ep.events[1]["guid"] == 103  # his own login and his alt's are left out
     assert all("v" not in e for e in ep.events)
-    assert ep.events[1] == {"type": "bg_end", "ts": int((BASE - 20) * 1000), "bg_type": 3,
+    assert ep.events[2] == {"type": "bg_end", "ts": int((BASE - 20) * 1000), "bg_type": 3,
                             "winner": "horde", "members": [HUMAN, 101, 104]}
     assert ep.group == [101] and ep.speaker == 101
     his = ep.his_line
     assert (his["id"], his["channel"], his["text"], his["map"], his["zone"]) == (
         ids["his"], "party", "how was that?", 529, 3358)
     assert replay.episode(rows.conn, ids["turn"], human=HUMAN, window_s=10).events == []
+
+
+def test_the_window_ends_when_the_prompt_was_composed(rows):
+    """A row with its composition time: what came after it (here 5 s before the line) is not in
+    the episode; an older row, with none, ends at its line."""
+    rows.event(BASE - 15, "death", {"guid": 102, "map": 571, "killer_entry": 0}, guid=102)
+    rows.event(BASE - 5, "death", {"guid": 103, "map": 571, "killer_entry": 0}, guid=103)
+    his = rows.chat(BASE - 30, "guild", HUMAN, "anyone up?", origin="human", name="Testmage")
+    for composing, deaths in ((10.0, [102]), (None, [102, 103])):
+        turn = rows.turn(BASE, 101, prompt(), channel="guild", composing=composing)
+        utterance(rows.store, BASE, 101, "guild", "invented reply", his)
+        ep = replay.episode(rows.conn, turn, human=HUMAN)
+        assert [e["guid"] for e in ep.events if e["type"] == "death"] == deaths, composing
 
 
 DETAILS = ("Details!: Damage Done for Heigan the Unclean [0:04 EF]",
@@ -141,13 +159,18 @@ def test_save_and_load_round_trip(tmp_path):
     assert replay.load(tmp_path / "old.json") == (ep, "p")
 
 
-def live_with_episode(tmp_path):
+def live_with_episode(tmp_path, *, stranger=False):
     """A live-looking data dir holding recorded() an hour ago (the copy's own rows then fall
-    outside the window around the sandbox's answer)."""
+    outside the window around the sandbox's answer); `stranger`: his group then held a player
+    outside the cast (999)."""
     live, store = make_live(tmp_path)
     try:
         base = time.time() - 3600
-        ids = recorded(Rows(store), base)
+        r = Rows(store)
+        if stranger:
+            r.event(base - 50, "group", {"leader_guid": HUMAN, "raid": False,
+                                         "members": [HUMAN, 101, 999]})
+        ids = recorded(r, base)
         store.conn.commit()
         checkpoint(store.conn)
     finally:
@@ -156,9 +179,9 @@ def live_with_episode(tmp_path):
 
 
 def test_replay_posts_the_episode_and_prints_each_category(tmp_path):
-    live, base, ids = live_with_episode(tmp_path)
+    live, base, ids = live_with_episode(tmp_path, stranger=True)
     layout = prepared(tmp_path, live)
-    case = tmp_path / "cases" / "a.json"
+    case = live / "turing" / "cases" / "a.json"
 
     async def body(sandbox, api, call):
         printed = []
@@ -169,7 +192,8 @@ def test_replay_posts_the_episode_and_prints_each_category(tmp_path):
         result = json.loads("\n".join(printed))
         assert result["categories"] == {"bg_result": [False, False]}
         assert (result["turn"], result["speaker"], result["answered_by"], result["events"]) == (
-            ids["turn"], 101, 101, 2)
+            ids["turn"], 101, 101, 3)  # his zone, Coros's login, the match: no group event
+        assert (result["group"], result["left_out"]) == ([101], 1)  # 999 is not in the cast
         ro = sandbox._ro
         assert ro.execute("SELECT count(*) FROM game_event WHERE type='bg_end'").fetchone()[0] == 2
         his = ro.execute("SELECT channel, map, zone, ts FROM chat_line WHERE origin='human' "
@@ -177,8 +201,8 @@ def test_replay_posts_the_episode_and_prints_each_category(tmp_path):
         assert tuple(his)[:3] == ("party", 529, 3358) and his[3] > time.time() - 120
         assert list(sandbox.app.world.group.members) == [HUMAN, 101]
         again = []
-        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--from", str(case)],
-                                       out=again.append)
+        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--data-dir", str(live),
+                                                     "--from", str(case)], out=again.append)
         assert code == 0 and "bg_result (False, False)" in again
         assert sandbox.resets == 2  # each replay starts from the copy as it was taken
     run(tmp_path, layout, body, real_clock=True, quick=True)
@@ -202,13 +226,14 @@ def test_a_member_who_answers_in_her_place_is_compared_on_what_both_saw(tmp_path
     events += [{"type": "zone", "ts": ms, "guid": 102, "zone_id": 3358,
                 "zone_name": "Arathi Basin"},
                {"type": "death", "ts": ms + 1, "guid": HUMAN, "map": 529, "killer_entry": 0}]
-    case = tmp_path / "belra.json"
+    case = live / "turing" / "cases" / "belra.json"
     replay.save(dataclasses.replace(ep, speaker=102, events=events), before, case)
 
     async def body(sandbox, api, call):
         printed = []
-        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--from", str(case),
-                                                     "--json"], out=printed.append)
+        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--data-dir", str(live),
+                                                     "--from", str(case), "--json"],
+                                       out=printed.append)
         assert code == 0
         result = json.loads("\n".join(printed))
         assert (result["speaker"], result["answered_by"]) == (102, 101)
@@ -216,9 +241,10 @@ def test_a_member_who_answers_in_her_place_is_compared_on_what_both_saw(tmp_path
     run(tmp_path, layout, body, real_clock=True, quick=True)
 
 
-def test_a_replay_says_every_row_of_a_paste_in_time_for_one_answer(tmp_path):
+def test_a_replay_says_every_row_of_a_paste_in_time_for_one_answer(tmp_path, monkeypatch):
     """A paste case: every row said within the engine's settle time, so the one answer to the
     paste reads all of it; compared on her row (her rank) and her match."""
+    monkeypatch.setattr(cli, "REPLAY_WAIT_S", 20)  # its answer comes 5 s after the first row
     live, base, ids = live_with_episode(tmp_path)
     layout = prepared(tmp_path, live)
     with closing(sqlite3.connect(f"{(live / 'mind.db').resolve().as_uri()}?mode=ro",
@@ -229,24 +255,28 @@ def test_a_replay_says_every_row_of_a_paste_in_time_for_one_answer(tmp_path):
              for i, text in enumerate(("Details!: Damage Done for Arathi Basin [1:04 EF]",
                                        "1. Arkon .......... 5.13M (327.4k, 91.8%)",
                                        "2. Testmage .......... 168.0k (10.5k, 3.0%)"))]
-    case = tmp_path / "paste.json"
+    case = live / "turing" / "cases" / "paste.json"
     replay.save(dataclasses.replace(ep, his_line=burst[1], burst=burst), before, case)
 
     async def body(sandbox, api, call):
         printed = []
-        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--from", str(case),
-                                                     "--json"], out=printed.append)
-        assert code == 0
+        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--data-dir", str(live),
+                                                     "--from", str(case), "--json"],
+                                       out=printed.append)
+        # the paste's one answer is Arkon's, the member it names, unless it was left on read
+        # (talk/shape.py: a paste is owed no answer); then the before alone, and exit 1
         result = json.loads("\n".join(printed))
-        assert (result["speaker"], result["answered_by"]) == (101, 101)
+        assert (code, result["answered_by"]) in ((0, 101), (1, None))
         assert result["categories"].keys() == {"bg_result", "meter_rank"}
         assert all(not b for b, _ in result["categories"].values())
+        bursts = [e for e in sandbox.tap.since(0) if e.get("event") == "paste_burst"]
+        assert int(bursts[-1]["rows"]) == 3  # every row in one paste
         said = [r[0] for r in sandbox._ro.execute(
             "SELECT text FROM chat_line WHERE origin='human' AND ts > ? ORDER BY id",
             (time.time() - 300,))]
         assert said == [r["text"] for r in burst]
         assert sandbox._ro.execute("SELECT count(*) FROM bakeoff_turn WHERE ts > ?",
-                                   (time.time() - 300,)).fetchone()[0] == 1  # one answer
+                                   (time.time() - 300,)).fetchone()[0] == 1 - code  # one answer
     # the replay's model: the test script's small talk would be dropped as off the paste
     run(tmp_path, layout, body, llm=fake_llm(load_config(tmp_path / "defaults.toml")),
         real_clock=True, quick=True)
@@ -262,16 +292,115 @@ def test_with_no_answer_the_replay_still_gives_the_before(tmp_path, monkeypatch)
     with closing(sqlite3.connect(f"{(live / 'mind.db').resolve().as_uri()}?mode=ro",
                                  uri=True)) as conn:
         ep = replay.episode(conn, ids["turn"], human=HUMAN)
-    case = tmp_path / "dbm.json"
+    case = live / "turing" / "cases" / "dbm.json"
     replay.save(dataclasses.replace(ep, his_line=dict(ep.his_line, text="combat starts in 5")),
                 "Arathi Basin: you won 1600-0", case)
 
     async def body(sandbox, api, call):
         printed = []
-        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--from", str(case),
-                                                     "--json"], out=printed.append)
+        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--data-dir", str(live),
+                                                     "--from", str(case), "--json"],
+                                       out=printed.append)
         assert code == 1
         result = json.loads("\n".join(printed))
         assert result["answered_by"] is None
         assert result["categories"] == {"bg_result": [True, None]}
     run(tmp_path, layout, body, real_clock=True, quick=True)
+
+
+def test_only_a_reply_to_his_line_is_measured():
+    """A kill call (or any other turn on his channel) carries the boss and the kill time but is
+    never the answer measured; an answer without a user message is none either."""
+    prompt_ = {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "p"}]}
+    kill = {"line": 1, "guid": 101, "kind": "kill", "prompt": prompt_}
+    cheer = {"line": 2, "guid": 102, "kind": "gz"}
+    bare = {"line": 3, "guid": 101, "kind": "reply_human",
+            "prompt": {"messages": [{"role": "system", "content": "s"}]}}
+    other = {"line": 4, "guid": 103, "kind": "reply_human", "prompt": prompt_}
+    hers = {"line": 5, "guid": 101, "kind": "reply_human", "prompt": prompt_}
+    assert cli._measured([kill, cheer, bare], 101) is None
+    assert cli._measured([kill, other], 101) == (other, "p")  # a stand-in, never the kill call
+    assert cli._measured([kill, other, hers], 101) == (hers, "p")
+
+
+def test_cases_are_kept_and_read_only_under_the_data_dirs_cases(tmp_path):
+    live, base, ids = live_with_episode(tmp_path)
+    cases = live / "turing" / "cases"
+    dead = "http://127.0.0.1:9"  # nothing listens: no replay gets that far
+    for where in (tmp_path / "a.json", live / "a.json", live / "turing" / "a.json", cases,
+                  tmp_path / "elsewhere" / "turing" / "cases" / "a.json"):
+        assert replay_main(["--url", dead, "--data-dir", str(live), "--turn", str(ids["turn"]),
+                            "--save", str(where)]) == 2, where
+        assert not where.is_file()
+    inside = cases / "a.json"
+    assert replay_main(["--url", dead, "--data-dir", str(live), "--turn", str(ids["turn"]),
+                        "--save", str(inside)]) == 1  # saved; then no sandbox there
+    assert replay.load(inside)[0].speaker == 101
+    outside = tmp_path / "a.json"
+    outside.write_bytes(inside.read_bytes())
+    assert replay_main(["--url", dead, "--data-dir", str(live), "--from", str(outside)]) == 2
+    with pytest.raises(ValueError):
+        replay.case_path(outside, live)
+    real = tmp_path / "real"
+    real.mkdir()
+    try:
+        (cases / "link").symlink_to(real, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {type(exc).__name__}")
+    assert replay_main(["--url", dead, "--data-dir", str(live), "--turn", str(ids["turn"]),
+                        "--save", str(cases / "link" / "b.json")]) == 2
+    assert not (real / "b.json").exists()
+
+
+def test_a_malformed_case_or_a_stranger_url_ends_cleanly(tmp_path, capsys):
+    live, base, ids = live_with_episode(tmp_path)
+    cases = live / "turing" / "cases"
+    good = cases / "a.json"
+    assert replay_main(["--url", "http://127.0.0.1:9", "--data-dir", str(live), "--turn",
+                        str(ids["turn"]), "--save", str(good)]) == 1
+    data = json.loads(good.read_bytes())
+    for bad in ({**data, "prompt": 5}, {**data, "episode": {**data["episode"], "group": "x"}},
+                {**data, "episode": {**data["episode"], "speaker": "101"}},
+                {**data, "episode": {**data["episode"], "events": [5]}},
+                {**data, "episode": {**data["episode"],
+                                     "his_line": {**data["episode"]["his_line"], "channel": 5}}},
+                {**data, "episode": {**data["episode"], "burst": [{"text": "1. Arkon"}]}}, []):
+        (cases / "bad.json").write_text(json.dumps(bad), encoding="utf-8")
+        assert replay_main(["--url", "http://127.0.0.1:9", "--data-dir", str(live), "--from",
+                            str(cases / "bad.json")]) == 2, bad
+    for url in ("http://192.168.1.5:1234", "https://127.0.0.1:5", "http://example.com:80",
+                "http://127.0.0.1", "http://127.0.0.1:99999"):
+        assert replay_main(["--url", url, "--data-dir", str(live), "--from", str(good)]) == 2, url
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_a_url_that_is_no_sandbox_gets_nothing(tmp_path):
+    """A program on this machine answering /status, but no sandbox: no reset, no line of his."""
+    live, base, ids = live_with_episode(tmp_path)
+    good = live / "turing" / "cases" / "a.json"
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _answer(self):
+            seen.append((self.command, self.path))
+            body = json.dumps({"ok": True, "data_dir": str(tmp_path), "resets": 0,
+                               "snapshot_taken": 1.0, "human": {"guid": 1}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_GET = do_POST = _answer
+
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        assert replay_main(["--url", url, "--data-dir", str(live), "--turn", str(ids["turn"]),
+                            "--save", str(good)]) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert seen == [("GET", "/status")]  # its data dir has no sandbox marker beside it

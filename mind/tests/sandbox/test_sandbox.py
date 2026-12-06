@@ -104,7 +104,8 @@ async def fast(clock):
         await clock.advance(1, 0.5)
 
 
-def run(tmp_path, layout, body, *, online=False, llm=None, real_clock=False, quick=False):
+def run(tmp_path, layout, body, *, online=False, llm=None, real_clock=False, quick=False,
+        ollama_url=None):
     """Start a sandbox and its API on the fast clock (the system's with real_clock), run
     `body(sandbox, api, client)`, stop. `quick`: the sandbox's --fast."""
     async def go():
@@ -114,7 +115,8 @@ def run(tmp_path, layout, body, *, online=False, llm=None, real_clock=False, qui
         cfg = load_config(tmp_path / "defaults.toml")  # absent: the default models
         model = llm or FakeLLM(script, models={cfg.models.live, cfg.models.embedding})
         sandbox = Sandbox(layout, make_llm=lambda cfg: model, clock=clock, online=online, seed=1,
-                          ollama_conf=tmp_path / "no-ollama-chat.conf", fast=quick)
+                          ollama_conf=tmp_path / "no-ollama-chat.conf", fast=quick,
+                          ollama_url=ollama_url)
         api = Api(sandbox)
         teardown = _logging(layout.data / "logs", "INFO")
         try:
@@ -598,7 +600,7 @@ def test_raid_lines_need_a_raid_group_and_keep_where_he_stood(tmp_path):
 
 
 def test_fake_llm_answers_with_its_prompt(tmp_path):
-    from leeroy_mind.sandbox.cli import fake_llm
+    from leeroy_mind.sandbox.cli import NO_OLLAMA, fake_llm
     live, store = make_live(tmp_path)
     store.close()
     layout = prepared(tmp_path, live)
@@ -606,11 +608,16 @@ def test_fake_llm_answers_with_its_prompt(tmp_path):
 
     async def body(sandbox, api, call):
         assert (await call("GET", "/status"))["model"]["ready"]
+        # the copy's Ollama is where nothing listens: the live one is out of reach by construction
+        assert sandbox.app.cfg.ollama.url == NO_OLLAMA
+        assert load_config(layout.data / "mind.toml").ollama.url == NO_OLLAMA
+        snap = tomllib.loads((layout.snapshot / "mind.toml").read_text("utf-8"))
+        assert snap.get("ollama", {}).get("url") != NO_OLLAMA  # the snapshot keeps the live one
         res = await call("POST", "/say", {"channel": "dm", "to": 103, "text": "hey"})
         [answer] = res["answers"]
         assert answer["guid"] == 103 and answer["prompt"]["messages"]
         assert answer["prompt"]["reply"] == "ok"
-    run(tmp_path, layout, body, llm=model, real_clock=True, quick=True)
+    run(tmp_path, layout, body, llm=model, real_clock=True, quick=True, ollama_url=NO_OLLAMA)
     assert model.calls and all(c["model"] for c in model.calls)
 
 
@@ -621,13 +628,13 @@ def test_the_fake_llm_flag_builds_the_fake_model(tmp_path, monkeypatch):
     seen = []
 
     async def serve(layout, **kw):
-        seen.append(kw["make_llm"])
+        seen.append((kw["make_llm"], kw["ollama_url"]))
         return 0
     monkeypatch.setattr(cli, "serve", serve)
     out = tmp_path / "box"
     assert cli.sandbox_main(["--data-dir", str(live), "--out", str(out), "--fake-llm"]) == 0
     assert cli.sandbox_main(["--data-dir", str(live), "--out", str(out), "--reuse"]) == 0
-    assert seen == [cli.fake_llm, None]
+    assert seen == [(cli.fake_llm, cli.NO_OLLAMA), (None, None)]
 
 
 def test_wait_zero_returns_once_his_line_is_stored_and_a_paste_keeps_the_sandbox_busy(tmp_path):
@@ -645,9 +652,13 @@ def test_wait_zero_returns_once_his_line_is_stored_and_a_paste_keeps_the_sandbox
         first = await call("POST", "/say", {"channel": "party", "wait": 0,
                                             "text": "Details!: Damage Done for Heigan [0:04 EF]"})
         assert first["answers"] == []  # back before the paste's answer (its settle time)
-        last = await call("POST", "/say", {"channel": "party", "wait": 60,
+        last = await call("POST", "/say", {"channel": "party", "wait": 15,
                                            "text": "1. Belra .......... 5.13M (327.4k, 91.8%)"})
-        assert [a["guid"] for a in last["answers"]] == [102] and last["settled"]
+        # one paste of both rows; its one answer is Belra's, the member it names, unless the
+        # answer's shape was to leave it on read (talk/shape.py: a paste is owed no answer)
+        bursts = [e for e in sandbox.tap.since(0) if e.get("event") == "paste_burst"]
+        assert [(int(b["rows"]), int(b["guid"])) for b in bursts] == [(2, 102)]
+        assert [a["guid"] for a in last["answers"]] in ([102], [])
         engine = sandbox.app.engine
         engine._pastes.clear()
         assert not sandbox._busy()
@@ -658,3 +669,29 @@ def test_wait_zero_returns_once_his_line_is_stored_and_a_paste_keeps_the_sandbox
         assert not sandbox._busy()  # long answered
     model = fake_llm(load_config(tmp_path / "defaults.toml"))  # small talk is off the paste
     run(tmp_path, layout, body, llm=model, real_clock=True, quick=True)
+
+
+def test_event_waits_for_rows_of_the_types_it_pushed(tmp_path, monkeypatch):
+    """Another row the mind writes meanwhile is not the pushed event's: /event still waits for a
+    boss row (here none comes) and says so, never ok."""
+    from leeroy_mind.sandbox import runtime
+    monkeypatch.setattr(runtime, "EVENTS_WAIT_S", 1.0)
+    live, store = make_live(tmp_path)
+    store.close()
+    layout = prepared(tmp_path, live)
+
+    async def body(sandbox, api, call):
+        app = sandbox.app
+
+        async def push(event):  # the boss never reaches the mind; a row of another type does
+            with app.store.transaction():
+                app.store.conn.execute("INSERT INTO game_event(ts, type, guid, payload) "
+                                       "VALUES (?, 'guild_mvp', 101, '{}')", (app.clock.now(),))
+        sandbox.bridge.push = push
+        status, reply = await post_status(api.port, "/event", {"events": [BOSS]})
+        assert status == 409 and "events" in reply["error"]
+        app.skip_event_rows.add("pvp_flag")  # an extension type the mind does not keep
+        flag = {"type": "pvp_flag", "ts": 1, "guid": 101, "flagged": True}
+        status, _ = await post_status(api.port, "/event", {"events": [flag]})
+        assert status == 200  # nothing it keeps: nothing to wait for
+    run(tmp_path, layout, body, real_clock=True, quick=True)

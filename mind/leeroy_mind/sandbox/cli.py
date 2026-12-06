@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import closing
 from pathlib import Path
@@ -20,11 +21,13 @@ from .runtime import CHANNELS, MAX_EVENTS
 
 log = logging.getLogger("leeroy_mind")
 REPLAY_WAIT_S = 120  # how long a replay waits for an answer to his (last) line
+NO_OLLAMA = "http://127.0.0.1:9"  # --fake-llm: the copy's Ollama, where nothing listens
 
 
 def fake_llm(cfg):
     """--fake-llm: the test suite's FakeLLM as the model: every chat answers "ok", embeddings are
-    its own fake; nothing reaches Ollama or the GPU."""
+    its own fake; nothing reaches Ollama or the GPU (and the copy's [ollama] url is NO_OLLAMA, so
+    nothing that would build its own client could reach the live one either)."""
     from leeroy_mind.testing.fake_llm import FakeLLM
     return FakeLLM(lambda model, messages: "ok", models={cfg.models.live, cfg.models.embedding})
 
@@ -58,13 +61,13 @@ def _logging(log_dir: Path, level: str):
 
 async def serve(layout: prepare.Layout, *, port: int = 0, make_llm=None, online: bool = False,
                 seed: int | None = None, clock=None, ollama_conf: Path | None = None,
-                fast: bool = False, ready=None, say=print) -> int:
+                fast: bool = False, ready=None, say=print, ollama_url: str | None = None) -> int:
     """Start the sandbox mind and its API, serve until POST /stop or a cancel (Ctrl+C), then
     stop both. `ready(sandbox, api)` is told once both run (tests)."""
     from .api import Api
     from .runtime import Sandbox
     sandbox = Sandbox(layout, make_llm=make_llm, online=online, seed=seed, clock=clock,
-                      ollama_conf=ollama_conf, fast=fast)
+                      ollama_conf=ollama_conf, fast=fast, ollama_url=ollama_url)
     api = Api(sandbox)
     try:
         await sandbox.start()
@@ -154,7 +157,8 @@ def sandbox_main(argv=None, *, make_llm=None) -> int:
             prepare.copy_library(live, layout, fresh=args.fresh_library)
             return asyncio.run(serve(layout, port=args.port, make_llm=make_llm,
                                      online=args.online, seed=args.seed, fast=args.fast,
-                                     say=lambda s: print(s, flush=True)))
+                                     say=lambda s: print(s, flush=True),
+                                     ollama_url=NO_OLLAMA if args.fake_llm else None))
         except prepare.Refused as e:
             print(f"sandbox: {e}", file=sys.stderr)
             return 1
@@ -313,21 +317,45 @@ def _replay_parser():
     which.add_argument("--turn", type=int, help="a captured turn (bakeoff_turn id)")
     which.add_argument("--line", type=int,
                        help="a member's line (chat_line id): the captured turn that holds it")
-    which.add_argument("--from", dest="case", type=Path, help="a case saved with --save")
+    which.add_argument("--from", dest="case", type=Path,
+                       help="a case saved with --save (under <data dir>/turing/cases/ only)")
     p.add_argument("--save", type=Path, default=None,
-                   help="save the case (the episode and the recorded prompt) to this private file, "
-                        "under <data dir>/turing/cases/; never commit it")
+                   help="save the case (the episode and the recorded prompt) to this private file; "
+                        "refused anywhere but under <data dir>/turing/cases/")
     p.add_argument("--json", action="store_true", help="print the result as JSON")
     return p
 
 
-def _recorded(args):
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def _loopback(url: str) -> str:
+    """--url, refused unless it is plain http on this machine (a sandbox's API never is else)."""
+    u = urllib.parse.urlsplit(url)
+    if (u.scheme != "http" or u.hostname not in LOOPBACK or u.username or u.password
+            or u.port is None):  # a malformed port raises ValueError too
+        raise ValueError("--url: a sandbox on this machine (http://127.0.0.1:N, [::1], "
+                         "localhost)")
+    return url
+
+
+def _sandbox_status(client: Client) -> dict:
+    """GET /status, refused unless it is a sandbox's (its own fields, and the sandbox marker
+    beside its data dir): checked before any reset or any line of his is sent."""
+    status = client.call("GET", "/status")
+    data = status.get("data_dir") if isinstance(status, dict) else None
+    if not (isinstance(data, str) and {"snapshot_taken", "resets", "human"} <= status.keys()
+            and (Path(data).parent / prepare.MARKER).is_file()):
+        raise LookupError("that URL is not a sandbox; nothing was sent")
+    return status
+
+
+def _recorded(args, data_dir: Path):
     """(turn id or None, the episode, its recorded prompt), from the live mind.db or a case."""
-    from leeroy_mind.config import default_data_dir
     from . import replay
     if args.case is not None:
-        return (None, *replay.load(args.case))
-    db = (args.data_dir or default_data_dir()) / "mind.db"
+        return (None, *replay.load(replay.case_path(args.case, data_dir)))
+    db = data_dir / "mind.db"
     if not db.is_file():
         raise LookupError(f"no mind.db in {db.parent}")
     with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
@@ -354,13 +382,30 @@ def _batches(events: list[dict]):
         yield batch
 
 
+def _measured(answers: list[dict], speaker: int):
+    """(the answer the replay measures, its prompt): a reply to his line (kind reply_human, never
+    a kill call, a cheer or any other turn on his channel) whose prompt was captured, the
+    speaker's first, else the first member's; None without one."""
+    made = []
+    for a in answers:
+        msgs = (a.get("prompt") or {}).get("messages")
+        users = [m["content"] for m in (msgs if isinstance(msgs, list) else ())
+                 if isinstance(m, dict) and m.get("role") == "user"
+                 and isinstance(m.get("content"), str)]
+        user = users[0] if users else None
+        if a.get("kind") == "reply_human" and user is not None:
+            made.append((a, user))
+    return next((x for x in made if x[0].get("guid") == speaker), made[0] if made else None)
+
+
 def _replay(client: Client, ep, before: str) -> dict:
-    """Reset the sandbox, then his presence, his group (the cast's members of it), the events in
-    order and his line; the speaker's answer's prompt against the recorded one, on what the
-    speaker could see in the sandbox once the episode was in it. When she does not answer (in a
-    raid the mind draws who does), the first member who did stands in, and only what both saw
-    alike (the same category with the same values) is compared. When nobody answers (a turn may
-    be left on read), the recorded prompt is still measured and the after is None."""
+    """Confirm the URL is a sandbox, reset it, then his presence, his group (the cast's members of
+    it), the events in order (group events left out: /group sets his group) and his line; the
+    speaker's reply's prompt against the recorded one, on what the speaker could see in the
+    sandbox once the episode was in it. When she does not answer (in a raid the mind draws who
+    does), the first member who did stands in, and only what both saw alike (the same category
+    with the same values) is compared. When nobody answers his line (a turn may be left on read),
+    the recorded prompt is still measured and the after is None."""
     from leeroy_mind.perception.observed import PromptTurn, observed
     from . import replay
     his = ep.his_line
@@ -371,15 +416,16 @@ def _replay(client: Client, ep, before: str) -> dict:
         to = his["to_guid"]
     if channel not in CHANNELS:
         raise LookupError(f"the sandbox cannot say his line on {channel}")
+    status = _sandbox_status(client)
     client.call("POST", "/reset", {}, timeout=900)
-    status = client.call("GET", "/status")
     if channel != "dm":
         client.call("POST", "/login", {})
     cast = {m["guid"] for m in client.call("GET", "/members")["members"]}
     group = [g for g in ep.group if g in cast]
     if group and channel != "dm":
         client.call("POST", "/group", {"members": group})
-    for batch in _batches(ep.events):
+    events = [e for e in ep.events if e.get("type") != "group"]
+    for batch in _batches(events):
         client.call("POST", "/event", {"events": batch})
     rows = ep.burst or [his]
     answers: dict[int, dict] = {}
@@ -393,10 +439,7 @@ def _replay(client: Client, ep, before: str) -> dict:
         res = client.call("POST", "/say", say, timeout=300)
         for a in res["answers"]:
             answers.setdefault(a["line"], a)
-    made = [a for _, a in sorted(answers.items()) if "messages" in (a.get("prompt") or {})]
-    answer = next((a for a in made if a["guid"] == ep.speaker), made[0] if made else None)
-    after = None if answer is None else next(
-        m["content"] for m in answer["prompt"]["messages"] if m.get("role") == "user")
+    answer, after = _measured([a for _, a in sorted(answers.items())], ep.speaker) or (None, None)
     db = Path(status["data_dir"]) / "mind.db"
     with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
         # the cutoff: when the sandbox composed the answer (bakeoff/capture.py), else his last
@@ -427,26 +470,33 @@ def _replay(client: Client, ep, before: str) -> dict:
             obs = [o for o in obs if (o.category, o.values) in alike]
     compared = replay.compare(before, after or "", obs)
     return {"speaker": ep.speaker, "answered_by": None if answer is None else answer["guid"],
-            "channel": his["channel"], "events": len(ep.events), "group": group,
+            "channel": his["channel"], "events": len(events), "group": group,
             "left_out": len(ep.group) - len(group),
             "categories": {c: (b, a if answer is not None else None)
                            for c, (b, a) in compared.items()}}
 
 
 def replay_main(argv=None, *, out=None) -> int:
+    """Exit 0: compared; 1: the sandbox refused or failed, or nobody answered his line (the
+    before still printed); 2: refused before anything was sent (the URL, a case path outside
+    <data dir>/turing/cases/, a malformed case, a turn that is not there)."""
+    from leeroy_mind.config import default_data_dir
+    from . import replay
     args = _replay_parser().parse_args(argv)
     write = out or (lambda s: print(s, flush=True))
+    data_dir = args.data_dir or default_data_dir()
     try:
-        turn, ep, before = _recorded(args)
-        if args.save is not None:
-            from .replay import save
-            save(ep, before, args.save)
-    except (OSError, LookupError, KeyError, TypeError, ValueError, sqlite3.Error) as e:
+        url = _loopback(args.url)
+        save_to = None if args.save is None else replay.case_path(args.save, data_dir)
+        turn, ep, before = _recorded(args, data_dir)
+        if save_to is not None:
+            replay.save(ep, before, save_to)
+    except (OSError, LookupError, TypeError, ValueError, sqlite3.Error) as e:
         print(f"sandbox replay: {e}", file=sys.stderr)
         return 2
     try:
-        result = {"turn": turn, **_replay(Client(args.url), ep, before)}
-    except (RuntimeError, OSError, LookupError, sqlite3.Error) as e:
+        result = {"turn": turn, **_replay(Client(url), ep, before)}
+    except (RuntimeError, OSError, LookupError, TypeError, ValueError, sqlite3.Error) as e:
         print(f"sandbox replay: {e}", file=sys.stderr)
         return 1
     code = 0 if result["answered_by"] is not None else 1

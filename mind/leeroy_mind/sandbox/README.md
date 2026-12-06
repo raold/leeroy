@@ -36,9 +36,11 @@ without it: the same prompts, beat, guards and lines. Leave it off to see the ti
 
 `--fake-llm` puts the test suite's `FakeLLM` in place of Ollama: every chat answers "ok" and
 embeddings come from its own fake, so nothing is loaded on the GPU and the live Ollama is never
-asked. The prompts are built exactly as with the real model; only the answers (and the beat,
-the guards' model reviews and memory recall by vector) are not real. It is the way to replay an
-episode against new code and read what the prompt carried (below).
+asked; the copy's `[ollama] url` is also set to `http://127.0.0.1:9`, where nothing listens, so
+nothing in the copy could reach the live Ollama even by building its own client. The prompts are
+built exactly as with the real model; only the answers (and the beat, the guards' model reviews
+and memory recall by vector) are not real. It is the way to replay an episode against new code
+and read what the prompt carried (below).
 
 A scripted conversation, one of his lines per line of the script (blank lines and lines
 starting with `#` are skipped):
@@ -195,24 +197,36 @@ running sandbox, normally one started with `--fake-llm --online --fast`:
     (--turn ID | --line ID | --from CASE.json) [--save CASE.json] [--json]
 ```
 
-The episode (`sandbox/replay.py`): his group at the turn (the last group event; members outside
-the copy's cast are left out), the game events stored in the 5 minutes before it whose server
-time is not after it (not his own login or logout, which the replay sets, and not the mind's own
-rows), the line of his it answered (the trigger of the speaker's utterance), the speaker, and,
-when that line is a row of an addon paste, every row of the paste (`burst`: as the talk engine
-gathers one, his rows of one paste kind on one channel within 60 s of the first). The replay
-resets the sandbox, logs him in, posts `/group`, the events in order through `/event` and his
-line through `/say` (on its channel, where he stood; a paste's rows one after another with
-`wait` 0 but the last, so the mind answers the paste once, from all of it, as live), then
-compares the speaker's answer's prompt with the recorded one: per category of what he saw that
-the speaker saw too (`perception/`), read in the sandbox up to when the sandbox composed the
-answer (its capture stamps the time), it prints `category (before, after)`, whether each prompt
-carried it. If the speaker does not answer in the sandbox (in a raid the mind draws who
-answers), the first member who did stands in and the output says so: only what both of them saw
-alike (the same category with the same values, as a boss, a kill time or his death in a fight
-they shared) is compared, never a fact of hers alone such as her meter rank. When nobody answers
-(a turn may be left on read), the recorded prompt is still measured, the after is `None`, and
-the replay exits 1.
+The episode (`sandbox/replay.py`): his group when the prompt was composed (the last group
+event; members outside the copy's cast are left out), the game events stored in the 5 minutes
+before that whose server time is not after it (a row from before compositions were stamped ends
+at its line instead; never his own login or logout, by his guid or the `human` flag, which the
+replay sets, and never the mind's own rows), the line of his it answered (the trigger of the
+speaker's utterance), the speaker, and, when that line is a row of an addon paste, every row of
+the paste (`burst`: as the talk engine gathers one, his rows of one paste kind on one channel
+within 60 s of the first).
+
+The replay asks the URL's `GET /status` first and goes on only if it is a sandbox (a loopback
+`http://` URL whose status names a data dir with the sandbox's marker beside it): nothing else
+ever gets a reset or a line of his. It then resets the sandbox, logs him in, posts `/group`, the
+events in order through `/event` (but group events: `/group` sets his group, from the cast) and
+his line through `/say` (on its channel, where he stood; a paste's rows one after another with
+`wait` 0 but the last, so the mind answers the paste once, from all of it, as live). It measures
+a reply to his line only (kind `reply_human`: never a kill call, a cheer or another turn that
+happens to land on his channel), comparing its prompt with the recorded one: per category of
+what he saw that the speaker saw too (`perception/`), read in the sandbox up to when the sandbox
+composed the reply (its capture stamps the time), it prints `category (before, after)`, whether
+each prompt carried it. If the speaker does not reply in the sandbox (in a raid the mind draws
+who answers), the first member who did stands in and the output says so: only what both of them
+saw alike (the same category with the same values, as a boss, a kill time or his death in a
+fight they shared) is compared, never a fact of hers alone such as her meter rank. When nobody
+replies (a turn may be left on read), the recorded prompt is still measured and the after is
+`None`.
+
+Exit codes: 0, compared; 1, the sandbox refused or failed, the URL is not a sandbox, or nobody
+replied (the before is still printed); 2, refused before anything was sent: the URL is not a
+loopback `http://` one with a port, a case path lies outside `<data dir>/turing/cases/`, a case
+is malformed, or the turn is not in mind.db.
 
 What the episode cannot carry: members' lines (a chat goes through `/say`, his only), so a fact
 that needs one in the sandbox, such as an achievement the guild's "gz" points at, depends on the
@@ -225,8 +239,9 @@ time of day (the raid's kill phase, the fight clocks) sees it as long past.
 
 `--save CASE.json` writes the case (the episode and the recorded prompt) before the replay, and
 `--from CASE.json` replays it after its `bakeoff_turn` row is gone. A case holds his line, the
-speaker's whole prompt and the events around it: keep cases under `<data dir>/turing/cases/`,
-private and local, and never commit one.
+speaker's whole prompt and the events around it, so both are refused anywhere but under
+`<data dir>/turing/cases/` (the `--data-dir` given, else the default), and through any link or
+junction: a case is private and local, never committed.
 
 ## Not covered
 

@@ -197,9 +197,10 @@ def _summary(p) -> str:
 class Sandbox:
     def __init__(self, layout: prepare.Layout, *, make_llm=None, online: bool = False,
                  seed: int | None = None, clock=None, ollama_conf: Path | None = None,
-                 fast: bool = False):
+                 fast: bool = False, ollama_url: str | None = None):
         self.layout = layout
         self.fast = fast
+        self.ollama_url = ollama_url  # the copy's [ollama] url in place of the live one
         self.make_llm = make_llm
         self.start_online = online
         self.seed = seed
@@ -265,7 +266,8 @@ class Sandbox:
         from leeroy_mind.app import MindApp, startup_checks
         from leeroy_mind.config import load_config
         from leeroy_mind.llm.client import OllamaClient
-        prepare.restore(self.layout, bridge_port=self.bridge.port, overlays=overlays)
+        prepare.restore(self.layout, bridge_port=self.bridge.port, overlays=overlays,
+                        ollama_url=self.ollama_url)
         self._read_copy()
         hello, cast = self._greeting(self.start_online)
         self.bridge.set_greeting(hello=hello, cast=cast)
@@ -477,13 +479,17 @@ class Sandbox:
         parsed = [_bridge_event(i, e) for i, e in enumerate(events)]
         async with self._lock:
             app = self._need_app()
-            stored = sum(_stored(app, ev) for ev in parsed)
+            kept = [protocol.event_type(ev) for ev in parsed if _stored(app, ev)]
+            types = sorted(set(kept))
             top = self._ro.execute("SELECT coalesce(max(id), 0) FROM game_event").fetchone()[0]
             for e in events:
                 await self.bridge.push(e)
-            await self._wait(lambda: self._ro.execute(
-                "SELECT count(*) FROM game_event WHERE id > ?", (top,)).fetchone()[0] >= stored,
-                "the events", EVENTS_WAIT_S)
+            # only rows of the pushed types: a row the mind writes of its own meanwhile is not one
+            count = (f"SELECT count(*) FROM game_event WHERE id > ? AND type IN "
+                     f"({','.join('?' * len(types))})")
+            await self._wait(lambda: not kept or self._ro.execute(
+                count, (top, *types)).fetchone()[0] >= len(kept), "the events", EVENTS_WAIT_S)
+            stored = len(kept)
             log.info("sandbox_events: pushed=%d stored=%d", len(parsed), stored)
             return {"ok": True, "pushed": len(parsed)}
 

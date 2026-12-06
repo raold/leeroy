@@ -5,6 +5,7 @@ to a private local file (mind-data/turing/cases/, never committed: `bakeoff_turn
 after 14 days). The live mind.db is only read, on a read-only connection."""
 import dataclasses
 import json
+import os
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +29,7 @@ class Episode:
 
 
 LINE = ("id", "ts", "channel", "to_guid", "map", "zone", "text")
+CASES = Path("turing") / "cases"  # under the data dir: the only place a case is kept or read
 BURST_LOOKBACK_S = 3600.0  # how far back his paste rows are read to find where his burst began
 
 
@@ -48,11 +50,18 @@ def _register() -> None:
 
 
 def _turn(conn: sqlite3.Connection, turn_id: int):
-    row = conn.execute("SELECT ts, guid, channel, line_id, messages FROM bakeoff_turn WHERE id=?",
-                       (turn_id,)).fetchone()
+    row = conn.execute("SELECT ts, guid, channel, line_id, messages, shape FROM bakeoff_turn "
+                       "WHERE id=?", (turn_id,)).fetchone()
     if row is None:
         raise LookupError(f"no bakeoff_turn {turn_id} (they are pruned after 14 days)")
     return row
+
+
+def _composed(shape, ts: float) -> float:
+    """When the turn's prompt was composed (its shape's `composed`, bakeoff/capture.py), else, on
+    an older row, its line's time."""
+    composed = shape.get("composed") if isinstance(shape := _json(shape), dict) else None
+    return composed if type(composed) in (int, float) and composed <= ts else ts
 
 
 def turn_of_line(conn: sqlite3.Connection, line_id: int) -> int:
@@ -127,18 +136,19 @@ def _group(conn, ts: float, human: int) -> list[int]:
 
 def _events(conn, ts: float, human: int, window_s: float) -> list[dict]:
     """The bridge events stored in the window before `ts` whose server ts is not after it, oldest
-    first. Left out: his login and logout (the replay sets his presence), what the sandbox owns,
-    chat, and rows that are no bridge event (the mind's own)."""
+    first. Left out: his login and logout, by his guid or the human flag (the replay sets his
+    presence; an alt never becomes him), what the sandbox owns, chat, and rows that are no bridge
+    event (the mind's own)."""
     _register()
     out = []
     for kind, guid, payload in conn.execute(
             "SELECT type, guid, payload FROM game_event WHERE ts BETWEEN ? AND ? ORDER BY ts, id",
             (ts - window_s, ts)):
-        if kind in SANDBOX_OWNED or kind == "chat" or (kind in ("login", "logout")
-                                                       and guid == human):
-            continue
         p = _json(payload)
         if not isinstance(p, dict) or type(p.get("ts")) is not int or p["ts"] > ts * 1000:
+            continue
+        if kind in SANDBOX_OWNED or kind == "chat" or (
+                kind in ("login", "logout") and (guid == human or p.get("human") is not False)):
             continue
         event = {"type": kind, **p}
         try:
@@ -151,12 +161,14 @@ def _events(conn, ts: float, human: int, window_s: float) -> list[dict]:
 
 def episode(conn: sqlite3.Connection, turn_id: int, *, human: int,
             window_s: float = 300.0) -> Episode:
-    """The episode around a captured reply turn: his group then, the game events in the
-    `window_s` before it, the line of his it answered, who answered, and every row of the paste
-    when his line is a paste row."""
-    ts, speaker, channel, line_id, _ = _turn(conn, turn_id)
+    """The episode around a captured reply turn: his group when its prompt was composed, the game
+    events in the `window_s` before that (an older row, with no composition time: before its
+    line), the line of his it answered, who answered, and every row of the paste when his line is
+    a paste row."""
+    ts, speaker, channel, line_id, _, shape = _turn(conn, turn_id)
+    end = _composed(shape, ts)
     his = _his_line(conn, turn_id, speaker, channel, line_id, ts, human)
-    return Episode(_group(conn, ts, human), _events(conn, ts, human, window_s), his, speaker,
+    return Episode(_group(conn, end, human), _events(conn, end, human, window_s), his, speaker,
                    _burst(conn, his, human))
 
 
@@ -165,16 +177,49 @@ def compare(before: str, after: str, observed: list[Observed]) -> dict[str, tupl
     return {o.category: (covered(o, before), covered(o, after)) for o in observed}
 
 
+def case_path(path, data_dir) -> Path:
+    """`path` for a case to save or read: refused (ValueError) unless it lies under
+    <data dir>/turing/cases/, reached through no link or junction (a case holds his lines and a
+    member's whole prompt, so it never lands where git or a sync could take it)."""
+    raw = Path(os.path.abspath(Path(path).expanduser()))
+    cases = Path(os.path.abspath(Path(data_dir).expanduser() / CASES))
+    if any(p.is_symlink() or p.is_junction() for p in (raw, *raw.parents)):
+        raise ValueError("a case path goes through a link or junction")
+    if raw == cases or not raw.is_relative_to(cases):
+        raise ValueError(f"a case is kept only under {cases}")
+    return raw
+
+
 def save(ep: Episode, prompt: str, path: Path) -> None:
-    """The case as one JSON file (his line, the speaker's prompt: private, never committed)."""
+    """The case as one JSON file (his line, the speaker's prompt: private, never committed). The
+    caller checks the path (case_path)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(json.dumps({"episode": dataclasses.asdict(ep), "prompt": prompt},
                                 ensure_ascii=False, indent=1).encode("utf-8"))
 
 
+def _line(x, where: str) -> dict:
+    types = {"id": (int,), "ts": (int, float), "channel": (str,), "to_guid": (int,),
+             "map": (int,), "zone": (int,), "text": (str,)}
+    if not (isinstance(x, dict) and all(type(x.get(k)) in t for k, t in types.items())):
+        raise ValueError(f"malformed case: {where}")
+    return dict(x)
+
+
 def load(path: Path) -> tuple[Episode, str]:
+    """A saved case; ValueError when it is not one (a field missing or of the wrong type)."""
     data = json.loads(Path(path).read_bytes())
-    e = data["episode"]
-    return (Episode(list(e["group"]), list(e["events"]), dict(e["his_line"]), int(e["speaker"]),
-                    list(e.get("burst", []))), str(data["prompt"]))
+    e = data.get("episode") if isinstance(data, dict) else None
+    if not isinstance(e, dict) or not isinstance(data.get("prompt"), str):
+        raise ValueError("malformed case: episode and prompt")
+    group, events, burst = e.get("group"), e.get("events"), e.get("burst", [])
+    if not (isinstance(group, list) and all(type(g) is int for g in group)):
+        raise ValueError("malformed case: group")
+    if not (isinstance(events, list) and all(isinstance(x, dict) and isinstance(x.get("type"), str)
+                                             for x in events)):
+        raise ValueError("malformed case: events")
+    if type(e.get("speaker")) is not int or not isinstance(burst, list):
+        raise ValueError("malformed case: speaker or burst")
+    return (Episode(list(group), list(events), _line(e.get("his_line"), "his_line"), e["speaker"],
+                    [_line(x, "burst") for x in burst]), data["prompt"])
