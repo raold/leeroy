@@ -1449,6 +1449,21 @@ def test_the_mind_stopping_during_the_survivors_wait_starts_ollama_and_marks(rig
     go(body())
 
 
+def test_a_shutdown_whose_kill_leaves_survivors_never_waits_for_them(rig):                        # G6 PM ruling 2
+    async def body():
+        rig.plan, rig.path = rig.make("hang-surv-mind", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.kill_fails = 2
+        rig.when("RUNNING", lambda: (setattr(rig, "survive_until", rig.clock.monotonic() + 800),
+                                     rig.runner.stop("shutdown", code="mind_started")))
+        task = rig.start(rig.plan)
+        await rig.clock.advance(WATCH_S)
+        r = await asyncio.wait_for(task, 10)                # the old code waited out the survivors (BLIND_HOLD_S)
+        assert (r.outcome, r.code, r.kill_failed) == ("interrupted", "mind_started", True)
+        assert rig.ollama.up and (rig.data_dir / RESTORE_FAILED).exists() and read_active(rig.data_dir) is None
+        assert rig.clock.monotonic() <= WATCH_S
+    go(body())
+
+
 def test_his_free_gpu_during_ensure_live_is_stopped_by_owner_without_a_marker(rig):              # probe P9
     async def body():
         async def free_gpu():

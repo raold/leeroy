@@ -40,9 +40,11 @@ stopped mid-run came to this start), the live model is then confirmed (MindHost.
 still ends a stored pause that names a run, never his own, and writes `restore_failed.json` (code
 `recover_failed`), or `attach_failed.json` when GPU runs could not be built at all (the next start
 that attaches them removes it). A CLI run whose owner is alive is asked to stop
-(`gputrain/stop.request`) and waited for, CLI_STOP_WAIT_S at most, blocking the start; one that
-does not stop is left alone with its active.json. A stored pause that names a run ends when no
-active.json remains; his own Free GPU, which names none, stays.
+(`gputrain/stop.request`) and waited for, CLI_STOP_WAIT_S at most (the CLI run's own worst case,
+clihost.CLI_STOP_S), blocking the start. One that does not stop by then keeps the GPU: this mind
+starts paused for it (a stored pause naming the run) with restore_failed.json (code cli_stop_late),
+and touches Ollama only once its active.json is gone (after_cli). A stored pause that names a run
+ends when no active.json remains; his own Free GPU, which names none, stays.
 
 Logs carry ids, codes and counts only, never a plan's text or a process name."""
 from __future__ import annotations
@@ -58,6 +60,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from leeroy_mind.gputrain.clihost import CLI_STOP_S
 from leeroy_mind.gputrain.foreign import Detector, PdhSource
 from leeroy_mind.gputrain.host import MindHost
 from leeroy_mind.gputrain.ledger import (ATTACH_FAILED, DETECTOR_BLIND, PLANS, RESTORE_FAILED, RUNS, STOP, Receipt,
@@ -71,7 +74,9 @@ from leeroy_mind.logs import log
 from leeroy_mind.selfies.job import pid_alive
 
 PREEMPT_WAIT_S = 25.0   # a hand-over waits this long for the run to give the GPU back (PREEMPT_TIMEOUT is 30)
-CLI_STOP_WAIT_S = 30.0  # a start waits this long for a live CLI run to stop
+CLI_STOP_WAIT_S = CLI_STOP_S  # a start waits this long for a live CLI run to stop: its worst case (clihost)
+CLI_END_POLL_S = 1.0    # past that, a started mind looks this often for the CLI run's active.json to go
+CLI_LATE = "cli_stop_late"  # restore_failed.json's code while a CLI run outlives CLI_STOP_WAIT_S
 OLLAMA_TRIES = 2
 SHAPES = {"plans": {"action"}, "status": {"action"}, "abort": {"action"}, "show": {"action", "id"},
           "go": {"action", "id", "digest"}, "veto": {"action", "guid", "on"}, "clear": {"action", "marker"}}
@@ -167,6 +172,7 @@ class GpuRuns:
         self.ollama_owed = False    # a recovered run may have left Ollama stopped
         self._verify_live = False   # a recovered run's pause was ended: the live model is checked too
         self._created = process_created  # a CLI owner's creation time (recover tells a reused pid apart)
+        self._cli_late: dict | None = None  # a CLI run that outlived CLI_STOP_WAIT_S at start (after_cli)
 
     def make_runner(self, **kw) -> Runner:
         kw.setdefault("conn", self.app.store.conn)
@@ -547,9 +553,8 @@ class GpuRuns:
                 self._ask_cli_to_stop(active, pid)
                 active = read_active(self.data_dir)
                 if active is not None and self._owner_alive(pid, born):
-                    log("gpu_run_cli_alive", level=logging.WARNING, id=active.get("id") if isinstance(
-                        active.get("id"), str) and _ID.fullmatch(active["id"]) else "-")
-                    return  # its GPU and its Ollama; its stored pause, if any, stays with it
+                    self._hold_for_cli(active, pid, born)
+                    return  # its GPU and its Ollama until its active.json goes (after_cli)
                 self.ollama_owed = True
         if active is not None:
             self._interrupted(active)
@@ -562,6 +567,52 @@ class GpuRuns:
             self.ollama_owed = self._verify_live = True
         if self.ollama_owed:
             self.app.register_background(self.ensure_ollama)
+
+    def _hold_for_cli(self, active: dict, pid: int, born) -> None:
+        """A CLI-mode run still giving the GPU back after CLI_STOP_WAIT_S: this mind starts paused for it
+        (a stored pause naming the run; his own Free GPU, or a pause already stored, stays) and touches
+        Ollama only after the run's active.json is gone (after_cli). restore_failed.json (code
+        cli_stop_late) makes health FAIL meanwhile."""
+        run_id = active.get("id") if isinstance(active.get("id"), str) and _ID.fullmatch(active["id"]) else None
+        attempt = active.get("attempt") if type(active.get("attempt")) is int else None
+        held = False
+        if run_id is not None:
+            try:
+                held = self.app.gpu.hold_for_run(run_id)
+            except Exception as e:
+                log("gpu_run_cli_hold_failed", level=logging.WARNING, error=type(e).__name__)
+        _write_marker(self.data_dir, RESTORE_FAILED, run_id, attempt, CLI_LATE, self.app.clock.now())
+        log("gpu_run_cli_alive", level=logging.WARNING, id=run_id or "-", held=int(held), s=int(CLI_STOP_WAIT_S))
+        self._cli_late = {"id": run_id, "attempt": attempt, "pid": pid, "born": born}
+        self.app.register_background(self.after_cli)
+
+    async def after_cli(self) -> None:
+        """After _hold_for_cli: wait for the CLI run's active.json to go (or its process to end without
+        clearing it: an interrupted receipt), then end the pause held for it (a pause that became his own
+        stays), make sure Ollama is up and confirm the live model (ensure_ollama), and drop the
+        cli_stop_late marker when nothing else replaced it."""
+        late, self._cli_late = self._cli_late, None
+        if late is None:
+            return
+        while True:
+            active = read_active(self.data_dir)
+            if active is None:
+                break
+            if not self._owner_alive(late["pid"], late["born"]):
+                self._interrupted(active)  # it ended without clearing it
+                clear_active(self.data_dir)
+                break
+            await asyncio.sleep(CLI_END_POLL_S)
+        gpu = self.app.gpu
+        if gpu.paused and late["id"] is not None and gpu.run == late["id"]:
+            gpu.resume_now("gpu_run")
+        log("gpu_run_cli_ended", id=late["id"] or "-")
+        self._recovered = {"id": late["id"], "attempt": late["attempt"]}
+        self.ollama_owed = self._verify_live = True
+        await self.ensure_ollama()
+        marker = read_marker(self.data_dir, RESTORE_FAILED)
+        if marker is not None and marker.get("code") == CLI_LATE:  # nothing owed (his own Free GPU stands)
+            (self.data_dir / RESTORE_FAILED).unlink(missing_ok=True)
 
     async def ensure_ollama(self) -> None:
         """After a recovered run: Ollama started if it is not running (OLLAMA_TRIES), else the

@@ -4,22 +4,28 @@ CLI mode. Stdlib only.
 With no mind there is no pause to take, no lease to read and no hand-over to wait for, so the host keeps the
 r004 guards the fine-tune runs used instead:
 - his presence from the worldserver itself, `scripts/ac-soap.py server info` (exit 0 and `Connected players:
-  0`: offline; more: in game). SOAP that did not answer (exit 1) counts as offline only while the worldserver's
-  port is closed (he cannot be in WoW then); with the port open it is unknown. SOAP that is not set up (exit 2)
-  is unknown. Unknown refuses a go, as GpuControl's own does;
+  0`: offline; more: in game). Any other answer (no answer, not set up, no players line) counts as offline
+  while the worldserver's port is closed (he cannot be in WoW then: GpuControl's WorldWatch rule, the 11-30
+  fix); with the port open, or a dial that fails, it is unknown. Unknown refuses a go, as GpuControl's own does;
 - his newest Discord post (mind.db's `discord_message`, his rows, opened read-only) at least DISCORD_QUIET_S
-  old, else the code `in_game` with the words POSTED; a post that cannot be read is unknown presence;
+  old, else the code `owner_active` (MindHost's code for his Discord conversation) with the words POSTED; a
+  post that cannot be read is unknown presence;
 - the foreign-workload detector and everything else the runner checks itself (a voice service's engines
   on the GPU are one of his programs to it).
 `pause`/`resume` change nothing (no mind); `ensure_live` is Ollama answering with the live model listed; `waits`
 names nothing (no night or raid runs while the mind is stopped).
 
 SOAP and mind.db are read in a worker thread (`refresh`), and `refusal()` answers from that reading (older than
-STALE_S: unknown). While a run is under way `watch` takes a reading every CLI_POLL_S and stops the run when it
-changes: his login (`login`), unknown presence (`login`, code `presence_unknown`), a new post (`discord`), his
-abort from another terminal (`gputrain/abort.request`: `owner`, the full restore), and the mind starting (its
-instance lock held, or its `gputrain/stop.request`: `shutdown`, code `mind_started`, so its start, which waits at
-most 30 s, finds the GPU given back). `go` removes both request files when the run ends.
+STALE_S: unknown). While a run is under way `watch` looks for the request files every STOP_POLL_S and takes a
+reading every CLI_POLL_S, and stops the run:
+- his login (`login`), unknown presence (`login`, code `presence_unknown`), a new post (`discord`, code
+  `owner_active`);
+- his abort from another terminal (`gputrain/abort.request`: `owner`, the full restore);
+- the mind starting (its `gputrain/stop.request`, or its instance lock held: `shutdown`, code `mind_started`).
+  A starting mind waits CLI_STOP_S for active.json to go: the most this run can take to give the GPU back
+  (see CLI_STOP_S); past that it starts paused for the run and leaves Ollama alone until active.json is gone
+  (control.py).
+`go` removes both request files when the run ends.
 
 Logs carry ids, codes and counts only: never SOAP's answer, a post or a process name."""
 from __future__ import annotations
@@ -38,14 +44,27 @@ from leeroy_mind.app import instance_lock_held
 from leeroy_mind.gputrain.host import HEALTH_WAIT_S, health_fails, lock_codes, release_lock_path
 from leeroy_mind.gputrain.ledger import ABORT, STOP, Receipt
 from leeroy_mind.gputrain.plan import Plan
-from leeroy_mind.gputrain.runner import REFUSALS, Runner
+from leeroy_mind.gputrain.procs import KILL_S, OLLAMA_START_S
+from leeroy_mind.gputrain.runner import OLLAMA_START_TRIES, REFUSALS, Runner
 from leeroy_mind.logs import log
 from leeroy_mind.nightly.gpu import norm
 
 CLI_POLL_S = 10.0
 DISCORD_QUIET_S = 900.0
+STOP_POLL_S = 1.0           # the mind's stop.request and his abort.request are looked for this often
 STALE_S = 6 * CLI_POLL_S    # a reading older than this is unknown presence (a poll stuck past SOAP's own bounds)
 SOAP_S = 10.0               # ac-soap.py's own wait for the worldserver's answer
+RECEIPT_DB_S = 10.0         # the receipt's gpu_run row waits this long at most on a busy mind.db
+# The most a CLI-mode run takes from a starting mind's stop.request to its active.json gone (PM ruling, G6), from
+# the bounds that apply: the request seen (STOP_POLL_S); a runner step that does not race a stop finishing first
+# (the longest is an Ollama start, tried OLLAMA_START_TRIES times; /api/ps, an unload, /api/tags, Ollama's stop,
+# nvidia-smi and CliHost's own calls are each shorter); the end's kill, its one retry and the wait for survivors
+# (KILL_S each; none is waited out once the mind is stopping); the hand-back's Ollama start (tried as often); the
+# receipt's row (RECEIPT_DB_S). Not covered: an `ollama:` phase's restore or hand-back unloading several of the
+# run's own models while Ollama hangs (each unload waits up to 30 s); past CLI_STOP_S the starting mind holds the
+# GPU for the run until its active.json is gone (control.after_cli), so that case is safe, only slower.
+CLI_STOP_S = (STOP_POLL_S + OLLAMA_START_TRIES * OLLAMA_START_S + 3 * KILL_S
+              + OLLAMA_START_TRIES * OLLAMA_START_S + RECEIPT_DB_S)
 MIND_STARTED = "mind_started"
 POSTED = "You posted on Discord in the last 15 minutes."
 _PLAYERS = re.compile(r"(?:^|[\r\n])\s*Connected players:\s*(\d+)")
@@ -148,15 +167,13 @@ class CliHost:
             code, out = self._soap()
         except Exception:
             code, out = 1, ""
-        if code == 0:
-            m = _PLAYERS.search(out or "")
-            return "unknown" if m is None else "offline" if int(m.group(1)) == 0 else "in_game"
-        if code != 1:
-            return "unknown"           # not set up (2), or an answer nothing here knows
-        try:
+        m = _PLAYERS.search(out or "") if code == 0 else None
+        if m is not None:
+            return "offline" if int(m.group(1)) == 0 else "in_game"
+        try:                           # no answer, not set up (2), or none read: the worldserver's port says
             open_ = bool(self._world_open())
         except Exception:
-            open_ = True               # a check that fails is never "offline"
+            open_ = True               # a dial that fails is never "offline"
         return "unknown" if open_ else "offline"
 
     def _read(self) -> Reading:
@@ -191,7 +208,7 @@ class CliHost:
         if posted is None:
             return _UNKNOWN
         if posted:
-            return "in_game", POSTED
+            return "owner_active", POSTED
         return None, None
 
     current_refusal = refusal
@@ -286,22 +303,37 @@ class CliHost:
         if (self.data_dir / ABORT).exists():
             self._stop(runner, "owner")
         await self.refresh()
-        code, words = self.refusal()
+        code, _ = self.refusal()
         if code is None:
             return
-        if words == POSTED:
-            self._stop(runner, "discord")
+        if code == "owner_active":
+            self._stop(runner, "discord", code)    # his post, coded as MindHost codes his Discord conversation
         elif code == "in_game":
             self._stop(runner, "login")
         else:
             self._stop(runner, "login", code)
 
+    def requests(self, runner: Runner) -> None:
+        """The request files alone (cheap): the mind's stop.request, his abort.request."""
+        if (self.data_dir / STOP).exists():
+            self._stop(runner, "shutdown", MIND_STARTED)
+        elif (self.data_dir / ABORT).exists():
+            self._stop(runner, "owner")
+
     async def watch(self, runner: Runner) -> None:
-        """Every CLI_POLL_S until cancelled: check()."""
+        """Until cancelled: the request files every STOP_POLL_S, check() every CLI_POLL_S (a slow SOAP answer
+        never delays the mind's stop.request)."""
+        await asyncio.gather(self._every(STOP_POLL_S, self._requests, runner),
+                             self._every(CLI_POLL_S, self.check, runner))
+
+    async def _requests(self, runner: Runner) -> None:
+        self.requests(runner)
+
+    async def _every(self, seconds: float, step, runner: Runner) -> None:
         while True:
-            await self.clock.sleep(CLI_POLL_S)
+            await self.clock.sleep(seconds)
             try:
-                await self.check(runner)
+                await step(runner)
             except Exception as e:
                 log("gpu_run_cli_poll_failed", level=logging.WARNING, id=self.run_id or "-", error=type(e).__name__)
 

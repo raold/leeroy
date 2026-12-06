@@ -49,6 +49,8 @@ RUN_ENV = {"HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "WANDB_DISABL
 THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 KILL_S = 5.0
 POLL_S = 0.05
+OLLAMA_STOP_S = 15.0   # Ollama.stop()'s wait for its tree to be gone
+OLLAMA_START_S = 30.0  # Ollama.start()'s wait for /api/version
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _BAD = {"type": "error", "code": "bad_event"}
@@ -391,8 +393,8 @@ class Ollama:
     `stop_s` and `start_s` are the waits (15 s and 30 s)."""
 
     def __init__(self, url: str, *, app: Path = OLLAMA_APP, env=ollama_env, run=subprocess.run,
-                 spawn=subprocess.Popen, parents: Callable[[], dict[int, int]] = parent_map, stop_s: float = 15.0,
-                 start_s: float = 30.0, poll_s: float = 0.25):
+                 spawn=subprocess.Popen, parents: Callable[[], dict[int, int]] = parent_map,
+                 stop_s: float = OLLAMA_STOP_S, start_s: float = OLLAMA_START_S, poll_s: float = 0.25):
         self.url, self.app, self._env, self._run, self._spawn = url.rstrip("/"), app, env, run, spawn
         self._parents = parents
         self.stop_s, self.start_s, self.poll_s = stop_s, start_s, poll_s

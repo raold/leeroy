@@ -99,6 +99,7 @@ BLIND_HOLD_S = 900.0      # a hold whose samples all fail ends after this, with 
 HOST_WAIT_S = RESTORE_WAIT_S + 15.0   # bound on each host call: outside the host's own RESTORE_WAIT_S waits
 DETECT_WAIT_S = 30.0      # bound on one detector sample (the preflight gets PREFLIGHT_S x 3)
 VRAM_TRIES = 3            # free VRAM is read up to this often after Ollama stops, VRAM_RETRY_S apart
+OLLAMA_START_TRIES = 2    # an Ollama start is tried this often (each waits up to procs.OLLAMA_START_S)
 VRAM_RETRY_S = 2.0
 EXIT_WAIT_S = 5.0         # real seconds a phase whose stdout ended gets to report its exit code
 FREE_GPU = "free_gpu"     # stop("owner", code=FREE_GPU): his Free GPU press during a run
@@ -983,7 +984,7 @@ class Runner:
 
     async def _ollama_start(self, r: _Run) -> bool:
         """Ollama started, one retry; True when it answers."""
-        for _ in range(2):
+        for _ in range(OLLAMA_START_TRIES):
             try:
                 await self.ollama.start()
             except Exception as e:
@@ -1084,8 +1085,9 @@ class Runner:
         """Survivors of a failed kill hold the GPU like a foreign program: Ollama stays down until they are gone
         (True: the end goes on). His Abort or Resume goes on at once (True). His login, post or Free GPU hands the
         GPU to the mind's own path now, Ollama started (False): his presence outweighs the pressure on the GPU.
-        The mind stopping starts Ollama (no model) and marks the live model not restored (False). After
-        BLIND_HOLD_S the end goes on regardless (logged)."""
+        The mind stopping (during the wait, or the stop that caused this end) starts Ollama (no model) and marks
+        the live model not restored (False): a stopping mind, or a CLI-mode run a starting mind asked to stop,
+        never waits for survivors. After BLIND_HOLD_S the end goes on regardless (logged)."""
         self._set(r, State.FOREIGN_ABORT)
         t0 = self.clock.monotonic()
         while True:
@@ -1093,6 +1095,8 @@ class Runner:
             if not r.survivors:
                 return True
             stop = self._take(r)
+            if stop is None and r.down.is_set():   # the mind stopping caused this end: it never waits for them
+                stop = ("shutdown", r.code if r.outcome is State.INTERRUPTED and r.code else "shutdown")
             if stop is not None:
                 reason, code = stop
                 if reason == "shutdown":

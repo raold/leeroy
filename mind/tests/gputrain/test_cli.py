@@ -26,7 +26,7 @@ import pytest
 from leeroy_mind.app import acquire_instance_lock
 from leeroy_mind.gputrain import __main__ as cli
 from leeroy_mind.gputrain import clihost, fake_trainer
-from leeroy_mind.gputrain.clihost import CLI_POLL_S, DISCORD_QUIET_S, POSTED, CliHost
+from leeroy_mind.gputrain.clihost import CLI_POLL_S, DISCORD_QUIET_S, POSTED, STOP_POLL_S, CliHost
 from leeroy_mind.gputrain.foreign import Finding
 from leeroy_mind.gputrain.ledger import ABORT, LEDGER, STOP, go_digest, read_active, record_go, write_active
 from leeroy_mind.gputrain.plan import Phase, Plan, digest, dump, load
@@ -360,7 +360,7 @@ def test_a_cli_mode_go_the_preflight_refuses_exits_1_in_the_hosts_words(tmp_data
                          disk=lambda path: 2000.0, ram=lambda: 64.0, available=lambda: 32.0, gpu=lambda: (1500, 23000))
     assert main(["--data-dir", tmp_data, "go", "rehearsal-1", "--digest", shown(tmp_data, "rehearsal-1")]) == 1
     err = capsys.readouterr().err
-    assert "in_game" in err and POSTED in err
+    assert "owner_active" in err and POSTED in err
     assert made.host.ollama.calls == [] and read_active(tmp_data) is None and made.closed
 
 
@@ -436,17 +436,17 @@ def main(argv):
 # -- CLI mode, driven: the rig -------------------------------------------------------------------------------
 
 class TwoClock:
-    """A fake clock whose time moves only while the run waits on it and the CLI host's poll sleeps (its sleeps
-    go through `.poll`): advance() first lets the run and the poll finish their real work. A poll's check is
+    """A fake clock whose time moves only while the run waits on it and the CLI host's polls sleep (their sleeps
+    go through `.poll`): advance() first lets the run and every poll finish their real work. A poll's check is
     whole before time moves on, so "the change was seen within CLI_POLL_S" is exact."""
 
     def __init__(self):
         self._t = 1_800_000_000.0
         self._mono = 0.0
-        self._sleepers: list[tuple[float, int, asyncio.Future, bool]] = []
+        self._sleepers: list[tuple[float, int, asyncio.Future, asyncio.Task | None]] = []
         self._seq = itertools.count()
         self.task: asyncio.Task | None = None
-        self.polling = False             # the poll is between two of its sleeps
+        self.awake: set[asyncio.Task] = set()   # polls woken by the clock that have not slept again
         self.poll = SimpleNamespace(now=self.now, monotonic=self.monotonic, local=self.local,
                                     sleep=lambda s: self.sleep(s, bg=True))
 
@@ -460,17 +460,18 @@ class TwoClock:
         return datetime.fromtimestamp(self._t, timezone.utc)
 
     async def sleep(self, s, *, bg=False):
-        if bg:
-            self.polling = False
+        poll = asyncio.current_task() if bg else None
+        self.awake.discard(poll)
         if s <= 0:
             await asyncio.sleep(0)
             return
         fut = asyncio.get_running_loop().create_future()
-        heapq.heappush(self._sleepers, (self._mono + s, next(self._seq), fut, bg))
+        heapq.heappush(self._sleepers, (self._mono + s, next(self._seq), fut, poll))
         await fut
 
     def _waiting(self) -> bool:
-        return not self.polling and any(not f.done() and not bg for _, _, f, bg in self._sleepers)
+        self.awake = {t for t in self.awake if not t.done()}
+        return not self.awake and any(not f.done() and poll is None for _, _, f, poll in self._sleepers)
 
     async def settle(self, limit=30.0):
         t0 = time.monotonic()
@@ -491,10 +492,10 @@ class TwoClock:
             self._t += when - self._mono
             self._mono = when
             while self._sleepers and self._sleepers[0][0] <= when + 1e-9:
-                _, _, fut, bg = heapq.heappop(self._sleepers)
+                _, _, fut, poll = heapq.heappop(self._sleepers)
                 if not fut.done():
-                    if bg:
-                        self.polling = True
+                    if poll is not None:
+                        self.awake.add(poll)
                     fut.set_result(None)
             await asyncio.sleep(0)
         self._t += target - self._mono
@@ -510,13 +511,14 @@ class Soap:
         self.rig = rig
         self.players = [0]
         self.exit = 0
+        self.garbled = False
         self.reads: list[tuple[float, int | None]] = []
 
     def __call__(self):
         n = self.players.pop(0) if len(self.players) > 1 else self.players[0]
-        if self.exit:
+        if self.exit or self.garbled:
             self.reads.append((self.rig.clock.monotonic(), None))
-            return self.exit, "" if self.exit != 1 else ""
+            return (self.exit, "") if self.exit else (0, "AzerothCore rev. 0000000\r\n")
         self.reads.append((self.rig.clock.monotonic(), n))
         return 0, f"AzerothCore rev. 0000000\r\nConnected players: {n} (peak: {n}).\r\nServer uptime: 1 minute(s)\r\n"
 
@@ -572,7 +574,7 @@ class Rig:
         self._when: dict[str, object] = {}
         self.stops: list[tuple[str, str | None, float]] = []
         self.host = CliHost(self.data, root=self.root, live_model=LIVE, embedding_model=EMBED, ollama=self.ollama,
-                            clock=self.clock.poll, soap=self.soap, world_open=lambda: self.world_open,
+                            clock=self.clock.poll, soap=self.soap, world_open=self._world,
                             newest_post=lambda: self.post_ts, release_lock=self.root / "no-release.lock",
                             chat_conf=self.root / "absent.conf")
         self.host._fails = _no_fails
@@ -585,6 +587,11 @@ class Rig:
             self.stops.append((reason, code, self.clock.monotonic()))
             return stop(reason, code=code)
         self.runner.stop = recorded
+
+    def _world(self) -> bool:
+        if self.world_open == "dial_fails":
+            raise OSError("the dial failed")
+        return self.world_open
 
     @property
     def his_post_age_s(self):
@@ -678,16 +685,29 @@ def test_cli_mode_refuses_unknown_presence_with_the_world_port_open(cli_rig):
     assert arun(cli_rig.preflight()).code == "presence_unknown"
 
 
-@pytest.mark.parametrize("exit_code, world_open, presence", [
-    (0, False, "offline"), (1, False, "offline"), (1, True, "unknown"), (2, True, "unknown"), (2, False, "unknown"),
-    (7, True, "unknown")])
-def test_cli_host_reads_presence_from_soap_and_the_world_port(cli_rig, exit_code, world_open, presence):
+@pytest.mark.parametrize("exit_code, garbled, world_open, presence", [
+    (0, False, True, "offline"), (0, False, False, "offline"),          # players read: the port does not matter
+    (1, False, False, "offline"), (1, False, True, "unknown"),          # no answer
+    (2, False, False, "offline"), (2, False, True, "unknown"),          # not set up (PM ruling 4: the 11-30 rule)
+    (0, True, False, "offline"), (0, True, True, "unknown"),            # an answer with no players line
+    (7, False, False, "offline"), (7, False, True, "unknown"),
+    (2, False, "dial_fails", "unknown"), (1, False, "dial_fails", "unknown")])   # a dial that fails is unknown
+def test_cli_host_reads_presence_from_soap_and_the_world_port(cli_rig, exit_code, garbled, world_open, presence):
     cli_rig.soap.exit = exit_code
+    cli_rig.soap.garbled = garbled
     cli_rig.world_open = world_open
     arun(cli_rig.host.refresh())
     assert cli_rig.host.reading.presence == presence
     code, _ = cli_rig.host.refusal()
     assert code == (None if presence == "offline" else "presence_unknown")
+
+
+def test_cli_mode_counts_soap_not_set_up_with_the_world_port_closed_as_offline(cli_rig):        # PM ruling 4
+    cli_rig.soap.exit = 2
+    cli_rig.world_open = False
+    assert arun(cli_rig.preflight()) is None
+    cli_rig.world_open = "dial_fails"
+    assert arun(cli_rig.preflight("rehearsal-2")).code == "presence_unknown"
 
 
 def test_a_soap_answer_naming_players_is_in_game(cli_rig):
@@ -698,8 +718,8 @@ def test_a_soap_answer_naming_players_is_in_game(cli_rig):
 
 def test_cli_mode_refuses_a_recent_discord_post(cli_rig):
     cli_rig.his_post_age_s = 600
-    assert arun(cli_rig.preflight()).code == "in_game"
-    assert cli_rig.host.refusal() == ("in_game", "You posted on Discord in the last 15 minutes.")
+    assert arun(cli_rig.preflight()).code == "owner_active"           # MindHost's code (PM ruling 3)
+    assert cli_rig.host.refusal() == ("owner_active", "You posted on Discord in the last 15 minutes.")
     cli_rig.his_post_age_s = DISCORD_QUIET_S
     arun(cli_rig.host.refresh())
     assert cli_rig.host.refusal() == (None, None)
@@ -721,9 +741,11 @@ def test_an_old_reading_is_unknown_presence(cli_rig):
 
 
 def test_cli_mode_stops_on_the_minds_stop_request(cli_rig):
-    cli_rig.when("RUNNING", cli_rig.write_stop)
+    written = []
+    cli_rig.when("RUNNING", lambda: (written.append(cli_rig.clock.monotonic()), cli_rig.write_stop()))
     r = arun(cli_rig.run("rehearsal-1"))
     assert r.code == "mind_started" and r.outcome == "interrupted"
+    assert cli_rig.stops[0][:2] == ("shutdown", "mind_started") and cli_rig.stops[0][2] - written[0] <= STOP_POLL_S
     assert cli_rig.ollama.calls == ["stop", "start"] and read_active(cli_rig.data) is None
     assert not (cli_rig.data / STOP).exists()              # the CLI removes the request when it ends
 
@@ -742,7 +764,8 @@ def test_cli_mode_stops_when_the_mind_takes_its_instance_lock(cli_rig):
 def test_cli_mode_stops_on_his_discord_post_mid_run(cli_rig):
     cli_rig.when("RUNNING", lambda: setattr(cli_rig, "his_post_age_s", 0))
     r = arun(cli_rig.run("rehearsal-1"))
-    assert (r.outcome, r.code) == ("login_abort", "discord") and cli_rig.stops[0][0] == "discord"
+    assert (r.outcome, r.code) == ("login_abort", "owner_active")       # PM ruling 3
+    assert cli_rig.stops[0][:2] == ("discord", "owner_active")
 
 
 def test_cli_mode_presence_turning_unknown_mid_run_stops_it(cli_rig):
@@ -756,8 +779,10 @@ def test_cli_mode_presence_turning_unknown_mid_run_stops_it(cli_rig):
 
 
 def test_cli_mode_abort_request_is_his_abort_with_the_full_restore(cli_rig):
-    cli_rig.when("RUNNING", cli_rig.write_abort)
+    written = []
+    cli_rig.when("RUNNING", lambda: (written.append(cli_rig.clock.monotonic()), cli_rig.write_abort()))
     r = arun(cli_rig.run("rehearsal-1"))
+    assert cli_rig.stops[0][:2] == ("owner", None) and cli_rig.stops[0][2] - written[0] <= STOP_POLL_S
     assert (r.outcome, r.code, r.live_gpu) == ("owner_abort", "owner", True)
     assert cli_rig.ollama.calls == ["stop", "start"] and not (cli_rig.data / ABORT).exists()
 
@@ -839,3 +864,46 @@ def test_soap_reader_runs_the_scripts_command(tmp_path, monkeypatch):
         raise subprocess.TimeoutExpired(argv, 1)
     monkeypatch.setattr(clihost.subprocess, "run", times_out)
     assert clihost.soap_server_info(tmp_path) == (1, "")
+
+
+# -- PM rulings (G6): exit codes, the mind's wait ---------------------------------------------------------------
+
+@pytest.mark.parametrize("receipt, code", [
+    ({"outcome": "done", "live_gpu": True}, 0), ({"outcome": "owner_abort", "live_gpu": True}, 0),
+    ({"outcome": "stopped_by_owner", "live_gpu": None}, 0), ({"outcome": "login_abort", "live_gpu": None}, 0),
+    ({"outcome": "foreign_abort", "live_gpu": True}, 0), ({"outcome": "failed", "live_gpu": True}, 3),
+    ({"outcome": "login_abort", "live_gpu": False}, 4), ({"outcome": "failed", "live_gpu": False}, 4),
+    ({"outcome": "interrupted", "live_gpu": None}, 5)])
+def test_a_cli_mode_go_exits_by_how_the_run_ended(receipt, code):
+    assert cli.run_exit(receipt) == code
+
+
+@pytest.mark.parametrize("args, tags, code, outcome", [
+    (("--steps", "2", "--every-ms", "5", "--fail", "oom"), {LIVE, EMBED}, 3, "failed"),
+    (("--steps", "2", "--every-ms", "5"), {EMBED}, 4, "failed"),           # the live model is not listed
+])
+def test_cli_mode_go_exit_codes_through_main(tmp_data, monkeypatch, capsys, args, tags, code, outcome):
+    tmp_data.plan(quick_plan(args=args))
+    made = stopped_cli(monkeypatch, tmp_data)
+    made.host.ollama.tags = set(tags)
+    made.runner = Runner(made.host, detector=made.detector, ollama=made.host.ollama, clock=made.host.clock,
+                         disk=lambda path: 2000.0, ram=lambda: 64.0, available=lambda: 32.0, gpu=lambda: (1500, 23000))
+    assert main(["--data-dir", tmp_data, "go", "rehearsal-1", "--digest", shown(tmp_data, "rehearsal-1")]) == code
+    receipt = [r for r in ledger_rows(tmp_data) if r["kind"] == "receipt"][-1]
+    assert receipt["outcome"] == outcome
+
+
+def test_help_documents_the_exit_codes(capsys):
+    assert cli.main(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "exit codes:" in out and "3    the run failed" in out
+    assert "4    the live model is not known to be back" in out
+
+
+def test_the_minds_wait_is_the_cli_runs_worst_case_stop():                                        # PM ruling 2
+    from leeroy_mind.gputrain import control
+    from leeroy_mind.gputrain.procs import KILL_S, OLLAMA_START_S, Ollama
+    from leeroy_mind.gputrain.runner import OLLAMA_START_TRIES
+    assert Ollama("http://127.0.0.1:1").start_s == OLLAMA_START_S
+    assert control.CLI_STOP_WAIT_S == clihost.CLI_STOP_S == (
+        STOP_POLL_S + 2 * OLLAMA_START_TRIES * OLLAMA_START_S + 3 * KILL_S + clihost.RECEIPT_DB_S)

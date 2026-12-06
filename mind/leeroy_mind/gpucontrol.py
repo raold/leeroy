@@ -466,6 +466,28 @@ class GpuControl:
             task.add_done_callback(self._restored)
         return True
 
+    def hold_for_run(self, run):
+        """At start: a GPU run of another process (CLI mode) is still giving the GPU back, so this mind
+        starts paused for it: a stored pause naming the run, as the run's own would be (nothing runs yet,
+        so nothing is stopped or unloaded). A pause already in force (his own Free GPU, or a run's) stays
+        as it is. True when it paused. The gate closes before the store: a failed write still pauses."""
+        if not isinstance(run, str) or not _RUN_ID.fullmatch(run):
+            raise ValueError('a run id names the pause')
+        if self.paused:
+            return False
+        self.since, self.run = self.app.clock.now(), run
+        self.unload_failed = True
+        self.gate.set(True)
+        self.app.arbiter.paused = True
+        self.app.arbiter.needs_live_reload = True
+        log('gpu_paused_for_run', run=run)
+        try:
+            with self.app.store.transaction():
+                self.app.store.set_meta(KEY, json.dumps({'at': self.since, 'run': run}))
+        except Exception as e:
+            log('gpu_pause_store_failed', level=logging.WARNING, reason=type(e).__name__)
+        return True
+
     def forget_run_pause(self):
         """At start: a stored pause a GPU run left behind (it names the run: the mind stopped
         mid-run) ends; his own Free GPU, which names no run, stays. No hook, no restore task

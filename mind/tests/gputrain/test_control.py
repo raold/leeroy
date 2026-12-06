@@ -25,7 +25,7 @@ from leeroy_mind.gputrain import host as hostmod
 from leeroy_mind.gputrain.control import GpuRuns, arguments
 from leeroy_mind.gputrain.host import MindHost, chat_model, local_host
 from leeroy_mind.gputrain.ledger import (ACTIVE, ATTACH_FAILED, DETECTOR_BLIND, LEDGER, RESTORE_FAILED, STOP,
-                                         read_active, write_active)
+                                         read_active, read_marker, write_active)
 from leeroy_mind.gputrain.foreign import Finding
 from leeroy_mind.gputrain.plan import Phase, Plan, digest, dump
 from leeroy_mind.gputrain.procs import OllamaError, process_created
@@ -737,6 +737,81 @@ def test_a_live_cli_run_with_its_own_creation_time_is_still_asked_to_stop(tmp_pa
         async def body(rig):
             assert (rig.data / STOP).exists() and read_active(rig.data)["owner_pid"] == cli.pid
             assert rig.receipts() == []
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+def late_cli(tmp_path, monkeypatch):
+    """A live CLI-mode run that does not stop within the start's wait (shortened here)."""
+    monkeypatch.setattr(control, "CLI_STOP_WAIT_S", 0.3)
+    monkeypatch.setattr(control, "CLI_END_POLL_S", 0.02)
+    cli = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    return cli, dict(active_state(mode="cli", pid=cli.pid), owner_created=process_created(cli.pid))
+
+
+def test_a_cli_run_still_stopping_past_the_bound_keeps_the_guild_paused_and_ollama_alone(tmp_path,
+                                                                                          monkeypatch):  # PM 2
+    from leeroy_mind import health
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        gpu = rig.app.gpu
+        assert gpu.paused and gpu.run == "rehearsal-1"                   # started with the run's pause
+        assert json.loads(rig.app.store.get_meta(KEY))["run"] == "rehearsal-1"
+        assert read_marker(rig.data, RESTORE_FAILED)["code"] == "cli_stop_late"
+        check = health._gpu_run(rig.data)
+        assert check.status == health.FAIL and "cli_stop_late" in check.text
+        assert rig.receipts() == [] and read_active(rig.data)["owner_pid"] == cli.pid
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        await asyncio.sleep(0.3)
+        assert not waiter.done() and gpu.paused                         # its GPU while its active.json stays
+        assert rig.ollama.calls == [] and rig.o.preloads == [] and not any(
+            step.startswith(("admin-unload", "preload")) for step in rig.o.order)
+        (rig.data / ACTIVE).unlink()                                    # the CLI run gave the GPU back
+        await asyncio.wait_for(waiter, 10)
+        assert not gpu.paused and rig.app.store.get_meta(KEY) is None
+        assert not (rig.data / RESTORE_FAILED).exists()                 # the live model confirmed
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+def test_a_late_cli_run_that_dies_without_clearing_is_recorded_and_the_guild_resumes(tmp_path,
+                                                                                       monkeypatch):  # PM 2
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        await asyncio.sleep(0.1)
+        cli.kill()
+        cli.wait()
+        await asyncio.wait_for(waiter, 10)
+        assert rig.receipts() == [("rehearsal-1", 1, "interrupted", "crashed")] and read_active(rig.data) is None
+        assert not rig.app.gpu.paused and not (rig.data / RESTORE_FAILED).exists()
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+def test_his_free_gpu_during_a_late_cli_run_stays_his(tmp_path, monkeypatch):                    # PM ruling 2
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        gpu = rig.app.gpu
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        reply = await gpu.action({"action": "pause"})                    # his Free GPU: the pause becomes his
+        assert reply["ok"] and gpu.run is None
+        (rig.data / ACTIVE).unlink()
+        await asyncio.wait_for(waiter, 10)
+        assert gpu.paused and gpu.run is None and json.loads(rig.app.store.get_meta(KEY)) == {"at": gpu.since}
+        assert not (rig.data / RESTORE_FAILED).exists()                 # nothing owed while his pause stands
+    try:
         rig_run(tmp_path, body, active=state)
     finally:
         cli.kill()

@@ -203,12 +203,20 @@ At the next start:
 - An `active.json` of a mind run, or of a CLI run whose owner is gone, gets an `interrupted` receipt
   (code `crashed`). No receipt is written when that attempt already has one. A CLI owner is gone when
   its pid is dead, or alive with a creation time other than the `owner_created` active.json recorded
-  (a reused pid: no `stop.request`, no 30 s wait). One whose creation time cannot be read now, or an
+  (a reused pid: no `stop.request`, no wait). One whose creation time cannot be read now, or an
   active.json from older code without `owner_created`, is trusted by its pid alone.
 - Ollama is then started if it is not running. If it will not start, `restore_failed.json` is
   written with code `ollama_start`.
-- A live CLI run gets `stop.request` and is waited for, 30 s at most. If it does not stop, it is left
-  alone. The request file stays for the CLI to remove.
+- A live CLI run gets `stop.request` and is waited for, `CLI_STOP_WAIT_S` at most: `clihost.CLI_STOP_S`,
+  the CLI run's own worst case from the bounds that apply (146 s; typically a few seconds, the wait ends
+  as soon as its active.json goes). One still stopping after that keeps the GPU: the mind starts paused
+  for it (`GpuControl.hold_for_run`: a stored pause naming the run; his own Free GPU stays his), writes
+  `restore_failed.json` code `cli_stop_late` (health FAIL), and touches Ollama only once the run's
+  active.json is gone (`after_cli`, looking every second). Then the pause held for it ends, Ollama is
+  made sure of and the live model confirmed (which removes the marker), or, while his own Free GPU
+  stands, the marker is dropped. A CLI run that dies without clearing active.json gets its
+  `interrupted` receipt then. His login meanwhile ends the pause as it ends any (the CLI run sees his
+  login too). The CLI removes `stop.request` when its run ends.
 - A stored pause that names a run is cleared once no `active.json` remains, and the live model is
   then confirmed (`ensure_live`), else `restore_failed.json` code `recovery`.
 - If recovery itself breaks, a stored pause that names a run still ends (his own stays), and
@@ -236,7 +244,18 @@ python -m leeroy_mind.gputrain --data-dir "$D" ledger [--last N]
 python -m leeroy_mind.gputrain --data-dir "$D" rehearsal [--hold-min 15]
 ```
 
-Exit 0 ok, 1 refused (or failed), 2 usage.
+Exit codes (also in `--help`):
+
+| Code | Meaning |
+|---|---|
+| 0 | ok. For a go: the run ended as the protocol intends with the GPU given back (`done`, `owner_abort`, `stopped_by_owner`, `login_abort`, `foreign_abort`); with the mind running, the mind's preflight passed |
+| 1 | refused (a go that did not start, a plan that changed, no run to abort), or the command failed |
+| 2 | usage |
+| 3 | the run failed (outcome `failed`) |
+| 4 | the live model is not known to be back (`restore_failed.json`, `live_gpu` false), whatever the outcome |
+| 5 | interrupted (the mind started, or the run task was cancelled) |
+| 130 | a second Ctrl+C cut the run short |
+
 - `plans` lists every plan file: `<id>  <track>  <est> min  quiet <n> min  <vram> GB  digest <12 hex>
   go given|no go`, or `<file stem>  invalid: <code>`.
 - `show` prints the preview he is given with the checks taken now (a 30 s sample of the GPU) and
@@ -247,8 +266,8 @@ Exit 0 ok, 1 refused (or failed), 2 usage.
   mind running (its instance lock held) it goes through the control endpoint as the console does
   (`console.mindlink`, `by` cli, answered after the preflight); with the mind stopped it records the
   go (`by` cli) and runs the plan in the foreground in CLI mode, printing each state and then the
-  receipt line. A run that went exits 0 whatever its outcome. Ctrl+C is his Abort (the full restore);
-  a second Ctrl+C cancels (the runner's last resort).
+  receipt line, and exits by how the run ended (the table). Ctrl+C is his Abort (the full restore); a
+  second Ctrl+C cancels (the runner's last resort).
 - `abort` and `status` go through the endpoint while the mind runs (status never prints a foreign
   program's name). With the mind stopped, `abort` writes `abort.request` for a live CLI-mode run, and
   `status` reads active.json and the markers.
@@ -261,19 +280,26 @@ Exit 0 ok, 1 refused (or failed), 2 usage.
 **CLI mode** runs the same Runner through `CliHost` (mode `cli`), with the r004 guards in place of the
 mind's pause and hooks:
 - Presence from `scripts/ac-soap.py server info`: `Connected players: 0` is offline, more is in game.
-  Exit 1 (no answer) is offline only while the worldserver's port is closed, else unknown. Exit 2
-  (not set up) is unknown. Unknown is refused.
+  Any other answer (no answer, not set up, no players line) is offline while the worldserver's port is
+  closed (WorldWatch's rule, the 11-30 fix), and unknown while it is open or when the dial fails.
+  Unknown is refused.
 - His newest Discord post (`discord_message`, his rows, mind.db read-only) must be at least
-  `DISCORD_QUIET_S` (900 s) old, else `in_game` with "You posted on Discord in the last 15 minutes."
-  A post that cannot be read is unknown.
+  `DISCORD_QUIET_S` (900 s) old, else `owner_active` (MindHost's code for his Discord conversation;
+  the CLI prints "You posted on Discord in the last 15 minutes."). A post that cannot be read is
+  unknown.
 - `pause`/`resume` change nothing; `ensure_live` is Ollama answering with the live model listed;
   `waits` is empty; `holders` is empty (the voice service's engines are a foreign program to the
   detector); `health` counts FAILs new since the go.
-- Every `CLI_POLL_S` (10 s) a poll stops the run when the reading changes: his login (`login`),
-  unknown presence (`login`, code `presence_unknown`), a new post (`discord`), `abort.request`
-  (`owner`), and the mind starting (its instance lock held, or `stop.request`: `shutdown`, code
-  `mind_started`; the starting mind waits at most 30 s for active.json to clear). The poll's lock
-  probe takes the lock for an instant, as the console's does.
+- Every `STOP_POLL_S` (1 s) the request files are looked for: `stop.request` (the mind starting:
+  `shutdown`, code `mind_started`) and `abort.request` (`owner`). Every `CLI_POLL_S` (10 s) a poll
+  takes a reading and stops the run when it changes: his login (`login`), unknown presence (`login`,
+  code `presence_unknown`), a new post (`discord`, code `owner_active`), and the mind's instance lock
+  held (`shutdown`, `mind_started`). The lock probe takes the lock for an instant, as the console's
+  does. Once the mind is stopping, a kill's survivors are never waited out: Ollama is started and the
+  live model marked not restored.
+- In CLI mode `live_gpu` true means only that Ollama answers and lists the live model: nothing loads it
+  with the mind stopped. RP3 (the live model 100% on the GPU, the first reply time) is therefore not
+  measurable on a CLI-mode receipt; the rehearsals run through the mind.
 - Logs go to `<data>/logs/gputrain-cli.log` (codes only); the receipt's `gpu_run` row goes to mind.db
   when it exists.
 

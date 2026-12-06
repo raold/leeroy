@@ -8,7 +8,7 @@
     python -m leeroy_mind.gputrain --data-dir D ledger [--last N]
     python -m leeroy_mind.gputrain --data-dir D rehearsal [--hold-min 15]
 
-Exit 0 ok, 1 refused (or failed), 2 usage. Claude runs `go` only on his go: `show` prints the preview he is
+Exit codes are EXIT_CODES below (and `--help`). Claude runs `go` only on his go: `show` prints the preview he is
 given, with the checks taken now (a 30 s sample of the GPU) and the first 12 hex of the plan's digest; `go`
 needs those 12 hex (a plan changed since is `plan_changed`) and sends the whole digest it computed from the
 plan file.
@@ -18,9 +18,8 @@ the console does (console.mindlink): the go is recorded by the mind as the CLI's
 the run's own preflight passes (25-30 s). `show` gives the mind's own preview plus this process's GPU sample.
 With the mind stopped, `go` records the go (by cli) and runs the plan here in the foreground (CLI mode:
 gputrain.clihost), printing each state; Ctrl+C is his Abort (a second one cuts the restore short), and `abort`
-from another terminal asks it to stop (gputrain/abort.request). A run that went exits 0 whatever its outcome:
-its receipt line says how it ended. `plans`, `ledger` and `rehearsal` read and write the plan and ledger
-files only.
+from another terminal asks it to stop (gputrain/abort.request). Its exit code says how it ended (run_exit), and
+its receipt line the details. `plans`, `ledger` and `rehearsal` read and write the plan and ledger files only.
 
 Nothing printed or logged carries a foreign program's name; logs (CLI mode: logs/gputrain-cli.log in the data
 dir) carry ids, codes and counts."""
@@ -42,7 +41,7 @@ from pathlib import Path
 
 from leeroy_mind.app import instance_lock_held
 from leeroy_mind.gputrain import clihost
-from leeroy_mind.gputrain.clihost import CLI_POLL_S, MIND_STARTED, POSTED, CliHost
+from leeroy_mind.gputrain.clihost import MIND_STARTED, POSTED, RECEIPT_DB_S, STOP_POLL_S, CliHost
 from leeroy_mind.gputrain.control import machine_checks
 from leeroy_mind.gputrain.foreign import PREFLIGHT_S
 from leeroy_mind.gputrain.ledger import (ABORT, ATTACH_FAILED, DETECTOR_BLIND, PLANS, RESTORE_FAILED, RUNS, entries,
@@ -63,6 +62,28 @@ REHEARSAL_CHECKS = ("kill within 5 s on login", "first reply within 30 s")
 MAX_HOLD_MIN = 240.0
 GPU_CHECK = "no other GPU program"
 _HEX12 = re.compile(r"[0-9a-fA-F]{12}")
+OK, REFUSED, USAGE, RUN_FAILED, NOT_RESTORED, INTERRUPTED, CUT_SHORT = 0, 1, 2, 3, 4, 5, 130
+EXIT_CODES = f"""exit codes:
+  {OK}    ok; for a go, the run ended as the protocol intends with the GPU given back: done, owner_abort
+       (his Abort), stopped_by_owner (his Free GPU), login_abort (his login or post), foreign_abort (another
+       program took the GPU). With the mind running, a go exits {OK} once the mind's preflight passed.
+  {REFUSED}    refused (a go that did not start, a plan that changed, no run to abort), or the command failed
+  {USAGE}    usage
+  {RUN_FAILED}    the run failed (outcome failed: the trainer's error, a deadline, Ollama, ...)
+  {NOT_RESTORED}    the live model is not known to be back (restore_failed.json written, live_gpu false)
+  {INTERRUPTED}    interrupted: the mind started, or the run task was cancelled
+  {CUT_SHORT}  a second Ctrl+C cut the run short"""
+_OK_OUTCOMES = frozenset({"done", "owner_abort", "stopped_by_owner", "login_abort", "foreign_abort"})
+
+
+def run_exit(receipt: dict) -> int:
+    """The exit code of a CLI-mode go that ran (EXIT_CODES): the restore first, then the outcome."""
+    if receipt.get("live_gpu") is False:
+        return NOT_RESTORED
+    outcome = receipt.get("outcome")
+    if outcome in _OK_OUTCOMES:
+        return OK
+    return INTERRUPTED if outcome == "interrupted" else RUN_FAILED
 _WORDS = {MIND_STARTED: "The mind started: the run gave the GPU back before it began."}
 
 
@@ -102,7 +123,8 @@ def _minutes(text: str) -> float:
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m leeroy_mind.gputrain",
-                                 description="GPU runs: preview a plan, record his go, run it, read receipts")
+                                 description="GPU runs: preview a plan, record his go, run it, read receipts",
+                                 epilog=EXIT_CODES, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-dir", help="the mind's data dir (default: LEEROY_MIND_DATA or the install's)")
     sub = ap.add_subparsers(dest="action", required=True)
     p = sub.add_parser("plans", help="the prepared plans")
@@ -166,7 +188,7 @@ def _ask(data: Path, args: dict, *, timeout: float, by: str | None = None) -> di
 def _refused(action: str, reply: dict) -> int:
     print(f"{action}: {reply.get('error') or 'refused'}: {reply.get('message') or ''}".rstrip(": "),
           file=sys.stderr)
-    return 1
+    return REFUSED
 
 
 # -- CLI mode: the pieces ------------------------------------------------------------------------------------
@@ -205,7 +227,7 @@ def make_cli(data: Path, *, on_state=None) -> Cli:
     holder: dict[str, Runner] = {}
     detector = Detector(PdhSource(), own=lambda: holder["runner"].own_pids())
     db = data / "mind.db"
-    conn = sqlite3.connect(db, timeout=10.0) if db.is_file() else None   # the receipt's gpu_run row
+    conn = sqlite3.connect(db, timeout=RECEIPT_DB_S) if db.is_file() else None   # the receipt's gpu_run row
     runner = Runner(host, detector=detector, ollama=ollama, clock=clock, conn=conn, on_state=on_state)
     holder["runner"] = runner
     return Cli(host, runner, detector, conn)
@@ -317,8 +339,8 @@ def _cli_logging(data: Path):
 
 
 def _words(host: CliHost, refusal: Refusal) -> str:
-    if refusal.code == "in_game" and host.posted():
-        return POSTED
+    if refusal.code == "owner_active" and host.posted():
+        return POSTED                  # no guild answers him with the mind stopped: his post itself waits
     return _WORDS.get(refusal.code, refusal.words)
 
 
@@ -363,7 +385,7 @@ def cmd_plans(a, data: Path) -> int:
             rows.append({"id": path.stem, "error": "bad_plan"})
     if a.json:
         print(json.dumps({"plans": rows}, sort_keys=True))
-        return 0
+        return OK
     if not rows:
         print("No plans.")
     for r in rows:
@@ -372,18 +394,18 @@ def cmd_plans(a, data: Path) -> int:
         else:
             print(f"{r['id']}  {r['track']}  {r['est_min']:g} min  quiet {r['quiet_min']:g} min  "
                   f"{r['vram_gib']:g} GB  digest {r['digest'][:12]}  {'go given' if r['went'] else 'no go'}")
-    return 0
+    return OK
 
 
 def cmd_show(a, data: Path) -> int:
     found = _load(data, a.id)
     if found is None:
-        return 1
+        return REFUSED
     plan, _, plan_digest = found
     if mind_running(data):
         reply = _ask(data, {"action": "show", "id": plan.id}, timeout=SHOW_S)
         if reply is None:
-            return 1
+            return REFUSED
         if not reply.get("ok"):
             return _refused("show", reply)
         text = str(reply.get("preview") or "")
@@ -404,7 +426,7 @@ def cmd_show(a, data: Path) -> int:
     print(text)
     print(f"Digest: {plan_digest[:12]}")
     print(f"His go: python -m leeroy_mind.gputrain --data-dir \"{data}\" go {plan.id} --digest {plan_digest[:12]}")
-    return 0
+    return OK
 
 
 def _receipt_line(r: dict) -> str:
@@ -430,35 +452,36 @@ def _go_cli(data: Path, plan: Plan, path: Path, plan_digest: str) -> int:
         receipt = asyncio.run(_run_cli(cli, plan, path))
     except RunRefused as e:
         print(f"go {plan.id}: {e.refusal.code}: {_words(cli.host, e.refusal)}", file=sys.stderr)
-        return 1
+        return REFUSED
     except (KeyboardInterrupt, asyncio.CancelledError):
         print(f"go {plan.id}: cut short; its receipt says interrupted (`ledger --last 1`).", file=sys.stderr)
-        return 130
+        return CUT_SHORT
     finally:
         cli.close()
         teardown()
-    print(_receipt_line(asdict(receipt)))
-    return 0
+    line = asdict(receipt)
+    print(_receipt_line(line))
+    return run_exit(line)
 
 
 def cmd_go(a, data: Path) -> int:
     found = _load(data, a.id)
     if found is None:
-        return 1
+        return REFUSED
     plan, path, plan_digest = found
     if not plan_digest.startswith(a.digest):
         r = REFUSALS["plan_changed"]
         print(f"go {plan.id}: {r.code}: {r.words}", file=sys.stderr)
-        return 1
+        return REFUSED
     if mind_running(data):
         reply = _ask(data, {"action": "go", "id": plan.id, "digest": plan_digest}, timeout=GO_S, by="cli")
         if reply is None:
-            return 1
+            return REFUSED
         if not reply.get("ok"):
             return _refused(f"go {plan.id}", reply)
         print(f"{plan.id}: started; its preflight passed and the mind runs it (`status` follows it, `abort` stops "
               "it).")
-        return 0
+        return OK
     return _go_cli(data, plan, path, plan_digest)
 
 
@@ -479,25 +502,25 @@ def cmd_abort(a, data: Path) -> int:
     if mind_running(data):
         reply = _ask(data, {"action": "abort"}, timeout=STATUS_S)
         if reply is None:
-            return 1
+            return REFUSED
         if not reply.get("ok"):
             return _refused("abort", reply)
         print(f"{reply.get('id')}: stopping (your Abort: the run ends and gives the GPU back).")
-        return 0
+        return OK
     active = read_active(data)
     if active is None:
         print("No GPU run is active.", file=sys.stderr)
-        return 1
+        return REFUSED
     run_id = active.get("id") if isinstance(active.get("id"), str) and re.fullmatch(ID_RE, active["id"]) else "-"
     if active.get("mode") != "cli" or _owner(active) != "running":
         print(f"{run_id}: its process is not running; the mind's next start records it as interrupted.",
               file=sys.stderr)
-        return 1
+        return REFUSED
     request = data / ABORT
     request.parent.mkdir(parents=True, exist_ok=True)
     request.write_text(json.dumps({"by": "cli", "at": time.time()}), encoding="utf-8")
-    print(f"{run_id}: asked to stop; its next check (within {CLI_POLL_S:g} s) ends it with the full restore.")
-    return 0
+    print(f"{run_id}: asked to stop; it sees the request within {STOP_POLL_S:g} s and ends with the full restore.")
+    return OK
 
 
 def _status_text(s: dict) -> str:
@@ -528,12 +551,12 @@ def cmd_status(a, data: Path) -> int:
     if mind_running(data):
         reply = _ask(data, {"action": "status"}, timeout=STATUS_S)
         if reply is None:
-            return 1
+            return REFUSED
         if not reply.get("ok"):
             return _refused("status", reply)
         shown = {k: v for k, v in reply.items() if k != "foreign_names"}   # names stay in the console
         print(json.dumps(shown, sort_keys=True) if a.json else _status_text(shown))
-        return 0
+        return OK
     active = read_active(data)
     out = {"mind": "stopped", "active": None,
            "restore_failed": read_marker(data, RESTORE_FAILED), "detector_blind": read_marker(data, DETECTOR_BLIND),
@@ -543,7 +566,7 @@ def cmd_status(a, data: Path) -> int:
         out["active"]["owner"] = _owner(active)
     if a.json:
         print(json.dumps(out, sort_keys=True))
-        return 0
+        return OK
     act = out["active"]
     lines = ["No GPU run is active." if act is None else
              f"GPU run {act['id']} attempt {act['attempt']}: {act['state']} (phase {act['phase'] or '-'}), "
@@ -551,7 +574,7 @@ def cmd_status(a, data: Path) -> int:
     lines += [f"{name}: {m.get('code') or '-'} (run {m.get('id') or '-'})"
               for name in ("restore_failed", "detector_blind", "attach_failed") if (m := out[name])]
     print("\n".join(lines))
-    return 0
+    return OK
 
 
 def cmd_ledger(a, data: Path) -> int:
@@ -567,7 +590,7 @@ def cmd_ledger(a, data: Path) -> int:
             except (OSError, ValueError):
                 receipt = row
         print(_receipt_line(receipt if isinstance(receipt, dict) else row))
-    return 0
+    return OK
 
 
 def rehearsal_plan(data: Path, hold_min: float, *, now: float) -> Plan:
@@ -589,7 +612,7 @@ def cmd_rehearsal(a, data: Path) -> int:
     active = read_active(data)
     if active is not None and active.get("id") == REHEARSAL:
         print(f"{REHEARSAL} is under way: wait for its end before preparing it again.", file=sys.stderr)
-        return 1
+        return REFUSED
     plan = rehearsal_plan(data, a.hold_min, now=time.time())
     path = data / PLANS / f"{REHEARSAL}.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -599,7 +622,7 @@ def cmd_rehearsal(a, data: Path) -> int:
     load(path)                         # the file is a valid plan
     print(f"wrote {REHEARSAL} (digest {digest(path)[:12]}, about {a.hold_min:g} min): preview it with "
           f"`show {REHEARSAL}`")
-    return 0
+    return OK
 
 
 COMMANDS = {"plans": cmd_plans, "show": cmd_show, "go": cmd_go, "abort": cmd_abort, "status": cmd_status,
@@ -610,19 +633,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         a = parser().parse_args(argv)
     except SystemExit as e:
-        return e.code if isinstance(e.code, int) else 0 if e.code is None else 2
+        return e.code if isinstance(e.code, int) else OK if e.code is None else USAGE
     from leeroy_mind.config import default_data_dir
     data = (Path(a.data_dir) if a.data_dir else default_data_dir()).resolve()
     if not data.is_dir():
         print(f"{a.action}: the data dir does not exist; pass --data-dir with the mind's data dir", file=sys.stderr)
-        return 2
+        return USAGE
     try:
         return COMMANDS[a.action](a, data)
     except KeyboardInterrupt:
-        return 130
+        return CUT_SHORT
     except Exception as e:
         print(f"{a.action} failed: code={type(e).__name__}", file=sys.stderr)
-        return 1
+        return REFUSED
 
 
 if __name__ == "__main__":
