@@ -1404,7 +1404,7 @@ example = "2026-11-28 12:01:00 pvp_standing_flush_failed cells=14"
 [[feature]]
 id = "machine_text"
 name = "His addon pastes, boss-mod announces and GM commands are machine text, never his speech"
-prs = []
+prs = [547]
 note = "No log line marks a machine row answered as his speech: S2 (game.machine_rows_answered) on the nightly speech panel measures that."
 
 [[feature.evidence]]
