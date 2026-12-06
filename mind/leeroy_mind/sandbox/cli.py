@@ -382,6 +382,30 @@ def _batches(events: list[dict]):
         yield batch
 
 
+def _top(db: Path) -> dict[str, int]:
+    """The newest game_event and chat_line ids in the sandbox's mind.db: what a replay adds lies
+    above them."""
+    with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        return {t: conn.execute(f"SELECT coalesce(max(id), 0) FROM {t}").fetchone()[0]
+                for t in ("game_event", "chat_line")}
+
+
+def _isolated(db: Path, top: dict[str, int]) -> sqlite3.Connection:
+    """What the perception measure may read of a replay, in memory: the game events and lines the
+    replay brought into the sandbox (above `top`), the cast's names and the owner's meta; never
+    the copy's own rows, whose recent events would count as part of the episode."""
+    mem = sqlite3.connect("file::memory:", uri=True)
+    mem.execute("ATTACH DATABASE ? AS copy", (f"{db.resolve().as_uri()}?mode=ro",))
+    for table in ("game_event", "chat_line", "cast_member", "meta"):
+        mem.execute(f"CREATE TABLE main.{table} AS SELECT * FROM copy.{table} WHERE 0")
+        where = " WHERE id > ?" if table in top else ""
+        mem.execute(f"INSERT INTO main.{table} SELECT * FROM copy.{table}{where}",
+                    (top[table],) if table in top else ())
+    mem.commit()
+    mem.execute("DETACH DATABASE copy")
+    return mem
+
+
 def _measured(answers: list[dict], speaker: int):
     """(the answer the replay measures, its prompt): a reply to his line (kind reply_human, never
     a kill call, a cheer or any other turn on his channel) whose prompt was captured, the
@@ -400,11 +424,12 @@ def _measured(answers: list[dict], speaker: int):
 
 def _replay(client: Client, ep, before: str) -> dict:
     """Confirm the URL is a sandbox, reset it, then his presence, his group (the cast's members of
-    it), the events in order (group events left out: /group sets his group) and his line; the
-    speaker's reply's prompt against the recorded one, on what the speaker could see in the
-    sandbox once the episode was in it. When she does not answer (in a raid the mind draws who
-    does), the first member who did stands in, and only what both saw alike (the same category
-    with the same values) is compared. When nobody answers his line (a turn may be left on read),
+    it, with its recorded raid flag), the events in order (group events left out: /group sets his
+    group) and his line; the speaker's reply's prompt against the recorded one, on what the
+    speaker could see of what the replay brought into the sandbox (never the copy's own rows).
+    When she does not answer (in a raid the mind draws who does), the first member who did
+    stands in, and only what both saw alike (the same category with the same values) is
+    compared. When nobody answers his line (a turn may be left on read),
     the recorded prompt is still measured and the after is None."""
     from leeroy_mind.perception.observed import PromptTurn, observed
     from . import replay
@@ -418,12 +443,14 @@ def _replay(client: Client, ep, before: str) -> dict:
         raise LookupError(f"the sandbox cannot say his line on {channel}")
     status = _sandbox_status(client)
     client.call("POST", "/reset", {}, timeout=900)
+    db = Path(status["data_dir"]) / "mind.db"
+    top = _top(db)  # the copy as restored: the measure reads only what comes after
     if channel != "dm":
         client.call("POST", "/login", {})
     cast = {m["guid"] for m in client.call("GET", "/members")["members"]}
     group = [g for g in ep.group if g in cast]
     if group and channel != "dm":
-        client.call("POST", "/group", {"members": group})
+        client.call("POST", "/group", {"members": group, "raid": ep.raid})
     events = [e for e in ep.events if e.get("type") != "group"]
     for batch in _batches(events):
         client.call("POST", "/event", {"events": batch})
@@ -440,8 +467,8 @@ def _replay(client: Client, ep, before: str) -> dict:
         for a in res["answers"]:
             answers.setdefault(a["line"], a)
     answer, after = _measured([a for _, a in sorted(answers.items())], ep.speaker) or (None, None)
-    db = Path(status["data_dir"]) / "mind.db"
-    with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+    with (closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn,
+          closing(_isolated(db, top)) as replayed):
         # the cutoff: when the sandbox composed the answer (bakeoff/capture.py), else his last
         # line, which everything the replay posted came before
         ts = conn.execute("SELECT ts FROM chat_line WHERE id=?",
@@ -463,7 +490,7 @@ def _replay(client: Client, ep, before: str) -> dict:
 
         def seen(guid: int):
             turn = PromptTurn(0, ts, guid, channel, "reply_human", after or "", composed=composed)
-            return observed(conn, turn, human=status["human"]["guid"])
+            return observed(replayed, turn, human=status["human"]["guid"])
         obs = seen(ep.speaker)
         if answer is not None and answer["guid"] != ep.speaker:
             alike = {(o.category, o.values) for o in seen(answer["guid"])}

@@ -586,6 +586,11 @@ def test_raid_lines_need_a_raid_group_and_keep_where_he_stood(tmp_path):
         await call("POST", "/group", {"members": [101, 102]})
         status, reply = await post_status(api.port, "/say", {"channel": "raid", "text": "pull?"})
         assert status == 409 and "raid" in reply["error"]
+        status, _ = await post_status(api.port, "/group", {"members": [101, 102], "raid": "yes"})
+        assert status == 400
+        small = await call("POST", "/group", {"members": [101, 102], "raid": True})
+        assert small == {"ok": True, "group": [HUMAN, 101, 102], "raid": True}  # a raid of three
+        assert (await call("POST", "/say", {"channel": "raid", "text": "pull?"}))["answers"]
         await call("POST", "/group", {"members": sorted(TEST_CAST)})
         res = await call("POST", "/say", {"channel": "raid", "text": "pull?", "map": 529,
                                           "zone": 3358})

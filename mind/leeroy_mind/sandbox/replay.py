@@ -12,7 +12,7 @@ from pathlib import Path
 
 from leeroy_mind import protocol
 from leeroy_mind.perception.coverage import covered
-from leeroy_mind.perception.observed import Observed
+from leeroy_mind.perception.observed import ENGAGE_S, GUARD_S, Observed
 
 from .runtime import SANDBOX_OWNED
 
@@ -23,9 +23,10 @@ class Episode:
     events: list[dict]  # bridge event objects (no "v"), oldest first, each with its server ts
     his_line: dict     # id, ts, channel, to_guid, map, zone, text: the line of his it answered
     speaker: int
-    # every row of the paste his line is one of, oldest first, his line among them (his rows as
-    # his_line has them); empty when his line is his own words
+    # every row of the paste his line is one of that the prompt could have read, oldest first,
+    # his line among them (his rows as his_line has them); empty when his line is his own words
     burst: list[dict] = field(default_factory=list)
+    raid: bool = False  # his group was a raid (the recorded flag: a raid may have five or fewer)
 
 
 LINE = ("id", "ts", "channel", "to_guid", "map", "zone", "text")
@@ -57,11 +58,11 @@ def _turn(conn: sqlite3.Connection, turn_id: int):
     return row
 
 
-def _composed(shape, ts: float) -> float:
-    """When the turn's prompt was composed (its shape's `composed`, bakeoff/capture.py), else, on
-    an older row, its line's time."""
+def _composed(shape, ts: float) -> float | None:
+    """When the turn's prompt was composed (its shape's `composed`, bakeoff/capture.py); None on
+    an older row."""
     composed = shape.get("composed") if isinstance(shape := _json(shape), dict) else None
-    return composed if type(composed) in (int, float) and composed <= ts else ts
+    return composed if type(composed) in (int, float) and composed <= ts else None
 
 
 def turn_of_line(conn: sqlite3.Connection, line_id: int) -> int:
@@ -99,10 +100,12 @@ def _his_line(conn, turn_id: int, speaker: int, channel: str, line_id: int, ts: 
     return dict(zip(LINE, row))
 
 
-def _burst(conn, his: dict, human: int) -> list[dict]:
+def _burst(conn, his: dict, human: int, until: float) -> list[dict]:
     """The paste his line is a row of, as the engine gathers one (talk/engine.py _on_paste): his
     rows of one paste kind on one channel, to one member, from the first until PASTE_BURST_S
-    later. Read from his first row after a quiet PASTE_BURST_S, where a burst always begins."""
+    later, and of those only the rows up to `until` (when the prompt was composed: a row after it
+    was never read, and replaying it would credit the new code with it). Read from his first row
+    after a quiet PASTE_BURST_S, where a burst always begins."""
     from leeroy_mind.talk.pastes import PASTE_BURST_S, machine_kind, paste_kind
     if machine_kind(his["text"]) not in ("meter", "check"):
         return []
@@ -121,29 +124,54 @@ def _burst(conn, his: dict, human: int) -> list[dict]:
             bursts.append([])
             started = r["ts"]
         bursts[-1].append(r)
-    return next(b for b in bursts if any(r["id"] == his["id"] for r in b))
+    burst = next(b for b in bursts if any(r["id"] == his["id"] for r in b))
+    return [r for r in burst if r["ts"] <= until or r["id"] == his["id"]]
 
 
-def _group(conn, ts: float, human: int) -> list[int]:
-    """His group at `ts`: the members of the last group event, without him."""
+def _group(conn, ts: float, human: int) -> tuple[list[int], bool]:
+    """His group at `ts`: the members of the last group event, without him, and its raid flag."""
     row = conn.execute("SELECT payload FROM game_event WHERE type='group' AND ts<=? "
                        "ORDER BY ts DESC, id DESC LIMIT 1", (ts,)).fetchone()
     p = _json(row[0]) if row else None
     members = p.get("members") if isinstance(p, dict) else None
-    return [g for g in dict.fromkeys(members if isinstance(members, list) else ())
-            if type(g) is int and g != human]
+    return ([g for g in dict.fromkeys(members if isinstance(members, list) else ())
+             if type(g) is int and g != human], isinstance(p, dict) and p.get("raid") is True)
+
+
+def _engages(conn, rows: list[tuple]) -> list[tuple]:
+    """For each boss result among the rows, the engage that began its fight even when it fell
+    before the window (perception's _fight rule: the newest engage of that boss in that instance
+    within ENGAGE_S before the result), so the fight's length survives the replay."""
+    out, have = [], {r[0] for r in rows}
+    for id_, ts, kind, _, payload in rows:
+        p = _json(payload)
+        if kind != "boss" or not isinstance(p, dict) or p.get("state") not in ("killed", "wiped"):
+            continue
+        for row in conn.execute("SELECT id, ts, type, guid, payload FROM game_event WHERE "
+                                "type='boss' AND ts BETWEEN ? AND ? ORDER BY ts DESC, id DESC",
+                                (ts - ENGAGE_S, ts)):
+            e = _json(row[4])
+            if (isinstance(e, dict) and e.get("state") == "engaged" and row[0] < id_
+                    and (e.get("instance_id"), e.get("boss_id"))
+                    == (p.get("instance_id"), p.get("boss_id"))):
+                if row[0] not in have:
+                    have.add(row[0])
+                    out.append(row)
+                break
+    return out
 
 
 def _events(conn, ts: float, human: int, window_s: float) -> list[dict]:
-    """The bridge events stored in the window before `ts` whose server ts is not after it, oldest
-    first. Left out: his login and logout, by his guid or the human flag (the replay sets his
-    presence; an alt never becomes him), what the sandbox owns, chat, and rows that are no bridge
-    event (the mind's own)."""
+    """The bridge events stored in the window before `ts` whose server ts is not after it, and
+    the engage of each boss result among them (_engages), oldest first. Left out: his login and
+    logout, by his guid or the human flag (the replay sets his presence; an alt never becomes
+    him), what the sandbox owns, chat, and rows that are no bridge event (the mind's own)."""
     _register()
+    rows = conn.execute("SELECT id, ts, type, guid, payload FROM game_event WHERE ts BETWEEN ? "
+                        "AND ? ORDER BY ts, id", (ts - window_s, ts)).fetchall()
+    rows = sorted(rows + _engages(conn, rows), key=lambda r: (r[1], r[0]))
     out = []
-    for kind, guid, payload in conn.execute(
-            "SELECT type, guid, payload FROM game_event WHERE ts BETWEEN ? AND ? ORDER BY ts, id",
-            (ts - window_s, ts)):
+    for _, _, kind, guid, payload in rows:
         p = _json(payload)
         if not isinstance(p, dict) or type(p.get("ts")) is not int or p["ts"] > ts * 1000:
             continue
@@ -166,10 +194,16 @@ def episode(conn: sqlite3.Connection, turn_id: int, *, human: int,
     line), the line of his it answered, who answered, and every row of the paste when his line is
     a paste row."""
     ts, speaker, channel, line_id, _, shape = _turn(conn, turn_id)
-    end = _composed(shape, ts)
+    composed = _composed(shape, ts)
+    end = ts if composed is None else composed
     his = _his_line(conn, turn_id, speaker, channel, line_id, ts, human)
-    return Episode(_group(conn, end, human), _events(conn, end, human, window_s), his, speaker,
-                   _burst(conn, his, human))
+    # a paste row after the composition was never read: on an older row, with no composition
+    # time, perception's rule (its line less GUARD_S), but never before his line, which the reply
+    # was composed after
+    until = max(ts - GUARD_S if composed is None else composed, his["ts"])
+    group, raid = _group(conn, end, human)
+    return Episode(group, _events(conn, end, human, window_s), his, speaker,
+                   _burst(conn, his, human, until), raid)
 
 
 def compare(before: str, after: str, observed: list[Observed]) -> dict[str, tuple[bool, bool]]:
@@ -221,5 +255,11 @@ def load(path: Path) -> tuple[Episode, str]:
         raise ValueError("malformed case: events")
     if type(e.get("speaker")) is not int or not isinstance(burst, list):
         raise ValueError("malformed case: speaker or burst")
-    return (Episode(list(group), list(events), _line(e.get("his_line"), "his_line"), e["speaker"],
-                    [_line(x, "burst") for x in burst]), data["prompt"])
+    his = _line(e.get("his_line"), "his_line")
+    # a case saved before the flag was kept: a raid when his line was on raid or the group was
+    # one by its size (what /group made of it then)
+    raid = e.get("raid", his["channel"] in ("raid", "raid_warning") or len(group) > 4)
+    if type(raid) is not bool:
+        raise ValueError("malformed case: raid")
+    return (Episode(list(group), list(events), his, e["speaker"],
+                    [_line(x, "burst") for x in burst], raid), data["prompt"])

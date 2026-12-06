@@ -7,7 +7,7 @@ POST /say    {"channel", "to", "text"[, "wait", "map", "zone"]}   his line, and 
                                   (runtime.say)
 POST /login  {["wait"]}           he enters the game (members may greet him; wait collects them)
 POST /logout {}                   he leaves the game
-POST /group  {"members": [...]}   his group (empty: none)
+POST /group  {"members": [...][, "raid"]}   his group (empty: none)
 POST /event  {"events": [...]}    recorded bridge events (no "v"), at most 200, pushed in order
                                   (runtime.events)
 POST /reset  {["overlays"]}      the copy as it was at the start, a new mind on it (with the
@@ -152,7 +152,7 @@ class Api:
         if path == "/logout":
             return 200, await sb.logout()
         if path == "/group":
-            return 200, await sb.group(body.get("members"))
+            return 200, await sb.group(body.get("members"), body.get("raid"))
         if path == "/event":
             return 200, await sb.events(body.get("events"))
         if path == "/reset":

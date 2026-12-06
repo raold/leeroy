@@ -159,10 +159,10 @@ def test_save_and_load_round_trip(tmp_path):
     assert replay.load(tmp_path / "old.json") == (ep, "p")
 
 
-def live_with_episode(tmp_path, *, stranger=False):
+def live_with_episode(tmp_path, *, stranger=False, recent_bg=False):
     """A live-looking data dir holding recorded() an hour ago (the copy's own rows then fall
     outside the window around the sandbox's answer); `stranger`: his group then held a player
-    outside the cast (999)."""
+    outside the cast (999); `recent_bg`: the copy also holds a match Arkon played seconds ago."""
     live, store = make_live(tmp_path)
     try:
         base = time.time() - 3600
@@ -170,6 +170,9 @@ def live_with_episode(tmp_path, *, stranger=False):
         if stranger:
             r.event(base - 50, "group", {"leader_guid": HUMAN, "raid": False,
                                          "members": [HUMAN, 101, 999]})
+        if recent_bg:
+            r.event(time.time() - 20, "bg_end", {"bg_type": 2, "winner": "horde",
+                                                 "members": [HUMAN, 101]})
         ids = recorded(r, base)
         store.conn.commit()
         checkpoint(store.conn)
@@ -404,3 +407,110 @@ def test_a_url_that_is_no_sandbox_gets_nothing(tmp_path):
         server.shutdown()
         server.server_close()
     assert seen == [("GET", "/status")]  # its data dir has no sandbox marker beside it
+
+
+def boss(ts: float, state: str, boss_id: int = 4, members=(HUMAN, 101)) -> dict:
+    """A Naxxramas boss event (533: Heigan is boss 4) as the bridge sends it, server ts in ms."""
+    return {"map": 533, "instance_id": 7, "boss_id": boss_id, "boss_name": "", "state": state,
+            "members": list(members), "ts": int(ts * 1000)}
+
+
+def test_a_boss_result_brings_its_engage_from_before_the_window(rows):
+    """The fight's length needs its engage: kept however long before the window it began (within
+    perception's hour); another boss's engage, or an older pull of the same, is not."""
+    for ts, state, boss_id in ((BASE - 4000, "engaged", 4), (BASE - 400, "engaged", 4),
+                               (BASE - 350, "engaged", 5), (BASE - 200, "engaged", 6),
+                               (BASE - 150, "wiped", 6), (BASE - 10, "killed", 4)):
+        e = boss(ts, state, boss_id)
+        rows.event(ts, "boss", {k: v for k, v in e.items() if k != "ts"}, ms=e["ts"])
+    his = rows.chat(BASE - 8, "party", HUMAN, "how was that?", origin="human", name="Testmage")
+    turn = rows.turn(BASE, 101, prompt(), channel="party")
+    utterance(rows.store, BASE, 101, "party", "invented reply", his)
+    ep = replay.episode(rows.conn, turn, human=HUMAN)
+    fights = [(e["ts"] // 1000 - int(BASE), e["boss_id"], e["state"]) for e in ep.events
+              if e["type"] == "boss"]
+    assert fights == [(-400, 4, "engaged"), (-200, 6, "engaged"), (-150, 6, "wiped"),
+                      (-10, 4, "killed")]
+
+
+def test_a_burst_stops_where_the_prompt_was_composed(rows):
+    """Rows at 0 s and 1 s, the prompt composed at 7 s, a row of the same paste at 20 s: the
+    reply never read it, so the replay does not say it. A row with no composition time stops at
+    perception's guard, but never before his own line."""
+    first, his, late = [rows.chat(BASE + at, "raid", HUMAN, text, origin="human", name="Testmage")
+                        for at, text in ((0, DETAILS[0]), (1, DETAILS[1]), (20, DETAILS[2]))]
+    for composing, kept in ((18.0, [first, his]), (None, [first, his]), (2.0, [first, his, late])):
+        turn = rows.turn(BASE + 25, 102, prompt(), channel="raid", composing=composing)
+        utterance(rows.store, BASE + 25, 102, "raid", "invented reply", his)
+        ep = replay.episode(rows.conn, turn, human=HUMAN)
+        assert [r["id"] for r in ep.burst] == kept, composing
+
+
+def test_the_recorded_raid_flag_is_kept_and_an_older_case_reads_one(rows, tmp_path):
+    rows.event(BASE - 30, "group", {"leader_guid": HUMAN, "raid": True,
+                                    "members": [HUMAN, 101, 102]})
+    his = rows.chat(BASE - 8, "raid", HUMAN, "nice", origin="human", name="Testmage")
+    turn = rows.turn(BASE, 101, prompt(), channel="raid")
+    utterance(rows.store, BASE, 101, "raid", "invented reply", his)
+    ep = replay.episode(rows.conn, turn, human=HUMAN)
+    assert (ep.group, ep.raid) == ([101, 102], True)
+    case = tmp_path / "turing" / "cases" / "raid.json"
+    replay.save(ep, "p", case)
+    assert replay.load(case) == (ep, "p")
+    data = json.loads(case.read_bytes())
+    del data["episode"]["raid"]  # a case saved before the flag was kept
+    for channel, group, raid in (("raid", [101, 102], True), ("party", [101, 102], False),
+                                 ("party", [101, 102, 103, 104, 105], True)):
+        data["episode"]["his_line"]["channel"], data["episode"]["group"] = channel, group
+        case.write_text(json.dumps(data), encoding="utf-8")
+        assert replay.load(case)[0].raid is raid, (channel, group)
+
+
+def test_the_copys_own_recent_events_are_not_the_episodes(tmp_path):
+    """The copy holds a match Arkon played seconds before the replay: it is no part of a boss
+    episode an hour old, so it is never measured."""
+    live, base, ids = live_with_episode(tmp_path, recent_bg=True)
+    layout = prepared(tmp_path, live)
+    with closing(sqlite3.connect(f"{(live / 'mind.db').resolve().as_uri()}?mode=ro",
+                                 uri=True)) as conn:
+        ep = replay.episode(conn, ids["turn"], human=HUMAN)
+        before = replay.prompt_of(conn, ids["turn"])
+    case = live / "turing" / "cases" / "boss.json"
+    replay.save(dataclasses.replace(ep, events=[{"type": "boss", **boss(base - 30, "engaged")},
+                                                {"type": "boss", **boss(base - 25, "killed")}]),
+                before, case)
+
+    async def body(sandbox, api, call):
+        printed = []
+        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--data-dir", str(live),
+                                                     "--from", str(case), "--json"],
+                                       out=printed.append)
+        assert code == 0
+        result = json.loads("\n".join(printed))
+        assert result["categories"] == {"boss_name_block": [False, False],
+                                        "kill_time": [False, False]}
+    run(tmp_path, layout, body, real_clock=True, quick=True)
+
+
+def test_a_small_raid_is_replayed_as_a_raid(tmp_path):
+    """A raid of him and two members (a raid by its flag, not its size): his raid line is said
+    and answered, not refused as a party's."""
+    live, base, ids = live_with_episode(tmp_path)
+    layout = prepared(tmp_path, live)
+    with closing(sqlite3.connect(f"{(live / 'mind.db').resolve().as_uri()}?mode=ro",
+                                 uri=True)) as conn:
+        ep = replay.episode(conn, ids["turn"], human=HUMAN)
+        before = replay.prompt_of(conn, ids["turn"])
+    case = live / "turing" / "cases" / "raid.json"
+    replay.save(dataclasses.replace(ep, his_line=dict(ep.his_line, channel="raid"),
+                                    group=[101, 102], raid=True), before, case)
+
+    async def body(sandbox, api, call):
+        printed = []
+        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--data-dir", str(live),
+                                                     "--from", str(case), "--json"],
+                                       out=printed.append)
+        result = json.loads("\n".join(printed))
+        assert code == 0 and result["answered_by"] in (101, 102)
+        assert sandbox.app.world.group.raid and sandbox.app.world.group.members == (HUMAN, 101, 102)
+    run(tmp_path, layout, body, real_clock=True, quick=True)

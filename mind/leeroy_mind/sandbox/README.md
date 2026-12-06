@@ -65,7 +65,7 @@ prompt, `--json` saves every result whole, `--reset` resets the sandbox first. F
 | `GET /log[?since=N&limit=M]` | the sandbox's `mind.log` lines as JSON; `next` is the cursor for the next read |
 | `POST /say {"channel", "to", "text"[, "wait", "map", "zone"]}` | his line; `channel` is `dm`, `whisper`, `guild`, `officer`, `party` or `raid` (a raid needs a group of more than four); `to` the member for `dm` and `whisper`; `map` and `zone`, where he stands as he says a game line (by default where the copy has him); waits up to `wait` (default 120, at most 600) seconds; `wait` 0 returns once his line is stored (the next row of a paste follows at once) |
 | `POST /login {["wait"]}` / `POST /logout` | his presence in game, as the bridge's login and logout; `wait` collects the greetings |
-| `POST /group {"members": [...]}` | his group with those members (empty: no group; more than four: a raid) |
+| `POST /group {"members": [...][, "raid"]}` | his group with those members (empty: no group); `raid` its flag, by default a raid with more than four members (a recorded raid may be smaller) |
 | `POST /event {"events": [...]}` | recorded bridge events, at most 200: each an event object as mod-leeroy sends it, without `"v"`, parsed as the bridge parses a line; pushed in order, and answered `{"ok": true, "pushed": n}` once the mind has stored those it keeps (15 s at most). Refused (400), all before any is pushed: the sandbox's own types (`hello`, `cast`, `ack`, `pong`, `error`), `chat` (his line is `/say`'s; a chat lands in `chat_line`, never `game_event`) and an unknown type |
 | `POST /reset {["overlays"]}` | stop the mind, restore the copy from the snapshot taken at the start, start a new mind on it, him as at the start; `overlays` (piece name to text, `talk/pieces.py`) are written into the copy's `prompts/` as `lab_<piece>.txt` (the conversation lab's variants, refused unless each keeps its piece's placeholders and kept phrases) |
 | `POST /stop` | stop the sandbox |
@@ -198,13 +198,16 @@ running sandbox, normally one started with `--fake-llm --online --fast`:
 ```
 
 The episode (`sandbox/replay.py`): his group when the prompt was composed (the last group
-event; members outside the copy's cast are left out), the game events stored in the 5 minutes
-before that whose server time is not after it (a row from before compositions were stamped ends
-at its line instead; never his own login or logout, by his guid or the `human` flag, which the
-replay sets, and never the mind's own rows), the line of his it answered (the trigger of the
-speaker's utterance), the speaker, and, when that line is a row of an addon paste, every row of
-the paste (`burst`: as the talk engine gathers one, his rows of one paste kind on one channel
-within 60 s of the first).
+event, with its raid flag; members outside the copy's cast are left out), the game events stored
+in the 5 minutes before that whose server time is not after it (a row from before compositions
+were stamped ends at its line instead; never his own login or logout, by his guid or the `human`
+flag, which the replay sets, and never the mind's own rows), with the engage of every boss kill
+or wipe among them however long before the window it began (within the hour perception looks
+back), so the fight's length survives; the line of his it answered (the trigger of the speaker's
+utterance), the speaker, and, when that line is a row of an addon paste, the rows of the paste
+the prompt could have read (`burst`: as the talk engine gathers one, his rows of one paste kind
+on one channel within 60 s of the first, up to the composition; on a row without one, up to its
+line less perception's 90 s guard, but always through his own line).
 
 The replay asks the URL's `GET /status` first and goes on only if it is a sandbox (a loopback
 `http://` URL whose status names a data dir with the sandbox's marker beside it): nothing else
@@ -214,14 +217,15 @@ his line through `/say` (on its channel, where he stood; a paste's rows one afte
 `wait` 0 but the last, so the mind answers the paste once, from all of it, as live). It measures
 a reply to his line only (kind `reply_human`: never a kill call, a cheer or another turn that
 happens to land on his channel), comparing its prompt with the recorded one: per category of
-what he saw that the speaker saw too (`perception/`), read in the sandbox up to when the sandbox
-composed the reply (its capture stamps the time), it prints `category (before, after)`, whether
-each prompt carried it. If the speaker does not reply in the sandbox (in a raid the mind draws
-who answers), the first member who did stands in and the output says so: only what both of them
-saw alike (the same category with the same values, as a boss, a kill time or his death in a
-fight they shared) is compared, never a fact of hers alone such as her meter rank. When nobody
-replies (a turn may be left on read), the recorded prompt is still measured and the after is
-`None`.
+what he saw that the speaker saw too (`perception/`), read only from what the replay brought
+into the sandbox (never the copy's own rows: a recent match in the copy is no part of an old
+episode) up to when the sandbox composed the reply (its capture stamps the time), it prints
+`category (before, after)`, whether each prompt carried it. If the speaker does not reply in
+the sandbox (in a raid the mind draws who answers), the first member who did stands in and the
+output says so: only what both of them saw alike (the same category with the same values, as a
+boss, a kill time or his death in a fight they shared) is compared, never a fact of hers alone
+such as her meter rank. When nobody replies (a turn may be left on read), the recorded prompt is
+still measured and the after is `None`.
 
 Exit codes: 0, compared; 1, the sandbox refused or failed, the URL is not a sandbox, or nobody
 replied (the before is still printed); 2, refused before anything was sent: the URL is not a

@@ -448,11 +448,15 @@ class Sandbox:
                 await self._wait(lambda: not app.world.human_online, "the logout")
             return {"ok": True, "online": False}
 
-    async def group(self, members) -> dict:
+    async def group(self, members, raid=None) -> dict:
+        """His group with these members; `raid` its flag (by default a raid above five, him
+        counted, as a group grows into one in game; a recorded raid may be smaller)."""
         async with self._lock:
             app = self._need_app()
             if not isinstance(members, list) or not all(type(g) is int for g in members):
                 raise SandboxError("members: a list of guids")
+            if raid is not None and type(raid) is not bool:
+                raise SandboxError("raid: true or false")
             cast = app.world.cast_guids()
             if any(g not in cast or g == self.human for g in members):
                 raise SandboxError("members: guids of the cast, not him")
@@ -461,12 +465,13 @@ class Sandbox:
             ids = [self.human, *dict.fromkeys(members)] if members else []
             if len(ids) > 40:
                 raise SandboxError("members: at most 39")
+            raid = bool(ids) and (len(ids) > 5 if raid is None else raid)
             ev = {"type": "group", "leader_guid": self.human if ids else 0,
-                  "raid": len(ids) > 5, "members": ids}
+                  "raid": raid, "members": ids}
             await self.bridge.push(ev)
             await self._wait(lambda: (list(app.world.group.members) if app.world.group else [])
                              == ids, "the group")
-            return {"ok": True, "group": ids, "raid": len(ids) > 5}
+            return {"ok": True, "group": ids, "raid": raid}
 
     async def events(self, events) -> dict:
         """Recorded bridge events (objects without "v"), pushed in order as mod-leeroy sends
