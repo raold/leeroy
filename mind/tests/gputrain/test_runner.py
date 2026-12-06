@@ -1,0 +1,1090 @@
+"""The GPU run state machine, driven through a rig: FakeHost, FakeDetector, FakeOllama, a clock that moves only
+while the run waits on it, and the real stdlib fake trainer as each phase's process. Nothing here touches the
+live Ollama, the bridge, mind-data or the GPU."""
+import asyncio
+import hashlib
+import heapq
+import itertools
+import json
+import logging
+import re
+import shutil
+import sys
+import time
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import run
+from leeroy_mind.gputrain import fake_trainer
+from leeroy_mind.gputrain.foreign import CLEAR_S, Finding
+from leeroy_mind.gputrain.ledger import ACTIVE, LEDGER, RESTORE_FAILED, read_active, record_go
+from leeroy_mind.gputrain.plan import Input, Phase, Plan, digest, dump
+from leeroy_mind.gputrain.procs import KillError, OllamaError, PhaseProc
+from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, RAM_MARGIN_GIB, REFUSALS, RESTORE_WAIT_S, VRAM_MARGIN_GIB,
+                                         WATCH_S, Refusal, Runner, RunRefused, State)
+
+from .conftest import write_plan
+
+TRAINER = ""
+LIVE = "orion:latest"
+EMBED = "nomic-embed-text:latest"
+REFUSAL_ORDER = ("run_active", "no_go", "plan_changed", "input_missing", "input_changed", "release_lock",
+                 "build_lock", "in_game", "presence_unknown", "offline_raid", "voice_gpu", "disk", "ram", "foreign")
+LAB_WORDS = "A Training lab trial holds the GPU. Stop it in the Training tab first."
+# Never in a log or a receipt: process image names, his program's model, the trainer's command, stderr text,
+# event key names other than the receipt's own fields.
+NAME_OR_TEXT = re.compile(r"\.exe|python|fake_trainer|trainer\d|failing|traceback|load_s|child_pid|"
+                          r"someone-elses|wow", re.IGNORECASE)
+# Not in a log either (the receipt keeps them by design: outputs, metrics, the last checkpoint).
+LOG_ONLY = re.compile(r"ckpt|model\.bin|loss", re.IGNORECASE)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _trainer_copy(tmp_path_factory):
+    """The stdlib trainer, run from a copy: the live guard refuses a command line naming leeroy_mind."""
+    global TRAINER
+    copy = tmp_path_factory.mktemp("trainer") / "fake_trainer.py"
+    shutil.copyfile(fake_trainer.__file__, copy)
+    TRAINER = str(copy)
+
+
+# -- the rig -------------------------------------------------------------------------------------------------
+
+class SyncClock:
+    """A fake clock whose time moves only while the run waits on it: advance() first lets the run finish
+    whatever real work it is doing (a spawn, a kill, a thread) and come back to a clock wait, then jumps to the
+    next deadline. Sleeps and deadlines are on one timeline, so a 300 s hold is 300 s exactly."""
+
+    def __init__(self):
+        self._t = 1_800_000_000.0
+        self._mono = 0.0
+        self._sleepers: list[tuple[float, int, asyncio.Future]] = []
+        self._seq = itertools.count()
+        self.task: asyncio.Task | None = None
+
+    def now(self) -> float:
+        return self._t
+
+    def monotonic(self) -> float:
+        return self._mono
+
+    def local(self) -> datetime:
+        return datetime.fromtimestamp(self._t, timezone.utc)
+
+    async def sleep(self, s: float) -> None:
+        if s <= 0:
+            await asyncio.sleep(0)
+            return
+        fut = asyncio.get_running_loop().create_future()
+        heapq.heappush(self._sleepers, (self._mono + s, next(self._seq), fut))
+        await fut
+
+    def _waiting(self) -> bool:
+        return any(not f.done() for _, _, f in self._sleepers)
+
+    async def settle(self, limit: float = 30.0) -> None:
+        t0 = time.monotonic()
+        while not (self.task is not None and self.task.done()) and not self._waiting():
+            if time.monotonic() - t0 > limit:
+                raise AssertionError("the run never came back to a clock wait")
+            await asyncio.sleep(0.002)
+
+    async def advance(self, seconds: float) -> None:
+        target = self._mono + seconds
+        while True:
+            await self.settle()
+            self._sleepers = [s for s in self._sleepers if not s[2].done()]
+            heapq.heapify(self._sleepers)
+            if not self._sleepers or self._sleepers[0][0] > target + 1e-9:
+                break
+            when = self._sleepers[0][0]
+            self._t += when - self._mono
+            self._mono = when
+            while self._sleepers and self._sleepers[0][0] <= when + 1e-9:
+                _, _, fut = heapq.heappop(self._sleepers)
+                if not fut.done():
+                    fut.set_result(None)
+            await asyncio.sleep(0)
+        self._t += target - self._mono
+        self._mono = target
+        await self.settle()
+
+
+class FakeHost:
+    mode = "mind"
+
+    def __init__(self, rig):
+        self.rig = rig
+        self.data_dir = rig.data_dir
+        self.root = rig.root
+        self.live_model = LIVE
+        self.embedding_model = EMBED
+        self.refusal_code: str | None = None
+        self.refusal_words: str | None = None
+        self.holder_set: frozenset[str] = frozenset()
+        self.lock_list: list[str] = []
+        self.paused = False
+        self.pause_result = True
+        self.on_pause = None
+        self.ensure_live_results: list[bool] = []
+        self.health_fails = 0
+        self.calls: list[str] = []
+        self.calls_until_clear: list[str] | None = None
+
+    def _call(self, name):
+        self.calls.append(name)
+        self.rig.order.append(name)
+
+    def set_refusal(self, code, words=None):
+        self.refusal_code, self.refusal_words = code, words
+
+    def refusal(self):
+        return self.refusal_code, self.refusal_words
+
+    def holders(self):
+        return self.holder_set
+
+    def locks(self):
+        return list(self.lock_list)
+
+    async def pause(self, run_id):
+        self._call("pause")
+        if self.on_pause:
+            self.on_pause()
+        if self.pause_result:
+            self.paused = True
+        return self.pause_result
+
+    async def resume(self):
+        self._call("resume")
+        self.paused = False
+
+    async def ensure_live(self):
+        self._call("ensure_live")
+        return self.ensure_live_results.pop(0) if self.ensure_live_results else True
+
+    def waits(self, quiet_min):
+        return []
+
+    async def health(self):
+        self._call("health")
+        return self.health_fails
+
+
+class FakeDetector:
+    """Findings armed for a runner state: from the first sample taken in that state until clear(), or for
+    `count` samples. `fail_from` does the same with failed samples (OSError, as PDH does)."""
+    FINDING = Finding((4321,), 6000, 55.0, False)
+
+    def __init__(self, rig):
+        self.rig = rig
+        self.source = SimpleNamespace(bad_rows=0)
+        self.baseline_mb = 0
+        self.preflight_finding = False
+        self.preflight_fails = False
+        self.preflights = 0
+        self.samples = 0
+        self._arm: tuple[str, str, int | None] | None = None   # (kind, state, count)
+        self._on = False
+        self._left: int | None = None
+        self._kind = ""
+
+    def finding_from(self, state, count=None):
+        self._arm, self._on = ("finding", state, count), False
+
+    def fail_from(self, state, count=None):
+        self._arm, self._on = ("fail", state, count), False
+
+    def finding_again(self):
+        self._arm, self._on, self._kind, self._left = None, True, "finding", None
+
+    def clear(self):
+        was = self._on
+        self._arm, self._on = None, False
+        if was and self.rig.host.calls_until_clear is None:
+            self.rig.host.calls_until_clear = list(self.rig.host.calls)
+
+    async def preflight(self, sleep):
+        self.preflights += 1
+        if self.preflight_fails:
+            raise OSError("pdh")
+        return self.FINDING if self.preflight_finding else None
+
+    def observe(self):
+        self.samples += 1
+        if self._arm and self.rig.state == self._arm[1]:
+            self._kind, _, self._left = self._arm
+            self._arm, self._on = None, True
+        if not self._on:
+            return None
+        if self._left is not None:
+            self._left -= 1
+            if self._left < 0:
+                self.clear()
+                return None
+        if self._kind == "fail":
+            raise OSError("pdh")
+        return self.FINDING
+
+    def names_of(self, finding):
+        return ["wow.exe"]
+
+
+class FakeOllama:
+    url = "http://127.0.0.1:1"
+
+    def __init__(self, rig):
+        self.rig = rig
+        self.calls: list[str] = []
+        self.up = True
+        self.models: list[dict] = []
+        self.tags = {LIVE, EMBED}
+        self.after_stop = None
+        self.stop_error: str | None = None
+        self.start_errors = 0
+        self.foreign_load: str | None = None
+        self.unloaded: list[str] = []
+
+    def loads_during_run(self, name):
+        self.foreign_load = name
+
+    async def stop(self):
+        self.calls.append("stop")
+        if self.stop_error:
+            raise OllamaError(self.stop_error)
+        self.up = False
+        self.models = []
+        if self.after_stop:
+            self.after_stop()
+        return 120
+
+    async def start(self):
+        self.calls.append("start")
+        if self.start_errors:
+            self.start_errors -= 1
+            raise OllamaError("start")
+        self.up = True
+        return 900
+
+    async def running(self):
+        return self.up
+
+    async def listed(self):
+        if not self.up:
+            raise OSError("down")
+        return set(self.tags)
+
+    async def loaded(self):
+        if not self.up:
+            raise OSError("down")
+        out = [dict(m) for m in self.models]
+        if self.foreign_load and self.rig.state == "RUNNING":
+            out.append({"name": self.foreign_load, "size": 2 << 30, "size_vram": 2 << 30})
+        return out
+
+    async def unload(self, name):
+        self.unloaded.append(name)
+        self.models = [m for m in self.models if m["name"] != name]
+
+
+def model(name):
+    return {"name": name, "size": 8 << 30, "size_vram": 8 << 30}
+
+
+class Proc:
+    """The real PhaseProc, watched: the rig records its spawn, its end and its suspends, and can fail its kill."""
+
+    def __init__(self, inner: PhaseProc, rig, name: str):
+        self.inner, self.rig, self.name = inner, rig, name
+        self.suspends = 0
+        self.resumes = 0
+        rig.procs.append(self)
+
+    def __getattr__(self, item):
+        return getattr(self.inner, item)
+
+    async def events(self):
+        async for ev in self.inner.events():
+            yield ev
+        fn = self.rig._after.pop(self.name, None)
+        if fn:
+            fn()
+
+    async def kill(self):
+        if self.rig.kill_fails:
+            self.rig.kill_fails -= 1
+            raise KillError(1)
+        return await self.inner.kill()
+
+    def suspend(self):
+        self.suspends += 1
+        return self.inner.suspend()
+
+    def resume(self):
+        self.resumes += 1
+        return self.inner.resume()
+
+
+class Rig:
+    def __init__(self, tmp_path: Path):
+        self.data_dir = tmp_path / "data"
+        self.root = tmp_path / "root"
+        self.root.mkdir(parents=True)
+        (self.root / "inputs").mkdir()
+        self.input = self.root / "inputs" / "pairs.jsonl"
+        self.input.write_bytes(b"0123456789")
+        self.clock = SyncClock()
+        self.host = FakeHost(self)
+        self.detector = FakeDetector(self)
+        self.ollama = FakeOllama(self)
+        self.states: list[str] = []
+        self.state: str | None = None
+        self.order: list[str] = []
+        self.spawned: list[str] = []
+        self.procs: list[Proc] = []
+        self.kill_fails = 0
+        self.spawn_error: Exception | None = None
+        self.disk_gib = 2000.0
+        self.ram_gib = 64.0
+        self.avail_gib = [32.0]
+        self.gpu = (1500, 23000)
+        self._when: dict[str, object] = {}
+        self._after: dict[str, object] = {}
+        self.runner = Runner(self.host, detector=self.detector, ollama=self.ollama, clock=self.clock,
+                             start_phase=self._start_phase, on_state=self._on_state,
+                             disk=lambda path: self.disk_gib, ram=lambda: self.ram_gib,
+                             available=self._available, gpu=lambda: self.gpu)
+        self.exclusive_plan, self.path = self.make("rehearsal-1", ("hold", "exclusive", 12.0))
+        self.plan = self.exclusive_plan
+        self.free_plan, self.free_path = self.make("train-1", ("train", "free", 6.0))
+        self.cpu_plan, self.cpu_path = self.make("export-1", ("export", "none", 0.0))
+        self.lead_cpu_plan, self.lead_path = self.make("photo-1", ("curate", "none", 0.0), ("train", "exclusive", 12.0))
+        self.trail_cpu_plan, self.trail_path = self.make("pref-1", ("dpo", "exclusive", 17.0),
+                                                         ("export", "none", 0.0))
+        self.ollama_plan, self.ollama_path = self.make("bench-1", ("bench", "ollama:<live>", 19.0))
+
+    # -- plans
+    def make(self, plan_id, *phases, args=("--steps", "3", "--every-ms", "5", "--checkpoint-every", "2"),
+             go=True, inputs=None) -> tuple[Plan, Path]:
+        sha = hashlib.sha256(self.input.read_bytes()).hexdigest()
+        plan = Plan(id=plan_id, track="rehearsal", purpose="rehearse the run protocol", prepared=1_799_999_000.0,
+                    inputs=(Input("inputs/pairs.jsonl", sha),) if inputs is None else inputs,
+                    phases=tuple(Phase(name, gpu, 1.0, vram, (sys.executable, TRAINER, *args))
+                                 for name, gpu, vram in phases),
+                    disk_gib=10.0, ram_gib=16.0, checks=("kill within 5 s on login",))
+        path = write_plan(self.data_dir, plan)
+        if go:
+            record_go(self.data_dir, plan.id, digest(path), by="console", now=1.0)
+        return plan, path
+
+    def plan_with(self, *args) -> tuple[Plan, Path]:
+        n = next(_ids)
+        return self.make(f"fail-{n}", ("hold", "exclusive", 12.0), args=args)
+
+    def path_of(self, plan) -> Path:
+        return self.data_dir / "gputrain" / "plans" / f"{plan.id}.toml"
+
+    # -- hooks
+    def _on_state(self, state):
+        self.state = str(state)
+        self.states.append(str(state))
+        fn = self._when.pop(str(state), None)
+        if fn:
+            fn()
+
+    def when(self, state, fn):
+        self._when[state] = fn
+
+    def after_phase(self, name, fn):
+        self._after[name] = fn
+
+    def _available(self):
+        return self.avail_gib.pop(0) if len(self.avail_gib) > 1 else self.avail_gib[0]
+
+    async def _start_phase(self, phase, *, run_dir, base_env):
+        if self.spawn_error is not None:
+            raise self.spawn_error
+        self.spawned.append(phase.name)
+        self.order.append(f"phase:{phase.name}")
+        return Proc(await PhaseProc.start(phase, run_dir=run_dir, base_env=base_env), self, phase.name)
+
+    # -- running
+    def start(self, plan, path=None, by="console"):
+        task = self.runner.start(plan, path or self.path_of(plan), by=by)
+        self.clock.task = task
+        return task
+
+    async def run(self, plan, path=None, by="console"):
+        if isinstance(plan, tuple):
+            plan, path = plan
+        task = self.start(plan, path, by)
+        while not task.done():
+            await self.clock.advance(WATCH_S)
+        return task.result()
+
+    def receipt_text(self) -> str:
+        return "\n".join(p.read_text(encoding="utf-8")
+                         for p in (self.data_dir / "gputrain" / "runs").rglob("receipt.json"))
+
+    def receipts(self) -> list[dict]:
+        return [json.loads(p.read_text(encoding="utf-8"))
+                for p in sorted((self.data_dir / "gputrain" / "runs").rglob("receipt.json"))]
+
+    # -- refusals
+    def make_refuse(self, code):
+        """Reset every condition to passing, then break the one that refuses with `code`."""
+        (self.data_dir / ACTIVE).unlink(missing_ok=True)
+        self.host.set_refusal(None)
+        self.host.holder_set = frozenset()
+        self.host.lock_list = []
+        self.disk_gib, self.ram_gib = 2000.0, 64.0
+        self.detector.preflight_finding = False
+        n = next(_ids)
+        self.plan, self.path = self.make(f"refuse-{n}", ("hold", "exclusive", 12.0))
+        if code == "run_active":
+            (self.data_dir / ACTIVE).write_text('{"id": "other-run", "state": "RUNNING"}', encoding="utf-8")
+        elif code == "no_go":
+            self.plan, self.path = self.make(f"nogo-{n}", ("hold", "exclusive", 12.0), go=False)
+        elif code == "plan_changed":
+            self.path.write_text(self.path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        elif code == "input_missing":
+            self.plan, self.path = self.make(f"missing-{n}", ("hold", "exclusive", 12.0),
+                                             inputs=(Input("inputs/gone.jsonl", "ab" * 32),))
+        elif code == "input_changed":
+            self.plan, self.path = self.make(f"changed-{n}", ("hold", "exclusive", 12.0),
+                                             inputs=(Input("inputs/pairs.jsonl", "ab" * 32),))
+        elif code in ("release_lock", "build_lock"):
+            self.host.lock_list = [code]
+        elif code in ("in_game", "presence_unknown", "offline_raid"):
+            self.host.set_refusal(code, "GpuControl's own words")
+        elif code == "voice_gpu":
+            self.host.holder_set = frozenset({"voice_gpu"})
+        elif code == "disk":
+            self.disk_gib = self.plan.disk_gib + DISK_MARGIN_GIB - 1
+        elif code == "ram":
+            self.ram_gib = self.plan.ram_gib + RAM_MARGIN_GIB - 1
+        elif code == "foreign":
+            self.detector.preflight_finding = True
+
+
+_ids = itertools.count(1)
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return Rig(tmp_path)
+
+
+def go(coro):
+    return run(coro)
+
+
+# -- preflight -----------------------------------------------------------------------------------------------
+
+def test_the_constants():
+    assert (DISK_MARGIN_GIB, RAM_MARGIN_GIB, VRAM_MARGIN_GIB, WATCH_S, RESTORE_WAIT_S) == (50.0, 6.0, 1.5, 5.0, 60.0)
+    assert [s.value for s in State] == ["PLANNED", "PREFLIGHT", "PAUSING", "PREPARE_GPU", "RUNNING", "RESTORING",
+                                        "DONE", "LOGIN_ABORT", "FOREIGN_ABORT", "OWNER_ABORT", "FAILED",
+                                        "INTERRUPTED"]
+    assert tuple(REFUSALS) == REFUSAL_ORDER
+    assert REFUSALS["in_game"] == Refusal("in_game", "Log out of WoW first: a GPU run needs the GPU.")
+    assert REFUSALS["plan_changed"].words == "This plan changed after your go: it needs a new go."
+    assert REFUSALS["voice_gpu"].words == "Stop the voice service first: its engines hold VRAM outside Free GPU."
+
+
+def test_each_refusal_changes_nothing(rig):
+    async def body():
+        for code in REFUSAL_ORDER:
+            rig.make_refuse(code)
+            r = await rig.runner.preflight(rig.plan, rig.path)
+            assert r == REFUSALS[code], code
+            assert not rig.host.paused and rig.host.calls == [] and rig.ollama.calls == [] and rig.spawned == []
+            assert code == "run_active" or read_active(rig.data_dir) is None
+        rig.make_refuse(None)
+        assert await rig.runner.preflight(rig.plan, rig.path) is None
+    go(body())
+
+
+def test_cpu_only_plan_needs_no_presence(rig):
+    async def body():
+        rig.host.refusal_code = "presence_unknown"
+        rig.host.holder_set = frozenset({"voice_gpu", "offline_raid"})
+        assert await rig.runner.preflight(rig.cpu_plan, rig.cpu_path) is None
+    go(body())
+
+
+def test_a_failed_or_partial_sample_at_preflight_refuses_as_foreign(rig):
+    async def body():
+        rig.detector.preflight_fails = True
+        assert (await rig.runner.preflight(rig.plan, rig.path)).code == "foreign"
+        rig.detector.preflight_fails = False
+        rig.detector.source.bad_rows = 2
+        assert (await rig.runner.preflight(rig.plan, rig.path)).code == "foreign"
+    go(body())
+
+
+def test_another_gpu_holder_is_refused_with_gpucontrols_words(rig):                              # D1
+    async def body():
+        rig.host.set_refusal("gpu_held", LAB_WORDS)
+        assert await rig.runner.preflight(rig.plan, rig.path) == Refusal("gpu_held", LAB_WORDS)
+    go(body())
+
+
+def test_a_refused_pause_is_a_refusal_with_nothing_changed(rig):                                # D1
+    async def body():
+        rig.host.pause_result = False
+        rig.host.on_pause = lambda: rig.host.set_refusal("gpu_held", LAB_WORDS)
+        with pytest.raises(RunRefused) as e:
+            await rig.run(rig.exclusive_plan)
+        assert e.value.refusal == Refusal("gpu_held", LAB_WORDS)
+        assert rig.ollama.calls == [] and rig.spawned == [] and "resume" not in rig.host.calls
+        assert read_active(rig.data_dir) is None and rig.receipts() == []
+    go(body())
+
+
+def test_a_run_that_fails_its_own_preflight_is_refused_without_a_receipt(rig):
+    async def body():
+        rig.host.lock_list = ["build_lock"]
+        with pytest.raises(RunRefused) as e:
+            await rig.run(rig.exclusive_plan)
+        assert e.value.refusal.code == "build_lock" and rig.states == ["PREFLIGHT"]
+        assert read_active(rig.data_dir) is None and rig.receipts() == [] and rig.host.calls == []
+    go(body())
+
+
+def test_a_plan_object_that_differs_from_its_file_is_plan_changed(rig):
+    async def body():
+        edited = replace(rig.exclusive_plan, purpose="something else")
+        assert (await rig.runner.preflight(edited, rig.path)).code == "plan_changed"
+    go(body())
+
+
+# -- the planned path ----------------------------------------------------------------------------------------
+
+def test_exclusive_run_stops_ollama_and_restores(rig):
+    async def body():
+        r = await rig.run(rig.exclusive_plan)
+        assert rig.states == ["PREFLIGHT", "PAUSING", "PREPARE_GPU", "RUNNING", "RESTORING", "DONE"]
+        assert rig.ollama.calls == ["stop", "start"] and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+        assert r.outcome == "done" and r.live_gpu is True and read_active(rig.data_dir) is None
+        assert r.code == "" and r.outputs == {"hold/model.bin": "ab" * 32} and r.metrics["hold/loss"] > 0
+        assert r.last_checkpoint == "ckpt-2" and r.vram_peak_mb == 1500 and r.kill_ms is None
+        assert [p["name"] for p in r.phases] == ["hold"] and r.phases[0]["end"] == "done"
+        assert rig.receipts()[0]["outcome"] == "done" and r.attempt == 1
+        assert any('"kind": "receipt"' in line for line in
+                   (rig.data_dir / LEDGER).read_text(encoding="utf-8").splitlines())
+    go(body())
+
+
+def test_active_json_follows_the_state_and_names_the_mode(rig):
+    async def body():
+        seen = {}
+        rig.when("RUNNING", lambda: seen.update(read_active(rig.data_dir)))
+        await rig.run(rig.exclusive_plan)
+        assert seen["state"] == "RUNNING" and seen["id"] == "rehearsal-1" and seen["mode"] == "mind"
+        assert seen["paused"] is True and seen["ollama_stopped"] is True and isinstance(seen["owner_pid"], int)
+        assert read_active(rig.data_dir) is None
+    go(body())
+
+
+def test_a_second_attempt_gets_the_next_number(rig):
+    async def body():
+        await rig.run(rig.exclusive_plan)
+        assert (await rig.run(rig.exclusive_plan)).attempt == 2
+    go(body())
+
+
+def test_a_cpu_only_plan_runs_without_a_pause(rig):
+    async def body():
+        r = await rig.run(rig.cpu_plan)
+        assert r.outcome == "done" and rig.host.calls == [] and rig.ollama.calls == [] and r.quiet_s == 0
+        assert rig.states == ["PREFLIGHT", "RUNNING", "DONE"]
+    go(body())
+
+
+def test_leading_cpu_phase_runs_before_the_pause(rig):
+    async def body():
+        r = await rig.run(rig.lead_cpu_plan)
+        assert r.outcome == "done" and rig.order.index("phase:curate") < rig.order.index("pause")
+        assert rig.states == ["PREFLIGHT", "RUNNING", "PAUSING", "PREPARE_GPU", "RUNNING", "RESTORING", "DONE"]
+        assert rig.detector.preflights == 2          # checked again before the first GPU phase
+    go(body())
+
+
+def test_trailing_cpu_phase_runs_after_the_restore(rig):
+    async def body():
+        r = await rig.run(rig.trail_cpu_plan)
+        assert rig.order.index("resume") < rig.order.index("phase:export") and r.outcome == "done"
+        assert [p["name"] for p in r.phases] == ["dpo", "export"]
+    go(body())
+
+
+def test_free_mode_empties_ollama_first(rig):
+    async def body():
+        rig.ollama.models = [model(LIVE), model(EMBED)]
+        r = await rig.run(rig.free_plan)
+        assert r.outcome == "done" and sorted(rig.ollama.unloaded) == sorted([LIVE, EMBED])
+        assert "stop" not in rig.ollama.calls
+    go(body())
+
+
+def test_ollama_mode_unloads_every_model_but_its_own(rig):
+    async def body():
+        rig.ollama.models = [model(LIVE), model(EMBED), model("reflection:27b")]
+        r = await rig.run(rig.ollama_plan)
+        assert r.outcome == "done" and sorted(rig.ollama.unloaded[:2]) == sorted([EMBED, "reflection:27b"])
+        assert "stop" not in rig.ollama.calls
+    go(body())
+
+
+def test_own_pids_are_the_running_trees_for_the_detector(rig):
+    async def body():
+        seen = []
+        rig.when("RUNNING", lambda: seen.append((rig.runner.own_pids(), rig.procs[0].inner.pids())))
+        assert rig.runner.own_pids() == frozenset()
+        await rig.run(rig.exclusive_plan)
+        assert seen[0][0] and seen[0][0] == seen[0][1]
+        assert rig.runner.own_pids() == frozenset()
+    go(body())
+
+
+def test_status_while_running(rig):
+    async def body():
+        seen = {}
+        rig.when("RUNNING", lambda: seen.update(rig.runner.status()))
+        await rig.run(rig.trail_cpu_plan)
+        assert (seen["id"], seen["state"], seen["phase"], seen["index"], seen["phases"]) == \
+            ("pref-1", "RUNNING", "dpo", 0, 2)
+        assert seen["foreign"] is None and seen["est_left_min"] > 0 and seen["elapsed_s"] >= 0
+        assert rig.runner.status()["id"] is None and rig.runner.foreign_names() == []
+    go(body())
+
+
+# -- his login, his post, his stop -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("reason", ["login", "discord"])
+def test_login_mid_run_kills_within_five_seconds_and_starts_ollama(rig, reason):
+    async def body():
+        rig.plan, rig.path = rig.make(f"hang-{reason}", ("hold", "exclusive", 12.0), args=("--hang", "--child"))
+        rig.when("RUNNING", lambda: rig.runner.stop(reason))
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("login_abort", reason) and r.kill_ms <= 5000
+        assert rig.ollama.calls[-1] == "start" and "resume" not in rig.host.calls
+        assert all(p.left() == 0 for p in rig.procs) and r.live_gpu is None
+    go(body())
+
+
+def test_login_between_ollama_stop_and_spawn_never_starts_the_tree(rig):                       # Review Focus 1
+    async def body():
+        rig.ollama.after_stop = lambda: rig.runner.stop("login")
+        r = await rig.run(rig.exclusive_plan)
+        assert r.outcome == "login_abort" and rig.spawned == [] and rig.ollama.calls == ["stop", "start"]
+        assert "resume" not in rig.host.calls
+    go(body())
+
+
+def test_leading_cpu_phase_then_login_aborts_before_any_pause(rig):                            # Review Focus 1
+    async def body():
+        rig.after_phase("curate", lambda: rig.host.set_refusal("in_game"))
+        r = await rig.run(rig.lead_cpu_plan)
+        assert r.outcome == "login_abort" and r.code == "in_game" and not rig.host.paused
+        assert rig.ollama.calls == [] and rig.spawned == ["curate"]
+    go(body())
+
+
+def test_leading_cpu_phase_then_a_foreign_program_aborts_before_any_pause(rig):
+    async def body():
+        rig.after_phase("curate", lambda: setattr(rig.detector, "preflight_finding", True))
+        r = await rig.run(rig.lead_cpu_plan)
+        assert r.outcome == "foreign_abort" and not rig.host.paused and rig.host.calls == []
+    go(body())
+
+
+def test_login_during_the_restore_lets_the_hand_over_win(rig):                                 # Review Focus 1
+    async def body():
+        rig.when("RESTORING", lambda: rig.runner.stop("login"))
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code) == ("login_abort", "login") and "resume" not in rig.host.calls
+        assert rig.ollama.calls == ["stop", "start"] and "ensure_live" not in rig.host.calls
+    go(body())
+
+
+def test_login_during_a_trailing_cpu_phase_is_not_a_stop(rig):
+    async def body():
+        answers = []
+        rig.after_phase("dpo", lambda: rig.when("RUNNING", lambda: answers.append(rig.runner.stop("login"))))
+        r = await rig.run(rig.trail_cpu_plan)
+        assert answers == [False] and r.outcome == "done" and rig.spawned == ["dpo", "export"]
+    go(body())
+
+
+def test_until_back_waits_for_the_dead_tree_and_ollama(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-back", ("hold", "exclusive", 12.0), args=("--hang",))
+        got = []
+
+        def login():
+            rig.runner.stop("login")
+            got.append(asyncio.ensure_future(rig.runner.until_back(10)))
+        rig.when("RUNNING", login)
+        await rig.run(rig.plan)
+        assert await got[0] is True and rig.procs[0].left() == 0 and rig.ollama.up
+        assert await rig.runner.until_back(0.01) is True                   # no run: nothing to wait for
+    go(body())
+
+
+def test_owner_abort_restores_fully(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-owner", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.when("RUNNING", lambda: rig.runner.stop("owner"))
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("owner_abort", "owner") and r.kill_ms <= 5000
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"] and r.live_gpu is True
+        assert rig.ollama.calls == ["stop", "start"]
+    go(body())
+
+
+def test_his_free_gpu_press_stops_the_run_and_keeps_the_gpu_free(rig):                         # GC3
+    async def body():
+        rig.plan, rig.path = rig.make("hang-free", ("bench", "ollama:<live>", 19.0), args=("--hang",))
+        rig.ollama.models = [model(LIVE)]
+        rig.when("RUNNING", lambda: rig.runner.stop("owner", code="free_gpu"))
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("stopped_by_owner", "free_gpu")
+        assert "resume" not in rig.host.calls and "ensure_live" not in rig.host.calls and rig.host.paused
+        assert LIVE in rig.ollama.unloaded and rig.ollama.models == []          # its model unloaded
+    go(body())
+
+
+def test_the_runs_own_pause_and_resume_are_not_stops(rig):                                       # GC3
+    async def body():
+        with pytest.raises(ValueError):
+            rig.runner.stop("gpu_run")
+        rig.host.on_pause = lambda: pytest.raises(ValueError, rig.runner.stop, "pause")
+        r = await rig.run(rig.exclusive_plan)
+        assert r.outcome == "done" and rig.runner.stop("login") is False      # no run: nothing to stop
+    go(body())
+
+
+@pytest.mark.parametrize("code, expect", [(None, "shutdown"), ("mind_started", "mind_started")])
+def test_shutdown_interrupts_kills_and_starts_ollama(rig, code, expect):
+    async def body():
+        rig.plan, rig.path = rig.make(f"hang-down-{expect.replace('_', '-')}", ("hold", "exclusive", 12.0),
+                                      args=("--hang",))
+        rig.when("RUNNING", lambda: rig.runner.stop("shutdown", code=code))
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("interrupted", expect) and r.kill_ms <= 5000
+        assert rig.ollama.calls == ["stop", "start"] and "resume" not in rig.host.calls
+        assert read_active(rig.data_dir) is None and rig.receipts()[0]["outcome"] == "interrupted"
+    go(body())
+
+
+# -- foreign workloads ---------------------------------------------------------------------------------------
+
+def test_foreign_mid_run_keeps_the_mind_paused_until_clear_for_five_minutes(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-foreign", ("hold", "exclusive", 12.0), args=("--hang", "--child"))
+        rig.detector.finding_from(state="RUNNING")
+        task = rig.start(rig.plan)
+        await rig.clock.advance(10)
+        rig.detector.clear()
+        await rig.clock.advance(299)
+        assert rig.host.paused and "ensure_live" not in rig.host.calls and not task.done()
+        assert rig.ollama.calls == ["stop", "start"] and rig.runner.status()["state"] == "FOREIGN_ABORT"
+        assert all(p.left() == 0 for p in rig.procs)
+        await rig.clock.advance(1)
+        r = await task
+        assert r.outcome == "foreign_abort" and rig.host.calls[-2:] == ["ensure_live", "health"]
+        assert r.code == "foreign" and r.kill_ms <= 5000 and r.live_gpu is True
+    go(body())
+
+
+def test_foreign_returning_restarts_the_five_minutes(rig):                                     # Review Focus 2
+    async def body():
+        rig.plan, rig.path = rig.make("hang-again", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.detector.finding_from(state="RUNNING")
+        task = rig.start(rig.plan)
+        await rig.clock.advance(10)
+        rig.detector.clear()
+        await rig.clock.advance(200)
+        rig.detector.finding_again()
+        await rig.clock.advance(5)
+        rig.detector.clear()
+        await rig.clock.advance(299)
+        assert rig.host.paused and "resume" not in rig.host.calls and not task.done()
+        await rig.clock.advance(1)
+        assert (await task).outcome == "foreign_abort" and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_a_failed_sample_in_the_hold_never_counts_as_clear(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-blind", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.detector.finding_from(state="RUNNING")
+        task = rig.start(rig.plan)
+        await rig.clock.advance(10)
+        rig.detector.clear()
+        rig.detector.source.bad_rows = 1            # partial samples: not clear
+        await rig.clock.advance(400)
+        assert not task.done() and rig.host.paused
+        rig.detector.source.bad_rows = 0
+        await rig.clock.advance(CLEAR_S)
+        assert (await task).outcome == "foreign_abort"
+    go(body())
+
+
+def test_foreign_during_restore_holds_without_preloading(rig):                                 # Review Focus 2
+    async def body():
+        rig.detector.finding_from(state="RESTORING", count=3)
+        r = await rig.run(rig.exclusive_plan)
+        assert rig.host.calls_until_clear is not None and "ensure_live" not in rig.host.calls_until_clear
+        assert "resume" not in rig.host.calls_until_clear and r.outcome == "foreign_abort"
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_login_during_a_foreign_hold_ends_it_through_the_minds_path(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-hold-login", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.detector.finding_from(state="RUNNING")
+        task = rig.start(rig.plan)
+        await rig.clock.advance(60)
+        assert rig.runner.stop("login") is True
+        await rig.clock.advance(5)
+        r = await task
+        assert r.outcome == "foreign_abort" and "resume" not in rig.host.calls and "ensure_live" not in rig.host.calls
+    go(body())
+
+
+@pytest.mark.parametrize("reason, code, outcome, restored", [
+    ("owner", None, "foreign_abort", True),            # his Abort (or Resume): the restore, at once
+    ("owner", "free_gpu", "foreign_abort", False),     # his Free GPU: the GPU stays free, the mind paused
+    ("shutdown", None, "interrupted", False)])
+def test_other_stops_during_a_foreign_hold(rig, reason, code, outcome, restored):
+    async def body():
+        rig.plan, rig.path = rig.make(f"hold-{reason}-{code or 'x'}".replace("_", "-"), ("hold", "exclusive", 12.0),
+                                      args=("--hang",))
+        rig.detector.finding_from(state="RUNNING")
+        task = rig.start(rig.plan)
+        await rig.clock.advance(30)
+        assert rig.runner.stop(reason, code=code) is True
+        await rig.clock.advance(5)
+        r = await task
+        assert r.outcome == outcome and ("ensure_live" in rig.host.calls) is restored
+        assert ("resume" in rig.host.calls) is restored and rig.ollama.calls == ["stop", "start"]
+        assert read_active(rig.data_dir) is None
+    go(body())
+
+
+def test_a_cpu_only_run_ignores_his_login(rig):
+    async def body():
+        answers = []
+        rig.when("RUNNING", lambda: answers.append(rig.runner.stop("login")))
+        r = await rig.run(rig.cpu_plan)
+        assert answers == [False] and r.outcome == "done"
+    go(body())
+
+
+def test_a_model_loaded_in_free_mode_counts_as_foreign(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("free-hang", ("train", "free", 6.0), args=("--hang",))
+        rig.ollama.loads_during_run("someone-elses-model")
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("foreign_abort", "foreign_model")
+        assert "someone-elses-model" not in rig.ollama.unloaded               # his model is not ours to unload
+    go(body())
+
+
+def test_failed_samples_while_running_pause_the_trainer_then_it_goes_on(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("blind-1", ("hold", "exclusive", 12.0),
+                                      args=("--steps", "40", "--every-ms", "5"))
+        rig.detector.fail_from(state="RUNNING", count=2)
+        r = await rig.run(rig.plan)
+        assert r.outcome == "done" and rig.procs[0].suspends == 1 and rig.procs[0].resumes == 1
+    go(body())
+
+
+def test_samples_failing_for_five_minutes_end_the_run_as_foreign(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("blind-2", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.detector.fail_from(state="RUNNING", count=int(CLEAR_S / WATCH_S) + 2)
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("foreign_abort", "sample_failed") and rig.procs[0].suspends == 1
+    go(body())
+
+
+def test_vram_short_after_the_ollama_stop(rig):
+    async def body():
+        rig.gpu = (20000, 4000)
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code) == ("failed", "vram_short") and rig.spawned == []
+        assert rig.ollama.calls == ["stop", "start"] and "ensure_live" in rig.host.calls
+    go(body())
+
+
+def test_vram_short_with_a_foreign_program_is_foreign(rig):
+    async def body():
+        rig.gpu = (20000, 4000)
+        rig.detector.finding_from(state="PREPARE_GPU", count=2)
+        r = await rig.run(rig.exclusive_plan)
+        assert r.outcome == "foreign_abort" and rig.spawned == []
+    go(body())
+
+
+# -- failures ------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("args, code", [(("--fail", "oom"), "oom"), (("--nan-at", "2"), "nan_loss"),
+                                        (("--exit-early",), "no_done")])
+def test_trainer_failures_end_failed_and_restore(rig, args, code):
+    async def body():
+        r = await rig.run(rig.plan_with(*args))
+        assert (r.outcome, r.code) == ("failed", code) and "ensure_live" in rig.host.calls
+        assert rig.ollama.calls == ["stop", "start"] and all(p.left() == 0 for p in rig.procs)
+    go(body())
+
+
+def test_a_nonzero_exit_is_failed_with_its_code(rig):
+    async def body():
+        plan = rig.make("crash-1", ("hold", "exclusive", 12.0), args=("--steps", "1", "--every-ms", "1"))
+        plan = (replace(plan[0], phases=(replace(plan[0].phases[0], cmd=(sys.executable, "-c",
+                                                                           "import sys; sys.exit(3)")),)), plan[1])
+        plan[1].write_text(dump(plan[0]),
+                           encoding="utf-8")
+        record_go(rig.data_dir, "crash-1", digest(plan[1]), by="console", now=2.0)
+        r = await rig.run(plan)
+        assert (r.outcome, r.code) == ("failed", "exit_3")
+    go(body())
+
+
+def test_restore_retries_once_then_flags_restore_failed(rig):
+    async def body():
+        rig.host.ensure_live_results = [False, False]
+        r = await rig.run(rig.exclusive_plan)
+        assert r.code == "restore_failed" and r.live_gpu is False and (rig.data_dir / RESTORE_FAILED).exists()
+        assert r.outcome == "failed" and rig.host.calls.count("ensure_live") == 2
+        marker = json.loads((rig.data_dir / RESTORE_FAILED).read_text(encoding="utf-8"))
+        assert marker["id"] == "rehearsal-1" and marker["attempt"] == 1
+    go(body())
+
+
+def test_a_good_restore_clears_an_old_restore_failed_marker(rig):
+    async def body():
+        (rig.data_dir / RESTORE_FAILED).parent.mkdir(parents=True, exist_ok=True)
+        (rig.data_dir / RESTORE_FAILED).write_text('{"id": "old"}', encoding="utf-8")
+        rig.host.ensure_live_results = [False, True]
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.live_gpu) == ("done", True) and not (rig.data_dir / RESTORE_FAILED).exists()
+    go(body())
+
+
+def test_ollama_stop_failure_restarts_ollama_and_restores(rig):
+    async def body():
+        rig.ollama.stop_error = "ollama_runner_alive"
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code) == ("failed", "ollama_runner_alive") and rig.spawned == []
+        assert rig.ollama.calls == ["stop", "start"] and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_ollama_that_will_not_start_flags_restore_failed(rig):
+    async def body():
+        rig.ollama.start_errors = 2
+        rig.host.ensure_live_results = [False, False]
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code, r.live_gpu) == ("failed", "ollama_start", False)
+        assert rig.ollama.calls == ["stop", "start", "start"] and (rig.data_dir / RESTORE_FAILED).exists()
+        assert "resume" in rig.host.calls                     # the guild is never left paused by the run
+    go(body())
+
+
+def test_a_live_model_missing_from_the_tags_is_models_dir(rig):
+    async def body():
+        rig.ollama.tags = {EMBED}
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code) == ("failed", "models_dir") and "resume" in rig.host.calls
+    go(body())
+
+
+def test_a_kill_that_fails_twice_closes_the_tree_and_is_failed(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-kill", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.kill_fails = 2
+        rig.when("RUNNING", lambda: rig.runner.stop("owner"))
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code, r.kill_ms) == ("failed", "kill_failed", None)
+        assert rig.procs[0].left() == 0 and "ensure_live" in rig.host.calls
+    go(body())
+
+
+def test_a_phase_that_cannot_start_is_failed_and_restored(rig):
+    async def body():
+        rig.spawn_error = OSError("no such program")
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code) == ("failed", "spawn") and r.phases[0]["end"] == "spawn_failed"
+        assert rig.ollama.calls == ["stop", "start"] and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_a_cancelled_run_task_is_interrupted_and_gives_the_gpu_back(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-cancel", ("hold", "exclusive", 12.0), args=("--hang", "--child"))
+        rig.when("RUNNING", lambda: rig.clock.task.cancel())
+        task = rig.start(rig.plan)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert rig.receipts()[0]["outcome"] == "interrupted" and rig.receipts()[0]["code"] == "cancelled"
+        assert rig.ollama.calls == ["stop", "start"] and all(p.left() == 0 for p in rig.procs)
+        assert read_active(rig.data_dir) is None and rig.runner.status()["id"] is None
+    go(body())
+
+
+def test_ram_watch_suspends_a_trailing_export_and_resumes_it(rig):
+    async def body():
+        plan, path = rig.make("export-ram", ("dpo", "exclusive", 17.0), ("export", "none", 0.0),
+                              args=("--steps", "60", "--every-ms", "5"))
+        phases = (plan.phases[0], replace(plan.phases[1], ram_watch=True))
+        plan = replace(plan, phases=phases)
+        path.write_text(dump(plan), encoding="utf-8")
+        record_go(rig.data_dir, plan.id, digest(path), by="console", now=2.0)
+        rig.avail_gib = [32.0, 5.0, 5.0, 11.0, 32.0]
+        rig.after_phase("dpo", lambda: rig.avail_gib.__setitem__(slice(None), [5.0, 5.0, 11.0, 32.0]))
+        r = await rig.run(plan, path)
+        export = rig.procs[1]
+        assert r.outcome == "done" and export.suspends == 1 and export.resumes == 1
+    go(body())
+
+
+# -- one run at a time, and what is written ------------------------------------------------------------------
+
+def test_a_second_go_while_active_is_refused(rig):                                              # Review Focus 5
+    async def body():
+        task = rig.start(rig.exclusive_plan)
+        assert (await rig.runner.preflight(rig.free_plan, rig.free_path)).code == "run_active"
+        with pytest.raises(RunRefused) as e:
+            rig.runner.start(rig.free_plan, rig.free_path, by="console")
+        assert e.value.refusal.code == "run_active"
+        while not task.done():
+            await rig.clock.advance(WATCH_S)
+        assert task.result().outcome == "done"
+    go(body())
+
+
+def test_receipts_and_logs_hold_no_text_or_names(rig, caplog):
+    async def body():
+        caplog.set_level(logging.DEBUG, logger="leeroy_mind")
+        await rig.run(rig.plan_with("--steps", "3", "--every-ms", "5", "--checkpoint-every", "1", "--child"))
+        await rig.run(rig.plan_with("--fail", "oom"))
+        rig.detector.finding_from(state="RUNNING", count=2)
+        await rig.run(rig.plan_with("--hang"))
+        logs = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("leeroy_mind"))
+        text = logs + rig.receipt_text()
+        assert "gpu_run_go" in logs and "gpu_run_phase" in logs and "gpu_run_restored" in logs
+        assert "gpu_run_foreign" in logs and "gpu_run_end" in logs
+        assert not NAME_OR_TEXT.search(text), NAME_OR_TEXT.search(text)
+        assert not LOG_ONLY.search(logs), LOG_ONLY.search(logs)
+    go(body())

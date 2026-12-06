@@ -14,10 +14,12 @@ counted in PdhSource.bad_rows. A failed sample is NEVER "nothing foreign": the c
 and PAUSE during one, and clear nothing on it.
 
 Blocking: PdhSource.sample (it sleeps 0.5 s once to prime the rate counter) and used_mb (runs nvidia-smi) block, as
-do image_names and parent_map; async callers must run Detector.observe and the source in a thread."""
+do image_names and parent_map; async callers must run Detector.observe in a thread. Detector.preflight takes each of
+its samples in a thread itself."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import ctypes
 import os
 import re
@@ -329,17 +331,22 @@ class Detector:
         for i in range(PREFLIGHT_SAMPLES):
             if i:
                 await sleep(SAMPLE_S)
-            procs = self._checked(self.source.sample())
-            used = self._used()
-            if not i:
-                self.baseline_keys = self.keys_of(procs)
-            found = self._classify(procs, None) or found  # no cross-check while the baseline is measured
-            b = self.baseline_of(procs, used)
+            f, b = await asyncio.to_thread(self._preflight_sample, not i)
+            found = f or found
             if b is not None:
                 bases.append(b)
         if bases:
             self.baseline_mb = int(statistics.median(bases))
         return found
+
+    def _preflight_sample(self, first: bool) -> tuple[Finding | None, int | None]:
+        """One preflight sample (blocking; preflight runs it in a thread): its Finding, and its baseline."""
+        procs = self._checked(self.source.sample())
+        used = self._used()
+        if first:
+            self.baseline_keys = self.keys_of(procs)
+        found = self._classify(procs, None)  # no cross-check while the baseline is measured
+        return found, self.baseline_of(procs, used)
 
     @staticmethod
     def _checked(procs: dict[int, ProcUse]) -> dict[int, ProcUse]:

@@ -1,6 +1,7 @@
 import asyncio
 import ctypes
 import logging
+import threading
 
 import pytest
 
@@ -211,6 +212,25 @@ def test_unreadable_image_is_relaxed_only_if_unreadable_at_baseline_too():
     d.baseline_keys = frozenset({(5, None)})  # was unreadable then, readable now: a different process
     d.observe()
     assert d.observe().pids == (5,)
+
+
+def test_preflight_samples_off_the_event_loop():
+    """PdhSource.sample sleeps and used_mb runs nvidia-smi: the mind's loop must not wait on them."""
+    threads = []
+
+    class Src(FakeSource):
+        def sample(self):
+            threads.append(threading.get_ident())
+            return super().sample()
+
+    async def body():
+        d = Detector(Src([{1: (10, 0.0)}]), own=lambda: frozenset(), names=lambda pids: {}, parents=lambda: {},
+                     used=lambda: threads.append(threading.get_ident()) or 100)
+        await d.preflight(lambda s: asyncio.sleep(0))
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(body())
+    assert len(threads) == 12 and loop_thread not in threads
 
 
 def test_a_baseline_pid_vanishing_for_one_sample_stays_baseline():

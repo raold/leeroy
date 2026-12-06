@@ -4,8 +4,9 @@ A phase is one child process (its own tree, on Windows a kill-on-close job: self
 whose stdout is a stream of JSON event lines, one per line. `parse_event` accepts only the shapes below,
 and every other value is refused: numbers and hex digests, never free text, so nothing a trainer prints
 can reach a log or a message. A line that fails to parse is reported once as `error` / `bad_event` and
-ends the stream; the caller kills the phase. Reasons in EventError and every log line are codes, never
-the line itself.
+ends the stream; the caller kills the phase. A `loaded`, `step` or `eval` line carrying NaN or an
+infinity (a diverged loss) is reported the same way with the code `nan_loss`. Reasons in EventError and
+every log line are codes, never the line itself.
 
     loaded, step, eval   every value but `type` a finite number
     checkpoint           step (int), path (str)
@@ -89,7 +90,10 @@ def _validate(obj: object) -> dict:
     _need(isinstance(kind, str) and kind in EVENTS, "unknown_type")
     rest = {k: v for k, v in obj.items() if k != "type"}
     if kind in ("loaded", "step", "eval"):
-        _need(all(_num(v) for v in rest.values()), "not_numbers")
+        values = rest.values()
+        _need(all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values), "not_numbers")
+        _need(not any(isinstance(v, float) and not math.isfinite(v) for v in values), "nan_loss")
+        _need(all(_num(v) for v in values), "not_numbers")     # an integer too big for a float
     elif kind == "checkpoint":
         _need(set(rest) == {"step", "path"}, "checkpoint_keys")
         _need(type(rest["step"]) is int and isinstance(rest["path"], str), "checkpoint_types")
@@ -151,8 +155,9 @@ class PhaseProc:
 
     async def events(self) -> AsyncIterator[dict]:
         """The parsed events until the trainer's stdout ends. A bad line (or one longer than the
-        stream limit) yields {"type": "error", "code": "bad_event"} once and ends the stream. Cancelling a
-        pending read (asyncio.wait_for) closes the generator: pump it in a task and watch the task."""
+        stream limit) yields {"type": "error", "code": "bad_event"} once and ends the stream; a non-finite
+        number yields code `nan_loss` instead. Cancelling a pending read (asyncio.wait_for) closes the
+        generator: pump it in a task and watch the task."""
         out = self._tree.process.stdout
         while True:
             try:
@@ -166,8 +171,8 @@ class PhaseProc:
                 continue
             try:
                 yield parse_event(line)
-            except EventError:
-                yield dict(_BAD)
+            except EventError as e:
+                yield {"type": "error", "code": "nan_loss"} if str(e) == "nan_loss" else dict(_BAD)
                 return
         with suppress(ProcessLookupError, OSError):
             await self._tree.process.wait()
@@ -475,6 +480,10 @@ class Ollama:
     async def loaded(self) -> list[dict]:
         """name, size and size_vram of each model in memory (/api/ps)."""
         return await HttpOllamaAdmin(self.url).loaded()
+
+    async def unload(self, model: str) -> None:
+        """What `ollama stop <model>` does (keep_alive 0). LLMError when Ollama does not answer."""
+        await HttpOllamaAdmin(self.url).unload(model)
 
 
 def http_client_error():
