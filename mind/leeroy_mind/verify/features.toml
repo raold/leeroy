@@ -1449,3 +1449,18 @@ log = "mind"
 token = "nightly_unit_failed"
 pattern = '^nightly_unit_failed night=\S+ stage=turing_panel unit=(?P<code>[a-z]+)'
 example = '{"ts": "2026-12-06T03:10:02.123-05:00", "level": "WARNING", "event": "nightly_unit_failed", "night": "2026-12-06", "stage": "turing_panel", "unit": "perception", "error": "ValueError", "message": "turing_panel_failed"}'
+
+[[feature]]
+id = "owner_flag"
+name = "His bot-moment flags are recorded from Discord reactions and the game event"
+prs = []
+note = "A 🤖 reaction on a member's message, or the bridge owner_flag event (the in-game command lands natively later), is stored in owner_flag only; no flag reaches a card or a prompt."
+
+[[feature.evidence]]
+id = "flag_logged"
+kind = "working"
+what = "a flag of his was recorded (owner_flag, source game)"
+log = "mind"
+token = "owner_flag: source=game guid="
+pattern = '^owner_flag: source=game guid=[0-9]+'
+example = '{"ts": "2026-12-06T21:10:02.123-05:00", "level": "INFO", "event": "log", "msg": "owner_flag: source=game guid=101"}'
