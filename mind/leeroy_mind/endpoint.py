@@ -78,6 +78,12 @@ connection closes.
                     through the console's clean stop/CLI/restart procedure. New work needs
                     control.ops_actions=true, a known offline owner and the subsystem fences.
                     Replies return promptly; status distinguishes running from terminal work.
+    gpu_run {action} plans | status | abort | show {id} | go {id, digest} | veto {guid, on} |
+                    clear {marker}: GPU runs (leeroy_mind.gputrain.control), like gpu only while
+                    control is on and the mind is not stopping. go records his go against the
+                    plan's digest (a plan changed since is plan_changed), answers the runner's
+                    preflight, then runs the plan as a task; only status carries the names of a
+                    foreign GPU program, for the console to show
 
 Logs carry the op, the action (for say, the channel) and the outcome, never the key, a name, a
 preview's text, a line's or a reply's."""
@@ -117,7 +123,7 @@ REFUSAL_LOG_S = 30.0
 REPLACE_TRIES = 40  # 2 s of 50 ms tries to move control.json over a file being read
 OPS = ("status", "stop", "raid", "tune", "selfie", "say", "bank", "board", "discord", "library",
        "ops", "claim_check", "feedback", "kit", "learn", "gpu", "decision", "string", "raidlead",
-       "looks")
+       "looks", "gpu_run")
 RAID_ACTIONS = ("call", "form", "summon", "start", "stop", "end")
 TUNE_ACTIONS = ("status", "set", "undo", "revert", "group", "retire", "preview", "nudge", "edit",
                 "heat")
@@ -792,6 +798,15 @@ def gpu_args(args):
         raise BadRequest(str(exc)) from None
 
 
+def gpu_run_args(args):
+    """A GPU run action's arguments (gputrain.control.arguments), in its words."""
+    from .gputrain.control import arguments
+    try:
+        return arguments(args)
+    except ValueError as exc:
+        raise BadRequest(str(exc)) from None
+
+
 def string_args(args):
     """A string action's arguments (godmode.intents.parse): create {member, kind, args},
     cancel {id} or list [{member}], in the console's words."""
@@ -894,7 +909,7 @@ def parse_request(line: bytes, key: str) -> tuple[str, dict | None]:
             "v", "key", "op", "args"}:
         raise BadRequest("bad request: exactly v, key, op (and args for a raid, tune, selfie, "
                          "say, board, discord, library, ops, claim_check, feedback, learn, gpu, "
-                         "decision, string, raidlead or looks action)")
+                         "gpu_run, decision, string, raidlead or looks action)")
     given = value["key"]
     if not isinstance(given, str) or not secrets.compare_digest(
             given.encode("utf-8", "surrogatepass"), key.encode("ascii")):
@@ -909,8 +924,8 @@ def parse_request(line: bytes, key: str) -> tuple[str, dict | None]:
                   "say": say_args, "board": board_args, "discord": discord_args,
                   "library": library_args, "claim_check": claim_check_args,
                   "feedback": feedback_args, "learn": learn_args, "gpu": gpu_args,
-                  "decision": decision_args, "string": string_args, "raidlead": raidlead_args,
-                  "looks": looks_args}.get(op)
+                  "gpu_run": gpu_run_args, "decision": decision_args, "string": string_args,
+                  "raidlead": raidlead_args, "looks": looks_args}.get(op)
     if parse_args is None:
         if "args" in value:
             raise BadRequest(f"bad request: {op} takes no args")
@@ -1104,6 +1119,15 @@ class ControlEndpoint:
                 return {'ok': False, 'error': 'mind_unavailable',
                         'message': 'GPU control is unavailable while the mind is stopping or control is disabled.'}, None
             return await self.app.gpu.action(args), None
+        if op == 'gpu_run':
+            runs = getattr(self.app, 'gpu_runs', None)
+            if not self.cfg.enabled or self.app.stopping or runs is None:
+                return {'ok': False, 'error': 'mind_unavailable',
+                        'message': 'GPU runs are unavailable while the mind is stopping or control is disabled.'}, None
+            reply = await runs.action(args, by='console')
+            log_event("control_request", op=op, action=args["action"],
+                      outcome="ok" if reply["ok"] else "refused")
+            return reply, None
         if op == "ops":
             return await self.ops.answer(args), None
         if self.ops.busy and op not in {"stop", "bank", "library", "kit"}:

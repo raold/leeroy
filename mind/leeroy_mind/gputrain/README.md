@@ -130,6 +130,72 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
 - Logs: `gpu_run_go`, `gpu_run_refused`, `gpu_run_phase`, `gpu_run_foreign`, `gpu_run_restored`,
   `gpu_run_end` (ids, codes, counts, timings only).
 
+## In the mind (`control.py`, `host.py`)
+
+`control.attach(app)` runs last in `MindApp.__init__`, after every `arbiter.set_preempt` caller. It
+recovers first, then wires `GpuRuns` into the mind:
+- the arbiter's preempt (chained over the previous one);
+- GpuControl's `resume_hooks`, `free_gpu_hooks` and `active_run`;
+- a shutdown drain.
+
+`MindHost` is the runner's Host over the app. Its rules:
+- The detector is built on `runner.own_pids`.
+- `pause()` is GpuControl's pause with the run's id. It is True whenever the pause took effect, even
+  with its unload unfinished.
+- `resume()` is `resume_now("gpu_run")`, only for the pause the run owns. It never ends a Free GPU he
+  pressed before his go, and calling it again does nothing.
+- `ensure_live()` answers None while his own pause stands (no live model is owed). The runner then
+  leaves `live_gpu` None and writes no marker.
+- `refusal()` answers once in the refused pause's own words (D1).
+- `bot_chat_model` comes from the live `mod_ollama_chat.conf` only when its `OllamaChat.Url` is this
+  machine. Today it names another machine, so it is None.
+- `waits()` reads the night scheduler and `OfflineRaids.due_within`, which is `_due`'s own decision.
+- `health()` counts the `health --json` FAILs that are new since the go.
+
+The `gpu_run` control op takes these actions:
+
+| Action | Effect |
+|---|---|
+| `plans` | lists the plans; each digest logs `gpu_run_planned` once |
+| `show {id}` | gives the preview text |
+| `go {id, digest}` | a stale digest is `plan_changed`; otherwise it records the go, answers the preflight in its words, then starts the task |
+| `status` | the runner's status, both markers, the last refusal, and the foreign names (console only) |
+| `abort` | his Abort |
+| `clear {marker}` | his acknowledgement of a marker |
+| `veto` | reserved for the identity track |
+
+How each stop reaches the runner:
+
+| Event | Path | Stop |
+|---|---|---|
+| His login | resume hook, or the preempt while "human" holds the lease | `login` |
+| His Discord post | resume hook | `discord` |
+| His Resume or Abort | resume hook or op | `owner` |
+| His Free GPU | free-GPU hook (the pause becomes his, nothing new is unloaded) | `owner`, code `free_gpu` |
+| The mind stopping | drain | `shutdown` |
+
+The run's own pause passes the preempt straight through, so it never stops the run.
+
+After a hand-off (`live_gpu` None after a pause), the mind's own path is checked within MindHost's
+bound:
+- the live model on the GPU;
+- or, while his Free GPU stands, Ollama answering.
+
+A failed check writes `restore_failed.json` with code `handover` or `ollama_down`.
+
+At the next start:
+- An `active.json` of a mind run, or of a CLI run whose owner is gone, gets an `interrupted` receipt
+  (code `crashed`). No receipt is written when that attempt already has one.
+- Ollama is then started if it is not running. If it will not start, `restore_failed.json` is
+  written with code `ollama_start`.
+- A live CLI run gets `stop.request` and is waited for, 30 s at most. If it does not stop, it is left
+  alone. The request file stays for the CLI to remove.
+- A stored pause that names a run is cleared once no `active.json` remains.
+
+A clean go preflight clears `detector_blind.json`. Health's `gpu-run` line FAILs on either marker,
+each named by its code, and is a note while a run is active. `ac-release.sh` refuses while
+`active.json` exists.
+
 ## Outcomes
 
 `done`, `login_abort` (he logged in or posted), `foreign_abort` (another program took the GPU),

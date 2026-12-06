@@ -818,6 +818,169 @@ def test_login_resumes_even_when_the_stored_pause_cannot_be_cleared(tmp_path, mo
     assert 'gpu_resume_store_failed' in _events(caplog)
 
 
+def test_pause_for_a_run_stores_its_id(tmp_path):
+    async def go():
+        app = app_at(tmp_path)
+        try:
+            reply = await app.gpu.action({'action': 'pause'}, run='rehearsal-1')
+            assert reply['ok'] and app.gpu.run == 'rehearsal-1'
+            stored = app.store.get_meta(KEY)
+            assert json.loads(stored) == {'at': app.gpu.since, 'run': 'rehearsal-1'}
+            assert since_value(stored) == app.gpu.since  # unchanged for every older reader
+            assert GpuControl(app).run == 'rehearsal-1'
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_resume_reason_gpu_run_and_hooks_see_every_reason(tmp_path):
+    async def go():
+        app = app_at(tmp_path)
+        seen = []
+        app.gpu.resume_hooks.append(seen.append)
+        try:
+            await app.gpu.action({'action': 'pause'}, run='rehearsal-1')
+            assert app.gpu.resume_now('gpu_run') and not app.gpu.paused and app.gpu.run is None
+            assert app.store.get_meta(KEY) is None
+            await app.gpu.action({'action': 'pause'})
+            assert app.gpu.resume_now('discord')
+            assert not app.gpu.resume_now('gpu_run')  # nothing paused: no hook
+            assert seen == ['gpu_run', 'discord']
+            with pytest.raises(ValueError):
+                app.gpu.resume_now('timer')
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_a_raising_resume_hook_never_keeps_the_guild_paused(tmp_path, caplog):
+    import logging
+    async def go():
+        app = app_at(tmp_path)
+        def broken(reason):
+            raise RuntimeError('invented hook failure')
+        app.gpu.resume_hooks.append(broken)
+        try:
+            await app.gpu.action({'action': 'pause'})
+            assert app.gpu.resume_now('login') and not app.gpu.paused
+        finally:
+            await app.stop()
+    with caplog.at_level(logging.INFO, logger='leeroy_mind'):
+        run(go())
+    assert 'gpu_resume_hook_failed' in _events(caplog)
+
+
+@pytest.mark.parametrize('state', ['no_hello', 'bridge_down'])
+def test_worldserver_not_listening_counts_as_offline(tmp_path, state):
+    async def go():
+        app = app_at(tmp_path)
+        try:
+            if state == 'no_hello':
+                app.hello = None
+            else:
+                app.bridge._connected = False
+            app.gpu.world_listening = lambda: False
+            assert app.gpu.refusal() == (None, None)
+            assert (await app.gpu.action({'action': 'pause'}))['ok'] and app.gpu.paused
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_worldserver_listening_with_the_bridge_down_stays_unknown(tmp_path):
+    async def go():
+        app = app_at(tmp_path)
+        try:
+            app.bridge._connected = False
+            app.gpu.world_listening = lambda: True
+            assert app.gpu.refusal()[0] == 'gpu_presence_unknown'
+            def unreadable():
+                raise OSError('invented')
+            app.gpu.world_listening = unreadable  # a check that fails is never "offline"
+            assert app.gpu.refusal()[0] == 'gpu_presence_unknown'
+            app.gpu.world_listening = lambda: False
+            app.arbiter.hold('offline_raid')  # the leases still count once presence is offline
+            assert app.gpu.refusal()[0] == 'gpu_held'
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_the_world_port_comes_from_worldserver_conf_only(tmp_path):
+    import socket
+    from leeroy_mind.gpucontrol import WORLD_PORT, listening, world_port
+    conf = tmp_path / 'worldserver.conf'
+    assert world_port(conf) == WORLD_PORT == 8085  # no file
+    conf.write_text('# WorldServerPort = 1\nRealmServerPort = 3724\n  WorldServerPort = 9085\r\n',
+                    encoding='utf-8')
+    assert world_port(conf) == 9085
+    conf.write_text('WorldServerPort = "not a port"\n', encoding='utf-8')
+    assert world_port(conf) == 8085
+    server = socket.create_server(('127.0.0.1', 0))
+    try:
+        port = server.getsockname()[1]
+        assert listening(port)
+    finally:
+        server.close()
+    assert not listening(port)
+
+
+def test_his_free_gpu_during_a_runs_pause_takes_it_over_and_unloads_nothing(tmp_path):
+    async def go():
+        app = app_at(tmp_path)
+        told = []
+        app.gpu.free_gpu_hooks.append(lambda: told.append('free_gpu'))
+        app.gpu.active_run = lambda: 'rehearsal-1'
+        try:
+            await app.gpu.action({'action': 'pause'}, run='rehearsal-1')
+            since = app.gpu.since
+            app.arbiter.admin.models = [{'name': 'the-runs-own-model', 'size_vram': 2**30}]
+            app.arbiter.admin.calls.clear()
+            reply = await app.gpu.action({'action': 'pause'})
+            assert reply['ok'] and reply['unloaded'] == [] and reply['paused']
+            assert not app.arbiter.admin.calls and app.arbiter.admin.models
+            assert told == ['free_gpu'] and app.gpu.run is None and app.gpu.since == since
+            assert json.loads(app.store.get_meta(KEY)) == {'at': since}  # his own pause now
+            assert app.gpu.snapshot()['run'] == 'rehearsal-1'
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_his_free_gpu_before_the_runs_pause_pauses_as_ever_and_tells_the_run(tmp_path):
+    async def go():
+        app = app_at(tmp_path)
+        told = []
+        app.gpu.free_gpu_hooks.append(lambda: told.append('free_gpu'))
+        app.gpu.active_run = lambda: 'photo-1'  # still in its leading CPU phase
+        try:
+            reply = await app.gpu.action({'action': 'pause'})
+            assert reply['ok'] and reply['unloaded'] == ['invented-live', 'unmanaged-embed']
+            assert told == ['free_gpu'] and app.gpu.run is None
+            # the run's own pause then joins his, and never takes it over
+            assert (await app.gpu.action({'action': 'pause'}, run='photo-1'))['ok']
+            assert app.gpu.run is None and 'run' not in json.loads(app.store.get_meta(KEY))
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_the_runs_own_pause_tells_no_hook(tmp_path):
+    async def go():
+        app = app_at(tmp_path)
+        told = []
+        app.gpu.free_gpu_hooks.append(lambda: told.append('free_gpu'))
+        app.gpu.active_run = lambda: 'rehearsal-1'
+        try:
+            assert (await app.gpu.action({'action': 'pause'}, run='rehearsal-1'))['ok']
+            assert told == [] and app.gpu.run == 'rehearsal-1'
+            with pytest.raises(ValueError):
+                await app.gpu.action({'action': 'resume'}, run='rehearsal-1')
+        finally:
+            await app.stop()
+    run(go())
+
+
 def test_pause_reads_residency_with_the_admin_timeout(tmp_path):
     from leeroy_mind import gpucontrol
     async def go():

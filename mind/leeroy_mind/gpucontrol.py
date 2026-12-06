@@ -1,8 +1,17 @@
-"""Owner-controlled GPU pause; no timer or background work may end it."""
+"""Owner-controlled GPU pause; no timer or background work may end it.
+
+A GPU run (gputrain) pauses through the same action with its id (`action(..., run=id)`): the
+stored pause then carries `{"run": id}`, and the run's restore ends it with the reason
+`gpu_run`. His own Free GPU press while a run holds the pause takes the pause over (it becomes
+his, with no new cleanup or unload) and tells the run, which ends `stopped_by_owner`."""
 import asyncio
 import json
 import logging
 import math
+import re
+import socket
+import time
+from pathlib import Path
 
 from .llm.pause import PauseGate
 from .logs import log
@@ -11,7 +20,15 @@ KEY = 'gpu:paused'
 IN_GAME = 'Log out of WoW first: your game keeps the model loaded'
 UNKNOWN = "Can't tell whether you're in WoW yet; try again in a moment."
 STOPPING = 'GPU use is paused and will finish once the night has stopped.'
+TAKEN_OVER = 'GPU use is paused. The GPU run stops and leaves the GPU free.'
 PAUSE_WAIT_S = 60  # the op's wait for the night's cleanup; the pause then finishes by itself
+REASONS = ('console', 'login', 'discord', 'gpu_run')
+WORLDSERVER_CONF = Path(r'F:\azerothcore\build\bin\RelWithDebInfo\configs\worldserver.conf')
+WORLD_PORT = 8085  # worldserver.conf's own default for WorldServerPort
+WORLD_DIAL_S = 0.5
+WORLD_TTL_S = 10.0  # a worldserver check is reused this long: a closed port costs the 0.5 s dial
+_WORLD_LINE = re.compile(r'^[ \t]*WorldServerPort[ \t]*=[ \t]*"?(\d{1,5})"?[ \t]*\r?$', re.MULTILINE)
+_RUN_ID = re.compile(r'[a-z][a-z0-9-]{1,40}')
 
 
 def since_value(raw):
@@ -24,11 +41,51 @@ def since_value(raw):
         return 0.0  # a malformed stored pause must not silently enable the GPU
 
 
+def run_value(raw):
+    """The GPU run a stored pause belongs to, or None (his own Free GPU, or no pause)."""
+    try:
+        run = json.loads(raw).get('run')
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return run if isinstance(run, str) and _RUN_ID.fullmatch(run) else None
+
+
+def world_port(conf: Path) -> int:
+    """worldserver.conf's WorldServerPort (that key only, the last one set); WORLD_PORT when it is
+    absent or the file cannot be read."""
+    try:
+        text = Path(conf).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return WORLD_PORT
+    ports = [int(p) for p in _WORLD_LINE.findall(text) if 0 < int(p) < 65536]
+    return ports[-1] if ports else WORLD_PORT
+
+
+def listening(port: int, *, timeout: float = WORLD_DIAL_S) -> bool:
+    """Whether something accepts a TCP connection on 127.0.0.1:port within `timeout`."""
+    try:
+        socket.create_connection(('127.0.0.1', port), timeout=timeout).close()
+    except OSError:
+        return False
+    return True
+
+
+def world_server_listening(conf: Path | None = None) -> bool:
+    """The worldserver's own port answers on this machine (it cannot be down while he plays)."""
+    return listening(world_port(conf or WORLDSERVER_CONF))
+
+
 def arguments(args):
     if not isinstance(args, dict) or set(args) != {'action'} or args['action'] not in (
             'status', 'pause', 'resume'):
         raise ValueError('gpu needs action: status, pause or resume')
     return dict(args)
+
+
+def _worldserver_conf(app):
+    guild = getattr(app, 'guild', None)
+    conf = getattr(getattr(guild, 'cfg', None), 'worldserver_conf', None)
+    return conf if isinstance(conf, Path) else WORLDSERVER_CONF
 
 
 async def loaded(admin, *, timeout=.5):
@@ -42,9 +99,21 @@ async def loaded(admin, *, timeout=.5):
 
 
 class GpuControl:
+    """`resume_hooks` are called with the reason each time resume_now ends a pause, and
+    `free_gpu_hooks` when his own pause arrives while `active_run()` names a GPU run (no await,
+    either). `world_listening()` says whether the worldserver's port answers: while his presence
+    is unknown and it does not, he cannot be in WoW, so presence counts as offline."""
+
     def __init__(self, app):
         self.app = app
-        self.since = since_value(app.store.get_meta(KEY))
+        stored = app.store.get_meta(KEY)
+        self.since = since_value(stored)
+        self.run = run_value(stored) if self.since is not None else None  # the run whose pause this is
+        self.resume_hooks = []
+        self.free_gpu_hooks = []
+        self.active_run = lambda: None  # gputrain.control sets it: the id of the run under way
+        self.world_listening = lambda: world_server_listening(_worldserver_conf(app))
+        self._world_seen = (None, -math.inf, True)  # (the check, when, its answer)
         self.gate = PauseGate(self.since is not None)
         self._lock = asyncio.Lock()
         self._restore_tasks = set()
@@ -85,7 +154,7 @@ class GpuControl:
             known = False
         if known and any(online):
             return 'gpu_in_game', IN_GAME
-        if not known or online[1] is None:
+        if (not known or online[1] is None) and self._world_up():
             return 'gpu_presence_unknown', UNKNOWN
         if 'offline_raid' in holders:
             return 'gpu_held', 'An offline raid holds the GPU. Stop it in the Raid tab first.'
@@ -98,10 +167,32 @@ class GpuControl:
                 'A live GPU job holds the GPU (' + ', '.join(sorted(other)) + '). Stop it first.')
         return None, None
 
+    def _world_up(self):
+        """Whether the worldserver's port answers (the 11-30 dead end: with the worldserver down
+        he cannot be in WoW). A check that fails counts as answering, so presence stays unknown.
+        An answer is reused for WORLD_TTL_S: a closed port costs a whole dial on Windows."""
+        check, at, up = self._world_seen
+        now = time.monotonic()
+        if check is self.world_listening and now - at < WORLD_TTL_S:
+            return up
+        try:
+            up = bool(self.world_listening())
+        except Exception:
+            up = True
+        self._world_seen = (self.world_listening, now, up)
+        return up
+
+    def _active_run(self):
+        try:
+            return self.active_run()
+        except Exception:
+            return None
+
     def snapshot(self):
         return {'paused': self.paused, 'since': self.since, 'loaded': list(self._loaded),
                 'holders': sorted(self.app.arbiter.holders), 'refusal': self.refusal()[1],
-                'enabled': True, 'mind_down': False, 'unload_failed': self.unload_failed}
+                'enabled': True, 'mind_down': False, 'unload_failed': self.unload_failed,
+                'run': self._active_run() or self.run}
 
     async def status(self):
         try:
@@ -131,8 +222,12 @@ class GpuControl:
             if self.paused:
                 self.unload_failed = True
 
-    async def action(self, args):
+    async def action(self, args, *, run=None):
+        """`run`: a GPU run's own pause (gputrain), stored with its id; only for `pause`."""
         action = arguments(args)['action']
+        if run is not None and (action != 'pause' or not isinstance(run, str)
+                                or not _RUN_ID.fullmatch(run)):
+            raise ValueError('only a pause names a GPU run')
         if action == 'status':
             return await self.status()
         if action == 'resume':
@@ -140,17 +235,23 @@ class GpuControl:
             await self.restore()
             return {'ok': True, **self.snapshot(), 'message': 'GPU use resumed.'}
         async with self._lock:
+            if run is None and self.paused and self.run is not None:
+                return self._take_over()
             code, reason = self.refusal()
             if code:
                 log('gpu_pause_refused', reason=code)
                 return {'ok': False, **self.snapshot(), 'error': code, 'message': reason}
+            if run is None and self._active_run() is not None:
+                self._tell(self.free_gpu_hooks, 'gpu_free_hook_failed')  # the run ends stopped_by_owner
             finishing = self._finishing
             # A pause already finishing is joined; one a resume interrupted is started afresh.
             if not self.paused or finishing is None or finishing.done():
                 if not self.paused:
                     self.since = self.app.clock.now()
+                    self.run = run
+                    stored = {'at': self.since} if run is None else {'at': self.since, 'run': run}
                     with self.app.store.transaction():
-                        self.app.store.set_meta(KEY, json.dumps({'at': self.since}))
+                        self.app.store.set_meta(KEY, json.dumps(stored))
                 # Preempt first, as his login does: the night and the booth are told to stop
                 # before the gate closes, so they end interrupted at their next await rather
                 # than failing on GpuPaused at their next model step.
@@ -243,14 +344,55 @@ class GpuControl:
         return {'ok': False, **self.snapshot(), 'error': 'gpu_resumed',
                 'message': 'GPU use resumed after your login or Discord post.'}
 
+    def _take_over(self):
+        """His Free GPU while a GPU run holds the pause: the pause becomes his (stored without the
+        run, so it outlives the run and a restart), nothing more is stopped or unloaded (the run's
+        own model is the run's to take away), and the run is told."""
+        ended, self.run = self.run, None
+        try:
+            with self.app.store.transaction():
+                self.app.store.set_meta(KEY, json.dumps({'at': self.since}))
+        except Exception as e:
+            log('gpu_pause_store_failed', level=logging.WARNING, reason=type(e).__name__)
+        log('gpu_pause_taken_over', run=ended)
+        self._tell(self.free_gpu_hooks, 'gpu_free_hook_failed')
+        return {'ok': True, **self.snapshot(), 'unloaded': [], 'freed_bytes': 0, 'message': TAKEN_OVER}
+
+    @staticmethod
+    def _tell(hooks, failed, *args):
+        for hook in tuple(hooks):
+            try:
+                hook(*args)
+            except Exception as e:
+                log(failed, level=logging.WARNING, error=type(e).__name__)
+
     def resume_now(self, reason):
-        if reason not in ('console', 'login', 'discord'):
+        if reason not in REASONS:
             raise ValueError('invalid GPU resume reason')
         if not self.paused:
             return False
+        self._end_pause(reason)
+        self._tell(self.resume_hooks, 'gpu_resume_hook_failed', reason)
+        if reason != 'console':
+            task = asyncio.create_task(self.restore(), name='gpu-resume')
+            self._restore_tasks.add(task)
+            task.add_done_callback(self._restored)
+        return True
+
+    def forget_run_pause(self):
+        """At start: a stored pause a GPU run left behind (it names the run: the mind stopped
+        mid-run) ends; his own Free GPU, which names no run, stays. No hook, no restore task
+        (nothing runs yet). True when it ended one."""
+        if not self.paused or self.run is None:
+            return False
+        self._end_pause('gpu_run')
+        return True
+
+    def _end_pause(self, reason):
         # Open the gate before the store: a failed delete must never keep members silent while
         # he plays. The stored pause then outlives this one (a restart would pause again).
         self.since = None
+        self.run = None
         self.unload_failed = False
         self.app.arbiter.paused = False
         self.gate.set(False)
@@ -260,11 +402,6 @@ class GpuControl:
                 self.app.store.conn.execute('DELETE FROM meta WHERE key=?', (KEY,))
         except Exception as e:
             log('gpu_resume_store_failed', level=logging.WARNING, reason=type(e).__name__)
-        if reason != 'console':
-            task = asyncio.create_task(self.restore(), name='gpu-resume')
-            self._restore_tasks.add(task)
-            task.add_done_callback(self._restored)
-        return True
 
     def _restored(self, task):
         self._restore_tasks.discard(task)

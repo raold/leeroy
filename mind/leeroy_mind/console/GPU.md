@@ -41,8 +41,9 @@ No training job takes a GPU lease today (lab trials and benchmarks are native
 body jobs), so the Training refusal is only a defence. It also refuses while your
 WoW presence is unknown: before the first hello after a mind start, while the
 bridge is down, or when the session cannot be read ("Can't tell whether you're in
-WoW yet; try again in a moment."). With the worldserver down, stop the mind
-instead; the console then unloads directly.
+WoW yet; try again in a moment."), but only while the worldserver's own port
+(`WorldServerPort` in worldserver.conf, 8085 when it names none) answers on this
+machine. With the worldserver down you cannot be in WoW, so the pause goes ahead.
 An unload failure leaves model use paused and offers **Retry Free GPU**; it does
 not claim that the GPU is free. The normal status feed refreshes residency in the
 background with a short timeout, so a slow Ollama cannot block the status strip.
@@ -57,6 +58,26 @@ redirects. `--no-control` prevents both pause and resume.
 Ops Switches and Tonight show the pause time. Health reports a note while paused
 and, after 24 hours, when the last night finished; a deliberate pause is never a
 failure.
+
+## GPU runs
+
+A GPU run (`leeroy_mind.gputrain`) starts only from your Go on a prepared plan
+(the `gpu_run` control op), and uses this same pause: the stored pause then names
+the run (`gpu:paused` = `{"at", "run"}`), and the run's restore ends it with the
+reason `gpu_run`. Your login or Discord post stops the run and the guild comes back
+as usual; **Resume** stops it too, as an Abort with the full restore. **Free GPU**
+pressed while a run holds the pause unloads nothing new: the pause becomes yours,
+the run ends `stopped_by_owner` and takes its own model away, and the GPU stays
+free until you resume. A run never ends a Free GPU you pressed before its Go. If
+the mind stops mid-run, the run ends `interrupted` and its pause stays stored; the
+next start clears a stored pause that names a run (yours names none and stays)
+and starts Ollama if the run left it stopped. While a run is active
+(`mind-data/gputrain/active.json`) `ac-release.sh` refuses. Health FAILs on
+`gputrain/restore_failed.json` (the live model was not confirmed back, also after
+your login or post handed the GPU to the mind) and on
+`gputrain/detector_blind.json` (a run held the GPU while the foreign-GPU detector
+could not see); the next clean run preflight, or `gpu_run` `clear`, removes the
+detector one.
 
 ## Operator notes
 

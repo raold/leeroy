@@ -257,7 +257,8 @@ def test_a_healthy_install_is_all_ok_with_its_notes(rig):
         "unvoiced": OK,
         "offline-raid": OK, "guild-raids": OK, "night-failures": NOTE,
         "evidence-cycles": OK, "selfie-queue": OK, "realm-screen": OK, "weekly-eval": OK,
-        "secret-gate": OK, "offline-days": OK, "training-lab": OK, "gpu-pause": OK, "regear": OK,
+        "secret-gate": OK, "offline-days": OK, "training-lab": OK, "gpu-pause": OK, "gpu-run": OK,
+        "regear": OK,
         "owner-replies": OK, "conversation-lab": OK, "drama-threads": OK}
     assert checks["server-log"].text == "Server.log: cast 111 members, pinned 111 (floor 100)"
     assert checks["mind"].text.startswith(f"mind: pid {MIND_PID} running (control.json names it)")
@@ -276,11 +277,11 @@ def test_the_command_prints_one_line_each_or_json_and_exits_by_the_fails(rig, ca
     argv = ["--root", str(rig.root), "--data-dir", str(rig.data)]
     assert health.main(argv, probes=rig.probes()) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 32 and lines[0].startswith("ok   authserver.exe running")
+    assert len(lines) == 33 and lines[0].startswith("ok   authserver.exe running")
     assert all(line[:5] in ("ok   ", "note ") for line in lines)
     assert health.main(argv + ["--json"], probes=rig.probes()) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and len(out["checks"]) == 32
+    assert out["ok"] is True and len(out["checks"]) == 33
     assert out["checks"][0] == {"name": "authserver", "status": "ok",
                                 "text": out["checks"][0]["text"]}
     rig.servers = [s for s in rig.servers if s.image != "authserver.exe"]
@@ -790,6 +791,45 @@ def test_cast_without_a_persona_is_a_note(rig):
     checks = rig.run()
     assert checks["unvoiced"].status == NOTE
     assert checks["unvoiced"].text.startswith("cast without a persona 1: Fenna (106)")
+
+
+def test_gpu_run_is_a_note_while_a_run_is_active_and_fails_on_each_marker_by_its_code(rig):
+    from leeroy_mind.gputrain.ledger import ACTIVE, DETECTOR_BLIND, RESTORE_FAILED
+    check = rig.run()["gpu-run"]
+    assert (check.status, check.text) == (OK, "GPU runs: none active")
+    (rig.data / "gputrain").mkdir()
+    (rig.data / ACTIVE).write_text(json.dumps({"id": "picker-1", "state": "RUNNING"}), encoding="utf-8")
+    check = rig.run()["gpu-run"]
+    assert (check.status, check.text) == (NOTE, "GPU run picker-1 active (RUNNING)")
+    (rig.data / ACTIVE).unlink()
+    (rig.data / RESTORE_FAILED).write_text(json.dumps({"id": "picker-1", "attempt": 2, "code": "ollama_start"}),
+                                           encoding="utf-8")
+    check = rig.run()["gpu-run"]
+    assert (check.status, check.text) == (FAIL, "live model not restored after GPU run picker-1 "
+                                                "(restore_failed: ollama_start)")
+    (rig.data / DETECTOR_BLIND).write_text(json.dumps({"id": "photo-1", "code": "detector_blind"}),
+                                           encoding="utf-8")
+    check = rig.run()["gpu-run"]
+    assert check.status == FAIL and "(restore_failed: ollama_start)" in check.text
+    assert "GPU run photo-1 held the GPU with the detector blind (detector_blind)" in check.text
+    (rig.data / RESTORE_FAILED).unlink()
+    check = rig.run()["gpu-run"]
+    assert check.status == FAIL and "restore_failed" not in check.text and "(detector_blind)" in check.text
+    (rig.data / DETECTOR_BLIND).write_text("not json, maybe <private>", encoding="utf-8")
+    check = rig.run()["gpu-run"]
+    assert check.status == FAIL and "private" not in check.text and "GPU run ? held" in check.text
+
+
+def test_gpu_run_check_reads_only(rig):
+    from leeroy_mind.gputrain.ledger import ACTIVE, RESTORE_FAILED
+    (rig.data / "gputrain").mkdir()
+    (rig.data / ACTIVE).write_text(json.dumps({"id": "Not An Id", "state": "<b>"}), encoding="utf-8")
+    (rig.data / RESTORE_FAILED).write_text(json.dumps({"id": "picker-1", "code": "Bad Code!"}), encoding="utf-8")
+    before = {p.name: p.stat().st_mtime_ns for p in (rig.data / "gputrain").iterdir()}
+    check = health._gpu_run(rig.data)
+    assert check.text == ("live model not restored after GPU run picker-1 (restore_failed: unknown); "
+                          "GPU run ? active (?)")
+    assert {p.name: p.stat().st_mtime_ns for p in (rig.data / "gputrain").iterdir()} == before
 
 
 def test_a_mind_db_without_the_newer_tables_is_unavailable_not_failed(rig):

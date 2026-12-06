@@ -30,6 +30,9 @@ What it looks at:
 - the Realm on in mind.toml with a screen that cannot be ready (realm/blocklist.txt unavailable, or
   no cached guild name: a FAIL), the newest weekly evaluation incomplete, no secret probe ever
   recorded while secrets exist, and offline raids blocked on each of the last 3 days (notes);
+- GPU runs (gputrain): a FAIL while a run's live model is marked not restored
+  (restore_failed.json) or a run held the GPU with its detector blind (detector_blind.json),
+  each named by its code; a note while a run is under way (active.json);
 - his messages of the last 24 h that no member answered within 5 minutes (talk/owed.py's
   count: a note from one, a FAIL from OWNER_UNANSWERED_FAIL), by medium, counts only; with
   [life] availability above 0 (meta life:availability) within her day's bounds instead.
@@ -1305,6 +1308,7 @@ def _activity(root: Path, data: Path, now: float, open_log=None) -> list[Check]:
                 _guarded("offline-days", _offline_days, conn, now),
                 _guarded("training-lab", _training_lab, conn, now),
                 _guarded("gpu-pause", _gpu_pause, conn, now),
+                _guarded("gpu-run", _gpu_run, data),
                 _guarded("owner-replies", _owner_replies, conn, now),
                 _guarded("regear", _regear, conn, now),
                 _guarded("conversation-lab", _conversation_lab, conn, data, now),
@@ -1454,6 +1458,38 @@ def _gpu_pause(conn, now):
         text += (f'; the night has not run since {_when(last)}' if last is not None
                  else '; no night has finished yet')
     return Check('gpu-pause', NOTE, text)
+
+
+def _gpu_run(data: Path) -> Check:
+    """GPU runs (gputrain): a FAIL while gputrain/restore_failed.json says a run's live model was
+    not restored (code restore_failed, with the code the marker names) and while
+    gputrain/detector_blind.json says a run held the GPU with its foreign detector blind (code
+    detector_blind: the next clean preflight or the console's clear ends it); a note while
+    gputrain/active.json says a run is under way. Reads only: ids and codes, never more."""
+    from .gputrain.ledger import ACTIVE, DETECTOR_BLIND, RESTORE_FAILED, read_active, read_marker
+    from .gputrain.plan import ID_RE
+    from .gputrain.runner import State
+    fails = []
+    restore = read_marker(data, RESTORE_FAILED)
+    if restore is not None:
+        fails.append(f"live model not restored after GPU run {restore['id'] or '?'} "
+                     f"(restore_failed: {restore['code'] or 'unknown'})")
+    blind = read_marker(data, DETECTOR_BLIND)
+    if blind is not None:
+        fails.append(f"GPU run {blind['id'] or '?'} held the GPU with the detector blind (detector_blind); "
+                     "a clean preflight or the console's clear ends it")
+    active = read_active(data) if (data / ACTIVE).exists() else None
+    note = None
+    if active is not None:
+        run_id, state = active.get("id"), active.get("state")
+        run_id = run_id if isinstance(run_id, str) and re.fullmatch(ID_RE, run_id) else "?"
+        state = state if state in {s.value for s in State} else "?"
+        note = f"GPU run {run_id} active ({state})"
+    if fails:
+        return Check("gpu-run", FAIL, "; ".join(fails + ([note] if note else [])))
+    if note:
+        return Check("gpu-run", NOTE, note)
+    return Check("gpu-run", OK, "GPU runs: none active")
 
 
 def _guarded(name: str, check, *args):

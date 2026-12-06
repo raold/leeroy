@@ -132,6 +132,22 @@ def clear_active(data_dir: Path) -> None:
     (Path(data_dir) / ACTIVE).unlink(missing_ok=True)
 
 
+def read_marker(data_dir: Path, rel: str) -> dict | None:
+    """A marker's id, attempt and code, each only when well-formed; None when there is no marker."""
+    path = Path(data_dir) / rel
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    run_id, attempt, code = raw.get("id"), raw.get("attempt"), raw.get("code")
+    return {"id": run_id if isinstance(run_id, str) and re.fullmatch(ID_RE, run_id) else None,
+            "attempt": attempt if type(attempt) is int else None,
+            "code": code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,40}", code) else None}
+
+
 def _check(r: Receipt) -> None:
     if not re.fullmatch(ID_RE, r.id):
         raise ValueError("bad run id")

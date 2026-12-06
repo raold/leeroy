@@ -35,7 +35,7 @@ def test_real_mindapp_always_attaches_realm_last_and_switched_off(tmp_path, cloc
     try:
         assert app.realm is not None and not app.realm.enabled
         assert app._background[-1] == app.realm.run
-        assert app._shutdown_drains[-1] == app.realm.close
+        assert app._shutdown_drains[-2:] == [app.realm.close, app.gpu_runs.close]  # GPU runs attach after
         assert app.skip_event_rows >= protocol.NOISY - {"channel_chat"}
         assert "channel_chat" not in app.skip_event_rows
         assert app._handlers["bg_end"] == [app.realm.on_event]

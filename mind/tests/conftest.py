@@ -298,6 +298,16 @@ def _coherence_switches():
     day.COHERENT = interrupt.COHERENT = pronouns.COHERENT = False
 
 
+@pytest.fixture(autouse=True)
+def _worldserver_listening(monkeypatch):
+    """GpuControl's worldserver check (gpucontrol.world_server_listening) reads the live
+    worldserver.conf and dials its port: every test sees the worldserver listening, so a bridge
+    that is down still leaves his presence unknown, as before the check; a test of the rule sets
+    app.gpu.world_listening itself."""
+    from leeroy_mind import gpucontrol
+    monkeypatch.setattr(gpucontrol, "world_server_listening", lambda conf=None: True)
+
+
 @pytest.fixture
 def coherent():
     """[talk] coherence's module switches on for one test (the pure readers: job shapes, her

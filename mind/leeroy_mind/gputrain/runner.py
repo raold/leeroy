@@ -180,9 +180,10 @@ class Host(Protocol):
 
     async def resume(self) -> None: ...
 
-    async def ensure_live(self) -> bool:
+    async def ensure_live(self) -> bool | None:
         """The live model in /api/ps with size_vram == size and the embedding model listed, within
-        RESTORE_WAIT_S."""
+        RESTORE_WAIT_S. None: no live model is owed (his own Free GPU, pressed before the go, stands),
+        so the receipt's live_gpu stays None and nothing is marked."""
 
     def waits(self, quiet_min: float) -> list[str]: ...
 
@@ -1331,12 +1332,15 @@ class Runner:
             self._fail(r, str(out))
         r.resumed = True
         r.quiet_end = r.quiet_end or self.clock.monotonic()
-        ok = False
+        ok, owed = False, True
         for _ in range(2):                         # ensure_live, then one retry
             got = await self._race(r, self._host_call(r, "ensure_live", self.host.ensure_live), down_only=True)
             if got is _STOPPED:
                 await self._restore_check(r)
                 return
+            if got[0] and got[1] is None:          # his own Free GPU stands: no live model is owed
+                owed = False
+                break
             if got[0] and got[1]:
                 ok = True
                 break
@@ -1350,10 +1354,10 @@ class Runner:
             r.live_gpu = True
             with suppress(OSError):
                 (Path(self.host.data_dir) / RESTORE_FAILED).unlink(missing_ok=True)
-        else:
+        elif owed:
             self._fail(r, "restore_failed")
             self._mark(r)
-        log("gpu_run_restored", id=r.plan.id, ms=r.restore_ms, live_gpu=int(ok))
+        log("gpu_run_restored", id=r.plan.id, ms=r.restore_ms, live_gpu=int(ok), owed=int(owed))
         r.back.set()
         got = await self._race(r, self._host_call(r, "health", self.host.health), down_only=True)
         if got is not _STOPPED:
