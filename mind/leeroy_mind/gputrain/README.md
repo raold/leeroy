@@ -144,8 +144,10 @@ recovers first, then wires `GpuRuns` into the mind:
 
 `MindHost` is the runner's Host over the app. Its rules:
 - The detector is built on `runner.own_pids`.
-- `pause()` is GpuControl's pause with the run's id. It is True whenever the pause took effect, even
-  with its unload unfinished.
+- `pause()` first refuses, with nothing paused, what GpuControl lets through: his Discord post being
+  answered (`owner_active`) and the voice service on the GPU (`voice_gpu`). Then it is GpuControl's
+  pause with the run's id, True whenever the pause took effect, even with its unload unfinished. A
+  pause his login or post ended counts as taken, so the hand-off is still checked.
 - `resume()` is `resume_now("gpu_run")`, only for the pause the run owns. It never ends a Free GPU he
   pressed before his go, and calling it again does nothing.
 - `ensure_live()` answers None while his own pause stands (no live model is owed). The runner then
@@ -162,7 +164,7 @@ The `gpu_run` control op takes these actions:
 |---|---|
 | `plans` | lists the plans; each digest logs `gpu_run_planned` once |
 | `show {id}` | gives the preview text |
-| `go {id, digest}` | a stale digest is `plan_changed`; otherwise it records the go, answers the preflight in its words, then starts the task |
+| `go {id, digest}` | a stale digest is `plan_changed`; otherwise it records the go and starts the run's task at once (under way through its one preflight, so his stops reach it); answered `started` once the preflight passes, or with the refusal's code and words |
 | `status` | the runner's status, both markers, the last refusal, and the foreign names (console only) |
 | `abort` | his Abort |
 | `clear {marker}` | his acknowledgement of a marker |
@@ -194,7 +196,10 @@ At the next start:
   written with code `ollama_start`.
 - A live CLI run gets `stop.request` and is waited for, 30 s at most. If it does not stop, it is left
   alone. The request file stays for the CLI to remove.
-- A stored pause that names a run is cleared once no `active.json` remains.
+- A stored pause that names a run is cleared once no `active.json` remains, and the live model is
+  then confirmed (`ensure_live`), else `restore_failed.json` code `recovery`.
+- If recovery itself breaks, a stored pause that names a run still ends (his own stays), and
+  `restore_failed.json` gets code `recover_failed`.
 
 A clean go preflight clears `detector_blind.json`. Health's `gpu-run` line FAILs on either marker,
 each named by its code, and is a note while a run is active. `ac-release.sh` refuses while

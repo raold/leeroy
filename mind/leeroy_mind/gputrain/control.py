@@ -6,8 +6,11 @@ night's, the booth's, his Render selfies run's), so GpuRuns.preempt wraps them a
 
 A run starts only from his go: `{"action": "go", "id", "digest"}` names the plan and the digest
 the console showed him; a plan that changed since is `plan_changed` and nothing is recorded. The
-go is recorded (ledger.record_go), the runner's preflight answers at once (its code and fixed
-words), and only then does the runner take the plan as a task. Nothing here schedules a run.
+go is recorded (ledger.record_go) and the runner takes the plan as a task at once, so the run is
+under way (active_id names it) through its one preflight: his Abort, Free GPU, login or post then
+stops it, and the preflight turns that stop into its refusal with nothing changed. The go is
+answered when the task leaves its preflight (`started`) or refuses (its code and fixed words); a
+refusal later, at the pause, shows in `status`. Nothing here schedules a run.
 
 His stops reach the runner through the mind's own paths:
 - his WoW login: GpuControl's resume hook (`login`) when the run holds the pause, and this
@@ -30,7 +33,11 @@ Free GPU stands, Ollama answering. Either failing writes `gputrain/restore_faile
 At the next start (recover): an `active.json` of a mind-mode run, or of a CLI run whose owner is
 gone, gets an `interrupted` receipt (code `crashed`; none when that attempt's receipt exists), and
 Ollama is started in the background if it is not running (`restore_failed.json`, code
-`ollama_start`, when it will not). A CLI run whose owner is alive is asked to stop
+`ollama_start`, when it will not). When a stored pause named a run (the hand-off of a mind that
+stopped mid-run came to this start), the live model is then confirmed (MindHost.ensure_live), else
+`restore_failed.json` code `recovery`. A recovery that breaks (or a GpuRuns that cannot be built)
+still ends a stored pause that names a run, never his own, and writes `restore_failed.json` (code
+`recover_failed` / `attach_failed`). A CLI run whose owner is alive is asked to stop
 (`gputrain/stop.request`) and waited for, CLI_STOP_WAIT_S at most, blocking the start; one that
 does not stop is left alone with its active.json. A stored pause that names a run ends when no
 active.json remains; his own Free GPU, which names none, stays.
@@ -56,7 +63,7 @@ from leeroy_mind.gputrain.ledger import (DETECTOR_BLIND, PLANS, RESTORE_FAILED, 
 from leeroy_mind.gputrain.plan import ID_RE, Check, Plan, PlanError, digest, load, preview, quiet_min
 from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib
 from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, PRESENCE, RAM_MARGIN_GIB,
-                                         REFUSALS, RESTORE_WAIT_S, Refusal, Runner, RunRefused)
+                                         REFUSALS, RESTORE_WAIT_S, Refusal, Runner, RunRefused, State)
 from leeroy_mind.logs import log
 from leeroy_mind.selfies.job import pid_alive
 
@@ -131,12 +138,32 @@ class GpuRuns:
         self._planned: set[str] = set()    # plan digests already logged as gpu_run_planned
         self._last_refusal: dict | None = None  # the run's own preflight refused the last go
         self._recovered: dict | None = None
+        self._went: asyncio.Event | None = None  # the run under way passed its own preflight
+        self._gpu_plan = False
         self._closing = False
         self.ollama_owed = False    # a recovered run may have left Ollama stopped
+        self._verify_live = False   # a recovered run's pause was ended: the live model is checked too
 
     def make_runner(self, **kw) -> Runner:
         kw.setdefault("conn", self.app.store.conn)
-        return Runner(self.host, **kw)
+        hook = kw.pop("on_state", None)
+
+        def on_state(state: State) -> None:
+            self._state(state)
+            if hook is not None:
+                hook(state)
+        return Runner(self.host, on_state=on_state, **kw)
+
+    def _state(self, state: State) -> None:
+        """The run left its own preflight: the go is answered, and a GPU plan's clean detector samples
+        end a detector_blind marker."""
+        went = self._went
+        if state is State.PREFLIGHT or state is State.PLANNED or went is None or went.is_set():
+            return
+        went.set()
+        if self._gpu_plan and (self.data_dir / DETECTOR_BLIND).exists():
+            (self.data_dir / DETECTOR_BLIND).unlink(missing_ok=True)
+            log("gpu_run_marker_cleared", marker="detector_blind", existed=1, by="preflight")
 
     def _own_pids(self) -> frozenset[int]:
         return self.runner.own_pids()
@@ -232,6 +259,7 @@ class GpuRuns:
         """The mind's own path after the runner handed the GPU to it: the live model confirmed
         (his hand-over loads it), or, while his Free GPU stands, Ollama answering."""
         loop = asyncio.get_running_loop()
+        confirmed = False
         if self.app.gpu.paused:
             ok, code = await self._ollama_answers(loop.time() + RESTORE_WAIT_S), "ollama_down"
         else:
@@ -239,9 +267,10 @@ class GpuRuns:
                 live = await asyncio.wait_for(self.host.ensure_live(), HOST_WAIT_S)
             except Exception:
                 live = False
-            ok, code = live is not False, "handover"  # None: he paused again, nothing owed
-        if ok:
+            ok, code, confirmed = live is not False, "handover", live is True  # None: nothing owed
+        if confirmed:  # only a confirmed live model ends an earlier marker; Ollama answering does not
             (self.data_dir / RESTORE_FAILED).unlink(missing_ok=True)
+        if ok:
             log("gpu_run_handover", id=receipt.id, attempt=receipt.attempt, ok=1)
         else:
             _write_marker(self.data_dir, RESTORE_FAILED, receipt.id, receipt.attempt, code, self.app.clock.now())
@@ -376,23 +405,35 @@ class GpuRuns:
             return _refused(REFUSALS["plan_changed"])
         if self.active or read_active(self.data_dir) is not None:
             return _refused(REFUSALS["run_active"])
+        await self.host.resolve_locks()  # git, once, off the event loop
+        if self.app.stopping or self._closing or self.active:
+            return _refused(REFUSALS["run_active"]) if self.active else {
+                "ok": False, "error": "mind_unavailable", "message": UNAVAILABLE}
         record_go(self.data_dir, plan.id, plan_digest, by=by, now=self.app.clock.now())
         self._last_refusal = None
-        refusal = await self.runner.preflight(plan, path)
-        if refusal is not None:
-            return _refused(refusal)
-        if self.app.stopping or self._closing:
-            return {"ok": False, "error": "mind_unavailable", "message": UNAVAILABLE}
-        if any(p.quiet for p in plan.phases) and (self.data_dir / DETECTOR_BLIND).exists():
-            (self.data_dir / DETECTOR_BLIND).unlink(missing_ok=True)  # its samples were all good
-            log("gpu_run_marker_cleared", marker="detector_blind", existed=1, by="preflight")
         try:
             task = self.runner.start(plan, path, by=by)  # claims the runner now: a second go is run_active
         except RunRefused as e:
             return _refused(e.refusal)
+        # From here the run is under way (active_id names it): his Abort, Free GPU, login or post during
+        # its own preflight stop it, and the preflight turns that stop into its refusal.
         self.host.begin(plan.id)  # before the task first runs
+        self._went, self._gpu_plan = asyncio.Event(), any(p.quiet for p in plan.phases)
         self._task, self._task_id, self._stopped = task, plan.id, None
         task.add_done_callback(self._finished)
+        went = asyncio.ensure_future(self._went.wait())
+        try:
+            await asyncio.wait({task, went}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            went.cancel()
+        if task.done() and not self._went.is_set():  # it ended inside its own preflight
+            if task.cancelled():
+                return {"ok": False, "error": "mind_unavailable", "message": UNAVAILABLE}
+            error = task.exception()
+            if isinstance(error, RunRefused):
+                return _refused(error.refusal)
+            if error is not None:
+                return {"ok": False, "error": "run_error", "message": "The run could not start."}
         return {"ok": True, "started": True, "id": plan.id}
 
     async def action(self, args, *, by: str = "console") -> dict:
@@ -487,15 +528,35 @@ class GpuRuns:
         if self.app.gpu.forget_run_pause():  # the mind stopped mid-run: its drain started Ollama, or meant to
             log("gpu_run_pause_cleared", id=run)
             self._recovered = self._recovered or {"id": run, "attempt": None}
-            self.ollama_owed = True
+            self.ollama_owed = self._verify_live = True
         if self.ollama_owed:
             self.app.register_background(self.ensure_ollama)
 
     async def ensure_ollama(self) -> None:
         """After a recovered run: Ollama started if it is not running (OLLAMA_TRIES), else the
-        marker restore_failed.json (code ollama_start)."""
+        marker restore_failed.json (code ollama_start). When the stored pause named a run (the mind
+        stopped mid-run, so the hand-off went to this start), the live model is then confirmed through
+        MindHost.ensure_live, else the marker (code `recovery`)."""
         if not self.ollama_owed:
             return
+        up = await self._ensure_ollama()
+        verify, self._verify_live = self._verify_live, False
+        if not verify or not up:
+            return  # nothing to confirm, or marked ollama_start already
+        try:
+            live = await asyncio.wait_for(self.host.ensure_live(), HOST_WAIT_S)
+        except Exception:
+            live = False
+        rec = self._recovered or {}
+        if live is True:
+            (self.data_dir / RESTORE_FAILED).unlink(missing_ok=True)
+            log("gpu_run_recovered_live", id=rec.get("id") or "-", ok=1)
+        elif live is False:
+            _write_marker(self.data_dir, RESTORE_FAILED, rec.get("id"), rec.get("attempt"), "recovery",
+                          self.app.clock.now())
+            log("gpu_run_recovered_live", level=logging.WARNING, id=rec.get("id") or "-", ok=0)
+
+    async def _ensure_ollama(self) -> bool:
         try:
             up = await self.ollama.running()
         except Exception:
@@ -513,11 +574,37 @@ class GpuRuns:
             rec = self._recovered or {}
             _write_marker(self.data_dir, RESTORE_FAILED, rec.get("id"), rec.get("attempt"), "ollama_start",
                           self.app.clock.now())
+        return up
+
+
+def _recovery_failed(app, code: str, error: BaseException) -> None:
+    """Recovery broke: the guild must not start paused for a run nobody will end. A stored pause that
+    names a run ends (his own Free GPU stays), and the marker says the live model is not known to be back."""
+    log("gpu_run_recover_failed", level=logging.WARNING, code=code, error=type(error).__name__)
+    run = None
+    try:
+        run = app.gpu.run
+        if app.gpu.forget_run_pause():
+            log("gpu_run_pause_cleared", id=run)
+    except Exception as e:
+        log("gpu_run_pause_clear_failed", level=logging.WARNING, error=type(e).__name__)
+    try:
+        now = app.clock.now()
+    except Exception:
+        now = time.time()
+    _write_marker(Path(app.data_dir), RESTORE_FAILED, run, None, code, now)
 
 
 def attach(app) -> GpuRuns:
     """GPU runs in this mind: built, recovered, then wired last (after every set_preempt caller)."""
-    runs = GpuRuns(app)
-    runs.recover()
+    try:
+        runs = GpuRuns(app)
+    except Exception as e:
+        _recovery_failed(app, "attach_failed", e)
+        raise  # the feature is off (features.guard), the guild is not left paused
+    try:
+        runs.recover()
+    except Exception as e:
+        _recovery_failed(app, "recover_failed", e)
     runs.wire()
     return runs

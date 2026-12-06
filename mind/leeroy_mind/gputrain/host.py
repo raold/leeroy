@@ -7,7 +7,9 @@ What it maps:
   `owner_active` while his Discord post's lease holds (the guild is answering him). After a refused
   pause it answers once with that refusal's own code and words, so the runner refuses in them (D1).
   A CLI host polls the same call every 10 s to stop a run (G6).
-- pause(run_id): GpuControl's pause with the run's id (`gpu:paused` = {"at", "run"}). True whenever
+- pause(run_id): first, at that moment, what GpuControl lets through: his Discord post being answered
+  (`owner_active`) or the voice service on the GPU (`voice_gpu`) refuses it with nothing paused. Then
+  GpuControl's pause with the run's id (`gpu:paused` = {"at", "run"}). True whenever
   the pause took effect, even with its unload unfinished (`gpu_pause_failed`) or its cleanup still
   going (`pending`, or no answer within PAUSE_WAIT_S while the gate is closed). A pause that joins
   his own Free GPU (one he pressed before his go) took effect too, but stays his.
@@ -32,7 +34,9 @@ What it maps:
   machine (loopback or one of its own addresses); None otherwise, as when its chat runs on another
   machine's Ollama. The conf is read only for those two keys and only while a run needs it.
 
-Every call answers within the runner's HOST_WAIT_S. Logs carry ids and codes only."""
+Every call answers within the runner's HOST_WAIT_S, and none blocks the event loop: the release
+lock's git lookup runs once in a worker thread (resolve_locks, before a go starts its run).
+Logs carry ids and codes only."""
 from __future__ import annotations
 
 import asyncio
@@ -200,6 +204,12 @@ class MindHost:
     def holders(self) -> frozenset[str]:
         return frozenset(self.app.arbiter.holders)
 
+    async def resolve_locks(self) -> None:
+        """The release lock's path (git rev-parse, once) resolved in a worker thread, so locks() never
+        runs git on the event loop."""
+        if self._release_lock is None:
+            await asyncio.to_thread(self._release_lock_path)
+
     def _release_lock_path(self) -> Path:
         if self._release_lock is None:
             path = self.root / ".git" / RELEASE_LOCK
@@ -228,6 +238,15 @@ class MindHost:
     async def pause(self, run_id: str) -> bool:
         gpu = self.app.gpu
         self.run_id, self._refused = run_id, None
+        # What GpuControl lets through, read at the moment of pausing (the detector sample before it takes
+        # 30 s): his Discord post being answered, and the voice service's engines on the GPU.
+        code, words = self.current_refusal()
+        if code is None and "voice_gpu" in self.app.arbiter.holders:
+            code, words = "voice_gpu", REFUSALS["voice_gpu"].words
+        if code in ("owner_active", "voice_gpu"):
+            self._refused = (code, words)
+            log("gpu_run_pause_refused", id=run_id, reason=code)
+            return False
         work = asyncio.ensure_future(gpu.action({"action": "pause"}, run=run_id))
         self._pausing.add(work)
         work.add_done_callback(self._paused)
@@ -238,6 +257,8 @@ class MindHost:
         if took:
             self.took_pause = True
             return True
+        if reply is not None and reply.get("error") == "gpu_resumed":
+            self.took_pause = True  # it took effect, then his login or post ended it: a hand-off to check
         if reply is not None and not reply.get("ok") and reply.get("error") not in (
                 "gpu_pause_failed", "gpu_resumed"):
             self._refused = self._map(reply.get("error"), reply.get("message"))

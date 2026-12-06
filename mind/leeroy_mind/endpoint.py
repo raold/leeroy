@@ -81,9 +81,9 @@ connection closes.
     gpu_run {action} plans | status | abort | show {id} | go {id, digest} | veto {guid, on} |
                     clear {marker}: GPU runs (leeroy_mind.gputrain.control), like gpu only while
                     control is on and the mind is not stopping. go records his go against the
-                    plan's digest (a plan changed since is plan_changed), answers the runner's
-                    preflight, then runs the plan as a task; only status carries the names of a
-                    foreign GPU program, for the console to show
+                    plan's digest (a plan changed since is plan_changed), starts the run as a task
+                    and answers once its preflight passes or refuses; only status carries the
+                    names of a foreign GPU program, for the console to show
 
 Logs carry the op, the action (for say, the channel) and the outcome, never the key, a name, a
 preview's text, a line's or a reply's."""

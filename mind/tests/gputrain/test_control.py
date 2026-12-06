@@ -133,15 +133,28 @@ class Lifecycle:
 
 
 class Detector:
+    """`during[n]` runs inside the n-th preflight's sample (his post landing then); `held` keeps every
+    sample open until it is set (his stop pressed meanwhile), `sampling` says one has begun."""
+
     def __init__(self):
         self.source = SimpleNamespace(bad_rows=0)
         self.preflight_bad_rows = 0
         self.finding: Finding | None = None
         self.fails = False
         self.preflights = 0
+        self.during: dict[int, object] = {}
+        self.held: asyncio.Event | None = None
+        self.sampling = asyncio.Event()
 
     async def preflight(self, sleep):
         self.preflights += 1
+        self.sampling.set()
+        if self.held is not None:
+            await self.held.wait()
+        if (fn := self.during.pop(self.preflights, None)) is not None:
+            await asyncio.sleep(0.05)
+            fn()
+            await asyncio.sleep(0.05)
         if self.fails:
             raise OSError("pdh")
         return self.finding
@@ -547,7 +560,7 @@ def test_a_go_while_he_is_talking_on_discord_is_refused_and_changes_nothing(tmp_
         assert "nothing else holds the GPU ok" in shown["preview"]
         reply = await rig.runs.action({"action": "go", "id": "rehearsal-1", "digest": digest(path)})
         assert reply == {"ok": False, "error": "owner_active", "message": REFUSALS["owner_active"].words}
-        assert not rig.app.gpu.paused and rig.runs._task is None and rig.ollama.calls == []
+        assert not rig.app.gpu.paused and not rig.runs.active and rig.ollama.calls == []
         cpu = rig.plan("export-1", ("export", "none", 0.0), args=("--steps", "1", "--every-ms", "5"))
         reply = await rig.runs.action({"action": "go", "id": "export-1", "digest": digest(cpu)})
         assert reply["ok"]  # CPU-only work needs no quiet guild
@@ -727,8 +740,201 @@ def test_a_go_the_preflight_refuses_answers_in_the_runners_words_and_changes_not
         reply = await rig.runs.action({"action": "go", "id": "rehearsal-1", "digest": digest(path)})
         assert reply == {"ok": False, "error": "foreign", "message": REFUSALS["foreign"].words}
         assert "invented-game" not in json.dumps(reply)
-        assert not rig.app.gpu.paused and rig.runs._task is None and rig.ollama.calls == []
+        assert not rig.app.gpu.paused and not rig.runs.active and rig.ollama.calls == []
     rig_run(tmp_path, body)
+
+
+# -- review fix round 1: the go's own preflight, presence at the pause, the minors -----------------------------
+
+async def go_held(rig, plan_id="rehearsal-1", *phases, args=("--steps", "3", "--every-ms", "5")):
+    """A go whose preflight sample is held open: the go's future, once its run is under way and sampling."""
+    rig.detector.held = asyncio.Event()
+    path = rig.plan(plan_id, *phases, args=args)
+    go = asyncio.ensure_future(rig.runs.action({"action": "go", "id": plan_id, "digest": digest(path)}))
+    await asyncio.wait_for(rig.detector.sampling.wait(), 10)
+    assert not go.done() and rig.runs.active and rig.runs.active_id() == plan_id
+    return go
+
+
+def test_his_abort_during_the_gos_own_preflight_refuses_it_and_changes_nothing(tmp_path):    # review I1, probe A
+    async def body(rig):
+        go = await go_held(rig)
+        assert (await rig.runs.action({"action": "abort"}))["ok"]  # the run is under way: his Abort reaches it
+        reply = await go
+        rig.detector.held.set()
+        assert reply == {"ok": False, "error": "owner", "message": "You stopped the run before it began."}
+        assert not rig.runs.active and not rig.app.gpu.paused and rig.ollama.calls == [] and rig.receipts() == []
+        assert rig.detector.preflights == 1
+    rig_run(tmp_path, body)
+
+
+def test_his_free_gpu_during_the_gos_own_preflight_refuses_it_and_stays_his(tmp_path):       # review I1, probe B
+    async def body(rig):
+        go = await go_held(rig)
+        assert (await rig.app.gpu.action({"action": "pause"}))["ok"]  # his ordinary Free GPU, which tells the run
+        reply = await go
+        rig.detector.held.set()
+        assert (reply["ok"], reply["error"]) == (False, "owner")
+        assert rig.app.gpu.paused and rig.app.gpu.run is None and rig.ollama.calls == [] and rig.receipts() == []
+        assert json.loads(rig.app.store.get_meta(KEY)) == {"at": rig.app.gpu.since}
+    rig_run(tmp_path, body)
+
+
+def test_one_go_samples_the_detector_once(tmp_path):                                        # review I1
+    async def body(rig):
+        r = await (await rig.go("rehearsal-1", args=("--steps", "2", "--every-ms", "5")))
+        assert r.outcome == "done" and rig.detector.preflights == 1
+    rig_run(tmp_path, body)
+
+
+def test_his_post_during_the_runs_preflight_sample_pauses_nothing(tmp_path):                 # review I2
+    async def body(rig):
+        rig.detector.during[1] = lambda: rig.app.discord_talk.take_lease("post")  # as DiscordTalk.on_his_post
+        task = await rig.go("rehearsal-1", args=("--steps", "3", "--every-ms", "5"))
+        with pytest.raises(RunRefused) as refused:
+            await task
+        assert refused.value.refusal == REFUSALS["owner_active"]  # no phase ran: a refusal, no receipt
+        assert not rig.app.gpu.paused and rig.app.store.get_meta(KEY) is None and rig.ollama.calls == []
+        assert rig.receipts() == [] and "discord" in rig.app.arbiter.holders
+        status = await rig.runs.action({"action": "status"})
+        assert status["refused"] == {"code": "owner_active", "message": REFUSALS["owner_active"].words}
+    rig_run(tmp_path, body)
+
+
+def test_his_post_during_the_recheck_sample_pauses_nothing(tmp_path):                        # review I2
+    async def body(rig):
+        rig.detector.during[2] = lambda: rig.app.discord_talk.take_lease("post")  # the recheck's sample
+        r = await (await rig.go("photo-1", ("curate", "none", 0.0), ("train", "exclusive", 12.0),
+                                args=("--steps", "3", "--every-ms", "5")))
+        assert (r.outcome, r.code, r.live_gpu, r.quiet_s) == ("login_abort", "owner_active", None, 0.0)
+        assert not rig.app.gpu.paused and rig.ollama.calls == [] and rig.detector.preflights == 2
+    rig_run(tmp_path, body)
+
+
+def test_the_voice_service_taking_the_gpu_before_the_pause_pauses_nothing(tmp_path):        # review I2
+    async def body(rig):
+        rig.detector.during[1] = lambda: rig.app.arbiter.hold("voice_gpu")
+        task = await rig.go("rehearsal-1", args=("--steps", "3", "--every-ms", "5"))
+        with pytest.raises(RunRefused) as refused:
+            await task
+        assert refused.value.refusal == REFUSALS["voice_gpu"]
+        assert not rig.app.gpu.paused and rig.ollama.calls == []
+    rig_run(tmp_path, body)
+
+
+@pytest.mark.parametrize("lease, code", [("discord", "owner_active"), ("voice_gpu", "voice_gpu")])
+def test_host_pause_refuses_what_gpu_control_lets_through(tmp_path, lease, code):             # review I2
+    async def body(rig):
+        if lease == "discord":
+            rig.app.discord_talk.take_lease("post")
+        else:
+            rig.app.arbiter.hold(lease)
+        assert await rig.host.pause("rehearsal-1") is False
+        assert rig.host.refusal() == (code, REFUSALS[code].words)
+        assert not rig.app.gpu.paused and rig.app.store.get_meta(KEY) is None
+        assert not [e for e in rig.o.order if e.startswith("admin-unload")]
+    rig_run(tmp_path, body)
+
+
+def test_a_pause_his_login_ended_still_counts_as_taken(tmp_path):                            # review M1
+    async def body(rig):
+        async def resumed(args, *, run=None):
+            return {"ok": False, "error": "gpu_resumed", "message": "GPU use resumed after your login."}
+        rig.app.gpu.action = resumed
+        rig.host.begin("rehearsal-1")
+        assert await rig.host.pause("rehearsal-1") is False
+        assert rig.host.took_pause and rig.host.refusal() == (None, None)  # not a refusal: his stop says why
+    rig_run(tmp_path, body)
+
+
+def test_ollama_answering_never_clears_an_earlier_marker(tmp_path):                         # review M2
+    async def body(rig):
+        marker = rig.data / RESTORE_FAILED
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('{"id": "older-1", "code": "restore_failed"}', encoding="utf-8")
+        task = await rig.go("rehearsal-1")
+        await rig.until("RUNNING")
+        assert (await rig.app.gpu.action({"action": "pause"}))["ok"]  # his Free GPU: the ollama_down check
+        assert (await task).outcome == "stopped_by_owner"
+        await rig.runs.settled()
+        assert json.loads(marker.read_text(encoding="utf-8"))["id"] == "older-1"
+    rig_run(tmp_path, body)
+
+
+def test_the_worldserver_check_never_dials_on_the_event_loop(tmp_path, monkeypatch):        # review M3
+    from leeroy_mind import gpucontrol
+    dials = []
+
+    def dial(conf=None):
+        dials.append(threading.current_thread() is threading.main_thread())
+        time.sleep(0.3)
+        return False
+    monkeypatch.setattr(gpucontrol, "world_server_listening", dial)
+
+    async def body(rig):
+        app = rig.app
+        app.gpu.world_listening = watch = gpucontrol.WorldWatch(lambda: tmp_path / "worldserver.conf")
+        app.bridge._connected = False
+        t0 = time.monotonic()
+        assert app.gpu.refusal()[0] == "gpu_presence_unknown"  # no answer yet: never offline by default
+        assert time.monotonic() - t0 < 0.1
+        await asyncio.wait_for(watch._task, 5)
+        assert app.gpu.refusal() == (None, None) and dials == [False]  # the dial ran in a worker thread
+        assert app.gpu.refusal() == (None, None) and dials == [False]  # and is reused, not repeated
+    rig_run(tmp_path, body)
+
+
+def test_the_release_lock_is_resolved_off_the_event_loop(tmp_path, monkeypatch):           # review M3
+    runs_git = []
+    real = hostmod.subprocess.run
+
+    def run(argv, **kw):
+        if argv[:1] == ["git"]:
+            runs_git.append(threading.current_thread() is threading.main_thread())
+        return real(argv, **kw)
+    monkeypatch.setattr(hostmod.subprocess, "run", run)
+
+    async def body(rig):
+        rig.host._release_lock = None
+        r = await (await rig.go("rehearsal-1", args=("--steps", "2", "--every-ms", "5")))
+        assert r.outcome == "done" and runs_git == [False]
+    rig_run(tmp_path, body)
+
+
+@pytest.mark.parametrize("stored, paused_after", [({"at": 1.0, "run": "rehearsal-1"}, False), ({"at": 1.0}, True)])
+def test_a_recovery_that_breaks_never_leaves_the_guild_paused_for_a_run(tmp_path, monkeypatch, stored,
+                                                                        paused_after):        # review M5
+    def broken(self):
+        raise RuntimeError("invented recovery failure")
+    monkeypatch.setattr(GpuRuns, "recover", broken)
+
+    async def go():
+        rig = Rig(tmp_path, prepare=lambda s: s.set_meta(KEY, json.dumps(stored)))
+        try:
+            assert rig.runs is not None and rig.app.gpu.paused is paused_after  # his own Free GPU stays
+            marker = json.loads((rig.data / RESTORE_FAILED).read_text(encoding="utf-8"))
+            assert marker["code"] == "recover_failed" and marker["id"] == stored.get("run")
+        finally:
+            await rig.app.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("loads", [True, False])
+def test_the_start_after_a_mid_run_shutdown_confirms_the_live_model(tmp_path, loads):       # PM ruling (shutdown)
+    async def go():
+        rig = Rig(tmp_path, prepare=lambda s: s.set_meta(KEY, json.dumps({"at": 1.0, "run": "rehearsal-1"})))
+        try:
+            rig.o.models, rig.o.fail_preload = [], not loads  # Ollama up, nothing loaded
+            await rig.runs.ensure_ollama()  # the background check run() starts
+            marker = rig.data / RESTORE_FAILED
+            if loads:
+                assert not marker.exists() and rig.o.preloads == [(rig.live, RELEASED_KEEP_ALIVE)]
+            else:
+                found = json.loads(marker.read_text(encoding="utf-8"))
+                assert (found["id"], found["code"]) == ("rehearsal-1", "recovery")
+        finally:
+            await rig.app.stop()
+    run(go())
 
 
 def test_a_clean_preflight_clears_detector_blind_and_a_failed_one_keeps_it(tmp_path):

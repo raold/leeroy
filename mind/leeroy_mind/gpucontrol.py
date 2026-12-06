@@ -26,7 +26,7 @@ REASONS = ('console', 'login', 'discord', 'gpu_run')
 WORLDSERVER_CONF = Path(r'F:\azerothcore\build\bin\RelWithDebInfo\configs\worldserver.conf')
 WORLD_PORT = 8085  # worldserver.conf's own default for WorldServerPort
 WORLD_DIAL_S = 0.5
-WORLD_TTL_S = 10.0  # a worldserver check is reused this long: a closed port costs the 0.5 s dial
+WORLD_TTL_S = 10.0  # a worldserver answer is reused this long (a closed port costs a 0.5 s dial)
 _WORLD_LINE = re.compile(r'^[ \t]*WorldServerPort[ \t]*=[ \t]*"?(\d{1,5})"?[ \t]*\r?$', re.MULTILINE)
 _RUN_ID = re.compile(r'[a-z][a-z0-9-]{1,40}')
 
@@ -82,6 +82,40 @@ def arguments(args):
     return dict(args)
 
 
+class WorldWatch:
+    """Whether the worldserver's port answers, without a dial on the event loop: a dial in a worker
+    thread at most WORLD_TTL_S old, started when the answer is stale. Until the first one lands, and
+    while a fresh one runs, the last answer stands (at first True: his presence then stays unknown,
+    never offline by default). With no event loop running, the dial is made at once."""
+
+    def __init__(self, conf):
+        self._conf = conf
+        self._up, self._at, self._task = True, -math.inf, None
+
+    def __call__(self):
+        if time.monotonic() - self._at < WORLD_TTL_S or (self._task is not None and not self._task.done()):
+            return self._up
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._up, self._at = world_server_listening(self._conf()), time.monotonic()
+            return self._up
+        self._task = loop.create_task(self._refresh(), name='gpu-world-check')
+        return self._up
+
+    async def _refresh(self):
+        try:
+            up = await asyncio.to_thread(lambda: world_server_listening(self._conf()))
+        except Exception:
+            up = True  # a check that fails is never "offline"
+        self._up, self._at = up, time.monotonic()
+
+    async def close(self):
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+
+
 def _worldserver_conf(app):
     guild = getattr(app, 'guild', None)
     conf = getattr(getattr(guild, 'cfg', None), 'worldserver_conf', None)
@@ -112,8 +146,7 @@ class GpuControl:
         self.resume_hooks = []
         self.free_gpu_hooks = []
         self.active_run = lambda: None  # gputrain.control sets it: the id of the run under way
-        self.world_listening = lambda: world_server_listening(_worldserver_conf(app))
-        self._world_seen = (None, -math.inf, True)  # (the check, when, its answer)
+        self.world_listening = self._world = WorldWatch(lambda: _worldserver_conf(app))
         self.gate = PauseGate(self.since is not None)
         self._lock = asyncio.Lock()
         self._restore_tasks = set()
@@ -170,17 +203,11 @@ class GpuControl:
     def _world_up(self):
         """Whether the worldserver's port answers (the 11-30 dead end: with the worldserver down
         he cannot be in WoW). A check that fails counts as answering, so presence stays unknown.
-        An answer is reused for WORLD_TTL_S: a closed port costs a whole dial on Windows."""
-        check, at, up = self._world_seen
-        now = time.monotonic()
-        if check is self.world_listening and now - at < WORLD_TTL_S:
-            return up
+        The default check (WorldWatch) never dials on the event loop."""
         try:
-            up = bool(self.world_listening())
+            return bool(self.world_listening())
         except Exception:
-            up = True
-        self._world_seen = (self.world_listening, now, up)
-        return up
+            return True
 
     def _active_run(self):
         try:
@@ -418,6 +445,7 @@ class GpuControl:
                 await server.lease.handback()
 
     async def close(self):
+        await self._world.close()
         tasks = tuple(self._restore_tasks) + tuple(
             t for t in (self._status_task, self._finishing) if t is not None)
         for task in tasks:
