@@ -1468,8 +1468,8 @@ example = '{"ts": "2026-12-06T21:10:02.123-05:00", "level": "INFO", "event": "lo
 [[feature]]
 id = "turing_pairs"
 name = "The forced-choice Turing judge scores pairs with calibration controls"
-prs = []
-note = "Night stage turing, reflection model; it judges only with [turing] pairs above 0 (a number, so not a switch row here). A night counts only when the judge proves itself (`turing report`: raw drafts caught at least 70%, the first excerpt picked 40-60% of its answers); the baseline is scored once."
+prs = [553]
+note = "Night stage turing, reflection model; it judges only with [turing] pairs above 0 (a number, so not a switch row here). A night counts only when the judge proves itself (`turing report`: raw drafts caught at least 70%, the first excerpt picked 40-60% of its answers); the baseline is scored again each night until one counts."
 
 [[feature.switch]]
 source = "mind"

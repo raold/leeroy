@@ -209,9 +209,13 @@ def make_stage(cfg):
                     status="missing" if shown is None else "ok" if score is not None else "invalid",
                     first=first, second=second, score=score)
         await ctx.map_units(STAGE, list(by_unit), one)
-        r = await _read(ctx, lambda conn: pairs.night_reading(conn.execute(
-            "SELECT kind, conv, first, second, score FROM turing_pair WHERE night = ?",
-            (ctx.night,)).fetchall()))
+        try:  # the units have committed: a failed read is logged with a code, never raised
+            r = await _read(ctx, lambda conn: pairs.night_reading(conn.execute(
+                "SELECT kind, conv, first, second, score FROM turing_pair WHERE night = ?",
+                (ctx.night,)).fetchall()))
+        except Exception:
+            ctx.fail(STAGE, "night", ValueError("turing_pairs_night_failed"))
+            return
         log("turing_pairs_night", night=ctx.night, status=r["status"], reason=r["reason"],
             tests=len(r["tests"]), drafts=r["negative"]["n"], drafts_share=r["negative"]["share"],
             position=r["position"]["share"], answers=r["position"]["n"])

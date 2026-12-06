@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import sqlite3
 from dataclasses import replace
 
 import pytest
@@ -237,6 +238,25 @@ def test_an_answer_off_the_schema_fails_its_unit_with_a_code_and_the_night_goes_
     assert all(r["score"] is not None for r in rows(h))  # the other units were judged
     again = ctx_for(h)  # a resumed night asks them again
     assert night.count(again) == len(failed)
+
+
+def test_a_failed_night_reading_is_logged_with_a_code_and_never_raised(h, caplog, monkeypatch):
+    end = chats(h, h.T)
+    h.clock.set(end + 7200)
+    ctx = ctx_for(h)
+
+    def broken(rows):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(pairs, "night_reading", broken)
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(night.make_stage(CFG)(ctx))  # nothing raised
+    assert judged_units(h) == planned_units(h)  # every unit had committed
+    assert ctx.failures["turing"] == 1
+    failed = [r.getMessage() for r in caplog.records
+              if r.getMessage().startswith("nightly_unit_failed")]
+    assert len(failed) == 1 and "unit=night" in failed[0]
+    assert "message=turing_pairs_night_failed" in failed[0] and "locked" not in failed[0]
+    assert not [r for r in caplog.records if r.getMessage().startswith("turing_pairs_night:")]
 
 
 def test_gpu_pause_passes_through_untouched(h):
