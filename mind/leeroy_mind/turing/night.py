@@ -33,6 +33,8 @@ def attach(runner, data_dir) -> bool:
     if not cfg.enabled:
         return False
     runner.add_stage(STAGE, make_stage(cfg), after=AFTER, model="reflection")
+    from .panel import attach_panel
+    attach_panel(runner, data_dir)  # the model-free panel (panel.py), after `threads`
     log("turing_attached", windows=cfg.windows, days=cfg.days)
     return True
 

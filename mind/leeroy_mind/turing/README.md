@@ -98,6 +98,42 @@ pause stops the night like any stage. Logs: `turing_attached`, `turing_stylo` (f
 AUC, counts), `turing_plan` (windows), `turing_judged` (unit, family, status, counts); never
 text.
 
+## The panel (no model)
+
+`turing_panel` (`panel.py`): a model-free stage after `threads`, attached with `turing` while
+`[turing] enabled`. One unit per source, each computed on a read-only connection over the
+night's window (since the last night) and written in its own transaction to `turing_panel`
+(migration `*_turing_panel.sql`: night, metric, family, value, n, where n is the sample the
+value was measured on): `perception` now, `speech` and `play` later. A failed unit writes
+nothing and runs again on a resumed night. Log: `turing_panel` (night, unit, metric count).
+
+**`perception.*`** (`leeroy_mind.perception`): what a reply prompt to him carried of what he had
+just seen. A reply prompt is a captured `bakeoff_turn` on a game channel, of kind
+`reply_human`; the prompt is its composed user message. What he saw is read from the stored
+events and his lines, never from the prompt's own blocks, and the package never imports the
+code that builds them. Each rate is covered / eligible:
+
+| Metric | Eligible (she saw it too) | Covered when the prompt has |
+|---|---|---|
+| `bg_result` | a `bg_end` (or a later `bg_score`) of a named battleground within 5 min, with her in it | its name with won, lost, win, loss or a score, in one block |
+| `boss_name_block` | a boss killed or wiped within 5 min, with her listed | its name under `Recent events:` or `What just happened` |
+| `kill_time` | that fight, when its engage is stored | its length by the server's clock, within 1 s, as `N s`, `N sec`, `N seconds` or `m:ss`, anywhere: his Details! head and the kill lead's line in Chat count |
+| `meter_rank` | his meter paste row (party or raid) within 3 min naming her at rank R | R as `2nd`, `#2` or `second`, within 60 characters after "you" |
+| `his_death` | his death within 3 min, while she was in his last group or his zone | one of his names within 40 characters of died, dead or death |
+| `achievement` | an achievement within 2 min, and a guild gz after it | its name |
+
+`stale_anchor` (over the replies): the grounding card holds up as "facts; keep to them" a raid
+that ended before the newest thing she saw. The card's hygiene and the prompt's size are
+measured over every captured game prompt, whatever its kind, since every kind carries the same
+card:
+- `location_contradiction` (over the prompts with an awareness card): the card's "Location:
+  zone, map" names a map the zone is not on. A zone's map is the majority of the bridge's own
+  (map, zone) pairs on chat lines; the mind's own lines carry the talk world's lagging map and do
+  not vote. An instance's zone shown with the continent it lies on is stale, not contradictory.
+- `combat_unknown` (over the same prompts).
+- `tokens_<channel>`: the median estimated tokens (characters / 4) of the system message plus
+  the prompt.
+
 ## Reading it
 
 - `python -m leeroy_mind turing report [--days 14] [--json] --data-dir D`: the stored nights per
@@ -117,6 +153,11 @@ text.
   spread over the members. `--until` is the day the texture went on (2026-11-15 on the live
   install): a line already typed with it would get it twice. It cannot replay case, or how the
   model's drafts change once textured lines are its chat history. Read only, numbers only.
+- `python -m leeroy_mind turing perception [--days 14] [--json] [--turn ID] --data-dir D`: the
+  perception report now (`--turn`: one captured prompt's categories as 0/1 counts), and
+  `turing panel [--days 14] [--json]`: every panel metric now. Both compute from the source
+  tables on mind.db opened read-only and never need `turing_panel`, so they run on a database
+  that has not migrated yet. Counts and rates only, never text.
 - The console's Lab tab, panel **Turing**: per family a trend chart (solid: style AUC; dotted:
   the judge's balanced accuracy; dashed: 0.50, chance for both), the latest headline, the style
   tells, what the judge caught and the nights.
