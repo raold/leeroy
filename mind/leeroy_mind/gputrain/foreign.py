@@ -6,11 +6,18 @@
 Never foreign: the run's own pids, Ollama (its image names and every process whose parent chain reaches one,
 so its llama-server.exe runners count while a llama-server of his own does not), dwm.exe, and the kernel
 pseudo-processes KERNEL_PIDS (pid 8 "System" reports every shared allocation as its own dedicated usage, 34 GB
-on a 24 GB card, and has no image name)."""
+on a 24 GB card, and has no image name).
+
+Caller contract. A sample that fails raises OSError("pdh"): PDH missing or erroring, a sample with no counter rows
+at all (a machine with a display always has some), or one where every row had a bad status. Dropped bad rows are
+counted in PdhSource.bad_rows. A failed sample is NEVER "nothing foreign": the caller must REFUSE before a run
+and PAUSE during one, and clear nothing on it.
+
+Blocking: PdhSource.sample (it sleeps 0.5 s once to prime the rate counter) and used_mb (runs nvidia-smi) block, as
+do image_names and parent_map; async callers must run Detector.observe and the source in a thread."""
 from __future__ import annotations
 
 import argparse
-import asyncio
 import ctypes
 import os
 import re
@@ -111,6 +118,7 @@ class PdhSource:
         self._mem = ctypes.c_void_p()
         self._eng = ctypes.c_void_p()
         self._primed = False
+        self.bad_rows = 0
 
     def _open(self) -> None:
         if sys.platform != "win32":
@@ -124,18 +132,34 @@ class PdhSource:
         self._pdh = pdh
 
     def _items(self, handle, fmt: int) -> list[_Item]:
-        size, count = ctypes.c_uint32(0), ctypes.c_uint32(0)
-        rc = self._pdh.PdhGetFormattedCounterArrayW(handle, fmt, ctypes.byref(size), ctypes.byref(count), None)
-        if (rc & 0xFFFFFFFF) != _PDH_MORE_DATA:
-            if rc == 0 and count.value == 0:
-                return []
-            raise OSError("pdh")
-        buf = ctypes.create_string_buffer(size.value)
-        rc = self._pdh.PdhGetFormattedCounterArrayW(handle, fmt, ctypes.byref(size), ctypes.byref(count), buf)
-        if rc != 0:
-            raise OSError("pdh")
-        arr = (_Item * count.value).from_buffer(buf)
-        return [_Item(i.name, i.value) for i in arr]
+        for attempt in (0, 1):  # an instance can appear between the size call and the data call: retry once
+            size, count = ctypes.c_uint32(0), ctypes.c_uint32(0)
+            rc = self._pdh.PdhGetFormattedCounterArrayW(handle, fmt, ctypes.byref(size), ctypes.byref(count), None)
+            if (rc & 0xFFFFFFFF) != _PDH_MORE_DATA:
+                if rc == 0 and count.value == 0:
+                    return []
+                raise OSError("pdh")
+            buf = ctypes.create_string_buffer(size.value)
+            rc = self._pdh.PdhGetFormattedCounterArrayW(handle, fmt, ctypes.byref(size), ctypes.byref(count), buf)
+            if (rc & 0xFFFFFFFF) == _PDH_MORE_DATA and not attempt:
+                continue
+            if rc != 0:
+                raise OSError("pdh")
+            arr = (_Item * count.value).from_buffer(buf)
+            return [_Item(i.name, i.value) for i in arr]
+        raise OSError("pdh")
+
+    def close(self) -> None:
+        if self._pdh is not None and self._query:
+            self._pdh.PdhCloseQuery(self._query)
+        self._pdh = None
+        self._query = ctypes.c_void_p()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def sample(self) -> dict[int, ProcUse]:
         if self._pdh is None:
@@ -146,19 +170,40 @@ class PdhSource:
             self._primed = True
         if self._pdh.PdhCollectQueryData(self._query) != 0:
             raise OSError("pdh")
-        mem: dict[int, int] = {}
-        for it in self._items(self._mem, _PDH_FMT_LARGE):
-            p = parse_instance(it.name or "")
-            if p and it.value.CStatus in (0, 0x00000001):
-                mem[p[0]] = mem.get(p[0], 0) + it.value.v.largeValue
-        eng: dict[int, dict[str, float]] = {}
-        for it in self._items(self._eng, _PDH_FMT_DOUBLE):
-            p = parse_instance(it.name or "")
-            if p and p[1] and it.value.CStatus in (0, 0x00000001):
-                d = eng.setdefault(p[0], {})
-                d[p[1]] = d.get(p[1], 0.0) + it.value.v.doubleValue
-        return {pid: ProcUse(pid, int(mem.get(pid, 0) // (1024 * 1024)), util_of(eng.get(pid, {})))
-                for pid in set(mem) | set(eng)}
+        out, self.bad_rows = fold(self._items(self._mem, _PDH_FMT_LARGE), self._items(self._eng, _PDH_FMT_DOUBLE))
+        return out
+
+
+def fold(mem_items, eng_items) -> tuple[dict[int, ProcUse], int]:
+    """Counter rows to per-pid use, and the count of rows dropped for a bad CStatus. Raises OSError("pdh") when
+    there are no rows at all or every row is bad: that is a failed sample, never "nothing foreign"."""
+    rows = list(mem_items) + list(eng_items)
+    mem: dict[int, int] = {}
+    eng: dict[int, dict[str, float]] = {}
+    bad = good = 0
+    for it in mem_items:
+        p = parse_instance(it.name or "")
+        if not p:
+            continue
+        if it.value.CStatus not in (0, 1):
+            bad += 1
+            continue
+        good += 1
+        mem[p[0]] = mem.get(p[0], 0) + it.value.v.largeValue
+    for it in eng_items:
+        p = parse_instance(it.name or "")
+        if not p or not p[1]:
+            continue
+        if it.value.CStatus not in (0, 1):
+            bad += 1
+            continue
+        good += 1
+        d = eng.setdefault(p[0], {})
+        d[p[1]] = d.get(p[1], 0.0) + it.value.v.doubleValue
+    if not rows or not good:
+        raise OSError("pdh")
+    return ({pid: ProcUse(pid, int(mem.get(pid, 0) // (1024 * 1024)), util_of(eng.get(pid, {})))
+             for pid in set(mem) | set(eng)}, bad)
 
 
 def parent_map() -> dict[int, int]:
@@ -236,7 +281,7 @@ class Detector:
         self._used = used
         self._parents = parents
         self.baseline_mb = 0
-        self.baseline_pids: frozenset[int] = frozenset()
+        self.baseline_keys: frozenset[tuple[int, str | None]] = frozenset()  # (pid, image); unreadable image is None
         self._streak: dict[int, int] = {}
         self._cross_streak = 0
         self.last_foreign = 0
@@ -269,27 +314,43 @@ class Detector:
         _, attributed, _ = self._split(procs)
         return used - sum(u.dedicated_mb for p, u in procs.items() if p in attributed)
 
+    def keys_of(self, procs: dict[int, ProcUse]) -> frozenset[tuple[int, str | None]]:
+        images = self._names(list(procs))
+        return frozenset((pid, images.get(pid)) for pid in procs)
+
     async def preflight(self, sleep: Callable[[float], Awaitable[None]]) -> Finding | None:
+        """PREFLIGHT_SAMPLES samples SAMPLE_S apart (25 s, within PREFLIGHT_S). The pids of the FIRST sample are the
+        baseline (his idle desktop) and use the relaxed bar; a pid that first appears later uses the strict bar.
+        Returns the last Finding, or None. A failed sample raises OSError("pdh"): REFUSE the run, never clear."""
         found: Finding | None = None
         bases: list[int] = []
-        seen: set[int] = set()
+        self._streak = {}
+        self.baseline_keys = frozenset()
         for i in range(PREFLIGHT_SAMPLES):
             if i:
                 await sleep(SAMPLE_S)
-            procs = self.source.sample()
+            procs = self._checked(self.source.sample())
             used = self._used()
-            seen |= set(procs)
+            if not i:
+                self.baseline_keys = self.keys_of(procs)
             found = self._classify(procs, None) or found  # no cross-check while the baseline is measured
             b = self.baseline_of(procs, used)
             if b is not None:
                 bases.append(b)
-        self.baseline_pids = frozenset(seen)
         if bases:
             self.baseline_mb = int(statistics.median(bases))
         return found
 
+    @staticmethod
+    def _checked(procs: dict[int, ProcUse]) -> dict[int, ProcUse]:
+        if not procs:
+            raise OSError("pdh")  # an empty sample is a failed one, not "nothing foreign"
+        return procs
+
     def observe(self) -> Finding | None:
-        return self._classify(self.source.sample(), self._used())
+        """One sample. Raises OSError("pdh") on a failed or empty sample: the caller PAUSES during a run (REFUSES
+        before one), and must never treat the failure as clear."""
+        return self._classify(self._checked(self.source.sample()), self._used())
 
     def _classify(self, procs: dict[int, ProcUse], used: int | None) -> Finding | None:
         images, attributed, not_foreign = self._split(procs)
@@ -302,7 +363,7 @@ class Detector:
             if images.get(pid) in ALWAYS_FOREIGN:
                 hot.append(u)
                 continue
-            if _over(u, pid in self.baseline_pids):
+            if _over(u, (pid, images.get(pid)) in self.baseline_keys):
                 streak[pid] = self._streak.get(pid, 0) + 1
                 if streak[pid] >= SUSTAIN:
                     hot.append(u)
@@ -333,18 +394,30 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seconds", type=float, default=15.0)
     ap.add_argument("--names", action="store_true", help="print image names to the terminal")
     a = ap.parse_args(argv)
-    det = Detector(PdhSource(), own=lambda: frozenset({os.getpid()}))
+    src = PdhSource()
+    try:
+        return _run(src, a)
+    except OSError:
+        print("sample_failed code=pdh", flush=True)
+        return 1
+    finally:
+        src.close()
+
+
+def _run(src: PdhSource, a) -> int:
+    det = Detector(src, own=lambda: frozenset({os.getpid()}))
     end = time.monotonic() + a.seconds
     first = True  # the first sample sets the baseline, as preflight does
     while True:
-        procs = det.source.sample()
+        procs = det._checked(det.source.sample())
         used = det._used()
         if first:
             det.baseline_mb = det.baseline_of(procs, used) or 0
-            det.baseline_pids = frozenset(procs)
+            det.baseline_keys = det.keys_of(procs)
             first = False
         f = det._classify(procs, used)
-        over = [u for u in procs.values() if _over(u, u.pid in det.baseline_pids)]
+        imgs = det._names(list(procs))
+        over = [u for u in procs.values() if _over(u, (u.pid, imgs.get(u.pid)) in det.baseline_keys)]
         line = (f"pids_over={len(over)} max_mb={max((u.dedicated_mb for u in procs.values()), default=0)} "
                 f"max_util={max((u.util for u in procs.values()), default=0.0):.1f} used_mb={used} "
                 f"foreign={det.last_foreign} own={det.last_own} cross={bool(f and f.cross)}")

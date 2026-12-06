@@ -1,7 +1,11 @@
 import asyncio
+import ctypes
 import logging
 
-from leeroy_mind.gputrain.foreign import Detector, ProcUse, parse_instance, util_of
+import pytest
+
+from leeroy_mind.gputrain import foreign as F
+from leeroy_mind.gputrain.foreign import Detector, ProcUse, fold, parse_instance, util_of
 
 
 class FakeSource:
@@ -21,7 +25,7 @@ def detector(samples, own=(), images=None, used=None, baseline_mb=0, parents=Non
                  parents=lambda: dict(parents or {}),
                  used=(lambda: usedq.pop(0) if len(usedq) > 1 else usedq[0]) if usedq else (lambda: None))
     d.baseline_mb = baseline_mb
-    d.baseline_pids = frozenset(baseline_pids)
+    d.baseline_keys = frozenset((p, images.get(p)) for p in baseline_pids)
     return d
 
 
@@ -42,7 +46,7 @@ def test_a_big_foreign_process_needs_two_samples():
 
 
 def test_a_blip_resets_the_streak():
-    d = detector(samples=[{77: (6000, 9.0)}, {}, {77: (6000, 9.0)}])
+    d = detector(samples=[{77: (6000, 9.0), 1: (1, 0.0)}, {1: (1, 0.0)}, {77: (6000, 9.0), 1: (1, 0.0)}])
     assert d.observe() is None and d.observe() is None and d.observe() is None
 
 
@@ -170,4 +174,120 @@ def test_preflight_records_the_pids_present_at_the_baseline():
 
     d = detector(samples=[{1: (100, 0.0)}, {1: (100, 0.0), 2: (100, 0.0)}], used=[5000])
     asyncio.run(d.preflight(sleep))
-    assert d.baseline_pids == {1, 2}
+    assert {p for p, _ in d.baseline_keys} == {1}  # only the first sample is the baseline
+
+
+IDLE_DESKTOP = {1: (7000, 0.0), 2: (1200, 0.0), 3: (166, 24.0)}
+
+
+def test_preflight_is_clear_on_his_idle_desktop():
+    async def sleep(s):
+        pass
+
+    d = detector(samples=[IDLE_DESKTOP], used=[9000])
+    assert asyncio.run(d.preflight(sleep)) is None
+    assert d.baseline_mb == 9000 and not any(d._streak.values())
+
+
+def test_preflight_still_flags_a_pid_that_first_appears_later():
+    async def sleep(s):
+        pass
+
+    later = dict(IDLE_DESKTOP) | {9: (1126, 3.0)}
+    d = detector(samples=[IDLE_DESKTOP, later, later, later, later, later])
+    assert asyncio.run(d.preflight(sleep)).pids == (9,)
+
+
+def test_pid_reuse_with_another_image_gets_the_strict_bar():
+    d = detector(samples=[{5: (166, 24.0)}] * 2, images={5: "other.exe"})
+    d.baseline_keys = frozenset({(5, "brave.exe")})
+    assert d.observe() is None and d.observe().pids == (5,)
+
+
+def test_unreadable_image_is_relaxed_only_if_unreadable_at_baseline_too():
+    d = detector(samples=[{5: (166, 24.0)}] * 3, baseline_pids={5})  # (5, None) in the baseline
+    assert [d.observe() for _ in range(3)] == [None] * 3
+    d = detector(samples=[{5: (166, 24.0)}] * 2, images={5: "x.exe"})
+    d.baseline_keys = frozenset({(5, None)})  # was unreadable then, readable now: a different process
+    d.observe()
+    assert d.observe().pids == (5,)
+
+
+def test_a_baseline_pid_vanishing_for_one_sample_stays_baseline():
+    d = detector(samples=[{5: (166, 24.0), 1: (1, 0.0)}, {1: (1, 0.0)}, {5: (166, 24.0), 1: (1, 0.0)},
+                          {5: (166, 24.0), 1: (1, 0.0)}], baseline_pids={5})
+    assert [d.observe() for _ in range(4)] == [None] * 4
+
+
+def test_an_empty_sample_is_a_failed_one_even_without_nvidia_smi():
+    d = detector(samples=[{}], used=None)
+    with pytest.raises(OSError):
+        d.observe()
+    with pytest.raises(OSError):
+        asyncio.run(d.preflight(lambda s: asyncio.sleep(0)))
+
+
+def _row(name, status=0, large=None, dbl=None):
+    v = F._FmtValue(status)
+    if large is not None:
+        v.v.largeValue = large
+    if dbl is not None:
+        v.v.doubleValue = dbl
+    return F._Item(name, v)
+
+
+MEM = "pid_7_luid_0x00000000_0x0000D1A5_phys_0"
+ENG = "pid_7_luid_0x00000000_0x0000D1A5_phys_0_eng_0_engtype_3D"
+
+
+def test_fold_zero_rows_fails_and_all_bad_rows_fail():
+    with pytest.raises(OSError):
+        fold([], [])
+    with pytest.raises(OSError):
+        fold([_row(MEM, status=0xC0000BBA)], [_row(ENG, status=0xC0000BBA)])
+
+
+def test_fold_counts_dropped_bad_rows_and_keeps_good_ones():
+    out, bad = fold([_row(MEM, large=3 * 1024 * 1024)], [_row(ENG, dbl=30.0), _row(ENG, status=0xC0000BBA)])
+    assert bad == 1 and out[7].dedicated_mb == 3 and out[7].util == 30.0
+
+
+class FakePdh:
+    """PdhGetFormattedCounterArrayW that reports MORE_DATA on the first data call, as when an instance appears."""
+
+    def __init__(self, race):
+        self.race, self.calls, self.keep = race, 0, []
+
+    def PdhGetFormattedCounterArrayW(self, handle, fmt, size, count, buf):
+        self.calls += 1
+        sz, ct = size._obj, count._obj
+        if buf is None:
+            sz.value, ct.value = ctypes.sizeof(F._Item), 1
+            return F._PDH_MORE_DATA - (1 << 32)
+        if self.race and self.calls == 2:
+            sz.value = 2 * ctypes.sizeof(F._Item)
+            return F._PDH_MORE_DATA - (1 << 32)
+        item = (F._Item * 1).from_buffer(buf)
+        name = ctypes.create_unicode_buffer(MEM)
+        self.keep.append(name)
+        item[0].name = ctypes.cast(name, ctypes.c_wchar_p).value
+        item[0].value.CStatus = 0
+        ct.value = 1
+        return 0
+
+
+def test_more_data_race_is_retried_once_and_does_not_raise():
+    src = F.PdhSource()
+    src._pdh = FakePdh(race=True)
+    assert len(src._items(None, F._PDH_FMT_LARGE)) == 1 and src._pdh.calls == 4
+
+
+def test_more_data_twice_in_a_row_is_a_failed_sample():
+    src = F.PdhSource()
+    fake = FakePdh(race=True)
+    orig = fake.PdhGetFormattedCounterArrayW
+    fake.PdhGetFormattedCounterArrayW = lambda h, f, sz, ct, buf: (
+        F._PDH_MORE_DATA - (1 << 32) if buf is not None else orig(h, f, sz, ct, buf))
+    src._pdh = fake
+    with pytest.raises(OSError):
+        src._items(None, F._PDH_FMT_LARGE)
