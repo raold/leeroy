@@ -1453,7 +1453,7 @@ example = '{"ts": "2026-12-06T03:10:02.123-05:00", "level": "WARNING", "event": 
 [[feature]]
 id = "owner_flag"
 name = "His bot-moment flags are recorded from Discord reactions and the game event"
-prs = []
+prs = [551]
 note = "A 🤖 reaction on a member's message, or the bridge owner_flag event (the in-game command lands natively later), is stored in owner_flag only; no flag reaches a card or a prompt."
 
 [[feature.evidence]]
