@@ -32,6 +32,9 @@ public:
     bool MindArmed() const;
     bool TakeTrainingTurnedOff();
     void SetMindArmed(bool);
+    // The arming mind reads member headings and heights (telemetry's member_pose): pulls opened while its connection
+    // lasts carry them.
+    void SetMemberPose(bool on, std::uint64_t connectionSerial);
     void SetWatch(std::vector<uint32> const&);
     void RegisterInstance(uint32 map, uint32 instance, std::vector<uint32> bosses);
     void UnregisterInstance(uint32 map, uint32 instance);

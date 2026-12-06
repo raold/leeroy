@@ -109,7 +109,7 @@ struct TrainingTap::Impl
     std::size_t watchCount = 0;
     std::unordered_map<std::uint64_t, std::vector<uint32>> registered;
     std::atomic<bool> telemetry{false}, training{false}, mindArmed{false}, turnedOff{false}, running{false};
-    std::atomic<std::uint64_t> epoch{0}, trainingEpoch{0}, lastFullLog{0};
+    std::atomic<std::uint64_t> epoch{0}, trainingEpoch{0}, lastFullLog{0}, poseSerial{0};
     std::mutex mutex;
     std::condition_variable condition;
     std::deque<Work> work;
@@ -175,6 +175,9 @@ struct TrainingTap::Impl
             PullHeader header{map->GetId(), map->GetInstanceId(), bossId, map->GetSpawnMode(),
                 static_cast<std::uint8_t>(map->Is25ManRaid() ? 25 : 10),
                 static_cast<std::uint64_t>(std::max<std::int64_t>(0, NowUnixMs())), source};
+            auto const pose = poseSerial.load();
+            auto const& bridge = LeeroyModule::Instance().Bridge();
+            header.pose = pose && bridge.Connected() && bridge.ConnectionSerial() == pose;
             if (!slot.table || !slot.table->Arm(header))
             {
                 slot.publication.CancelClaim(*token);
@@ -304,6 +307,11 @@ void TrainingTap::LoadConfig()
 void TrainingTap::SetMindArmed(bool on)
 {
     if (_impl->mindArmed.exchange(on) && !on) _impl->epoch.fetch_add(1);
+}
+
+void TrainingTap::SetMemberPose(bool on, std::uint64_t connectionSerial)
+{
+    _impl->poseSerial.store(on ? connectionSerial : 0);
 }
 
 void TrainingTap::SetWatch(std::vector<uint32> const& watch)
@@ -612,7 +620,8 @@ void TrainingTap::Tick(uint32 /*diff*/)
                 slot.table->Sample(member, second,
                     Coordinate(player->GetPositionX()), Coordinate(player->GetPositionY()),
                     Percent(player->GetHealth(), player->GetMaxHealth()),
-                    Percent(player->GetPower(player->getPowerType()), player->GetMaxPower(player->getPowerType())));
+                    Percent(player->GetPower(player->getPowerType()), player->GetMaxPower(player->getPowerType())),
+                    Coordinate(player->GetPositionZ()), static_cast<int16>(std::round(player->GetOrientation() * 100)));
             }
             auto boss = slot.boss.IsEmpty() ? nullptr : map->GetCreature(slot.boss);
             if (boss)

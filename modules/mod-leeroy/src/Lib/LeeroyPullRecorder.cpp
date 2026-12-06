@@ -337,11 +337,11 @@ void PullTable::Death(std::uint32_t member, std::uint32_t tMs, std::int32_t x, s
 }
 
 void PullTable::Sample(std::uint32_t member, std::uint16_t tS, std::int32_t x, std::int32_t y,
-    std::uint8_t hp, std::uint8_t power)
+    std::uint8_t hp, std::uint8_t power, std::int32_t z, std::int16_t o)
 {
     auto row = Mutable(member);
     if (row && tS < kMaxSamples && !row->samples[tS].present && hp <= 100 && power <= 100)
-        row->samples[tS] = {x, y, hp, power, true};
+        row->samples[tS] = {x, y, z, o, hp, power, true};
 }
 
 void PullTable::BossSample(std::uint16_t tS, std::uint32_t entry, std::int32_t x, std::int32_t y,
@@ -442,6 +442,8 @@ std::vector<std::string> EncodePull(PullTable const& table, std::int64_t ts)
         Runs(row->samples, duration, [&](std::size_t begin, std::size_t end)
         {
             auto track = Track(pull, row->guid, 0, begin);
+            if (header.pose)
+                track["zs"] = json::array();
             for (auto i = begin; i != end; ++i)
             {
                 auto const& point = row->samples[i];
@@ -449,6 +451,11 @@ std::vector<std::string> EncodePull(PullTable const& table, std::int64_t ts)
                 track["ys"].push_back(point.y);
                 track["hp"].push_back(point.hp);
                 track["power"].push_back(point.power);
+                if (header.pose)
+                {
+                    track["o"].push_back(point.o);
+                    track["zs"].push_back(point.z);
+                }
             }
             Append(out, ts, std::move(track));
             ++tracks;

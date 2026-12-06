@@ -31,6 +31,9 @@ struct PullHeader
     std::uint8_t difficulty = 0, size = 0;
     std::uint64_t startMs = 0;
     Source source = Source::Tracked;
+    // The arming mind reads member headings and heights (telemetry's member_pose): only then do member tracks carry
+    // o and zs, since a mind from before them refuses a member track with headings.
+    bool pose = false;
 };
 struct DamageHit
 {
@@ -55,7 +58,8 @@ struct CastTotal { std::uint32_t spell = 0; std::uint64_t count = 0; };
 struct RecentHit { std::uint32_t atMs = 0, spell = 0, source = 0, amount = 0, hp = 0; };
 struct MemberSample
 {
-    std::int32_t x = 0, y = 0;
+    std::int32_t x = 0, y = 0, z = 0;
+    std::int16_t o = 0;   // radians x100, as the boss's
     std::uint8_t hp = 0, power = 0;
     bool present = false;
 };
@@ -112,7 +116,7 @@ public:
     bool Live(CreatureCast const&);
     void Death(std::uint32_t member, std::uint32_t tMs, std::int32_t x, std::int32_t y);
     void Sample(std::uint32_t member, std::uint16_t tS, std::int32_t x, std::int32_t y,
-        std::uint8_t hp, std::uint8_t power);
+        std::uint8_t hp, std::uint8_t power, std::int32_t z = 0, std::int16_t o = 0);
     void BossSample(std::uint16_t tS, std::uint32_t entry, std::int32_t x, std::int32_t y,
         std::int16_t o, std::uint8_t hp, std::uint32_t target);
     void SetIlvl(std::uint32_t member, std::uint16_t ilvl);
