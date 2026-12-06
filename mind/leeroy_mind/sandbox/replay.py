@@ -13,6 +13,7 @@ from pathlib import Path
 from leeroy_mind import protocol
 from leeroy_mind.perception.coverage import covered
 from leeroy_mind.perception.observed import ENGAGE_S, GUARD_S, Observed
+from leeroy_mind.text import strip_wow_markup
 
 from .runtime import SANDBOX_OWNED
 
@@ -100,12 +101,15 @@ def _his_line(conn, turn_id: int, speaker: int, channel: str, line_id: int, ts: 
     return dict(zip(LINE, row))
 
 
-def _burst(conn, his: dict, human: int, until: float) -> list[dict]:
+def _burst(conn, his: dict, human: int, until: float, *,
+           shown: tuple[str, float] | None = None) -> list[dict]:
     """The paste his line is a row of, as the engine gathers one (talk/engine.py _on_paste): his
     rows of one paste kind on one channel, to one member, from the first until PASTE_BURST_S
-    later, and of those only the rows up to `until` (when the prompt was composed: a row after it
-    was never read, and replaying it would credit the new code with it). Read from his first row
-    after a quiet PASTE_BURST_S, where a burst always begins."""
+    later, and of those only the rows the prompt could have read: up to `until` (when it was
+    composed: a row after it was never read, and replaying it would credit the new code with
+    it), or, on a row with no composition time, `shown` (its recorded prompt, its line's time):
+    a row its prompt shows, as the prompt renders a line, not after its line. Read from his first
+    row after a quiet PASTE_BURST_S, where a burst always begins."""
     from leeroy_mind.talk.pastes import PASTE_BURST_S, machine_kind, paste_kind
     if machine_kind(his["text"]) not in ("meter", "check"):
         return []
@@ -125,7 +129,11 @@ def _burst(conn, his: dict, human: int, until: float) -> list[dict]:
             started = r["ts"]
         bursts[-1].append(r)
     burst = next(b for b in bursts if any(r["id"] == his["id"] for r in b))
-    return [r for r in burst if r["ts"] <= until or r["id"] == his["id"]]
+
+    def read(r: dict) -> bool:  # the recorded prompt shows it: it came before the composition
+        text = " ".join(strip_wow_markup(r["text"]).split())  # talk/prompt.py chat_line_text
+        return shown is not None and bool(text) and r["ts"] <= shown[1] and text in shown[0]
+    return [r for r in burst if r["ts"] <= until or r["id"] == his["id"] or read(r)]
 
 
 def _group(conn, ts: float, human: int) -> tuple[list[int], bool]:
@@ -201,9 +209,14 @@ def episode(conn: sqlite3.Connection, turn_id: int, *, human: int,
     # time, perception's rule (its line less GUARD_S), but never before his line, which the reply
     # was composed after
     until = max(ts - GUARD_S if composed is None else composed, his["ts"])
+    # there, the recorded prompt is the record of what it read: a row it shows was read
+    try:
+        shown = (prompt_of(conn, turn_id), ts) if composed is None else None
+    except LookupError:
+        shown = None
     group, raid = _group(conn, end, human)
     return Episode(group, _events(conn, end, human, window_s), his, speaker,
-                   _burst(conn, his, human, until), raid)
+                   _burst(conn, his, human, until, shown=shown), raid)
 
 
 def compare(before: str, after: str, observed: list[Observed]) -> dict[str, tuple[bool, bool]]:

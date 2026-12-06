@@ -207,7 +207,9 @@ back), so the fight's length survives; the line of his it answered (the trigger 
 utterance), the speaker, and, when that line is a row of an addon paste, the rows of the paste
 the prompt could have read (`burst`: as the talk engine gathers one, his rows of one paste kind
 on one channel within 60 s of the first, up to the composition; on a row without one, up to its
-line less perception's 90 s guard, but always through his own line).
+line less perception's 90 s guard, always through his own line, and any later row the recorded
+prompt shows, as the prompt renders a line, up to its line: the recorded prompt is the record of
+what it read).
 
 The replay asks the URL's `GET /status` first and goes on only if it is a sandbox (a loopback
 `http://` URL whose status names a data dir with the sandbox's marker beside it): nothing else

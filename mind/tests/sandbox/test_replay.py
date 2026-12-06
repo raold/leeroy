@@ -514,3 +514,25 @@ def test_a_small_raid_is_replayed_as_a_raid(tmp_path):
         assert code == 0 and result["answered_by"] in (101, 102)
         assert sandbox.app.world.group.raid and sandbox.app.world.group.members == (HUMAN, 101, 102)
     run(tmp_path, layout, body, real_clock=True, quick=True)
+
+
+def test_an_older_row_keeps_the_paste_rows_its_prompt_shows(rows):
+    """No composition time, the 90 s guard cutting at 5 s: a row at 20 s that the recorded prompt
+    shows (as the prompt renders a line: whitespace collapsed) was read, so it is kept; a row at
+    25 s it does not show is not; a row it shows from after the reply's line is not either. With
+    a composition time the cut stays strict."""
+    rows_at = ((0, DETAILS[0]), (1, DETAILS[1]), (20, "3. Coros  ..........  9.0k (1.0k, 1%)"),
+               (25, "4. Dunna .......... 8.0k (1.0k, 1%)"),
+               (40, "5. Ebbo .......... 7.0k (1.0k, 1%)"))
+    first, his, at20, at25, at40 = [
+        rows.chat(BASE + at, "raid", HUMAN, text, origin="human", name="Testmage")
+        for at, text in rows_at]
+    shows = prompt(tail="Testy (raid): 3. Coros .......... 9.0k (1.0k, 1%)\n"
+                        "Testy (raid): 5. Ebbo .......... 7.0k (1.0k, 1%)")
+    for reply_at, composing, kept in ((95, None, [first, his, at20, at40]),  # guard: 95 - 90 = 5 s
+                                      (30, None, [first, his, at20]),  # 40 s is after the reply
+                                      (95, 88.0, [first, his])):  # composed at 7 s: strict
+        turn = rows.turn(BASE + reply_at, 102, shows, channel="raid", composing=composing)
+        utterance(rows.store, BASE + reply_at, 102, "raid", "invented reply", his)
+        ep = replay.episode(rows.conn, turn, human=HUMAN)
+        assert [r["id"] for r in ep.burst] == kept, (reply_at, composing)
