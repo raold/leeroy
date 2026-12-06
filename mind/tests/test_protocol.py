@@ -5,7 +5,7 @@ import pytest
 
 from leeroy_mind.protocol import (
     CHAT_CHANNELS, MAX_LINE_BYTES, PROTOCOL_VERSION, SAY_CHANNELS, Ack, Afk, AfkEvent, AddFriend,
-    Boss, Cast, Chat, Death, Emote, GetCast, HumanSay, LootDrop, LootItem, Ping, ProtocolError,
+    Boss, Cast, Chat, Death, Emote, GetCast, HumanSay, LootDrop, LootItem, OwnerFlag, Ping, ProtocolError,
     Say, SetMotd, SetRank, UnknownType, VersionError, encode_command, parse_event,
     register_command, register_event, sanitize_say_text,
 )
@@ -48,10 +48,11 @@ ALL_EVENT_SAMPLES = [
     {"v": 1, "type": "ack", "ts": 1, "id": "m1", "ok": False, "error": "bad field: guid"},
     {"v": 1, "type": "pong", "ts": 1, "id": "m2"},
     {"v": 1, "type": "error", "ts": 1, "message": "bad json"},
+    {"v": 1, "type": "owner_flag", "ts": 1, "guid": 0},
 ]
 EXPECTED_CLASS = {
     "hello": "Hello", "cast": "Cast", "login": "Login", "logout": "Logout", "chat": "Chat",
-    "text_emote": "TextEmote", "afk": "AfkEvent", "boss": "Boss", "death": "Death",
+    "text_emote": "TextEmote", "afk": "AfkEvent", "owner_flag": "OwnerFlag", "boss": "Boss", "death": "Death",
     "resurrect": "Resurrect", "loot_drop": "LootDrop", "loot_won": "LootWon",
     "achievement": "Achievement", "bg_end": "BgEnd", "zone": "Zone", "group": "Group",
     "dc_status": "DcStatus", "ack": "Ack", "pong": "Pong", "error": "Error",
@@ -93,7 +94,7 @@ def test_line_too_long():
 
 
 def test_every_roadmap_event_parses():
-    assert len(ALL_EVENT_SAMPLES) == 20
+    assert len(ALL_EVENT_SAMPLES) == 21
     for obj in ALL_EVENT_SAMPLES:
         assert type(parse_event(json.dumps(obj))).__name__ == EXPECTED_CLASS[obj["type"]]
 
@@ -334,3 +335,7 @@ def test_omit_none_keeps_present_marked_values_in_their_declared_order():
     encoded = json.loads(encode_command(OmitNoneCommand("sample", absent="present"), 0))
     assert encoded["absent"] == "present"
     assert list(encoded) == ["v", "type", "ts", "id", "unmarked", "absent", "zero", "false", "empty", "items"]
+
+
+def test_owner_flag_parses():
+    assert parse_event('{"v":1,"type":"owner_flag","ts":5,"guid":0}') == OwnerFlag(5, 0)

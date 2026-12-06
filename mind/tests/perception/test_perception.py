@@ -16,7 +16,7 @@ ALL = dict(start=0, end=9e9)
 
 
 def turn_of(db, turn_id):
-    return next(t for t in prompt_turns(db, **ALL) if t.id == turn_id)
+    return next(t for t in prompt_turns(db, **ALL, human=HUMAN) if t.id == turn_id)
 
 
 def found(db, turn_id, **kw):
@@ -90,6 +90,77 @@ def test_an_older_row_ends_its_window_the_guard_before_its_line(store):
     assert found(store.conn, old)["bg_result"].values == ("Warsong Gulch",)
     stale = r.turn(T0 + 1000 + GUARD_S + 400, 102, prompt(), composing=None)
     assert "bg_result" not in found(store.conn, stale)  # 5 min before its latest composing
+
+
+def test_an_older_row_counts_what_ended_before_the_line_it_answers(store):
+    """A reply is composed after the line of his it answers: on a row with no composition time,
+    whatever happened before that line counts, even inside the guard."""
+    r = Rows(store)
+    r.event(T0 - 50, "bg_end", {"bg_type": 3, "winner": "alliance", "members": [HUMAN, 101]})
+    his = r.chat(T0 - 30, "raid", HUMAN, "invented line", origin="human")
+    old = r.turn(T0, 101, prompt(), composing=None, answers=his)
+    assert turn_of(store.conn, old).answered == T0 - 30
+    assert found(store.conn, old)["bg_result"].values == ("Arathi Basin",)
+    # his line further back than the guard: the guard is the later bound
+    r.event(T0 + 900, "bg_end", {"bg_type": 2, "winner": "horde", "members": [HUMAN, 102]})
+    his = r.chat(T0 + 880, "raid", HUMAN, "invented line", origin="human")
+    assert found(store.conn, r.turn(T0 + 1000, 102, prompt(), composing=None, answers=his)
+                 )["bg_result"].values == ("Warsong Gulch",)
+
+
+def test_an_older_row_still_drops_what_came_after_the_line_it_answers(store):
+    r = Rows(store)
+    his = r.chat(T0 - 30, "raid", HUMAN, "invented line", origin="human")
+    r.event(T0 - 20, "bg_end", {"bg_type": 3, "winner": "alliance", "members": [HUMAN, 101]})
+    old = r.turn(T0, 101, prompt(), composing=None, answers=his)
+    assert "bg_result" not in found(store.conn, old)
+
+
+def test_an_older_row_with_no_line_found_keeps_the_guard(store):
+    r = Rows(store)
+    r.event(T0 - 50, "bg_end", {"bg_type": 3, "winner": "alliance", "members": [HUMAN, 101]})
+    member = r.chat(T0 - 30, "raid", 103, "invented line")  # a member's line, never his
+    for at, answers in ((T0, None), (T0 + 1, member)):
+        old = r.turn(at, 101, prompt(), composing=None, answers=answers)
+        assert turn_of(store.conn, old).answered is None
+        assert "bg_result" not in found(store.conn, old)
+
+
+def test_a_later_utterance_with_other_words_never_names_the_line_answered(store):
+    """No utterance is tied to a capture row by id: the row's own is found by its words and the
+    second it was recorded in; failing that, one said by then, never a later reply's."""
+    r = Rows(store)
+    earlier = r.chat(T0 - 60, "raid", HUMAN, "invented line", origin="human")
+    later = r.chat(T0 - 10, "raid", HUMAN, "invented line", origin="human")
+    r.utterance(T0 - 40, 101, "raid", "other words", earlier)
+    r.utterance(T0 + 8, 101, "raid", "other words again", later)  # nearer, but after the line
+    old = r.turn(T0, 101, prompt(), composing=None)
+    assert turn_of(store.conn, old).answered == T0 - 60
+    r.utterance(T0 + 1003, 102, "raid", "other words", later)  # the only one, 3 s after: allowed
+    assert turn_of(store.conn, r.turn(T0 + 1000, 102, prompt(), composing=None)).answered == T0 - 10
+    r.utterance(T0 + 2008, 103, "raid", "other words", later)  # the only one, 8 s after: never
+    assert turn_of(store.conn, r.turn(T0 + 2000, 103, prompt(), composing=None)).answered is None
+    own = r.turn(T0 + 3000, 104, prompt(), composing=None, answers=earlier)  # its own words
+    r.utterance(T0 + 3000, 104, "raid", "other words", later)
+    assert turn_of(store.conn, own).answered == T0 - 60
+
+
+def test_a_line_on_another_channel_or_not_his_keeps_the_guard(store):
+    r = Rows(store)
+    guild = r.chat(T0 - 30, "guild", HUMAN, "invented line", origin="human")
+    stranger = r.chat(T0 - 30, "raid", 999, "invented line", origin="human")
+    for at, trigger in ((T0, guild), (T0 + 500, stranger)):
+        old = r.turn(at, 101, prompt(), composing=None, answers=trigger)
+        assert turn_of(store.conn, old).answered is None
+    assert prompt_turns(store.conn, **ALL)[0].answered is None  # no human given: never resolved
+
+
+def test_a_composed_row_ignores_the_line_it_answers(store):
+    r = Rows(store)
+    r.event(T0 - 20, "bg_end", {"bg_type": 3, "winner": "alliance", "members": [HUMAN, 101]})
+    his = r.chat(T0 - 10, "raid", HUMAN, "invented line", origin="human")
+    t = r.turn(T0, 101, prompt(), composing=25.0, answers=his)  # its stamp wins over the line
+    assert "bg_result" not in found(store.conn, t)
 
 
 def test_kill_time_matches_the_real_duration_only(db, night):

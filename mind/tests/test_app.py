@@ -1920,3 +1920,19 @@ def test_his_game_question_is_answered_with_the_librarys_facts(tmp_path, clock):
             assert not any("http" in p for p in talk)
             assert h.says()
     run(main())
+
+
+def test_a_live_owner_flag_event_is_stored_or_counted_through_the_real_dispatch(tmp_path, clock):
+    async def main():
+        async with running(tmp_path, clock, events=[hello(HUMAN), CAST]) as h:
+            await h.wait(lambda: h.app.world.online)
+            await h.bridge.push(chat("invented line", channel="guild", from_guid=102, from_name="Belra"))
+            await h.wait(lambda: h.count("chat_line") == 1)
+            await h.bridge.push({"type": "owner_flag", "guid": 0})
+            await h.wait(lambda: h.count("owner_flag") == 1)
+            assert h.rows("SELECT guid, family, source FROM owner_flag")[0]["guid"] == 102
+            await h.advance(200)  # nothing recent left to mark
+            await h.bridge.push({"type": "owner_flag", "guid": 0})
+            await h.wait(lambda: h.count("owner_flag_unmatched") == 1)
+            assert h.count("owner_flag") == 1 and h.count("game_event WHERE type='owner_flag'") == 0
+    run(main())
