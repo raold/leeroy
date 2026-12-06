@@ -476,6 +476,10 @@ class MindApp:
         self.voice = ext("voice", lambda: attach_voice(self))
         self.guild = ext("guild", lambda: install_guild(self))
         self.training = ext("training", lambda: attach_training(self))
+        from .telemetry.service import attach as attach_owner_move
+        # [telemetry] owner_move: his own movement, armed on a hello that lists it, into
+        # telemetry/move.db (never mind.db); off adds nothing
+        self.owner_move = ext("owner_move", lambda: attach_owner_move(self))
         # profile photos: the control endpoint's selfie op
         self.selfies = ext("selfies", lambda: attach_selfies(self))
         self.claims = ext("claims", lambda: attach_claims(self))
