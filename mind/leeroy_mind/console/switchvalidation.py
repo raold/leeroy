@@ -134,9 +134,9 @@ def valid_table(name, table, raw):
         return (not set(table)-{'enabled','rows_per_night'} and type(table.get('enabled',False)) is bool
                 and type(table.get('rows_per_night',1)) is int and 1 <= table.get('rows_per_night',1) <= ROWS_MAX)
     if name == 'turing':
-        from leeroy_mind.turing.config import DAYS_MAX, WINDOWS_MAX
-        ranges = {'windows':(0,WINDOWS_MAX),'days':(1,DAYS_MAX)}
-        return (not set(table)-{'enabled',*ranges} and all(
-            type(v) is bool if k == 'enabled' else type(v) is int and ranges[k][0] <= v <= ranges[k][1]
+        from leeroy_mind.turing.config import DAYS_MAX, PAIRS_MAX
+        ranges = {'days':(1,DAYS_MAX),'pairs':(0,PAIRS_MAX)}  # windows: retired, any value ignored
+        return (not set(table)-{'enabled','windows',*ranges} and all(
+            type(v) is bool if k == 'enabled' else k == 'windows' or type(v) is int and ranges[k][0] <= v <= ranges[k][1]
             for k,v in table.items()))
     return None

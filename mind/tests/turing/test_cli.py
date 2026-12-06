@@ -69,7 +69,8 @@ def test_report_reads_stored_nights(store, capsys):
     assert f"{night}  AUC 0.95 (approx. 0.94-0.96)" in out
     assert "contractions with an apostrophe (i'm, don't): him 6%, members 50%" in out
     assert "not measured (too_few: 3 of your lines, 80 of theirs)" in out
-    assert ("Blind judge: 75% balanced accuracy in 1 windows: members called AI 50% of 2 times, "
+    assert ("Old blind judge, retired (uncalibrated): 75% balanced accuracy in 1 windows: "
+            "members called AI 50% of 2 times, "
             "you called human 100% of 1 times (raw 67%, which an always-AI judge would score 67%).") in out
     assert 'writing too polished or literary (2) "too tidy"' in out
     assert main(["turing", "report", "--json", "--data-dir", str(data_dir(store))]) == 0

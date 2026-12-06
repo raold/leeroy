@@ -1553,3 +1553,28 @@ log = "mind"
 token = "sandbox_events"
 pattern = '^sandbox_events pushed=\d+ stored=\d+'
 example = '{"ts": "2026-12-06T10:01:02.123-05:00", "level": "INFO", "event": "sandbox_events", "pushed": 200, "stored": 200}'
+
+[[feature]]
+id = "turing_pairs"
+name = "The forced-choice Turing judge scores pairs with calibration controls"
+prs = [553]
+note = "Night stage turing, reflection model; it judges only with [turing] pairs above 0 (a number, so not a switch row here). A night counts only when the judge proves itself (`turing report`: raw drafts caught at least 70%, the first excerpt picked 40-60% of its answers); the baseline is scored again each night until one counts."
+
+[[feature.switch]]
+source = "mind"
+key = "turing.enabled"
+
+[[feature.evidence]]
+id = "pair_scored"
+kind = "working"
+what = "a night judged a pair in both orders (turing_pair rows with a score; code: the kind)"
+db = { from = "turing_pair", where = "score IS NOT NULL", time = "ts", unit = "s", code = "kind" }
+
+[[feature.evidence]]
+id = "unit_failed"
+kind = "failed"
+what = "a pair could not be judged (nightly_unit_failed stage=turing; code: p for the night's pairs, b for the baseline's)"
+log = "mind"
+token = "nightly_unit_failed"
+pattern = '^nightly_unit_failed night=\S+ stage=turing unit=(?P<code>[pb])[0-9]+'
+example = '{"ts": "2026-12-07T03:10:02.123-05:00", "level": "WARNING", "event": "nightly_unit_failed", "night": "2026-12-07", "stage": "turing", "unit": "p12", "error": "ReflectionError", "message": "turing_pair_failed"}'
