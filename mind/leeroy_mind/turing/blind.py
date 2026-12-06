@@ -267,25 +267,34 @@ def build(conn, *, human: int, start: float, end: float, seed: str, cfg: BlindCf
             (int(x.ts - base), human_letter if x.human else member,
              mask(x.text, names, places, cfg.guild_names), x.ref) for x in win]))
     per = lines // 4
-    items, used = [], {"him": set(), "bot": set()}
+    items = []
     pool = [x for x in private if x.ref in ok and x.ref not in used_refs]
     for side in ("him", "bot"):
+        # members by what they can give: partner -> medium -> lines. A member who has both media
+        # is spent only on what the single-medium members cannot fill, so the quotas are met
+        # whenever they can be (one line per member a side).
+        lines_of: dict[int, dict[str, list[Line]]] = {}
+        for x in pool:
+            if x.human == (side == "him"):
+                lines_of.setdefault(_partner(x), {}).setdefault(_medium(x), []).append(x)
+        groups = {"whisper": [], "dm": [], "both": []}
+        for p in sorted(lines_of):
+            media = lines_of[p]
+            groups["both" if len(media) == 2 else next(iter(media))].append(p)
+        for g in groups.values():
+            rng.shuffle(g)
+        chosen = {m: groups[m][:per] for m in MEDIA}
+        spare = groups["both"]
         for m in MEDIA:
-            by_partner: dict[int, list[Line]] = {}
-            for x in pool:
-                if (x.human == (side == "him")) and _medium(x) == m and \
-                        _partner(x) not in used[side]:
-                    by_partner.setdefault(_partner(x), []).append(x)
-            partners = sorted(by_partner)
-            rng.shuffle(partners)
-            got = 0
-            for p in partners[:per]:
-                x = rng.choice(by_partner[p])
-                used[side].add(p)
+            need = per - len(chosen[m])
+            chosen[m] = chosen[m] + spare[:need]
+            spare = spare[need:]
+        for m in MEDIA:
+            for p in chosen[m]:
+                x = rng.choice(lines_of[p][m])
                 items.append(Item(x.ref, side, m, mask(x.text, names, places, cfg.guild_names)))
-                got += 1
-            if got < per:
-                short[f"lines.{side}.{m}"] = per - got
+            if len(chosen[m]) < per:
+                short[f"lines.{side}.{m}"] = per - len(chosen[m])
     rng.shuffle(items)
     return BlindSet(items, excerpts, seed, start, end, tally, short)
 
@@ -359,8 +368,34 @@ def write(out: Path, s: BlindSet) -> None:
     files = {"blind-lines.md": render_lines(s), "blind-convos.md": render_convos(s),
              "blind-key.md": render_key(s), "JUDGE.md": JUDGE,
              "manifest.json": json.dumps(manifest(s), sort_keys=True, indent=1) + "\n"}
+    # each file goes through a temp file and os.replace, so a link already sitting at the
+    # destination is replaced, never followed to somewhere outside the set
     for name, text in files.items():
-        (out / name).write_bytes(text.encode("utf-8"))
+        tmp = out / (name + ".tmp")
+        if tmp.is_symlink() or tmp.is_junction():
+            tmp.unlink()
+        tmp.write_bytes(text.encode("utf-8"))
+        os.replace(tmp, out / name)
+
+
+def archive_old(out: Path) -> str | None:
+    """Before a rebuild: the old key and every judge-*.md answer file go to archive/<stamp>/
+    inside the set (score_dir reads only the top level), so old answers are never scored
+    against new items. Returns the stamp, or None when there was nothing to move."""
+    out = Path(out)
+    old = [p for p in (*out.glob("judge-*.md"), out / "blind-key.md") if p.is_file()]
+    if not old:
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = out / "archive" / stamp
+    n = 1
+    while dest.exists():
+        dest = out / "archive" / f"{stamp}-{n}"
+        n += 1
+    dest.mkdir(parents=True)
+    for p in old:
+        os.replace(p, dest / p.name)
+    return dest.name
 
 
 def out_path(path, data_dir) -> Path:
@@ -431,6 +466,7 @@ def score_dir(out: Path) -> dict:
     res: dict = {"key": {"lines": len(truth_l), "human": sum(v == "H" for v in truth_l.values()),
                          "convos": len(truth_c)}, "judges": {}}
     votes: dict[int, list[str]] = {}
+    participating = 0
     files = sorted(out.glob("judge-*.md"))
     if not files:
         raise ValueError("no judge-*.md answer files in the set's directory")
@@ -454,6 +490,7 @@ def score_dir(out: Path) -> dict:
             if n in L:
                 by.setdefault(chan.get(n, "?"), []).append(L[n][0] == truth_l[n])
                 votes.setdefault(n, []).append(L[n][0])
+        participating += bool(L)
         res["judges"][f.name] = {
             "lines_correct": tp + tn, "lines_answered": len(L),
             "accuracy": (tp + tn) / max(1, len(L)),
@@ -466,7 +503,7 @@ def score_dir(out: Path) -> dict:
             "duplicates": badl["duplicates"] + badc["duplicates"],
             "clamped": badl["clamped"] + badc["clamped"]}
     if votes:
-        k = max(len(v) for v in votes.values())
+        k = participating  # judges that answered at least one line; an item counts only if all did
         right = [n for n, v in votes.items() if len(v) == k and all(x == truth_l[n] for x in v)]
         wrong = [n for n, v in votes.items() if len(v) == k and all(x != truth_l[n] for x in v)]
         res["items"] = {"judges": k, "all_right": sorted(right), "all_wrong": sorted(wrong),
@@ -548,6 +585,8 @@ def run(args, root: Path) -> int:
                       skip=_skip_refs(root / BLIND_DIR, args.skip), his_names=_his_names(conn, root))
         finally:
             conn.close()
+        if args.replace:
+            archive_old(out)
         write(out, s)
     except (sqlite3.Error, ValueError, OSError) as exc:
         print(f"turing blind build failed: {type(exc).__name__}", file=sys.stderr)

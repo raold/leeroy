@@ -307,3 +307,69 @@ def test_bulleted_answer_rows_are_counted_unparsed(tmp_path):
     (tmp_path / "judge-a.md").write_text("- L1 | A | 0.9 | x\n**C1** | human=A | 0.6 | y\nL1 | A | 0.9 | x\n")
     a = score_dir(tmp_path)["judges"]["judge-a.md"]
     assert a["unparsed"] == 2 and a["lines_answered"] == 1
+
+
+def test_replace_archives_old_answers_and_key(db, store):
+    root = data_dir(store)
+    out = root / "turing" / "blind" / "r"
+    base = ["turing", "blind", "build", "--out", str(out), "--data-dir", str(root),
+            "--since", "2000-01-01", "--until", "2100-01-01", "--allow-empty-lists"]
+    assert main(base) == 0
+    (out / "judge-a.md").write_text("L1 | A | 0.9 | x\n")
+    assert main(base + ["--replace", "--seed", "again"]) == 0
+    assert not list(out.glob("judge-*.md"))
+    archived = list((out / "archive").glob("*/judge-a.md"))
+    assert len(archived) == 1 and archived[0].parent.joinpath("blind-key.md").is_file()
+    assert (out / "blind-key.md").is_file()
+    with pytest.raises(ValueError):
+        score_dir(out)
+
+
+def test_all_right_counts_only_items_every_participating_judge_answered(tmp_path):
+    (tmp_path / "blind-key.md").write_text(
+        "## blind-lines.md\n\n| n | truth | channel | ref |\n|---|---|---|---|\n"
+        "| 1 | AI | dm | d:1 |\n| 2 | HUMAN | dm | d:2 |\n\n## blind-convos.md\n\n"
+        "| n | human | channel | refs |\n|---|---|---|---|\n\n## How to read\n")
+    (tmp_path / "judge-a.md").write_text("L1 | A | 0.9 | x\n")
+    (tmp_path / "judge-b.md").write_text("L2 | H | 0.9 | y\n")
+    (tmp_path / "judge-empty.md").write_text("nothing parsable\n")
+    r = score_dir(tmp_path)
+    assert r["items"]["judges"] == 2
+    assert r["items"]["all_right"] == [] and r["items"]["all_wrong"] == []
+
+
+def test_write_replaces_a_linked_destination_instead_of_following_it(db, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep")
+    out = tmp_path / "set"
+    out.mkdir()
+    try:
+        (out / "blind-lines.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks not available")
+    write(out, make(db))
+    assert outside.read_text() == "keep"
+    assert not (out / "blind-lines.md").is_symlink()
+    assert (out / "blind-lines.md").read_text().startswith("# Blind lines")
+
+
+def test_partners_are_allocated_jointly_across_media(store):
+    store.set_meta("human_guid", "1")
+    n = 0
+    with store.transaction():
+        for m in range(101, 131):          # 30 whisper partners; 101-115 also have DMs
+            for i in range(2):
+                n += 1
+                chat(store, m if i == 0 else 1, 1 if i == 0 else m, f"ok sure thing zq{n}",
+                     T0 + m * 1000 + i * 60, "mind" if i == 0 else "human")
+        for m in range(101, 116):
+            for i in range(2):
+                n += 1
+                dm(store, m, f"ok sure thing zq{n}", T0 + m * 1000 + 500 + i * 60,
+                   "mind" if i == 0 else "human")
+    s = build(store.conn, human=1, start=T0 - 1, end=T0 + 1e6, seed="j", cfg=CFG, convos=0)
+    assert blind.manifest(s)["counts"] == {"him.whisper": 15, "him.dm": 15, "bot.whisper": 15,
+                                           "bot.dm": 15}
+    assert not s.short
+    again = build(store.conn, human=1, start=T0 - 1, end=T0 + 1e6, seed="j", cfg=CFG, convos=0)
+    assert [(x.ref, x.side) for x in s.lines] == [(x.ref, x.side) for x in again.lines]
