@@ -81,6 +81,11 @@ def turing_main(argv=None) -> int:
     p.add_argument("--days", type=_days, default=14)
     p.add_argument("--json", action="store_true")
     p.add_argument("--data-dir", default=argparse.SUPPRESS)
+    p = sub.add_parser("flags", help="his bot-moment flags: counts by source and family, and the "
+                                     "game flags that matched no line (no text, nothing written)")
+    p.add_argument("--days", type=_days, default=14)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--data-dir", default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     root = Path(args.data_dir).resolve() if args.data_dir else default_data_dir()
     db = root / "mind.db"
@@ -101,6 +106,8 @@ def turing_main(argv=None) -> int:
                                       until=until, his_names=_his_names(conn, root))
                 print(json.dumps(data, sort_keys=True) if args.json else texture.render(data))
                 return 0
+            if args.action == "flags":
+                return _flags(conn, args)
             if args.action in ("perception", "panel"):
                 return _panel(conn, args, root)
             data = stylo.compute(conn, human=_human(conn), end=time.time(), days=args.days,
@@ -112,6 +119,30 @@ def turing_main(argv=None) -> int:
     except (sqlite3.Error, ValueError, OSError) as exc:
         print(f"turing {args.action} failed: {type(exc).__name__}", file=sys.stderr)
         return 1
+
+
+def _flags(conn, args) -> int:
+    from leeroy_mind.signals import flags
+    end = time.time()
+    start = end - args.days * 86400
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='owner_flag'").fetchone():
+        print("turing flags: no owner_flag table yet (run db migrate)", file=sys.stderr)
+        return 1
+    rows = flags.flags(conn, start=start, end=end + 1)
+    counts: dict[str, int] = {}
+    for r in rows:
+        key = f"{r['source']}/{r['family']}"
+        counts[key] = counts.get(key, 0) + 1
+    data = {"days": args.days, "total": len(rows), "by": counts, "members": len({r["guid"] for r in rows}),
+            "unmatched": flags.unmatched_count(conn, start=start, end=end + 1)}
+    if args.json:
+        print(json.dumps(data, sort_keys=True))
+    else:
+        print(f"flags in {args.days} days: {data['total']} on {data['members']} members, "
+              f"{data['unmatched']} unmatched")
+        for key, n in sorted(counts.items()):
+            print(f"  {key}: {n}")
+    return 0
 
 
 def _panel(conn, args, root: Path) -> int:
