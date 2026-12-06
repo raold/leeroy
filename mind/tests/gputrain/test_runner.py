@@ -21,11 +21,12 @@ import pytest
 from conftest import run
 from leeroy_mind.gputrain import fake_trainer
 from leeroy_mind.gputrain.foreign import CLEAR_S, Finding
-from leeroy_mind.gputrain.ledger import ACTIVE, LEDGER, RESTORE_FAILED, read_active, record_go
+from leeroy_mind.gputrain.ledger import ACTIVE, DETECTOR_BLIND, LEDGER, RESTORE_FAILED, read_active, record_go
 from leeroy_mind.gputrain.plan import Input, Phase, Plan, digest, dump
 from leeroy_mind.gputrain.procs import KillError, OllamaError, PhaseProc
-from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, RAM_MARGIN_GIB, REFUSALS, RESTORE_WAIT_S, VRAM_MARGIN_GIB,
-                                         WATCH_S, Refusal, Runner, RunRefused, State)
+from leeroy_mind.gputrain.runner import (BLIND_HOLD_S, DISK_MARGIN_GIB, RAM_MARGIN_GIB, REFUSALS, RESTORE_WAIT_S,
+                                         VRAM_MARGIN_GIB, WATCH_S, Refusal, Runner, RunRefused, State)
+from leeroy_mind.selfies.job import pid_alive
 
 from .conftest import write_plan
 
@@ -132,6 +133,11 @@ class FakeHost:
         self.on_pause = None
         self.ensure_live_results: list[bool] = []
         self.health_fails = 0
+        self.pause_hang = False
+        self.pause_raises = False
+        self.ensure_live_hang = False
+        self.on_ensure_live = None
+        self.bot_chat_model: str | None = None
         self.calls: list[str] = []
         self.calls_until_clear: list[str] | None = None
 
@@ -155,6 +161,11 @@ class FakeHost:
         self._call("pause")
         if self.on_pause:
             self.on_pause()
+        if self.pause_raises:
+            raise RuntimeError("pause went wrong")
+        if self.pause_hang:
+            self.paused = True
+            await asyncio.sleep(30)
         if self.pause_result:
             self.paused = True
         return self.pause_result
@@ -165,6 +176,10 @@ class FakeHost:
 
     async def ensure_live(self):
         self._call("ensure_live")
+        if self.on_ensure_live:
+            await self.on_ensure_live()
+        if self.ensure_live_hang:
+            await asyncio.sleep(30)
         return self.ensure_live_results.pop(0) if self.ensure_live_results else True
 
     def waits(self, quiet_min):
@@ -186,8 +201,13 @@ class FakeDetector:
         self.baseline_mb = 0
         self.preflight_finding = False
         self.preflight_fails = False
+        self.preflight_bad_rows = 0
         self.preflights = 0
         self.samples = 0
+        self.sampled_in: list[str] = []
+        self.slow_s = 0.0
+        self.inside = 0
+        self.most_inside = 0
         self._arm: tuple[str, str, int | None] | None = None   # (kind, state, count)
         self._on = False
         self._left: int | None = None
@@ -210,12 +230,30 @@ class FakeDetector:
 
     async def preflight(self, sleep):
         self.preflights += 1
-        if self.preflight_fails:
-            raise OSError("pdh")
-        return self.FINDING if self.preflight_finding else None
+        self.inside += 1
+        self.most_inside = max(self.most_inside, self.inside)
+        try:
+            if self.slow_s:
+                await asyncio.to_thread(time.sleep, self.slow_s)
+            if self.preflight_fails:
+                raise OSError("pdh")
+            return self.FINDING if self.preflight_finding else None
+        finally:
+            self.inside -= 1
 
     def observe(self):
+        self.inside += 1
+        self.most_inside = max(self.most_inside, self.inside)
+        try:
+            if self.slow_s:
+                time.sleep(self.slow_s)
+            return self._observe()
+        finally:
+            self.inside -= 1
+
+    def _observe(self):
         self.samples += 1
+        self.sampled_in.append(self.rig.state)
         if self._arm and self.rig.state == self._arm[1]:
             self._kind, _, self._left = self._arm
             self._arm, self._on = None, True
@@ -248,6 +286,7 @@ class FakeOllama:
         self.start_errors = 0
         self.foreign_load: str | None = None
         self.unloaded: list[str] = []
+        self.started_with_survivors: list[bool] = []
 
     def loads_during_run(self, name):
         self.foreign_load = name
@@ -264,6 +303,7 @@ class FakeOllama:
 
     async def start(self):
         self.calls.append("start")
+        self.started_with_survivors.append(self.rig.surviving())
         if self.start_errors:
             self.start_errors -= 1
             raise OllamaError("start")
@@ -315,6 +355,7 @@ class Proc:
             fn()
 
     async def kill(self):
+        self.rig.seen_pids |= self.inner.pids()
         if self.rig.kill_fails:
             self.rig.kill_fails -= 1
             raise KillError(1)
@@ -348,6 +389,8 @@ class Rig:
         self.procs: list[Proc] = []
         self.kill_fails = 0
         self.spawn_error: Exception | None = None
+        self.seen_pids: frozenset[int] = frozenset()
+        self.survive_until: float | None = None
         self.disk_gib = 2000.0
         self.ram_gib = 64.0
         self.avail_gib = [32.0]
@@ -357,7 +400,9 @@ class Rig:
         self.runner = Runner(self.host, detector=self.detector, ollama=self.ollama, clock=self.clock,
                              start_phase=self._start_phase, on_state=self._on_state,
                              disk=lambda path: self.disk_gib, ram=lambda: self.ram_gib,
-                             available=self._available, gpu=lambda: self.gpu)
+                             available=self._available, gpu=lambda: self.gpu, alive=self._alive)
+        self.runner.host_wait_s = 0.5
+        self.runner.kill_wait_s = 0.3
         self.exclusive_plan, self.path = self.make("rehearsal-1", ("hold", "exclusive", 12.0))
         self.plan = self.exclusive_plan
         self.free_plan, self.free_path = self.make("train-1", ("train", "free", 6.0))
@@ -369,11 +414,11 @@ class Rig:
 
     # -- plans
     def make(self, plan_id, *phases, args=("--steps", "3", "--every-ms", "5", "--checkpoint-every", "2"),
-             go=True, inputs=None) -> tuple[Plan, Path]:
+             go=True, inputs=None, est=60.0) -> tuple[Plan, Path]:
         sha = hashlib.sha256(self.input.read_bytes()).hexdigest()
         plan = Plan(id=plan_id, track="rehearsal", purpose="rehearse the run protocol", prepared=1_799_999_000.0,
                     inputs=(Input("inputs/pairs.jsonl", sha),) if inputs is None else inputs,
-                    phases=tuple(Phase(name, gpu, 1.0, vram, (sys.executable, TRAINER, *args))
+                    phases=tuple(Phase(name, gpu, est, vram, (sys.executable, TRAINER, *args))
                                  for name, gpu, vram in phases),
                     disk_gib=10.0, ram_gib=16.0, checks=("kill within 5 s on login",))
         path = write_plan(self.data_dir, plan)
@@ -392,6 +437,8 @@ class Rig:
     def _on_state(self, state):
         self.state = str(state)
         self.states.append(str(state))
+        if str(state) == "RUNNING" and self.procs:
+            self.seen_pids |= self.procs[-1].inner.pids()
         fn = self._when.pop(str(state), None)
         if fn:
             fn()
@@ -401,6 +448,17 @@ class Rig:
 
     def after_phase(self, name, fn):
         self._after[name] = fn
+
+    def _alive(self, pid):
+        if self.survive_until is not None and self.clock.monotonic() < self.survive_until:
+            return True
+        return pid_alive(pid)
+
+    def surviving(self) -> bool:
+        return self.survive_until is not None and self.clock.monotonic() < self.survive_until
+
+    def all_dead(self) -> bool:
+        return bool(self.seen_pids) and not any(pid_alive(p) for p in self.seen_pids)
 
     def _available(self):
         return self.avail_gib.pop(0) if len(self.avail_gib) > 1 else self.avail_gib[0]
@@ -424,6 +482,8 @@ class Rig:
         task = self.start(plan, path, by)
         while not task.done():
             await self.clock.advance(WATCH_S)
+            if self.state == "RUNNING":
+                await asyncio.sleep(0.002)          # a real trainer runs in real time: let it
         return task.result()
 
     def receipt_text(self) -> str:
@@ -522,6 +582,9 @@ def test_a_failed_or_partial_sample_at_preflight_refuses_as_foreign(rig):
         rig.detector.preflight_fails = True
         assert (await rig.runner.preflight(rig.plan, rig.path)).code == "foreign"
         rig.detector.preflight_fails = False
+        rig.detector.preflight_bad_rows = 2           # any of the samples, not only the last
+        assert (await rig.runner.preflight(rig.plan, rig.path)).code == "foreign"
+        rig.detector.preflight_bad_rows = 0
         rig.detector.source.bad_rows = 2
         assert (await rig.runner.preflight(rig.plan, rig.path)).code == "foreign"
     go(body())
@@ -674,7 +737,7 @@ def test_login_mid_run_kills_within_five_seconds_and_starts_ollama(rig, reason):
         r = await rig.run(rig.plan)
         assert (r.outcome, r.code) == ("login_abort", reason) and r.kill_ms <= 5000
         assert rig.ollama.calls[-1] == "start" and "resume" not in rig.host.calls
-        assert all(p.left() == 0 for p in rig.procs) and r.live_gpu is None
+        assert rig.all_dead() and r.live_gpu is None
     go(body())
 
 
@@ -732,7 +795,7 @@ def test_until_back_waits_for_the_dead_tree_and_ollama(rig):
             got.append(asyncio.ensure_future(rig.runner.until_back(10)))
         rig.when("RUNNING", login)
         await rig.run(rig.plan)
-        assert await got[0] is True and rig.procs[0].left() == 0 and rig.ollama.up
+        assert await got[0] is True and rig.all_dead() and rig.ollama.up
         assert await rig.runner.until_back(0.01) is True                   # no run: nothing to wait for
     go(body())
 
@@ -795,7 +858,7 @@ def test_foreign_mid_run_keeps_the_mind_paused_until_clear_for_five_minutes(rig)
         await rig.clock.advance(299)
         assert rig.host.paused and "ensure_live" not in rig.host.calls and not task.done()
         assert rig.ollama.calls == ["stop", "start"] and rig.runner.status()["state"] == "FOREIGN_ABORT"
-        assert all(p.left() == 0 for p in rig.procs)
+        assert rig.all_dead()
         await rig.clock.advance(1)
         r = await task
         assert r.outcome == "foreign_abort" and rig.host.calls[-2:] == ["ensure_live", "health"]
@@ -944,7 +1007,7 @@ def test_trainer_failures_end_failed_and_restore(rig, args, code):
     async def body():
         r = await rig.run(rig.plan_with(*args))
         assert (r.outcome, r.code) == ("failed", code) and "ensure_live" in rig.host.calls
-        assert rig.ollama.calls == ["stop", "start"] and all(p.left() == 0 for p in rig.procs)
+        assert rig.ollama.calls == ["stop", "start"] and rig.all_dead()
     go(body())
 
 
@@ -1010,14 +1073,31 @@ def test_a_live_model_missing_from_the_tags_is_models_dir(rig):
     go(body())
 
 
-def test_a_kill_that_fails_twice_closes_the_tree_and_is_failed(rig):
+def test_a_kill_that_fails_twice_closes_the_tree_and_keeps_the_reason(rig):
     async def body():
-        rig.plan, rig.path = rig.make("hang-kill", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.plan, rig.path = rig.make("hang-kill", ("hold", "exclusive", 12.0), args=("--hang", "--child"))
         rig.kill_fails = 2
         rig.when("RUNNING", lambda: rig.runner.stop("owner"))
         r = await rig.run(rig.plan)
-        assert (r.outcome, r.code, r.kill_ms) == ("failed", "kill_failed", None)
-        assert rig.procs[0].left() == 0 and "ensure_live" in rig.host.calls
+        assert (r.outcome, r.code, r.kill_ms, r.kill_failed) == ("owner_abort", "owner", None, True)
+        assert rig.all_dead() and "ensure_live" in rig.host.calls      # the job's close ended the tree
+    go(body())
+
+
+def test_a_tree_that_outlives_its_kill_keeps_ollama_down_until_it_is_gone(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-survive", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.kill_fails = 2
+        rig.when("RUNNING", lambda: (setattr(rig, "survive_until", rig.clock.monotonic() + 60),
+                                     rig.runner.stop("owner")))
+        task = rig.start(rig.plan)
+        await rig.clock.advance(30)
+        assert not task.done() and rig.ollama.calls == ["stop"] and rig.runner.status()["state"] == "FOREIGN_ABORT"
+        while not task.done():
+            await rig.clock.advance(WATCH_S)
+        r = task.result()
+        assert rig.ollama.started_with_survivors == [False] and (r.outcome, r.kill_failed) == ("owner_abort", True)
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
     go(body())
 
 
@@ -1038,8 +1118,9 @@ def test_a_cancelled_run_task_is_interrupted_and_gives_the_gpu_back(rig):
         with pytest.raises(asyncio.CancelledError):
             await task
         assert rig.receipts()[0]["outcome"] == "interrupted" and rig.receipts()[0]["code"] == "cancelled"
-        assert rig.ollama.calls == ["stop", "start"] and all(p.left() == 0 for p in rig.procs)
+        assert rig.ollama.calls == ["stop", "start"] and rig.all_dead()
         assert read_active(rig.data_dir) is None and rig.runner.status()["id"] is None
+        assert "resume" in rig.host.calls and (rig.data_dir / RESTORE_FAILED).exists()   # the last resort
     go(body())
 
 
@@ -1087,4 +1168,192 @@ def test_receipts_and_logs_hold_no_text_or_names(rig, caplog):
         assert "gpu_run_foreign" in logs and "gpu_run_end" in logs
         assert not NAME_OR_TEXT.search(text), NAME_OR_TEXT.search(text)
         assert not LOG_ONLY.search(logs), LOG_ONLY.search(logs)
+    go(body())
+
+
+# -- review fix round 1: the reviewer's probes P1-P5 and the minors -------------------------------------------
+
+def test_his_abort_during_ensure_live_lets_the_restore_finish(rig):                               # probe P1
+    async def body():
+        async def abort():
+            rig.runner.stop("owner")
+            await asyncio.sleep(0.05)
+        rig.host.on_ensure_live = abort
+        r = await rig.run(rig.trail_cpu_plan)
+        assert (r.outcome, r.code, r.live_gpu) == ("owner_abort", "owner", True) and r.restore_ms is not None
+        assert rig.spawned == ["dpo"] and "health" in rig.host.calls and not (rig.data_dir / RESTORE_FAILED).exists()
+    go(body())
+
+
+def test_his_abort_at_restoring_completes_the_restore_and_skips_trailing_work(rig):               # probe P2
+    async def body():
+        rig.when("RESTORING", lambda: rig.runner.stop("owner"))
+        r = await rig.run(rig.trail_cpu_plan)
+        assert (r.outcome, r.code, r.live_gpu) == ("owner_abort", "owner", True) and rig.spawned == ["dpo"]
+        assert "RESTORING" in rig.detector.sampled_in and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_a_second_cancel_cannot_lose_the_receipt_or_the_ollama_start(rig):                       # probe P3
+    async def body():
+        rig.plan, rig.path = rig.make("hang-dc", ("hold", "exclusive", 12.0), args=("--hang",))
+        started = []
+        orig_start = rig.ollama.start
+
+        async def slow_start():
+            started.append(1)
+            await asyncio.sleep(0.3)
+            return await orig_start()
+        rig.ollama.start = slow_start
+        rig.when("RUNNING", lambda: rig.clock.task.cancel())
+        task = rig.start(rig.plan)
+        while not started and not task.done():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        receipts = rig.receipts()
+        assert [(x["outcome"], x["code"]) for x in receipts] == [("interrupted", "cancelled")]
+        assert read_active(rig.data_dir) is None and rig.ollama.up and rig.all_dead()
+    go(body())
+
+
+def test_a_detector_error_in_the_restore_is_a_failed_sample_and_the_restore_goes_on(rig):        # probe P4
+    async def body():
+        orig = rig.detector.observe
+
+        def observe():
+            if rig.state in ("RESTORING", "FAILED"):
+                raise RuntimeError("boom")
+            return orig()
+        rig.detector.observe = observe
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "sample_failed", True)
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"] and not rig.host.paused
+        assert rig.ollama.calls == ["stop", "start"] and not (rig.data_dir / RESTORE_FAILED).exists()
+    go(body())
+
+
+def test_a_blind_detector_ends_the_hold_after_fifteen_minutes_with_a_marker(rig):                # probe P5
+    async def body():
+        rig.plan, rig.path = rig.make("hang-blindhold", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.detector.fail_from(state="RUNNING")
+        task = rig.start(rig.plan)
+        await rig.clock.advance(BLIND_HOLD_S - 5)
+        assert not task.done() and rig.host.paused and rig.runner.status()["state"] == "FOREIGN_ABORT"
+        await rig.clock.advance(10)
+        r = await task
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "detector_blind", True) and not rig.host.paused
+        marker = json.loads((rig.data_dir / DETECTOR_BLIND).read_text(encoding="utf-8"))
+        assert marker["id"] == "hang-blindhold" and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_a_real_foreign_program_holds_past_fifteen_minutes(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-gaming", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.detector.finding_from(state="RUNNING")
+        task = rig.start(rig.plan)
+        await rig.clock.advance(2 * BLIND_HOLD_S)
+        assert not task.done() and rig.host.paused and not (rig.data_dir / DETECTOR_BLIND).exists()
+        rig.detector.clear()
+        await rig.clock.advance(CLEAR_S + WATCH_S)
+        assert (await task).outcome == "foreign_abort"
+    go(body())
+
+
+def test_the_bot_chat_model_in_ollama_is_not_foreign(rig):
+    async def body():
+        rig.host.bot_chat_model = LIVE                       # mod-ollama-chat's OllamaChat.Model
+        rig.plan, rig.path = rig.make("free-bots", ("train", "free", 6.0))
+        rig.ollama.loads_during_run(LIVE)
+        assert (await rig.run(rig.plan)).outcome == "done"
+    go(body())
+
+
+def test_a_hung_ensure_live_is_bounded_and_flags_restore_failed(rig):
+    async def body():
+        rig.host.ensure_live_hang = True
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code, r.live_gpu) == ("failed", "restore_failed", False)
+        assert rig.host.calls.count("ensure_live") == 2 and (rig.data_dir / RESTORE_FAILED).exists()
+    go(body())
+
+
+@pytest.mark.parametrize("how, code", [("pause_hang", "pause_timeout"), ("pause_raises", "pause_error")])
+def test_a_pause_that_hangs_or_raises_is_maybe_paused_and_restored(rig, how, code):
+    async def body():
+        setattr(rig.host, how, True)
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code) == ("failed", code) and rig.spawned == [] and rig.ollama.calls == []
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"] and r.live_gpu is True
+    go(body())
+
+
+def test_a_phase_past_its_deadline_is_killed_and_restored(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-late", ("hold", "exclusive", 12.0), args=("--hang",), est=1.0)
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("failed", "phase_deadline") and r.kill_ms <= 5000 and rig.all_dead()
+        assert r.phases[0]["ms"] >= 31 * 60 * 1000 and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_active_json_records_the_ollama_stop_at_once(rig):
+    async def body():
+        seen = []
+        rig.ollama.after_stop = lambda: seen.append(read_active(rig.data_dir))
+        await rig.run(rig.exclusive_plan)
+        assert seen[0]["state"] == "PREPARE_GPU" and seen[0]["ollama_stopped"] is True and seen[0]["paused"] is True
+    go(body())
+
+
+def test_detector_use_never_overlaps(rig):
+    async def body():
+        rig.detector.slow_s = 0.02
+        await asyncio.gather(rig.runner.preflight(rig.plan, rig.path), rig.runner.preflight(rig.free_plan,
+                                                                                           rig.free_path))
+        rig.plan, rig.path = rig.make("hang-overlap", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.detector.finding_from(state="RUNNING")
+        task = rig.start(rig.plan)
+        await rig.clock.advance(20)
+        rig.runner.stop("login")                     # ends the hold while a sample may be in flight
+        await rig.clock.advance(5)
+        await task
+        assert rig.detector.most_inside == 1
+    go(body())
+
+
+@pytest.mark.parametrize("reason, code", [("login", "in_game"), ("shutdown", "shutdown")])
+def test_a_stop_during_the_runs_own_preflight_is_a_refusal(rig, caplog, reason, code):
+    async def body():
+        caplog.set_level(logging.DEBUG, logger="leeroy_mind")
+        rig.when("PREFLIGHT", lambda: rig.runner.stop(reason))
+        with pytest.raises(RunRefused) as e:
+            await rig.run(rig.exclusive_plan)
+        assert e.value.refusal.code == code and rig.receipts() == [] and rig.host.calls == []
+        assert "gpu_run_go" not in caplog.text and read_active(rig.data_dir) is None
+    go(body())
+
+
+def test_until_back_waits_for_the_live_model_in_a_full_restore(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-back-owner", ("hold", "exclusive", 12.0), args=("--hang",))
+        seen = []
+
+        async def check():
+            seen.append(await rig.runner.until_back(0.01))
+        rig.host.on_ensure_live = check
+        rig.when("RUNNING", lambda: rig.runner.stop("owner"))
+        await rig.run(rig.plan)
+        assert seen == [False]
+    go(body())
+
+
+def test_a_raising_state_hook_does_not_break_the_run(rig):
+    async def body():
+        def boom():
+            raise RuntimeError("hook")
+        rig.when("RUNNING", boom)
+        assert (await rig.run(rig.exclusive_plan)).outcome == "done"
     go(body())

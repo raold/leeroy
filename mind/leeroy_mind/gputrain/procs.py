@@ -5,7 +5,8 @@ whose stdout is a stream of JSON event lines, one per line. `parse_event` accept
 and every other value is refused: numbers and hex digests, never free text, so nothing a trainer prints
 can reach a log or a message. A line that fails to parse is reported once as `error` / `bad_event` and
 ends the stream; the caller kills the phase. A `loaded`, `step` or `eval` line carrying NaN or an
-infinity (a diverged loss) is reported the same way with the code `nan_loss`. Reasons in EventError and
+infinity (a diverged loss), or a `done` metric that is one, is reported the same way with the code
+`nan_loss`. Reasons in EventError and
 every log line are codes, never the line itself.
 
     loaded, step, eval   every value but `type` a finite number
@@ -54,7 +55,12 @@ _BAD = {"type": "error", "code": "bad_event"}
 
 
 class EventError(ValueError):
-    """An event line that is not one of the shapes above. The text is a code, never the line."""
+    """An event line that is not one of the shapes above. `code` (also the text) is a code, never the line:
+    `nan_loss` for a NaN or infinite number, others for every other refusal."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 def _num(v: object) -> bool:
@@ -102,6 +108,7 @@ def _validate(obj: object) -> dict:
         outputs, metrics = rest["outputs"], rest["metrics"]
         _need(isinstance(outputs, dict) and isinstance(metrics, dict), "done_types")
         _need(all(isinstance(v, str) and _HEX.fullmatch(v) for v in outputs.values()), "done_outputs")
+        _need(not any(isinstance(v, float) and not math.isfinite(v) for v in metrics.values()), "nan_loss")
         _need(all(_num(v) for v in metrics.values()), "done_metrics")
     else:
         _need(set(rest) == {"code"} and isinstance(rest["code"], str) and bool(_CODE.fullmatch(rest["code"])),
@@ -172,7 +179,7 @@ class PhaseProc:
             try:
                 yield parse_event(line)
             except EventError as e:
-                yield {"type": "error", "code": "nan_loss"} if str(e) == "nan_loss" else dict(_BAD)
+                yield {"type": "error", "code": "nan_loss"} if e.code == "nan_loss" else dict(_BAD)
                 return
         with suppress(ProcessLookupError, OSError):
             await self._tree.process.wait()

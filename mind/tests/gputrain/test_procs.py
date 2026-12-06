@@ -141,19 +141,20 @@ def test_a_nan_loss_is_one_nan_loss_error_then_the_stream_ends(tmp_path):
 
 
 @pytest.mark.parametrize("line", [b'{"type":"step","step":2,"loss":NaN}', b'{"type":"eval","auc":-Infinity}',
-                                  b'{"type":"loaded","load_s":Infinity}'])
+                                  b'{"type":"loaded","load_s":Infinity}',
+                                  b'{"type":"done","outputs":{},"metrics":{"m":NaN}}'])
 def test_a_non_finite_number_is_refused_as_nan_loss(line):
     with pytest.raises(EventError) as e:
         parse_event(line)
-    assert str(e.value) == "nan_loss"
+    assert e.value.code == "nan_loss"
 
 
 @pytest.mark.parametrize("line", [b'{"type":"step","loss":"NaN"}', b'{"type":"step","x":' + b"9" * 400 + b"}",
-                                  b'{"type":"done","outputs":{},"metrics":{"m":NaN}}'])
+                                  b'{"type":"done","outputs":{},"metrics":{"m":"NaN"}}', b'not json'])
 def test_other_bad_numbers_are_not_nan_loss(line):
     with pytest.raises(EventError) as e:
         parse_event(line)
-    assert str(e.value) != "nan_loss"
+    assert e.value.code != "nan_loss" and e.value.code
 
 
 def test_kill_ends_the_whole_tree_within_five_seconds(tmp_path):

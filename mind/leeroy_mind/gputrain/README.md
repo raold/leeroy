@@ -66,15 +66,19 @@ digest, so a changed plan needs a new go.
 
 `ledger.write_active` / `read_active` / `clear_active` keep that file (temp file then replace).
 `gputrain/stop.request` asks the runner to stop; `gputrain/restore_failed.json` marks a run whose
-restore did not finish.
+restore did not finish; `gputrain/detector_blind.json` marks a foreign hold the detector could not see
+through (both stay until cleared: health FAIL).
 
 ## The runner (`runner.py`)
 
 `Runner(host, detector=, ollama=, clock=)` takes one plan at a time through
 PREFLIGHT, leading CPU phases, PAUSING, per GPU phase PREPARE_GPU and RUNNING, RESTORING, trailing CPU
 phases, DONE. The abort states are LOGIN_ABORT, FOREIGN_ABORT, OWNER_ABORT, FAILED and INTERRUPTED.
-`active.json` follows every state change and is cleared at the end. Every end writes a receipt; a
-refusal (`RunRefused`, or `preflight()`'s answer) writes none and changes nothing.
+`active.json` follows every state change (and the `paused` / `ollama_stopped` flags as they flip) and is
+cleared only once the receipt is written. Every end writes a receipt (a failed kill is its
+`kill_failed` field, the stop's outcome stays); a refusal (`RunRefused`, or `preflight()`'s answer)
+writes none and changes nothing. A stop during the run's own preflight is a refusal. Host calls are
+bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock.
 
 - Preflight refuses in this order, with fixed words (`REFUSALS`): `run_active`, `no_go`,
   `plan_changed` (the go's digest is not the file's, or the plan differs from its file),
@@ -82,7 +86,7 @@ refusal (`RunRefused`, or `preflight()`'s answer) writes none and changes nothin
   `build_lock`, then for plans with a GPU phase only `in_game`, `presence_unknown`, `offline_raid`
   (any other lease: `gpu_held` with GpuControl's words), `voice_gpu`; then `disk` (+50 GB), `ram`
   (+6 GB commit headroom), and for GPU plans `foreign` (the detector's 30 s preflight; a failed or
-  partial sample refuses too).
+  partial sample, in any of its samples, refuses too).
 - Leading CPU phases run with the guild talking; presence and the detector are checked again before
   the first GPU phase (a change ends the run with nothing paused). A refused pause is `gpu_held`
   (a refusal when no phase ran yet).
@@ -91,20 +95,29 @@ refusal (`RunRefused`, or `preflight()`'s answer) writes none and changes nothin
   Ollama; `ollama:<m>` unloads every model but `m` (`<live>` is the host's live model).
 - RUNNING, every 5 s: the detector (a Finding: `foreign_abort`; a failed or partial sample suspends
   the tree until a good one, and five minutes of them end it as `foreign_abort`/`sample_failed`),
-  `/api/ps` against the mode's models (another load: `foreign_abort`/`foreign_model`), the VRAM
-  peak, the trainer's events (`error` code, a non-zero exit `exit_<n>`, no `done`: `failed`).
+  `/api/ps` against the mode's models (another load: `foreign_abort`/`foreign_model`; the host's
+  `bot_chat_model`, mod-ollama-chat's own, never counts), the VRAM peak, the trainer's events (`error`
+  code, NaN `nan_loss`, a non-zero exit `exit_<n>`, no `done`: `failed`). A phase past
+  max(3 x est_min, est_min + 30) minutes is killed (`failed`/`phase_deadline`, full restore).
 - RESTORING: the run's own models unloaded, the detector first (a Finding holds), Ollama started if
   the run stopped it, the live model listed (`models_dir`), the host's resume, `ensure_live` with
   one retry (then `restore_failed.json`, `failed`/`restore_failed`, `live_gpu` false), health.
-  Anything but a clean restore skips the trailing CPU phases.
+  Only the mind stopping cuts a restore step short: his Abort lets it finish and ends the run as
+  `owner_abort`; his login, post or Free GPU before the resume hands the GPU to the mind's own path.
+  Anything but a clean restore skips the trailing CPU phases. The runner's last resort (an exception
+  or a cancelled task, protected from a second cancel) kills the tree, starts Ollama, resumes the mind
+  it paused and writes the marker unless the live model was confirmed.
 - A foreign abort kills the tree, starts Ollama with nothing of the run's loaded and keeps the mind
-  paused until five minutes pass with no Finding, failed sample or model in Ollama.
+  paused until five minutes pass with no Finding, failed sample or foreign model in Ollama. Failed
+  samples only, for 15 minutes (`BLIND_HOLD_S`), end the hold with the restore and
+  `detector_blind.json`. A tree that outlives a failed kill keeps Ollama down until it is gone.
 - `stop(reason, code=)`: `login`/`discord` (LOGIN_ABORT; the mind's own resume and hand-over bring
   the live model; ignored once the GPU part is over), `owner` (his Abort: OWNER_ABORT, outcome
   `owner_abort`, full restore; with `code="free_gpu"`, his Free GPU press: outcome
   `stopped_by_owner`, the run's models unloaded, the mind stays paused), `shutdown` (INTERRUPTED:
   kill, Ollama started, receipt). During a foreign hold his login, post, Resume or Free GPU ends the
-  hold through the mind's path. `until_back(timeout)` waits for the dead tree and Ollama.
+  hold through the mind's path; his Abort or Resume ends it with the restore. `until_back(timeout)`
+  returns once the GPU is handed to the mind's path or the restore has its verdict on the live model.
 - Logs: `gpu_run_go`, `gpu_run_refused`, `gpu_run_phase`, `gpu_run_foreign`, `gpu_run_restored`,
   `gpu_run_end` (ids, codes, counts, timings only).
 
