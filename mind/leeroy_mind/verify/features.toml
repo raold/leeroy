@@ -1466,6 +1466,80 @@ pattern = '^owner_flag: source=game guid=[0-9]+'
 example = '{"ts": "2026-12-06T21:10:02.123-05:00", "level": "INFO", "event": "log", "msg": "owner_flag: source=game guid=101"}'
 
 [[feature]]
+id = "owner_move"
+name = "His own movement recorded finely for a later movement model (the owner movement tap)"
+prs = [552]
+note = "Native samples only Leeroy.HumanGuid, for a mind that armed it on a hello listing owner_move; the samples live in mind-data/telemetry/move.db, which `python -m leeroy_mind telemetry move` reads and this ledger does not."
+
+[[feature.switch]]
+source = "mind"
+key = "telemetry.owner_move"
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.OwnerMove.Enable"
+default = true
+
+[[feature.evidence]]
+id = "stored"
+kind = "working"
+what = "his movement batches were kept in move.db (owner_move_stored, at most every ten minutes while he plays)"
+log = "mind"
+token = "owner_move_stored"
+pattern = '^owner_move_stored batches=[1-9]\d* samples=\d+'
+example = '{"ts": "2026-12-06T20:01:02.123-05:00", "level": "INFO", "event": "owner_move_stored", "batches": 600, "samples": 2412, "dropped": 0, "gaps": 0, "invalid": 0, "failed": 0}'
+
+[[feature.evidence]]
+id = "db_failed"
+kind = "failed"
+what = "move.db could not be opened or written (owner_move_db_failed; code: the error class)"
+log = "mind"
+token = "owner_move_db_failed"
+pattern = '^owner_move_db_failed code=(?P<code>[A-Za-z_][A-Za-z0-9_]*)'
+example = '{"ts": "2026-12-06T20:01:03.123-05:00", "level": "WARNING", "event": "owner_move_db_failed", "code": "OperationalError"}'
+
+[[feature.evidence]]
+id = "refused"
+kind = "failed"
+what = "native refused the mind's arm (owner_move_refused; code: native's reason)"
+log = "mind"
+token = "owner_move_refused"
+pattern = '^owner_move_refused code=(?P<code>[a-z_]+)'
+example = '{"ts": "2026-12-06T20:00:01.123-05:00", "level": "WARNING", "event": "owner_move_refused", "code": "not_connected"}'
+
+[[feature.evidence]]
+id = "batch_invalid"
+kind = "failed"
+what = "a batch from native could not be kept (owner_move_batch_invalid; code: header, shape or range)"
+log = "mind"
+token = "owner_move_batch_invalid"
+pattern = '^owner_move_batch_invalid code=(?P<code>header|shape|range)'
+example = '{"ts": "2026-12-06T20:01:04.123-05:00", "level": "WARNING", "event": "owner_move_batch_invalid", "code": "shape"}'
+
+[[feature.evidence]]
+id = "switch_invalid"
+kind = "failed"
+what = "Leeroy.OwnerMove.Enable is not a boolean, so the tap is off (owner_move_invalid)"
+log = "server"
+token = "owner_move_invalid "
+pattern = '^owner_move_invalid reason=(?P<code>switch_not_boolean)'
+example = "2026-12-06 20:00:00 owner_move_invalid reason=switch_not_boolean"
+
+[[feature.evidence]]
+id = "active"
+kind = "observed"
+what = "native began sampling him for the armed mind (owner_move_active)"
+log = "server"
+token = "owner_move_active "
+pattern = '^owner_move_active hz=\d+'
+example = "2026-12-06 20:00:01 owner_move_active hz=10"
+
+[[feature]]
 id = "sandbox_replay"
 name = "A recorded episode replays in the sandbox against new code, with a fake model"
 prs = [550]

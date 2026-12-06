@@ -30,6 +30,7 @@ Leeroy.LootReceipts.Enable
 Leeroy.Mechanics.Enable
 Leeroy.MemberDungeon.Enable
 Leeroy.Owner.InstantBolts
+Leeroy.OwnerMove.Enable
 Leeroy.PlayStyle.Enable
 Leeroy.PlayStyle.Table
 Leeroy.PvpStanding.Enable
