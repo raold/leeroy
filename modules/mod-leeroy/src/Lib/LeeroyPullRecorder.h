@@ -3,6 +3,7 @@
 #define MOD_LEEROY_PULL_RECORDER_H
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -31,9 +32,6 @@ struct PullHeader
     std::uint8_t difficulty = 0, size = 0;
     std::uint64_t startMs = 0;
     Source source = Source::Tracked;
-    // The arming mind reads member headings and heights (telemetry's member_pose): only then do member tracks carry
-    // o and zs, since a mind from before them refuses a member track with headings.
-    bool pose = false;
 };
 struct DamageHit
 {
@@ -167,8 +165,27 @@ private:
     bool _pristine = false;
 };
 
+// Member headings and heights (pull_track o and zs) go only to a mind that asked for them on its own connection
+// (telemetry's member_pose): a mind from before them refuses a member track with headings, and a pull is sent when
+// it closes, perhaps to another mind than the one connected when it opened. The table always records them; the
+// sender asks the gate at send time and leaves them out otherwise, so the pull still goes whole. Any thread.
+class PoseGate
+{
+public:
+    void Set(bool on, std::uint64_t connectionSerial) { _serial.store(on ? connectionSerial : 0); }
+    // The mind connected now asked for them; with none connected, whoever comes next may be older.
+    bool Allows(bool connected, std::uint64_t connectionSerial) const
+    {
+        auto const serial = _serial.load();
+        return serial && connected && connectionSerial == serial;
+    }
+private:
+    std::atomic<std::uint64_t> _serial{0};
+};
+
 std::string PullId(PullHeader const&);
-std::vector<std::string> EncodePull(PullTable const&, std::int64_t ts);
+// memberPose: member tracks carry o and zs (PoseGate::Allows for the mind the lines go to).
+std::vector<std::string> EncodePull(PullTable const&, std::int64_t ts, bool memberPose = false);
 std::string EncodeBossCast(PullHeader const&, CreatureCast const&, std::int64_t ts);
 std::string EncodePulse(PullHeader const&, std::uint32_t atMs, std::uint8_t bossHp,
     std::uint32_t alive, std::int64_t ts);

@@ -409,7 +409,7 @@ std::string PullId(PullHeader const& header)
         + "-" + std::to_string(header.bossId);
 }
 
-std::vector<std::string> EncodePull(PullTable const& table, std::int64_t ts)
+std::vector<std::string> EncodePull(PullTable const& table, std::int64_t ts, bool memberPose)
 {
     std::vector<std::string> out;
     if (!table.Closed())
@@ -442,7 +442,7 @@ std::vector<std::string> EncodePull(PullTable const& table, std::int64_t ts)
         Runs(row->samples, duration, [&](std::size_t begin, std::size_t end)
         {
             auto track = Track(pull, row->guid, 0, begin);
-            if (header.pose)
+            if (memberPose)
                 track["zs"] = json::array();
             for (auto i = begin; i != end; ++i)
             {
@@ -451,7 +451,7 @@ std::vector<std::string> EncodePull(PullTable const& table, std::int64_t ts)
                 track["ys"].push_back(point.y);
                 track["hp"].push_back(point.hp);
                 track["power"].push_back(point.power);
-                if (header.pose)
+                if (memberPose)
                 {
                     track["o"].push_back(point.o);
                     track["zs"].push_back(point.z);

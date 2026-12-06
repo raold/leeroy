@@ -90,6 +90,9 @@ be read, 2 not a move.db this code reads (a newer schema, or no owner movement t
 ## The bots' heading (tg_track)
 
 The training recorder's 1 Hz member tracks carry each member's heading `o` (radians x100, as the
-boss's) and height `zs` (x10 yards) when the arming mind asked for them: `telemetry`'s `member_pose`
-(this mind always sends it). A mind from before them refuses a member track with headings, so native
-fills them only for a mind that says so; a track some chunks of which lack them keeps neither.
+boss's) and height `zs` (x10 yards) for a mind that asked for them: `telemetry`'s `member_pose` (this
+mind always sends it). A mind from before them refuses a member track with headings, and a pull is
+sent when it closes, perhaps to another mind than the one connected when it opened. So native always
+records them and decides when it sends the pull (`PoseGate`): only the mind connected then, and only
+if it asked for them on that connection, gets them; with no mind connected they are left out. The pull
+goes whole either way. A track some chunks of which lack them keeps neither.

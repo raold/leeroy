@@ -21,10 +21,10 @@ std::unique_ptr<PullTable> Table()
     return table;
 }
 
-std::vector<json> Encoded(PullTable const& table)
+std::vector<json> Encoded(PullTable const& table, bool memberPose = false)
 {
     std::vector<json> out;
-    for (auto const& line : EncodePull(table, 0))
+    for (auto const& line : EncodePull(table, 0, memberPose))
         out.push_back(json::parse(line));
     return out;
 }
@@ -322,10 +322,7 @@ LEEROY_TEST(Training_CloseAndResetLifecycle)
 
 LEEROY_TEST(Training_EncodeLargestPullUnderLimit)
 {
-    auto header = Header();
-    header.pose = true; // the widest member tracks: headings and heights as well
-    auto t = std::make_unique<PullTable>();
-    t->Reset(header);
+    auto t = Table();
     auto max = std::numeric_limits<std::uint32_t>::max();
     auto low = std::numeric_limits<std::int32_t>::min();
     auto high = std::numeric_limits<std::int32_t>::max();
@@ -348,10 +345,10 @@ LEEROY_TEST(Training_EncodeLargestPullUnderLimit)
     for (std::uint16_t s = 0; s < 70; ++s)
         t->BossCast(max - s, s);
     t->Close(Outcome::Killed, Header().startMs + 1200000, max);
-    auto lines = EncodePull(*t, 0);
+    auto lines = EncodePull(*t, 0, true); // the widest member tracks: headings and heights as well
     for (auto const& line : lines)
         CHECK(line.size() < kLineLimit);
-    auto decoded = Encoded(*t);
+    auto decoded = Encoded(*t, true);
     auto tracks = Select(decoded, "pull_track");
     CHECK_EQ(tracks.size(), 82);
     CHECK_EQ(decoded.back().at("members"), 40);
@@ -420,21 +417,20 @@ LEEROY_TEST(Training_EncoderSortsTotalsWithStableNumericTies)
 
 LEEROY_TEST(Training_MemberPoseOnlyForAMindThatReadsIt)
 {
-    // A mind from before the member pose refuses a member track with headings, so a pull carries o and zs for its
-    // members only when the mind that armed it asked for them (telemetry's member_pose, kept in the header).
+    // A mind from before the member pose refuses a member track with headings. The table always records them; a
+    // pull carries o and zs for its members only when sent to a mind that asked for them, so the same recorded
+    // pull goes whole to a new mind and, without them, still whole to an older one.
+    auto t = Table();
+    t->Member(1101, 6, 1);
+    t->Sample(1101, 0, -3900, 22150, 100, 40, 4012, 157);
+    t->Sample(1101, 1, -3901, 22151, 99, 41, 4013, 600);
+    t->BossSample(0, 36612, -3880, 22100, 314, 100, 1101);
+    t->Close(Outcome::Killed, Header().startMs + 2500, 38);
+    CHECK(Encoded(*t, false).size() == Encoded(*t, true).size());
     for (bool pose : {false, true})
     {
-        auto header = Header();
-        header.pose = pose;
-        auto t = std::make_unique<PullTable>();
-        t->Reset(header);
-        t->Member(1101, 6, 1);
-        t->Sample(1101, 0, -3900, 22150, 100, 40, 4012, 157);
-        t->Sample(1101, 1, -3901, 22151, 99, 41, 4013, 600);
-        t->BossSample(0, 36612, -3880, 22100, 314, 100, 1101);
-        t->Close(Outcome::Killed, header.startMs + 2500, 38);
         json member, boss;
-        for (auto const& track : Select(Encoded(*t), "pull_track"))
+        for (auto const& track : Select(Encoded(*t, pose), "pull_track"))
             (track.at("who") == 1101 ? member : boss) = track;
         CHECK_EQ(member.at("xs"), json::array({-3900, -3901}));
         if (pose)
@@ -450,4 +446,21 @@ LEEROY_TEST(Training_MemberPoseOnlyForAMindThatReadsIt)
         CHECK_EQ(boss.at("o"), json::array({314}));
         CHECK(!boss.contains("zs"));
     }
+}
+
+LEEROY_TEST(Training_PoseGoesOnlyToTheConnectionThatAskedForIt)
+{
+    PoseGate gate;
+    CHECK(!gate.Allows(true, 7));                         // nothing asked yet
+    gate.Set(true, 7);
+    CHECK(gate.Allows(true, 7));                          // the same connection keeps it
+    CHECK(!gate.Allows(false, 7));                        // no mind connected: whoever comes next may be older
+    CHECK(!gate.Allows(true, 8));                         // reconnected, nothing asked on this connection yet
+    gate.Set(false, 8);                                   // an older mind arms without member_pose
+    CHECK(!gate.Allows(true, 8));
+    CHECK(!gate.Allows(true, 7));
+    gate.Set(true, 9);                                    // reconnected, and this mind asks for it
+    CHECK(gate.Allows(true, 9));
+    gate.Set(true, 0);                                    // a command with no connection grants nothing
+    CHECK(!gate.Allows(true, 0));
 }

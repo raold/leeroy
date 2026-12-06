@@ -159,9 +159,12 @@ def stats(conn: sqlite3.Connection, since_ms: int | None = None) -> dict:
         if not f & PACKET:
             continue
         packets += 1
-        if (step is not None and step[1] == guid and step[2] == map_id and 0 < t - step[0] <= STEP_MS
+        # Timed by its own duration (his client's when usable), not the server's: two packets one map
+        # update handled share the server's ms.
+        duration = (step_ms(t, ct, step[0], step[7]) if step is not None and t - step[0] <= GAP_MS else 0)
+        if (0 < duration <= STEP_MS and step[1] == guid and step[2] == map_id
                 and not (f | step[6]) & TAXI):
-            seconds = step_ms(t, ct, step[0], step[7]) / 1000
+            seconds = duration / 1000
             turned = ((o - step[5]) / 1000 + math.pi) % (2 * math.pi) - math.pi
             rate = math.degrees(abs(turned)) / seconds
             if turned:

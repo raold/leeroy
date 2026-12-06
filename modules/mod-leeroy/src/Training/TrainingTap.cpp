@@ -109,7 +109,8 @@ struct TrainingTap::Impl
     std::size_t watchCount = 0;
     std::unordered_map<std::uint64_t, std::vector<uint32>> registered;
     std::atomic<bool> telemetry{false}, training{false}, mindArmed{false}, turnedOff{false}, running{false};
-    std::atomic<std::uint64_t> epoch{0}, trainingEpoch{0}, lastFullLog{0}, poseSerial{0};
+    std::atomic<std::uint64_t> epoch{0}, trainingEpoch{0}, lastFullLog{0};
+    PoseGate pose;
     std::mutex mutex;
     std::condition_variable condition;
     std::deque<Work> work;
@@ -175,9 +176,6 @@ struct TrainingTap::Impl
             PullHeader header{map->GetId(), map->GetInstanceId(), bossId, map->GetSpawnMode(),
                 static_cast<std::uint8_t>(map->Is25ManRaid() ? 25 : 10),
                 static_cast<std::uint64_t>(std::max<std::int64_t>(0, NowUnixMs())), source};
-            auto const pose = poseSerial.load();
-            auto const& bridge = LeeroyModule::Instance().Bridge();
-            header.pose = pose && bridge.Connected() && bridge.ConnectionSerial() == pose;
             if (!slot.table || !slot.table->Arm(header))
             {
                 slot.publication.CancelClaim(*token);
@@ -250,7 +248,10 @@ struct TrainingTap::Impl
             {
                 if (item.publish && item.epoch == epoch.load() && running.load())
                 {
-                    auto lines = item.table ? EncodePull(*item.table, NowUnixMs()) : item.job();
+                    // Member headings only for the mind connected now, if it asked for them on its connection.
+                    auto const& bridge = LeeroyModule::Instance().Bridge();
+                    bool const memberPose = pose.Allows(bridge.Connected(), bridge.ConnectionSerial());
+                    auto lines = item.table ? EncodePull(*item.table, NowUnixMs(), memberPose) : item.job();
                     for (auto& line : lines)
                     {
                         if (item.epoch != epoch.load() || !running.load()) break;
@@ -311,7 +312,7 @@ void TrainingTap::SetMindArmed(bool on)
 
 void TrainingTap::SetMemberPose(bool on, std::uint64_t connectionSerial)
 {
-    _impl->poseSerial.store(on ? connectionSerial : 0);
+    _impl->pose.Set(on, connectionSerial);
 }
 
 void TrainingTap::SetWatch(std::vector<uint32> const& watch)

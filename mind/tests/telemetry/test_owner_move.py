@@ -414,6 +414,31 @@ def test_step_rates_are_timed_by_his_client_clock(tmp_path, capsys):
     assert out["turn_rate_moving_deg_s"]["p90"] == pytest.approx(17.2, abs=0.5)
 
 
+def test_packets_the_server_stamped_in_the_same_ms_still_make_a_step(tmp_path, capsys):
+    """Two of his packets handled in one map update share the server's ms but not his client's: the
+    step is timed by the client, not dropped for a zero server spacing."""
+    forward = mp.FORWARD | mp.PACKET
+    base, client = 1_700_000_000_000, 5_000_000
+    write(tmp_path, [(base, 0, 0, 0, forward, client), (base, 70, 0, 50, forward, client + 100)])
+    assert cli(tmp_path, "--json") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["speed_yd_s"]["n"] == 1 and out["speed_yd_s"]["median"] == pytest.approx(7.0, abs=0.05)
+    assert out["turn_rate_moving_deg_s"]["n"] == out["turn_rate_turning_deg_s"]["n"] == 1
+    assert out["turn_rate_turning_deg_s"]["median"] == pytest.approx(28.6, abs=0.5)
+
+
+def test_a_step_without_a_usable_clock_is_not_a_step(tmp_path, capsys):
+    forward = mp.FORWARD | mp.PACKET
+    base = 1_700_000_000_000
+    # same server ms and no client clock (0): no duration to time it by
+    # and a client spacing over a second is not a step either
+    write(tmp_path, [(base, 0, 0, 0, forward, 0), (base, 70, 0, 50, forward, 0),
+                     (base + 500, 140, 0, 100, forward, 7000), (base + 900, 210, 0, 150, forward, 8500)])
+    assert cli(tmp_path, "--json") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["speed_yd_s"]["n"] == 2   # base -> base+500 by the server, and +500 -> +900 by the server
+
+
 def test_the_turn_rate_over_moving_steps_and_over_turning_steps(tmp_path, capsys):
     forward = mp.FORWARD | mp.PACKET
     base = 1_700_000_000_000
