@@ -55,7 +55,9 @@ DETAILS = ["Details!: Damage Done for Trash Cleanup [0:16 EF]",
 RECOUNT = ["Recount - Damage Done for Overall Data", "1. Qanyu 5229432 (200591.9, 94%)"]
 CHECKS = [" <Flask or two Elixirs>: Belra, Dunna", "<Food>: Qanyu", "RBS::Missing: Belra"]
 SPEECH = ["<3 you", "<AFK> back in 5", "... ok", "..ok then", "1. tank pulls 2. we nuke",
-          "instance reset?", "go away lol", "server down?", "lol...", "kiss on the cheek"]
+          "instance reset?", "go away lol", "server down?", "lol...", "kiss on the cheek",
+          "bw is broken again", "dbm says pull in 5", "BW?", "heads up, combat starts in 5, buff up",
+          "he respawns in 2:00 btw", "..go on", "..bot?"]
 
 
 def test_details_and_recount_rows_are_meter():
@@ -64,6 +66,11 @@ def test_details_and_recount_rows_are_meter():
 
 def test_a_details_header_in_activity_time_is_meter():
     assert machine_kind("Details!: Healing Done for Overall [2:05 AC]") == "meter"
+
+
+def test_a_details_header_it_cannot_read_is_still_meter():
+    assert machine_kind("Details!: Damage Done for Overall [1:02:03 EF]") == "meter"
+    assert machine_kind("Details!: Healing Done for Overall") == "meter"
 
 
 def test_buff_check_rows_are_check():
@@ -77,8 +84,16 @@ def test_his_own_status_tag_is_never_a_check():
 
 def test_dbm_and_gm_lines():
     assert machine_kind("{rt8} Combat starts in 5") == "dbm"
-    assert machine_kind("Gormok respawn in 0:45") == "dbm"
-    assert machine_kind(".instance unbind all") == "gm" and machine_kind("..gm on") == "gm"
+    assert machine_kind("respawn in 0:45") == "dbm"
+    assert machine_kind(".instance unbind all") == "gm" and machine_kind(".gm on") == "gm"
+
+
+@pytest.mark.parametrize("text", [
+    "Combat starts 0:05", "Ignis trash respawn 12:30",  # a timer bar posted to raid chat
+    "{skull} Spread out", "DBM: Pull in 5 sec", "[DBM] Pull in 5 sec", "<BigWigs> Pull in 5",
+    "<DBM> Testmage has wiped on Gormok at 50% health.", "<Deadly Boss Mods> Testmage is busy fighting Gormok"])
+def test_boss_mod_announce_shapes_are_dbm(text):
+    assert machine_kind(text) == "dbm"
 
 
 def test_typed_speech_is_never_machine():

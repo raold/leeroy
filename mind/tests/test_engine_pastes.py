@@ -176,7 +176,7 @@ def test_dbm_line_plans_nothing(store, clock, tmp_path, caplog):
         r, planned = await raid_rig(store, clock, tmp_path)
         with caplog.at_level(logging.INFO, logger="leeroy_mind"):
             first = await r.human("{rt8} Combat starts in 5", channel="raid")
-            await r.human("Gormok respawn in 0:45", channel="raid")
+            await r.human("Ignis trash respawn 12:30", channel="raid")
         await r.advance(60, step=2)
         assert planned == []
         assert f"machine_line_skipped: line={first.id} kind=dbm" in caplog.text
@@ -188,7 +188,7 @@ def test_gm_line_plans_nothing(store, clock, tmp_path, caplog):
         r, planned = await raid_rig(store, clock, tmp_path)
         with caplog.at_level(logging.INFO, logger="leeroy_mind"):
             first = await r.human(".instance unbind all", channel="guild")
-            await r.human("..gm on", channel="raid")
+            await r.human(".gm on", channel="raid")
         await r.advance(60, step=2)
         assert planned == []
         assert f"machine_line_skipped: line={first.id} kind=gm" in caplog.text

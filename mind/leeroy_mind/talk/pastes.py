@@ -8,8 +8,10 @@ from typing import Literal, Sequence
 
 from leeroy_mind.storage.rows import ChatLineRow
 
-# The fixed openings of an addon paste, named by its kind.
-ADDON_RE = re.compile(r"^\s*(?:(?P<meter>Recount - |Skada: )|(?P<check>RBS::|<Flask|<Food|\[RBS\]))", re.I)
+# The fixed openings of an addon paste, named by its kind. "Details!:" also catches a Details!
+# head that DETAILS_HEAD_RE cannot read (an hour-long segment, no time bracket).
+ADDON_RE = re.compile(r"^\s*(?:(?P<meter>Recount - |Skada: |Details!:)|(?P<check>RBS::|<Flask|<Food|\[RBS\]))",
+                      re.I)
 # A Details! report's head; its time is effective (EF) or activity (AC) time.
 DETAILS_HEAD_RE = re.compile(r"^\s*Details!:\s*(?P<metric>.+?)\s+for\s+(?P<segment>.+?)\s*"
                              r"\[(?P<m>\d+):(?P<s>\d\d)(?:\s*(?:EF|AC))?\]", re.I)
@@ -19,12 +21,18 @@ NUMBERED_RE = re.compile(r"^\s*(?P<rank>\d+)\.\s+(?P<name>\S+)\s+(?:\.{2,}\s*)?[
 CHECK_TAG_RE = re.compile(r"^\s*<(?P<tag>[^<>]{2,40})>\s*:\s*\S", re.I)
 OWNER_TAGS = ("AFK", "DND", "Away", "Busy")
 _OWNER_TAGS = frozenset(t.casefold() for t in OWNER_TAGS)
-# A boss-mod announce. The generic "X on Name" form is left out on purpose: a typed line of his
-# taken for one costs more than a few missed announces.
-DBM_RE = re.compile(r"^\s*\{(?:rt[1-8]|star|circle|diamond|triangle|moon|square|cross|x|skull)\}"
-                    r"|\bcombat starts in \d+|\brespawns? in \d+:\d\d\b|^\s*(?:DBM|BigWigs|BW)\b", re.I)
+# A boss-mod announce, by its shape only: it opens on a raid-target marker or the mod's own tag
+# ("DBM:", "[DBM]", "<BigWigs>"), on a pull or respawn timer, or is a timer bar posted to chat
+# ("Freya trash respawn 114:22": capitalised, nothing after the time). A typed line of his taken
+# for one is never answered, so a word of his ("bw is broken", "dbm says pull in 5", "he respawns
+# in 2:00 btw") never counts, and the generic "X on Name" form is left out.
+_MARK = r"\{(?:rt[1-8]|star|circle|diamond|triangle|moon|square|cross|x|skull)\}"
+_MOD_TAG = r"[<\[]?(?:DBM|Deadly Boss Mods|BigWigs|Big Wigs|BW)[:\]>]"
+DBM_RE = re.compile(rf"^\s*(?:{_MARK}|{_MOD_TAG})|^\s*combat starts(?: in)? \d+|^\s*respawns? in \d+:\d\d\b"
+                    r"|(?-i:^\s*[A-Z][\w'-]*(?: [\w'-]+){0,3} respawn \d+:\d\d\s*$)", re.I)
+# A GM command: one dot, then the command ("..ok", "..go on" are his).
 GM_RE = re.compile(
-    r"^\s*\.{1,2}(?:gm|go|tele|instance|lookup|additem|learn|modify|npc|reload|server|aura|unaura|revive|die"
+    r"^\s*\.(?:gm|go|tele|instance|lookup|additem|learn|modify|npc|reload|server|aura|unaura|revive|die"
     r"|summon|appear|playerbots|account|ban|kick|mute|reset|list|debug|cheat|morph|demorph|levelup"
     r"|achievement|quest|character|pet|gobject|event|wp|honor|arena|bf|mmap|titles|transmog|leeroy|bot)\b",
     re.I)
@@ -42,10 +50,10 @@ def machine_kind(text: str) -> MachineKind | None:
         return "meter"
     if m := ADDON_RE.match(text):
         return m.lastgroup
+    if DBM_RE.match(text):
+        return "dbm"
     if (m := CHECK_TAG_RE.match(text)) and m["tag"].strip().casefold() not in _OWNER_TAGS:
         return "check"
-    if DBM_RE.search(text):
-        return "dbm"
     if GM_RE.match(text):
         return "gm"
     return None
