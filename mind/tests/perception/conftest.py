@@ -54,9 +54,11 @@ class Rows:
             (ts, channel, sender, name or f"P{sender}", to, text, map, zone, origin))
 
     def turn(self, ts, guid, user, *, channel="raid", kind="reply_human",
-             system="You are a member of the guild.", retry=False, composing=1.0) -> int:
+             system="You are a member of the guild.", retry=False, composing=1.0,
+             answers: int | None = None) -> int:
         """A captured prompt whose line was recorded at `ts`, composed `composing` seconds
-        before (None: an older row, with no composition time)."""
+        before (None: an older row, with no composition time); `answers`, his chat_line it
+        answers (the trigger of the speaker's utterance that became the line)."""
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         shape = {"max_lines": 1, "words": 0, "two_lines": False}
         if composing is not None:
@@ -65,6 +67,10 @@ class Rows:
             messages += [{"role": "assistant", "content": "draft"},
                          {"role": "user", "content": "Shorter, please."}]
         line = self.chat(ts, channel, guid, "invented reply")
+        if answers is not None:
+            self._write("INSERT INTO utterance(ts, guid, channel, kind, text, trigger_line) "
+                        "VALUES (?,?,?,?,?,?)", (int(ts), guid, channel, kind, "invented reply",
+                                                answers))
         return self._write(
             "INSERT INTO bakeoff_turn(ts, line_id, refs, guid, channel, kind, calls, attempt, model, "
             "options, messages, reply, shape) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",

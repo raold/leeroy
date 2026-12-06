@@ -5,8 +5,10 @@ category gives at most one Observed per prompt, the newest.
 
 Only what happened before the prompt was composed counts: its composition time (`composed` in
 the row's shape, bakeoff/capture.py), else, for a row from before that was kept, its line's time
-less GUARD_S. A window then reaches back from the composition, or from the line for such a row
-(the latest it can have been composed), so an older event is never taken for a fresh one."""
+less GUARD_S, or the time of his line it answers when that is later (a reply is composed after
+the line it answers). A window then reaches back from the composition, or from the line for
+such a row (the latest it can have been composed), so an older event is never taken for a fresh
+one."""
 import json
 import re
 import sqlite3
@@ -31,6 +33,7 @@ ZONE_S = 7 * 86400.0   # how far back a member's zone is looked up (as the aware
 # flight; several stretch it toward a 600 s ceiling). Restated so the yardstick never imports
 # what it measures.
 GUARD_S = 90.0
+ANSWER_S = 600.0  # how far from the turn's line its utterance is looked for (the replay's)
 _GZ = re.compile(r"\b(?:gz+|grats|gratz|grtz|congrats|congratulations)\b", re.I)
 
 
@@ -44,6 +47,7 @@ class PromptTurn:
     prompt: str
     tokens: int = 0  # the request's estimated tokens: the system message and the prompt
     composed: float | None = None  # when the prompt was composed; None on an older row
+    answered: float | None = None  # an older row's: when his line it answers was said, if found
 
 
 @dataclass(frozen=True)
@@ -69,15 +73,15 @@ def prompt_turns(conn: sqlite3.Connection, *, start: float, end: float,
     """The captured game prompts in [start, end], oldest first: his replies by default, every kind
     with kinds=None. The prompt is the first user message (the composed one; a retry adds its hint
     after it)."""
-    sql = ("SELECT id, ts, guid, channel, kind, messages, shape FROM bakeoff_turn "
+    sql = ("SELECT id, ts, guid, channel, kind, messages, shape, line_id FROM bakeoff_turn "
            f"WHERE ts BETWEEN ? AND ? AND channel IN ({','.join('?' * len(GAME_CHANNELS))})")
     args = [start, end, *GAME_CHANNELS]
     if kinds is not None:
         sql += f" AND kind IN ({','.join('?' * len(kinds))})"
         args += kinds
     out = []
-    for id_, ts, guid, channel, kind, messages, shape in conn.execute(sql + " ORDER BY ts, id",
-                                                                      args):
+    for id_, ts, guid, channel, kind, messages, shape, line in conn.execute(
+            sql + " ORDER BY ts, id", args).fetchall():
         msgs = _json(messages)
         msgs = [m for m in msgs if isinstance(m, dict) and isinstance(m.get("content"), str)] \
             if isinstance(msgs, list) else []
@@ -88,14 +92,33 @@ def prompt_turns(conn: sqlite3.Connection, *, start: float, end: float,
         composed = shape.get("composed") if isinstance(shape := _json(shape), dict) else None
         composed = composed if type(composed) in (int, float) and composed <= ts else None
         out.append(PromptTurn(id_, ts, guid, channel, kind, user,
-                              estimate_tokens(system) + estimate_tokens(user), composed))
+                              estimate_tokens(system) + estimate_tokens(user), composed,
+                              None if composed is not None else _answered(conn, line, guid,
+                                                                          channel, ts)))
     return out
+
+
+def _answered(conn, line: int, guid: int, channel: str, ts: float) -> float | None:
+    """When his line the turn answers was said: the trigger of the speaker's utterance on that
+    channel that became the turn's first line (the same words, else the nearest in time; the
+    sandbox replay's rule), if it is a line of his from before the turn's own."""
+    text = conn.execute("SELECT text FROM chat_line WHERE id=?", (line,)).fetchone()
+    trigger = conn.execute(
+        "SELECT trigger_line FROM utterance WHERE guid=? AND channel=? AND trigger_line IS NOT "
+        "NULL AND ts BETWEEN ? AND ? ORDER BY text IS ? DESC, abs(ts - ?), id LIMIT 1",
+        (guid, channel, ts - ANSWER_S, ts + ANSWER_S, text[0] if text else None, ts)).fetchone()
+    row = conn.execute("SELECT ts FROM chat_line WHERE id=? AND origin='human'",
+                       (trigger[0] if trigger else None,)).fetchone()
+    return row[0] if row and row[0] <= ts else None
 
 
 def cutoff(turn: PromptTurn) -> float:
     """The latest time whose events the prompt could have held: its composition, else its line's
-    time less GUARD_S."""
-    return turn.composed if turn.composed is not None else turn.ts - GUARD_S
+    time less GUARD_S, or the time of his line it answers when that is later."""
+    if turn.composed is not None:
+        return turn.composed
+    guard = turn.ts - GUARD_S
+    return max(guard, turn.answered) if turn.answered is not None else guard
 
 
 def _events(conn, kinds: tuple[str, ...], start: float, end: float, *, guid: int | None = None):
