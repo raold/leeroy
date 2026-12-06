@@ -10,15 +10,20 @@ in both orders, 0.0 when his is, 0.5 on a tie (`score`).
   against her line answering him. The night's measure is the share of her lines picked.
 - **negative** control: the same kind of slot, her real line replaced by her raw first draft
   (`bakeoff_turn`: `first_reply` when a later call was sent, else `reply`; before guards,
-  texture and timing), shown at her real line's time. A judge worth reading catches it: the
-  draft picked at most 1 - NEG_FLOOR of the time.
-- **positive** control: his line against another of his own lines in the same kind of slot and
-  medium, from another conversation. It reads 0.5 by construction; outside POS_BAND the judge is
-  reading noise or position.
+  texture and timing), shown at her real line's time, against his line from before hers (so his
+  excerpt never shows the real line the draft stands in for). A judge worth reading catches it:
+  the draft picked at most 1 - NEG_FLOOR of the time.
+- **position**: every pair is asked in both orders, so a judge that reads the lines picks "1" in
+  about half of its answers; the share of "1" over all of a night's answered calls must lie in
+  POS_BAND, or the judge is following the position.
+- **positive** pairs, his line against another of his own (same kind of slot and medium, another
+  conversation), are a reading only: their designated side is a coin toss, so they are 0.5 in
+  expectation whatever the judge does; their tie rate shows how often the orders disagree.
 - **baseline**: test pairs from before the typing texture (BASELINE_FROM..BASELINE_TO), scored
   once on the same judge, as the "before" every later night is read against.
 
-A night counts only when both controls behave (`night_status`). Up to EXAMPLES labelled lines
+A night counts only when the drafts are caught and the position share holds, each on at least
+MIN_SCORED pairs (`night_status`). Up to EXAMPLES labelled lines
 come first (two of his, two an AI's: his own bot-moment flags first, else raw drafts), never
 from the night's pairs. The judge's prompt is fixed here (no overlay, no persona) and nothing it
 says is kept beyond the side it picked."""
@@ -37,9 +42,12 @@ TEST_PAIRS = 40
 CONTROL_PAIRS = 12
 CONTEXT_LINES = 6
 NEG_FLOOR = 0.70
-POS_BAND = (0.40, 0.60)
+POS_BAND = (0.40, 0.60)  # the share of "1" over a night's answered calls (position bias)
 EXAMPLES = 4
 MIN_DRAFTS = 6
+# scored pairs a gate needs: the negative pairs (6 planned, so one may go unanswered), and for
+# the position share 2 * MIN_SCORED answered calls
+MIN_SCORED = 5
 SEGMENT_GAP_S = 1800.0  # a 30-minute silence starts another stretch of a conversation
 WHY_CHARS = 200
 # the baseline's fortnight, local dates: the typing texture went on during 2026-11-15
@@ -107,6 +115,7 @@ def baseline_window(tz) -> tuple[float, float]:
 @dataclass(frozen=True)
 class _Slot:
     seg: int          # the stretch it is in
+    pos: int          # the marked line's place in its stretch
     line: Line        # the marked line: it answers the other speaker's line just before it
     excerpt: Excerpt
 
@@ -122,8 +131,10 @@ def _segments(lines: Iterable[Line]) -> list[list[Line]]:
     return [s for segs in by_conv.values() for s in segs if len(s) >= 2]
 
 
-def _slots(segs, start, end, used: set[str]) -> tuple[list[_Slot], list[_Slot]]:
-    """(his lines answering her, her lines answering him), marked between start and end."""
+def _slots(segs, start, end, used: set[str],
+           avoid: set[str]) -> tuple[list[_Slot], list[_Slot]]:
+    """(his lines answering her, her lines answering him), marked between start and end, none
+    whose excerpt shows a line in `avoid`."""
     his, hers = [], []
     for k, seg in enumerate(segs):
         for i in range(1, len(seg)):
@@ -133,7 +144,9 @@ def _slots(segs, start, end, used: set[str]) -> tuple[list[_Slot], list[_Slot]]:
             if (start is not None and line.ts < start) or (end is not None and line.ts >= end):
                 continue
             refs = tuple(x.ref for x in seg[max(0, i - CONTEXT_LINES):i]) + (line.ref,)
-            (his if line.human else hers).append(_Slot(k, line, Excerpt(refs, line.ref)))
+            if avoid.intersection(refs):
+                continue
+            (his if line.human else hers).append(_Slot(k, i, line, Excerpt(refs, line.ref)))
     return his, hers
 
 
@@ -158,23 +171,35 @@ def _partner(hers: _Slot, his_by_seg: dict[int, list[_Slot]], taken: set[str]) -
     return min(free, key=lambda s: (abs(s.line.ts - hers.line.ts), s.line.ts), default=None)
 
 
+def _before(hers: _Slot, his_slots: Sequence[_Slot], taken: set[str]) -> _Slot | None:
+    """For a draft in her slot: his answer whose whole excerpt comes before her real line (in her
+    stretch, the nearest), else his nearest answer in another stretch of the same conversation,
+    so his excerpt never shows the line the draft stands in for, or what followed it."""
+    free = [s for s in his_slots if s.line.conv == hers.line.conv and s.line.ref not in taken
+            and (s.seg != hers.seg or s.pos < hers.pos)]
+    return min(free, key=lambda s: (s.seg != hers.seg, abs(s.line.ts - hers.line.ts), s.line.ts),
+               default=None)
+
+
 def _medium_kind(conv: str) -> str:
     return "dm" if conv.startswith("dm:") else "whisper"
 
 
 def plan_pairs(lines: Sequence[Line], drafts: dict[str, int], *, seed: str, tests: int,
                controls: int, used: Iterable[str] = (), start: float | None = None,
-               end: float | None = None) -> list[Pair]:
+               end: float | None = None, avoid: Iterable[str] = ()) -> list[Pair]:
     """Tonight's pairs from the private lines in `lines`: `tests` test pairs and `controls`
     controls, half negative (rounded down; none when fewer than MIN_DRAFTS of her slots have a
-    draft in `drafts`, her line's ref -> its bakeoff_turn id) and the rest positive. A marked line
-    is in `used` never, and between `start` and `end` only (the context may reach before), and
-    no line is marked twice a night. Controls are chosen first, so a thin night keeps them;
-    pairs come back in a seeded order as units p1..pN, so a night cut short has every kind."""
+    draft in `drafts`, her line's ref -> its bakeoff_turn id, and a partner of his from before
+    her line, `_before`) and the rest positive. A marked line is in `used` never, and between
+    `start` and `end` only (the context may reach before); no excerpt shows a line in `avoid`
+    (the night's examples), and no line is marked twice a night, nor a negative's slot used for a
+    test. Controls are chosen first, so a thin night keeps them; pairs come back in a seeded
+    order as units p1..pN, so a night cut short has every kind."""
     rng = random.Random(seed)
     used = set(used)
     segs = _segments(lines)
-    his_slots, her_slots = _slots(segs, start, end, used)
+    his_slots, her_slots = _slots(segs, start, end, used, set(avoid))
     his_by_seg: dict[int, list[_Slot]] = {}
     for s in his_slots:
         his_by_seg.setdefault(s.seg, []).append(s)
@@ -182,20 +207,20 @@ def plan_pairs(lines: Sequence[Line], drafts: dict[str, int], *, seed: str, test
     out: list[Pair] = []
     n_neg = max(0, controls) // 2
     n_pos = max(0, controls) - n_neg
-    drafted = [s for s in her_slots if s.line.ref in drafts and s.seg in his_by_seg
-               and f"b:{drafts[s.line.ref]}" not in used]
+    drafted = [s for s in her_slots if s.line.ref in drafts
+               and f"b:{drafts[s.line.ref]}" not in used and _before(s, his_slots, taken)]
     if n_neg and len(drafted) >= MIN_DRAFTS:
         made = 0
         for s in _spread(drafted, rng):
             if made == n_neg:
                 break
-            his = _partner(s, his_by_seg, taken)
+            his = _before(s, his_slots, taken)
             if his is None:
                 continue
             ref = f"b:{drafts[s.line.ref]}"
             out.append(Pair("", "negative", s.line.conv, his.excerpt,
                             Excerpt(s.excerpt.refs[:-1] + (ref,), ref), drafts[s.line.ref]))
-            taken.add(his.line.ref)
+            taken.update((his.line.ref, s.line.ref))  # her slot is no test tonight
             made += 1
     order = _spread(his_slots, rng)
     made = 0
@@ -233,9 +258,11 @@ def pick_examples(lines: Sequence[Line], flagged: Sequence[str], drafts: dict[st
     """Up to `n` (ref, typed by a person) to show as labelled examples, in a seeded order: half
     his private lines, half an AI's (the member lines he flagged as bot moments, in the order
     given, then raw drafts `b:<id>` from `drafts`, her line's ref -> its turn). None is shown in
-    `planned`, and no draft of a line shown there: its words would mark that line as an AI's."""
+    `planned`, nor a draft of a line shown there or the real line behind a negative's draft:
+    either would give away which side is an AI's."""
     rng = random.Random(seed)
     shown = {r for p in planned for r in p.his.refs + p.other.refs}
+    shown |= {ref for ref, i in drafts.items() if f"b:{i}" in shown}
     his = sorted(x.ref for x in lines if x.human and x.family == "private" and x.ref not in shown)
     rng.shuffle(his)
     spare = sorted(f"b:{i}" for ref, i in drafts.items()
@@ -379,10 +406,11 @@ def score(first: str | None, second: str | None) -> float | None:
 
 
 def pair_rate(scored: Sequence[tuple[str, float]], *, seed: str,
-              boot: int = 1000) -> tuple[float, float, float]:
+              boot: int = 1000) -> tuple[float, float | None, float | None]:
     """The mean score of (conv, score) pairs, with a 95% interval from a cluster bootstrap over
     the conversations (pairs from one conversation are not independent); the interval always
-    holds the mean. Needs at least one pair."""
+    holds the mean, and is (None, None) from one conversation, which has no spread to resample.
+    Needs at least one pair."""
     if not scored:
         raise ValueError("no scored pairs")
     values = [s for _, s in scored]
@@ -392,7 +420,7 @@ def pair_rate(scored: Sequence[tuple[str, float]], *, seed: str,
         by_conv.setdefault(conv, []).append(s)
     keys = sorted(by_conv)
     if len(keys) < 2 or boot <= 0:
-        return mean, mean, mean
+        return mean, None, None
     rng = random.Random(seed)
     means = []
     for _ in range(boot):
@@ -406,12 +434,60 @@ def pair_rate(scored: Sequence[tuple[str, float]], *, seed: str,
     return mean, min(at(0.025), mean), max(at(0.975), mean)
 
 
-def night_status(neg: float | None, pos: float | None) -> str:
-    """`ok` when the raw drafts were caught at least NEG_FLOOR of the time (`neg` is the drafts'
-    share) and his line against his own read inside POS_BAND; `too_few` when either control
-    has no scored pair; else `invalid_controls`."""
-    if neg is None or pos is None:
-        return "too_few"
-    if 1.0 - neg + _SLACK < NEG_FLOOR or not POS_BAND[0] - _SLACK <= pos <= POS_BAND[1] + _SLACK:
-        return "invalid_controls"
-    return "ok"
+def position_counts(first: str | None, second: str | None) -> tuple[int, int]:
+    """("1" answers, answered calls) of one pair: asked his excerpt first, "1" was his; asked
+    second, "1" was the other line."""
+    ones = (first == "his") + (second == "other")
+    return ones, (first in ("his", "other")) + (second in ("his", "other"))
+
+
+def night_check(neg: float | None, position: float | None, *, neg_n: int,
+                position_n: int) -> tuple[str, str | None]:
+    """(status, reason). `neg` is the drafts' share picked as human over `neg_n` scored negative
+    pairs; `position` the share of "1" over `position_n` answered calls, every pair of the night.
+    `too_few` (drafts_too_few, calls_too_few) under MIN_SCORED pairs or 2 * MIN_SCORED calls;
+    `invalid_controls` when the "1" share is outside POS_BAND (position_bias: checked first, as
+    a judge that follows the position ties every pair and so misses the drafts too) or the
+    drafts are caught less than NEG_FLOOR of the time (drafts_missed); else `ok`."""
+    if neg is None or neg_n < MIN_SCORED:
+        return "too_few", "drafts_too_few"
+    if position is None or position_n < 2 * MIN_SCORED:
+        return "too_few", "calls_too_few"
+    if not POS_BAND[0] - _SLACK <= position <= POS_BAND[1] + _SLACK:
+        return "invalid_controls", "position_bias"
+    if 1.0 - neg + _SLACK < NEG_FLOOR:
+        return "invalid_controls", "drafts_missed"
+    return "ok", None
+
+
+def night_status(neg: float | None, position: float | None, *, neg_n: int,
+                 position_n: int) -> str:
+    """`ok`, `invalid_controls` or `too_few` (night_check)."""
+    return night_check(neg, position, neg_n=neg_n, position_n=position_n)[0]
+
+
+def night_reading(rows: Iterable[tuple[str, str, str | None, str | None, float | None]]) -> dict:
+    """One night's pairs, every kind, the baseline's that night included, as (kind, conv, first,
+    second, score): its status and reason, its test pairs' (conv, score), the drafts' share and
+    count, the "1" share over every answered call, and his line against his own as a reading
+    only (its designated share and how many of them tied)."""
+    tests, neg, pos = [], [], []
+    ones = calls = 0
+    for kind, conv, first, second, value in rows:
+        o, c = position_counts(first, second)
+        ones, calls = ones + o, calls + c
+        if value is None:
+            continue
+        if kind == "test":
+            tests.append((conv, value))
+        elif kind == "negative":
+            neg.append(value)
+        elif kind == "positive":
+            pos.append(value)
+    mean = lambda xs: sum(xs) / len(xs) if xs else None
+    neg_share, position = mean(neg), (ones / calls if calls else None)
+    status, reason = night_check(neg_share, position, neg_n=len(neg), position_n=calls)
+    return {"status": status, "reason": reason, "tests": tests,
+            "negative": {"share": neg_share, "n": len(neg)},
+            "position": {"share": position, "n": calls},
+            "positive": {"share": mean(pos), "ties": mean([v == 0.5 for v in pos]), "n": len(pos)}}

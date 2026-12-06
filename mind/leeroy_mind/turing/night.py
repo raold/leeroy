@@ -7,17 +7,19 @@
   CONTROL_PAIRS controls) and its labelled examples, saved in meta `turing:pairs:<night>` so a
   resumed run judges the same ones. A member line or draft judged on an earlier night is never
   judged again.
-- `baseline`: once, while turing_pair holds no baseline row, up to TEST_PAIRS test pairs from
+- `baseline`: once, while turing_pair holds no complete baseline (store.has_baseline: a partly
+  written one never resumed does not count), up to `turing_baseline_pairs` (40) test pairs from
   the fortnight before the typing texture (pairs.BASELINE_FROM..BASELINE_TO), saved in meta
   `turing:baseline:<night>` (an empty list when the night planned none).
 - `p1`..`pN` and `b1`..`bN`: one pair each, asked in both orders (two judge calls); writes its
   turing_pair row.
 
-`turing_pairs` is `[turing] pairs` (default 40, 0: no judge calls at all), which the night's
-budget may lower (degrade step `turing`, never under 20); each pair unit counts two calls. A
-judge call that fails is its unit's failure and the unit is tried again on a resumed run; the
-owner's GPU pause stops the night as any stage's would. The retired window judge's units
-(`w1`..) are no longer planned. Logs carry the night, unit, kind and counts, never text."""
+`turing_pairs` is `[turing] pairs` (default 40, 0: no judge calls at all); the night's budget
+may lower it and then the baseline's size (degrade step `turing`, neither under 20); each pair
+unit counts two calls. A judge call that fails is its unit's failure and the unit is tried again
+on a resumed run; the owner's GPU pause stops the night as any stage's would. The retired window
+judge's units (`w1`..) are no longer planned. Logs carry the night, unit, kind and counts, never
+text."""
 import asyncio
 import json
 import sqlite3
@@ -71,19 +73,27 @@ def count(ctx) -> int:
     if not _cfg(ctx).enabled:
         return 0
     n = max(0, int(ctx.settings.turing_pairs))
+    base = max(0, int(ctx.settings.turing_baseline_pairs)) if n else 0
     total = 0
     for key, unit, fresh in ((store.PAIRS_KEY, "plan", n + pairs.CONTROL_PAIRS if n else 0),
-                             (store.BASELINE_KEY, "baseline", pairs.TEST_PAIRS if n else 0)):
+                             (store.BASELINE_KEY, "baseline", base)):
         saved = _saved(ctx, key)
         if saved is not None:
             total += sum(not ctx.done(STAGE, p.unit) for p in saved)
         elif fresh and not ctx.done(STAGE, unit):
-            if unit == "baseline":
-                with ctx.store.transaction():
-                    if store.has_baseline(ctx.store.conn):
-                        continue
+            if unit == "baseline" and _complete_baseline(ctx):
+                continue
             total += fresh
     return total
+
+
+def _complete_baseline(ctx) -> bool:
+    """store.has_baseline as a plain read (Store._all ends its read; no write transaction)."""
+    if not ctx.store._all("SELECT 1 FROM sqlite_master WHERE type='table' AND name='turing_pair'"):
+        return False
+    at = len(store.BASELINE_KEY) + 1
+    return any(r["written"] >= r["planned"] for r in ctx.store._all(
+        store.BASELINES, (at, at, store.BASELINE_KEY + "%")))
 
 
 register_counter(STAGE, count)
@@ -205,6 +215,11 @@ def make_stage(cfg):
                     status="missing" if shown is None else "ok" if score is not None else "invalid",
                     first=first, second=second, score=score)
         await ctx.map_units(STAGE, list(by_unit), one)
+        r = pairs.night_reading(tuple(row) for row in ctx.store._all(
+            "SELECT kind, conv, first, second, score FROM turing_pair WHERE night = ?", (ctx.night,)))
+        log("turing_pairs_night", night=ctx.night, status=r["status"], reason=r["reason"],
+            tests=len(r["tests"]), drafts=r["negative"]["n"], drafts_share=r["negative"]["share"],
+            position=r["position"]["share"], answers=r["position"]["n"])
     return stage_turing
 
 
@@ -218,11 +233,12 @@ def _examples(ctx) -> list[tuple[str, bool]]:
 
 async def _baseline(ctx, n: int, seed: str, avoid: set[str]) -> list[pairs.Pair]:
     """The baseline's pairs planned tonight (unit `baseline`): none when the judge is off, when
-    turing_pair already holds a baseline, or when its fortnight has no pair. The night's example
-    lines are left out of it, so no pair shows an example."""
+    turing_pair already holds a complete baseline, or when its fortnight has no pair. No pair
+    shows one of the night's example lines (the stretch is skipped, never spliced)."""
     if ctx.done(STAGE, "baseline"):
         return _saved(ctx, store.BASELINE_KEY) or []
-    if not n:
+    size = max(0, int(ctx.settings.turing_baseline_pairs))
+    if not n or not size:
         return []
     human = ctx.human
 
@@ -230,11 +246,9 @@ async def _baseline(ctx, n: int, seed: str, avoid: set[str]) -> list[pairs.Pair]
         if store.has_baseline(conn):
             return []
         lo, hi = pairs.baseline_window(ctx.tz)
-        lines = [x for x in read_lines(conn, human=human, start=lo - pairs.SEGMENT_GAP_S, end=hi)
-                 if x.ref not in avoid]
-        return pairs.as_baseline(pairs.plan_pairs(lines, {}, seed=seed + "|baseline",
-                                                  tests=pairs.TEST_PAIRS, controls=0,
-                                                  start=lo, end=hi))
+        lines = read_lines(conn, human=human, start=lo - pairs.SEGMENT_GAP_S, end=hi)
+        return pairs.as_baseline(pairs.plan_pairs(lines, {}, seed=seed + "|baseline", tests=size,
+                                                  controls=0, start=lo, end=hi, avoid=avoid))
     try:
         planned = await _read(ctx, choose)
     except Exception:  # its unit's failure only; tonight's pairs still run

@@ -22,12 +22,12 @@ off with the defaults. Restart the mind after changing it. Migration `*_turing.s
 key=pairs`; the console's Ops tab knows the key and shows the whole `[turing]` row invalid for
 such a value. Each test pair comes with the night's 12 control pairs, and each pair is two judge
 calls, so the default is about 104 calls a night (the budget may lower `pairs`, never under 20),
-plus 80 once for the baseline. Migration `*_turing_pair.sql` adds `turing_pair`. An older
+plus up to 80 once for the baseline (the budget may lower its 40 pairs too, never under 20). Migration `*_turing_pair.sql` adds `turing_pair`. An older
 `[turing]` loader reads `pairs` as an unknown key and turns all of `[turing]` off: leave it out
 of mind.toml (the default applies) and remove it before rolling back to older code.
 
-`windows` (the retired window judge's windows a night, 0-60) is still accepted and ignored, so an
-older mind.toml keeps working.
+`windows` (the retired window judge's windows a night) is still accepted with any value and
+ignored, here and in the console, so an older mind.toml keeps working.
 
 ## Channel families
 
@@ -85,33 +85,47 @@ characters>, "human": "1" | "2"}`: which marked line a person typed. In each exc
 line's writer is X and the person X talks to Y; every other known name is `[name]`, at any length
 and with its ending as typed. Each pair is asked twice, his excerpt first and then second. The
 score is about the pair's designated `other` line: 1.0 when it is picked in both orders, 0.0 when
-his is, 0.5 when the orders disagree (the judge followed the position), none when an answer is
-unusable. The reason is never stored or logged; only the side picked is kept.
+his is, 0.5 when the orders disagree, none when an answer is unusable. The reason is never stored
+or logged; only the side picked is kept.
 
 | Kind | His excerpt ends with | The designated excerpt ends with | Reads |
 |---|---|---|---|
 | `test` | his line answering her | her line answering him, the same stretch | the night's measure: her share picked as human, 50% = reads like him |
-| `negative` | his line answering her | her raw first draft in place of her line (`bakeoff_turn`: `first_reply` when a later call was sent, else `reply`; before guards, texture and timing), shown at her real line's time | valid when the draft is caught at least 70% of the time (`NEG_FLOOR`) |
-| `positive` | his line answering a member | another of his lines answering a member, another conversation, the same medium | 50% by construction; valid inside 40-60% (`POS_BAND`) |
+| `negative` | his line answering her from before her line (in her stretch, or another stretch of the conversation), so it never shows the line the draft stands in for or what followed it | her raw first draft in place of her line (`bakeoff_turn`: `first_reply` when a later call was sent, else `reply`; before guards, texture and timing), shown at her real line's time | the gate: the draft caught at least 70% of the time (`NEG_FLOOR`) |
+| `positive` | his line answering a member | another of his lines answering a member, another conversation, the same medium | a reading only, never a gate: the designated side is a coin toss, so it is 50% in expectation whatever the judge does; its tie rate shows how often the orders disagree |
 | `baseline` | as `test` | as `test`, from 2026-11-01 to before 2026-11-15 (before the typing texture) | scored once, the "before" every later night is read against |
 
 A night plans `pairs` test pairs and 12 controls (`CONTROL_PAIRS`): 6 negative and 6 positive.
 Fewer than 6 of her slots with a captured draft (`MIN_DRAFTS`) means no negative pairs, and the
 night reads `too_few`. Controls are chosen first, so a thin night keeps them. No line is marked
-twice a night, a member line or draft judged on an earlier night is never judged again (his lines
-may be), and each conversation gives one pair before any gives two, newest first. A drafted turn
+twice a night, a slot whose draft is a negative tonight is not a test too, a member line or draft
+judged on an earlier night is never judged again (his lines may be), and each conversation gives
+one pair before any gives two, newest first. A drafted turn
 whose first draft was silence ("(nothing)") is never shown.
 
 **Examples.** Before the excerpts, up to 4 labelled lines (`EXAMPLES`): two of his private lines
 ("a person") and two an AI's: the member lines he flagged as bot moments (`signals.flags`, newest
-first), else raw drafts. None comes from the night's pairs, the baseline's included.
+first), else raw drafts. None comes from the night's pairs, nor is a draft of a line shown
+there, nor the real line behind a negative's draft. No baseline pair shows an example line: such
+a stretch is skipped, never spliced.
 
-**Validity.** A night counts only when both controls behave (`night_status`): `ok`,
-`invalid_controls` (the drafts were caught less than 70% of the time, or his line against his own
-read outside 40-60%: the judge is not telling raw machine text from him, or it reads position or
-noise), or `too_few` (a control has no scored pair). `turing report` pools the test pairs of the
-valid nights only, with a 95% interval from a cluster bootstrap over conversations
-(`pair_rate`), and shows the change from the baseline in points.
+**Validity.** A night counts only when the judge proves itself that night (`night_check`, which
+gives the status and its reason):
+- **position**: over every answered call of the night (every kind, the baseline's units that
+  night included), the share of "1" lies in 40-60% (`POS_BAND`). A judge that reads the lines
+  answers "1" in about half its calls, since every pair is asked both ways; one that follows the
+  position does not (reason `position_bias`, checked first: such a judge ties every pair and so
+  misses the drafts too).
+- **drafts**: the raw drafts are caught at least 70% of the time (`drafts_missed`).
+- **enough of both**: at least 5 scored negative pairs (`MIN_SCORED`; 6 are planned, so one may
+  go unanswered) and at least 10 answered calls, else `too_few` (`drafts_too_few`,
+  `calls_too_few`).
+
+`ok` nights only: `turing report` gives a night's member rate (with a 95% interval from a cluster
+bootstrap over conversations, `pair_rate`; one conversation gives no interval) only when the
+night is `ok`, and `n/a` with the reason otherwise; it pools the test pairs of the `ok` nights.
+The baseline is the newest complete one (every planned pair written); it counts only when the
+night that scored it is `ok`, else it is flagged with the reason and no change from it is shown.
 
 **The old window judge (retired, uncalibrated).** `judge.py`: windows of 8-12 consecutive lines
 (speakers as A, B, C), per speaker human or AI with up to three tell codes, scored as balanced
@@ -124,16 +138,20 @@ public channels. The bake-off still uses its windows and scoring (`bakeoff/READM
 `turing`, reflection model, after `forget` (the last base reflection stage, so no model swap).
 Units, each one transaction: `stylo` (part A, read on a read-only connection in a worker
 thread); `plan` (the night's pairs and examples, saved in meta `turing:pairs:<night>` so a
-resumed run judges the same ones); `baseline` (only while `turing_pair` holds no baseline row:
-up to 40 test pairs from the baseline fortnight, saved in meta `turing:baseline:<night>`); then
+resumed run judges the same ones); `baseline` (only while no complete baseline is stored: a
+partly written one that was never resumed does not count; up to 40 test pairs from the baseline
+fortnight, saved in meta `turing:baseline:<night>`); then
 `p1`..`pN` and `b1`..`bN`, one pair each (two JSON calls), each writing its `turing_pair` row.
 `pairs = 0` plans nothing and makes no call. The night's budget counts two JSON calls per pair
-unit left and may lower `pairs` (degrade step `turing`, after `snaps`, never under 20). A failed
+unit left and may lower `pairs` and then the baseline's size (degrade step `turing`, after
+`snaps`, neither under 20). A row written again replaces itself (`ON CONFLICT`). A failed
 judge call is that unit's failure and is tried again on a resumed run; a pair whose lines are
 gone is written with no answer; the owner's GPU pause stops the night like any stage. Logs:
 `turing_attached` (pairs, days), `turing_stylo` (family, status, AUC, counts),
 `turing_pairs_plan` (test, negative, positive and example counts), `turing_baseline_plan`
-(pairs), `turing_pair` (unit, kind, status, the side each order picked, score); never text.
+(pairs), `turing_pair` (unit, kind, status, the side each order picked, score),
+`turing_pairs_night` (the night's status and reason, test pairs, drafts and their share, the "1"
+share and answered calls); never text.
 
 ## The panel (no model)
 
@@ -180,9 +198,10 @@ card:
 ## Reading it
 
 - `python -m leeroy_mind turing report [--days 14] [--json] --data-dir D`: the forced-choice
-  judge first (each night's member rate with its interval, the drafts caught, his line against
-  his own and whether the night counts; the valid nights pooled; the baseline and the change from
-  it; under `pairs` in `--json`, present once any pair is stored), then the stored nights per
+  judge first (each night's status and reason, its member rate with its interval only when it
+  counts, the drafts caught, the first excerpt's share of the answers, his line against his own
+  as a reading; the valid nights pooled; the baseline and the change from it; under `pairs` in
+  `--json`, present once any pair is stored), then the stored nights per
   family (AUC with its approximate interval, the old judge's balanced accuracy, labelled retired
   (uncalibrated)), the latest style tells in words, and the old judge's top caught tells with up
   to three phrases each. Read only; an older database reads "Not set up yet".

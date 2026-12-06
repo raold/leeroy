@@ -204,14 +204,108 @@ def test_pair_rate_interval_brackets_the_mean():
     assert lo <= r <= hi and r == pytest.approx(sum(s for _, s in scored) / len(scored))
     assert lo < hi and pair_rate(scored, seed="s") == (r, lo, hi)
     one = pair_rate([("w:1", 1.0), ("w:1", 0.0)], seed="s")
-    assert one == (0.5, 0.5, 0.5)  # one conversation: no spread to resample
+    assert one == (0.5, None, None)  # one conversation: no spread to resample, so no bounds
 
 
 def test_controls_gate():
-    assert night_status(0.25, 0.5) == "ok" and night_status(0.4, 0.5) == "invalid_controls"
-    assert night_status(None, 0.5) == "too_few" and night_status(0.1, None) == "too_few"
-    assert night_status(1 - NEG_FLOOR, POS_BAND[0]) == "ok" == night_status(0.0, POS_BAND[1])
-    assert night_status(0.1, 0.39) == "invalid_controls" == night_status(0.1, 0.61)
+    full = {"neg_n": 6, "position_n": 104}
+    assert night_status(0.25, 0.5, **full) == "ok"
+    assert night_status(0.4, 0.5, **full) == "invalid_controls"
+    assert night_status(None, 0.5, neg_n=0, position_n=104) == "too_few"
+    assert night_status(0.1, None, neg_n=6, position_n=0) == "too_few"
+    assert night_status(1 - NEG_FLOOR, POS_BAND[0], **full) == "ok"
+    assert night_status(0.0, POS_BAND[1], **full) == "ok"
+    assert night_status(0.1, 0.39, **full) == "invalid_controls" == night_status(0.1, 0.61, **full)
+    # one scored pair never makes a night: MIN_SCORED drafts and twice that many answers
+    assert night_status(0.0, 0.5, neg_n=pairs.MIN_SCORED - 1, position_n=104) == "too_few"
+    assert night_status(0.0, 0.5, neg_n=pairs.MIN_SCORED, position_n=104) == "ok"
+    assert night_status(0.0, 0.5, neg_n=6, position_n=2 * pairs.MIN_SCORED - 1) == "too_few"
+    assert pairs.night_check(0.4, 0.5, **full) == ("invalid_controls", "drafts_missed")
+    assert pairs.night_check(0.0, 0.7, **full) == ("invalid_controls", "position_bias")
+    assert pairs.night_check(0.0, 0.5, neg_n=1, position_n=104) == ("too_few", "drafts_too_few")
+    assert pairs.position_counts("his", "his") == (1, 2)      # read the lines: one "1", one "2"
+    assert pairs.position_counts("his", "other") == (2, 2)    # "1" both times
+    assert pairs.position_counts("invalid", "other") == (1, 1)
+
+
+def simulate(lines, drafts, judge, seed):
+    """One night planned and judged by `judge(kind, his_first, rng) -> "1" | "2"`: its reading."""
+    import random
+    rng = random.Random(seed)
+    rows = []
+    for p in plan_pairs(lines, drafts, seed=seed, tests=20, controls=12):
+        sides = [pairs.side(judge(p.kind, his_first, rng), his_first=his_first)
+                 for his_first in (True, False)]
+        rows.append((p.kind, p.conv, *sides, score(*sides)))
+    return pairs.night_reading(rows)
+
+
+def decisive(kind, his_first, rng):
+    """Reads the lines: knows him from members 80% and from raw drafts 90% of the time; on his
+    own lines picks either, by the lines, not the place."""
+    sure = {"test": 0.8, "negative": 0.9}.get(kind, 0.5)
+    his = rng.random() < sure
+    return "1" if his == his_first else "2"
+
+
+def test_simulated_judges_pass_or_fail_the_gate(lines, drafts):
+    nights = range(60)
+    ok = sum(simulate(lines, drafts, decisive, f"n{i}")["status"] == "ok" for i in nights)
+    assert ok >= 0.8 * len(nights)  # a decisive judge with no position bias: valid most nights
+    first = [simulate(lines, drafts, lambda k, h, r: "1", f"n{i}") for i in nights]
+    assert all(r["status"] == "invalid_controls" and r["reason"] == "position_bias" for r in first)
+    blind = [simulate(lines, drafts, lambda k, h, r: ("1" if h else "2") if k != "negative"
+                      else ("2" if h else "1"), f"n{i}") for i in nights]
+    assert all(r["status"] == "invalid_controls" and r["reason"] == "drafts_missed" for r in blind)
+    coin = sum(simulate(lines, drafts, lambda k, h, r: r.choice("12"), f"n{i}")["status"] == "ok"
+               for i in nights)
+    assert coin <= 0.2 * len(nights)  # a judge that cannot read: rarely catches the drafts
+    reading = simulate(lines, drafts, decisive, "n0")
+    assert reading["positive"]["n"] == 6 and reading["negative"]["n"] == 6
+    assert reading["position"]["n"] == 2 * (len(reading["tests"]) + 12)  # every call answered
+
+
+def test_a_drafts_partner_never_shows_her_real_line():
+    """Realistic timing: she answers about 45 s after him, he about 8 s after her."""
+    out, t = [], 0.0
+    for k, member in enumerate((101, 102, 103, 104, 105, 106, 107)):
+        conv = f"w:{member}"
+        for i in range(14):
+            human = i % 2 == 0  # he opens
+            t += 45.0 if not human else 8.0
+            out.append(Line(f"c:{1000 + 20 * k + i}", t, "private", conv, "whisper",
+                            1 if human else member, human, f"line {k} {i}"))
+        t += 4000.0
+    hers = her_slots(out)
+    drafts_ = {ref: 7000 + n for n, ref in enumerate(hers)}
+    real = {f"b:{i}": ref for ref, i in drafts_.items()}
+    by_ref = {line.ref: line for line in out}
+    seen = 0
+    for seed in range(20):
+        planned = plan_pairs(out, drafts_, seed=f"r{seed}", tests=20, controls=12)
+        tests = {p.other.marked for p in planned if p.kind == "test"}
+        for neg in (p for p in planned if p.kind == "negative"):
+            seen += 1
+            line = by_ref[real[neg.other.marked]]
+            assert line.ref not in neg.his.refs
+            assert all(by_ref[r].ts < line.ts for r in neg.his.refs)  # nothing after her line
+            assert line.ref not in tests  # her slot is a negative's tonight, never a test too
+    assert seen == 20 * (pairs.CONTROL_PAIRS // 2)
+
+
+def test_a_pair_never_shows_a_line_to_avoid(lines, by_ref):
+    every = plan_pairs(lines, {}, seed="s", tests=100, controls=0)
+    avoid = {every[0].his.refs[0], every[1].other.refs[-1]}
+    again = plan_pairs(lines, {}, seed="s", tests=100, controls=0, avoid=avoid)
+    assert again and not avoid & {r for p in again for r in p.his.refs + p.other.refs}
+
+
+def test_no_flag_behind_a_negatives_draft_is_an_example(lines, drafts):
+    planned = plan_pairs(lines, drafts, seed="s", tests=4, controls=12)
+    behind = [ref for ref, i in drafts.items()
+              if any(p.kind == "negative" and p.draft == i for p in planned)]
+    ex = pairs.pick_examples(lines, behind, drafts, planned, seed="s")
+    assert behind and not set(behind) & {r for r, _ in ex}
 
 
 def test_fewer_than_six_drafts_marks_the_negative_control_too_few(lines, drafts):
@@ -267,13 +361,30 @@ def test_the_baseline_relabels_test_pairs():
 
 # -- the report ----------------------------------------------------------------------------------
 
-def put(store, night, unit, kind, score_, *, conv="w:101", first="his", second="his"):
+def put(store, night, unit, kind, first="his", second="his", *, conv="w:101"):
     from leeroy_mind.turing import store as tstore
     ex = Excerpt(("c:1",), "c:1")
     other = Excerpt(("c:2",), "c:2")
     with store.transaction():
         tstore.put_pair(store.conn, night, Pair(unit, kind, conv, ex, other, None),
-                        first, second, score_, now=1.0)
+                        first, second, score(first, second), now=1.0)
+
+
+def controls(store, night, *, drafts=("his", "his"), n=6):
+    """n negative and n positive pairs: drafts caught as `drafts` says; his own lines read by
+    the lines (as many "1" as "2"), four of six tied."""
+    for i in range(n):
+        put(store, night, f"n{i}", "negative", *drafts)
+        put(store, night, f"q{i}", "positive", *(("his", "other"), ("other", "his"),
+                                                   ("other", "other"), ("his", "his"))[i % 4])
+
+
+def baseline(store, night, sides, planned=None):
+    from leeroy_mind.turing import store as tstore
+    for i, (first, second) in enumerate(sides):
+        put(store, night, f"b{i + 1}", "baseline", first, second)
+    store.set_meta(tstore.BASELINE_KEY + night, json.dumps(
+        {"pairs": [{"unit": f"b{i + 1}"} for i in range(planned or len(sides))]}))
 
 
 def test_the_report_counts_only_nights_whose_controls_behave(store):
@@ -281,36 +392,77 @@ def test_the_report_counts_only_nights_whose_controls_behave(store):
     from leeroy_mind.turing import report as reporting
     now = time.time()
     day = lambda n: time.strftime("%Y-%m-%d", time.localtime(now - n * 86400))
-    for i, s in enumerate((1.0, 0.0, 0.5, 0.0)):  # valid: 37.5% picked as human
-        put(store, day(3), f"p{i + 1}", "test", s, conv=f"w:{101 + i % 2}")
-    for i in range(6):
-        put(store, day(3), f"p{10 + i}", "negative", 0.0)            # drafts caught 100%
-        put(store, day(3), f"p{20 + i}", "positive", 0.5)            # him against him 50%
-    put(store, day(3), "p30", "test", None, first="invalid")       # no usable answer: not counted
-    put(store, day(2), "p1", "test", 1.0)
-    for i in range(6):
-        put(store, day(2), f"p{10 + i}", "negative", 1.0)            # drafts never caught
-        put(store, day(2), f"p{20 + i}", "positive", 0.5)
-    put(store, day(1), "p1", "test", 1.0)                           # no controls at all
-    for i, s in enumerate((0.0, 0.0, 0.5)):
-        put(store, day(40), f"b{i + 1}", "baseline", s)            # older than the period
+    tests = [("other", "other"), ("his", "his"), ("his", "other"), ("other", "his")]
+    for i, sides in enumerate(tests):  # 1, 0, 0.5, 0.5: 50% picked as human
+        put(store, day(3), f"p{i + 1}", "test", *sides, conv=f"w:{101 + i % 2}")
+    put(store, day(3), "p9", "test", "invalid", "his")             # no usable answer: not counted
+    controls(store, day(3))
+    baseline(store, day(3), [("his", "his"), ("his", "his"), ("his", "other"), ("other", "his")])
+    put(store, day(2), "p1", "test", "other", "other")
+    controls(store, day(2), drafts=("other", "other"))             # drafts never caught
+    put(store, day(1), "p1", "test", "other", "other")
+    controls(store, day(1), n=3)                                    # three draft pairs: too few
     data = reporting.report(store.conn, now=now)
     fc = data["pairs"]
-    assert [n["status"] for n in fc["nights"]] == ["ok", "invalid_controls", "too_few"]
+    assert [(n["status"], n["reason"]) for n in fc["nights"]] == [
+        ("ok", None), ("invalid_controls", "drafts_missed"), ("too_few", "drafts_too_few")]
     first = fc["nights"][0]
-    assert first["tests"]["n"] == 4 and first["tests"]["rate"] == 0.375
-    assert first["tests"]["low"] <= 0.375 <= first["tests"]["high"]
-    assert first["negative"] == {"rate": 0.0, "n": 6} and first["positive"] == {"rate": 0.5, "n": 6}
-    assert fc["pooled"]["n"] == 4 and fc["pooled"]["rate"] == 0.375 and fc["pooled"]["nights"] == 1
-    assert fc["baseline"]["n"] == 3 and fc["baseline"]["rate"] == pytest.approx(1 / 6)
-    assert fc["delta"] == pytest.approx(0.375 - 1 / 6)
+    assert first["tests"]["n"] == 4 and first["tests"]["rate"] == 0.5
+    assert first["tests"]["low"] <= 0.5 <= first["tests"]["high"]
+    assert first["negative"] == {"caught": 1.0, "n": 6}
+    assert first["position"]["n"] == 2 * (4 + 6 + 6 + 4) + 1 and 0.4 <= first["position"]["first"] <= 0.6
+    assert first["positive"]["n"] == 6 and first["positive"]["ties"] == pytest.approx(4 / 6)
+    # a night that does not count gives no number
+    assert [n["tests"]["rate"] for n in fc["nights"][1:]] == [None, None]
+    assert [n["tests"]["n"] for n in fc["nights"][1:]] == [1, 1]
+    assert fc["pooled"]["n"] == 4 and fc["pooled"]["rate"] == 0.5 and fc["pooled"]["nights"] == 1
+    base = fc["baseline"]
+    assert base["night"] == day(3) and base["complete"] and base["status"] == "ok"
+    assert base["n"] == 4 and base["rate"] == pytest.approx(0.25) and base["reason"] is None
+    assert fc["delta"] == pytest.approx(0.25)
     text = reporting.render_report(data)
-    assert "Forced-choice judge" in text
-    assert f"{day(3)}  members picked as human 38%" in text and "valid" in text
-    assert "raw drafts caught 100% of 6" in text and "you against you 50% of 6" in text
-    assert "invalid controls, not counted" in text and "too few controls, not counted" in text
-    assert "Valid nights: members picked as human 38%" in text
-    assert "baseline" in text and "+21 points" in text
+    assert "Forced-choice judge" in text and "never a gate" in text
+    assert f"{day(3)}  members picked as human 50%" in text and "(valid)" in text
+    assert "raw drafts caught 100% of 6" in text and "you against you" in text
+    assert f"{day(2)}  members picked as human n/a in 1 pairs" in text
+    assert "not counted: raw drafts caught under 70%" in text
+    assert "not counted: fewer than 5 scored raw-draft pairs" in text
+    assert "Valid nights: members picked as human 50%" in text
+    assert f"baseline scored {day(3)}" in text and "+25 points" in text
+
+
+def test_a_baseline_from_a_night_that_does_not_count_is_flagged(store):
+    import time
+    from leeroy_mind.turing import report as reporting
+    now = time.time()
+    day = lambda n: time.strftime("%Y-%m-%d", time.localtime(now - n * 86400))
+    put(store, day(2), "p1", "test", "other", "other")
+    controls(store, day(2))
+    baseline(store, day(40), [("his", "his")] * 3)   # scored on a night with no controls
+    fc = reporting.report(store.conn, now=now)["pairs"]
+    assert fc["pooled"]["rate"] == 1.0
+    assert fc["baseline"]["rate"] is None and fc["baseline"]["reason"] == "drafts_too_few"
+    assert fc["delta"] is None
+    assert "not counted (fewer than 5 scored raw-draft pairs; 3 pairs scored)" in \
+        reporting.render_report(reporting.report(store.conn, now=now))
+    baseline(store, day(1), [("his", "his")] * 2, planned=4)  # newer, partly scored
+    fc = reporting.report(store.conn, now=now)["pairs"]
+    assert fc["baseline"]["night"] == day(40)  # the newest complete one is read
+
+
+def test_only_a_complete_baseline_blocks_a_new_one(store):
+    from leeroy_mind.turing import store as tstore
+    baseline(store, "2026-10-01", [("his", "his")] * 2, planned=4)
+    assert not tstore.has_baseline(store.conn)
+    baseline(store, "2026-10-02", [("his", "his")] * 4)
+    assert tstore.has_baseline(store.conn)
+    assert tstore.baselines(store.conn) == [("2026-10-01", 4, 2), ("2026-10-02", 4, 4)]
+
+
+def test_a_pair_written_again_replaces_its_row(store):
+    put(store, "2026-10-01", "p1", "test", "his", "his")
+    put(store, "2026-10-01", "p1", "test", "other", "other")
+    assert tuple(store.conn.execute("SELECT count(*), max(score) FROM turing_pair").fetchone()) == (1, 1.0)
 
 
 def test_the_old_judge_reads_retired_and_no_pairs_means_no_section(store):

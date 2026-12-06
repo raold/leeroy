@@ -289,7 +289,7 @@ def test_real_coach_units_are_priced_and_cut_before_people(h, monkeypatch):
     tight = asyncio.run(budget.plan_night(ctx))
     assert tight["steps"] == ["realm", "scenes", "snaps", "turing", "coach"]  # No counter here: the floor.
     assert tight["settings"] == {"realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0,
-                                 "turing_pairs": 20, "coach_units": 5}
+                                 "turing_pairs": 20, "turing_baseline_pairs": 20, "coach_units": 5}
     assert tight["units"] == {"coach": 5, "encounters": 150}
     assert tight["estimate_s"] == tight["budget_s"] == 6650
     assert ctx.settings.encounters_per_night == h.settings.encounters_per_night

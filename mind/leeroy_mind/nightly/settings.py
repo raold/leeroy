@@ -96,6 +96,7 @@ class NightlySettings:
     profile_per_night: int = 1
     interview_members: int = 8
     turing_pairs: int = 40  # [turing] pairs: forced-choice test pairs a night (turing.night)
+    turing_baseline_pairs: int = 40  # the one-time baseline's pairs (turing.night; budget may cut)
 
 
 def load_life(path: Path) -> int:

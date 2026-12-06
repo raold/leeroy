@@ -110,11 +110,18 @@ def judged_units(h, night_="2026-10-29"):
     return sorted(r["unit"] for r in rows(h, f"night='{night_}' AND unit LIKE 'p%'"))
 
 
-def test_the_stage_judges_each_pair_in_both_orders(h):
+def test_the_stage_judges_each_pair_in_both_orders(h, caplog):
     end = chats(h, h.T)
     h.clock.set(end + 7200)
     ctx = ctx_for(h)
-    run(night.make_stage(CFG)(ctx))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(night.make_stage(CFG)(ctx))
+    # this judge answers "1" on every pair of his own lines: 24 of 36 answers, so the night
+    # does not count, and says why in numbers only
+    night_line = [r.getMessage() for r in caplog.records
+                  if r.getMessage().startswith("turing_pairs_night")]
+    assert len(night_line) == 1 and "status=invalid_controls reason=position_bias" in night_line[0]
+    assert "answers=36" in night_line[0] and "drafts=6" in night_line[0]
     got = rows(h, "unit LIKE 'p%'")
     kinds = [r["kind"] for r in got]
     assert kinds.count("test") == PAIRS
@@ -299,27 +306,40 @@ def test_pairs_zero_judges_nothing(h):
 def test_the_budget_counts_two_calls_a_pair_and_cuts_to_twenty(h):
     assert budget.unit_calls("turing") == 2 and "turing" in budget.EXTENSION_STAGES
     step = next(s for s in budget.DEGRADE if s.name == "turing")
-    assert step.cuts == (budget.Cut("turing_pairs", "fit", 20),)
-    assert h.settings.turing_pairs == pairs.TEST_PAIRS == 40
+    assert step.cuts == (budget.Cut("turing_pairs", "fit", 20),
+                         budget.Cut("turing_baseline_pairs", "fit", 20))
+    assert h.settings.turing_pairs == pairs.TEST_PAIRS == 40 == h.settings.turing_baseline_pairs
     assert night.count(ctx_for(h, switch=None)) == 0  # [turing] is off in this data dir
     ctx = ctx_for(h)
-    # before the plan: the test pairs, the controls and, while none is stored, the baseline
+    # before the plan: the test pairs, the controls and, while none is complete, the baseline
     assert night.count(ctx) == PAIRS + pairs.CONTROL_PAIRS + pairs.TEST_PAIRS
-    with h.store.transaction():
-        h.store.conn.execute("INSERT INTO turing_pair(night, unit, kind, conv, his_ref, other_ref, ts) "
-                             "VALUES ('2026-10-01','b1','baseline','w:101','c:1','c:2',0)")
+    ctx.settings = replace(ctx.settings, turing_baseline_pairs=20)  # the budget's cut
+    assert night.count(ctx) == PAIRS + pairs.CONTROL_PAIRS + 20
+
+    def stored(night_, planned, written):
+        h.store.set_meta(tstore.BASELINE_KEY + night_,
+                         json.dumps({"pairs": [{"unit": f"b{i}"} for i in range(planned)]}))
+        with h.store.transaction():
+            for i in range(written):
+                h.store.conn.execute(
+                    "INSERT INTO turing_pair(night, unit, kind, conv, his_ref, other_ref, ts) "
+                    "VALUES (?,?,'baseline','w:101','c:1','c:2',0)", (night_, f"b{i}"))
+    stored("2026-10-01", 2, 1)  # a baseline partly scored and never resumed blocks nothing
+    assert night.count(ctx) == PAIRS + pairs.CONTROL_PAIRS + 20
+    stored("2026-10-02", 2, 2)
     assert night.count(ctx) == PAIRS + pairs.CONTROL_PAIRS
     assert budget._counts(ctx, set(), frozenset({"turing"}))["turing"] == night.count(ctx)
 
 
 @pytest.mark.parametrize("text,expected", [
-    (b"", TuringCfg(True, 8, 14, 40)),  # on by default, 40 pairs
-    (b"[turing]\nenabled = true\nwindows = 3\n", TuringCfg(True, 3, 14, 40)),  # accepted, ignored
-    (b"[turing]\npairs = 120\n", TuringCfg(True, 8, 14, PAIRS_MAX)),
-    (b"[turing]\npairs = 0\n", TuringCfg(True, 8, 14, 0)),
-    (b"[turing]\npairs = 121\n", TuringCfg(True, 8, 14, 0)),  # invalid: the judge is off
-    (b"[turing]\npairs = true\n", TuringCfg(True, 8, 14, 0)),
-    (b"[turing]\npairs = \"40\"\n", TuringCfg(True, 8, 14, 0)),
+    (b"", TuringCfg(True, 14, 40)),  # on by default, 40 pairs
+    (b"[turing]\nenabled = true\nwindows = 3\n", TuringCfg(True, 14, 40)),  # accepted and ignored
+    (b"[turing]\nwindows = \"eight\"\n", TuringCfg(True, 14, 40)),  # any value, ignored
+    (b"[turing]\npairs = 120\n", TuringCfg(True, 14, PAIRS_MAX)),
+    (b"[turing]\npairs = 0\n", TuringCfg(True, 14, 0)),
+    (b"[turing]\npairs = 121\n", TuringCfg(True, 14, 0)),  # invalid: the judge is off
+    (b"[turing]\npairs = true\n", TuringCfg(True, 14, 0)),
+    (b"[turing]\npairs = \"40\"\n", TuringCfg(True, 14, 0)),
 ])
 def test_pairs_config(tmp_path, text, expected):
     (tmp_path / "mind.toml").write_bytes(text)

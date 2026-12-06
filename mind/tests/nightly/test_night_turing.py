@@ -89,12 +89,12 @@ def test_attached_only_when_switched_on_after_the_last_reflection_stage(tmp_path
 
 
 @pytest.mark.parametrize("text,expected", [
-    (b"", TuringCfg(True, 8, 14, 40)),  # on by default (2026-11-25), 40 pairs (2026-12-06)
-    (b"[turing]\nenabled = false\n", TuringCfg(False, 8, 14, 40)),
-    (b"[turing]\nenabled = true\n", TuringCfg(True, 8, 14, 40)),
-    (b"[turing]\nenabled = true\nwindows = 0\ndays = 90\n", TuringCfg(True, 0, 90, 40)),
+    (b"", TuringCfg(True, 14, 40)),  # on by default (2026-11-25), 40 pairs (2026-12-06)
+    (b"[turing]\nenabled = false\n", TuringCfg(False, 14, 40)),
+    (b"[turing]\nenabled = true\n", TuringCfg(True, 14, 40)),
+    (b"[turing]\nenabled = true\nwindows = 0\ndays = 90\n", TuringCfg(True, 90, 40)),
     (b"[turing]\nenabled = 1\n", OFF),
-    (b"[turing]\nenabled = true\nwindows = 61\n", OFF),
+    (b"[turing]\nenabled = true\nwindows = 61\n", TuringCfg(True, 14, 40)),  # retired: any value ignored
     (b"[turing]\nenabled = true\nshout = true\n", OFF),
     (b"[turing\n", OFF),
 ])

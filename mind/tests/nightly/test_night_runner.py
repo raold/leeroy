@@ -400,7 +400,7 @@ def test_plan_scales_with_the_window_and_degrades_in_order(h, task5_counters, mo
         "realm", "scenes", "snaps", "turing", "coach", "selfies", "claims", "newcomers", "encounters", "notes",
         "wow_lines", "extras", "critic", "questions"]
     assert plan["settings"] == {
-        "realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0, "turing_pairs": 20, "coach_units": 5,
+        "realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0, "turing_pairs": 20, "turing_baseline_pairs": 20, "coach_units": 5,
         "selfie_per_night": 10, "claims_per_night": 0, "newcomers_per_night": 0, "encounters_per_night": 20, "notes_per_night": 100, "wow_lines_per_night": 10,
         "stories_per_night": 1, "lexicon_candidates": 0, "profile_per_night": 0, "critic_lines": 0,
         "questions_min_new": 6}
@@ -782,17 +782,17 @@ def test_a_step_cuts_only_what_the_budget_needs(h, task5_counters, monkeypatch):
     # The realm, the coach and the photos have no counter in this fixture; their cuts still reach
     # their floors.
     assert plan["steps"] == ["realm", "scenes", "snaps", "turing", "coach", "selfies", "claims", "newcomers", "encounters"] and plan["settings"] == {
-        "realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0, "turing_pairs": 20, "coach_units": 5, "selfie_per_night": 10, "claims_per_night": 0, "newcomers_per_night": 0,
+        "realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0, "turing_pairs": 20, "turing_baseline_pairs": 20, "coach_units": 5, "selfie_per_night": 10, "claims_per_night": 0, "newcomers_per_night": 0,
         "encounters_per_night": 55}  # 56 is 30 s over
     monkeypatch.setitem(budget.COUNTERS, "confide", lambda ctx: 582)    # 12,804 s
     plan = run(plan_night(h.ctx()))
     assert plan["steps"] == ["realm", "scenes", "snaps", "turing", "coach", "selfies", "claims", "newcomers", "encounters", "notes", "wow_lines"]  # notes cannot help, and still go to 100
-    assert plan["settings"] == {"realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0, "turing_pairs": 20, "coach_units": 5, "selfie_per_night": 10, "claims_per_night": 0, "newcomers_per_night": 0, "encounters_per_night": 20,
+    assert plan["settings"] == {"realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0, "turing_pairs": 20, "turing_baseline_pairs": 20, "coach_units": 5, "selfie_per_night": 10, "claims_per_night": 0, "newcomers_per_night": 0, "encounters_per_night": 20,
                                 "notes_per_night": 100, "wow_lines_per_night": 20}  # halved once: 400 s of lines fit
     monkeypatch.setitem(budget.COUNTERS, "confide", lambda ctx: 605)
     plan = run(plan_night(h.ctx(window=(end - 2 * 3600, end))))         # 12 scenes, already below the floor
     assert plan["steps"] == ["realm", "scenes", "snaps", "turing", "coach", "selfies", "claims", "newcomers", "notes", "wow_lines"] and plan["settings"] == {
-        "realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0, "turing_pairs": 20, "coach_units": 5, "selfie_per_night": 10, "claims_per_night": 0, "newcomers_per_night": 0, "encounters_per_night": 12, "notes_per_night": 100,
+        "realm_units": 0, "scenes_per_night": 0, "snaps_per_night": 0, "turing_pairs": 20, "turing_baseline_pairs": 20, "coach_units": 5, "selfie_per_night": 10, "claims_per_night": 0, "newcomers_per_night": 0, "encounters_per_night": 12, "notes_per_night": 100,
         "wow_lines_per_night": 10}
 
 

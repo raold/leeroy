@@ -95,7 +95,9 @@ def put_pair(conn: sqlite3.Connection, night: str, pair: "Pair", first: str | No
     order picked ('his', 'other' or 'invalid'; None when its lines were gone) and its score."""
     conn.execute(
         "INSERT INTO turing_pair(night, unit, kind, conv, his_ref, other_ref, first, second, score, "
-        "ts) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "ts) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(night, unit) DO UPDATE SET kind=excluded.kind, "
+        "conv=excluded.conv, his_ref=excluded.his_ref, other_ref=excluded.other_ref, "
+        "first=excluded.first, second=excluded.second, score=excluded.score, ts=excluded.ts",
         (night, pair.unit, pair.kind, pair.conv, pair.his.marked, pair.other.marked, first, second,
          score, now))
 
@@ -107,6 +109,25 @@ def judged_others(conn: sqlite3.Connection) -> set[str]:
     return {r for (r,) in conn.execute("SELECT other_ref FROM turing_pair WHERE kind != 'positive'")}
 
 
+# Each night that planned a baseline: (night, its planned pairs, the rows written for them). A
+# baseline is complete when every planned pair has its row; a partly written one that was never
+# resumed does not count, so a later night plans a fresh one.
+BASELINES = (
+    "SELECT substr(m.key, ?) AS night, json_array_length(m.value, '$.pairs') AS planned, "
+    "(SELECT count(*) FROM turing_pair p WHERE p.kind = 'baseline' "
+    "AND p.night = substr(m.key, ?)) AS written FROM meta m "
+    "WHERE m.key LIKE ? AND json_valid(m.value) AND json_array_length(m.value, '$.pairs') > 0 "
+    "ORDER BY night")
+
+
+def baselines(conn: sqlite3.Connection) -> list[tuple[str, int, int]]:
+    """(night, planned, written) for every night that planned a baseline, oldest first."""
+    if "turing_pair" not in tables(conn):
+        return []
+    at = len(BASELINE_KEY) + 1
+    return [tuple(r) for r in conn.execute(BASELINES, (at, at, BASELINE_KEY + "%"))]
+
+
 def has_baseline(conn: sqlite3.Connection) -> bool:
-    return "turing_pair" in tables(conn) and conn.execute(
-        "SELECT 1 FROM turing_pair WHERE kind = 'baseline' LIMIT 1").fetchone() is not None
+    """A complete baseline is stored (baselines)."""
+    return any(written >= planned for _, planned, written in baselines(conn))

@@ -239,7 +239,8 @@ DEGRADE = (
     Degrade("realm", (Cut("realm_units", "fit", 0),)),
     Degrade("scenes", (Cut("scenes_per_night", "fit", 0),)),
     Degrade("snaps", (Cut("snaps_per_night", "fit", 0),)),
-    Degrade("turing", (Cut("turing_pairs", "fit", 20),)),  # a smaller sample, never under 20
+    # a smaller sample, never under 20 pairs; then a smaller one-time baseline, never under 20
+    Degrade("turing", (Cut("turing_pairs", "fit", 20), Cut("turing_baseline_pairs", "fit", 20))),
     Degrade("coach", (Cut("coach_units", "fit", 5),)),
     Degrade("selfies", (Cut("selfie_per_night", "fit", 10),)),
     Degrade("claims", (Cut("claims_per_night", "fit", 0),)),  # unread lines wait for another night
