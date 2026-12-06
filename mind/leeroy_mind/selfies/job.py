@@ -71,6 +71,8 @@ class _Win:
         k.TerminateJobObject.restype = w.BOOL
         n.NtResumeProcess.argtypes = [w.HANDLE]
         n.NtResumeProcess.restype = ctypes.c_long
+        n.NtSuspendProcess.argtypes = [w.HANDLE]
+        n.NtSuspendProcess.restype = ctypes.c_long
 
         class BasicLimits(ctypes.Structure):
             _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
@@ -189,6 +191,9 @@ class _Job:
         self.unopened &= set(listed)
         return len(listed)
 
+    def pids(self) -> frozenset[int]:
+        return frozenset(self._listed())
+
     def kill(self) -> None:
         api = _win()
         try:
@@ -217,6 +222,9 @@ class _Job:
 class _Group:
     def __init__(self, pgid: int):
         self.pgid = pgid
+
+    def pids(self) -> frozenset[int]:
+        return frozenset({self.pgid})
 
     def kill(self) -> None:
         with suppress(ProcessLookupError):
@@ -257,8 +265,11 @@ class ProcessTree:
         self._closed = False
 
     @classmethod
-    async def spawn(cls, command, *, env, limit: int = 2 ** 16) -> "ProcessTree":
-        """`limit`: the longest stdout line readline() accepts. OSError when the program cannot
+    async def spawn(cls, command, *, env, limit: int = 2 ** 16, stderr=subprocess.DEVNULL,
+                    cwd=None) -> "ProcessTree":
+        """`limit`: the longest stdout line readline() accepts. `stderr`: where the worker's
+        stderr goes (discarded by default; a file object or subprocess.PIPE). `cwd`: its working
+        directory (the mind's by default). OSError when the program cannot
         be started; WorkerError("spawn"), with the process ended, when it cannot be
         contained."""
         if os.name == "nt":
@@ -268,13 +279,20 @@ class ProcessTree:
             extra = {"start_new_session": True}
         process = await asyncio.create_subprocess_exec(
             *map(str, command), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=env, limit=limit, **extra)
+            stderr=stderr, env=env, cwd=cwd, limit=limit, **extra)
         try:
             contained = _contain(process.pid)
         except Exception:
             await _discard(process)
             raise WorkerError("spawn") from None
         return cls(process, contained)
+
+    def pids(self) -> frozenset[int]:
+        """The pids in the tree: on Windows the job's listed processes (the launcher, its child
+        and whatever they started), elsewhere the worker's own pid. Empty once closed."""
+        if self._closed:
+            return frozenset()
+        return self._contained.pids() if os.name == "nt" else frozenset({self.process.pid})
 
     def kill(self) -> None:
         if not self._closed:

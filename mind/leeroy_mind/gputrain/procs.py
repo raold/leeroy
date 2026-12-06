@@ -1,0 +1,379 @@
+"""A GPU run's phase processes and the Ollama control a phase needs. Stdlib only.
+
+A phase is one child process (its own tree, on Windows a kill-on-close job: selfies.job.ProcessTree)
+whose stdout is a stream of JSON event lines, one per line. `parse_event` accepts only the shapes below,
+and every other value is refused: numbers and hex digests, never free text, so nothing a trainer prints
+can reach a log or a message. A line that fails to parse is reported once as `error` / `bad_event` and
+ends the stream; the caller kills the phase. Reasons in EventError and every log line are codes, never
+the line itself.
+
+    loaded, step, eval   every value but `type` a finite number
+    checkpoint           step (int), path (str)
+    done                 outputs {name: 64 lowercase hex}, metrics {name: number}
+    error                code, matching ^[a-z0-9_]{1,40}$
+
+PhaseProc.left() counts the processes of the tree that have not exited (0 once a kill has finished;
+from handles to each, not the job's own count). Ollama control (`Ollama`) stops and starts the tray app
+and its server for a phase that needs the GPU to itself, and reads which models are loaded and how big;
+all of its commands and its HTTP go through what the constructor is given, so tests use fakes."""
+from __future__ import annotations
+
+import asyncio
+import csv
+import ctypes
+import io
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+import urllib.request
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import suppress
+from pathlib import Path
+from typing import Literal
+
+from leeroy_mind.gputrain.plan import Phase
+from leeroy_mind.nightly.gpu import HttpOllamaAdmin
+from leeroy_mind.selfies import job
+
+EVENTS = frozenset({"loaded", "step", "checkpoint", "eval", "done", "error"})
+RUN_ENV = {"HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "WANDB_DISABLED": "true",
+           "DO_NOT_TRACK": "1", "HF_HOME": "F:/cache/huggingface", "TORCH_HOME": "F:/cache/torch"}
+THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+KILL_S = 5.0
+POLL_S = 0.05
+_CODE = re.compile(r"^[a-z0-9_]{1,40}$")
+_HEX = re.compile(r"^[0-9a-f]{64}$")
+_BAD = {"type": "error", "code": "bad_event"}
+
+
+class EventError(ValueError):
+    """An event line that is not one of the shapes above. The text is a code, never the line."""
+
+
+def _num(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _need(ok: bool, code: str) -> None:
+    if not ok:
+        raise EventError(code)
+
+
+def parse_event(line: bytes) -> dict:
+    try:
+        obj = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise EventError("not_json") from None
+    _need(isinstance(obj, dict), "not_object")
+    kind = obj.get("type")
+    _need(isinstance(kind, str) and kind in EVENTS, "unknown_type")
+    rest = {k: v for k, v in obj.items() if k != "type"}
+    if kind in ("loaded", "step", "eval"):
+        _need(all(_num(v) for v in rest.values()), "not_numbers")
+    elif kind == "checkpoint":
+        _need(set(rest) == {"step", "path"}, "checkpoint_keys")
+        _need(type(rest["step"]) is int and isinstance(rest["path"], str), "checkpoint_types")
+    elif kind == "done":
+        _need(set(rest) == {"outputs", "metrics"}, "done_keys")
+        outputs, metrics = rest["outputs"], rest["metrics"]
+        _need(isinstance(outputs, dict) and isinstance(metrics, dict), "done_types")
+        _need(all(isinstance(v, str) and _HEX.match(v) for v in outputs.values()), "done_outputs")
+        _need(all(_num(v) for v in metrics.values()), "done_metrics")
+    else:
+        _need(set(rest) == {"code"} and isinstance(rest["code"], str) and bool(_CODE.match(rest["code"])),
+              "error_code")
+    return obj
+
+
+def phase_env(phase: Phase, base: Mapping[str, str]) -> dict[str, str]:
+    env = {**base, **RUN_ENV}
+    env.update({v: str(phase.threads) for v in THREAD_VARS})
+    return env
+
+
+class PhaseProc:
+    """One running phase: its process tree and its event stream."""
+
+    def __init__(self, tree: job.ProcessTree):
+        self._tree = tree
+
+    @classmethod
+    async def start(cls, phase: Phase, *, run_dir: Path, base_env: Mapping[str, str]) -> PhaseProc:
+        """OSError when the program cannot be started; WorkerError("spawn") when it cannot be
+        contained. stderr goes to `run_dir/<phase name>.stderr.log`; the tree runs at below-normal
+        priority (ProcessTree's rule)."""
+        run_dir.mkdir(parents=True, exist_ok=True)
+        with open(run_dir / f"{phase.name}.stderr.log", "ab") as err:
+            tree = await job.ProcessTree.spawn(phase.cmd, env=phase_env(phase, base_env), stderr=err,
+                                               cwd=phase.cwd)
+        if tree.process.stdin is not None:
+            tree.process.stdin.close()
+        return cls(tree)
+
+    @property
+    def returncode(self) -> int | None:
+        return self._tree.process.returncode
+
+    def pids(self) -> frozenset[int]:
+        return self._tree.pids()
+
+    def left(self) -> int:
+        """How many processes of the tree have not exited; 0 once a kill has finished."""
+        return self._tree.left()
+
+    async def events(self) -> AsyncIterator[dict]:
+        """The parsed events until the trainer's stdout ends. A bad line (or one longer than the
+        stream limit) yields {"type": "error", "code": "bad_event"} once and ends the stream."""
+        out = self._tree.process.stdout
+        while True:
+            try:
+                line = await out.readline()
+            except (ValueError, asyncio.LimitOverrunError):
+                yield dict(_BAD)
+                return
+            if not line:
+                break
+            if not line.strip():
+                continue
+            try:
+                yield parse_event(line)
+            except EventError:
+                yield dict(_BAD)
+                return
+        with suppress(ProcessLookupError, OSError):
+            await self._tree.process.wait()
+
+    async def kill(self) -> int:
+        """Ends the whole tree; the milliseconds until nothing of it is left, waiting at most KILL_S."""
+        t0 = time.monotonic()
+        self._tree.kill()
+        while self._tree.left() and time.monotonic() - t0 < KILL_S:
+            await asyncio.sleep(POLL_S)
+        with suppress(TimeoutError, ProcessLookupError, OSError):
+            await asyncio.wait_for(self._tree.process.wait(), max(KILL_S - (time.monotonic() - t0), 0.1))
+        return int((time.monotonic() - t0) * 1000)
+
+    def close(self) -> None:
+        self._tree.close()
+
+    def suspend(self) -> None:
+        _signal_all(self.pids(), suspend=True)
+
+    def resume(self) -> None:
+        _signal_all(self.pids(), suspend=False)
+
+
+def _signal_all(pids: frozenset[int], *, suspend: bool) -> None:
+    if os.name != "nt":
+        for pid in pids:
+            with suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGSTOP if suspend else signal.SIGCONT)
+        return
+    api = job._win()
+    call = api.ntdll.NtSuspendProcess if suspend else api.ntdll.NtResumeProcess
+    for pid in pids:
+        handle = api.kernel.OpenProcess(job.PROCESS_SUSPEND_RESUME, False, pid)
+        if handle:
+            try:
+                call(handle)
+            finally:
+                api.kernel.CloseHandle(handle)
+
+
+# -- machine readings ----------------------------------------------------------------------------------
+
+class _MemoryStatus(ctypes.Structure):
+    _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32),
+                ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64),
+                ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+
+
+def _memory_status() -> _MemoryStatus:
+    if os.name != "nt":
+        raise OSError("memory: Windows only")
+    status = _MemoryStatus()
+    status.dwLength = ctypes.sizeof(status)
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MemoryStatus)]
+    if not k.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise OSError("memory")
+    return status
+
+
+def available_ram_gib() -> float:
+    return _memory_status().ullAvailPhys / 2 ** 30
+
+
+def commit_headroom_gib() -> float:
+    return _memory_status().ullAvailPageFile / 2 ** 30
+
+
+def free_disk_gib(path: Path) -> float:
+    return shutil.disk_usage(path).free / 2 ** 30
+
+
+def gpu_memory() -> tuple[int, int] | None:
+    """(used MB, free MB) from nvidia-smi, a read only; None when it cannot be read."""
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.free", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=10)
+        used, free = (int(x) for x in r.stdout.strip().splitlines()[0].split(","))
+        return (used, free) if r.returncode == 0 else None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+class RamWatch:
+    """Suspends the phase when available RAM falls below `suspend_gib` and resumes it from `resume_gib` up."""
+
+    def __init__(self, proc: PhaseProc, *, suspend_gib: float = 6.0, resume_gib: float = 10.0):
+        self.proc, self.suspend_gib, self.resume_gib = proc, suspend_gib, resume_gib
+        self.suspended = False
+
+    def tick(self, available_gib: float) -> Literal["suspended", "resumed"] | None:
+        if not self.suspended and available_gib < self.suspend_gib:
+            self.proc.suspend()
+            self.suspended = True
+            return "suspended"
+        if self.suspended and available_gib > self.resume_gib:
+            self.proc.resume()
+            self.suspended = False
+            return "resumed"
+        return None
+
+
+# -- Ollama --------------------------------------------------------------------------------------------
+
+OLLAMA_APP = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe"
+IMAGES = ("ollama app.exe", "ollama.exe")
+RUNNER_IMAGES = frozenset({"ollama app.exe", "ollama.exe", "ollama_llama_server.exe"})
+_HIVES = {"machine": (r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "HKEY_LOCAL_MACHINE"),
+          "user": ("Environment", "HKEY_CURRENT_USER")}
+
+
+def _read_hive(which: str) -> dict[str, str]:
+    try:
+        import winreg
+    except ImportError:
+        return {}
+    path, hive = _HIVES[which]
+    out: dict[str, str] = {}
+    try:
+        with winreg.OpenKey(getattr(winreg, hive), path) as key:
+            for n in range(winreg.QueryInfoKey(key)[1]):
+                name, value, kind = winreg.EnumValue(key, n)
+                if isinstance(value, str):
+                    out[name] = os.path.expandvars(value) if kind == winreg.REG_EXPAND_SZ else value
+    except OSError:
+        pass
+    return out
+
+
+def registry_values() -> dict[str, str]:
+    """Every OLLAMA_* value of the machine environment, overridden by the user's."""
+    merged = {**_read_hive("machine"), **_read_hive("user")}
+    return {k: v for k, v in merged.items() if k.upper().startswith("OLLAMA_")}
+
+
+def ollama_env(read: Callable[[], dict[str, str]] = registry_values) -> dict[str, str]:
+    """The current environment with the registry's OLLAMA_* values, which the tray app is started with
+    (a process started from here does not otherwise see a value set after the mind began)."""
+    return {**os.environ, **read()}
+
+
+class OllamaError(RuntimeError):
+    """`code` is `stop` or `start`."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class Ollama:
+    """Ollama's lifecycle and model lists. `run` and `spawn` stand in for subprocess.run and Popen;
+    `stop_s` and `start_s` are the waits (15 s and 30 s)."""
+
+    def __init__(self, url: str, *, app: Path = OLLAMA_APP, env=ollama_env, run=subprocess.run,
+                 spawn=subprocess.Popen, stop_s: float = 15.0, start_s: float = 30.0, poll_s: float = 0.25):
+        self.url, self.app, self._env, self._run, self._spawn = url.rstrip("/"), app, env, run, spawn
+        self.stop_s, self.start_s, self.poll_s = stop_s, start_s, poll_s
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _get(self, path: str, timeout: float) -> object:
+        with self._opener.open(urllib.request.Request(self.url + path), timeout=timeout) as reply:
+            return json.loads(reply.read())
+
+    async def running(self) -> bool:
+        """Whether /api/version answers within 2 s."""
+        try:
+            await asyncio.to_thread(self._get, "/api/version", 2.0)
+        except (OSError, ValueError, http_client_error()):
+            return False
+        return True
+
+    def _images_running(self) -> set[str]:
+        return {name.lower() for name, _ in self._tasklist() if name.lower() in IMAGES}
+
+    def _tasklist(self) -> list[tuple[str, int]]:
+        r = self._run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+        rows = []
+        for row in csv.reader(io.StringIO(r.stdout or "")):
+            if len(row) >= 2 and row[1].isdigit():
+                rows.append((row[0], int(row[1])))
+        return rows
+
+    async def stop(self) -> int:
+        """Ends the tray app, then the server, with their children. The milliseconds until neither
+        image runs; OllamaError("stop") after `stop_s`."""
+        t0 = time.monotonic()
+        for image in IMAGES:
+            await asyncio.to_thread(self._run, ["taskkill", "/IM", image, "/T", "/F"], capture_output=True,
+                                    text=True)
+        while await asyncio.to_thread(self._images_running):
+            if time.monotonic() - t0 >= self.stop_s:
+                raise OllamaError("stop")
+            await asyncio.sleep(self.poll_s)
+        return int((time.monotonic() - t0) * 1000)
+
+    async def start(self) -> int:
+        """Starts the tray app, detached, with the registry's OLLAMA_* values. The milliseconds until
+        /api/version answers; OllamaError("start") after `start_s`."""
+        t0 = time.monotonic()
+        extra = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                  | subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
+        try:
+            await asyncio.to_thread(self._spawn, [str(self.app)], env=self._env(), stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                                    **extra)
+        except OSError:
+            raise OllamaError("start") from None
+        while not await self.running():
+            if time.monotonic() - t0 >= self.start_s:
+                raise OllamaError("start")
+            await asyncio.sleep(self.poll_s)
+        return int((time.monotonic() - t0) * 1000)
+
+    async def listed(self) -> set[str]:
+        """The model names /api/tags lists (pulled, on disk)."""
+        out = await asyncio.to_thread(self._get, "/api/tags", 30.0)
+        models = out.get("models") if isinstance(out, dict) else None
+        return {m["name"] for m in models or () if isinstance(m, dict) and isinstance(m.get("name"), str)}
+
+    async def loaded(self) -> list[dict]:
+        """name, size and size_vram of each model in memory (/api/ps)."""
+        return await HttpOllamaAdmin(self.url).loaded()
+
+    def pids(self) -> frozenset[int]:
+        return frozenset(pid for name, pid in self._tasklist() if name.lower() in RUNNER_IMAGES)
+
+
+def http_client_error():
+    import http.client
+    return http.client.HTTPException

@@ -79,3 +79,24 @@ restore did not finish.
 line to the append-only `gputrain/ledger.jsonl`, and a `gpu_run` row when the connection has the
 table. It refuses an unknown outcome, a metric that is not a finite number, and an output that is
 not a 64-hex digest. `next_attempt` gives the next attempt number for a plan id.
+
+## Phase processes and Ollama control (`procs.py`)
+
+`PhaseProc.start(phase, run_dir=, base_env=)` runs a phase's `cmd` as a child in its own process tree
+(`selfies.job.ProcessTree`: a kill-on-close job on Windows, a process group elsewhere) with `phase_env`
+(offline Hugging Face, no telemetry, thread caps) and stderr in `run_dir/<phase>.stderr.log`. The child
+talks on stdout, one JSON line per event: `loaded`, `step`, `eval` (numbers only), `checkpoint`
+(`step`, `path`), `done` (`outputs` {name: sha256}, `metrics` {name: number}) and `error` (`code`).
+`parse_event` refuses anything else; `PhaseProc.events()` turns a refused line into one
+`{"type": "error", "code": "bad_event"}` and ends. Nothing a trainer prints is logged.
+`kill()` ends the tree and returns the ms it took (at most 5 s of waiting); `left()` counts the tree's
+processes that have not exited (0 after a finished kill). `suspend()` / `resume()` freeze and thaw it
+(`NtSuspendProcess`), driven by `RamWatch` (suspend below 6 GiB available, resume above 10).
+
+`Ollama(url)` is the lifecycle a phase needs: `stop()` (taskkill of the tray app, then the server),
+`start()` (the tray app detached with the registry's `OLLAMA_*` values), `running()`, `listed()`,
+`loaded()` (name, size, size_vram) and `pids()`. Tests give it fake `run`/`spawn` and a local port;
+nothing here is called against the live Ollama by a test.
+
+`python -m leeroy_mind.gputrain.fake_trainer --steps N --every-ms M [--checkpoint-every K] [--fail CODE]
+[--nan-at K] [--hang] [--child] [--exit-early]` is the stdlib stand-in for tests and the rehearsal.

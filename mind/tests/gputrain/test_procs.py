@@ -1,0 +1,381 @@
+import asyncio
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from conftest import run
+from leeroy_mind.gputrain import fake_trainer, procs
+from leeroy_mind.gputrain.plan import Phase
+from leeroy_mind.gputrain.procs import (EVENTS, KILL_S, RUN_ENV, THREAD_VARS, EventError, Ollama, OllamaError,
+                                        PhaseProc, RamWatch, free_disk_gib, gpu_memory, ollama_env, parse_event,
+                                        phase_env)
+from leeroy_mind.selfies.job import pid_alive
+
+TRAINER = ""
+HEX = "ab" * 32
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _trainer_copy(tmp_path_factory):
+    """The stdlib-only trainer, run from a copy: the live guard refuses any launch whose command line
+    names leeroy_mind (the mind service), and the copy is the same file."""
+    global TRAINER
+    copy = tmp_path_factory.mktemp("trainer") / "fake_trainer.py"
+    shutil.copyfile(fake_trainer.__file__, copy)
+    TRAINER = str(copy)
+
+
+def phase(threads=8, name="fake", cmd=("x",)):
+    return Phase(name, "none", 1.0, 0.0, cmd, threads=threads)
+
+
+def fake_phase(*args, name="fake"):
+    return phase(name=name, cmd=(sys.executable, TRAINER, *args))
+
+
+async def collect(p):
+    return [e async for e in p.events()]
+
+
+async def run_to_end(ph, tmp_path):
+    p = await PhaseProc.start(ph, run_dir=tmp_path, base_env=os.environ)
+    try:
+        return p, await collect(p)
+    finally:
+        await p.kill()
+        p.close()
+
+
+# -- events ----------------------------------------------------------------------------------------
+
+def test_events_are_numbers_only():
+    assert parse_event(b'{"type":"step","step":3,"loss":0.5}') == {"type": "step", "step": 3, "loss": 0.5}
+    for bad in (b'{"type":"step","note":"hi"}', b'{"type":"error","code":"Out Of Memory"}', b'[1]',
+                b'{"type":"talk"}'):
+        with pytest.raises(EventError):
+            parse_event(bad)
+
+
+def test_the_event_names():
+    assert EVENTS == {"loaded", "step", "checkpoint", "eval", "done", "error"}
+
+
+@pytest.mark.parametrize("line", [
+    b'{"type":"loaded","load_s":1.5}', b'{"type":"eval","auc":0.8,"n":12}',
+    b'{"type":"checkpoint","step":4,"path":"ckpt/4"}',
+    b'{"type":"done","outputs":{"m.bin":"' + HEX.encode() + b'"},"metrics":{"loss":0.1}}',
+    b'{"type":"done","outputs":{},"metrics":{}}', b'{"type":"error","code":"oom"}', b'  {"type":"step"}\r\n'])
+def test_good_events_parse(line):
+    assert parse_event(line)["type"] in EVENTS
+
+
+@pytest.mark.parametrize("line", [
+    b'', b'not json', b'{"type":"step","loss":NaN}', b'{"type":"step","loss":Infinity}', b'{"type":"step","a":true}',
+    b'{"type":"step","a":"1"}', b'\xff\xfe', b'{"type":"checkpoint","step":1.5,"path":"p"}',
+    b'{"type":"checkpoint","step":true,"path":"p"}', b'{"type":"checkpoint","step":1}',
+    b'{"type":"checkpoint","step":1,"path":3}', b'{"type":"checkpoint","step":1,"path":"p","x":1}',
+    b'{"type":"done","outputs":{"m":"zz"},"metrics":{}}', b'{"type":"done","outputs":{"m":"' + HEX.upper().encode()
+    + b'"},"metrics":{}}', b'{"type":"done","outputs":{},"metrics":{"a":"b"}}', b'{"type":"done","outputs":{}}',
+    b'{"type":"done","outputs":[],"metrics":{}}', b'{"type":"error"}', b'{"type":"error","code":""}',
+    b'{"type":"error","code":"' + b"a" * 41 + b'"}', b'{"type":"error","code":"oom","why":"x"}',
+    b'{"type":["step"]}', b'{"step":1}', b'[' * 100000])
+def test_bad_events_are_refused(line):
+    with pytest.raises(EventError) as e:
+        parse_event(line)
+    assert line[:20] not in str(e.value).encode() or line == b''     # reasons are codes, never the line
+
+
+# -- the fake trainer as a real child ----------------------------------------------------------------
+
+def test_fake_trainer_runs_to_done_in_its_own_tree(tmp_path):
+    async def go():
+        p, events = await run_to_end(fake_phase("--steps", "2", "--every-ms", "10", "--checkpoint-every", "2"),
+                                     tmp_path)
+        assert [e["type"] for e in events] == ["loaded", "step", "step", "checkpoint", "done"]
+        assert events[-1]["metrics"] and all(len(v) == 64 for v in events[-1]["outputs"].values())
+        assert p.returncode == 0
+    run(go())
+
+
+def test_exit_early_ends_after_loaded_without_done(tmp_path):
+    async def go():
+        p, events = await run_to_end(fake_phase("--exit-early", "--steps", "5", "--every-ms", "1"), tmp_path)
+        assert [e["type"] for e in events] == ["loaded"] and p.returncode == 0
+    run(go())
+
+
+def test_a_failing_trainer_ends_with_its_error_code(tmp_path):
+    async def go():
+        p, events = await run_to_end(fake_phase("--steps", "3", "--every-ms", "1", "--fail", "oom"), tmp_path)
+        assert [e["type"] for e in events] == ["loaded", "step", "step", "step", "error"]
+        assert events[-1]["code"] == "oom" and p.returncode == 1
+    run(go())
+
+
+def test_stderr_goes_to_the_runs_file(tmp_path):
+    async def go():
+        await run_to_end(fake_phase("--fail", "oom"), tmp_path)
+        log = tmp_path / "fake.stderr.log"
+        assert log.exists() and log.stat().st_size > 0
+    run(go())
+
+
+def test_a_nan_loss_is_one_bad_event_then_the_stream_ends(tmp_path):
+    async def go():
+        p, events = await run_to_end(fake_phase("--steps", "5", "--every-ms", "1", "--nan-at", "2"), tmp_path)
+        assert [e["type"] for e in events] == ["loaded", "step", "error"]
+        assert events[-1] == {"type": "error", "code": "bad_event"}
+    run(go())
+
+
+def test_kill_ends_the_whole_tree_within_five_seconds(tmp_path):
+    async def go():
+        p = await PhaseProc.start(fake_phase("--hang", "--child"), run_dir=tmp_path, base_env=os.environ)
+        try:
+            events = p.events()
+            assert (await events.__anext__())["type"] == "loaded"   # the grandchild started before `loaded`
+            pids = p.pids()
+            assert len(pids) >= (2 if os.name == "nt" else 1) and p.left() >= 1
+            ms = await p.kill()
+            assert ms <= KILL_S * 1000 and p.left() == 0
+            assert not any(pid_alive(pid) for pid in pids)
+            assert p.returncode is not None
+        finally:
+            p.close()
+    run(go())
+
+
+def test_kill_is_harmless_twice_and_after_the_trainer_ended(tmp_path):
+    async def go():
+        p, _ = await run_to_end(fake_phase("--steps", "1", "--every-ms", "1"), tmp_path)
+        assert await p.kill() >= 0 and p.left() == 0
+    run(go())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NtSuspendProcess")
+def test_suspend_stops_the_trainer_and_resume_lets_it_go_on(tmp_path):
+    async def go():
+        p = await PhaseProc.start(fake_phase("--steps", "40", "--every-ms", "50"), run_dir=tmp_path,
+                                  base_env=os.environ)
+        seen = []
+
+        async def pump():
+            async for e in p.events():
+                seen.append(e["type"])
+        reader = asyncio.ensure_future(pump())
+        try:
+            while not seen:
+                await asyncio.sleep(0.02)
+            p.suspend()
+            await asyncio.sleep(0.3)                       # lines already in the pipe drain
+            frozen = len(seen)
+            await asyncio.sleep(0.6)
+            assert len(seen) == frozen and not reader.done()   # nothing more while suspended
+            p.resume()
+            await asyncio.wait_for(reader, 10)
+            assert len(seen) > frozen and seen[-1] == "done"
+        finally:
+            await p.kill()
+            p.close()
+    run(go())
+
+
+def test_phase_env_sets_the_offline_hub_and_thread_caps():
+    env = phase_env(phase(threads=8), {"KEEP": "1", "HF_HUB_OFFLINE": "0"})
+    assert env["HF_HUB_OFFLINE"] == "1" and env["DO_NOT_TRACK"] == "1" and env["OMP_NUM_THREADS"] == "8"
+    assert env["KEEP"] == "1" and all(env[v] == "8" for v in THREAD_VARS)
+    assert all(env[k] == v for k, v in RUN_ENV.items())
+    assert RUN_ENV["HF_HOME"] == "F:/cache/huggingface" and RUN_ENV["TORCH_HOME"] == "F:/cache/torch"
+
+
+# -- watches -----------------------------------------------------------------------------------------
+
+class FakeProc:
+    def __init__(self):
+        self.calls = []
+
+    def suspend(self):
+        self.calls.append("suspend")
+
+    def resume(self):
+        self.calls.append("resume")
+
+
+def test_ram_watch_suspends_below_6_and_resumes_above_10():
+    proc = FakeProc()
+    w = RamWatch(proc)
+    assert (w.tick(5.9), w.tick(8.0), w.tick(5.0), w.tick(10.1), w.tick(12.0)) == ("suspended", None, None,
+                                                                                   "resumed", None)
+    assert proc.calls == ["suspend", "resume"]
+    assert w.tick(7.0) is None and w.tick(5.5) == "suspended"
+
+
+def test_free_disk_and_memory_readings(tmp_path):
+    assert free_disk_gib(tmp_path) > 0
+    if os.name == "nt":
+        assert procs.available_ram_gib() > 0 and procs.commit_headroom_gib() > 0
+
+
+def test_gpu_memory_reads_nvidia_smi(monkeypatch):
+    def fake(cmd, **kw):
+        assert cmd[0] == "nvidia-smi"
+        return subprocess.CompletedProcess(cmd, 0, stdout="1234, 22000\n", stderr="")
+    monkeypatch.setattr(procs.subprocess, "run", fake)
+    assert gpu_memory() == (1234, 22000)
+    monkeypatch.setattr(procs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 9, stdout="", stderr=""))
+    assert gpu_memory() is None
+
+    def boom(*a, **k):
+        raise FileNotFoundError
+    monkeypatch.setattr(procs.subprocess, "run", boom)
+    assert gpu_memory() is None
+
+
+# -- Ollama control, against fakes and a throwaway local server ----------------------------------------
+
+def test_ollama_env_takes_registry_values(monkeypatch):
+    monkeypatch.setenv("OLLAMA_MODELS", "C:/old")
+    monkeypatch.setenv("PATH_X", "keep")
+    env = ollama_env(read=lambda: {"OLLAMA_MODELS": r"F:\OllamaModels"})
+    assert env["OLLAMA_MODELS"] == r"F:\OllamaModels" and env["PATH_X"] == "keep"
+
+
+def test_registry_values_prefer_the_user_hive_and_only_ollama_keys(monkeypatch):
+    seen = {"machine": {"OLLAMA_A": "m", "OLLAMA_B": "m", "PATH": "x"}, "user": {"OLLAMA_B": "u", "TEMP": "t"}}
+    monkeypatch.setattr(procs, "_read_hive", lambda which: seen[which])
+    assert procs.registry_values() == {"OLLAMA_A": "m", "OLLAMA_B": "u"}
+
+
+class FakeOllamaServer:
+    """A local HTTP server standing in for Ollama on a free port (never 11434)."""
+
+    def __init__(self, ps=None, tags=None):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        self.port = s.getsockname()[1]
+        s.close()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.ps, self.tags, self.server = ps or [], tags or [], None
+        self.timer = None
+
+    def up(self):
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = {"/api/version": {"version": "0.0"}, "/api/ps": {"models": outer.ps},
+                        "/api/tags": {"models": outer.tags}}.get(self.path)
+                self.send_response(200 if body is not None else 404)
+                self.end_headers()
+                self.wfile.write(json.dumps(body or {}).encode())
+
+            def log_message(self, *a):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def down(self):
+        if self.timer:
+            self.timer.cancel()
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+
+
+class FakeSpawn:
+    def __init__(self, server, up_after_s):
+        self.server, self.up_after_s, self.calls = server, up_after_s, []
+
+    def __call__(self, args, **kw):
+        self.calls.append((args, kw))
+        self.server.timer = threading.Timer(self.up_after_s, self.server.up)
+        self.server.timer.daemon = True
+        self.server.timer.start()
+
+
+class FakeRun:
+    """taskkill and tasklist, over a set of running image names."""
+
+    def __init__(self, alive=("ollama app.exe", "ollama.exe"), pids=None, stubborn=False):
+        self.alive, self.cmds, self.stubborn, self.pids = set(alive), [], stubborn, pids or {}
+
+    def __call__(self, cmd, **kw):
+        self.cmds.append(list(cmd))
+        if cmd[0] == "taskkill":
+            image = cmd[cmd.index("/IM") + 1]
+            had = image in self.alive
+            if not self.stubborn:
+                self.alive.discard(image)
+            return subprocess.CompletedProcess(cmd, 0 if had else 128, stdout="", stderr="")
+        assert cmd[0] == "tasklist"
+        rows = "".join(f'"{n}","{self.pids.get(n, 100 + i)}","Console","1","1 K"\n'
+                       for i, n in enumerate(sorted(self.alive)))
+        return subprocess.CompletedProcess(cmd, 0, stdout=rows, stderr="")
+
+
+def make_ollama(server, *, run=None, up_after_s=3, **kw):
+    spawn = FakeSpawn(server, up_after_s)
+    return Ollama(server.url, run=run or FakeRun(), spawn=spawn, env=lambda: {"OLLAMA_MODELS": "F:/m"}, **kw), spawn
+
+
+def test_ollama_stop_then_start_with_fakes():
+    server = FakeOllamaServer()
+    try:
+        fake_run = FakeRun()
+        o, spawn = make_ollama(server, run=fake_run, up_after_s=1)
+        assert run(o.running()) is False
+        assert run(o.stop()) >= 0 and fake_run.alive == set()
+        assert ["taskkill", "/IM", "ollama app.exe", "/T", "/F"] in fake_run.cmds
+        assert fake_run.cmds.index(["taskkill", "/IM", "ollama app.exe", "/T", "/F"]) < \
+            fake_run.cmds.index(["taskkill", "/IM", "ollama.exe", "/T", "/F"])
+        assert run(o.start()) >= 1000 and run(o.running()) is True
+        args, kw = spawn.calls[0]
+        assert Path(str(args[0] if isinstance(args, (list, tuple)) else args)).name == "ollama app.exe"
+        assert kw["env"]["OLLAMA_MODELS"] == "F:/m"
+    finally:
+        server.down()
+
+
+def test_ollama_start_timeout_raises_start():
+    server = FakeOllamaServer()
+    try:
+        o, _ = make_ollama(server, up_after_s=99, start_s=0.6)
+        with pytest.raises(OllamaError) as e:
+            run(o.start())
+        assert e.value.code == "start"
+    finally:
+        server.down()
+
+
+def test_ollama_stop_that_leaves_a_process_raises_stop():
+    server = FakeOllamaServer()
+    o, _ = make_ollama(server, run=FakeRun(stubborn=True), stop_s=0.6)
+    with pytest.raises(OllamaError) as e:
+        run(o.stop())
+    assert e.value.code == "stop"
+
+
+def test_listed_and_loaded_and_pids():
+    server = FakeOllamaServer(ps=[{"name": "m:1", "size": 19_000_000_000, "size_vram": 18_000_000_000}],
+                              tags=[{"name": "a:1"}, {"name": "b:2"}, {"bad": 1}])
+    server.up()
+    try:
+        o, _ = make_ollama(server, run=FakeRun(alive=("ollama.exe", "chrome.exe"), pids={"ollama.exe": 77,
+                                                                                         "chrome.exe": 78}))
+        assert run(o.running()) is True
+        assert run(o.listed()) == {"a:1", "b:2"}
+        assert run(o.loaded()) == [{"name": "m:1", "size": 19_000_000_000, "size_vram": 18_000_000_000}]
+        assert o.pids() == frozenset({77})
+    finally:
+        server.down()
