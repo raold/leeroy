@@ -16,7 +16,7 @@ from leeroy_mind.gputrain import fake_trainer, procs
 from leeroy_mind.gputrain.plan import Phase
 from leeroy_mind.gputrain.procs import (EVENTS, KILL_S, RUN_ENV, THREAD_VARS, EventError, Ollama, OllamaError,
                                         PhaseProc, RamWatch, free_disk_gib, gpu_memory, ollama_env, parse_event,
-                                        phase_env)
+                                        phase_env, process_created)
 from leeroy_mind.selfies.job import pid_alive
 
 TRAINER = ""
@@ -603,3 +603,14 @@ def test_start_breaks_away_from_the_job_and_falls_back_when_refused():
         assert flags[-1] & subprocess.DETACHED_PROCESS
     finally:
         server.down()
+
+
+def test_process_created_tells_a_reused_pid_apart():
+    me = process_created(os.getpid())
+    assert isinstance(me, int) and me > 0 and process_created(os.getpid()) == me
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    born = process_created(child.pid)
+    child.wait()
+    assert born is None or born != me                  # a different process, a different birth
+    assert process_created(child.pid) in (None, born)   # gone (or, rarely, not yet reaped): never another birth
+    assert process_created(2 ** 31 - 1) is None

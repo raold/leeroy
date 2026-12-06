@@ -24,15 +24,17 @@ own preflight is a refusal with nothing changed. During RESTORING a stop never c
 stopping does): his Abort lets the restore finish and then ends the run as owner_abort; his login, post or Free
 GPU before the resume hands the GPU to the mind's own path.
 
-A foreign workload (a detector Finding, or a model in /api/ps the mode does not allow; mod-ollama-chat's own
-model, `host.bot_chat_model`, is never foreign) while a GPU phase runs is FOREIGN_ABORT: the tree is killed,
-Ollama started with nothing of the run's loaded, the mind kept paused, and the GPU held for him until CLEAR_S
-pass with no Finding (any Finding restarts the clock; a failed sample is never clear). His login, post or Free
-GPU ends that hold through the mind's own path; his Abort or Resume ends it with the restore. A detector that
-fails for BLIND_HOLD_S on end (no good sample at all) ends the hold with the restore and the marker
-`gputrain/detector_blind.json`. A failed sample while a GPU phase runs suspends the tree until a good sample
-(failed samples for CLEAR_S end it as foreign). A phase that outlives max(3 x est_min, est_min + 30) minutes
-is killed (`phase_deadline`). A tree that outlives its kill keeps Ollama down until it is gone.
+A foreign workload (a detector Finding, or any model in /api/ps the mode does not allow) while a GPU phase is
+prepared or runs is FOREIGN_ABORT: the tree is killed, Ollama started with nothing of the run's loaded, the mind
+kept paused, and the GPU held for him until CLEAR_S pass with no Finding (any Finding restarts the clock; a
+failed sample is never clear). In that hold and in the restore's foreign check, mod-ollama-chat's own model
+(`host.bot_chat_model`) does not count. His login, post or Free GPU ends that hold through the mind's own path;
+his Abort or Resume ends it with the restore. A hold that sees no Finding for BLIND_HOLD_S while failed samples
+keep its clear clock from running out ends with the restore and the marker `gputrain/detector_blind.json`. A
+failed sample while a GPU phase runs suspends the tree until a good sample (failed samples for CLEAR_S end it as
+foreign). A phase that outlives max(3 x est_min, est_min + 30) minutes is killed (`phase_deadline`). A tree that
+outlives its kill (the same pid with the same creation time) keeps Ollama down until it is gone, his login or
+post, or the mind stopping.
 
 Every end writes `gputrain/runs/<id>/<attempt>/receipt.json` (refusals write none); `gputrain/active.json`
 follows every state change and is cleared only once the receipt is written (or on a refusal). A restore the run
@@ -62,7 +64,7 @@ from leeroy_mind.gputrain.ledger import (DETECTOR_BLIND, RESTORE_FAILED, RUNS, R
                                          next_attempt, read_active, write_active, write_receipt)
 from leeroy_mind.gputrain.plan import LIVE_MODEL, RESTORE_MIN, Phase, Plan, PlanError, digest, load
 from leeroy_mind.gputrain.procs import (KILL_S, KillError, OllamaError, PhaseProc, RamWatch, available_ram_gib,
-                                        commit_headroom_gib, free_disk_gib, gpu_memory)
+                                        commit_headroom_gib, free_disk_gib, gpu_memory, process_created)
 from leeroy_mind.logs import log
 from leeroy_mind.nightly.gpu import norm
 from leeroy_mind.selfies.job import pid_alive
@@ -97,8 +99,7 @@ EXIT_WAIT_S = 5.0         # real seconds a phase whose stdout ended gets to repo
 FREE_GPU = "free_gpu"     # stop("owner", code=FREE_GPU): his Free GPU press during a run
 REASONS = ("login", "discord", "owner", "shutdown")
 PRESENCE = ("in_game", "presence_unknown")
-RESTORE_CODES = frozenset({"ollama_start", "models_dir", "resume_timeout", "resume_error", "restore_failed",
-                           "health_timeout", "health_error"})
+RESTORE_CODES = frozenset({"ollama_start", "models_dir", "resume_timeout", "resume_error", "restore_failed"})
 _NAME = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
 _CKPT = re.compile(r"[\w.:/\\\-]{1,260}")
 _STOPPED = object()
@@ -246,8 +247,10 @@ class _Run:
     allowed: frozenset[str] = frozenset()   # the models the current GPU phase may have loaded
     proc: PhaseProc | None = None
     survivors: frozenset[int] = frozenset()  # pids that outlived a failed kill and the job's close
+    born: dict[int, int | None] = field(default_factory=dict)   # each killed pid's creation time
     kill_failed: bool = False
     foreign: Finding | None = None
+    last_found: float | None = None         # when a real Finding or a foreign model was last seen
     blind_since: float | None = None
     suspended: bool = False
     vram_peak: int | None = None
@@ -295,7 +298,7 @@ class Runner:
                  disk: Callable[[Path], float] = free_disk_gib, ram: Callable[[], float] = commit_headroom_gib,
                  available: Callable[[], float] = available_ram_gib,
                  gpu: Callable[[], tuple[int, int] | None] = gpu_memory, base_env: Mapping[str, str] | None = None,
-                 alive: Callable[[int], bool] = pid_alive):
+                 alive: Callable[[int], bool] = pid_alive, created: Callable[[int], int | None] = process_created):
         self.host, self.detector, self.ollama, self.clock = host, detector, ollama, clock
         self._start_phase = start_phase
         self._on_state = on_state
@@ -303,6 +306,7 @@ class Runner:
         self._disk, self._ram, self._available, self._gpu = disk, ram, available, gpu
         self._base_env = base_env
         self._alive_fn = alive
+        self._created_fn = created
         self.host_wait_s = HOST_WAIT_S
         self.kill_wait_s = KILL_S
         self._dlock = asyncio.Lock()
@@ -553,6 +557,7 @@ class Runner:
             log("gpu_run_foreign", id=run_id, pids=len(f.pids), vram_mb=f.vram_mb, util=f.util)
         if r is not None:
             r.foreign = f
+            r.last_found = self.clock.monotonic()
 
     # -- the run ---------------------------------------------------------------------------------------------
 
@@ -612,6 +617,7 @@ class Runner:
                 if fut.done():
                     return True
                 absorbed = True
+                self.stop("shutdown")          # a hold or a wait inside the cleanup ends as the mind stopping
             except Exception as e:
                 log("gpu_run_cleanup_failed", level=logging.WARNING, error=type(e).__name__)
                 return absorbed
@@ -988,8 +994,11 @@ class Runner:
         bot = getattr(self.host, "bot_chat_model", None)
         return frozenset({norm(bot)}) if isinstance(bot, str) and bot else frozenset()
 
-    async def _foreign_models(self, allowed: frozenset[str]) -> list[dict]:
-        skip = allowed | self._not_foreign()
+    async def _foreign_models(self, allowed: frozenset[str], *, bot_ok: bool = False) -> list[dict]:
+        """Loaded models outside `allowed`. While a phase is prepared or runs every other load is foreign (the
+        spec: G5 quiets mod-ollama-chat for the run); in the hold and the restore's check (`bot_ok`) its model is
+        not."""
+        skip = allowed | (self._not_foreign() if bot_ok else frozenset())
         return [m for m in await self._loaded() if norm(m["name"]) not in skip]
 
     async def _unload_own(self, r: _Run, *, keep_live: bool) -> None:
@@ -1008,6 +1017,21 @@ class Runner:
         except Exception:
             return True                        # unknown is not gone
 
+    def _created(self, pid: int) -> int | None:
+        try:
+            return self._created_fn(pid)
+        except Exception:
+            return None
+
+    def _survives(self, r: _Run, pid: int) -> bool:
+        """The killed process itself still runs: its pid is alive with the creation time it had when killed (a
+        reused pid is another process). A creation time that could not be read keeps it a survivor."""
+        if not self._alive(pid):
+            return False
+        then = r.born.get(pid)
+        now = self._created(pid) if then is not None else None
+        return then is None or now is None or now == then
+
     async def _kill(self, r: _Run, end: str) -> None:
         """The tree killed (kill_ms). A kill that fails twice closes the job (which kills on close), keeps the
         stop's outcome and marks kill_failed; pids still alive kill_wait_s later are survivors."""
@@ -1017,6 +1041,7 @@ class Runner:
         pids: frozenset[int] = frozenset()
         with suppress(Exception):
             pids = frozenset(proc.pids())
+        r.born = {p: self._created(p) for p in pids}
         failed = False
         try:
             try:
@@ -1027,40 +1052,59 @@ class Runner:
             failed = True
             r.kill_ms, r.kill_failed = None, True
             with suppress(Exception):
-                pids |= frozenset(proc.pids())         # before close(): afterwards the job lists nothing
+                more = frozenset(proc.pids()) - pids   # before close(): afterwards the job lists nothing
+                r.born.update({p: self._created(p) for p in more})
+                pids |= more
             log("gpu_run_kill_failed", level=logging.WARNING, id=r.plan.id, left=getattr(e, "left", -1))
         finally:
             with suppress(Exception):
                 proc.close()
         if failed and pids:
             t0 = time.monotonic()
-            while any(self._alive(p) for p in pids) and time.monotonic() - t0 < self.kill_wait_s:
+            while any(self._survives(r, p) for p in pids) and time.monotonic() - t0 < self.kill_wait_s:
                 await asyncio.sleep(0.05)
-            r.survivors = frozenset(p for p in pids if self._alive(p))
+            r.survivors = frozenset(p for p in pids if self._survives(r, p))
             if r.survivors:
                 log("gpu_run_survivors", level=logging.WARNING, id=r.plan.id, pids=len(r.survivors))
         r.suspended = False
         self._phase_end(r, end)
 
     async def _outlive(self, r: _Run) -> bool:
-        """Survivors of a failed kill hold the GPU like a foreign program: Ollama stays down until they are gone.
-        False when the mind stops meanwhile; after BLIND_HOLD_S the end goes on regardless (logged)."""
+        """Survivors of a failed kill hold the GPU like a foreign program: Ollama stays down until they are gone
+        (True: the end goes on). His Abort or Resume goes on at once (True). His login, post or Free GPU hands the
+        GPU to the mind's own path now, Ollama started (False): his presence outweighs the pressure on the GPU.
+        The mind stopping starts Ollama (no model) and marks the live model not restored (False). After
+        BLIND_HOLD_S the end goes on regardless (logged)."""
         self._set(r, State.FOREIGN_ABORT)
         t0 = self.clock.monotonic()
         while True:
-            r.survivors = frozenset(p for p in r.survivors if self._alive(p))
+            r.survivors = frozenset(p for p in r.survivors if self._survives(r, p))
             if not r.survivors:
                 return True
-            if r.down.is_set():
-                stop = self._take(r)
-                r.outcome, r.code = State.INTERRUPTED, stop[1] if stop and stop[0] == "shutdown" else "shutdown"
-                r.handed = True
-                r.back.set()
+            stop = self._take(r)
+            if stop is not None:
+                reason, code = stop
+                if reason == "shutdown":
+                    r.outcome, r.code = State.INTERRUPTED, code
+                    if r.ollama_stopped:
+                        with suppress(Exception):
+                            await self._ollama_start(r)
+                    self._mark(r)
+                    r.handed = True
+                    r.back.set()
+                    return False
+                if reason == "owner" and code != FREE_GPU:
+                    log("gpu_run_survivors_left", level=logging.WARNING, id=r.plan.id, pids=len(r.survivors))
+                    return True
+                if reason in ("login", "discord"):
+                    r.quiet_end = self.clock.monotonic()
+                log("gpu_run_survivors_left", level=logging.WARNING, id=r.plan.id, pids=len(r.survivors))
+                await self._hand_back(r, keep_live=reason != "owner")
                 return False
             if self.clock.monotonic() - t0 >= BLIND_HOLD_S:
                 log("gpu_run_survivors_kept", level=logging.WARNING, id=r.plan.id, pids=len(r.survivors))
                 return True
-            await self._wait(r, WATCH_S, down_only=True)
+            await self._wait(r, WATCH_S)
 
     async def _hand_back(self, r: _Run, *, keep_live: bool) -> None:
         """The GPU to the mind's own path (his login, post or Free GPU; the mind stopping): Ollama started if the
@@ -1126,11 +1170,13 @@ class Runner:
 
     async def _hold(self, r: _Run) -> bool:
         """The GPU kept free and the mind paused until CLEAR_S pass with no Finding, no failed sample and no
-        foreign model in Ollama. True: go on with the restore (clear, his Abort or Resume, or BLIND_HOLD_S of
-        failed samples, which writes the detector_blind marker). False: a stop handed the GPU to the mind's own
-        path (his login, post or Free GPU) or the mind is stopping."""
+        foreign model in Ollama. True: go on with the restore (clear; his Abort or Resume; or BLIND_HOLD_S with no
+        real Finding while failed samples keep the clear clock from running out, which writes the detector_blind
+        marker). False: a stop handed the GPU to the mind's own path (his login, post or Free GPU) or the mind is
+        stopping."""
         self._set(r, State.FOREIGN_ABORT)
         last_bad = self.clock.monotonic()
+        seen = next((t for t in (r.last_found, r.blind_since) if t is not None), last_bad)
         while True:
             stop = self._take(r)
             if stop is not None:
@@ -1149,16 +1195,14 @@ class Runner:
                 continue
             bad, failed = out
             now = self.clock.monotonic()
-            if failed and not bad:
-                r.blind_since = r.blind_since if r.blind_since is not None else now
-                if now - r.blind_since >= BLIND_HOLD_S:
-                    self._blind(r)
-                    return True
-            else:
-                r.blind_since = None
+            if bad:
+                seen = now
             if bad or failed:
                 last_bad = now
             elif now - last_bad >= CLEAR_S:
+                return True
+            if now - seen >= BLIND_HOLD_S:
+                self._blind(r)
                 return True
             await self._wait(r, WATCH_S)
 
@@ -1176,7 +1220,7 @@ class Runner:
         if f is not None:
             self._found(r.plan.id, r, f)
             return True, failed
-        extra = await self._foreign_models(frozenset())
+        extra = await self._foreign_models(frozenset(), bot_ok=True)
         if extra:
             self._found(r.plan.id, r, Finding((), sum(m.get("size_vram", 0) for m in extra) >> 20, 0.0, False))
             return True, failed
@@ -1286,6 +1330,11 @@ class Runner:
             if got[0] and got[1]:
                 ok = True
                 break
+            if r.pending is not None and r.pending[0] == "owner" and r.pending[1] == FREE_GPU:
+                await self._restore_check(r)   # his Free GPU took the GPU back: no live model is owed
+                r.handed = True
+                r.back.set()
+                return
         r.restore_ms = int((self.clock.monotonic() - t0) * 1000)
         if ok:
             r.live_gpu = True
@@ -1299,8 +1348,8 @@ class Runner:
         got = await self._race(r, self._host_call(r, "health", self.host.health), down_only=True)
         if got is not _STOPPED:
             answered, value = got
-            if not answered:
-                self._fail(r, str(value))
+            if not answered:                   # a health check that fails is noted; the restore stands
+                r.metrics["restore/health_timeout" if str(value).endswith("_timeout") else "restore/health_error"] = 1.0
             elif isinstance(value, int) and not isinstance(value, bool):
                 r.metrics["restore/health_fail_new"] = float(value)
         await self._restore_check(r)

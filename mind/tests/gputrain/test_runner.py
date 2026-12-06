@@ -137,6 +137,8 @@ class FakeHost:
         self.pause_raises = False
         self.ensure_live_hang = False
         self.on_ensure_live = None
+        self.health_hang = False
+        self.health_raises = False
         self.bot_chat_model: str | None = None
         self.calls: list[str] = []
         self.calls_until_clear: list[str] | None = None
@@ -187,6 +189,10 @@ class FakeHost:
 
     async def health(self):
         self._call("health")
+        if self.health_raises:
+            raise RuntimeError("health went wrong")
+        if self.health_hang:
+            await asyncio.sleep(30)
         return self.health_fails
 
 
@@ -285,11 +291,12 @@ class FakeOllama:
         self.stop_error: str | None = None
         self.start_errors = 0
         self.foreign_load: str | None = None
+        self.load_states: tuple[str, ...] = ("RUNNING",)
         self.unloaded: list[str] = []
         self.started_with_survivors: list[bool] = []
 
-    def loads_during_run(self, name):
-        self.foreign_load = name
+    def loads_during_run(self, name, states=("RUNNING",)):
+        self.foreign_load, self.load_states = name, tuple(states)
 
     async def stop(self):
         self.calls.append("stop")
@@ -322,7 +329,7 @@ class FakeOllama:
         if not self.up:
             raise OSError("down")
         out = [dict(m) for m in self.models]
-        if self.foreign_load and self.rig.state == "RUNNING":
+        if self.foreign_load and self.rig.state in self.load_states:
             out.append({"name": self.foreign_load, "size": 2 << 30, "size_vram": 2 << 30})
         return out
 
@@ -356,6 +363,8 @@ class Proc:
 
     async def kill(self):
         self.rig.seen_pids |= self.inner.pids()
+        if self.rig.on_kill:
+            self.rig.on_kill()
         if self.rig.kill_fails:
             self.rig.kill_fails -= 1
             raise KillError(1)
@@ -391,6 +400,8 @@ class Rig:
         self.spawn_error: Exception | None = None
         self.seen_pids: frozenset[int] = frozenset()
         self.survive_until: float | None = None
+        self.created_value = 1
+        self.on_kill = None
         self.disk_gib = 2000.0
         self.ram_gib = 64.0
         self.avail_gib = [32.0]
@@ -400,7 +411,8 @@ class Rig:
         self.runner = Runner(self.host, detector=self.detector, ollama=self.ollama, clock=self.clock,
                              start_phase=self._start_phase, on_state=self._on_state,
                              disk=lambda path: self.disk_gib, ram=lambda: self.ram_gib,
-                             available=self._available, gpu=lambda: self.gpu, alive=self._alive)
+                             available=self._available, gpu=lambda: self.gpu, alive=self._alive,
+                             created=lambda pid: self.created_value)
         self.runner.host_wait_s = 0.5
         self.runner.kill_wait_s = 0.3
         self.exclusive_plan, self.path = self.make("rehearsal-1", ("hold", "exclusive", 12.0))
@@ -1262,12 +1274,16 @@ def test_a_real_foreign_program_holds_past_fifteen_minutes(rig):
     go(body())
 
 
-def test_the_bot_chat_model_in_ollama_is_not_foreign(rig):
+def test_the_bot_chat_model_is_foreign_while_running_but_not_in_the_hold(rig):
     async def body():
         rig.host.bot_chat_model = LIVE                       # mod-ollama-chat's OllamaChat.Model
-        rig.plan, rig.path = rig.make("free-bots", ("train", "free", 6.0))
-        rig.ollama.loads_during_run(LIVE)
-        assert (await rig.run(rig.plan)).outcome == "done"
+        rig.plan, rig.path = rig.make("free-bots", ("train", "free", 6.0), args=("--hang",))
+        rig.ollama.loads_during_run(LIVE, states=("RUNNING", "FOREIGN_ABORT", "RESTORING"))
+        task = rig.start(rig.plan)
+        await rig.clock.advance(CLEAR_S + WATCH_S)           # loaded all along, yet the hold clears on time
+        r = await task
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "foreign_model", True)
+        assert LIVE not in rig.ollama.unloaded
     go(body())
 
 
@@ -1356,4 +1372,119 @@ def test_a_raising_state_hook_does_not_break_the_run(rig):
             raise RuntimeError("hook")
         rig.when("RUNNING", boom)
         assert (await rig.run(rig.exclusive_plan)).outcome == "done"
+    go(body())
+
+
+# -- review fix round 2: probes P6-P10 and the minors ---------------------------------------------------------
+
+def test_a_flaky_detector_still_ends_the_hold_after_fifteen_minutes_without_a_finding(rig):       # probe P6
+    async def body():
+        rig.plan, rig.path = rig.make("hang-flaky", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.detector.finding_from(state="RUNNING", count=2)
+        orig, n = rig.detector.observe, [0]
+
+        def observe():
+            if rig.state == "FOREIGN_ABORT":
+                n[0] += 1
+                if n[0] % 2:
+                    raise OSError("pdh")
+                return None
+            return orig()
+        rig.detector.observe = observe
+        task = rig.start(rig.plan)
+        await rig.clock.advance(BLIND_HOLD_S - 5)
+        assert not task.done() and rig.host.paused
+        await rig.clock.advance(10)
+        r = await task
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "detector_blind", True) and not rig.host.paused
+        assert (rig.data_dir / DETECTOR_BLIND).exists()
+    go(body())
+
+
+def survivors_rig(rig, name):
+    rig.plan, rig.path = rig.make(name, ("hold", "exclusive", 12.0), args=("--hang",))
+    rig.kill_fails = 2
+    rig.when("RUNNING", lambda: (setattr(rig, "survive_until", rig.clock.monotonic() + 800),
+                                 rig.runner.stop("owner")))
+    return rig.start(rig.plan)
+
+
+def test_his_login_ends_the_survivors_wait_at_once(rig):                                          # probe P7
+    async def body():
+        task = survivors_rig(rig, "hang-surv-login")
+        await rig.clock.advance(30)
+        assert rig.ollama.calls == ["stop"] and rig.runner.stop("login") is True
+        await rig.clock.advance(WATCH_S)
+        assert await rig.runner.until_back(0.05) is True and rig.ollama.calls == ["stop", "start"]
+        r = await task
+        assert (r.outcome, r.code, r.kill_failed) == ("owner_abort", "owner", True) and "resume" not in rig.host.calls
+        assert not (rig.data_dir / RESTORE_FAILED).exists()
+    go(body())
+
+
+def test_the_mind_stopping_during_the_survivors_wait_starts_ollama_and_marks(rig):               # probe P8
+    async def body():
+        task = survivors_rig(rig, "hang-surv-down")
+        await rig.clock.advance(30)
+        rig.runner.stop("shutdown")
+        await rig.clock.advance(WATCH_S)
+        r = await task
+        assert (r.outcome, r.code, r.kill_failed) == ("interrupted", "shutdown", True)
+        assert rig.ollama.up and (rig.data_dir / RESTORE_FAILED).exists() and read_active(rig.data_dir) is None
+    go(body())
+
+
+def test_his_free_gpu_during_ensure_live_is_stopped_by_owner_without_a_marker(rig):              # probe P9
+    async def body():
+        async def free_gpu():
+            rig.runner.stop("owner", code="free_gpu")
+            rig.host.paused = True
+        rig.host.on_ensure_live = free_gpu
+        rig.host.ensure_live_results = [False, False]
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code, r.live_gpu) == ("stopped_by_owner", "free_gpu", None)
+        assert not (rig.data_dir / RESTORE_FAILED).exists() and rig.host.calls.count("ensure_live") == 1
+    go(body())
+
+
+@pytest.mark.parametrize("how, metric", [("health_hang", "restore/health_timeout"),
+                                         ("health_raises", "restore/health_error")])
+def test_a_failing_health_check_after_a_confirmed_restore_is_only_a_metric(rig, how, metric):
+    async def body():
+        setattr(rig.host, how, True)
+        r = await rig.run(rig.trail_cpu_plan)
+        assert (r.outcome, r.code, r.live_gpu) == ("done", "", True) and r.metrics[metric] == 1.0
+        assert rig.spawned == ["dpo", "export"]
+    go(body())
+
+
+def test_a_cancel_during_a_fallback_hold_ends_it_as_shutdown(rig):                                # probe P10
+    async def body():
+        rig.plan, rig.path = rig.make("hang-fb", ("hold", "exclusive", 12.0), args=("--hang",))
+
+        def bad_gpu():
+            raise RuntimeError("nvml")
+        rig.detector.finding_from(state="RESTORING")
+        rig.when("RUNNING", lambda: setattr(rig.runner, "_gpu", bad_gpu))
+        task = rig.start(rig.plan)
+        await rig.clock.advance(60)
+        assert rig.runner.status()["state"] == "FOREIGN_ABORT"
+        task.cancel()
+        await rig.clock.advance(WATCH_S)
+        assert task.done() and task.cancelled()
+        assert [(x["outcome"], x["code"]) for x in rig.receipts()] == [("interrupted", "shutdown")]
+        assert read_active(rig.data_dir) is None and rig.ollama.up
+    go(body())
+
+
+def test_a_reused_pid_is_not_a_survivor(rig):
+    async def body():
+        rig.plan, rig.path = rig.make("hang-reuse", ("hold", "exclusive", 12.0), args=("--hang",))
+        rig.kill_fails = 2
+        rig.on_kill = lambda: setattr(rig, "created_value", 2)          # the pid now names another process
+        rig.when("RUNNING", lambda: (setattr(rig, "survive_until", rig.clock.monotonic() + 800),
+                                     rig.runner.stop("owner")))
+        r = await rig.run(rig.plan)
+        assert r.kill_failed and r.outcome == "owner_abort" and rig.states.count("FOREIGN_ABORT") == 0
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
     go(body())

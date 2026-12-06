@@ -278,6 +278,34 @@ def free_disk_gib(path: Path) -> float:
     return shutil.disk_usage(path).free / 2 ** 30
 
 
+def process_created(pid: int) -> int | None:
+    """When the process started (Windows: GetProcessTimes' creation FILETIME; elsewhere /proc's starttime ticks),
+    or None when it cannot be read (gone, or no access). With the pid it names one process: a reused pid has
+    another creation time."""
+    if os.name == "nt":
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = k.OpenProcess(job.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not k.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+                return None
+            return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        finally:
+            k.CloseHandle(handle)
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return int(f.read().rsplit(b")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def gpu_memory() -> tuple[int, int] | None:
     """(used MB, free MB) from nvidia-smi, a read only; None when it cannot be read."""
     try:
