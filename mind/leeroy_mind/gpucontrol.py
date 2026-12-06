@@ -27,6 +27,8 @@ WORLDSERVER_CONF = Path(r'F:\azerothcore\build\bin\RelWithDebInfo\configs\worlds
 WORLD_PORT = 8085  # worldserver.conf's own default for WorldServerPort
 WORLD_DIAL_S = 0.5
 WORLD_TTL_S = 10.0  # a worldserver answer is reused this long (a closed port costs a 0.5 s dial)
+WORLD_REFRESH_S = 5.0  # while his presence is unknown, the worldserver is dialled this often
+WORLD_FRESH_S = 1.0  # a decision waits this long for a fresh answer, then counts it unknown
 _WORLD_LINE = re.compile(r'^[ \t]*WorldServerPort[ \t]*=[ \t]*"?(\d{1,5})"?[ \t]*\r?$', re.MULTILINE)
 _RUN_ID = re.compile(r'[a-z][a-z0-9-]{1,40}')
 
@@ -86,23 +88,59 @@ class WorldWatch:
     """Whether the worldserver's port answers, without a dial on the event loop: the answer of a dial
     in a worker thread while it is at most WORLD_TTL_S old. With no fresh answer (none yet, or an old
     one, while a new dial runs) it says True: his presence then stays unknown, and an old "down" never
-    counts as offline. With no event loop running, the dial is made at once."""
+    counts as offline. With no event loop running, the dial is made at once.
+
+    A fresh answer exists when a decision is made because GpuControl's refresher (keep_fresh) dials
+    every WORLD_REFRESH_S while his presence is unknown, and because each decision (a pause, a run's
+    pause, a go) first awaits fresh(), bounded by WORLD_FRESH_S; past that it stays unknown."""
 
     def __init__(self, conf):
         self._conf = conf
         self._up, self._at, self._task = True, -math.inf, None
 
+    def _fresh(self):
+        return time.monotonic() - self._at < WORLD_TTL_S
+
+    def _dial(self):
+        """The dial under way, or a new one (on the running loop)."""
+        if self._task is None or self._task.done():
+            self._task = asyncio.get_running_loop().create_task(self._refresh(), name='gpu-world-check')
+        return self._task
+
     def __call__(self):
-        if time.monotonic() - self._at < WORLD_TTL_S:
+        if self._fresh():
             return self._up
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
         except RuntimeError:
             self._up, self._at = world_server_listening(self._conf()), time.monotonic()
             return self._up
-        if self._task is None or self._task.done():
-            self._task = loop.create_task(self._refresh(), name='gpu-world-check')
+        self._dial()
         return True  # no fresh answer: unknown, the fail-safe side
+
+    async def fresh(self, timeout=WORLD_FRESH_S):
+        """A fresh answer, waited for at most `timeout` (the dial goes on past it); False when none came."""
+        if self._fresh():
+            return True
+        done, _ = await asyncio.wait({self._dial()}, timeout=timeout)
+        if not done:
+            log('gpu_world_check_slow', level=logging.WARNING, s=timeout)
+            return False
+        return self._fresh()
+
+    async def keep_fresh(self, unknown):
+        """The refresher: a dial every WORLD_REFRESH_S while `unknown()` (his presence is unknown), so
+        the answer never grows old; none while it is known. One that dies logs a code, and answers then
+        go back to unknown once they age."""
+        try:
+            while True:
+                if unknown():
+                    await asyncio.wait({self._dial()}, timeout=WORLD_TTL_S)
+                await asyncio.sleep(WORLD_REFRESH_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log('gpu_world_refresher_failed', level=logging.WARNING, error=type(e).__name__)
 
     async def _refresh(self):
         try:
@@ -148,6 +186,7 @@ class GpuControl:
         self.free_gpu_hooks = []
         self.active_run = lambda: None  # gputrain.control sets it: the id of the run under way
         self.world_listening = self._world = WorldWatch(lambda: _worldserver_conf(app))
+        app.register_background(self._keep_world)  # run() starts it, the shutdown cancels it
         self.gate = PauseGate(self.since is not None)
         self._lock = asyncio.Lock()
         self._restore_tasks = set()
@@ -174,18 +213,37 @@ class GpuControl:
     def paused(self):
         return self.gate.paused
 
+    def _presence(self):
+        """(known, online): known only from a hello on a live bridge; before the first one, while the
+        bridge is down or when the session cannot be read, he may be in WoW."""
+        app = self.app
+        try:
+            known = getattr(app, 'hello', None) is not None and app.bridge.connected
+            online = app.world.human_online, app.night_scheduler.presence.online
+        except Exception:
+            return False, (None, None)
+        return known, online
+
+    def presence_unknown(self):
+        known, online = self._presence()
+        return not known or online[1] is None
+
+    async def world_fresh(self, timeout=WORLD_FRESH_S):
+        """Before a decision while his presence is unknown: a fresh worldserver answer, at most `timeout`
+        away (a check without fresh(), as tests set, answers at once anyway)."""
+        fresh = getattr(self.world_listening, 'fresh', None)
+        if fresh is not None and self.presence_unknown():
+            await fresh(timeout)
+
+    async def _keep_world(self):
+        await self._world.keep_fresh(self.presence_unknown)
+
     def refusal(self):
         app = self.app
         holders = app.arbiter.holders
         if 'human' in holders:
             return 'gpu_in_game', IN_GAME
-        try:
-            # Known only from a hello on a live bridge: before the first one, while the bridge
-            # is down or when the session cannot be read, he may be in WoW.
-            known = getattr(app, 'hello', None) is not None and app.bridge.connected
-            online = app.world.human_online, app.night_scheduler.presence.online
-        except Exception:
-            known = False
+        known, online = self._presence()
         if known and any(online):
             return 'gpu_in_game', IN_GAME
         if (not known or online[1] is None) and self._world_up():
@@ -262,6 +320,7 @@ class GpuControl:
             self.resume_now('console')
             await self.restore()
             return {'ok': True, **self.snapshot(), 'message': 'GPU use resumed.'}
+        await self.world_fresh()  # his presence may hang on the worldserver: a fresh answer first
         async with self._lock:
             if run is None and self.paused and self.run is not None:
                 return self._take_over()

@@ -951,6 +951,61 @@ def test_a_stale_worldserver_answer_is_unknown_never_offline(tmp_path, monkeypat
     run(go())
 
 
+def test_his_first_free_gpu_after_a_quiet_spell_with_the_worldserver_down_goes_ahead(tmp_path, monkeypatch):
+    """The 11-30 case after 11 s with no caller: the pause dials afresh (off the loop, bounded) before deciding."""
+    from leeroy_mind import gpucontrol
+    monkeypatch.setattr(gpucontrol, 'world_server_listening', lambda conf=None: False)
+
+    async def go():
+        app = app_at(tmp_path)
+        try:
+            app.bridge._connected = False
+            await app.gpu.world_fresh()
+            app.gpu.world_listening._at -= 11  # nobody asked for 11 s
+            reply = await app.gpu.action({'action': 'pause'})
+            assert reply['ok'] and app.gpu.paused
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_the_world_refresher_keeps_the_answer_fresh_only_while_presence_is_unknown(tmp_path, monkeypatch,
+                                                                                    caplog):
+    import logging
+    import threading
+    from leeroy_mind import gpucontrol
+    dials = []
+    monkeypatch.setattr(gpucontrol, 'WORLD_REFRESH_S', 0.05)
+    monkeypatch.setattr(gpucontrol, 'world_server_listening',
+                        lambda conf=None: dials.append(threading.current_thread() is threading.main_thread()) or False)
+
+    async def go():
+        app = app_at(tmp_path)
+        try:
+            assert app.gpu._keep_world in app._background  # run() starts it; the shutdown cancels it
+            app.bridge._connected = False
+            keeper = asyncio.create_task(app.gpu._keep_world())
+            await asyncio.sleep(0.4)
+            seen = len(dials)
+            assert seen >= 3 and not any(dials)  # every dial in a worker thread
+            assert app.gpu.refusal() == (None, None)  # always fresh: the worldserver is down
+            app.bridge._connected = True  # presence known again: no more dials
+            await asyncio.sleep(0.3)
+            assert len(dials) <= seen + 1
+            keeper.cancel()
+            await asyncio.gather(keeper, return_exceptions=True)
+
+            def broken():
+                raise RuntimeError('invented')
+            dead = asyncio.create_task(app.gpu._world.keep_fresh(broken))
+            await asyncio.wait_for(dead, 2)  # a refresher that dies says so, and answers go back to unknown
+        finally:
+            await app.stop()
+    with caplog.at_level(logging.INFO, logger='leeroy_mind'):
+        run(go())
+    assert 'gpu_world_refresher_failed' in _events(caplog)
+
+
 def test_his_free_gpu_during_a_runs_pause_takes_it_over_and_unloads_nothing(tmp_path):
     async def go():
         app = app_at(tmp_path)

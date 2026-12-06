@@ -239,7 +239,9 @@ class MindHost:
         gpu = self.app.gpu
         self.run_id, self._refused = run_id, None
         # What GpuControl lets through, read at the moment of pausing (the detector sample before it takes
-        # 30 s): his Discord post being answered, and the voice service's engines on the GPU.
+        # 30 s): his Discord post being answered, and the voice service's engines on the GPU. With his
+        # presence unknown, a fresh worldserver answer first (bounded): the sample may have aged it.
+        await gpu.world_fresh()
         code, words = self.current_refusal()
         if code is None and "voice_gpu" in self.app.arbiter.holders:
             code, words = "voice_gpu", REFUSALS["voice_gpu"].words

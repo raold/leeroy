@@ -203,7 +203,9 @@ At the next start:
   ends and `attach_failed.json` says GPU runs could not start (health FAIL); the next start that
   attaches them removes it, since the `gpu_run` op is off meanwhile.
 - GpuControl's worldserver check (`WorldWatch`) dials in a worker thread; an answer older than 10 s
-  counts as unknown, so an old "down" never makes his presence offline.
+  counts as unknown, so an old "down" never makes his presence offline. A refresher dials every 5 s
+  while his presence is unknown, and each decision (his Free GPU, a run's pause, a go, a preview) first
+  awaits a fresh answer for at most 1 s (`gpu_world_check_slow` past that: unknown).
 
 A clean go preflight clears `detector_blind.json`. Health's `gpu-run` line FAILs on either marker,
 each named by its code, and is a note while a run is active. `ac-release.sh` refuses while

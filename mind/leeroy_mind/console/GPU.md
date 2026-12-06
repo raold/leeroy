@@ -44,6 +44,9 @@ bridge is down, or when the session cannot be read ("Can't tell whether you're i
 WoW yet; try again in a moment."), but only while the worldserver's own port
 (`WorldServerPort` in worldserver.conf, 8085 when it names none) answers on this
 machine. With the worldserver down you cannot be in WoW, so the pause goes ahead.
+While your presence is unknown the mind checks that port every 5 seconds, and
+each pause checks it again first (one second at most); an answer that cannot be
+had in time counts as unknown, never as offline.
 An unload failure leaves model use paused and offers **Retry Free GPU**; it does
 not claim that the GPU is free. The normal status feed refreshes residency in the
 background with a short timeout, so a slow Ollama cannot block the status strip.

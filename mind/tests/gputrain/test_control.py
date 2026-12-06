@@ -901,6 +901,57 @@ def test_the_release_lock_is_resolved_off_the_event_loop(tmp_path, monkeypatch):
     rig_run(tmp_path, body)
 
 
+def world_down(rig, monkeypatch, dial=None):
+    """The 11-30 case: the bridge down, the worldserver down (a fake dial says so, off the loop)."""
+    from leeroy_mind import gpucontrol
+    monkeypatch.setattr(gpucontrol, "world_server_listening", dial or (lambda conf=None: False))
+    rig.app.bridge._connected = False
+    return rig.app.gpu.world_listening
+
+
+@pytest.mark.parametrize("phases, age_at", [((("train", "exclusive", 12.0),), 1),
+                                            ((("curate", "none", 0.0), ("train", "exclusive", 12.0)), 2)])
+def test_a_run_with_the_worldserver_down_reaches_its_gpu_phase(tmp_path, monkeypatch, phases, age_at):  # review 3
+    """The reviewer's probe: the watch is primed, then the detector's sample before PAUSING (the run's own, or
+    the recheck's) ages it 30 s with no other caller. The decision at the pause dials afresh and goes on."""
+    async def body(rig):
+        watch = world_down(rig, monkeypatch)
+        await rig.app.gpu.world_fresh()
+        assert rig.app.gpu.refusal() == (None, None)  # a fresh "down": presence counts as offline
+
+        def age():
+            watch._at -= 30
+        rig.detector.during[age_at] = age
+        r = await (await rig.go("photo-1", *phases, args=("--steps", "3", "--every-ms", "5")))
+        assert (r.outcome, r.code) == ("done", "") and "PREPARE_GPU" in rig.states
+        assert rig.ollama.calls == ["stop", "start"]
+    rig_run(tmp_path, body)
+
+
+def test_a_hung_worldserver_dial_refuses_as_unknown_within_a_second(tmp_path, monkeypatch, caplog):  # review 3
+    release = threading.Event()
+
+    def hung(conf=None):
+        release.wait(10)
+        return False
+
+    async def body(rig):
+        world_down(rig, monkeypatch, hung)
+        path = rig.plan("rehearsal-1")
+        t0 = time.monotonic()
+        reply = await rig.runs.action({"action": "go", "id": "rehearsal-1", "digest": digest(path)})
+        took = time.monotonic() - t0
+        release.set()
+        assert reply == {"ok": False, "error": "presence_unknown", "message": REFUSALS["presence_unknown"].words}
+        assert took < 3 and not rig.app.gpu.paused and rig.ollama.calls == []
+    try:
+        with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+            rig_run(tmp_path, body)
+    finally:
+        release.set()
+    assert "gpu_world_check_slow" in caplog.text
+
+
 def test_show_resolves_the_release_lock_off_the_event_loop(tmp_path, monkeypatch):           # review 2, item 2
     runs_git = []
     real = hostmod.subprocess.run
@@ -919,7 +970,8 @@ def test_show_resolves_the_release_lock_off_the_event_loop(tmp_path, monkeypatch
     rig_run(tmp_path, body)
 
 
-def test_an_attach_that_fails_says_gpu_runs_could_not_start(tmp_path, monkeypatch):          # review 2, item 3
+@pytest.mark.parametrize("stored", [{"at": 1.0, "run": "rehearsal-1"}, None])
+def test_an_attach_that_fails_says_gpu_runs_could_not_start(tmp_path, monkeypatch, stored):  # review 2-3, item 3
     from leeroy_mind.health import FAIL, _gpu_run
 
     def broken(self, app, **kw):
@@ -929,16 +981,23 @@ def test_an_attach_that_fails_says_gpu_runs_could_not_start(tmp_path, monkeypatc
     async def go():
         data = tmp_path / "mind-data"
         data.mkdir()
-        app = known_offline(mind_app(data, prepare=lambda s: s.set_meta(
-            KEY, json.dumps({"at": 1.0, "run": "rehearsal-1"}))))
+        app = known_offline(mind_app(data, prepare=None if stored is None else lambda s: s.set_meta(
+            KEY, json.dumps(stored))))
         try:
-            assert app.gpu_runs is None and not app.gpu.paused  # the run's pause ended all the same
-            assert not (data / RESTORE_FAILED).exists()
+            assert app.gpu_runs is None and not app.gpu.paused  # a run's pause ended all the same
             marker = json.loads((data / ATTACH_FAILED).read_text(encoding="utf-8"))
-            assert (marker["id"], marker["code"]) == ("rehearsal-1", "attach_failed")
+            run_id = None if stored is None else "rehearsal-1"
+            assert (marker["id"], marker["code"]) == (run_id, "attach_failed")
             check = _gpu_run(data)
-            assert check.status == FAIL and check.text.startswith("GPU runs could not start in this mind")
-            assert "restore" not in check.text and "clear" in check.text  # the op that would clear it is off
+            attach_line = check.text.split("; ")[0]
+            assert check.status == FAIL and attach_line.startswith("GPU runs could not start in this mind")
+            assert "restore" not in attach_line and "clear" in attach_line  # the op that would clear it is off
+            # a run's pause that ended here leaves its live model unverified: that marker too
+            assert (data / RESTORE_FAILED).exists() is (stored is not None)
+            if stored is not None:
+                restore = json.loads((data / RESTORE_FAILED).read_text(encoding="utf-8"))
+                assert (restore["id"], restore["code"]) == ("rehearsal-1", "attach_failed")
+                assert "live model not restored after GPU run rehearsal-1" in check.text
         finally:
             await app.stop()
     run(go())

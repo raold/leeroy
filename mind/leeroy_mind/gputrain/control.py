@@ -408,6 +408,7 @@ class GpuRuns:
         if self.active or read_active(self.data_dir) is not None:
             return _refused(REFUSALS["run_active"])
         await self.host.resolve_locks()  # git, once, off the event loop
+        await self.app.gpu.world_fresh()  # his presence may hang on the worldserver: a fresh answer (bounded)
         if self.app.stopping or self._closing or self.active:
             return _refused(REFUSALS["run_active"]) if self.active else {
                 "ok": False, "error": "mind_unavailable", "message": UNAVAILABLE}
@@ -446,6 +447,7 @@ class GpuRuns:
             return self._plans()
         if action == "show":
             await self.host.resolve_locks()  # its checks read the locks: git, once, off the event loop
+            await self.app.gpu.world_fresh()  # and his presence, which may hang on the worldserver
             return self._show(args["id"])
         if action == "status":
             return self._status()
@@ -585,12 +587,14 @@ def _recovery_failed(app, code: str, error: BaseException) -> None:
     not start paused for a run nobody will end, so a stored pause that names a run ends (his own Free GPU
     stays). `recover_failed` writes restore_failed.json (the live model is not known to be back);
     `attach_failed` writes attach_failed.json (GPU runs could not start in this mind; the next start that
-    attaches them ends it, since the op that clears markers is off meanwhile)."""
+    attaches them ends it, since the op that clears markers is off meanwhile), and restore_failed.json too
+    when it ended a run's pause (no GpuRuns will confirm that run's live model)."""
     log("gpu_run_recover_failed", level=logging.WARNING, code=code, error=type(error).__name__)
-    run = None
+    run, ended = None, False
     try:
         run = app.gpu.run
-        if app.gpu.forget_run_pause():
+        ended = app.gpu.forget_run_pause()
+        if ended:
             log("gpu_run_pause_cleared", id=run)
     except Exception as e:
         log("gpu_run_pause_clear_failed", level=logging.WARNING, error=type(e).__name__)
@@ -598,8 +602,12 @@ def _recovery_failed(app, code: str, error: BaseException) -> None:
         now = app.clock.now()
     except Exception:
         now = time.time()
-    _write_marker(Path(app.data_dir), ATTACH_FAILED if code == "attach_failed" else RESTORE_FAILED, run, None,
-                  code, now)
+    if code == "attach_failed":
+        _write_marker(Path(app.data_dir), ATTACH_FAILED, run, None, code, now)
+        if ended:  # a run's pause ended with no GpuRuns to confirm its live model
+            _write_marker(Path(app.data_dir), RESTORE_FAILED, run, None, code, now)
+    else:
+        _write_marker(Path(app.data_dir), RESTORE_FAILED, run, None, code, now)
 
 
 def attach(app) -> GpuRuns:

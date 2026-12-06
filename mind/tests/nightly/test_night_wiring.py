@@ -46,7 +46,7 @@ def test_attachment_registers_without_starting_and_reuses_app_dependencies(h):
     try:
         assert isinstance(app.arbiter.admin, NullAdmin)
         assert app._background == [app.nightly.run_forever, app.guild.run, app.control.serve,
-                                   app.realm.run]
+                                   app.gpu._keep_world, app.realm.run]
         assert app._bg_tasks == [] and app.nightly.running is None
         ctx = context(app)
         assert ctx.writer is app.writer and ctx.embedder is app.embedder
