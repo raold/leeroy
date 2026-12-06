@@ -58,7 +58,7 @@ def report(conn: sqlite3.Connection, *, human: int, start: float, end: float,
     "stale_anchor" | "location_contradiction" | "combat_unknown": {"n", "of", "rate"},
     "tokens": {channel: {"n", "median", "awareness"}}}; a rate over nothing is None."""
     maps = zone_maps(conn)
-    prompts = prompt_turns(conn, start=start, end=end, kinds=None)
+    prompts = prompt_turns(conn, start=start, end=end, kinds=None, human=human)
     cats = {c: {"eligible": 0, "covered": 0} for c in CATEGORIES}
     flags = {"stale_anchor": 0, "location_contradiction": 0, "combat_unknown": 0}
     turns = composed = cards = 0

@@ -114,8 +114,10 @@ events and his lines, never from the prompt's own blocks, and the package never 
 code that builds them. Only what happened before the prompt was composed counts: the row's
 composition time (`composed` in its shape, bakeoff/README.md), else, on a row captured before
 it was kept, the line's time less 90 s (the deadline of a game answer to him, which bounds the
-model queue, the generation and the first line's typing), with each window reaching back from
-the line instead. The windows below count back from that. Each rate is covered / eligible:
+model queue, the generation and the first line's typing) or, when later, the time of his line it
+answers (a reply is composed after it; found as the sandbox replay finds it), with each window
+reaching back from the line instead. The windows below count back from that. Each rate is
+covered / eligible:
 
 | Metric | Eligible (she saw it too) | Covered when the prompt has |
 |---|---|---|
