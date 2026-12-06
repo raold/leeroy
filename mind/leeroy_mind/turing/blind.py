@@ -361,10 +361,45 @@ def manifest(s: BlindSet) -> dict:
             "excluded": s.excluded, "short": s.short}
 
 
+SET_FILES = ("blind-lines.md", "blind-convos.md", "blind-key.md", "JUDGE.md", "manifest.json")
+
+
+class LinkInSet(ValueError):
+    """A link or junction sits where the set would write or move private files (code link_in_set)."""
+
+
+def _linked(p: Path) -> bool:
+    return p.is_symlink() or p.is_junction()
+
+
+def check_set(out: Path) -> None:
+    """Refuse (LinkInSet) when `out/archive`, a stamp directory under it, an answer file or a
+    destination file is a link or junction, so nothing private is moved or written through it;
+    a stale <name>.tmp from a crash is refused if it is a link, else removed."""
+    out = Path(out)
+    if not out.exists():
+        return
+    archive = out / "archive"
+    paths = [archive]
+    if archive.is_dir() and not _linked(archive):
+        paths += list(archive.iterdir())
+    paths += [out / n for n in SET_FILES] + list(out.glob("judge-*.md"))
+    if any(_linked(p) for p in paths):
+        raise LinkInSet("link_in_set")
+    for name in SET_FILES:
+        tmp = out / (name + ".tmp")
+        if _linked(tmp):
+            raise LinkInSet("link_in_set")
+        if tmp.exists():
+            tmp.unlink()
+
+
 def write(out: Path, s: BlindSet) -> None:
     """The set's files in `out` (created). The caller checks the path (out_path)."""
     out = Path(out)
+    check_set(out)
     out.mkdir(parents=True, exist_ok=True)
+    check_set(out)
     files = {"blind-lines.md": render_lines(s), "blind-convos.md": render_convos(s),
              "blind-key.md": render_key(s), "JUDGE.md": JUDGE,
              "manifest.json": json.dumps(manifest(s), sort_keys=True, indent=1) + "\n"}
@@ -372,8 +407,6 @@ def write(out: Path, s: BlindSet) -> None:
     # destination is replaced, never followed to somewhere outside the set
     for name, text in files.items():
         tmp = out / (name + ".tmp")
-        if tmp.is_symlink() or tmp.is_junction():
-            tmp.unlink()
         tmp.write_bytes(text.encode("utf-8"))
         os.replace(tmp, out / name)
 
@@ -383,6 +416,7 @@ def archive_old(out: Path) -> str | None:
     inside the set (score_dir reads only the top level), so old answers are never scored
     against new items. Returns the stamp, or None when there was nothing to move."""
     out = Path(out)
+    check_set(out)
     old = [p for p in (*out.glob("judge-*.md"), out / "blind-key.md") if p.is_file()]
     if not old:
         return None
@@ -393,6 +427,8 @@ def archive_old(out: Path) -> str | None:
         dest = out / "archive" / f"{stamp}-{n}"
         n += 1
     dest.mkdir(parents=True)
+    if _linked(out / "archive") or _linked(dest):  # re-checked after the mkdir
+        raise LinkInSet("link_in_set")
     for p in old:
         os.replace(p, dest / p.name)
     return dest.name
@@ -585,9 +621,14 @@ def run(args, root: Path) -> int:
                       skip=_skip_refs(root / BLIND_DIR, args.skip), his_names=_his_names(conn, root))
         finally:
             conn.close()
+        check_set(out)
         if args.replace:
             archive_old(out)
         write(out, s)
+    except LinkInSet:
+        print("turing blind: link_in_set: a link or junction is inside the set directory",
+              file=sys.stderr)
+        return 2
     except (sqlite3.Error, ValueError, OSError) as exc:
         print(f"turing blind build failed: {type(exc).__name__}", file=sys.stderr)
         return 1

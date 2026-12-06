@@ -338,7 +338,7 @@ def test_all_right_counts_only_items_every_participating_judge_answered(tmp_path
     assert r["items"]["all_right"] == [] and r["items"]["all_wrong"] == []
 
 
-def test_write_replaces_a_linked_destination_instead_of_following_it(db, tmp_path):
+def test_write_refuses_a_linked_destination_and_never_follows_it(db, tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_text("keep")
     out = tmp_path / "set"
@@ -347,10 +347,9 @@ def test_write_replaces_a_linked_destination_instead_of_following_it(db, tmp_pat
         (out / "blind-lines.md").symlink_to(outside)
     except OSError:
         pytest.skip("symlinks not available")
-    write(out, make(db))
+    with pytest.raises(blind.LinkInSet):
+        write(out, make(db))
     assert outside.read_text() == "keep"
-    assert not (out / "blind-lines.md").is_symlink()
-    assert (out / "blind-lines.md").read_text().startswith("# Blind lines")
 
 
 def test_partners_are_allocated_jointly_across_media(store):
@@ -373,3 +372,55 @@ def test_partners_are_allocated_jointly_across_media(store):
     assert not s.short
     again = build(store.conn, human=1, start=T0 - 1, end=T0 + 1e6, seed="j", cfg=CFG, convos=0)
     assert [(x.ref, x.side) for x in s.lines] == [(x.ref, x.side) for x in again.lines]
+
+
+def _make_link(link: Path, target: Path, junction: bool) -> None:
+    if junction:
+        import subprocess
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                           capture_output=True)
+        if r.returncode:
+            pytest.skip("junctions not available")
+    else:
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks not available")
+
+
+@pytest.mark.parametrize("junction", [False, True])
+def test_replace_refuses_an_archive_link_and_moves_nothing(db, store, tmp_path, capsys, junction):
+    import sys
+    if junction and sys.platform != "win32":
+        pytest.skip("junctions are a Windows thing")
+    root = data_dir(store)
+    out = root / "turing" / "blind" / "L"
+    base = ["turing", "blind", "build", "--out", str(out), "--data-dir", str(root),
+            "--since", "2000-01-01", "--until", "2100-01-01", "--allow-empty-lists"]
+    assert main(base) == 0
+    (out / "judge-a.md").write_text("L1 | A | 0.9 | x\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _make_link(out / "archive", outside, junction)
+    capsys.readouterr()
+    assert main(base + ["--replace"]) == 2
+    assert "link_in_set" in capsys.readouterr().err
+    assert not list(outside.iterdir()) and (out / "judge-a.md").is_file()
+    assert (out / "blind-key.md").is_file()
+
+
+def test_a_stale_tmp_file_is_removed_and_a_linked_one_refused(db, tmp_path):
+    out = tmp_path / "set"
+    out.mkdir()
+    (out / "blind-lines.md.tmp").write_text("stale")
+    write(out, make(db))
+    assert not (out / "blind-lines.md.tmp").exists()
+    outside = tmp_path / "o.txt"
+    outside.write_text("keep")
+    try:
+        (out / "JUDGE.md.tmp").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks not available")
+    with pytest.raises(blind.LinkInSet):
+        write(out, make(db))
+    assert outside.read_text() == "keep"
