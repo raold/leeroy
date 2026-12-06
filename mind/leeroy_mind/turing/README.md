@@ -225,10 +225,14 @@ card:
   `turing panel [--days 14] [--json]`: every panel metric now. Both compute from the source
   tables on mind.db opened read-only and never need `turing_panel`, so they run on a database
   that has not migrated yet. Counts and rates only, never text.
-- The console's Lab tab, panel **Turing**: per family a trend chart (solid: style AUC; dotted:
-  the old judge's balanced accuracy; dashed: 0.50, chance for both), the latest headline, the
-  style tells, what the old judge caught and the nights. The forced-choice section is not on
-  the panel: that is deferred to a later task. Until then read it with `turing report`.
+- The console's Lab tab, panel **Turing**: first the forced-choice judge, once a pair is stored
+  (`labmodel.pairsView`): the valid nights pooled, the baseline and the change from it (or why it
+  does not count), and by night its status and reason, the member rate only when the night
+  counts (else n/a), the drafts caught, the first excerpt's share of the answers and his line
+  against his own. Status and reason arrive as codes and show as fixed words: counts, rates and
+  dates only. Then per family a trend chart (solid: style AUC; dotted: the retired judge's
+  balanced accuracy, uncalibrated; dashed: 0.50, chance for both), the latest headline, the
+  style tells, what the retired judge caught and the nights.
 
 ## Limits
 

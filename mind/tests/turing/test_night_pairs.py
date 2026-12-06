@@ -286,16 +286,44 @@ def test_the_owners_gpu_pause_stops_the_night_without_a_unit_failure(h):
     assert not ctx.failures and rows(h) == []
 
 
-def baseline_chats(h):
-    """Whispers with 101 and 102 on 2026-11-02 (inside the baseline's fortnight)."""
+def baseline_chats(h) -> set[str]:
+    """Whispers with 101 and 102 on 2026-11-02 (inside the baseline's fortnight): their refs."""
     t0 = h.T + 4 * 86400
+    refs = set()
     for k, m in enumerate((101, 102)):
         for i in range(12):
             ts = t0 + 3600 * k + 40 * i
             if i % 2:
-                h.say(ts, 1, f"ok sure {i}", channel="whisper", to=m)
+                refs.add(f"c:{h.say(ts, 1, f'ok sure {i}', channel='whisper', to=m)}")
             else:
-                h.say(ts, m, f"oh lovely {i}", channel="whisper", to=1)
+                refs.add(f"c:{h.say(ts, m, f'oh lovely {i}', channel='whisper', to=1)}")
+    return refs
+
+
+def test_a_baseline_whose_lines_were_gone_is_planned_again(h, monkeypatch):
+    old = baseline_chats(h)
+    end = chats(h, h.T)
+    h.clock.set(end + 7200)
+    real = pairs.read_shown
+
+    def gone(conn, refs, *, human):  # the baseline's lines vanish before the judge reads them
+        refs = list(refs)
+        return None if old & set(refs) else real(conn, refs, human=human)
+    monkeypatch.setattr(pairs, "read_shown", gone)
+    run(night.make_stage(CFG)(ctx_for(h, default=fair_reply)))
+    first = rows(h, "kind='baseline'")
+    assert first and all(r["score"] is None and r["first"] is None for r in first)
+    with h.store.transaction():
+        assert tstore.night_status(h.store.conn, h.night) == "ok"
+        assert not tstore.has_baseline(h.store.conn)  # rows, but none scored
+    monkeypatch.setattr(pairs, "read_shown", real)
+    h.clock.set(end + 9000)
+    later = ctx_for(h, night="2026-10-30", default=fair_reply)
+    assert night.count(later) == PAIRS + pairs.CONTROL_PAIRS + pairs.TEST_PAIRS  # planned again
+    run(night.make_stage(CFG)(later))
+    assert h.count("turing_pair WHERE kind='baseline' AND night='2026-10-30' AND score IS NOT NULL")
+    with h.store.transaction():
+        assert tstore.has_baseline(h.store.conn)
 
 
 def test_baseline_is_scored_once(h):

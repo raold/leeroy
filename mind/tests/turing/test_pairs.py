@@ -470,7 +470,19 @@ def test_only_a_complete_baseline_on_a_valid_night_blocks_a_new_one(store):
     assert tstore.baselines(store.conn) == [
         ("2026-10-01", 4, 1), ("2026-10-02", 4, 4), ("2026-10-03", 4, 2)]
     assert [tstore.complete(4, w) for w in (1, 2, 4)] == [False, True, True]
-    assert tstore.complete(1, 0) is False  # never complete with nothing written
+    assert tstore.complete(1, 0) is False  # never complete with nothing scored
+
+
+def test_a_baseline_whose_rows_have_no_score_is_not_one(store):
+    from leeroy_mind.turing import store as tstore
+    controls(store, "2026-10-01")
+    baseline(store, "2026-10-01", [("invalid", "invalid")] * 4)  # rows, every one unscored
+    assert tstore.night_status(store.conn, "2026-10-01") == "ok"
+    assert tstore.baselines(store.conn) == [("2026-10-01", 4, 0)]
+    assert not tstore.has_baseline(store.conn)
+    put(store, "2026-10-01", "b1", "baseline", "his", "his")  # two of four scored: within the
+    put(store, "2026-10-01", "b2", "baseline", "his", "his")  # 2-pair slack, so it counts
+    assert tstore.has_baseline(store.conn) and tstore.baselines(store.conn)[0][2] == 2
 
 
 def test_a_drafts_partner_is_never_from_a_later_stretch():

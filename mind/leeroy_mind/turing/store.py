@@ -109,27 +109,29 @@ def judged_others(conn: sqlite3.Connection) -> set[str]:
     return {r for (r,) in conn.execute("SELECT other_ref FROM turing_pair WHERE kind != 'positive'")}
 
 
-# Each night that planned a baseline: (night, its planned pairs, the rows written for them).
-BASELINE_SLACK = 2  # planned pairs a baseline may lose (failed units) and still be complete
+# Each night that planned a baseline: (night, its planned pairs, those scored: a row with a
+# score; a row whose lines were gone, or with no usable answer, is not scored).
+BASELINE_SLACK = 2  # planned pairs a baseline may lose (failed, gone or unscored) and be complete
 BASELINES = (
     "SELECT substr(m.key, ?) AS night, json_array_length(m.value, '$.pairs') AS planned, "
-    "(SELECT count(*) FROM turing_pair p WHERE p.kind = 'baseline' "
-    "AND p.night = substr(m.key, ?)) AS written FROM meta m "
+    "(SELECT count(*) FROM turing_pair p WHERE p.kind = 'baseline' AND p.score IS NOT NULL "
+    "AND p.night = substr(m.key, ?)) AS scored FROM meta m "
     "WHERE m.key LIKE ? AND json_valid(m.value) AND json_array_length(m.value, '$.pairs') > 0 "
     "ORDER BY night")
 
 
 def baselines(conn: sqlite3.Connection) -> list[tuple[str, int, int]]:
-    """(night, planned, written) for every night that planned a baseline, oldest first."""
+    """(night, planned, scored) for every night that planned a baseline, oldest first."""
     if "turing_pair" not in tables(conn):
         return []
     at = len(BASELINE_KEY) + 1
     return [tuple(r) for r in conn.execute(BASELINES, (at, at, BASELINE_KEY + "%"))]
 
 
-def complete(planned: int, written: int) -> bool:
-    """A baseline's rows are all there but at most BASELINE_SLACK (failed units), and one at least."""
-    return written >= max(1, planned - BASELINE_SLACK)
+def complete(planned: int, scored: int) -> bool:
+    """A baseline's pairs are all scored but at most BASELINE_SLACK (a failed unit, lines gone
+    before the judge saw them, no usable answer), and one at least."""
+    return scored >= max(1, planned - BASELINE_SLACK)
 
 
 def night_status(conn: sqlite3.Connection, night: str) -> str:
@@ -141,7 +143,7 @@ def night_status(conn: sqlite3.Connection, night: str) -> str:
 
 def has_baseline(conn: sqlite3.Connection) -> bool:
     """A baseline that counts is stored: complete, and scored on a night whose controls held
-    (night_status ok). A partly written one, or one from a night that does not count, does not:
-    the next night plans a fresh one."""
-    return any(complete(planned, written) and night_status(conn, night) == "ok"
-               for night, planned, written in baselines(conn))
+    (night_status ok). A partly scored one (rows with no score count as missing), or one from a
+    night that does not count, does not: the next night plans a fresh one."""
+    return any(complete(planned, scored) and night_status(conn, night) == "ok"
+               for night, planned, scored in baselines(conn))
