@@ -1538,3 +1538,18 @@ log = "server"
 token = "owner_move_active "
 pattern = '^owner_move_active hz=\d+'
 example = "2026-12-06 20:00:01 owner_move_active hz=10"
+
+[[feature]]
+id = "sandbox_replay"
+name = "A recorded episode replays in the sandbox against new code, with a fake model"
+prs = [550]
+note = "An operator tool on a private copy: the sandbox logs to its own OUT/mind-data/logs/mind.log, which this ledger never reads, so the row stays unverified on the live install by design. Cases saved with `sandbox replay --save` live under mind-data/turing/cases/."
+
+[[feature.evidence]]
+id = "events"
+kind = "working"
+what = "a sandbox mind took recorded bridge events through POST /event and stored them (sandbox_events)"
+log = "mind"
+token = "sandbox_events"
+pattern = '^sandbox_events pushed=\d+ stored=\d+'
+example = '{"ts": "2026-12-06T10:01:02.123-05:00", "level": "INFO", "event": "sandbox_events", "pushed": 200, "stored": 200}'
