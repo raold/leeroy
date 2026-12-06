@@ -1,7 +1,12 @@
 """Foreign GPU workload detector: Windows PDH counters, read only. Loads nothing on the GPU.
 
 `python -m leeroy_mind.gputrain.foreign --seconds N [--names]` prints one counts-only line per sample;
-`--names` adds image names to the terminal only. Logs carry pids, counts and codes, never image names."""
+`--names` adds image names to the terminal only. Logs carry pids, counts and codes, never image names.
+
+Never foreign: the run's own pids, Ollama (its image names and every process whose parent chain reaches one,
+so its llama-server.exe runners count while a llama-server of his own does not), dwm.exe, and the kernel
+pseudo-processes KERNEL_PIDS (pid 8 "System" reports every shared allocation as its own dedicated usage, 34 GB
+on a 24 GB card, and has no image name)."""
 from __future__ import annotations
 
 import argparse
@@ -17,13 +22,15 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
 FOREIGN_MB = 1024
-FOREIGN_UTIL = 15.0
+FOREIGN_UTIL = 40.0  # PROPOSED (was 15.0): his idle browser sits at 15-24% for minutes
+ACTIVE_UTIL = 5.0  # PROPOSED: a process holding FOREIGN_MB must also be doing this much work
 SUSTAIN = 2
 CROSS_MB = 1536
 SAMPLE_S = 5.0
 PREFLIGHT_S = 30.0
 CLEAR_S = 300.0
 PREFLIGHT_SAMPLES = 6
+OLLAMA_DEPTH = 4  # parent levels walked to find an Ollama process above a pid
 
 ALWAYS_FOREIGN = frozenset({"wow.exe"})
 DESKTOP = frozenset({"dwm.exe"})
@@ -38,6 +45,12 @@ _INSTANCE = re.compile(r"^pid_(\d+)_luid_0x[0-9a-fA-F]+_0x[0-9a-fA-F]+_phys_\d+(
 def parse_instance(name: str) -> tuple[int, str | None] | None:
     m = _INSTANCE.match(name)
     return (int(m.group(1)), m.group(2)) if m else None
+
+
+def _over(u: ProcUse) -> bool:
+    """PROPOSED rule: heavy work, or a big allocation that is also active. A big allocation sitting idle (0% util)
+    is baseline, and anything it grows by is caught by the unattributed-VRAM cross-check."""
+    return u.util >= FOREIGN_UTIL or (u.dedicated_mb >= FOREIGN_MB and u.util >= ACTIVE_UTIL)
 
 
 def _counted(engtype: str) -> bool:
@@ -143,6 +156,39 @@ class PdhSource:
                 for pid in set(mem) | set(eng)}
 
 
+def parent_map() -> dict[int, int]:
+    """pid -> parent pid from a Toolhelp snapshot. Empty off Windows or on failure."""
+    if sys.platform != "win32":
+        return {}
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", ctypes.c_uint32), ("cntUsage", ctypes.c_uint32), ("th32ProcessID", ctypes.c_uint32),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", ctypes.c_uint32),
+                    ("cntThreads", ctypes.c_uint32), ("th32ParentProcessID", ctypes.c_uint32),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", ctypes.c_uint32),
+                    ("szExeFile", ctypes.c_wchar * 260)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(Entry)]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+    if not snap or snap == ctypes.c_void_p(-1).value:
+        return {}
+    out: dict[int, int] = {}
+    try:
+        e = Entry()
+        e.dwSize = ctypes.sizeof(Entry)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            out[e.th32ProcessID] = e.th32ParentProcessID
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    return out
+
+
 def used_mb() -> int | None:
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
@@ -177,23 +223,45 @@ def image_names(pids: Iterable[int]) -> dict[int, str]:
 
 
 class Detector:
-    def __init__(self, source, *, own: Callable[[], frozenset[int]], names=image_names, used=used_mb) -> None:
+    def __init__(self, source, *, own: Callable[[], frozenset[int]], names=image_names, used=used_mb,
+                 parents: Callable[[], dict[int, int]] = parent_map) -> None:
         self.source = source
         self._own = own
         self._names = names
         self._used = used
+        self._parents = parents
         self.baseline_mb = 0
         self._streak: dict[int, int] = {}
         self._cross_streak = 0
         self.last_foreign = 0
         self.last_own = 0
 
+    @staticmethod
+    def _chain(pid: int, ppid: dict[int, int]) -> list[int]:
+        out: list[int] = []
+        for _ in range(OLLAMA_DEPTH):
+            pid = ppid.get(pid, 0)
+            if not pid or pid in out:
+                break
+            out.append(pid)
+        return out
+
     def _split(self, procs: dict[int, ProcUse]):
         images = self._names(list(procs))
         own = set(self._own())
         ollama = {p for p, n in images.items() if n in OLLAMA}
+        ppid = self._parents()
+        ancestors = {a for p in procs for a in self._chain(p, ppid)}
+        roots = {p for p, n in self._names(sorted(ancestors - set(images))).items() if n in OLLAMA} | ollama
+        ollama |= {p for p in procs if roots & set(self._chain(p, ppid))}
         desktop = {p for p, n in images.items() if n in DESKTOP}
         return images, own | ollama, own | ollama | desktop | KERNEL_PIDS
+
+    def baseline_of(self, procs: dict[int, ProcUse], used: int | None) -> int | None:
+        if used is None:
+            return None
+        _, attributed, _ = self._split(procs)
+        return used - sum(u.dedicated_mb for p, u in procs.items() if p in attributed)
 
     async def preflight(self, sleep: Callable[[float], Awaitable[None]]) -> Finding | None:
         found: Finding | None = None
@@ -204,9 +272,9 @@ class Detector:
             procs = self.source.sample()
             used = self._used()
             found = self._classify(procs, None) or found  # no cross-check while the baseline is measured
-            if used is not None:
-                _, attributed, _ = self._split(procs)
-                bases.append(used - sum(u.dedicated_mb for p, u in procs.items() if p in attributed))
+            b = self.baseline_of(procs, used)
+            if b is not None:
+                bases.append(b)
         if bases:
             self.baseline_mb = int(statistics.median(bases))
         return found
@@ -225,7 +293,7 @@ class Detector:
             if images.get(pid) in ALWAYS_FOREIGN:
                 hot.append(u)
                 continue
-            if u.dedicated_mb >= FOREIGN_MB or u.util >= FOREIGN_UTIL:
+            if _over(u):
                 streak[pid] = self._streak.get(pid, 0) + 1
                 if streak[pid] >= SUSTAIN:
                     hot.append(u)
@@ -258,11 +326,15 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     det = Detector(PdhSource(), own=lambda: frozenset({os.getpid()}))
     end = time.monotonic() + a.seconds
+    first = True  # the first sample sets the baseline, as preflight does
     while True:
         procs = det.source.sample()
         used = det._used()
+        if first:
+            det.baseline_mb = det.baseline_of(procs, used) or 0
+            first = False
         f = det._classify(procs, used)
-        over = [u for u in procs.values() if u.dedicated_mb >= FOREIGN_MB or u.util >= FOREIGN_UTIL]
+        over = [u for u in procs.values() if _over(u)]
         line = (f"pids_over={len(over)} max_mb={max((u.dedicated_mb for u in procs.values()), default=0)} "
                 f"max_util={max((u.util for u in procs.values()), default=0.0):.1f} used_mb={used} "
                 f"foreign={det.last_foreign} own={det.last_own} cross={bool(f and f.cross)}")

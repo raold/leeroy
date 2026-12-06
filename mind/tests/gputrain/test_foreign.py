@@ -13,11 +13,12 @@ class FakeSource:
         return {pid: ProcUse(pid, mb, util) for pid, (mb, util) in s.items()}
 
 
-def detector(samples, own=(), images=None, used=None, baseline_mb=0):
+def detector(samples, own=(), images=None, used=None, baseline_mb=0, parents=None):
     images = images or {}
     usedq = list(used) if used else None
     d = Detector(FakeSource(samples), own=lambda: frozenset(own),
                  names=lambda pids: {p: images[p] for p in pids if p in images},
+                 parents=lambda: dict(parents or {}),
                  used=(lambda: usedq.pop(0) if len(usedq) > 1 else usedq[0]) if usedq else (lambda: None))
     d.baseline_mb = baseline_mb
     return d
@@ -35,12 +36,12 @@ def test_compute_and_cuda_count_copy_does_not():
 
 
 def test_a_big_foreign_process_needs_two_samples():
-    d = detector(samples=[{77: (6000, 0.0)}, {77: (6000, 0.0)}])
+    d = detector(samples=[{77: (6000, 9.0)}, {77: (6000, 9.0)}])
     assert d.observe() is None and d.observe().pids == (77,)
 
 
 def test_a_blip_resets_the_streak():
-    d = detector(samples=[{77: (6000, 0.0)}, {}, {77: (6000, 0.0)}])
+    d = detector(samples=[{77: (6000, 9.0)}, {}, {77: (6000, 9.0)}])
     assert d.observe() is None and d.observe() is None and d.observe() is None
 
 
@@ -55,7 +56,7 @@ def test_wow_is_foreign_at_once_even_at_the_login_screen():
 
 
 def test_utilization_alone_counts_when_sustained():
-    d = detector(samples=[{66: (0, 20.0)}, {66: (0, 20.0)}])
+    d = detector(samples=[{66: (0, 45.0)}, {66: (0, 45.0)}])
     d.observe()
     assert d.observe().pids == (66,)
 
@@ -96,3 +97,41 @@ def test_preflight_takes_six_samples_and_a_median_baseline():
 def test_the_system_pseudo_process_is_never_foreign():
     d = detector(samples=[{8: (34000, 0.3)}] * 2)
     assert d.observe() is None and d.observe() is None
+
+
+def test_ollama_runner_tree_is_own_but_a_llama_server_of_his_is_not():
+    images = {1: "ollama.exe", 2: "llama-server.exe", 3: "llama-server.exe"}
+    samples = [{2: (18000, 9.0), 3: (9000, 9.0)}] * 2
+    d = detector(samples=samples, images=images, parents={2: 1, 3: 999})
+    assert d.observe() is None
+    f = d.observe()
+    assert f.pids == (3,)
+
+
+def test_ollama_ancestry_is_bounded_and_survives_cycles():
+    images = {1: "ollama.exe"}
+    deep = {2: 3, 3: 4, 4: 5, 5: 6, 6: 1}
+    d = detector(samples=[{2: (9000, 9.0)}] * 2, images=images, parents=deep)
+    d.observe()
+    assert d.observe().pids == (2,)
+    d = detector(samples=[{2: (9000, 9.0)}] * 2, images=images, parents={2: 3, 3: 2})
+    d.observe()
+    assert d.observe().pids == (2,)
+
+
+def test_proposed_idle_desktop_apps_are_not_foreign():
+    idle = {1: (7000, 0.0), 2: (1200, 0.0), 3: (166, 24.0), 4: (64, 7.0)}
+    d = detector(samples=[idle] * 3)
+    assert [d.observe() for _ in range(3)] == [None] * 3
+
+
+def test_proposed_active_game_or_render_is_foreign():
+    d = detector(samples=[{9: (3000, 6.0)}] * 2)
+    d.observe()
+    assert d.observe().pids == (9,)
+
+
+def test_proposed_idle_load_growth_is_caught_by_the_cross_check():
+    d = detector(samples=[{9: (5000, 0.0)}] * 2, used=[2500 + 5000 + 100 + 1600] * 2, baseline_mb=2600)
+    d.observe()
+    assert d.observe().cross is True
