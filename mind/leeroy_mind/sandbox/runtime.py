@@ -19,6 +19,7 @@ import threading
 from collections import Counter, deque
 from pathlib import Path
 
+from leeroy_mind import protocol
 from leeroy_mind.llm.client import LLMError
 from leeroy_mind.logs import parse_message
 from leeroy_mind.testing.fake_bridge import FakeBridge
@@ -28,7 +29,10 @@ from . import prepare
 log = logging.getLogger("leeroy_mind")
 
 SPEECH = frozenset({"ping", "get_cast", "say", "emote", "afk"})
-CHANNELS = ("dm", "whisper", "guild", "officer", "party")
+CHANNELS = ("dm", "whisper", "guild", "officer", "party", "raid")
+SANDBOX_OWNED = frozenset({"hello", "cast", "ack", "pong", "error"})  # /event refuses these
+MAX_EVENTS = 200  # bridge events per POST /event
+EVENTS_WAIT_S = 15.0
 SETTLE_S = 4.0  # an answered line is done once nothing is planned or typed for this long
 SETTLE_FAST_S = 1.0  # the same with --fast, where a follow-up line comes at once
 MAX_WAIT_S = 600.0
@@ -273,6 +277,10 @@ class Sandbox:
         if self.fast:  # no reading delay or typing time is waited out: answers in model time
             app.engine.wait_scale = 0.0
         self.dropped_tasks = quiet(app)
+        # The sandbox's bridge buffers nothing while no mind is connected, so no event is a
+        # backlog replayed after a hello: an event POST /event replays keeps its server ts in its
+        # payload, and the mind takes it as it comes (stored at its own now, answered as live).
+        app.is_backlog = lambda ev: False
         armory = getattr(getattr(app, "guild", None), "armory", None)
         if armory is not None and getattr(armory, "available", False):
             raise RuntimeError("sandbox: guild life could reach the game database")
@@ -458,13 +466,40 @@ class Sandbox:
                              == ids, "the group")
             return {"ok": True, "group": ids, "raid": len(ids) > 5}
 
-    async def say(self, channel: str, to, text: str, *, wait: float = 120.0) -> dict:
+    async def events(self, events) -> dict:
+        """Recorded bridge events (objects without "v"), pushed in order as mod-leeroy sends
+        them, each with its own server ts; done once game_event has grown by those the mind
+        stores. All are checked before any is pushed: the sandbox's own types (hello, cast, ack,
+        pong, error), chat (his line is POST /say's; a chat lands in chat_line, never game_event)
+        and an unknown type are refused."""
+        if not isinstance(events, list) or not 1 <= len(events) <= MAX_EVENTS:
+            raise SandboxError(f"events: a list of 1 to {MAX_EVENTS} bridge events")
+        parsed = [_bridge_event(i, e) for i, e in enumerate(events)]
+        async with self._lock:
+            app = self._need_app()
+            stored = sum(_stored(app, ev) for ev in parsed)
+            top = self._ro.execute("SELECT coalesce(max(id), 0) FROM game_event").fetchone()[0]
+            for e in events:
+                await self.bridge.push(e)
+            await self._wait(lambda: self._ro.execute(
+                "SELECT count(*) FROM game_event WHERE id > ?", (top,)).fetchone()[0] >= stored,
+                "the events", EVENTS_WAIT_S)
+            log.info("sandbox_events: pushed=%d stored=%d", len(parsed), stored)
+            return {"ok": True, "pushed": len(parsed)}
+
+    async def say(self, channel: str, to, text: str, *, wait: float = 120.0,
+                  where: tuple | None = None) -> dict:
+        """His line on `channel`; `where` (map, zone) is where he stands as he says a game line
+        (by default where the copy has him)."""
         if channel not in CHANNELS:
             raise SandboxError("channel: one of " + ", ".join(CHANNELS))
         if not isinstance(text, str) or not text.strip():
             raise SandboxError("text: his line")
         if type(wait) not in (int, float) or not 1 <= wait <= MAX_WAIT_S:
             raise SandboxError(f"wait: 1 to {int(MAX_WAIT_S)} seconds")
+        if where is not None and not (len(where) == 2 and all(type(x) is int and x >= 0
+                                                              for x in where)):
+            raise SandboxError("map and zone: whole numbers, both or neither")
         async with self._lock:
             app = self._need_app()
             target = 0
@@ -474,8 +509,11 @@ class Sandbox:
                 target = to
             if channel != "dm" and not app.world.human_online:
                 raise SandboxError("he is not in game: POST /login first", 409)
-            if channel == "party" and not app.world.in_group(self.human):
+            if channel in ("party", "raid") and not app.world.in_group(self.human):
                 raise SandboxError("he has no group: POST /group first", 409)
+            if channel == "raid" and not app.world.group.raid:
+                raise SandboxError("his group is no raid: POST /group with more than four members",
+                                   409)
             marks = self._marks()
             t0 = self._now()
             message = None
@@ -483,10 +521,11 @@ class Sandbox:
                 message = await self._post_dm(target, text)
             else:
                 game = "whisper" if channel == "whisper" else channel
+                map_, zone = where if where is not None else self._where
                 await self.bridge.push({"type": "chat", "channel": game,
                                         "from_guid": self.human, "from_name": self.human_name,
                                         "to_guid": target, "text": text,
-                                        "map": self._where[0], "zone": self._where[1]})
+                                        "map": map_, "zone": zone})
             his = await self._his_line(marks)
             result = await self._settle(channel, target, marks, his, t0, t0 + wait, message)
             log.info("sandbox_say: channel=%s to=%d answers=%d dropped=%d settled=%d",
@@ -679,6 +718,32 @@ class Sandbox:
                 "reactions": reactions, "settled": settled, "waited_s": waited,
                 "events": [e for e in events if str(e.get("event", "")).startswith(EVENT_PREFIXES)
                            ][:300]}
+
+
+def _bridge_event(i: int, e) -> protocol.Event:
+    """One of POST /event's events, parsed as the mind's bridge parses a line."""
+    if not isinstance(e, dict):
+        raise SandboxError(f"events[{i}]: a bridge event object")
+    kind = e.get("type") if isinstance(e.get("type"), str) else None
+    if kind in SANDBOX_OWNED:
+        raise SandboxError(f"events[{i}]: {kind} is sandbox-owned")
+    if kind == "chat":
+        raise SandboxError(f"events[{i}]: a chat line goes through POST /say")
+    try:
+        return protocol.parse_event(json.dumps({"v": protocol.PROTOCOL_VERSION, **e}))
+    except protocol.UnknownType:
+        raise SandboxError(f"events[{i}]: unknown type") from None
+    except protocol.ProtocolError as err:
+        raise SandboxError(f"events[{i}]: {err}") from None
+
+
+def _stored(app, ev) -> bool:
+    """Whether the mind keeps the event as a game_event row (MindApp._row): every core event but
+    a text emote echoing the mind's own, an extension's unless its rows are skipped."""
+    if isinstance(ev, protocol.TextEmote) and ev.via_bridge:
+        return False
+    name = protocol.event_type(ev)
+    return name in protocol.CORE_EVENT_TYPES or name not in app.skip_event_rows
 
 
 def _codes(raw) -> list[str]:

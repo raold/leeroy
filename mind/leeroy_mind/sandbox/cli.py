@@ -1,21 +1,31 @@
-"""`python -m leeroy_mind sandbox` (start a sandbox mind) and `python -m leeroy_mind sandbox-talk`
-(a scripted conversation against one). README.md says how to use them."""
+"""`python -m leeroy_mind sandbox` (start a sandbox mind), `python -m leeroy_mind sandbox replay`
+(a recorded episode replayed in one) and `python -m leeroy_mind sandbox-talk` (a scripted
+conversation against one). README.md says how to use them."""
 import argparse
 import asyncio
 import json
 import logging
 import logging.handlers
 import os
+import sqlite3
 import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 
 from . import prepare
-from .runtime import CHANNELS
+from .runtime import CHANNELS, MAX_EVENTS
 
 log = logging.getLogger("leeroy_mind")
+
+
+def fake_llm(cfg):
+    """--fake-llm: the test suite's FakeLLM as the model: every chat answers "ok", embeddings are
+    its own fake; nothing reaches Ollama or the GPU."""
+    from leeroy_mind.testing.fake_llm import FakeLLM
+    return FakeLLM(lambda model, messages: "ok", models={cfg.models.live, cfg.models.embedding})
 
 
 # -- sandbox ---------------------------------------------------------------------------------------
@@ -97,6 +107,8 @@ def _sandbox_parser():
                    help="run on DIR's existing snapshot instead of copying the live data again")
     p.add_argument("--fresh-library", action="store_true",
                    help="copy library.db again (it is otherwise copied once)")
+    p.add_argument("--fake-llm", action="store_true",
+                   help='a fake model in place of Ollama: every answer is "ok" (no GPU)')
     p.add_argument("--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR"))
     return p
 
@@ -104,7 +116,11 @@ def _sandbox_parser():
 def sandbox_main(argv=None, *, make_llm=None) -> int:
     from leeroy_mind.app import AlreadyRunning, acquire_instance_lock
     from leeroy_mind.config import default_data_dir
+    if argv and argv[0] == "replay":
+        return replay_main(argv[1:])
     args = _sandbox_parser().parse_args(argv)
+    if args.fake_llm:
+        make_llm = fake_llm
     if (args.out is None) != args.lab:
         print("sandbox: --out DIR, or --lab", file=sys.stderr)
         return 1
@@ -275,4 +291,147 @@ def sandbox_talk_main(argv=None, *, out=None) -> int:
             args.json.write_bytes(json.dumps(
                 {"url": args.url, "channel": args.channel, "guid": args.guid, "turns": turns},
                 ensure_ascii=False, indent=1).encode("utf-8"))
+    return 0
+
+
+# -- sandbox replay --------------------------------------------------------------------------------
+
+def _replay_parser():
+    from leeroy_mind.config import default_data_dir
+    p = argparse.ArgumentParser(
+        prog="leeroy_mind sandbox replay",
+        description="Replay a recorded episode in a running sandbox, reset first: his group, the "
+                    "game events in the 5 minutes before a captured reply prompt, then his line. "
+                    "Prints, per category of what he saw that the speaker saw too, whether the "
+                    "recorded prompt and the sandbox's carried it: (before, after).")
+    p.add_argument("--url", required=True, help="the sandbox's URL, as `sandbox` printed it")
+    p.add_argument("--data-dir", type=Path, default=None,
+                   help="the data dir whose mind.db (read only) holds the turn "
+                        f"(default {default_data_dir()})")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--turn", type=int, help="a captured turn (bakeoff_turn id)")
+    which.add_argument("--line", type=int,
+                       help="a member's line (chat_line id): the captured turn that holds it")
+    which.add_argument("--from", dest="case", type=Path, help="a case saved with --save")
+    p.add_argument("--save", type=Path, default=None,
+                   help="save the case (the episode and the recorded prompt) to this private file, "
+                        "under <data dir>/turing/cases/; never commit it")
+    p.add_argument("--json", action="store_true", help="print the result as JSON")
+    return p
+
+
+def _recorded(args):
+    """(turn id or None, the episode, its recorded prompt), from the live mind.db or a case."""
+    from leeroy_mind.config import default_data_dir
+    from . import replay
+    if args.case is not None:
+        return (None, *replay.load(args.case))
+    db = (args.data_dir or default_data_dir()) / "mind.db"
+    if not db.is_file():
+        raise LookupError(f"no mind.db in {db.parent}")
+    with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        row = conn.execute("SELECT value FROM meta WHERE key='human_guid'").fetchone()
+        if not (row and str(row[0]).isdecimal() and int(row[0]) > 0):
+            raise LookupError("the data dir names no owner (meta human_guid)")
+        turn = args.turn if args.turn is not None else replay.turn_of_line(conn, args.line)
+        return (turn, replay.episode(conn, turn, human=int(row[0])),
+                replay.prompt_of(conn, turn))
+
+
+def _batches(events: list[dict]):
+    """POST /event bodies: at most MAX_EVENTS events, well under the API's body limit."""
+    from .api import MAX_BODY
+    batch, used = [], 0
+    for e in events:
+        n = len(json.dumps(e)) + 2
+        if batch and (len(batch) == MAX_EVENTS or used + n > MAX_BODY - 4096):
+            yield batch
+            batch, used = [], 0
+        batch.append(e)
+        used += n
+    if batch:
+        yield batch
+
+
+def _replay(client: Client, ep, before: str) -> dict:
+    """Reset the sandbox, then his presence, his group (the cast's members of it), the events in
+    order and his line; the speaker's answer's prompt against the recorded one, on what the
+    speaker could see in the sandbox once the episode was in it. When she does not answer (in a
+    raid the mind draws who does), the first member who did stands in, and only what both saw
+    alike (the same category with the same values) is compared."""
+    from leeroy_mind.perception.observed import PromptTurn, observed
+    from . import replay
+    his = ep.his_line
+    channel, to = his["channel"], None
+    if channel.startswith("dm:"):
+        channel, to = "dm", int(channel[3:])
+    elif channel == "whisper":
+        to = his["to_guid"]
+    if channel not in CHANNELS:
+        raise LookupError(f"the sandbox cannot say his line on {channel}")
+    client.call("POST", "/reset", {}, timeout=900)
+    status = client.call("GET", "/status")
+    if channel != "dm":
+        client.call("POST", "/login", {})
+    cast = {m["guid"] for m in client.call("GET", "/members")["members"]}
+    group = [g for g in ep.group if g in cast]
+    if group and channel != "dm":
+        client.call("POST", "/group", {"members": group})
+    for batch in _batches(ep.events):
+        client.call("POST", "/event", {"events": batch})
+    say = {"channel": channel, "text": his["text"], "wait": 120}
+    if to:
+        say["to"] = to
+    if channel != "dm":
+        say.update(map=his["map"], zone=his["zone"])
+    res = client.call("POST", "/say", say, timeout=300)
+    answers = [a for a in res["answers"] if "messages" in (a.get("prompt") or {})]
+    answer = next((a for a in answers if a["guid"] == ep.speaker), answers[0] if answers else None)
+    if answer is None:
+        raise LookupError("nobody answered his line in the sandbox")
+    after = next(m["content"] for m in answer["prompt"]["messages"] if m.get("role") == "user")
+    db = Path(status["data_dir"]) / "mind.db"
+    with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        ts = conn.execute("SELECT ts FROM chat_line WHERE id=?", (answer["line"],)).fetchone()[0]
+
+        def seen(guid: int):
+            turn = PromptTurn(0, ts, guid, answer["channel"], "reply_human", after)
+            return observed(conn, turn, human=status["human"]["guid"])
+        obs = seen(ep.speaker)
+        if answer["guid"] != ep.speaker:
+            alike = {(o.category, o.values) for o in seen(answer["guid"])}
+            obs = [o for o in obs if (o.category, o.values) in alike]
+    return {"speaker": ep.speaker, "answered_by": answer["guid"], "channel": his["channel"],
+            "events": len(ep.events), "group": group, "left_out": len(ep.group) - len(group),
+            "categories": replay.compare(before, after, obs)}
+
+
+def replay_main(argv=None, *, out=None) -> int:
+    args = _replay_parser().parse_args(argv)
+    write = out or (lambda s: print(s, flush=True))
+    try:
+        turn, ep, before = _recorded(args)
+        if args.save is not None:
+            from .replay import save
+            save(ep, before, args.save)
+    except (OSError, LookupError, KeyError, TypeError, ValueError, sqlite3.Error) as e:
+        print(f"sandbox replay: {e}", file=sys.stderr)
+        return 2
+    try:
+        result = {"turn": turn, **_replay(Client(args.url), ep, before)}
+    except (RuntimeError, OSError, LookupError, sqlite3.Error) as e:
+        print(f"sandbox replay: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        write(json.dumps(result, indent=1))
+        return 0
+    write(f"replay: turn {turn or '-'}, speaker {result['speaker']} on {result['channel']}: "
+          f"{result['events']} events, a group of {len(result['group'])}"
+          + (f" ({result['left_out']} not in the cast)" if result["left_out"] else ""))
+    if result["answered_by"] != result["speaker"]:
+        write(f"(the speaker did not answer: {result['answered_by']} stands in, on what both saw)")
+    for category, (b, a) in result["categories"].items():
+        write(f"{category} ({b}, {a})")
+    if not result["categories"]:
+        write("(nothing he saw was seen by the speaker)")
     return 0

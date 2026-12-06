@@ -15,9 +15,9 @@ From `mind/`, with the live mind running or not:
 
 ```bash
 D=F:/azerothcore/mind-data
-OUT=C:/Users/<you>/leeroy-sandbox      # outside the data dir and outside any git checkout
+OUT=F:/<somewhere>/leeroy-sandbox      # outside the data dir and outside any git checkout
 .venv/Scripts/python -m leeroy_mind sandbox --data-dir "$D" --out "$OUT" [--port N] [--online]
-    [--fast] [--seed S] [--reuse] [--fresh-library]
+    [--fast] [--seed S] [--reuse] [--fresh-library] [--fake-llm]
 ```
 
 It prints `sandbox: http://127.0.0.1:N` once the mind is up and has been greeted by its bridge.
@@ -33,6 +33,12 @@ scripted turn takes model time (a few seconds) instead of her typing time (half 
 long DM), and `/say` settles 1 second after the last line instead of 4. Everything else is as
 without it: the same prompts, beat, guards and lines. Leave it off to see the timing itself
 (`latency_s`), or how realism's bursts and corrections behave over time.
+
+`--fake-llm` puts the test suite's `FakeLLM` in place of Ollama: every chat answers "ok" and
+embeddings come from its own fake, so nothing is loaded on the GPU and the live Ollama is never
+asked. The prompts are built exactly as with the real model; only the answers (and the beat,
+the guards' model reviews and memory recall by vector) are not real. It is the way to replay an
+episode against new code and read what the prompt carried (below).
 
 A scripted conversation, one of his lines per line of the script (blank lines and lines
 starting with `#` are skipped):
@@ -55,9 +61,10 @@ prompt, `--json` saves every result whole, `--reset` resets the sandbox first. F
 | `GET /status` | him (guid, name, in game), the live model and whether it answers, the background tasks switched off, bridge commands refused, models refused, Free GPU state |
 | `GET /members[?online=1]` | the cast: guid, name, online, stance, a summary (age, gender, region, stance, job) |
 | `GET /log[?since=N&limit=M]` | the sandbox's `mind.log` lines as JSON; `next` is the cursor for the next read |
-| `POST /say {"channel", "to", "text"[, "wait"]}` | his line; `channel` is `dm`, `whisper`, `guild`, `officer` or `party`; `to` the member for `dm` and `whisper`; waits up to `wait` (default 120, at most 600) seconds |
+| `POST /say {"channel", "to", "text"[, "wait", "map", "zone"]}` | his line; `channel` is `dm`, `whisper`, `guild`, `officer`, `party` or `raid` (a raid needs a group of more than four); `to` the member for `dm` and `whisper`; `map` and `zone`, where he stands as he says a game line (by default where the copy has him); waits up to `wait` (default 120, at most 600) seconds |
 | `POST /login {["wait"]}` / `POST /logout` | his presence in game, as the bridge's login and logout; `wait` collects the greetings |
 | `POST /group {"members": [...]}` | his group with those members (empty: no group; more than four: a raid) |
+| `POST /event {"events": [...]}` | recorded bridge events, at most 200: each an event object as mod-leeroy sends it, without `"v"`, parsed as the bridge parses a line; pushed in order, and answered `{"ok": true, "pushed": n}` once the mind has stored those it keeps (15 s at most). Refused (400), all before any is pushed: the sandbox's own types (`hello`, `cast`, `ack`, `pong`, `error`), `chat` (his line is `/say`'s; a chat lands in `chat_line`, never `game_event`) and an unknown type |
 | `POST /reset {["overlays"]}` | stop the mind, restore the copy from the snapshot taken at the start, start a new mind on it, him as at the start; `overlays` (piece name to text, `talk/pieces.py`) are written into the copy's `prompts/` as `lab_<piece>.txt` (the conversation lab's variants, refused unless each keeps its piece's placeholders and kept phrases) |
 | `POST /stop` | stop the sandbox |
 
@@ -176,11 +183,48 @@ Check which code runs: the sandbox's `mind.log` has `mind_started` with `code=` 
 migrates the restored copy at each start; the snapshot itself stays as taken. The model's
 sampling is not seeded, so compare several runs rather than one.
 
+## Replaying a recorded episode
+
+Every reply prompt the live mind sends is kept in `bakeoff_turn` for 14 days. `sandbox replay`
+takes one (`--turn`, its id; or `--line`, a member's chat line: the captured turn whose lines
+hold it), rebuilds the episode around it from the live mind.db (read only) and plays it into a
+running sandbox, normally one started with `--fake-llm --online --fast`:
+
+```bash
+.venv/Scripts/python -m leeroy_mind sandbox replay --url http://127.0.0.1:N --data-dir "$D" \
+    (--turn ID | --line ID | --from CASE.json) [--save CASE.json] [--json]
+```
+
+The episode (`sandbox/replay.py`): his group at the turn (the last group event; members outside
+the copy's cast are left out), the game events stored in the 5 minutes before it whose server
+time is not after it (not his own login or logout, which the replay sets, and not the mind's own
+rows), the line of his it answered (the trigger of the speaker's utterance) and the speaker. The
+replay resets the sandbox, logs him in, posts `/group`, the events in order through `/event` and
+his line through `/say` (on its channel, where he stood), then compares the speaker's answer's
+prompt with the recorded one: per category of what he saw that the speaker saw too
+(`perception/`), read in the sandbox once the episode is in it, it prints `category (before,
+after)`, whether each prompt carried it. If the speaker does not answer in the sandbox (in a raid
+the mind draws who answers), the first member who did stands in and the output says so: only
+what both of them saw alike (the same category with the same values, as a boss, a kill time or
+his death in a fight they shared) is compared, never a fact of hers alone such as her meter rank.
+Nobody answering exits 1.
+
+Replayed events keep their server `ts` in their payloads, so a fight's length survives; the
+sandbox's mind stores them at its own now (its bridge buffers nothing, so nothing is a backlog),
+which keeps them inside the window around the new answer. What reads an event's own time as a
+time of day (the raid's kill phase, the fight clocks) sees it as long past.
+
+`--save CASE.json` writes the case (the episode and the recorded prompt) before the replay, and
+`--from CASE.json` replays it after its `bakeoff_turn` row is gone. A case holds his line, the
+speaker's whole prompt and the events around it: keep cases under `<data dir>/turing/cases/`,
+private and local, and never commit one.
+
 ## Not covered
 
 - Voice rooms: with voice off, game lines are always typed, as when he is in no voice room.
-- His raid: the bridge sends no boss, death or loot events, guild life does not run, and raid
-  orders are refused at the bridge.
+- His raid: the bridge sends no boss, death or loot events of its own (`POST /event` replays
+  recorded ones), guild life does not run, and raid orders are refused at the bridge.
+- A paste of his: a replay says only the one row the reply answered, not the rest of its burst.
 - Members' photos, voice notes, group DMs started by the night and anything else the night
   makes: the night never runs in the sandbox, so what it would have written is not there.
 - Photo files are not copied: each start logs `selfie_sync_failed` once for every member with a

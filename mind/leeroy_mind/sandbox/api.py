@@ -3,10 +3,13 @@
 GET  /status                      the sandbox: him, the model, what is switched off
 GET  /members[?online=1]          the cast: guid, name, online, stance, a summary line
 GET  /log[?since=N&limit=M]       the sandbox's mind.log (since: the `next` of an earlier read)
-POST /say    {"channel", "to", "text"[, "wait"]}   his line, and what came back (runtime.say)
+POST /say    {"channel", "to", "text"[, "wait", "map", "zone"]}   his line, and what came back
+                                  (runtime.say)
 POST /login  {["wait"]}           he enters the game (members may greet him; wait collects them)
 POST /logout {}                   he leaves the game
 POST /group  {"members": [...]}   his group (empty: none)
+POST /event  {"events": [...]}    recorded bridge events (no "v"), at most 200, pushed in order
+                                  (runtime.events)
 POST /reset  {["overlays"]}      the copy as it was at the start, a new mind on it (with the
                                   conversation lab's piece overlays in its prompts/)
 POST /stop   {}                   the sandbox stops
@@ -134,12 +137,13 @@ class Api:
                 except ValueError:
                     raise SandboxError("since and limit are numbers") from None
                 return 200, {"ok": True, **sb.read_log(since, limit)}
-            if path in ("/say", "/login", "/logout", "/group", "/reset", "/stop"):
+            if path in ("/say", "/login", "/logout", "/group", "/event", "/reset", "/stop"):
                 raise SandboxError("POST", 405)
             raise SandboxError("not found", 404)
         if path == "/say":
+            where = (body.get("map"), body.get("zone")) if "map" in body or "zone" in body else None
             return 200, await sb.say(body.get("channel"), body.get("to"), body.get("text"),
-                                     wait=body.get("wait", 120))
+                                     wait=body.get("wait", 120), where=where)
         if path == "/login":
             wait = body.get("wait", 0)
             if type(wait) not in (int, float) or not 0 <= wait <= 600:
@@ -149,6 +153,8 @@ class Api:
             return 200, await sb.logout()
         if path == "/group":
             return 200, await sb.group(body.get("members"))
+        if path == "/event":
+            return 200, await sb.events(body.get("events"))
         if path == "/reset":
             overlays = body.get("overlays", {})
             if (not isinstance(overlays, dict)
