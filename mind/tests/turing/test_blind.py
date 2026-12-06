@@ -93,13 +93,16 @@ def test_exclusion_rules_apply_to_both_sides(db, tmp_path):
 def test_each_rule_and_their_order():
     assert blind.RULES == ("admin", "owner_life", "meetup", "explicit", "gendered", "photo",
                            "one_word")
-    cases = {"the bot said so": "admin", ".gm tele": "admin", "at quillonfarm today": "owner_life",
+    cases = {"the bot said so": "admin", ".gm tele": "admin", "!roll 20": "admin",
+             "the mind is busy": "admin", "ask ollama": "admin", "... ok sure thing": None,
+             "my mind is made up": None, "ai is cool and gm is fine": None,
+             "prompt me when ready": None, "i miss you": None, "at quillonfarm today": "owner_life",
              "lets meet up friday": "meetup", "a zorbwort ok": "explicit",
              "i'm a woman in tech": "gendered", "send a selfie": "photo", "ok": "one_word",
              "ok sure thing": None, "the zorbwortish ok": None}
     for text, rule in cases.items():
         assert excluded(text, CFG) == rule, text
-    assert excluded("bot zorbwort", CFG) == "admin"
+    assert excluded("the bot zorbwort", CFG) == "admin"
 
 
 def test_masking_is_symmetric():
@@ -131,12 +134,12 @@ def test_cli_builds_under_the_data_dir_and_prints_no_text(db, store, capsys):
     root = data_dir(store)
     out = root / "turing" / "blind" / "set1"
     argv = ["turing", "blind", "build", "--out", str(out), "--data-dir", str(root),
-            "--since", "2000-01-01", "--until", "2100-01-01"]
+            "--since", "2000-01-01", "--until", "2100-01-01", "--allow-empty-lists"]
     assert main(argv) == 0
     text = capsys.readouterr().out
     assert "blind set: 60 lines, 10 excerpts" in text and "sounds lovely" not in text
     assert (out / "blind-key.md").is_file()
-    assert main(["turing", "blind", "score", "--out", str(out), "--data-dir", str(root)]) == 0
+    assert main(["turing", "blind", "score", "--out", str(out), "--data-dir", str(root)]) == 1  # no judge files yet
 
 
 def test_load_local_missing_warns_and_reads(tmp_path, capsys):
@@ -167,3 +170,104 @@ def test_score_dir_matches_the_prototype(tmp_path):
     assert r["judges"]["judge-b.md"]["accuracy"] == 0.75
     assert r["items"]["all_right"] == [1, 3] and r["items"]["all_wrong"] == [4]
     assert r["items"]["all_wrong_human"] == [4]
+
+
+@pytest.mark.parametrize("text", [
+    "hey babe how are you", "ok baby", "the girls are here", "yes ma'am", "yes ma’am",
+    "thanks sir", "sup bro", "hey dude", "thanks, man", "hey man", "man!", "yes miss",
+    "hello, miss", "you look handsome", "so beautiful today", "gorgeous", "my gf is out",
+    "your husband called", "my hubby cooks", "I’m a woman in tech", "i'm a mum of two"])
+def test_gendered_address_and_reference_terms(text):
+    assert excluded(text, CFG) == "gendered", text
+
+
+@pytest.mark.parametrize("text", ["i miss you all", "manage the boss pull", "the man in the story ran",
+                                  "missing a healer today"])
+def test_gendered_does_not_overreach(text):
+    assert excluded(text, CFG) is None, text
+
+
+def test_gendered_extra_terms_from_the_local_list():
+    cfg = BlindCfg(gendered=("princess",))
+    assert excluded("hello princess", cfg) == "gendered" and excluded("hello there", cfg) is None
+
+
+def test_persona_names_and_homes_are_masked_through_the_db(db, store):
+    persona = {"identity": {"real_name": "Zelda Quartz", "home": "Wyoming"},
+               "relationships": [{"other": "Fidobert", "kind": "friend", "note": "x"}]}
+    store.put_persona(101, json.dumps(persona), "card", 1, "seed", T0)
+    store.conn.execute("UPDATE chat_line SET text='ok Zelda from Wyoming and Fidobert thing' "
+                       "WHERE origin='mind'")
+    store.conn.commit()
+    s = make(db)
+    text = blind.render_lines(s) + blind.render_convos(s)
+    assert "[NAME] from [PLACE] and [NAME] thing" in text
+    assert "Zelda" not in text and "Wyoming" not in text and "Fidobert" not in text
+
+
+def test_skip_leaves_lines_out_and_no_excerpt_crosses_them(db):
+    first = make(db)
+    skip = frozenset({x.ref for x in first.lines} | {r[3] for e in first.convos for r in e.rows})
+    second = make(db, skip=skip)
+    refs = {x.ref for x in second.lines} | {r[3] for e in second.convos for r in e.rows}
+    assert not refs & skip
+    every = corpus.read_lines(db, human=1, start=T0 - 1, end=T0 + 1e6)
+    order = {x.ref: i for i, x in enumerate(every)}
+    for e in second.convos:
+        ids = [order[r[3]] for r in e.rows]
+        conv = every[ids[0]].conv
+        between = [x.ref for x in every[min(ids):max(ids) + 1] if x.conv == conv]
+        assert not set(between) & skip
+
+
+def test_out_through_a_symlink_is_refused(store, tmp_path):
+    root = data_dir(store)
+    real = tmp_path / "real"
+    real.mkdir()
+    (root / "turing" / "blind").mkdir(parents=True)
+    link = root / "turing" / "blind" / "link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks not available")
+    with pytest.raises(ValueError):
+        blind.out_path(link / "set", root)
+    assert main(["turing", "blind", "build", "--out", str(link / "set"), "--data-dir", str(root)]) == 2
+
+
+def test_build_guards(db, store, capsys):
+    root = data_dir(store)
+    out = root / "turing" / "blind" / "g"
+    base = ["turing", "blind", "build", "--out", str(out), "--data-dir", str(root),
+            "--since", "2000-01-01", "--until", "2100-01-01"]
+    assert main(base) == 2 and "blind.toml" in capsys.readouterr().err and not out.exists()
+    assert main(base + ["--allow-empty-lists", "--lines", "10"]) == 2 and not out.exists()
+    assert main(base + ["--allow-empty-lists"]) == 0
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["since"] < manifest["until"] and manifest["seed"] == "blind"
+    assert main(base + ["--allow-empty-lists"]) == 2 and "--replace" in capsys.readouterr().err
+    assert main(base + ["--allow-empty-lists", "--replace"]) == 0
+
+
+def test_score_survives_malformed_judge_files(tmp_path, capsys):
+    root = tmp_path / "data"
+    out = root / "turing" / "blind" / "s"
+    out.mkdir(parents=True)
+    (out / "blind-key.md").write_text(
+        "## blind-lines.md\n\n| n | truth | channel | ref |\n|---|---|---|---|\n"
+        "| 1 | AI | dm | d:1 |\n| 2 | HUMAN | whisper | c:2 |\n\n## blind-convos.md\n\n"
+        "| n | human | channel | refs |\n|---|---|---|---|\n| 1 | A | dm | d:1 |\n\n## How to read\n")
+    assert main(["turing", "blind", "score", "--out", str(out), "--data-dir", str(root)]) == 1
+    assert "no judge" in capsys.readouterr().err
+    (out / "judge-a.md").write_text(
+        "L1 | A | 1.7 | x\nL1 | H | 0.5 | dup\nL2 | H | 0.8 | ok\nL99 | A | 0.9 | ghost\n"
+        "L3 | A | 1.2.3 | junk\nC1 | human=A | 0.6 | z\n")
+    (out / "judge-bad.md").write_bytes(b"\xff\xfe not utf8 \x80")
+    r = score_dir(out)
+    a = r["judges"]["judge-a.md"]
+    assert (a["lines_answered"], a["lines_correct"], a["duplicates"], a["clamped"],
+            a["unparsed"], a["unknown_ids"]) == (2, 2, 1, 1, 1, [99])
+    assert a["convos_correct"] == 1
+    assert r["errors"] == {"judge-bad.md": "unreadable"} and "judge-bad.md" not in r["judges"]
+    assert main(["turing", "blind", "score", "--out", str(out), "--data-dir", str(root)]) == 0
+    assert "judge-bad.md: unreadable" in capsys.readouterr().out

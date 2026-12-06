@@ -96,11 +96,15 @@ def turing_main(argv=None) -> int:
         bp.add_argument("--json", action="store_true")
         bp.add_argument("--data-dir", default=argparse.SUPPRESS)
         if bname == "build":
-            bp.add_argument("--since", type=_date, default=time.time() - 30 * 86400)
-            bp.add_argument("--until", type=_date)
+            bp.add_argument("--since", type=_date, help="default: 30 days before the run")
+            bp.add_argument("--until", type=_date, help="default: the time of the run")
             bp.add_argument("--seed", default="blind")
             bp.add_argument("--lines", type=int, default=60)
             bp.add_argument("--convos", type=int, default=10)
+            bp.add_argument("--replace", action="store_true",
+                            help="overwrite a set that already has a key")
+            bp.add_argument("--allow-empty-lists", action="store_true",
+                            help="build without turing/blind.toml (its word lists empty)")
             bp.add_argument("--skip", help="an earlier set's name: its lines are left out")
     args = parser.parse_args(argv)
     root = Path(args.data_dir).resolve() if args.data_dir else default_data_dir()
