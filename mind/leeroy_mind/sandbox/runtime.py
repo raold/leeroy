@@ -469,8 +469,11 @@ class Sandbox:
             ev = {"type": "group", "leader_guid": self.human if ids else 0,
                   "raid": raid, "members": ids}
             await self.bridge.push(ev)
-            await self._wait(lambda: (list(app.world.group.members) if app.world.group else [])
-                             == ids, "the group")
+
+            def applied() -> bool:  # the members and the flag: a party made a raid keeps both
+                g = app.world.group
+                return ((list(g.members), g.raid) if g else ([], False)) == (ids, raid)
+            await self._wait(applied, "the group")
             return {"ok": True, "group": ids, "raid": raid}
 
     async def events(self, events) -> dict:

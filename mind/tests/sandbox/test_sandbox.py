@@ -700,3 +700,30 @@ def test_event_waits_for_rows_of_the_types_it_pushed(tmp_path, monkeypatch):
         status, _ = await post_status(api.port, "/event", {"events": [flag]})
         assert status == 200  # nothing it keeps: nothing to wait for
     run(tmp_path, layout, body, real_clock=True, quick=True)
+
+
+def test_a_party_made_a_raid_is_one_before_group_returns(tmp_path):
+    """The bridge delivers late: turning his party into a raid with the same members, /group
+    returns only once the mind holds the raid, so his raid line right after it is said."""
+    live, store = make_live(tmp_path)
+    store.close()
+    layout = prepared(tmp_path, live)
+
+    async def body(sandbox, api, call):
+        push, pending = sandbox.bridge.push, set()
+
+        async def deferred(event):  # the event reaches the mind half a second later
+            async def later():
+                await asyncio.sleep(0.5)
+                await push(event)
+            task = asyncio.get_running_loop().create_task(later())
+            pending.add(task)
+            task.add_done_callback(pending.discard)
+        await call("POST", "/login", {})
+        sandbox.bridge.push = deferred
+        assert not (await call("POST", "/group", {"members": [101, 102]}))["raid"]
+        assert (await call("POST", "/group", {"members": [101, 102], "raid": True}))["raid"]
+        assert sandbox.app.world.group.raid
+        res = await call("POST", "/say", {"channel": "raid", "text": "pull?"})
+        assert res["his"]["channel"] == "raid"
+    run(tmp_path, layout, body, real_clock=True, quick=True)
