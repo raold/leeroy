@@ -45,7 +45,7 @@ def chats(h, t0: float, *, drafts: bool = True) -> float:
         for i in range(16):
             ts = t + 40 * i
             if i % 2:
-                h.say(ts, 1, f"ok sure Belra {i}", channel="whisper", to=m)
+                h.say(ts, 1, f"ok sure Belra {m}-{i}", channel="whisper", to=m)
             else:
                 line = h.say(ts, m, f"Arkon here, Testy that sounds lovely {i}.", channel="whisper",
                              to=1)
@@ -83,6 +83,16 @@ def judge_reply(prompt):
     his = [x.startswith("ok sure") for x in (first, second)]
     choice = "2" if his == [False, True] else "1"
     return {"why": "terse", "human": choice}
+
+
+def fair_reply(prompt):
+    """Reads the lines, not the place: picks the marked line that reads like him; between two of
+    his own, the one whose words sort first, whichever order it is shown in."""
+    first, second = marked(prompt.split("matching this schema:")[0])[:2]
+    his = [x.startswith("ok sure") for x in (first, second)]
+    if his[0] != his[1]:
+        return {"why": "terse", "human": "1" if his[0] else "2"}
+    return {"why": "terse", "human": "1" if first <= second else "2"}
 
 
 def ctx_for(h, *, switch=SWITCH, pairs_=PAIRS, default=judge_reply, **kw):
@@ -272,7 +282,9 @@ def test_baseline_is_scored_once(h):
     baseline_chats(h)
     end = chats(h, h.T)
     h.clock.set(end + 7200)
-    run(night.make_stage(CFG)(ctx_for(h)))
+    run(night.make_stage(CFG)(ctx_for(h, default=fair_reply)))
+    with h.store.transaction():
+        assert tstore.night_status(h.store.conn, h.night) == "ok" and tstore.has_baseline(h.store.conn)
     saved = json.loads(h.store.get_meta(tstore.BASELINE_KEY + h.night))["pairs"]
     baseline_pairs = len(saved)
     assert 0 < baseline_pairs <= pairs.TEST_PAIRS
@@ -281,7 +293,7 @@ def test_baseline_is_scored_once(h):
     assert len(base) == baseline_pairs and {r["unit"][0] for r in base} == {"b"}
     assert all(r["score"] == 0.0 for r in base)
     h.clock.set(end + 9000)
-    later = ctx_for(h, night="2026-10-30")
+    later = ctx_for(h, night="2026-10-30", default=fair_reply)
     assert night.count(later) == PAIRS + pairs.CONTROL_PAIRS  # no baseline left to score
     run(night.make_stage(CFG)(later))
     assert h.count("turing_pair WHERE kind='baseline'") == baseline_pairs
@@ -290,6 +302,35 @@ def test_baseline_is_scored_once(h):
     first = {r["other_ref"] for r in rows(h, "night='2026-10-29' AND kind IN ('test','negative')")}
     second = {r["other_ref"] for r in rows(h, "night='2026-10-30' AND kind IN ('test','negative')")}
     assert not first & second
+
+
+def test_a_baseline_from_a_night_that_does_not_count_is_scored_again(h):
+    baseline_chats(h)
+    end = chats(h, h.T)
+    h.clock.set(end + 7200)
+    always_first = lambda prompt: {"why": "first", "human": "1"}
+    run(night.make_stage(CFG)(ctx_for(h, default=always_first)))  # follows the position
+    first = len(json.loads(h.store.get_meta(tstore.BASELINE_KEY + h.night))["pairs"])
+    assert first and h.count("turing_pair WHERE kind='baseline'") == first
+    with h.store.transaction():
+        assert tstore.night_status(h.store.conn, h.night) == "invalid_controls"
+        assert not tstore.has_baseline(h.store.conn)
+    h.clock.set(end + 9000)
+    later = ctx_for(h, night="2026-10-30", default=fair_reply)
+    assert night.count(later) == PAIRS + pairs.CONTROL_PAIRS + pairs.TEST_PAIRS  # planned afresh
+    run(night.make_stage(CFG)(later))
+    again = json.loads(h.store.get_meta(tstore.BASELINE_KEY + "2026-10-30"))["pairs"]
+    assert again and h.count("turing_pair WHERE kind='baseline' AND night='2026-10-30'") == len(again)
+    with h.store.transaction():
+        assert tstore.night_status(h.store.conn, "2026-10-30") == "ok"
+        assert tstore.has_baseline(h.store.conn)
+    from leeroy_mind.turing import report as reporting
+    with h.store.transaction():
+        fc = reporting.pairs_report(h.store.conn, since="2026-10-01")
+    assert fc["baseline"]["night"] == "2026-10-30" and fc["baseline"]["rate"] is not None
+    assert fc["delta"] is not None
+    third = ctx_for(h, night="2026-10-31", default=fair_reply)
+    assert night.count(third) == PAIRS + pairs.CONTROL_PAIRS  # one that counts: no more
 
 
 def test_pairs_zero_judges_nothing(h):
@@ -316,17 +357,26 @@ def test_the_budget_counts_two_calls_a_pair_and_cuts_to_twenty(h):
     ctx.settings = replace(ctx.settings, turing_baseline_pairs=20)  # the budget's cut
     assert night.count(ctx) == PAIRS + pairs.CONTROL_PAIRS + 20
 
-    def stored(night_, planned, written):
+    def stored(night_, planned, written, *, valid=True):
+        """A baseline of `planned` pairs with `written` rows, on a night whose controls held
+        (`valid`: six caught drafts, six of his own pairs read by the lines) or had none."""
         h.store.set_meta(tstore.BASELINE_KEY + night_,
                          json.dumps({"pairs": [{"unit": f"b{i}"} for i in range(planned)]}))
+        ex = pairs.Excerpt(("c:1",), "c:1")
+        rows_ = [(f"b{i}", "baseline", ("his", "his")) for i in range(written)]
+        if valid:
+            rows_ += [(f"n{i}", "negative", ("his", "his")) for i in range(6)]
+            rows_ += [(f"q{i}", "positive", (("his", "his"), ("other", "other"))[i % 2])
+                      for i in range(6)]
         with h.store.transaction():
-            for i in range(written):
-                h.store.conn.execute(
-                    "INSERT INTO turing_pair(night, unit, kind, conv, his_ref, other_ref, ts) "
-                    "VALUES (?,?,'baseline','w:101','c:1','c:2',0)", (night_, f"b{i}"))
-    stored("2026-10-01", 2, 1)  # a baseline partly scored and never resumed blocks nothing
+            for unit, kind, sides in rows_:
+                tstore.put_pair(h.store.conn, night_, pairs.Pair(unit, kind, "w:101", ex, ex, None),
+                                *sides, pairs.score(*sides), now=0)
+    stored("2026-10-01", 4, 1)  # one of four scored, never resumed: blocks nothing
     assert night.count(ctx) == PAIRS + pairs.CONTROL_PAIRS + 20
-    stored("2026-10-02", 2, 2)
+    stored("2026-10-02", 4, 4, valid=False)  # complete, but its night did not count
+    assert night.count(ctx) == PAIRS + pairs.CONTROL_PAIRS + 20
+    stored("2026-10-03", 4, 2)  # complete but for two failed units, on a valid night
     assert night.count(ctx) == PAIRS + pairs.CONTROL_PAIRS
     assert budget._counts(ctx, set(), frozenset({"turing"}))["turing"] == night.count(ctx)
 

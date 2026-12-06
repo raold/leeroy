@@ -10,7 +10,7 @@ from .corpus import FAMILIES, FAMILY_LABELS, tables
 from .judge import TELLS
 from .pairs import (BASELINE_FROM, BASELINE_TO, MIN_SCORED, NEG_FLOOR, POS_BAND, night_reading,
                     pair_rate)
-from .store import available, baselines
+from .store import available, baselines, complete
 from .stylo import describe
 
 PHRASES_PER_TELL = 3
@@ -120,8 +120,9 @@ def pairs_report(conn, *, since: str) -> dict | None:
     """The forced-choice judge: each night since `since` (its status and why; its test pairs'
     rate with a 95% interval only when the night counts, else None; the drafts caught, the share
     of "1" answers, his line against his own as a reading), the test pairs of the valid nights
-    pooled, the baseline (the newest complete one, else the newest; its rate only when complete
-    and scored on a valid night) and the pooled rate's change from it. A rate is the designated
+    pooled, the baseline (the newest that counts: complete and scored on a valid night; else the
+    newest complete one, else the newest, flagged with no rate) and the pooled rate's change from
+    it, over the baseline pairs actually written. A rate is the designated
     line's share picked as typed by a person; pairs with no usable answer are left out. None
     when nothing is stored."""
     if "turing_pair" not in tables(conn):
@@ -147,16 +148,17 @@ def pairs_report(conn, *, since: str) -> dict | None:
                 nights=sum(n["status"] == "ok" and n["tests"]["n"] > 0 for n in nights))
     baseline = None
     if planned:
-        night, want, written = next((b for b in reversed(planned) if b[2] >= b[1]), planned[-1])
-        r = _night(conn, night)
-        complete = written >= want
-        counts = complete and r["status"] == "ok"
+        read = [(night, complete(want, written), _night(conn, night))
+                for night, want, written in reversed(planned)]
+        night, done, r = next((b for b in read if b[1] and b[2]["status"] == "ok"),
+                              next((b for b in read if b[1]), read[0]))
+        counts = done and r["status"] == "ok"
         scored = [(conv, value) for conv, value in conn.execute(
             "SELECT conv, score FROM turing_pair WHERE night = ? AND kind = 'baseline' "
             "AND score IS NOT NULL ORDER BY unit", (night,))]
         baseline = dict(_rate(scored, "turing|pairs|baseline", counts), night=night,
-                        complete=complete, status=r["status"],
-                        reason=None if counts else "incomplete" if not complete else r["reason"])
+                        complete=done, status=r["status"],
+                        reason=None if counts else "incomplete" if not done else r["reason"])
     delta = (pool["rate"] - baseline["rate"]
              if baseline and pool["rate"] is not None and baseline["rate"] is not None else None)
     return {"nights": nights, "pooled": pool, "baseline": baseline, "delta": delta}

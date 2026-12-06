@@ -109,9 +109,8 @@ def judged_others(conn: sqlite3.Connection) -> set[str]:
     return {r for (r,) in conn.execute("SELECT other_ref FROM turing_pair WHERE kind != 'positive'")}
 
 
-# Each night that planned a baseline: (night, its planned pairs, the rows written for them). A
-# baseline is complete when every planned pair has its row; a partly written one that was never
-# resumed does not count, so a later night plans a fresh one.
+# Each night that planned a baseline: (night, its planned pairs, the rows written for them).
+BASELINE_SLACK = 2  # planned pairs a baseline may lose (failed units) and still be complete
 BASELINES = (
     "SELECT substr(m.key, ?) AS night, json_array_length(m.value, '$.pairs') AS planned, "
     "(SELECT count(*) FROM turing_pair p WHERE p.kind = 'baseline' "
@@ -128,6 +127,21 @@ def baselines(conn: sqlite3.Connection) -> list[tuple[str, int, int]]:
     return [tuple(r) for r in conn.execute(BASELINES, (at, at, BASELINE_KEY + "%"))]
 
 
+def complete(planned: int, written: int) -> bool:
+    """A baseline's rows are all there but at most BASELINE_SLACK (failed units), and one at least."""
+    return written >= max(1, planned - BASELINE_SLACK)
+
+
+def night_status(conn: sqlite3.Connection, night: str) -> str:
+    """The night's forced-choice status (pairs.night_reading over all its pairs)."""
+    from .pairs import night_reading
+    return night_reading(conn.execute(
+        "SELECT kind, conv, first, second, score FROM turing_pair WHERE night = ?", (night,)))["status"]
+
+
 def has_baseline(conn: sqlite3.Connection) -> bool:
-    """A complete baseline is stored (baselines)."""
-    return any(written >= planned for _, planned, written in baselines(conn))
+    """A baseline that counts is stored: complete, and scored on a night whose controls held
+    (night_status ok). A partly written one, or one from a night that does not count, does not:
+    the next night plans a fresh one."""
+    return any(complete(planned, written) and night_status(conn, night) == "ok"
+               for night, planned, written in baselines(conn))

@@ -91,9 +91,9 @@ or logged; only the side picked is kept.
 | Kind | His excerpt ends with | The designated excerpt ends with | Reads |
 |---|---|---|---|
 | `test` | his line answering her | her line answering him, the same stretch | the night's measure: her share picked as human, 50% = reads like him |
-| `negative` | his line answering her from before her line (in her stretch, or another stretch of the conversation), so it never shows the line the draft stands in for or what followed it | her raw first draft in place of her line (`bakeoff_turn`: `first_reply` when a later call was sent, else `reply`; before guards, texture and timing), shown at her real line's time | the gate: the draft caught at least 70% of the time (`NEG_FLOOR`) |
+| `negative` | his line answering her from before her line (in her stretch, else an earlier stretch of the conversation; never a later one, else the draft is skipped), so it never shows the line the draft stands in for or anything after it | her raw first draft in place of her line (`bakeoff_turn`: `first_reply` when a later call was sent, else `reply`; before guards, texture and timing), shown at her real line's time | the gate: the draft caught at least 70% of the time (`NEG_FLOOR`) |
 | `positive` | his line answering a member | another of his lines answering a member, another conversation, the same medium | a reading only, never a gate: the designated side is a coin toss, so it is 50% in expectation whatever the judge does; its tie rate shows how often the orders disagree |
-| `baseline` | as `test` | as `test`, from 2026-11-01 to before 2026-11-15 (before the typing texture) | scored once, the "before" every later night is read against |
+| `baseline` | as `test` | as `test`, from 2026-11-01 to before 2026-11-15 (before the typing texture) | the "before" every later night is read against; scored again on the next night until one counts |
 
 A night plans `pairs` test pairs and 12 controls (`CONTROL_PAIRS`): 6 negative and 6 positive.
 Fewer than 6 of her slots with a captured draft (`MIN_DRAFTS`) means no negative pairs, and the
@@ -124,8 +124,10 @@ gives the status and its reason):
 `ok` nights only: `turing report` gives a night's member rate (with a 95% interval from a cluster
 bootstrap over conversations, `pair_rate`; one conversation gives no interval) only when the
 night is `ok`, and `n/a` with the reason otherwise; it pools the test pairs of the `ok` nights.
-The baseline is the newest complete one (every planned pair written); it counts only when the
-night that scored it is `ok`, else it is flagged with the reason and no change from it is shown.
+A baseline counts when it is complete (every planned pair written but at most 2, failed units)
+and the night that scored it is `ok`; its rate is over the pairs actually written. The report
+reads the newest that counts; with none, the newest complete one (else the newest), flagged with
+the reason and no change from it shown.
 
 **The old window judge (retired, uncalibrated).** `judge.py`: windows of 8-12 consecutive lines
 (speakers as A, B, C), per speaker human or AI with up to three tell codes, scored as balanced
@@ -138,9 +140,10 @@ public channels. The bake-off still uses its windows and scoring (`bakeoff/READM
 `turing`, reflection model, after `forget` (the last base reflection stage, so no model swap).
 Units, each one transaction: `stylo` (part A, read on a read-only connection in a worker
 thread); `plan` (the night's pairs and examples, saved in meta `turing:pairs:<night>` so a
-resumed run judges the same ones); `baseline` (only while no complete baseline is stored: a
-partly written one that was never resumed does not count; up to 40 test pairs from the baseline
-fortnight, saved in meta `turing:baseline:<night>`); then
+resumed run judges the same ones); `baseline` (only while no baseline that counts is stored, so
+a partly written one or one from a night that did not count is planned afresh the next night, at
+most one a night; up to 40 test pairs from the baseline fortnight, saved in meta
+`turing:baseline:<night>`); then
 `p1`..`pN` and `b1`..`bN`, one pair each (two JSON calls), each writing its `turing_pair` row.
 `pairs = 0` plans nothing and makes no call. The night's budget counts two JSON calls per pair
 unit left and may lower `pairs` and then the baseline's size (degrade step `turing`, after

@@ -445,18 +445,67 @@ def test_a_baseline_from_a_night_that_does_not_count_is_flagged(store):
     assert fc["delta"] is None
     assert "not counted (fewer than 5 scored raw-draft pairs; 3 pairs scored)" in \
         reporting.render_report(reporting.report(store.conn, now=now))
-    baseline(store, day(1), [("his", "his")] * 2, planned=4)  # newer, partly scored
+    baseline(store, day(1), [("his", "his")], planned=4)  # newer, one of four scored
     fc = reporting.report(store.conn, now=now)["pairs"]
     assert fc["baseline"]["night"] == day(40)  # the newest complete one is read
+    controls(store, day(5))
+    baseline(store, day(5), [("his", "his"), ("other", "other")], planned=4)  # two units failed
+    fc = reporting.report(store.conn, now=now)["pairs"]
+    # complete but for two failed units, on a valid night: it counts, over the two it has
+    assert fc["baseline"]["night"] == day(5) and fc["baseline"]["complete"]
+    assert fc["baseline"]["n"] == 2 and fc["baseline"]["rate"] == 0.5 and fc["delta"] == 0.5
 
 
-def test_only_a_complete_baseline_blocks_a_new_one(store):
+def test_only_a_complete_baseline_on_a_valid_night_blocks_a_new_one(store):
     from leeroy_mind.turing import store as tstore
-    baseline(store, "2026-10-01", [("his", "his")] * 2, planned=4)
+    baseline(store, "2026-10-01", [("his", "his")], planned=4)  # one of four: incomplete
+    controls(store, "2026-10-01")
     assert not tstore.has_baseline(store.conn)
-    baseline(store, "2026-10-02", [("his", "his")] * 4)
+    baseline(store, "2026-10-02", [("his", "his")] * 4)  # complete, on a night with no controls
+    assert tstore.night_status(store.conn, "2026-10-02") == "too_few"
+    assert not tstore.has_baseline(store.conn)
+    baseline(store, "2026-10-03", [("his", "his")] * 2, planned=4)  # two failed units
+    controls(store, "2026-10-03")
     assert tstore.has_baseline(store.conn)
-    assert tstore.baselines(store.conn) == [("2026-10-01", 4, 2), ("2026-10-02", 4, 4)]
+    assert tstore.baselines(store.conn) == [
+        ("2026-10-01", 4, 1), ("2026-10-02", 4, 4), ("2026-10-03", 4, 2)]
+    assert [tstore.complete(4, w) for w in (1, 2, 4)] == [False, True, True]
+    assert tstore.complete(1, 0) is False  # never complete with nothing written
+
+
+def test_a_drafts_partner_is_never_from_a_later_stretch():
+    """A conversation whose only answers of his before her drafted line are in an earlier
+    stretch takes its partner there; one whose only ones are in a later stretch (66 minutes on)
+    gives no negative at all."""
+    out, t, n = [], 0.0, 0
+
+    def stretch(member, conv, speakers):
+        nonlocal t, n
+        for human in speakers:
+            t += 45.0 if not human else 8.0
+            out.append(Line(f"c:{n}", t, "private", conv, "whisper", 1 if human else member, human,
+                            f"line {n}"))
+            n += 1
+        t += 3960.0  # 66 minutes of silence
+    drafted = {}
+    for k in range(8):   # she, he | he, she (drafted): his answer only in the earlier stretch
+        stretch(200 + k, f"w:{200 + k}", (False, True))
+        stretch(200 + k, f"w:{200 + k}", (True, False))
+        drafted[out[-1].ref] = 5000 + k
+    for k in range(4):   # he, she (drafted) | she, he: his answer only in the later stretch
+        stretch(300 + k, f"w:{300 + k}", (True, False))
+        drafted[out[-1].ref] = 6000 + k
+        stretch(300 + k, f"w:{300 + k}", (False, True))
+    by_ref = {line.ref: line for line in out}
+    real = {f"b:{i}": ref for ref, i in drafted.items()}
+    for seed in range(20):
+        negs = [p for p in plan_pairs(out, drafted, seed=f"s{seed}", tests=0, controls=12)
+                if p.kind == "negative"]
+        assert len(negs) == pairs.CONTROL_PAIRS // 2
+        for neg in negs:
+            line = by_ref[real[neg.other.marked]]
+            assert line.conv.startswith("w:2")  # never from the later-only conversations
+            assert all(by_ref[r].ts < line.ts for r in neg.his.refs)
 
 
 def test_a_pair_written_again_replaces_its_row(store):

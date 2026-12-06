@@ -172,11 +172,11 @@ def _partner(hers: _Slot, his_by_seg: dict[int, list[_Slot]], taken: set[str]) -
 
 
 def _before(hers: _Slot, his_slots: Sequence[_Slot], taken: set[str]) -> _Slot | None:
-    """For a draft in her slot: his answer whose whole excerpt comes before her real line (in her
-    stretch, the nearest), else his nearest answer in another stretch of the same conversation,
-    so his excerpt never shows the line the draft stands in for, or what followed it."""
+    """For a draft in her slot: his answer from before her real line, in her stretch (the
+    nearest), else from an earlier stretch of the same conversation (the nearest), so his excerpt
+    never shows the line the draft stands in for, or anything after it."""
     free = [s for s in his_slots if s.line.conv == hers.line.conv and s.line.ref not in taken
-            and (s.seg != hers.seg or s.pos < hers.pos)]
+            and s.line.ts < hers.line.ts and (s.seg != hers.seg or s.pos < hers.pos)]
     return min(free, key=lambda s: (s.seg != hers.seg, abs(s.line.ts - hers.line.ts), s.line.ts),
                default=None)
 
