@@ -18,6 +18,18 @@ def test_absence_opener_forms_and_line_start():
     assert all(map(absence_opener, yes)) and not any(map(absence_opener, no))
 
 
+def test_absence_opener_claims_she_was_away():
+    """Review fix round 1: an opener has to claim the member was away."""
+    yes = ["just saw ur msg", "just saw your message lol", "just saw it now", "i was out",
+           "was out with friends", "i was out of town", "omg sorry", "OMG sorry!!",
+           "omg sorry 😅", "omg sorry, just woke up", "omg sorry i was asleep", "just seeing these"]
+    no = ["i was out of mana", "i was out of range", "was out of position",
+          "just saw your parse, nice", "just saw ur dps lol", "omg sorry i pulled",
+          "omg sorry babe that was me", "omg sorry wrong button"]
+    assert [t for t in yes if not absence_opener(t)] == []
+    assert [t for t in no if absence_opener(t)] == []
+
+
 def test_asides_are_stage_directions_not_links_or_emoticons():
     assert asides("[sighs] ok") == ["[sighs]"]
     assert asides("*bites her lip* maybe") == ["*bites her lip*"]
@@ -34,6 +46,30 @@ def test_asides_are_stage_directions_not_links_or_emoticons():
                  "(:", "ok (Fine by me)"]:
         assert asides(kept) == [], kept
     assert ASIDE_RE.search("[sighs]") and not ASIDE_RE.search("[Shadowmourne]")
+
+
+def test_stars_inside_words_are_no_aside():
+    """Review fix round 1: a star inside a word (a masked swear, arithmetic) opens no aside."""
+    for kept in ["what the f*ck is this sh*t", "2*3 + 4*5", "f*ck *that* sh*t", "**bold text**"]:
+        assert asides(kept) == [], kept
+    assert asides("ok *bites her lip*, fine") == ["*bites her lip*"]
+    assert asides("*sighs*") == ["*sighs*"]
+
+
+def test_two_word_asides_may_start_with_a_one_letter_word():
+    assert asides("(a pause) ok") == ["(a pause)"]
+    assert asides("yes (i think)") == ["(i think)"]
+    assert asides("*a smile* hi") == ["*a smile*"]
+    assert asides("*i nod*") == ["*i nod*"]
+    assert asides("(a)") == [] and asides("*i*") == []
+
+
+def test_item_links_joined_by_small_words_are_no_aside():
+    for link in ["[A Note from Commander Faust]", "[Whispers from the Void]", "[Grin with Teeth]",
+                 "[Smile by Moonlight]", "[Gasp at Dawn]", "[Sigh upon the Wind]",
+                 "[Note into Dust]", "[Pic or Photo]"]:
+        assert asides(f"got {link} today") == [], link
+    assert asides("[side note from me: raid at 8]") == ["[side note from me: raid at 8]"]
 
 
 def test_names_him_whole_words_with_a_possessive():

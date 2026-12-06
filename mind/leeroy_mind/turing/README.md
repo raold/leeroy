@@ -216,7 +216,8 @@ hedges and "honestly" (the detectors in `talk/restraint.py`); costume density; d
 agreement between members in guild chat and on Discord; and the KEEP FAST guard,
 `dm.latency_p50` and `whisper.latency_p50`. `dm.hedged` (S19) and `flags.per100` (F1) are
 reported only, never a target or a gate. The `_7d` metrics read the 7 days before the window's
-end whatever the window.
+end and `cast.costume_density` the 14 days before it, whatever the window, so a nightly row
+compares with the baseline.
 
 ## Reading it
 

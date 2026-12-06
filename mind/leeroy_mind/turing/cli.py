@@ -170,7 +170,8 @@ def _flags(conn, args) -> int:
 
 def _panel_line(name: str, m) -> str:
     """One panel metric with its row of the measurement map (panel.TARGETS), when it has one: a
-    share as a percentage, a ratio as 1:N, anything else as a number."""
+    share as a percentage, a ratio as 1:N (no disagreement at all: 0:1), anything else as a
+    number."""
     from .panel import TARGETS
     t = TARGETS.get(name)
     kind = t.kind if t else "number"
@@ -179,7 +180,7 @@ def _panel_line(name: str, m) -> str:
     elif kind == "share":
         value = f"{m.value:.1%}"
     elif kind == "ratio":
-        value = f"1:{1 / m.value:.3g}" if m.value > 0 else "0"
+        value = f"1:{1 / m.value:.3g}" if m.value > 0 else "0:1"
     else:
         value = f"{round(m.value, 2):g}"
     line = f"{name}: {value} (n {m.n})"

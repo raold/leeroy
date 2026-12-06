@@ -138,5 +138,5 @@ def test_the_panel_cli_prints_each_value_by_its_kind(capsys, monkeypatch, tmp_pa
         "  dm.shorter_share: 12.5% (n 8)  S4 baseline < 10%, target >= 35%",
         "  dm.p90_words: 41.26 (n 8)  S5 baseline 96, target <= 40",
         "  guild.disagree_per_agree: 1:4 (n 30)  S22 baseline 1:36, target >= 1:6",
-        "  discord.disagree_per_agree: 0 (n 3)  S23 baseline 1:6, target >= 1:3",
+        "  discord.disagree_per_agree: 0:1 (n 3)  S23 baseline 1:6, target >= 1:3",
         "  new.metric: 2.5 (n 1)"]

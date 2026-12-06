@@ -4,7 +4,8 @@ the restraint post-pass acts on some of them later. The word lists are generic E
 
 - an excuse for having been away, opening the line ("just saw this", "sorry just woke up");
 - a stage direction in brackets, parentheses or stars ("[sighs]", "(whispering)", "*bites her
-  lip*"), never an item link ("[Shadowmourne]"), an emoticon or a one-word aside like "(lol)";
+  lip*", one stage verb alone included), never an item link ("[Shadowmourne]"), an emoticon, a
+  star inside a word ("f*ck", "2*3") or a one-word aside that is no stage verb ("(lol)");
 - his name, and the epithets ("my king") members call him;
 - hedges ("honestly", "i think"), and "honestly" alone;
 - the stance a line opens with: agreeing or disagreeing."""
@@ -12,30 +13,36 @@ import re
 from functools import lru_cache
 from typing import Literal, Sequence
 
-# An excuse for being away, as the line's first clause.
-ABSENCE_RE = re.compile(
-    r"^\s*(?:just\s+(?:saw|seeing|now\s+seeing)\s+(?:this|these|ur|your)"
-    r"|(?:sorry,?\s+)?(?:i\s+)?just\s+woke\s+up"
-    r"|(?:sorry,?\s+)?(?:i\s+)?was\s+(?:driving|asleep|at\s+work|in\s+the\s+shower|out)"
-    r"|omg\s+sorry"
-    r"|just\s+got\s+(?:back|home))\b", re.I)
+# An excuse that claims she was away, as the line's first clause: "just saw this" (not "just saw
+# your parse"), "i was out" (not "out of mana"), and "omg sorry" alone on its line or before such
+# a claim (not "omg sorry i pulled").
+_AWAY = (r"just\s+(?:saw|seeing|now\s+seeing)\s+(?:this|these|(?:ur|your)\s+(?:msg|message)s?"
+         r"|it\s+now)"
+         r"|(?:sorry,?\s+)?(?:i\s+)?just\s+woke\s+up"
+         r"|(?:sorry,?\s+)?(?:i\s+)?was\s+(?:driving|asleep|at\s+work|in\s+the\s+shower"
+         r"|out(?!\s+of\b)|out\s+of\s+(?:town|the\s+house|the\s+office))"
+         r"|just\s+got\s+(?:back|home)")
+ABSENCE_RE = re.compile(r"^\s*(?:(?:" + _AWAY + r")\b|omg\s+sorry(?:\W*$|[\s,.!]+(?:" + _AWAY
+                        + r")\b))", re.I)
 
 # Words that make a bracket, or a one-word parenthesis or starred word, a stage direction.
 ASIDE_WORDS = ("sigh", "sighs", "moan", "moans", "moaning", "whisper", "whispers", "whispering",
                "laugh", "laughs", "laughing", "giggle", "giggles", "giggling", "gasp", "gasps",
                "smirk", "smirks", "grin", "grins", "blush", "blushes", "blushing", "wink", "winks",
-               "nod", "nods", "smile", "smiles", "pause", "pauses", "softly", "quietly", "aside", "note", "ooc", "sends", "attached",
-               "photo", "pic", "selfie", "screenshot")
+               "nod", "nods", "smile", "smiles", "pause", "pauses", "softly", "quietly", "aside",
+               "note", "ooc", "sends", "attached", "photo", "pic", "selfie", "screenshot")
 _WORD = "(?i:" + "|".join(ASIDE_WORDS) + ")"
 # An item link's shape: every word capitalised (or a number), joined by small words.
-_ITEM = (r"[A-Z0-9][\w'’:-]*(?:\s+(?:of|the|a|an|and|to|in|on|for|[A-Z0-9][\w'’:-]*))*\]")
+_SMALL = "of|the|a|an|and|or|to|in|into|on|upon|for|from|with|by|at"
+_ITEM = r"[A-Z0-9][\w'’:-]*(?:\s+(?:" + _SMALL + r"|[A-Z0-9][\w'’:-]*))*\]"
 ASIDE_RE = re.compile(
     # [ ... ]: its content starts lowercase, or it holds an aside word and is no item link
     r"\[(?:(?=[a-z])|(?!" + _ITEM + r")(?=[^\]\n]*?\b" + _WORD + r"\b))[^\]\n]{1,80}\]"
-    # ( ... ): lowercase, of two words or more; or one aside word
-    r"|\((?:(?=[a-z][^)\n]*?[^)\s]\s+[^)\s])[a-z][^)\n]{2,60}|" + _WORD + r")\)"
-    # * ... *: two words or more, the stars against them; or one aside word
-    r"|\*(?:(?=[^\s*][^*\n]*?[^*\s]\s+[^*\s])[^\s*][^*\n]{1,78}[^\s*]|" + _WORD + r")\*")
+    # ( ... ): lowercase, of two words or more (the first may be one letter); or one aside word
+    r"|\((?:(?=[a-z][^)\n]*?\s+[^)\s])[a-z][^)\n]{2,60}|" + _WORD + r")\)"
+    # * ... *: two words or more, the stars against them and not inside a word; or one aside word
+    r"|(?<![\w*])\*(?:(?=[^\s*][^*\n]*?\s+[^*\s])[^\s*][^*\n]{1,78}[^\s*]|" + _WORD
+    + r")\*(?![\w*])")
 
 EPITHETS = ("my king", "my liege", "my lord", "your majesty", "your highness", "sire")
 HEDGES = ("honestly", "to be honest", "i mean", "genuinely", "truthfully", "maybe", "i think",

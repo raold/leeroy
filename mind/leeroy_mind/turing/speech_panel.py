@@ -12,8 +12,9 @@ text, spoken and deleted lines left out. A conversation is a whisper pair with h
   EPISODE_S of silence.
 - Play hours: his sessions' hours inside the window.
 Every metric reads the window [start, end), except the `_7d` ones, which read the 7 days before
-`end`, and S1 and S2, which read his rows and the replies planned on them (utterance). Each is a
-value over n:
+`end`, S21, which reads the 14 days before `end` (COSTUME_S), so a nightly row compares with the
+baseline, and S1 and S2, which read his rows and the replies planned on them (utterance). Each is
+a value over n:
 - S1 game.replies_per_paste: the median, over his paste bursts begun in the window (gathered as
   the engine gathers one), of member lines said with a row of the burst as their trigger.
 - S2 game.machine_rows_answered: replies planned on a machine row of his, said or dropped, but
@@ -33,7 +34,8 @@ value over n:
   king" and kin, a count).
 - Over the members' DM lines: S13 dm.comma, S16 dm.asides (restraint.asides), S19 dm.hedged
   (reported only, never a target or a gate), S20 dm.honestly.
-- S21 cast.costume_density: the median, over members with COSTUME_LINES typed lines or more (n),
+- S21 cast.costume_density: the median, over members with COSTUME_LINES typed lines or more in
+  the 14 days (n),
   of the share of her lines holding one of her COSTUME_TOP content words (4+ letters, not in
   talk.words.COMMON_WORDS) ranked by the log-odds of her line holding it against a line of the
   rest of the cast (prior PRIOR), over its standard error.
@@ -72,6 +74,8 @@ PRESENT_S = 1800.0         # her own line this recently before an excuse: she wa
 STANCE_S = 180.0           # a stance answers another member's line at most this old
 WEEK_S = 7 * 86400.0       # the `_7d` metrics
 BURST_LOOKBACK_S = 3600.0  # how far before the window his paste rows are read for burst starts
+ANSWER_SLACK_S = 3600.0    # ... and past its end the answers to its last bursts are read
+COSTUME_S = 14 * 86400.0   # S21 reads the 14 days before `end`, whatever the window
 PASTE = ("meter", "check")
 PASTE_ANSWER = "reply:paste"  # the why of the one answer a paste burst gets (talk/engine.py)
 COSTUME_LINES = 30
@@ -94,7 +98,7 @@ class Reply:
 def speech_panel(conn, *, human: int, start: float, end: float, his_names: Sequence[str],
                  circle: Sequence[int]) -> dict[str, Metric]:
     week = end - WEEK_S
-    lines = read_lines(conn, human=human, start=min(start, week) - EPISODE_S, end=end)
+    lines = read_lines(conn, human=human, start=min(start, end - COSTUME_S) - EPISODE_S, end=end)
     inside = [x for x in lines if start <= x.ts < end]
     members = [x for x in inside if not x.human]
     convs: dict[str, list[Line]] = defaultdict(list)
@@ -144,7 +148,8 @@ def speech_panel(conn, *, human: int, start: float, end: float, his_names: Seque
     out["dm.hedged"] = _share([restraint.hedged(x.text) for x in dms])  # S19: reported only
     out["dm.honestly"] = _share([restraint.honestly(x.text) for x in dms])
 
-    out["cast.costume_density"] = _costume(members)
+    out["cast.costume_density"] = _costume(
+        [x for x in lines if not x.human and end - COSTUME_S <= x.ts < end])
     guild = [x for x in lines if x.family == "game" and x.channel == "guild"]
     out["guild.disagree_per_agree"] = _stances([guild], start, end)
     discord: dict[str, list[Line]] = defaultdict(list)
@@ -214,9 +219,11 @@ def _pastes(conn, human: int, start: float, end: float) -> dict[str, Metric]:
     said: dict[int, int] = {}
     if bursts:
         said = dict(conn.execute(
-            "SELECT trigger_line, count(*) FROM utterance WHERE dropped IS NULL "
-            "AND trigger_line IN (SELECT value FROM json_each(?)) GROUP BY trigger_line",
-            ("[" + ",".join(str(i) for _, ids in bursts for i in ids) + "]",)).fetchall())
+            "SELECT trigger_line, count(*) FROM utterance WHERE ts >= ? AND ts < ? "
+            "AND dropped IS NULL AND trigger_line IN (SELECT value FROM json_each(?)) "
+            "GROUP BY trigger_line",
+            (start, end + ANSWER_SLACK_S,
+             "[" + ",".join(str(i) for _, ids in bursts for i in ids) + "]")).fetchall())
     per_burst = [sum(said.get(i, 0) for i in ids) for _, ids in bursts]
     planned = conn.execute(
         "SELECT u.why, l.text FROM utterance u JOIN chat_line l ON l.id = u.trigger_line "

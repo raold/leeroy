@@ -188,6 +188,16 @@ def test_costume_density_top5_distinctive_words(store):
     assert m["cast.costume_density"].n == 3
 
 
+def test_costume_density_reads_the_last_fourteen_days_whatever_the_window(store):
+    """Review fix round 1: a nightly window is about a day; S21 keeps the baseline's 14 days."""
+    guild_lines(store, 101, ["espresso"] * 15 + ["ok yes"] * 15, END - 3 * DAY)  # before the night
+    guild_lines(store, 102, ["telescope"] * 30, END - 15 * DAY)                  # too old
+    guild_lines(store, 103, ["lantern"] * 20 + ["ok yes"] * 20, END - 2 * DAY)
+    m = panel(store, start=END - DAY)
+    assert m["cast.costume_density"] == Metric(pytest.approx(0.5), 2)  # 101 and 103, not 102
+    assert m["dm.comma"].n == 0  # the other metrics keep the night's window
+
+
 def test_a_prop_outranks_words_used_once(store):
     """Her prop is in 10 of her 40 lines and others use it too; five words she used once each and
     nobody else did must not push it out of her top five (log-odds over its standard error)."""
@@ -260,6 +270,7 @@ def test_paste_bursts_follow_the_engine(store):
     for row, n in zip([rows[0], rows[1], rows[2], rows[3], rows[5]], [1, 1, 1, 1, 2]):
         for i in range(n):
             utter(store, T0 + 100 + i, 101 + i, row, "reply:named")
+    utter(store, END + 2 * DAY, 105, rows[3], "reply:named")  # long after the window: not read
     m = panel(store)
     # bursts: raid meter rows 1-3 (3 replies), raid row 4 (1), the food check (0), party (2)
     assert m["game.replies_per_paste"] == Metric(1.5, 4)
