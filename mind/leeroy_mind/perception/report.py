@@ -10,7 +10,7 @@ from statistics import median
 from leeroy_mind.text import estimate_tokens
 
 from .coverage import combat_unknown, covered, location_contradiction, stale_anchor, zone_maps
-from .observed import CATEGORIES, REPLY, PromptTurn, observed, prompt_turns
+from .observed import CATEGORIES, GUARD_S, REPLY, PromptTurn, cutoff, observed, prompt_turns
 
 # The guild raid the grounding card shows at a time: talk/grounding.py's _recent_raid, restated so
 # the yardstick never imports what it measures.
@@ -41,9 +41,10 @@ def turn_report(conn: sqlite3.Connection, turn: PromptTurn, *, human: int, maps:
     cats = {c: {"eligible": 0, "covered": 0} for c in CATEGORIES}
     for o in obs:
         cats[o.category] = {"eligible": 1, "covered": int(covered(o, turn.prompt))}
-    card = _CARD.search(turn.prompt)
+    card, end = _CARD.search(turn.prompt), cutoff(turn)
     return {"id": turn.id, "channel": turn.channel, "kind": turn.kind, "categories": cats,
-            "stale_anchor": int(stale_anchor(turn.prompt, obs, _raid_end(conn, turn.ts), turn.ts)),
+            "composed": int(turn.composed is not None),
+            "stale_anchor": int(stale_anchor(turn.prompt, obs, _raid_end(conn, end), end)),
             "card": int(card is not None),
             "location_contradiction": int(location_contradiction(turn.prompt, maps)),
             "combat_unknown": int(combat_unknown(turn.prompt)), "tokens": turn.tokens,
@@ -52,20 +53,22 @@ def turn_report(conn: sqlite3.Connection, turn: PromptTurn, *, human: int, maps:
 
 def report(conn: sqlite3.Connection, *, human: int, start: float, end: float,
            names: tuple[str, ...] = ()) -> dict:
-    """{"turns", "prompts", "cards", "categories": {category: {"eligible", "covered", "rate"}},
+    """{"turns", "composed", "prompts", "cards", "categories": {category: {"eligible", "covered",
+    "rate"}},
     "stale_anchor" | "location_contradiction" | "combat_unknown": {"n", "of", "rate"},
     "tokens": {channel: {"n", "median", "awareness"}}}; a rate over nothing is None."""
     maps = zone_maps(conn)
     prompts = prompt_turns(conn, start=start, end=end, kinds=None)
     cats = {c: {"eligible": 0, "covered": 0} for c in CATEGORIES}
     flags = {"stale_anchor": 0, "location_contradiction": 0, "combat_unknown": 0}
-    turns = cards = 0
+    turns = composed = cards = 0
     tokens: defaultdict[str, list[int]] = defaultdict(list)
     awareness: defaultdict[str, list[int]] = defaultdict(list)
     for turn in prompts:
         if turn.kind == REPLY:
             one = turn_report(conn, turn, human=human, maps=maps, names=names)
             turns += 1
+            composed += one["composed"]
             flags["stale_anchor"] += one["stale_anchor"]
             for c, r in one["categories"].items():
                 cats[c]["eligible"] += r["eligible"]
@@ -78,7 +81,7 @@ def report(conn: sqlite3.Connection, *, human: int, start: float, end: float,
             flags["combat_unknown"] += combat_unknown(turn.prompt)
     of = {"stale_anchor": turns, "location_contradiction": cards, "combat_unknown": cards}
     return {
-        "turns": turns, "prompts": len(prompts), "cards": cards,
+        "turns": turns, "composed": composed, "prompts": len(prompts), "cards": cards,
         "categories": {c: {**r, "rate": _rate(r["covered"], r["eligible"])}
                        for c, r in cats.items()},
         **{k: {"n": n, "of": of[k], "rate": _rate(n, of[k])} for k, n in flags.items()},
@@ -96,6 +99,9 @@ def render(data: dict) -> str:
            f"{data['prompts']}, {data['cards']} with an awareness card."]
     if not data["turns"]:
         out.append("  (no reply prompts in this window)")
+    elif data["composed"] < data["turns"]:
+        out.append(f"  {data['turns'] - data['composed']} of them have no composition time: "
+                   f"their windows end {GUARD_S:g} s before the line.")
     out.append("What he saw, and how often the prompt carried it:")
     for c in CATEGORIES:
         r = data["categories"][c]
@@ -118,6 +124,6 @@ def render_turn(data: dict) -> str:
     out = [f"Prompt {data['id']} ({data['channel']}, {data['kind']}): {data['tokens']} tokens"]
     out += [f"  {c}: eligible {r['eligible']}, covered {r['covered']}"
             for c, r in data["categories"].items()]
-    out += [f"  {k}: {data[k]}" for k in ("card", "stale_anchor", "location_contradiction",
-                                          "combat_unknown")]
+    out += [f"  {k}: {data[k]}" for k in ("composed", "card", "stale_anchor",
+                                          "location_contradiction", "combat_unknown")]
     return "\n".join(out)

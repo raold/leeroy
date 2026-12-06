@@ -54,8 +54,13 @@ class Rows:
             (ts, channel, sender, name or f"P{sender}", to, text, map, zone, origin))
 
     def turn(self, ts, guid, user, *, channel="raid", kind="reply_human",
-             system="You are a member of the guild.", retry=False) -> int:
+             system="You are a member of the guild.", retry=False, composing=1.0) -> int:
+        """A captured prompt whose line was recorded at `ts`, composed `composing` seconds
+        before (None: an older row, with no composition time)."""
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        shape = {"max_lines": 1, "words": 0, "two_lines": False}
+        if composing is not None:
+            shape["composed"] = ts - composing
         if retry:
             messages += [{"role": "assistant", "content": "draft"},
                          {"role": "user", "content": "Shorter, please."}]
@@ -64,7 +69,7 @@ class Rows:
             "INSERT INTO bakeoff_turn(ts, line_id, refs, guid, channel, kind, calls, attempt, model, "
             "options, messages, reply, shape) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (ts, line, json.dumps([f"c:{line}"]), guid, channel, kind, 1, 0, "fake", "{}",
-             json.dumps(messages), "invented reply", "{}"))
+             json.dumps(messages), "invented reply", json.dumps(shape)))
 
     def raid(self, started, ended, *, raid_id=1) -> None:
         self._write("INSERT INTO guild_raid(raid_id, started, ended, raid_key, size, heroic, offline, "

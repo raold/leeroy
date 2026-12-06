@@ -8,7 +8,8 @@ from leeroy_mind import perception
 from leeroy_mind.__main__ import main
 from leeroy_mind.perception.coverage import (combat_unknown, covered, location_contradiction,
                                              stale_anchor, zone_maps)
-from leeroy_mind.perception.observed import CATEGORIES, Observed, observed, prompt_turns
+from leeroy_mind.perception.observed import (CATEGORIES, GUARD_S, Observed, observed,
+                                             prompt_turns)
 from leeroy_mind.perception.report import render, report
 
 ALL = dict(start=0, end=9e9)
@@ -53,6 +54,42 @@ def test_a_later_scoreboard_lists_its_players_by_row(store):
     r.event(T0, "bg_score", {"bg_type": 2, "rows": [{"guid": HUMAN}, {"guid": 103}]})
     assert found(store.conn, r.turn(T0 + 5, 103, prompt()))["bg_result"].values == ("Warsong Gulch",)
     assert "bg_result" not in found(store.conn, r.turn(T0 + 6, 104, prompt()))
+
+
+def test_a_match_that_ends_after_the_prompt_was_composed_is_not_eligible(store):
+    r = Rows(store)
+    r.event(T0 + 5, "bg_end", {"bg_type": 3, "winner": "alliance", "members": [HUMAN, 101]})
+    late = r.turn(T0 + 20, 101, prompt(), composing=20.0)  # composed at T0, the match ended at +5
+    assert "bg_result" not in found(store.conn, late)
+    after = r.turn(T0 + 30, 101, prompt(), composing=10.0)  # composed at +20, after it ended
+    assert found(store.conn, after)["bg_result"].values == ("Arathi Basin",)
+
+
+def test_a_fight_after_composing_does_not_replace_the_one_the_prompt_saw(store):
+    r = Rows(store)
+    fight = {"map": 533, "instance_id": 7, "boss_name": "", "members": [HUMAN, 101]}
+    r.event(T0 - 64, "boss", {**fight, "boss_id": 4, "state": "engaged"})
+    r.event(T0 - 60, "boss", {**fight, "boss_id": 4, "state": "killed"})
+    r.event(T0 + 2, "boss", {**fight, "boss_id": 5, "state": "engaged"})
+    r.event(T0 + 10, "boss", {**fight, "boss_id": 5, "state": "killed"})
+    obs = found(store.conn, r.turn(T0 + 25, 101, prompt(), composing=25.0))  # composed at T0
+    assert obs["boss_name_block"].values == ("Heigan the Unclean",)
+    assert float(obs["kill_time"].values[0]) == 4.0
+
+
+def test_an_older_row_ends_its_window_the_guard_before_its_line(store):
+    """A row from before the composition time was kept: only what happened GUARD_S (a game answer
+    to him's deadline: model queue, generation and first-line typing) before its line counts."""
+    r = Rows(store)
+    r.event(T0 - 12, "bg_end", {"bg_type": 3, "winner": "alliance", "members": [HUMAN, 101]})
+    old = r.turn(T0, 101, prompt(), composing=None)
+    assert turn_of(store.conn, old).composed is None
+    assert "bg_result" not in found(store.conn, old)  # may have ended after its prompt
+    r.event(T0 + 1000, "bg_end", {"bg_type": 2, "winner": "horde", "members": [HUMAN, 102]})
+    old = r.turn(T0 + 1000 + GUARD_S + 10, 102, prompt(), composing=None)
+    assert found(store.conn, old)["bg_result"].values == ("Warsong Gulch",)
+    stale = r.turn(T0 + 1000 + GUARD_S + 400, 102, prompt(), composing=None)
+    assert "bg_result" not in found(store.conn, stale)  # 5 min before its latest composing
 
 
 def test_kill_time_matches_the_real_duration_only(db, night):
@@ -156,6 +193,7 @@ def test_the_prompt_is_the_composed_user_message(store):
 def test_report_counts_replies_and_every_game_prompts_card(db, night):
     data = report(db, human=HUMAN, **ALL)
     assert data["turns"] == 8 and data["prompts"] == 9 and data["cards"] == 9
+    assert data["composed"] == 8  # every reply's composition time is known
     cats = data["categories"]
     assert set(cats) == set(CATEGORIES)
     assert cats["boss_name_block"] == {"eligible": 2, "covered": 0, "rate": 0.0}
@@ -195,6 +233,7 @@ def test_cli_prints_counts_and_one_turn_never_text(db, night, capsys):
     assert main(["turing", "perception", "--turn", str(night.ids["group"]), "--data-dir", root]) == 0
     out = capsys.readouterr().out
     assert "his_death: eligible 1, covered 1" in out and "Testmage" not in out
+    assert "composed: 1" in out
     assert main(["turing", "perception", "--turn", "999999", "--data-dir", root]) == 1
 
 
