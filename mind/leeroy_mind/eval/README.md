@@ -199,6 +199,7 @@ python -m leeroy_mind eval bank build --data-dir "$D" [--since 14] [--version V]
 python -m leeroy_mind eval bank stats --data-dir "$D" [--version V]
 python -m leeroy_mind eval bank run --data-dir "$D" --model M --split dev [--samples N] [--version V]
 python -m leeroy_mind eval bank run --data-dir "$D" --model M --split test --confirm-final
+python -m leeroy_mind eval bank run --data-dir "$D" --model M --split dev --gpu-run ID   # a GPU run's phase
 ```
 
 **What it freezes.** The bake-off's stored inputs (`bakeoff/README.md`): turns captured with
@@ -236,7 +237,11 @@ many test runs were logged. No text.
 
 **run** refuses while the mind runs (its instance lock is held for the whole run), WoW is open or
 the console's Free GPU is set, and when `--model` or the reflection model is not pulled (it never
-pulls). It makes room on the GPU (every loaded model but the embedding model), asks `--model`
+pulls). As a phase of a GPU run (`gputrain/README.md`), `--gpu-run ID` lets it run with the mind
+running and under that run's pause, only while `gputrain/active.json` names run ID in state
+`RUNNING` on an `ollama:` phase whose models include `--model` and the reflection model (`<live>`
+is the live model) and the stored GPU pause carries `"run": ID`; else `bank run: not inside GPU run
+ID`. The WoW check stays. It makes room on the GPU (every loaded model but the embedding model), asks `--model`
 every case of the split with the case's request and options (think false, as live; a seed per
 case and sample, the same for every model; a turn that had a beat live first asks the model its
 own beat, bakeoff/beat.py), unloads it, then compares each answer with the reference through the

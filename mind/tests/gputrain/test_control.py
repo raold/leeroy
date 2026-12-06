@@ -28,7 +28,7 @@ from leeroy_mind.gputrain.ledger import (ACTIVE, ATTACH_FAILED, DETECTOR_BLIND, 
                                          read_active, write_active)
 from leeroy_mind.gputrain.foreign import Finding
 from leeroy_mind.gputrain.plan import Phase, Plan, digest, dump
-from leeroy_mind.gputrain.procs import OllamaError
+from leeroy_mind.gputrain.procs import OllamaError, process_created
 from leeroy_mind.gputrain.runner import HOST_WAIT_S, REFUSALS, RunRefused
 from leeroy_mind.nightly.gpu import RELEASED_KEEP_ALIVE, norm
 from selfies.fakes import known_offline, mind_app
@@ -707,6 +707,40 @@ def test_a_live_cli_run_that_does_not_stop_is_left_alone(tmp_path, monkeypatch, 
         cli.kill()
         cli.wait()
     assert "gpu_run_cli_alive" in caplog.text
+
+
+def test_a_cli_owner_pid_reused_by_another_process_is_a_gone_owner(tmp_path):                 # G5 review M4
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # alive, on the old pid
+    try:
+        born = process_created(other.pid)
+        assert born is not None
+        state = dict(active_state(mode="cli", pid=other.pid), owner_created=born + 1)   # the CLI's own was earlier
+
+        async def body(rig):
+            assert not (rig.data / STOP).exists()          # never asked, never waited for
+            assert rig.receipts() == [("rehearsal-1", 1, "interrupted", "crashed")]
+            assert read_active(rig.data) is None and rig.runs.ollama_owed
+        t0 = time.monotonic()
+        rig_run(tmp_path, body, active=state)
+        assert time.monotonic() - t0 < control.CLI_STOP_WAIT_S / 2
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_live_cli_run_with_its_own_creation_time_is_still_asked_to_stop(tmp_path, monkeypatch):  # G5 review M4
+    monkeypatch.setattr(control, "CLI_STOP_WAIT_S", 0.3)
+    cli = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        state = dict(active_state(mode="cli", pid=cli.pid), owner_created=process_created(cli.pid))
+
+        async def body(rig):
+            assert (rig.data / STOP).exists() and read_active(rig.data)["owner_pid"] == cli.pid
+            assert rig.receipts() == []
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
 
 
 # -- go, plans, show, status, clear -------------------------------------------------------------------------

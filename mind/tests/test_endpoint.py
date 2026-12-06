@@ -1450,6 +1450,40 @@ def test_go_with_a_stale_digest_is_refused_plan_changed(tmp_path):              
     run(go())
 
 
+def test_a_gpu_run_request_may_name_who_said_go_and_nothing_else_may():
+    go = {"action": "go", "id": "rehearsal-1", "digest": "ab" * 32}
+    assert endpoint.parse_call(line(v=1, key=KEY, op="gpu_run", args=go, by="cli"), KEY) == ("gpu_run", go, "cli")
+    assert endpoint.parse_call(line(v=1, key=KEY, op="gpu_run", args=go), KEY) == ("gpu_run", go, None)
+    assert parse_request(line(v=1, key=KEY, op="gpu_run", args=go, by="cli"), KEY) == ("gpu_run", go)
+    assert json.loads(endpoint.request_line(KEY, "gpu_run", go, by="cli"))["by"] == "cli"
+    assert "by" not in json.loads(endpoint.request_line(KEY, "gpu_run", go))
+    for bad in (line(v=1, key=KEY, op="gpu_run", args=go, by="claude"),
+                line(v=1, key=KEY, op="gpu_run", args=go, by=None),
+                line(v=1, key=KEY, op="status", by="cli")):
+        with pytest.raises(BadRequest, match="by is console or cli"):
+            parse_request(bad, KEY)
+
+
+def test_a_go_the_cli_sends_is_recorded_as_the_clis(tmp_path):
+    async def go():
+        app = _gpu_run_app(tmp_path)
+        seen = []
+
+        async def action(args, *, by="console"):
+            seen.append((args, by))
+            return {"ok": True, "started": True, "id": args.get("id")}
+        try:
+            app.gpu_runs.action = action
+            ep = ControlEndpoint(app, ControlCfg(), key=KEY)
+            go_args = {"action": "go", "id": "rehearsal-1", "digest": "ab" * 32}
+            await ep._answer(line(v=1, key=KEY, op="gpu_run", args=go_args, by="cli"))
+            await ep._answer(line(v=1, key=KEY, op="gpu_run", args=go_args))
+            assert seen == [(go_args, "cli"), (go_args, "console")]
+        finally:
+            await app.stop()
+    run(go())
+
+
 def test_gpu_run_op_needs_control(tmp_path, caplog):
     async def go():
         app = _gpu_run_app(tmp_path)

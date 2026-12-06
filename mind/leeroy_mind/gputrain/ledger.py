@@ -16,7 +16,8 @@ PLANS = "gputrain/plans"
 RUNS = "gputrain/runs"
 LEDGER = "gputrain/ledger.jsonl"
 ACTIVE = "gputrain/active.json"
-STOP = "gputrain/stop.request"
+STOP = "gputrain/stop.request"      # a starting mind asks a CLI-mode run to give the GPU back
+ABORT = "gputrain/abort.request"    # his abort of a CLI-mode run, from another terminal (the mind stopped)
 RESTORE_FAILED = "gputrain/restore_failed.json"
 DETECTOR_BLIND = "gputrain/detector_blind.json"
 ATTACH_FAILED = "gputrain/attach_failed.json"  # GPU runs could not start in this mind
@@ -81,6 +82,11 @@ def _ledger(data_dir: Path) -> list[dict]:
         if isinstance(row, dict):
             rows.append(row)
     return rows
+
+
+def entries(data_dir: Path) -> list[dict]:
+    """The ledger's lines, oldest first (`go` and `receipt`); a line that cannot be read is left out."""
+    return _ledger(data_dir)
 
 
 def record_go(data_dir: Path, plan_id: str, digest: str, *, by: Literal["console", "cli"],

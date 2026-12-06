@@ -19,7 +19,10 @@ on.
   compares each answer with the reference through the lab judge's pairwise interface
   (`judge.prefer`, asked both ways round), printing the win rate with a 95% percentile
   bootstrap CI over conversations. `--split test` needs `--confirm-final` and appends a line
-  (id, model, time) to `test-runs.log` before a test case is read.
+  (id, model, time) to `test-runs.log` before a test case is read. It refuses while the mind runs
+  or the GPU is paused, except as a phase of a GPU run: `--gpu-run ID` runs only while
+  `gputrain/active.json` names that run RUNNING an `ollama` phase whose models include `--model`
+  and the reflection model, under that run's own pause (WoW must still be closed).
 
 Nothing here prints or logs a line, a prompt, a name or a reply: versions, kinds, model names,
 counts, codes and numbers only."""
@@ -72,6 +75,13 @@ def version_name(text: str) -> str:
     return text
 
 
+def _run_id(text: str) -> str:
+    from leeroy_mind.gputrain.plan import ID_RE
+    if not re.fullmatch(ID_RE, text):
+        raise argparse.ArgumentTypeError("a GPU run id is a plan's id")
+    return text
+
+
 def _samples(text: str) -> int:
     value = _positive(text)
     if value > MAX_SAMPLES:
@@ -102,6 +112,9 @@ def add_parser(actions) -> None:
     run.add_argument("--version", type=version_name, help="default: the newest bank")
     run.add_argument("--samples", type=_samples, default=1,
                      help=f"answers per case, each with its own seed (1-{MAX_SAMPLES})")
+    run.add_argument("--gpu-run", type=_run_id, metavar="ID",
+                     help="run as a phase of that GPU run (gputrain), under its own pause, with the mind "
+                          "running")
 
 
 def main(args, clock, *, make_llm=None, make_admin=None, wow_open=None) -> int:
@@ -428,13 +441,49 @@ def _run(root: Path, clock, args, make_llm, make_admin, wow_open) -> int:
         raise Refused("cannot tell whether WoW is open; the run takes the GPU, so it waits")
     if state:
         raise Refused("WoW is open: the run takes the GPU; close WoW first")
-    with _exclusive(root, gpu=True):
+    gpu_run = getattr(args, "gpu_run", None)
+    if gpu_run is not None:
         with _read_store(root / "mind.db", clock) as store:
-            if store.get_meta(GPU_PAUSED) is not None:
-                raise Refused("the GPU is paused from the console (Free GPU): resume it first")
+            stored = store.get_meta(GPU_PAUSED)
+        if not inside_gpu_run(root, cfg, gpu_run, args.model, stored):
+            raise Refused(f"not inside GPU run {gpu_run}")
         units, logged = asyncio.run(_go(path, manifest, cfg, clock, args, make_llm, make_admin))
+    else:
+        with _exclusive(root, gpu=True):
+            with _read_store(root / "mind.db", clock) as store:
+                if store.get_meta(GPU_PAUSED) is not None:
+                    raise Refused("the GPU is paused from the console (Free GPU): resume it first")
+            units, logged = asyncio.run(_go(path, manifest, cfg, clock, args, make_llm, make_admin))
     _report(units, manifest, args, logged)
     return 0
+
+
+def inside_gpu_run(root: Path, cfg, run_id: str, model: str, stored_pause: str | None) -> bool:
+    """Whether this process is a phase of GPU run `run_id` that may load `model` and the judge: its
+    active.json names the run RUNNING a phase whose mode is `ollama` and whose models include both
+    (`<live>` is the live model), and the stored GPU pause is that run's. Then the guild is paused for
+    it and the run's runner watches the GPU, so the mind may keep running."""
+    from leeroy_mind.gpucontrol import run_value
+    from leeroy_mind.gputrain.ledger import PLANS, read_active
+    from leeroy_mind.gputrain.plan import LIVE_MODEL, PlanError, load
+    from leeroy_mind.nightly.gpu import norm
+    active = read_active(root)
+    if active is None or active.get("id") != run_id or active.get("state") != "RUNNING":
+        return False
+    if run_value(stored_pause) != run_id:
+        return False
+    index = active.get("index")
+    try:
+        plan = load(root / PLANS / f"{run_id}.toml")
+    except (PlanError, OSError):
+        return False
+    if plan.id != run_id or type(index) is not int or not 0 <= index < len(plan.phases):
+        return False
+    phase = plan.phases[index]
+    if phase.mode != "ollama":
+        return False
+    names = {norm(cfg.models.live if m == LIVE_MODEL else m) for m in phase.models}
+    return norm(model) in names and norm(cfg.models.reflection) in names
 
 
 async def _go(path, manifest, cfg, clock, args, make_llm, make_admin):

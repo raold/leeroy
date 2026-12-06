@@ -31,8 +31,9 @@ Free GPU stands, Ollama answering. Either failing writes `gputrain/restore_faile
 `handover` or `ollama_down`), which the health check FAILs on.
 
 At the next start (recover): an `active.json` of a mind-mode run, or of a CLI run whose owner is
-gone, gets an `interrupted` receipt (code `crashed`; none when that attempt's receipt exists), and
-Ollama is started in the background if it is not running (`restore_failed.json`, code
+gone (its pid dead, or alive with a creation time other than the `owner_created` the run recorded:
+a reused pid is another process), gets an `interrupted` receipt (code `crashed`; none when that
+attempt's receipt exists), and Ollama is started in the background if it is not running (`restore_failed.json`, code
 `ollama_start`, when it will not). When a stored pause named a run (the hand-off of a mind that
 stopped mid-run came to this start), the live model is then confirmed (MindHost.ensure_live), else
 `restore_failed.json` code `recovery`. A recovery that breaks (or a GpuRuns that cannot be built)
@@ -63,7 +64,7 @@ from leeroy_mind.gputrain.ledger import (ATTACH_FAILED, DETECTOR_BLIND, PLANS, R
                                          clear_active, go_digest, plans, read_active, read_marker, record_go,
                                          write_receipt)
 from leeroy_mind.gputrain.plan import ID_RE, Check, Plan, PlanError, digest, load, preview, quiet_min
-from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib
+from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib, process_created
 from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, PRESENCE, RAM_MARGIN_GIB,
                                          REFUSALS, RESTORE_WAIT_S, Refusal, Runner, RunRefused, State)
 from leeroy_mind.logs import log
@@ -110,6 +111,26 @@ def _gib(value: float) -> str:
     return f"{value / 1024:.1f} TB" if value >= 1024 else f"{value:.0f} GB"
 
 
+def machine_checks(host, plan: Plan) -> list[Check]:
+    """The preview's checks of this machine, taken now: no release or build lock, the free disk on the
+    host's root and the memory headroom the plan needs (the CLI's preview shows them too)."""
+    out = []
+    locks = host.locks()
+    out.append(Check("no release or build", not locks, ", ".join(locks)))
+    root = Path(host.root)
+    try:
+        free = free_disk_gib(root)
+        out.append(Check(f"{root.drive or 'disk'} {_gib(free)} free", free >= plan.disk_gib + DISK_MARGIN_GIB))
+    except OSError:
+        out.append(Check("disk", False, "unreadable"))
+    try:
+        ram = commit_headroom_gib()
+        out.append(Check(f"memory {_gib(ram)} free", ram >= plan.ram_gib + RAM_MARGIN_GIB))
+    except OSError:
+        out.append(Check("memory", False, "unreadable"))
+    return out
+
+
 def _write_marker(data_dir: Path, rel: str, run_id: str | None, attempt: int | None, code: str, now: float) -> None:
     marker = Path(data_dir) / rel
     try:
@@ -145,6 +166,7 @@ class GpuRuns:
         self._closing = False
         self.ollama_owed = False    # a recovered run may have left Ollama stopped
         self._verify_live = False   # a recovered run's pause was ended: the live model is checked too
+        self._created = process_created  # a CLI owner's creation time (recover tells a reused pid apart)
 
     def make_runner(self, **kw) -> Runner:
         kw.setdefault("conn", self.app.store.conn)
@@ -348,20 +370,7 @@ class GpuRuns:
                              "the guild is answering you" if code == "owner_active" else ""))
             out.append(Check("nothing else holds the GPU", code is None or code in PRESENCE,
                              "" if code is None or code in PRESENCE else code))
-        locks = self.host.locks()
-        out.append(Check("no release or build", not locks, ", ".join(locks)))
-        root = self.host.root
-        try:
-            free = free_disk_gib(root)
-            out.append(Check(f"{root.drive or 'disk'} {_gib(free)} free", free >= plan.disk_gib + DISK_MARGIN_GIB))
-        except OSError:
-            out.append(Check("disk", False, "unreadable"))
-        try:
-            ram = commit_headroom_gib()
-            out.append(Check(f"memory {_gib(ram)} free", ram >= plan.ram_gib + RAM_MARGIN_GIB))
-        except OSError:
-            out.append(Check("memory", False, "unreadable"))
-        return out
+        return out + machine_checks(self.host, plan)
 
     def _local(self, ts: float) -> datetime:
         return datetime.fromtimestamp(ts, self.app.clock.local().tzinfo)
@@ -470,6 +479,21 @@ class GpuRuns:
         except Exception:
             return True  # unknown is not gone
 
+    def _owner_alive(self, pid: int, born) -> bool:
+        """The CLI process that wrote active.json still runs: its pid is alive and, when active.json
+        recorded its creation time (owner_created), the process on that pid has the same one (a reused
+        pid is another process). A creation time that cannot be read now keeps it alive; an active.json
+        without one (older code) trusts the pid alone."""
+        if not self._alive(pid):
+            return False
+        if type(born) is not int:
+            return True
+        try:
+            now = self._created(pid)
+        except Exception:
+            now = None
+        return now is None or now == born
+
     def _ask_cli_to_stop(self, active: dict, pid: int) -> None:
         stop = self.data_dir / STOP
         try:
@@ -481,7 +505,9 @@ class GpuRuns:
         log("gpu_run_cli_stop", id=active.get("id") if isinstance(active.get("id"), str) and _ID.fullmatch(
             active["id"]) else "-")
         deadline = time.monotonic() + CLI_STOP_WAIT_S
-        while time.monotonic() < deadline and read_active(self.data_dir) is not None and self._alive(pid):
+        born = active.get("owner_created")
+        while (time.monotonic() < deadline and read_active(self.data_dir) is not None
+               and self._owner_alive(pid, born)):
             time.sleep(0.1)
 
     def _interrupted(self, active: dict) -> None:
@@ -516,11 +542,11 @@ class GpuRuns:
         """At start, before anything serves (see the module docstring)."""
         active = read_active(self.data_dir)
         if active is not None and active.get("mode") == "cli":
-            pid = active.get("owner_pid")
-            if type(pid) is int and pid > 0 and pid != os.getpid() and self._alive(pid):
+            pid, born = active.get("owner_pid"), active.get("owner_created")
+            if type(pid) is int and pid > 0 and pid != os.getpid() and self._owner_alive(pid, born):
                 self._ask_cli_to_stop(active, pid)
                 active = read_active(self.data_dir)
-                if active is not None and self._alive(pid):
+                if active is not None and self._owner_alive(pid, born):
                     log("gpu_run_cli_alive", level=logging.WARNING, id=active.get("id") if isinstance(
                         active.get("id"), str) and _ID.fullmatch(active["id"]) else "-")
                     return  # its GPU and its Ollama; its stored pause, if any, stays with it

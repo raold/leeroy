@@ -64,8 +64,12 @@ digest, so a changed plan needs a new go.
 
 ## States (`runner.py` writes them to `gputrain/active.json`)
 
-`ledger.write_active` / `read_active` / `clear_active` keep that file (temp file then replace).
-`gputrain/stop.request` asks the runner to stop; `gputrain/restore_failed.json` marks a run whose
+`ledger.write_active` / `read_active` / `clear_active` keep that file (temp file then replace). It
+names the process that runs the run: `owner_pid` with `owner_created`, that process's creation time
+(`procs.process_created`), so a pid reused by another process is not taken for it.
+`gputrain/stop.request` is a starting mind asking a CLI-mode run to give the GPU back;
+`gputrain/abort.request` is his abort of a CLI-mode run from another terminal (the CLI-mode run removes
+both when it ends); `gputrain/restore_failed.json` marks a run whose
 restore did not finish; `gputrain/detector_blind.json` marks a foreign hold the detector could not see
 through (both stay until cleared: health FAIL).
 
@@ -164,11 +168,17 @@ The `gpu_run` control op takes these actions:
 |---|---|
 | `plans` | lists the plans; each digest logs `gpu_run_planned` once |
 | `show {id}` | gives the preview text |
-| `go {id, digest}` | a stale digest is `plan_changed`; otherwise it records the go and starts the run's task at once (under way through its one preflight, so his stops reach it); answered `started` once the preflight passes, or with the refusal's code and words |
+| `go {id, digest}` | a stale digest is `plan_changed`; otherwise it records the go (by the request's `by`: `console` unless the CLI sends `cli`) and starts the run's task at once (under way through its one preflight, so his stops reach it); answered `started` once the preflight passes, or with the refusal's code and words |
 | `status` | the runner's status, both markers, the last refusal, and the foreign names (console only) |
 | `abort` | his Abort |
 | `clear {marker}` | his acknowledgement of a marker |
 | `veto` | reserved for the identity track |
+
+A `go` is answered only after the run's own preflight: its inputs hashed, then the detector's 30 s
+sample (25-30 s in all, more for large inputs). A caller of the op waits that long: the CLI waits up to
+`GO_S` (180 s); the console's `POST /api/gpurun` go (G7) needs a timeout of that order too, not
+mindlink's 3 s `STATUS_S`. A `gpu_run` request may carry the endpoint's optional top-level key `by`
+(`console` or `cli`, nowhere else) naming who said go; the args stay the console's exact shapes.
 
 How each stop reaches the runner:
 
@@ -191,7 +201,10 @@ A failed check writes `restore_failed.json` with code `handover` or `ollama_down
 
 At the next start:
 - An `active.json` of a mind run, or of a CLI run whose owner is gone, gets an `interrupted` receipt
-  (code `crashed`). No receipt is written when that attempt already has one.
+  (code `crashed`). No receipt is written when that attempt already has one. A CLI owner is gone when
+  its pid is dead, or alive with a creation time other than the `owner_created` active.json recorded
+  (a reused pid: no `stop.request`, no 30 s wait). One whose creation time cannot be read now, or an
+  active.json from older code without `owner_created`, is trusted by its pid alone.
 - Ollama is then started if it is not running. If it will not start, `restore_failed.json` is
   written with code `ollama_start`.
 - A live CLI run gets `stop.request` and is waited for, 30 s at most. If it does not stop, it is left
@@ -210,6 +223,59 @@ At the next start:
 A clean go preflight clears `detector_blind.json`. Health's `gpu-run` line FAILs on either marker,
 each named by its code, and is a note while a run is active. `ac-release.sh` refuses while
 `active.json` exists.
+
+## The CLI (`__main__.py`) and CLI mode (`clihost.py`)
+
+```sh
+python -m leeroy_mind.gputrain --data-dir "$D" plans [--json]
+python -m leeroy_mind.gputrain --data-dir "$D" show ID
+python -m leeroy_mind.gputrain --data-dir "$D" go ID --digest HEX12     # only on his go
+python -m leeroy_mind.gputrain --data-dir "$D" abort
+python -m leeroy_mind.gputrain --data-dir "$D" status [--json]
+python -m leeroy_mind.gputrain --data-dir "$D" ledger [--last N]
+python -m leeroy_mind.gputrain --data-dir "$D" rehearsal [--hold-min 15]
+```
+
+Exit 0 ok, 1 refused (or failed), 2 usage.
+- `plans` lists every plan file: `<id>  <track>  <est> min  quiet <n> min  <vram> GB  digest <12 hex>
+  go given|no go`, or `<file stem>  invalid: <code>`.
+- `show` prints the preview he is given with the checks taken now (a 30 s sample of the GPU) and
+  `Digest: <12 hex>`. With the mind running it is the mind's own preview (its waits, leases and
+  presence) with this process's GPU sample added; with it stopped, CliHost's checks (WoW, Discord,
+  the GPU, locks, disk, memory).
+- `go` needs those 12 hex (else `plan_changed`) and sends the full 64-hex digest it computed. With the
+  mind running (its instance lock held) it goes through the control endpoint as the console does
+  (`console.mindlink`, `by` cli, answered after the preflight); with the mind stopped it records the
+  go (`by` cli) and runs the plan in the foreground in CLI mode, printing each state and then the
+  receipt line. A run that went exits 0 whatever its outcome. Ctrl+C is his Abort (the full restore);
+  a second Ctrl+C cancels (the runner's last resort).
+- `abort` and `status` go through the endpoint while the mind runs (status never prints a foreign
+  program's name). With the mind stopped, `abort` writes `abort.request` for a live CLI-mode run, and
+  `status` reads active.json and the markers.
+- `ledger` prints the last receipts: `<id> #<attempt> <outcome> code= by= kill_ms= restore_ms=
+  live_gpu= quiet_s= ended=`.
+- `rehearsal` writes `plans/rehearsal-1.toml`: one `hold` phase, `exclusive`, `est_min` the hold
+  (15), `vram_gib` 0, the mind venv's python with `-m leeroy_mind.gputrain.fake_trainer --steps <60 x
+  hold> --every-ms 1000`, checks `kill within 5 s on login` and `first reply within 30 s`.
+
+**CLI mode** runs the same Runner through `CliHost` (mode `cli`), with the r004 guards in place of the
+mind's pause and hooks:
+- Presence from `scripts/ac-soap.py server info`: `Connected players: 0` is offline, more is in game.
+  Exit 1 (no answer) is offline only while the worldserver's port is closed, else unknown. Exit 2
+  (not set up) is unknown. Unknown is refused.
+- His newest Discord post (`discord_message`, his rows, mind.db read-only) must be at least
+  `DISCORD_QUIET_S` (900 s) old, else `in_game` with "You posted on Discord in the last 15 minutes."
+  A post that cannot be read is unknown.
+- `pause`/`resume` change nothing; `ensure_live` is Ollama answering with the live model listed;
+  `waits` is empty; `holders` is empty (the voice service's engines are a foreign program to the
+  detector); `health` counts FAILs new since the go.
+- Every `CLI_POLL_S` (10 s) a poll stops the run when the reading changes: his login (`login`),
+  unknown presence (`login`, code `presence_unknown`), a new post (`discord`), `abort.request`
+  (`owner`), and the mind starting (its instance lock held, or `stop.request`: `shutdown`, code
+  `mind_started`; the starting mind waits at most 30 s for active.json to clear). The poll's lock
+  probe takes the lock for an instant, as the console's does.
+- Logs go to `<data>/logs/gputrain-cli.log` (codes only); the receipt's `gpu_run` row goes to mind.db
+  when it exists.
 
 ## Outcomes
 

@@ -14,7 +14,8 @@ key only to a listener that the TCP table shows is the running mind's own proces
 
 A request: one connection, one line. A JSON object of at most MAX_LINE bytes ending in a
 newline, sent within READ_S (2 s), with exactly the keys v (1), key, op and, for a raid, tune,
-selfie, say, board, discord or library action only, args. Anything else (an unknown or missing key, a
+selfie, say, board, discord or library action only, args; a gpu_run request may also carry by
+("console", the default, or "cli": who said go). Anything else (an unknown or missing key, a
 wrong type, an HTTP request) is refused and the connection closed; nothing after the first line
 is read. One answer line comes back, {"ok": true, ...} or {"ok": false, "error": ...}, and the
 connection closes.
@@ -81,9 +82,11 @@ connection closes.
     gpu_run {action} plans | status | abort | show {id} | go {id, digest} | veto {guid, on} |
                     clear {marker}: GPU runs (leeroy_mind.gputrain.control), like gpu only while
                     control is on and the mind is not stopping. go records his go against the
-                    plan's digest (a plan changed since is plan_changed), starts the run as a task
-                    and answers once its preflight passes or refuses; only status carries the
-                    names of a foreign GPU program, for the console to show
+                    plan's digest (a plan changed since is plan_changed), by the request's `by`
+                    (the console's, unless the GPU run CLI says "cli"), starts the run as a task
+                    and answers once its preflight passes or refuses (25-30 s: a caller waits that
+                    long); only status carries the names of a foreign GPU program, for the
+                    console to show
 
 Logs carry the op, the action (for say, the channel) and the outcome, never the key, a name, a
 preview's text, a line's or a reply's."""
@@ -119,6 +122,7 @@ BANK_CACHE_S = 30.0  # a bank snapshot younger than this is answered as it is
 KIT_FRESH_S = 30.0  # refresh an older kit while returning its retained successful read
 KIT_CACHE_S = 120.0  # a late read must survive the Tonight tab's next minute poll
 MAX_CONNECTIONS = 8
+BY = ("console", "cli")  # who may ask for a gpu_run (its go records it)
 REFUSAL_LOG_S = 30.0
 REPLACE_TRIES = 40  # 2 s of 50 ms tries to move control.json over a file being read
 OPS = ("status", "stop", "raid", "tune", "selfie", "say", "bank", "board", "discord", "library",
@@ -899,6 +903,14 @@ def decision_args(args) -> dict:
 
 def parse_request(line: bytes, key: str) -> tuple[str, dict | None]:
     """(op, args) from one request line; Forbidden for a wrong key, BadRequest otherwise."""
+    op, args, _ = parse_call(line, key)
+    return op, args
+
+
+def parse_call(line: bytes, key: str) -> tuple[str, dict | None, str | None]:
+    """(op, args, by) from one request line: `by` names who asked, only on a gpu_run request
+    ("console" or "cli": a go records it), else None. Forbidden for a wrong key, BadRequest
+    otherwise."""
     if not line.endswith(b"\n") or len(line) > MAX_LINE:
         raise BadRequest("bad request")
     try:
@@ -906,10 +918,10 @@ def parse_request(line: bytes, key: str) -> tuple[str, dict | None]:
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise BadRequest("bad request: not a JSON line") from None
     if not isinstance(value, dict) or not {"v", "key", "op"} <= set(value) <= {
-            "v", "key", "op", "args"}:
+            "v", "key", "op", "args", "by"}:
         raise BadRequest("bad request: exactly v, key, op (and args for a raid, tune, selfie, "
                          "say, board, discord, library, ops, claim_check, feedback, learn, gpu, "
-                         "gpu_run, decision, string, raidlead or looks action)")
+                         "gpu_run, decision, string, raidlead or looks action; by for gpu_run)")
     given = value["key"]
     if not isinstance(given, str) or not secrets.compare_digest(
             given.encode("utf-8", "surrogatepass"), key.encode("ascii")):
@@ -919,6 +931,9 @@ def parse_request(line: bytes, key: str) -> tuple[str, dict | None]:
     op = value["op"]
     if op not in OPS:
         raise BadRequest("bad request: op is one of " + ", ".join(OPS))
+    by = value.get("by")
+    if "by" in value and (op != "gpu_run" or by not in BY):
+        raise BadRequest("bad request: by is console or cli, and only on gpu_run")
     from .opscontrol import arguments as ops_args
     parse_args = {"ops": ops_args, "raid": raid_args, "tune": tune_args, "selfie": selfie_args,
                   "say": say_args, "board": board_args, "discord": discord_args,
@@ -929,10 +944,10 @@ def parse_request(line: bytes, key: str) -> tuple[str, dict | None]:
     if parse_args is None:
         if "args" in value:
             raise BadRequest(f"bad request: {op} takes no args")
-        return op, None
+        return op, None, by
     if "args" not in value:
         raise BadRequest(f"bad request: {op} needs args")
-    return op, parse_args(value["args"])
+    return op, parse_args(value["args"]), by
 
 
 def refusal(error: BadRequest) -> dict:
@@ -961,19 +976,21 @@ def encode(value) -> bytes:
             + "\n").encode("ascii")
 
 
-def request_line(key: str, op: str, args: dict | None = None) -> bytes:
-    """The line request() sends."""
+def request_line(key: str, op: str, args: dict | None = None, *, by: str | None = None) -> bytes:
+    """The line request() sends; `by` (gpu_run only) names who asks."""
     body = {"v": VERSION, "key": key, "op": op}
     if args is not None:
         body["args"] = args
+    if by is not None:
+        body["by"] = by
     return encode(body)
 
 
 def request(port: int, key: str, op: str, args: dict | None = None, *,
-            timeout: float = 5.0) -> dict:
+            timeout: float = 5.0, by: str | None = None) -> dict:
     """One request to the endpoint on 127.0.0.1:port and its answer (a dict with a boolean ok).
     OSError when it cannot be reached, ValueError when the answer is not one."""
-    line = request_line(key, op, args)
+    line = request_line(key, op, args, by=by)
     with socket.create_connection(("127.0.0.1", port), timeout=timeout) as conn:
         conn.sendall(line)
         data = b""
@@ -1105,7 +1122,7 @@ class ControlEndpoint:
 
     async def _answer(self, line: bytes):
         try:
-            op, args = parse_request(line, self.key)
+            op, args, by = parse_call(line, self.key)
         except BadRequest as e:
             self._refused("key" if isinstance(e, Forbidden) else "format")
             return refusal(e), None
@@ -1124,7 +1141,7 @@ class ControlEndpoint:
             if not self.cfg.enabled or self.app.stopping or runs is None:
                 return {'ok': False, 'error': 'mind_unavailable',
                         'message': 'GPU runs are unavailable while the mind is stopping or control is disabled.'}, None
-            reply = await runs.action(args, by='console')
+            reply = await runs.action(args, by=by or 'console')
             log_event("control_request", op=op, action=args["action"],
                       outcome="ok" if reply["ok"] else "refused")
             return reply, None

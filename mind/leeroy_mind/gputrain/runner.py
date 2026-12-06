@@ -235,6 +235,7 @@ class _Run:
     started: float
     t0: float
     gpu_over: bool                          # no GPU work remains: a CPU-only plan, or the planned restore is done
+    owner_created: int | None = None        # this process's creation time: with its pid, it names this process
     digest: str = ""
     state: State = State.PLANNED
     index: int | None = None
@@ -427,7 +428,8 @@ class Runner:
             raise RunRefused(REFUSALS["run_active"])
         attempt = next_attempt(data, plan.id)
         r = _Run(plan=plan, path=path, by=by, attempt=attempt, run_dir=Path(data) / RUNS / plan.id / str(attempt),
-                 started=self.clock.now(), t0=self.clock.monotonic(), gpu_over=not any(p.quiet for p in plan.phases))
+                 started=self.clock.now(), t0=self.clock.monotonic(), gpu_over=not any(p.quiet for p in plan.phases),
+                 owner_created=self._created(os.getpid()))
         r.back.set()
         self._run = r
         return r
@@ -663,8 +665,8 @@ class Runner:
             write_active(self.host.data_dir, {
                 "id": r.plan.id, "attempt": r.attempt, "state": str(r.state), "index": r.index,
                 "phase": r.plan.phases[r.index].name if r.index is not None else None, "mode": self.host.mode,
-                "owner_pid": os.getpid(), "started": r.started, "by": r.by, "paused": r.paused,
-                "ollama_stopped": r.ollama_stopped})
+                "owner_pid": os.getpid(), "owner_created": r.owner_created, "started": r.started, "by": r.by,
+                "paused": r.paused, "ollama_stopped": r.ollama_stopped})
         except (OSError, ValueError) as e:
             log("gpu_run_active_failed", level=logging.WARNING, id=r.plan.id, error=type(e).__name__)
 
