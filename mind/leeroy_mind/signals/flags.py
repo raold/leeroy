@@ -24,8 +24,10 @@ def unflag(conn, *, ref: str) -> bool:
     return conn.execute("DELETE FROM owner_flag WHERE ref = ?", (ref,)).rowcount == 1
 
 
-def unmatched(conn, *, source: str, now: float) -> None:
-    conn.execute("INSERT INTO owner_flag_unmatched(ts, source) VALUES (?,?)", (now, source))
+def unmatched(conn, *, source: str, now: float, guid: int = 0) -> None:
+    """Counted once per (ts, guid, source): a backlog replay of the same event adds nothing."""
+    conn.execute("INSERT OR IGNORE INTO owner_flag_unmatched(ts, guid, source) VALUES (?,?,?)",
+                 (now, guid, source))
 
 
 def game_target(conn, *, human: int, guid: int, now: float) -> tuple[str, int, str] | None:
@@ -33,6 +35,8 @@ def game_target(conn, *, human: int, guid: int, now: float) -> tuple[str, int, s
     (guid > 0) her newest line he saw in the last NAMED_WINDOW_S; without, the newest line of
     any member he saw in the last ANY_WINDOW_S. He saw a whisper to him, or a guild, party or
     raid line said while he was online (a session) that had readers."""
+    if guid < 0:
+        raise ValueError("owner_flag_guid_invalid")
     window = NAMED_WINDOW_S if guid > 0 else ANY_WINDOW_S
     marks = ",".join("?" * len(SEEN_CHANNELS))
     groups = ",".join("?" * len(GROUP_CHANNELS))

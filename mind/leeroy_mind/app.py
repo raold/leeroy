@@ -1017,16 +1017,21 @@ class MindApp:
         """His `.bot`: stored in owner_flag only, never in game_event (the awareness card reads
         that by guid), never applied to the world or the talk."""
         from leeroy_mind.signals import flags
+        if ev.guid < 0:
+            log.warning("owner_flag_malformed: source=game")
+            return
+        inserted = False
         with self.store.transaction():
             target = flags.game_target(self.store.conn, human=self._human, guid=ev.guid, now=at)
             if target is None:
-                flags.unmatched(self.store.conn, source="game", now=at)
+                flags.unmatched(self.store.conn, source="game", now=at, guid=ev.guid)
             else:
                 ref, guid, family = target
-                flags.flag(self.store.conn, ref=ref, guid=guid, family=family, source="game", now=at)
+                inserted = flags.flag(self.store.conn, ref=ref, guid=guid, family=family,
+                                      source="game", now=at)
         if target is None:
             log.info("owner_flag_unmatched: source=game")
-        else:
+        elif inserted:
             log.info("owner_flag: source=game guid=%d", target[1])
 
     async def _on_hello(self, ev: Hello, now: float) -> None:

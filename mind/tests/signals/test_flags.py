@@ -159,6 +159,11 @@ def test_the_app_stores_a_matched_flag_and_counts_an_unmatched_one(db, store, cl
     assert flags.flags(conn, start=0, end=t + 9999) == [
         {"ref": f"c:{ids['new']}", "guid": 102, "family": "game", "source": "game", "ts": t}]
     assert flags.unmatched_count(conn, start=0, end=t + 9999) == 1
+    assert caplog.text.count("owner_flag: source=game") == 1
+    app._on_owner_flag(OwnerFlag(0, 0), t)  # a repeat of the same line: no new row, no log
+    app._on_owner_flag(OwnerFlag(0, 0), t + 5000)  # a replay of the unmatched one: counted once
+    assert caplog.text.count("owner_flag: source=game") == 1
+    assert flags.unmatched_count(conn, start=0, end=t + 9999) == 1
     text = caplog.text
     assert "owner_flag: source=game guid=102" in text and "owner_flag_unmatched: source=game" in text
     assert "invented" not in text
@@ -171,6 +176,7 @@ def test_a_flag_never_reaches_the_awareness_card(db, store, clock):
     ref = f"c:{ids['new']}"
     result = awareness_card_fn(store_sources(store, clock), 102, context=CardContext(now=t))
     text = json.dumps([p.lines for p in result.parts], default=str)
+    assert "Member #102" in text  # the card was really built for her
     assert "🤖" not in text and "flag" not in text.lower() and ref not in text
     assert conn.execute("SELECT count(*) FROM owner_flag").fetchone()[0] == 1
 
@@ -211,13 +217,41 @@ def test_a_party_line_relayed_from_another_group_does_not_match(db):
 
 
 def test_say_yell_and_voice_lines_never_match(db):
-    conn, t, _ = db
+    conn, t, ids = db
     for ch in ("say", "yell", "voice:raid"):
         line(conn_store(conn), t - 3, 101, "invented", ch, audience=(101,))
-    assert flags.game_target(conn, human=HUMAN, guid=101, now=t)[0] != "c:99"
+    assert flags.game_target(conn, human=HUMAN, guid=101, now=t)[0] == f"c:{ids['old']}"
     assert conn.execute("SELECT count(*) FROM chat_line WHERE channel IN ('say','yell','voice:raid')").fetchone()[0] == 3
     assert flags.game_target(conn, human=HUMAN, guid=0, now=t)[1] == 102
 
 
 def conn_store(conn):
     return _STORE[0]
+
+
+def test_a_negative_guid_is_malformed_not_unnamed(db, store, clock):
+    conn, t, _ = db
+    with pytest.raises(ValueError):
+        flags.game_target(conn, human=HUMAN, guid=-5, now=t)
+    handler(store, clock)._on_owner_flag(OwnerFlag(0, -5), t)
+    assert conn.execute("SELECT count(*) FROM owner_flag").fetchone()[0] == 0
+    assert flags.unmatched_count(conn, start=0, end=t + 1) == 0
+
+
+def test_party_lines_do_not_match_when_no_group_event_is_stored(store, clock):
+    seed_test_cast(store)
+    t = clock.now()
+    store.conn.execute("INSERT INTO session(started) VALUES (?)", (t - 7200,))
+    line(store, t - 5, 101, "invented", "party", audience=(101,))
+    assert flags.game_target(store.conn, human=HUMAN, guid=0, now=t) is None
+
+
+def test_only_the_flag_code_touches_the_owner_flag_tables():
+    import pathlib, re
+    root = pathlib.Path(__file__).resolve().parents[2] / "leeroy_mind"
+    allowed = {"signals/flags.py", "discord/desk.py", "app.py", "turing/cli.py",
+               "storage/migrations/0068_owner_flag.sql"}
+    pattern = re.compile(r"(FROM|INTO|UPDATE|TABLE)\s+owner_flag|owner_flag_unmatched")
+    hits = {p.relative_to(root).as_posix() for p in root.rglob("*")
+            if p.suffix in (".py", ".sql") and pattern.search(p.read_text(encoding="utf-8", errors="ignore"))}
+    assert hits <= allowed and "signals/flags.py" in hits, hits
