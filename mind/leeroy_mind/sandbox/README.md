@@ -60,13 +60,13 @@ prompt, `--json` saves every result whole, `--reset` resets the sandbox first. F
 
 | Request | What it does |
 |---|---|
-| `GET /status` | him (guid, name, in game), the live model and whether it answers, the background tasks switched off, bridge commands refused, models refused, Free GPU state |
+| `GET /status` | him (guid, name, in game), the live model and whether it answers, the background tasks switched off, bridge commands refused, models refused, Free GPU state, and `now`: the sandbox mind's clock (seconds), which `/event`'s and `/group`'s `ts` are on |
 | `GET /members[?online=1]` | the cast: guid, name, online, stance, a summary (age, gender, region, stance, job) |
 | `GET /log[?since=N&limit=M]` | the sandbox's `mind.log` lines as JSON; `next` is the cursor for the next read |
 | `POST /say {"channel", "to", "text"[, "wait", "map", "zone"]}` | his line; `channel` is `dm`, `whisper`, `guild`, `officer`, `party` or `raid` (a raid needs a group of more than four); `to` the member for `dm` and `whisper`; `map` and `zone`, where he stands as he says a game line (by default where the copy has him); waits up to `wait` (default 120, at most 600) seconds; `wait` 0 returns once his line is stored (the next row of a paste follows at once) |
 | `POST /login {["wait"]}` / `POST /logout` | his presence in game, as the bridge's login and logout; `wait` collects the greetings |
-| `POST /group {"members": [...][, "raid"]}` | his group with those members (empty: no group); `raid` its flag, by default a raid with more than four members (a recorded raid may be smaller) |
-| `POST /event {"events": [...]}` | recorded bridge events, at most 200: each an event object as mod-leeroy sends it, without `"v"`, parsed as the bridge parses a line; pushed in order, and answered `{"ok": true, "pushed": n}` once the mind has stored those it keeps (15 s at most). Refused (400), all before any is pushed: the sandbox's own types (`hello`, `cast`, `ack`, `pong`, `error`), `chat` (his line is `/say`'s; a chat lands in `chat_line`, never `game_event`) and an unknown type |
+| `POST /group {"members": [...][, "raid", "ts"]}` | his group with those members (empty: no group); `raid` its flag, by default a raid with more than four members (a recorded raid may be smaller); `ts` the group event's server time (ms on the sandbox's clock: a recorded group, whose row is stored then; by default now); returns once the mind holds it and has stored its row |
+| `POST /event {"events": [...]}` | recorded bridge events, at most 200: each an event object as mod-leeroy sends it, without `"v"`, parsed as the bridge parses a line; pushed in order, and answered `{"ok": true, "pushed": n}` once the mind has stored those it keeps (15 s at most; his `owner_flag` is kept in `owner_flag`, not `game_event`, so it is not waited for). Each `ts` is the server's ms on the sandbox's clock (`GET /status` `now`): the mind takes the event as live, and stores its row at that time, never later than now, as the live mind stores an event whose time it knows. Refused (400), all before any is pushed: the sandbox's own types (`hello`, `cast`, `ack`, `pong`, `error`), `chat` (his line is `/say`'s; a chat lands in `chat_line`, never `game_event`) and an unknown type |
 | `POST /reset {["overlays"]}` | stop the mind, restore the copy from the snapshot taken at the start, start a new mind on it, him as at the start; `overlays` (piece name to text, `talk/pieces.py`) are written into the copy's `prompts/` as `lab_<piece>.txt` (the conversation lab's variants, refused unless each keeps its piece's placeholders and kept phrases) |
 | `POST /stop` | stop the sandbox |
 
@@ -197,31 +197,39 @@ running sandbox, normally one started with `--fake-llm --online --fast`:
     (--turn ID | --line ID | --from CASE.json) [--save CASE.json] [--json]
 ```
 
-The episode (`sandbox/replay.py`): his group when the prompt was composed (the last group
-event, with its raid flag; members outside the copy's cast are left out), the game events stored
-in the 5 minutes before that whose server time is not after it (a row from before compositions
-were stamped ends at its line instead; never his own login or logout, by his guid or the `human`
-flag, which the replay sets, and never the mind's own rows), with the engage of every boss kill
-or wipe among them however long before the window it began (within the hour perception looks
-back), so the fight's length survives; the line of his it answered (the trigger of the speaker's
+The episode (`sandbox/replay.py`) ends where perception's own measure of the recorded prompt
+does (`observed.cutoff`, kept as the case's `cutoff`): when the prompt was composed, or, on a row
+from before compositions were stamped, its line less perception's 90 s guard but never before
+his line it answered (a reply is composed after the line it answers). It holds his group then
+(the last group event, with its raid flag and its time; members outside the copy's cast are left
+out), the game events stored in the 5 minutes before it whose server time is not after it (never
+his own login or logout, by his guid or the `human` flag, which the replay sets, and never the
+mind's own rows), with the engage of every boss kill or wipe among them however long before the
+window it began (within the hour perception looks back), so the fight's length survives; the line
+of his it answered (perception's rule, `observed.answered_line`: the trigger of the speaker's
 utterance), the speaker, and, when that line is a row of an addon paste, the rows of the paste
 the prompt could have read (`burst`: as the talk engine gathers one, his rows of one paste kind
-on one channel within 60 s of the first, up to the composition; on a row without one, up to its
-line less perception's 90 s guard, always through his own line, and any later row the recorded
-prompt shows, as the prompt renders a line, up to its line: the recorded prompt is the record of
-what it read).
+on one channel within 60 s of the first, up to the cutoff, always through his own line, and, on
+a row without a composition time, any later row the recorded prompt shows, as the prompt renders
+a line, up to its line: the recorded prompt is the record of what it read). For each death of
+his among the events it also keeps `context`: the newest zone event of him and of the speaker
+before it, when the window does not hold it (perception reads a member's zone up to 7 days back
+to tell whether she could see him die). Context is measured only: it is never sent to the mind
+and is no observation of its own.
 
 The replay asks the URL's `GET /status` first and goes on only if it is a sandbox (a loopback
 `http://` URL whose status names a data dir with the sandbox's marker beside it): nothing else
-ever gets a reset or a line of his. It then resets the sandbox, logs him in, posts `/group`, the
-events in order through `/event` (but group events: `/group` sets his group, from the cast) and
-his line through `/say` (on its channel, where he stood; a paste's rows one after another with
-`wait` 0 but the last, so the mind answers the paste once, from all of it, as live). It measures
+ever gets a reset or a line of his. It then resets the sandbox, logs him in, rebases the episode
+onto the sandbox's clock (below), posts `/group` with its time, the events in order through
+`/event` (but group events: `/group` sets his group, from the cast) and his line through `/say`
+(on its channel, where he stood; a paste's rows one after another with `wait` 0 but the last, so
+the mind answers the paste once, from all of it, as live). It measures
 a reply to his line only (kind `reply_human`: never a kill call, a cheer or another turn that
 happens to land on his channel), comparing its prompt with the recorded one: per category of
 what he saw that the speaker saw too (`perception/`), read only from what the replay brought
-into the sandbox (never the copy's own rows: a recent match in the copy is no part of an old
-episode) up to when the sandbox composed the reply (its capture stamps the time), it prints
+into the sandbox and the episode's context (never the copy's own rows: a recent match in the
+copy is no part of an old episode) up to when the sandbox composed the reply (its capture stamps
+the time), it prints
 `category (before, after)`, whether each prompt carried it. If the speaker does not reply in
 the sandbox (in a raid the mind draws who answers), the first member who did stands in and the
 output says so: only what both of them saw alike (the same category with the same values, as a
@@ -238,10 +246,20 @@ What the episode cannot carry: members' lines (a chat goes through `/say`, his o
 that needs one in the sandbox, such as an achievement the guild's "gz" points at, depends on the
 sandbox's own members saying it before the answer is composed.
 
-Replayed events keep their server `ts` in their payloads, so a fight's length survives; the
-sandbox's mind stores them at its own now (its bridge buffers nothing, so nothing is a backlog),
-which keeps them inside the window around the new answer. What reads an event's own time as a
-time of day (the raid's kill phase, the fight clocks) sees it as long past.
+Event times: the replay reads the sandbox's clock (`GET /status` `now`) and moves every server
+time in the episode by one offset (`replay.rebase`): each event's `ts`, every `*_ts` or `*_ms`
+field holding a time (a realm kill's own), the group event's and the context's, so the cutoff
+falls on that now. Every event keeps its age at the cutoff, and its row is stored at that age
+(`/event`); every duration survives. The sandbox composes its answer a few seconds later, after
+his line, so there each event is older by those seconds than it was at the recorded composition,
+never younger: a death 240 s before the recorded composition is past perception's 180 s in the
+replay too. What reads an event's own time (the raid's kill phase and wipe count, perception,
+the awareness card's "ago") sees it as it was. Two things stay at the sandbox's now: his lines,
+said at the cutoff's place (on a row with a composition time, his line came before it), and what
+the talk engine notes of an event as it arrives (who is dead, tonight's notes on a member,
+realism's clock). A case saved before the cutoff was kept rebases on his line's time and leaves
+out any event after it, and one saved before the group's time was kept posts the group at now
+(after the events it should precede): save such a case again while its row is still in mind.db.
 
 `--save CASE.json` writes the case (the episode and the recorded prompt) before the replay, and
 `--from CASE.json` replays it after its `bakeoff_turn` row is gone. A case holds his line, the

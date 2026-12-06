@@ -152,7 +152,7 @@ class Api:
         if path == "/logout":
             return 200, await sb.logout()
         if path == "/group":
-            return 200, await sb.group(body.get("members"), body.get("raid"))
+            return 200, await sb.group(body.get("members"), body.get("raid"), body.get("ts"))
         if path == "/event":
             return 200, await sb.events(body.get("events"))
         if path == "/reset":

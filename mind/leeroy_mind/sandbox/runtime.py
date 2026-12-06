@@ -214,6 +214,7 @@ class Sandbox:
         self.human = 0
         self.human_name = ""
         self._where = (0, 0)
+        self._replayed: list = []  # recorded events pushed, not yet stored (_boot's event_at)
         self._ro: sqlite3.Connection | None = None
         self._lock = asyncio.Lock()
         self.stopped = asyncio.Event()
@@ -280,9 +281,20 @@ class Sandbox:
             app.engine.wait_scale = 0.0
         self.dropped_tasks = quiet(app)
         # The sandbox's bridge buffers nothing while no mind is connected, so no event is a
-        # backlog replayed after a hello: an event POST /event replays keeps its server ts in its
-        # payload, and the mind takes it as it comes (stored at its own now, answered as live).
+        # backlog replayed after a hello: the mind takes each event as it comes (answered as
+        # live). A recorded one (POST /event, /group with a ts) is stored at its own ts, as the
+        # mind stores an event whose time it knows (MindApp._event_at), never later than now: a
+        # replay rebases its events onto this clock, so each keeps its age. The rest at now.
         app.is_backlog = lambda ev: False
+        self._replayed = []
+
+        def event_at(ev, now, backlog, own=app._event_at):
+            for i, recorded in enumerate(self._replayed):
+                if recorded == ev:
+                    del self._replayed[i]
+                    return min(now, ev.ts / 1000)
+            return own(ev, now, backlog)
+        app._event_at = event_at
         armory = getattr(getattr(app, "guild", None), "armory", None)
         if armory is not None and getattr(armory, "available", False):
             raise RuntimeError("sandbox: guild life could reach the game database")
@@ -356,6 +368,7 @@ class Sandbox:
             "ok": True, "running": app is not None and app.running,
             "data_dir": str(self.layout.data), "snapshot_taken": info.get("taken"),
             "resets": self.resets, "fast": self.fast,
+            "now": app.clock.now() if app is not None else None,  # the clock /event's ts are on
             "human": {"guid": self.human, "name": self.human_name,
                       "online": bool(world and world.human_online)},
             "group": list(group.members) if group is not None else [],
@@ -448,15 +461,18 @@ class Sandbox:
                 await self._wait(lambda: not app.world.human_online, "the logout")
             return {"ok": True, "online": False}
 
-    async def group(self, members, raid=None) -> dict:
+    async def group(self, members, raid=None, ts=None) -> dict:
         """His group with these members; `raid` its flag (by default a raid above five, him
-        counted, as a group grows into one in game; a recorded raid may be smaller)."""
+        counted, as a group grows into one in game; a recorded raid may be smaller); `ts` the
+        group event's server ts (ms, the sandbox's clock: a recorded group, stored then)."""
         async with self._lock:
             app = self._need_app()
             if not isinstance(members, list) or not all(type(g) is int for g in members):
                 raise SandboxError("members: a list of guids")
             if raid is not None and type(raid) is not bool:
                 raise SandboxError("raid: true or false")
+            if ts is not None and not (type(ts) is int and ts >= 0):
+                raise SandboxError("ts: the server's milliseconds")
             cast = app.world.cast_guids()
             if any(g not in cast or g == self.human for g in members):
                 raise SandboxError("members: guids of the cast, not him")
@@ -468,17 +484,26 @@ class Sandbox:
             raid = bool(ids) and (len(ids) > 5 if raid is None else raid)
             ev = {"type": "group", "leader_guid": self.human if ids else 0,
                   "raid": raid, "members": ids}
-            await self.bridge.push(ev)
+            if ts is not None:
+                ev["ts"] = ts
+                self._replayed.append(_bridge_event(0, ev))
+            top = self._top()
 
-            def applied() -> bool:  # the members and the flag: a party made a raid keeps both
-                g = app.world.group
-                return ((list(g.members), g.raid) if g else ([], False)) == (ids, raid)
-            await self._wait(applied, "the group")
+            def applied() -> bool:  # the members and the flag (a party made a raid keeps both),
+                g = app.world.group  # and its row: an unchanged group is held before it lands
+                return ((list(g.members), g.raid) if g else ([], False)) == (ids, raid) \
+                    and self._grew(top, ("group",)) >= 1
+            try:
+                await self.bridge.push(ev)
+                await self._wait(applied, "the group")
+            finally:
+                self._replayed.clear()
             return {"ok": True, "group": ids, "raid": raid}
 
     async def events(self, events) -> dict:
         """Recorded bridge events (objects without "v"), pushed in order as mod-leeroy sends
-        them, each with its own server ts; done once game_event has grown by those the mind
+        them, each with its own server ts on the sandbox's clock (GET /status `now`), where its
+        row is stored (never later than now); done once game_event has grown by those the mind
         stores. All are checked before any is pushed: the sandbox's own types (hello, cast, ack,
         pong, error), chat (his line is POST /say's; a chat lands in chat_line, never game_event)
         and an unknown type are refused."""
@@ -488,18 +513,29 @@ class Sandbox:
         async with self._lock:
             app = self._need_app()
             kept = [protocol.event_type(ev) for ev in parsed if _stored(app, ev)]
-            types = sorted(set(kept))
-            top = self._ro.execute("SELECT coalesce(max(id), 0) FROM game_event").fetchone()[0]
-            for e in events:
-                await self.bridge.push(e)
-            # only rows of the pushed types: a row the mind writes of its own meanwhile is not one
-            count = (f"SELECT count(*) FROM game_event WHERE id > ? AND type IN "
-                     f"({','.join('?' * len(types))})")
-            await self._wait(lambda: not kept or self._ro.execute(
-                count, (top, *types)).fetchone()[0] >= len(kept), "the events", EVENTS_WAIT_S)
+            types = tuple(sorted(set(kept)))
+            top = self._top()
+            self._replayed.extend(parsed)
+            try:
+                for e in events:
+                    await self.bridge.push(e)
+                # only rows of the pushed types: a row the mind writes of its own meanwhile is
+                # not one
+                await self._wait(lambda: not kept or self._grew(top, types) >= len(kept),
+                                 "the events", EVENTS_WAIT_S)
+            finally:
+                self._replayed.clear()
             stored = len(kept)
             log.info("sandbox_events: pushed=%d stored=%d", len(parsed), stored)
             return {"ok": True, "pushed": len(parsed)}
+
+    def _top(self) -> int:
+        return self._ro.execute("SELECT coalesce(max(id), 0) FROM game_event").fetchone()[0]
+
+    def _grew(self, top: int, types: tuple[str, ...]) -> int:
+        """game_event rows of these types above `top`."""
+        return self._ro.execute(f"SELECT count(*) FROM game_event WHERE id > ? AND type IN "
+                                f"({','.join('?' * len(types))})", (top, *types)).fetchone()[0]
 
     async def say(self, channel: str, to, text: str, *, wait: float = 120.0,
                   where: tuple | None = None) -> dict:

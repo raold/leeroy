@@ -79,17 +79,32 @@ def test_episode_reads_only_events_before_the_turn(rows):
     assert replay.episode(rows.conn, ids["turn"], human=HUMAN, window_s=10).events == []
 
 
-def test_the_window_ends_when_the_prompt_was_composed(rows):
-    """A row with its composition time: what came after it (here 5 s before the line) is not in
-    the episode; an older row, with none, ends at its line."""
-    rows.event(BASE - 15, "death", {"guid": 102, "map": 571, "killer_entry": 0}, guid=102)
-    rows.event(BASE - 5, "death", {"guid": 103, "map": 571, "killer_entry": 0}, guid=103)
+def death(r: Rows, ts: float, guid: int) -> None:
+    r.event(ts, "death", {"guid": guid, "map": 571, "killer_entry": 0}, guid=guid)
+
+
+def test_the_window_ends_at_perceptions_cutoff(rows):
+    """A row with its composition time ends there: what came after it (here 5 s before the line)
+    is not in the episode. An older row, with none, ends at perception's cutoff: its line less
+    GUARD_S, but never before his line (30 s before it here, so a death 15 s before it is out)."""
+    for at, guid in ((-100, 104), (-15, 102), (-5, 103)):
+        death(rows, BASE + at, guid)
     his = rows.chat(BASE - 30, "guild", HUMAN, "anyone up?", origin="human", name="Testmage")
-    for composing, deaths in ((10.0, [102]), (None, [102, 103])):
+    for composing, deaths, cut in ((10.0, [104, 102], BASE - 10), (None, [104], BASE - 30)):
         turn = rows.turn(BASE, 101, prompt(), channel="guild", composing=composing)
         utterance(rows.store, BASE, 101, "guild", "invented reply", his)
         ep = replay.episode(rows.conn, turn, human=HUMAN)
         assert [e["guid"] for e in ep.events if e["type"] == "death"] == deaths, composing
+        assert ep.cutoff == cut, composing
+    later = BASE + 1000  # his line 200 s before the reply's: the cut is the line less 90 s
+    for at, guid in ((-95, 105), (-85, 103)):
+        death(rows, later + at, guid)
+    his = rows.chat(later - 200, "guild", HUMAN, "anyone up?", origin="human", name="Testmage")
+    turn = rows.turn(later, 101, prompt(), channel="guild", composing=None)
+    utterance(rows.store, later, 101, "guild", "invented reply", his)
+    ep = replay.episode(rows.conn, turn, human=HUMAN)
+    assert ep.cutoff == later - 90
+    assert [e["guid"] for e in ep.events if e["type"] == "death"] == [105]
 
 
 DETAILS = ("Details!: Damage Done for Heigan the Unclean [0:04 EF]",
@@ -536,3 +551,138 @@ def test_an_older_row_keeps_the_paste_rows_its_prompt_shows(rows):
         utterance(rows.store, BASE + reply_at, 102, "raid", "invented reply", his)
         ep = replay.episode(rows.conn, turn, human=HUMAN)
         assert [r["id"] for r in ep.burst] == kept, (reply_at, composing)
+
+
+def test_rebase_keeps_every_age_at_the_cutoff_and_every_duration():
+    """One offset for every server time (its ts, a realm kill's own times; never a duration or
+    a zero): each event as old at the new clock's now as it was at the cutoff. An event after
+    the cutoff is left out; a case saved before the cutoff was kept is anchored at his line."""
+    cut, now = BASE, BASE + 9_000_000.5
+
+    def ms(t: float) -> int:
+        return int(t * 1000)
+    kill = {"type": "realm_kill", "ts": ms(cut - 5), "killed_at_ms": ms(cut - 7),
+            "verified_at_ms": ms(cut - 6), "fight_started_at_ms": ms(cut - 200),
+            "fight_ms": 193_000, "last_progress_ts": 0}
+    events = [{"type": "boss", **boss(cut - 400, "engaged")},
+              {"type": "boss", **boss(cut - 10, "killed")}, kill,
+              {"type": "death", "ts": ms(cut + 3), "guid": HUMAN, "map": 571, "killer_entry": 0}]
+    zone = {"type": "zone", "ts": ms(cut - 600), "guid": 102, "zone_id": 4812, "zone_name": "ICC"}
+    his = {"id": 7, "ts": cut - 8, "channel": "party", "to_guid": 0, "map": 631, "zone": 4812,
+           "text": "gg"}
+    ep = replay.Episode([101], events, his, 101, cutoff=cut, group_ts=ms(cut - 500), context=[zone])
+    r = replay.rebase(ep, now)
+    assert r.cutoff == now and len(r.events) == 3  # the death after the cutoff is out
+    assert [ms(now) - e["ts"] for e in r.events] == [400_000, 10_000, 5_000]
+    assert r.events[1]["ts"] - r.events[0]["ts"] == 390_000  # the fight's length
+    k = r.events[2]
+    assert (k["killed_at_ms"], k["verified_at_ms"], k["fight_started_at_ms"]) == (
+        ms(now) - 7_000, ms(now) - 6_000, ms(now) - 200_000)
+    assert (k["fight_ms"], k["last_progress_ts"]) == (193_000, 0)  # a duration, a none
+    assert (r.group_ts, r.context[0]["ts"]) == (ms(now) - 500_000, ms(now) - 600_000)
+    assert (r.his_line, r.group, r.speaker) == (his, [101], 101)  # his lines are said at now
+    old = replay.rebase(dataclasses.replace(ep, cutoff=None), now)
+    assert old.events[0]["ts"] == ms(now) - 392_000  # its age at his line, 8 s before the cut
+    assert ep.events[0]["ts"] == ms(cut - 400)  # the episode itself is untouched
+
+
+def live_with_his_death(tmp_path, deaths: dict[str, float], *, zones_s: float | None = None):
+    """A live-looking data dir with one recorded reply per entry, an hour apart: his death
+    `deaths[name]` seconds before the prompt was composed (1 s before the reply), with a before
+    prompt that names it. Without `zones_s`: a party of his with Arkon (in his group: he saw it),
+    and Arkon's reply on party. With it: no group, Belra's reply to his whisper, and their zone
+    events (Icecrown Citadel, both) `zones_s` before the composition, outside the window."""
+    live, store = make_live(tmp_path)
+    turns = {}
+    try:
+        r = Rows(store)
+        for n, (name, before_s) in enumerate(deaths.items()):
+            base = time.time() - 3600 * (n + 1)
+            composed = base - 1.0
+            if zones_s is None:
+                speaker, channel, to = 101, "party", 0
+                r.event(base - 400, "group", {"leader_guid": HUMAN, "raid": False,
+                                              "members": [HUMAN, 101]})
+            else:
+                speaker, channel, to = 102, "whisper", 102
+                for guid in (HUMAN, 102):
+                    r.event(composed - zones_s, "zone",
+                            {"guid": guid, "zone_id": 4812, "zone_name": "Icecrown Citadel"},
+                            guid=guid)
+            r.event(composed - before_s, "death", {"guid": HUMAN, "map": 631, "killer_entry": 0},
+                    guid=HUMAN)
+            his = r.chat(base - 8, channel, HUMAN, "that hurt", origin="human", to=to,
+                         name="Testmage", map=631, zone=4812)
+            turns[name] = r.turn(base, speaker, prompt(recent=("Testmage died a moment ago",)),
+                                 channel=channel)
+            utterance(store, base, speaker, channel, "invented reply", his)
+        store.conn.commit()
+        checkpoint(store.conn)
+    finally:
+        store.close()
+    return live, turns
+
+
+def test_a_replayed_event_keeps_its_age_at_the_composition(tmp_path):
+    """His death 240 s before the recorded prompt was composed was past perception's 180 s then,
+    and is past it in the replay too (stored at its age on the sandbox's clock, not at its
+    arrival); one 100 s before is his death in both prompts' measure."""
+    live, turns = live_with_his_death(tmp_path, {"old": 240.0, "fresh": 100.0})
+    layout = prepared(tmp_path, live)
+
+    async def body(sandbox, api, call):
+        results, ages = {}, {}
+        for name, turn in turns.items():
+            printed = []
+            code = await asyncio.to_thread(replay_main, [
+                "--url", api.url, "--data-dir", str(live), "--turn", str(turn), "--json"],
+                out=printed.append)
+            results[name] = (code, json.loads("\n".join(printed)))
+            died = sandbox._ro.execute("SELECT ts FROM game_event WHERE type='death' ORDER BY id "
+                                       "DESC LIMIT 1").fetchone()[0]
+            ages[name] = sandbox.app.clock.now() - died
+        assert results["old"][0] == 0 and "his_death" not in results["old"][1]["categories"]
+        code, fresh = results["fresh"]
+        assert code == 0 and fresh["answered_by"] == 101
+        assert fresh["categories"]["his_death"][0] is True  # the recorded prompt named it
+        assert fresh["categories"]["his_death"][1] in (True, False)
+        # each stored at its age on the sandbox's clock (older by the seconds the replay took)
+        assert 239 <= ages["old"] <= 300 and 99 <= ages["fresh"] <= 160, ages
+    run(tmp_path, layout, body, real_clock=True, quick=True)
+
+
+def test_his_death_keeps_the_zones_that_say_who_saw_it(tmp_path):
+    """Belra was not in his group: only their zones (Icecrown Citadel, both, 10 minutes before
+    the composition, outside the window) say she saw his death 20 s before it. The episode
+    carries them as context: measured, never sent to the mind, never an observation (replayed
+    without his death, they give nothing)."""
+    live, turns = live_with_his_death(tmp_path, {"whisper": 20.0}, zones_s=600.0)
+    layout = prepared(tmp_path, live)
+
+    async def body(sandbox, api, call):
+        printed = []
+        code = await asyncio.to_thread(replay_main, [
+            "--url", api.url, "--data-dir", str(live), "--turn", str(turns["whisper"]), "--json",
+            "--save", str(case)], out=printed.append)
+        result = json.loads("\n".join(printed))
+        assert code == 0 and result["answered_by"] == 102
+        assert result["categories"].keys() == {"his_death"}
+        assert result["categories"]["his_death"][0] is True
+        assert result["categories"]["his_death"][1] in (True, False)
+        assert (result["events"], result["context"]) == (1, 2)
+        # the copy's own two (the live rows it was taken from), and none the replay sent
+        assert sandbox._ro.execute("SELECT count(*) FROM game_event WHERE type='zone' AND "
+                                   "payload LIKE '%Icecrown%'").fetchone()[0] == 2
+        ep, before = replay.load(case)
+        assert [e["type"] for e in ep.events] == ["death"]
+        assert sorted(e["guid"] for e in ep.context) == [HUMAN, 102]
+        replay.save(dataclasses.replace(ep, events=[]), before, alone)
+        printed = []
+        code = await asyncio.to_thread(replay_main, [
+            "--url", api.url, "--data-dir", str(live), "--from", str(alone), "--json"],
+            out=printed.append)
+        result = json.loads("\n".join(printed))
+        assert (code, result["categories"], result["context"]) == (0, {}, 2)
+    case = live / "turing" / "cases" / "zones.json"
+    alone = live / "turing" / "cases" / "zones-alone.json"
+    run(tmp_path, layout, body, real_clock=True, quick=True)

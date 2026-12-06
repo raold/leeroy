@@ -526,15 +526,27 @@ def test_event_endpoint_pushes_a_boss_event_the_mind_stores(tmp_path):
     layout = prepared(tmp_path, live)
 
     async def body(sandbox, api, call):
-        r = await call("POST", "/event", {"events": [BOSS]})
+        now = (await call("GET", "/status"))["now"]  # the clock an event's ts is on
+        ms = int(now * 1000) - 30_000
+        r = await call("POST", "/event", {"events": [dict(BOSS, ts=ms)]})
         assert r == {"ok": True, "pushed": 1} and count(sandbox, "game_event", "type='boss'") == 1
         ts, payload = sandbox._ro.execute(
             "SELECT ts, payload FROM game_event WHERE type='boss'").fetchone()
-        assert json.loads(payload)["ts"] == 1  # the server's ts is kept: durations survive
-        assert abs(ts - sandbox.app.clock.now()) < 60  # stored at the sandbox's now, not in 1970
-        many = [dict(BOSS, ts=2 + i, state="engaged") for i in range(200)]
+        assert json.loads(payload)["ts"] == ms  # the server's ts is kept: durations survive
+        assert ts == ms / 1000  # and its row is stored then: the event keeps its age
+        ahead = int(sandbox.app.clock.now() * 1000) + 600_000
+        await call("POST", "/event", {"events": [dict(BOSS, ts=ahead, boss_id=4)]})
+        ts = sandbox._ro.execute("SELECT ts FROM game_event WHERE type='boss' ORDER BY id DESC "
+                                 "LIMIT 1").fetchone()[0]
+        assert ts < ahead / 1000 - 500  # never later than the sandbox's now
+        many = [dict(BOSS, ts=ms + 1 + i, state="engaged") for i in range(200)]
         assert (await call("POST", "/event", {"events": many}))["pushed"] == 200
-        assert count(sandbox, "game_event", "type='boss'") == 201
+        assert count(sandbox, "game_event", "type='boss'") == 202
+        # the sandbox's own events stay at their now
+        await call("POST", "/login", {})
+        login = sandbox._ro.execute("SELECT ts FROM game_event WHERE type='login' ORDER BY id DESC "
+                                    "LIMIT 1").fetchone()[0]
+        assert abs(login - sandbox.app.clock.now()) < 60
     run(tmp_path, layout, body, real_clock=True, quick=True)
 
 
@@ -552,6 +564,30 @@ def test_event_does_not_wait_for_his_owner_flag(tmp_path, monkeypatch):
         status, reply = await post_status(api.port, "/event", {"events": [flag]})
         assert (status, reply) == (200, {"ok": True, "pushed": 1})
         assert count(sandbox, "game_event", "type='owner_flag'") == 0
+    run(tmp_path, layout, body, real_clock=True, quick=True)
+
+
+def test_a_recorded_group_is_stored_at_its_ts(tmp_path):
+    """/group with a ts (a replayed group): its row then, so an event replayed after it is in
+    it; an unchanged group still waits for its row; without a ts, at now."""
+    live, store = make_live(tmp_path)
+    store.close()
+    layout = prepared(tmp_path, live)
+
+    async def body(sandbox, api, call):
+        await call("POST", "/login", {})
+        ms = int((await call("GET", "/status"))["now"] * 1000) - 400_000
+        for _ in range(2):  # the second is unchanged
+            await call("POST", "/group", {"members": [101, 102], "ts": ms})
+        rows = sandbox._ro.execute("SELECT ts FROM game_event WHERE type='group'").fetchall()
+        assert [r[0] for r in rows] == [ms / 1000, ms / 1000]
+        await call("POST", "/group", {"members": [101]})
+        last = sandbox._ro.execute("SELECT ts FROM game_event WHERE type='group' ORDER BY id DESC "
+                                   "LIMIT 1").fetchone()[0]
+        assert abs(last - sandbox.app.clock.now()) < 60
+        for bad in ("1", -1, 1.5):
+            status, reply = await post_status(api.port, "/group", {"members": [101], "ts": bad})
+            assert status == 400 and "ts" in reply["error"], bad
     run(tmp_path, layout, body, real_clock=True, quick=True)
 
 

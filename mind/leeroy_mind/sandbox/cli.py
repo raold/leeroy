@@ -382,6 +382,14 @@ def _batches(events: list[dict]):
         yield batch
 
 
+def _clock(client: Client) -> float:
+    """The sandbox mind's clock now (GET /status), which /event's and /group's ts are on."""
+    now = client.call("GET", "/status").get("now")
+    if type(now) not in (int, float):
+        raise LookupError("the sandbox gave no clock")
+    return now
+
+
 def _top(db: Path) -> dict[str, int]:
     """The newest game_event and chat_line ids in the sandbox's mind.db: what a replay adds lies
     above them."""
@@ -390,10 +398,12 @@ def _top(db: Path) -> dict[str, int]:
                 for t in ("game_event", "chat_line")}
 
 
-def _isolated(db: Path, top: dict[str, int]) -> sqlite3.Connection:
+def _isolated(db: Path, top: dict[str, int], context: list[dict] = ()) -> sqlite3.Connection:
     """What the perception measure may read of a replay, in memory: the game events and lines the
-    replay brought into the sandbox (above `top`), the cast's names and the owner's meta; never
-    the copy's own rows, whose recent events would count as part of the episode."""
+    replay brought into the sandbox (above `top`), the episode's context (rebased zone events
+    the mind was never sent, stored at their ts under ids below every replayed row's), the cast's
+    names and the owner's meta; never the copy's own rows, whose recent events would count as
+    part of the episode."""
     mem = sqlite3.connect("file::memory:", uri=True)
     mem.execute("ATTACH DATABASE ? AS copy", (f"{db.resolve().as_uri()}?mode=ro",))
     for table in ("game_event", "chat_line", "cast_member", "meta"):
@@ -401,6 +411,10 @@ def _isolated(db: Path, top: dict[str, int]) -> sqlite3.Connection:
         where = " WHERE id > ?" if table in top else ""
         mem.execute(f"INSERT INTO main.{table} SELECT * FROM copy.{table}{where}",
                     (top[table],) if table in top else ())
+    for n, e in enumerate(context, 1):
+        mem.execute("INSERT INTO main.game_event(id, ts, type, guid, payload) VALUES (?,?,?,?,?)",
+                    (top["game_event"] - n, e["ts"] / 1000, e["type"], e.get("guid"),
+                     json.dumps({k: v for k, v in e.items() if k != "type"})))
     mem.commit()
     mem.execute("DETACH DATABASE copy")
     return mem
@@ -425,8 +439,12 @@ def _measured(answers: list[dict], speaker: int):
 def _replay(client: Client, ep, before: str) -> dict:
     """Confirm the URL is a sandbox, reset it, then his presence, his group (the cast's members of
     it, with its recorded raid flag), the events in order (group events left out: /group sets his
-    group) and his line; the speaker's reply's prompt against the recorded one, on what the
-    speaker could see of what the replay brought into the sandbox (never the copy's own rows).
+    group) and his line; the group and the events rebased onto the sandbox's clock (replay.rebase:
+    each keeps its age at the recorded prompt's cutoff, which falls on the sandbox's now as they
+    are sent, so its answer composed seconds later sees them that much older, never younger);
+    the speaker's reply's prompt against the recorded one, on what the speaker could see of what
+    the replay brought into the sandbox and the episode's zone context (never the copy's own
+    rows).
     When she does not answer (in a raid the mind draws who does), the first member who did
     stands in, and only what both saw alike (the same category with the same values) is
     compared. When nobody answers his line (a turn may be left on read),
@@ -449,8 +467,10 @@ def _replay(client: Client, ep, before: str) -> dict:
         client.call("POST", "/login", {})
     cast = {m["guid"] for m in client.call("GET", "/members")["members"]}
     group = [g for g in ep.group if g in cast]
+    ep = replay.rebase(ep, _clock(client))
     if group and channel != "dm":
-        client.call("POST", "/group", {"members": group, "raid": ep.raid})
+        client.call("POST", "/group", {"members": group, "raid": ep.raid}
+                    | ({} if ep.group_ts is None else {"ts": ep.group_ts}))
     events = [e for e in ep.events if e.get("type") != "group"]
     for batch in _batches(events):
         client.call("POST", "/event", {"events": batch})
@@ -468,7 +488,7 @@ def _replay(client: Client, ep, before: str) -> dict:
             answers.setdefault(a["line"], a)
     answer, after = _measured([a for _, a in sorted(answers.items())], ep.speaker) or (None, None)
     with (closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn,
-          closing(_isolated(db, top)) as replayed):
+          closing(_isolated(db, top, ep.context)) as replayed):
         # the cutoff: when the sandbox composed the answer (bakeoff/capture.py), else his last
         # line, which everything the replay posted came before
         ts = conn.execute("SELECT ts FROM chat_line WHERE id=?",
@@ -497,7 +517,8 @@ def _replay(client: Client, ep, before: str) -> dict:
             obs = [o for o in obs if (o.category, o.values) in alike]
     compared = replay.compare(before, after or "", obs)
     return {"speaker": ep.speaker, "answered_by": None if answer is None else answer["guid"],
-            "channel": his["channel"], "events": len(events), "group": group,
+            "channel": his["channel"], "events": len(events), "context": len(ep.context),
+            "group": group,
             "left_out": len(ep.group) - len(group),
             "categories": {c: (b, a if answer is not None else None)
                            for c, (b, a) in compared.items()}}
