@@ -1428,7 +1428,7 @@ example = '{"ts": "2026-12-05T20:01:02.123-05:00", "level": "INFO", "event": "ma
 [[feature]]
 id = "turing_panel"
 name = "The nightly Turing panel measures what reply prompts carried of what he saw"
-prs = []
+prs = [548]
 note = "Model-free. `turing perception` and `turing panel` compute the same numbers on demand, read-only, without the table."
 
 [[feature.switch]]
