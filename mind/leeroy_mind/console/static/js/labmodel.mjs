@@ -78,7 +78,9 @@ export function rollbackWords(version, weights) {
     (weights ? 'return to that version too.' : 'stay as they are.')+' The current state is saved as a new version first.';
 }
 
-// The Turing panel (turing/report.py): numbers, fixed labels and the judge's short phrases.
+// The Turing panel (turing/report.py): numbers, fixed labels and the retired judge's short
+// phrases. The forced-choice judge's nights (report "pairs") read as counts, rates and fixed
+// words only: a status or reason arrives as a code and is shown through the tables below.
 export const CHART = {width: 240, height: 64, pad: 4};
 function fixed(v) { return Number.isFinite(v) ? v.toFixed(2) : 'n/a'; }
 function pct(v) { return Number.isFinite(v) ? Math.round(100*v)+'%' : 'n/a'; }
@@ -91,10 +93,51 @@ export function chartPoints(values) {
     +(pad+(1-Math.max(0,Math.min(1,v)))*(height-2*pad)).toFixed(1)] : null).filter(Boolean);
 }
 const STATUS = {too_few:'too few lines to compare', one_class:'only one side spoke'};
+export const PAIRS_HINT = 'Forced-choice judge: your line against a member’s from the same private chat, asked in both orders. '
+  +'The rate is how often her line was picked as typed by a person: 50% means members read like you. '
+  +'A night counts only when the judge proves itself that night: her raw first drafts caught at least 70% (at least 5 scored) '
+  +'and the first excerpt picked 40–60% of the time over every answer. Your line against your own is shown, never a gate.';
+const PAIR_STATUS = {ok:'valid', invalid_controls:'invalid controls, not counted', too_few:'too few controls, not counted'};
+const PAIR_REASONS = {drafts_too_few:'fewer than 5 scored raw-draft pairs', calls_too_few:'fewer than 10 answered calls',
+  drafts_missed:'raw drafts caught under 70%', position_bias:'the first excerpt picked outside 40–60%: the judge follows the position',
+  incomplete:'only partly scored'};
+const isRecord=x => !!x && typeof x==='object' && !Array.isArray(x);
+const count=n => Number.isSafeInteger(n) && n>=0 ? n : 0;
+const reasonWords=code => PAIR_REASONS[code] || 'not counted';
+const night=x => typeof x==='string' && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : '?';
+function band(r) {
+  if (!isRecord(r) || !count(r.n)) { return 'n/a'; }
+  if (!Number.isFinite(r.rate)) { return 'n/a in '+count(r.n)+' pairs'; }
+  const spread=Number.isFinite(r.low) && Number.isFinite(r.high) ? '95% '+pct(r.low)+'–'+pct(r.high) : 'no interval: one conversation';
+  return pct(r.rate)+' ('+spread+') in '+count(r.n)+' pairs';
+}
+// The forced-choice section, or null when the report has none (no pair stored yet).
+export function pairsView(p) {
+  if (!isRecord(p)) { return null; }
+  const nights=(Array.isArray(p.nights) ? p.nights : []).filter(isRecord).map(n => {
+    const neg=isRecord(n.negative) ? n.negative : {}, at=isRecord(n.position) ? n.position : {}, own=isRecord(n.positive) ? n.positive : {};
+    const ok=n.status==='ok';
+    return [night(n.night),
+      ok ? PAIR_STATUS.ok : (PAIR_STATUS[n.status] || 'not counted')+': '+reasonWords(n.reason),
+      'members picked as human '+(ok ? band(n.tests) : 'n/a'+(isRecord(n.tests) && count(n.tests.n) ? ' in '+count(n.tests.n)+' pairs' : '')),
+      count(neg.n) ? 'raw drafts caught '+pct(neg.caught)+' of '+count(neg.n) : 'raw drafts: none',
+      count(at.n) ? 'first excerpt picked '+pct(at.first)+' of '+count(at.n)+' answers' : 'no answers',
+      count(own.n) ? 'you against you '+pct(own.share)+' of '+count(own.n)+', '+pct(own.ties)+' ties' : 'you against you: none'].join(' · ');
+  });
+  const pool=isRecord(p.pooled) ? p.pooled : {};
+  const headline=count(pool.n) ? 'Valid nights: members picked as human '+band(pool)+' over '+count(pool.nights)+' nights'
+    : 'No valid night yet: nothing to read as progress.';
+  const b=p.baseline;
+  const baseline=!isRecord(b) ? 'No baseline scored yet.'
+    : Number.isFinite(b.rate) ? 'Before the typing texture (baseline scored '+night(b.night)+'): '+band(b)
+      +(Number.isFinite(p.delta) ? ' · valid nights since: '+(p.delta>=0 ? '+' : '')+Math.round(100*p.delta)+' points' : '')
+    : 'Before the typing texture (baseline scored '+night(b.night)+'): not counted, '+reasonWords(b.reason)+' ('+count(b.n)+' pairs scored)';
+  return {hint:PAIRS_HINT, headline, baseline, nights};
+}
 export function turingView(value) {
-  const record=x => !!x && typeof x==='object' && !Array.isArray(x);
+  const record=isRecord;
   if (!record(value) || !value.available || !Array.isArray(value.families)) {
-    return {available:false, days: Number.isSafeInteger(value?.days) ? value.days : 14, families:[]};
+    return {available:false, days: Number.isSafeInteger(value?.days) ? value.days : 14, families:[], pairs:null};
   }
   const families=value.families.filter(record).map(f => {
     const points=(Array.isArray(f.points) ? f.points : []).filter(record);
@@ -106,17 +149,18 @@ export function turingView(value) {
     // Balanced accuracy, never raw: members are most speakers, so an always-AI judge scores high raw.
     const sides=[Number.isSafeInteger(judge.members) && judge.members>0 ? 'members called AI '+pct(judge.members_ai)+' of '+judge.members+' times' : '',
       Number.isSafeInteger(judge.his) && judge.his>0 ? 'you called human '+pct(judge.his_human)+' of '+judge.his+' times' : ''].filter(Boolean);
-    const verdict=!(Number.isSafeInteger(judge.speakers) && judge.speakers>0) ? 'Blind judge: no windows judged yet.'
-      : Number.isFinite(judge.balanced) ? 'Blind judge: '+pct(judge.balanced)+' balanced accuracy (50% is chance): '+sides.join(', ')+'.'
-      : 'Blind judge: '+sides.join(', ')+'; balanced accuracy needs both sides.';
+    const old='Retired blind judge (uncalibrated): ';
+    const verdict=!(Number.isSafeInteger(judge.speakers) && judge.speakers>0) ? old+'no windows judged.'
+      : Number.isFinite(judge.balanced) ? old+pct(judge.balanced)+' balanced accuracy (50% is chance): '+sides.join(', ')+'.'
+      : old+sides.join(', ')+'; balanced accuracy needs both sides.';
     return {family:String(f.family || ''), label:String(f.label || f.family || ''), headline, verdict,
       auc:chartPoints(points.map(p => p.auc)), judge:chartPoints(points.map(p => p.judge)),
-      nights:points.map(p => p.night+' · AUC '+fixed(p.auc)+(Number.isSafeInteger(p.speakers) && p.speakers ? ' · judge '+pct(p.judge)+' balanced ('+p.speakers+' speakers)' : '')),
+      nights:points.map(p => p.night+' · AUC '+fixed(p.auc)+(Number.isSafeInteger(p.speakers) && p.speakers ? ' · retired judge '+pct(p.judge)+' balanced ('+p.speakers+' speakers)' : '')),
       features:(latest && Array.isArray(latest.features) ? latest.features : []).map(x => x?.words).filter(w => typeof w==='string' && w),
       tells:(Array.isArray(f.tells) ? f.tells : []).filter(record).map(t => String(t.label)+' ('+t.count+')'+
         (Array.isArray(t.phrases) ? t.phrases.filter(p => typeof p==='string').map(p => ' · “'+p+'”').join('') : ''))};
   });
-  return {available:true, days: Number.isSafeInteger(value.days) ? value.days : 14, families};
+  return {available:true, days: Number.isSafeInteger(value.days) ? value.days : 14, families, pairs:pairsView(value.pairs)};
 }
 
 // The Conversation lab panel (lab/report.py panel): the nights' control means by kind (the lab

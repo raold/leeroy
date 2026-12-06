@@ -148,8 +148,8 @@ def pairs_report(conn, *, since: str) -> dict | None:
                 nights=sum(n["status"] == "ok" and n["tests"]["n"] > 0 for n in nights))
     baseline = None
     if planned:
-        read = [(night, complete(want, written), _night(conn, night))
-                for night, want, written in reversed(planned)]
+        read = [(night, complete(want, scored), _night(conn, night))
+                for night, want, scored in reversed(planned)]
         night, done, r = next((b for b in read if b[1] and b[2]["status"] == "ok"),
                               next((b for b in read if b[1]), read[0]))
         counts = done and r["status"] == "ok"
