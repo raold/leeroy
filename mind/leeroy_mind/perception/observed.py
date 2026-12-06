@@ -33,7 +33,8 @@ ZONE_S = 7 * 86400.0   # how far back a member's zone is looked up (as the aware
 # flight; several stretch it toward a 600 s ceiling). Restated so the yardstick never imports
 # what it measures.
 GUARD_S = 90.0
-ANSWER_S = 600.0  # how far from the turn's line its utterance is looked for (the replay's)
+ANSWER_S = 600.0  # how far back from the turn's line its utterance is looked for (the replay's)
+LATE_S = 5.0      # ... and forward: an utterance is logged in whole seconds; never a later reply's
 _GZ = re.compile(r"\b(?:gz+|grats|gratz|grtz|congrats|congratulations)\b", re.I)
 
 
@@ -69,10 +70,11 @@ def _ids(values) -> set[int]:
 
 
 def prompt_turns(conn: sqlite3.Connection, *, start: float, end: float,
-                 kinds: tuple[str, ...] | None = (REPLY,)) -> list[PromptTurn]:
+                 kinds: tuple[str, ...] | None = (REPLY,),
+                 human: int | None = None) -> list[PromptTurn]:
     """The captured game prompts in [start, end], oldest first: his replies by default, every kind
     with kinds=None. The prompt is the first user message (the composed one; a retry adds its hint
-    after it)."""
+    after it). An older row's `answered` is looked up only with `human`, his guid."""
     sql = ("SELECT id, ts, guid, channel, kind, messages, shape, line_id FROM bakeoff_turn "
            f"WHERE ts BETWEEN ? AND ? AND channel IN ({','.join('?' * len(GAME_CHANNELS))})")
     args = [start, end, *GAME_CHANNELS]
@@ -93,23 +95,30 @@ def prompt_turns(conn: sqlite3.Connection, *, start: float, end: float,
         composed = composed if type(composed) in (int, float) and composed <= ts else None
         out.append(PromptTurn(id_, ts, guid, channel, kind, user,
                               estimate_tokens(system) + estimate_tokens(user), composed,
-                              None if composed is not None else _answered(conn, line, guid,
-                                                                          channel, ts)))
+                              None if composed is not None or human is None
+                              else _answered(conn, line, guid, channel, ts, human)))
     return out
 
 
-def _answered(conn, line: int, guid: int, channel: str, ts: float) -> float | None:
+def _answered(conn, line: int, guid: int, channel: str, ts: float, human: int) -> float | None:
     """When his line the turn answers was said: the trigger of the speaker's utterance on that
-    channel that became the turn's first line (the same words, else the nearest in time; the
-    sandbox replay's rule), if it is a line of his from before the turn's own."""
+    channel that became the turn's first line. No utterance holds a line or capture id, so the
+    row's own is the one with the line's words logged in its second; then any with its words;
+    then one said by the line's time, the nearest first; never one after LATE_S. The first whose
+    trigger is a line of his, on that channel, from before the row's, wins; none: None.
+    TODO(unify with the sandbox replay's rule once Task 3 merges)"""
     text = conn.execute("SELECT text FROM chat_line WHERE id=?", (line,)).fetchone()
-    trigger = conn.execute(
-        "SELECT trigger_line FROM utterance WHERE guid=? AND channel=? AND trigger_line IS NOT "
-        "NULL AND ts BETWEEN ? AND ? ORDER BY text IS ? DESC, abs(ts - ?), id LIMIT 1",
-        (guid, channel, ts - ANSWER_S, ts + ANSWER_S, text[0] if text else None, ts)).fetchone()
-    row = conn.execute("SELECT ts FROM chat_line WHERE id=? AND origin='human'",
-                       (trigger[0] if trigger else None,)).fetchone()
-    return row[0] if row and row[0] <= ts else None
+    text = text[0] if text else None
+    for (trigger,) in conn.execute(
+            "SELECT trigger_line FROM utterance WHERE guid=? AND channel=? AND trigger_line IS NOT "
+            "NULL AND ts BETWEEN ? AND ? ORDER BY (text IS ? AND abs(ts - ?) <= 1) DESC, "
+            "text IS ? DESC, ts > ?, abs(ts - ?), id",
+            (guid, channel, ts - ANSWER_S, ts + LATE_S, text, ts, text, ts, ts)).fetchall():
+        row = conn.execute("SELECT ts FROM chat_line WHERE id=? AND origin='human' AND from_guid=? "
+                           "AND channel=? AND ts<=?", (trigger, human, channel, ts)).fetchone()
+        if row:
+            return row[0]
+    return None
 
 
 def cutoff(turn: PromptTurn) -> float:

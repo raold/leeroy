@@ -68,14 +68,17 @@ class Rows:
                          {"role": "user", "content": "Shorter, please."}]
         line = self.chat(ts, channel, guid, "invented reply")
         if answers is not None:
-            self._write("INSERT INTO utterance(ts, guid, channel, kind, text, trigger_line) "
-                        "VALUES (?,?,?,?,?,?)", (int(ts), guid, channel, kind, "invented reply",
-                                                answers))
+            self.utterance(ts, guid, channel, "invented reply", answers, kind=kind)
         return self._write(
             "INSERT INTO bakeoff_turn(ts, line_id, refs, guid, channel, kind, calls, attempt, model, "
             "options, messages, reply, shape) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (ts, line, json.dumps([f"c:{line}"]), guid, channel, kind, 1, 0, "fake", "{}",
              json.dumps(messages), "invented reply", json.dumps(shape)))
+
+    def utterance(self, ts, guid, channel, text, trigger, *, kind="reply_human") -> int:
+        """A member's said line as talk logs it (whole seconds), answering `trigger`."""
+        return self._write("INSERT INTO utterance(ts, guid, channel, kind, text, trigger_line) "
+                           "VALUES (?,?,?,?,?,?)", (int(ts), guid, channel, kind, text, trigger))
 
     def raid(self, started, ended, *, raid_id=1) -> None:
         self._write("INSERT INTO guild_raid(raid_id, started, ended, raid_key, size, heroic, offline, "

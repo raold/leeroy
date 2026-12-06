@@ -138,7 +138,8 @@ def _panel(conn, args, root: Path) -> int:
         return 0
     if args.turn is not None:
         row = conn.execute("SELECT ts FROM bakeoff_turn WHERE id=?", (args.turn,)).fetchone()
-        turn = next((t for t in prompt_turns(conn, start=row[0], end=row[0], kinds=None)
+        turn = next((t for t in prompt_turns(conn, start=row[0], end=row[0], kinds=None,
+                                             human=human)
                      if t.id == args.turn), None) if row else None
         if turn is None:
             print(f"turing perception: no captured game prompt {args.turn}", file=sys.stderr)
