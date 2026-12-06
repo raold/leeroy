@@ -6,7 +6,7 @@ after 14 days). The live mind.db is only read, on a read-only connection."""
 import dataclasses
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from leeroy_mind import protocol
@@ -22,6 +22,13 @@ class Episode:
     events: list[dict]  # bridge event objects (no "v"), oldest first, each with its server ts
     his_line: dict     # id, ts, channel, to_guid, map, zone, text: the line of his it answered
     speaker: int
+    # every row of the paste his line is one of, oldest first, his line among them (his rows as
+    # his_line has them); empty when his line is his own words
+    burst: list[dict] = field(default_factory=list)
+
+
+LINE = ("id", "ts", "channel", "to_guid", "map", "zone", "text")
+BURST_LOOKBACK_S = 3600.0  # how far back his paste rows are read to find where his burst began
 
 
 def _json(text):
@@ -76,12 +83,36 @@ def _his_line(conn, turn_id: int, speaker: int, channel: str, line_id: int, ts: 
         "NULL AND ts BETWEEN ? AND ? ORDER BY text IS ? DESC, abs(ts - ?), id LIMIT 1",
         (speaker, channel, ts - 600, ts + 600, text[0] if text else None, ts)).fetchone()
     row = conn.execute(
-        "SELECT id, ts, channel, to_guid, map, zone, text FROM chat_line "
-        "WHERE id=? AND from_guid=? AND origin='human'",
+        f"SELECT {', '.join(LINE)} FROM chat_line WHERE id=? AND from_guid=? AND origin='human'",
         (trigger[0] if trigger else None, human)).fetchone()
     if row is None:
         raise LookupError(f"bakeoff_turn {turn_id} answers no line of his")
-    return dict(zip(("id", "ts", "channel", "to_guid", "map", "zone", "text"), row))
+    return dict(zip(LINE, row))
+
+
+def _burst(conn, his: dict, human: int) -> list[dict]:
+    """The paste his line is a row of, as the engine gathers one (talk/engine.py _on_paste): his
+    rows of one paste kind on one channel, to one member, from the first until PASTE_BURST_S
+    later. Read from his first row after a quiet PASTE_BURST_S, where a burst always begins."""
+    from leeroy_mind.talk.pastes import PASTE_BURST_S, machine_kind, paste_kind
+    if machine_kind(his["text"]) not in ("meter", "check"):
+        return []
+    kind = paste_kind(his["text"])
+    rows = [dict(zip(LINE, r)) for r in conn.execute(
+        f"SELECT {', '.join(LINE)} FROM chat_line WHERE from_guid=? AND origin='human' "
+        "AND channel=? AND to_guid=? AND ts BETWEEN ? AND ? ORDER BY ts, id",
+        (human, his["channel"], his["to_guid"], his["ts"] - BURST_LOOKBACK_S,
+         his["ts"] + PASTE_BURST_S))]
+    rows = [r for r in rows if machine_kind(r["text"]) in ("meter", "check")
+            and paste_kind(r["text"]) == kind]
+    bursts: list[list[dict]] = []
+    started = None
+    for r in rows:
+        if started is None or r["ts"] - started >= PASTE_BURST_S:
+            bursts.append([])
+            started = r["ts"]
+        bursts[-1].append(r)
+    return next(b for b in bursts if any(r["id"] == his["id"] for r in b))
 
 
 def _group(conn, ts: float, human: int) -> list[int]:
@@ -121,10 +152,12 @@ def _events(conn, ts: float, human: int, window_s: float) -> list[dict]:
 def episode(conn: sqlite3.Connection, turn_id: int, *, human: int,
             window_s: float = 300.0) -> Episode:
     """The episode around a captured reply turn: his group then, the game events in the
-    `window_s` before it, the line of his it answered and who answered."""
+    `window_s` before it, the line of his it answered, who answered, and every row of the paste
+    when his line is a paste row."""
     ts, speaker, channel, line_id, _ = _turn(conn, turn_id)
-    return Episode(_group(conn, ts, human), _events(conn, ts, human, window_s),
-                   _his_line(conn, turn_id, speaker, channel, line_id, ts, human), speaker)
+    his = _his_line(conn, turn_id, speaker, channel, line_id, ts, human)
+    return Episode(_group(conn, ts, human), _events(conn, ts, human, window_s), his, speaker,
+                   _burst(conn, his, human))
 
 
 def compare(before: str, after: str, observed: list[Observed]) -> dict[str, tuple[bool, bool]]:
@@ -143,5 +176,5 @@ def save(ep: Episode, prompt: str, path: Path) -> None:
 def load(path: Path) -> tuple[Episode, str]:
     data = json.loads(Path(path).read_bytes())
     e = data["episode"]
-    return (Episode(list(e["group"]), list(e["events"]), dict(e["his_line"]), int(e["speaker"])),
-            str(data["prompt"]))
+    return (Episode(list(e["group"]), list(e["events"]), dict(e["his_line"]), int(e["speaker"]),
+                    list(e.get("burst", []))), str(data["prompt"]))

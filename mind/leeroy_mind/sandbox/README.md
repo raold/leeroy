@@ -61,7 +61,7 @@ prompt, `--json` saves every result whole, `--reset` resets the sandbox first. F
 | `GET /status` | him (guid, name, in game), the live model and whether it answers, the background tasks switched off, bridge commands refused, models refused, Free GPU state |
 | `GET /members[?online=1]` | the cast: guid, name, online, stance, a summary (age, gender, region, stance, job) |
 | `GET /log[?since=N&limit=M]` | the sandbox's `mind.log` lines as JSON; `next` is the cursor for the next read |
-| `POST /say {"channel", "to", "text"[, "wait", "map", "zone"]}` | his line; `channel` is `dm`, `whisper`, `guild`, `officer`, `party` or `raid` (a raid needs a group of more than four); `to` the member for `dm` and `whisper`; `map` and `zone`, where he stands as he says a game line (by default where the copy has him); waits up to `wait` (default 120, at most 600) seconds |
+| `POST /say {"channel", "to", "text"[, "wait", "map", "zone"]}` | his line; `channel` is `dm`, `whisper`, `guild`, `officer`, `party` or `raid` (a raid needs a group of more than four); `to` the member for `dm` and `whisper`; `map` and `zone`, where he stands as he says a game line (by default where the copy has him); waits up to `wait` (default 120, at most 600) seconds; `wait` 0 returns once his line is stored (the next row of a paste follows at once) |
 | `POST /login {["wait"]}` / `POST /logout` | his presence in game, as the bridge's login and logout; `wait` collects the greetings |
 | `POST /group {"members": [...]}` | his group with those members (empty: no group; more than four: a raid) |
 | `POST /event {"events": [...]}` | recorded bridge events, at most 200: each an event object as mod-leeroy sends it, without `"v"`, parsed as the bridge parses a line; pushed in order, and answered `{"ok": true, "pushed": n}` once the mind has stored those it keeps (15 s at most). Refused (400), all before any is pushed: the sandbox's own types (`hello`, `cast`, `ack`, `pong`, `error`), `chat` (his line is `/say`'s; a chat lands in `chat_line`, never `game_event`) and an unknown type |
@@ -198,16 +198,25 @@ running sandbox, normally one started with `--fake-llm --online --fast`:
 The episode (`sandbox/replay.py`): his group at the turn (the last group event; members outside
 the copy's cast are left out), the game events stored in the 5 minutes before it whose server
 time is not after it (not his own login or logout, which the replay sets, and not the mind's own
-rows), the line of his it answered (the trigger of the speaker's utterance) and the speaker. The
-replay resets the sandbox, logs him in, posts `/group`, the events in order through `/event` and
-his line through `/say` (on its channel, where he stood), then compares the speaker's answer's
-prompt with the recorded one: per category of what he saw that the speaker saw too
-(`perception/`), read in the sandbox once the episode is in it, it prints `category (before,
-after)`, whether each prompt carried it. If the speaker does not answer in the sandbox (in a raid
-the mind draws who answers), the first member who did stands in and the output says so: only
-what both of them saw alike (the same category with the same values, as a boss, a kill time or
-his death in a fight they shared) is compared, never a fact of hers alone such as her meter rank.
-Nobody answering exits 1.
+rows), the line of his it answered (the trigger of the speaker's utterance), the speaker, and,
+when that line is a row of an addon paste, every row of the paste (`burst`: as the talk engine
+gathers one, his rows of one paste kind on one channel within 60 s of the first). The replay
+resets the sandbox, logs him in, posts `/group`, the events in order through `/event` and his
+line through `/say` (on its channel, where he stood; a paste's rows one after another with
+`wait` 0 but the last, so the mind answers the paste once, from all of it, as live), then
+compares the speaker's answer's prompt with the recorded one: per category of what he saw that
+the speaker saw too (`perception/`), read in the sandbox up to when the sandbox composed the
+answer (its capture stamps the time), it prints `category (before, after)`, whether each prompt
+carried it. If the speaker does not answer in the sandbox (in a raid the mind draws who
+answers), the first member who did stands in and the output says so: only what both of them saw
+alike (the same category with the same values, as a boss, a kill time or his death in a fight
+they shared) is compared, never a fact of hers alone such as her meter rank. When nobody answers
+(a turn may be left on read), the recorded prompt is still measured, the after is `None`, and
+the replay exits 1.
+
+What the episode cannot carry: members' lines (a chat goes through `/say`, his only), so a fact
+that needs one in the sandbox, such as an achievement the guild's "gz" points at, depends on the
+sandbox's own members saying it before the answer is composed.
 
 Replayed events keep their server `ts` in their payloads, so a fight's length survives; the
 sandbox's mind stores them at its own now (its bridge buffers nothing, so nothing is a backlog),
@@ -224,7 +233,6 @@ private and local, and never commit one.
 - Voice rooms: with voice off, game lines are always typed, as when he is in no voice room.
 - His raid: the bridge sends no boss, death or loot events of its own (`POST /event` replays
   recorded ones), guild life does not run, and raid orders are refused at the bridge.
-- A paste of his: a replay says only the one row the reply answered, not the rest of its burst.
 - Members' photos, voice notes, group DMs started by the night and anything else the night
   makes: the night never runs in the sandbox, so what it would have written is not there.
 - Photo files are not copied: each start logs `selfie_sync_failed` once for every member with a

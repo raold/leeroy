@@ -628,3 +628,33 @@ def test_the_fake_llm_flag_builds_the_fake_model(tmp_path, monkeypatch):
     assert cli.sandbox_main(["--data-dir", str(live), "--out", str(out), "--fake-llm"]) == 0
     assert cli.sandbox_main(["--data-dir", str(live), "--out", str(out), "--reuse"]) == 0
     assert seen == [cli.fake_llm, None]
+
+
+def test_wait_zero_returns_once_his_line_is_stored_and_a_paste_keeps_the_sandbox_busy(tmp_path):
+    """The next row of a paste is said at once (wait 0); until the engine answers the paste (its
+    settle time), the sandbox counts as busy, so a /say does not settle before that answer."""
+    from leeroy_mind.sandbox.cli import fake_llm
+    from leeroy_mind.talk.pastes import PASTE_SETTLE_S, PasteBurst
+    live, store = make_live(tmp_path)
+    store.close()
+    layout = prepared(tmp_path, live)
+
+    async def body(sandbox, api, call):
+        await call("POST", "/login", {})
+        await call("POST", "/group", {"members": [101, 102]})
+        first = await call("POST", "/say", {"channel": "party", "wait": 0,
+                                            "text": "Details!: Damage Done for Heigan [0:04 EF]"})
+        assert first["answers"] == []  # back before the paste's answer (its settle time)
+        last = await call("POST", "/say", {"channel": "party", "wait": 60,
+                                           "text": "1. Belra .......... 5.13M (327.4k, 91.8%)"})
+        assert [a["guid"] for a in last["answers"]] == [102] and last["settled"]
+        engine = sandbox.app.engine
+        engine._pastes.clear()
+        assert not sandbox._busy()
+        now = engine.clock.now()
+        engine._pastes[("party", 0, "meter")] = PasteBurst("party", 0, now, [])
+        assert sandbox._busy()  # its answer is still to come
+        engine._pastes[("party", 0, "meter")] = PasteBurst("party", 0, now - PASTE_SETTLE_S - 2, [])
+        assert not sandbox._busy()  # long answered
+    model = fake_llm(load_config(tmp_path / "defaults.toml"))  # small talk is off the paste
+    run(tmp_path, layout, body, llm=model, real_clock=True, quick=True)

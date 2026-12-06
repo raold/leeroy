@@ -13,7 +13,8 @@ from dbtemplate import open_migrated
 from perception.conftest import HUMAN, Rows, people, prompt
 from leeroy_mind.perception.observed import Observed
 from leeroy_mind.sandbox import replay
-from leeroy_mind.sandbox.cli import replay_main
+from leeroy_mind.config import load_config
+from leeroy_mind.sandbox.cli import fake_llm, replay_main
 from leeroy_mind.storage.db import checkpoint
 from leeroy_mind.storage.store import Store
 from sandbox.test_sandbox import make_live, prepared, run
@@ -73,6 +74,34 @@ def test_episode_reads_only_events_before_the_turn(rows):
     assert replay.episode(rows.conn, ids["turn"], human=HUMAN, window_s=10).events == []
 
 
+DETAILS = ("Details!: Damage Done for Heigan the Unclean [0:04 EF]",
+           "1. Belra .......... 5.13M (327.4k, 91.8%)",
+           "2. Arkon .......... 168.0k (10.5k, 3.0%)")
+
+
+def pasted(r: Rows, base: float, channel: str = "raid") -> list[int]:
+    """His Details! paste, a row every half second."""
+    return [r.chat(base + i / 2, channel, HUMAN, text, origin="human", name="Testmage", map=533,
+                   zone=3456) for i, text in enumerate(DETAILS)]
+
+
+def test_a_paste_reply_holds_every_row_of_its_burst(rows):
+    """The engine's burst (talk/pastes.py): his rows of one paste kind on one channel within 60 s
+    of its first. His own words, another channel and a row a burst later are not in it."""
+    rows.chat(BASE - 100, "raid", HUMAN, "3. Coros .......... 1.0k (1.0k, 0.1%)", origin="human")
+    burst = pasted(rows, BASE)
+    rows.chat(BASE + 0.2, "raid", HUMAN, "lol", origin="human", name="Testmage")
+    rows.chat(BASE + 0.7, "party", HUMAN, "1. Dunna .......... 9.0k (1.0k, 50%)", origin="human")
+    rows.chat(BASE + 61, "raid", HUMAN, "1. Ebbo .......... 2.0k (1.0k, 9%)", origin="human")
+    turn = rows.turn(BASE + 6, 101, prompt(), channel="raid")
+    utterance(rows.store, BASE + 6, 101, "raid", "invented reply", burst[2])
+    ep = replay.episode(rows.conn, turn, human=HUMAN)
+    assert ep.his_line["id"] == burst[2]
+    assert [r["id"] for r in ep.burst] == burst
+    assert [r["text"] for r in ep.burst] == list(DETAILS) and ep.burst[2] == ep.his_line
+    assert replay.episode(rows.conn, recorded(rows, BASE + 5000)["turn"], human=HUMAN).burst == []
+
+
 def test_a_member_line_finds_its_turn_and_a_pruned_turn_says_so(rows):
     ids = recorded(rows, BASE)
     assert replay.turn_of_line(rows.conn, ids["line"]) == ids["turn"]
@@ -98,10 +127,18 @@ def test_save_and_load_round_trip(tmp_path):
                                                   "state": "killed", "members": [1, 101]}],
                         his_line={"id": 7, "ts": 12.5, "channel": "raid", "to_guid": 0, "map": 533,
                                   "zone": 3456, "text": "gg"}, speaker=101)
+    with_burst = dataclasses.replace(ep, burst=[dict(ep.his_line, id=6, text="1. Arkon"),
+                                                ep.his_line])
     replay.save(ep, "p", tmp_path / "a.json")
     assert replay.load(tmp_path / "a.json") == (ep, "p")
     replay.save(ep, "p", tmp_path / "turing" / "cases" / "b.json")  # its folder made on the way
     assert replay.load(tmp_path / "turing" / "cases" / "b.json") == (ep, "p")
+    replay.save(with_burst, "p", tmp_path / "c.json")
+    assert replay.load(tmp_path / "c.json") == (with_burst, "p")
+    data = json.loads((tmp_path / "a.json").read_bytes())
+    del data["episode"]["burst"]  # a case saved before bursts were kept
+    (tmp_path / "old.json").write_bytes(json.dumps(data).encode())
+    assert replay.load(tmp_path / "old.json") == (ep, "p")
 
 
 def live_with_episode(tmp_path):
@@ -176,4 +213,65 @@ def test_a_member_who_answers_in_her_place_is_compared_on_what_both_saw(tmp_path
         result = json.loads("\n".join(printed))
         assert (result["speaker"], result["answered_by"]) == (102, 101)
         assert result["categories"] == {"his_death": [False, False]}
+    run(tmp_path, layout, body, real_clock=True, quick=True)
+
+
+def test_a_replay_says_every_row_of_a_paste_in_time_for_one_answer(tmp_path):
+    """A paste case: every row said within the engine's settle time, so the one answer to the
+    paste reads all of it; compared on her row (her rank) and her match."""
+    live, base, ids = live_with_episode(tmp_path)
+    layout = prepared(tmp_path, live)
+    with closing(sqlite3.connect(f"{(live / 'mind.db').resolve().as_uri()}?mode=ro",
+                                 uri=True)) as conn:
+        ep = replay.episode(conn, ids["turn"], human=HUMAN)
+        before = replay.prompt_of(conn, ids["turn"])
+    burst = [dict(ep.his_line, id=900 + i, ts=base - 8 + i / 2, text=text)
+             for i, text in enumerate(("Details!: Damage Done for Arathi Basin [1:04 EF]",
+                                       "1. Arkon .......... 5.13M (327.4k, 91.8%)",
+                                       "2. Testmage .......... 168.0k (10.5k, 3.0%)"))]
+    case = tmp_path / "paste.json"
+    replay.save(dataclasses.replace(ep, his_line=burst[1], burst=burst), before, case)
+
+    async def body(sandbox, api, call):
+        printed = []
+        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--from", str(case),
+                                                     "--json"], out=printed.append)
+        assert code == 0
+        result = json.loads("\n".join(printed))
+        assert (result["speaker"], result["answered_by"]) == (101, 101)
+        assert result["categories"].keys() == {"bg_result", "meter_rank"}
+        assert all(not b for b, _ in result["categories"].values())
+        said = [r[0] for r in sandbox._ro.execute(
+            "SELECT text FROM chat_line WHERE origin='human' AND ts > ? ORDER BY id",
+            (time.time() - 300,))]
+        assert said == [r["text"] for r in burst]
+        assert sandbox._ro.execute("SELECT count(*) FROM bakeoff_turn WHERE ts > ?",
+                                   (time.time() - 300,)).fetchone()[0] == 1  # one answer
+    # the replay's model: the test script's small talk would be dropped as off the paste
+    run(tmp_path, layout, body, llm=fake_llm(load_config(tmp_path / "defaults.toml")),
+        real_clock=True, quick=True)
+
+
+def test_with_no_answer_the_replay_still_gives_the_before(tmp_path, monkeypatch):
+    """Nobody answers a boss-mod announce of his (talk/engine.py): the recorded prompt is still
+    measured on what the episode showed, the after is unknown, and the replay exits 1."""
+    from leeroy_mind.sandbox import cli
+    monkeypatch.setattr(cli, "REPLAY_WAIT_S", 2)
+    live, base, ids = live_with_episode(tmp_path)
+    layout = prepared(tmp_path, live)
+    with closing(sqlite3.connect(f"{(live / 'mind.db').resolve().as_uri()}?mode=ro",
+                                 uri=True)) as conn:
+        ep = replay.episode(conn, ids["turn"], human=HUMAN)
+    case = tmp_path / "dbm.json"
+    replay.save(dataclasses.replace(ep, his_line=dict(ep.his_line, text="combat starts in 5")),
+                "Arathi Basin: you won 1600-0", case)
+
+    async def body(sandbox, api, call):
+        printed = []
+        code = await asyncio.to_thread(replay_main, ["--url", api.url, "--from", str(case),
+                                                     "--json"], out=printed.append)
+        assert code == 1
+        result = json.loads("\n".join(printed))
+        assert result["answered_by"] is None
+        assert result["categories"] == {"bg_result": [True, None]}
     run(tmp_path, layout, body, real_clock=True, quick=True)

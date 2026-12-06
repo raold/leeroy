@@ -19,6 +19,7 @@ from . import prepare
 from .runtime import CHANNELS, MAX_EVENTS
 
 log = logging.getLogger("leeroy_mind")
+REPLAY_WAIT_S = 120  # how long a replay waits for an answer to his (last) line
 
 
 def fake_llm(cfg):
@@ -358,7 +359,8 @@ def _replay(client: Client, ep, before: str) -> dict:
     order and his line; the speaker's answer's prompt against the recorded one, on what the
     speaker could see in the sandbox once the episode was in it. When she does not answer (in a
     raid the mind draws who does), the first member who did stands in, and only what both saw
-    alike (the same category with the same values) is compared."""
+    alike (the same category with the same values) is compared. When nobody answers (a turn may
+    be left on read), the recorded prompt is still measured and the after is None."""
     from leeroy_mind.perception.observed import PromptTurn, observed
     from . import replay
     his = ep.his_line
@@ -379,31 +381,56 @@ def _replay(client: Client, ep, before: str) -> dict:
         client.call("POST", "/group", {"members": group})
     for batch in _batches(ep.events):
         client.call("POST", "/event", {"events": batch})
-    say = {"channel": channel, "text": his["text"], "wait": 120}
-    if to:
-        say["to"] = to
-    if channel != "dm":
-        say.update(map=his["map"], zone=his["zone"])
-    res = client.call("POST", "/say", say, timeout=300)
-    answers = [a for a in res["answers"] if "messages" in (a.get("prompt") or {})]
-    answer = next((a for a in answers if a["guid"] == ep.speaker), answers[0] if answers else None)
-    if answer is None:
-        raise LookupError("nobody answered his line in the sandbox")
-    after = next(m["content"] for m in answer["prompt"]["messages"] if m.get("role") == "user")
+    rows = ep.burst or [his]
+    answers: dict[int, dict] = {}
+    for n, row in enumerate(rows, 1):  # a paste's rows at once, as his addon sends them
+        say = {"channel": channel, "text": row["text"],
+               "wait": REPLAY_WAIT_S if n == len(rows) else 0}
+        if to:
+            say["to"] = to
+        if channel != "dm":
+            say.update(map=row["map"], zone=row["zone"])
+        res = client.call("POST", "/say", say, timeout=300)
+        for a in res["answers"]:
+            answers.setdefault(a["line"], a)
+    made = [a for _, a in sorted(answers.items()) if "messages" in (a.get("prompt") or {})]
+    answer = next((a for a in made if a["guid"] == ep.speaker), made[0] if made else None)
+    after = None if answer is None else next(
+        m["content"] for m in answer["prompt"]["messages"] if m.get("role") == "user")
     db = Path(status["data_dir"]) / "mind.db"
     with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
-        ts = conn.execute("SELECT ts FROM chat_line WHERE id=?", (answer["line"],)).fetchone()[0]
+        # the cutoff: when the sandbox composed the answer (bakeoff/capture.py), else his last
+        # line, which everything the replay posted came before
+        ts = conn.execute("SELECT ts FROM chat_line WHERE id=?",
+                          (res["his"]["line"],)).fetchone()[0]
+        composed = None
+        if answer is not None:
+            ts = conn.execute("SELECT ts FROM chat_line WHERE id=?",
+                              (answer["line"],)).fetchone()[0]
+            ref = (f"d:{answer['discord_message']}" if answer.get("discord_message")
+                   else f"c:{answer['line']}")
+            composed = conn.execute(
+                "SELECT json_extract(shape, '$.composed') FROM bakeoff_turn WHERE "
+                "json_valid(shape) AND EXISTS (SELECT 1 FROM json_each(refs) WHERE value=?)",
+                (ref,)).fetchone()
+            composed = composed[0] if composed else None
+        if type(composed) not in (int, float):
+            composed = conn.execute("SELECT ts FROM chat_line WHERE id=?",
+                                    (res["his"]["line"],)).fetchone()[0]
 
         def seen(guid: int):
-            turn = PromptTurn(0, ts, guid, answer["channel"], "reply_human", after)
+            turn = PromptTurn(0, ts, guid, channel, "reply_human", after or "", composed=composed)
             return observed(conn, turn, human=status["human"]["guid"])
         obs = seen(ep.speaker)
-        if answer["guid"] != ep.speaker:
+        if answer is not None and answer["guid"] != ep.speaker:
             alike = {(o.category, o.values) for o in seen(answer["guid"])}
             obs = [o for o in obs if (o.category, o.values) in alike]
-    return {"speaker": ep.speaker, "answered_by": answer["guid"], "channel": his["channel"],
-            "events": len(ep.events), "group": group, "left_out": len(ep.group) - len(group),
-            "categories": replay.compare(before, after, obs)}
+    compared = replay.compare(before, after or "", obs)
+    return {"speaker": ep.speaker, "answered_by": None if answer is None else answer["guid"],
+            "channel": his["channel"], "events": len(ep.events), "group": group,
+            "left_out": len(ep.group) - len(group),
+            "categories": {c: (b, a if answer is not None else None)
+                           for c, (b, a) in compared.items()}}
 
 
 def replay_main(argv=None, *, out=None) -> int:
@@ -422,16 +449,20 @@ def replay_main(argv=None, *, out=None) -> int:
     except (RuntimeError, OSError, LookupError, sqlite3.Error) as e:
         print(f"sandbox replay: {e}", file=sys.stderr)
         return 1
+    code = 0 if result["answered_by"] is not None else 1
+    if code:
+        print("sandbox replay: nobody answered his line in the sandbox: the after is unknown",
+              file=sys.stderr)
     if args.json:
         write(json.dumps(result, indent=1))
-        return 0
+        return code
     write(f"replay: turn {turn or '-'}, speaker {result['speaker']} on {result['channel']}: "
           f"{result['events']} events, a group of {len(result['group'])}"
           + (f" ({result['left_out']} not in the cast)" if result["left_out"] else ""))
-    if result["answered_by"] != result["speaker"]:
+    if result["answered_by"] not in (None, result["speaker"]):
         write(f"(the speaker did not answer: {result['answered_by']} stands in, on what both saw)")
     for category, (b, a) in result["categories"].items():
         write(f"{category} ({b}, {a})")
     if not result["categories"]:
         write("(nothing he saw was seen by the speaker)")
-    return 0
+    return code

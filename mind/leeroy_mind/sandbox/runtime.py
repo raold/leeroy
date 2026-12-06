@@ -490,13 +490,14 @@ class Sandbox:
     async def say(self, channel: str, to, text: str, *, wait: float = 120.0,
                   where: tuple | None = None) -> dict:
         """His line on `channel`; `where` (map, zone) is where he stands as he says a game line
-        (by default where the copy has him)."""
+        (by default where the copy has him). `wait` 0 returns once his line is stored (the next
+        row of a paste follows at once)."""
         if channel not in CHANNELS:
             raise SandboxError("channel: one of " + ", ".join(CHANNELS))
         if not isinstance(text, str) or not text.strip():
             raise SandboxError("text: his line")
-        if type(wait) not in (int, float) or not 1 <= wait <= MAX_WAIT_S:
-            raise SandboxError(f"wait: 1 to {int(MAX_WAIT_S)} seconds")
+        if type(wait) not in (int, float) or not 0 <= wait <= MAX_WAIT_S:
+            raise SandboxError(f"wait: 0 to {int(MAX_WAIT_S)} seconds")
         if where is not None and not (len(where) == 2 and all(type(x) is int and x >= 0
                                                               for x in where)):
             raise SandboxError("map and zone: whole numbers, both or neither")
@@ -577,8 +578,13 @@ class Sandbox:
                 "events": self.tap.seq}
 
     def _busy(self) -> bool:
+        """Turns planned or typed, or a paste of his whose one answer the engine plans only after
+        its settle time (talk/pastes.py): a /say must not settle before that answer."""
+        from leeroy_mind.talk.pastes import PASTE_SETTLE_S
         engine = self.app.engine
-        return bool(engine.planned_turns()) or bool(engine.typing_now())
+        settling = engine.clock.now() - PASTE_SETTLE_S - 1.0
+        return (bool(engine.planned_turns()) or bool(engine.typing_now())
+                or any(b.started > settling for b in getattr(engine, "_pastes", {}).values()))
 
     def _lines_after(self, marks: dict) -> list[dict]:
         """Member lines since the marks that he could see: every game line but whispers between
