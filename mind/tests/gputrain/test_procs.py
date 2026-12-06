@@ -305,28 +305,45 @@ class FakeSpawn:
 
 
 class FakeRun:
-    """taskkill and tasklist, over a set of running image names."""
+    """taskkill and tasklist over a process table {pid: (image, parent pid)}. taskkill /IM ends the image
+    and, with /T, its descendants, except the pids in `linger` (a runner that outlives the stop)."""
 
-    def __init__(self, alive=("ollama app.exe", "ollama.exe"), pids=None, stubborn=False):
-        self.alive, self.cmds, self.stubborn, self.pids = set(alive), [], stubborn, pids or {}
+    def __init__(self, alive=("ollama app.exe", "ollama.exe"), table=None, stubborn=False, linger=()):
+        self.table = dict(table) if table is not None else {100 + i: (n, 1) for i, n in enumerate(sorted(alive))}
+        self.cmds, self.stubborn, self.linger = [], stubborn, set(linger)
+
+    def parents(self):
+        return {pid: ppid for pid, (_, ppid) in self.table.items()}
 
     def __call__(self, cmd, **kw):
         self.cmds.append(list(cmd))
         if cmd[0] == "taskkill":
             image = cmd[cmd.index("/IM") + 1]
-            had = image in self.alive
+            roots = {p for p, (n, _) in self.table.items() if n == image}
             if not self.stubborn:
-                self.alive.discard(image)
-            return subprocess.CompletedProcess(cmd, 0 if had else 128, stdout="", stderr="")
+                for pid in self._with_descendants(roots):
+                    if pid not in self.linger:
+                        self.table.pop(pid, None)
+            return subprocess.CompletedProcess(cmd, 0 if roots else 128, stdout="", stderr="")
         assert cmd[0] == "tasklist"
-        rows = "".join(f'"{n}","{self.pids.get(n, 100 + i)}","Console","1","1 K"\n'
-                       for i, n in enumerate(sorted(self.alive)))
+        rows = "".join(f'"{n}","{pid}","Console","1","1 K"\n' for pid, (n, _) in sorted(self.table.items()))
         return subprocess.CompletedProcess(cmd, 0, stdout=rows, stderr="")
+
+    def _with_descendants(self, roots):
+        out, todo = set(roots), list(roots)
+        while todo:
+            parent = todo.pop()
+            for pid, (_, ppid) in self.table.items():
+                if ppid == parent and pid not in out:
+                    out.add(pid)
+                    todo.append(pid)
+        return out
 
 
 def make_ollama(server, *, run=None, up_after_s=3, **kw):
     spawn = FakeSpawn(server, up_after_s)
-    return Ollama(server.url, run=run or FakeRun(), spawn=spawn, env=lambda: {"OLLAMA_MODELS": "F:/m"}, **kw), spawn
+    run = run or FakeRun()
+    return Ollama(server.url, run=run, spawn=spawn, parents=run.parents, env=lambda: {"OLLAMA_MODELS": "F:/m"}, **kw), spawn
 
 
 def test_ollama_stop_then_start_with_fakes():
@@ -335,7 +352,7 @@ def test_ollama_stop_then_start_with_fakes():
         fake_run = FakeRun()
         o, spawn = make_ollama(server, run=fake_run, up_after_s=1)
         assert run(o.running()) is False
-        assert run(o.stop()) >= 0 and fake_run.alive == set()
+        assert run(o.stop()) >= 0 and fake_run.table == {}
         assert ["taskkill", "/IM", "ollama app.exe", "/T", "/F"] in fake_run.cmds
         assert fake_run.cmds.index(["taskkill", "/IM", "ollama app.exe", "/T", "/F"]) < \
             fake_run.cmds.index(["taskkill", "/IM", "ollama.exe", "/T", "/F"])
@@ -366,16 +383,40 @@ def test_ollama_stop_that_leaves_a_process_raises_stop():
     assert e.value.code == "stop"
 
 
-def test_listed_and_loaded_and_pids():
+def test_listed_and_loaded():
     server = FakeOllamaServer(ps=[{"name": "m:1", "size": 19_000_000_000, "size_vram": 18_000_000_000}],
                               tags=[{"name": "a:1"}, {"name": "b:2"}, {"bad": 1}])
     server.up()
     try:
-        o, _ = make_ollama(server, run=FakeRun(alive=("ollama.exe", "chrome.exe"), pids={"ollama.exe": 77,
-                                                                                         "chrome.exe": 78}))
+        o, _ = make_ollama(server)
         assert run(o.running()) is True
         assert run(o.listed()) == {"a:1", "b:2"}
         assert run(o.loaded()) == [{"name": "m:1", "size": 19_000_000_000, "size_vram": 18_000_000_000}]
-        assert o.pids() == frozenset({77})
     finally:
         server.down()
+
+
+RUNNER_TABLE = {10: ("ollama app.exe", 1), 11: ("ollama.exe", 10), 12: ("llama-server.exe", 11),
+                13: ("conhost.exe", 12), 20: ("llama-server.exe", 5), 21: ("chrome.exe", 1)}
+
+
+def test_pids_are_ollamas_whole_tree_and_not_a_foreign_llama_server():
+    fake = FakeRun(table=RUNNER_TABLE)
+    o = Ollama("http://127.0.0.1:1", run=fake, parents=fake.parents)
+    assert o.pids() == frozenset({10, 11, 12, 13})        # runners under ollama.exe in; pid 20 (his) out
+
+
+def test_a_runner_that_lingers_past_stop_fails_with_its_code():
+    fake = FakeRun(table=RUNNER_TABLE, linger={12})
+    o = Ollama("http://127.0.0.1:1", run=fake, parents=fake.parents, stop_s=0.6)
+    with pytest.raises(OllamaError) as e:
+        run(o.stop())
+    assert e.value.code == "ollama_runner_alive"
+    assert 20 in fake.table                                # his llama-server was never touched
+
+
+def test_stop_waits_for_runners_and_leaves_a_foreign_llama_server_alone():
+    fake = FakeRun(table=RUNNER_TABLE)
+    o = Ollama("http://127.0.0.1:1", run=fake, parents=fake.parents)
+    assert run(o.stop()) >= 0
+    assert set(fake.table) == {20, 21}

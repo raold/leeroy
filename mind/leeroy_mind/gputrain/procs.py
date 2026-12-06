@@ -36,6 +36,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
+from leeroy_mind.gputrain.foreign import parent_map
 from leeroy_mind.gputrain.plan import Phase
 from leeroy_mind.nightly.gpu import HttpOllamaAdmin
 from leeroy_mind.selfies import job
@@ -128,7 +129,8 @@ class PhaseProc:
 
     async def events(self) -> AsyncIterator[dict]:
         """The parsed events until the trainer's stdout ends. A bad line (or one longer than the
-        stream limit) yields {"type": "error", "code": "bad_event"} once and ends the stream."""
+        stream limit) yields {"type": "error", "code": "bad_event"} once and ends the stream. Cancelling a
+        pending read (asyncio.wait_for) closes the generator: pump it in a task and watch the task."""
         out = self._tree.process.stdout
         while True:
             try:
@@ -289,7 +291,8 @@ def ollama_env(read: Callable[[], dict[str, str]] = registry_values) -> dict[str
 
 
 class OllamaError(RuntimeError):
-    """`code` is `stop` or `start`."""
+    """`code` is `stop` (an Ollama image still runs), `ollama_runner_alive` (a process of its tree, such as a
+    model runner holding VRAM, outlived the stop) or `start`."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -301,8 +304,10 @@ class Ollama:
     `stop_s` and `start_s` are the waits (15 s and 30 s)."""
 
     def __init__(self, url: str, *, app: Path = OLLAMA_APP, env=ollama_env, run=subprocess.run,
-                 spawn=subprocess.Popen, stop_s: float = 15.0, start_s: float = 30.0, poll_s: float = 0.25):
+                 spawn=subprocess.Popen, parents: Callable[[], dict[int, int]] = parent_map, stop_s: float = 15.0,
+                 start_s: float = 30.0, poll_s: float = 0.25):
         self.url, self.app, self._env, self._run, self._spawn = url.rstrip("/"), app, env, run, spawn
+        self._parents = parents
         self.stop_s, self.start_s, self.poll_s = stop_s, start_s, poll_s
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -333,12 +338,20 @@ class Ollama:
         """Ends the tray app, then the server, with their children. The milliseconds until neither
         image runs; OllamaError("stop") after `stop_s`."""
         t0 = time.monotonic()
+        tree = await asyncio.to_thread(self._tree)  # the model runners hold the VRAM, not the images
         for image in IMAGES:
             await asyncio.to_thread(self._run, ["taskkill", "/IM", image, "/T", "/F"], capture_output=True,
                                     text=True)
-        while await asyncio.to_thread(self._images_running):
+        while True:
+            running = await asyncio.to_thread(self._tasklist)
+            if any(name.lower() in IMAGES for name, _ in running):
+                code = "stop"
+            elif tree & {(n, p) for n, p in running}:
+                code = "ollama_runner_alive"
+            else:
+                break
             if time.monotonic() - t0 >= self.stop_s:
-                raise OllamaError("stop")
+                raise OllamaError(code)
             await asyncio.sleep(self.poll_s)
         return int((time.monotonic() - t0) * 1000)
 
@@ -370,8 +383,28 @@ class Ollama:
         """name, size and size_vram of each model in memory (/api/ps)."""
         return await HttpOllamaAdmin(self.url).loaded()
 
+    def _tree(self) -> set[tuple[str, int]]:
+        """(image, pid) of every Ollama-named process and every descendant of one (its model runners,
+        llama-server.exe under ollama.exe, hold the VRAM). A llama-server.exe whose ancestors are not
+        Ollama is not included, and the image name llama-server.exe is never matched on its own."""
+        procs = self._tasklist()
+        ppid = self._parents()
+        children: dict[int, list[int]] = {}
+        for child, parent in ppid.items():
+            children.setdefault(parent, []).append(child)
+        names = {pid: name for name, pid in procs}
+        tree = {pid for name, pid in procs if name.lower() in RUNNER_IMAGES}
+        todo = list(tree)
+        while todo:
+            for child in children.get(todo.pop(), ()):
+                if child not in tree and child in names:
+                    tree.add(child)
+                    todo.append(child)
+        return {(names[pid], pid) for pid in tree}
+
     def pids(self) -> frozenset[int]:
-        return frozenset(pid for name, pid in self._tasklist() if name.lower() in RUNNER_IMAGES)
+        """Ollama's whole process tree: its named processes plus every descendant."""
+        return frozenset(pid for _, pid in self._tree())
 
 
 def http_client_error():
