@@ -1,0 +1,475 @@
+"""The re-runnable external blind experiment: a seeded set of masked whispers and DMs (his lines
+and the members', plus short excerpts) for fresh judges with no context, the key kept apart, and
+the scorer for the answer files the judges hand back. Read only on mind.db.
+
+Privacy: a set holds masked chat lines by design, so it is written only under
+<data dir>/turing/blind/<name>/ (`out_path` refuses anything else and any link or junction), and
+nothing here prints a line's text: output is ids, counts and codes. The word lists that decide
+what is left out (his private life, guild names, places, explicit words) are read from the local
+<data dir>/turing/blind.toml, which is never committed. The exclusion rules apply to both sides
+by the same function; `explicit` keeps explicit lines out of a set shown to outside judges and
+never touches what the guild says."""
+import json
+import os
+import random
+import re
+import sqlite3
+import sys
+import time
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Sequence
+
+from leeroy_mind.logs import log
+
+from . import corpus
+from .corpus import Line, name_pattern
+
+RULES = ("admin", "owner_life", "meetup", "explicit", "gendered", "photo", "one_word")
+BLIND_DIR = Path("turing") / "blind"
+LINES_PER_CELL = 15      # per side and medium
+EXCERPT_GAP = 600.0      # seconds between two lines of one excerpt, at most
+EXCERPT_LEN = (4, 8)
+MEDIA = ("whisper", "dm")
+
+
+@dataclass(frozen=True)
+class BlindCfg:
+    owner_life: tuple[str, ...] = ()
+    guild_names: tuple[str, ...] = ()
+    places: tuple[str, ...] = ()
+    explicit: tuple[str, ...] = ()
+
+
+def load_local(data_dir) -> BlindCfg:
+    """<data dir>/turing/blind.toml (top-level lists owner_life, guild_names, places, explicit);
+    missing or unreadable: empty lists and a warning."""
+    path = Path(data_dir) / "turing" / "blind.toml"
+    try:
+        table = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        print("turing blind: no readable turing/blind.toml in the data dir; the word lists are "
+              "empty", file=sys.stderr)
+        return BlindCfg()
+
+    def words(key):
+        v = table.get(key, [])
+        return tuple(w.strip() for w in v if isinstance(w, str) and w.strip()) \
+            if isinstance(v, list) else ()
+    return BlindCfg(words("owner_life"), words("guild_names"), words("places"), words("explicit"))
+
+
+_ADMIN = re.compile(r"\b(?:bots?|playerbots?|ai|llm|chatgpt|gpt|prompts?|server|restart|reboot|"
+                    r"gm|config|console|mind)\b", re.I)
+_MEETUP = re.compile(r"\b(?:meet(?:ing)? (?:up|in person|irl)|come over|visit you|your address|"
+                     r"phone number|my number|facetime|video ?call|whatsapp|snapchat|telegram|"
+                     r"instagram|skype)\b", re.I)
+_GENDER = re.compile(r"\b(?:i(?:'m| am|m) an? (?:man|woman|guy|girl|male|female|lady|dude)|"
+                     r"as an? (?:man|woman|guy|girl|male|female)|my (?:husband|wife|boyfriend|"
+                     r"girlfriend)|(?:i'm|i am|im) (?:a )?(?:mum|mom|dad|mother|father))\b", re.I)
+_PHOTO = re.compile(r"\b(?:photos?|pics?|pictures?|selfies?|images?|screenshots?)\b|https?://",
+                    re.I)
+
+
+def _any(words, text) -> bool:
+    low = text.casefold()
+    return any(w.casefold() in low for w in words)
+
+
+def _explicit(words, text) -> bool:
+    return any(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", text, re.I) for w in words)
+
+
+def excluded(text: str, cfg: BlindCfg) -> str | None:
+    """The first rule (RULES order) that keeps this line out of a set, or None."""
+    t = text.strip()
+    if t.startswith((".", "/")) or _ADMIN.search(t):
+        return "admin"
+    if _any(cfg.owner_life, t):
+        return "owner_life"
+    if _MEETUP.search(t):
+        return "meetup"
+    if _explicit(cfg.explicit, t):
+        return "explicit"
+    if _GENDER.search(t):
+        return "gendered"
+    if _PHOTO.search(t):
+        return "photo"
+    if len(re.findall(r"\w+", t)) < 2:
+        return "one_word"
+    return None
+
+
+def _swap(text: str, words: Sequence[str], token: str) -> str:
+    pattern = name_pattern(words, min_len=2)
+    return text if pattern is None else pattern.sub(lambda m: token + m.group(0)[len(m.group(1)):],
+                                                    text)
+
+
+def mask(text: str, names: Sequence[str], places: Sequence[str], guilds: Sequence[str]) -> str:
+    """Guild names as [GUILD], places as [PLACE], then every name (cast, real names, his) as
+    [NAME]; WoW zones and bosses are left alone."""
+    text = _swap(text, guilds, "[GUILD]")
+    text = _swap(text, places, "[PLACE]")
+    return _swap(text, names, "[NAME]")
+
+
+@dataclass
+class Item:
+    ref: str
+    side: str       # him | bot
+    channel: str    # whisper | dm
+    text: str       # masked
+
+
+@dataclass
+class Excerpt:
+    channel: str
+    human: str      # A | B
+    rows: list      # (offset seconds, letter, masked text, ref)
+
+
+@dataclass
+class BlindSet:
+    lines: list[Item]
+    convos: list[Excerpt]
+    seed: str
+    start: float
+    end: float
+    excluded: dict
+    short: dict = field(default_factory=dict)
+
+
+def _medium(line: Line) -> str:
+    return "whisper" if line.channel == "whisper" else "dm"
+
+
+def _partner(line: Line) -> int:
+    return int(line.conv.split(":")[1]) if line.human else line.speaker
+
+
+def _all_names(conn, human, his) -> list[str]:
+    names = set(corpus.names_by_guid(conn, human=human, his=his).values()) | set(his)
+    names |= {n for n, _ in corpus.persona_names(conn)}
+    if "persona_core" in corpus.tables(conn):
+        for (rels,) in conn.execute("SELECT json_extract(json,'$.relationships') FROM persona_core "
+                                    "WHERE json_valid(json)"):
+            try:
+                names |= {r["other"] for r in json.loads(rels or "[]") if isinstance(r, dict)}
+            except (ValueError, TypeError):
+                pass
+    return sorted(n for n in names if isinstance(n, str) and n.strip())
+
+
+def _places(conn, cfg) -> list[str]:
+    out = set(cfg.places)
+    if "persona_core" in corpus.tables(conn):
+        out |= {h for (h,) in conn.execute("SELECT json_extract(json,'$.identity.home') FROM "
+                                           "persona_core WHERE json_valid(json)")
+                if isinstance(h, str) and h.strip()}
+    return sorted(out)
+
+
+def _excerpt_candidates(private: list[Line], ok: set[str], rng) -> list[list[Line]]:
+    by_conv: dict[str, list[Line]] = {}
+    for line in private:
+        by_conv.setdefault(line.conv, []).append(line)
+    out = []
+    for conv in sorted(by_conv):
+        segs, cur = [], []
+        for line in by_conv[conv]:
+            if line.ref not in ok or (cur and line.ts - cur[-1].ts > EXCERPT_GAP):
+                if len(cur) >= EXCERPT_LEN[0]:
+                    segs.append(cur)
+                cur = []
+            if line.ref in ok:
+                cur.append(line)
+        if len(cur) >= EXCERPT_LEN[0]:
+            segs.append(cur)
+        for seg in segs:
+            size = rng.randint(EXCERPT_LEN[0], min(EXCERPT_LEN[1], len(seg)))
+            start = rng.randint(0, len(seg) - size)
+            win = seg[start:start + size]
+            if {x.human for x in win} == {True, False}:
+                out.append(win)
+    return out
+
+
+def build(conn, *, human: int, start: float, end: float, seed: str, cfg: BlindCfg,
+          lines: int = 60, convos: int = 10, skip: frozenset = frozenset(),
+          his_names: Sequence[str] = ()) -> BlindSet:
+    """`lines` split evenly over side (him, bot) and medium (whisper, dm); `convos` excerpts, 80%
+    DM. Seeded: the same seed and data give the same set."""
+    rng = random.Random(f"blind:{seed}")
+    names, places = _all_names(conn, human, his_names), _places(conn, cfg)
+    private = [x for x in corpus.read_lines(conn, human=human, start=start, end=end)
+               if x.family == "private" and (x.channel == "whisper" or x.channel.startswith("dm:"))
+               and x.ref not in skip]
+    tally = {r: {"him": 0, "bot": 0} for r in RULES}
+    ok = set()
+    for x in private:
+        rule = excluded(x.text, cfg)
+        if rule:
+            tally[rule]["him" if x.human else "bot"] += 1
+        else:
+            ok.add(x.ref)
+    short = {}
+    dm_n = round(convos * 0.8)
+    want = {"dm": dm_n, "whisper": convos - dm_n}
+    cands = _excerpt_candidates(private, ok, rng)
+    rng.shuffle(cands)
+    taken, used_conv, used_refs = {"dm": 0, "whisper": 0}, set(), set()
+    chosen = []
+    for win in cands:
+        m = _medium(win[0])
+        if taken[m] < want[m] and win[0].conv not in used_conv:
+            taken[m] += 1
+            used_conv.add(win[0].conv)
+            used_refs |= {x.ref for x in win}
+            chosen.append((m, win))
+    for m in MEDIA:
+        if taken[m] < want[m]:
+            short[f"convos.{m}"] = want[m] - taken[m]
+    rng.shuffle(chosen)
+    excerpts = []
+    for m, win in chosen:
+        human_letter = rng.choice("AB")
+        member = "B" if human_letter == "A" else "A"
+        base = win[0].ts
+        excerpts.append(Excerpt(m, human_letter, [
+            (int(x.ts - base), human_letter if x.human else member,
+             mask(x.text, names, places, cfg.guild_names), x.ref) for x in win]))
+    per = lines // 4
+    items, used = [], {"him": set(), "bot": set()}
+    pool = [x for x in private if x.ref in ok and x.ref not in used_refs]
+    for side in ("him", "bot"):
+        for m in MEDIA:
+            by_partner: dict[int, list[Line]] = {}
+            for x in pool:
+                if (x.human == (side == "him")) and _medium(x) == m and \
+                        _partner(x) not in used[side]:
+                    by_partner.setdefault(_partner(x), []).append(x)
+            partners = sorted(by_partner)
+            rng.shuffle(partners)
+            got = 0
+            for p in partners[:per]:
+                x = rng.choice(by_partner[p])
+                used[side].add(p)
+                items.append(Item(x.ref, side, m, mask(x.text, names, places, cfg.guild_names)))
+                got += 1
+            if got < per:
+                short[f"lines.{side}.{m}"] = per - got
+    rng.shuffle(items)
+    return BlindSet(items, excerpts, seed, start, end, tally, short)
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _clock(seconds: int) -> str:
+    return f"({seconds // 60}:{seconds % 60:02d})"
+
+
+JUDGE = """# Blind judging
+
+`blind-lines.md` holds single lines and `blind-convos.md` holds short excerpts of two-person
+chats. In each, one side is a person typing and the other is written by a program. Names,
+places and guild names are masked. Judge from the writing alone. Use no other context.
+
+Answer one item per line, exactly in this form (confidence 0.5 to 1.0, a few words of tell):
+
+    L<n> | H|A | confidence | tell
+    C<n> | human=A|B | confidence | tell
+
+For lines, H means a human typed it and A means a program wrote it. For an excerpt, say which
+speaker is the human. Answer every item.
+"""
+
+
+def render_lines(s: BlindSet) -> str:
+    out = ["# Blind lines", ""]
+    out += [f"L{i} ({x.channel}): {_flat(x.text)}" for i, x in enumerate(s.lines, 1)]
+    return "\n".join(out) + "\n"
+
+
+def render_convos(s: BlindSet) -> str:
+    out = ["# Blind conversations", ""]
+    for i, e in enumerate(s.convos, 1):
+        out += [f"## C{i} ({e.channel})", ""]
+        out += [f"{_clock(t)} {who}: {_flat(text)}" for t, who, text, _ in e.rows]
+        out.append("")
+    return "\n".join(out) + "\n"
+
+
+def render_key(s: BlindSet) -> str:
+    out = ["# Blind key (private)", "", "## blind-lines.md", "", "| n | truth | channel | ref |",
+           "|---|---|---|---|"]
+    out += [f"| {i} | {'HUMAN' if x.side == 'him' else 'AI'} | {x.channel} | {x.ref} |"
+            for i, x in enumerate(s.lines, 1)]
+    out += ["", "## blind-convos.md", "", "| n | human | channel | refs |", "|---|---|---|---|"]
+    out += [f"| {i} | {e.human} | {e.channel} | {' '.join(r[3] for r in e.rows)} |"
+            for i, e in enumerate(s.convos, 1)]
+    out += ["", "## How to read", "", "truth: HUMAN is his line, AI is a member's."]
+    return "\n".join(out) + "\n"
+
+
+def manifest(s: BlindSet) -> dict:
+    counts: dict[str, int] = {}
+    for x in s.lines:
+        k = f"{x.side}.{x.channel}"
+        counts[k] = counts.get(k, 0) + 1
+    return {"seed": s.seed, "lines": len(s.lines),
+            "convos": len(s.convos), "counts": counts,
+            "excerpt_lines": sum(len(e.rows) for e in s.convos),
+            "excluded": s.excluded, "short": s.short}
+
+
+def write(out: Path, s: BlindSet) -> None:
+    """The set's files in `out` (created). The caller checks the path (out_path)."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    files = {"blind-lines.md": render_lines(s), "blind-convos.md": render_convos(s),
+             "blind-key.md": render_key(s), "JUDGE.md": JUDGE,
+             "manifest.json": json.dumps(manifest(s), sort_keys=True, indent=1) + "\n"}
+    for name, text in files.items():
+        (out / name).write_bytes(text.encode("utf-8"))
+
+
+def out_path(path, data_dir) -> Path:
+    """`path` for a set: refused (ValueError) unless strictly below <data dir>/turing/blind/ and
+    reached through no link or junction (a set holds masked chat lines, so it never lands where
+    git or a sync could take it)."""
+    raw = Path(os.path.abspath(Path(path).expanduser()))
+    root = Path(os.path.abspath(Path(data_dir).expanduser() / BLIND_DIR))
+    if any(p.is_symlink() or p.is_junction() for p in (raw, *raw.parents)):
+        raise ValueError("a blind set path goes through a link or junction")
+    if raw == root or not raw.is_relative_to(root):
+        raise ValueError(f"a blind set is kept only under {root}")
+    return raw
+
+
+_CONF = r"(?:confidence\s*)?([0-9.]+)"
+
+
+def _auc(scored) -> float:
+    pos = [s for s, y in scored if y]
+    neg = [s for s, y in scored if not y]
+    return sum((p > q) + 0.5 * (p == q) for p in pos for q in neg) / max(1, len(pos) * len(neg))
+
+
+def score_dir(out: Path) -> dict:
+    """The judges' answers (judge-*.md in `out`) against blind-key.md: per judge the lines
+    correct, balanced accuracy, AUC, excerpts correct and the split by channel; and the items
+    every judge got right or wrong."""
+    out = Path(out)
+    key = (out / "blind-key.md").read_text(encoding="utf-8")
+    lines_sec, _, rest = key.partition("## blind-convos.md")
+    convo_sec = rest.split("## How")[0]
+    truth_l = {int(m[1]): ("H" if m[2] == "HUMAN" else "A") for m in re.finditer(
+        r"^\|\s*(\d+)\s*\|\s*(AI|HUMAN)\s*\|", lines_sec, re.M)}
+    chan = {int(m[1]): m[2] for m in re.finditer(
+        r"^\|\s*(\d+)\s*\|\s*(?:AI|HUMAN)\s*\|\s*(\w+)", lines_sec, re.M)}
+    truth_c = {int(m[1]): m[2] for m in re.finditer(r"^\|\s*(\d+)\s*\|\s*([AB])\s*\|",
+                                                    convo_sec, re.M)}
+    res: dict = {"key": {"lines": len(truth_l), "human": sum(v == "H" for v in truth_l.values()),
+                         "convos": len(truth_c)}, "judges": {}}
+    votes: dict[int, list[str]] = {}
+    for f in sorted(out.glob("judge-*.md")):
+        t = f.read_text(encoding="utf-8")
+        L = {int(m[1]): (m[2], float(m[3])) for m in re.finditer(
+            r"^L(\d+)\s*\|\s*([HA])\s*\|\s*" + _CONF, t, re.M)}
+        C = {int(m[1]): (m[2], float(m[3])) for m in re.finditer(
+            r"^C(\d+)\s*\|\s*human\s*=\s*([AB])\s*\|\s*" + _CONF, t, re.M)}
+        tp = sum(1 for n in truth_l if n in L and truth_l[n] == "A" and L[n][0] == "A")
+        fn = sum(1 for n in truth_l if n in L and truth_l[n] == "A" and L[n][0] == "H")
+        tn = sum(1 for n in truth_l if n in L and truth_l[n] == "H" and L[n][0] == "H")
+        fp = sum(1 for n in truth_l if n in L and truth_l[n] == "H" and L[n][0] == "A")
+        sc = [((L[n][1] if L[n][0] == "A" else 1 - L[n][1]), truth_l[n] == "A")
+              for n in truth_l if n in L]
+        by: dict[str, list[bool]] = {}
+        for n in truth_l:
+            if n in L:
+                by.setdefault(chan.get(n, "?"), []).append(L[n][0] == truth_l[n])
+                votes.setdefault(n, []).append(L[n][0])
+        res["judges"][f.name] = {
+            "lines_correct": tp + tn, "lines_answered": len(L),
+            "accuracy": (tp + tn) / max(1, len(L)),
+            "balanced": 0.5 * (tp / max(1, tp + fn) + tn / max(1, tn + fp)), "auc": _auc(sc),
+            "ai_caught": [tp, tp + fn], "human_called_human": [tn, tn + fp],
+            "convos_correct": sum(1 for n in truth_c if n in C and C[n][0] == truth_c[n]),
+            "convos_answered": len(C), "by_channel": {k: [sum(v), len(v)] for k, v in by.items()}}
+    if votes:
+        k = max(len(v) for v in votes.values())
+        right = [n for n, v in votes.items() if len(v) == k and all(x == truth_l[n] for x in v)]
+        wrong = [n for n, v in votes.items() if len(v) == k and all(x != truth_l[n] for x in v)]
+        res["items"] = {"judges": k, "all_right": sorted(right), "all_wrong": sorted(wrong),
+                        "all_wrong_ai": sorted(n for n in wrong if truth_l[n] == "A"),
+                        "all_wrong_human": sorted(n for n in wrong if truth_l[n] == "H")}
+    return res
+
+
+def _skip_refs(blind_root: Path, name) -> frozenset:
+    if not name:
+        return frozenset()
+    key = out_path(blind_root / name, blind_root.parents[1]) / "blind-key.md"
+    return frozenset(re.findall(r"\b[cd]:\d+\b", key.read_text(encoding="utf-8")))
+
+
+def run(args, root: Path) -> int:
+    """`turing blind build|score`: counts only on stdout."""
+    try:
+        out = out_path(args.out, root)
+    except ValueError as exc:
+        print(f"turing blind: {exc}", file=sys.stderr)
+        return 2
+    if args.blind_action == "score":
+        try:
+            res = score_dir(out)
+        except (OSError, ValueError) as exc:
+            print(f"turing blind score failed: {type(exc).__name__}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(res, sort_keys=True))
+        else:
+            print(f"key: {res['key']['lines']} lines ({res['key']['human']} human), "
+                  f"{res['key']['convos']} convos")
+            for name, j in res["judges"].items():
+                print(f"{name}: lines {j['lines_correct']}/{j['lines_answered']} "
+                      f"acc={j['accuracy']:.2f} bal={j['balanced']:.2f} AUC={j['auc']:.2f} | "
+                      f"AI caught {j['ai_caught'][0]}/{j['ai_caught'][1]}, human called human "
+                      f"{j['human_called_human'][0]}/{j['human_called_human'][1]} | convos "
+                      f"{j['convos_correct']}/{j['convos_answered']}")
+            if "items" in res:
+                i = res["items"]
+                print(f"judges={i['judges']}: all right on {len(i['all_right'])}, all wrong on "
+                      f"{len(i['all_wrong'])} (bots passed as human {i['all_wrong_ai']}, human "
+                      f"taken for bot {i['all_wrong_human']})")
+        return 0
+    db = root / "mind.db"
+    if not db.is_file():
+        print(f"turing: no mind.db in {root}", file=sys.stderr)
+        return 2
+    from .cli import _his_names, _human
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+        try:
+            end = args.until or time.time()
+            s = build(conn, human=_human(conn), start=args.since, end=end, seed=args.seed,
+                      cfg=load_local(root), lines=args.lines, convos=args.convos,
+                      skip=_skip_refs(root / BLIND_DIR, args.skip), his_names=_his_names(conn, root))
+        finally:
+            conn.close()
+        write(out, s)
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        print(f"turing blind build failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    m = manifest(s)
+    log("turing_blind_built", lines=m["lines"], convos=m["convos"])
+    print(f"blind set: {m['lines']} lines, {m['convos']} excerpts ({m['excerpt_lines']} lines)")
+    print(f"  by side and medium: {m['counts']}")
+    print(f"  excluded: {m['excluded']}")
+    if m["short"]:
+        print(f"  short: {m['short']}")
+    return 0

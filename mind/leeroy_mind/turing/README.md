@@ -256,3 +256,31 @@ card:
   lines)` scores the replies of a window of `corpus.Line` 1-5 on the live model (lab/README.md,
   "The judge"). It is below the lab's bar for agreement with a strong grader, so nothing here
   reads it yet.
+
+## The external blind set (`turing blind`)
+
+The in-house judge is no evidence of progress, so the experiment of 2026-12-05 is re-runnable:
+fresh judges with no context see masked lines and say which are his. `turing blind build --out
+<data dir>/turing/blind/<name> [--since YYYY-MM-DD] [--seed S] [--skip <earlier name>]` writes
+`blind-lines.md` (60 single whispers and DMs: 15 his and 15 members' in each medium, one line per
+member a side, none inside an excerpt), `blind-convos.md` (10 excerpts of 4-8 lines, 8 DM and 2
+whisper, the human's letter drawn, real `(m:ss)` times), `blind-key.md` (the truth, never shown),
+`manifest.json` (counts, and lines left out per rule and side) and `JUDGE.md` (the answer format
+`L<n> | H|A | confidence | tell`, `C<n> | human=A|B | confidence | tell`). The same seed and data
+give byte-identical files. Give the judges the first three of those files (JUDGE.md, lines,
+convos), save each one's answers as `judge-<name>.md` beside the key and run `turing blind score
+--out <that dir>`: per judge lines correct, balanced accuracy, AUC, excerpts, by medium, and the
+items every judge got right or wrong. Re-run it after each phase; the baseline is 93% for the
+strongest judge.
+
+Left out of both sides by the same rules, in order: `admin` (talk about bots, the server or the
+mind, commands), `owner_life`, `meetup`, `explicit`, `gendered`, `photo`, `one_word`. The word
+lists for `owner_life`, `explicit`, `places` and `guild_names` come from the local
+`mind-data/turing/blind.toml` (top-level lists; never committed; missing means empty lists and a
+warning). `explicit` only keeps such lines out of a set shown to outside judges; it never touches
+what the guild says. Names (cast, real names, his, persona relationships) become `[NAME]`, home
+states and `places` `[PLACE]`, guilds `[GUILD]`.
+
+A set holds masked chat lines, so `--out` must lie below `<data dir>/turing/blind/` and be
+reached through no link or junction (anything else, a git checkout included, exits 2); output
+carries counts only. Read only on mind.db. Mind-only, no switch.
