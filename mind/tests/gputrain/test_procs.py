@@ -86,7 +86,11 @@ def test_good_events_parse(line):
     + b'"},"metrics":{}}', b'{"type":"done","outputs":{},"metrics":{"a":"b"}}', b'{"type":"done","outputs":{}}',
     b'{"type":"done","outputs":[],"metrics":{}}', b'{"type":"error"}', b'{"type":"error","code":""}',
     b'{"type":"error","code":"' + b"a" * 41 + b'"}', b'{"type":"error","code":"oom","why":"x"}',
-    b'{"type":["step"]}', b'{"step":1}', b'[' * 100000])
+    b'{"type":["step"]}', b'{"step":1}', b'[' * 100000,
+    b'{"type":"step","x":' + b"9" * 400 + b"}",
+    b'{"type":"done","outputs":{},"metrics":{"m":' + b"9" * 400 + b"}}",
+    b'{"type":"error","code":"oom\\n"}',
+    b'{"type":"done","outputs":{"m":"' + HEX.encode() + b'\\n"},"metrics":{}}'])
 def test_bad_events_are_refused(line):
     with pytest.raises(EventError) as e:
         parse_event(line)
@@ -141,22 +145,66 @@ def test_kill_ends_the_whole_tree_within_five_seconds(tmp_path):
         p = await PhaseProc.start(fake_phase("--hang", "--child"), run_dir=tmp_path, base_env=os.environ)
         try:
             events = p.events()
-            assert (await events.__anext__())["type"] == "loaded"   # the grandchild started before `loaded`
+            loaded = await events.__anext__()               # the grandchild started before `loaded`
+            assert loaded["type"] == "loaded"
+            grandchild = int(loaded["child_pid"])
             pids = p.pids()
             assert len(pids) >= (2 if os.name == "nt" else 1) and p.left() >= 1
+            if os.name == "nt":
+                assert grandchild in pids and pid_alive(grandchild)
             ms = await p.kill()
             assert ms <= KILL_S * 1000 and p.left() == 0
-            assert not any(pid_alive(pid) for pid in pids)
+            assert not any(pid_alive(pid) for pid in pids) and not pid_alive(grandchild)
             assert p.returncode is not None
         finally:
             p.close()
     run(go())
 
 
-def test_kill_is_harmless_twice_and_after_the_trainer_ended(tmp_path):
+def test_kill_is_harmless_twice_on_a_live_tree_and_after_the_trainer_ended(tmp_path):
     async def go():
+        p = await PhaseProc.start(fake_phase("--hang", "--child"), run_dir=tmp_path, base_env=os.environ)
+        try:
+            await p.events().__anext__()
+            assert p.left() >= 1
+            assert await p.kill() >= 0 and p.left() == 0
+            assert await p.kill() >= 0 and p.left() == 0
+        finally:
+            p.close()
         p, _ = await run_to_end(fake_phase("--steps", "1", "--every-ms", "1"), tmp_path)
         assert await p.kill() >= 0 and p.left() == 0
+    run(go())
+
+
+def test_kill_reports_a_tree_that_would_not_die(tmp_path, monkeypatch):
+    async def go():
+        p = await PhaseProc.start(fake_phase("--hang"), run_dir=tmp_path, base_env=os.environ)
+        try:
+            real_left = p._tree.left
+            monkeypatch.setattr(procs, "KILL_S", 0.3)
+            monkeypatch.setattr(p._tree, "left", lambda: 2)
+            with pytest.raises(procs.KillError) as e:
+                await p.kill()
+            assert e.value.left == 2
+            monkeypatch.setattr(p._tree, "left", real_left)
+            await p.kill()
+            assert p.left() == 0
+        finally:
+            p.close()
+    run(go())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="job membership")
+def test_suspend_touches_only_processes_in_our_job(tmp_path):
+    async def go():
+        p = await PhaseProc.start(fake_phase("--hang"), run_dir=tmp_path, base_env=os.environ)
+        try:
+            await p.events().__anext__()
+            assert procs._signal_all(frozenset({os.getpid()}), suspend=True, job_handle=p._job()) == 0
+            assert p.suspend() >= 1 and p.resume() >= 1
+        finally:
+            await p.kill()
+            p.close()
     run(go())
 
 
@@ -199,14 +247,16 @@ def test_phase_env_sets_the_offline_hub_and_thread_caps():
 # -- watches -----------------------------------------------------------------------------------------
 
 class FakeProc:
-    def __init__(self):
-        self.calls = []
+    def __init__(self, froze=1):
+        self.calls, self.froze = [], froze
 
     def suspend(self):
         self.calls.append("suspend")
+        return self.froze
 
     def resume(self):
         self.calls.append("resume")
+        return 1
 
 
 def test_ram_watch_suspends_below_6_and_resumes_above_10():
@@ -216,6 +266,14 @@ def test_ram_watch_suspends_below_6_and_resumes_above_10():
                                                                                    "resumed", None)
     assert proc.calls == ["suspend", "resume"]
     assert w.tick(7.0) is None and w.tick(5.5) == "suspended"
+
+
+def test_a_suspend_that_froze_nothing_is_not_reported_as_suspended():
+    proc = FakeProc(froze=0)
+    w = RamWatch(proc)
+    assert w.tick(5.0) is None and w.tick(12.0) is None and proc.calls == ["suspend"]
+    proc.froze = 2
+    assert w.tick(5.0) == "suspended"
 
 
 def test_free_disk_and_memory_readings(tmp_path):
@@ -310,13 +368,16 @@ class FakeRun:
 
     def __init__(self, alive=("ollama app.exe", "ollama.exe"), table=None, stubborn=False, linger=()):
         self.table = dict(table) if table is not None else {100 + i: (n, 1) for i, n in enumerate(sorted(alive))}
-        self.cmds, self.stubborn, self.linger = [], stubborn, set(linger)
+        self.table.setdefault(1, ("explorer.exe", 0))      # a machine always lists something
+        self.cmds, self.stubborn, self.linger, self.kws = [], stubborn, set(linger), []
+        self.list_rc, self.list_empty = 0, False
 
     def parents(self):
         return {pid: ppid for pid, (_, ppid) in self.table.items()}
 
     def __call__(self, cmd, **kw):
         self.cmds.append(list(cmd))
+        self.kws.append(kw)
         if cmd[0] == "taskkill":
             image = cmd[cmd.index("/IM") + 1]
             roots = {p for p, (n, _) in self.table.items() if n == image}
@@ -326,6 +387,10 @@ class FakeRun:
                         self.table.pop(pid, None)
             return subprocess.CompletedProcess(cmd, 0 if roots else 128, stdout="", stderr="")
         assert cmd[0] == "tasklist"
+        if self.list_rc:
+            return subprocess.CompletedProcess(cmd, self.list_rc, stdout="", stderr="denied")
+        if self.list_empty:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         rows = "".join(f'"{n}","{pid}","Console","1","1 K"\n' for pid, (n, _) in sorted(self.table.items()))
         return subprocess.CompletedProcess(cmd, 0, stdout=rows, stderr="")
 
@@ -352,7 +417,7 @@ def test_ollama_stop_then_start_with_fakes():
         fake_run = FakeRun()
         o, spawn = make_ollama(server, run=fake_run, up_after_s=1)
         assert run(o.running()) is False
-        assert run(o.stop()) >= 0 and fake_run.table == {}
+        assert run(o.stop()) >= 0 and set(fake_run.table) == {1}
         assert ["taskkill", "/IM", "ollama app.exe", "/T", "/F"] in fake_run.cmds
         assert fake_run.cmds.index(["taskkill", "/IM", "ollama app.exe", "/T", "/F"]) < \
             fake_run.cmds.index(["taskkill", "/IM", "ollama.exe", "/T", "/F"])
@@ -419,4 +484,86 @@ def test_stop_waits_for_runners_and_leaves_a_foreign_llama_server_alone():
     fake = FakeRun(table=RUNNER_TABLE)
     o = Ollama("http://127.0.0.1:1", run=fake, parents=fake.parents)
     assert run(o.stop()) >= 0
-    assert set(fake.table) == {20, 21}
+    assert set(fake.table) == {1, 20, 21}
+
+
+def test_every_command_gets_a_timeout_within_stop_s():
+    fake = FakeRun(table=RUNNER_TABLE)
+    o = Ollama("http://127.0.0.1:1", run=fake, parents=fake.parents, stop_s=7.0)
+    run(o.stop())
+    assert fake.kws and all(0 < kw["timeout"] <= 7.0 for kw in fake.kws)
+
+
+def test_a_failed_listing_is_not_nothing_running():
+    for edit in (lambda f: setattr(f, "list_rc", 1), lambda f: setattr(f, "list_empty", True)):
+        fake = FakeRun(table=RUNNER_TABLE)
+        edit(fake)
+        o = Ollama("http://127.0.0.1:1", run=fake, parents=fake.parents, stop_s=0.6)
+        with pytest.raises(OllamaError) as e:
+            run(o.stop())
+        assert e.value.code == "proc_table" and not any(c[0] == "taskkill" for c in fake.cmds)
+        with pytest.raises(OllamaError) as e:
+            o.pids()
+        assert e.value.code == "proc_table"
+
+
+def test_a_listing_that_fails_while_waiting_is_code_stop():
+    fake = FakeRun(table=RUNNER_TABLE)
+    real = fake.__call__
+    calls = {"n": 0}
+
+    def flaky(cmd, **kw):
+        if cmd[0] == "tasklist":
+            calls["n"] += 1
+            if calls["n"] > 1:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        return real(cmd, **kw)
+    o = Ollama("http://127.0.0.1:1", run=flaky, parents=fake.parents, stop_s=0.6)
+    with pytest.raises(OllamaError) as e:
+        run(o.stop())
+    assert e.value.code == "stop"
+
+
+def test_an_empty_parent_map_is_a_failure_before_anything_is_stopped():
+    fake = FakeRun(table=RUNNER_TABLE)
+    o = Ollama("http://127.0.0.1:1", run=fake, parents=lambda: {}, stop_s=0.6)
+    with pytest.raises(OllamaError) as e:
+        run(o.stop())
+    assert e.value.code == "proc_table" and not any(c[0] == "taskkill" for c in fake.cmds)
+
+
+def test_tool_errors_and_timeouts_become_ollama_errors():
+    for exc in (OSError("x"), subprocess.TimeoutExpired("tasklist", 1), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "x")):
+        def boom(cmd, **kw):
+            raise exc
+        o = Ollama("http://127.0.0.1:1", run=boom, parents=lambda: {1: 0}, stop_s=0.6)
+        with pytest.raises(OllamaError) as e:
+            o.pids()
+        assert e.value.code == "proc_table"
+        with pytest.raises(OllamaError):
+            run(o.stop())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="job breakaway")
+def test_start_breaks_away_from_the_job_and_falls_back_when_refused():
+    server = FakeOllamaServer()
+    try:
+        o, spawn = make_ollama(server, up_after_s=0)
+        run(o.start())
+        assert spawn.calls[0][1]["creationflags"] & procs.CREATE_BREAKAWAY_FROM_JOB
+        server.down()
+        refusing = FakeSpawn(server, 0)
+        inner = refusing.__call__
+
+        def spawn2(args, **kw):
+            if kw["creationflags"] & procs.CREATE_BREAKAWAY_FROM_JOB:
+                refusing.calls.append((args, kw))
+                raise PermissionError(5, "denied")
+            return inner(args, **kw)
+        o2 = Ollama(server.url, run=FakeRun(), spawn=spawn2, env=lambda: {}, parents=lambda: {1: 0})
+        run(o2.start())
+        flags = [kw["creationflags"] for _, kw in refusing.calls]
+        assert flags[0] & procs.CREATE_BREAKAWAY_FROM_JOB and not flags[-1] & procs.CREATE_BREAKAWAY_FROM_JOB
+        assert flags[-1] & subprocess.DETACHED_PROCESS
+    finally:
+        server.down()

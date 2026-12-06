@@ -47,8 +47,8 @@ RUN_ENV = {"HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "WANDB_DISABL
 THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 KILL_S = 5.0
 POLL_S = 0.05
-_CODE = re.compile(r"^[a-z0-9_]{1,40}$")
-_HEX = re.compile(r"^[0-9a-f]{64}$")
+_CODE = re.compile(r"[a-z0-9_]{1,40}")
+_HEX = re.compile(r"[0-9a-f]{64}")
 _BAD = {"type": "error", "code": "bad_event"}
 
 
@@ -57,7 +57,12 @@ class EventError(ValueError):
 
 
 def _num(v: object) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # an integer too big for a float
+        return False
 
 
 def _need(ok: bool, code: str) -> None:
@@ -70,6 +75,15 @@ def parse_event(line: bytes) -> dict:
         obj = json.loads(line.decode("utf-8"))
     except (ValueError, RecursionError):
         raise EventError("not_json") from None
+    try:
+        return _validate(obj)
+    except EventError:
+        raise
+    except Exception:  # whatever else a hostile value provokes is still just a bad line
+        raise EventError("invalid") from None
+
+
+def _validate(obj: object) -> dict:
     _need(isinstance(obj, dict), "not_object")
     kind = obj.get("type")
     _need(isinstance(kind, str) and kind in EVENTS, "unknown_type")
@@ -83,10 +97,10 @@ def parse_event(line: bytes) -> dict:
         _need(set(rest) == {"outputs", "metrics"}, "done_keys")
         outputs, metrics = rest["outputs"], rest["metrics"]
         _need(isinstance(outputs, dict) and isinstance(metrics, dict), "done_types")
-        _need(all(isinstance(v, str) and _HEX.match(v) for v in outputs.values()), "done_outputs")
+        _need(all(isinstance(v, str) and _HEX.fullmatch(v) for v in outputs.values()), "done_outputs")
         _need(all(_num(v) for v in metrics.values()), "done_metrics")
     else:
-        _need(set(rest) == {"code"} and isinstance(rest["code"], str) and bool(_CODE.match(rest["code"])),
+        _need(set(rest) == {"code"} and isinstance(rest["code"], str) and bool(_CODE.fullmatch(rest["code"])),
               "error_code")
     return obj
 
@@ -95,6 +109,14 @@ def phase_env(phase: Phase, base: Mapping[str, str]) -> dict[str, str]:
     env = {**base, **RUN_ENV}
     env.update({v: str(phase.threads) for v in THREAD_VARS})
     return env
+
+
+class KillError(RuntimeError):
+    """kill() could not end the tree within KILL_S; `.left` processes still run."""
+
+    def __init__(self, left: int):
+        super().__init__(f"left={left}")
+        self.left = left
 
 
 class PhaseProc:
@@ -151,40 +173,63 @@ class PhaseProc:
             await self._tree.process.wait()
 
     async def kill(self) -> int:
-        """Ends the whole tree; the milliseconds until nothing of it is left, waiting at most KILL_S."""
+        """Ends the whole tree; the milliseconds until nothing of it is left, waiting at most KILL_S.
+        Raises KillError (with `.left`) when processes of the tree still run after KILL_S; the tree stays
+        open, so kill() can be tried again."""
         t0 = time.monotonic()
         self._tree.kill()
         while self._tree.left() and time.monotonic() - t0 < KILL_S:
             await asyncio.sleep(POLL_S)
         with suppress(TimeoutError, ProcessLookupError, OSError):
             await asyncio.wait_for(self._tree.process.wait(), max(KILL_S - (time.monotonic() - t0), 0.1))
+        if (left := self._tree.left()):
+            raise KillError(left)
         return int((time.monotonic() - t0) * 1000)
 
     def close(self) -> None:
+        """Releases the tree's handles; whatever of it is still running is killed (as a job's close does).
+        After close(), left() is 0 and pids() is empty."""
         self._tree.close()
 
-    def suspend(self) -> None:
-        _signal_all(self.pids(), suspend=True)
+    def _job(self):
+        return self._tree._contained.handle if os.name == "nt" else None
 
-    def resume(self) -> None:
-        _signal_all(self.pids(), suspend=False)
+    def suspend(self) -> int:
+        """Freezes the tree. How many processes were frozen; 0 means nothing was (none left, or none
+        provably ours)."""
+        return _signal_all(self.pids(), suspend=True, job_handle=self._job())
+
+    def resume(self) -> int:
+        """Thaws the tree. How many processes were resumed."""
+        return _signal_all(self.pids(), suspend=False, job_handle=self._job())
 
 
-def _signal_all(pids: frozenset[int], *, suspend: bool) -> None:
+def _signal_all(pids: frozenset[int], *, suspend: bool, job_handle=None) -> int:
+    """Suspends or resumes each pid; how many it did. On Windows a pid is touched only when it is in
+    our job (a recycled pid is not) and NtSuspendProcess / NtResumeProcess returned success."""
     if os.name != "nt":
+        done = 0
         for pid in pids:
             with suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGSTOP if suspend else signal.SIGCONT)
-        return
+                done += 1
+        return done
+    from ctypes import wintypes
     api = job._win()
     call = api.ntdll.NtSuspendProcess if suspend else api.ntdll.NtResumeProcess
+    done = 0
     for pid in pids:
-        handle = api.kernel.OpenProcess(job.PROCESS_SUSPEND_RESUME, False, pid)
-        if handle:
-            try:
-                call(handle)
-            finally:
-                api.kernel.CloseHandle(handle)
+        handle = api.kernel.OpenProcess(job.PROCESS_SUSPEND_RESUME | job.PROCESS_QUERY_LIMITED_INFORMATION,
+                                        False, pid)
+        if not handle:
+            continue
+        try:
+            inside = wintypes.BOOL(0)
+            if job_handle and api.kernel.IsProcessInJob(handle, job_handle, ctypes.byref(inside)) and inside.value:
+                done += call(handle) == 0
+        finally:
+            api.kernel.CloseHandle(handle)
+    return done
 
 
 # -- machine readings ----------------------------------------------------------------------------------
@@ -241,10 +286,10 @@ class RamWatch:
 
     def tick(self, available_gib: float) -> Literal["suspended", "resumed"] | None:
         if not self.suspended and available_gib < self.suspend_gib:
-            self.proc.suspend()
-            self.suspended = True
-            return "suspended"
-        if self.suspended and available_gib > self.resume_gib:
+            if self.proc.suspend():          # a suspend that froze nothing is not a suspension
+                self.suspended = True
+                return "suspended"
+        elif self.suspended and available_gib > self.resume_gib:
             self.proc.resume()
             self.suspended = False
             return "resumed"
@@ -255,6 +300,7 @@ class RamWatch:
 
 OLLAMA_APP = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe"
 IMAGES = ("ollama app.exe", "ollama.exe")
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000  # so a restarted Ollama does not die with the mind's job
 RUNNER_IMAGES = frozenset({"ollama app.exe", "ollama.exe", "ollama_llama_server.exe"})
 _HIVES = {"machine": (r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "HKEY_LOCAL_MACHINE"),
           "user": ("Environment", "HKEY_CURRENT_USER")}
@@ -291,8 +337,9 @@ def ollama_env(read: Callable[[], dict[str, str]] = registry_values) -> dict[str
 
 
 class OllamaError(RuntimeError):
-    """`code` is `stop` (an Ollama image still runs), `ollama_runner_alive` (a process of its tree, such as a
-    model runner holding VRAM, outlived the stop) or `start`."""
+    """`code` is `stop` (an Ollama image still runs, or the process table could not be read while waiting),
+    `ollama_runner_alive` (a process of its tree, such as a model runner holding VRAM, outlived the stop),
+    `proc_table` (the process table could not be read before the stop, nothing was stopped) or `start`."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -323,50 +370,96 @@ class Ollama:
             return False
         return True
 
-    def _images_running(self) -> set[str]:
-        return {name.lower() for name, _ in self._tasklist() if name.lower() in IMAGES}
-
-    def _tasklist(self) -> list[tuple[str, int]]:
-        r = self._run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True)
-        rows = []
-        for row in csv.reader(io.StringIO(r.stdout or "")):
-            if len(row) >= 2 and row[1].isdigit():
-                rows.append((row[0], int(row[1])))
+    def _tasklist(self, timeout: float = 10.0) -> list[tuple[str, int]]:
+        """(image, pid) of every process. Raises OllamaError("proc_table") when the listing fails, times out,
+        cannot be decoded or has no rows (a machine always has some): never "nothing runs"."""
+        try:
+            r = self._run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=timeout)
+            rows = [(row[0], int(row[1])) for row in csv.reader(io.StringIO(r.stdout or ""))
+                    if len(row) >= 2 and row[1].isdigit()]
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            raise OllamaError("proc_table") from None
+        if r.returncode != 0 or not rows:
+            raise OllamaError("proc_table")
         return rows
 
+    def _tree(self, timeout: float = 10.0) -> set[tuple[str, int]]:
+        """(image, pid) of every Ollama-named process and every descendant of one (its model runners,
+        llama-server.exe under ollama.exe, hold the VRAM). A llama-server.exe whose ancestors are not
+        Ollama is not included, and the image name llama-server.exe is never matched on its own.
+        OllamaError("proc_table") when the process or parent table cannot be read."""
+        procs = self._tasklist(timeout)
+        ppid = self._parents()
+        if not ppid:
+            raise OllamaError("proc_table")
+        children: dict[int, list[int]] = {}
+        for child, parent in ppid.items():
+            children.setdefault(parent, []).append(child)
+        names = {pid: name for name, pid in procs}
+        tree = {pid for name, pid in procs if name.lower() in RUNNER_IMAGES}
+        todo = list(tree)
+        while todo:
+            for child in children.get(todo.pop(), ()):
+                if child not in tree and child in names:
+                    tree.add(child)
+                    todo.append(child)
+        return {(names[pid], pid) for pid in tree}
+
+    def pids(self) -> frozenset[int]:
+        """Ollama's whole process tree: its named processes plus every descendant. OllamaError("proc_table")
+        when the tables cannot be read."""
+        return frozenset(pid for _, pid in self._tree())
+
     async def stop(self) -> int:
-        """Ends the tray app, then the server, with their children. The milliseconds until neither
-        image runs; OllamaError("stop") after `stop_s`."""
+        """Ends the tray app, then the server, with their children, and waits for every process of the tree
+        (the model runners hold the VRAM) as well as both images. The milliseconds until all are gone.
+        OllamaError codes: `proc_table` (tables unreadable first; nothing was stopped), `stop` (an image
+        still runs, or the table could not be read while waiting) or `ollama_runner_alive` (a tree member
+        outlived the stop), after `stop_s`. After ANY failure the caller must call start(), so the live
+        chat model is never left down."""
         t0 = time.monotonic()
-        tree = await asyncio.to_thread(self._tree)  # the model runners hold the VRAM, not the images
+
+        def left() -> float:
+            return max(self.stop_s - (time.monotonic() - t0), 0.5)
+
+        tree = await asyncio.to_thread(self._tree, left())
         for image in IMAGES:
-            await asyncio.to_thread(self._run, ["taskkill", "/IM", image, "/T", "/F"], capture_output=True,
-                                    text=True)
+            with suppress(OSError, subprocess.SubprocessError, UnicodeDecodeError):
+                await asyncio.to_thread(self._run, ["taskkill", "/IM", image, "/T", "/F"], capture_output=True,
+                                        text=True, timeout=left())
         while True:
-            running = await asyncio.to_thread(self._tasklist)
-            if any(name.lower() in IMAGES for name, _ in running):
-                code = "stop"
-            elif tree & {(n, p) for n, p in running}:
-                code = "ollama_runner_alive"
+            try:
+                running = await asyncio.to_thread(self._tasklist, left())
+            except OllamaError:
+                code = "stop"      # an unreadable table is not "gone"
             else:
-                break
+                if any(name.lower() in IMAGES for name, _ in running):
+                    code = "stop"
+                elif tree & set(running):
+                    code = "ollama_runner_alive"
+                else:
+                    break
             if time.monotonic() - t0 >= self.stop_s:
                 raise OllamaError(code)
             await asyncio.sleep(self.poll_s)
         return int((time.monotonic() - t0) * 1000)
-
     async def start(self) -> int:
-        """Starts the tray app, detached, with the registry's OLLAMA_* values. The milliseconds until
+        """Starts the tray app, detached (and outside the mind's job when allowed), with the registry's OLLAMA_* values. The milliseconds until
         /api/version answers; OllamaError("start") after `start_s`."""
         t0 = time.monotonic()
-        extra = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                  | subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
-        try:
-            await asyncio.to_thread(self._spawn, [str(self.app)], env=self._env(), stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
-                                    **extra)
-        except OSError:
-            raise OllamaError("start") from None
+        base = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                 | subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
+        attempts = ([{"creationflags": base["creationflags"] | CREATE_BREAKAWAY_FROM_JOB}, base]
+                    if os.name == "nt" else [base])  # a job that forbids breakaway refuses the first
+        for n, extra in enumerate(attempts):
+            try:
+                await asyncio.to_thread(self._spawn, [str(self.app)], env=self._env(), stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                                        **extra)
+                break
+            except OSError:
+                if n == len(attempts) - 1:
+                    raise OllamaError("start") from None
         while not await self.running():
             if time.monotonic() - t0 >= self.start_s:
                 raise OllamaError("start")
@@ -382,29 +475,6 @@ class Ollama:
     async def loaded(self) -> list[dict]:
         """name, size and size_vram of each model in memory (/api/ps)."""
         return await HttpOllamaAdmin(self.url).loaded()
-
-    def _tree(self) -> set[tuple[str, int]]:
-        """(image, pid) of every Ollama-named process and every descendant of one (its model runners,
-        llama-server.exe under ollama.exe, hold the VRAM). A llama-server.exe whose ancestors are not
-        Ollama is not included, and the image name llama-server.exe is never matched on its own."""
-        procs = self._tasklist()
-        ppid = self._parents()
-        children: dict[int, list[int]] = {}
-        for child, parent in ppid.items():
-            children.setdefault(parent, []).append(child)
-        names = {pid: name for name, pid in procs}
-        tree = {pid for name, pid in procs if name.lower() in RUNNER_IMAGES}
-        todo = list(tree)
-        while todo:
-            for child in children.get(todo.pop(), ()):
-                if child not in tree and child in names:
-                    tree.add(child)
-                    todo.append(child)
-        return {(names[pid], pid) for pid in tree}
-
-    def pids(self) -> frozenset[int]:
-        """Ollama's whole process tree: its named processes plus every descendant."""
-        return frozenset(pid for _, pid in self._tree())
 
 
 def http_client_error():

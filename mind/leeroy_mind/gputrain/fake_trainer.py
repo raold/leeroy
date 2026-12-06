@@ -3,7 +3,7 @@
 `python -m leeroy_mind.gputrain.fake_trainer --steps N --every-ms M [--checkpoint-every K] [--fail CODE]
 [--nan-at K] [--hang] [--child] [--exit-early]` writes one JSON event per line on stdout: `loaded`, then
 `step` (and a `checkpoint` every K steps), then `done` (or `error` for --fail, which also exits 1).
---child starts a sleeping grandchild before `loaded`; --hang never ends after `loaded`; --nan-at K makes
+--child starts a sleeping grandchild before `loaded` and reports its pid there (child_pid); --hang never ends after `loaded`; --nan-at K makes
 step K's loss NaN; --exit-early exits 0 right after `loaded`, with no `done`."""
 import argparse
 import json
@@ -30,10 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--child", action="store_true")
     ap.add_argument("--exit-early", action="store_true")
     a = ap.parse_args(argv)
+    loaded = {"type": "loaded", "load_s": 0.01}
     if a.child:
-        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    emit({"type": "loaded", "load_s": 0.01})
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        loaded["child_pid"] = child.pid
+    emit(loaded)
     if a.exit_early:
         return 0
     if a.hang:

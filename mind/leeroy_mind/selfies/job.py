@@ -69,6 +69,8 @@ class _Win:
         k.AssignProcessToJobObject.restype = w.BOOL
         k.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
         k.TerminateJobObject.restype = w.BOOL
+        k.IsProcessInJob.argtypes = [w.HANDLE, w.HANDLE, ctypes.POINTER(w.BOOL)]
+        k.IsProcessInJob.restype = w.BOOL
         n.NtResumeProcess.argtypes = [w.HANDLE]
         n.NtResumeProcess.restype = ctypes.c_long
         n.NtSuspendProcess.argtypes = [w.HANDLE]
