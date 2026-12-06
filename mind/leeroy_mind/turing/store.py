@@ -7,9 +7,12 @@ from typing import TYPE_CHECKING
 from .corpus import FAMILIES, tables
 
 if TYPE_CHECKING:
+    from .pairs import Pair
     from .panel import Metric
 
-PLAN_KEY = "turing:plan:"  # meta: the night's chosen windows, so a resumed run judges the same
+PLAN_KEY = "turing:plan:"  # meta: the retired window judge's windows (older nights only)
+PAIRS_KEY = "turing:pairs:"  # meta: the night's pairs and examples, so a resumed run judges the same
+BASELINE_KEY = "turing:baseline:"  # meta: the baseline pairs planned that night ([] for none)
 
 
 def available(conn: sqlite3.Connection) -> bool:
@@ -84,3 +87,26 @@ def put_panel(conn: sqlite3.Connection, night: str, metrics: "dict[str, Metric]"
         "ON CONFLICT(night, metric, family) DO UPDATE SET value=excluded.value, n=excluded.n, "
         "ts=excluded.ts",
         [(night, name, family, m.value, int(m.n), now) for name, m in metrics.items()])
+
+
+def put_pair(conn: sqlite3.Connection, night: str, pair: "Pair", first: str | None,
+             second: str | None, score: float | None, *, now: float) -> None:
+    """One judged pair (migration *_turing_pair.sql): its marked lines' references, the side each
+    order picked ('his', 'other' or 'invalid'; None when its lines were gone) and its score."""
+    conn.execute(
+        "INSERT INTO turing_pair(night, unit, kind, conv, his_ref, other_ref, first, second, score, "
+        "ts) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (night, pair.unit, pair.kind, pair.conv, pair.his.marked, pair.other.marked, first, second,
+         score, now))
+
+
+def judged_others(conn: sqlite3.Connection) -> set[str]:
+    """Every member line and raw draft a pair has shown as its designated line: never again."""
+    if "turing_pair" not in tables(conn):
+        return set()
+    return {r for (r,) in conn.execute("SELECT other_ref FROM turing_pair WHERE kind != 'positive'")}
+
+
+def has_baseline(conn: sqlite3.Connection) -> bool:
+    return "turing_pair" in tables(conn) and conn.execute(
+        "SELECT 1 FROM turing_pair WHERE kind = 'baseline' LIMIT 1").fetchone() is not None

@@ -65,7 +65,7 @@ UNIT_CALLS: dict[str, dict[str, float]] = {
     "rewards": {},                           # own measured wall cost; no generation calls
     "bandit": {},
     "learn_cycle": {},                       # the weekly cycle: model-free
-    "turing": {"json": 1},                   # one blind-judge call per window (turing.night)
+    "turing": {"json": 2},                   # a judge pair, asked in both orders (turing.night)
     "encounters": {"json": 2},                # scene generation and one judge batch
     "confide": {"json": 1.1},
     "arc": {"json": 1.5},                     # a read of what he said to her (arc/night.py)
@@ -239,7 +239,7 @@ DEGRADE = (
     Degrade("realm", (Cut("realm_units", "fit", 0),)),
     Degrade("scenes", (Cut("scenes_per_night", "fit", 0),)),
     Degrade("snaps", (Cut("snaps_per_night", "fit", 0),)),
-    Degrade("turing", (Cut("turing_windows", "fit", 4),)),  # a smaller sample, never none
+    Degrade("turing", (Cut("turing_pairs", "fit", 20),)),  # a smaller sample, never under 20
     Degrade("coach", (Cut("coach_units", "fit", 5),)),
     Degrade("selfies", (Cut("selfie_per_night", "fit", 10),)),
     Degrade("claims", (Cut("claims_per_night", "fit", 0),)),  # unread lines wait for another night
