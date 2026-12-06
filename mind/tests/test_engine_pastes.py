@@ -88,6 +88,19 @@ def test_his_ordinary_lines_between_pastes_are_answered_as_before(store, clock, 
 FLASKS = ["RBS:: missing flask: Foo", "RBS:: missing flask: Bar"]
 
 
+def test_a_buff_check_row_is_answered_by_the_member_it_names(store, clock, tmp_path):
+    async def main():
+        for seed in range(6):
+            r = make_rig(store, clock, tmp_path, seed=seed)
+            await paste(r, [" <Well Fed>: Dunna"])
+            await r.advance(60, step=2)
+            says = r.sent.says()
+            assert [s.guid for s in says] == [104], (seed, says)
+            assert trigger(r)[-1][1] == "reply:paste"
+            await r.engine.end_session()
+    run(main())
+
+
 def test_a_logout_during_the_settle_does_not_silence_the_next_paste(store, clock, tmp_path):
     async def main():
         r = make_rig(store, clock, tmp_path)

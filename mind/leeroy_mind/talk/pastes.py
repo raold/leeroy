@@ -18,7 +18,7 @@ DETAILS_HEAD_RE = re.compile(r"^\s*Details!:\s*(?P<metric>.+?)\s+for\s+(?P<segme
 # A meter row, Details! dot leaders included: "1. Name ...... 5.13M (327.4k, 91.8%)".
 NUMBERED_RE = re.compile(r"^\s*(?P<rank>\d+)\.\s+(?P<name>\S+)\s+(?:\.{2,}\s*)?[\d.,]+[kKmMbB]?\s*\(", re.I)
 # A buff check row: "<Flask or two Elixirs>: Belra, Dunna". A status tag of his own is not one.
-CHECK_TAG_RE = re.compile(r"^\s*<(?P<tag>[^<>]{2,40})>\s*:\s*\S", re.I)
+CHECK_TAG_RE = re.compile(r"^\s*<(?P<tag>[^<>]{2,40})>\s*:\s*(?P<names>\S.*)", re.I)
 OWNER_TAGS = ("AFK", "DND", "Away", "Busy")
 _OWNER_TAGS = frozenset(t.casefold() for t in OWNER_TAGS)
 # A boss-mod announce, by its shape only: it opens on a raid-target marker or the mod's own tag
@@ -96,24 +96,24 @@ class PasteBurst:
     rows: list[ChatLineRow]
 
 
-_RBS_RE = re.compile(r"^\s*RBS::[^:]*:\s*(.+)$", re.I)
-_FLASK_RE = re.compile(r"^\s*<(?:Flask|Food)[^>]*>\s*(.+)$", re.I)
+_RBS_RE = re.compile(r"^\s*RBS::[^:]*:\s*(?P<names>.+)$", re.I)
+_FLASK_RE = re.compile(r"^\s*<(?:Flask|Food)[^>]*>\s*(?P<names>.+)$", re.I)
 
 
 def _clean(token: str) -> str:
-    """A captured name without trailing punctuation or a "-Realm" suffix."""
-    return token.strip(":,.;").split("-")[0].strip(":,.;").casefold()
+    """A captured name without trailing punctuation, a "(BoS)" note or a "-Realm" suffix."""
+    return token.split("(")[0].strip(":,.;").split("-")[0].strip(":,.;").casefold()
 
 
 def row_members(row: ChatLineRow, by_name: dict[str, int]) -> list[int]:
-    """The members one row names: the name of a numbered row, or the names after an RBS or
-    Flask row's marker."""
+    """The members one row names: the name of a numbered row, or the names after an RBS,
+    Flask or Food row's marker or any check row's <Tag>: ("<Power Word: Fortitude>: A, B")."""
     m = NUMBERED_RE.match(row.text)
     if m:
         tokens = [m["name"]]
     else:
-        m = _RBS_RE.match(row.text) or _FLASK_RE.match(row.text)
-        tokens = re.split(r"[\s,]+", m.group(1)) if m else []
+        m = _RBS_RE.match(row.text) or _FLASK_RE.match(row.text) or CHECK_TAG_RE.match(row.text)
+        tokens = re.split(r"[\s,]+", m["names"]) if m else []
     out: list[int] = []
     for t in tokens:
         guid = by_name.get(_clean(t))

@@ -5,7 +5,7 @@ import pytest
 
 from leeroy_mind.storage.rows import ChatLineRow
 from leeroy_mind.talk.pastes import (NUMBERED_RE, PASTE_BURST_S, PASTE_SETTLE_S, PasteBurst, focus_row,
-                                     is_addon_row, machine_kind, named, paste_kind)
+                                     is_addon_row, machine_kind, named, paste_kind, row_members)
 
 
 def row(i, text):
@@ -48,6 +48,16 @@ def test_named_reads_rbs_and_flask_rows():
     rows = [row(1, "RBS:: missing flask: Zan"), row(2, "<Flask of the Frost Wyrm> Testmage-Realm,")]
     assert named(rows, names) == [101, 102]
     assert named([row(3, "RBS:: missing flask: Nobody")], names) == []
+
+
+def test_row_members_reads_any_check_tag_row():
+    by_name = {"arkon": 101, "belra": 102, "coros": 103}
+    assert row_members(row(1, " <Well Fed>: Belra"), by_name) == [102]
+    assert row_members(row(2, " <Power Word: Fortitude>: Belra, Coros"), by_name) == [102, 103]
+    assert row_members(row(3, " <Paladin blessing>: Coros(BoS), Arkon(BoS)"), by_name) == [103, 101]
+    assert row_members(row(4, " <Flask or two Elixirs>: Arkon, Belra-Realm,"), by_name) == [101, 102]
+    assert row_members(row(5, "<Flask of the Frost Wyrm> Coros"), by_name) == [103]
+    assert row_members(row(6, " <Mana less than 80%>: 3"), by_name) == []
 
 
 DETAILS = ["Details!: Damage Done for Trash Cleanup [0:16 EF]",
