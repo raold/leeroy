@@ -1453,7 +1453,7 @@ example = '{"ts": "2026-12-06T03:10:02.123-05:00", "level": "WARNING", "event": 
 [[feature]]
 id = "sandbox_replay"
 name = "A recorded episode replays in the sandbox against new code, with a fake model"
-prs = []
+prs = [550]
 note = "An operator tool on a private copy: the sandbox logs to its own OUT/mind-data/logs/mind.log, which this ledger never reads, so the row stays unverified on the live install by design. Cases saved with `sandbox replay --save` live under mind-data/turing/cases/."
 
 [[feature.evidence]]
