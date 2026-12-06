@@ -83,12 +83,14 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
 - Preflight refuses in this order, with fixed words (`REFUSALS`): `run_active`, `no_go`,
   `plan_changed` (the go's digest is not the file's, or the plan differs from its file),
   `input_missing`, `input_changed` (inputs are relative to the host's root), `release_lock`,
-  `build_lock`, then for plans with a GPU phase only `in_game`, `presence_unknown`, `offline_raid`
+  `build_lock`, then for plans with a GPU phase only `in_game`, `presence_unknown`, `owner_active`
+  (his Discord post's lease holds: the guild is answering him), `offline_raid`
   (any other lease: `gpu_held` with GpuControl's words), `voice_gpu`; then `disk` (+50 GB), `ram`
   (+6 GB commit headroom), and for GPU plans `foreign` (the detector's 30 s preflight; a failed or
   partial sample, in any of its samples, refuses too).
 - Leading CPU phases run with the guild talking; presence and the detector are checked again before
-  the first GPU phase (a change ends the run with nothing paused). A refused pause is `gpu_held`
+  the first GPU phase. His login, unknown presence or a post of his on Discord (`owner_active`) ends
+  the run `login_abort` with that code and nothing paused; a Finding ends it `foreign_abort`. A refused pause is `gpu_held`
   (a refusal when no phase ran yet).
 - PREPARE_GPU: `exclusive` stops Ollama, then needs free VRAM of `vram_gib + 1.5` GiB (else
   `foreign_abort` when the detector finds a program, `failed`/`vram_short` when not); `free` empties
@@ -101,7 +103,9 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
   max(3 x est_min, est_min + 30) minutes is killed (`failed`/`phase_deadline`, full restore).
 - RESTORING: the run's own models unloaded, the detector first (a Finding holds), Ollama started if
   the run stopped it, the live model listed (`models_dir`), the host's resume, `ensure_live` with
-  one retry (then `restore_failed.json`, `failed`/`restore_failed`, `live_gpu` false), health.
+  one retry (then `restore_failed.json`, `failed`/`restore_failed`, `live_gpu` false), health. A host
+  whose `ensure_live` answers None owes no live model (his own Free GPU from before the go stands, or
+  the night took the GPU after the resume): `live_gpu` stays None and nothing is marked.
   Only the mind stopping cuts a restore step short: his Abort lets it finish and ends the run as
   `owner_abort`; his login, post or Free GPU before the resume hands the GPU to the mind's own path,
   and his Free GPU while `ensure_live` runs ends it `stopped_by_owner` with no marker. A health check

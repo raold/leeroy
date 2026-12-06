@@ -3,7 +3,8 @@
 What it maps:
 - refusal(): GpuControl.refusal() in the runner's codes (`gpu_in_game` -> `in_game`,
   `gpu_presence_unknown` -> `presence_unknown`, `gpu_held` with an offline raid's lease ->
-  `offline_raid`, any other `gpu_held` -> `gpu_held` with GpuControl's own words). After a refused
+  `offline_raid`, any other `gpu_held` -> `gpu_held` with GpuControl's own words), else
+  `owner_active` while his Discord post's lease holds (the guild is answering him). After a refused
   pause it answers once with that refusal's own code and words, so the runner refuses in them (D1).
   A CLI host polls the same call every 10 s to stop a run (G6).
 - pause(run_id): GpuControl's pause with the run's id (`gpu:paused` = {"at", "run"}). True whenever
@@ -49,7 +50,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from leeroy_mind import gpucontrol
-from leeroy_mind.gputrain.runner import HOST_WAIT_S, RESTORE_WAIT_S
+from leeroy_mind.gputrain.runner import HOST_WAIT_S, REFUSALS, RESTORE_WAIT_S
 from leeroy_mind.llm.presets import LIVE as LIVE_PRESET
 from leeroy_mind.logs import log
 from leeroy_mind.nightly.gpu import RELEASED_KEEP_ALIVE, norm
@@ -179,8 +180,15 @@ class MindHost:
         return "gpu_held", words
 
     def current_refusal(self) -> tuple[str | None, str | None]:
-        """GpuControl's refusal now, in the runner's codes."""
-        return self._map(*self.app.gpu.refusal())
+        """GpuControl's refusal now, in the runner's codes; else `owner_active` while his Discord
+        conversation holds its lease (DiscordTalk takes it at his post and keeps it while the guild
+        answers him: the presence his post's hook already sets). GpuControl itself lets Free GPU
+        through that lease; a run never takes the GPU from under it."""
+        from leeroy_mind.discord.talk import LEASE as DISCORD_LEASE
+        code, words = self._map(*self.app.gpu.refusal())
+        if code is None and DISCORD_LEASE in self.app.arbiter.holders:
+            return "owner_active", REFUSALS["owner_active"].words
+        return code, words
 
     def refusal(self) -> tuple[str | None, str | None]:
         """current_refusal(), but once after a refused pause that pause's own code and words."""

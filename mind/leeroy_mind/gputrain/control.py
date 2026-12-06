@@ -55,8 +55,8 @@ from leeroy_mind.gputrain.ledger import (DETECTOR_BLIND, PLANS, RESTORE_FAILED, 
                                          go_digest, plans, read_active, read_marker, record_go, write_receipt)
 from leeroy_mind.gputrain.plan import ID_RE, Check, Plan, PlanError, digest, load, preview, quiet_min
 from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib
-from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, RAM_MARGIN_GIB, REFUSALS,
-                                         RESTORE_WAIT_S, Refusal, Runner, RunRefused)
+from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, PRESENCE, RAM_MARGIN_GIB,
+                                         REFUSALS, RESTORE_WAIT_S, Refusal, Runner, RunRefused)
 from leeroy_mind.logs import log
 from leeroy_mind.selfies.job import pid_alive
 
@@ -313,8 +313,10 @@ class GpuRuns:
             code, _ = self.host.current_refusal()
             out.append(Check("offline in WoW", code not in ("in_game", "presence_unknown"),
                              "in WoW" if code == "in_game" else "presence unknown" if code else ""))
-            out.append(Check("nothing else holds the GPU", code in (None, "in_game", "presence_unknown"),
-                             code or ""))
+            out.append(Check("Discord quiet", code != "owner_active",
+                             "the guild is answering you" if code == "owner_active" else ""))
+            out.append(Check("nothing else holds the GPU", code is None or code in PRESENCE,
+                             "" if code is None or code in PRESENCE else code))
         locks = self.host.locks()
         out.append(Check("no release or build", not locks, ", ".join(locks)))
         root = self.host.root

@@ -520,6 +520,41 @@ def test_a_login_in_a_leading_cpu_phase_reaches_the_run_through_the_preempt(tmp_
     rig_run(tmp_path, body)
 
 
+def test_his_discord_post_during_a_leading_cpu_phase_refuses_the_gpu_part(tmp_path):        # PM ruling G5-1
+    async def body(rig):
+        task = await rig.go("photo-1", ("curate", "none", 0.0), ("train", "exclusive", 12.0),
+                            args=("--steps", "20", "--every-ms", "50"))
+        await rig.until("RUNNING")  # the CPU phase: nothing paused, the guild talks
+        reply = await rig.app.discord.handle({"action": "post", "channel": "dm:101",
+                                              "text": "Are the spare flasks ready for the next raid?"})
+        assert reply["ok"] and "discord" in rig.app.arbiter.holders  # his post's own presence: its lease
+        r = await task
+        assert (r.outcome, r.code, r.live_gpu, r.quiet_s) == ("login_abort", "owner_active", None, 0.0)
+        assert not rig.app.gpu.paused and rig.app.store.get_meta(KEY) is None and rig.ollama.calls == []
+        assert "PAUSING" not in rig.states and read_active(rig.data) is None
+        assert rig.receipts() == [("photo-1", 1, "login_abort", "owner_active")]
+        assert "discord" in rig.app.arbiter.holders  # his conversation keeps its lease and its model
+    rig_run(tmp_path, body)
+
+
+def test_a_go_while_he_is_talking_on_discord_is_refused_and_changes_nothing(tmp_path):     # PM ruling G5-1
+    async def body(rig):
+        rig.app.discord_talk.take_lease("post")  # what his post takes first (DiscordTalk.on_his_post)
+        assert rig.host.refusal() == ("owner_active", REFUSALS["owner_active"].words)
+        path = rig.plan("rehearsal-1")
+        shown = await rig.runs.action({"action": "show", "id": "rehearsal-1"})
+        assert "Discord quiet FAIL (the guild is answering you)" in shown["preview"]
+        assert "nothing else holds the GPU ok" in shown["preview"]
+        reply = await rig.runs.action({"action": "go", "id": "rehearsal-1", "digest": digest(path)})
+        assert reply == {"ok": False, "error": "owner_active", "message": REFUSALS["owner_active"].words}
+        assert not rig.app.gpu.paused and rig.runs._task is None and rig.ollama.calls == []
+        cpu = rig.plan("export-1", ("export", "none", 0.0), args=("--steps", "1", "--every-ms", "5"))
+        reply = await rig.runs.action({"action": "go", "id": "export-1", "digest": digest(cpu)})
+        assert reply["ok"]  # CPU-only work needs no quiet guild
+        assert (await rig.runs._task).outcome == "done"
+    rig_run(tmp_path, body)
+
+
 def test_shutdown_drain_kills_and_starts_ollama(tmp_path):
     async def body(rig):
         task = await rig.go("rehearsal-1")
