@@ -2,7 +2,7 @@
 `turing` stage while `[turing] enabled`. One unit per source, each computed on a read-only
 connection in a worker thread over the night's window and written in its own transaction to
 `turing_panel` (store.put_panel): `perception` (perception/report.py) and `speech`
-(speech_panel.py) here; `play` comes later. A unit that fails writes nothing, counts one failure
+(speech_panel.py) and `play` (play.py) here. A unit that fails writes nothing, counts one failure
 and runs again on a resumed night. Logs carry the night, the unit and a count, never text.
 
 Every entry of UNITS is called the same way, by the night (stage_panel) and by `turing panel`
@@ -54,7 +54,14 @@ def speech(conn, *, human: int, start: float, end: float,
     return speech_panel(conn, human=human, start=start, end=end, his_names=names, circle=circle)
 
 
-UNITS = {"perception": perception, "speech": speech}
+def play(conn, *, human: int, start: float, end: float,
+         names: tuple[str, ...] = ()) -> dict[str, Metric]:
+    """Y1-Y5 and the emote rate (play.py), seeded by the window's end so a night repeats itself."""
+    from .play import play_panel
+    return play_panel(conn, human=human, start=start, end=end, seed=str(int(end)))
+
+
+UNITS = {"perception": perception, "speech": speech, "play": play}
 
 
 @dataclass(frozen=True)
@@ -110,6 +117,21 @@ TARGETS.update({
     "dm.latency_p50": Target("S24", "34 s", "never more than +10 s", "number"),
     "whisper.latency_p50": Target("S24", "23 s", "never more than +10 s", "number"),
     "flags.per100": Target("F1", "none yet", "trend only", "number", gate=False),
+})
+TARGETS.update({
+    # play (play.py); report only, the next round's "before"
+    "play.exact_spot_bots": Target("Y1", "11.9% (his 0%)", "report only", gate=False),
+    "play.exact_spot_his": Target("Y1", "0%", "report only", gate=False),
+    "play.crowd3_bots": Target("Y2", "17.4% (his 0.3%)", "report only", gate=False),
+    "play.crowd3_his": Target("Y2", "0.3%", "report only", gate=False),
+    "play.herd_observed": Target("Y3", "20.5%", "report only", gate=False),
+    "play.herd_null": Target("Y3", "7.3%", "report only", gate=False),
+    "play.herd_ratio": Target("Y3", "2.8", "report only", "number", gate=False),
+    "play.heading_bots": Target("Y4", "0.8-2.3 deg (his 17.2)", "report only", "number", gate=False),
+    "play.heading_his": Target("Y4", "17.2 deg", "report only", "number", gate=False),
+    "play.online_fraction": Target("Y5", "0.96", "report only", gate=False),
+    "play.emote_rate_bots": Target("Y6", "measured at R0", "report only", "number", gate=False),
+    "play.emote_rate_his": Target("Y6", "measured at R0", "report only", "number", gate=False),
 })
 
 

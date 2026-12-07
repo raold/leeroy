@@ -1,0 +1,201 @@
+"""The nightly play panel (turing/play.py): invented pulls, tracks and logins only. His guid is 1, the
+bots 101 and up; positions are 0.1 yd, one sample a second."""
+import json
+import math
+import random
+
+import pytest
+
+from conftest import seed_test_cast
+from leeroy_mind.turing.panel import Metric
+from leeroy_mind.turing.play import NAMES, play_panel
+
+HUMAN = 1
+DAY = 86400.0
+END = 1_800_000_000.0
+START = END - 14 * DAY
+PULL_MS = int((END - DAY) * 1000)
+_serial = [0]
+
+
+def pull(store, tracks, *, context="603:1:1", kind="his", seconds=30):
+    """tracks: {guid: [(x, y, hp), ...]} one sample a second from second 1."""
+    _serial[0] += 1
+    pid = f"{PULL_MS}-{_serial[0]}"
+    with store.transaction():
+        store.conn.execute(
+            "INSERT INTO tg_pull(id,context,map,instance_id,boss_id,difficulty,size,outcome,start_ms,end_ms,"
+            "members,assisted,boss_entry,upd_mean_ms,kind,complete,scoreable,received) "
+            "VALUES (?,?,0,0,0,0,10,'killed',?,?,?,0,1,0,?,1,1,0)",
+            (pid, context, PULL_MS, PULL_MS + seconds * 1000, len(tracks), kind))
+        store.conn.execute("INSERT INTO tg_track(pull,who,entry,data) VALUES (?,0,1,'{}')", (pid,))
+        for who, pts in tracks.items():
+            data = {"at_s": list(range(1, len(pts) + 1)), "xs": [p[0] for p in pts],
+                    "ys": [p[1] for p in pts], "hp": [p[2] if len(p) > 2 else 100 for p in pts]}
+            store.conn.execute("INSERT INTO tg_track(pull,who,entry,data) VALUES (?,?,0,?)",
+                               (pid, who, json.dumps(data)))
+    return pid
+
+
+def still(x, y, n=1, hp=100):
+    return [(x, y, hp)] * n
+
+
+def panel(store, **kw):
+    return play_panel(store.conn, human=HUMAN, start=kw.get("start", START), end=kw.get("end", END), seed="s")
+
+
+def test_every_metric_on_an_empty_database(store):
+    m = panel(store)
+    assert tuple(m) == NAMES and all(isinstance(v, Metric) for v in m.values())
+    assert m["play.exact_spot_bots"] == Metric(None, 0) and m["play.herd_ratio"].value is None
+
+
+def test_exact_spot_counts_alive_members_only(store):
+    # two alive bots share a point; a dead bot lies on the lone third bot's point
+    pull(store, {101: still(0, 0), 102: still(0, 0), 103: still(500, 500), 104: still(500, 500, hp=0),
+                 105: still(900, 900)})
+    m = panel(store)
+    assert m["play.exact_spot_bots"].value == pytest.approx(0.5)
+    assert m["play.exact_spot_bots"].n == 4
+
+
+def test_his_own_share_is_read_apart(store):
+    pull(store, {HUMAN: still(300, 300), 101: still(0, 0), 102: still(0, 0)})
+    m = panel(store)
+    assert m["play.exact_spot_his"] == Metric(0.0, 1) and m["play.exact_spot_bots"].value == 1.0
+
+
+def test_crowd3_within_one_yard(store):
+    # 4 bots within 0.9 yd of each other, one bot 5 yd away, one second
+    pull(store, {101: still(0, 0), 102: still(5, 0), 103: still(0, 5), 104: still(6, 6), 105: still(50, 0)})
+    m = panel(store)
+    assert m["play.crowd3_bots"].value == pytest.approx(0.8) and m["play.crowd3_bots"].n == 5
+
+
+def test_excluded_contexts_and_teleports_are_skipped(store):
+    pull(store, {101: still(0, 0), 102: still(0, 0)})
+    baseline = panel(store)["play.exact_spot_bots"].n
+    pull(store, {101: still(0, 0), 102: still(0, 0)}, context="616:1:1")
+    pull(store, {101: still(0, 0), 102: still(0, 0)}, context="631:2:1")
+    pull(store, {101: still(0, 0), 102: still(0, 0)}, kind="offline")
+    assert panel(store)["play.exact_spot_bots"].n == baseline == 2
+    # a 40 yd jump in one second is no running step
+    pull(store, {HUMAN: [(0, 0), (400, 0), (800, 0)], 101: [(0, 0), (500, 0), (1000, 0)]})
+    m = panel(store)
+    assert m["play.heading_bots"].n == 0 and m["play.heading_his"].n == 0
+
+
+def test_a_short_pull_and_an_old_pull_are_skipped(store):
+    pull(store, {101: still(0, 0, 3), 102: still(0, 0, 3)}, seconds=3)
+    assert panel(store)["play.exact_spot_bots"].n == 0
+    pull(store, {101: still(0, 0), 102: still(0, 0)})
+    assert panel(store, start=END, end=END + 20 * DAY)["play.exact_spot_bots"].n == 0
+    assert panel(store, start=END - 100, end=END + 100)["play.exact_spot_bots"].n == 2  # 14 days are read
+
+
+def run(x0, y0, turn, n=20, speed=50):
+    """A path at `speed` units a second turning `turn` degrees a second."""
+    x, y, a, out = float(x0), float(y0), 0.0, []
+    for _ in range(n):
+        out.append((round(x), round(y)))
+        x += speed * math.cos(math.radians(a))
+        y += speed * math.sin(math.radians(a))
+        a += turn
+    return out
+
+
+def test_heading_straight_run_is_zero_and_a_circle_is_not(store):
+    pull(store, {101: run(0, 0, 0)})
+    m = panel(store)
+    assert m["play.heading_bots"].value == pytest.approx(0.0, abs=0.5) and m["play.heading_bots"].n == 18
+    pull(store, {102: run(0, 0, 20)})
+    m = panel(store)
+    assert m["play.heading_bots"].n == 36  # the straight run's 18 and the circle's 18
+    store.conn.execute("DELETE FROM tg_track")
+    store.conn.execute("DELETE FROM tg_pull")
+    pull(store, {102: run(0, 0, 20)})
+    assert panel(store)["play.heading_bots"].value == pytest.approx(20.0, abs=2.0)
+
+
+def test_walking_and_standing_make_no_heading(store):
+    pull(store, {101: run(0, 0, 90, speed=20), 102: still(0, 0, 20)})
+    assert panel(store)["play.heading_bots"].n == 0
+
+
+def bots_moving(store, starters, *, n=12, pulls=1):
+    """Bots 101..: each stands then walks 3 yd a second from its own start second; `starters` is a list
+    of start seconds per bot."""
+    for _ in range(pulls):
+        tracks = {}
+        for i, s in enumerate(starters(), 101):
+            pts, x = [], 0
+            for t in range(1, n * 10 + 1):
+                if t >= s and (t - s) % 20 < 10:
+                    x += 30
+                pts.append((x, 0))
+            tracks[i] = pts
+        pull(store, tracks)
+
+
+def test_herd_ratio_near_one_for_independent_and_high_for_lockstep(tmp_path, clock):
+    from dbtemplate import open_migrated
+    from leeroy_mind.storage.store import Store
+
+    def fresh(name):
+        return Store(open_migrated(tmp_path / name), clock=clock)
+
+    lock, indep = fresh("a.db"), fresh("b.db")
+    rng = random.Random(7)
+    bots_moving(lock, lambda: [5] * 12, pulls=2)
+    bots_moving(indep, lambda: [rng.randrange(2, 100) for _ in range(12)], pulls=8)
+    lockstep, independent = panel(lock), panel(indep)
+    assert lockstep["play.herd_ratio"].value > 2
+    assert 0.8 <= independent["play.herd_ratio"].value <= 1.25, independent["play.herd_ratio"]
+    assert lockstep["play.herd_observed"].value > lockstep["play.herd_null"].value
+    again = panel(indep)
+    assert again["play.herd_null"] == independent["play.herd_null"]  # seeded
+    lock.close(); indep.close()
+
+
+def login(store, guid, ts, kind="login"):
+    store.conn.execute("INSERT INTO game_event(ts,type,guid,payload) VALUES (?,?,?,'{}')", (ts, kind, guid))
+
+
+def test_online_fraction_from_logins_and_logouts(store):
+    seed_test_cast(store)  # 101-105, all offline now
+    store.conn.execute("UPDATE cast_member SET online=0")
+    store.conn.execute("DELETE FROM cast_member WHERE guid>102")
+    store.conn.execute("UPDATE cast_member SET online=1 WHERE guid=101")
+    # window of 4 hourly samples ending at END: 101 logged in 2.5 h ago and was out before, 102 never moved
+    # (offline now, no events), so 101 is on for 3 of the 4 samples and 102 for none: 3 of 8
+    end, start = END, END - 3 * 3600
+    login(store, 101, end - 2.5 * 3600)
+    got = panel(store, start=start, end=end)["play.online_fraction"]
+    assert got.value == pytest.approx(3 / 8) and got.n == 8
+    store.conn.execute("UPDATE cast_member SET online=1 WHERE guid=102")
+    login(store, 102, end - 0.5 * 3600, "logout")  # 102 was on until half an hour ago: 3 of 4 samples
+    got = panel(store, start=start, end=end)["play.online_fraction"]
+    assert got.value == pytest.approx(6 / 8) and got.n == 8
+
+
+def test_emote_rates(store):
+    seed_test_cast(store)
+    for guid in (101, 101, 102, HUMAN):
+        store.conn.execute("INSERT INTO game_event(ts,type,guid,payload) VALUES (?,?,?,'{}')",
+                           (END - 3600, "text_emote", guid))
+    store.conn.execute("INSERT INTO game_event(ts,type,guid,payload) VALUES (?,?,?,'{}')",
+                       (START - 1, "text_emote", 103))
+    m = panel(store)
+    assert m["play.emote_rate_bots"].n == 3
+    assert m["play.emote_rate_bots"].value == pytest.approx(3 / 5 / 14)
+    assert m["play.emote_rate_his"].value == pytest.approx(1 / 14)
+
+
+def test_online_state_comes_from_the_last_event_before_the_window(store):
+    seed_test_cast(store)
+    store.conn.execute("DELETE FROM cast_member WHERE guid>101")
+    store.conn.execute("UPDATE cast_member SET online=1 WHERE guid=101")
+    login(store, 101, END - 5 * DAY)  # a login long before the window, then silence
+    got = panel(store, start=END - 3 * 3600, end=END)["play.online_fraction"]
+    assert got.value == 1.0 and got.n == 4
