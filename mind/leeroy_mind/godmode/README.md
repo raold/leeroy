@@ -157,7 +157,7 @@ and presence configuration reload. Disabling it stops new schedules, body comman
 Previously journaled work still reconciles. The stage runs right after `tier0`, before the long reflect stage, and plans only slots with an hour or more left. A night resumed after its own day is over plans tonight's day instead (units keyed `night:guid`, no call reservation), so an interrupted night does not leave the next day unplanned. It plans at most 20 members away per slot (the native cap), and the run defers a start that finds the cap full, retrying until the slot ends. The native key reloads with `.reload config`. A fresh
 bridge greeting advertises `day_plan_handoff_v1` for admission.
 
-The night selects two to four blocks for the following server-calendar day between 08:00 and 02:00 in
+The night selects up to four blocks (two when the room allows, one when only one slot has room) for the following server-calendar day between 08:00 and 02:00 in
 America/New_York. Posted raids reserve the rest of the window from their start. Shared blocks have reciprocal
 participant rows and one `day:<leader plan id>` claim at rank `realm_day`. At most twenty members may be away.
 Offline blocks change only the schedule. Public cards and participant-led openers describe proved visits and
