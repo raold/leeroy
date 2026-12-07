@@ -48,7 +48,9 @@ an empty string. It does not trim a sentence or partially expose a part.
 
 A match also becomes a memory when its `bg_score` arrives (`memory/events.py` `on_bg_score`): one
 `event` memory, `source` game, evidence the `bg_score` row, for each cast member who played it (never
-him), in her words ("I played Arathi Basin with Rabbi: we won 1600-0 in 4:58, a shutout. I had 3
+him), only when he played in it too (he entered it or is on its scoreboard: the cast's own random
+queues would otherwise crowd conversation memories out of the writer's per-member limits; such a
+match still shows on the card), in her words ("I played Arathi Basin with Rabbi: we won 1600-0 in 4:58, a shutout. I had 3
 killing blows, 0 deaths and 2 bases assaulted; Rabbi had 69 killing blows."), importance 4 for a
 shutout or an achievement of hers during the match, else 3. The logout's "Tonight: N battlegrounds"
 memory still counts `bg_end`.

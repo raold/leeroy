@@ -8,7 +8,7 @@ from leeroy_mind.memory.writer import MemoryCandidate, MemoryWriter, WriteResult
 from leeroy_mind.personas.schema import Persona
 from leeroy_mind.protocol import Achievement, BgEnd, BgScore, Boss, Death, LootWon, Zone
 from leeroy_mind.storage.store import Store
-from leeroy_mind.talk.battleground import match_of, memory_text, shutout
+from leeroy_mind.talk.battleground import match_of, memory_text, participant, shutout
 from leeroy_mind.text import strip_wow_markup
 from leeroy_mind.wow import boss_name, faction_of, is_raid_fight
 
@@ -264,10 +264,14 @@ class EventMemoryRules:
                           ) -> list[WriteResult]:
         """One memory of the match for each cast member who played it (talk/battleground.py:
         entered it or is on its final scoreboard), never him; more important for a shutout or an
-        achievement of hers inside the match. The logout's "Tonight" count stays bg_end's."""
+        achievement of hers inside the match. Only a match he played in (ruling 2026-12-07: the
+        cast's own random queues would crowd conversation memories out of the writer's limits; the
+        card still shows those). The logout's "Tonight" count stays bg_end's."""
         human = self._human_guid()
         called = (self._called() if self._called is not None else "") or "the guild master"
         m = match_of(self._store.conn, event_id, ev, at=self._now(at))
+        if not participant(m, human):
+            return []
         cast = self._store.cast()
         players = tuple(sorted({*m.joined, *m.rows}))
         out = []

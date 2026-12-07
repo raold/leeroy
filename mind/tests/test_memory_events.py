@@ -407,10 +407,10 @@ def test_bg_memory_importance_for_her_achievement_inside_the_match(rig, store, c
     rules, _ = rig
     now = clock.now()
     stored(store, Achievement(0, 103, 99, "An invented feat"), now - 1000)  # before the match
-    for g in (101, 102, 103):
+    for g in (HUMAN, 101, 102, 103):
         stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
     stored(store, Achievement(0, 102, 99, "An invented feat"), now - 1)
-    ev = bg_score([bg_row(101, 3), bg_row(102, 1), bg_row(103, 2)], alliance=430)
+    ev = bg_score([bg_row(HUMAN, 9), bg_row(101, 3), bg_row(102, 1), bg_row(103, 2)], alliance=430)
     run(rules.on_event(ev, stored(store, ev, now)))
     assert [(m[0], m[3]) for m in bg_memories(store)] == [(101, 3), (102, 4), (103, 3)]
 
@@ -429,7 +429,34 @@ def test_a_member_who_left_still_remembers_the_match(rig, store, clock):
 
 def test_bg_score_memory_from_the_event_alone(rig, store):
     rules, _ = rig  # an id with no stored row: the scoreboard's own rows decide who played
-    ev = bg_score([bg_row(101, 3), bg_row(102, 1)])
+    ev = bg_score([bg_row(HUMAN, 9), bg_row(101, 3), bg_row(102, 1)])
     run(rules.on_event(ev, 777))
     assert [m[0] for m in bg_memories(store)] == [101, 102]
     assert all(m[5] == '["event:777"]' for m in bg_memories(store))
+
+
+def test_a_match_without_him_writes_no_memory_but_keeps_its_card(rig, store, clock):
+    """Ruling (2026-12-07): memories only for matches he played; the cast's own random queues
+    would crowd their conversation memories out of the writer's limits."""
+    from leeroy_mind.talk.battleground import match_lines
+    rules, _ = rig
+    now = clock.now()
+    for g in (101, 102):
+        stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
+    ev = bg_score([bg_row(101, 3), bg_row(102, 1)])
+    assert run(rules.on_event(ev, stored(store, ev, now))) == []
+    assert bg_memories(store) == []
+    card = match_lines(store.conn, guid=101, human=HUMAN, now=now + 60, names={102: "Belra"}, called="Rabbi")
+    assert card and card[0].startswith("Last battleground (1 min ago): Arathi Basin with Belra, Horde won 1600-0")
+
+
+@pytest.mark.parametrize("his", ["joined", "row"])
+def test_a_match_with_him_writes_one_memory_per_participant(rig, store, clock, his):
+    rules, _ = rig
+    now = clock.now()
+    for g in (101, 102, 103) + ((HUMAN,) if his == "joined" else ()):
+        stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
+    rows = [bg_row(101, 3), bg_row(102, 1), bg_row(103, 0)] + ([bg_row(HUMAN, 9)] if his == "row" else [])
+    ev = bg_score(rows)
+    run(rules.on_event(ev, stored(store, ev, now)))
+    assert [m[0] for m in bg_memories(store)] == [101, 102, 103]
