@@ -58,3 +58,22 @@ def test_absent_and_older_databases_read_not_set_up_without_writing(tmp_path):
 def test_a_migrated_database_with_no_nights_is_available_and_empty(store):
     view = labview.read(data_path(store), now=time.time())["turing"]
     assert view == {"available": True, "days": 14, "families": []}
+
+
+def test_the_panel_carries_the_forced_choice_nights_once_a_pair_is_stored(store):
+    from leeroy_mind.turing.pairs import Excerpt, Pair, score
+    now = time.time()
+    night = time.strftime("%Y-%m-%d", time.localtime(now - 86400))
+    ex = Excerpt(("c:1",), "c:1")
+    sides = [("test", ("other", "other"))] + [("negative", ("his", "his"))] * 6 + [
+        ("positive", (("his", "his"), ("other", "other"))[i % 2]) for i in range(6)]
+    with store.transaction():
+        for i, (kind, s) in enumerate(sides):
+            tstore.put_pair(store.conn, night, Pair(f"p{i}", kind, "w:101", ex, ex, None), *s,
+                            score(*s), now=now)
+    view = labview.read(data_path(store), now=now)["turing"]
+    fc = view["pairs"]
+    assert [(n["night"], n["status"], n["reason"]) for n in fc["nights"]] == [(night, "ok", None)]
+    assert fc["nights"][0]["tests"]["rate"] == 1.0 and fc["nights"][0]["negative"] == {"caught": 1.0, "n": 6}
+    assert fc["nights"][0]["position"] == {"first": 0.5, "n": 26}
+    assert fc["pooled"]["n"] == 1 and fc["baseline"] is None and fc["delta"] is None

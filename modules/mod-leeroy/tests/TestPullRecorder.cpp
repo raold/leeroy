@@ -21,10 +21,10 @@ std::unique_ptr<PullTable> Table()
     return table;
 }
 
-std::vector<json> Encoded(PullTable const& table)
+std::vector<json> Encoded(PullTable const& table, bool memberPose = false)
 {
     std::vector<json> out;
-    for (auto const& line : EncodePull(table, 0))
+    for (auto const& line : EncodePull(table, 0, memberPose))
         out.push_back(json::parse(line));
     return out;
 }
@@ -338,17 +338,17 @@ LEEROY_TEST(Training_EncodeLargestPullUnderLimit)
         t->Death(guid, 100, low, high);
         t->Death(guid, 200, low, high);
         for (std::uint16_t s = 0; s < 1201; ++s)
-            t->Sample(guid, s, low, high, 100, 100);
+            t->Sample(guid, s, low, high, 100, 100, low, -32768);
     }
     for (std::uint16_t s = 0; s < 1201; ++s)
         t->BossSample(s, max, low, high, -32768, 100, max);
     for (std::uint16_t s = 0; s < 70; ++s)
         t->BossCast(max - s, s);
     t->Close(Outcome::Killed, Header().startMs + 1200000, max);
-    auto lines = EncodePull(*t, 0);
+    auto lines = EncodePull(*t, 0, true); // the widest member tracks: headings and heights as well
     for (auto const& line : lines)
         CHECK(line.size() < kLineLimit);
-    auto decoded = Encoded(*t);
+    auto decoded = Encoded(*t, true);
     auto tracks = Select(decoded, "pull_track");
     CHECK_EQ(tracks.size(), 82);
     CHECK_EQ(decoded.back().at("members"), 40);
@@ -364,7 +364,9 @@ LEEROY_TEST(Training_EncodeLargestPullUnderLimit)
         CHECK_EQ(tracks[i].at("from_s"), i % 2 ? 600 : 0);
         CHECK_EQ(tracks[i].at("xs").size(), 600);
         CHECK_EQ(tracks[i].at("ys").size(), 600);
+        CHECK_EQ(tracks[i].at("o").size(), 600);
     }
+    CHECK_EQ(tracks[0].at("zs").size(), 600);
     CHECK_EQ(tracks[80].at("casts").size(), 64);
     CHECK(tracks[81].at("casts").empty());
 }
@@ -411,4 +413,54 @@ LEEROY_TEST(Training_EncoderSortsTotalsWithStableNumericTies)
     CHECK_EQ(rows[1].at("debuffs")[0].at("max_stack"), 4);
     CHECK_EQ(rows[1].at("casts")[0].at("spell"), 20);
     CHECK(EncodePull(*t, 0) == EncodePull(*t, 0));
+}
+
+LEEROY_TEST(Training_MemberPoseOnlyForAMindThatReadsIt)
+{
+    // A mind from before the member pose refuses a member track with headings. The table always records them; a
+    // pull carries o and zs for its members only when sent to a mind that asked for them, so the same recorded
+    // pull goes whole to a new mind and, without them, still whole to an older one.
+    auto t = Table();
+    t->Member(1101, 6, 1);
+    t->Sample(1101, 0, -3900, 22150, 100, 40, 4012, 157);
+    t->Sample(1101, 1, -3901, 22151, 99, 41, 4013, 600);
+    t->BossSample(0, 36612, -3880, 22100, 314, 100, 1101);
+    t->Close(Outcome::Killed, Header().startMs + 2500, 38);
+    CHECK(Encoded(*t, false).size() == Encoded(*t, true).size());
+    for (bool pose : {false, true})
+    {
+        json member, boss;
+        for (auto const& track : Select(Encoded(*t, pose), "pull_track"))
+            (track.at("who") == 1101 ? member : boss) = track;
+        CHECK_EQ(member.at("xs"), json::array({-3900, -3901}));
+        if (pose)
+        {
+            CHECK_EQ(member.at("o"), json::array({157, 600}));
+            CHECK_EQ(member.at("zs"), json::array({4012, 4013}));
+        }
+        else
+        {
+            CHECK(member.at("o").empty());
+            CHECK(!member.contains("zs"));
+        }
+        CHECK_EQ(boss.at("o"), json::array({314}));
+        CHECK(!boss.contains("zs"));
+    }
+}
+
+LEEROY_TEST(Training_PoseGoesOnlyToTheConnectionThatAskedForIt)
+{
+    PoseGate gate;
+    CHECK(!gate.Allows(true, 7));                         // nothing asked yet
+    gate.Set(true, 7);
+    CHECK(gate.Allows(true, 7));                          // the same connection keeps it
+    CHECK(!gate.Allows(false, 7));                        // no mind connected: whoever comes next may be older
+    CHECK(!gate.Allows(true, 8));                         // reconnected, nothing asked on this connection yet
+    gate.Set(false, 8);                                   // an older mind arms without member_pose
+    CHECK(!gate.Allows(true, 8));
+    CHECK(!gate.Allows(true, 7));
+    gate.Set(true, 9);                                    // reconnected, and this mind asks for it
+    CHECK(gate.Allows(true, 9));
+    gate.Set(true, 0);                                    // a command with no connection grants nothing
+    CHECK(!gate.Allows(true, 0));
 }
