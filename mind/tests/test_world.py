@@ -194,6 +194,10 @@ def test_an_offline_ack_takes_her_out_until_she_shows_up_again():
     assert 103 not in w.online
 
 
+def out_tail(rows, n):
+    return [r.text for r in rows[-n:]]
+
+
 def test_recent_visible_collapses_his_paste_rows():
     w = make_world()
     w.human_called = "Rabbi"
@@ -204,9 +208,14 @@ def test_recent_visible_collapses_his_paste_rows():
         w.add_line(row("guild", HUMAN, t, i=i, ts=2.0 + i), 2.0 + i)
     w.add_line(row("guild", 101, "nice", i=9, ts=9.0), 9.0)
     w.add_line(row("guild", HUMAN, "<Food>: Belra", i=10, ts=10.0), 10.0)
+    w.add_line(row("guild", HUMAN, "good run tonight", i=11, ts=11.0), 11.0)
+    w.add_line(row("guild", HUMAN, "{rt8} Combat starts in 5", i=12, ts=12.0), 12.0)
+    w.add_line(row("guild", 101, "1. Belra ..... 168.7K (10.8k, 3.0%)", i=13, ts=13.0), 13.0)
     out = w.recent_visible(101)
-    assert [r.text for r in out] == ["morning", "(Rabbi pasted his damage meter: Details, Trash Cleanup, 0:16, 2 rows)",
-                                     "nice", "(Rabbi pasted a buff check: 1 checks)"]
-    assert [r.text for r in w.recent_visible(101, 2)] == ["nice", "(Rabbi pasted a buff check: 1 checks)"]
+    assert [r.text for r in out] == [
+        "morning", "(Rabbi pasted his damage meter: Details, Trash Cleanup, 0:16, 2 rows)", "nice",
+        "(Rabbi pasted a buff check: 1 check)", "good run tonight", "{rt8} Combat starts in 5",
+        "1. Belra ..... 168.7K (10.8k, 3.0%)"]  # his typed and DBM lines, and a member's rows, stay
+    assert [r.text for r in w.recent_visible(101, 3)] == out_tail(out, 3)
     assert [r.text for r in w.recent_visible(101, channel="guild", keep=lambda r: r.from_guid == 101)] == [
-        "morning", "nice"]
+        "morning", "nice", "1. Belra ..... 168.7K (10.8k, 3.0%)"]

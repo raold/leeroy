@@ -6,6 +6,7 @@ import pytest
 from conftest import run
 from engine_rig import RAID, engine_clock, make_rig
 from leeroy_mind.protocol import Group
+from leeroy_mind.talk.engine import CONTINUE_S, REPLY_FIRST_S
 from leeroy_mind.talk.pastes import PASTE_BURST_S
 
 
@@ -58,7 +59,7 @@ def test_a_paste_naming_nobody_gets_one_reply_about_the_top_or_bottom_line(store
             assert 1 <= len(r.sent.says()) <= 2, seed
             line, why = trigger(r)[-1]
             assert why == "reply:paste" and line in (ids[1], ids[4]), (seed, line, ids)
-            assert "pasted" in r.prompts()[-1]
+            assert "pasted Recount damage for Overall Data" in r.prompts()[-1]
             await r.engine.end_session()
     run(main())
 
@@ -66,10 +67,12 @@ def test_a_paste_naming_nobody_gets_one_reply_about_the_top_or_bottom_line(store
 def test_a_second_burst_after_sixty_seconds_gets_its_own_reply(store, clock, tmp_path):
     async def main():
         r = make_rig(store, clock, tmp_path)
-        await paste(r, rows_for(["Foo", "Bar"]))
+        first = await paste(r, rows_for(["Foo", "Bar"]))
         await r.advance(PASTE_BURST_S + 5, step=2)
-        await paste(r, rows_for(["Foo", "Bar"]))
+        second = await paste(r, rows_for(["Foo", "Bar"]))
         await r.advance(60, step=2)
+        lines = [line for line, _ in trigger(r)]
+        assert any(x in first for x in lines) and any(x in second for x in lines)
         whys = [w for _, w in trigger(r)]
         assert set(whys) == {"reply:paste"} and 2 <= len(whys) <= 4
     run(main())
@@ -106,12 +109,13 @@ def test_a_logout_during_the_settle_does_not_silence_the_next_paste(store, clock
     async def main():
         r = make_rig(store, clock, tmp_path)
         await r.session()
-        await paste(r, rows_for(["Foo", "Bar"]))
+        first = await paste(r, rows_for(["Foo", "Bar"]))
         await r.engine.end_session()
         await r.advance(10, step=2)
         await r.session()
-        await paste(r, rows_for(["Foo", "Bar"]))
+        second = await paste(r, rows_for(["Foo", "Bar"]))
         await r.advance(60, step=2)
+        assert all(line in second and line not in first for line, _ in trigger(r))
         whys = [w for _, w in trigger(r)]
         assert set(whys) == {"reply:paste"} and 1 <= len(whys) <= 2
     run(main())
@@ -131,12 +135,14 @@ def test_a_paste_nobody_can_answer_still_counts_as_talk(store, clock, tmp_path):
 def test_a_meter_then_a_flask_check_get_one_reply_each(store, clock, tmp_path):
     async def main():
         r = make_rig(store, clock, tmp_path)
-        await paste(r, rows_for(["Foo", "Bar"]))
+        meter = await paste(r, rows_for(["Foo", "Bar"]))
         await r.advance(20, step=2)
-        await paste(r, FLASKS)
+        check = await paste(r, FLASKS)
         await r.advance(20, step=2)
         await paste(r, ["3. Baz 1000 (10.0, 1.0%)"])
         await r.advance(30, step=2)
+        lines = [line for line, _ in trigger(r)]
+        assert any(x in meter for x in lines) and any(x in check for x in lines)
         whys = [w for _, w in trigger(r)]
         assert set(whys) == {"reply:paste"} and 2 <= len(whys) <= 4
     run(main())
@@ -164,14 +170,22 @@ DETAILS = ["Details!: Damage Done for Trash Cleanup [0:16 EF]",
            "9. Qux ..... 9.8K (628, 0.1%)"]
 
 
+class Planned(list):
+    """The metas of every turn planned, and in `turns` the turns themselves."""
+    def __init__(self):
+        super().__init__()
+        self.turns = []
+
+
 async def raid_rig(store, clock, tmp_path):
     """A raid with him in it, and every turn the engine plans recorded as it is queued."""
     r = make_rig(store, clock, tmp_path)
     await r.event(Group(ts=0, leader_guid=102, raid=True, members=RAID))
-    planned, queue = [], r.engine._queue
+    planned, queue = Planned(), r.engine._queue
 
     def spy(items):
         planned.extend(meta for _, meta in items)
+        planned.turns.extend(turn for turn, _ in items)
         return queue(items)
     r.engine._queue = spy
     return r, planned
@@ -223,21 +237,52 @@ def test_burst_answered_by_one_or_two_never_per_row(store, clock, tmp_path):
             assert "reply:named" not in whys
             counts.append(len(whys))
             await r.engine.end_session()
-        assert all(1 <= n <= 2 for n in counts) and 1 in counts and 2 in counts, sorted(set(counts))
+        assert set(counts) == {1, 2} and 20 <= counts.count(2) <= 50, counts.count(2)  # PASTE_SECOND_P
     run(main())
 
 
-def test_a_paste_of_his_own_near_total_share_always_gets_a_second_answer(store, clock, tmp_path):
+def his_meter(share):
+    return ["Details!: Damage Done for Trash Cleanup [0:16 EF]",
+            f"1. Testmage ......... 5.13M (327.4k, {share}%)", "2. Belra ......... 68.7K (4.8k, 2.0%)"]
+
+
+def test_his_own_share_at_exactly_the_joke_share_always_gets_a_second_answer(store, clock, tmp_path):
     async def main():
-        lines = ["Details!: Damage Done for Trash Cleanup [0:16 EF]",
-                 "1. Testmage ......... 5.13M (327.4k, 96.8%)", "2. Belra ......... 68.7K (4.8k, 2.0%)"]
-        for seed in range(15):
+        two = {}
+        for share in ("95.0", "96.8", "94.9"):
+            two[share] = 0
+            for seed in range(30):
+                r, planned = await raid_rig(store, clock, tmp_path)
+                r.engine.rng.seed(seed)
+                await paste(r, his_meter(share), gap=0.3, channel="raid")
+                await r.advance(60, step=2)
+                two[share] += len(planned) == 2
+                assert {m.why for m in planned} == {"reply:paste"}, (share, seed)
+                await r.engine.end_session()
+        assert two["95.0"] == two["96.8"] == 30 and two["94.9"] < 30, two
+    run(main())
+
+
+def test_the_two_answerers_differ_wait_longer_and_each_carry_her_own_rank(store, clock, tmp_path):
+    async def main():
+        ordinal = {101: "1st", 102: "2nd", 103: "3rd", 104: "4th", 105: "5th"}
+        seen = 0
+        for seed in range(60):
             r, planned = await raid_rig(store, clock, tmp_path)
             r.engine.rng.seed(seed)
-            await paste(r, lines, gap=0.3, channel="raid")
+            await paste(r, DETAILS, gap=0.3, channel="raid")
             await r.advance(60, step=2)
-            assert len(planned) == 2 and {m.why for m in planned} == {"reply:paste"}, seed
+            t = planned.turns
+            for turn in t:
+                want = f"you were {ordinal[turn.speaker]}" if turn.speaker in ordinal else "you aren't on it"
+                assert want in turn.instruction, (turn.speaker, turn.instruction)
+            if len(t) == 2:
+                seen += 1
+                assert t[0].speaker != t[1].speaker and t[0].instruction != t[1].instruction
+                assert t[1].delay >= CONTINUE_S[0] and t[0].delay <= REPLY_FIRST_S[1]
+                assert t[1].trigger_line is not None
             await r.engine.end_session()
+        assert seen >= 10
     run(main())
 
 

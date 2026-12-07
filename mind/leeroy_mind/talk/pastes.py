@@ -157,9 +157,9 @@ PASTE_SECOND_P = 0.35
 PASTE_JOKE_SHARE = 95.0  # his share at or above it: the second answer always comes
 
 _HEAD_RE = re.compile(r"^\s*(?P<addon>Details!|Recount|Skada)\s*[-:]\s*(?P<metric>.+?)"
-                      r"(?:\s+for\s+(?P<segment>.+?))?\s*(?:\[(?P<m>\d+):(?P<s>\d\d)(?:\s*(?:EF|AC))?\])?\s*$", re.I)
+                      r"(?:\s+for\s+(?P<segment>.+?))?\s*(?:\[(?:(?P<h>\d+):)?(?P<m>\d+):(?P<s>\d\d)(?:\s*(?:EF|AC))?\])?\s*$", re.I)
 _ROW_RE = re.compile(r"^\s*(?P<rank>\d+)\.\s+(?P<name>\S+)\s+(?:\.{2,}\s*)?(?P<amount>[\d.,]+[kKmMbB]?)\s*"
-                     r"\((?P<per>[\d.,]+[kKmMbB]?)\s*(?:,\s*(?P<share>\d+(?:\.\d+)?)\s*%)?\s*\)")
+                     r"\(\s*(?:(?P<per>[\d.,]+[kKmMbB]?)\s*(?:,\s*(?P<share>\d+(?:\.\d+)?)\s*%)?|(?P<only>\d+(?:\.\d+)?)\s*%)\s*\)")
 _CHECK_RBS_RE = re.compile(r"^\s*RBS::\s*(?P<tag>[^:]*?)\s*:\s*(?P<names>\S.*)$", re.I)
 _CHECK_FLASK_RE = re.compile(r"^\s*<(?P<tag>(?:Flask|Food)[^>]*)>\s*(?P<names>\S.*)$", re.I)
 
@@ -208,18 +208,25 @@ def parse_burst(rows: Sequence[ChatLineRow]) -> Paste:
         if m := _HEAD_RE.match(r.text):
             if not addon:
                 addon = m["addon"].rstrip("!").capitalize()
-                metric = re.sub(r"\s+done$", "", m["metric"].strip().casefold())
-                segment = re.sub(r"\s*\[[^\]]*\]$", "", m["segment"] or "").strip()
-                duration = int(m["m"]) * 60 + int(m["s"]) if m["m"] else None
+                metric = re.sub(r"\s+done$", "", m["metric"].strip().rstrip(":").strip().casefold())
+                segment = re.sub(r"\s*\[[^\]]*\]$", "", m["segment"] or "").rstrip(":")
+                segment = re.sub(r"[,\s]*\d+:\d\d(?::\d\d)?\s*-\s*\d+:\d\d(?::\d\d)?$", "", segment).strip()
+                duration = int(m["h"] or 0) * 3600 + int(m["m"]) * 60 + int(m["s"]) if m["m"] else None
         elif m := _ROW_RE.match(r.text):
-            meter.append(MeterRow(int(m["rank"]), _display(m["name"]).rstrip("."), m["amount"], m["per"],
-                                  float(m["share"]) if m["share"] else None))
+            share = m["share"] or m["only"]
+            meter.append(MeterRow(int(m["rank"]), _display(m["name"]).rstrip("."), m["amount"],
+                                  m["per"] or "", float(share) if share else None))
         elif (c := _check_row(r.text)) is not None:
             known = checks.setdefault(c[0], [])
             known.extend(n for n in c[1] if n.casefold() not in {k.casefold() for k in known})
-    kind = "meter" if meter or addon else "check"
+    kind = "check" if rows and all(paste_kind(r.text) == "check" for r in rows) else "meter"
     return Paste(kind, addon, metric, segment, duration, tuple(meter),
                  tuple((t, tuple(n)) for t, n in checks.items()))
+
+
+def _clock(seconds: int) -> str:
+    h, rest = divmod(seconds, 3600)
+    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
 
 
 def _ordinal(n: int) -> str:
@@ -243,10 +250,10 @@ def meaning(paste: Paste, *, guid: int, names: dict[int, str], human: int, calle
         if not mine:
             return f"{called} pasted a buff check: you aren't on it."
         return f"{called} pasted a buff check: you're listed under {', '.join(f'<{t}>' for t in mine)}."
-    what = " ".join(p for p in (paste.addon, paste.metric) if p)
+    what = " ".join(p for p in (paste.addon, paste.metric) if p) or "his meter"
     head = f"{called} pasted {what}" + (f" for {paste.segment}" if paste.segment else "")
     if paste.duration_s is not None:
-        head += f" ({paste.duration_s // 60}:{paste.duration_s % 60:02d})"
+        head += f" ({_clock(paste.duration_s)})"
     parts = []
     his = _mine(paste, names.get(human, ""))
     if his is not None and his.share is not None:
@@ -267,10 +274,12 @@ def what_pasted(paste: Paste) -> str:
 def summary(paste: Paste, *, called: str) -> str:
     """The paste as the one line of chat every member sees in place of its rows."""
     if paste.kind == "check":
-        return f"({called} pasted a buff check: {len(paste.checks)} checks)"
+        n = len(paste.checks)
+        return f"({called} pasted a buff check: {n} check{'' if n == 1 else 's'})"
+    n = len(paste.rows)
     bits = [b for b in (paste.addon, paste.segment,
-                        f"{paste.duration_s // 60}:{paste.duration_s % 60:02d}" if paste.duration_s is not None else "",
-                        f"{len(paste.rows)} rows") if b]
+                        _clock(paste.duration_s) if paste.duration_s is not None else "",
+                        f"{n} row{'' if n == 1 else 's'}") if b]
     return f"({called} pasted {what_pasted(paste)}: {', '.join(bits)})"
 
 
@@ -290,10 +299,13 @@ def recent_paste(conn, *, human: int, now: float, window_s: float = 180.0) -> tu
             if burst:
                 break
             continue
-        if burst and (k != kind or burst[-1].ts - row.ts > PASTE_BURST_S):
+        if burst and (k != kind or row.channel != burst[-1].channel
+                      or burst[-1].ts - row.ts > PASTE_BURST_S):
             break
         kind = k
         burst.append(row)
+        if _HEAD_RE.match(row.text):  # the head opens its paste: an older row is another's
+            break
     if not burst:
         return None
     burst.reverse()

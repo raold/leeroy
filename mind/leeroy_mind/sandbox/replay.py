@@ -35,7 +35,7 @@ class Episode:
     burst: list[dict] = field(default_factory=list)
     raid: bool = False  # his group was a raid (the recorded flag: a raid may have five or fewer)
     # where the episode ends and what its ages are kept to (mind seconds): perception's cutoff of
-    # the recorded prompt; None in a case saved before it was kept (then his line's time)
+    # the recorded prompt (a saved case without one is refused: load)
     cutoff: float | None = None
     group_ts: int | None = None  # his group event's server ts (ms); None: none or not kept
     # for each death of his in the events, the newest zone event of him and of the speaker before
@@ -274,12 +274,11 @@ def _shifted(event: dict, offset: int) -> dict:
 
 
 def rebase(ep: Episode, now: float) -> Episode:
-    """The episode on a clock that reads `now` at its cutoff (a case saved before the cutoff was
-    kept: his line's time): every server time in its events, its context and its group event
-    moved by one offset, so each event keeps its age at the cutoff and every duration survives.
+    """The episode on a clock that reads `now` at its cutoff: every server time in its events, its
+    context and its group event moved by one offset, so each event keeps its age at the cutoff and every duration survives.
     An event after the cutoff (an older case may hold one) may have come after the composition:
     left out. His lines are not in it: the replay says them at the sandbox's now."""
-    at = round((ep.cutoff if ep.cutoff is not None else ep.his_line["ts"]) * 1000)
+    at = round(ep.cutoff * 1000)
     offset = round(now * 1000) - at
     return dataclasses.replace(
         ep, events=[_shifted(e, offset) for e in ep.events if e["ts"] <= at],

@@ -578,7 +578,7 @@ def test_an_older_row_keeps_the_paste_rows_its_prompt_shows(rows):
 def test_rebase_keeps_every_age_at_the_cutoff_and_every_duration():
     """One offset for every server time (its ts, a realm kill's own times; never a duration or
     a zero): each event as old at the new clock's now as it was at the cutoff. An event after
-    the cutoff is left out; a case saved before the cutoff was kept is anchored at his line."""
+    the cutoff is left out;"""
     cut, now = BASE, BASE + 9_000_000.5
 
     def ms(t: float) -> int:
@@ -603,8 +603,6 @@ def test_rebase_keeps_every_age_at_the_cutoff_and_every_duration():
     assert (k["fight_ms"], k["last_progress_ts"]) == (193_000, 0)  # a duration, a none
     assert (r.group_ts, r.context[0]["ts"]) == (ms(now) - 500_000, ms(now) - 600_000)
     assert (r.his_line, r.group, r.speaker) == (his, [101], 101)  # his lines are said at now
-    old = replay.rebase(dataclasses.replace(ep, cutoff=None), now)
-    assert old.events[0]["ts"] == ms(now) - 392_000  # its age at his line, 8 s before the cut
     assert ep.events[0]["ts"] == ms(cut - 400)  # the episode itself is untouched
 
 

@@ -644,7 +644,6 @@ class TalkEngine(EmoteReactions):
         if not picked:
             return
         speaker = picked[0]
-        line = (pastes.row_naming(rows, speaker, names) or focus) if hit else focus
         paste = pastes.parse_burst(rows)
         named_by = {g: m.name for g, m in self.world.members.items()}
         named_by[self.human.guid] = self.human.character_name
@@ -664,6 +663,7 @@ class TalkEngine(EmoteReactions):
             if channel is None:
                 log.info("reply_skipped: line=%d reason=no_channel guid=%d", first.id, who)
                 continue
+            line = (pastes.row_naming(rows, who, names) or focus) if hit else focus
             delay = self.rng.uniform(*(REPLY_FIRST_S if n == 0 else CONTINUE_S)) * self._effects(who).delay_mult
             what = pastes.what_pasted(paste)
             says = pastes.meaning(paste, guid=who, names=named_by, human=self.human.guid,

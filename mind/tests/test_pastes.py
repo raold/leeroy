@@ -215,3 +215,60 @@ def test_recent_paste_finds_his_newest_burst_inside_the_window(store):
     assert found[1] == 1000.0 + 2 * 0.3
     assert recent_paste(store.conn, human=1, now=1500.0) is None
     assert recent_paste(store.conn, human=2, now=1010.0) is None
+
+
+def test_a_share_only_meter_row_is_read_and_gives_her_rank():
+    texts = ["Recount - Interrupts for Overall Data", "1. Belra 5 (25.0%)", "2. Qanyu 3 (15.0%)"]
+    p = parse_burst(rows_of(texts))
+    assert (p.kind, p.rows[0].name, p.rows[0].share, p.rows[0].per_s) == ("meter", "Belra", 25.0, "")
+    assert named(rows_of(texts), N) == [102, 1]
+    assert "you were 1st at 25.0%" in meaning(p, guid=102, names=N, human=1, called="Rabbi")
+    p = parse_burst(rows_of(texts[1:]))
+    assert p.kind == "meter" and meaning(p, guid=102, names=N, human=1, called="R").startswith(
+        "R pasted his meter: he did 15.0%; you were 1st")
+
+
+def test_the_kind_follows_the_rows_and_a_headless_meter_has_a_name():
+    p = parse_burst(rows_of(["Recount - Damage Done for Overall Data", "1. Belra ??? (what)"]))
+    assert p.kind == "meter" and "a buff check" not in meaning(p, guid=102, names=N, human=1, called="R")
+    p = parse_burst(rows_of(["Details!: Damage Done for X [0:16 EF]"]))
+    assert p.kind == "meter"
+    p = parse_burst(rows_of(["1. Qanyu 5 (60.0%)"]))
+    assert meaning(p, guid=105, names=N, human=1, called="Rabbi") == (
+        "Rabbi pasted his meter: he did 60.0%; you aren't on it.")
+
+
+def test_header_forms():
+    p = parse_burst(rows_of(["Details!: Damage Done for Whole Raid [1:02:03 EF]", "1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert p.duration_s == 3723 and "(1:02:03)" in meaning(p, guid=102, names=N, human=1, called="R")
+    assert "1:02:03" in summary(p, called="R")
+    p = parse_burst(rows_of(["Skada: Damage for Patchwerk, 21:05:13 - 21:08:12:", "1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert (p.addon, p.metric, p.segment, p.duration_s) == ("Skada", "damage", "Patchwerk", None)
+    p = parse_burst(rows_of(["Skada: Damage for Current:", "1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert p.segment == "Current"
+
+
+def test_summary_is_singular_for_one():
+    one = parse_burst(rows_of(["Details!: Damage Done for X [0:16 EF]", "1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert summary(one, called="R").endswith(", 1 row)")
+    assert summary(parse_burst(rows_of([" <Food>: Qanyu"])), called="R") == "(R pasted a buff check: 1 check)"
+
+
+def test_recent_paste_stops_at_a_head_and_at_a_channel_change(store):
+    from leeroy_mind.protocol import Chat
+
+    def say(text, ts, channel="raid"):
+        store.insert_chat_line(Chat(ts=0, channel=channel, from_guid=1, from_name="x", to_guid=0, text=text,
+                                    map=0, zone=0), session_id=None, origin="human", ts=ts)
+    say(DETAILS[0], 3000.0)
+    say(DETAILS[1], 3000.3)
+    say("Recount - Healing Done for Z", 3010.0, channel="guild")
+    say("1. Belra 5 (1.0, 50%)", 3010.3, channel="guild")
+    p = recent_paste(store.conn, human=1, now=3020.0)[0]
+    assert (p.addon, p.metric, [r.name for r in p.rows]) == ("Recount", "healing", ["Belra"])
+    say(DETAILS[0], 4000.0)
+    say("1. Qanyu 5 (1.0, 50%)", 4000.3)
+    say("Details!: Healing Done for Q [0:16 EF]", 4010.0)
+    say("1. Belra 5 (1.0, 50%)", 4010.3)
+    p = recent_paste(store.conn, human=1, now=4020.0)[0]
+    assert (p.metric, [r.name for r in p.rows]) == ("healing", ["Belra"])
