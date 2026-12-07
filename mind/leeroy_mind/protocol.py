@@ -117,6 +117,13 @@ class AfkEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class OwnerFlag:
+    """His `.bot` in game: guid names the member, 0 when he gave no name."""
+    ts: int
+    guid: int
+
+
+@dataclass(frozen=True, slots=True)
 class Boss:
     ts: int
     map: int
@@ -303,7 +310,7 @@ Command = Ping | GetCast | Say | Emote | HumanSay | SetRank | SetMotd | AddFrien
 
 _CORE_EVENTS: dict[str, type] = {
     "hello": Hello, "cast": Cast, "login": Login, "logout": Logout, "chat": Chat,
-    "text_emote": TextEmote, "afk": AfkEvent, "boss": Boss, "death": Death,
+    "text_emote": TextEmote, "afk": AfkEvent, "owner_flag": OwnerFlag, "boss": Boss, "death": Death,
     "resurrect": Resurrect, "loot_drop": LootDrop, "loot_won": LootWon,
     "achievement": Achievement, "bg_end": BgEnd, "zone": Zone, "group": Group,
     "dc_status": DcStatus, "ack": Ack, "pong": Pong, "error": Error,

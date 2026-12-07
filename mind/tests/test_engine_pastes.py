@@ -1,8 +1,11 @@
 """One reply per addon paste burst (variety track D2): synthetic lines, invented names."""
+import logging
+
 import pytest
 
 from conftest import run
-from engine_rig import engine_clock, make_rig
+from engine_rig import RAID, engine_clock, make_rig
+from leeroy_mind.protocol import Group
 from leeroy_mind.talk.pastes import PASTE_BURST_S
 
 
@@ -18,10 +21,10 @@ def rows_for(names):
     return out
 
 
-async def paste(r, lines, gap=0.25):
+async def paste(r, lines, gap=0.25, channel="guild"):
     ids = []
     for text in lines:
-        ids.append((await r.human(text)).id)
+        ids.append((await r.human(text, channel=channel)).id)
         await r.advance(gap, step=0.25)
     return ids
 
@@ -85,6 +88,19 @@ def test_his_ordinary_lines_between_pastes_are_answered_as_before(store, clock, 
 FLASKS = ["RBS:: missing flask: Foo", "RBS:: missing flask: Bar"]
 
 
+def test_a_buff_check_row_is_answered_by_the_member_it_names(store, clock, tmp_path):
+    async def main():
+        for seed in range(6):
+            r = make_rig(store, clock, tmp_path, seed=seed)
+            await paste(r, [" <Well Fed>: Dunna"])
+            await r.advance(60, step=2)
+            says = r.sent.says()
+            assert [s.guid for s in says] == [104], (seed, says)
+            assert trigger(r)[-1][1] == "reply:paste"
+            await r.engine.end_session()
+    run(main())
+
+
 def test_a_logout_during_the_settle_does_not_silence_the_next_paste(store, clock, tmp_path):
     async def main():
         r = make_rig(store, clock, tmp_path)
@@ -134,4 +150,59 @@ def test_a_whisper_burst_is_answered_only_by_the_whispered_member(store, clock, 
             says = r.sent.says()
             assert len(says) == 1 and says[0].guid == 104, seed
             await r.engine.end_session()
+    run(main())
+
+
+DETAILS = ["Details!: Damage Done for Trash Cleanup [0:16 EF]",
+           "1. Arkon ............... 5.13M (327.4k, 61.8%)", "2. Belra ........... 1.68M (108.2k, 20.3%)",
+           "3. Coros ......... 702.1K (45.0k, 8.5%)", "4. Dunna ......... 401.9K (25.8k, 4.8%)",
+           "5. Ebbo ........ 210.4K (13.5k, 2.5%)", "6. Foo ........ 101.2K (6.5k, 1.2%)",
+           "7. Bar ....... 50.1K (3.2k, 0.6%)", "8. Baz ...... 20.4K (1.3k, 0.2%)",
+           "9. Qux ..... 9.8K (628, 0.1%)"]
+
+
+async def raid_rig(store, clock, tmp_path):
+    """A raid with him in it, and every turn the engine plans recorded as it is queued."""
+    r = make_rig(store, clock, tmp_path)
+    await r.event(Group(ts=0, leader_guid=102, raid=True, members=RAID))
+    planned, queue = [], r.engine._queue
+
+    def spy(items):
+        planned.extend(meta for _, meta in items)
+        return queue(items)
+    r.engine._queue = spy
+    return r, planned
+
+
+def test_details_burst_plans_one_answer_not_one_per_row(store, clock, tmp_path):
+    async def main():
+        r, planned = await raid_rig(store, clock, tmp_path)
+        await paste(r, DETAILS, gap=0.3, channel="raid")
+        await r.advance(60, step=2)
+        whys = [m.why for m in planned]
+        assert whys == ["reply:paste"] and "reply:named" not in whys
+    run(main())
+
+
+def test_dbm_line_plans_nothing(store, clock, tmp_path, caplog):
+    async def main():
+        r, planned = await raid_rig(store, clock, tmp_path)
+        with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+            first = await r.human("{rt8} Combat starts in 5", channel="raid")
+            await r.human("Ignis trash respawn 12:30", channel="raid")
+        await r.advance(60, step=2)
+        assert planned == []
+        assert f"machine_line_skipped: line={first.id} kind=dbm" in caplog.text
+    run(main())
+
+
+def test_gm_line_plans_nothing(store, clock, tmp_path, caplog):
+    async def main():
+        r, planned = await raid_rig(store, clock, tmp_path)
+        with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+            first = await r.human(".instance unbind all", channel="guild")
+            await r.human(".gm on", channel="raid")
+        await r.advance(60, step=2)
+        assert planned == []
+        assert f"machine_line_skipped: line={first.id} kind=gm" in caplog.text
     run(main())

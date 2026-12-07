@@ -1400,3 +1400,221 @@ log = "server"
 token = "pvp_standing_flush_failed "
 pattern = '^pvp_standing_flush_failed cells=\d+'
 example = "2026-11-28 12:01:00 pvp_standing_flush_failed cells=14"
+
+[[feature]]
+id = "machine_text"
+name = "His addon pastes, boss-mod announces and GM commands are machine text, never his speech"
+prs = [547]
+note = "No log line marks a machine row answered as his speech: S2 (game.machine_rows_answered) on the nightly speech panel measures that."
+
+[[feature.evidence]]
+id = "paste_answered"
+kind = "working"
+what = "a burst of his meter or check rows was answered once, as one paste (paste_burst; code: the channel)"
+log = "mind"
+token = "paste_burst"
+pattern = '^paste_burst channel=(?P<code>[a-z][a-z0-9_:]*) rows=\d+ guid=\d+'
+example = '{"ts": "2026-12-05T20:01:02.123-05:00", "level": "INFO", "event": "paste_burst", "channel": "raid", "rows": 10, "guid": 1618}'
+
+[[feature.evidence]]
+id = "machine_skipped"
+kind = "working"
+what = "a boss-mod announce or GM command of his was left unanswered (machine_line_skipped; code: the kind)"
+log = "mind"
+token = "machine_line_skipped"
+pattern = '^machine_line_skipped line=\d+ kind=(?P<code>dbm|gm)'
+example = '{"ts": "2026-12-05T20:01:02.123-05:00", "level": "INFO", "event": "machine_line_skipped", "line": 41, "kind": "dbm"}'
+
+[[feature]]
+id = "turing_panel"
+name = "The nightly Turing panel measures what reply prompts carried of what he saw"
+prs = [548]
+note = "Model-free. `turing perception` and `turing panel` compute the same numbers on demand, read-only, without the table."
+
+[[feature.switch]]
+source = "mind"
+key = "turing.enabled"
+
+[[feature.evidence]]
+id = "panel_rows"
+kind = "working"
+what = "a night wrote its panel metrics (turing_panel rows; code: the unit)"
+db = { from = "turing_panel", time = "ts", unit = "s", code = "substr(metric, 1, instr(metric, '.') - 1)" }
+
+[[feature.evidence]]
+id = "unit_failed"
+kind = "failed"
+what = "a panel unit could not be computed or written (nightly_unit_failed stage=turing_panel; code: the unit)"
+log = "mind"
+token = "nightly_unit_failed"
+pattern = '^nightly_unit_failed night=\S+ stage=turing_panel unit=(?P<code>[a-z]+)'
+example = '{"ts": "2026-12-06T03:10:02.123-05:00", "level": "WARNING", "event": "nightly_unit_failed", "night": "2026-12-06", "stage": "turing_panel", "unit": "perception", "error": "ValueError", "message": "turing_panel_failed"}'
+
+[[feature]]
+id = "owner_flag"
+name = "His bot-moment flags are recorded from Discord reactions and the game event"
+prs = [551]
+note = "A 🤖 reaction on a member's message, or the bridge owner_flag event (the in-game command lands natively later), is stored in owner_flag only; no flag reaches a card or a prompt."
+
+[[feature.evidence]]
+id = "flag_logged"
+kind = "working"
+what = "a flag of his was recorded (owner_flag, source game)"
+log = "mind"
+token = "owner_flag: source=game guid="
+pattern = '^owner_flag: source=game guid=[0-9]+'
+example = '{"ts": "2026-12-06T21:10:02.123-05:00", "level": "INFO", "event": "log", "msg": "owner_flag: source=game guid=101"}'
+
+[[feature]]
+id = "owner_move"
+name = "His own movement recorded finely for a later movement model (the owner movement tap)"
+prs = [552]
+note = "Native samples only Leeroy.HumanGuid, for a mind that armed it on a hello listing owner_move; the samples live in mind-data/telemetry/move.db, which `python -m leeroy_mind telemetry move` reads and this ledger does not."
+
+[[feature.switch]]
+source = "mind"
+key = "telemetry.owner_move"
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.OwnerMove.Enable"
+default = true
+
+[[feature.evidence]]
+id = "stored"
+kind = "working"
+what = "his movement batches were kept in move.db (owner_move_stored, at most every ten minutes while he plays)"
+log = "mind"
+token = "owner_move_stored"
+pattern = '^owner_move_stored batches=[1-9]\d* samples=\d+'
+example = '{"ts": "2026-12-06T20:01:02.123-05:00", "level": "INFO", "event": "owner_move_stored", "batches": 600, "samples": 2412, "dropped": 0, "gaps": 0, "invalid": 0, "failed": 0}'
+
+[[feature.evidence]]
+id = "db_failed"
+kind = "failed"
+what = "move.db could not be opened or written (owner_move_db_failed; code: the error class)"
+log = "mind"
+token = "owner_move_db_failed"
+pattern = '^owner_move_db_failed code=(?P<code>[A-Za-z_][A-Za-z0-9_]*)'
+example = '{"ts": "2026-12-06T20:01:03.123-05:00", "level": "WARNING", "event": "owner_move_db_failed", "code": "OperationalError"}'
+
+[[feature.evidence]]
+id = "refused"
+kind = "failed"
+what = "native refused the mind's arm (owner_move_refused; code: native's reason)"
+log = "mind"
+token = "owner_move_refused"
+pattern = '^owner_move_refused code=(?P<code>[a-z_]+)'
+example = '{"ts": "2026-12-06T20:00:01.123-05:00", "level": "WARNING", "event": "owner_move_refused", "code": "not_connected"}'
+
+[[feature.evidence]]
+id = "batch_invalid"
+kind = "failed"
+what = "a batch from native could not be kept (owner_move_batch_invalid; code: header, shape or range)"
+log = "mind"
+token = "owner_move_batch_invalid"
+pattern = '^owner_move_batch_invalid code=(?P<code>header|shape|range)'
+example = '{"ts": "2026-12-06T20:01:04.123-05:00", "level": "WARNING", "event": "owner_move_batch_invalid", "code": "shape"}'
+
+[[feature.evidence]]
+id = "switch_invalid"
+kind = "failed"
+what = "Leeroy.OwnerMove.Enable is not a boolean, so the tap is off (owner_move_invalid)"
+log = "server"
+token = "owner_move_invalid "
+pattern = '^owner_move_invalid reason=(?P<code>switch_not_boolean)'
+example = "2026-12-06 20:00:00 owner_move_invalid reason=switch_not_boolean"
+
+[[feature.evidence]]
+id = "active"
+kind = "observed"
+what = "native began sampling him for the armed mind (owner_move_active)"
+log = "server"
+token = "owner_move_active "
+pattern = '^owner_move_active hz=\d+'
+example = "2026-12-06 20:00:01 owner_move_active hz=10"
+
+[[feature]]
+id = "sandbox_replay"
+name = "A recorded episode replays in the sandbox against new code, with a fake model"
+prs = [550]
+note = "An operator tool on a private copy: the sandbox logs to its own OUT/mind-data/logs/mind.log, which this ledger never reads, so the row stays unverified on the live install by design. Cases saved with `sandbox replay --save` live under mind-data/turing/cases/."
+
+[[feature.evidence]]
+id = "events"
+kind = "working"
+what = "a sandbox mind took recorded bridge events through POST /event and stored them (sandbox_events)"
+log = "mind"
+token = "sandbox_events"
+pattern = '^sandbox_events pushed=\d+ stored=\d+'
+example = '{"ts": "2026-12-06T10:01:02.123-05:00", "level": "INFO", "event": "sandbox_events", "pushed": 200, "stored": 200}'
+
+[[feature]]
+id = "turing_pairs"
+name = "The forced-choice Turing judge scores pairs with calibration controls"
+prs = [553]
+note = "Night stage turing, reflection model; it judges only with [turing] pairs above 0 (a number, so not a switch row here). A night counts only when the judge proves itself (`turing report`: raw drafts caught at least 70%, the first excerpt picked 40-60% of its answers); the baseline is scored again each night until one counts."
+
+[[feature.switch]]
+source = "mind"
+key = "turing.enabled"
+
+[[feature.evidence]]
+id = "pair_scored"
+kind = "working"
+what = "a night judged a pair in both orders (turing_pair rows with a score; code: the kind)"
+db = { from = "turing_pair", where = "score IS NOT NULL", time = "ts", unit = "s", code = "kind" }
+
+[[feature.evidence]]
+id = "unit_failed"
+kind = "failed"
+what = "a pair could not be judged (nightly_unit_failed stage=turing; code: p for the night's pairs, b for the baseline's)"
+log = "mind"
+token = "nightly_unit_failed"
+pattern = '^nightly_unit_failed night=\S+ stage=turing unit=(?P<code>[pb])[0-9]+'
+example = '{"ts": "2026-12-07T03:10:02.123-05:00", "level": "WARNING", "event": "nightly_unit_failed", "night": "2026-12-07", "stage": "turing", "unit": "p12", "error": "ReflectionError", "message": "turing_pair_failed"}'
+
+[[feature]]
+id = "turing_blind"
+name = "The re-runnable external blind set and its scorer (`turing blind build|score`)"
+prs = [554]
+note = "An operator CLI (counts only on stdout); its sets, masked chat lines and the key, live under mind-data/turing/blind/ and never in the repo. A build logs one line when it is run through the mind's logger."
+
+[[feature.evidence]]
+id = "set_built"
+kind = "observed"
+what = "a blind set was built (turing_blind_built: lines, excerpts)"
+log = "mind"
+token = "turing_blind_built"
+pattern = '^turing_blind_built lines=\d+ convos=\d+'
+example = '{"ts": "2026-12-07T10:01:02.123-05:00", "level": "INFO", "event": "turing_blind_built", "lines": 60, "convos": 10}'
+
+[[feature]]
+id = "turing_speech_panel"
+name = "The nightly speech panel measures the members' speech tells against him"
+prs = [555]
+note = "Model-free: the speech unit of the Turing panel, S1-S24 and F1 of the round's measurement map (S19 dm.hedged and F1 are reported only, never a target or a gate). `turing panel` computes the same numbers on demand, read-only."
+
+[[feature.switch]]
+source = "mind"
+key = "turing.enabled"
+
+[[feature.evidence]]
+id = "speech_rows"
+kind = "working"
+what = "a night wrote its speech metrics (turing_panel rows of the KEEP FAST guard, dm.latency_p50)"
+db = { from = "turing_panel", where = "metric = 'dm.latency_p50'", time = "ts", unit = "s" }
+
+[[feature.evidence]]
+id = "unit_failed"
+kind = "failed"
+what = "the speech unit could not be computed or written (nightly_unit_failed stage=turing_panel unit=speech)"
+log = "mind"
+token = "nightly_unit_failed"
+pattern = '^nightly_unit_failed night=\S+ stage=turing_panel unit=speech\b'
+example = '{"ts": "2026-12-07T03:10:02.123-05:00", "level": "WARNING", "event": "nightly_unit_failed", "night": "2026-12-07", "stage": "turing_panel", "unit": "speech", "error": "ValueError", "message": "turing_panel_failed"}'

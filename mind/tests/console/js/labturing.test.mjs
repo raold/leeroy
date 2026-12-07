@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {turingView,chartPoints,CHART} from '../../../leeroy_mind/console/static/js/labmodel.mjs';
+import {turingView,chartPoints,CHART,PAIRS_HINT} from '../../../leeroy_mind/console/static/js/labmodel.mjs';
 
 test('the Turing panel reads not set up from anything but an available report',() => {
   for (const bad of [null, undefined, 'x', [], {available:false}, {available:true}]) {
     const view=turingView(bad);
-    assert.equal(view.available,false); assert.deepEqual(view.families,[]);
+    assert.equal(view.available,false); assert.deepEqual(view.families,[]); assert.equal(view.pairs,null);
   }
 });
 
@@ -27,10 +27,11 @@ test('a family reads as a headline, a verdict, tells and nights in words',() => 
     tells:[{code:'polish',label:'writing too polished or literary',count:3,phrases:['too tidy',5]}]}]});
   assert.equal(view.available,true); const f=view.families[0];
   assert.equal(f.headline,'AUC 0.90 (approx. 0.87–0.93) on 2026-11-14 · 700 lines each');
-  assert.equal(f.verdict,'Blind judge: 75% balanced accuracy (50% is chance): members called AI 100% of 2 times, you called human 50% of 2 times.');
+  assert.equal(f.verdict,'Retired blind judge (uncalibrated): 75% balanced accuracy (50% is chance): members called AI 100% of 2 times, you called human 50% of 2 times.');
   assert.deepEqual(f.features,['lines inside a burst of two or more: him 9%, members 67%']);
   assert.deepEqual(f.tells,['writing too polished or literary (3) · “too tidy”']);
-  assert.deepEqual(f.nights,['2026-11-13 · AUC 0.95','2026-11-14 · AUC 0.90 · judge 75% balanced (4 speakers)']);
+  assert.deepEqual(f.nights,['2026-11-13 · AUC 0.95','2026-11-14 · AUC 0.90 · retired judge 75% balanced (4 speakers)']);
+  assert.equal(view.pairs,null); // no forced-choice pair stored yet
   assert.equal(f.auc.length,2); assert.equal(f.judge.length,1);
 });
 
@@ -38,20 +39,64 @@ test('a family not measured says why, and an unjudged one says so',() => {
   const f=turingView({available:true,families:[{family:'discord',label:'Discord channels',points:[],
     latest:{night:'2026-11-14',status:'too_few',human_lines:5,member_lines:1004},judge:{speakers:0},tells:[]}]}).families[0];
   assert.equal(f.headline,'Not measured on 2026-11-14: too few lines to compare (5 of yours, 1004 of theirs)');
-  assert.equal(f.verdict,'Blind judge: no windows judged yet.');
+  assert.equal(f.verdict,'Retired blind judge (uncalibrated): no windows judged.');
   assert.equal(turingView({available:true,families:[{label:'Game chat'}]}).families[0].headline,'No style measurement stored yet.');
+  for (const code of ['constructor','toString','__proto__']) {
+    const h=turingView({available:true,families:[{label:'x',latest:{night:'2026-11-14',status:code,human_lines:1,member_lines:2}}]}).families[0].headline;
+    assert.equal(h,'Not measured on 2026-11-14: '+code+' (1 of yours, 2 of theirs)');
+  }
 });
 
 test('the judge is charted and headlined as balanced accuracy, never raw accuracy',() => {
   // an always-AI judge: raw 75%, balanced 50%, which the chart puts on the chance line
   const f=turingView({available:true,families:[{label:'Game chat',points:[{night:'n1',auc:0.8,speakers:16,judge:0.5}],
     judge:{speakers:16,accuracy:0.75,windows:4,his:4,his_human:0,members:12,members_ai:1,balanced:0.5}}]}).families[0];
-  assert.match(f.verdict,/^Blind judge: 50% balanced accuracy/);
+  assert.match(f.verdict,/^Retired blind judge \(uncalibrated\): 50% balanced accuracy/);
   assert.doesNotMatch(f.verdict,/75%/);
   assert.deepEqual(f.judge,[[CHART.width/2,CHART.height/2]]);
   const one=turingView({available:true,families:[{label:'Discord channels',points:[],
     judge:{speakers:6,accuracy:0.83,windows:2,his:0,members:6,members_ai:0.83,balanced:null}}]}).families[0];
-  assert.equal(one.verdict,'Blind judge: members called AI 83% of 6 times; balanced accuracy needs both sides.');
+  assert.equal(one.verdict,'Retired blind judge (uncalibrated): members called AI 83% of 6 times; balanced accuracy needs both sides.');
+});
+
+test('the forced-choice judge reads per night: status and reason, the counted rate, the controls',() => {
+  const view=turingView({available:true,days:14,families:[],pairs:{
+    nights:[
+      {night:'2026-12-07',status:'ok',reason:null,tests:{rate:0.31,low:0.22,high:0.4,n:40},
+        negative:{caught:0.833,n:6},position:{first:0.49,n:104},positive:{share:0.5,ties:0.33,n:6}},
+      {night:'2026-12-08',status:'invalid_controls',reason:'position_bias',tests:{rate:null,low:null,high:null,n:38},
+        negative:{caught:0.5,n:6},position:{first:0.9,n:100},positive:{share:0.5,ties:1,n:6}},
+      {night:'2026-12-09',status:'too_few',reason:'drafts_too_few',tests:{rate:null,low:null,high:null,n:1},
+        negative:{caught:null,n:0},position:{first:0.5,n:2},positive:{share:null,ties:null,n:0}},
+      {night:'not a date <b>',status:'mystery',reason:'<script>',tests:{rate:0.9,n:3},negative:{},position:{},positive:{}},
+      ...['constructor','toString','__proto__'].map(code => ({night:'2026-12-10',status:code,reason:code,tests:{n:2},negative:{},position:{},positive:{}})),
+      'junk'],
+    pooled:{rate:0.31,low:0.22,high:0.4,n:40,nights:1},
+    baseline:{night:'2026-12-07',complete:true,status:'ok',reason:null,rate:0.19,low:0.12,high:0.27,n:40},
+    delta:0.12}});
+  const p=view.pairs;
+  assert.equal(p.hint,PAIRS_HINT);
+  assert.deepEqual(p.nights,[
+    '2026-12-07 · valid · members picked as human 31% (95% 22%–40%) in 40 pairs · raw drafts caught 83% of 6 · first excerpt picked 49% of 104 answers · you against you 50% of 6, 33% ties',
+    '2026-12-08 · invalid controls, not counted: the first excerpt picked outside 40–60%: the judge follows the position · members picked as human n/a in 38 pairs · raw drafts caught 50% of 6 · first excerpt picked 90% of 100 answers · you against you 50% of 6, 100% ties',
+    '2026-12-09 · too few controls, not counted: fewer than 5 scored raw-draft pairs · members picked as human n/a in 1 pairs · raw drafts: none · first excerpt picked 50% of 2 answers · you against you: none',
+    // anything the panel does not know reads as fixed words, never the text it was sent
+    '? · not counted: not counted · members picked as human n/a in 3 pairs · raw drafts: none · no answers · you against you: none',
+    // a code that names an object's own machinery is no key either
+    ...Array(3).fill('2026-12-10 · not counted: not counted · members picked as human n/a in 2 pairs · raw drafts: none · no answers · you against you: none')]);
+  assert.equal(p.headline,'Valid nights: members picked as human 31% (95% 22%–40%) in 40 pairs over 1 nights');
+  assert.equal(p.baseline,'Before the typing texture (baseline scored 2026-12-07): 19% (95% 12%–27%) in 40 pairs · valid nights since: +12 points');
+});
+
+test('a baseline that does not count and a night with no valid night read so, with no number',() => {
+  const p=turingView({available:true,families:[],pairs:{nights:[],pooled:{rate:null,n:0,nights:0},
+    baseline:{night:'2026-12-07',complete:true,status:'invalid_controls',reason:'drafts_missed',rate:null,n:40},delta:null}}).pairs;
+  assert.equal(p.headline,'No valid night yet: nothing to read as progress.');
+  assert.equal(p.baseline,'Before the typing texture (baseline scored 2026-12-07): not counted, raw drafts caught under 70% (40 pairs scored)');
+  const none=turingView({available:true,families:[],pairs:{nights:[],pooled:{n:0},baseline:null,delta:null}}).pairs;
+  assert.equal(none.baseline,'No baseline scored yet.');
+  const one=turingView({available:true,families:[],pairs:{nights:[],pooled:{rate:0.5,low:null,high:null,n:4,nights:1},baseline:null}}).pairs;
+  assert.equal(one.headline,'Valid nights: members picked as human 50% (no interval: one conversation) in 4 pairs over 1 nights');
 });
 
 import {conversationView} from '../../../leeroy_mind/console/static/js/labmodel.mjs';
