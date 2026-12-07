@@ -670,8 +670,14 @@ def test_start_asks_a_live_cli_run_to_stop_and_waits(tmp_path):
         while time.monotonic() < deadline:
             if (data / STOP).exists():
                 time.sleep(0.5)
-                (data / ACTIVE).unlink()
-                return
+                while True:
+                    try:
+                        (data / ACTIVE).unlink()
+                        return
+                    except PermissionError:  # Windows: the start is reading it this instant
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.02)
             time.sleep(0.02)
 
     async def go():
@@ -1509,4 +1515,57 @@ def test_the_new_markers_fail_health_and_clear_from_the_console(tmp_path):      
             assert (await rig.runs.action({"action": "clear", "marker": code})) == {"ok": True, "cleared": True}
             assert not path.exists()
         assert _gpu_run(rig.data).status != FAIL
+    rig_run(tmp_path, body)
+
+
+# -- review round 3: his Free GPU before the run's pause closes the gate; a pause his login opened ------------
+
+def test_his_free_gpu_before_the_runs_pause_closes_the_gate_is_answered_at_once(tmp_path):   # round 3, probe
+    async def body(rig):
+        gpu = rig.app.gpu
+        orig, seen, block, reached = gpu.world_fresh, [], asyncio.Event(), asyncio.Event()
+
+        async def world_fresh(timeout=1.0):
+            state = rig.states[-1] if rig.states else None
+            seen.append(state)
+            if state == "PAUSING" and seen.count("PAUSING") == 2:   # the run's op (MindHost asked first)
+                reached.set()
+                await block.wait()
+            await orig(timeout)
+        gpu.world_fresh = world_fresh
+        task = await rig.go("rehearsal-1")
+        await asyncio.wait_for(reached.wait(), 10)
+        t0 = time.monotonic()
+        free = asyncio.ensure_future(gpu.action({"action": "pause"}))   # his Free GPU, before the run's op
+        await asyncio.sleep(0.2)
+        block.set()                                                     # the run's op goes on and joins his
+        reply = await asyncio.wait_for(free, 40)
+        assert reply["ok"] and time.monotonic() - t0 < 10               # not the preempt's 25 s
+        r = await asyncio.wait_for(task, 40)
+        assert (r.outcome, r.code) == ("stopped_by_owner", "free_gpu") and gpu.paused and gpu.run is None
+        assert json.loads(rig.app.store.get_meta(KEY)) == {"at": gpu.since}   # his pause, stored as his
+    rig_run(tmp_path, body)
+
+
+def test_a_pause_his_login_opened_is_his_stop_not_a_busy_refusal(tmp_path):                # round 3
+    async def body(rig):
+        rig.host_run()
+        host, gpu = rig.host, rig.app.gpu
+        host.pause_wait_s = 1.0
+        hang = asyncio.Event()
+
+        async def slow_release():
+            await hang.wait()
+        rig.app.discord_talk._release = slow_release      # the op closed the gate, then waits on a lease
+        pausing = asyncio.ensure_future(host.pause("rehearsal-1"))
+        t0 = time.monotonic()
+        while not gpu.paused:
+            assert time.monotonic() - t0 < 5
+            await asyncio.sleep(0.01)
+        assert gpu.resume_now("login")                    # his login opens it again
+        assert await pausing is False and host.took_pause  # taken, then ended by him: his stop says why
+        assert host.refusal()[0] != "gpu_busy" and all(not w.cancelled() for w in host._pausing)
+        hang.set()
+        await asyncio.sleep(0.1)
+        assert not gpu.paused
     rig_run(tmp_path, body)

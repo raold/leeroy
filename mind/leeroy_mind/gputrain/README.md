@@ -212,9 +212,10 @@ How each stop reaches the runner:
 
 The run's own pause passes the preempt straight through, so it never stops the run. The cleanup of
 the run's own pause never waits on the run in the preempt either (the run waits for that pause before
-acting on a stop); his own Free GPU's cleanup does wait for the run's hand-back. The pause op ends its
-wait once his login, post or Resume ends the pause, so a hand-over waiting on the run is not held up
-by it.
+acting on a stop); his own Free GPU's cleanup does wait for the run's hand-back, except while the run's
+pause op has not yet closed the gate under his pause (that op joins his pause and the run then acts on
+his stop, so the wait would be circular). The pause op ends its wait once his login, post or Resume
+ends the pause, so a hand-over waiting on the run is not held up by it.
 
 After a hand-off (`live_gpu` None after a pause), the mind's own path is checked within MindHost's
 bound:

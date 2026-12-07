@@ -84,8 +84,13 @@ and starts Ollama if the run left it stopped. While a run is active
 `gputrain/restore_failed.json` (the live model was not confirmed back, also after
 your login or post handed the GPU to the mind) and on
 `gputrain/detector_blind.json` (a run held the GPU while the foreign-GPU detector
-could not see); the next clean run preflight, or `gpu_run` `clear`, removes the
-detector one.
+could not see; the next clean run preflight, or `gpu_run` `clear`, removes it), on
+`gputrain/ollama_blind.json` (a run held the GPU while Ollama's model list, `/api/ps`,
+did not answer; `gpu_run` `clear` removes it) and on
+`gputrain/unload_unconfirmed.json` (a run handed the GPU back, or restored, without
+confirming its own models were unloaded; it names them. The next run that reads
+Ollama's model list and finds none of them removes it, and so does `gpu_run`
+`clear` once `ollama ps` shows them gone).
 
 ## Operator notes
 

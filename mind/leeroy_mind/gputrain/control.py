@@ -220,15 +220,23 @@ class GpuRuns:
         (the "human" lease) or a stop a resume hook already asked for, then waits for the GPU to be
         given back; otherwise (the run's own pause runs this preempt too) it passes straight on.
         The cleanup of the run's own pause never waits here: the run waits for that pause to finish
-        before it acts on a stop, so that wait would be circular. His own Free GPU's cleanup waits."""
+        before it acts on a stop, so that wait would be circular. His own Free GPU's cleanup waits, except
+        while the run is still PAUSING under his pause (_joins_his_pause)."""
         if self.active:
             if "human" in self.app.arbiter.holders and self._stopped is None:
                 self._stop("login")
             if (self._stopped is not None and not self.app.gpu.in_cleanup(self._task_id)
-                    and not await self.runner.until_back(PREEMPT_WAIT_S)):
+                    and not self._joins_his_pause() and not await self.runner.until_back(PREEMPT_WAIT_S)):
                 log("gpu_run_preempt_timeout", level=logging.WARNING, id=self._task_id, s=int(PREEMPT_WAIT_S))
         if self._prior is not None:
             await self._prior()
+
+    def _joins_his_pause(self) -> bool:
+        """The run's pause op has not closed the gate and his own pause is in force: that op joins his
+        pause, takes nothing from the GPU, and the run then acts on his stop, so it cannot hand back before
+        the op returns, which waits for his cleanup. Waiting for it there would be circular."""
+        gpu = self.app.gpu
+        return self.runner.status()["state"] == State.PAUSING and gpu.paused and gpu.run != self._task_id
 
     def _finished(self, task: asyncio.Task) -> None:
         if task.cancelled():
