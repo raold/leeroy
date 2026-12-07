@@ -192,3 +192,21 @@ def test_an_offline_ack_takes_her_out_until_she_shows_up_again():
     w.mark_offline(103, 1300.0)
     w.apply(AfkEvent(ts=0, guid=HUMAN, on=True), 1301.0)  # his events are not hers
     assert 103 not in w.online
+
+
+def test_recent_visible_collapses_his_paste_rows():
+    w = make_world()
+    w.human_called = "Rabbi"
+    texts = ["Details!: Damage Done for Trash Cleanup [0:16 EF]", "1. Qanyu ..... 5.13M (327.4k, 91.8%)",
+             "2. Belra ..... 168.7K (10.8k, 3.0%)"]
+    w.add_line(row("guild", 101, "morning", i=1, ts=1.0), 1.0)
+    for i, t in enumerate(texts, 2):
+        w.add_line(row("guild", HUMAN, t, i=i, ts=2.0 + i), 2.0 + i)
+    w.add_line(row("guild", 101, "nice", i=9, ts=9.0), 9.0)
+    w.add_line(row("guild", HUMAN, "<Food>: Belra", i=10, ts=10.0), 10.0)
+    out = w.recent_visible(101)
+    assert [r.text for r in out] == ["morning", "(Rabbi pasted his damage meter: Details, Trash Cleanup, 0:16, 2 rows)",
+                                     "nice", "(Rabbi pasted a buff check: 1 checks)"]
+    assert [r.text for r in w.recent_visible(101, 2)] == ["nice", "(Rabbi pasted a buff check: 1 checks)"]
+    assert [r.text for r in w.recent_visible(101, channel="guild", keep=lambda r: r.from_guid == 101)] == [
+        "morning", "nice"]

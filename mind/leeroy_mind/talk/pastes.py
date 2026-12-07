@@ -149,3 +149,152 @@ def focus_row(rows: Sequence[ChatLineRow], rng: random.Random) -> ChatLineRow:
     if not numbered:
         return rows[0]
     return rng.choice([numbered[0], numbered[-1]])
+
+
+# -- one structured paste (human-likeness round 1, Task 9) ---------------------------------------
+
+PASTE_SECOND_P = 0.35
+PASTE_JOKE_SHARE = 95.0  # his share at or above it: the second answer always comes
+
+_HEAD_RE = re.compile(r"^\s*(?P<addon>Details!|Recount|Skada)\s*[-:]\s*(?P<metric>.+?)"
+                      r"(?:\s+for\s+(?P<segment>.+?))?\s*(?:\[(?P<m>\d+):(?P<s>\d\d)(?:\s*(?:EF|AC))?\])?\s*$", re.I)
+_ROW_RE = re.compile(r"^\s*(?P<rank>\d+)\.\s+(?P<name>\S+)\s+(?:\.{2,}\s*)?(?P<amount>[\d.,]+[kKmMbB]?)\s*"
+                     r"\((?P<per>[\d.,]+[kKmMbB]?)\s*(?:,\s*(?P<share>\d+(?:\.\d+)?)\s*%)?\s*\)")
+_CHECK_RBS_RE = re.compile(r"^\s*RBS::\s*(?P<tag>[^:]*?)\s*:\s*(?P<names>\S.*)$", re.I)
+_CHECK_FLASK_RE = re.compile(r"^\s*<(?P<tag>(?:Flask|Food)[^>]*)>\s*(?P<names>\S.*)$", re.I)
+
+
+@dataclass(frozen=True)
+class MeterRow:
+    rank: int
+    name: str
+    amount: str
+    per_s: str
+    share: float | None
+
+
+@dataclass(frozen=True)
+class Paste:
+    kind: str  # "meter" or "check"
+    addon: str
+    metric: str
+    segment: str
+    duration_s: int | None
+    rows: tuple[MeterRow, ...]
+    checks: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+def _display(token: str) -> str:
+    """A name as written, without a "(BoS)" note, a "-Realm" suffix or trailing punctuation."""
+    return token.split("(")[0].strip(":,.;").split("-")[0].strip(":,.;")
+
+
+def _check_row(text: str) -> tuple[str, list[str]] | None:
+    m = _CHECK_RBS_RE.match(text) or _CHECK_FLASK_RE.match(text) or CHECK_TAG_RE.match(text)
+    if not m:
+        return None
+    names = [n for n in (_display(t) for t in re.split(r"[\s,]+", m["names"])) if re.search(r"[^\W\d_]", n)]
+    return (m["tag"].strip() or "Missing", names) if names else None
+
+
+def parse_burst(rows: Sequence[ChatLineRow]) -> Paste:
+    """One paste from a burst of his addon rows: a meter's head and numbered rows, or a buff
+    check's <Tag>: names rows."""
+    addon = metric = segment = ""
+    duration: int | None = None
+    meter: list[MeterRow] = []
+    checks: dict[str, list[str]] = {}
+    for r in rows:
+        if m := _HEAD_RE.match(r.text):
+            if not addon:
+                addon = m["addon"].rstrip("!").capitalize()
+                metric = re.sub(r"\s+done$", "", m["metric"].strip().casefold())
+                segment = re.sub(r"\s*\[[^\]]*\]$", "", m["segment"] or "").strip()
+                duration = int(m["m"]) * 60 + int(m["s"]) if m["m"] else None
+        elif m := _ROW_RE.match(r.text):
+            meter.append(MeterRow(int(m["rank"]), _display(m["name"]).rstrip("."), m["amount"], m["per"],
+                                  float(m["share"]) if m["share"] else None))
+        elif (c := _check_row(r.text)) is not None:
+            known = checks.setdefault(c[0], [])
+            known.extend(n for n in c[1] if n.casefold() not in {k.casefold() for k in known})
+    kind = "meter" if meter or addon else "check"
+    return Paste(kind, addon, metric, segment, duration, tuple(meter),
+                 tuple((t, tuple(n)) for t, n in checks.items()))
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _mine(paste: Paste, name: str) -> MeterRow | None:
+    return next((r for r in paste.rows if name and r.name.casefold() == name.casefold()), None)
+
+
+def his_share(paste: Paste, *, human: int, names: dict[int, str]) -> float | None:
+    """His own share of a meter, by his character's name; None when he is not on it."""
+    row = _mine(paste, names.get(human, ""))
+    return row.share if row else None
+
+
+def meaning(paste: Paste, *, guid: int, names: dict[int, str], human: int, called: str) -> str:
+    """What the paste means to this member: her own rank and share, or that she is not on it."""
+    if paste.kind == "check":
+        mine = [t for t, who in paste.checks if names.get(guid, "").casefold() in {w.casefold() for w in who}]
+        if not mine:
+            return f"{called} pasted a buff check: you aren't on it."
+        return f"{called} pasted a buff check: you're listed under {', '.join(f'<{t}>' for t in mine)}."
+    what = " ".join(p for p in (paste.addon, paste.metric) if p)
+    head = f"{called} pasted {what}" + (f" for {paste.segment}" if paste.segment else "")
+    if paste.duration_s is not None:
+        head += f" ({paste.duration_s // 60}:{paste.duration_s % 60:02d})"
+    parts = []
+    his = _mine(paste, names.get(human, ""))
+    if his is not None and his.share is not None:
+        parts.append(f"he did {his.share:.1f}%")
+    her = _mine(paste, names.get(guid, ""))
+    if her is None:
+        parts.append("you aren't on it")
+    else:
+        share = f" at {her.share:.1f}%" if her.share is not None else ""
+        parts.append(f"you were {_ordinal(her.rank)}{share}")
+    return f"{head}: {'; '.join(parts)}."
+
+
+def what_pasted(paste: Paste) -> str:
+    return "a buff check" if paste.kind == "check" else f"his {paste.metric or 'damage'} meter"
+
+
+def summary(paste: Paste, *, called: str) -> str:
+    """The paste as the one line of chat every member sees in place of its rows."""
+    if paste.kind == "check":
+        return f"({called} pasted a buff check: {len(paste.checks)} checks)"
+    bits = [b for b in (paste.addon, paste.segment,
+                        f"{paste.duration_s // 60}:{paste.duration_s % 60:02d}" if paste.duration_s is not None else "",
+                        f"{len(paste.rows)} rows") if b]
+    return f"({called} pasted {what_pasted(paste)}: {', '.join(bits)})"
+
+
+def recent_paste(conn, *, human: int, now: float, window_s: float = 180.0) -> tuple[Paste, float] | None:
+    """His newest paste burst (the rows of one kind, each within PASTE_BURST_S of the next) that
+    ended within `window_s` before `now`, with the time of its last row. Whispers are not read."""
+    found = conn.execute(
+        "SELECT id, ts, channel, from_guid, from_name, to_guid, text, map, zone, session_id, thread_id, origin "
+        "FROM chat_line WHERE from_guid=? AND origin='human' AND channel != 'whisper' AND ts BETWEEN ? AND ? "
+        "ORDER BY ts DESC, id DESC LIMIT 400", (human, now - window_s, now)).fetchall()
+    burst: list[ChatLineRow] = []
+    kind = ""
+    for t in found:
+        row = ChatLineRow(*t)
+        k = machine_kind(row.text)
+        if k not in ("meter", "check"):
+            if burst:
+                break
+            continue
+        if burst and (k != kind or burst[-1].ts - row.ts > PASTE_BURST_S):
+            break
+        kind = k
+        burst.append(row)
+    if not burst:
+        return None
+    burst.reverse()
+    return parse_burst(burst), burst[-1].ts

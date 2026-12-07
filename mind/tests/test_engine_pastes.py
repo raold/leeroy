@@ -42,7 +42,7 @@ def test_a_paste_burst_gets_one_reply_from_a_named_member(store, clock, tmp_path
                                      "Ula", "Tor", "Sef"]))
             await r.advance(60, step=2)
             says = r.sent.says()
-            assert len(says) == 1, (seed, says)
+            assert 1 <= len(says) <= 2, (seed, says)
             assert says[0].guid in (101, 102, 103), seed
             assert trigger(r)[-1][1] == "reply:paste"
             await r.engine.end_session()
@@ -55,10 +55,10 @@ def test_a_paste_naming_nobody_gets_one_reply_about_the_top_or_bottom_line(store
             r = make_rig(store, clock, tmp_path, seed=seed)
             ids = await paste(r, rows_for(["Foo", "Bar", "Baz", "Qux"]))
             await r.advance(60, step=2)
-            assert len(r.sent.says()) == 1, seed
+            assert 1 <= len(r.sent.says()) <= 2, seed
             line, why = trigger(r)[-1]
             assert why == "reply:paste" and line in (ids[1], ids[4]), (seed, line, ids)
-            assert "pasted an addon's output" in r.prompts()[-1]
+            assert "pasted" in r.prompts()[-1]
             await r.engine.end_session()
     run(main())
 
@@ -70,7 +70,8 @@ def test_a_second_burst_after_sixty_seconds_gets_its_own_reply(store, clock, tmp
         await r.advance(PASTE_BURST_S + 5, step=2)
         await paste(r, rows_for(["Foo", "Bar"]))
         await r.advance(60, step=2)
-        assert [w for _, w in trigger(r)] == ["reply:paste", "reply:paste"]
+        whys = [w for _, w in trigger(r)]
+        assert set(whys) == {"reply:paste"} and 2 <= len(whys) <= 4
     run(main())
 
 
@@ -81,7 +82,7 @@ def test_his_ordinary_lines_between_pastes_are_answered_as_before(store, clock, 
         await r.human("arkon you up?")
         await r.advance(60, step=2)
         whys = [w for _, w in trigger(r)]
-        assert whys.count("reply:paste") == 1 and "reply:named" in whys
+        assert 1 <= whys.count("reply:paste") <= 2 and "reply:named" in whys
     run(main())
 
 
@@ -95,7 +96,7 @@ def test_a_buff_check_row_is_answered_by_the_member_it_names(store, clock, tmp_p
             await paste(r, [" <Well Fed>: Dunna"])
             await r.advance(60, step=2)
             says = r.sent.says()
-            assert [s.guid for s in says] == [104], (seed, says)
+            assert 1 <= len(says) <= 2 and says[0].guid == 104, (seed, says)
             assert trigger(r)[-1][1] == "reply:paste"
             await r.engine.end_session()
     run(main())
@@ -111,7 +112,8 @@ def test_a_logout_during_the_settle_does_not_silence_the_next_paste(store, clock
         await r.session()
         await paste(r, rows_for(["Foo", "Bar"]))
         await r.advance(60, step=2)
-        assert [w for _, w in trigger(r)] == ["reply:paste"]
+        whys = [w for _, w in trigger(r)]
+        assert set(whys) == {"reply:paste"} and 1 <= len(whys) <= 2
     run(main())
 
 
@@ -135,7 +137,8 @@ def test_a_meter_then_a_flask_check_get_one_reply_each(store, clock, tmp_path):
         await r.advance(20, step=2)
         await paste(r, ["3. Baz 1000 (10.0, 1.0%)"])
         await r.advance(30, step=2)
-        assert [w for _, w in trigger(r)] == ["reply:paste", "reply:paste"]
+        whys = [w for _, w in trigger(r)]
+        assert set(whys) == {"reply:paste"} and 2 <= len(whys) <= 4
     run(main())
 
 
@@ -180,7 +183,7 @@ def test_details_burst_plans_one_answer_not_one_per_row(store, clock, tmp_path):
         await paste(r, DETAILS, gap=0.3, channel="raid")
         await r.advance(60, step=2)
         whys = [m.why for m in planned]
-        assert whys == ["reply:paste"] and "reply:named" not in whys
+        assert set(whys) == {"reply:paste"} and 1 <= len(whys) <= 2 and "reply:named" not in whys
     run(main())
 
 
@@ -205,4 +208,66 @@ def test_gm_line_plans_nothing(store, clock, tmp_path, caplog):
         await r.advance(60, step=2)
         assert planned == []
         assert f"machine_line_skipped: line={first.id} kind=gm" in caplog.text
+    run(main())
+
+
+def test_burst_answered_by_one_or_two_never_per_row(store, clock, tmp_path):
+    async def main():
+        counts = []
+        for seed in range(100):
+            r, planned = await raid_rig(store, clock, tmp_path)
+            r.engine.rng.seed(seed)
+            await paste(r, DETAILS, gap=0.3, channel="raid")
+            await r.advance(60, step=2)
+            whys = [m.why for m in planned]
+            assert "reply:named" not in whys
+            counts.append(len(whys))
+            await r.engine.end_session()
+        assert all(1 <= n <= 2 for n in counts) and 1 in counts and 2 in counts, sorted(set(counts))
+    run(main())
+
+
+def test_a_paste_of_his_own_near_total_share_always_gets_a_second_answer(store, clock, tmp_path):
+    async def main():
+        lines = ["Details!: Damage Done for Trash Cleanup [0:16 EF]",
+                 "1. Testmage ......... 5.13M (327.4k, 96.8%)", "2. Belra ......... 68.7K (4.8k, 2.0%)"]
+        for seed in range(15):
+            r, planned = await raid_rig(store, clock, tmp_path)
+            r.engine.rng.seed(seed)
+            await paste(r, lines, gap=0.3, channel="raid")
+            await r.advance(60, step=2)
+            assert len(planned) == 2 and {m.why for m in planned} == {"reply:paste"}, seed
+            await r.engine.end_session()
+    run(main())
+
+
+def test_his_typed_line_mid_burst_gets_its_own_answer(store, clock, tmp_path):
+    async def main():
+        r, planned = await raid_rig(store, clock, tmp_path)
+        await paste(r, DETAILS[:4], gap=0.3, channel="raid")
+        await r.human("arkon you up?", channel="raid")
+        await paste(r, DETAILS[4:], gap=0.3, channel="raid")
+        await r.advance(60, step=2)
+        whys = [m.why for m in planned]
+        assert "reply:paste" in whys and any(w.startswith("reply:") and w != "reply:paste" for w in whys), whys
+    run(main())
+
+
+def test_paste_prompt_carries_meaning_and_one_chat_line(store, clock, tmp_path):
+    async def main():
+        r, planned = await raid_rig(store, clock, tmp_path)
+        await paste(r, DETAILS, gap=0.3, channel="raid")
+        await r.advance(60, step=2)
+        prompt = r.prompts()[0]
+        assert "you were " in prompt or "you aren't on it" in prompt
+        assert prompt.count("..........") == 0 and "pasted his damage meter" in prompt
+    run(main())
+
+
+def test_each_answerer_gets_her_own_rank(store, clock, tmp_path):
+    async def main():
+        r, planned = await raid_rig(store, clock, tmp_path)
+        await paste(r, DETAILS, gap=0.3, channel="raid")
+        await r.advance(60, step=2)
+        assert r.prompts() and all("Details damage for Trash Cleanup (0:16)" in p for p in r.prompts())
     run(main())

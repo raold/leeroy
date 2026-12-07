@@ -11,6 +11,7 @@ from leeroy_mind.discord.transport import channel_id, is_discord
 from leeroy_mind.protocol import (AfkEvent, Cast, Chat, Death, Event, Group, Hello, Login, Logout,
                                   Member, Zone)
 from leeroy_mind.storage.rows import ChatLineRow
+from leeroy_mind.talk import pastes
 from leeroy_mind.wow import CAST_MIN_LEVEL, RAID_INSTANCES, RAID_ZONES
 
 BOT_COMMANDS = frozenset({
@@ -63,6 +64,7 @@ class WorldView:
         self._saved_discord_members: dict[int, Member] | None = None
         self._cast_seen = False
         self.human_guid = 0
+        self.human_called = "he"  # what the guild calls him: the name in a collapsed paste's line
         self.members: dict[int, Member] = {}
         self.online: set[int] = set()  # cast guids only; the human is human_online
         self._acked_off: dict[int, float] = {}  # taken out by an "offline" ack, and when
@@ -282,14 +284,33 @@ class WorldView:
                        keep: Callable[[ChatLineRow], bool] | None = None) -> list[ChatLineRow]:
         """The last n lines `guid` could see, oldest first; with `keep`, the last n of those
         it accepts."""
+        vis = [seen.row for seen in self.history
+               if guid in seen.audience and (channel is None or seen.row.channel == channel)
+               and (keep is None or keep(seen.row))]
+        return self._collapse(vis)[-n:]
+
+    def _collapse(self, rows: list[ChatLineRow]) -> list[ChatLineRow]:
+        """`rows` with each run of his addon paste rows of one kind (a damage meter's, a buff
+        check's) as the one line pastes.summary gives, stamped as the run's last row."""
         out: list[ChatLineRow] = []
-        for seen in reversed(self.history):
-            if len(out) >= n:
-                break
-            if guid in seen.audience and (channel is None or seen.row.channel == channel) and (
-                    keep is None or keep(seen.row)):
-                out.append(seen.row)
-        out.reverse()
+        run: list[ChatLineRow] = []
+
+        def flush():
+            if run:
+                paste = pastes.parse_burst(run)
+                out.append(dataclasses.replace(run[-1], text=pastes.summary(paste, called=self.human_called)))
+                run.clear()
+        for r in rows:
+            kind = pastes.machine_kind(r.text) if r.from_guid == self.human_guid else None
+            if kind in ("meter", "check") and (not run or pastes.paste_kind(run[0].text) == kind):
+                run.append(r)
+                continue
+            flush()
+            if kind in ("meter", "check"):
+                run.append(r)
+            else:
+                out.append(r)
+        flush()
         return out
 
     def human_idle(self, now: float, idle_s: float = 600) -> bool:

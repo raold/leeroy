@@ -126,3 +126,92 @@ def test_every_machine_kind_is_an_addon_row_and_pastes_keep_their_kind():
 def test_named_reads_dot_leader_rows():
     names = {101: "Qanyu", 102: "Belra"}
     assert named([row(i, t) for i, t in enumerate(DETAILS)], names) == [101, 102]
+
+
+# -- Task 9: one structured paste ---------------------------------------------------------------
+import sqlite3
+
+from leeroy_mind.talk.pastes import (PASTE_JOKE_SHARE, PASTE_SECOND_P, meaning, parse_burst, recent_paste,
+                                     summary)
+
+N = {1: "Qanyu", 102: "Belra", 103: "Coros", 104: "Dunna", 105: "Eddo"}
+
+
+def rows_of(texts, start=0, ts0=100.0):
+    return [ChatLineRow(id=start + i, ts=ts0 + i * 0.3, channel="raid", from_guid=1, from_name="Qanyu",
+                        to_guid=0, text=t, map=0, zone=0, session_id=1, thread_id=None, origin="human")
+            for i, t in enumerate(texts)]
+
+
+def test_parse_details_burst():
+    p = parse_burst(rows_of(DETAILS))
+    assert (p.addon, p.segment, p.duration_s, p.rows[1].rank, p.rows[1].name, p.rows[1].share) == (
+        "Details", "Trash Cleanup", 16, 2, "Belra", 3.0)
+    assert (p.kind, p.metric) == ("meter", "damage")
+
+
+def test_parse_recount_and_check_bursts():
+    assert (parse_burst(rows_of(RECOUNT)).addon, parse_burst(rows_of(RECOUNT)).rows[0].share) == ("Recount", 94.0)
+    assert parse_burst(rows_of(CHECKS)).checks[0] == ("Flask or two Elixirs", ("Belra", "Dunna"))
+    p = parse_burst(rows_of(CHECKS))
+    assert p.kind == "check" and [t for t, _ in p.checks] == ["Flask or two Elixirs", "Food", "Missing"]
+
+
+def test_parse_check_rows_of_any_tag_and_a_flask_row():
+    p = parse_burst(rows_of([" <Well Fed>: Dunna", " <Power Word: Fortitude>: Belra, Coros(BoS)",
+                             "<Flask of the Frost Wyrm> Qanyu", " <Mana less than 80%>: 3"]))
+    assert p.checks == (("Well Fed", ("Dunna",)), ("Power Word: Fortitude", ("Belra", "Coros")),
+                        ("Flask of the Frost Wyrm", ("Qanyu",)))
+
+
+def test_meaning_gives_her_own_rank():
+    p = parse_burst(rows_of(DETAILS))
+    text = meaning(p, guid=102, names=N, human=1, called="Rabbi")
+    assert text == "Rabbi pasted Details damage for Trash Cleanup (0:16): he did 91.8%; you were 2nd at 3.0%."
+    from leeroy_mind.perception.coverage import covered
+    from leeroy_mind.perception.observed import Observed
+    assert covered(Observed("meter_rank", ("2",), 0.0), text)
+
+
+def test_meaning_not_on_the_meter():
+    p = parse_burst(rows_of(DETAILS))
+    assert meaning(p, guid=105, names=N, human=1, called="Rabbi").endswith("he did 91.8%; you aren't on it.")
+
+
+def test_meaning_of_a_check_and_ordinals():
+    p = parse_burst(rows_of(CHECKS))
+    assert meaning(p, guid=102, names=N, human=1, called="Rabbi") == (
+        "Rabbi pasted a buff check: you're listed under <Flask or two Elixirs>, <Missing>.")
+    assert "you aren't on it" in meaning(p, guid=105, names=N, human=1, called="Rabbi")
+    many = rows_of(["Details!: Damage Done for X [1:00 EF]"] + [f"{i}. P{i} 10 (1.0, 1.0%)" for i in (1, 11, 12, 13, 22)])
+    assert [meaning(parse_burst(many), guid=g, names={g: f"P{i}"}, human=1, called="R").split("you were ")[1][:4]
+            for g, i in ((2, 11), (3, 12), (4, 13), (5, 22))] == ["11th", "12th", "13th", "22nd"]
+
+
+def test_summary():
+    assert summary(parse_burst(rows_of(DETAILS + ["3. Coros 10 (1.0, 1.0%)"])), called="Rabbi") == (
+        "(Rabbi pasted his damage meter: Details, Trash Cleanup, 0:16, 3 rows)")
+    assert summary(parse_burst(rows_of(CHECKS)), called="Rabbi") == "(Rabbi pasted a buff check: 3 checks)"
+
+
+def test_constants():
+    assert (PASTE_SECOND_P, PASTE_JOKE_SHARE) == (0.35, 95.0)
+
+
+def test_recent_paste_finds_his_newest_burst_inside_the_window(store):
+    from leeroy_mind.protocol import Chat
+    ids = []
+
+    def say(text, ts, channel="raid", who=1):
+        store.insert_chat_line(Chat(ts=0, channel=channel, from_guid=who, from_name="x", to_guid=0, text=text,
+                                    map=0, zone=0), session_id=None, origin="human", ts=ts)
+    say("Recount - Damage Done for Old", 10.0)
+    say("1. Old 5 (1.0, 10%)", 10.2)
+    for i, t in enumerate(DETAILS):
+        say(t, 1000.0 + i * 0.3)
+    say("nice", 1001.0)
+    found = recent_paste(store.conn, human=1, now=1010.0)
+    assert found is not None and found[0].segment == "Trash Cleanup" and len(found[0].rows) == 2
+    assert found[1] == 1000.0 + 2 * 0.3
+    assert recent_paste(store.conn, human=1, now=1500.0) is None
+    assert recent_paste(store.conn, human=2, now=1010.0) is None
