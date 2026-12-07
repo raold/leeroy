@@ -25,6 +25,18 @@ Leeroy.Training.Enable = 1
 Leeroy.OwnerMove.Enable = 1
 Leeroy.OwnerMove.Hz = 10
 
+# Battlegrounds the mind sees (never arenas): while a battleground holds the owner or a cast member, bg_join and
+# bg_leave for each of them, bg_start when its gates open, bg_update with the scoreboard rows of the tracked players
+# (kills, deaths, honor, damage, healing and the type's objectives) at most once every UpdateMs when they moved and
+# once a minute anyway, and bg_score, the final scoreboard, just before bg_end (which is unchanged and does not depend
+# on this key).
+# Zone events carry the map id whatever this key says. A value that is not a boolean is off, with one
+# battleground_invalid reason=switch_not_boolean line per config load; unset is on. UpdateMs takes 1000 to 60000: a
+# value outside sends no bg_update, with one battleground_update_invalid line per config load. Reloadable with
+# .reload config.
+Leeroy.Battleground.Enable = 1
+Leeroy.Battleground.UpdateMs = 5000
+
 # Persona play styles: outdoor quiet cast only; reloadable. RaidHabits win.
 Leeroy.PlayStyle.Enable = 1
 # The mind sends its whole play-style table once (playstyle_table) and native styles each member whenever she is free,
