@@ -35,9 +35,12 @@ inline constexpr std::string_view kModuleVersion = "0.1.0";
 // playstyle_table: playstyle_table, the mind's whole play-style table held for its connection, carried out by native
 // whenever a member is free (LeeroyPlayStyle.h, Leeroy.PlayStyle.Table); a mind sends it only to a hello that lists it
 // and keeps its one bot_do a member when it is refused playstyle_table_off.
+// owner_move: the owner movement tap (LeeroyOwnerMove.h, Leeroy.OwnerMove.Enable): a mind arms it for its connection
+// with the owner_move command and then gets one owner_move event a second while he plays; a mind arms it only on a
+// hello that lists it, so an older mind never gets the event.
 inline constexpr std::string_view kFeatures[] = {"item_links", "playstyle", "raidlead", "mechanics", "regear",
     "dummy_party_on_arrival", "invites", "lead", "mechanics_nearest", "mechanics_naxx", "mechanics_cast_radius", "combat_quiet",
-    "playstyle_table"};
+    "playstyle_table", "owner_move"};
 
 std::int64_t NowUnixMs();
 

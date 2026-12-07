@@ -139,8 +139,11 @@ def with_reactions(conn, rows: list[dict]) -> list[dict]:
     polls = poll_cards(conn, [m['id'] for m in rows], human_guid(conn))
     # A server bot's post (culture.bots) names its bot; nothing else gains a field.
     bots = store.bots(conn, [m['id'] for m in rows if m.get('origin') == 'bot'])
+    from leeroy_mind.signals.flags import flagged_messages  # his private bot flag: console only
+    flagged = flagged_messages(conn, [m['id'] for m in rows])
     return [{**m, **({'poll': polls[m['id']]} if m['id'] in polls else {}),
              **({'bot': bots[m['id']]} if m['id'] in bots else {}), "reactions": react.get(m["id"], []),
+             **({'bot_flagged': True} if m['id'] in flagged else {}),
              'voice_note': ({'url':f"/api/discord/voice?id={m['id']}",
                  'ms':notes[m['id']]['ms'],'bytes':notes[m['id']]['bytes'],
                  'transcript_ok':bool(notes[m['id']]['transcript_ok']),'origin':notes[m['id']]['origin']}

@@ -191,11 +191,18 @@ function turing(value) {
   const box=$('lab-turing'); clear(box); const view=turingView(value);
   if (!view.available) { empty(box,'Not set up yet. Turn on [turing] enabled in mind.toml; each night then stores a score.'); return; }
   box.appendChild(el('p','hint','Last '+view.days+' days. AUC 0.50: the members read like you; 1.00: always told apart. '+
-    'The solid line is the style AUC, the dotted one the blind judge’s balanced accuracy; the dashed line is 0.50, chance for both. Intervals are approximate: a change under 0.10 is within noise.'));
+    'The solid line is the style AUC, the dotted one the retired blind judge’s balanced accuracy (uncalibrated); the dashed line is 0.50, chance for both. Intervals are approximate: a change under 0.10 is within noise.'));
+  if (view.pairs) {
+    const fc=el('div','turing-family');
+    fc.append(el('h4','','Forced-choice judge'),el('p','hint',view.pairs.hint),el('p','lab-stat',view.pairs.headline),el('p','lab-stat',view.pairs.baseline));
+    const d=details('By night ('+view.pairs.nights.length+')','turing-pairs-nights');
+    view.pairs.nights.forEach(t => d.appendChild(el('p','lab-stat',t)));
+    if (!view.pairs.nights.length) { empty(d,'No nights in the period.'); } fc.appendChild(d); box.appendChild(fc);
+  }
   if (!view.families.length) { empty(box,'No nights stored in the last '+view.days+' days.'); }
   view.families.forEach(f => {
     const part=el('div','turing-family'); part.append(el('h4','',f.label),el('p','lab-stat',f.headline),chart(f),el('p','lab-stat',f.verdict));
-    [['Style tells','features','None stand out.'],['What the judge caught','tells','Nothing caught yet.'],['By night','nights','No nights yet.']].forEach(([title,key,none]) => {
+    [['Style tells','features','None stand out.'],['What the retired judge caught','tells','Nothing caught yet.'],['By night','nights','No nights yet.']].forEach(([title,key,none]) => {
       const d=details(title+' ('+f[key].length+')','turing-'+key+'-'+f.family);
       f[key].forEach(t => d.appendChild(el('p','lab-stat',t)));
       if (!f[key].length) { empty(d,none); } part.appendChild(d);

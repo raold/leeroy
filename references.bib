@@ -3635,3 +3635,63 @@
   keywords = {images},
   annote = {Shaped: the paper behind the OpenCLIP ViT-H/14 laion2B encoder, cited for the image encoder choice}
 }
+
+% ---- Evaluation: the forced-choice Turing judge ----
+
+@inproceedings{rathi2025gpt4,
+  author = {Rathi, Ishika M. and Taylor, Sydney and Bergen, Benjamin K. and Jones, Cameron R.},
+  title = {{GPT-4} is Judged More Human than Humans in Displaced and Inverted {Turing} Tests},
+  booktitle = {Proceedings of the 1st Workshop on GenAI Content Detection (GenAIDetect)},
+  pages = {96--110},
+  year = {2025},
+  publisher = {International Conference on Computational Linguistics},
+  eprint = {2407.08853},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.HC},
+  url = {https://aclanthology.org/2025.genaidetect-1.7/},
+  keywords = {evaluation-safety},
+  annote = {Shaped: the nightly Turing judge as a forced choice asked in both orders, with labelled examples, since an LLM reading a transcript alone judged below chance}
+}
+
+@misc{jones2023gpt4,
+  author = {Jones, Cameron R. and Bergen, Benjamin K.},
+  title = {Does {GPT-4} pass the {Turing} test?},
+  year = {2023},
+  eprint = {2310.20216},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.AI},
+  url = {https://arxiv.org/abs/2310.20216},
+  keywords = {evaluation-safety},
+  annote = {Shaped: the judge's question (which line did a person type) and why a calibrated judge needs controls on both sides}
+}
+
+@inproceedings{panickssery2024llm,
+  author = {Panickssery, Arjun and Bowman, Samuel R. and Feng, Shi},
+  title = {{LLM} Evaluators Recognize and Favor Their Own Generations},
+  booktitle = {Advances in Neural Information Processing Systems},
+  volume = {37},
+  pages = {68772--68802},
+  year = {2024},
+  eprint = {2404.13076},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.CL},
+  doi = {10.52202/079017-2197},
+  keywords = {evaluation-safety},
+  annote = {Shaped: the Turing judge runs on the reflection model, never the live model that writes the members' lines}
+}
+
+@inproceedings{zheng2023judging,
+  author = {Zheng, Lianmin and Chiang, Wei-Lin and Sheng, Ying and Zhuang, Siyuan and Wu, Zhanghao and Zhuang, Yonghao and Lin, Zi and Li, Zhuohan and Li, Dacheng and Xing, Eric P. and Zhang, Hao and Gonzalez, Joseph E. and Stoica, Ion},
+  title = {Judging {LLM}-as-a-Judge with {MT-Bench} and {Chatbot Arena}},
+  booktitle = {Advances in Neural Information Processing Systems},
+  volume = {36},
+  pages = {46595--46623},
+  year = {2023},
+  eprint = {2306.05685},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.CL},
+  doi = {10.52202/075280-2020},
+  note = {Datasets and Benchmarks Track},
+  keywords = {evaluation-safety},
+  annote = {Shaped: each pair asked in both orders, a disagreement scored as a tie, against the judge's position bias}
+}

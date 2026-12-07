@@ -103,6 +103,8 @@ SWITCHES = (
     ('training','benchmark','Training benchmarks','training.enabled',True),
     ('training','lead_voice','Training lead voice','training.enabled',True),
     ('training','playbooks','Raid playbook checks','training.enabled',True),
+    ('telemetry','owner_move','His own movement recorded for a movement model (telemetry/move.db)',
+     'Leeroy.OwnerMove.Enable = 1; native owner_move feature',True),
     ('control','enabled','Control endpoint','',True),
     ('control','ops_actions','Ops actions','restart the console too',True),
     ('raidlead','enabled','Raid lead','Leeroy.RaidLead.Enable = 1; native rebuild',True),
