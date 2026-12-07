@@ -141,6 +141,7 @@ std::optional<std::size_t> CreditedKill(bool raid, std::uint32_t scriptBossState
 
 enum class LootMethod : std::uint8_t { Need, Greed, Master };
 enum class BgWinner : std::uint8_t { Horde, Alliance, None };
+std::string_view BgWinnerName(BgWinner w);   // "horde", "alliance", "none"
 
 struct ChatEvent
 {
@@ -197,7 +198,10 @@ std::string EncodeAchievement(std::int64_t ts, std::uint32_t guid, std::uint32_t
     std::string_view name);
 std::string EncodeBgEnd(std::int64_t ts, std::uint32_t bgType, BgWinner winner,
     std::vector<std::uint32_t> const& members);
-std::string EncodeZone(std::int64_t ts, std::uint32_t guid, std::uint32_t zoneId, std::string_view zoneName);
+std::string EncodeZone(std::int64_t ts, std::uint32_t guid, std::uint32_t zoneId, std::string_view zoneName,
+    std::uint32_t mapId);
+// His `.bot [name]`: guid is the cast member he named, 0 when he named none.
+std::string EncodeOwnerFlag(std::int64_t ts, std::uint32_t guid);
 std::string EncodeGroup(std::int64_t ts, std::uint32_t leaderGuid, bool raid,
     std::vector<std::uint32_t> const& members);
 std::string EncodeDcStatus(std::int64_t ts, std::uint32_t tankGuid, bool enabled, bool paused,

@@ -1064,6 +1064,7 @@ class Pipeline:
         """Who the human is: character name and rank from the stored roster, nickname, real
         name and pronouns from the config. Task 17 calls it from hello and login."""
         self.human = human_identity(self.cfg, self.store, guid)
+        self.world.human_called = self.human.called
 
     def _new_id(self) -> str:
         """A turn id no earlier run of the mind used: its run's nonce, then its number. Stored

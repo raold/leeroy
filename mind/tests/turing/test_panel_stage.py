@@ -7,7 +7,7 @@ from pathlib import Path
 from leeroy_mind.__main__ import main
 from leeroy_mind.nightly.pipeline import STAGES
 from leeroy_mind.nightly.runner import NightRunner
-from leeroy_mind.turing import night, panel, speech_panel
+from leeroy_mind.turing import night, panel, play, speech_panel
 from nightly.conftest import h  # noqa: F401
 from perception.conftest import T0, evening
 
@@ -47,7 +47,8 @@ def test_panel_unit_writes_one_row_per_metric(h):
     every = {r["metric"]: r for r in h.store.conn.execute(
         "SELECT * FROM turing_panel WHERE night=?", (h.night,))}
     assert not ctx.failures.get(panel.STAGE_PANEL)
-    assert set(every) - {k for k in every if k.startswith("perception.")} == set(speech_panel.NAMES)
+    assert set(every) - {k for k in every if k.startswith("perception.")} == (
+        set(speech_panel.NAMES) | set(play.NAMES))
     rows = {k: r for k, r in every.items() if k.startswith("perception.")}
     assert set(rows) == {
         "perception.bg_result", "perception.boss_name_block", "perception.kill_time",
@@ -63,7 +64,7 @@ def test_panel_unit_writes_one_row_per_metric(h):
     again = h.ctx(window=(T0 - 3600, T0 + 80000))
     asyncio.run(panel.stage_panel(again))  # a resumed night: the units are done, nothing rewritten
     assert h.store.conn.execute("SELECT count(*) FROM turing_panel").fetchone()[0] == len(every)
-    for unit in ("perception", "speech"):
+    for unit in ("perception", "speech", "play"):
         assert h.store.conn.execute("SELECT count(*) FROM night_step WHERE night=? AND stage=? "
                                     "AND unit=?", (h.night, panel.STAGE_PANEL, unit)).fetchone()[0] == 1
 
@@ -98,7 +99,7 @@ def test_a_failing_unit_writes_nothing_and_counts_one_failure(h, monkeypatch):
     assert h.store.conn.execute("SELECT count(*) FROM turing_panel WHERE metric LIKE "
                                 "'perception.%'").fetchone()[0] == 0
     assert h.store.conn.execute("SELECT count(*) FROM turing_panel").fetchone()[0] == len(
-        speech_panel.NAMES)  # the other unit still runs
+        speech_panel.NAMES) + len(play.NAMES)  # the other units still run
 
 
 def test_the_panel_cli_needs_no_panel_table(h, capsys):

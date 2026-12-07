@@ -1,0 +1,10 @@
+{"name":"bg_start","kind":"event","valid":true,"msg":{"v":1,"type":"bg_start","ts":1700000000000,"instance_id":9,"bg_type":3,"map":529}}
+{"name":"bg_join","kind":"event","valid":true,"msg":{"v":1,"type":"bg_join","ts":1700000000000,"instance_id":9,"bg_type":3,"guid":101,"team":"horde"}}
+{"name":"bg_leave","kind":"event","valid":true,"msg":{"v":1,"type":"bg_leave","ts":1700000000000,"instance_id":9,"guid":101}}
+{"name":"bg_update","kind":"event","valid":true,"msg":{"v":1,"type":"bg_update","ts":1700000000000,"instance_id":9,"bg_type":3,"elapsed_ms":252000,"alliance":430,"horde":1210,"rows":[{"guid":1,"team":"horde","kb":2,"hk":9,"deaths":0,"honor":120,"damage":51000,"healing":3000,"objectives":[1,0]}]}}
+{"name":"bg_score","kind":"event","valid":true,"msg":{"v":1,"type":"bg_score","ts":1700000000000,"instance_id":9,"bg_type":3,"map":529,"duration_ms":298000,"winner":"horde","alliance":0,"horde":1600,"rows":[{"guid":1,"team":"horde","kb":3,"hk":12,"deaths":0,"honor":180,"damage":64000,"healing":3500,"objectives":[2,1]},{"guid":101,"team":"horde","kb":31,"hk":40,"deaths":1,"honor":260,"damage":412000,"healing":0,"objectives":[0,3]}]}}
+{"name":"bg_score_av_unknown_scores","kind":"event","valid":true,"msg":{"v":1,"type":"bg_score","ts":1700000000000,"instance_id":12,"bg_type":1,"map":30,"duration_ms":1500000,"winner":"alliance","alliance":-1,"horde":-1,"rows":[{"guid":101,"team":"horde","kb":4,"hk":30,"deaths":2,"honor":310,"damage":220000,"healing":15000,"objectives":[1,0,2,0,0]}]}}
+{"name":"zone_with_map","kind":"event","valid":true,"msg":{"v":1,"type":"zone","ts":1700000000000,"guid":101,"zone_id":3358,"zone_name":"Arathi Basin","map":529}}
+{"name":"zone_older_native","kind":"event","valid":true,"msg":{"v":1,"type":"zone","ts":1700000000000,"guid":101,"zone_id":3358,"zone_name":"Arathi Basin"}}
+{"name":"owner_flag","kind":"event","valid":true,"msg":{"v":1,"type":"owner_flag","ts":1700000000000,"guid":101}}
+{"name":"owner_flag_no_name","kind":"event","valid":true,"msg":{"v":1,"type":"owner_flag","ts":1700000000000,"guid":0}}

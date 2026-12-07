@@ -716,7 +716,8 @@ def test_wait_zero_returns_once_his_line_is_stored_and_a_paste_keeps_the_sandbox
         # answer's shape was to leave it on read (talk/shape.py: a paste is owed no answer)
         bursts = [e for e in sandbox.tap.since(0) if e.get("event") == "paste_burst"]
         assert [(int(b["rows"]), int(b["guid"])) for b in bursts] == [(2, 102)]
-        assert [a["guid"] for a in last["answers"]] in ([102], [])
+        # a second member may add a line (talk/pastes.py PASTE_SECOND_P), 4-15 s after the first
+        assert len(last["answers"]) <= 2 and {a["guid"] for a in last["answers"]} <= {101, 102}
         engine = sandbox.app.engine
         engine._pastes.clear()
         assert not sandbox._busy()

@@ -124,11 +124,33 @@ def test_a_failing_trainer_ends_with_its_error_code(tmp_path):
     run(go())
 
 
-def test_stderr_goes_to_the_runs_file(tmp_path):
+SENTINEL = b"persona-sentinel-4f1c prompt text"
+STDERR_TEXT = SENTINEL + b"\nsecond line\n"
+SPEAKER = f"import sys; sys.stderr.buffer.write({STDERR_TEXT!r}); sys.stderr.flush(); sys.exit(3)"
+
+
+def test_stderr_text_is_never_kept_only_its_counts(tmp_path):
+    """A trainer that prints a prompt or persona line on stderr (and no event at all): nothing under the run dir
+    holds the text; the phase keeps bytes, lines, a digest and the exit code."""
     async def go():
-        await run_to_end(fake_phase("--fail", "oom"), tmp_path)
-        log = tmp_path / "fake.stderr.log"
-        assert log.exists() and log.stat().st_size > 0
+        p, events = await run_to_end(phase(cmd=(sys.executable, "-c", SPEAKER)), tmp_path)
+        assert events == []
+        files = [f for f in tmp_path.rglob("*") if f.is_file()]
+        assert not any(SENTINEL in f.read_bytes() for f in files)
+        summary = await asyncio.wait_for(p.stderr_summary(), 10)
+        assert not any(SENTINEL in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())
+        assert summary == json.loads((tmp_path / "fake.stderr.json").read_text(encoding="utf-8"))
+        assert summary["bytes"] == len(STDERR_TEXT) and summary["lines"] == 2
+        assert summary["returncode"] == 3 and len(summary["sha256"]) == 64
+        assert not (tmp_path / "fake.stderr.log").exists()
+    run(go())
+
+
+def test_a_quiet_trainer_has_empty_stderr_counts(tmp_path):
+    async def go():
+        p, _ = await run_to_end(fake_phase("--steps", "1", "--every-ms", "1"), tmp_path)
+        summary = await asyncio.wait_for(p.stderr_summary(), 10)
+        assert (summary["bytes"], summary["lines"], summary["returncode"]) == (0, 0, 0)
     run(go())
 
 
@@ -264,8 +286,8 @@ def test_phase_env_sets_the_offline_hub_and_thread_caps():
 # -- watches -----------------------------------------------------------------------------------------
 
 class FakeProc:
-    def __init__(self, froze=1):
-        self.calls, self.froze = [], froze
+    def __init__(self, froze=1, thawed=1):
+        self.calls, self.froze, self.thawed = [], froze, thawed
 
     def suspend(self):
         self.calls.append("suspend")
@@ -273,7 +295,7 @@ class FakeProc:
 
     def resume(self):
         self.calls.append("resume")
-        return 1
+        return self.thawed
 
 
 def test_ram_watch_suspends_below_6_and_resumes_above_10():
@@ -291,6 +313,73 @@ def test_a_suspend_that_froze_nothing_is_not_reported_as_suspended():
     assert w.tick(5.0) is None and w.tick(12.0) is None and proc.calls == ["suspend"]
     proc.froze = 2
     assert w.tick(5.0) == "suspended"
+
+
+def test_a_resume_that_thawed_nothing_keeps_the_suspension_and_is_retried():
+    proc = FakeProc(thawed=0)
+    w = RamWatch(proc)
+    assert w.tick(5.0) == "suspended"
+    assert w.tick(12.0) is None and w.suspended
+    assert w.tick(12.0) is None and w.suspended
+    proc.thawed = 2
+    assert w.tick(12.0) == "resumed" and not w.suspended
+    assert proc.calls == ["suspend", "resume", "resume", "resume"]
+
+
+COUNTER = """import sys, time
+n = 0
+while True:
+    n += 1
+    with open(sys.argv[1] + '.tmp', 'w') as f:
+        f.write(str(n))
+    import os; os.replace(sys.argv[1] + '.tmp', sys.argv[1])
+    time.sleep(0.02)
+"""
+LAUNCHER = """import json, subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(json.dumps({'type': 'loaded', 'child_pid': child.pid}), flush=True)
+time.sleep(600)
+"""
+
+
+def _count(path: Path) -> int:
+    for _ in range(200):
+        try:
+            return int(path.read_text())
+        except (OSError, ValueError):
+            time.sleep(0.01)
+    raise AssertionError("no counter")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups; Windows freezes the job's processes")
+def test_posix_suspend_freezes_the_workers_the_phase_started(tmp_path):
+    """The launcher's child keeps a counter: suspend() must stop it too (SIGSTOP to the process group, as the
+    tree's kill uses SIGKILL), and resume() must let it go on."""
+    counter = tmp_path / "counter"
+
+    async def go():
+        p = await PhaseProc.start(phase(cmd=(sys.executable, "-c", LAUNCHER, COUNTER, str(counter))),
+                                  run_dir=tmp_path, base_env=os.environ)
+        try:
+            await asyncio.wait_for(p.events().__anext__(), 10)
+            deadline = time.monotonic() + 10
+            while not counter.exists():
+                assert time.monotonic() < deadline, "the counting child wrote nothing within 10 s"
+                await asyncio.sleep(0.02)
+            assert p.suspend() >= 1
+            await asyncio.sleep(0.2)
+            frozen = _count(counter)
+            await asyncio.sleep(0.5)
+            assert _count(counter) == frozen
+            assert p.resume() >= 1
+            await asyncio.sleep(0.5)
+            assert _count(counter) > frozen
+        finally:
+            await p.kill()
+            p.close()
+        assert p.suspend() == 0 and p.resume() == 0     # a closed tree signals nothing
+    run(go())
 
 
 def test_free_disk_and_memory_readings(tmp_path):
