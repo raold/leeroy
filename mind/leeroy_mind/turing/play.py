@@ -47,12 +47,14 @@ NAMES = ("play.exact_spot_bots", "play.exact_spot_his", "play.crowd3_bots", "pla
 
 
 def _series(data):
-    """{second: (x, y, hp)} of one member's track, or {} when its columns do not line up."""
+    """{second: (x, y, hp)} of one member's track, or {} when its columns do not line up;
+    a sample whose x, y or hp is not a number is skipped."""
     seconds = data.get("at_s", ())
     xs, ys, hp = data.get("xs", ()), data.get("ys", ()), data.get("hp", ())
     if not (len(seconds) == len(xs) == len(ys) == len(hp)):
         return {}
-    return {t: (x, y, h) for t, x, y, h in zip(seconds, xs, ys, hp) if type(t) is int}
+    return {t: (x, y, h) for t, x, y, h in zip(seconds, xs, ys, hp)
+            if type(t) is int and all(type(v) in (int, float) for v in (x, y, h))}
 
 
 def _pulls(conn, lo: float, end: float):
