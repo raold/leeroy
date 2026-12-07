@@ -219,3 +219,69 @@ def test_recent_visible_collapses_his_paste_rows():
     assert [r.text for r in w.recent_visible(101, 3)] == out_tail(out, 3)
     assert [r.text for r in w.recent_visible(101, channel="guild", keep=lambda r: r.from_guid == 101)] == [
         "morning", "nice", "1. Belra ..... 168.7K (10.8k, 3.0%)"]
+
+
+def paste_world():
+    w = make_world()
+    w.human_called = "Rabbi"
+    return w
+
+
+def put(w, text, ts, i, channel="guild", to_guid=0):
+    w.add_line(row(channel, HUMAN, text, i=i, ts=ts, to_guid=to_guid), ts)
+
+
+def test_two_meters_with_their_own_heads_stay_two_summaries_with_their_own_time():
+    w = paste_world()
+    put(w, "Details!: Damage Done for Boss One [0:16 EF]", 100.0, 1)
+    put(w, "1. Qanyu ..... 5.13M (327.4k, 91.8%)", 100.3, 2)
+    put(w, "Details!: Healing Done for Boss Two [1:30 EF]", 299.0, 3)
+    put(w, "1. Belra ..... 1.13M (27.4k, 61.8%)", 299.3, 4)
+    out = w.recent_visible(101)
+    assert [(r.text, r.ts) for r in out] == [
+        ("(Rabbi pasted his damage meter: Details, Boss One, 0:16, 1 row)", 100.3),
+        ("(Rabbi pasted his healing meter: Details, Boss Two, 1:30, 1 row)", 299.3)]
+
+
+def test_a_new_head_splits_even_seconds_apart():
+    w = paste_world()
+    for i, (t, ts) in enumerate([("Details!: Damage Done for A [0:16 EF]", 10.0), ("1. Qanyu 5 (3.0k, 50.0%)", 10.3),
+                                 ("Details!: Healing Done for B [0:16 EF]", 11.0), ("1. Qanyu 5 (3.0k, 50.0%)", 11.3)]):
+        put(w, t, ts, i + 1)
+    assert len(w.recent_visible(101)) == 2
+
+
+def test_pastes_in_two_channels_or_to_two_people_are_two_summaries():
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1, channel="guild")
+    put(w, "2. Belra 4 (2.0k, 40.0%)", 10.3, 2, channel="guild")
+    put(w, "1. Coros 5 (3.0k, 50.0%)", 20.0, 3, channel="whisper", to_guid=101)
+    assert [r.channel for r in w.recent_visible(101)] == ["guild", "whisper"]
+
+
+def test_a_headless_burst_with_a_short_gap_is_one_summary_and_a_long_gap_splits():
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1)
+    put(w, "2. Belra 4 (2.0k, 40.0%)", 50.0, 2)  # 40 s later: still one burst
+    assert [r.text for r in w.recent_visible(101)] == ["(Rabbi pasted his meter: 2 rows)"]
+    put(w, "3. Coros 3 (1.0k, 30.0%)", 111.0, 3)  # 61 s after the last: its own
+    assert len(w.recent_visible(101)) == 2
+
+
+def test_a_change_of_recipient_splits_a_run():
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1, to_guid=0)
+    put(w, "2. Belra 4 (2.0k, 40.0%)", 10.3, 2, to_guid=7)
+    assert len(w.recent_visible(101)) == 2
+
+
+def test_a_change_of_channel_alone_or_of_kind_splits_a_run():
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1, channel="guild")
+    put(w, "2. Belra 4 (2.0k, 40.0%)", 10.3, 2, channel="officer")
+    assert [r.channel for r in w.recent_visible(102)] == ["guild", "officer"]
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1)
+    put(w, " <Food>: Belra", 10.3, 2)
+    assert [r.text for r in w.recent_visible(101)] == ["(Rabbi pasted his meter: 1 row)",
+                                                        "(Rabbi pasted a buff check: 1 check)"]

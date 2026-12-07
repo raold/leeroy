@@ -224,6 +224,11 @@ def parse_burst(rows: Sequence[ChatLineRow]) -> Paste:
                  tuple((t, tuple(n)) for t, n in checks.items()))
 
 
+def is_head(text: str) -> bool:
+    """A meter's head row ("Details!: Damage Done for X [0:16 EF]"): it opens a paste."""
+    return bool(_HEAD_RE.match(text))
+
+
 def _clock(seconds: int) -> str:
     h, rest = divmod(seconds, 3600)
     return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
@@ -304,7 +309,7 @@ def recent_paste(conn, *, human: int, now: float, window_s: float = 180.0) -> tu
             break
         kind = k
         burst.append(row)
-        if _HEAD_RE.match(row.text):  # the head opens its paste: an older row is another's
+        if is_head(row.text):  # the head opens its paste: an older row is another's
             break
     if not burst:
         return None

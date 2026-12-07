@@ -290,8 +290,10 @@ class WorldView:
         return self._collapse(vis)[-n:]
 
     def _collapse(self, rows: list[ChatLineRow]) -> list[ChatLineRow]:
-        """`rows` with each run of his addon paste rows of one kind (a damage meter's, a buff
-        check's) as the one line pastes.summary gives, stamped as the run's last row."""
+        """`rows` with each run of his addon paste rows (a damage meter's, a buff check's) as the
+        one line pastes.summary gives, stamped as the run's last row. A run is one paste: of one
+        kind, on one channel to one recipient, each row within PASTE_BURST_S of the one before and
+        none a new head."""
         out: list[ChatLineRow] = []
         run: list[ChatLineRow] = []
 
@@ -302,7 +304,10 @@ class WorldView:
                 run.clear()
         for r in rows:
             kind = pastes.machine_kind(r.text) if r.from_guid == self.human_guid else None
-            if kind in ("meter", "check") and (not run or pastes.paste_kind(run[0].text) == kind):
+            if kind in ("meter", "check") and (not run or (
+                    pastes.paste_kind(run[0].text) == kind and (r.channel, r.to_guid) == (
+                        run[-1].channel, run[-1].to_guid)
+                    and r.ts - run[-1].ts <= pastes.PASTE_BURST_S and not pastes.is_head(r.text))):
                 run.append(r)
                 continue
             flush()
