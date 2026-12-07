@@ -2,15 +2,18 @@
 while the run waits on it, and the real stdlib fake trainer as each phase's process. Nothing here touches the
 live Ollama, the bridge, mind-data or the GPU."""
 import asyncio
+import gc
 import hashlib
 import heapq
 import itertools
 import json
 import logging
+import os
 import re
 import shutil
 import sys
 import time
+import warnings
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +28,7 @@ from leeroy_mind.gputrain.ledger import ACTIVE, DETECTOR_BLIND, LEDGER, RESTORE_
 from leeroy_mind.gputrain.plan import Input, Phase, Plan, digest, dump
 from leeroy_mind.gputrain.procs import KillError, OllamaError, PhaseProc
 from leeroy_mind.gputrain.runner import (BLIND_HOLD_S, DISK_MARGIN_GIB, RAM_MARGIN_GIB, REFUSALS, RESTORE_WAIT_S,
-                                         VRAM_MARGIN_GIB, WATCH_S, Refusal, Runner, RunRefused, State)
+                                         VRAM_MARGIN_GIB, WATCH_S, Refusal, Runner, RunRefused, State, _Run)
 from leeroy_mind.selfies.job import pid_alive
 
 from .conftest import write_plan
@@ -1107,6 +1110,42 @@ def test_a_kill_that_fails_twice_closes_the_tree_and_keeps_the_reason(rig):
         assert (r.outcome, r.code, r.kill_ms, r.kill_failed) == ("owner_abort", "owner", None, True)
         assert rig.all_dead() and "ensure_live" in rig.host.calls      # the job's close ended the tree
     go(body())
+
+
+@pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
+def test_a_failed_kill_closes_the_childs_transport_itself(rig):                                     # G6 leak fix
+    """A kill that fails twice, then a job close that has not ended the child yet: the runner closes the child's
+    asyncio transport and pipes itself (the child goes with it), so nothing of it is left for the garbage collector
+    to finalize with a ResourceWarning."""
+    caught = []
+
+    async def body():
+        plan, path = rig.make("hang-leak", ("hold", "exclusive", 12.0), args=("--hang",))
+        run_dir = rig.data_dir / "leak"
+        proc = await PhaseProc.start(plan.phases[0], run_dir=run_dir, base_env=os.environ)
+        job_close = proc.close
+
+        async def kill_fails():
+            raise KillError(1)
+        proc.kill, proc.close = kill_fails, lambda: None          # the job's close has not ended it yet
+        r = _Run(plan=plan, path=path, by="console", attempt=1, run_dir=run_dir, started=0.0, t0=0.0,
+                 gpu_over=False, proc=proc, index=0)
+        rig.runner.kill_wait_s = 0.2
+        try:
+            await rig.runner._kill(r, "owner")
+            transport = proc._tree.process._transport
+            assert r.kill_failed and transport.is_closing()          # closed by the runner, not left to the GC
+        finally:
+            job_close()
+    hook, sys.unraisablehook = sys.unraisablehook, caught.append
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResourceWarning)
+            go(body())
+            gc.collect()
+    finally:
+        sys.unraisablehook = hook
+    assert [type(u.exc_value).__name__ for u in caught] == []
 
 
 def test_a_tree_that_outlives_its_kill_keeps_ollama_down_until_it_is_gone(rig):

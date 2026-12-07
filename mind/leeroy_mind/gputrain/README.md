@@ -326,7 +326,10 @@ talks on stdout, one JSON line per event: `loaded`, `step`, `eval` (numbers only
 `{"type": "error", "code": "bad_event"}` and ends. Nothing a trainer prints is logged.
 `kill()` ends the tree and returns the ms it took (at most 5 s of waiting); `left()` counts the tree's
 processes that have not exited (0 after a finished kill). `suspend()` / `resume()` freeze and thaw it
-(`NtSuspendProcess`), driven by `RamWatch` (suspend below 6 GiB available, resume above 10).
+(`NtSuspendProcess`), driven by `RamWatch` (suspend below 6 GiB available, resume above 10). After a
+kill that failed, the runner calls `release()`, which closes the child's asyncio transport and pipes
+at once (nobody waits for that child), so the garbage collector never finalizes it with a
+ResourceWarning.
 
 `Ollama(url)` is the lifecycle a phase needs: `stop()` (taskkill of the tray app, then the server),
 `start()` (the tray app detached with the registry's `OLLAMA_*` values), `running()`, `listed()`,

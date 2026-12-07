@@ -1071,6 +1071,9 @@ class Runner:
         finally:
             with suppress(Exception):
                 proc.close()
+            if failed:                         # nobody waits for this child: its transport is closed here,
+                with suppress(Exception):      # not left to the garbage collector
+                    proc.release()
         if failed and pids:
             t0 = time.monotonic()
             while any(self._survives(r, p) for p in pids) and time.monotonic() - t0 < self.kill_wait_s:

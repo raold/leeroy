@@ -205,6 +205,14 @@ class PhaseProc:
         After close(), left() is 0 and pids() is empty."""
         self._tree.close()
 
+    def release(self) -> None:
+        """After a kill that failed and close(): the child's asyncio transport and its pipes closed now (the
+        child, if still running, is ended with it). Left alone, a child nobody waited for is finalized only by
+        the garbage collector, with a ResourceWarning for the transport and its pipes."""
+        transport = getattr(self._tree.process, "_transport", None)
+        if transport is not None and not transport.is_closing():
+            transport.close()
+
     def _job(self):
         return self._tree._contained.handle if os.name == "nt" else None
 
