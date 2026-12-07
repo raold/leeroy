@@ -78,4 +78,8 @@ restore did not finish.
 `ledger.write_receipt` writes `gputrain/runs/<id>/<attempt>/receipt.json` (never overwritten), one
 line to the append-only `gputrain/ledger.jsonl`, and a `gpu_run` row when the connection has the
 table. It refuses an unknown outcome, a metric that is not a finite number, and an output that is
-not a 64-hex digest. `next_attempt` gives the next attempt number for a plan id.
+not a 64-hex digest. A different receipt for an attempt already written raises `FileExistsError`;
+the identical receipt again (a retry after a locked database or a failed ledger write) completes
+the missing ledger line and row without rewriting the file or repeating the line. On a database
+error it rolls the connection back so the retry starts on a fresh snapshot. `next_attempt` gives
+the next attempt number for a plan id.

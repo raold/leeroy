@@ -46,7 +46,9 @@ def test_receipt_writes_file_ledger_line_and_row(tmp_path, migrated_db):
 
 def test_receipt_without_a_table_or_connection_still_writes_the_file(tmp_path):
     import sqlite3
-    write_receipt(tmp_path, RECEIPT, sqlite3.connect(":memory:"))
+    from contextlib import closing
+    with closing(sqlite3.connect(":memory:")) as conn:
+        write_receipt(tmp_path, RECEIPT, conn)
     write_receipt(tmp_path, replace(RECEIPT, attempt=2))
     assert len(ledger_lines(tmp_path)) == 2
 
@@ -101,3 +103,61 @@ def test_plans_lists_good_and_refused_files(tmp_path):
     bad = write_plan(tmp_path, replace_plan(PICKER_1, dict(id="no-checks", checks=())))
     found = dict(plans(tmp_path))
     assert found[good] == PICKER_1 and isinstance(found[bad], PlanError) and found[bad].code == "no_checks"
+
+
+def test_plans_lists_a_file_whose_inputs_are_not_a_list(tmp_path):
+    good = write_plan(tmp_path, PICKER_1)
+    bad = tmp_path / "gputrain" / "plans" / "bad-inputs.toml"
+    bad.write_text("inputs = 3\n" + good.read_text(encoding="utf-8").split("\n[[inputs]]\n")[0] + "\n",
+                   encoding="utf-8")
+    found = dict(plans(tmp_path))
+    assert found[good] == PICKER_1 and isinstance(found[bad], PlanError) and found[bad].code == "bad_plan"
+
+
+def _locked_retry(tmp_path, conn):
+    import sqlite3
+    other = sqlite3.connect(tmp_path / "mind.db", autocommit=True)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        conn.execute("PRAGMA busy_timeout=0")
+        with pytest.raises(sqlite3.OperationalError):
+            write_receipt(tmp_path, RECEIPT, conn)
+        other.execute(
+            "INSERT INTO gpu_run(run,attempt,track,digest,outcome,code,started,ended,quiet_s,vram_peak_mb,"
+            "receipt) VALUES('photo-pilot',1,'photo',?,'done','',1.0,2.0,1.0,NULL,'x')", ("ef" * 32,))
+        other.execute("COMMIT")
+    finally:
+        other.close()
+
+
+def test_a_receipt_whose_row_failed_transiently_completes_on_an_identical_retry(tmp_path, migrated_db):
+    _locked_retry(tmp_path, migrated_db)
+    path = tmp_path / "gputrain/runs/picker-1/1/receipt.json"
+    before = path.read_bytes()
+    assert len(ledger_lines(tmp_path)) == 1
+    assert write_receipt(tmp_path, RECEIPT, migrated_db) == path
+    assert migrated_db.execute(
+        "SELECT run, attempt, outcome FROM gpu_run WHERE run='picker-1'").fetchall() == [("picker-1", 1, "login_abort")]
+    assert path.read_bytes() == before and len(ledger_lines(tmp_path)) == 1
+    write_receipt(tmp_path, RECEIPT, migrated_db)
+    assert len(ledger_lines(tmp_path)) == 1
+    assert migrated_db.execute("SELECT count(*) FROM gpu_run WHERE run='picker-1'").fetchone() == (1,)
+
+
+def test_a_retry_completes_a_missing_ledger_line_once(tmp_path, migrated_db):
+    write_receipt(tmp_path, RECEIPT)
+    (tmp_path / LEDGER).unlink()
+    write_receipt(tmp_path, RECEIPT, migrated_db)
+    write_receipt(tmp_path, RECEIPT, migrated_db)
+    assert len(ledger_lines(tmp_path)) == 1
+    assert migrated_db.execute("SELECT count(*) FROM gpu_run").fetchone() == (1,)
+
+
+def test_a_different_receipt_after_a_transient_failure_is_still_refused(tmp_path, migrated_db):
+    _locked_retry(tmp_path, migrated_db)
+    path = tmp_path / "gputrain/runs/picker-1/1/receipt.json"
+    before = path.read_bytes()
+    with pytest.raises(FileExistsError):
+        write_receipt(tmp_path, replace(RECEIPT, outcome="done"), migrated_db)
+    assert path.read_bytes() == before and len(ledger_lines(tmp_path)) == 1
+    assert migrated_db.execute("SELECT count(*) FROM gpu_run WHERE run='picker-1'").fetchone() == (0,)
