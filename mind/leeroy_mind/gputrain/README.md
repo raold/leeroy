@@ -122,8 +122,13 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
 - At a hand-back (his login, post or Free GPU) and in the last resort, the run's own listed models are
   unloaded within 10 s (`UNLOAD_WAIT_S`), so his hand-over is never held up; while his Free GPU
   stands they are tried again within 30 s. No unload is sent past that bound. When it is not
-  confirmed (the list unknown, an unload failed or timed out) the receipt gets the metric
-  `restore/unload_unconfirmed` and `gputrain/unload_unconfirmed.json` is written (health FAIL).
+  confirmed (the list unknown, an unload failed or timed out; also a restore after the hold, which
+  no check follows) the receipt gets the metric `restore/unload_unconfirmed` and
+  `gputrain/unload_unconfirmed.json` names those models (health FAIL). A known `/api/ps` that lists
+  none of them ends it (a run reads the list before its pause while the marker stands); the
+  console's clear ends it too. One unload request per model is in flight at a time: a stop that
+  cancels its caller leaves the request running, and the next caller awaits it instead of sending
+  another.
 - A foreign abort kills the tree, starts Ollama and keeps the mind paused until five minutes pass
   with no Finding, failed sample (an unanswered `/api/ps` counts) or foreign model in Ollama (the
   host's `bot_chat_model`, mod-ollama-chat's own, does not count here or in the restore's check).

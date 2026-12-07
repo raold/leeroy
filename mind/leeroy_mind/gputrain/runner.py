@@ -43,10 +43,13 @@ become the run's once it is prepared, and an earlier phase's stay the run's (`le
 lists them. Only a model Ollama lists is ever unloaded (a request for one it does not hold could load it). At a
 hand-back (his login, post or Free GPU) and in the last resort they are unloaded within UNLOAD_WAIT_S, so his
 hand-over is never held up (while his Free GPU stands, tried again within FREE_GPU_UNLOAD_S), and never past that
-bound; unconfirmed, the receipt gets `restore/unload_unconfirmed` and `gputrain/unload_unconfirmed.json` is
-written. A phase that outlives max(3 x est_min, est_min + 30) minutes is killed (`phase_deadline`). A tree that
-outlives its kill (the same pid with the same creation time) keeps Ollama down until it is gone, his login or post,
-or the mind stopping.
+bound; unconfirmed (there, or in a restore after the hold with no check after it), the receipt gets
+`restore/unload_unconfirmed` and `gputrain/unload_unconfirmed.json` names the models, until a known /api/ps
+lists none of them (the runner reads it before a pause while the marker stands). One unload request per model
+is in flight at a time: a stop that cancels its caller leaves it running, and the next caller awaits it. A
+phase that outlives max(3 x est_min, est_min + 30) minutes is killed (`phase_deadline`). A tree that outlives its
+kill (the same pid with the same creation time) keeps Ollama down until it is gone, his login or post, or the
+mind stopping.
 
 Every end writes `gputrain/runs/<id>/<attempt>/receipt.json` (refusals write none); `gputrain/active.json`
 follows every state change and is cleared only once the receipt is written (or on a refusal). A restore the run
@@ -338,6 +341,7 @@ class Runner:
         self.unload_wait_s = UNLOAD_WAIT_S
         self._dlock = asyncio.Lock()
         self._inflight: asyncio.Future | None = None
+        self._unloading: dict[str, asyncio.Task] = {}   # one unload request per model in flight (norm name)
         self._run: _Run | None = None
 
     # -- the public face -------------------------------------------------------------------------------------
@@ -677,6 +681,8 @@ class Runner:
             return
         if gpu_at[0] > 0:
             await self._recheck(r)
+        if (Path(self.host.data_dir) / UNLOAD_UNCONFIRMED).exists():
+            await self._loaded(r)                         # a known list may end an earlier run's marker
         await self._pause(r)
         for i in gpu_at:
             await self._prepare(r, i)
@@ -1009,7 +1015,7 @@ class Runner:
             self._halt(r)
             if norm(m["name"]) not in allowed:
                 with suppress(Exception):
-                    await self.ollama.unload(m["name"])
+                    await self._unload_one(m["name"])
         self._halt(r)
         loaded = await self._known_models(r)
         r.leftover &= {norm(m["name"]) for m in loaded}   # no longer listed: unloaded, no longer the run's
@@ -1101,11 +1107,32 @@ class Runner:
         Ollama the run stopped and that is still down holds nothing: an empty list."""
         try:
             got = await self.ollama.loaded()
-            return [m for m in got if isinstance(m, dict) and isinstance(m.get("name"), str)]
+            loaded = [m for m in got if isinstance(m, dict) and isinstance(m.get("name"), str)]
         except Exception:
             if r.ollama_stopped and not await self._ollama_running():
                 return []
             return None
+        self._seen_unloaded(loaded)
+        return loaded
+
+    def _seen_unloaded(self, loaded: list[dict]) -> None:
+        """A known /api/ps that lists none of the models an unload_unconfirmed marker names ends that marker
+        (one that names none, or cannot be read, stays for the console's clear)."""
+        path = Path(self.host.data_dir) / UNLOAD_UNCONFIRMED
+        if not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        models = raw.get("models") if isinstance(raw, dict) else None
+        if not isinstance(models, list) or not models or not all(isinstance(m, str) for m in models):
+            return
+        if {norm(m) for m in models} & {norm(m["name"]) for m in loaded}:
+            return
+        with suppress(OSError):
+            path.unlink()
+            log("gpu_run_marker_cleared", marker="unload_unconfirmed", existed=1, by="ps")
 
     def _not_foreign(self) -> frozenset[str]:
         bot = getattr(self.host, "bot_chat_model", None)
@@ -1136,10 +1163,27 @@ class Runner:
         for m in loaded:
             if norm(m["name"]) in own:
                 try:
-                    await self.ollama.unload(m["name"])
+                    await self._unload_one(m["name"])
                 except Exception:
                     ok = False
         return ok
+
+    async def _unload_one(self, name: str) -> None:
+        """One unload request per model at a time: one still in flight (its caller was cancelled: a stop, a
+        bound) is awaited, never sent again beside it, since a second could reach Ollama after the first
+        unloaded the model. Cancelling the caller never cancels the request."""
+        key = norm(name)
+        task = self._unloading.get(key)
+        if task is None or task.done():
+            task = asyncio.ensure_future(self.ollama.unload(name))
+            self._unloading[key] = task
+            task.add_done_callback(lambda t, k=key: self._unload_done(k, t))
+        await asyncio.shield(task)
+
+    def _unload_done(self, key: str, task: asyncio.Task) -> None:
+        if self._unloading.get(key) is task:
+            del self._unloading[key]
+        _retrieve(task)
 
     async def _unload_bounded(self, r: _Run, *, keep_live: bool) -> bool:
         """_unload_own within unload_wait_s (real): past it no further unload is sent, and it is unconfirmed."""
@@ -1161,9 +1205,16 @@ class Runner:
             if keep_live or r.pending is not None or self.clock.monotonic() >= deadline:
                 break
             await self._wait(r, UNLOAD_RETRY_S)
-        log("gpu_run_unload_unconfirmed", level=logging.WARNING, id=r.plan.id)
+        self._unconfirmed(r, keep_live=keep_live)
+
+    def _unconfirmed(self, r: _Run, *, keep_live: bool) -> None:
+        """The run's own models are not known to be unloaded: the receipt's metric and the marker, which names
+        them (a later /api/ps that lists none of them ends it)."""
+        live = norm(self.host.live_model)
+        own = sorted(n for n in r.allowed | r.leftover if not (keep_live and n == live))
+        log("gpu_run_unload_unconfirmed", level=logging.WARNING, id=r.plan.id, models=len(own))
         r.metrics["restore/unload_unconfirmed"] = 1.0
-        self._write(UNLOAD_UNCONFIRMED, r, "unload_unconfirmed")
+        self._write(UNLOAD_UNCONFIRMED, r, "unload_unconfirmed", models=own)
 
     # -- ends ------------------------------------------------------------------------------------------------
 
@@ -1449,13 +1500,15 @@ class Runner:
         if not (r.outcome is State.FAILED and r.code in RESTORE_CODES):
             r.outcome, r.code = State.FAILED, code
 
-    def _write(self, rel: str, r: _Run, code: str | None = None) -> None:
+    def _write(self, rel: str, r: _Run, code: str | None = None, *, models: list[str] | None = None) -> None:
         marker = Path(self.host.data_dir) / rel
+        body = {"id": r.plan.id, "attempt": r.attempt, "at": self.clock.now(), "code": code or r.code}
+        if models is not None:
+            body["models"] = models
         try:
             marker.parent.mkdir(parents=True, exist_ok=True)
             tmp = marker.with_name(marker.name + ".tmp")
-            tmp.write_text(json.dumps({"id": r.plan.id, "attempt": r.attempt, "at": self.clock.now(),
-                                       "code": code or r.code}), encoding="utf-8")
+            tmp.write_text(json.dumps(body), encoding="utf-8")
             os.replace(tmp, marker)
         except OSError as e:
             log("gpu_run_marker_failed", level=logging.WARNING, id=r.plan.id, error=type(e).__name__)
@@ -1471,7 +1524,9 @@ class Runner:
         health. Only the mind stopping cuts a step short; other stops act between steps (_restore_check)."""
         self._set(r, State.RESTORING)
         t0 = r.stop_at if r.stop_at is not None else self.clock.monotonic()
-        await self._unload_bounded(r, keep_live=False)   # unconfirmed: the foreign check below holds
+        unloaded = await self._unload_bounded(r, keep_live=False)   # unconfirmed: the foreign check below holds
+        if not detector_first and not unloaded:
+            self._unconfirmed(r, keep_live=False)         # after the hold (his Abort, or blind): no check follows
         if detector_first:
             out = await self._race(r, self._foreign_now(r), down_only=True)
             if await self._restore_check(r):
