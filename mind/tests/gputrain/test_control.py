@@ -1036,6 +1036,102 @@ def test_his_free_gpu_during_a_late_cli_run_stays_his(tmp_path, monkeypatch):   
         cli.wait()
 
 
+RUN_STOPPING_REPLY = {"ok": False, "error": "run_stopping", "message": gpucontrol.RUN_STOPPING}
+
+
+@pytest.mark.parametrize("exits", ["at_once", "later"])
+def test_a_go_in_the_late_cli_gap_is_refused_and_no_receipt_touches_it(tmp_path, monkeypatch, exits):  # G6 merge
+    """His go after the late CLI run removed its active.json but before after_cli saw it gone: refused, so no
+    mind run joins the CLI run's hold, and after_cli writes nothing for, and deletes nothing of, another run."""
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        gpu, runs = rig.app.gpu, rig.runs
+        assert gpu.paused and gpu.run == "rehearsal-1" and runs._cli_late is not None
+        (rig.data / ACTIVE).unlink()                                     # the CLI run cleared its active.json
+        if exits == "at_once":
+            cli.kill()
+            cli.wait()
+        mark = len(rig.o.order)
+        path = rig.plan("train-9", ("train", "exclusive", 12.0))
+        reply = await runs.action({"action": "go", "id": "train-9", "digest": digest(path)})   # his go in the gap
+        assert reply == RUN_STOPPING_REPLY
+        assert not runs.active and read_active(rig.data) is None and ledger_rows(rig.data) == []
+        assert gpu.paused and gpu.run == "rehearsal-1" and ollama_touched(rig, mark) == []
+        waiter = asyncio.create_task(runs.after_cli())
+        await asyncio.sleep(0.2)
+        cli.kill()
+        cli.wait()                                                       # the CLI process ends
+        await asyncio.wait_for(waiter, 10)
+        assert rig.receipts() == [] and read_active(rig.data) is None
+        assert not gpu.paused and runs._cli_late is None and rig.app.arbiter.run_hold is None
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+def test_no_go_starts_until_after_cli_is_done_and_one_after_it_is_accepted(tmp_path, monkeypatch):  # G6 merge
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        runs = rig.runs
+        confirming, release = asyncio.Event(), asyncio.Event()
+        ensure_live = rig.host.ensure_live
+
+        async def slow_confirm():                                       # after_cli's last step, held open
+            confirming.set()
+            await release.wait()
+            return await ensure_live()
+        rig.host.ensure_live = slow_confirm
+        waiter = asyncio.create_task(runs.after_cli())
+        (rig.data / ACTIVE).unlink()                                     # the CLI run gave the GPU back
+        await asyncio.wait_for(confirming.wait(), 10)
+        path = rig.plan("train-9", ("train", "exclusive", 12.0))
+        go = {"action": "go", "id": "train-9", "digest": digest(path)}
+        assert await runs.action(go) == RUN_STOPPING_REPLY             # after_cli is not done yet
+        assert not runs.active and ledger_rows(rig.data) == []
+        release.set()
+        await asyncio.wait_for(waiter, 10)
+        rig.host.ensure_live = ensure_live
+        task = await rig.go("train-9", ("train", "exclusive", 12.0))    # after_cli done: his go is accepted
+        await rig.until("RUNNING")
+        assert rig.app.gpu.run == "train-9" and read_active(rig.data)["id"] == "train-9" and not task.done()
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+@pytest.mark.parametrize("cli_alive", [True, False])
+@pytest.mark.parametrize("other", [{"id": "rehearsal-2"}, {"attempt": 2}, {"mode": "mind"},
+                                   {"owner_created": 12345}], ids=["id", "attempt", "mode", "owner_created"])
+def test_after_cli_never_takes_another_runs_active_json_for_the_cli_runs(tmp_path, monkeypatch, caplog, other,
+                                                                         cli_alive):     # G6 merge review
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        runs = rig.runs
+        write_active(rig.data, dict(state, **other))                     # not the late CLI run's file
+        before = (rig.data / ACTIVE).read_bytes()
+        if not cli_alive:
+            cli.kill()
+            cli.wait()
+        assert runs._cli_gone(runs._cli_late) and rig.app.arbiter.run_hold is None
+        await asyncio.wait_for(runs.after_cli(), 10)
+        assert (rig.data / ACTIVE).read_bytes() == before                # left alone
+        assert rig.receipts() == [] and runs._cli_late is None and not rig.app.gpu.paused
+    try:
+        with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+            rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+    assert "gpu_run_cli_active_other" in caplog.text and "code=stale" in caplog.text
+
+
 # -- go, plans, show, status, clear -------------------------------------------------------------------------
 
 def test_go_with_a_stale_digest_is_refused_plan_changed(tmp_path):                         # Review Focus 5

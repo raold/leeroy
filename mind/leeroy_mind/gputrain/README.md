@@ -198,7 +198,7 @@ The `gpu_run` control op takes these actions:
 |---|---|
 | `plans` | lists the plans; each digest logs `gpu_run_planned` once |
 | `show {id}` | gives the preview text |
-| `go {id, digest}` | a stale digest is `plan_changed`; otherwise it records the go (by the request's `by`: `console` unless the CLI sends `cli`) and starts the run's task at once (under way through its one preflight, so his stops reach it); answered `started` once the preflight passes, or with the refusal's code and words |
+| `go {id, digest}` | a stale digest is `plan_changed`, and while a late CLI-mode run's hold stands (until `after_cli` is done) it is `run_stopping`; otherwise it records the go (by the request's `by`: `console` unless the CLI sends `cli`) and starts the run's task at once (under way through its one preflight, so his stops reach it); answered `started` once the preflight passes, or with the refusal's code and words |
 | `status` | the runner's status, both markers, the last refusal, and the foreign names (console only) |
 | `abort` | his Abort |
 | `clear {marker}` | his acknowledgement of a marker |
@@ -247,7 +247,12 @@ At the next start:
   as soon as its active.json goes). One still stopping after that keeps the GPU: the mind starts paused
   for it (`GpuControl.hold_for_run`: a stored pause naming the run; his own Free GPU stays his), writes
   `restore_failed.json` code `cli_stop_late` (health FAIL), and touches Ollama only once the run's
-  active.json is gone (`after_cli`, looking every second). Then the pause held for it ends, Ollama is
+  active.json is gone (`after_cli`, looking every second). The run's active.json is the file with its
+  mode (`cli`), owner pid, owner creation time, run id and attempt exactly as the start found them; any
+  other file counts as the run gone and is left alone (no receipt, never removed; log
+  `gpu_run_cli_active_other code=stale`). Until `after_cli` is done (the live model confirmed), a `go`
+  is refused `run_stopping` with the Resume's words, so no mind run can join the CLI run's hold or be
+  taken for it. Once the run is gone, the pause held for it ends, Ollama is
   made sure of and the live model confirmed (which removes the marker), or, while his own Free GPU
   stands, the marker is dropped. A CLI run that dies without clearing active.json gets its
   `interrupted` receipt then. A run id that cannot be read still holds: a stored pause naming no run
@@ -322,7 +327,8 @@ Exit codes (also in `--help`):
   second Ctrl+C cancels (the runner's last resort).
 - `abort` and `status` go through the endpoint while the mind runs (status never prints a foreign
   program's name). With the mind stopped, `abort` writes `abort.request` for a live CLI-mode run, and
-  `status` reads active.json and the markers.
+  `status` reads active.json and the markers (`restore_failed`, `detector_blind`, `ollama_blind`,
+  `unload_unconfirmed`, `attach_failed`).
 - `ledger` prints the last receipts: `<id> #<attempt> <outcome> code= by= kill_ms= restore_ms=
   live_gpu= quiet_s= ended=`.
 - `rehearsal` writes `plans/rehearsal-1.toml`: one `hold` phase, `exclusive`, `est_min` the hold

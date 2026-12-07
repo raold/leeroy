@@ -48,7 +48,7 @@ from leeroy_mind.gputrain.ledger import (ABORT, ATTACH_FAILED, DETECTOR_BLIND, P
                                          go_digest, plans, read_active, read_marker, record_go)
 from leeroy_mind.gputrain.plan import ID_RE, Check, Phase, Plan, PlanError, digest, dump, load, preview, quiet_min
 from leeroy_mind.gputrain.procs import process_created
-from leeroy_mind.gputrain.runner import REFUSALS, Refusal, Runner, RunRefused
+from leeroy_mind.gputrain.runner import OLLAMA_BLIND, REFUSALS, UNLOAD_UNCONFIRMED, Refusal, Runner, RunRefused
 from leeroy_mind.logs import LOGGER, ConsoleFormatter, JsonFormatter
 from leeroy_mind.selfies.job import pid_alive
 
@@ -62,6 +62,8 @@ REHEARSAL_CHECKS = ("kill within 5 s on login", "first reply within 30 s")
 MAX_HOLD_MIN = 240.0
 GPU_CHECK = "no other GPU program"
 _HEX12 = re.compile(r"[0-9a-fA-F]{12}")
+MARKERS = {"restore_failed": RESTORE_FAILED, "detector_blind": DETECTOR_BLIND, "ollama_blind": OLLAMA_BLIND,
+           "unload_unconfirmed": UNLOAD_UNCONFIRMED, "attach_failed": ATTACH_FAILED}
 OK, REFUSED, USAGE, RUN_FAILED, NOT_RESTORED, INTERRUPTED, CUT_SHORT = 0, 1, 2, 3, 4, 5, 130
 EXIT_CODES = f"""exit codes:
   {OK}    ok; for a go, the run ended as the protocol intends with the GPU given back: done, owner_abort
@@ -537,7 +539,7 @@ def _status_text(s: dict) -> str:
         if f:
             lines.append(f"Another program is using the GPU ({f.get('pids')} processes, {f.get('vram_mb')} MB): "
                          "the guild stays quiet until it has been gone 5 minutes.")
-    for name in ("restore_failed", "detector_blind", "attach_failed"):
+    for name in MARKERS:
         m = s.get(name)
         if m:
             lines.append(f"{name}: {m.get('code') or '-'} (run {m.get('id') or '-'})")
@@ -558,9 +560,7 @@ def cmd_status(a, data: Path) -> int:
         print(json.dumps(shown, sort_keys=True) if a.json else _status_text(shown))
         return OK
     active = read_active(data)
-    out = {"mind": "stopped", "active": None,
-           "restore_failed": read_marker(data, RESTORE_FAILED), "detector_blind": read_marker(data, DETECTOR_BLIND),
-           "attach_failed": read_marker(data, ATTACH_FAILED)}
+    out = {"mind": "stopped", "active": None, **{name: read_marker(data, rel) for name, rel in MARKERS.items()}}
     if active is not None:
         out["active"] = {k: active.get(k) for k in ("id", "attempt", "state", "phase", "mode", "by")}
         out["active"]["owner"] = _owner(active)
@@ -572,7 +572,7 @@ def cmd_status(a, data: Path) -> int:
              f"GPU run {act['id']} attempt {act['attempt']}: {act['state']} (phase {act['phase'] or '-'}), "
              f"{act['mode']} mode, its process {act['owner']}"]
     lines += [f"{name}: {m.get('code') or '-'} (run {m.get('id') or '-'})"
-              for name in ("restore_failed", "detector_blind", "attach_failed") if (m := out[name])]
+              for name in MARKERS if (m := out[name])]
     print("\n".join(lines))
     return OK
 

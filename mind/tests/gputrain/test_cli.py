@@ -410,6 +410,20 @@ def test_status_with_the_mind_stopped_reads_the_files(tmp_data, monkeypatch, cap
     assert status["restore_failed"]["code"] == "restore_failed"
 
 
+def test_status_with_the_mind_stopped_lists_every_marker(tmp_data, monkeypatch, capsys):       # G6 review, minor
+    monkeypatch.setattr(cli, "mind_running", lambda data: False)
+    names = ("restore_failed", "detector_blind", "ollama_blind", "unload_unconfirmed", "attach_failed")
+    for name in names:
+        (tmp_data.dir / "gputrain" / f"{name}.json").write_text(
+            json.dumps({"id": "rehearsal-1", "attempt": 1, "code": name}), encoding="utf-8")
+    assert main(["--data-dir", tmp_data, "status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert {name: status[name]["code"] for name in names} == {name: name for name in names}
+    assert main(["--data-dir", tmp_data, "status"]) == 0
+    text = capsys.readouterr().out
+    assert all(f"{name}: {name} (run rehearsal-1)" in text for name in names)
+
+
 def test_production_wiring_for_cli_mode(tmp_data):
     from leeroy_mind.gputrain.foreign import Detector, PdhSource
     from leeroy_mind.gputrain.procs import Ollama
