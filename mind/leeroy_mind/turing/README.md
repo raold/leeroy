@@ -162,7 +162,8 @@ share and answered calls); never text.
 `[turing] enabled`. One unit per source, each computed on a read-only connection over the
 night's window (since the last night) and written in its own transaction to `turing_panel`
 (migration `*_turing_panel.sql`: night, metric, family, value, n, where n is the sample the
-value was measured on): `perception` and `speech` now, `play` later. A failed unit writes
+value was measured on): `perception`, `speech` and `play`. `play.emote_rate_bots_native` counts only emotes the game produced:
+the mind's own (via_bridge echoes, never stored; a send leaves no durable row) are not in it. A failed unit writes
 nothing and runs again on a resumed night. Log: `turing_panel` (night, unit, metric count).
 Every unit is called as `compute(conn, *, human, start, end, names)` (his names); a unit with
 other keywords gets an adapter in `panel.py`. `panel.TARGETS` holds each metric's id, baseline
