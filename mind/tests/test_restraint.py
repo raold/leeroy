@@ -1,0 +1,110 @@
+"""The speech-tell detectors (talk/restraint.py) the nightly speech panel counts. Invented
+lines only; the name of him is the tests' own "Testmage"."""
+from leeroy_mind.talk.restraint import (ASIDE_RE, EPITHETS, HEDGES, absence_opener, asides,
+                                        epithet, hedged, honestly, names_him, opener_stance)
+
+
+def test_absence_opener_detector():
+    assert all(map(absence_opener, ["just saw this lol", "sorry just woke up", "omg sorry was driving"]))
+    assert not any(map(absence_opener, ["i just saw a dragon", "woke up early today you?"]))
+
+
+def test_absence_opener_forms_and_line_start():
+    yes = ["Just seeing this now", "just now seeing your message", "sorry, i was at work",
+           "i was in the shower", "  just got home", "I just woke up to this", "just saw these",
+           "was driving, what's up"]
+    no = ["ok just saw this", "i was there", "i was outside", "just got backup", "omg",
+          "you just woke up?", "just saw them"]
+    assert all(map(absence_opener, yes)) and not any(map(absence_opener, no))
+
+
+def test_absence_opener_claims_she_was_away():
+    """Review fix round 1: an opener has to claim the member was away."""
+    yes = ["just saw ur msg", "just saw your message lol", "just saw it now", "i was out",
+           "was out with friends", "i was out of town", "omg sorry", "OMG sorry!!",
+           "omg sorry 😅", "omg sorry, just woke up", "omg sorry i was asleep", "just seeing these"]
+    no = ["i was out of mana", "i was out of range", "was out of position",
+          "just saw your parse, nice", "just saw ur dps lol", "omg sorry i pulled",
+          "omg sorry babe that was me", "omg sorry wrong button"]
+    assert [t for t in yes if not absence_opener(t)] == []
+    assert [t for t in no if absence_opener(t)] == []
+
+
+def test_asides_are_stage_directions_not_links_or_emoticons():
+    assert asides("[sighs] ok") == ["[sighs]"]
+    assert asides("*bites her lip* maybe") == ["*bites her lip*"]
+    assert asides("ok (whispering) yes") == ["(whispering)"]
+    for verb in ("whispering", "sighs", "giggles", "laughs", "blushes", "moans", "winks", "grins",
+                 "nods", "smiles"):  # the stage verbs of the pre-flight ruling (C8)
+        assert asides(f"sure ({verb})") == [f"({verb})"], verb
+    assert asides("[Side note: the raid is at 8] ok") == ["[Side note: the raid is at 8]"]
+    assert asides("(back in a sec) brb") == ["(back in a sec)"]
+    assert asides("[moans softly] come here [off the record]") == ["[moans softly]",
+                                                                    "[off the record]"]
+    for kept in ["[Shadowmourne] dropped", "gz on [Plague Scientist's Boots]", "<3", "ok :)",
+                 "(lol) fine", "*sigh", "*there", "it was *so* good", "[Kiss of the Spider] lol",
+                 "(:", "ok (Fine by me)"]:
+        assert asides(kept) == [], kept
+    assert ASIDE_RE.search("[sighs]") and not ASIDE_RE.search("[Shadowmourne]")
+
+
+def test_stars_inside_words_are_no_aside():
+    """Review fix round 1: a star inside a word (a masked swear, arithmetic) opens no aside."""
+    for kept in ["what the f*ck is this sh*t", "2*3 + 4*5", "f*ck *that* sh*t", "**bold text**"]:
+        assert asides(kept) == [], kept
+    assert asides("ok *bites her lip*, fine") == ["*bites her lip*"]
+    assert asides("*sighs*") == ["*sighs*"]
+
+
+def test_two_word_asides_may_start_with_a_one_letter_word():
+    assert asides("(a pause) ok") == ["(a pause)"]
+    assert asides("yes (i think)") == ["(i think)"]
+    assert asides("*a smile* hi") == ["*a smile*"]
+    assert asides("*i nod*") == ["*i nod*"]
+    assert asides("(a)") == [] and asides("*i*") == []
+
+
+def test_item_links_joined_by_small_words_are_no_aside():
+    for link in ["[A Note from Commander Faust]", "[Whispers from the Void]", "[Grin with Teeth]",
+                 "[Smile by Moonlight]", "[Gasp at Dawn]", "[Sigh upon the Wind]",
+                 "[Note into Dust]", "[Pic or Photo]"]:
+        assert asides(f"got {link} today") == [], link
+    assert asides("[side note from me: raid at 8]") == ["[side note from me: raid at 8]"]
+
+
+def test_names_him_whole_words_with_a_possessive():
+    names = ["Testmage", "Tess"]
+    assert names_him("Testmage, honestly yes", names) and names_him("testmage's raid", names)
+    assert names_him("hey TESS", names)
+    assert not names_him("testmagery is fun", names) and not names_him("tessellate", names)
+    assert not names_him("anything", []) and not names_him("anything", ["", " "])
+
+
+def test_epithets():
+    assert EPITHETS == ("my king", "my liege", "my lord", "your majesty", "your highness", "sire")
+    assert epithet("of course, my king") and epithet("Yes, Sire.") and epithet("your  majesty")
+    assert not epithet("i desire it") and not epithet("my kingdom for a mount")
+
+
+def test_hedged_and_honestly():
+    assert HEDGES == ("honestly", "to be honest", "i mean", "genuinely", "truthfully", "maybe",
+                      "i think", "kinda", "sort of", "i guess")
+    assert all(map(hedged, ["Testmage, honestly yes", "I think so", "maybe later", "it's sort of ok"]))
+    assert not any(map(hedged, ["of course, my king", "i meant it", "sorted", "sure"]))
+    assert honestly("Honestly yes") and honestly("to be honest no")
+    assert not honestly("i think so") and not honestly("dishonestly")
+
+
+def test_opener_stance_reads_the_first_four_words():
+    assert opener_stance("yeah lets go") == "agree"
+    assert opener_stance("lol true that") == "agree"
+    assert opener_stance("100%, do it") == "agree"
+    assert opener_stance("for sure") == "agree"
+    assert opener_stance("nah wait for heals") == "disagree"
+    assert opener_stance("hmm i don't think so") == "disagree"
+    assert opener_stance("thats not how it works") == "disagree"
+    assert opener_stance("Not really, no") == "disagree"
+    assert opener_stance("yeah no") == "agree"  # the first stance wins
+    assert opener_stance("the boss is up") is None
+    assert opener_stance("the boss is up yeah") is None  # the fifth word
+    assert opener_stance("") is None

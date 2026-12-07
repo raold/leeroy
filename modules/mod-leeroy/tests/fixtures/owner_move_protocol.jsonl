@@ -1,0 +1,6 @@
+{"name":"arm_ok","kind":"command","valid":true,"full":true,"msg":{"v":1,"type":"owner_move","id":"mv1","ts":0,"on":true}}
+{"name":"disarm_ok","kind":"command","valid":true,"full":true,"msg":{"v":1,"type":"owner_move","id":"mv2","ts":0,"on":false}}
+{"name":"on_missing","kind":"command","valid":false,"error":"bad field: on","msg":{"v":1,"type":"owner_move","id":"mv1","ts":0}}
+{"name":"on_not_bool","kind":"command","valid":false,"error":"bad field: on","msg":{"v":1,"type":"owner_move","id":"mv1","ts":0,"on":1}}
+{"name":"on_null","kind":"command","valid":false,"error":"bad field: on","msg":{"v":1,"type":"owner_move","id":"mv1","ts":0,"on":null}}
+{"name":"batch","kind":"event","valid":true,"msg":{"v":1,"type":"owner_move","ts":1700000001000,"guid":1,"seq":3,"hz":10,"dropped":0,"t":[1700000000100,1700000000350,1700000000900],"ct":[5000100,5000348,0],"map":[571,571,571],"x":[580012,580188,580188],"y":[62034,62034,62034],"z":[66025,66030,66030],"o":[3142,3142,3200],"f":[24577,24645,8192],"speed":[700,700,700],"target":[0,123456,123456],"target_entry":[0,36612,36612],"spell":[0,0,42833]}}

@@ -15,6 +15,16 @@ Leeroy.Enable = 1
 Leeroy.Telemetry.Enable = 1
 Leeroy.Training.Enable = 1
 
+# The owner movement tap: his own movement (Leeroy.HumanGuid only, on every map) for a later model of how he moves.
+# Each movement packet of his client is a sample: every change of his movement keys at its own time, the rest at most
+# Hz a second (2 to 20; a value outside is clamped, one owner_move_hz_clamped line per config load), and one read a
+# second while he stands still. A mind that arms it on its hello (the owner_move command) gets one owner_move event a
+# second and keeps it in mind-data/telemetry/move.db (the mind's [telemetry] owner_move). Positions and ids only. A
+# value that is not a boolean is off, with one owner_move_invalid reason=switch_not_boolean line per config load;
+# unset is on. Reloadable with .reload config.
+Leeroy.OwnerMove.Enable = 1
+Leeroy.OwnerMove.Hz = 10
+
 # Persona play styles: outdoor quiet cast only; reloadable. RaidHabits win.
 Leeroy.PlayStyle.Enable = 1
 # The mind sends its whole play-style table once (playstyle_table) and native styles each member whenever she is free,

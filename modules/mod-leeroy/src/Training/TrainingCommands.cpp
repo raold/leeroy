@@ -35,6 +35,7 @@ LeeroyCommandResult HandleTelemetry(nlohmann::json const& message)
     if (!LeeroyModule::Instance().Enabled()) return {false, "guild_off"};
     auto& tap = TrainingTap::Instance();
     tap.SetMindArmed(command->record);
+    tap.SetMemberPose(command->memberPose, LeeroyCommandSerial());
     tap.SetWatch(command->watch);
     return tap.TelemetryOn() ? LeeroyCommandResult{true, {}} : LeeroyCommandResult{false, "telemetry_off"};
 }
