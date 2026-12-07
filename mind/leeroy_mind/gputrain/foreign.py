@@ -338,7 +338,9 @@ class Detector:
         """PREFLIGHT_SAMPLES samples SAMPLE_S apart (25 s, within PREFLIGHT_S). The pids of the FIRST sample are the
         baseline (his idle desktop) and use the relaxed bar; a pid that first appears later uses the strict bar.
         Returns the last Finding, or None. A failed sample raises OSError("pdh"), and a preflight in which nvidia-smi
-        never answered raises OSError("no_baseline"): REFUSE the run, never clear. Each sample runs in a thread."""
+        never answered raises OSError("no_baseline"): REFUSE the run, never clear. Each sample runs in a thread.
+        Cancelling the preflight does not stop a sample already in its thread: it finishes and still updates the
+        detector's state, so callers serialize detector calls (the runner waits for its `_inflight` call first)."""
         found: Finding | None = None
         bases: list[int] = []
         self._streak = {}
