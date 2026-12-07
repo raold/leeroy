@@ -275,7 +275,8 @@ def _shifted(event: dict, offset: int) -> dict:
 
 def rebase(ep: Episode, now: float) -> Episode:
     """The episode on a clock that reads `now` at its cutoff: every server time in its events, its
-    context and its group event moved by one offset, so each event keeps its age at the cutoff and every duration survives.
+    context and its group event moved by one offset, so each event keeps its age at the cutoff
+    and every duration survives.
     An event after the cutoff (an older case may hold one) may have come after the composition:
     left out. His lines are not in it: the replay says them at the sandbox's now."""
     at = round(ep.cutoff * 1000)

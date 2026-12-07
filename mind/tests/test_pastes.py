@@ -272,3 +272,35 @@ def test_recent_paste_stops_at_a_head_and_at_a_channel_change(store):
     say("1. Belra 5 (1.0, 50%)", 4010.3)
     p = recent_paste(store.conn, human=1, now=4020.0)[0]
     assert (p.metric, [r.name for r in p.rows]) == ("healing", ["Belra"])
+
+
+def test_a_meter_nothing_parses_is_still_a_meter():
+    text = "1. Zan 12.5k (900.1"
+    assert machine_kind(text) == "meter"
+    p = parse_burst(rows_of([text]))
+    assert p.kind == "meter" and p.rows == () and p.checks == ()
+    said = meaning(p, guid=102, names=N, human=1, called="Rabbi")
+    assert said == "Rabbi pasted his meter: you aren't on it." and "buff check" not in said
+    assert summary(p, called="Rabbi") == "(Rabbi pasted his meter: 0 rows)"
+
+
+def test_headless_rows_in_two_channels_do_not_merge(store):
+    from leeroy_mind.protocol import Chat
+
+    def say(text, ts, channel):
+        store.insert_chat_line(Chat(ts=0, channel=channel, from_guid=1, from_name="x", to_guid=0, text=text,
+                                    map=0, zone=0), session_id=None, origin="human", ts=ts)
+    say("1. Qanyu 5 (1.0, 50%)", 5000.0, "raid")
+    say("2. Coros 4 (1.0, 40%)", 5000.3, "raid")
+    say("1. Belra 5 (1.0, 50%)", 5010.0, "guild")
+    say("2. Dunna 4 (1.0, 40%)", 5010.3, "guild")
+    p = recent_paste(store.conn, human=1, now=5020.0)[0]
+    assert [r.name for r in p.rows] == ["Belra", "Dunna"]
+
+
+def test_what_pasted_agrees_with_the_meaning():
+    from leeroy_mind.talk.pastes import what_pasted
+    headless = parse_burst(rows_of(["1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert what_pasted(headless) == "his meter"
+    assert what_pasted(parse_burst(rows_of(DETAILS))) == "his damage meter"
+    assert what_pasted(parse_burst(rows_of(CHECKS))) == "a buff check"

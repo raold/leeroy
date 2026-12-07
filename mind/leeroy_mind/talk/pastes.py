@@ -268,7 +268,7 @@ def meaning(paste: Paste, *, guid: int, names: dict[int, str], human: int, calle
 
 
 def what_pasted(paste: Paste) -> str:
-    return "a buff check" if paste.kind == "check" else f"his {paste.metric or 'damage'} meter"
+    return "a buff check" if paste.kind == "check" else f"his {paste.metric} meter" if paste.metric else "his meter"
 
 
 def summary(paste: Paste, *, called: str) -> str:

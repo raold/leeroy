@@ -578,7 +578,7 @@ def test_an_older_row_keeps_the_paste_rows_its_prompt_shows(rows):
 def test_rebase_keeps_every_age_at_the_cutoff_and_every_duration():
     """One offset for every server time (its ts, a realm kill's own times; never a duration or
     a zero): each event as old at the new clock's now as it was at the cutoff. An event after
-    the cutoff is left out;"""
+    the cutoff is left out."""
     cut, now = BASE, BASE + 9_000_000.5
 
     def ms(t: float) -> int:

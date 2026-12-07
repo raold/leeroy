@@ -316,3 +316,35 @@ def test_each_answerer_gets_her_own_rank(store, clock, tmp_path):
         await r.advance(60, step=2)
         assert r.prompts() and all("Details damage for Trash Cleanup (0:16)" in p for p in r.prompts())
     run(main())
+
+
+def invented(seed, which):
+    """A reply no earlier rig on the shared store said (the repeat guard would drop it)."""
+    syl = ("ba", "ko", "ri", "tu", "me", "sa", "lo", "vi")
+    n = seed * 2 + which
+    return f"{syl[n % 8]}{syl[n // 8 % 8]}{syl[n // 64 % 8]}{syl[(n * 5) % 8]} ok then"
+
+
+def test_the_second_answerer_sees_the_first_answer_and_an_echo_of_it_is_dropped(store, clock, tmp_path):
+    async def main():
+        saw = echoed = 0
+        for seed in range(60):
+            for same in (False, True):
+                r, planned = await raid_rig(store, clock, tmp_path)
+                r.engine.rng.seed(seed)
+                r.llm.set_script(lambda model, messages: invented(seed, 1 if same is False and "already answered" in " ".join(
+                    m["content"] for m in messages) else 0))
+                await paste(r, DETAILS, gap=0.3, channel="raid")
+                await r.advance(60, step=2)
+                says = r.sent.says()
+                if len(planned) == 2:
+                    assert planned.turns[0].trigger_line == planned.turns[1].trigger_line
+                if len(planned) == 2 and not same and len(says) == 2:
+                    first = r.engine.world.members[says[0].guid].name
+                    last = r.prompts()[-1]
+                    saw += "already answered" in last and first in last.split("already answered")[0][-60:]
+                if len(planned) == 2 and same:
+                    echoed += len(says) == 1
+                await r.engine.end_session()
+        assert saw >= 5 and echoed >= 5, (saw, echoed)
+    run(main())
