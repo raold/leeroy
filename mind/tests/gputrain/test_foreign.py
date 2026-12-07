@@ -271,7 +271,7 @@ class FakePdh:
         item = (F._Item * 1).from_buffer(buf)
         name = ctypes.create_unicode_buffer(MEM)
         self.keep.append(name)
-        item[0].name = ctypes.cast(name, ctypes.c_wchar_p).value
+        item[0].name = ctypes.cast(name, ctypes.c_wchar_p)  # the kept buffer itself: a str would be a temporary
         item[0].value.CStatus = 0
         ct.value = 1
         return 0
