@@ -936,6 +936,52 @@ def test_his_free_gpu_during_a_late_cli_run_answers_at_once_and_unloads_nothing(
         cli.wait()
 
 
+def test_an_offline_raid_due_during_a_late_cli_block_waits_without_ollama(tmp_path, monkeypatch):  # fix round 3, 1
+    from leeroy_mind.llm.client import GpuPaused
+    cli, state = late_cli(tmp_path, monkeypatch)
+    monkeypatch.setattr(control, "CLI_HANDOVER_WAIT_S", 0.2)
+
+    async def body(rig):
+        ports = rig.app.guild.ports
+        await rig.app.gpu.action({"action": "resume"})                  # his Resume ends his pause, not the block
+        assert not rig.app.gpu.paused and ports.gpu_paused()            # a due raid does not even try
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        mark = len(rig.o.order)
+        with pytest.raises(GpuPaused):                                  # one that tries anyway waits, as for a pause
+            await ports.acquire_gpu("offline_raid")
+        assert ollama_touched(rig, mark) == []
+        (rig.data / ACTIVE).unlink()
+        await asyncio.wait_for(waiter, 10)
+        assert not ports.gpu_paused()
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+def test_a_failure_before_the_waiter_is_registered_leaves_no_block(tmp_path, monkeypatch):     # fix round 3, item 2
+    from leeroy_mind.app import MindApp
+    cli, state = late_cli(tmp_path, monkeypatch)
+    register = MindApp.register_background
+
+    def failing(self, factory):
+        if getattr(factory, "__name__", "") == "after_cli":
+            raise RuntimeError("invented: the waiter could not be registered")
+        return register(self, factory)
+    monkeypatch.setattr(MindApp, "register_background", failing)
+
+    async def body(rig):
+        assert rig.app.arbiter.run_hold is None and rig.app.arbiter.reflection_allowed()
+        assert not rig.app.gpu.paused                                   # the run's pause ended by the recovery
+        assert read_marker(rig.data, RESTORE_FAILED)["code"] == "recover_failed"
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
 def test_a_late_cli_run_with_an_unreadable_id_is_held_all_the_same(tmp_path, monkeypatch):   # fix round 1, item 3
     cli, state = late_cli(tmp_path, monkeypatch)
     state["id"] = "Not A Plan Id"

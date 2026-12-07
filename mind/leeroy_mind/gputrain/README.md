@@ -224,8 +224,11 @@ At the next start:
   use resumes once the stopping GPU run has given the GPU back." A hand-over waits for the run before
   it takes the arbiter's lock (`before_hand_over`, `CLI_HANDOVER_WAIT_S`, 20 s, inside the arbiter's
   30 s `PREEMPT_TIMEOUT`), until its active.json is gone or its process provably ended; under the
-  lock the preempt only checks again. Past that the hand-over ends (`CliStillStopping`, log
-  `gpu_run_cli_handover_held code=cli_still_stopping`) before it unloads or loads anything: after his
+  lock the preempt only checks again. Past that the hand-over ends (`CliStillStopping`, a `GpuPaused`,
+  so an offline raid's, Discord's or voice's hand-over is interrupted as by his pause; log
+  `gpu_run_cli_handover_held code=cli_still_stopping`) before it unloads or loads anything. The guild's
+  `gpu_paused()` is true while the block stands, so a raid due meanwhile waits (`offline_raid_waiting`)
+  without trying or spending an attempt. After his
   Resume or a post the run's hold is taken back (the guild quiet again), while his login keeps the
   guild talking (a gate closed then would refuse his replies). His Free GPU meanwhile joins the
   block: it pauses at once and preempts or unloads nothing beside the run. The marker stays, and

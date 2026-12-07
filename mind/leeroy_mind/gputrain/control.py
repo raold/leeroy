@@ -74,6 +74,7 @@ from leeroy_mind.gputrain.plan import ID_RE, Check, Plan, PlanError, digest, loa
 from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib, process_created
 from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, PRESENCE, RAM_MARGIN_GIB,
                                          REFUSALS, RESTORE_WAIT_S, Refusal, Runner, RunRefused, State)
+from leeroy_mind.llm.client import GpuPaused
 from leeroy_mind.logs import log
 from leeroy_mind.nightly.gpu import PREEMPT_TIMEOUT
 from leeroy_mind.selfies.job import pid_alive
@@ -100,8 +101,10 @@ _ID = re.compile(ID_RE)
 _HEX = re.compile(r"[0-9a-f]{64}")
 
 
-class CliStillStopping(RuntimeError):
-    """A hand-over gave up waiting for a late CLI-mode run (CLI_HANDOVER_WAIT_S): it made no Ollama call."""
+class CliStillStopping(GpuPaused):
+    """A hand-over gave up waiting for a late CLI-mode run (CLI_HANDOVER_WAIT_S): it made no Ollama call.
+    A GpuPaused, so an offline raid's, Discord's or voice's hand-over is an interruption, as for his pause
+    (the raid waits with offline_raid_waiting, spending no attempt), never a failure."""
 
 
 def arguments(args) -> dict:
@@ -645,16 +648,19 @@ class GpuRuns:
         run_id = active.get("id") if isinstance(active.get("id"), str) and _ID.fullmatch(active["id"]) else None
         attempt = active.get("attempt") if type(active.get("attempt")) is int else None
         held = False
-        self.app.arbiter.run_hold = CLI_HOLDER  # no night, image stage or borrow until it is gone
         try:  # an id that cannot be read still holds: a stored pause that names no run
             held = self.app.gpu.hold_for_run(run_id)
         except Exception as e:
             log("gpu_run_cli_hold_failed", level=logging.WARNING, error=type(e).__name__)
         _write_marker(self.data_dir, RESTORE_FAILED, run_id, attempt, CLI_LATE, self.app.clock.now())
         log("gpu_run_cli_alive", level=logging.WARNING, id=run_id or "-", held=int(held), s=int(CLI_STOP_WAIT_S))
-        self._cli_late = {"id": run_id, "attempt": attempt, "pid": pid, "born": born,
-                          "since": self.app.gpu.since if held else None}
+        late = {"id": run_id, "attempt": attempt, "pid": pid, "born": born,
+                "since": self.app.gpu.since if held else None}
         self.app.register_background(self.after_cli)
+        # Only once its waiter is registered (a failure before ends in _recovery_failed, nothing left behind):
+        # the hand-over wait and the arbiter's block (no night, image stage or borrow until the run is gone).
+        self._cli_late = late
+        self.app.arbiter.run_hold = CLI_HOLDER
 
     async def after_cli(self) -> None:
         """After _hold_for_cli: wait for the CLI run's active.json to go (or its process to end without
