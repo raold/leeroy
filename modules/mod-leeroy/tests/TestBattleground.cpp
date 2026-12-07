@@ -99,7 +99,8 @@ LEEROY_TEST(Battleground_EncodeShapesMatchFixture)
 
 LEEROY_TEST(Battleground_TeamScoresTheCoreKeepsApartAreUnknown)
 {
-    // Alterac Valley, Strand of the Ancients and Isle of Conquest keep theirs outside GetTeamScore: -1, not 0.
+    // Only Warsong Gulch, Arathi Basin and Eye of the Storm fill GetTeamScore. Alterac Valley, Strand of the Ancients,
+    // Isle of Conquest and Slavery Valley (31) keep theirs apart, and a type nobody listed is unknown too: -1, not 0.
     Snapshot av;
     av.instanceId = 12;
     av.bgType = 1;
@@ -107,7 +108,7 @@ LEEROY_TEST(Battleground_TeamScoresTheCoreKeepsApartAreUnknown)
     av.elapsedMs = 1500000;
     av.rows = {Row(101, 4, 30, 2, 310, 220000, 15000, {1, 0, 2, 0, 0})};
     CHECK(json::parse(EncodeScore(kTs, av, Leeroy::BgWinner::Alliance)) == Msg("bg_score_av_unknown_scores"));
-    for (std::uint32_t type : {1u, 9u, 30u})
+    for (std::uint32_t type : {1u, 9u, 30u, 31u, 0u, 32u, 99u, std::numeric_limits<std::uint32_t>::max()})
     {
         CHECK(!TeamScoresKnown(type));
         Snapshot s = Final();
@@ -116,7 +117,7 @@ LEEROY_TEST(Battleground_TeamScoresTheCoreKeepsApartAreUnknown)
         auto const update = json::parse(EncodeUpdate(kTs, s));
         CHECK_EQ(update["alliance"], -1); CHECK_EQ(update["horde"], -1);
     }
-    for (std::uint32_t type : {2u, 3u, 7u, 31u})
+    for (std::uint32_t type : {2u, 3u, 7u})
     {
         CHECK(TeamScoresKnown(type));
         Snapshot s = Final();

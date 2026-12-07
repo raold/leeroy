@@ -453,7 +453,8 @@ class Store:
             if kind == "bg_update":
                 # Only a battleground's newest running scoreboard is ever read (the live match);
                 # one row per live battleground instead of one every few seconds. The type index
-                # keeps this to the handful of bg_update rows there are.
+                # keeps this to the handful of bg_update rows there are. Newest by arrival (id), not
+                # ts: one outbox, one stream, dispatched and replayed in order is native's own order.
                 self.conn.execute(
                     "DELETE FROM game_event WHERE type = 'bg_update' AND id < ? "
                     "AND json_extract(payload, '$.instance_id') = ?", (event_id, ev.instance_id))

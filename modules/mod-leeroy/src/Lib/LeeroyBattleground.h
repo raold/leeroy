@@ -54,8 +54,10 @@ struct Snapshot
 
 std::string_view TeamName(std::uint8_t team);
 
-// Whether GetTeamScore holds this type's team scores. Alterac Valley (1), Strand of the Ancients (9) and Isle of
-// Conquest (30) keep theirs where the core has no getter: their lines carry -1 (unknown) for alliance and horde.
+// Whether GetTeamScore holds this type's team scores: only Warsong Gulch (2), Arathi Basin (3) and Eye of the Storm (7)
+// fill it. Every other type carries -1 (unknown) for alliance and horde: Alterac Valley (1), Strand of the Ancients
+// (9), Isle of Conquest (30) and Slavery Valley (31) keep theirs where the core has no getter, and a custom or future
+// type is unknown until it is listed here.
 bool TeamScoresKnown(std::uint32_t bgType);
 
 // Each returns one line without '\n' carrying "v":1, "type", "ts".

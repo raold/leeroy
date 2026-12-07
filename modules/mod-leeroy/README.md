@@ -1656,8 +1656,10 @@ member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`b
   (`bg_end` keeps `GetBgTypeID()`, which is 32 for a random queue). `elapsed_ms` and `duration_ms` are the core's
   match clock (`GetStartTime()`, from the battleground's creation, preparation included, as the client's own timer
   shows it). `alliance` and `horde` are `GetTeamScore`: resources in Arathi Basin and Eye of the Storm, captures in
-  Warsong Gulch. Alterac Valley, Isle of Conquest and Strand of the Ancients keep their scores where the core gives
-  no getter, so their lines carry -1 for both (unknown, as the protocol's -1 means elsewhere), never 0: the owner's
+  Warsong Gulch, the only types that fill it (`TeamScoresKnown`). Every other type's lines carry -1 for both
+  (unknown, as the protocol's -1 means elsewhere), never 0: Alterac Valley, Isle of Conquest, Strand of the Ancients
+  and Slavery Valley keep their scores where the core gives no getter, and a custom or future type is unknown until
+  it is listed. The owner's
   check of a final score against his scoreboard covers Arathi Basin, Eye of the Storm and Warsong Gulch only, and the
   mind never reads -1 as a score (no "0-0", no shutout).
 - **PvP kills.** No second hook: the Realm's `OnPlayerPVPKill` (`pvp_kill`, `Realm/RealmBodies.cpp`) already sends

@@ -73,7 +73,7 @@ bool Blank(char c)
 
 bool TeamScoresKnown(std::uint32_t bgType)
 {
-    return bgType != 1 && bgType != 9 && bgType != 30;
+    return bgType == 2 || bgType == 3 || bgType == 7;
 }
 
 std::string_view TeamName(std::uint8_t team)

@@ -229,8 +229,9 @@ class BgRow:
 class BgUpdate:
     """The running scoreboard, at most one a Leeroy.Battleground.UpdateMs and only when it moved,
     and at least one a minute while the match goes on. alliance and horde are the core's team
-    scores, -1 (unknown) in AV, IC and SotA, which keep theirs where the core has no getter. Only
-    each battleground's newest is stored (Store.insert_game_event)."""
+    scores in WSG, AB and EotS, the only types that fill them; -1 (unknown) for every other type
+    (AV, IC, SotA and Slavery Valley keep theirs where the core has no getter). Only each
+    battleground's newest is stored (Store.insert_game_event)."""
     ts: int
     instance_id: int
     bg_type: int

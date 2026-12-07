@@ -111,6 +111,17 @@ def test_each_battleground_keeps_its_own_newest_update(store):
     assert stored_updates(store) == [(10, 1001), (9, 1002)]
 
 
+def test_the_update_that_arrived_last_is_kept_whatever_its_ts(store):
+    """Arrival order is native's emission order (one outbox, one stream, dispatched and replayed in
+    order), so the later-arriving update wins even when its server ts is older."""
+    store.insert_game_event(update(9, 2000, kb=1), session_id=None)
+    store.insert_game_event(update(9, 1000, kb=2), session_id=None)
+    assert stored_updates(store) == [(9, 1000)]
+    newest = json.loads(store.conn.execute("SELECT payload FROM game_event WHERE type = 'bg_update'")
+                        .fetchone()["payload"])
+    assert newest["rows"][0]["kb"] == 2
+
+
 def test_other_events_are_untouched_by_an_update(store):
     others = [parse_event(json.dumps(msg(name))) for name in
               ("bg_start", "bg_join", "bg_score", "bg_leave", "zone_with_map", "owner_flag")]
