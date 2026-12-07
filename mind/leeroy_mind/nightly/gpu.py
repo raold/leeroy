@@ -126,7 +126,7 @@ class HttpOllamaAdmin:
             raise LLMError(f"{path}: {e}") from e
 
     async def loaded(self, *, timeout: float | None = None) -> list[dict]:
-        """The names GET /api/ps lists: the models in memory now."""
+        """The models GET /api/ps lists, in memory now: name, size (bytes, 0 when absent) and size_vram."""
         raw = await asyncio.to_thread(self._request, "/api/ps", None, self._timeout if timeout is None else timeout)
         try:
             out = json.loads(raw)
@@ -134,7 +134,8 @@ class HttpOllamaAdmin:
             raise LLMError("/api/ps: reply is not JSON") from e
         if not isinstance(out, dict):
             raise LLMError("/api/ps: reply is not an object")
-        return [{"name": m["name"], "size_vram": max(0, m.get("size_vram", 0))
+        return [{"name": m["name"], "size": max(0, m["size"]) if type(m.get("size")) is int else 0,
+                 "size_vram": max(0, m.get("size_vram", 0))
                  if type(m.get("size_vram")) is int else 0} for m in out.get("models") or ()
                 if isinstance(m, dict) and isinstance(m.get("name"), str)]
 
