@@ -113,8 +113,8 @@ def test_sparse_tracks_preserve_seconds_and_cast_only_boss(fake):
 
 
 @pytest.mark.parametrize("bad", [
-    {"ys": (1,)}, {"hp": (101, 80)}, {"from_s": 1199}, {"o": (0, 0)},
-    {"entry": 123}, {"casts": (p.TrackCast(40, 1),)}, {"power": (True, 80)},
+    {"ys": (1,)}, {"hp": (101, 80)}, {"from_s": 1199}, {"o": (0,)}, {"zs": (0,)}, {"o": (0, 1 << 15)},
+    {"entry": 123}, {"casts": (p.TrackCast(40, 1),)}, {"power": (True, 80)}, {"zs": (0, 1 << 31)},
 ])
 def test_malformed_tracks_preserve_other_evidence_but_not_completeness(fake, bad):
     h = header(fake, tracks=1, deaths=1)
@@ -466,3 +466,42 @@ def test_first_receipt_is_set_once_and_partial_evidence_is_persisted(fake):
         assert row(fake, h.id)["complete"] == 0
         assert len(store.member_rows(fake.conn, h.id)) == len(store.death_rows(fake.conn, h.id)) == 1
     asyncio.run(scenario())
+
+
+def test_member_headings_and_heights_are_kept_when_native_sends_them(fake):
+    h = header(fake, tracks=3)
+    a = PullAssembler(fake.clock)
+    for part in (member(h), track(h, start=0, n=2, o=(157, 600), zs=(4012, 4013)),
+                 track(h, start=2, n=1, o=(10,), zs=(4014,)), track(h, who=0, n=2)):
+        a.add(part)
+    rec = a.add(h)
+    assert rec.complete
+    assert rec.tracks[101, 0]["o"] == [157, 600, 10] and rec.tracks[101, 0]["zs"] == [4012, 4013, 4014]
+    assert "zs" not in rec.tracks[0, h.boss_entry]
+
+
+def test_a_pull_without_member_pose_keeps_its_old_shape(fake):
+    h = header(fake, tracks=1)
+    a = PullAssembler(fake.clock)
+    for part in (member(h), track(h)):
+        a.add(part)
+    rec = a.add(h)
+    assert rec.complete and rec.tracks[101, 0]["o"] == [] and "zs" not in rec.tracks[101, 0]
+
+
+def test_a_pose_some_chunks_lack_is_dropped_never_misaligned(fake):
+    h = header(fake, tracks=2)
+    a = PullAssembler(fake.clock)
+    for part in (member(h), track(h, start=0, n=2, o=(157, 600), zs=(4012, 4013)), track(h, start=2, n=1)):
+        a.add(part)
+    rec = a.add(h)
+    assert rec.complete and rec.tracks[101, 0]["at_s"] == [0, 1, 2]
+    assert rec.tracks[101, 0]["o"] == [] and "zs" not in rec.tracks[101, 0]
+
+
+def test_a_boss_track_never_carries_heights(fake):
+    h = header(fake, tracks=1)
+    a = PullAssembler(fake.clock)
+    for part in (member(h), track(h, who=0, zs=(1, 2))):
+        a.add(part)
+    assert not a.add(h).complete

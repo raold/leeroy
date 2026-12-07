@@ -301,10 +301,12 @@ def lab_layout(live) -> Layout:
     return Layout(root)
 
 
-def restore(layout: Layout, *, bridge_port: int, overlays: dict | None = None) -> None:
+def restore(layout: Layout, *, bridge_port: int, overlays: dict | None = None,
+            ollama_url: str | None = None) -> None:
     """DIR/mind-data from the snapshot: mind.db, the copied folders and mind.toml with the
-    bridge's port, and the lab's piece `overlays` (check_overlays) written into its prompts/ as
-    lab_<piece>.txt. library.db, logs and the lock file are left as they are."""
+    bridge's port (and `ollama_url` as its [ollama] url when given), and the lab's piece
+    `overlays` (check_overlays) written into its prompts/ as lab_<piece>.txt. library.db, logs
+    and the lock file are left as they are."""
     snap, data = layout.snapshot, layout.data
     if not (snap / DB).is_file():
         raise Refused("the sandbox has no snapshot: run it without --reuse once")
@@ -322,4 +324,6 @@ def restore(layout: Layout, *, bridge_port: int, overlays: dict | None = None) -
         for name, text in check_overlays(overlays).items():
             (data / "prompts" / f"{overlay_name(name)}.txt").write_bytes(text.strip().encode("utf-8"))
     doc = tomllib.loads((snap / TOML).read_bytes().decode("utf-8"))
+    if ollama_url is not None:
+        doc["ollama"] = {**doc.get("ollama", {}), "url": ollama_url}
     write_toml(data / TOML, with_bridge(doc, bridge_port))
