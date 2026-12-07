@@ -19,7 +19,10 @@ Definitions, each over the alive members of a pull and a second with a sample:
 - online_fraction: members online at hourly samples, reconstructed backwards from
   `cast_member.online` through the `login` and `logout` events (the last one up to PRIOR_DAYS before the
   window, else the opposite of the first one after it, else now);
-- emote_rate: `text_emote` events a member-day (his: a day).
+- emote_rate_bots_native / emote_rate_his: `text_emote` rows of `game_event` a member-day (his: a day).
+  Only the emotes the game itself produced (a playerbots idle emote, a native one): the mind's own
+  emotes (greetings, emote-backs, reactions) arrive as `via_bridge` echoes that app.py never stores,
+  and a successful send leaves no durable row (only a log line), so they are not counted here.
 Logs and output carry numbers only."""
 import json
 import math
@@ -43,7 +46,7 @@ NEAR = 10             # positions units in 1 yd
 
 NAMES = ("play.exact_spot_bots", "play.exact_spot_his", "play.crowd3_bots", "play.crowd3_his",
          "play.herd_observed", "play.herd_null", "play.herd_ratio", "play.heading_bots",
-         "play.heading_his", "play.online_fraction", "play.emote_rate_bots", "play.emote_rate_his")
+         "play.heading_his", "play.online_fraction", "play.emote_rate_bots_native", "play.emote_rate_his")
 
 
 def _series(data):
@@ -249,6 +252,6 @@ def play_panel(conn, *, human: int, start: float, end: float, seed: str) -> dict
         "play.heading_bots": _median(headings[False]),
         "play.heading_his": _median(headings[True]),
         "play.online_fraction": _online(conn, human, start, end),
-        "play.emote_rate_bots": emote_bots,
+        "play.emote_rate_bots_native": emote_bots,
         "play.emote_rate_his": emote_his,
     }

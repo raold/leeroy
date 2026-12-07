@@ -130,7 +130,7 @@ TARGETS.update({
     "play.heading_bots": Target("Y4", "0.8-2.3 deg (his 17.2)", "report only", "number", gate=False),
     "play.heading_his": Target("Y4", "17.2 deg", "report only", "number", gate=False),
     "play.online_fraction": Target("Y5", "0.96", "report only", gate=False),
-    "play.emote_rate_bots": Target("Y6", "measured at R0", "report only", "number", gate=False),
+    "play.emote_rate_bots_native": Target("Y6", "measured at R0 (game emotes only)", "report only", "number", gate=False),
     "play.emote_rate_his": Target("Y6", "measured at R0", "report only", "number", gate=False),
 })
 
