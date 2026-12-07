@@ -85,3 +85,30 @@ as `Store.transaction`'s does, with a commit that ends a read snapshot left open
 connection (an INSERT in a snapshot another connection has committed past fails at once); its callers
 never hold a write unit open across it. On a database error it rolls its own write back. `next_attempt`
 gives the next attempt number for a plan id.
+
+## Phase processes and Ollama control (`procs.py`)
+
+`PhaseProc.start(phase, run_dir=, base_env=)` runs a phase's `cmd` as a child in its own process tree
+(`selfies.job.ProcessTree`: a kill-on-close job on Windows, a process group elsewhere) with `phase_env`
+(offline Hugging Face, no telemetry, thread caps). Its stderr is never kept, since a warning or traceback can
+carry a prompt, a persona line or a training example: it is read through a pipe and only counted, and
+`run_dir/<phase>.stderr.json` holds `bytes`, `lines`, `sha256` and `returncode` once it ends
+(`PhaseProc.stderr_summary()` returns the same). The child
+talks on stdout, one JSON line per event: `loaded`, `step`, `eval` (numbers only), `checkpoint`
+(`step`, `path`), `done` (`outputs` {name: sha256}, `metrics` {name: number}) and `error` (`code`).
+`parse_event` refuses anything else; `PhaseProc.events()` turns a refused line into one
+`{"type": "error", "code": "bad_event"}` and ends. Nothing a trainer prints is logged.
+`kill()` ends the tree and returns the ms it took (at most 5 s of waiting); `left()` counts the tree's
+processes that have not exited (0 after a finished kill). `suspend()` / `resume()` freeze and thaw it
+(`NtSuspendProcess` on each process of the job; elsewhere SIGSTOP / SIGCONT to its process group, the group its
+kill signals, so the workers a launcher started stop with it), driven by `RamWatch` (suspend below 6 GiB
+available, resume above 10). A suspend that froze nothing, or a resume that thawed nothing, changes nothing:
+`RamWatch` stays suspended and tries the resume again on its next tick.
+
+`Ollama(url)` is the lifecycle a phase needs: `stop()` (taskkill of the tray app, then the server),
+`start()` (the tray app detached with the registry's `OLLAMA_*` values), `running()`, `listed()`,
+`loaded()` (name, size, size_vram) and `pids()`. Tests give it fake `run`/`spawn` and a local port;
+nothing here is called against the live Ollama by a test.
+
+`python -m leeroy_mind.gputrain.fake_trainer --steps N --every-ms M [--checkpoint-every K] [--fail CODE]
+[--nan-at K] [--hang] [--child] [--exit-early]` is the stdlib stand-in for tests and the rehearsal.
