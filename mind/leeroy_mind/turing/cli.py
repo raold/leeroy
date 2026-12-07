@@ -168,6 +168,28 @@ def _flags(conn, args) -> int:
     return 0
 
 
+def _panel_line(name: str, m) -> str:
+    """One panel metric with its row of the measurement map (panel.TARGETS), when it has one: a
+    share as a percentage, a ratio as 1:N (no disagreement at all: 0:1), anything else as a
+    number."""
+    from .panel import TARGETS
+    t = TARGETS.get(name)
+    kind = t.kind if t else "number"
+    if m.value is None:
+        value = "-"
+    elif kind == "share":
+        value = f"{m.value:.1%}"
+    elif kind == "ratio":
+        value = f"1:{1 / m.value:.3g}" if m.value > 0 else "0:1"
+    else:
+        value = f"{round(m.value, 2):g}"
+    line = f"{name}: {value} (n {m.n})"
+    if t is not None:
+        line += (f"  {t.id} baseline {t.baseline}, "
+                 + (f"target {t.target}" if t.gate else t.target))
+    return line
+
+
 def _panel(conn, args, root: Path) -> int:
     """`perception` and `panel`, computed now from the source tables: neither needs turing_panel,
     so both run on a mind.db that has not migrated yet. Counts and rates only, never text."""
@@ -177,18 +199,16 @@ def _panel(conn, args, root: Path) -> int:
     human, names, now = _human(conn), _his_names(conn, root), time.time()
     if args.action == "panel":
         from .panel import UNITS
-        metrics = {}
-        for compute in UNITS.values():
-            metrics.update(compute(conn, human=human, start=now - args.days * 86400, end=now,
-                                   names=names))
+        units = {unit: compute(conn, human=human, start=now - args.days * 86400, end=now,
+                               names=names) for unit, compute in UNITS.items()}
         if args.json:
-            print(json.dumps({k: {"value": m.value, "n": m.n} for k, m in metrics.items()},
-                             sort_keys=True))
+            print(json.dumps({k: {"value": m.value, "n": m.n} for metrics in units.values()
+                              for k, m in metrics.items()}, sort_keys=True))
         else:
-            for k, m in metrics.items():
-                value = ("-" if m.value is None else f"{m.value:g}" if ".tokens_" in k
-                         else f"{m.value:.1%}")
-                print(f"{k}: {value} (n {m.n})")
+            for unit, metrics in units.items():
+                print(f"{unit}:")
+                for k, m in metrics.items():
+                    print(f"  {_panel_line(k, m)}")
         return 0
     if args.turn is not None:
         row = conn.execute("SELECT ts FROM bakeoff_turn WHERE id=?", (args.turn,)).fetchone()
