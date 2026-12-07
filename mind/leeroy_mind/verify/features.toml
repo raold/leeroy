@@ -1597,7 +1597,7 @@ example = '{"ts": "2026-12-07T10:01:02.123-05:00", "level": "INFO", "event": "tu
 [[feature]]
 id = "turing_speech_panel"
 name = "The nightly speech panel measures the members' speech tells against him"
-prs = []
+prs = [555]
 note = "Model-free: the speech unit of the Turing panel, S1-S24 and F1 of the round's measurement map (S19 dm.hedged and F1 are reported only, never a target or a gate). `turing panel` computes the same numbers on demand, read-only."
 
 [[feature.switch]]
