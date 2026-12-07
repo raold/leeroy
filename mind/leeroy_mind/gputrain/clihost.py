@@ -21,7 +21,8 @@ reading every CLI_POLL_S, and stops the run:
 - his login (`login`), unknown presence (`login`, code `presence_unknown`), a new post (`discord`, code
   `owner_active`);
 - his abort from another terminal (`gputrain/abort.request`: `owner`, the full restore);
-- the mind starting (its `gputrain/stop.request`, or its instance lock held: `shutdown`, code `mind_started`).
+- the mind starting (its `gputrain/stop.request`, or its instance lock held: `shutdown`, code `mind_started`; a
+  lock that cannot be probed counts as held, logged with code `lock_unreadable`).
   A starting mind waits CLI_STOP_S for active.json to go: the most this run can take to give the GPU back
   (see CLI_STOP_S); past that it starts paused for the run and leaves Ollama alone until active.json is gone
   (control.py).
@@ -66,6 +67,7 @@ RECEIPT_DB_S = 10.0         # the receipt's gpu_run row waits this long at most 
 CLI_STOP_S = (STOP_POLL_S + OLLAMA_START_TRIES * OLLAMA_START_S + 3 * KILL_S
               + OLLAMA_START_TRIES * OLLAMA_START_S + RECEIPT_DB_S)
 MIND_STARTED = "mind_started"
+LOCK_UNREADABLE = "lock_unreadable"  # the instance lock could not be probed: taken as the mind starting
 POSTED = "You posted on Discord in the last 15 minutes."
 _PLAYERS = re.compile(r"(?:^|[\r\n])\s*Connected players:\s*(\d+)")
 _UNKNOWN = ("presence_unknown", REFUSALS["presence_unknown"].words)
@@ -283,9 +285,10 @@ class CliHost:
             return True
         try:
             return bool(self._lock_held(self.data_dir))
-        except OSError as e:
-            log("gpu_run_cli_lock_unread", level=logging.WARNING, error=type(e).__name__)
-            return False
+        except Exception as e:             # a lock that cannot be read may be a starting mind's: fail closed
+            log("gpu_run_cli_lock_unread", level=logging.WARNING, id=self.run_id or "-", code=LOCK_UNREADABLE,
+                error=type(e).__name__)
+            return True
 
     def _stop(self, runner: Runner, reason: str, code: str | None = None) -> None:
         key = f"{reason}:{code or reason}"

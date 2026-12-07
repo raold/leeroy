@@ -761,6 +761,30 @@ def test_cli_mode_stops_when_the_mind_takes_its_instance_lock(cli_rig):
     assert (r.outcome, r.code) == ("interrupted", "mind_started") and cli_rig.ollama.calls == ["stop", "start"]
 
 
+def unreadable_lock(data):
+    raise PermissionError("invented: the lock file cannot be opened")
+
+
+def test_an_unreadable_instance_lock_is_the_mind_starting(cli_rig, caplog):                  # fix round 1, item 2
+    cli_rig.when("RUNNING", lambda: setattr(cli_rig.host, "_lock_held", unreadable_lock))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        r = arun(cli_rig.run("rehearsal-1"))
+    assert (r.outcome, r.code) == ("interrupted", "mind_started")
+    assert cli_rig.ollama.calls == ["stop", "start"]                    # only the run's own stop and its restore
+    assert "gpu_run_cli_lock_unread" in caplog.text and "code=lock_unreadable" in caplog.text
+
+
+def test_an_unreadable_instance_lock_during_the_preflight_refuses_the_run(cli_rig):           # fix round 1, item 2
+    async def slow_preflight(sleep):          # the detector's 30 s sample, as the live one takes it
+        await sleep(30.0)
+        return None
+    cli_rig.detector.preflight = slow_preflight
+    cli_rig.host._lock_held = unreadable_lock
+    with pytest.raises(RunRefused) as refused:
+        arun(cli_rig.run("rehearsal-1"))
+    assert refused.value.refusal.code == "mind_started" and cli_rig.ollama.calls == []
+
+
 def test_cli_mode_stops_on_his_discord_post_mid_run(cli_rig):
     cli_rig.when("RUNNING", lambda: setattr(cli_rig, "his_post_age_s", 0))
     r = arun(cli_rig.run("rehearsal-1"))

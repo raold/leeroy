@@ -799,6 +799,106 @@ def test_a_late_cli_run_that_dies_without_clearing_is_recorded_and_the_guild_res
         cli.wait()
 
 
+def ollama_touched(rig, mark: int) -> list[str]:
+    """Every Ollama step since `mark`: a preload, an unload, a start or a stop."""
+    return [s for s in rig.o.order[mark:] if s.startswith(("preload", "admin-unload", "ollama"))]
+
+
+async def end_hold(rig, how: str) -> asyncio.Task:
+    """His Resume (then the next lease), his post, or his login, while the late CLI run's hold stands: the
+    hand-over each brings, as a task."""
+    gpu, arbiter = rig.app.gpu, rig.app.arbiter
+    if how == "resume":
+        await gpu.action({"action": "resume"})
+        assert arbiter.hold("server")
+        return asyncio.create_task(arbiter.hand_over())
+    if how == "post":
+        gpu.resume_now("discord")
+        rig.app.discord_talk.take_lease("post")
+        (task,) = tuple(rig.app.discord_talk._handbacks)
+        return task
+    rig.login()
+    return rig.handover
+
+
+@pytest.mark.parametrize("how", ["resume", "post", "login"])
+def test_nothing_ends_a_late_cli_hold_into_ollama_until_its_active_json_goes(tmp_path, monkeypatch,
+                                                                              how):        # fix round 1, item 1
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        assert rig.app.gpu.paused and rig.app.gpu.run == "rehearsal-1"
+        rig.o.models = []                                                # the CLI run left Ollama empty
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        mark = len(rig.o.order)
+        hand_over = await end_hold(rig, how)
+        await asyncio.sleep(0.4)
+        assert ollama_touched(rig, mark) == [] and not hand_over.done()   # it waits for the CLI run
+        (rig.data / ACTIVE).unlink()                                     # the CLI run gave the GPU back
+        await asyncio.wait_for(asyncio.gather(hand_over, waiter), 10)
+        assert f"preload:{rig.live}" in ollama_touched(rig, mark)         # then the live model, as owed
+        assert not rig.app.gpu.paused and not (rig.data / RESTORE_FAILED).exists()
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+@pytest.mark.parametrize("how, held", [("resume", True), ("post", True), ("login", False)])
+def test_a_late_cli_run_past_the_hand_overs_bound_keeps_ollama_alone(tmp_path, monkeypatch, caplog, how,
+                                                                     held):                # fix round 1, item 1
+    cli, state = late_cli(tmp_path, monkeypatch)
+    monkeypatch.setattr(control, "CLI_HANDOVER_WAIT_S", 0.2, raising=False)
+
+    async def body(rig):
+        gpu = rig.app.gpu
+        rig.o.models = []                                                # the CLI run left Ollama empty
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        mark = len(rig.o.order)
+        hand_over = await end_hold(rig, how)
+        with pytest.raises(control.CliStillStopping):
+            await asyncio.wait_for(hand_over, 10)
+        assert ollama_touched(rig, mark) == []
+        assert read_marker(rig.data, RESTORE_FAILED)["code"] == "cli_stop_late"
+        # his Resume or post gets the run's hold back; his login keeps the guild talking (it only waits)
+        assert gpu.paused is held and (gpu.run == "rehearsal-1") is held
+        (rig.data / ACTIVE).unlink()
+        await asyncio.wait_for(waiter, 10)
+        assert not gpu.paused and f"preload:{rig.live}" in ollama_touched(rig, mark)   # the owed hand-over
+    try:
+        with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+            rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+    assert "gpu_run_cli_handover_held" in caplog.text and "code=cli_still_stopping" in caplog.text
+
+
+def test_a_late_cli_run_with_an_unreadable_id_is_held_all_the_same(tmp_path, monkeypatch):   # fix round 1, item 3
+    cli, state = late_cli(tmp_path, monkeypatch)
+    state["id"] = "Not A Plan Id"
+
+    async def body(rig):
+        gpu = rig.app.gpu
+        assert gpu.paused and gpu.run is None                            # a stored pause naming no run
+        assert json.loads(rig.app.store.get_meta(KEY)) == {"at": gpu.since}
+        assert read_marker(rig.data, RESTORE_FAILED)["code"] == "cli_stop_late"
+        mark = len(rig.o.order)
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        await asyncio.sleep(0.3)
+        assert gpu.paused and ollama_touched(rig, mark) == []
+        (rig.data / ACTIVE).unlink()
+        await asyncio.wait_for(waiter, 10)
+        assert not gpu.paused and rig.app.store.get_meta(KEY) is None   # the hold it took is ended
+        assert not (rig.data / RESTORE_FAILED).exists()
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
 def test_his_free_gpu_during_a_late_cli_run_stays_his(tmp_path, monkeypatch):                    # PM ruling 2
     cli, state = late_cli(tmp_path, monkeypatch)
 

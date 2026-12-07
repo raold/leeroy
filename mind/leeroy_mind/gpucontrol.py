@@ -470,8 +470,10 @@ class GpuControl:
         """At start: a GPU run of another process (CLI mode) is still giving the GPU back, so this mind
         starts paused for it: a stored pause naming the run, as the run's own would be (nothing runs yet,
         so nothing is stopped or unloaded). A pause already in force (his own Free GPU, or a run's) stays
-        as it is. True when it paused. The gate closes before the store: a failed write still pauses."""
-        if not isinstance(run, str) or not _RUN_ID.fullmatch(run):
+        as it is. True when it paused. The gate closes before the store: a failed write still pauses.
+        `run` None (the run's id could not be read): a stored pause that names no run, which a later
+        start keeps as his own (the fail-safe side); the caller ends it by its `since`."""
+        if run is not None and (not isinstance(run, str) or not _RUN_ID.fullmatch(run)):
             raise ValueError('a run id names the pause')
         if self.paused:
             return False
@@ -480,10 +482,11 @@ class GpuControl:
         self.gate.set(True)
         self.app.arbiter.paused = True
         self.app.arbiter.needs_live_reload = True
-        log('gpu_paused_for_run', run=run)
+        log('gpu_paused_for_run', run=run or '-')
         try:
             with self.app.store.transaction():
-                self.app.store.set_meta(KEY, json.dumps({'at': self.since, 'run': run}))
+                self.app.store.set_meta(KEY, json.dumps(
+                    {'at': self.since} if run is None else {'at': self.since, 'run': run}))
         except Exception as e:
             log('gpu_pause_store_failed', level=logging.WARNING, reason=type(e).__name__)
         return True

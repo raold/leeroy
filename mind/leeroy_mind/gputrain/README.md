@@ -215,8 +215,16 @@ At the next start:
   active.json is gone (`after_cli`, looking every second). Then the pause held for it ends, Ollama is
   made sure of and the live model confirmed (which removes the marker), or, while his own Free GPU
   stands, the marker is dropped. A CLI run that dies without clearing active.json gets its
-  `interrupted` receipt then. His login meanwhile ends the pause as it ends any (the CLI run sees his
-  login too). The CLI removes `stop.request` when its run ends.
+  `interrupted` receipt then. A run id that cannot be read still holds: a stored pause naming no run
+  (a later start keeps that one as his own, the fail-safe side; `after_cli` ends it by its time). His
+  Resume, a post or his login ends the pause as it ends any, but no hand-over touches Ollama while the
+  run's active.json stands: `GpuRuns.preempt`, which every hand-over runs first, waits for it
+  (`CLI_HANDOVER_WAIT_S`, 20 s, inside the arbiter's 30 s `PREEMPT_TIMEOUT`) or for its process to be
+  provably gone. Past that the hand-over ends (`CliStillStopping`, log `gpu_run_cli_handover_held code=
+  cli_still_stopping`) before it unloads or loads anything: after his Resume or a post the run's hold
+  is taken back (the guild quiet again), while his login keeps the guild talking (a gate closed then
+  would refuse his replies); the marker stays, and `after_cli` confirms the live model once the run is
+  gone. The CLI removes `stop.request` when its run ends.
 - A stored pause that names a run is cleared once no `active.json` remains, and the live model is
   then confirmed (`ensure_live`), else `restore_failed.json` code `recovery`.
 - If recovery itself breaks, a stored pause that names a run still ends (his own stays), and
@@ -295,8 +303,13 @@ mind's pause and hooks:
   takes a reading and stops the run when it changes: his login (`login`), unknown presence (`login`,
   code `presence_unknown`), a new post (`discord`, code `owner_active`), and the mind's instance lock
   held (`shutdown`, `mind_started`). The lock probe takes the lock for an instant, as the console's
-  does. Once the mind is stopping, a kill's survivors are never waited out: Ollama is started and the
-  live model marked not restored.
+  does; a probe that fails counts as the mind starting (fail closed, logged `gpu_run_cli_lock_unread
+  code=lock_unreadable`). Once the mind is stopping, a kill's survivors are never waited out: Ollama is
+  started and the live model marked not restored.
+- The Discord guard in CLI mode is the 15-minute quiet tail from before the go. His Discord desk (the
+  console's Discord tab) posts through the mind, which is stopped, so no new post of his can appear
+  while a CLI-mode run is under way, and the mid-run post check never fires in practice. His WoW login
+  (SOAP) and the request files are the stops that can.
 - In CLI mode `live_gpu` true means only that Ollama answers and lists the live model: nothing loads it
   with the mind stopped. RP3 (the live model 100% on the GPU, the first reply time) is therefore not
   measurable on a CLI-mode receipt; the rehearsals run through the mind.

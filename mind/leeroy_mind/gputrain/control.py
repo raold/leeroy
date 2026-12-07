@@ -43,8 +43,10 @@ that attaches them removes it). A CLI run whose owner is alive is asked to stop
 (`gputrain/stop.request`) and waited for, CLI_STOP_WAIT_S at most (the CLI run's own worst case,
 clihost.CLI_STOP_S), blocking the start. One that does not stop by then keeps the GPU: this mind
 starts paused for it (a stored pause naming the run) with restore_failed.json (code cli_stop_late),
-and touches Ollama only once its active.json is gone (after_cli). A stored pause that names a run
-ends when no active.json remains; his own Free GPU, which names none, stays.
+and touches Ollama only once its active.json is gone (after_cli): a hand-over that comes meanwhile
+(after his Resume, a post or his login) waits for it in the preempt, CLI_HANDOVER_WAIT_S at most,
+and past that makes no Ollama call (CliStillStopping). A stored pause that names a run ends when no
+active.json remains; his own Free GPU, which names none, stays.
 
 Logs carry ids, codes and counts only, never a plan's text or a process name."""
 from __future__ import annotations
@@ -71,12 +73,17 @@ from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gi
 from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, PRESENCE, RAM_MARGIN_GIB,
                                          REFUSALS, RESTORE_WAIT_S, Refusal, Runner, RunRefused, State)
 from leeroy_mind.logs import log
+from leeroy_mind.nightly.gpu import PREEMPT_TIMEOUT
 from leeroy_mind.selfies.job import pid_alive
 
 PREEMPT_WAIT_S = 25.0   # a hand-over waits this long for the run to give the GPU back (PREEMPT_TIMEOUT is 30)
 CLI_STOP_WAIT_S = CLI_STOP_S  # a start waits this long for a live CLI run to stop: its worst case (clihost)
 CLI_END_POLL_S = 1.0    # past that, a started mind looks this often for the CLI run's active.json to go
 CLI_LATE = "cli_stop_late"  # restore_failed.json's code while a CLI run outlives CLI_STOP_WAIT_S
+# A hand-over that comes while that CLI run is still giving the GPU back waits this long for it, inside the
+# arbiter's own PREEMPT_TIMEOUT with room for the preempts it wraps; past it no Ollama call is made.
+CLI_HANDOVER_WAIT_S = PREEMPT_TIMEOUT - 10.0
+CLI_STILL_STOPPING = "cli_still_stopping"
 OLLAMA_TRIES = 2
 SHAPES = {"plans": {"action"}, "status": {"action"}, "abort": {"action"}, "show": {"action", "id"},
           "go": {"action", "id", "digest"}, "veto": {"action", "guid", "on"}, "clear": {"action", "marker"}}
@@ -88,6 +95,10 @@ NO_RUN = "No GPU run is active."
 VETO_LATER = "Identity vetoes come with the photo identity track."
 _ID = re.compile(ID_RE)
 _HEX = re.compile(r"[0-9a-f]{64}")
+
+
+class CliStillStopping(RuntimeError):
+    """A hand-over gave up waiting for a late CLI-mode run (CLI_HANDOVER_WAIT_S): it made no Ollama call."""
 
 
 def arguments(args) -> dict:
@@ -240,7 +251,11 @@ class GpuRuns:
     async def preempt(self) -> None:
         """The arbiter's preempt, chained over the one before. It stops the run only for his login
         (the "human" lease) or a stop a resume hook already asked for, then waits for the GPU to be
-        given back; otherwise (the run's own pause runs this preempt too) it passes straight on."""
+        given back; otherwise (the run's own pause runs this preempt too) it passes straight on. While a
+        late CLI-mode run still gives the GPU back (after_cli pending), a hand-over first waits for it
+        (_cli_hand_over)."""
+        if self._cli_late is not None and not self.app.gpu.paused:
+            await self._cli_hand_over(self._cli_late)
         if self.active:
             if "human" in self.app.arbiter.holders and self._stopped is None:
                 self._stop("login")
@@ -248,6 +263,35 @@ class GpuRuns:
                 log("gpu_run_preempt_timeout", level=logging.WARNING, id=self._task_id, s=int(PREEMPT_WAIT_S))
         if self._prior is not None:
             await self._prior()
+
+    def _cli_gone(self, late: dict) -> bool:
+        """The late CLI run gave the GPU back: after_cli is done, its active.json is gone, or its process
+        provably ended (pid dead, or a creation time other than the one it recorded)."""
+        return (self._cli_late is not late or read_active(self.data_dir) is None
+                or not self._owner_alive(late["pid"], late["born"]))
+
+    async def _cli_hand_over(self, late: dict) -> None:
+        """A hand-over (his Resume's or a post's next lease, his login's) while the late CLI run still has
+        its active.json: wait for it, CLI_HANDOVER_WAIT_S at most. Past that, no Ollama call: his Resume or
+        post gets the run's hold back (the guild quiet again), his login keeps the guild talking, and the
+        hand-over ends with CliStillStopping before it unloads or loads anything; after_cli then confirms
+        the live model once the run is gone. The cli_stop_late marker stays meanwhile."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CLI_HANDOVER_WAIT_S
+        while not self._cli_gone(late):
+            if loop.time() >= deadline:
+                held = False
+                if "human" not in self.app.arbiter.holders:
+                    try:
+                        held = self.app.gpu.hold_for_run(late["id"])
+                    except Exception as e:
+                        log("gpu_run_cli_hold_failed", level=logging.WARNING, error=type(e).__name__)
+                    if held:
+                        late["since"] = self.app.gpu.since
+                log("gpu_run_cli_handover_held", level=logging.WARNING, id=late["id"] or "-",
+                    code=CLI_STILL_STOPPING, held=int(held), s=int(CLI_HANDOVER_WAIT_S))
+                raise CliStillStopping(CLI_STILL_STOPPING)
+            await asyncio.sleep(CLI_END_POLL_S)
 
     def _finished(self, task: asyncio.Task) -> None:
         if task.cancelled():
@@ -576,35 +620,39 @@ class GpuRuns:
         run_id = active.get("id") if isinstance(active.get("id"), str) and _ID.fullmatch(active["id"]) else None
         attempt = active.get("attempt") if type(active.get("attempt")) is int else None
         held = False
-        if run_id is not None:
-            try:
-                held = self.app.gpu.hold_for_run(run_id)
-            except Exception as e:
-                log("gpu_run_cli_hold_failed", level=logging.WARNING, error=type(e).__name__)
+        try:  # an id that cannot be read still holds: a stored pause that names no run
+            held = self.app.gpu.hold_for_run(run_id)
+        except Exception as e:
+            log("gpu_run_cli_hold_failed", level=logging.WARNING, error=type(e).__name__)
         _write_marker(self.data_dir, RESTORE_FAILED, run_id, attempt, CLI_LATE, self.app.clock.now())
         log("gpu_run_cli_alive", level=logging.WARNING, id=run_id or "-", held=int(held), s=int(CLI_STOP_WAIT_S))
-        self._cli_late = {"id": run_id, "attempt": attempt, "pid": pid, "born": born}
+        self._cli_late = {"id": run_id, "attempt": attempt, "pid": pid, "born": born,
+                          "since": self.app.gpu.since if held else None}
         self.app.register_background(self.after_cli)
 
     async def after_cli(self) -> None:
         """After _hold_for_cli: wait for the CLI run's active.json to go (or its process to end without
         clearing it: an interrupted receipt), then end the pause held for it (a pause that became his own
         stays), make sure Ollama is up and confirm the live model (ensure_ollama), and drop the
-        cli_stop_late marker when nothing else replaced it."""
-        late, self._cli_late = self._cli_late, None
+        cli_stop_late marker when nothing else replaced it. Hand-overs wait for it meanwhile (preempt)."""
+        late = self._cli_late
         if late is None:
             return
-        while True:
-            active = read_active(self.data_dir)
-            if active is None:
-                break
-            if not self._owner_alive(late["pid"], late["born"]):
-                self._interrupted(active)  # it ended without clearing it
-                clear_active(self.data_dir)
-                break
-            await asyncio.sleep(CLI_END_POLL_S)
+        try:
+            while True:
+                active = read_active(self.data_dir)
+                if active is None:
+                    break
+                if not self._owner_alive(late["pid"], late["born"]):
+                    self._interrupted(active)  # it ended without clearing it
+                    clear_active(self.data_dir)
+                    break
+                await asyncio.sleep(CLI_END_POLL_S)
+        finally:
+            self._cli_late = None
         gpu = self.app.gpu
-        if gpu.paused and late["id"] is not None and gpu.run == late["id"]:
+        if (late["since"] is not None and gpu.paused and gpu.since == late["since"]
+                and gpu.run == late["id"]):  # the hold it took (a pause that became his has no run)
             gpu.resume_now("gpu_run")
         log("gpu_run_cli_ended", id=late["id"] or "-")
         self._recovered = {"id": late["id"], "attempt": late["attempt"]}
