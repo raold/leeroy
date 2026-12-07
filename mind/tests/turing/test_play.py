@@ -192,3 +192,52 @@ def test_emote_rates(store):
     assert m["play.emote_rate_bots_native"].n == 3
     assert m["play.emote_rate_bots_native"].value == pytest.approx(3 / 5 / 14)
     assert m["play.emote_rate_his"].value == pytest.approx(1 / 14)
+def test_online_state_comes_from_the_last_event_before_the_window(store):
+    seed_test_cast(store)
+    store.conn.execute("DELETE FROM cast_member WHERE guid>101")
+    window = {"start": END - 3 * 3600, "end": END}
+    # offline now, but logged in 5 days ago and silent since: on the whole window
+    login(store, 101, END - 5 * DAY)
+    got = panel(store, **window)["play.online_fraction"]
+    assert got.value == 1.0 and got.n == 4
+    # online now, but logged out 5 days ago and silent since: off the whole window
+    store.conn.execute("DELETE FROM game_event")
+    store.conn.execute("UPDATE cast_member SET online=1 WHERE guid=101")
+    login(store, 101, END - 5 * DAY, "logout")
+    assert panel(store, **window)["play.online_fraction"].value == 0.0
+
+
+def test_a_jump_onto_a_members_exact_spot_is_not_counted(store):
+    # 102 teleports 40 yd onto 101 in second 2: that second is no position of 102
+    pull(store, {101: still(0, 0, 2), 102: [(400, 0), (0, 0)]})
+    m = panel(store)["play.exact_spot_bots"]
+    assert (m.value, m.n) == (0.0, 3)
+
+
+def test_a_jump_into_a_crowd_is_not_counted(store):
+    pull(store, {101: still(0, 0, 2), 103: still(2, 0, 2), 104: still(0, 2, 2), 102: [(400, 0), (3, 3)]})
+    m = panel(store)["play.crowd3_bots"]
+    assert (m.value, m.n) == (0.0, 7)
+
+
+def test_a_sample_that_is_not_a_number_is_skipped(store):
+    pull(store, {101: still(0, 0, 3), 102: [(0, 0, 100), (None, 0, 100), (0, 0, "x"), (0, 0, 100)]})
+    m = panel(store)["play.exact_spot_bots"]
+    assert (m.value, m.n) == (pytest.approx(2 / 5), 5)  # 102 has two usable seconds, only the first shared
+
+
+def test_steps_just_over_and_under_a_yard_a_second(store):
+    def herd(step):
+        return {i: [(0, 0)] * 4 + [(step * k, 0) for k in range(1, 9)] for i in (101, 102, 103)}
+    pull(store, herd(11))
+    assert panel(store)["play.herd_observed"].n == 3  # all three start at once at 1.1 yd/s
+    store.conn.execute("DELETE FROM tg_track")
+    store.conn.execute("DELETE FROM tg_pull")
+    pull(store, herd(9))
+    assert panel(store)["play.herd_observed"].n == 0  # 0.9 yd/s is not moving
+
+
+def test_heading_counts_up_to_the_running_ceiling(store):
+    pull(store, {101: run(0, 0, 0, speed=70), 102: run(0, 0, 0, speed=90)})
+    m = panel(store)["play.heading_bots"]
+    assert m.n == 18  # 7 yd/s counts, 9 yd/s is out
