@@ -337,9 +337,12 @@ def load(path: Path) -> tuple[Episode, str]:
                                              and type(x.get("ts")) is int for x in xs)):
             raise ValueError(f"malformed case: {name}")
     cut, group_ts = e.get("cutoff"), e.get("group_ts")
-    if not (cut is None or type(cut) in (int, float)) or not (group_ts is None
-                                                               or type(group_ts) is int):
+    if type(cut) not in (int, float):
+        raise ValueError("malformed case: cutoff missing")  # a case anchored by guess is not replayed
+    if not (group_ts is None or type(group_ts) is int):
         raise ValueError("malformed case: cutoff or group_ts")
+    if any(x["type"] != "zone" for x in context):
+        raise ValueError("malformed case: context")  # the episode keeps only zone events there
     if type(e.get("speaker")) is not int or not isinstance(burst, list):
         raise ValueError("malformed case: speaker or burst")
     his = _line(e.get("his_line"), "his_line")

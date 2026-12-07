@@ -159,7 +159,7 @@ def test_save_and_load_round_trip(tmp_path):
                                                   "instance_id": 9, "boss_id": 3, "boss_name": "",
                                                   "state": "killed", "members": [1, 101]}],
                         his_line={"id": 7, "ts": 12.5, "channel": "raid", "to_guid": 0, "map": 533,
-                                  "zone": 3456, "text": "gg"}, speaker=101)
+                                  "zone": 3456, "text": "gg"}, speaker=101, cutoff=12.0)
     with_burst = dataclasses.replace(ep, burst=[dict(ep.his_line, id=6, text="1. Arkon"),
                                                 ep.his_line])
     replay.save(ep, "p", tmp_path / "a.json")
@@ -172,6 +172,28 @@ def test_save_and_load_round_trip(tmp_path):
     del data["episode"]["burst"]  # a case saved before bursts were kept
     (tmp_path / "old.json").write_bytes(json.dumps(data).encode())
     assert replay.load(tmp_path / "old.json") == (ep, "p")
+
+
+def test_load_refuses_a_case_without_a_cutoff_or_with_a_context_that_is_not_zone(tmp_path):
+    ep = replay.Episode(group=[101], events=[], speaker=101, cutoff=12.0,
+                        his_line={"id": 7, "ts": 12.5, "channel": "raid", "to_guid": 0, "map": 533,
+                                  "zone": 3456, "text": "gg"})
+    replay.save(ep, "p", tmp_path / "a.json")
+    data = json.loads((tmp_path / "a.json").read_bytes())
+    for name, edit, code in (("none", lambda e: e.update(cutoff=None), "malformed case: cutoff missing"),
+                             ("gone", lambda e: e.pop("cutoff"), "malformed case: cutoff missing"),
+                             ("text", lambda e: e.update(cutoff="12"), "malformed case: cutoff missing"),
+                             ("group", lambda e: e.update(context=[{"type": "group", "ts": 5}]),
+                              "malformed case: context")):
+        bad = json.loads(json.dumps(data))
+        edit(bad["episode"])
+        (tmp_path / f"{name}.json").write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(ValueError, match=code):
+            replay.load(tmp_path / f"{name}.json")
+    ok = json.loads(json.dumps(data))
+    ok["episode"]["context"] = [{"type": "zone", "ts": 5, "guid": 101, "zone_id": 1, "zone_name": "x"}]
+    (tmp_path / "zone.json").write_text(json.dumps(ok), encoding="utf-8")
+    assert replay.load(tmp_path / "zone.json")[0].context[0]["type"] == "zone"
 
 
 def live_with_episode(tmp_path, *, stranger=False, recent_bg=False):
