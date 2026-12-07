@@ -176,6 +176,10 @@ def write_receipt(data_dir: Path, r: Receipt, conn: sqlite3.Connection | None = 
     if line not in _ledger(data_dir):
         _append(data_dir, line)
     if conn is not None:
+        # A write unit starts as Store.transaction's does: end the read snapshot a read outside a unit leaves
+        # open on the shared connection, or the INSERT meets a commit made since and fails at once ("database
+        # is locked"). Callers never hold a write unit open across this call.
+        conn.commit()
         try:
             if conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gpu_run'").fetchone():
