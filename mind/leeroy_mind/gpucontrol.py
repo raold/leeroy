@@ -21,6 +21,8 @@ IN_GAME = 'Log out of WoW first: your game keeps the model loaded'
 UNKNOWN = "Can't tell whether you're in WoW yet; try again in a moment."
 STOPPING = 'GPU use is paused and will finish once the night has stopped.'
 TAKEN_OVER = 'GPU use is paused. The GPU run stops and leaves the GPU free.'
+RUN_STOPPING = 'GPU use resumes once the stopping GPU run has given the GPU back.'
+JOINED = 'GPU use is paused. A stopping GPU run still holds the GPU and gives it back itself.'
 PAUSE_WAIT_S = 60  # the op's wait for the night's cleanup; the pause then finishes by itself
 REASONS = ('console', 'login', 'discord', 'gpu_run')
 WORLDSERVER_CONF = Path(r'F:\azerothcore\build\bin\RelWithDebInfo\configs\worldserver.conf')
@@ -319,7 +321,8 @@ class GpuControl:
         if action == 'resume':
             self.resume_now('console')
             await self.restore()
-            return {'ok': True, **self.snapshot(), 'message': 'GPU use resumed.'}
+            held = getattr(self.app.arbiter, 'run_hold', None) is not None  # a stopping run still holds it
+            return {'ok': True, **self.snapshot(), 'message': RUN_STOPPING if held else 'GPU use resumed.'}
         await self.world_fresh()  # his presence may hang on the worldserver: a fresh answer first
         async with self._lock:
             if run is None and self.paused and self.run is not None:
@@ -395,6 +398,12 @@ class GpuControl:
         hand-over is never held behind a slow worker tree."""
         names, freed = [], 0
         arbiter = self.app.arbiter
+        if getattr(arbiter, 'run_hold', None) is not None:
+            # A GPU run of another process still holds the GPU (gputrain): the pause stands at once, and
+            # nothing is preempted or unloaded beside that run, which gives the GPU back by itself.
+            self.unload_failed = False
+            log('gpu_paused', unloaded=0, vram_mb=0, joined=arbiter.run_hold)
+            return {'ok': True, **self.snapshot(), 'unloaded': [], 'freed_bytes': 0, 'message': JOINED}
         try:
             await arbiter.wait_borrow()
             if arbiter._preempt is not None:

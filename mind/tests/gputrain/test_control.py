@@ -875,6 +875,67 @@ def test_a_late_cli_run_past_the_hand_overs_bound_keeps_ollama_alone(tmp_path, m
     assert "gpu_run_cli_handover_held" in caplog.text and "code=cli_still_stopping" in caplog.text
 
 
+def test_his_resume_ends_his_pause_but_not_the_late_cli_runs_block(tmp_path, monkeypatch):   # fix round 2, 1 and 3
+    from leeroy_mind import gpucontrol
+    from leeroy_mind.nightly.gpu import LiveLeaseHeld
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        gpu, arb = rig.app.gpu, rig.app.arbiter
+        reply = await gpu.action({"action": "resume"})
+        assert reply["ok"] and not gpu.paused                           # his replies may go out (the gate is open)
+        assert reply["message"] == gpucontrol.RUN_STOPPING != "GPU use resumed."
+        await asyncio.sleep(0.2)
+        mark = len(rig.o.order)
+        assert arb.reflection_allowed() is False                        # no night while the CLI run stops
+        for step in (lambda: arb.ensure_model(rig.app.cfg.models.reflection), arb.make_room):
+            with pytest.raises(LiveLeaseHeld) as refused:
+                await step()
+            assert refused.value.holders == {"gpu_run_cli"}
+        with pytest.raises(LiveLeaseHeld) as refused:
+            async with arb.borrow("selfie-test"):
+                pass
+        assert refused.value.holders == {"gpu_run_cli"}
+        assert ollama_touched(rig, mark) == []
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        (rig.data / ACTIVE).unlink()                                    # the CLI run gave the GPU back
+        await asyncio.wait_for(waiter, 10)
+        assert arb.reflection_allowed() is True and arb.run_hold is None
+        await arb.make_room()                                           # normal again: it may unload
+        assert any(s.startswith("admin-unload") for s in rig.o.order[mark:])
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+def test_his_free_gpu_during_a_late_cli_run_answers_at_once_and_unloads_nothing(tmp_path,
+                                                                               monkeypatch):  # fix round 2, item 2
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        gpu, arb = rig.app.gpu, rig.app.arbiter
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        rig.login()                                    # his login ends the hold; its hand-over waits for the CLI run
+        await asyncio.sleep(0.2)
+        assert not rig.handover.done() and not arb._lock.locked()     # waiting, holding nothing of the arbiter's
+        arb._holders.discard("human")                  # he logs out again before the CLI run is gone
+        mark = len(rig.o.order)
+        t0 = time.monotonic()
+        reply = await asyncio.wait_for(gpu.action({"action": "pause"}), 5)   # his Free GPU
+        assert time.monotonic() - t0 < 2 and reply["ok"] and reply["unloaded"] == []
+        assert gpu.paused and gpu.run is None and ollama_touched(rig, mark) == []
+        (rig.data / ACTIVE).unlink()
+        await asyncio.wait_for(asyncio.gather(waiter, rig.handover), 10)
+        assert gpu.paused and gpu.run is None                           # his own pause stands
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
 def test_a_late_cli_run_with_an_unreadable_id_is_held_all_the_same(tmp_path, monkeypatch):   # fix round 1, item 3
     cli, state = late_cli(tmp_path, monkeypatch)
     state["id"] = "Not A Plan Id"

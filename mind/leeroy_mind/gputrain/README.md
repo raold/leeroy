@@ -217,14 +217,20 @@ At the next start:
   stands, the marker is dropped. A CLI run that dies without clearing active.json gets its
   `interrupted` receipt then. A run id that cannot be read still holds: a stored pause naming no run
   (a later start keeps that one as his own, the fail-safe side; `after_cli` ends it by its time). His
-  Resume, a post or his login ends the pause as it ends any, but no hand-over touches Ollama while the
-  run's active.json stands: `GpuRuns.preempt`, which every hand-over runs first, waits for it
-  (`CLI_HANDOVER_WAIT_S`, 20 s, inside the arbiter's 30 s `PREEMPT_TIMEOUT`) or for its process to be
-  provably gone. Past that the hand-over ends (`CliStillStopping`, log `gpu_run_cli_handover_held code=
-  cli_still_stopping`) before it unloads or loads anything: after his Resume or a post the run's hold
-  is taken back (the guild quiet again), while his login keeps the guild talking (a gate closed then
-  would refuse his replies); the marker stays, and `after_cli` confirms the live model once the run is
-  gone. The CLI removes `stop.request` when its run ends.
+  Resume, a post or his login ends the pause as it ends any (his replies may go out), but not the
+  run's block: the arbiter's `run_hold` (`gpu_run_cli`) stays until the run is gone, so no reflection
+  is allowed and `ensure_model`, `make_room` and every borrow refuse (`GpuRunHeld`, an interruption
+  for the night and the booth), and the let-go and `night_over` do nothing. His Resume answers "GPU
+  use resumes once the stopping GPU run has given the GPU back." A hand-over waits for the run before
+  it takes the arbiter's lock (`before_hand_over`, `CLI_HANDOVER_WAIT_S`, 20 s, inside the arbiter's
+  30 s `PREEMPT_TIMEOUT`), until its active.json is gone or its process provably ended; under the
+  lock the preempt only checks again. Past that the hand-over ends (`CliStillStopping`, log
+  `gpu_run_cli_handover_held code=cli_still_stopping`) before it unloads or loads anything: after his
+  Resume or a post the run's hold is taken back (the guild quiet again), while his login keeps the
+  guild talking (a gate closed then would refuse his replies). His Free GPU meanwhile joins the
+  block: it pauses at once and preempts or unloads nothing beside the run. The marker stays, and
+  `after_cli` confirms the live model once the run is gone. The CLI removes `stop.request` when its
+  run ends.
 - A stored pause that names a run is cleared once no `active.json` remains, and the live model is
   then confirmed (`ensure_live`), else `restore_failed.json` code `recovery`.
 - If recovery itself breaks, a stored pause that names a run still ends (his own stays), and
