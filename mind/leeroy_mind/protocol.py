@@ -227,8 +227,10 @@ class BgRow:
 
 @dataclass(frozen=True, slots=True)
 class BgUpdate:
-    """The running scoreboard, at most one a Leeroy.Battleground.UpdateMs and only when it moved;
-    alliance and horde are the core's team scores (0 in AV, IC and SotA, which keep theirs apart)."""
+    """The running scoreboard, at most one a Leeroy.Battleground.UpdateMs and only when it moved,
+    and at least one a minute while the match goes on. alliance and horde are the core's team
+    scores, -1 (unknown) in AV, IC and SotA, which keep theirs where the core has no getter. Only
+    each battleground's newest is stored (Store.insert_game_event)."""
     ts: int
     instance_id: int
     bg_type: int
@@ -240,7 +242,8 @@ class BgUpdate:
 
 @dataclass(frozen=True, slots=True)
 class BgScore:
-    """The final scoreboard, sent just before the unchanged bg_end."""
+    """The final scoreboard, sent just before the unchanged bg_end; alliance and horde as in
+    BgUpdate (-1: unknown, so 0-0 is never a shutout)."""
     ts: int
     instance_id: int
     bg_type: int

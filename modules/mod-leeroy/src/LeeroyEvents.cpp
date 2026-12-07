@@ -743,14 +743,15 @@ public:
                 false);
     }
 
-    // Battleground::Update, every world tick for every battleground: anything not held returns at once.
-    void OnBattlegroundUpdate(Battleground* bg, uint32 diff) override
+    // Battleground::Update, once a second for every battleground (BATTLEGROUND_UPDATE_INTERVAL: the core's update
+    // returns early in between): anything not held returns at once, the held ones have their scoreboard read.
+    void OnBattlegroundUpdate(Battleground* bg, uint32 /*diff*/) override
     {
         if (Attendance().Empty() || !bg || bg->isArena() || bg->GetStatus() != STATUS_IN_PROGRESS)
             return;
         LeeroyModule& module = LeeroyModule::Instance();
         uint32 const period = module.BattlegroundUpdateMs();
-        if (!period || !BattlegroundPublishing() || !Attendance().Read(bg->GetInstanceID(), diff))
+        if (!period || !BattlegroundPublishing() || !Attendance().Holds(bg->GetInstanceID()))
             return;
         Leeroy::Battleground::Snapshot const s = ReadScoreboard(bg);
         Throttle().SetPeriod(period);   // follows a .reload config

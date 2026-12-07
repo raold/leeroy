@@ -1615,17 +1615,22 @@ member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`b
 
 - **Who and when.** A battleground is followed from the first tracked player's `OnBattlegroundAddPlayer` until its
   `OnBattlegroundEnd`, or until its last tracked player's `OnBattlegroundRemovePlayerAtLeave` (a per-instance set
-  under a mutex: `Attendance`). Every other battleground's `OnBattlegroundUpdate`, which the core calls every world
-  tick, returns at once, and with nobody followed anywhere it reads one atomic. The set is kept whatever the switch
+  under a mutex: `Attendance`). The core calls `OnBattlegroundUpdate` once a second for every battleground
+  (`BATTLEGROUND_UPDATE_INTERVAL`, 1000 ms: `Battleground::Update` returns early in between); every battleground not
+  followed returns at once, and with nobody followed anywhere it reads one atomic. The set is kept whatever the switch
   says, so `.reload config` turning it on mid-match picks the match up; only publishing follows the switch.
 - **Events** (each with `v`, `type`, `ts`; ids, numbers and two team words only):
   - `bg_join {instance_id, bg_type, guid, team}` when a tracked player enters, `team` `"alliance"` or `"horde"`;
     `bg_leave {instance_id, guid}` when one leaves before the end (after `bg_end` nothing is sent).
   - `bg_start {instance_id, bg_type, map}` when the gates open (`OnBattlegroundStart`), if it holds anyone then.
   - `bg_update {instance_id, bg_type, elapsed_ms, alliance, horde, rows}` while it is in progress: its scoreboard is
-    read at most once a second of its own updates, and a line goes out only when `Leeroy.Battleground.UpdateMs`
-    (default 5000) passed since the last one and something on it changed (a fingerprint of everything but the
-    clock). Droppable, like `zone`.
+    read on each of those once-a-second updates, and a line goes out when `Leeroy.Battleground.UpdateMs` (default
+    5000) passed since the last one and something on it changed (a fingerprint of everything but the clock), and in
+    any case once a minute (`kKeepaliveMs`), so a quiet match (a Warsong Gulch standoff) never looks over to the
+    mind. Droppable, like `zone`. The mind keeps only each battleground's newest `bg_update` row (each one stored
+    deletes the older ones of its `instance_id`; the two-day prune stays as a backstop), so the measured rate is
+    native's: at most one line per `UpdateMs` per battleground, which `Battleground_ThrottleWaitsForPeriodAndChange`
+    pins, not a count of stored rows.
   - `bg_score {instance_id, bg_type, map, duration_ms, winner, alliance, horde, rows}`, the final scoreboard, right
     before the unchanged `bg_end`.
   - A row is `{guid, team, kb, hk, deaths, honor, damage, healing, objectives}`, for tracked players only, from
@@ -1651,8 +1656,10 @@ member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`b
   (`bg_end` keeps `GetBgTypeID()`, which is 32 for a random queue). `elapsed_ms` and `duration_ms` are the core's
   match clock (`GetStartTime()`, from the battleground's creation, preparation included, as the client's own timer
   shows it). `alliance` and `horde` are `GetTeamScore`: resources in Arathi Basin and Eye of the Storm, captures in
-  Warsong Gulch; Alterac Valley, Isle of Conquest and Strand of the Ancients keep their scores where the core gives
-  no getter, so theirs are 0.
+  Warsong Gulch. Alterac Valley, Isle of Conquest and Strand of the Ancients keep their scores where the core gives
+  no getter, so their lines carry -1 for both (unknown, as the protocol's -1 means elsewhere), never 0: the owner's
+  check of a final score against his scoreboard covers Arathi Basin, Eye of the Storm and Warsong Gulch only, and the
+  mind never reads -1 as a score (no "0-0", no shutout).
 - **PvP kills.** No second hook: the Realm's `OnPlayerPVPKill` (`pvp_kill`, `Realm/RealmBodies.cpp`) already sends
   every killing blow on a watched player, in and out of battlegrounds. The scoreboard's `kb`, `hk` and `deaths` are
   the match's own numbers.
@@ -1673,6 +1680,9 @@ member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`b
 - **An older mind.** The protocol stays version 1. A mind without these types refuses each new line as
   `bridge_line_rejected: unknown type: bg_...` and drops it (no crash, nothing stored), and ignores `zone`'s `map`;
   release the mind half with the native one. Nothing is armed per connection (unlike `owner_move`): a followed
-  match sends at most one line every `UpdateMs` besides its joins, leaves, start and score.
+  match sends at most one `bg_update` every `UpdateMs` besides its joins, leaves, start and score.
+
+- **A name to mind.** Inside `namespace Leeroy`, `Battleground` now names the namespace `Leeroy::Battleground`, not
+  the core's class: game code in `namespace Leeroy` that means the class writes `::Battleground` (none does today).
 
 **Native rebuild required.** Add both keys to the live `mod_leeroy.conf`, then run `scripts/ac-snapshot.sh`.

@@ -2,7 +2,7 @@
 modules/mod-leeroy/tests/fixtures/perception_protocol.jsonl, which TestBattleground.cpp checks against the
 native encoders, parses to its type here; bg_end keeps its shape; an older native's zone reads map -1."""
 import json
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
@@ -27,7 +27,7 @@ def msg(name: str) -> dict:
 
 def test_every_fixture_line_parses_to_its_type():
     assert [type(parse_event(line)).__name__ for line in FIXTURE] == [
-        "BgStart", "BgJoin", "BgLeave", "BgUpdate", "BgScore", "Zone", "Zone", "OwnerFlag", "OwnerFlag"]
+        "BgStart", "BgJoin", "BgLeave", "BgUpdate", "BgScore", "BgScore", "Zone", "Zone", "OwnerFlag", "OwnerFlag"]
     assert all(r["kind"] == "event" and r["valid"] is True for r in ROWS)
 
 
@@ -58,6 +58,12 @@ def test_the_scoreboard_rows_read_as_written():
     assert parse_event(json.dumps(msg("owner_flag_no_name"))) == OwnerFlag(1700000000000, 0)
 
 
+def test_team_scores_the_core_keeps_apart_read_unknown():
+    av = parse_event(json.dumps(msg("bg_score_av_unknown_scores")))
+    assert (av.bg_type, av.alliance, av.horde) == (1, -1, -1)
+    assert av.rows[0].objectives == (1, 0, 2, 0, 0)
+
+
 def test_a_row_without_objectives_reads_empty_and_a_bad_row_is_refused():
     line = msg("bg_update")
     bare = {k: v for k, v in line["rows"][0].items() if k != "objectives"}
@@ -77,6 +83,42 @@ def test_the_new_types_are_core_events_named_as_on_the_wire():
 def test_an_update_is_kept_two_days_and_the_scoreboard_for_good():
     assert prune.KEEP_DAYS["bg_update"] == 2
     assert not {"bg_start", "bg_join", "bg_leave", "bg_score", "bg_end"} & set(prune.KEEP_DAYS)
+
+
+def update(instance_id: int, ts: int, kb: int = 0) -> BgUpdate:
+    base = parse_event(json.dumps(msg("bg_update")))
+    return replace(base, ts=ts, instance_id=instance_id, rows=(replace(base.rows[0], kb=kb),))
+
+
+def stored_updates(store) -> list[tuple[int, int]]:
+    return [(json.loads(r["payload"])["instance_id"], json.loads(r["payload"])["ts"]) for r in store.conn.execute(
+        "SELECT payload FROM game_event WHERE type = 'bg_update' ORDER BY id")]
+
+
+def test_only_the_newest_update_of_a_battleground_is_kept(store):
+    for n in range(3):
+        store.insert_game_event(update(9, 1000 + n, kb=n), session_id=None)
+    assert stored_updates(store) == [(9, 1002)]
+    newest = json.loads(store.conn.execute("SELECT payload FROM game_event WHERE type = 'bg_update'")
+                        .fetchone()["payload"])
+    assert newest["rows"][0]["kb"] == 2
+
+
+def test_each_battleground_keeps_its_own_newest_update(store):
+    store.insert_game_event(update(9, 1000), session_id=None)
+    store.insert_game_event(update(10, 1001), session_id=None)
+    store.insert_game_event(update(9, 1002), session_id=None)
+    assert stored_updates(store) == [(10, 1001), (9, 1002)]
+
+
+def test_other_events_are_untouched_by_an_update(store):
+    others = [parse_event(json.dumps(msg(name))) for name in
+              ("bg_start", "bg_join", "bg_score", "bg_leave", "zone_with_map", "owner_flag")]
+    ids = [store.insert_game_event(ev, session_id=None) for ev in others]
+    store.insert_game_event(update(9, 1000), session_id=None)
+    store.insert_game_event(update(9, 1001), session_id=None)
+    kept = [r["id"] for r in store.conn.execute("SELECT id FROM game_event WHERE type != 'bg_update' ORDER BY id")]
+    assert kept == ids and stored_updates(store) == [(9, 1001)]
 
 
 def test_battleground_events_are_stored_through_the_real_dispatch(tmp_path, clock):

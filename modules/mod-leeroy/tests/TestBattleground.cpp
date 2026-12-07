@@ -97,6 +97,34 @@ LEEROY_TEST(Battleground_EncodeShapesMatchFixture)
         CHECK(line.find('\n') == std::string::npos);
 }
 
+LEEROY_TEST(Battleground_TeamScoresTheCoreKeepsApartAreUnknown)
+{
+    // Alterac Valley, Strand of the Ancients and Isle of Conquest keep theirs outside GetTeamScore: -1, not 0.
+    Snapshot av;
+    av.instanceId = 12;
+    av.bgType = 1;
+    av.mapId = 30;
+    av.elapsedMs = 1500000;
+    av.rows = {Row(101, 4, 30, 2, 310, 220000, 15000, {1, 0, 2, 0, 0})};
+    CHECK(json::parse(EncodeScore(kTs, av, Leeroy::BgWinner::Alliance)) == Msg("bg_score_av_unknown_scores"));
+    for (std::uint32_t type : {1u, 9u, 30u})
+    {
+        CHECK(!TeamScoresKnown(type));
+        Snapshot s = Final();
+        s.bgType = type;
+        s.allianceScore = 5;
+        auto const update = json::parse(EncodeUpdate(kTs, s));
+        CHECK_EQ(update["alliance"], -1); CHECK_EQ(update["horde"], -1);
+    }
+    for (std::uint32_t type : {2u, 3u, 7u, 31u})
+    {
+        CHECK(TeamScoresKnown(type));
+        Snapshot s = Final();
+        s.bgType = type;
+        CHECK_EQ(json::parse(EncodeScore(kTs, s, Leeroy::BgWinner::Horde))["horde"], 1600);
+    }
+}
+
 LEEROY_TEST(Battleground_EveryFixtureRowIsCheckedOrAnOlderNative)
 {
     std::set<std::string> names;
@@ -109,7 +137,7 @@ LEEROY_TEST(Battleground_EveryFixtureRowIsCheckedOrAnOlderNative)
     }
     // zone_older_native is a zone line from a build before the map: only the mind reads it.
     CHECK(names == std::set<std::string>({"bg_start", "bg_join", "bg_leave", "bg_update", "bg_score",
-        "zone_with_map", "zone_older_native", "owner_flag", "owner_flag_no_name"}));
+        "bg_score_av_unknown_scores", "zone_with_map", "zone_older_native", "owner_flag", "owner_flag_no_name"}));
 }
 
 LEEROY_TEST(Battleground_TeamsAndWinnersAreNamed)
@@ -148,11 +176,27 @@ LEEROY_TEST(Battleground_ThrottleWaitsForPeriodAndChange)
     CHECK(!throttle.Due(9, 4999, f2));   // the period has not passed
     CHECK(!throttle.Due(9, 5000, f1));   // unchanged
     CHECK(throttle.Due(9, 5000, f2));
-    CHECK(!throttle.Due(9, 5001, f1));   // from the last one sent
+    CHECK(!throttle.Due(9, 9999, 33));   // the period runs from the last one sent
+    CHECK(!throttle.Due(9, 5001, f1));
     throttle.Forget(9);
     CHECK(throttle.Due(9, 5001, f2));
     CHECK(throttle.Due(10, 5001, f2));   // each instance on its own
     CHECK(!throttle.Due(10, 5002, f1));
+}
+
+LEEROY_TEST(Battleground_AQuietMatchStillSendsOnceAMinute)
+{
+    UpdateThrottle throttle(5000);
+    CHECK(throttle.Due(9, 0, 1));
+    CHECK(!throttle.Due(9, 59999, 1));   // unchanged for 59 s: nothing
+    CHECK(throttle.Due(9, kKeepaliveMs, 1));   // unchanged for 60 s: sent anyway
+    CHECK(!throttle.Due(9, kKeepaliveMs + 4999, 2));
+    CHECK(!throttle.Due(9, 2 * kKeepaliveMs - 1, 1));
+    CHECK(throttle.Due(9, 2 * kKeepaliveMs, 1));
+    UpdateThrottle slowest(kMaxUpdateMs);
+    CHECK(slowest.Due(9, 0, 1));
+    CHECK(!slowest.Due(9, kKeepaliveMs - 1, 2));
+    CHECK(slowest.Due(9, kKeepaliveMs, 1));
 }
 
 LEEROY_TEST(Battleground_ThrottlePeriodFollowsTheConfig)
@@ -191,22 +235,6 @@ LEEROY_TEST(Battleground_PublishesOnlyWhileItHoldsATrackedPlayer)
     CHECK(seen.End(10) && seen.Empty());
 }
 
-LEEROY_TEST(Battleground_TheScoreboardIsReadAtMostOnceASecond)
-{
-    Attendance seen;
-    CHECK(!seen.Read(9, 50));              // held by nobody: never read
-    seen.Join(9, 101);
-    CHECK(seen.Read(9, 50));               // the first update after a join reads at once
-    CHECK(!seen.Read(9, 50));
-    CHECK(!seen.Read(9, kReadMs - 51));
-    CHECK(seen.Read(9, 1));                // a full kReadMs of the battleground's own updates
-    CHECK(!seen.Read(9, kReadMs - 1));
-    CHECK(seen.Read(9, 5 * kReadMs));      // a long tick: once, not five times
-    CHECK(!seen.Read(9, 0));
-    seen.End(9);
-    CHECK(!seen.Read(9, 5 * kReadMs));
-}
-
 LEEROY_TEST(Battleground_FingerprintIgnoresElapsed)
 {
     Snapshot const a = Final();
@@ -219,6 +247,7 @@ LEEROY_TEST(Battleground_FingerprintIgnoresElapsed)
         change(c);
         return Fingerprint(c) != Fingerprint(a);
     };
+    CHECK(differs([](Snapshot& c) { c.rows[0].guid = 7; }));
     CHECK(differs([](Snapshot& c) { c.rows[0].killingBlows += 1; }));
     CHECK(differs([](Snapshot& c) { c.rows[1].healingDone += 1; }));
     CHECK(differs([](Snapshot& c) { c.rows[0].team = kAlliance; }));

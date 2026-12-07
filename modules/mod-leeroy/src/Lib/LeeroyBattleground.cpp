@@ -57,10 +57,23 @@ private:
     std::uint64_t _h = 14695981039346656037ULL;
 };
 
+// -1 where the core keeps the type's team scores out of GetTeamScore (TeamScoresKnown).
+void TeamScores(json& j, Snapshot const& s)
+{
+    bool const known = TeamScoresKnown(s.bgType);
+    j["alliance"] = known ? json(s.allianceScore) : json(-1);
+    j["horde"] = known ? json(s.hordeScore) : json(-1);
+}
+
 bool Blank(char c)
 {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
+}
+
+bool TeamScoresKnown(std::uint32_t bgType)
+{
+    return bgType != 1 && bgType != 9 && bgType != 30;
 }
 
 std::string_view TeamName(std::uint8_t team)
@@ -107,8 +120,7 @@ std::string EncodeUpdate(std::int64_t ts, Snapshot const& s)
     j["instance_id"] = s.instanceId;
     j["bg_type"] = s.bgType;
     j["elapsed_ms"] = s.elapsedMs;
-    j["alliance"] = s.allianceScore;
-    j["horde"] = s.hordeScore;
+    TeamScores(j, s);
     j["rows"] = Rows(s.rows);
     return EncodeEvent(ts, std::move(j));
 }
@@ -121,8 +133,7 @@ std::string EncodeScore(std::int64_t ts, Snapshot const& s, BgWinner winner)
     j["map"] = s.mapId;
     j["duration_ms"] = s.elapsedMs;
     j["winner"] = BgWinnerName(winner);
-    j["alliance"] = s.allianceScore;
-    j["horde"] = s.hordeScore;
+    TeamScores(j, s);
     j["rows"] = Rows(s.rows);
     return EncodeEvent(ts, std::move(j));
 }
@@ -156,7 +167,10 @@ bool UpdateThrottle::Due(std::uint32_t instanceId, std::uint64_t nowMs, std::uin
     if (first)
         return true;
     Sent& sent = it->second;
-    if (nowMs < sent.atMs || nowMs - sent.atMs < _periodMs || fingerprint == sent.fingerprint)
+    if (nowMs < sent.atMs)
+        return false;
+    std::uint64_t const since = nowMs - sent.atMs;
+    if (since < kKeepaliveMs && (since < _periodMs || fingerprint == sent.fingerprint))
         return false;
     sent = Sent{nowMs, fingerprint};
     return true;
@@ -177,7 +191,7 @@ void UpdateThrottle::SetPeriod(std::uint32_t periodMs)
 bool Attendance::Join(std::uint32_t instanceId, std::uint32_t guid)
 {
     std::lock_guard<std::mutex> lock(_mutex);
-    bool const added = _instances[instanceId].guids.insert(guid).second;
+    bool const added = _instances[instanceId].insert(guid).second;
     _held.store(_instances.size(), std::memory_order_relaxed);
     return added;
 }
@@ -186,9 +200,9 @@ bool Attendance::Leave(std::uint32_t instanceId, std::uint32_t guid)
 {
     std::lock_guard<std::mutex> lock(_mutex);
     auto const it = _instances.find(instanceId);
-    if (it == _instances.end() || it->second.guids.erase(guid) == 0)
+    if (it == _instances.end() || it->second.erase(guid) == 0)
         return false;
-    if (it->second.guids.empty())
+    if (it->second.empty())
         _instances.erase(it);
     _held.store(_instances.size(), std::memory_order_relaxed);
     return true;
@@ -206,20 +220,6 @@ bool Attendance::Holds(std::uint32_t instanceId) const
 {
     std::lock_guard<std::mutex> lock(_mutex);
     return _instances.find(instanceId) != _instances.end();
-}
-
-bool Attendance::Read(std::uint32_t instanceId, std::uint32_t diffMs)
-{
-    std::lock_guard<std::mutex> lock(_mutex);
-    auto const it = _instances.find(instanceId);
-    if (it == _instances.end())
-        return false;
-    std::uint32_t& since = it->second.sinceReadMs;
-    since = diffMs >= kReadMs - since ? kReadMs : since + diffMs;
-    if (since < kReadMs)
-        return false;
-    since = 0;
-    return true;
 }
 
 std::optional<std::string> ParseBotMomentArgs(std::string_view args)
