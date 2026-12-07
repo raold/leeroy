@@ -371,9 +371,11 @@ def _match(reader, source, guid, human, now, ctx):
     if type(getattr(world, "human_guid", None)) is int and world.human_guid > 0:
         human = world.human_guid
     if "game_event" not in reader.tables:
+        reader.missing.add("game_event")
         return []
     names = ctx.names or {}
-    called = (names.get(human) or "him") if ctx.names is not None else f"#{human}"
+    # with no name for him in the map, what the guild calls him by default (HumanIdentity.called)
+    called = (names.get(human) or "the guild master") if ctx.names is not None else f"#{human}"
     try:
         return match_lines(reader.conn, guid=guid, human=human, now=now, names=names, called=called)
     except sqlite3.OperationalError as exc:

@@ -481,3 +481,31 @@ def test_card_match_meets_the_p1_yardstick(populated, clock):
     end = played(populated, clock, ago=120)
     text = card(populated, 101, context=context(clock, channel="guild", names={1: "Rabbi"})).render(10000)
     assert covered(Observed("bg_result", ("Arathi Basin",), end), text)
+
+
+
+def test_the_world_names_him_over_meta(populated, clock):
+    played(populated, clock)
+    populated.set_meta("human_guid", "7")
+    world = SimpleNamespace(members={}, online=set(), group=None, human_guid=1)
+    result = card(CardSources(populated.conn, world=world), 101,
+                  context=context(clock, channel="guild", names={1: "Rabbi"}))
+    text = section(result, "match")  # meta's guid would make him another member, with no line of his
+    assert text.startswith("Last battleground (35 min ago): Arathi Basin with Rabbi, ")
+    assert text.endswith(" Rabbi: 3 killing blows, 0 deaths.")
+
+
+def test_without_his_name_the_card_says_the_guild_master(populated, clock):
+    played(populated, clock)
+    text = section(card(populated, 101, context=context(clock, channel="guild", names={101: "Arkon"})), "match")
+    assert "Arathi Basin with the guild master, Horde won" in text
+    assert text.endswith(" The guild master: 3 killing blows, 0 deaths.")
+
+
+def test_a_discord_card_without_game_events_lists_them_missing(clock):
+    conn = sqlite3.connect(":memory:")
+    try:
+        result = card(conn, 101, context=context(clock, channel="dm:101", to_guid=1, readers=(1, 101)))
+        assert "game_event" in result.missing and not section(result, "match")
+    finally:
+        conn.close()

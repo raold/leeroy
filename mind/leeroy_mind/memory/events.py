@@ -270,8 +270,8 @@ class EventMemoryRules:
         human = self._human_guid()
         called = (self._called() if self._called is not None else "") or "the guild master"
         m = match_of(self._store.conn, event_id, ev, at=self._now(at))
-        if not participant(m, human):
-            return []
+        if m is None or not participant(m, human):
+            return []  # the same bg_score again, or a match without him
         cast = self._store.cast()
         players = tuple(sorted({*m.joined, *m.rows}))
         out = []

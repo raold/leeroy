@@ -3,17 +3,27 @@ mod-leeroy's bg_start, bg_join, bg_leave, bg_update and bg_score rows (Task 10).
 took part sees her match: the running scoreboard while it goes on, then the result for
 LAST_MATCH_S. Reads only; names come from the caller's name map, never from a row.
 
-Rows: only each battleground's newest bg_update is stored, and a bg_score closes its match. A
-battleground's instance id comes back after a server restart, so a second bg_start, or a row of
-another type of battleground, under an id still open begins a new match; a match left without a
-bg_score (a crash) never ends and stops being live once its newest scoreboard is stale. Times are
-the rows' (the mind's clock); durations are the server's (`elapsed_ms`, `duration_ms`: the match
-clock from the battleground's creation, preparation included, as the game's own timer shows it).
+Rows: only each battleground's newest bg_update is stored, and a bg_score closes its match (the
+same bg_score stored again, a replay, is read once). A worldserver stop sends no bg_score and its
+next start hands out the same instance ids again, so one id's rows can hold several matches: a row
+of another type of battleground begins a new one; a match's rows never span the worldserver's
+latest start (culture's note of his hello, wowcal.BOOT_KEY, when the mind keeps one); and a match
+begins when its newest scoreboard says it was created (its `elapsed_ms` or `duration_ms` back from
+its time) or its newest bg_start less PREP_S, so rows more than BEFORE_S before that are an older
+match's. Silence alone ends nothing once a match has a start or a scoreboard: a long match's
+keepalives are replaced by its newest, leaving its stored rows far apart; rows with neither are a
+match waiting at its gates, and two of them more than SILENCE_S apart are two matches. A match
+left without a bg_score never ends and stops being live once its newest scoreboard is stale. Times
+are the rows' (the mind's clock); durations are the server's (`elapsed_ms`, `duration_ms`: the
+match clock from the battleground's creation, preparation included, as the game's own timer shows
+it).
 Team scores of -1 are unknown (every type but Warsong Gulch, Arathi Basin and Eye of the Storm)
 and are never shown as a number: the result then reads "Horde won in 18:40"."""
 import json
+import sqlite3
 from dataclasses import dataclass, field, replace
 
+from leeroy_mind.culture.wowcal import BOOT_KEY, load_boot
 from leeroy_mind.protocol import BgRow, BgScore
 from leeroy_mind.wow import BATTLEGROUNDS
 
@@ -30,6 +40,9 @@ OBJECTIVES: dict[int, tuple[str, ...]] = {
     9: ("demolishers destroyed", "gates destroyed"),
     30: ("bases assaulted", "bases defended"),
 }
+PREP_S = 120  # a battleground's preparation before its gates open (WotLK: two minutes)
+BEFORE_S = 120  # rows this long before a match was created are an older match's
+SILENCE_S = 600  # rows of a match waiting at its gates (no start, no scoreboard) this far apart: two
 LOOKBACK_S = 4 * 3600  # how long before its end (or now) a match's joins and start are read
 MAX_WITH = 3  # guild members named after him in "with ..." (then "and N more")
 _TYPES = ("bg_start", "bg_join", "bg_leave", "bg_update", "bg_score")
@@ -103,31 +116,47 @@ def _scoreboard(b: _Open, p: dict, ts: float, clock_key: str) -> None:
     b.updated = ts
 
 
-def _scan(conn, *, now: float, since: float) -> list[_Open]:
-    """Every match with a row in [since, now], oldest first, with its earlier rows read back
-    LOOKBACK_S."""
-    marks = ",".join("?" * len(_TYPES))
-    found = conn.execute(
-        f"SELECT ts, type, payload FROM game_event WHERE type IN ({marks}) AND ts BETWEEN ? AND ? "
-        "AND json_valid(payload) ORDER BY id", (*_TYPES, since - LOOKBACK_S, now)).fetchall()
-    open_: dict[int, _Open] = {}
-    out: list[_Open] = []
-    for ts, kind, payload in found:
-        p = json.loads(payload)
-        inst = p.get("instance_id") if isinstance(p, dict) else None
-        if not _int(inst):
-            continue
-        bg_type = p.get("bg_type")
-        b = open_.get(inst)
-        if b is not None and (kind == "bg_start" and b.started is not None
-                              or _int(bg_type) and bg_type != b.bg_type):
-            out.append(open_.pop(inst))  # its instance id came back: that one never ended
-            b = None
-        if b is None:
-            if not _int(bg_type):
-                continue  # a leave of a match not read
-            b = open_[inst] = _Open(inst, bg_type, ts)
-        b.last = ts
+def _created(row) -> float | None:
+    """When the match this row belongs to was created, as the row tells it: a scoreboard by its
+    clock, a bg_start by the preparation before it; None for a join or a leave."""
+    ts, kind, p = row
+    if kind in ("bg_update", "bg_score"):
+        clock = p.get("elapsed_ms" if kind == "bg_update" else "duration_ms")
+        return ts - clock / 1000 if _int(clock) and clock >= 0 else None
+    return ts - PREP_S if kind == "bg_start" else None
+
+
+def _cut(rows: list, boot: float | None) -> list[list]:
+    """One instance id's rows of one type (up to its bg_score) as matches, oldest first."""
+    if boot is not None and any(r[0] < boot for r in rows) and any(r[0] >= boot for r in rows):
+        return (_cut([r for r in rows if r[0] < boot], None)
+                + _cut([r for r in rows if r[0] >= boot], None))
+    newest = next((i for i in range(len(rows) - 1, -1, -1) if _created(rows[i]) is not None), None)
+    if newest is None:  # waiting at the gates: only silence parts them
+        parts = [[rows[0]]]
+        for r in rows[1:]:
+            if r[0] - parts[-1][-1][0] > SILENCE_S:
+                parts.append([])
+            parts[-1].append(r)
+        return parts
+    begin = _created(rows[newest]) - BEFORE_S
+    for r in reversed(rows[:newest]):  # its own earlier start and scoreboards may reach further back
+        created = _created(r)
+        if created is not None and r[0] >= begin:
+            begin = min(begin, created - BEFORE_S)
+    old = {i for i in range(newest) if rows[i][0] < begin}
+    if not old:
+        return [rows]
+    return _cut([rows[i] for i in sorted(old)], None) + [[r for i, r in enumerate(rows) if i not in old]]
+
+
+def _build(rows: list) -> _Open | None:
+    bg_type = next((p["bg_type"] for _, _, p in rows if _int(p.get("bg_type"))), None)
+    if bg_type is None:
+        return None  # a leave alone
+    b = _Open(rows[0][2]["instance_id"], bg_type, rows[0][0])
+    for ts, kind, p in rows:
+        b.last = max(b.last, ts)
         guid = p.get("guid")
         if kind == "bg_start":
             b.started = ts
@@ -143,8 +172,53 @@ def _scan(conn, *, now: float, since: float) -> list[_Open]:
             b.ended = ts
             winner = p.get("winner")
             b.winner = winner if winner in _TEAMS else "none"
-            out.append(open_.pop(inst))
-    out.extend(open_.values())
+    return b
+
+
+def _boot(conn) -> float | None:
+    """The worldserver's latest start, when the mind keeps culture's note of it."""
+    try:
+        found = conn.execute("SELECT value FROM meta WHERE key=?", (BOOT_KEY,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    boot = load_boot(found[0]) if found else None
+    return boot[0] if boot else None
+
+
+def _scan(conn, *, now: float, since: float) -> list[_Open]:
+    """Every match with a row in [since, now], oldest first, with its earlier rows read back
+    LOOKBACK_S."""
+    marks = ",".join("?" * len(_TYPES))
+    found = conn.execute(
+        f"SELECT ts, type, payload FROM game_event WHERE type IN ({marks}) AND ts BETWEEN ? AND ? "
+        "AND json_valid(payload) ORDER BY id", (*_TYPES, since - LOOKBACK_S, now)).fetchall()
+    open_: dict[int, list] = {}
+    segments: list[list] = []
+    scores: set[tuple[int, str]] = set()
+    for ts, kind, payload in found:
+        p = json.loads(payload)
+        inst = p.get("instance_id") if isinstance(p, dict) else None
+        if not _int(inst):
+            continue
+        if kind == "bg_score":
+            if (inst, payload) in scores:
+                continue  # the same bg_score again: a replay
+            scores.add((inst, payload))
+        bg_type = p.get("bg_type")
+        seg = open_.get(inst)
+        if seg is not None and _int(bg_type) and bg_type != seg[0][2].get("bg_type", bg_type):
+            segments.append(open_.pop(inst))  # another battleground under the same id
+            seg = None
+        if seg is None:
+            if not _int(bg_type):
+                continue  # a leave of a match not read
+            seg = open_[inst] = []
+        seg.append((ts, kind, p))
+        if kind == "bg_score":
+            segments.append(open_.pop(inst))
+    segments.extend(open_.values())
+    boot = _boot(conn) if segments else None
+    out = [b for seg in segments for part in _cut(seg, boot) if (b := _build(part)) is not None]
     out.sort(key=lambda b: b.first)
     return [b for b in out if (b.ended if b.ended is not None else b.last) >= since]
 
@@ -213,15 +287,15 @@ def shutout(m: Match) -> bool:
     return _score(m, loser) == 0 < _score(m, m.winner)
 
 
-def match_of(conn, event_id: int, ev: BgScore, *, at: float) -> Match:
-    """The match a stored bg_score row (`event_id`) ends, with who entered it; else (no such row)
-    the scoreboard alone, ended at `at`."""
+def match_of(conn, event_id: int, ev: BgScore, *, at: float) -> Match | None:
+    """The match a stored bg_score row (`event_id`) ends, with who entered it; None when that row
+    ends none (the same bg_score stored again); with no such row, the scoreboard alone, ended at
+    `at`."""
     found = conn.execute("SELECT ts FROM game_event WHERE id=? AND type='bg_score'", (event_id,)).fetchone()
     if found is not None:
         ts = found[0]
-        for m in matches(conn, now=ts, since=ts):
-            if m.ended == ts and m.instance_id == ev.instance_id:
-                return m
+        return next((m for m in matches(conn, now=ts, since=ts)
+                     if m.ended == ts and m.instance_id == ev.instance_id), None)
     duration = max(0, ev.duration_ms) // 1000
     return Match(ev.instance_id, ev.bg_type, at - duration, at, ev.winner if ev.winner in _TEAMS else "none",
                  ev.alliance, ev.horde, duration, {r.guid: r for r in ev.rows}, frozenset())
@@ -234,6 +308,10 @@ def _with(m: Match, guid: int, human: int, names: dict[int, str], called: str) -
     if len(others) > MAX_WITH:
         who.append(f"{len(others) - MAX_WITH} more")
     return f" with {_list(who)}" if who else ""
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def _objectives(m: Match, row: BgRow) -> list[str]:
@@ -272,10 +350,10 @@ def match_line(m: Match, *, guid: int, human: int, now: float, names: dict[int, 
             first = _team(m, guid) or ("alliance" if m.alliance > m.horde else "horde")
             second = "alliance" if first == "horde" else "horde"
             head += f": {_TEAMS[first]} {_score(m, first)}, {_TEAMS[second]} {_score(m, second)}"
-        tail = f" {called}: {_count(his.kb, 'killing blows')}." if his is not None else ""
+        tail = f" {_cap(called)}: {_count(his.kb, 'killing blows')}." if his is not None else ""
         return f"{head}.{_yours(m, guid)}{tail}"
     result = f"{_result(m, guid)} in {_clock(m.duration_s)}" + (", a shutout" if shutout(m) else "")
-    tail = (f" {called}: {_count(his.kb, 'killing blows')}, {_count(his.deaths, 'deaths')}."
+    tail = (f" {_cap(called)}: {_count(his.kb, 'killing blows')}, {_count(his.deaths, 'deaths')}."
             if his is not None else "")
     return (f"Last battleground ({_ago(now - m.ended)}): {name}{_with(m, guid, human, names, called)}, "
             f"{result}.{_yours(m, guid)}{tail}")

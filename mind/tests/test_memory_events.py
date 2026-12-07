@@ -4,7 +4,8 @@ from conftest import make_persona, run, seed_test_cast
 from leeroy_mind.llm.scheduler import LLMScheduler
 from leeroy_mind.memory.events import EventMemoryRules
 from leeroy_mind.memory.writer import Embedder, MemoryWriter
-from leeroy_mind.protocol import Achievement, BgEnd, BgJoin, BgLeave, BgRow, BgScore, Boss, Death, LootWon, Zone
+from leeroy_mind.protocol import (Achievement, BgEnd, BgJoin, BgLeave, BgRow, BgScore, BgStart, Boss, Death,
+                                  LootWon, Zone)
 from leeroy_mind.testing.fake_llm import FakeLLM
 from leeroy_mind.wow import BOSS_NAMES, boss_name
 
@@ -460,3 +461,42 @@ def test_a_match_with_him_writes_one_memory_per_participant(rig, store, clock, h
     ev = bg_score(rows)
     run(rules.on_event(ev, stored(store, ev, now)))
     assert [m[0] for m in bg_memories(store)] == [101, 102, 103]
+
+
+
+def test_only_cast_members_remember_a_match_never_him(rig, store, clock):
+    from leeroy_mind.personas.io import save_persona
+    rules, _ = rig
+    now = clock.now()
+    for g, name in ((HUMAN, "Owner"), (4242, "Visitor")):  # personas, but no cast member
+        save_persona(store, make_persona(g, name), source="seed", ts=1000.0, race="Orc", class_name="Warrior")
+    for g in (HUMAN, 101, 4242):
+        stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
+    ev = bg_score([bg_row(HUMAN, 69), bg_row(101, 3), bg_row(4242, 1)])
+    run(rules.on_event(ev, stored(store, ev, now)))
+    assert [m[0] for m in bg_memories(store)] == [101]
+
+
+def test_a_score_stored_twice_is_remembered_once(rig, store, clock):
+    rules, _ = rig
+    now = clock.now()
+    for g in (HUMAN, 101):
+        stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
+    ev = bg_score([bg_row(HUMAN, 69), bg_row(101, 3)])
+    run(rules.on_event(ev, stored(store, ev, now)))
+    assert run(rules.on_event(ev, stored(store, ev, now + 5))) == []  # the bridge sent it again
+    assert [m[0] for m in bg_memories(store)] == [101]
+
+
+def test_his_join_survives_a_dead_match_on_the_same_id(rig, store, clock):
+    rules, _ = rig
+    now = clock.now()
+    stored(store, BgJoin(0, 9, 3, 104, "horde"), now - 3700)  # the old run, cut by a restart
+    stored(store, BgStart(0, 9, 3, 529), now - 3580)
+    for g in (HUMAN, 101):  # he joined in the preparation and left before the end
+        stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
+    stored(store, BgStart(0, 9, 3, 529), now - 178)
+    stored(store, BgLeave(0, 9, HUMAN), now - 100)
+    ev = bg_score([bg_row(101, 3)])
+    run(rules.on_event(ev, stored(store, ev, now)))
+    assert [m[0] for m in bg_memories(store)] == [101]

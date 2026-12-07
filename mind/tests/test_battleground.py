@@ -1,5 +1,6 @@
 """The battleground a member played, live and after (talk/battleground.py), from Task 10's bg_*
 rows. Invented data only: owner guid 1, TEST_CAST 101-105."""
+import json
 from dataclasses import replace
 
 import pytest
@@ -7,7 +8,8 @@ import pytest
 from leeroy_mind.perception.coverage import covered
 from leeroy_mind.perception.observed import Observed
 from leeroy_mind.protocol import BgJoin, BgLeave, BgRow, BgScore, BgStart, BgUpdate
-from leeroy_mind.talk.battleground import (LAST_MATCH_S, LIVE_STALE_S, OBJECTIVES, Match,
+from leeroy_mind.culture.wowcal import BOOT_KEY
+from leeroy_mind.talk.battleground import (LAST_MATCH_S, LIVE_STALE_S, OBJECTIVES, SILENCE_S, Match,
                                            match_line, match_lines, matches, memory_text,
                                            participant)
 
@@ -36,12 +38,13 @@ def joins(store, t, guids=(HUMAN, 101), *, inst=9, bg=AB, team="horde"):
 
 
 def live_ab(store, t=T, *, inst=9, guids=(HUMAN, 101), rows=None):
-    """Him and Arkon in Arathi Basin: the gates opened 2 min in, the newest scoreboard at 4:12."""
+    """Him and Arkon in Arathi Basin, created as they joined: the gates opened 2 min in, the newest
+    scoreboard at 4:12 on the match clock."""
     joins(store, t, guids, inst=inst)
     put(store, BgStart(0, inst, AB, 529), t + 120)
     rows = rows if rows is not None else (row(HUMAN, 31), row(101, 2, 0, (0, 0)))
-    put(store, BgUpdate(0, inst, AB, 252_000, 430, 1210, rows), t + 372)
-    return t + 372
+    put(store, BgUpdate(0, inst, AB, 252_000, 430, 1210, rows), t + 252)
+    return t + 252
 
 
 def finished_ab(store, t=T, *, inst=9, guids=(HUMAN, 101), alliance=0, horde=1600, rows=None):
@@ -133,7 +136,7 @@ def test_shutout_wording(store):
 
 def test_last_match_kept_six_hours_then_gone(store):
     end = finished_ab(store)
-    assert lines(store, 101, end + 6 * 3600 - 1)
+    assert lines(store, 101, end + 6 * 3600 - 1) and lines(store, 101, end + 6 * 3600)
     assert lines(store, 101, end + 6 * 3600 + 1) == []
     assert LAST_MATCH_S == 6 * 3600 and LIVE_STALE_S == 90
 
@@ -163,6 +166,10 @@ def test_objectives_named_by_bg_type(store):
     wsg = lines(store, 102, end + 1060)[0]
     assert "You: 4 killing blows, 1 death, 1 flag capture, 2 flag returns." in wsg
     assert "Horde won 3-1 in 15:00." in wsg and "base" not in wsg
+    put(store, BgJoin(0, 12, WSG, 103, "horde"), end + 100)
+    put(store, BgScore(0, 12, WSG, 489, 1_500_000, "horde", 0, 0, (row(103, 0),)), end + 1600)
+    nil = lines(store, 103, end + 1660)[0]  # a known 0-0 with a winner is no shutout
+    assert "Horde won 0-0 in 25:00." in nil and "shutout" not in nil
     assert OBJECTIVES[AB] == ("bases assaulted", "bases defended") and OBJECTIVES[7] == ("flag captures",)
 
 
@@ -213,7 +220,7 @@ def test_a_recycled_instance_id_is_a_new_match(store):
     found = matches(store.conn, now=at, since=T)
     assert [(m.instance_id, m.ended is None) for m in found] == [(9, False), (9, True)]
     assert found[1].joined == frozenset({HUMAN, 101}) and not participant(found[1], 102)
-    assert lines(store, 102, at)[0].startswith("Last battleground (21 min ago)")
+    assert lines(store, 102, at)[0].startswith("Last battleground (19 min ago)")
 
 
 def test_matches_and_participant(store):
@@ -268,3 +275,98 @@ def test_durations_read_as_a_clock(seconds, clock):
     m = match(duration_s=seconds)
     assert f" in {clock}" in match_line(m, guid=101, human=HUMAN, now=T + 400, names=NAMES,
                                          called="Rabbi")
+
+
+# -- one instance id, several matches (a worldserver stop sends no bg_score; ids start again) ----
+
+def test_a_dead_match_without_a_start_stays_apart_from_the_next_on_its_id(store):
+    put(store, BgJoin(0, 9, AB, 104, "horde"), T)  # Dunna joined after its gates opened
+    put(store, BgUpdate(0, 9, AB, 400_000, 100, 200, (row(104, 1),)), T + 30)
+    end = finished_ab(store, T + 3600)  # the server restarted; him and Arkon, same id and type
+    assert lines(store, 104, end - 46) == [] and lines(store, 104, end + 60) == []
+    assert lines(store, 101, end + 60)[0].startswith("Last battleground (1 min ago): Arathi Basin with Rabbi, Horde")
+    found = matches(store.conn, now=end + 60, since=T - 1)
+    assert [(sorted(m.joined), m.ended is None) for m in found] == [([104], True), ([HUMAN, 101], False)]
+
+
+def test_a_dead_match_with_a_start_keeps_none_of_the_next_matchs_joins(store):
+    joins(store, T, (104,))
+    put(store, BgStart(0, 9, AB, 529), T + 120)
+    put(store, BgUpdate(0, 9, AB, 300_000, 100, 200, (row(104, 1),)), T + 300)
+    t2 = T + 3600
+    joins(store, t2, (HUMAN, 101, 102))
+    put(store, BgLeave(0, 9, 102), t2 + 60)  # Belra left during the preparation
+    put(store, BgStart(0, 9, AB, 529), t2 + 120)
+    put(store, BgUpdate(0, 9, AB, 252_000, 430, 1210, (row(HUMAN, 31), row(101, 2))), t2 + 252)
+    put(store, BgScore(0, 9, AB, 529, 298_000, "horde", 0, 1600, (row(HUMAN, 69), row(101, 3, 0, (2, 0)))),
+        t2 + 298)
+    assert "You left before the end." in lines(store, 102, t2 + 360)[0]
+    assert lines(store, 104, t2 + 360) == []
+    old, new = matches(store.conn, now=t2 + 360, since=T - 1)
+    assert (old.joined, old.ended) == (frozenset({104}), None)
+    assert new.joined == frozenset({HUMAN, 101, 102}) and new.started == t2 + 120
+
+
+def test_another_type_under_the_same_id_is_another_match(store):
+    put(store, BgJoin(0, 9, WSG, 104, "horde"), T)
+    put(store, BgJoin(0, 9, AB, 101, "horde"), T + 300)
+    found = matches(store.conn, now=T + 300, since=T - 1)
+    assert [(m.bg_type, sorted(m.joined)) for m in found] == [(WSG, [104]), (AB, [101])]
+
+
+def test_waiting_rows_far_apart_are_two_matches(store):
+    put(store, BgJoin(0, 9, AB, 104, "horde"), T)  # queued, then the server went down
+    put(store, BgJoin(0, 9, AB, 101, "horde"), T + SILENCE_S + 1)
+    assert [sorted(m.joined) for m in matches(store.conn, now=T + 2000, since=T - 1)] == [[104], [101]]
+
+
+def test_a_worldserver_start_ends_every_match_before_it(store):
+    put(store, BgJoin(0, 9, AB, 104, "horde"), T)
+    put(store, BgJoin(0, 9, AB, 101, "horde"), T + 200)
+    assert [sorted(m.joined) for m in matches(store.conn, now=T + 300, since=T - 1)] == [[101, 104]]
+    store.set_meta(BOOT_KEY, json.dumps({"started": T + 100, "seen": T + 150}))  # culture's hello note
+    assert [sorted(m.joined) for m in matches(store.conn, now=T + 300, since=T - 1)] == [[104], [101]]
+
+
+def test_a_long_match_is_one_match_though_only_its_newest_update_is_kept(store):
+    joins(store, T, (101, 102), inst=12, bg=AV)
+    put(store, BgStart(0, 12, AV, 30), T + 120)
+    put(store, BgLeave(0, 12, 102), T + 1500)  # 23 min of stored silence: the keepalives were replaced
+    put(store, BgUpdate(0, 12, AV, 2_400_000, -1, -1, (row(101, 9),)), T + 2400)
+    m, = matches(store.conn, now=T + 2400, since=T - 1)
+    assert m.joined == frozenset({101, 102}) and m.started == T + 120
+    assert lines(store, 101, T + 2400)[0].startswith("In Alterac Valley, 40:00 in. You: 9 killing blows")
+    put(store, BgScore(0, 12, AV, 30, 2_500_000, "horde", -1, -1, (row(101, 9),)), T + 2500)
+    assert "You left before the end." in lines(store, 102, T + 2560)[0]
+
+
+def test_a_score_stored_twice_is_one_match(store):
+    end = finished_ab(store)
+    again = BgScore(0, 9, AB, 529, 298_000, "horde", 0, 1600, (row(HUMAN, 69, 0, (5, 1)), row(101, 3, 0, (2, 0))))
+    put(store, again, end + 30)  # the bridge sent it again
+    assert len(matches(store.conn, now=end + 120, since=T - 1)) == 1
+    assert lines(store, 101, end + 120)[0].startswith("Last battleground (2 min ago): ")
+
+
+def test_a_start_dates_its_match(store):
+    put(store, BgJoin(0, 9, AB, 104, "horde"), T)  # the old run, cut in its preparation
+    joins(store, T + 400, (HUMAN, 101))  # the next run on the same id, under SILENCE_S later
+    put(store, BgStart(0, 9, AB, 529), T + 520)
+    assert [sorted(m.joined) for m in matches(store.conn, now=T + 530, since=T - 1)] == [[104], [HUMAN, 101]]
+
+
+def test_a_late_joiners_scoreboard_dates_its_match(store):
+    put(store, BgJoin(0, 9, AB, 104, "horde"), T)  # the old run
+    put(store, BgJoin(0, 9, AB, 101, "horde"), T + 500)  # joined the next after its gates: no bg_start
+    put(store, BgUpdate(0, 9, AB, 210_000, 300, 400, (row(101, 0),)), T + 510)  # created at T + 300
+    assert [sorted(m.joined) for m in matches(store.conn, now=T + 510, since=T - 1)] == [[104], [101]]
+    assert lines(store, 104, T + 510) == []
+
+
+def test_a_scoreboard_stored_late_keeps_its_matchs_joins(store):
+    joins(store, T, (HUMAN, 101))
+    put(store, BgStart(0, 9, AB, 529), T + 120)
+    put(store, BgScore(0, 9, AB, 529, 298_000, "horde", 0, 1600, (row(HUMAN, 69), row(101, 3, 0, (2, 0)))),
+        T + 448)  # the mind took it 150 s after the end: its clock dates the match too late
+    m, = matches(store.conn, now=T + 500, since=T - 1)
+    assert m.joined == frozenset({HUMAN, 101}) and m.started == T + 120
