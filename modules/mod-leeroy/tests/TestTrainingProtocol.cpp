@@ -242,3 +242,18 @@ LEEROY_TEST(Training_ListLimitsAndFirstFailure)
     auto onlyProbe = ParseGetVocab(json::parse(R"({"probes":[4294967295]})"), error);
     CHECK(onlyProbe && onlyProbe->classes.empty());
 }
+
+LEEROY_TEST(Training_TelemetryMemberPoseIsTheMindsOptIn)
+{
+    std::string error;
+    auto plain = ParseTelemetry(json::parse(R"({"record":true})"), error);
+    CHECK(plain && !plain->memberPose);
+    auto pose = ParseTelemetry(Message("telemetry_on"), error);
+    CHECK(pose && pose->memberPose);
+    auto off = Message("telemetry_on");
+    off["member_pose"] = false;
+    auto parsed = ParseTelemetry(off, error);
+    CHECK(parsed && !parsed->memberPose);
+    Reject("telemetry_on", "member_pose", 1);
+    Reject("telemetry_on", "member_pose", nullptr);
+}

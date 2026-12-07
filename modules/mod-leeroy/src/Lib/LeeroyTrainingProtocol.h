@@ -33,7 +33,8 @@ inline constexpr std::array<std::string_view, 4> kTrainingValues = {
     "mana save level", "wait for attack time", "focus heal targets", "formation"
 };
 
-struct TelemetryCmd { bool record = false; std::vector<std::uint32_t> watch; };
+// memberPose: the mind reads member headings and heights in pull_track (o, zs); an older mind leaves it out.
+struct TelemetryCmd { bool record = false; std::vector<std::uint32_t> watch; bool memberPose = false; };
 struct GetStatsCmd { };
 struct GetTrainingCleanupCmd { std::string trainingRun; };
 struct GetVocabCmd

@@ -3,6 +3,7 @@
 #define MOD_LEEROY_PULL_RECORDER_H
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -55,7 +56,8 @@ struct CastTotal { std::uint32_t spell = 0; std::uint64_t count = 0; };
 struct RecentHit { std::uint32_t atMs = 0, spell = 0, source = 0, amount = 0, hp = 0; };
 struct MemberSample
 {
-    std::int32_t x = 0, y = 0;
+    std::int32_t x = 0, y = 0, z = 0;
+    std::int16_t o = 0;   // radians x100, as the boss's
     std::uint8_t hp = 0, power = 0;
     bool present = false;
 };
@@ -112,7 +114,7 @@ public:
     bool Live(CreatureCast const&);
     void Death(std::uint32_t member, std::uint32_t tMs, std::int32_t x, std::int32_t y);
     void Sample(std::uint32_t member, std::uint16_t tS, std::int32_t x, std::int32_t y,
-        std::uint8_t hp, std::uint8_t power);
+        std::uint8_t hp, std::uint8_t power, std::int32_t z = 0, std::int16_t o = 0);
     void BossSample(std::uint16_t tS, std::uint32_t entry, std::int32_t x, std::int32_t y,
         std::int16_t o, std::uint8_t hp, std::uint32_t target);
     void SetIlvl(std::uint32_t member, std::uint16_t ilvl);
@@ -163,8 +165,27 @@ private:
     bool _pristine = false;
 };
 
+// Member headings and heights (pull_track o and zs) go only to a mind that asked for them on its own connection
+// (telemetry's member_pose): a mind from before them refuses a member track with headings, and a pull is sent when
+// it closes, perhaps to another mind than the one connected when it opened. The table always records them; the
+// sender asks the gate at send time and leaves them out otherwise, so the pull still goes whole. Any thread.
+class PoseGate
+{
+public:
+    void Set(bool on, std::uint64_t connectionSerial) { _serial.store(on ? connectionSerial : 0); }
+    // The mind connected now asked for them; with none connected, whoever comes next may be older.
+    bool Allows(bool connected, std::uint64_t connectionSerial) const
+    {
+        auto const serial = _serial.load();
+        return serial && connected && connectionSerial == serial;
+    }
+private:
+    std::atomic<std::uint64_t> _serial{0};
+};
+
 std::string PullId(PullHeader const&);
-std::vector<std::string> EncodePull(PullTable const&, std::int64_t ts);
+// memberPose: member tracks carry o and zs (PoseGate::Allows for the mind the lines go to).
+std::vector<std::string> EncodePull(PullTable const&, std::int64_t ts, bool memberPose = false);
 std::string EncodeBossCast(PullHeader const&, CreatureCast const&, std::int64_t ts);
 std::string EncodePulse(PullHeader const&, std::uint32_t atMs, std::uint8_t bossHp,
     std::uint32_t alive, std::int64_t ts);

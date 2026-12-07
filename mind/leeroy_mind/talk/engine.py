@@ -69,7 +69,7 @@ from leeroy_mind.talk.facts import LibraryFacts
 from leeroy_mind.talk import guild_topics, pastes, wowtopic
 from leeroy_mind.talk.guards import Guards
 from leeroy_mind.talk.items import ItemLinker
-from leeroy_mind.talk.pastes import PASTE_BURST_S, PASTE_SETTLE_S, PasteBurst, is_addon_row
+from leeroy_mind.talk.pastes import PASTE_BURST_S, PASTE_SETTLE_S, PasteBurst, machine_kind
 from leeroy_mind.talk.filters import holds, word_counts
 from leeroy_mind.talk.pipeline import (FOLLOW_SOURCES, KEEPER, NOBODY, NOBODY_WHO,
                                        REPLY_KINDS, THEIRS, TurnMeta, _asks, _names_list,
@@ -346,7 +346,11 @@ class TalkEngine(EmoteReactions):
         if row.channel in COMMAND_CHANNELS and looks_like_bot_command(row.text):
             return
         now = self.clock.now()
-        if is_addon_row(row.text):
+        kind = machine_kind(row.text)
+        if kind in ("dbm", "gm"):  # a boss-mod announce or a GM command: nobody answers it
+            log.info("machine_line_skipped: line=%d kind=%s", row.id, kind)
+            return
+        if kind is not None:
             self._on_paste(row, reply_to, now)
             return
         if row.from_guid and row.from_guid != self.human.guid:
