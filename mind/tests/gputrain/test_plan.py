@@ -96,3 +96,13 @@ def test_preview_names_other_models_marks_failures_and_cpu_vram():
     assert "Checks now: disk FAIL (2 GB free)" in text and "Waits meanwhile: none" in text
     cpu = [ln for ln in text.splitlines() if "CPU only" in ln][0]
     assert cpu.rstrip().endswith("-") and "GB" not in cpu
+
+
+@pytest.mark.parametrize("value", ["3", "false", '"x"', "{ path = \"a\" }"])
+def test_inputs_that_are_not_a_list_are_refused_with_a_code(tmp_path, value):
+    bad = write_plan(tmp_path, PICKER_1)
+    bad.write_text(f"inputs = {value}\n" + bad.read_text(encoding="utf-8").replace("\n[[inputs]]\n", "\n[[x]]\n"),
+                   encoding="utf-8")
+    with pytest.raises(PlanError) as e:
+        load(bad)
+    assert e.value.code == "bad_plan"
