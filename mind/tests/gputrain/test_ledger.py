@@ -161,3 +161,23 @@ def test_a_different_receipt_after_a_transient_failure_is_still_refused(tmp_path
         write_receipt(tmp_path, replace(RECEIPT, outcome="done"), migrated_db)
     assert path.read_bytes() == before and len(ledger_lines(tmp_path)) == 1
     assert migrated_db.execute("SELECT count(*) FROM gpu_run WHERE run='picker-1'").fetchone() == (0,)
+
+
+def test_a_read_snapshot_left_open_on_the_shared_connection_does_not_fail_the_write(tmp_path, migrated_db):
+    """The mind's connection (open_db: WAL, autocommit=False) keeps the snapshot of a read made outside a write
+    unit; once another connection commits, an INSERT in that snapshot fails at once with "database is locked".
+    write_receipt starts its write as Store.transaction does, by ending that snapshot first."""
+    import sqlite3
+    assert migrated_db.autocommit is False
+    migrated_db.execute("SELECT count(*) FROM gpu_run").fetchone()
+    other = sqlite3.connect(tmp_path / "mind.db", autocommit=True)
+    try:
+        other.execute(
+            "INSERT INTO gpu_run(run,attempt,track,digest,outcome,code,started,ended,quiet_s,vram_peak_mb,"
+            "receipt) VALUES('photo-pilot',1,'photo',?,'done','',1.0,2.0,1.0,NULL,'x')", ("ef" * 32,))
+    finally:
+        other.close()
+    write_receipt(tmp_path, RECEIPT, migrated_db)
+    assert migrated_db.execute(
+        "SELECT run, attempt FROM gpu_run ORDER BY run").fetchall() == [("photo-pilot", 1), ("picker-1", 1)]
+    assert len(ledger_lines(tmp_path)) == 1
