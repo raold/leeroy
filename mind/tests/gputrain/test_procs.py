@@ -346,7 +346,9 @@ def test_posix_suspend_freezes_the_workers_the_phase_started(tmp_path):
                                   run_dir=tmp_path, base_env=os.environ)
         try:
             await asyncio.wait_for(p.events().__anext__(), 10)
+            deadline = time.monotonic() + 10
             while not counter.exists():
+                assert time.monotonic() < deadline, "the counting child wrote nothing within 10 s"
                 await asyncio.sleep(0.02)
             assert p.suspend() >= 1
             await asyncio.sleep(0.2)
