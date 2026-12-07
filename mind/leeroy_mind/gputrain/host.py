@@ -9,10 +9,14 @@ What it maps:
   A CLI host polls the same call every 10 s to stop a run (G6).
 - pause(run_id): first, at that moment, what GpuControl lets through: his Discord post being answered
   (`owner_active`) or the voice service on the GPU (`voice_gpu`) refuses it with nothing paused. Then
-  GpuControl's pause with the run's id (`gpu:paused` = {"at", "run"}). True whenever
-  the pause took effect, even with its unload unfinished (`gpu_pause_failed`) or its cleanup still
-  going (`pending`, or no answer within PAUSE_WAIT_S while the gate is closed). A pause that joins
-  his own Free GPU (one he pressed before his go) took effect too, but stays his.
+  GpuControl's pause with the run's id (`gpu:paused` = {"at", "run"}). True once the pause took
+  effect and its cleanup is over, even with its unload unfinished (`gpu_pause_failed`). The cleanup
+  ends by unloading every model Ollama lists, so while it is under way (`pending`: a lingering LLM
+  request keeps the gate from draining) no GPU work may start: past PAUSE_WAIT_S with it, or with
+  the op itself, still under way, pause raises TimeoutError, which the runner counts as maybe
+  paused (`pause_timeout`, the full restore). A pause his login, post or Resume ended, before its
+  answer or during its cleanup, counts as taken and answers False: his stop says why. A pause that
+  joins his own Free GPU (one he pressed before his go) took effect too, but stays his.
 - resume(): `resume_now("gpu_run")`, which schedules GpuControl's own restore, and only for the
   pause this run owns: his own Free GPU is never ended by a run. Calling it again does nothing.
 - ensure_live(): the live model whole on the GPU (/api/ps: size_vram == size) and the embedding
@@ -249,22 +253,30 @@ class MindHost:
             self._refused = (code, words)
             log("gpu_run_pause_refused", id=run_id, reason=code)
             return False
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.pause_wait_s
         work = asyncio.ensure_future(gpu.action({"action": "pause"}, run=run_id))
         self._pausing.add(work)
         work.add_done_callback(self._paused)
         done, _ = await asyncio.wait({work}, timeout=self.pause_wait_s)
-        reply = work.result() if done else None  # an exception goes to the runner: maybe paused
-        took = gpu.paused and (reply is None or reply.get("ok") or reply.get("pending")
-                               or reply.get("error") == "gpu_pause_failed")
-        if took:
-            self.took_pause = True
-            return True
-        if reply is not None and reply.get("error") == "gpu_resumed":
-            self.took_pause = True  # it took effect, then his login or post ended it: a hand-off to check
-        if reply is not None and not reply.get("ok") and reply.get("error") not in (
-                "gpu_pause_failed", "gpu_resumed"):
-            self._refused = self._map(reply.get("error"), reply.get("message"))
-        return False
+        if not done:  # the op itself is still under way: it may yet pause and unload
+            self.took_pause = self.took_pause or gpu.paused
+            log("gpu_run_pause_unfinished", level=logging.WARNING, id=run_id, code="op")
+            raise TimeoutError("pause_unfinished")  # maybe paused: the runner restores
+        reply = work.result()  # an exception goes to the runner: maybe paused
+        error = reply.get("error")
+        if not (reply.get("ok") or reply.get("pending") or error in ("gpu_pause_failed", "gpu_resumed")):
+            self._refused = self._map(error, reply.get("message"))
+            return False
+        self.took_pause = True  # it took effect (a pause his login, post or Resume ended: a hand-off to check)
+        if error == "gpu_resumed":
+            return False  # his stop says why
+        # Its cleanup ends by unloading every model Ollama lists: GPU work starts only once it is over.
+        state = await gpu.settle(max(deadline - loop.time(), 0.0))
+        if state == "busy":
+            log("gpu_run_pause_unfinished", level=logging.WARNING, id=run_id, code="cleanup")
+            raise TimeoutError("pause_unfinished")  # maybe paused: the runner restores, no GPU work
+        return state == "done"  # 'ended': his login, post or Resume ended it meanwhile; his stop says why
 
     def _paused(self, work: asyncio.Future) -> None:
         self._pausing.discard(work)

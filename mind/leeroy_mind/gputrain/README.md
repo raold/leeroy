@@ -154,8 +154,11 @@ recovers first, then wires `GpuRuns` into the mind:
 - The detector is built on `runner.own_pids`.
 - `pause()` first refuses, with nothing paused, what GpuControl lets through: his Discord post being
   answered (`owner_active`) and the voice service on the GPU (`voice_gpu`). Then it is GpuControl's
-  pause with the run's id, True whenever the pause took effect, even with its unload unfinished. A
-  pause his login or post ended counts as taken, so the hand-off is still checked.
+  pause with the run's id, True once the pause took effect and its cleanup is over, even with its
+  unload unfinished. The cleanup ends by unloading every model Ollama lists, so a cleanup (or the op)
+  still under way past the bound raises TimeoutError: maybe paused, `pause_timeout`, the full restore,
+  and no GPU work. A pause his login, post or Resume ended (before its answer or during its cleanup)
+  counts as taken, so the hand-off is still checked, and answers False.
 - `resume()` is `resume_now("gpu_run")`, only for the pause the run owns. It never ends a Free GPU he
   pressed before his go, and calling it again does nothing.
 - `ensure_live()` answers None while his own pause stands (no live model is owed). The runner then
@@ -184,11 +187,14 @@ How each stop reaches the runner:
 |---|---|---|
 | His login | resume hook, or the preempt while "human" holds the lease | `login` |
 | His Discord post | resume hook | `discord` |
-| His Resume or Abort | resume hook or op | `owner` |
+| His Resume or Abort | resume hook (his Resume reaches a run with nothing paused yet too) or op | `owner` |
 | His Free GPU | free-GPU hook (the pause becomes his, nothing new is unloaded) | `owner`, code `free_gpu` |
 | The mind stopping | drain | `shutdown` |
 
-The run's own pause passes the preempt straight through, so it never stops the run.
+The run's own pause passes the preempt straight through, so it never stops the run. The pause's own
+cleanup never waits on the run in the preempt either (the run waits for that pause before acting on a
+stop), and the pause op ends its wait once his login, post or Resume ends the pause, so a hand-over
+waiting on the run is not held up by it.
 
 After a hand-off (`live_gpu` None after a pause), the mind's own path is checked within MindHost's
 bound:

@@ -212,11 +212,14 @@ class GpuRuns:
     async def preempt(self) -> None:
         """The arbiter's preempt, chained over the one before. It stops the run only for his login
         (the "human" lease) or a stop a resume hook already asked for, then waits for the GPU to be
-        given back; otherwise (the run's own pause runs this preempt too) it passes straight on."""
+        given back; otherwise (the run's own pause runs this preempt too) it passes straight on.
+        The pause's own cleanup never waits here: a run waits for its pause to finish before it
+        acts on a stop, so that wait would be circular."""
         if self.active:
             if "human" in self.app.arbiter.holders and self._stopped is None:
                 self._stop("login")
-            if self._stopped is not None and not await self.runner.until_back(PREEMPT_WAIT_S):
+            if (self._stopped is not None and not self.app.gpu.in_cleanup()
+                    and not await self.runner.until_back(PREEMPT_WAIT_S)):
                 log("gpu_run_preempt_timeout", level=logging.WARNING, id=self._task_id, s=int(PREEMPT_WAIT_S))
         if self._prior is not None:
             await self._prior()
