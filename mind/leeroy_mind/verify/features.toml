@@ -1454,7 +1454,7 @@ example = '{"ts": "2026-12-06T03:10:02.123-05:00", "level": "WARNING", "event": 
 id = "owner_flag"
 name = "His bot-moment flags are recorded from Discord reactions and the game event"
 prs = [551]
-note = "A 🤖 reaction on a member's message, or the bridge owner_flag event (the in-game command lands natively later), is stored in owner_flag only; no flag reaches a card or a prompt."
+note = "A 🤖 reaction on a member's message, or his in-game .bot (the bridge owner_flag event), is stored in owner_flag only; no flag reaches a card or a prompt."
 
 [[feature.evidence]]
 id = "flag_logged"
@@ -1618,3 +1618,50 @@ log = "mind"
 token = "nightly_unit_failed"
 pattern = '^nightly_unit_failed night=\S+ stage=turing_panel unit=speech\b'
 example = '{"ts": "2026-12-07T03:10:02.123-05:00", "level": "WARNING", "event": "nightly_unit_failed", "night": "2026-12-07", "stage": "turing_panel", "unit": "speech", "error": "ValueError", "message": "turing_panel_failed"}'
+
+[[feature]]
+id = "turing_play_panel"
+name = "The nightly play panel measures the cast's movement and presence against his"
+prs = [556]
+note = "Model-free: the play unit of the Turing panel, Y1-Y5 (stacking, crowding, herd starts, heading change, online fraction) and the emote rate; all reported only, the next round's before. His side is read from the same 1 Hz tg_track pulls as the bots', not from move.db. `turing panel` computes the same numbers on demand, read-only."
+
+[[feature.switch]]
+source = "mind"
+key = "turing.enabled"
+
+[[feature.evidence]]
+id = "play_rows"
+kind = "working"
+what = "a night wrote its play metrics (turing_panel rows of the play unit, play.online_fraction)"
+db = { from = "turing_panel", where = "metric = 'play.online_fraction'", time = "ts", unit = "s" }
+
+[[feature.evidence]]
+id = "unit_failed"
+kind = "failed"
+what = "the play unit could not be computed or written (nightly_unit_failed stage=turing_panel unit=play)"
+log = "mind"
+token = "nightly_unit_failed"
+pattern = '^nightly_unit_failed night=\S+ stage=turing_panel unit=play\b'
+example = '{"ts": "2026-12-07T03:10:02.123-05:00", "level": "WARNING", "event": "nightly_unit_failed", "night": "2026-12-07", "stage": "turing_panel", "unit": "play", "error": "ValueError", "message": "turing_panel_failed"}'
+
+[[feature]]
+id = "battleground_capture"
+name = "Battlegrounds the mind sees: joins, the live scoreboard and the final score"
+prs = [565]
+note = "Only battlegrounds holding him or a cast member, never arenas; only each battleground's newest bg_update row is kept (two-day prune as a backstop), bg_score rows are kept."
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Battleground.Enable"
+default = true
+
+[[feature.evidence]]
+id = "score_stored"
+kind = "working"
+what = "a battleground's final scoreboard was stored (game_event bg_score)"
+db = { from = "game_event", where = "type = 'bg_score'", time = "ts", unit = "s" }

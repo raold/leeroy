@@ -13,9 +13,14 @@ at all (a machine with a display always has some), or one where every row had a 
 counted in PdhSource.bad_rows. A failed sample is NEVER "nothing foreign": the caller must REFUSE before a run
 and PAUSE during one, and clear nothing on it.
 
+Baseline. The cross-check compares nvidia-smi's used VRAM with the attributed processes plus a baseline that only a
+preflight measures (the median of its samples that had a reading). Until one does, baseline_mb is None: a preflight
+in which nvidia-smi never answered raises OSError("no_baseline") (REFUSE), every preflight starts by forgetting the
+previous baseline, and observe raises OSError("no_baseline") while there is none. A missing reading is never zero.
+
 Blocking: PdhSource.sample (it sleeps 0.5 s once to prime the rate counter) and used_mb (runs nvidia-smi) block, as
 do image_names and parent_map; async callers must run Detector.observe in a thread. Detector.preflight takes each of
-its samples in a thread itself."""
+its samples, with their classification, in a thread itself."""
 from __future__ import annotations
 
 import argparse
@@ -109,6 +114,12 @@ _PDH_FMT_LARGE = 0x400
 _PDH_MORE_DATA = 0x800007D2
 
 
+def _load_pdh():
+    if sys.platform != "win32":
+        raise OSError("pdh")
+    return ctypes.WinDLL("pdh.dll")
+
+
 class PdhSource:
     """GPU Process Memory and GPU Engine counters per pid. Raises OSError("pdh") off Windows or on failure."""
     MEM = r"\GPU Process Memory(*)\Dedicated Usage"
@@ -123,15 +134,18 @@ class PdhSource:
         self.bad_rows = 0
 
     def _open(self) -> None:
-        if sys.platform != "win32":
+        pdh = _load_pdh()
+        query = ctypes.c_void_p()
+        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)) != 0:
             raise OSError("pdh")
-        pdh = ctypes.WinDLL("pdh.dll")
-        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(self._query)) != 0:
-            raise OSError("pdh")
-        for path, h in ((self.MEM, self._mem), (self.ENG, self._eng)):
-            if pdh.PdhAddEnglishCounterW(self._query, path, 0, ctypes.byref(h)) != 0:
-                raise OSError("pdh")
-        self._pdh = pdh
+        try:
+            for path, h in ((self.MEM, self._mem), (self.ENG, self._eng)):
+                if pdh.PdhAddEnglishCounterW(query, path, 0, ctypes.byref(h)) != 0:
+                    raise OSError("pdh")
+        except BaseException:
+            pdh.PdhCloseQuery(query)  # an opened query is closed on every failure, or each retry leaks one
+            raise
+        self._pdh, self._query, self._primed = pdh, query, False
 
     def _items(self, handle, fmt: int) -> list[_Item]:
         for attempt in (0, 1):  # an instance can appear between the size call and the data call: retry once
@@ -282,7 +296,7 @@ class Detector:
         self._names = names
         self._used = used
         self._parents = parents
-        self.baseline_mb = 0
+        self.baseline_mb: int | None = None  # measured by a preflight; None is unknown, never zero
         self.baseline_keys: frozenset[tuple[int, str | None]] = frozenset()  # (pid, image); unreadable image is None
         self._streak: dict[int, int] = {}
         self._cross_streak = 0
@@ -324,12 +338,16 @@ class Detector:
     async def preflight(self, sleep: Callable[[float], Awaitable[None]]) -> Finding | None:
         """PREFLIGHT_SAMPLES samples SAMPLE_S apart (25 s, within PREFLIGHT_S). The pids of the FIRST sample are the
         baseline (his idle desktop) and use the relaxed bar; a pid that first appears later uses the strict bar.
-        Returns the last Finding, or None. A failed sample raises OSError("pdh"): REFUSE the run, never clear. Rows
-        dropped for a bad status in any of the samples add up in `preflight_bad_rows` (a partial preflight)."""
+        Returns the last Finding, or None. A failed sample raises OSError("pdh"), and a preflight in which nvidia-smi
+        never answered raises OSError("no_baseline"): REFUSE the run, never clear. Rows dropped for a bad status in
+        any of the samples add up in `preflight_bad_rows` (a partial preflight). Each sample runs in a thread.
+        Cancelling the preflight does not stop a sample already in its thread: it finishes and still updates the
+        detector's state, so callers serialize detector calls (the runner waits for its `_inflight` call first)."""
         found: Finding | None = None
         bases: list[int] = []
         self._streak = {}
         self.baseline_keys = frozenset()
+        self.baseline_mb = None  # never the previous preflight's: unknown until this one measures it
         self.preflight_bad_rows = 0
         for i in range(PREFLIGHT_SAMPLES):
             if i:
@@ -338,8 +356,9 @@ class Detector:
             found = f or found
             if b is not None:
                 bases.append(b)
-        if bases:
-            self.baseline_mb = int(statistics.median(bases))
+        if not bases:
+            raise OSError("no_baseline")
+        self.baseline_mb = int(statistics.median(bases))
         return found
 
     def _preflight_sample(self, first: bool) -> tuple[Finding | None, int | None]:
@@ -361,7 +380,10 @@ class Detector:
 
     def observe(self) -> Finding | None:
         """One sample. Raises OSError("pdh") on a failed or empty sample: the caller PAUSES during a run (REFUSES
-        before one), and must never treat the failure as clear."""
+        before one), and must never treat the failure as clear. Without a preflight's baseline it raises
+        OSError("no_baseline"): the cross-check cannot run, and unknown is never clear."""
+        if self.baseline_mb is None:
+            raise OSError("no_baseline")
         return self._classify(self._checked(self.source.sample()), self._used())
 
     def _classify(self, procs: dict[int, ProcUse], used: int | None) -> Finding | None:
@@ -385,7 +407,7 @@ class Detector:
             self._cross_streak = 0
             return Finding(tuple(sorted(u.pid for u in hot)), sum(u.dedicated_mb for u in hot),
                            round(sum(u.util for u in hot), 1), False)
-        if used is not None:
+        if used is not None and self.baseline_mb is not None:
             own_mb = sum(u.dedicated_mb for p, u in procs.items() if p in attributed)
             if used - own_mb - self.baseline_mb > CROSS_MB:
                 self._cross_streak += 1
@@ -424,7 +446,7 @@ def _run(src: PdhSource, a) -> int:
         procs = det._checked(det.source.sample())
         used = det._used()
         if first:
-            det.baseline_mb = det.baseline_of(procs, used) or 0
+            det.baseline_mb = det.baseline_of(procs, used)  # None: no cross-check, never a zero baseline
             det.baseline_keys = det.keys_of(procs)
             first = False
         f = det._classify(procs, used)

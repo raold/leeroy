@@ -36,6 +36,7 @@ FIXTURE_TESTS = {
     "training_protocol.jsonl": "TestTrainingProtocol.cpp",
     "owner_say_protocol.jsonl": "TestOwnerSay.cpp",
     "owner_move_protocol.jsonl": "TestOwnerMove.cpp",
+    "perception_protocol.jsonl": "TestBattleground.cpp",  # events only: test_protocol_perception.py
     "day_protocol.jsonl": None,
 }
 # Kinds whose handlers parse inline in game code (Realm/DayPlans.cpp), with no parser a native test can

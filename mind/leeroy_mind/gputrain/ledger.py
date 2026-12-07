@@ -172,26 +172,45 @@ def write_receipt(data_dir: Path, r: Receipt, conn: sqlite3.Connection | None = 
     """Write runs/<id>/<attempt>/receipt.json, one ledger line and (if conn has the table) a gpu_run row.
 
     Refuses an unknown outcome, a non-finite or non-number metric, an output that is not a sha256
-    digest, and a receipt already written for that attempt."""
+    digest, and a different receipt already written for that attempt. Writing the identical receipt
+    again completes whatever an earlier call left out (the ledger line, the row) and never
+    overwrites the file or repeats the line."""
     _check(r)
     path = Path(data_dir) / RUNS / r.id / str(r.attempt) / "receipt.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(asdict(r), sort_keys=True, indent=2, allow_nan=False)
-    with open(path, "xb") as f:
-        f.write(text.encode("utf-8"))
-        f.flush()
-        os.fsync(f.fileno())
+    data = json.dumps(asdict(r), sort_keys=True, indent=2, allow_nan=False).encode("utf-8")
+    try:
+        with open(path, "xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except FileExistsError:
+        if path.read_bytes() != data:
+            raise
     rel = f"{RUNS}/{r.id}/{r.attempt}/receipt.json"
-    _append(data_dir, {
+    line = {
         "kind": "receipt", "id": r.id, "attempt": r.attempt, "track": r.track, "digest": r.digest,
         "outcome": r.outcome, "code": r.code, "started": r.started, "ended": r.ended,
-        "quiet_s": r.quiet_s, "by": r.by, "receipt": rel})
-    if conn is not None and conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gpu_run'").fetchone():
-        conn.execute(
-            "INSERT INTO gpu_run(run,attempt,track,digest,outcome,code,started,ended,quiet_s,"
-            "vram_peak_mb,receipt) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (r.id, r.attempt, r.track, r.digest, r.outcome, r.code, r.started, r.ended, r.quiet_s,
-             r.vram_peak_mb, rel))
+        "quiet_s": r.quiet_s, "by": r.by, "receipt": rel}
+    if line not in _ledger(data_dir):
+        _append(data_dir, line)
+    if conn is not None:
+        # A write unit starts as Store.transaction's does: end the read snapshot a read outside a unit leaves
+        # open on the shared connection, or the INSERT meets a commit made since and fails at once ("database
+        # is locked"). Callers never hold a write unit open across this call.
         conn.commit()
+        try:
+            if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gpu_run'").fetchone():
+                conn.execute(
+                    "INSERT INTO gpu_run(run,attempt,track,digest,outcome,code,started,ended,quiet_s,"
+                    "vram_peak_mb,receipt) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(run, attempt) DO NOTHING",
+                    (r.id, r.attempt, r.track, r.digest, r.outcome, r.code, r.started, r.ended,
+                     r.quiet_s, r.vram_peak_mb, rel))
+                conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
     return path

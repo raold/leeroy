@@ -126,3 +126,181 @@ def test_every_machine_kind_is_an_addon_row_and_pastes_keep_their_kind():
 def test_named_reads_dot_leader_rows():
     names = {101: "Qanyu", 102: "Belra"}
     assert named([row(i, t) for i, t in enumerate(DETAILS)], names) == [101, 102]
+
+
+# -- Task 9: one structured paste ---------------------------------------------------------------
+import sqlite3
+
+from leeroy_mind.talk.pastes import (PASTE_JOKE_SHARE, PASTE_SECOND_P, meaning, parse_burst, recent_paste,
+                                     summary)
+
+N = {1: "Qanyu", 102: "Belra", 103: "Coros", 104: "Dunna", 105: "Eddo"}
+
+
+def rows_of(texts, start=0, ts0=100.0):
+    return [ChatLineRow(id=start + i, ts=ts0 + i * 0.3, channel="raid", from_guid=1, from_name="Qanyu",
+                        to_guid=0, text=t, map=0, zone=0, session_id=1, thread_id=None, origin="human")
+            for i, t in enumerate(texts)]
+
+
+def test_parse_details_burst():
+    p = parse_burst(rows_of(DETAILS))
+    assert (p.addon, p.segment, p.duration_s, p.rows[1].rank, p.rows[1].name, p.rows[1].share) == (
+        "Details", "Trash Cleanup", 16, 2, "Belra", 3.0)
+    assert (p.kind, p.metric) == ("meter", "damage")
+
+
+def test_parse_recount_and_check_bursts():
+    assert (parse_burst(rows_of(RECOUNT)).addon, parse_burst(rows_of(RECOUNT)).rows[0].share) == ("Recount", 94.0)
+    assert parse_burst(rows_of(CHECKS)).checks[0] == ("Flask or two Elixirs", ("Belra", "Dunna"))
+    p = parse_burst(rows_of(CHECKS))
+    assert p.kind == "check" and [t for t, _ in p.checks] == ["Flask or two Elixirs", "Food", "Missing"]
+
+
+def test_parse_check_rows_of_any_tag_and_a_flask_row():
+    p = parse_burst(rows_of([" <Well Fed>: Dunna", " <Power Word: Fortitude>: Belra, Coros(BoS)",
+                             "<Flask of the Frost Wyrm> Qanyu", " <Mana less than 80%>: 3"]))
+    assert p.checks == (("Well Fed", ("Dunna",)), ("Power Word: Fortitude", ("Belra", "Coros")),
+                        ("Flask of the Frost Wyrm", ("Qanyu",)))
+
+
+def test_meaning_gives_her_own_rank():
+    p = parse_burst(rows_of(DETAILS))
+    text = meaning(p, guid=102, names=N, human=1, called="Rabbi")
+    assert text == "Rabbi pasted Details damage for Trash Cleanup (0:16): he did 91.8%; you were 2nd at 3.0%."
+    from leeroy_mind.perception.coverage import covered
+    from leeroy_mind.perception.observed import Observed
+    assert covered(Observed("meter_rank", ("2",), 0.0), text)
+
+
+def test_meaning_not_on_the_meter():
+    p = parse_burst(rows_of(DETAILS))
+    assert meaning(p, guid=105, names=N, human=1, called="Rabbi").endswith("he did 91.8%; you aren't on it.")
+
+
+def test_meaning_of_a_check_and_ordinals():
+    p = parse_burst(rows_of(CHECKS))
+    assert meaning(p, guid=102, names=N, human=1, called="Rabbi") == (
+        "Rabbi pasted a buff check: you're listed under <Flask or two Elixirs>, <Missing>.")
+    assert "you aren't on it" in meaning(p, guid=105, names=N, human=1, called="Rabbi")
+    many = rows_of(["Details!: Damage Done for X [1:00 EF]"] + [f"{i}. P{i} 10 (1.0, 1.0%)" for i in (1, 11, 12, 13, 22)])
+    assert [meaning(parse_burst(many), guid=g, names={g: f"P{i}"}, human=1, called="R").split("you were ")[1][:4]
+            for g, i in ((2, 11), (3, 12), (4, 13), (5, 22))] == ["11th", "12th", "13th", "22nd"]
+
+
+def test_summary():
+    assert summary(parse_burst(rows_of(DETAILS + ["3. Coros 10 (1.0, 1.0%)"])), called="Rabbi") == (
+        "(Rabbi pasted his damage meter: Details, Trash Cleanup, 0:16, 3 rows)")
+    assert summary(parse_burst(rows_of(CHECKS)), called="Rabbi") == "(Rabbi pasted a buff check: 3 checks)"
+
+
+def test_constants():
+    assert (PASTE_SECOND_P, PASTE_JOKE_SHARE) == (0.35, 95.0)
+
+
+def test_recent_paste_finds_his_newest_burst_inside_the_window(store):
+    from leeroy_mind.protocol import Chat
+    ids = []
+
+    def say(text, ts, channel="raid", who=1):
+        store.insert_chat_line(Chat(ts=0, channel=channel, from_guid=who, from_name="x", to_guid=0, text=text,
+                                    map=0, zone=0), session_id=None, origin="human", ts=ts)
+    say("Recount - Damage Done for Old", 10.0)
+    say("1. Old 5 (1.0, 10%)", 10.2)
+    for i, t in enumerate(DETAILS):
+        say(t, 1000.0 + i * 0.3)
+    say("nice", 1001.0)
+    found = recent_paste(store.conn, human=1, now=1010.0)
+    assert found is not None and found[0].segment == "Trash Cleanup" and len(found[0].rows) == 2
+    assert found[1] == 1000.0 + 2 * 0.3
+    assert recent_paste(store.conn, human=1, now=1500.0) is None
+    assert recent_paste(store.conn, human=2, now=1010.0) is None
+
+
+def test_a_share_only_meter_row_is_read_and_gives_her_rank():
+    texts = ["Recount - Interrupts for Overall Data", "1. Belra 5 (25.0%)", "2. Qanyu 3 (15.0%)"]
+    p = parse_burst(rows_of(texts))
+    assert (p.kind, p.rows[0].name, p.rows[0].share, p.rows[0].per_s) == ("meter", "Belra", 25.0, "")
+    assert named(rows_of(texts), N) == [102, 1]
+    assert "you were 1st at 25.0%" in meaning(p, guid=102, names=N, human=1, called="Rabbi")
+    p = parse_burst(rows_of(texts[1:]))
+    assert p.kind == "meter" and meaning(p, guid=102, names=N, human=1, called="R").startswith(
+        "R pasted his meter: he did 15.0%; you were 1st")
+
+
+def test_the_kind_follows_the_rows_and_a_headless_meter_has_a_name():
+    p = parse_burst(rows_of(["Recount - Damage Done for Overall Data", "1. Belra ??? (what)"]))
+    assert p.kind == "meter" and "a buff check" not in meaning(p, guid=102, names=N, human=1, called="R")
+    p = parse_burst(rows_of(["Details!: Damage Done for X [0:16 EF]"]))
+    assert p.kind == "meter"
+    p = parse_burst(rows_of(["1. Qanyu 5 (60.0%)"]))
+    assert meaning(p, guid=105, names=N, human=1, called="Rabbi") == (
+        "Rabbi pasted his meter: he did 60.0%; you aren't on it.")
+
+
+def test_header_forms():
+    p = parse_burst(rows_of(["Details!: Damage Done for Whole Raid [1:02:03 EF]", "1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert p.duration_s == 3723 and "(1:02:03)" in meaning(p, guid=102, names=N, human=1, called="R")
+    assert "1:02:03" in summary(p, called="R")
+    p = parse_burst(rows_of(["Skada: Damage for Patchwerk, 21:05:13 - 21:08:12:", "1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert (p.addon, p.metric, p.segment, p.duration_s) == ("Skada", "damage", "Patchwerk", None)
+    p = parse_burst(rows_of(["Skada: Damage for Current:", "1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert p.segment == "Current"
+
+
+def test_summary_is_singular_for_one():
+    one = parse_burst(rows_of(["Details!: Damage Done for X [0:16 EF]", "1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert summary(one, called="R").endswith(", 1 row)")
+    assert summary(parse_burst(rows_of([" <Food>: Qanyu"])), called="R") == "(R pasted a buff check: 1 check)"
+
+
+def test_recent_paste_stops_at_a_head_and_at_a_channel_change(store):
+    from leeroy_mind.protocol import Chat
+
+    def say(text, ts, channel="raid"):
+        store.insert_chat_line(Chat(ts=0, channel=channel, from_guid=1, from_name="x", to_guid=0, text=text,
+                                    map=0, zone=0), session_id=None, origin="human", ts=ts)
+    say(DETAILS[0], 3000.0)
+    say(DETAILS[1], 3000.3)
+    say("Recount - Healing Done for Z", 3010.0, channel="guild")
+    say("1. Belra 5 (1.0, 50%)", 3010.3, channel="guild")
+    p = recent_paste(store.conn, human=1, now=3020.0)[0]
+    assert (p.addon, p.metric, [r.name for r in p.rows]) == ("Recount", "healing", ["Belra"])
+    say(DETAILS[0], 4000.0)
+    say("1. Qanyu 5 (1.0, 50%)", 4000.3)
+    say("Details!: Healing Done for Q [0:16 EF]", 4010.0)
+    say("1. Belra 5 (1.0, 50%)", 4010.3)
+    p = recent_paste(store.conn, human=1, now=4020.0)[0]
+    assert (p.metric, [r.name for r in p.rows]) == ("healing", ["Belra"])
+
+
+def test_a_meter_nothing_parses_is_still_a_meter():
+    text = "1. Zan 12.5k (900.1"
+    assert machine_kind(text) == "meter"
+    p = parse_burst(rows_of([text]))
+    assert p.kind == "meter" and p.rows == () and p.checks == ()
+    said = meaning(p, guid=102, names=N, human=1, called="Rabbi")
+    assert said == "Rabbi pasted his meter: you aren't on it." and "buff check" not in said
+    assert summary(p, called="Rabbi") == "(Rabbi pasted his meter: 0 rows)"
+
+
+def test_headless_rows_in_two_channels_do_not_merge(store):
+    from leeroy_mind.protocol import Chat
+
+    def say(text, ts, channel):
+        store.insert_chat_line(Chat(ts=0, channel=channel, from_guid=1, from_name="x", to_guid=0, text=text,
+                                    map=0, zone=0), session_id=None, origin="human", ts=ts)
+    say("1. Qanyu 5 (1.0, 50%)", 5000.0, "raid")
+    say("2. Coros 4 (1.0, 40%)", 5000.3, "raid")
+    say("1. Belra 5 (1.0, 50%)", 5010.0, "guild")
+    say("2. Dunna 4 (1.0, 40%)", 5010.3, "guild")
+    p = recent_paste(store.conn, human=1, now=5020.0)[0]
+    assert [r.name for r in p.rows] == ["Belra", "Dunna"]
+
+
+def test_what_pasted_agrees_with_the_meaning():
+    from leeroy_mind.talk.pastes import what_pasted
+    headless = parse_burst(rows_of(["1. Qanyu 5 (3.0k, 50.0%)"]))
+    assert what_pasted(headless) == "his meter"
+    assert what_pasted(parse_burst(rows_of(DETAILS))) == "his damage meter"
+    assert what_pasted(parse_burst(rows_of(CHECKS))) == "a buff check"

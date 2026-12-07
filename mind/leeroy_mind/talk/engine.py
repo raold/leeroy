@@ -101,8 +101,8 @@ COMMAND_CHANNELS = frozenset({"party", "raid", "raid_warning"})
 # Where a line of his can push back on a member (fix wave G6): every reply channel but /say.
 PUSHBACK_CHANNELS = frozenset({"guild", "officer", "party", "raid", "whisper"})
 REPLY_FIRST_S, REPLY_NEXT_S = (1.0, 4.0), (2.0, 6.0)
-PASTE_TEXT = ("{called} pasted an addon's output in chat. React to this one line of it in your own "
-              "words, in one short line, and leave the rest.")
+PASTE_TEXT = ("{called} pasted {what} in chat. {meaning} React the way a guildmate reacts to a pasted "
+              "meter, in one short line of your own; never read rows out or list names.")
 OPEN_S, CONTINUE_S = (0.0, 3.0), (4.0, 15.0)
 STATE_STEP_S = 600.0
 HUMAN_ACTIVE_S = 600.0
@@ -221,6 +221,7 @@ class TalkEngine(EmoteReactions):
         self._guild_used: dict[str, set[str]] = {}  # tonight's guild opener topics (_open_to_guild)
         self._item_names: dict[int, str] | None = None  # item id -> name (_item_name)
         self.human = human_identity(cfg, store, human_guid)
+        world.human_called = self.human.called
         self.asides = JealousyAsides(rng, jealousy=cfg.romance.jealousy, human=self.human)
         now = clock.now()
         self._init_pipeline(now)
@@ -643,20 +644,41 @@ class TalkEngine(EmoteReactions):
         if not picked:
             return
         speaker = picked[0]
+        # one trigger row for every answerer: _earlier_answers finds the first answer by it
         line = (pastes.row_naming(rows, speaker, names) or focus) if hit else focus
-        channel = choose_channel(TurnKind.REPLY_HUMAN, speaker=speaker, world=self.world,
-                                 raid=self.raid, now=now, rng=self.rng, reply_to=reply_to)
-        if channel is None:
-            log.info("reply_skipped: line=%d reason=no_channel guid=%d", first.id, speaker)
-            return
-        turn = Turn(kind=TurnKind.REPLY_HUMAN, speaker=speaker, channel=channel,
-                    to_guid=first.to_guid, addressee=self.human.guid, trigger_line=line.id,
-                    instruction=PASTE_TEXT.format(called=self.human.called),
-                    delay=self.rng.uniform(*REPLY_FIRST_S) * self._effects(speaker).delay_mult)
-        meta = TurnMeta(f"paste-{first.id}", answers_human=True, whisper_reply=whisper,
-                        why="reply:paste", first_question_answer=classify_human_line(line.text) == "question_all")
-        log.info("paste_burst: channel=%s rows=%d guid=%d", reply_to, len(rows), speaker)
-        self._queue([(turn, meta)])
+        paste = pastes.parse_burst(rows)
+        named_by = {g: m.name for g, m in self.world.members.items()}
+        named_by[self.human.guid] = self.human.character_name
+        order = [speaker]
+        if not whisper:
+            his = pastes.his_share(paste, human=self.human.guid, names=named_by)
+            second_ok = his is not None and his >= pastes.PASTE_JOKE_SHARE
+            if self.rng.random() < pastes.PASTE_SECOND_P or second_ok:
+                rest = [g for g in (hit or cands) if g != speaker] or [g for g in cands if g != speaker]
+                if rest:
+                    w2, _ = self._weigh(rest, last=speaker, ctx=ctx, reply=True)
+                    order += pick_speakers(w2, 1, self.rng)
+        items = []
+        for n, who in enumerate(order):
+            channel = choose_channel(TurnKind.REPLY_HUMAN, speaker=who, world=self.world,
+                                     raid=self.raid, now=now, rng=self.rng, reply_to=reply_to)
+            if channel is None:
+                log.info("reply_skipped: line=%d reason=no_channel guid=%d", first.id, who)
+                continue
+            delay = self.rng.uniform(*(REPLY_FIRST_S if n == 0 else CONTINUE_S)) * self._effects(who).delay_mult
+            what = pastes.what_pasted(paste)
+            says = pastes.meaning(paste, guid=who, names=named_by, human=self.human.guid,
+                                  called=self.human.called)
+            turn = Turn(kind=TurnKind.REPLY_HUMAN, speaker=who, channel=channel,
+                        to_guid=first.to_guid, addressee=self.human.guid, trigger_line=line.id,
+                        instruction=PASTE_TEXT.format(called=self.human.called, what=what, meaning=says),
+                        delay=delay)
+            meta = TurnMeta(f"paste-{first.id}" if n == 0 else f"paste-{first.id}-{n + 1}",
+                            answers_human=True, whisper_reply=whisper, why="reply:paste",
+                            first_question_answer=classify_human_line(line.text) == "question_all")
+            items.append((turn, meta))
+        log.info("paste_burst: channel=%s rows=%d guid=%d answers=%d", reply_to, len(rows), speaker, len(items))
+        self._queue(items)
 
     def _mid_raid(self) -> str | None:
         """His group's channel ("raid" or "party") when he is in a formed raid or leads his

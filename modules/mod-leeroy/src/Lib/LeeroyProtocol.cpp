@@ -86,17 +86,6 @@ std::string_view LootMethodName(LootMethod m)
     return "need";
 }
 
-std::string_view BgWinnerName(BgWinner w)
-{
-    switch (w)
-    {
-        case BgWinner::Horde: return "horde";
-        case BgWinner::Alliance: return "alliance";
-        case BgWinner::None: return "none";
-    }
-    return "none";
-}
-
 json Envelope(std::int64_t ts, std::string_view type)
 {
     json j = json::object();
@@ -236,6 +225,17 @@ void DecodeFields(json const& msg, Command& cmd, std::string& error)
             break;
     }
 }
+}
+
+std::string_view BgWinnerName(BgWinner w)
+{
+    switch (w)
+    {
+        case BgWinner::Horde: return "horde";
+        case BgWinner::Alliance: return "alliance";
+        case BgWinner::None: return "none";
+    }
+    return "none";
 }
 
 std::int64_t NowUnixMs()
@@ -496,12 +496,21 @@ std::string EncodeBgEnd(std::int64_t ts, std::uint32_t bgType, BgWinner winner,
     return DumpLine(j);
 }
 
-std::string EncodeZone(std::int64_t ts, std::uint32_t guid, std::uint32_t zoneId, std::string_view zoneName)
+std::string EncodeZone(std::int64_t ts, std::uint32_t guid, std::uint32_t zoneId, std::string_view zoneName,
+    std::uint32_t mapId)
 {
     json j = Envelope(ts, "zone");
     j["guid"] = guid;
     j["zone_id"] = zoneId;
     j["zone_name"] = zoneName;
+    j["map"] = mapId;
+    return DumpLine(j);
+}
+
+std::string EncodeOwnerFlag(std::int64_t ts, std::uint32_t guid)
+{
+    json j = Envelope(ts, "owner_flag");
+    j["guid"] = guid;
     return DumpLine(j);
 }
 
