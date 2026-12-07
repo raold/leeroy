@@ -94,11 +94,15 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
   five minutes run on). `exclusive` stops Ollama, then needs free VRAM of `vram_gib + 1.5` GiB (else
   `foreign_abort` when the detector finds a program, `failed`/`vram_short` when not); `free` empties
   Ollama; `ollama:<m>` unloads every model but `m` (`<live>` is the host's live model). A model list
-  `/api/ps` does not give after three reads starts no GPU work (`foreign_abort`/`ps_failed`). An
-  earlier phase's models stay the run's until Ollama no longer lists them: every end unloads them too.
+  `/api/ps` does not give after three reads starts no GPU work (`foreign_abort`/`ps_failed`). A
+  phase's models become the run's once it is prepared; an earlier phase's stay the run's until
+  Ollama no longer lists them, so every end unloads them too. Only a model Ollama lists is ever
+  unloaded: an unload request for one it does not hold could load it.
 - RUNNING, every 5 s: the detector (a Finding: `foreign_abort`; a failed or partial sample suspends
-  that phase's tree until a good one, whose resume is tried again until it thaws the tree, and five
-  minutes of them end it as `foreign_abort`/`sample_failed`),
+  that phase's tree until a good one; a suspend that froze nothing is tried again at the next failed
+  sample, a resume that thawed nothing at the next good one, and a tree still frozen five minutes
+  after a resume failed ends the phase `failed`/`thaw_failed` with the full restore; five minutes of
+  failed samples end it as `foreign_abort`/`sample_failed`),
   `/api/ps` against the mode's models (any other load, mod-ollama-chat's included:
   `foreign_abort`/`foreign_model`; no answer is a failed sample, except from an Ollama the run
   stopped), the VRAM peak, the trainer's events (`error`
@@ -115,16 +119,22 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
   Anything but a clean restore skips the trailing CPU phases. The runner's last resort (an exception
   or a cancelled task, protected from a second cancel) kills the tree, starts Ollama, resumes the mind
   it paused and writes the marker unless the live model was confirmed.
-- A foreign abort kills the tree, starts Ollama with nothing of the run's loaded and keeps the mind
-  paused until five minutes pass with no Finding, failed sample (an unanswered `/api/ps` counts) or
-  foreign model in Ollama (the
-  host's `bot_chat_model`, mod-ollama-chat's own, does not count here or in the restore's check). 15
-  minutes (`BLIND_HOLD_S`) with no real Finding while failed samples keep the clear clock from running
-  out end the hold with the restore and `detector_blind.json` (the run's own code stays; the receipt
-  gets the metric `restore/detector_blind`). A tree that outlives a failed kill (the
-  same pid with the same creation time) keeps Ollama down until it is gone; his login, post or Free GPU
-  hands the GPU back at once (Ollama started), his Abort goes straight to the restore (no hold after
-  it), the mind stopping starts Ollama and writes the marker.
+- At a hand-back (his login, post or Free GPU) and in the last resort, the run's own listed models are
+  unloaded within 10 s (`UNLOAD_WAIT_S`), so his hand-over is never held up; while his Free GPU
+  stands they are tried again within 30 s. No unload is sent past that bound. When it is not
+  confirmed (the list unknown, an unload failed or timed out) the receipt gets the metric
+  `restore/unload_unconfirmed` and `gputrain/unload_unconfirmed.json` is written (health FAIL).
+- A foreign abort kills the tree, starts Ollama and keeps the mind paused until five minutes pass
+  with no Finding, failed sample (an unanswered `/api/ps` counts) or foreign model in Ollama (the
+  host's `bot_chat_model`, mod-ollama-chat's own, does not count here or in the restore's check).
+  Each pass of that hold first unloads the run's own listed models, so a failed unload is tried
+  again. 15 minutes (`BLIND_HOLD_S`) with no real Finding while failed samples keep the clear clock
+  from running out end the hold with the restore and a marker for what was blind:
+  `detector_blind.json` (the detector; metric `restore/detector_blind`) and/or `ollama_blind.json`
+  (`/api/ps`; metric `restore/ollama_blind`). The run's own code stays. A tree that outlives a
+  failed kill (the same pid with the same creation time) keeps Ollama down until it is gone; his
+  login, post or Free GPU hands the GPU back at once (Ollama started), his Abort goes straight to the
+  restore (no hold after it), the mind stopping starts Ollama and writes the marker.
   A cancel absorbed by the end's cleanup counts as the mind stopping.
 - `stop(reason, code=)`: `login`/`discord` (LOGIN_ABORT; the mind's own resume and hand-over bring
   the live model; ignored once the GPU part is over), `owner` (his Abort: OWNER_ABORT, outcome

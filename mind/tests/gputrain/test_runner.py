@@ -24,8 +24,9 @@ from leeroy_mind.gputrain.foreign import CLEAR_S, Finding
 from leeroy_mind.gputrain.ledger import ACTIVE, DETECTOR_BLIND, LEDGER, RESTORE_FAILED, read_active, record_go
 from leeroy_mind.gputrain.plan import Input, Phase, Plan, digest, dump
 from leeroy_mind.gputrain.procs import KillError, OllamaError, PhaseProc
-from leeroy_mind.gputrain.runner import (BLIND_HOLD_S, DISK_MARGIN_GIB, RAM_MARGIN_GIB, REFUSALS, RESTORE_WAIT_S,
-                                         VRAM_MARGIN_GIB, WATCH_S, Refusal, Runner, RunRefused, State)
+from leeroy_mind.gputrain.runner import (BLIND_HOLD_S, DISK_MARGIN_GIB, OLLAMA_BLIND, RAM_MARGIN_GIB, REFUSALS,
+                                         RESTORE_WAIT_S, THAW_S, UNLOAD_UNCONFIRMED, VRAM_MARGIN_GIB, WATCH_S,
+                                         Refusal, Runner, RunRefused, State)
 from leeroy_mind.selfies.job import pid_alive
 
 from .conftest import write_plan
@@ -381,6 +382,9 @@ class Proc:
 
     def suspend(self):
         self.suspends += 1
+        if self.rig.freeze_fails:
+            self.rig.freeze_fails -= 1
+            return 0                                # froze nothing
         return self.inner.suspend()
 
     def resume(self):
@@ -410,6 +414,7 @@ class Rig:
         self.procs: list[Proc] = []
         self.kill_fails = 0
         self.thaw_fails = 0
+        self.freeze_fails = 0
         self.spawn_error: Exception | None = None
         self.seen_pids: frozenset[int] = frozenset()
         self.survive_until: float | None = None
@@ -428,6 +433,7 @@ class Rig:
                              created=lambda pid: self.created_value)
         self.runner.host_wait_s = 0.5
         self.runner.kill_wait_s = 0.3
+        self.runner.unload_wait_s = 0.3
         self.exclusive_plan, self.path = self.make("rehearsal-1", ("hold", "exclusive", 12.0))
         self.plan = self.exclusive_plan
         self.free_plan, self.free_path = self.make("train-1", ("train", "free", 6.0))
@@ -1703,4 +1709,161 @@ def test_a_resume_that_thaws_nothing_keeps_the_phase_frozen_and_is_tried_again(r
         assert r.outcome == "done" and rig.procs[0].suspends == 1 and rig.procs[0].resumes == 2
         resumed = [x.getMessage() for x in caplog.records if "gpu_run_resumed" in x.getMessage()]
         assert len(resumed) == 1 and "gpu_run_resume_failed" in caplog.text
+    go(body())
+
+
+# -- review round 2: only listed models are unloaded, bounded at a hand-back; the minors ----------------------
+
+def unconfirmed_marker(rig):
+    path = rig.data_dir / UNLOAD_UNCONFIRMED
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def test_an_unknown_model_list_at_a_hand_back_unloads_nothing_and_marks_it(rig):        # round 2, probe 1
+    async def body():
+        plan, path = rig.make("blind-unload", ("bench", "ollama:model-a", 19.0), args=("--hang",))
+        rig.when("RUNNING", lambda: rig.runner.stop("login"))
+        rig.ollama.ps_fails_in = ("LOGIN_ABORT",)          # /api/ps silent during the hand-back
+        r = await rig.run(plan, path, limit=600)
+        assert (r.outcome, r.code) == ("login_abort", "login") and rig.ollama.unloaded == []
+        assert r.metrics["restore/unload_unconfirmed"] == 1.0
+        assert unconfirmed_marker(rig)["code"] == "unload_unconfirmed"
+    go(body())
+
+
+def test_the_hold_unloads_the_runs_own_model_once_ollama_lists_it(rig):               # round 2, probe 2
+    async def body():
+        plan, path = rig.make("hold-own", ("bench", "ollama:model-a", 19.0), args=("--hang",))
+        rig.when("RUNNING", lambda: rig.ollama.models.append(model("model-a:latest")))
+        rig.detector.finding_from(state="RUNNING", count=1)
+        rig.ollama.ps_fails_in, rig.ollama.ps_fails = ("FOREIGN_ABORT",), 1
+        r = await rig.run(plan, path, limit=4 * CLEAR_S)
+        assert r.outcome == "foreign_abort" and r.live_gpu is True
+        assert rig.ollama.unloaded == ["model-a:latest"] and rig.ollama.models == []
+        assert unconfirmed_marker(rig) is None
+    go(body())
+
+
+def test_the_hold_retries_an_own_unload_that_failed(rig):                              # round 2, probe 3
+    async def body():
+        plan, path = rig.make("hold-retry", ("bench", "ollama:model-a", 19.0), args=("--hang",))
+        rig.when("RUNNING", lambda: rig.ollama.models.append(model("model-a:latest")))
+        rig.detector.finding_from(state="RUNNING", count=1)
+        real, left = rig.ollama.unload, [1]
+
+        async def flaky(name):
+            if rig.state == "FOREIGN_ABORT" and left[0]:
+                left[0] -= 1
+                raise OSError("timed out")
+            await real(name)
+        rig.ollama.unload = flaky
+        r = await rig.run(plan, path, limit=4 * CLEAR_S)
+        assert r.outcome == "foreign_abort" and r.live_gpu is True and rig.ollama.models == []
+    go(body())
+
+
+def test_ps_failed_at_prepare_never_unloads_the_unstarted_phases_model(rig):           # round 2, probe 4
+    async def body():
+        plan, path = rig.make("ps-prep-a", ("bench", "ollama:model-a", 19.0), args=("--hang",))
+        rig.ollama.ps_fails_in, rig.ollama.ps_fails = ("PREPARE_GPU", "FOREIGN_ABORT"), 4
+        r = await rig.run(plan, path, limit=4 * CLEAR_S)
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "ps_failed", True) and rig.spawned == []
+        assert "model-a:latest" not in rig.ollama.unloaded and unconfirmed_marker(rig) is None
+    go(body())
+
+
+def test_his_free_gpu_hand_back_tries_the_own_unload_again_while_it_stands(rig):        # round 2
+    async def body():
+        plan, path = rig.make("free-retry", ("bench", "ollama:model-a", 19.0), args=("--hang",))
+        rig.when("RUNNING", lambda: (rig.ollama.models.append(model("model-a:latest")),
+                                     rig.runner.stop("owner", code="free_gpu")))
+        real, left = rig.ollama.unload, [2]
+
+        async def flaky(name):
+            if left[0]:
+                left[0] -= 1
+                raise OSError("timed out")
+            await real(name)
+        rig.ollama.unload = flaky
+        r = await rig.run(plan, path, limit=600)
+        assert (r.outcome, r.code) == ("stopped_by_owner", "free_gpu") and rig.ollama.models == []
+        assert "restore/unload_unconfirmed" not in r.metrics and unconfirmed_marker(rig) is None
+    go(body())
+
+
+def test_a_hung_ollama_at_a_hand_back_sends_no_unload_past_the_bound(rig):              # round 2
+    async def body():
+        plan, path = rig.make("hung-unload", ("bench", "ollama:model-a,model-b", 19.0), args=("--hang",))
+        sent, back = [], []
+
+        async def unload(name):
+            sent.append(name)
+            if name == "model-a:latest":
+                await asyncio.sleep(3)                       # Ollama does not answer
+            rig.ollama.models = [m for m in rig.ollama.models if m["name"] != name]
+        rig.ollama.unload = unload
+
+        def login():
+            rig.runner.stop("login")
+            back.append(asyncio.ensure_future(rig.runner.until_back(2)))
+        rig.when("RUNNING", lambda: (rig.ollama.models.extend([model("model-a:latest"), model("model-b:latest")]),
+                                     login()))
+        r = await rig.run(plan, path, limit=600)
+        assert await back[0] is True                         # his hand-over was not held up (2 s)
+        await asyncio.sleep(3.2)                             # the hung request ends: nothing more is sent
+        assert sent == ["model-a:latest"] and r.outcome == "login_abort"
+        assert r.metrics["restore/unload_unconfirmed"] == 1.0 and unconfirmed_marker(rig) is not None
+    go(body())
+
+
+def test_a_suspend_that_froze_nothing_is_tried_again_at_the_next_failed_sample(rig):    # round 2
+    async def body():
+        rig.plan, rig.path = rig.make("freeze-again", ("hold", "exclusive", 12.0),
+                                      args=("--steps", "400", "--every-ms", "5"))
+        rig.detector.fail_from(state="RUNNING", count=3)
+        rig.freeze_fails = 1
+        r = await rig.run(rig.plan)
+        assert r.outcome == "done" and rig.procs[0].suspends == 2 and rig.procs[0].resumes == 1
+    go(body())
+
+
+def test_a_tree_no_resume_thaws_ends_its_phase_with_the_full_restore(rig):             # round 2
+    async def body():
+        rig.plan, rig.path = rig.make("never-thaws", ("hold", "exclusive", 12.0),
+                                      args=("--steps", "400", "--every-ms", "5"), est=1.0)
+        rig.detector.fail_from(state="RUNNING", count=2)
+        rig.thaw_fails = 10 ** 6
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("failed", "thaw_failed") and rig.all_dead()
+        assert r.phases[0]["ms"] < (THAW_S + 60) * 1000 and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_his_login_during_the_vram_checks_sample_ends_the_run_as_his_login(rig):       # round 2
+    async def body():
+        loop = asyncio.get_running_loop()
+        rig.gpu = (20000, 4000)                              # VRAM short: the detector is asked why
+
+        def observe():
+            if rig.state == "PREPARE_GPU":
+                loop.call_soon_threadsafe(rig.runner.stop, "login")
+                time.sleep(0.3)                              # his login lands while this sample runs
+            return None
+        rig.detector.observe = observe
+        r = await rig.run(rig.exclusive_plan)
+        assert (r.outcome, r.code) == ("login_abort", "login") and rig.spawned == []
+        assert "resume" not in rig.host.calls and rig.ollama.calls == ["stop", "start"]
+    go(body())
+
+
+def test_a_hold_that_cannot_read_api_ps_writes_its_own_marker(rig):                     # round 2
+    async def body():
+        rig.plan, rig.path = rig.make("ps-blind-hold", ("train", "free", 6.0), args=("--hang",))
+        rig.detector.finding_from(state="RUNNING", count=1)
+        rig.ollama.ps_fails_in = ("FOREIGN_ABORT",)
+        r = await rig.run(rig.plan, limit=2 * BLIND_HOLD_S)
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "foreign", True)
+        assert r.metrics["restore/ollama_blind"] == 1.0 and "restore/detector_blind" not in r.metrics
+        marker = json.loads((rig.data_dir / OLLAMA_BLIND).read_text(encoding="utf-8"))
+        assert marker["code"] == "ollama_blind" and not (rig.data_dir / DETECTOR_BLIND).exists()
     go(body())
