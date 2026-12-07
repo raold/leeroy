@@ -67,7 +67,8 @@ digest, so a changed plan needs a new go.
 `ledger.write_active` / `read_active` / `clear_active` keep that file (temp file then replace).
 `gputrain/stop.request` asks the runner to stop; `gputrain/restore_failed.json` marks a run whose
 restore did not finish; `gputrain/detector_blind.json` marks a foreign hold the detector could not see
-through (both stay until cleared: health FAIL).
+through, `gputrain/ollama_blind.json` one `/api/ps` could not, and `gputrain/unload_unconfirmed.json` a
+hand-back whose own-model unload was not confirmed (all stay until cleared: health FAIL).
 
 ## The runner (`runner.py`)
 
@@ -167,7 +168,10 @@ recovers first, then wires `GpuRuns` into the mind:
   pause with the run's id, True once the pause took effect and its cleanup is over, even with its
   unload unfinished. The cleanup ends by unloading every model Ollama lists, so a cleanup (or the op)
   still under way past the bound raises TimeoutError: maybe paused, `pause_timeout`, the full restore,
-  and no GPU work. A pause his login, post or Resume ended (before its answer or during its cleanup)
+  and no GPU work. An op that never closed the gate by then (it waits for GpuControl's lock or a
+  worldserver answer) is cancelled there and refuses (`gpu_busy`), and GpuControl refuses a run's
+  pause once that run is no longer under way (`gpu_run_ended`), so a late op never pauses for an
+  ended run. A pause his login, post or Resume ended (before its answer or during its cleanup)
   counts as taken, so the hand-off is still checked, and answers False.
 - `resume()` is `resume_now("gpu_run")`, only for the pause the run owns. It never ends a Free GPU he
   pressed before his go, and calling it again does nothing.
@@ -197,14 +201,15 @@ How each stop reaches the runner:
 |---|---|---|
 | His login | resume hook, or the preempt while "human" holds the lease | `login` |
 | His Discord post | resume hook | `discord` |
-| His Resume or Abort | resume hook (his Resume reaches a run with nothing paused yet too) or op | `owner` |
+| His Resume or Abort | resume hook (with nothing paused, `console_idle`: only before or during the GPU part) or op | `owner` |
 | His Free GPU | free-GPU hook (the pause becomes his, nothing new is unloaded) | `owner`, code `free_gpu` |
 | The mind stopping | drain | `shutdown` |
 
-The run's own pause passes the preempt straight through, so it never stops the run. The pause's own
-cleanup never waits on the run in the preempt either (the run waits for that pause before acting on a
-stop), and the pause op ends its wait once his login, post or Resume ends the pause, so a hand-over
-waiting on the run is not held up by it.
+The run's own pause passes the preempt straight through, so it never stops the run. The cleanup of
+the run's own pause never waits on the run in the preempt either (the run waits for that pause before
+acting on a stop); his own Free GPU's cleanup does wait for the run's hand-back. The pause op ends its
+wait once his login, post or Resume ends the pause, so a hand-over waiting on the run is not held up
+by it.
 
 After a hand-off (`live_gpu` None after a pause), the mind's own path is checked within MindHost's
 bound:

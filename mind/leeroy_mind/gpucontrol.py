@@ -21,6 +21,7 @@ IN_GAME = 'Log out of WoW first: your game keeps the model loaded'
 UNKNOWN = "Can't tell whether you're in WoW yet; try again in a moment."
 STOPPING = 'GPU use is paused and will finish once the night has stopped.'
 TAKEN_OVER = 'GPU use is paused. The GPU run stops and leaves the GPU free.'
+RUN_ENDED = 'That GPU run is no longer under way: nothing was paused for it.'
 PAUSE_WAIT_S = 60  # the op's wait for the night's cleanup; the pause then finishes by itself
 REASONS = ('console', 'login', 'discord', 'gpu_run')
 WORLDSERVER_CONF = Path(r'F:\azerothcore\build\bin\RelWithDebInfo\configs\worldserver.conf')
@@ -173,8 +174,8 @@ async def loaded(admin, *, timeout=.5):
 
 class GpuControl:
     """`resume_hooks` are called with the reason each time resume_now ends a pause, and with
-    'console' at his Resume while `active_run()` names a GPU run even when nothing is paused yet
-    (its preflight or CPU work before its pause: the run hears his Resume as his Abort);
+    'console_idle' at his Resume while `active_run()` names a GPU run and nothing is paused (the
+    run hears it as his Abort only before or during its GPU part);
     `free_gpu_hooks` when his own pause arrives while `active_run()` names a GPU run (no await,
     either). `world_listening()` says whether the worldserver's port answers: while his presence
     is unknown and it does not, he cannot be in WoW, so presence counts as offline."""
@@ -197,7 +198,9 @@ class GpuControl:
         self._status_task = None
         self._status_at = -float('inf')
         self._finishing = None  # the pause's cleanup wait and unload, which may outlive the op
+        self._finishing_run = None  # the GPU run whose own pause that cleanup is (None: his)
         self._ended = asyncio.Event()  # set when the pause in force ends; a new one for the next
+        self.ends = 0  # how many pauses have ended
         app.arbiter.paused = self.gate.paused
         app.arbiter.on_login = lambda: self.resume_now('login')
         app.scheduler.gpu_gate = self.gate
@@ -321,13 +324,17 @@ class GpuControl:
             return await self.status()
         if action == 'resume':
             if not self.resume_now('console') and self._active_run() is not None:
-                # Nothing paused yet (a GPU run's preflight, or its CPU work before the pause): the
-                # run still hears his Resume, as his Abort. The pause itself is left as it is.
-                self._tell(self.resume_hooks, 'gpu_resume_hook_failed', 'console')
+                # Nothing paused (a GPU run's preflight or CPU work before its pause, or the run
+                # past its GPU part): the run still hears his Resume. The pause is left as it is.
+                self._tell(self.resume_hooks, 'gpu_resume_hook_failed', 'console_idle')
             await self.restore()
             return {'ok': True, **self.snapshot(), 'message': 'GPU use resumed.'}
         await self.world_fresh()  # his presence may hang on the worldserver: a fresh answer first
         async with self._lock:
+            if run is not None and self._active_run() != run:
+                # A run's pause that waited past its run (the run gave up on it): it pauses nothing.
+                log('gpu_pause_refused', reason='gpu_run_ended')
+                return {'ok': False, **self.snapshot(), 'error': 'gpu_run_ended', 'message': RUN_ENDED}
             if run is None and self.paused and self.run is not None:
                 return self._take_over()
             code, reason = self.refusal()
@@ -374,6 +381,7 @@ class GpuControl:
                 if finishing is not None and not finishing.done():
                     finishing.cancel()  # its pause was resumed: this one replaces it
                 finishing = self._finishing = asyncio.create_task(self._finish(), name='gpu-pause')
+                self._finishing_run = run
         # Outside the control lock, so Resume is never queued behind a slow cleanup. The pause
         # ending (his login, post or Resume) ends the wait too: the cleanup then stops at its next
         # step, and a hand-over that waits on a GPU run waiting on this op is never held up.
@@ -410,9 +418,11 @@ class GpuControl:
             await self._until_over(task, ended, left)
         return 'ended'
 
-    def in_cleanup(self):
-        """Whether the calling task is the pause's own cleanup (its preempt call)."""
-        return self._finishing is not None and asyncio.current_task() is self._finishing
+    def in_cleanup(self, run):
+        """Whether the calling task is the cleanup of GPU run `run`'s own pause (its preempt call). His
+        own Free GPU's cleanup is not: it waits for a run's hand-back as any hand-over does."""
+        return (run is not None and self._finishing is not None and self._finishing_run == run
+                and asyncio.current_task() is self._finishing)
 
     def _stop_gpu_work(self):
         """The night's, the booth's and the Render selfies run's own stop requests, with no await
@@ -523,6 +533,7 @@ class GpuControl:
         self.gate.set(False)
         ended, self._ended = self._ended, asyncio.Event()
         ended.set()
+        self.ends += 1
         log('gpu_resumed', reason=reason)
         try:
             with self.app.store.transaction():

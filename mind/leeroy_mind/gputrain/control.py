@@ -64,8 +64,9 @@ from leeroy_mind.gputrain.ledger import (ATTACH_FAILED, DETECTOR_BLIND, PLANS, R
                                          write_receipt)
 from leeroy_mind.gputrain.plan import ID_RE, Check, Plan, PlanError, digest, load, preview, quiet_min
 from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib
-from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, PRESENCE, RAM_MARGIN_GIB,
-                                         REFUSALS, RESTORE_WAIT_S, Refusal, Runner, RunRefused, State)
+from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, OLLAMA_BLIND, PRESENCE,
+                                         RAM_MARGIN_GIB, REFUSALS, RESTORE_WAIT_S, UNLOAD_UNCONFIRMED, Refusal,
+                                         Runner, RunRefused, State)
 from leeroy_mind.logs import log
 from leeroy_mind.selfies.job import pid_alive
 
@@ -74,7 +75,8 @@ CLI_STOP_WAIT_S = 30.0  # a start waits this long for a live CLI run to stop
 OLLAMA_TRIES = 2
 SHAPES = {"plans": {"action"}, "status": {"action"}, "abort": {"action"}, "show": {"action", "id"},
           "go": {"action", "id", "digest"}, "veto": {"action", "guid", "on"}, "clear": {"action", "marker"}}
-MARKERS = {"detector_blind": DETECTOR_BLIND, "restore_failed": RESTORE_FAILED}
+MARKERS = {"detector_blind": DETECTOR_BLIND, "restore_failed": RESTORE_FAILED, "ollama_blind": OLLAMA_BLIND,
+           "unload_unconfirmed": UNLOAD_UNCONFIRMED}
 UNAVAILABLE = "The mind is stopping: GPU runs are unavailable."
 NO_PLAN = "There is no plan with that id."
 BAD_PLAN = "This plan cannot be read: prepare it again."
@@ -98,7 +100,7 @@ def arguments(args) -> dict:
                              or type(args["on"]) is not bool):
         raise ValueError("gpu_run veto: guid is a member's guid, on is true or false")
     if action == "clear" and args["marker"] not in MARKERS:
-        raise ValueError("gpu_run clear: marker is detector_blind or restore_failed")
+        raise ValueError("gpu_run clear: marker is " + ", ".join(sorted(MARKERS)))
     return dict(args)
 
 
@@ -142,6 +144,7 @@ class GpuRuns:
         self._recovered: dict | None = None
         self._went: asyncio.Event | None = None  # the run under way passed its own preflight
         self._gpu_plan = False
+        self._past_gpu = False      # the run under way reached its restore: its GPU part is over
         self._closing = False
         self.ollama_owed = False    # a recovered run may have left Ollama stopped
         self._verify_live = False   # a recovered run's pause was ended: the live model is checked too
@@ -158,7 +161,9 @@ class GpuRuns:
 
     def _state(self, state: State) -> None:
         """The run left its own preflight: the go is answered, and a GPU plan's clean detector samples
-        end a detector_blind marker."""
+        end a detector_blind marker. Its restore marks its GPU part over."""
+        if state is State.RESTORING:
+            self._past_gpu = True
         went = self._went
         if state is State.PREFLIGHT or state is State.PLANNED or went is None or went.is_set():
             return
@@ -198,11 +203,12 @@ class GpuRuns:
         return taken
 
     def on_resume(self, reason: str) -> None:
-        """GpuControl's resume hook: his login or post stops the run; his Resume is his Abort; the
-        run's own resume (`gpu_run`) stops nothing."""
+        """GpuControl's resume hook: his login or post stops the run; his Resume is his Abort, and with
+        nothing paused (`console_idle`) only before or during the run's GPU part: in its restore or the
+        CPU work after it, a clean run stays clean. The run's own resume (`gpu_run`) stops nothing."""
         if reason in ("login", "discord"):
             self._stop(reason)
-        elif reason == "console":
+        elif reason == "console" or (reason == "console_idle" and self._gpu_plan and not self._past_gpu):
             self._stop("owner")
 
     def on_free_gpu(self) -> None:
@@ -213,12 +219,12 @@ class GpuRuns:
         """The arbiter's preempt, chained over the one before. It stops the run only for his login
         (the "human" lease) or a stop a resume hook already asked for, then waits for the GPU to be
         given back; otherwise (the run's own pause runs this preempt too) it passes straight on.
-        The pause's own cleanup never waits here: a run waits for its pause to finish before it
-        acts on a stop, so that wait would be circular."""
+        The cleanup of the run's own pause never waits here: the run waits for that pause to finish
+        before it acts on a stop, so that wait would be circular. His own Free GPU's cleanup waits."""
         if self.active:
             if "human" in self.app.arbiter.holders and self._stopped is None:
                 self._stop("login")
-            if (self._stopped is not None and not self.app.gpu.in_cleanup()
+            if (self._stopped is not None and not self.app.gpu.in_cleanup(self._task_id)
                     and not await self.runner.until_back(PREEMPT_WAIT_S)):
                 log("gpu_run_preempt_timeout", level=logging.WARNING, id=self._task_id, s=int(PREEMPT_WAIT_S))
         if self._prior is not None:
@@ -389,8 +395,8 @@ class GpuRuns:
 
     def _status(self) -> dict:
         return {"ok": True, **self.runner.status(), "foreign_names": self.runner.foreign_names(),
-                "restore_failed": read_marker(self.data_dir, RESTORE_FAILED),
-                "detector_blind": read_marker(self.data_dir, DETECTOR_BLIND), "refused": self._last_refusal}
+                **{name: read_marker(self.data_dir, rel) for name, rel in MARKERS.items()},
+                "refused": self._last_refusal}
 
     def _clear(self, marker: str) -> dict:
         path = self.data_dir / MARKERS[marker]
@@ -425,6 +431,7 @@ class GpuRuns:
         # its own preflight stop it, and the preflight turns that stop into its refusal.
         self.host.begin(plan.id)  # before the task first runs
         self._went, self._gpu_plan = asyncio.Event(), any(p.quiet for p in plan.phases)
+        self._past_gpu = False
         self._task, self._task_id, self._stopped = task, plan.id, None
         task.add_done_callback(self._finished)
         went = asyncio.ensure_future(self._went.wait())

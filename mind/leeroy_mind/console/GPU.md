@@ -69,7 +69,8 @@ A GPU run (`leeroy_mind.gputrain`) starts only from your Go on a prepared plan
 the run (`gpu:paused` = `{"at", "run"}`), and the run's restore ends it with the
 reason `gpu_run`. Your login or Discord post stops the run and the guild comes back
 as usual; **Resume** stops it too, as an Abort: with the full restore once it has
-paused the guild, and with nothing paused during its checks or CPU work before that. While the guild
+paused the guild, and with nothing paused during its checks or CPU work before that
+(once its restore has resumed the guild, Resume changes nothing). While the guild
 is answering a Discord post of yours (its lease holds), a run does not take the GPU:
 a Go is refused, and a run whose CPU work came first ends before its GPU part, with
 nothing paused (`owner_active`). **Free GPU**

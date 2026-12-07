@@ -14,9 +14,11 @@ What it maps:
   ends by unloading every model Ollama lists, so while it is under way (`pending`: a lingering LLM
   request keeps the gate from draining) no GPU work may start: past PAUSE_WAIT_S with it, or with
   the op itself, still under way, pause raises TimeoutError, which the runner counts as maybe
-  paused (`pause_timeout`, the full restore). A pause his login, post or Resume ended, before its
-  answer or during its cleanup, counts as taken and answers False: his stop says why. A pause that
-  joins his own Free GPU (one he pressed before his go) took effect too, but stays his.
+  paused (`pause_timeout`, the full restore). An op that never closed the gate by then (it waits
+  for GpuControl's lock or a worldserver answer) is cancelled there and refuses (`gpu_busy`). A
+  pause his login, post or Resume ended, before its answer or during its cleanup, counts as taken
+  and answers False: his stop says why. A pause that joins his own Free GPU (one he pressed before
+  his go) took effect too, but stays his.
 - resume(): `resume_now("gpu_run")`, which schedules GpuControl's own restore, and only for the
   pause this run owns: his own Free GPU is never ended by a run. Calling it again does nothing.
 - ensure_live(): the live model whole on the GPU (/api/ps: size_vram == size) and the embedding
@@ -75,6 +77,7 @@ EMBED_WAIT_S = 20.0
 RELEASE_LOCK = "ac-release.lock"
 BUILD_LOCK = Path(".superpowers") / "live-build.lock"
 WARM = "gpu run restore"  # the embedding warm-up's input: a fixed phrase, never his text
+BUSY = "GPU control was busy with another request; start the run again in a moment."
 _CHAT_LINE = re.compile(r"^[ \t]*(OllamaChat\.(?:Url|Model))[ \t]*=[ \t]*(.*?)[ \t]*\r?$", re.MULTILINE)
 _CHECK_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 
@@ -255,12 +258,23 @@ class MindHost:
             return False
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.pause_wait_s
+        ends = gpu.ends
         work = asyncio.ensure_future(gpu.action({"action": "pause"}, run=run_id))
         self._pausing.add(work)
         work.add_done_callback(self._paused)
         done, _ = await asyncio.wait({work}, timeout=self.pause_wait_s)
-        if not done:  # the op itself is still under way: it may yet pause and unload
-            self.took_pause = self.took_pause or gpu.paused
+        if not done and not gpu.paused:
+            if gpu.ends == ends:
+                # It never closed the gate: it still waits for GpuControl's lock (another op) or a
+                # worldserver answer, and nothing was paused. Cancelled there, it is a refusal.
+                work.cancel()
+                self._refused = ("gpu_busy", BUSY)
+                log("gpu_run_pause_refused", id=run_id, reason="gpu_busy")
+                return False
+            self.took_pause = True  # it closed the gate, then his login, post or Resume opened it
+            return False
+        if not done:  # the op itself is still under way with the gate closed: it may yet unload
+            self.took_pause = True
             log("gpu_run_pause_unfinished", level=logging.WARNING, id=run_id, code="op")
             raise TimeoutError("pause_unfinished")  # maybe paused: the runner restores
         reply = work.result()  # an exception goes to the runner: maybe paused
