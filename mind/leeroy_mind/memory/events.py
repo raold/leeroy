@@ -6,8 +6,9 @@ from typing import Callable
 from leeroy_mind.clock import Clock, night_of
 from leeroy_mind.memory.writer import MemoryCandidate, MemoryWriter, WriteResult
 from leeroy_mind.personas.schema import Persona
-from leeroy_mind.protocol import Achievement, BgEnd, Boss, Death, LootWon, Zone
+from leeroy_mind.protocol import Achievement, BgEnd, BgScore, Boss, Death, LootWon, Zone
 from leeroy_mind.storage.store import Store
+from leeroy_mind.talk.battleground import match_of, memory_text, shutout
 from leeroy_mind.text import strip_wow_markup
 from leeroy_mind.wow import boss_name, faction_of, is_raid_fight
 
@@ -90,12 +91,14 @@ class EventMemoryRules:
     night's, not the night it was replayed on (correctness M2). A live event is now."""
 
     def __init__(self, writer: MemoryWriter, store: Store, clock: Clock,
-                 personas: Callable[[int], Persona | None], human_guid: Callable[[], int]):
+                 personas: Callable[[int], Persona | None], human_guid: Callable[[], int],
+                 called: Callable[[], str] | None = None):
         self._writer = writer
         self._store = store
         self._clock = clock
         self._personas = personas
         self._human_guid = human_guid
+        self._called = called  # what the guild calls him (HumanIdentity.called)
         self._engaged: dict[tuple[int, int, int], _Encounter] = {}
         self._night_evidence: dict[str, list[str]] = {}
         self.activity = ActivityTracker(store, human_guid)
@@ -133,6 +136,8 @@ class EventMemoryRules:
             return await self._on_loot_won(ev, event_id, at)
         elif isinstance(ev, Achievement):
             return await self._on_achievement(ev, event_id, at)
+        elif isinstance(ev, BgScore):
+            return await self.on_bg_score(ev, event_id, at)
         elif isinstance(ev, BgEnd):
             self.activity.on_bg_end(ev, event_id)
         elif isinstance(ev, Zone):
@@ -254,6 +259,34 @@ class EventMemoryRules:
             return WriteResult(None, "rejected")
         return await self._write(guid, f"I lost the roll for {item}.", importance=4,
                                  valence=-0.4, actors=(guid,), evidence=tuple(evidence))
+
+    async def on_bg_score(self, ev: BgScore, event_id: int, at: float | None = None
+                          ) -> list[WriteResult]:
+        """One memory of the match for each cast member who played it (talk/battleground.py:
+        entered it or is on its final scoreboard), never him; more important for a shutout or an
+        achievement of hers inside the match. The logout's "Tonight" count stays bg_end's."""
+        human = self._human_guid()
+        called = (self._called() if self._called is not None else "") or "the guild master"
+        m = match_of(self._store.conn, event_id, ev, at=self._now(at))
+        cast = self._store.cast()
+        players = tuple(sorted({*m.joined, *m.rows}))
+        out = []
+        for g in players:
+            if g == human or g not in cast:
+                continue
+            mine = self._store.conn.execute(
+                "SELECT 1 FROM game_event WHERE type='achievement' AND guid=? AND ts BETWEEN ? AND ? "
+                "LIMIT 1", (g, m.started, m.ended)).fetchone()
+            team = m.rows[g].team if g in m.rows else None
+            if team is None or m.winner not in ("horde", "alliance"):
+                valence = 0.0
+            else:
+                valence = 0.4 if team == m.winner else -0.2
+            out.append(await self._write(
+                g, memory_text(m, guid=g, human=human, called=called),
+                importance=4 if mine or shutout(m) else 3, valence=valence, actors=players,
+                evidence=(_ev(event_id),), at=at))
+        return out
 
     async def _on_achievement(self, ev: Achievement, event_id: int, at: float | None = None
                               ) -> list[WriteResult]:

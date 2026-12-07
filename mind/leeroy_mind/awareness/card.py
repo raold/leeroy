@@ -17,13 +17,14 @@ from leeroy_mind.talk.emote_names import ROMANTIC_EMOTES
 from leeroy_mind.memory.recall import scope_ok, whisper_ok
 from leeroy_mind.personas.facts import conflicts as persona_conflicts, facts_of_json, owner_texts
 from leeroy_mind.realm.action_store import released_members
+from leeroy_mind.talk.battleground import match_lines
 from leeroy_mind.text import estimate_tokens, strip_wow_markup
 
 RECENT_S = 15 * 60
 DAY_S = 86400
 SIGNUPS_PER_EVENT = 4
-PRIORITY = ("game", "context", "here", "recent", "claims", "raid", "calendar", "standing", "decisions",
-            "bank", "drama")
+PRIORITY = ("game", "match", "context", "here", "recent", "claims", "raid", "calendar", "standing",
+            "decisions", "bank", "drama")
 DECISION_LINES, POLL_LINES = 5, 2
 HOLD_CODES = frozenset({"raid", "offline_raid", "training", "benchmark", "realm_event", "realm_day"})
 _CODE = re.compile(r"[a-zA-Z0-9_-]{1,48}\Z")
@@ -363,6 +364,25 @@ def _game(reader, source, guid, meta, now, ctx):
     return lines, recent, human
 
 
+def _match(reader, source, guid, human, now, ctx):
+    """Her battleground (talk/battleground.py): the live match she is in, else her last one
+    within six hours; in game and in Discord alike, her own vantage whatever the room."""
+    world = source.world
+    if type(getattr(world, "human_guid", None)) is int and world.human_guid > 0:
+        human = world.human_guid
+    if "game_event" not in reader.tables:
+        return []
+    names = ctx.names or {}
+    called = (names.get(human) or "him") if ctx.names is not None else f"#{human}"
+    try:
+        return match_lines(reader.conn, guid=guid, human=human, now=now, names=names, called=called)
+    except sqlite3.OperationalError as exc:
+        if not _old_schema(exc):
+            raise
+        reader.missing.add("game_event")
+        return []
+
+
 def _claims(reader, guid, officer, ctx, now):
     if "member_claim" not in reader.tables:
         reader.missing.add("member_claim")
@@ -595,6 +615,7 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
                                       or is_restricted(context.channel) and not is_group(context.channel) and not officer):
         return Card(guid, ())
     conversation = _context(guid, officer, context)
+    match = _match(reader, source, guid, human, now, context)
     here = ([context.self_line] if context.self_line else []) + list(context.here[:6]) if context.server and discord else []
     day = []
     if context.day_plans and {"day_plan", "day_permit"} <= reader.tables:
@@ -605,7 +626,8 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
     if context.server and discord:
         conversation += _directed_emotes(reader,guid,human,context,now)
     if discord and (not context.server or is_private(context.channel)):
-        parts = (("context","Conversation",conversation),
+        parts = (("match","Battleground",match),
+                 ("context","Conversation",conversation),
                  ("here","Here",here),
                  ("claims","Your claims",_claims(reader,guid,officer,context,now)),
                  ("decisions","Guild decisions",_decisions(reader,guid,officer,context,now)
@@ -629,6 +651,7 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
         if 'bond_mood' in reader.tables:
             from leeroy_mind.bond.policy import whisper_context
             conversation += whisper_context(source.conn, guid, human, now, jealousy=context.jealousy)
+    add("match", "Battleground", match)
     add("context", "Conversation", conversation)
     add("here", "Here", here)
     add("recent", "Recent events", recent)

@@ -4,7 +4,7 @@ from conftest import make_persona, run, seed_test_cast
 from leeroy_mind.llm.scheduler import LLMScheduler
 from leeroy_mind.memory.events import EventMemoryRules
 from leeroy_mind.memory.writer import Embedder, MemoryWriter
-from leeroy_mind.protocol import Achievement, BgEnd, Boss, Death, LootWon, Zone
+from leeroy_mind.protocol import Achievement, BgEnd, BgJoin, BgLeave, BgRow, BgScore, Boss, Death, LootWon, Zone
 from leeroy_mind.testing.fake_llm import FakeLLM
 from leeroy_mind.wow import BOSS_NAMES, boss_name
 
@@ -22,7 +22,7 @@ def rig(store, clock):
     personas[103] = make_persona(103, "Coros", wants=["Shadowmourne"])
     llm = FakeLLM()
     w = MemoryWriter(store, Embedder(LLMScheduler(llm, clock=clock), "m"), clock)
-    rules = EventMemoryRules(w, store, clock, personas.get, lambda: HUMAN)
+    rules = EventMemoryRules(w, store, clock, personas.get, lambda: HUMAN, called=lambda: "Rabbi")
     return rules, w
 
 
@@ -365,3 +365,71 @@ def test_a_replayed_event_is_remembered_at_its_own_time(rig, store, clock):
     tonight = [x for x in store.memories_with_actors(101, [101]) if x.key.endswith("2026-10-29")]
     assert len(tonight) == 1 and tonight[0].t_event == int(clock.now())
     assert tonight[0].text == "We wiped on Sindragosa tonight."
+
+
+# -- battlegrounds (bg_score) -------------------------------------------------------------------
+
+def bg_row(guid, kb, team="horde"):
+    return BgRow(guid, team, kb, kb + 5, 0, 100, 0, 0, (2, 0))
+
+
+def bg_score(rows, *, alliance=0, horde=1600):
+    return BgScore(0, 9, 3, 529, 298_000, "horde", alliance, horde, tuple(rows))
+
+
+def stored(store, ev, ts):
+    return store.insert_game_event(ev, session_id=None, ts=ts)
+
+
+def bg_memories(store):
+    return store.conn.execute("SELECT owner, kind, text, importance, source, evidence FROM memory "
+                              "WHERE text LIKE 'I played %' ORDER BY owner").fetchall()
+
+
+def test_bg_score_writes_one_memory_per_participating_member(rig, store, clock):
+    rules, _ = rig
+    now = clock.now()
+    for g in (HUMAN, 101):
+        stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
+    ev = bg_score([bg_row(HUMAN, 69), bg_row(101, 3), bg_row(4242, 1)])  # 4242: no cast member
+    eid = stored(store, ev, now)
+    run(rules.on_event(ev, eid))
+    written = bg_memories(store)
+    assert [m[0] for m in written] == [101]
+    owner, kind, text, importance, source, evidence = written[0]
+    assert (kind, source, importance, evidence) == ("event", "game", 4, f'["event:{eid}"]')  # a shutout
+    assert text == ("I played Arathi Basin with Rabbi: we won 1600-0 in 4:58, a shutout. "
+                    "I had 3 killing blows, 0 deaths and 2 bases assaulted; Rabbi had 69 killing blows.")
+    assert rules.activity._bgs == {}  # the logout summary still counts bg_end only
+
+
+def test_bg_memory_importance_for_her_achievement_inside_the_match(rig, store, clock):
+    rules, _ = rig
+    now = clock.now()
+    stored(store, Achievement(0, 103, 99, "An invented feat"), now - 1000)  # before the match
+    for g in (101, 102, 103):
+        stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
+    stored(store, Achievement(0, 102, 99, "An invented feat"), now - 1)
+    ev = bg_score([bg_row(101, 3), bg_row(102, 1), bg_row(103, 2)], alliance=430)
+    run(rules.on_event(ev, stored(store, ev, now)))
+    assert [(m[0], m[3]) for m in bg_memories(store)] == [(101, 3), (102, 4), (103, 3)]
+
+
+def test_a_member_who_left_still_remembers_the_match(rig, store, clock):
+    rules, _ = rig
+    now = clock.now()
+    for g in (HUMAN, 101, 102):
+        stored(store, BgJoin(0, 9, 3, g, "horde"), now - 298)
+    stored(store, BgLeave(0, 9, 102), now - 100)
+    ev = bg_score([bg_row(HUMAN, 69), bg_row(101, 3)])
+    run(rules.on_event(ev, stored(store, ev, now)))
+    texts = {m[0]: m[2] for m in bg_memories(store)}
+    assert set(texts) == {101, 102} and "I left before the end" in texts[102]
+
+
+def test_bg_score_memory_from_the_event_alone(rig, store):
+    rules, _ = rig  # an id with no stored row: the scoreboard's own rows decide who played
+    ev = bg_score([bg_row(101, 3), bg_row(102, 1)])
+    run(rules.on_event(ev, 777))
+    assert [m[0] for m in bg_memories(store)] == [101, 102]
+    assert all(m[5] == '["event:777"]' for m in bg_memories(store))

@@ -12,7 +12,8 @@ from leeroy_mind.awareness.card import PRIORITY
 from leeroy_mind.bodies import ALL
 from leeroy_mind.claims.store import add, supersede
 from leeroy_mind.personas.io import save_persona
-from leeroy_mind.protocol import Boss, Chat, Death, Group, Hello, Login, Logout, LootWon, TextEmote, Zone
+from leeroy_mind.protocol import (BgJoin, BgRow, BgScore, BgUpdate, Boss, Chat, Death, Group, Hello,
+                                  Login, Logout, LootWon, TextEmote, Zone)
 from leeroy_mind.storage.rows import pack_vec
 from leeroy_mind.text import estimate_tokens
 
@@ -66,7 +67,7 @@ def context(clock, **kw):
 
 def test_all_parts_have_real_sources_and_no_generated_cause(populated, clock):
     result = card(populated, 101, context=context(clock, channel="guild", purpose="Raid planning"))
-    assert tuple(p.key for p in result.parts) == tuple(k for k in PRIORITY if k not in ('here', 'decisions'))
+    assert tuple(p.key for p in result.parts) == tuple(k for k in PRIORITY if k not in ('here', 'decisions', 'match'))
     game = section(result,"game")
     assert "online (last stored observation)" in game
     assert "zone: 210" in game and "instance: 9 (last encounter)" in game
@@ -424,7 +425,7 @@ def test_no_card_content_is_logged_and_reads_are_bounded(populated,clock,caplog)
     finally:
         populated.conn.set_trace_callback(None)
     assert caplog.text==""
-    assert len(statements)<=16
+    assert len(statements)<=17  # 16, and one for her battleground (talk/battleground.py)
     assert all(sql.lstrip().startswith(("SELECT","WITH")) for sql in statements)
 
 
@@ -437,3 +438,46 @@ def test_a_claim_that_contradicts_her_persona_is_never_shown_as_hers(populated,c
     claim(populated,"is single with no children",source_line=line)
     shown=section(card(populated,101,context=context(clock,channel="guild")),"claims")
     assert "I like the invented boss" in shown and "single" not in shown
+
+
+def played(store, clock, *, guids=(1, 101), ago=35 * 60):
+    """Him and Arkon won Arathi Basin 1600-0, `ago` seconds before the clock's now."""
+    end = clock.now() - ago
+    for g in guids:
+        store.insert_game_event(BgJoin(0, 9, 3, g, "horde"), session_id=None, ts=end - 298)
+    rows = tuple(BgRow(g, "horde", 3, 8, 0, 100, 0, 0, (2, 0)) for g in guids)
+    store.insert_game_event(BgScore(0, 9, 3, 529, 298_000, "horde", 0, 1600, rows), session_id=None, ts=end)
+    return end
+
+
+def test_match_part_follows_the_game_part_for_participants_only(populated, clock):
+    played(populated, clock)
+    names = {1: "Rabbi", 101: "Arkon", 102: "Belra"}
+    result = card(populated, 101, context=context(clock, channel="guild", names=names))
+    assert [p.key for p in result.parts][:2] == ["game", "match"]
+    assert section(result, "match") == ("Last battleground (35 min ago): Arathi Basin with Rabbi, Horde won "
+                                        "1600-0 in 4:58, a shutout. You: 3 killing blows, 0 deaths, "
+                                        "2 bases assaulted. Rabbi: 3 killing blows, 0 deaths.")
+    assert "\n\nBattleground:\n- Last battleground" in result.render(10000)
+    assert not section(card(populated, 102, context=context(clock, channel="guild", names=names)), "match")
+    # the CLI's diagnostic card (no names) keeps its ids
+    assert "Arathi Basin with #1," in section(card(populated, 101, context=context(clock)), "match")
+
+
+def test_live_match_in_the_card(populated, clock):
+    now = clock.now()
+    for g in (1, 101):
+        populated.insert_game_event(BgJoin(0, 9, 3, g, "horde"), session_id=None, ts=now - 300)
+    rows = (BgRow(1, "horde", 31, 40, 0, 0, 0, 0, (1, 0)), BgRow(101, "horde", 2, 9, 0, 0, 0, 0, (0, 0)))
+    populated.insert_game_event(BgUpdate(0, 9, 3, 252_000, 430, 1210, rows), session_id=None, ts=now)
+    result = card(populated, 101, context=context(clock, channel="party", names={1: "Rabbi"}))
+    assert section(result, "match") == ("In Arathi Basin with Rabbi, 4:12 in: Horde 1210, Alliance 430. "
+                                        "You: 2 killing blows, 0 deaths. Rabbi: 31 killing blows.")
+
+
+def test_card_match_meets_the_p1_yardstick(populated, clock):
+    from leeroy_mind.perception.coverage import covered
+    from leeroy_mind.perception.observed import Observed
+    end = played(populated, clock, ago=120)
+    text = card(populated, 101, context=context(clock, channel="guild", names={1: "Rabbi"})).render(10000)
+    assert covered(Observed("bg_result", ("Arathi Basin",), end), text)
