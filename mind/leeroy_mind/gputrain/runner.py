@@ -32,12 +32,27 @@ prepared or runs is FOREIGN_ABORT: the tree is killed, Ollama started with nothi
 kept paused, and the GPU held for him until CLEAR_S pass with no Finding (any Finding restarts the clock; a
 failed sample is never clear). In that hold and in the restore's foreign check, mod-ollama-chat's own model
 (`host.bot_chat_model`) does not count. His login, post or Free GPU ends that hold through the mind's own path;
-his Abort or Resume ends it with the restore. A hold that sees no Finding for BLIND_HOLD_S while failed samples
-keep its clear clock from running out ends with the restore and the marker `gputrain/detector_blind.json`. A
-failed sample while a GPU phase runs suspends the tree until a good sample (failed samples for CLEAR_S end it as
-foreign). A phase that outlives max(3 x est_min, est_min + 30) minutes is killed (`phase_deadline`). A tree that
-outlives its kill (the same pid with the same creation time) keeps Ollama down until it is gone, his login or
-post, or the mind stopping.
+his Abort or Resume ends it with the restore. Each pass of the hold first unloads the run's own models Ollama
+lists. A hold that sees no Finding for BLIND_HOLD_S while failed samples keep its clear clock from running out ends
+with the restore and a marker for what was blind: `gputrain/detector_blind.json` (the detector) and/or
+`gputrain/ollama_blind.json` (/api/ps). A failed sample while a GPU phase runs suspends that phase's tree until a
+good sample (a suspend that froze nothing is tried again at the next failed one, a resume that thawed nothing at
+the next good one; still frozen THAW_S after a resume failed, the phase ends `thaw_failed`; failed samples for
+CLEAR_S end it as foreign), and the next GPU phase never starts while the detector is still blind: it waits for a
+good sample, on the same clock. A model list /api/ps does not give (no answer, an error) is never "none loaded":
+while a phase runs and in the hold it is a failed sample, and before a GPU phase (PS_TRIES reads) it starts no GPU
+work (foreign_abort `ps_failed`); only an Ollama the run stopped, and still down, holds nothing. A phase's models
+become the run's once it is prepared, and an earlier phase's stay the run's (`leftover`) until Ollama no longer
+lists them. Only a model Ollama lists is ever unloaded (a request for one it does not hold could load it). At a
+hand-back (his login, post or Free GPU) and in the last resort they are unloaded within UNLOAD_WAIT_S, so his
+hand-over is never held up (while his Free GPU stands, tried again within FREE_GPU_UNLOAD_S), and never past that
+bound; unconfirmed (there, or in a restore after the hold with no check after it), the receipt gets
+`restore/unload_unconfirmed` and `gputrain/unload_unconfirmed.json` names the models, until a known /api/ps
+lists none of them (the runner reads it before a pause while the marker stands). One unload request per model
+is in flight at a time: a stop that cancels its caller leaves it running, and the next caller awaits it. A
+phase that outlives max(3 x est_min, est_min + 30) minutes is killed (`phase_deadline`). A tree that outlives its
+kill (the same pid with the same creation time) keeps Ollama down until it is gone, his login or post, or the
+mind stopping.
 
 Every end writes `gputrain/runs/<id>/<attempt>/receipt.json` (refusals write none); `gputrain/active.json`
 follows every state change and is cleared only once the receipt is written (or on a refusal). A restore the run
@@ -101,6 +116,14 @@ DETECT_WAIT_S = 30.0      # bound on one detector sample (the preflight gets PRE
 VRAM_TRIES = 3            # free VRAM is read up to this often after Ollama stops, VRAM_RETRY_S apart
 OLLAMA_START_TRIES = 2    # an Ollama start is tried this often (each waits up to procs.OLLAMA_START_S)
 VRAM_RETRY_S = 2.0
+PS_TRIES = 3              # /api/ps is asked up to this often before a GPU phase, PS_RETRY_S apart
+PS_RETRY_S = 2.0
+UNLOAD_WAIT_S = 10.0      # real seconds for one listed-only unload of the run's models (his hand-over waits)
+FREE_GPU_UNLOAD_S = 30.0  # while his Free GPU stands, that unload is tried again within this, UNLOAD_RETRY_S apart
+UNLOAD_RETRY_S = 2.0
+THAW_S = 300.0            # a frozen tree no resume thaws for this long ends the phase (`thaw_failed`)
+OLLAMA_BLIND = "gputrain/ollama_blind.json"              # a hold /api/ps could not see through (health FAIL)
+UNLOAD_UNCONFIRMED = "gputrain/unload_unconfirmed.json"  # a hand-back whose own-model unload is unconfirmed
 EXIT_WAIT_S = 5.0         # real seconds a phase whose stdout ended gets to report its exit code
 FREE_GPU = "free_gpu"     # stop("owner", code=FREE_GPU): his Free GPU press during a run
 REASONS = ("login", "discord", "owner", "shutdown")
@@ -255,6 +278,7 @@ class _Run:
     ollama_stopped: bool = False            # this run stopped Ollama and has not started it again
     took_ollama: bool = False               # this run stopped Ollama at some point
     allowed: frozenset[str] = frozenset()   # the models the current GPU phase may have loaded
+    leftover: frozenset[str] = frozenset()  # an earlier phase's models: the run's until Ollama no longer lists them
     proc: PhaseProc | None = None
     survivors: frozenset[int] = frozenset()  # pids that outlived a failed kill and the job's close
     born: dict[int, int | None] = field(default_factory=dict)   # each killed pid's creation time
@@ -263,7 +287,11 @@ class _Run:
     last_found: float | None = None         # when a real Finding or a foreign model was last seen
     abort_hold: bool = False                # his Abort or Resume came during the survivors wait: no hold
     blind_since: float | None = None
-    suspended: bool = False
+    blind_by: frozenset[str] = frozenset()  # what failed since blind_since: "detector", "ollama" (/api/ps)
+    frozen: PhaseProc | None = None         # the phase process a failed sample suspended (or tried to)
+    suspended: bool = False                 # that suspend froze it (and no resume has thawed it yet)
+    thaw_fails: int = 0                     # resumes of it that thawed nothing
+    thaw_since: float | None = None         # when the first of those came
     vram_peak: int | None = None
     phase_peak: int | None = None
     checkpoint: str | None = None
@@ -320,8 +348,10 @@ class Runner:
         self._created_fn = created
         self.host_wait_s = HOST_WAIT_S
         self.kill_wait_s = KILL_S
+        self.unload_wait_s = UNLOAD_WAIT_S
         self._dlock = asyncio.Lock()
         self._inflight: asyncio.Future | None = None
+        self._unloading: dict[str, asyncio.Task] = {}   # one unload request per model in flight (norm name)
         self._run: _Run | None = None
 
     # -- the public face -------------------------------------------------------------------------------------
@@ -335,9 +365,20 @@ class Runner:
 
     def start(self, plan: Plan, path: Path, *, by: str) -> asyncio.Task:
         """Claims the runner now (a second go is refused `run_active` at once) and runs the plan as a task. The
-        task's result is the Receipt; it raises RunRefused when the run's own preflight refuses."""
+        task's result is the Receipt; it raises RunRefused when the run's own preflight refuses. A task cancelled
+        before it first runs never enters the run: its claim ends with it."""
+        loop = asyncio.get_running_loop()
         r = self._claim(plan, Path(path), by)
-        return asyncio.get_running_loop().create_task(self._go(r), name=f"gpu-run-{plan.id}")
+        task = loop.create_task(self._go(r), name=f"gpu-run-{plan.id}")
+        task.add_done_callback(lambda _: self._unclaim(r))
+        return task
+
+    def _unclaim(self, r: _Run) -> None:
+        """After the run's task: the claim ends if _go never did (nothing was written or changed before it)."""
+        r.closing = True
+        r.back.set()
+        if self._run is r:
+            self._run = None
 
     async def run(self, plan: Plan, path: Path, *, by: str) -> Receipt:
         """The whole run, its own preflight first. RunRefused when that refuses (nothing changed, no receipt)."""
@@ -367,8 +408,9 @@ class Runner:
     async def until_back(self, timeout: float) -> bool:
         """True once the GPU is no longer the run's: handed to the mind's own path (the tree dead and Ollama
         answering, after his login, post or Free GPU, or the mind stopping), or the live model confirmed (or
-        marked not restored) by a full restore; at once when no run holds the GPU. False after `timeout` (real)
-        seconds."""
+        marked not restored) by a full restore; at once when no run holds the GPU. From the pause on the GPU is
+        the run's: a pause still under way is waited for (a refused one gives it back at once). False after
+        `timeout` (real) seconds."""
         r = self._run
         if r is None:
             return True
@@ -650,6 +692,8 @@ class Runner:
             return
         if gpu_at[0] > 0:
             await self._recheck(r)
+        if (Path(self.host.data_dir) / UNLOAD_UNCONFIRMED).exists():
+            await self._loaded(r)                         # a known list may end an earlier run's marker
         await self._pause(r)
         for i in gpu_at:
             await self._prepare(r, i)
@@ -768,7 +812,7 @@ class Runner:
         finally:
             pump.cancel()
             await asyncio.wait({pump})
-        r.proc = None
+        r.proc, r.frozen, r.suspended, r.thaw_fails, r.thaw_since = None, None, False, 0, None
         proc.close()
         self._phase_end(r, "done")
 
@@ -842,38 +886,65 @@ class Runner:
             log("gpu_run_ram", id=r.plan.id, phase=ph.name, action=what)
 
     async def _gpu_sample(self, r: _Run, ph: Phase, proc: PhaseProc) -> None:
-        """One watch of a running GPU phase: the detector (a Finding ends it as foreign; a failed sample suspends
-        the tree), /api/ps against the mode's models, and the VRAM peak."""
+        """One watch of a running GPU phase: the detector (a Finding ends it as foreign), /api/ps against the mode's
+        models (any other load ends it as foreign), and the VRAM peak. A failed sample of either (a model list
+        that is not known counts) suspends this phase's tree, once per process, until a good one; CLEAR_S of
+        failed samples end the run as foreign."""
         f, failed = await self._observe()
         if f is not None:
             self._found(r.plan.id, r, f)
             raise _End(State.FOREIGN_ABORT, "foreign")
-        now = self.clock.monotonic()
-        if failed:
-            if r.blind_since is None:
-                r.blind_since = now
-                with suppress(Exception):
-                    r.suspended = bool(proc.suspend())
-                log("gpu_run_blind", id=r.plan.id, phase=ph.name, suspended=int(r.suspended))
-            elif now - r.blind_since >= CLEAR_S:
-                raise _End(State.FOREIGN_ABORT, "sample_failed")
-        else:
-            r.foreign = None
-            if r.blind_since is not None:
-                r.blind_since = None
-                if r.suspended:
-                    with suppress(Exception):
-                        proc.resume()
-                    r.suspended = False
-                log("gpu_run_seen", id=r.plan.id, phase=ph.name)
-        extra = await self._foreign_models(r.allowed)
+        extra = await self._foreign_models(r, r.allowed)
         if extra:
             self._found(r.plan.id, r, Finding((), sum(m.get("size_vram", 0) for m in extra) >> 20, 0.0, False))
             raise _End(State.FOREIGN_ABORT, "foreign_model")
+        blind = frozenset({"detector"} if failed else ()) | frozenset({"ollama"} if extra is None else ())
+        now = self.clock.monotonic()
+        if blind:
+            r.blind_by |= blind
+            if r.blind_since is None:
+                r.blind_since = now
+            elif now - r.blind_since >= CLEAR_S:
+                raise _End(State.FOREIGN_ABORT, "sample_failed")
+            if r.frozen is not proc or not r.suspended:   # a suspend that froze nothing is tried again
+                first = r.frozen is not proc
+                if first:
+                    r.frozen, r.thaw_fails, r.thaw_since = proc, 0, None
+                with suppress(Exception):
+                    r.suspended = bool(proc.suspend())
+                if first or r.suspended:
+                    log("gpu_run_blind", id=r.plan.id, phase=ph.name, suspended=int(r.suspended))
+        else:
+            r.foreign = None
+            if r.blind_since is not None:
+                r.blind_since, r.blind_by = None, frozenset()
+                log("gpu_run_seen", id=r.plan.id, phase=ph.name)
+            if r.frozen is proc:
+                self._thaw(r, ph, proc)
         mem = await asyncio.to_thread(self._gpu)
         if mem:
             r.vram_peak = max(r.vram_peak or 0, mem[0])
             r.phase_peak = max(r.phase_peak or 0, mem[0])
+
+    def _thaw(self, r: _Run, ph: Phase, proc: PhaseProc) -> None:
+        """The tree a failed sample froze, thawed once the samples are good again. A resume that thaws nothing
+        leaves it frozen and is tried again at the next good sample; only a real one is logged as resumed. Still
+        frozen THAW_S after the first resume that failed: the phase ends (`thaw_failed`, the full restore)."""
+        if r.suspended:
+            n = 0
+            with suppress(Exception):
+                n = proc.resume()
+            if not n:
+                r.thaw_fails += 1
+                now = self.clock.monotonic()
+                if r.thaw_since is None:
+                    r.thaw_since = now
+                    log("gpu_run_resume_failed", level=logging.WARNING, id=r.plan.id, phase=ph.name)
+                elif now - r.thaw_since >= THAW_S:
+                    raise _End(State.FAILED, "thaw_failed")
+                return
+            log("gpu_run_resumed", id=r.plan.id, phase=ph.name, tries=r.thaw_fails + 1)
+        r.frozen, r.suspended, r.thaw_fails, r.thaw_since = None, False, 0, None
 
     def _phase_end(self, r: _Run, end: str) -> None:
         ph = r.plan.phases[r.index]
@@ -902,6 +973,7 @@ class Runner:
     async def _pause(self, r: _Run) -> None:
         self._set(r, State.PAUSING)
         self._halt(r)
+        r.back.clear()                                 # the GPU is the run's from here: until_back waits
         answered, out = await self._host_call(r, "pause", lambda: self.host.pause(r.plan.id))
         if not answered:                               # raised or no answer: it may have paused
             r.paused, r.paused_at = True, self.clock.monotonic()
@@ -912,6 +984,7 @@ class Runner:
             self._save(r)
             self._halt(r)
             return
+        r.back.set()                                   # refused: nothing paused, nothing to give back
         self._halt(r)                                  # a stop explains the refusal: it ends the run
         code, words = self._host_refusal()
         refusal = REFUSALS.get(code) or Refusal(code or "gpu_held", words or GPU_HELD_WORDS)
@@ -927,7 +1000,11 @@ class Runner:
         self._set(r, State.PREPARE_GPU, i)
         r.back.clear()
         self._halt(r)
-        r.allowed = self._allowed(ph)
+        await self._sighted(r)
+        allowed = self._allowed(ph)
+        # The phases before's models stay the run's until Ollama no longer lists them; this phase's become the
+        # run's only once it is prepared (nothing of it has run yet).
+        r.leftover, r.allowed = r.leftover | r.allowed, frozenset()
         if ph.mode == "exclusive":
             if not r.ollama_stopped:
                 r.ollama_stopped = r.took_ollama = True   # first: after ANY stop failure the end starts Ollama
@@ -936,23 +1013,61 @@ class Runner:
                     await self.ollama.stop()
                 except OllamaError as e:
                     raise _End(State.FAILED, e.code) from None
+                r.leftover = frozenset()              # Ollama's whole tree is gone, its models with it
                 self._halt(r)
             await self._room(r, ph)
+            r.allowed = allowed
             return
         if r.ollama_stopped or not await self._ollama_running():
             if not await self._ollama_start(r):
                 raise _End(State.FAILED, "ollama_start")
             self._halt(r)
-        for m in await self._loaded():
+        for m in await self._known_models(r):
             self._halt(r)
-            if norm(m["name"]) not in r.allowed:
+            if norm(m["name"]) not in allowed:
                 with suppress(Exception):
-                    await self.ollama.unload(m["name"])
+                    await self._unload_one(m["name"])
         self._halt(r)
-        extra = await self._foreign_models(r.allowed)
+        loaded = await self._known_models(r)
+        r.leftover &= {norm(m["name"]) for m in loaded}   # no longer listed: unloaded, no longer the run's
+        extra = [m for m in loaded if norm(m["name"]) not in allowed]
         if extra:
             self._found(r.plan.id, r, Finding((), sum(m.get("size_vram", 0) for m in extra) >> 20, 0.0, False))
             raise _End(State.FOREIGN_ABORT, "foreign_model")
+        r.allowed, r.leftover = allowed, r.leftover - allowed
+
+    async def _known_models(self, r: _Run) -> list[dict]:
+        """/api/ps before a GPU phase, asked up to PS_TRIES times: a model list that stays unknown starts no GPU
+        work (foreign_abort `ps_failed`: the hold keeps the GPU until Ollama answers with nothing foreign)."""
+        for n in range(PS_TRIES):
+            loaded = await self._loaded(r)
+            if loaded is not None:
+                return loaded
+            if n < PS_TRIES - 1:
+                await self._wait(r, PS_RETRY_S)
+                self._halt(r)
+        log("gpu_run_ps_failed", level=logging.WARNING, id=r.plan.id, tries=PS_TRIES)
+        raise _End(State.FOREIGN_ABORT, "ps_failed")
+
+    async def _sighted(self, r: _Run) -> None:
+        """No GPU phase starts while the detector is blind (a failed sample as the phase before ended): a good
+        sample first, every WATCH_S. The blind clock runs on: CLEAR_S of failed samples end the run as foreign."""
+        while r.blind_since is not None:
+            out = await self._race(r, self._observe())
+            self._halt(r)
+            f, failed = out
+            if f is not None:
+                self._found(r.plan.id, r, f)
+                raise _End(State.FOREIGN_ABORT, "foreign")
+            if not failed:
+                r.blind_since, r.blind_by, r.foreign = None, frozenset(), None
+                log("gpu_run_seen", id=r.plan.id, phase=r.plan.phases[r.index].name)
+                return
+            r.blind_by |= {"detector"}
+            if self.clock.monotonic() - r.blind_since >= CLEAR_S:
+                raise _End(State.FOREIGN_ABORT, "sample_failed")
+            await self._wait(r, WATCH_S)
+            self._halt(r)
 
     async def _room(self, r: _Run, ph: Phase) -> None:
         """Free VRAM of at least the phase's need plus VRAM_MARGIN_GIB after Ollama stopped; else a foreign program
@@ -966,7 +1081,9 @@ class Runner:
             if n < VRAM_TRIES - 1:
                 await self._wait(r, VRAM_RETRY_S)
                 self._halt(r)
-        f, failed = await self._observe()
+        out = await self._race(r, self._observe())
+        self._halt(r)
+        f, failed = out
         if f is not None:
             self._found(r.plan.id, r, f)
             raise _End(State.FOREIGN_ABORT, "foreign")
@@ -996,30 +1113,119 @@ class Runner:
             return True
         return False
 
-    async def _loaded(self) -> list[dict]:
+    async def _loaded(self, r: _Run) -> list[dict] | None:
+        """The models in /api/ps; None when that is not known (no answer, an error, a reply that is not a list).
+        Ollama the run stopped and that is still down holds nothing: an empty list."""
         try:
-            return [m for m in await self.ollama.loaded() if isinstance(m, dict) and isinstance(m.get("name"), str)]
+            got = await self.ollama.loaded()
+            loaded = [m for m in got if isinstance(m, dict) and isinstance(m.get("name"), str)]
         except Exception:
-            return []                          # down (exclusive) or not answering: nothing it can be holding
+            if r.ollama_stopped and not await self._ollama_running():
+                return []
+            return None
+        self._seen_unloaded(loaded)
+        return loaded
+
+    def _seen_unloaded(self, loaded: list[dict]) -> None:
+        """A known /api/ps that lists none of the models an unload_unconfirmed marker names ends that marker
+        (one that names none, or cannot be read, stays for the console's clear)."""
+        path = Path(self.host.data_dir) / UNLOAD_UNCONFIRMED
+        if not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        models = raw.get("models") if isinstance(raw, dict) else None
+        if not isinstance(models, list) or not models or not all(isinstance(m, str) for m in models):
+            return
+        if {norm(m) for m in models} & {norm(m["name"]) for m in loaded}:
+            return
+        with suppress(OSError):
+            path.unlink()
+            log("gpu_run_marker_cleared", marker="unload_unconfirmed", existed=1, by="ps")
 
     def _not_foreign(self) -> frozenset[str]:
         bot = getattr(self.host, "bot_chat_model", None)
         return frozenset({norm(bot)}) if isinstance(bot, str) and bot else frozenset()
 
-    async def _foreign_models(self, allowed: frozenset[str], *, bot_ok: bool = False) -> list[dict]:
-        """Loaded models outside `allowed`. While a phase is prepared or runs every other load is foreign (the
-        spec: G5 quiets mod-ollama-chat for the run); in the hold and the restore's check (`bot_ok`) its model is
-        not."""
+    async def _foreign_models(self, r: _Run, allowed: frozenset[str], *, bot_ok: bool = False) -> list[dict] | None:
+        """Loaded models outside `allowed`, or None when the model list is not known (never "none loaded"). While
+        a phase is prepared or runs every other load is foreign (the spec: G5 quiets mod-ollama-chat for the run);
+        in the hold and the restore's check (`bot_ok`) its model is not."""
+        loaded = await self._loaded(r)
+        if loaded is None:
+            return None
         skip = allowed | (self._not_foreign() if bot_ok else frozenset())
-        return [m for m in await self._loaded() if norm(m["name"]) not in skip]
+        return [m for m in loaded if norm(m["name"]) not in skip]
 
-    async def _unload_own(self, r: _Run, *, keep_live: bool) -> None:
+    async def _unload_own(self, r: _Run, *, keep_live: bool) -> bool:
+        """The run's own models that Ollama lists, unloaded: the current phase's and any an earlier phase left
+        (`leftover`). Only a listed model is ever unloaded: a request for one Ollama does not hold could load it.
+        True when confirmed (the list known and every unload answered); False ("unconfirmed") otherwise."""
         live = norm(self.host.live_model)
-        for m in await self._loaded():
-            name = norm(m["name"])
-            if name in r.allowed and not (keep_live and name == live):
-                with suppress(Exception):
-                    await self.ollama.unload(m["name"])
+        own = {n for n in r.allowed | r.leftover if not (keep_live and n == live)}
+        if not own:
+            return True
+        loaded = await self._loaded(r)
+        if loaded is None:
+            return False
+        ok = True
+        for m in loaded:
+            if norm(m["name"]) in own:
+                try:
+                    await self._unload_one(m["name"])
+                except Exception:
+                    ok = False
+        return ok
+
+    async def _unload_one(self, name: str) -> None:
+        """One unload request per model at a time: one still in flight (its caller was cancelled: a stop, a
+        bound) is awaited, never sent again beside it, since a second could reach Ollama after the first
+        unloaded the model. Cancelling the caller never cancels the request."""
+        key = norm(name)
+        task = self._unloading.get(key)
+        if task is None or task.done():
+            task = asyncio.ensure_future(self.ollama.unload(name))
+            self._unloading[key] = task
+            task.add_done_callback(lambda t, k=key: self._unload_done(k, t))
+        await asyncio.shield(task)
+
+    def _unload_done(self, key: str, task: asyncio.Task) -> None:
+        if self._unloading.get(key) is task:
+            del self._unloading[key]
+        _retrieve(task)
+
+    async def _unload_bounded(self, r: _Run, *, keep_live: bool) -> bool:
+        """_unload_own within unload_wait_s (real): past it no further unload is sent, and it is unconfirmed."""
+        try:
+            return await asyncio.wait_for(self._unload_own(r, keep_live=keep_live), self.unload_wait_s)
+        except TimeoutError:
+            log("gpu_run_unload_timeout", level=logging.WARNING, id=r.plan.id, s=round(self.unload_wait_s, 1))
+            return False
+
+    async def _unload_handed(self, r: _Run, *, keep_live: bool) -> None:
+        """The run's own models at a hand-back (his login, post or Free GPU) or in the last resort: one bounded
+        listed-only unload, so his hand-over is never held up; while his Free GPU stands (keep_live False) it is
+        tried again within FREE_GPU_UNLOAD_S until another stop comes. Unconfirmed: the receipt's metric
+        `restore/unload_unconfirmed` and the marker `unload_unconfirmed.json` (health FAILs)."""
+        deadline = self.clock.monotonic() + FREE_GPU_UNLOAD_S
+        while True:
+            if await self._unload_bounded(r, keep_live=keep_live):
+                return
+            if keep_live or r.pending is not None or self.clock.monotonic() >= deadline:
+                break
+            await self._wait(r, UNLOAD_RETRY_S)
+        self._unconfirmed(r, keep_live=keep_live)
+
+    def _unconfirmed(self, r: _Run, *, keep_live: bool) -> None:
+        """The run's own models are not known to be unloaded: the receipt's metric and the marker, which names
+        them (a later /api/ps that lists none of them ends it)."""
+        live = norm(self.host.live_model)
+        own = sorted(n for n in r.allowed | r.leftover if not (keep_live and n == live))
+        log("gpu_run_unload_unconfirmed", level=logging.WARNING, id=r.plan.id, models=len(own))
+        r.metrics["restore/unload_unconfirmed"] = 1.0
+        self._write(UNLOAD_UNCONFIRMED, r, "unload_unconfirmed", models=own)
 
     # -- ends ------------------------------------------------------------------------------------------------
 
@@ -1081,7 +1287,7 @@ class Runner:
             r.survivors = frozenset(p for p in pids if self._survives(r, p))
             if r.survivors:
                 log("gpu_run_survivors", level=logging.WARNING, id=r.plan.id, pids=len(r.survivors))
-        r.suspended = False
+        r.frozen, r.suspended, r.thaw_fails, r.thaw_since = None, False, 0, None
         self._phase_end(r, end)
 
     async def _outlive(self, r: _Run) -> bool:
@@ -1127,23 +1333,23 @@ class Runner:
 
     async def _hand_back(self, r: _Run, *, keep_live: bool) -> None:
         """The GPU to the mind's own path (his login, post or Free GPU; the mind stopping): Ollama started if the
-        run stopped it, the run's own models unloaded. The runner neither resumes nor checks the live model."""
+        run stopped it, else the run's own models unloaded, bounded (_unload_handed). The runner neither resumes
+        nor checks the live model."""
         if r.ollama_stopped:
             if not await self._ollama_start(r):
                 self._fail(r, "ollama_start")
                 self._mark(r)                  # his chat cannot come back until Ollama does
         else:
-            await self._unload_own(r, keep_live=keep_live)
+            await self._unload_handed(r, keep_live=keep_live)
         r.handed = True
         r.back.set()
         if r.stop_at is not None and r.restore_ms is None:
             r.restore_ms = int((self.clock.monotonic() - r.stop_at) * 1000)
 
     async def _ready_for_hold(self, r: _Run) -> None:
-        """Ollama up with nothing of the run's loaded, the mind still paused."""
+        """Ollama up, the mind still paused (each pass of the hold unloads the run's own models)."""
         if r.ollama_stopped and not await self._ollama_start(r):
             self._fail(r, "ollama_start")
-        await self._unload_own(r, keep_live=False)
 
     async def _release(self, r: _Run) -> None:
         """The last resort (an exception or a cancelled task): the tree dead, Ollama up if the run stopped it,
@@ -1153,9 +1359,9 @@ class Runner:
         if r.ollama_stopped:
             with suppress(Exception):
                 await self._ollama_start(r)
-        else:
+        elif not r.handed:
             with suppress(Exception):
-                await self._unload_own(r, keep_live=True)
+                await self._unload_handed(r, keep_live=True)
         if r.paused and not r.handed and not r.resumed:
             answered, _ = await self._host_call(r, "resume", self.host.resume)
             r.resumed = answered
@@ -1174,6 +1380,7 @@ class Runner:
             if not await self._outlive(r):
                 return
             r.last_found = r.blind_since = None    # the wait broke any streak: the hold starts its own clocks
+            r.blind_by = frozenset()
         if end.state in (State.LOGIN_ABORT, State.INTERRUPTED):
             if end.state is State.LOGIN_ABORT:
                 r.quiet_end = r.quiet_end or self.clock.monotonic()
@@ -1194,7 +1401,8 @@ class Runner:
         foreign model in Ollama. True: go on with the restore (clear; his Abort or Resume, now or during the
         survivors wait before it; or BLIND_HOLD_S with no real Finding while samples that failed keep the clear
         clock from running out, which writes the detector_blind marker). False: a stop handed the GPU to the mind's
-        own path (his login, post or Free GPU) or the mind is stopping."""
+        own path (his login, post or Free GPU) or the mind is stopping. Each pass first unloads the run's own
+        models Ollama lists (bounded), so one unload that failed is tried again; an unknown list is never clear."""
         if r.abort_hold:
             r.abort_hold = False
             return True                        # his Abort or Resume during the survivors wait: the restore now
@@ -1202,6 +1410,7 @@ class Runner:
         last_bad = self.clock.monotonic()
         seen = next((t for t in (r.last_found, r.blind_since) if t is not None), last_bad)
         blind = r.blind_since is not None and r.last_found is None   # failed samples since `seen` already
+        by = set(r.blind_by) if blind else set()
         while True:
             stop = self._take(r)
             if stop is not None:
@@ -1212,45 +1421,56 @@ class Runner:
                     return True                # his Abort or Resume: the restore now
                 elif reason in ("login", "discord"):
                     r.quiet_end = self.clock.monotonic()
+                await self._unload_handed(r, keep_live=reason != "owner")
                 r.handed = True
                 r.back.set()
                 return False
+            if await self._race(r, self._unload_bounded(r, keep_live=False)) is _STOPPED:
+                continue
             out = await self._race(r, self._foreign_now(r))
             if out is _STOPPED:
                 continue
             bad, failed = out
             now = self.clock.monotonic()
             if bad:
-                seen, blind = now, False
+                seen, blind, by = now, False, set()
             if failed:
                 blind = True
+                by |= failed
             if bad or failed:
                 last_bad = now
             elif now - last_bad >= CLEAR_S:
                 return True
             if blind and now - seen >= BLIND_HOLD_S:
-                self._blind(r)
+                self._blind(r, by)
                 return True
             await self._wait(r, WATCH_S)
 
-    def _blind(self, r: _Run) -> None:
-        """The detector gave no good sample for BLIND_HOLD_S: the hold ends, the marker stays until cleared."""
-        log("gpu_run_blind_hold", level=logging.WARNING, id=r.plan.id, code="detector_blind",
-            s=int(BLIND_HOLD_S))
-        r.metrics["restore/detector_blind"] = 1.0  # the run's own code (foreign, sample_failed, oom...) stays
-        self._write(DETECTOR_BLIND, r, "detector_blind")
+    def _blind(self, r: _Run, by: set[str]) -> None:
+        """No good sample for BLIND_HOLD_S: the hold ends, and a marker for what was blind stays until cleared:
+        detector_blind (the detector) and/or ollama_blind (/api/ps). The run's own code stays."""
+        for source, rel, code in (("detector", DETECTOR_BLIND, "detector_blind"),
+                                  ("ollama", OLLAMA_BLIND, "ollama_blind")):
+            if source in by or (source == "detector" and not by):
+                log("gpu_run_blind_hold", level=logging.WARNING, id=r.plan.id, code=code, s=int(BLIND_HOLD_S))
+                r.metrics[f"restore/{code}"] = 1.0
+                self._write(rel, r, code)
 
-    async def _foreign_now(self, r: _Run) -> tuple[bool, bool]:
+    async def _foreign_now(self, r: _Run) -> tuple[bool, frozenset[str]]:
         """(bad, failed): bad while anything but the desktop uses the GPU (a Finding, a foreign model in Ollama);
-        failed for a failed sample, which is never clear."""
-        f, failed = await self._observe()
+        failed names what could not see (`detector`: a failed sample; `ollama`: a model list that is not known),
+        which is never clear."""
+        f, detector_failed = await self._observe()
+        failed = frozenset({"detector"} if detector_failed else ())
         if f is not None:
             self._found(r.plan.id, r, f)
             return True, failed
-        extra = await self._foreign_models(frozenset(), bot_ok=True)
+        extra = await self._foreign_models(r, frozenset(), bot_ok=True)
         if extra:
             self._found(r.plan.id, r, Finding((), sum(m.get("size_vram", 0) for m in extra) >> 20, 0.0, False))
             return True, failed
+        if extra is None:
+            failed |= {"ollama"}
         if not failed:
             r.foreign = None
         return False, failed
@@ -1297,13 +1517,15 @@ class Runner:
         if not (r.outcome is State.FAILED and r.code in RESTORE_CODES):
             r.outcome, r.code = State.FAILED, code
 
-    def _write(self, rel: str, r: _Run, code: str | None = None) -> None:
+    def _write(self, rel: str, r: _Run, code: str | None = None, *, models: list[str] | None = None) -> None:
         marker = Path(self.host.data_dir) / rel
+        body = {"id": r.plan.id, "attempt": r.attempt, "at": self.clock.now(), "code": code or r.code}
+        if models is not None:
+            body["models"] = models
         try:
             marker.parent.mkdir(parents=True, exist_ok=True)
             tmp = marker.with_name(marker.name + ".tmp")
-            tmp.write_text(json.dumps({"id": r.plan.id, "attempt": r.attempt, "at": self.clock.now(),
-                                       "code": code or r.code}), encoding="utf-8")
+            tmp.write_text(json.dumps(body), encoding="utf-8")
             os.replace(tmp, marker)
         except OSError as e:
             log("gpu_run_marker_failed", level=logging.WARNING, id=r.plan.id, error=type(e).__name__)
@@ -1319,14 +1541,17 @@ class Runner:
         health. Only the mind stopping cuts a step short; other stops act between steps (_restore_check)."""
         self._set(r, State.RESTORING)
         t0 = r.stop_at if r.stop_at is not None else self.clock.monotonic()
-        await self._unload_own(r, keep_live=False)
+        unloaded = await self._unload_bounded(r, keep_live=False)   # unconfirmed: the foreign check below holds
+        if not detector_first and not unloaded:
+            self._unconfirmed(r, keep_live=False)         # after the hold (his Abort, or blind): no check follows
         if detector_first:
             out = await self._race(r, self._foreign_now(r), down_only=True)
             if await self._restore_check(r):
                 return
             if out is not _STOPPED and (out[0] or out[1]):
                 if r.outcome is State.DONE:
-                    r.outcome, r.code = State.FOREIGN_ABORT, "foreign" if out[0] else "sample_failed"
+                    blind = "ps_failed" if out[1] == {"ollama"} else "sample_failed"
+                    r.outcome, r.code = State.FOREIGN_ABORT, "foreign" if out[0] else blind
                 await self._ready_for_hold(r)
                 if not await self._hold(r):
                     return

@@ -195,7 +195,7 @@ def test_preflight_still_flags_a_pid_that_first_appears_later():
         pass
 
     later = dict(IDLE_DESKTOP) | {9: (1126, 3.0)}
-    d = detector(samples=[IDLE_DESKTOP, later, later, later, later, later])
+    d = detector(samples=[IDLE_DESKTOP, later, later, later, later, later], used=[9000])
     assert asyncio.run(d.preflight(sleep)).pids == (9,)
 
 
@@ -212,25 +212,6 @@ def test_unreadable_image_is_relaxed_only_if_unreadable_at_baseline_too():
     d.baseline_keys = frozenset({(5, None)})  # was unreadable then, readable now: a different process
     d.observe()
     assert d.observe().pids == (5,)
-
-
-def test_preflight_samples_off_the_event_loop():
-    """PdhSource.sample sleeps and used_mb runs nvidia-smi: the mind's loop must not wait on them."""
-    threads = []
-
-    class Src(FakeSource):
-        def sample(self):
-            threads.append(threading.get_ident())
-            return super().sample()
-
-    async def body():
-        d = Detector(Src([{1: (10, 0.0)}]), own=lambda: frozenset(), names=lambda pids: {}, parents=lambda: {},
-                     used=lambda: threads.append(threading.get_ident()) or 100)
-        await d.preflight(lambda s: asyncio.sleep(0))
-        return threading.get_ident()
-
-    loop_thread = asyncio.run(body())
-    assert len(threads) == 12 and loop_thread not in threads
 
 
 def test_preflight_counts_bad_rows_in_every_sample():
@@ -311,7 +292,7 @@ class FakePdh:
         item = (F._Item * 1).from_buffer(buf)
         name = ctypes.create_unicode_buffer(MEM)
         self.keep.append(name)
-        item[0].name = ctypes.cast(name, ctypes.c_wchar_p).value
+        item[0].name = ctypes.cast(name, ctypes.c_wchar_p)  # the kept buffer itself: a str would be a temporary
         item[0].value.CStatus = 0
         ct.value = 1
         return 0
@@ -332,3 +313,103 @@ def test_more_data_twice_in_a_row_is_a_failed_sample():
     src._pdh = fake
     with pytest.raises(OSError):
         src._items(None, F._PDH_FMT_LARGE)
+
+
+async def _no_sleep(s):
+    pass
+
+
+def test_preflight_without_any_vram_reading_refuses_and_never_reads_it_as_zero():
+    """nvidia-smi fails through the preflight and recovers later: his idle 5000 MB must not turn into a cross
+    finding, so the preflight refuses instead of keeping a zero baseline."""
+    d = detector(samples=[{1: (5000, 0.0)}], used=[None] * 6 + [5000 + 200] * 3)
+    d.baseline_mb = None
+    with pytest.raises(OSError):
+        asyncio.run(d.preflight(_no_sleep))
+    assert d.baseline_mb is None
+    with pytest.raises(OSError):
+        d.observe()
+
+
+def test_a_second_preflight_never_inherits_the_first_ones_baseline():
+    readings = [9000] * 6 + [None] * 6
+    d = Detector(FakeSource([IDLE_DESKTOP]), own=frozenset, names=lambda pids: {}, parents=lambda: {},
+                 used=lambda: readings.pop(0))
+    assert asyncio.run(d.preflight(_no_sleep)) is None and d.baseline_mb == 9000
+    with pytest.raises(OSError):
+        asyncio.run(d.preflight(_no_sleep))
+    assert d.baseline_mb is None
+
+
+def test_a_detector_without_a_baseline_refuses_to_observe():
+    d = Detector(FakeSource([IDLE_DESKTOP]), own=frozenset, names=lambda pids: {}, parents=lambda: {},
+                 used=lambda: 9000)
+    assert d.baseline_mb is None
+    with pytest.raises(OSError):
+        d.observe()
+
+
+def test_missing_readings_are_left_out_of_the_median_not_counted_as_zero():
+    d = detector(samples=[{1: (100, 0.0)}], used=[None, 7000, None, 7100, None, 7000])
+    asyncio.run(d.preflight(_no_sleep))
+    assert d.baseline_mb == 7000
+
+
+def test_preflight_samples_and_classifies_off_the_event_loop():
+    """PdhSource.sample sleeps, used_mb runs nvidia-smi and the image/parent lookups call Windows: the loop must not
+    wait on any of them."""
+    seen = []
+
+    def mark(value):
+        seen.append(threading.get_ident())
+        return value
+
+    class Src(FakeSource):
+        def sample(self):
+            return mark(super().sample())
+
+    async def body():
+        d = Detector(Src([{1: (10, 0.0)}]), own=lambda: mark(frozenset()), names=lambda pids: mark({}),
+                     parents=lambda: mark({}), used=lambda: mark(100))
+        await d.preflight(lambda s: asyncio.sleep(0))
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(body())
+    assert len(seen) >= 6 * 4 and loop_thread not in seen
+
+
+class FakeQueryPdh:
+    """PdhOpenQueryW succeeds; PdhAddEnglishCounterW fails on the counter numbered `fail_at` (1 or 2)."""
+
+    def __init__(self, fail_at):
+        self.fail_at, self.adds, self.opened, self.closed = fail_at, 0, [], []
+
+    def PdhOpenQueryW(self, source, user, query):
+        self.adds = 0
+        query._obj.value = 0x1000 + len(self.opened)
+        self.opened.append(query._obj.value)
+        return 0
+
+    def PdhAddEnglishCounterW(self, query, path, user, counter):
+        self.adds += 1
+        if self.adds == self.fail_at:
+            return 0xC0000BB8 - (1 << 32)
+        counter._obj.value = 0x2000 + self.adds
+        return 0
+
+    def PdhCloseQuery(self, query):
+        self.closed.append(query.value if isinstance(query, ctypes.c_void_p) else query)
+        return 0
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_a_counter_that_cannot_be_added_closes_its_query(monkeypatch, fail_at):
+    fake = FakeQueryPdh(fail_at)
+    monkeypatch.setattr(F, "_load_pdh", lambda: fake)
+    src = F.PdhSource()
+    for _ in range(3):
+        with pytest.raises(OSError):
+            src.sample()
+    assert len(fake.opened) == 3 and sorted(fake.closed) == sorted(fake.opened)
+    src.close()
+    assert len(fake.closed) == 3

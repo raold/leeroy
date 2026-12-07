@@ -155,8 +155,11 @@ def _strings(values: object, where: str) -> tuple[str, ...]:
 
 
 def _from_toml(raw: dict) -> Plan:
+    inputs_raw = raw.get("inputs", [])
+    if not isinstance(inputs_raw, list):
+        raise PlanError("bad_plan", "inputs")
     inputs = []
-    for item in raw.get("inputs", []):
+    for item in inputs_raw:
         if not isinstance(item, dict):
             raise PlanError("bad_plan", "inputs")
         sha = _req(item, "sha256", str, "inputs")

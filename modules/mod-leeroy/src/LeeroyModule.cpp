@@ -1,12 +1,16 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 
 #include "LeeroyModule.h"
+#include "LeeroyBattleground.h"
 #include "LeeroyInstanceMapPolicy.h"
 #include "LeeroyRealmCommands.h"
+#include "LeeroySwitch.h"
 
 #include "Config.h"
 #include "Log.h"
 
+#include <optional>
+#include <string_view>
 #include <utility>
 #include <algorithm>
 
@@ -20,6 +24,15 @@ uint32 ClampedOption(char const* key, uint32 fallback, uint32 low, uint32 high)
     uint32 const kept = std::clamp(value, low, high);
     LOG_ERROR("module.leeroy", "mod-leeroy: {} {} is out of range {}..{}, using {}", key, value, low, high, kept);
     return kept;
+}
+
+// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
+// take `def` for it. A config value never holds a line break, so one stands for an unset key.
+Leeroy::SwitchValue BoolSwitch(char const* key, bool def)
+{
+    static std::string const unset = "\n";
+    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
+    return Leeroy::ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
 }
 }
 
@@ -79,6 +92,19 @@ void LeeroyModule::LoadConfig(bool /*reload*/)
     cfg.instanceMapEnable = sConfigMgr->GetOption<bool>("Leeroy.InstanceMap.Enable", true);
     cfg.instanceMapIntervalMs = Leeroy::InstanceMap::ClampIntervalMs(
         sConfigMgr->GetOption<uint32>("Leeroy.InstanceMap.IntervalMs", Leeroy::InstanceMap::kDefaultIntervalMs));
+    // The battleground capture (LeeroyEvents.cpp): a value that is not a boolean is off, and an update period outside
+    // its range sends no bg_update; each says so once per config load.
+    Leeroy::SwitchValue const battleground = BoolSwitch("Leeroy.Battleground.Enable", true);
+    if (battleground.invalid)
+        LOG_WARN("module.leeroy", "battleground_invalid reason=switch_not_boolean");
+    cfg.battlegroundEnable = battleground.on;
+    uint32 const updateMs = sConfigMgr->GetOption<uint32>("Leeroy.Battleground.UpdateMs",
+        Leeroy::Battleground::kDefaultUpdateMs);
+    bool const updateInRange = updateMs >= Leeroy::Battleground::kMinUpdateMs
+        && updateMs <= Leeroy::Battleground::kMaxUpdateMs;
+    if (!updateInRange)
+        LOG_WARN("module.leeroy", "battleground_update_invalid update_ms={} reason=out_of_range", updateMs);
+    cfg.battlegroundUpdateMs = updateInRange ? updateMs : 0;
     // Relative whitelist paths name files beside mod_leeroy.conf, where the core loads module configs from.
     std::string const moduleConfigDir = sConfigMgr->GetConfigPath() + "modules/";
     cfg.realmPlacesFile = Leeroy::Realm::ResolveCsvPath(moduleConfigDir,
@@ -94,6 +120,8 @@ void LeeroyModule::LoadConfig(bool /*reload*/)
     _excludeFromOllama = cfg.excludeFromOllamaChat;
     _instanceMapEnabled = cfg.instanceMapEnable;
     _instanceMapIntervalMs = cfg.instanceMapIntervalMs;
+    _battlegroundEnabled = cfg.battlegroundEnable;
+    _battlegroundUpdateMs = cfg.battlegroundUpdateMs;
 }
 
 bool LeeroyModule::IsTracked(uint32 lowGuid) const

@@ -14,8 +14,12 @@ every log line are codes, never the line itself.
     done                 outputs {name: 64 lowercase hex}, metrics {name: number}
     error                code, matching ^[a-z0-9_]{1,40}$
 
-PhaseProc.left() counts the processes of the tree that have not exited (0 once a kill has finished;
-from handles to each, not the job's own count). Ollama control (`Ollama`) stops and starts the tray app
+A trainer's stderr is never kept: it is read through a pipe and only counted (`<phase>.stderr.json` in the run
+dir: bytes, lines, sha256 and the exit code), since a warning or traceback can carry a prompt, a persona line or
+a training example. PhaseProc.left() counts the processes of the tree that have not exited (0 once a kill has
+finished; from handles to each, not the job's own count). suspend() / resume() freeze and thaw the whole tree: on
+Windows each process in its job, elsewhere its process group (SIGSTOP / SIGCONT, as its kill uses SIGKILL). Ollama
+control (`Ollama`) stops and starts the tray app
 and its server for a phase that needs the GPU to itself, and reads which models are loaded and how big;
 all of its commands and its HTTP go through what the constructor is given, so tests use fakes."""
 from __future__ import annotations
@@ -23,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import ctypes
+import hashlib
 import io
 import json
 import math
@@ -51,6 +56,7 @@ KILL_S = 5.0
 POLL_S = 0.05
 OLLAMA_STOP_S = 15.0   # Ollama.stop()'s wait for its tree to be gone
 OLLAMA_START_S = 30.0  # Ollama.start()'s wait for /api/version
+STDERR_CHUNK = 1 << 16
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _BAD = {"type": "error", "code": "bad_event"}
@@ -132,24 +138,67 @@ class KillError(RuntimeError):
         self.left = left
 
 
+_DRAINS: set[asyncio.Task] = set()  # stderr readers outlive close() until the pipe ends; keep them referenced
+
+
 class PhaseProc:
     """One running phase: its process tree and its event stream."""
 
-    def __init__(self, tree: job.ProcessTree):
+    def __init__(self, tree: job.ProcessTree, stderr_path: Path | None = None):
         self._tree = tree
+        self._err_bytes = self._err_lines = 0
+        self._err_last = b""
+        self._err_hash = hashlib.sha256()
+        self._err_rc: int | None = None
+        self._drain: asyncio.Task | None = None
+        if (err := getattr(tree.process, "stderr", None)) is not None:
+            self._drain = asyncio.ensure_future(self._count_stderr(err, stderr_path))
+            _DRAINS.add(self._drain)
+            self._drain.add_done_callback(_DRAINS.discard)
 
     @classmethod
     async def start(cls, phase: Phase, *, run_dir: Path, base_env: Mapping[str, str]) -> PhaseProc:
         """OSError when the program cannot be started; WorkerError("spawn") when it cannot be
-        contained. stderr goes to `run_dir/<phase name>.stderr.log`; the tree runs at below-normal
-        priority (ProcessTree's rule)."""
+        contained. stderr is read through a pipe and never kept: only its counts go to
+        `run_dir/<phase name>.stderr.json` (stderr_summary). The tree runs at below-normal priority
+        (ProcessTree's rule)."""
         run_dir.mkdir(parents=True, exist_ok=True)
-        with open(run_dir / f"{phase.name}.stderr.log", "ab") as err:
-            tree = await job.ProcessTree.spawn(phase.cmd, env=phase_env(phase, base_env), stderr=err,
-                                               cwd=phase.cwd)
+        tree = await job.ProcessTree.spawn(phase.cmd, env=phase_env(phase, base_env), stderr=subprocess.PIPE,
+                                           cwd=phase.cwd)
         if tree.process.stdin is not None:
             tree.process.stdin.close()
-        return cls(tree)
+        return cls(tree, run_dir / f"{phase.name}.stderr.json")
+
+    async def _count_stderr(self, stream: asyncio.StreamReader, path: Path | None) -> None:
+        """Reads stderr to its end, keeping bytes, lines and a digest, never the text; then the exit code
+        (waiting at most KILL_S) and the summary file."""
+        try:
+            while chunk := await stream.read(STDERR_CHUNK):
+                self._err_bytes += len(chunk)
+                self._err_lines += chunk.count(b"\n")
+                self._err_hash.update(chunk)
+                self._err_last = chunk[-1:]
+            with suppress(TimeoutError, ProcessLookupError, OSError):
+                await asyncio.wait_for(self._tree.process.wait(), KILL_S)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._err_rc = self._tree.process.returncode
+            if path is not None:
+                with suppress(OSError, ValueError):
+                    path.write_text(json.dumps(self._summary(), sort_keys=True), encoding="utf-8")
+
+    def _summary(self) -> dict:
+        partial = 1 if self._err_last not in (b"", b"\n") else 0  # a last line without its newline
+        return {"bytes": self._err_bytes, "lines": self._err_lines + partial,
+                "sha256": self._err_hash.hexdigest(), "returncode": self._err_rc}
+
+    async def stderr_summary(self) -> dict:
+        """bytes, lines, sha256 and returncode of the trainer's stderr, once it has ended (after the tree's
+        kill or exit). Counts and a digest only: the text is never kept."""
+        if self._drain is not None:
+            await asyncio.shield(self._drain)
+        return self._summary()
 
     @property
     def returncode(self) -> int | None:
@@ -216,26 +265,42 @@ class PhaseProc:
     def _job(self):
         return self._tree._contained.handle if os.name == "nt" else None
 
+    def _group(self) -> int | None:
+        """POSIX: the tree's process group (ProcessTree starts the phase in a session of its own), the one its
+        kill signals; None once closed."""
+        return self._tree._contained.pgid if self.pids() else None
+
     def suspend(self) -> int:
-        """Freezes the tree. How many processes were frozen; 0 means nothing was (none left, or none
-        provably ours)."""
+        """Freezes the tree. How many processes were frozen (POSIX: 1 for its process group); 0 means
+        nothing was (none left, or none provably ours)."""
+        if os.name != "nt":
+            return _signal_group(self._group(), suspend=True)
         return _signal_all(self.pids(), suspend=True, job_handle=self._job())
 
     def resume(self) -> int:
-        """Thaws the tree. How many processes were resumed."""
+        """Thaws the tree. How many processes were resumed (POSIX: 1 for its process group); 0 means
+        nothing was."""
+        if os.name != "nt":
+            return _signal_group(self._group(), suspend=False)
         return _signal_all(self.pids(), suspend=False, job_handle=self._job())
 
 
+def _signal_group(pgid: int | None, *, suspend: bool) -> int:
+    """POSIX: SIGSTOP or SIGCONT to the whole process group, so the workers a launcher started are frozen
+    with it (a worker that made a session of its own is outside it, as for the tree's kill). 1 when the
+    group was signalled, 0 when there is none."""
+    if pgid is None:
+        return 0
+    try:
+        os.killpg(pgid, signal.SIGSTOP if suspend else signal.SIGCONT)
+    except (ProcessLookupError, PermissionError):
+        return 0
+    return 1
+
+
 def _signal_all(pids: frozenset[int], *, suspend: bool, job_handle=None) -> int:
-    """Suspends or resumes each pid; how many it did. On Windows a pid is touched only when it is in
+    """Windows: suspends or resumes each pid; how many it did. A pid is touched only when it is in
     our job (a recycled pid is not) and NtSuspendProcess / NtResumeProcess returned success."""
-    if os.name != "nt":
-        done = 0
-        for pid in pids:
-            with suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGSTOP if suspend else signal.SIGCONT)
-                done += 1
-        return done
     from ctypes import wintypes
     api = job._win()
     call = api.ntdll.NtSuspendProcess if suspend else api.ntdll.NtResumeProcess
@@ -340,9 +405,9 @@ class RamWatch:
                 self.suspended = True
                 return "suspended"
         elif self.suspended and available_gib > self.resume_gib:
-            self.proc.resume()
-            self.suspended = False
-            return "resumed"
+            if self.proc.resume():           # a resume that thawed nothing leaves it suspended: retried next tick
+                self.suspended = False
+                return "resumed"
         return None
 
 

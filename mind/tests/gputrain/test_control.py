@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import run
+from leeroy_mind import gpucontrol
 from leeroy_mind.gpucontrol import KEY
 from leeroy_mind.gputrain import control, fake_trainer
 from leeroy_mind.gputrain import host as hostmod
@@ -261,6 +262,10 @@ class Rig:
             await asyncio.sleep(0.01)
 
     # -- him
+    def host_run(self):
+        """Host-level tests pause as the run under way (GpuControl refuses a pause for any other run)."""
+        self.app.gpu.active_run = lambda: self.host.run_id
+
     def login(self):
         """What the night scheduler does at his login: the lease inline, the hand-over as a task."""
         if self.app.arbiter.hold("human"):
@@ -665,8 +670,14 @@ def test_start_asks_a_live_cli_run_to_stop_and_waits(tmp_path):
         while time.monotonic() < deadline:
             if (data / STOP).exists():
                 time.sleep(0.5)
-                (data / ACTIVE).unlink()
-                return
+                while True:
+                    try:
+                        (data / ACTIVE).unlink()
+                        return
+                    except PermissionError:  # Windows: the start is reading it this instant
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.02)
             time.sleep(0.02)
 
     async def go():
@@ -1446,6 +1457,7 @@ def test_status_carries_the_run_and_the_markers(tmp_path):
 
 def test_host_pause_is_true_when_the_pause_took_effect_even_with_its_unload_unfinished(tmp_path):
     async def body(rig):
+        rig.host_run()
         async def failing(name):
             raise OSError("invented unload failure")
         rig.app.arbiter.admin.unload = failing
@@ -1456,6 +1468,7 @@ def test_host_pause_is_true_when_the_pause_took_effect_even_with_its_unload_unfi
 
 def test_host_refusal_maps_gpu_controls_codes_and_keeps_its_words(tmp_path):
     async def body(rig):
+        rig.host_run()
         host = rig.host
         assert host.refusal() == (None, None)
         rig.app.arbiter.hold("offline_raid")
@@ -1476,6 +1489,7 @@ def test_host_refusal_maps_gpu_controls_codes_and_keeps_its_words(tmp_path):
 
 def test_host_resume_is_idempotent_and_never_ends_his_free_gpu(tmp_path):
     async def body(rig):
+        rig.host_run()
         host, gpu = rig.host, rig.app.gpu
         host.begin("rehearsal-1")
         assert await host.pause("rehearsal-1")
@@ -1497,16 +1511,18 @@ def test_host_calls_answer_within_the_runners_bound(tmp_path):
     assert hostmod.HEALTH_WAIT_S < HOST_WAIT_S
 
     async def body(rig):
+        rig.host_run()
         host = rig.host
         host.pause_wait_s = 0.3
         hang = asyncio.Event()
 
         async def slow_release():
             await hang.wait()
-        rig.app.discord_talk._release = slow_release  # the pause's cleanup does not answer
+        rig.app.discord_talk._release = slow_release  # the pause's op does not answer
         t0 = time.monotonic()
-        assert await host.pause("rehearsal-1") is True  # the gate is closed: it took effect
-        assert time.monotonic() - t0 < 2
+        with pytest.raises(TimeoutError):  # the gate is closed, but its unload may yet come: maybe paused
+            await host.pause("rehearsal-1")
+        assert time.monotonic() - t0 < 2 and rig.app.gpu.paused and host.took_pause
         hang.set()
 
         async def stuck(*, timeout=None):
@@ -1617,4 +1633,255 @@ def test_production_wiring_builds_the_detector_on_the_runners_own_pids(tmp_path)
         assert isinstance(runs.ollama, Ollama) and runs.ollama.url == rig.app.cfg.ollama.url.rstrip("/")
         assert runs.runner.host is runs.host and runs.runner._conn is rig.app.store.conn
         assert rig.app.arbiter._preempt == rig.runs.preempt  # the attached one wraps every other preempt
+    rig_run(tmp_path, body)
+
+
+# -- Codex review of #561: a pause past its bound, his Resume before the pause, and the waits around a pause ----
+
+def test_a_pause_whose_cleanup_outlives_its_bound_admits_no_gpu_work(tmp_path, monkeypatch):  # PRRT_kwDOVcK35c7A0Bxj
+    monkeypatch.setattr(gpucontrol, "PAUSE_WAIT_S", 0.05)
+
+    async def body(rig):
+        rig.host.pause_wait_s = 0.3
+        lingering = asyncio.get_running_loop().create_future()
+        rig.app.gpu.gate.linger(lingering)            # an LLM request still running: the pause's drain waits for it
+        rig.host.begin("rehearsal-1")
+        rig.host_run()
+        with pytest.raises(TimeoutError):             # maybe paused: the runner restores, no GPU work starts
+            await rig.host.pause("rehearsal-1")
+        assert rig.app.gpu.paused and rig.host.took_pause and rig.host.owns_pause()
+        rig.o.models.append(whole("invented-training-model:latest"))   # what a GPU phase would have loaded
+        await rig.host.resume()                       # the runner's restore
+        lingering.set_result(None)
+        await asyncio.wait_for(rig.app.gpu._finishing, 2)
+        assert not [e for e in rig.o.order if e.startswith("admin-unload")]   # the late cleanup unloaded nothing
+    rig_run(tmp_path, body)
+
+
+def test_a_run_whose_pause_cleanup_outlives_its_bound_never_starts_its_gpu_phase(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpucontrol, "PAUSE_WAIT_S", 0.05)                             # PRRT_kwDOVcK35c7A0Bxj
+
+    async def body(rig):
+        rig.host.pause_wait_s = 0.3
+        lingering = asyncio.get_running_loop().create_future()
+        rig.app.gpu.gate.linger(lingering)
+        task = await rig.go("train-1", ("train", "free", 6.0))
+        await rig.until("FOREIGN_ABORT")              # the guild's models are still loaded: the restore holds
+        assert "PREPARE_GPU" not in rig.states and rig.states.count("RUNNING") == 0 and rig.app.gpu.paused
+        assert (await rig.runs.action({"action": "abort"}))["ok"]
+        r = await task
+        lingering.set_result(None)
+        await asyncio.wait_for(rig.app.gpu._finishing, 2)
+        assert (r.outcome, r.code, r.live_gpu) == ("failed", "pause_timeout", True) and not rig.app.gpu.paused
+        assert not [e for e in rig.o.order if "unload" in e]
+    rig_run(tmp_path, body)
+
+
+def test_his_resume_before_the_runs_pause_is_his_abort(tmp_path):                         # PRRT_kwDOVcK35c7A0Bxr
+    async def body(rig):
+        heard = []
+        rig.app.gpu.resume_hooks.append(heard.append)
+        assert (await rig.app.gpu.action({"action": "resume"}))["ok"] and heard == []   # no run: nothing to tell
+        task = await rig.go("photo-1", ("curate", "none", 0.0), ("train", "exclusive", 12.0),
+                            args=("--steps", "40", "--every-ms", "50"))
+        await rig.until("RUNNING")                    # the leading CPU phase: nothing paused yet
+        assert not rig.app.gpu.paused
+        assert (await rig.app.gpu.action({"action": "resume"}))["ok"]
+        r = await task
+        assert (r.outcome, r.code) == ("owner_abort", "owner") and heard == ["console_idle"]
+        assert "PAUSING" not in rig.states and not rig.app.gpu.paused and rig.ollama.calls == []
+    rig_run(tmp_path, body)
+
+
+def test_his_resume_during_the_gos_own_preflight_refuses_it(tmp_path):                    # PRRT_kwDOVcK35c7A0Bxr
+    async def body(rig):
+        go = await go_held(rig)
+        assert (await rig.app.gpu.action({"action": "resume"}))["ok"]
+        reply = await go
+        rig.detector.held.set()
+        assert reply == {"ok": False, "error": "owner", "message": "You stopped the run before it began."}
+        assert not rig.runs.active and not rig.app.gpu.paused and rig.ollama.calls == [] and rig.receipts() == []
+    rig_run(tmp_path, body)
+
+
+def held_cleanup(rig):
+    """The run's pause cleanup held at its start (a worker still ending): (reached, release)."""
+    reached, release, real = asyncio.Event(), asyncio.Event(), rig.app.arbiter.wait_borrow
+
+    async def wait_borrow():
+        reached.set()
+        await release.wait()
+        await real()
+    rig.app.arbiter.wait_borrow = wait_borrow
+    return reached, release
+
+
+def test_his_login_during_the_runs_own_pause_hands_over_without_waiting_out_the_preempt(tmp_path):
+    async def body(rig):                                                         # the merge of #560's until_back
+        reached, release = held_cleanup(rig)
+        task = await rig.go("rehearsal-1")
+        await asyncio.wait_for(reached.wait(), 10)
+        t0 = time.monotonic()
+        rig.login()                                   # the hand-over takes the arbiter's lock, then the preempt
+        await asyncio.sleep(0.2)
+        release.set()                                 # the cleanup now needs that lock
+        r = await task
+        await rig.handover_done()
+        assert time.monotonic() - t0 < 10             # not the preempt's 25 s
+        assert (r.outcome, r.code) == ("login_abort", "login") and "PREPARE_GPU" not in rig.states
+        assert rig.o.preloads == [(rig.live, -1)] and not rig.app.gpu.paused
+    rig_run(tmp_path, body)
+
+
+def test_his_abort_during_the_runs_own_pause_never_holds_up_its_cleanup(tmp_path):
+    async def body(rig):                                                         # the merge of #560's until_back
+        reached, release = held_cleanup(rig)
+        task = await rig.go("rehearsal-1")
+        await asyncio.wait_for(reached.wait(), 10)
+        t0 = time.monotonic()
+        assert (await rig.runs.action({"action": "abort"}))["ok"]
+        release.set()
+        r = await task
+        assert time.monotonic() - t0 < 10             # not the preempt's 25 s
+        assert (r.outcome, r.code, r.live_gpu) == ("owner_abort", "owner", True) and not rig.app.gpu.paused
+        assert "PREPARE_GPU" not in rig.states
+    rig_run(tmp_path, body)
+
+
+# -- review round 2: a pause op stuck before the gate, whose cleanup is exempt, his Resume after the GPU part ---
+
+def test_a_pause_op_stuck_before_the_gate_is_cancelled_as_a_refusal(tmp_path):            # round 2, probe G5
+    async def body(rig):
+        rig.host.pause_wait_s = 0.3
+        gpu = rig.app.gpu
+        await gpu._lock.acquire()                          # another GpuControl op holds its lock past the bound
+        task = await rig.go("rehearsal-1")
+        with pytest.raises(RunRefused) as refused:
+            await asyncio.wait_for(task, 20)
+        assert refused.value.refusal.code == "gpu_busy" and rig.receipts() == []
+        gpu._lock.release()                                # the other op ends: the cancelled pause never goes on
+        await asyncio.sleep(0.3)
+        assert not gpu.paused and gpu.run is None and gpu._finishing is None and rig.app.store.get_meta(KEY) is None
+        assert rig.ollama.calls == [] and not rig.runs.active
+    rig_run(tmp_path, body)
+
+
+def test_a_pause_naming_a_run_no_longer_under_way_is_refused(tmp_path):                  # round 2, probe G5
+    async def body(rig):
+        reply = await rig.app.gpu.action({"action": "pause"}, run="rehearsal-9")
+        assert (reply["ok"], reply["error"]) == (False, "gpu_run_ended")
+        assert not rig.app.gpu.paused and rig.app.store.get_meta(KEY) is None
+    rig_run(tmp_path, body)
+
+
+def test_only_the_runs_own_pause_cleanup_skips_the_wait_for_its_hand_back(tmp_path):      # round 2
+    async def body(rig):
+        gpu, seen = rig.app.gpu, []
+
+        async def preempt():
+            seen.append((gpu.in_cleanup("rehearsal-1"), gpu.in_cleanup(None)))
+        rig.app.arbiter._preempt = preempt                 # only what each pause's cleanup sees
+        gpu.active_run = lambda: "rehearsal-1"
+        assert (await gpu.action({"action": "pause"}))["ok"]                     # his own Free GPU
+        gpu.resume_now("console")
+        assert (await gpu.action({"action": "pause"}, run="rehearsal-1"))["ok"]  # the run's own pause
+        assert seen == [(False, False), (True, False)] and not gpu.in_cleanup("rehearsal-1")
+    rig_run(tmp_path, body)
+
+
+@pytest.mark.parametrize("where", ["trailing", "ensure_live"])
+def test_his_resume_with_nothing_paused_after_the_gpu_part_is_not_an_abort(tmp_path, where):   # round 2
+    async def body(rig):
+        resumed = []
+        if where == "ensure_live":
+            live = rig.host.ensure_live
+
+            async def resume_first():                      # his Resume while the restore checks the live model
+                if not resumed:
+                    resumed.append(await rig.app.gpu.action({"action": "resume"}))
+                return await live()
+            rig.host.ensure_live = resume_first
+        task = await rig.go("pref-1", ("dpo", "exclusive", 17.0), ("export", "none", 0.0),
+                            args=("--steps", "40", "--every-ms", "50"))
+        if where == "trailing":
+            await rig.until("RESTORING")
+            t0 = time.monotonic()
+            while rig.states.count("RUNNING") < 2:         # the trailing CPU phase
+                assert time.monotonic() - t0 < 10
+                await asyncio.sleep(0.01)
+            resumed.append(await rig.app.gpu.action({"action": "resume"}))
+        r = await task
+        assert resumed[0]["ok"] and (r.outcome, r.code, r.live_gpu) == ("done", "", True)
+    rig_run(tmp_path, body)
+
+
+def test_the_new_markers_fail_health_and_clear_from_the_console(tmp_path):                 # round 2
+    from leeroy_mind.gputrain.runner import OLLAMA_BLIND, UNLOAD_UNCONFIRMED
+    from leeroy_mind.health import FAIL, _gpu_run
+
+    async def body(rig):
+        for rel, code in ((OLLAMA_BLIND, "ollama_blind"), (UNLOAD_UNCONFIRMED, "unload_unconfirmed")):
+            path = rig.data / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"id": "rehearsal-1", "attempt": 1, "at": 1.0, "code": code}), encoding="utf-8")
+            check = _gpu_run(rig.data)
+            assert check.status == FAIL and f"({code})" in check.text
+            status = await rig.runs.action({"action": "status"})
+            assert status[code] == {"id": "rehearsal-1", "attempt": 1, "code": code}
+            assert (await rig.runs.action({"action": "clear", "marker": code})) == {"ok": True, "cleared": True}
+            assert not path.exists()
+        assert _gpu_run(rig.data).status != FAIL
+    rig_run(tmp_path, body)
+
+
+# -- review round 3: his Free GPU before the run's pause closes the gate; a pause his login opened ------------
+
+def test_his_free_gpu_before_the_runs_pause_closes_the_gate_is_answered_at_once(tmp_path):   # round 3, probe
+    async def body(rig):
+        gpu = rig.app.gpu
+        orig, seen, block, reached = gpu.world_fresh, [], asyncio.Event(), asyncio.Event()
+
+        async def world_fresh(timeout=1.0):
+            state = rig.states[-1] if rig.states else None
+            seen.append(state)
+            if state == "PAUSING" and seen.count("PAUSING") == 2:   # the run's op (MindHost asked first)
+                reached.set()
+                await block.wait()
+            await orig(timeout)
+        gpu.world_fresh = world_fresh
+        task = await rig.go("rehearsal-1")
+        await asyncio.wait_for(reached.wait(), 10)
+        t0 = time.monotonic()
+        free = asyncio.ensure_future(gpu.action({"action": "pause"}))   # his Free GPU, before the run's op
+        await asyncio.sleep(0.2)
+        block.set()                                                     # the run's op goes on and joins his
+        reply = await asyncio.wait_for(free, 40)
+        assert reply["ok"] and time.monotonic() - t0 < 10               # not the preempt's 25 s
+        r = await asyncio.wait_for(task, 40)
+        assert (r.outcome, r.code) == ("stopped_by_owner", "free_gpu") and gpu.paused and gpu.run is None
+        assert json.loads(rig.app.store.get_meta(KEY)) == {"at": gpu.since}   # his pause, stored as his
+    rig_run(tmp_path, body)
+
+
+def test_a_pause_his_login_opened_is_his_stop_not_a_busy_refusal(tmp_path):                # round 3
+    async def body(rig):
+        rig.host_run()
+        host, gpu = rig.host, rig.app.gpu
+        host.pause_wait_s = 1.0
+        hang = asyncio.Event()
+
+        async def slow_release():
+            await hang.wait()
+        rig.app.discord_talk._release = slow_release      # the op closed the gate, then waits on a lease
+        pausing = asyncio.ensure_future(host.pause("rehearsal-1"))
+        t0 = time.monotonic()
+        while not gpu.paused:
+            assert time.monotonic() - t0 < 5
+            await asyncio.sleep(0.01)
+        assert gpu.resume_now("login")                    # his login opens it again
+        assert await pausing is False and host.took_pause  # taken, then ended by him: his stop says why
+        assert host.refusal()[0] != "gpu_busy" and all(not w.cancelled() for w in host._pausing)
+        hang.set()
+        await asyncio.sleep(0.1)
+        assert not gpu.paused
     rig_run(tmp_path, body)

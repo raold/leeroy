@@ -821,6 +821,7 @@ def test_login_resumes_even_when_the_stored_pause_cannot_be_cleared(tmp_path, mo
 def test_pause_for_a_run_stores_its_id(tmp_path):
     async def go():
         app = app_at(tmp_path)
+        app.gpu.active_run = lambda: 'rehearsal-1'  # a run's pause comes from the run under way
         try:
             reply = await app.gpu.action({'action': 'pause'}, run='rehearsal-1')
             assert reply['ok'] and app.gpu.run == 'rehearsal-1'
@@ -838,6 +839,7 @@ def test_resume_reason_gpu_run_and_hooks_see_every_reason(tmp_path):
         app = app_at(tmp_path)
         seen = []
         app.gpu.resume_hooks.append(seen.append)
+        app.gpu.active_run = lambda: 'rehearsal-1'
         try:
             await app.gpu.action({'action': 'pause'}, run='rehearsal-1')
             assert app.gpu.resume_now('gpu_run') and not app.gpu.paused and app.gpu.run is None

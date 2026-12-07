@@ -68,7 +68,9 @@ A GPU run (`leeroy_mind.gputrain`) starts only from your Go on a prepared plan
 (the `gpu_run` control op), and uses this same pause: the stored pause then names
 the run (`gpu:paused` = `{"at", "run"}`), and the run's restore ends it with the
 reason `gpu_run`. Your login or Discord post stops the run and the guild comes back
-as usual; **Resume** stops it too, as an Abort with the full restore. While the guild
+as usual; **Resume** stops it too, as an Abort: with the full restore once it has
+paused the guild, and with nothing paused during its checks or CPU work before that
+(once its restore has resumed the guild, Resume changes nothing). While the guild
 is answering a Discord post of yours (its lease holds), a run does not take the GPU:
 a Go is refused, and a run whose CPU work came first ends before its GPU part, with
 nothing paused (`owner_active`). **Free GPU**
@@ -82,8 +84,13 @@ and starts Ollama if the run left it stopped. While a run is active
 `gputrain/restore_failed.json` (the live model was not confirmed back, also after
 your login or post handed the GPU to the mind) and on
 `gputrain/detector_blind.json` (a run held the GPU while the foreign-GPU detector
-could not see); the next clean run preflight, or `gpu_run` `clear`, removes the
-detector one.
+could not see; the next clean run preflight, or `gpu_run` `clear`, removes it), on
+`gputrain/ollama_blind.json` (a run held the GPU while Ollama's model list, `/api/ps`,
+did not answer; `gpu_run` `clear` removes it) and on
+`gputrain/unload_unconfirmed.json` (a run handed the GPU back, or restored, without
+confirming its own models were unloaded; it names them. The next run that reads
+Ollama's model list and finds none of them removes it, and so does `gpu_run`
+`clear` once `ollama ps` shows them gone).
 
 ## Operator notes
 

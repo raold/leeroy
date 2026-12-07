@@ -71,7 +71,8 @@ names the process that runs the run: `owner_pid` with `owner_created`, that proc
 `gputrain/abort.request` is his abort of a CLI-mode run from another terminal (the CLI-mode run removes
 both when it ends); `gputrain/restore_failed.json` marks a run whose
 restore did not finish; `gputrain/detector_blind.json` marks a foreign hold the detector could not see
-through (both stay until cleared: health FAIL).
+through, `gputrain/ollama_blind.json` one `/api/ps` could not, and `gputrain/unload_unconfirmed.json` a
+hand-back whose own-model unload was not confirmed (all stay until cleared: health FAIL).
 
 ## The runner (`runner.py`)
 
@@ -96,13 +97,22 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
   the first GPU phase. His login, unknown presence or a post of his on Discord (`owner_active`) ends
   the run `login_abort` with that code and nothing paused; a Finding ends it `foreign_abort`. A refused pause is `gpu_held`
   (a refusal when no phase ran yet).
-- PREPARE_GPU: `exclusive` stops Ollama, then needs free VRAM of `vram_gib + 1.5` GiB (else
+- PREPARE_GPU: while the detector is still blind from the phase before, a good sample first (the
+  five minutes run on). `exclusive` stops Ollama, then needs free VRAM of `vram_gib + 1.5` GiB (else
   `foreign_abort` when the detector finds a program, `failed`/`vram_short` when not); `free` empties
-  Ollama; `ollama:<m>` unloads every model but `m` (`<live>` is the host's live model).
+  Ollama; `ollama:<m>` unloads every model but `m` (`<live>` is the host's live model). A model list
+  `/api/ps` does not give after three reads starts no GPU work (`foreign_abort`/`ps_failed`). A
+  phase's models become the run's once it is prepared; an earlier phase's stay the run's until
+  Ollama no longer lists them, so every end unloads them too. Only a model Ollama lists is ever
+  unloaded: an unload request for one it does not hold could load it.
 - RUNNING, every 5 s: the detector (a Finding: `foreign_abort`; a failed or partial sample suspends
-  the tree until a good one, and five minutes of them end it as `foreign_abort`/`sample_failed`),
+  that phase's tree until a good one; a suspend that froze nothing is tried again at the next failed
+  sample, a resume that thawed nothing at the next good one, and a tree still frozen five minutes
+  after a resume failed ends the phase `failed`/`thaw_failed` with the full restore; five minutes of
+  failed samples end it as `foreign_abort`/`sample_failed`),
   `/api/ps` against the mode's models (any other load, mod-ollama-chat's included:
-  `foreign_abort`/`foreign_model`), the VRAM peak, the trainer's events (`error`
+  `foreign_abort`/`foreign_model`; no answer is a failed sample, except from an Ollama the run
+  stopped), the VRAM peak, the trainer's events (`error`
   code, NaN `nan_loss`, a non-zero exit `exit_<n>`, no `done`: `failed`). A phase past
   max(3 x est_min, est_min + 30) minutes is killed (`failed`/`phase_deadline`, full restore).
 - RESTORING: the run's own models unloaded, the detector first (a Finding holds), Ollama started if
@@ -118,15 +128,27 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
   Anything but a clean restore skips the trailing CPU phases. The runner's last resort (an exception
   or a cancelled task, protected from a second cancel) kills the tree, starts Ollama, resumes the mind
   it paused and writes the marker unless the live model was confirmed.
-- A foreign abort kills the tree, starts Ollama with nothing of the run's loaded and keeps the mind
-  paused until five minutes pass with no Finding, failed sample or foreign model in Ollama (the
-  host's `bot_chat_model`, mod-ollama-chat's own, does not count here or in the restore's check). 15
-  minutes (`BLIND_HOLD_S`) with no real Finding while failed samples keep the clear clock from running
-  out end the hold with the restore and `detector_blind.json` (the run's own code stays; the receipt
-  gets the metric `restore/detector_blind`). A tree that outlives a failed kill (the
-  same pid with the same creation time) keeps Ollama down until it is gone; his login, post or Free GPU
-  hands the GPU back at once (Ollama started), his Abort goes straight to the restore (no hold after
-  it), the mind stopping starts Ollama and writes the marker.
+- At a hand-back (his login, post or Free GPU) and in the last resort, the run's own listed models are
+  unloaded within 10 s (`UNLOAD_WAIT_S`), so his hand-over is never held up; while his Free GPU
+  stands they are tried again within 30 s. No unload is sent past that bound. When it is not
+  confirmed (the list unknown, an unload failed or timed out; also a restore after the hold, which
+  no check follows) the receipt gets the metric `restore/unload_unconfirmed` and
+  `gputrain/unload_unconfirmed.json` names those models (health FAIL). A known `/api/ps` that lists
+  none of them ends it (a run reads the list before its pause while the marker stands); the
+  console's clear ends it too. One unload request per model is in flight at a time: a stop that
+  cancels its caller leaves the request running, and the next caller awaits it instead of sending
+  another.
+- A foreign abort kills the tree, starts Ollama and keeps the mind paused until five minutes pass
+  with no Finding, failed sample (an unanswered `/api/ps` counts) or foreign model in Ollama (the
+  host's `bot_chat_model`, mod-ollama-chat's own, does not count here or in the restore's check).
+  Each pass of that hold first unloads the run's own listed models, so a failed unload is tried
+  again. 15 minutes (`BLIND_HOLD_S`) with no real Finding while failed samples keep the clear clock
+  from running out end the hold with the restore and a marker for what was blind:
+  `detector_blind.json` (the detector; metric `restore/detector_blind`) and/or `ollama_blind.json`
+  (`/api/ps`; metric `restore/ollama_blind`). The run's own code stays. A tree that outlives a
+  failed kill (the same pid with the same creation time) keeps Ollama down until it is gone; his
+  login, post or Free GPU hands the GPU back at once (Ollama started), his Abort goes straight to the
+  restore (no hold after it), the mind stopping starts Ollama and writes the marker.
   A cancel absorbed by the end's cleanup counts as the mind stopping.
 - `stop(reason, code=)`: `login`/`discord` (LOGIN_ABORT; the mind's own resume and hand-over bring
   the live model; ignored once the GPU part is over), `owner` (his Abort: OWNER_ABORT, outcome
@@ -134,7 +156,9 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
   `stopped_by_owner`, the run's models unloaded, the mind stays paused), `shutdown` (INTERRUPTED:
   kill, Ollama started, receipt). During a foreign hold his login, post, Resume or Free GPU ends the
   hold through the mind's path; his Abort or Resume ends it with the restore. `until_back(timeout)`
-  returns once the GPU is handed to the mind's path or the restore has its verdict on the live model.
+  returns once the GPU is handed to the mind's path or the restore has its verdict on the live model;
+  from the pause on the GPU is the run's, so a pause still under way is waited for. A `start()` task
+  cancelled before it first runs frees the runner.
 - Logs: `gpu_run_go`, `gpu_run_refused`, `gpu_run_phase`, `gpu_run_foreign`, `gpu_run_restored`,
   `gpu_run_end` (ids, codes, counts, timings only).
 
@@ -150,8 +174,14 @@ recovers first, then wires `GpuRuns` into the mind:
 - The detector is built on `runner.own_pids`.
 - `pause()` first refuses, with nothing paused, what GpuControl lets through: his Discord post being
   answered (`owner_active`) and the voice service on the GPU (`voice_gpu`). Then it is GpuControl's
-  pause with the run's id, True whenever the pause took effect, even with its unload unfinished. A
-  pause his login or post ended counts as taken, so the hand-off is still checked.
+  pause with the run's id, True once the pause took effect and its cleanup is over, even with its
+  unload unfinished. The cleanup ends by unloading every model Ollama lists, so a cleanup (or the op)
+  still under way past the bound raises TimeoutError: maybe paused, `pause_timeout`, the full restore,
+  and no GPU work. An op that never closed the gate by then (it waits for GpuControl's lock or a
+  worldserver answer) is cancelled there and refuses (`gpu_busy`), and GpuControl refuses a run's
+  pause once that run is no longer under way (`gpu_run_ended`), so a late op never pauses for an
+  ended run. A pause his login, post or Resume ended (before its answer or during its cleanup)
+  counts as taken, so the hand-off is still checked, and answers False.
 - `resume()` is `resume_now("gpu_run")`, only for the pause the run owns. It never ends a Free GPU he
   pressed before his go, and calling it again does nothing.
 - `ensure_live()` answers None while his own pause stands (no live model is owed). The runner then
@@ -186,11 +216,16 @@ How each stop reaches the runner:
 |---|---|---|
 | His login | resume hook, or the preempt while "human" holds the lease | `login` |
 | His Discord post | resume hook | `discord` |
-| His Resume or Abort | resume hook or op | `owner` |
+| His Resume or Abort | resume hook (with nothing paused, `console_idle`: only before or during the GPU part) or op | `owner` |
 | His Free GPU | free-GPU hook (the pause becomes his, nothing new is unloaded) | `owner`, code `free_gpu` |
 | The mind stopping | drain | `shutdown` |
 
-The run's own pause passes the preempt straight through, so it never stops the run.
+The run's own pause passes the preempt straight through, so it never stops the run. The cleanup of
+the run's own pause never waits on the run in the preempt either (the run waits for that pause before
+acting on a stop); his own Free GPU's cleanup does wait for the run's hand-back, except while the run's
+pause op has not yet closed the gate under his pause (that op joins his pause and the run then acts on
+his stop, so the wait would be circular). The pause op ends its wait once his login, post or Resume
+ends the pause, so a hand-over waiting on the run is not held up by it.
 
 After a hand-off (`live_gpu` None after a pause), the mind's own path is checked within MindHost's
 bound:
@@ -335,23 +370,34 @@ mind's pause and hooks:
 `ledger.write_receipt` writes `gputrain/runs/<id>/<attempt>/receipt.json` (never overwritten), one
 line to the append-only `gputrain/ledger.jsonl`, and a `gpu_run` row when the connection has the
 table. It refuses an unknown outcome, a metric that is not a finite number, and an output that is
-not a 64-hex digest. `next_attempt` gives the next attempt number for a plan id.
+not a 64-hex digest. A different receipt for an attempt already written raises `FileExistsError`;
+the identical receipt again (a retry after a locked database or a failed ledger write) completes
+the missing ledger line and row without rewriting the file or repeating the line. Its write starts
+as `Store.transaction`'s does, with a commit that ends a read snapshot left open on the mind's shared
+connection (an INSERT in a snapshot another connection has committed past fails at once); its callers
+never hold a write unit open across it. On a database error it rolls its own write back. `next_attempt`
+gives the next attempt number for a plan id.
 
 ## Phase processes and Ollama control (`procs.py`)
 
 `PhaseProc.start(phase, run_dir=, base_env=)` runs a phase's `cmd` as a child in its own process tree
 (`selfies.job.ProcessTree`: a kill-on-close job on Windows, a process group elsewhere) with `phase_env`
-(offline Hugging Face, no telemetry, thread caps) and stderr in `run_dir/<phase>.stderr.log`. The child
+(offline Hugging Face, no telemetry, thread caps). Its stderr is never kept, since a warning or traceback can
+carry a prompt, a persona line or a training example: it is read through a pipe and only counted, and
+`run_dir/<phase>.stderr.json` holds `bytes`, `lines`, `sha256` and `returncode` once it ends
+(`PhaseProc.stderr_summary()` returns the same). The child
 talks on stdout, one JSON line per event: `loaded`, `step`, `eval` (numbers only), `checkpoint`
 (`step`, `path`), `done` (`outputs` {name: sha256}, `metrics` {name: number}) and `error` (`code`).
 `parse_event` refuses anything else; `PhaseProc.events()` turns a refused line into one
 `{"type": "error", "code": "bad_event"}` and ends. Nothing a trainer prints is logged.
 `kill()` ends the tree and returns the ms it took (at most 5 s of waiting); `left()` counts the tree's
 processes that have not exited (0 after a finished kill). `suspend()` / `resume()` freeze and thaw it
-(`NtSuspendProcess`), driven by `RamWatch` (suspend below 6 GiB available, resume above 10). After a
-kill that failed, the runner calls `release()`, which closes the child's asyncio transport and pipes
-at once (nobody waits for that child), so the garbage collector never finalizes it with a
-ResourceWarning.
+(`NtSuspendProcess` on each process of the job; elsewhere SIGSTOP / SIGCONT to its process group, the group its
+kill signals, so the workers a launcher started stop with it), driven by `RamWatch` (suspend below 6 GiB
+available, resume above 10). A suspend that froze nothing, or a resume that thawed nothing, changes nothing:
+`RamWatch` stays suspended and tries the resume again on its next tick. After a kill that failed, the runner
+calls `release()`, which closes the child's asyncio transport and pipes at once (nobody waits for that child),
+so the garbage collector never finalizes it with a ResourceWarning.
 
 `Ollama(url)` is the lifecycle a phase needs: `stop()` (taskkill of the tray app, then the server),
 `start()` (the tray app detached with the registry's `OLLAMA_*` values), `running()`, `listed()`,

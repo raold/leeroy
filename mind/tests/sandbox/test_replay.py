@@ -159,7 +159,7 @@ def test_save_and_load_round_trip(tmp_path):
                                                   "instance_id": 9, "boss_id": 3, "boss_name": "",
                                                   "state": "killed", "members": [1, 101]}],
                         his_line={"id": 7, "ts": 12.5, "channel": "raid", "to_guid": 0, "map": 533,
-                                  "zone": 3456, "text": "gg"}, speaker=101)
+                                  "zone": 3456, "text": "gg"}, speaker=101, cutoff=12.0)
     with_burst = dataclasses.replace(ep, burst=[dict(ep.his_line, id=6, text="1. Arkon"),
                                                 ep.his_line])
     replay.save(ep, "p", tmp_path / "a.json")
@@ -172,6 +172,28 @@ def test_save_and_load_round_trip(tmp_path):
     del data["episode"]["burst"]  # a case saved before bursts were kept
     (tmp_path / "old.json").write_bytes(json.dumps(data).encode())
     assert replay.load(tmp_path / "old.json") == (ep, "p")
+
+
+def test_load_refuses_a_case_without_a_cutoff_or_with_a_context_that_is_not_zone(tmp_path):
+    ep = replay.Episode(group=[101], events=[], speaker=101, cutoff=12.0,
+                        his_line={"id": 7, "ts": 12.5, "channel": "raid", "to_guid": 0, "map": 533,
+                                  "zone": 3456, "text": "gg"})
+    replay.save(ep, "p", tmp_path / "a.json")
+    data = json.loads((tmp_path / "a.json").read_bytes())
+    for name, edit, code in (("none", lambda e: e.update(cutoff=None), "malformed case: cutoff missing"),
+                             ("gone", lambda e: e.pop("cutoff"), "malformed case: cutoff missing"),
+                             ("text", lambda e: e.update(cutoff="12"), "malformed case: cutoff missing"),
+                             ("group", lambda e: e.update(context=[{"type": "group", "ts": 5}]),
+                              "malformed case: context")):
+        bad = json.loads(json.dumps(data))
+        edit(bad["episode"])
+        (tmp_path / f"{name}.json").write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(ValueError, match=code):
+            replay.load(tmp_path / f"{name}.json")
+    ok = json.loads(json.dumps(data))
+    ok["episode"]["context"] = [{"type": "zone", "ts": 5, "guid": 101, "zone_id": 1, "zone_name": "x"}]
+    (tmp_path / "zone.json").write_text(json.dumps(ok), encoding="utf-8")
+    assert replay.load(tmp_path / "zone.json")[0].context[0]["type"] == "zone"
 
 
 def live_with_episode(tmp_path, *, stranger=False, recent_bg=False):
@@ -556,7 +578,7 @@ def test_an_older_row_keeps_the_paste_rows_its_prompt_shows(rows):
 def test_rebase_keeps_every_age_at_the_cutoff_and_every_duration():
     """One offset for every server time (its ts, a realm kill's own times; never a duration or
     a zero): each event as old at the new clock's now as it was at the cutoff. An event after
-    the cutoff is left out; a case saved before the cutoff was kept is anchored at his line."""
+    the cutoff is left out."""
     cut, now = BASE, BASE + 9_000_000.5
 
     def ms(t: float) -> int:
@@ -581,8 +603,6 @@ def test_rebase_keeps_every_age_at_the_cutoff_and_every_duration():
     assert (k["fight_ms"], k["last_progress_ts"]) == (193_000, 0)  # a duration, a none
     assert (r.group_ts, r.context[0]["ts"]) == (ms(now) - 500_000, ms(now) - 600_000)
     assert (r.his_line, r.group, r.speaker) == (his, [101], 101)  # his lines are said at now
-    old = replay.rebase(dataclasses.replace(ep, cutoff=None), now)
-    assert old.events[0]["ts"] == ms(now) - 392_000  # its age at his line, 8 s before the cut
     assert ep.events[0]["ts"] == ms(cut - 400)  # the episode itself is untouched
 
 
