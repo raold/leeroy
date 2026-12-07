@@ -1605,3 +1605,74 @@ Rollback: `Leeroy.PvpStanding.Enable = 0` with `.reload config` (or a restart) s
 and the HK line at once; titles already applied stay. Setting the IP key back to 1 (with `.reload config`) returns
 the ranks to its kill-count ladder at each character's next map change. The two tables stay and are never read while
 the feature is off.
+
+# Battlegrounds the mind sees (`Leeroy.Battleground.*`) and his `.bot`
+
+The mind saw a battleground only as `bg_end` (who of the cast played, the winner). Now, while a battleground holds
+the owner or a cast member, it gets the match as it happens and its final scoreboard (`LeeroyEvents.cpp`'s
+`AllBattlegroundScript`; pure half `Lib/LeeroyBattleground`), every `zone` event names its map, and his `.bot` marks a
+member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`bg_end` for them is as before).
+
+- **Who and when.** A battleground is followed from the first tracked player's `OnBattlegroundAddPlayer` until its
+  `OnBattlegroundEnd`, or until its last tracked player's `OnBattlegroundRemovePlayerAtLeave` (a per-instance set
+  under a mutex: `Attendance`). Every other battleground's `OnBattlegroundUpdate`, which the core calls every world
+  tick, returns at once, and with nobody followed anywhere it reads one atomic. The set is kept whatever the switch
+  says, so `.reload config` turning it on mid-match picks the match up; only publishing follows the switch.
+- **Events** (each with `v`, `type`, `ts`; ids, numbers and two team words only):
+  - `bg_join {instance_id, bg_type, guid, team}` when a tracked player enters, `team` `"alliance"` or `"horde"`;
+    `bg_leave {instance_id, guid}` when one leaves before the end (after `bg_end` nothing is sent).
+  - `bg_start {instance_id, bg_type, map}` when the gates open (`OnBattlegroundStart`), if it holds anyone then.
+  - `bg_update {instance_id, bg_type, elapsed_ms, alliance, horde, rows}` while it is in progress: its scoreboard is
+    read at most once a second of its own updates, and a line goes out only when `Leeroy.Battleground.UpdateMs`
+    (default 5000) passed since the last one and something on it changed (a fingerprint of everything but the
+    clock). Droppable, like `zone`.
+  - `bg_score {instance_id, bg_type, map, duration_ms, winner, alliance, horde, rows}`, the final scoreboard, right
+    before the unchanged `bg_end`.
+  - A row is `{guid, team, kb, hk, deaths, honor, damage, healing, objectives}`, for tracked players only, from
+    `GetPlayerScores()` and `BattlegroundScore`'s public getters; `honor` is the scoreboard's bonus honor (at the end
+    it includes the win or loss bonus the core adds just before).
+  - `zone {guid, zone_id, zone_name, map}`: `map` is new (the player's map id).
+  - `owner_flag {guid}`: his `.bot`, `guid` the member he named or 0.
+  - Example: `{"v":1,"type":"bg_score","ts":1700000000000,"instance_id":9,"bg_type":3,"map":529,
+    "duration_ms":298000,"winner":"horde","alliance":0,"horde":1600,"rows":[{"guid":101,"team":"horde","kb":31,
+    "hk":40,"deaths":1,"honor":260,"damage":412000,"healing":0,"objectives":[0,3]}]}`. Every shape is a row of
+    `tests/fixtures/perception_protocol.jsonl`, which `tests/TestBattleground.cpp` checks against the encoders and
+    `mind/tests/test_protocol_perception.py` parses.
+- **Objectives, by `bg_type`, in the scoreboard's order** (the per-type score structs' public getters;
+  `BattlegroundScore::GetAttr1..5` are protected). The mind's battleground card reads them in this order:
+  - 1 Alterac Valley: graveyards assaulted, graveyards defended, towers assaulted, towers defended, mines captured
+  - 2 Warsong Gulch: flag captures, flag returns
+  - 3 Arathi Basin: bases assaulted, bases defended
+  - 7 Eye of the Storm: flag captures
+  - 9 Strand of the Ancients: demolishers destroyed, gates destroyed
+  - 30 Isle of Conquest: bases assaulted, bases defended
+  - any other type: none (`[]`)
+- **The numbers.** `bg_type` is the battleground played (`GetBgTypeID(true)`): a random queue's real one, never 32
+  (`bg_end` keeps `GetBgTypeID()`, which is 32 for a random queue). `elapsed_ms` and `duration_ms` are the core's
+  match clock (`GetStartTime()`, from the battleground's creation, preparation included, as the client's own timer
+  shows it). `alliance` and `horde` are `GetTeamScore`: resources in Arathi Basin and Eye of the Storm, captures in
+  Warsong Gulch; Alterac Valley, Isle of Conquest and Strand of the Ancients keep their scores where the core gives
+  no getter, so theirs are 0.
+- **PvP kills.** No second hook: the Realm's `OnPlayerPVPKill` (`pvp_kill`, `Realm/RealmBodies.cpp`) already sends
+  every killing blow on a watched player, in and out of battlegrounds. The scoreboard's `kb`, `hk` and `deaths` are
+  the match's own numbers.
+- **`.bot [name]`** (a `CommandScript`, `SEC_PLAYER`, not from the console). Only `Leeroy.HumanGuid` may use it.
+  With no name it sends `owner_flag {guid: 0}`; with one word it looks the name up among the cast (as the core
+  normalizes names, so any case) and sends that member's guid. A sent flag answers "Noted." to him alone: the game
+  cannot know whether the mind finds the moment (the mind stores it in `owner_flag`, or counts it in
+  `owner_flag_unmatched`, which `turing flags` shows). Refusals, to him alone and sending nothing: "No guild member
+  by that name.", "Usage: .bot [name]" for more than one word, and "Not noted: mod-leeroy is off." when
+  `Leeroy.Enable` is 0. Anyone else gets no reply at all: the handler sets the core's error flag and returns false,
+  so the core shows neither a reply nor the syntax help it prints for a plain false (its "no such command" cannot be
+  had for a command that exists). Logs `owner_flag_sent guid=`.
+- **Switches.** `Leeroy.Battleground.Enable` (default 1): 0, or a value that is not a boolean (one
+  `battleground_invalid reason=switch_not_boolean` line per config load), sends no `bg_*` event; `bg_end`, `zone`'s
+  map and `.bot` do not depend on it. `Leeroy.Battleground.UpdateMs` (default 5000, 1000 to 60000): a value outside
+  sends no `bg_update` (one `battleground_update_invalid update_ms= reason=out_of_range` line per config load); the
+  other events go on. Both apply on `.reload config`.
+- **An older mind.** The protocol stays version 1. A mind without these types refuses each new line as
+  `bridge_line_rejected: unknown type: bg_...` and drops it (no crash, nothing stored), and ignores `zone`'s `map`;
+  release the mind half with the native one. Nothing is armed per connection (unlike `owner_move`): a followed
+  match sends at most one line every `UpdateMs` besides its joins, leaves, start and score.
+
+**Native rebuild required.** Add both keys to the live `mod_leeroy.conf`, then run `scripts/ac-snapshot.sh`.

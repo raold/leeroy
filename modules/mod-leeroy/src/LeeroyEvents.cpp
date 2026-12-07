@@ -1,10 +1,18 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 
 #include "LeeroyEvents.h"
+#include "LeeroyBattleground.h"
 #include "LeeroyEmotes.h"
 #include "LeeroyModule.h"
 
 #include "Battleground.h"
+#include "BattlegroundAB.h"
+#include "BattlegroundAV.h"
+#include "BattlegroundEY.h"
+#include "BattlegroundIC.h"
+#include "BattlegroundSA.h"
+#include "BattlegroundScore.h"
+#include "BattlegroundWS.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "Group.h"
@@ -20,6 +28,7 @@
 #include "World.h"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -258,6 +267,109 @@ Leeroy::BgWinner Winner(TeamId team)
             return Leeroy::BgWinner::None;
     }
 }
+
+static_assert(TEAM_ALLIANCE == Leeroy::Battleground::kAlliance && TEAM_HORDE == Leeroy::Battleground::kHorde,
+    "the core's TeamId moved: update Lib/LeeroyBattleground.h");
+
+// The battlegrounds holding a tracked player, and when each is next due a bg_update. Any thread.
+Leeroy::Battleground::Attendance& Attendance()
+{
+    static Leeroy::Battleground::Attendance attendance;
+    return attendance;
+}
+
+Leeroy::Battleground::UpdateThrottle& Throttle()
+{
+    static Leeroy::Battleground::UpdateThrottle throttle(Leeroy::Battleground::kDefaultUpdateMs);
+    return throttle;
+}
+
+std::uint64_t SteadyMs()
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+bool BattlegroundPublishing()
+{
+    LeeroyModule const& module = LeeroyModule::Instance();
+    return module.Enabled() && module.BattlegroundEnabled();
+}
+
+// The type's own scoreboard columns, in the scoreboard's order (README, "Battlegrounds"); none for another type. The
+// per-type score structs' public getters only: BattlegroundScore::GetAttr1..5 are protected.
+std::vector<std::uint32_t> Objectives(BattlegroundTypeId type, BattlegroundScore const* score)
+{
+    switch (type)
+    {
+        case BATTLEGROUND_WS:
+            if (auto const* s = dynamic_cast<BattlegroundWGScore const*>(score))
+                return {s->GetFlagCaptures(), s->GetFlagReturns()};
+            break;
+        case BATTLEGROUND_AB:
+            if (auto const* s = dynamic_cast<BattlegroundABScore const*>(score))
+                return {s->GetBasesAssaulted(), s->GetBasesDefended()};
+            break;
+        case BATTLEGROUND_EY:
+            if (auto const* s = dynamic_cast<BattlegroundEYScore const*>(score))
+                return {s->GetFlagCaptures()};
+            break;
+        case BATTLEGROUND_AV:
+            if (auto const* s = dynamic_cast<BattlegroundAVScore const*>(score))
+                return {s->GetGraveyardsAssaulted(), s->GetGraveyardsDefended(), s->GetTowersAssaulted(),
+                    s->GetTowersDefended(), s->GetMinesCaptured()};
+            break;
+        case BATTLEGROUND_SA:
+            if (auto const* s = dynamic_cast<BattlegroundSAScore const*>(score))
+                return {s->GetDemolishersDestroyed(), s->GetGatesDestroyed()};
+            break;
+        case BATTLEGROUND_IC:
+            if (auto const* s = dynamic_cast<BattlegroundICScore const*>(score))
+                return {s->GetBasesAssaulted(), s->GetBasesDefended()};
+            break;
+        default:
+            break;
+    }
+    return {};
+}
+
+// The battleground now, with the scoreboard rows of its tracked players only, in its player order. On the thread
+// that updates or ends it.
+Leeroy::Battleground::Snapshot ReadScoreboard(Battleground const* bg)
+{
+    LeeroyModule& module = LeeroyModule::Instance();
+    BattlegroundTypeId const type = bg->GetBgTypeID(true);
+    Leeroy::Battleground::Snapshot s;
+    s.instanceId = bg->GetInstanceID();
+    s.bgType = static_cast<std::uint32_t>(type);
+    s.mapId = bg->GetMapId();
+    s.elapsedMs = bg->GetStartTime();
+    s.allianceScore = bg->GetTeamScore(TEAM_ALLIANCE);
+    s.hordeScore = bg->GetTeamScore(TEAM_HORDE);
+    auto const* scores = bg->GetPlayerScores();
+    for (auto const& [guid, player] : bg->GetPlayers())
+    {
+        uint32 const lowGuid = guid.GetCounter();
+        if (!player || !scores || !module.IsTracked(lowGuid))
+            continue;
+        auto const it = scores->find(lowGuid);
+        if (it == scores->end() || !it->second)
+            continue;
+        BattlegroundScore const* score = it->second;
+        Leeroy::Battleground::ScoreRow row;
+        row.guid = lowGuid;
+        row.team = static_cast<std::uint8_t>(player->GetBgTeamId());
+        row.killingBlows = score->GetKillingBlows();
+        row.honorableKills = score->GetHonorableKills();
+        row.deaths = score->GetDeaths();
+        row.bonusHonor = score->GetBonusHonor();
+        row.damageDone = score->GetDamageDone();
+        row.healingDone = score->GetHealingDone();
+        row.objectives = Objectives(type, score);
+        s.rows.push_back(std::move(row));
+    }
+    return s;
+}
 }
 
 void LeeroyPublishChat(Player* speaker, Leeroy::Channel channel, std::string const& text, uint32 toGuid)
@@ -433,7 +545,7 @@ public:
             return;
         AreaTableEntry const* area = sAreaTableStore.LookupEntry(newZone);
         std::string_view const name = area ? DbcText(area->area_name[DbcLocale()]) : std::string_view();
-        module.Publish(Leeroy::EncodeZone(Leeroy::NowUnixMs(), guid, newZone, name), true);
+        module.Publish(Leeroy::EncodeZone(Leeroy::NowUnixMs(), guid, newZone, name, player->GetMapId()), true);
     }
 
     void OnPlayerAchievementComplete(Player* player, AchievementEntry const* achievement) override
@@ -579,17 +691,82 @@ private:
     }
 };
 
+// Battlegrounds holding a tracked player (never arenas): bg_join and bg_leave, bg_start, a throttled bg_update and
+// the final bg_score just before bg_end. The attendance is kept whatever Leeroy.Battleground.Enable says, so a reload
+// that turns it on mid-match picks the match up; only publishing follows the switch. bg_end is as it always was.
 class LeeroyEventsBattlegroundScript : public AllBattlegroundScript
 {
 public:
     LeeroyEventsBattlegroundScript() : AllBattlegroundScript("LeeroyEventsBattlegroundScript",
-        { ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_END })
+        { ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_START, ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_ADD_PLAYER,
+          ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_REMOVE_PLAYER_AT_LEAVE, ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_UPDATE,
+          ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_END })
     {
     }
 
+    // Battleground::_ProcessJoin, when the gates open (battlegrounds only: arenas start in OnArenaStart).
+    void OnBattlegroundStart(Battleground* bg) override
+    {
+        if (!bg || bg->isArena() || !Attendance().Holds(bg->GetInstanceID()) || !BattlegroundPublishing())
+            return;
+        LeeroyModule::Instance().Publish(Leeroy::Battleground::EncodeStart(Leeroy::NowUnixMs(), bg->GetInstanceID(),
+            static_cast<uint32>(bg->GetBgTypeID(true)), bg->GetMapId()), false);
+    }
+
+    // Battleground::AddPlayer, once the player is in its player list.
+    void OnBattlegroundAddPlayer(Battleground* bg, Player* player) override
+    {
+        if (!bg || !player || bg->isArena())
+            return;
+        LeeroyModule& module = LeeroyModule::Instance();
+        uint32 const guid = LowGuid(player);
+        if (!module.IsTracked(guid) || !Attendance().Join(bg->GetInstanceID(), guid) || !BattlegroundPublishing())
+            return;
+        module.Publish(Leeroy::Battleground::EncodeJoin(Leeroy::NowUnixMs(), bg->GetInstanceID(),
+            static_cast<uint32>(bg->GetBgTypeID(true)), guid, static_cast<std::uint8_t>(player->GetBgTeamId())), false);
+    }
+
+    // Battleground::RemovePlayerAtLeave, after the player and its score are gone. After the end the attendance is
+    // already empty, so only a leave during the match is sent.
+    void OnBattlegroundRemovePlayerAtLeave(Battleground* bg, Player* player) override
+    {
+        if (!bg || !player || bg->isArena())
+            return;
+        uint32 const instanceId = bg->GetInstanceID();
+        uint32 const guid = LowGuid(player);
+        if (!Attendance().Leave(instanceId, guid))
+            return;
+        if (!Attendance().Holds(instanceId))
+            Throttle().Forget(instanceId);
+        if (BattlegroundPublishing())
+            LeeroyModule::Instance().Publish(Leeroy::Battleground::EncodeLeave(Leeroy::NowUnixMs(), instanceId, guid),
+                false);
+    }
+
+    // Battleground::Update, every world tick for every battleground: anything not held returns at once.
+    void OnBattlegroundUpdate(Battleground* bg, uint32 diff) override
+    {
+        if (Attendance().Empty() || !bg || bg->isArena() || bg->GetStatus() != STATUS_IN_PROGRESS)
+            return;
+        LeeroyModule& module = LeeroyModule::Instance();
+        uint32 const period = module.BattlegroundUpdateMs();
+        if (!period || !BattlegroundPublishing() || !Attendance().Read(bg->GetInstanceID(), diff))
+            return;
+        Leeroy::Battleground::Snapshot const s = ReadScoreboard(bg);
+        Throttle().SetPeriod(period);   // follows a .reload config
+        if (Throttle().Due(s.instanceId, SteadyMs(), Leeroy::Battleground::Fingerprint(s)))
+            module.Publish(Leeroy::Battleground::EncodeUpdate(Leeroy::NowUnixMs(), s), true);
+    }
+
+    // Battleground::EndBattleground, after the rewards: the final scoreboard, then bg_end as before.
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeamId) override
     {
         LeeroyModule& module = LeeroyModule::Instance();
+        uint32 const instanceId = bg->GetInstanceID();
+        if (!bg->isArena() && Attendance().End(instanceId) && BattlegroundPublishing())
+            module.Publish(Leeroy::Battleground::EncodeScore(Leeroy::NowUnixMs(), ReadScoreboard(bg),
+                Winner(winnerTeamId)), false);
+        Throttle().Forget(instanceId);
         std::vector<uint32> members;
         for (auto const& entry : bg->GetPlayers())
             if (module.IsTracked(entry.first.GetCounter()))

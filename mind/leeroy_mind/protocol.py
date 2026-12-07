@@ -183,11 +183,82 @@ class BgEnd:
 
 
 @dataclass(frozen=True, slots=True)
+class BgStart:
+    """A battleground holding a tracked player opened its gates (never an arena). bg_type is the
+    battleground played (a random queue's real one), map its map."""
+    ts: int
+    instance_id: int
+    bg_type: int
+    map: int
+
+
+@dataclass(frozen=True, slots=True)
+class BgJoin:
+    """A tracked player entered a battleground; team is "alliance" or "horde"."""
+    ts: int
+    instance_id: int
+    bg_type: int
+    guid: int
+    team: str
+
+
+@dataclass(frozen=True, slots=True)
+class BgLeave:
+    """A tracked player left a battleground before its end (after the end nothing is sent)."""
+    ts: int
+    instance_id: int
+    guid: int
+
+
+@dataclass(frozen=True, slots=True)
+class BgRow:
+    """One tracked player's scoreboard line. objectives: the type's own columns in the scoreboard's
+    order (modules/mod-leeroy/README.md, "Battlegrounds"); none for a type without any."""
+    guid: int
+    team: str
+    kb: int
+    hk: int
+    deaths: int
+    honor: int
+    damage: int
+    healing: int
+    objectives: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class BgUpdate:
+    """The running scoreboard, at most one a Leeroy.Battleground.UpdateMs and only when it moved;
+    alliance and horde are the core's team scores (0 in AV, IC and SotA, which keep theirs apart)."""
+    ts: int
+    instance_id: int
+    bg_type: int
+    elapsed_ms: int
+    alliance: int
+    horde: int
+    rows: tuple[BgRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BgScore:
+    """The final scoreboard, sent just before the unchanged bg_end."""
+    ts: int
+    instance_id: int
+    bg_type: int
+    map: int
+    duration_ms: int
+    winner: str
+    alliance: int
+    horde: int
+    rows: tuple[BgRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Zone:
     ts: int
     guid: int
     zone_id: int
     zone_name: str
+    map: int = -1  # -1 from an older native, which sent no map
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,7 +310,8 @@ class Error:
 
 
 Event = (Hello | Cast | Login | Logout | Chat | TextEmote | AfkEvent | Boss | Death | Resurrect
-         | LootDrop | LootWon | Achievement | BgEnd | Zone | Group | DcStatus | Ack | Pong | Error)
+         | LootDrop | LootWon | Achievement | BgEnd | BgStart | BgJoin | BgLeave | BgUpdate | BgScore
+         | Zone | Group | DcStatus | Ack | Pong | Error)
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,7 +384,8 @@ _CORE_EVENTS: dict[str, type] = {
     "hello": Hello, "cast": Cast, "login": Login, "logout": Logout, "chat": Chat,
     "text_emote": TextEmote, "afk": AfkEvent, "owner_flag": OwnerFlag, "boss": Boss, "death": Death,
     "resurrect": Resurrect, "loot_drop": LootDrop, "loot_won": LootWon,
-    "achievement": Achievement, "bg_end": BgEnd, "zone": Zone, "group": Group,
+    "achievement": Achievement, "bg_end": BgEnd, "bg_start": BgStart, "bg_join": BgJoin,
+    "bg_leave": BgLeave, "bg_update": BgUpdate, "bg_score": BgScore, "zone": Zone, "group": Group,
     "dc_status": DcStatus, "ack": Ack, "pong": Pong, "error": Error,
 }
 _CORE_COMMANDS: dict[str, type] = {
