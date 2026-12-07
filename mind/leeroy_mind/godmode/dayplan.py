@@ -79,7 +79,7 @@ def schema(options, slots):
     block = {"slot": enum(slots), "activity": enum(options),
              "place": enum(sorted({p for places in options.values() for p in places}))}
     return {"title": "day_plans", "type": "object", "additionalProperties": False, "required": ["blocks"],
-            "properties": {"blocks": {"type": "array", "minItems": min(2, len(slots)), "maxItems": 4,
+            "properties": {"blocks": {"type": "array", "minItems": min(2, len(slots)), "maxItems": min(4, len(slots)),
                 "items": {"type": "object", "additionalProperties": False,
                           "properties": block, "required": list(block)}}}}
 
@@ -182,7 +182,7 @@ async def stage_day_plans(ctx, places, *, enabled=lambda: True):
     if not cohorts:
         return
     active = holidays(ctx.store, ctx.clock.now())
-    system = system_prompt("day_plans", "Choose two to four different slots for tomorrow's WoW day. "
+    system = system_prompt("day_plans", "Choose different slots for tomorrow's WoW day: no fewer than min_blocks, no more than max_blocks. "
         "Choose only listed activity/place pairs. Build one shared schedule for these members.",
         ctx.settings.data_dir, human=ctx.ident)
     attempted = set()
@@ -200,13 +200,15 @@ async def stage_day_plans(ctx, places, *, enabled=lambda: True):
             continue
         layout = schema(options, room)
         question = json.dumps({"members": [preferences(ctx.persona(g), edits[g]) for g in members],
-                               "pairings": options, "start_hours": list(room)})
+                               "pairings": options, "start_hours": list(room),
+                               "min_blocks": min(2, len(room)), "max_blocks": min(4, len(room))})
         try:
             answer = await ctx.reasoner.json(system, question, layout, before_call=reserve_call)
             check_schema(layout, answer)
             blocks = answer["blocks"]
-            if len({b["slot"] for b in blocks}) != len(blocks) or any(
-                    b["place"] not in options[b["activity"]] for b in blocks):
+            if len({b["slot"] for b in blocks}) != len(blocks):
+                raise ValueError("duplicate_day_slot")
+            if any(b["place"] not in options[b["activity"]] for b in blocks):
                 raise ValueError("invalid_day_pairing")
             validate_pair()
         except PairChanged:
@@ -215,7 +217,7 @@ async def stage_day_plans(ctx, places, *, enabled=lambda: True):
         except (ValueError, ReflectionError) as exc:
             if isinstance(exc, ReflectionError) and exc.fatal:
                 raise
-            ctx.fail("day_plans", unit, ValueError("invalid_day_plan"))
+            ctx.fail("day_plans", unit, exc)
             attempted.update(members)
             continue
 
