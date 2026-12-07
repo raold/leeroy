@@ -294,6 +294,9 @@ class FakeOllama:
         self.load_states: tuple[str, ...] = ("RUNNING",)
         self.unloaded: list[str] = []
         self.started_with_survivors: list[bool] = []
+        self.ps_fails_in: tuple[str, ...] = ()     # /api/ps does not answer in these runner states
+        self.ps_fails: int | None = None           # ... this many times (None: every time)
+        self.on_running = None
 
     def loads_during_run(self, name, states=("RUNNING",)):
         self.foreign_load, self.load_states = name, tuple(states)
@@ -318,6 +321,8 @@ class FakeOllama:
         return 900
 
     async def running(self):
+        if self.on_running:
+            self.on_running()
         return self.up
 
     async def listed(self):
@@ -328,6 +333,10 @@ class FakeOllama:
     async def loaded(self):
         if not self.up:
             raise OSError("down")
+        if self.rig.state in self.ps_fails_in and (self.ps_fails is None or self.ps_fails > 0):
+            if self.ps_fails is not None:
+                self.ps_fails -= 1
+            raise OSError("timed out")
         out = [dict(m) for m in self.models]
         if self.foreign_load and self.rig.state in self.load_states:
             out.append({"name": self.foreign_load, "size": 2 << 30, "size_vram": 2 << 30})
@@ -376,6 +385,9 @@ class Proc:
 
     def resume(self):
         self.resumes += 1
+        if self.rig.thaw_fails:
+            self.rig.thaw_fails -= 1
+            return 0                                # thawed nothing
         return self.inner.resume()
 
 
@@ -397,6 +409,7 @@ class Rig:
         self.spawned: list[str] = []
         self.procs: list[Proc] = []
         self.kill_fails = 0
+        self.thaw_fails = 0
         self.spawn_error: Exception | None = None
         self.seen_pids: frozenset[int] = frozenset()
         self.survive_until: float | None = None
@@ -488,11 +501,16 @@ class Rig:
         self.clock.task = task
         return task
 
-    async def run(self, plan, path=None, by="console"):
+    async def run(self, plan, path=None, by="console", limit=6 * 3600.0):
+        """The run to its end, the clock moved WATCH_S at a time; AssertionError past `limit` fake seconds."""
         if isinstance(plan, tuple):
             plan, path = plan
         task = self.start(plan, path, by)
+        t0 = self.clock.monotonic()
         while not task.done():
+            if self.clock.monotonic() - t0 > limit:
+                task.cancel()
+                raise AssertionError(f"the run did not end within {limit:g} s")
             await self.clock.advance(WATCH_S)
             if self.state == "RUNNING":
                 await asyncio.sleep(0.002)          # a real trainer runs in real time: let it
@@ -1534,4 +1552,155 @@ def test_a_blind_hold_keeps_the_runs_first_code(rig):
         assert (r.outcome, r.code) == ("failed", "oom") and r.metrics["restore/detector_blind"] == 1.0
         marker = json.loads((rig.data_dir / DETECTOR_BLIND).read_text(encoding="utf-8"))
         assert marker["code"] == "detector_blind" and r.live_gpu is True
+    go(body())
+
+
+# -- Codex review of #560: the model list unknown, the pause, an early cancel, blindness, earlier models ------
+
+def test_an_unanswered_api_ps_at_prepare_starts_no_gpu_work(rig):                     # PRRT_kwDOVcK35c7A0B-k
+    async def body():
+        rig.plan, rig.path = rig.make("ps-prepare", ("train", "free", 6.0), args=("--hang",))
+        rig.ollama.models = [model("someone-elses-model:latest")]   # still loaded, and /api/ps does not say so
+        rig.ollama.ps_fails_in = ("PREPARE_GPU",)
+        task = rig.start(rig.plan)
+        await rig.clock.advance(60)
+        assert rig.spawned == [] and not task.done() and rig.runner.status()["state"] == "FOREIGN_ABORT"
+        assert rig.host.paused and "someone-elses-model:latest" not in rig.ollama.unloaded
+        rig.ollama.models = []
+        await rig.clock.advance(CLEAR_S + WATCH_S)
+        r = await task
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "ps_failed", True)
+        assert rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+    go(body())
+
+
+def test_a_brief_api_ps_failure_at_prepare_is_read_again(rig):                       # PRRT_kwDOVcK35c7A0B-k
+    async def body():
+        rig.ollama.models = [model(LIVE)]
+        rig.ollama.ps_fails_in, rig.ollama.ps_fails = ("PREPARE_GPU",), 2
+        r = await rig.run(rig.free_plan, limit=1800)
+        assert r.outcome == "done" and rig.spawned == ["train"] and rig.ollama.unloaded == [LIVE]
+    go(body())
+
+
+def test_an_unanswered_api_ps_while_running_is_a_failed_sample(rig):                 # PRRT_kwDOVcK35c7A0B-k
+    async def body():
+        rig.plan, rig.path = rig.make("ps-running", ("train", "free", 6.0), args=("--hang",), est=1.0)
+        rig.ollama.ps_fails_in = ("RUNNING",)
+        r = await rig.run(rig.plan)
+        assert (r.outcome, r.code) == ("foreign_abort", "sample_failed") and rig.procs[0].suspends == 1
+    go(body())
+
+
+def test_an_unanswered_api_ps_in_the_hold_is_never_clear(rig):                       # PRRT_kwDOVcK35c7A0B-k
+    async def body():
+        rig.plan, rig.path = rig.make("ps-hold", ("train", "free", 6.0), args=("--hang",))
+        rig.detector.finding_from(state="RUNNING", count=1)
+        rig.ollama.ps_fails_in = ("FOREIGN_ABORT",)
+        task = rig.start(rig.plan)
+        await rig.clock.advance(CLEAR_S + 60)
+        assert not task.done() and rig.host.paused and "resume" not in rig.host.calls
+        rig.ollama.ps_fails_in = ()
+        await rig.clock.advance(CLEAR_S + WATCH_S)
+        r = await task
+        assert (r.outcome, r.code, r.live_gpu) == ("foreign_abort", "foreign", True)
+    go(body())
+
+
+def test_until_back_waits_while_the_pause_is_still_under_way(rig):                   # PRRT_kwDOVcK35c7A0B-q
+    async def body():
+        seen, pause = [], rig.host.pause
+
+        async def slow_pause(run_id):
+            rig.runner.stop("login")                          # his login while the pause still unloads
+            seen.append(await rig.runner.until_back(0.05))
+            return await pause(run_id)
+        rig.host.pause = slow_pause
+        r = await rig.run(rig.exclusive_plan)
+        assert seen == [False] and (r.outcome, r.code) == ("login_abort", "login")
+        assert await rig.runner.until_back(0.01) is True and rig.spawned == [] and rig.ollama.calls == []
+        assert "resume" not in rig.host.calls
+    go(body())
+
+
+def test_a_run_task_cancelled_before_it_first_runs_frees_the_runner(rig):            # PRRT_kwDOVcK35c7A0B-u
+    async def body():
+        task = rig.runner.start(rig.exclusive_plan, rig.path, by="console")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert rig.runner.status()["id"] is None and await rig.runner.until_back(0.01) is True
+        assert rig.host.calls == [] and rig.receipts() == [] and read_active(rig.data_dir) is None
+        r = await rig.run(rig.exclusive_plan)                 # the next start is accepted
+        assert r.outcome == "done" and r.attempt == 1
+    go(body())
+
+
+def blind_at_the_edge(rig, fails):
+    """The first trainer ends while its first sample is pending, and that sample fails; `fails` samples in all
+    fail until the second trainer starts."""
+    orig, left = rig.detector.observe, [fails]
+
+    def observe():
+        if rig.state == "RUNNING" and rig.spawned == ["one"] and left[0] == fails:
+            proc, t0 = rig.procs[0].inner, time.monotonic()
+            while proc.returncode is None and time.monotonic() - t0 < 10:
+                time.sleep(0.01)
+        if left[0] and rig.spawned == ["one"]:
+            left[0] -= 1
+            rig.order.append("sample:failed")
+            raise OSError("pdh")
+        rig.order.append("sample:ok")
+        return orig()
+    rig.detector.observe = observe
+    return rig.make(f"blind-edge-{fails}", ("one", "exclusive", 12.0), ("two", "exclusive", 12.0),
+                    args=("--steps", "2", "--every-ms", "5"))
+
+
+def test_a_gpu_phase_never_starts_while_the_detector_is_blind(rig):                  # PRRT_kwDOVcK35c7A0B-2
+    async def body():
+        r = await rig.run(blind_at_the_edge(rig, 3))
+        assert r.outcome == "done" and rig.spawned == ["one", "two"]
+        before = [e for e in rig.order[:rig.order.index("phase:two")] if e.startswith("sample:")]
+        assert before.count("sample:failed") == 3 and before[-1] == "sample:ok"
+    go(body())
+
+
+def test_blindness_past_five_minutes_at_a_phase_boundary_ends_the_run(rig):          # PRRT_kwDOVcK35c7A0B-2
+    async def body():
+        r = await rig.run(blind_at_the_edge(rig, 10 ** 6))
+        assert (r.outcome, r.code) == ("foreign_abort", "sample_failed") and rig.spawned == ["one"]
+        assert r.metrics["restore/detector_blind"] == 1.0
+    go(body())
+
+
+@pytest.mark.parametrize("reason, code, outcome", [("login", None, "login_abort"),
+                                                   ("owner", "free_gpu", "stopped_by_owner")])
+def test_the_phase_befores_models_stay_the_runs_until_they_are_unloaded(rig, reason, code, outcome):
+    async def body():                                                                 # PRRT_kwDOVcK35c7A0B-6
+        plan, path = rig.make(f"two-models-{reason}", ("bench", "ollama:model-a", 19.0), ("train", "free", 6.0),
+                              args=("--steps", "2", "--every-ms", "5"))
+        rig.when("RUNNING", lambda: rig.ollama.models.append(model("model-a:latest")))   # its client loads it
+
+        def stop_while_preparing_the_next():
+            if rig.state == "PREPARE_GPU" and rig.runner.status()["index"] == 1:
+                rig.runner.stop(reason, code=code)
+        rig.ollama.on_running = stop_while_preparing_the_next
+        r = await rig.run(plan, path)
+        assert r.outcome == outcome and rig.spawned == ["bench"] and "resume" not in rig.host.calls
+        assert "model-a:latest" in rig.ollama.unloaded and rig.ollama.models == []
+    go(body())
+
+
+def test_a_resume_that_thaws_nothing_keeps_the_phase_frozen_and_is_tried_again(rig, caplog):   # coordinator
+    async def body():
+        caplog.set_level(logging.DEBUG, logger="leeroy_mind")
+        rig.plan, rig.path = rig.make("thaw-again", ("hold", "exclusive", 12.0), args=("--steps", "40", "--every-ms",
+                                                                                      "5"), est=1.0)
+        rig.detector.fail_from(state="RUNNING", count=2)
+        rig.thaw_fails = 1
+        r = await rig.run(rig.plan)
+        assert r.outcome == "done" and rig.procs[0].suspends == 1 and rig.procs[0].resumes == 2
+        resumed = [x.getMessage() for x in caplog.records if "gpu_run_resumed" in x.getMessage()]
+        assert len(resumed) == 1 and "gpu_run_resume_failed" in caplog.text
     go(body())
