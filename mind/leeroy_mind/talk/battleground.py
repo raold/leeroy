@@ -48,6 +48,7 @@ MAX_WITH = 3  # guild members named after him in "with ..." (then "and N more")
 _TYPES = ("bg_start", "bg_join", "bg_leave", "bg_update", "bg_score")
 _TEAMS = {"horde": "Horde", "alliance": "Alliance"}
 _ROW_INTS = ("guid", "kb", "hk", "deaths", "honor", "damage", "healing")
+_READ = object()  # the worldserver start: read here (a caller that read it passes it in)
 
 
 @dataclass(frozen=True)
@@ -185,9 +186,10 @@ def _boot(conn) -> float | None:
     return boot[0] if boot else None
 
 
-def _scan(conn, *, now: float, since: float) -> list[_Open]:
+def _scan(conn, *, now: float, since: float, boot=_READ) -> list[_Open]:
     """Every match with a row in [since, now], oldest first, with its earlier rows read back
-    LOOKBACK_S."""
+    LOOKBACK_S. `boot`: the worldserver's latest start when the caller already read it (None:
+    none kept); by default it is read here, once, only when there are rows."""
     marks = ",".join("?" * len(_TYPES))
     found = conn.execute(
         f"SELECT ts, type, payload FROM game_event WHERE type IN ({marks}) AND ts BETWEEN ? AND ? "
@@ -217,7 +219,8 @@ def _scan(conn, *, now: float, since: float) -> list[_Open]:
         if kind == "bg_score":
             segments.append(open_.pop(inst))
     segments.extend(open_.values())
-    boot = _boot(conn) if segments else None
+    if boot is _READ:
+        boot = _boot(conn) if segments else None
     out = [b for seg in segments for part in _cut(seg, boot) if (b := _build(part)) is not None]
     out.sort(key=lambda b: b.first)
     return [b for b in out if (b.ended if b.ended is not None else b.last) >= since]
@@ -360,15 +363,17 @@ def match_line(m: Match, *, guid: int, human: int, now: float, names: dict[int, 
 
 
 def match_lines(conn, *, guid: int, human: int, now: float, names: dict[int, str], called: str,
-                ended_before: float | None = None) -> list[str]:
+                ended_before: float | None = None, boot=_READ) -> list[str]:
     """Her battleground for her card: the match she is in while its newest scoreboard is at most
     LIVE_STALE_S old (its clock run on to `now`; one she left, or is still waiting at the gates
     of, has none), else the last finished match she took part in within LAST_MATCH_S, with
     `ended_before` only one that ended at or before that time (never a filter on a live match).
-    At most one line today; a list so the card and the episode block take it alike."""
+    At most one line today; a list so the card and the episode block take it alike. `boot`: the
+    worldserver's latest start (wowcal.load_boot's first value, or None) when the caller read meta
+    already, as the card does; by default read here."""
     if guid == human:
         return []
-    found = _scan(conn, now=now, since=now - LAST_MATCH_S)
+    found = _scan(conn, now=now, since=now - LAST_MATCH_S, boot=boot)
     for b in sorted(found, key=lambda b: b.updated or 0.0, reverse=True):
         if b.ended is not None or b.updated is None or now - b.updated > LIVE_STALE_S:
             continue

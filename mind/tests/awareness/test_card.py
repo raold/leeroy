@@ -11,6 +11,7 @@ from leeroy_mind.awareness import Card, CardContext, CardSources, ContextItem, P
 from leeroy_mind.awareness.card import PRIORITY
 from leeroy_mind.bodies import ALL
 from leeroy_mind.claims.store import add, supersede
+from leeroy_mind.culture.wowcal import BOOT_KEY
 from leeroy_mind.personas.io import save_persona
 from leeroy_mind.protocol import (BgJoin, BgRow, BgScore, BgUpdate, Boss, Chat, Death, Group, Hello,
                                   Login, Logout, LootWon, TextEmote, Zone)
@@ -416,6 +417,13 @@ def test_drama_cannot_reveal_another_private_pair(populated,clock):
 
 
 def test_no_card_content_is_logged_and_reads_are_bounded(populated,clock,caplog):
+    # the worst case: a finished match, a live one and the worldserver's start all to read
+    played(populated, clock)
+    now = clock.now()
+    populated.insert_game_event(BgJoin(0, 12, 3, 101, "horde"), session_id=None, ts=now - 300)
+    populated.insert_game_event(BgUpdate(0, 12, 3, 252_000, 430, 1210,
+        (BgRow(101, "horde", 2, 9, 0, 0, 0, 0, (0, 0)),)), session_id=None, ts=now)
+    populated.set_meta(BOOT_KEY, json.dumps({"started": now - 5000, "seen": now - 4900}))
     statements=[]
     populated.conn.set_trace_callback(statements.append)
     try:
@@ -425,7 +433,8 @@ def test_no_card_content_is_logged_and_reads_are_bounded(populated,clock,caplog)
     finally:
         populated.conn.set_trace_callback(None)
     assert caplog.text==""
-    assert len(statements)<=17  # 16, and one for her battleground (talk/battleground.py)
+    assert "In Arathi Basin" in result.render()
+    assert len(statements)<=16
     assert all(sql.lstrip().startswith(("SELECT","WITH")) for sql in statements)
 
 
@@ -509,3 +518,16 @@ def test_a_discord_card_without_game_events_lists_them_missing(clock):
         assert "game_event" in result.missing and not section(result, "match")
     finally:
         conn.close()
+
+
+def test_the_card_takes_the_worldserver_start_from_its_own_meta_read(populated, clock):
+    now = clock.now()
+    populated.insert_game_event(BgJoin(0, 9, 3, 104, "horde"), session_id=None, ts=now - 300)  # before a restart
+    populated.insert_game_event(BgJoin(0, 9, 3, 101, "horde"), session_id=None, ts=now - 250)  # the next match
+    populated.insert_game_event(BgUpdate(0, 9, 3, 250_000, 430, 1210,
+        (BgRow(101, "horde", 2, 9, 0, 0, 0, 0, (0, 0)),)), session_id=None, ts=now)
+    ctx = context(clock, channel="guild", names={1: "Rabbi"})
+    assert section(card(populated, 104, context=ctx), "match").startswith("In Arathi Basin")  # no start known
+    populated.set_meta(BOOT_KEY, json.dumps({"started": now - 280, "seen": now - 270}))
+    assert not section(card(populated, 104, context=ctx), "match")
+    assert section(card(populated, 101, context=ctx), "match").startswith("In Arathi Basin, 4:10 in")
