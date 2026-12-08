@@ -531,3 +531,21 @@ def test_the_card_takes_the_worldserver_start_from_its_own_meta_read(populated, 
     populated.set_meta(BOOT_KEY, json.dumps({"started": now - 280, "seen": now - 270}))
     assert not section(card(populated, 104, context=ctx), "match")
     assert section(card(populated, 101, context=ctx), "match").startswith("In Arathi Basin, 4:10 in")
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_your_standing_reads_whole_on_both_paths(populated, clock, merged):
+    """DKP and attendance are one read when both tables exist (the card's bounded reads), two on an
+    older database; either way the whole part reads the same."""
+    now = clock.now()
+    with populated.transaction():
+        for raid in (8, 9):
+            populated.conn.execute("INSERT INTO guild_raid VALUES (?,?,?,'icc',10,0,0,101,101,102,3,2,NULL)",
+                                   (raid, now - 90_000 * raid, now - 89_000 * raid))
+        populated.conn.executemany("INSERT INTO guild_attendance VALUES (?,101,?)", [(8, "raided"), (9, "benched")])
+        if not merged:
+            populated.conn.execute("DROP TABLE dkp_ledger")
+    lines = ["Attendance: 1 benched", "Attendance: 2 raided"]
+    if merged:
+        lines.insert(0, "DKP: 20; rank 2")
+    assert section(card(populated, 101, context=context(clock, channel="guild")), "standing") == "\n".join(lines)
