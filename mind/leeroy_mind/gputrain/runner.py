@@ -43,7 +43,7 @@ become the run's once it is prepared, and an earlier phase's stay the run's (`le
 lists them. Only a model Ollama lists is ever unloaded (a request for one it does not hold could load it). At a
 hand-back (his login, post or Free GPU) and in the last resort they are unloaded within UNLOAD_WAIT_S, so his
 hand-over is never held up (while his Free GPU stands, tried again within FREE_GPU_UNLOAD_S), and never past that
-bound; unconfirmed (there, or in a restore after the hold with no check after it), the receipt gets
+bound; unconfirmed (there, or in a restore going on after a hold: checked once more), the receipt gets
 `restore/unload_unconfirmed` and `gputrain/unload_unconfirmed.json` names the models, until a known /api/ps
 lists none of them (the runner reads it before a pause while the marker stands). One unload request per model
 is in flight at a time: a stop that cancels its caller leaves it running, and the next caller awaits it. A
@@ -963,17 +963,18 @@ class Runner:
         self._set(r, State.PAUSING)
         self._halt(r)
         r.back.clear()                                 # the GPU is the run's from here: until_back waits
+        # Maybe paused from here on: a cancel while the host pauses must still find the pause to resume.
+        r.paused, r.paused_at = True, self.clock.monotonic()
+        self._save(r)
         answered, out = await self._host_call(r, "pause", lambda: self.host.pause(r.plan.id))
         if not answered:                               # raised or no answer: it may have paused
-            r.paused, r.paused_at = True, self.clock.monotonic()
-            self._save(r)
             raise _End(State.FAILED, str(out))
         if out:
-            r.paused, r.paused_at = True, self.clock.monotonic()
-            self._save(r)
             self._halt(r)
             return
-        r.back.set()                                   # refused: nothing paused, nothing to give back
+        r.paused, r.paused_at = False, None            # refused: nothing paused, nothing to give back
+        self._save(r)
+        r.back.set()
         self._halt(r)                                  # a stop explains the refusal: it ends the run
         code, words = self._host_refusal()
         refusal = REFUSALS.get(code) or Refusal(code or "gpu_held", words or GPU_HELD_WORDS)
@@ -1538,6 +1539,8 @@ class Runner:
                 await self._ready_for_hold(r)
                 if not await self._hold(r):
                     return
+                if not await self._unload_bounded(r, keep_live=False):
+                    self._unconfirmed(r, keep_live=False)   # the hold ended (his Abort, or blind) with them listed
                 self._set(r, State.RESTORING)
         if r.ollama_stopped and not await self._ollama_start(r):
             self._fail(r, "ollama_start")
