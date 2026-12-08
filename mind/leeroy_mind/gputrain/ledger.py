@@ -21,6 +21,7 @@ ABORT = "gputrain/abort.request"    # his abort of a CLI-mode run, from another 
 RESTORE_FAILED = "gputrain/restore_failed.json"
 DETECTOR_BLIND = "gputrain/detector_blind.json"
 ATTACH_FAILED = "gputrain/attach_failed.json"  # GPU runs could not start in this mind
+CLI_LOCK = "gputrain/cli.lock"     # a CLI-mode go holds an exclusive OS lock on it for its whole run
 RECEIPT_UNREADABLE = "gputrain/receipt_unreadable.json"  # a crashed run's receipt.json could not be replayed
 OUTCOMES = ("done", "login_abort", "foreign_abort", "owner_abort", "stopped_by_owner",
             "failed", "interrupted")
@@ -126,6 +127,27 @@ def write_active(data_dir: Path, state: dict) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+def claim_active(data_dir: Path, state: dict) -> bool:
+    """Creates active.json with `state` only when none exists (an exclusive create, so one claim wins across
+    processes): False when a file is there already, whatever it holds. A write that fails after the create
+    removes the file again and raises."""
+    path = Path(data_dir) / ACTIVE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))
+    except FileExistsError:
+        return False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, sort_keys=True, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return True
 
 
 def read_active(data_dir: Path) -> dict | None:

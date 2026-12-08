@@ -878,6 +878,111 @@ def test_a_go_refused_at_its_claim_never_removes_a_request_file(cli_rig):       
     assert (cli_rig.data / ABORT).exists() and (cli_rig.data / STOP).exists()
 
 
+def second_cli(rig):
+    """Another CLI process's host and runner on the same data dir (its reading taken in its first step)."""
+    other = CliHost(rig.data, root=rig.root, live_model=LIVE, embedding_model=EMBED, ollama=FakeOllama(),
+                    clock=rig.clock.poll, soap=rig.soap, world_open=rig._world, newest_post=lambda: rig.post_ts,
+                    release_lock=rig.root / "no-release.lock", chat_conf=rig.root / "absent.conf")
+    other._fails = _no_fails
+
+    async def fresh():
+        other.reading = other._read()
+        return other.reading
+    other.refresh = fresh
+    runner = Runner(other, detector=StubDetector(), ollama=FakeOllama(), clock=rig.clock, on_state=rig._on_state,
+                    disk=lambda path: 2000.0, ram=lambda: 64.0, available=lambda: 32.0, gpu=lambda: (1500, 23000))
+    return other, runner
+
+
+def test_two_concurrent_cli_gos_claim_once_and_the_other_touches_nothing(cli_rig):   # PRRT_kwDOVcK35c7BdYFb
+    rig = cli_rig
+    other, second = second_cli(rig)
+    plans = [quick_plan("rehearsal-1"), quick_plan("rehearsal-2")]
+    paths = [write_plan(rig.data, p) for p in plans]
+    rig.write_stop()                                       # an older request, as the winner finds it
+    recorded: list[str] = []
+
+    def record(plan, path):
+        def go():
+            recorded.append(plan.id)
+            record_go(rig.data, plan.id, digest(path), by="cli", now=rig.clock.now())
+        return go
+
+    async def go():
+        both = [asyncio.ensure_future(clihost.go(h, r, p, path, record=record(p, path)))
+                for h, r, p, path in ((rig.host, rig.runner, plans[0], paths[0]), (other, second, plans[1], paths[1]))]
+        rig.clock.task = together = asyncio.gather(*both, return_exceptions=True)
+        while not together.done():
+            await rig.clock.advance(WATCH_S)
+            if rig.state == "RUNNING":
+                await asyncio.sleep(0.05)
+        return together.result()
+    results = arun(go())
+    won = [r for r in results if not isinstance(r, BaseException)]
+    lost = [r for r in results if isinstance(r, RunRefused)]
+    assert len(won) == 1 and len(lost) == 1 and lost[0].refusal.code == "run_active"
+    assert won[0].outcome == "done" and recorded == [won[0].id]            # the loser recorded nothing
+    assert [r["id"] for r in ledger_rows(rig.data) if r["kind"] == "go"] == [won[0].id]
+    assert [r["id"] for r in rig.receipts()] == [won[0].id] and read_active(rig.data) is None
+
+
+def test_two_runners_on_one_data_dir_claim_active_json_once(cli_rig):                # PRRT_kwDOVcK35c7BdYFb
+    rig = cli_rig
+    _, second = second_cli(rig)
+    plans = [quick_plan("rehearsal-1"), quick_plan("rehearsal-2")]
+    paths = [write_plan(rig.data, p) for p in plans]
+
+    async def go():
+        first = rig.runner.start(plans[0], paths[0], by="cli")           # its claim creates active.json
+        assert read_active(rig.data)["id"] == "rehearsal-1"
+        with pytest.raises(RunRefused) as refused:
+            second.start(plans[1], paths[1], by="cli")                      # before the first task ever ran
+        first.cancel()                                                      # never entered: its claim ends with it
+        await asyncio.gather(first, return_exceptions=True)
+        return refused.value.refusal.code
+    assert arun(go()) == "run_active" and read_active(rig.data) is None
+
+
+LOCK_HOLDER = """
+import sys, time
+sys.path.insert(0, sys.argv[2])
+from leeroy_mind.gputrain.clihost import cli_lock
+lock = cli_lock(sys.argv[1])
+print("held", flush=True)
+time.sleep(120)
+"""
+
+
+def test_a_cli_go_while_another_process_holds_the_cli_lock_is_refused_until_it_dies(tmp_data, monkeypatch, capsys,
+                                                                                     tmp_path):  # PRRT_..BdYFb
+    """A go while another CLI process holds gputrain/cli.lock is refused run_active before it records, removes
+    or writes anything; once that process dies (a crash), the OS releases the lock and the next go runs."""
+    tmp_data.plan(quick_plan())
+    made = stopped_cli(monkeypatch, tmp_data)
+    made.runner = Runner(made.host, detector=made.detector, ollama=made.host.ollama, clock=made.host.clock,
+                         disk=lambda path: 2000.0, ram=lambda: 64.0, available=lambda: 32.0, gpu=lambda: (1500, 23000))
+    for rel in (STOP, ABORT):
+        (tmp_data.dir / rel).write_text("{}", encoding="utf-8")
+    script = tmp_path / "hold_lock.py"
+    script.write_text(LOCK_HOLDER, encoding="utf-8")
+    holder = subprocess.Popen([sys.executable, str(script), str(tmp_data.dir), str(Path(cli.__file__).parents[2])],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        before = ledger_rows(tmp_data)
+        assert main(["--data-dir", tmp_data, "go", "rehearsal-1", "--digest", shown(tmp_data, "rehearsal-1")]) == 1
+        assert "run_active" in capsys.readouterr().err
+        assert ledger_rows(tmp_data) == before and read_active(tmp_data) is None    # no go line, no active.json
+        assert (tmp_data.dir / STOP).exists() and (tmp_data.dir / ABORT).exists()  # no request removed
+        assert made.host.ollama.calls == []
+    finally:
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()
+    assert main(["--data-dir", tmp_data, "go", "rehearsal-1", "--digest", shown(tmp_data, "rehearsal-1")]) == 0
+    assert "rehearsal-1 #1 done" in capsys.readouterr().out
+
+
 def test_a_stop_during_the_runs_own_preflight_is_a_refusal(cli_rig):
     cli_rig.soap.players = [0, 1]
 

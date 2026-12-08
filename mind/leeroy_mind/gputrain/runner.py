@@ -80,8 +80,8 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from leeroy_mind.gputrain.foreign import CLEAR_S, PREFLIGHT_S, Finding
-from leeroy_mind.gputrain.ledger import (DETECTOR_BLIND, RESTORE_FAILED, RUNS, Receipt, clear_active, go_digest,
-                                         next_attempt, read_active, write_active, write_receipt)
+from leeroy_mind.gputrain.ledger import (DETECTOR_BLIND, RESTORE_FAILED, RUNS, Receipt, claim_active, clear_active,
+                                         go_digest, next_attempt, read_active, write_active, write_receipt)
 from leeroy_mind.gputrain.plan import LIVE_MODEL, RESTORE_MIN, Phase, Plan, PlanError, digest, load
 from leeroy_mind.gputrain.procs import (KILL_S, KillError, OllamaError, PhaseProc, RamWatch, available_ram_gib,
                                         commit_headroom_gib, free_disk_gib, gpu_memory, process_created)
@@ -374,11 +374,14 @@ class Runner:
         return task
 
     def _unclaim(self, r: _Run) -> None:
-        """After the run's task: the claim ends if _go never did (nothing was written or changed before it)."""
+        """After the run's task: the claim ends if _go never did (nothing was changed before it but the claim's own
+        active.json, which goes with it)."""
         r.closing = True
         r.back.set()
         if self._run is r:
             self._run = None
+            with suppress(OSError):
+                clear_active(self.host.data_dir)
 
     async def run(self, plan: Plan, path: Path, *, by: str) -> Receipt:
         """The whole run, its own preflight first. RunRefused when that refuses (nothing changed, no receipt)."""
@@ -465,14 +468,25 @@ class Runner:
     # -- preflight -------------------------------------------------------------------------------------------
 
     def _claim(self, plan: Plan, path: Path, by: str) -> _Run:
+        """The run's claim: this runner's, and active.json created exclusively (claim_active), so of two runners
+        on one data dir, in this process or another, one claims and the other is refused `run_active`. An
+        active.json already there refuses whatever it holds; one that cannot be created refuses too."""
         data = self.host.data_dir
-        if self._run is not None or read_active(data) is not None:
+        if self._run is not None:
             log("gpu_run_refused", id=plan.id, reason="run_active")
             raise RunRefused(REFUSALS["run_active"])
         attempt = next_attempt(data, plan.id)
         r = _Run(plan=plan, path=path, by=by, attempt=attempt, run_dir=Path(data) / RUNS / plan.id / str(attempt),
                  started=self.clock.now(), t0=self.clock.monotonic(), gpu_over=not any(p.quiet for p in plan.phases),
                  owner_created=self._created(os.getpid()))
+        try:
+            claimed = claim_active(data, self._active_state(r))
+        except (OSError, ValueError) as e:
+            log("gpu_run_active_failed", level=logging.WARNING, id=plan.id, error=type(e).__name__)
+            claimed = False
+        if not claimed:
+            log("gpu_run_refused", id=plan.id, reason="run_active")
+            raise RunRefused(REFUSALS["run_active"])
         r.back.set()
         self._run = r
         return r
@@ -705,13 +719,15 @@ class Runner:
         for i in range(gpu_at[-1] + 1, len(phases)):
             await self._phase(r, i)
 
-    def _save(self, r: _Run) -> None:
-        try:
-            write_active(self.host.data_dir, {
-                "id": r.plan.id, "attempt": r.attempt, "state": str(r.state), "index": r.index,
+    def _active_state(self, r: _Run) -> dict:
+        return {"id": r.plan.id, "attempt": r.attempt, "state": str(r.state), "index": r.index,
                 "phase": r.plan.phases[r.index].name if r.index is not None else None, "mode": self.host.mode,
                 "owner_pid": os.getpid(), "owner_created": r.owner_created, "started": r.started, "by": r.by,
-                "paused": r.paused, "ollama_stopped": r.ollama_stopped})
+                "paused": r.paused, "ollama_stopped": r.ollama_stopped}
+
+    def _save(self, r: _Run) -> None:
+        try:
+            write_active(self.host.data_dir, self._active_state(r))
         except (OSError, ValueError) as e:
             log("gpu_run_active_failed", level=logging.WARNING, id=r.plan.id, error=type(e).__name__)
 

@@ -302,14 +302,14 @@ def on_interrupt(loop: asyncio.AbstractEventLoop, runner: Runner, task: asyncio.
     return handler
 
 
-async def _run_cli(cli: Cli, plan: Plan, path: Path):
+async def _run_cli(cli: Cli, plan: Plan, path: Path, record=None):
     loop, task = asyncio.get_running_loop(), asyncio.current_task()
     try:
         previous = signal.signal(signal.SIGINT, on_interrupt(loop, cli.runner, task))
     except ValueError:                 # not the main thread: Ctrl+C keeps its default
         previous = None
     try:
-        return await clihost.go(cli.host, cli.runner, plan, path)
+        return await clihost.go(cli.host, cli.runner, plan, path, record=record)
     finally:
         if previous is not None:
             signal.signal(signal.SIGINT, previous)
@@ -449,11 +449,12 @@ def _receipt_line(r: dict) -> str:
 def _go_cli(data: Path, plan: Plan, path: Path, plan_digest: str) -> int:
     cli = make_cli(data, on_state=_print_state)
     teardown = _cli_logging(data)
-    try:
+    def record() -> None:              # behind the CLI lock: a go another CLI run refuses records nothing
         record_go(data, plan.id, plan_digest, by="cli", now=time.time())
         print(f"{plan.id}: go recorded (by cli). The mind is stopped: the run goes here, in this window. "
               "Ctrl+C is your Abort.", flush=True)
-        receipt = asyncio.run(_run_cli(cli, plan, path))
+    try:
+        receipt = asyncio.run(_run_cli(cli, plan, path, record))
     except RunRefused as e:
         print(f"go {plan.id}: {e.refusal.code}: {_words(cli.host, e.refusal)}", file=sys.stderr)
         return REFUSED

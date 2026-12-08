@@ -1090,6 +1090,43 @@ def test_his_login_during_a_late_cli_hold_reaches_no_model_until_the_run_is_gone
         cli.wait()
 
 
+@pytest.mark.parametrize("stored, his", [
+    ({"run": "rehearsal-1", "attempt": 1}, False),   # this run's hold, from the mind before the restart: adopted
+    ({"run": "rehearsal-1"}, False),                 # one older code stored without the attempt: replaced
+    ({"run": "picker-1"}, False),                    # another run's, left by a crash: replaced
+    ({}, True),                                      # his own Free GPU: it stays
+], ids=["same_run", "no_attempt", "other_run", "his_own"])
+def test_a_restart_during_a_late_cli_run_ends_a_run_pause_and_keeps_his(tmp_path, monkeypatch, stored,
+                                                                         his):       # PRRT_kwDOVcK35c7BdYFi
+    """A mind restarting while a CLI run is still stopping finds a pause restored from mind.db: a run's is this
+    run's hold (adopted, or replaced by it), which after_cli ends once the run is gone, the live model back;
+    his own stays."""
+    cli, state = late_cli(tmp_path, monkeypatch)
+    pause = json.dumps({"at": 1.0, **stored})
+
+    async def body(rig):
+        gpu, runs = rig.app.gpu, rig.runs
+        assert gpu.paused and (gpu.run is None) is his and (runs._cli_late["since"] is None) is his
+        if not his:
+            assert gpu.run == "rehearsal-1" and json.loads(rig.app.store.get_meta(KEY))["attempt"] == 1
+        rig.o.models = []                                                # the CLI run left Ollama empty
+        mark = len(rig.o.order)
+        waiter = asyncio.create_task(runs.after_cli())
+        (rig.data / ACTIVE).unlink()                                     # the CLI run gave the GPU back
+        await asyncio.wait_for(waiter, 10)
+        assert not (rig.data / RESTORE_FAILED).exists()
+        if his:
+            assert gpu.paused and gpu.run is None and json.loads(rig.app.store.get_meta(KEY)) == {"at": 1.0}
+        else:
+            assert not gpu.paused and rig.app.store.get_meta(KEY) is None
+            assert f"preload:{rig.live}" in ollama_touched(rig, mark)    # the live model back
+    try:
+        rig_run(tmp_path, body, active=state, prepare=lambda s: s.set_meta(KEY, pause))
+    finally:
+        cli.kill()
+        cli.wait()
+
+
 RUN_STOPPING_REPLY = {"ok": False, "error": "run_stopping", "message": gpucontrol.RUN_STOPPING}
 
 

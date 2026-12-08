@@ -55,6 +55,15 @@ def run_value(raw):
     return run if isinstance(run, str) and _RUN_ID.fullmatch(run) else None
 
 
+def attempt_value(raw):
+    """The attempt a stored pause names (a CLI-mode run's hold records it beside the run), or None."""
+    try:
+        attempt = json.loads(raw).get('attempt')
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return attempt if type(attempt) is int and attempt >= 1 else None
+
+
 def world_port(conf: Path) -> int:
     """worldserver.conf's WorldServerPort (that key only, the last one set); WORLD_PORT when it is
     absent or the file cannot be read."""
@@ -525,15 +534,18 @@ class GpuControl:
             task.add_done_callback(self._restored)
         return True
 
-    def hold_for_run(self, run):
+    def hold_for_run(self, run, attempt=None):
         """At start: a GPU run of another process (CLI mode) is still giving the GPU back, so this mind
-        starts paused for it: a stored pause naming the run, as the run's own would be (nothing runs yet,
-        so nothing is stopped or unloaded). A pause already in force (his own Free GPU, or a run's) stays
-        as it is. True when it paused. The gate closes before the store: a failed write still pauses.
-        `run` None (the run's id could not be read): a stored pause that names no run, which a later
-        start keeps as his own (the fail-safe side); the caller ends it by its `since`."""
+        starts paused for it: a stored pause naming the run (and its `attempt`, when given), as the run's
+        own would be (nothing runs yet, so nothing is stopped or unloaded). A pause already in force (his
+        own Free GPU, or a run's) stays as it is. True when it paused. The gate closes before the store: a
+        failed write still pauses. `run` None (the run's id could not be read): a stored pause that names
+        no run, which a later start keeps as his own (the fail-safe side); the caller ends it by its
+        `since`."""
         if run is not None and (not isinstance(run, str) or not _RUN_ID.fullmatch(run)):
             raise ValueError('a run id names the pause')
+        if attempt is not None and (type(attempt) is not int or attempt < 1):
+            raise ValueError('an attempt is a positive int')
         if self.paused:
             return False
         self.since, self.run = self.app.clock.now(), run
@@ -544,8 +556,10 @@ class GpuControl:
         log('gpu_paused_for_run', run=run or '-')
         try:
             with self.app.store.transaction():
-                self.app.store.set_meta(KEY, json.dumps(
-                    {'at': self.since} if run is None else {'at': self.since, 'run': run}))
+                stored = {'at': self.since} if run is None else {'at': self.since, 'run': run}
+                if run is not None and attempt is not None:
+                    stored['attempt'] = attempt
+                self.app.store.set_meta(KEY, json.dumps(stored))
         except Exception as e:
             log('gpu_pause_store_failed', level=logging.WARNING, reason=type(e).__name__)
         return True

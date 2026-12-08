@@ -85,6 +85,9 @@ cleared only once the receipt is written. Every end writes a receipt (a failed k
 writes none and changes nothing. A stop during the run's own preflight is a refusal. Host calls are
 bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock.
 
+- A run's claim creates `active.json` exclusively (`ledger.claim_active`, `O_EXCL`), so of two runners on
+  one data dir, in one process or two, one claims and the other is refused `run_active`; an `active.json`
+  already there refuses whatever it holds, and a task cancelled before it first ran removes its claim's file.
 - Preflight refuses in this order, with fixed words (`REFUSALS`): `run_active`, `no_go`,
   `plan_changed` (the go's digest is not the file's, or the plan differs from its file),
   `input_missing`, `input_changed` (inputs are relative to the host's root), `release_lock`,
@@ -254,7 +257,9 @@ At the next start:
 - A live CLI run gets `stop.request` and is waited for, `CLI_STOP_WAIT_S` at most: `clihost.CLI_STOP_S`,
   the CLI run's own worst case from the bounds that apply (146 s; typically a few seconds, the wait ends
   as soon as its active.json goes). One still stopping after that keeps the GPU: the mind starts paused
-  for it (`GpuControl.hold_for_run`: a stored pause naming the run; his own Free GPU stays his), writes
+  for it (`GpuControl.hold_for_run`: a stored pause naming the run and its attempt; his own Free GPU, which
+  names no run, stays his; at a restart while it still stops, a restored pause naming this run and attempt
+  is adopted as its hold and one naming any other run is replaced by it, so `after_cli` ends it), writes
   `restore_failed.json` code `cli_stop_late` (health FAIL), and touches Ollama only once the run's
   active.json is gone (`after_cli`, looking every second). The run's active.json is the file with its
   mode (`cli`), owner pid, owner creation time, run id and attempt exactly as the start found them; any
@@ -334,8 +339,10 @@ Exit codes (also in `--help`):
   the GPU, locks, disk, memory).
 - `go` needs those 12 hex (else `plan_changed`) and sends the full 64-hex digest it computed. With the
   mind running (its instance lock held) it goes through the control endpoint as the console does
-  (`console.mindlink`, `by` cli, answered after the preflight); with the mind stopped it records the
-  go (`by` cli) and runs the plan in the foreground in CLI mode, printing each state and then the
+  (`console.mindlink`, `by` cli, answered after the preflight); with the mind stopped it takes the CLI
+  lock (`gputrain/cli.lock`, an exclusive OS lock held for the whole run and released by the OS if the
+  process dies: a second CLI go is refused `run_active` before it records, removes or writes anything),
+  records the go (`by` cli) and runs the plan in the foreground in CLI mode, printing each state and then the
   receipt line, and exits by how the run ended (the table). Ctrl+C is his Abort (the full restore); a
   second Ctrl+C cancels (the runner's last resort).
 - `abort` and `status` go through the endpoint while the mind runs (status never prints a foreign

@@ -75,7 +75,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from leeroy_mind.gpucontrol import RUN_STOPPING
+from leeroy_mind.gpucontrol import KEY, RUN_STOPPING, attempt_value
 from leeroy_mind.gputrain.clihost import CLI_STOP_S
 from leeroy_mind.gputrain.foreign import Detector, PdhSource
 from leeroy_mind.gputrain.host import MindHost
@@ -349,7 +349,7 @@ class GpuRuns:
                 held = False
                 if "human" not in self.app.arbiter.holders:
                     try:
-                        held = self.app.gpu.hold_for_run(late["id"])
+                        held = self.app.gpu.hold_for_run(late["id"], late["attempt"])
                     except Exception as e:
                         log("gpu_run_cli_hold_failed", level=logging.WARNING, error=type(e).__name__)
                     if held:
@@ -730,20 +730,31 @@ class GpuRuns:
 
     def _hold_for_cli(self, active: dict, pid: int, born) -> None:
         """A CLI-mode run still giving the GPU back after CLI_STOP_WAIT_S: this mind starts paused for it
-        (a stored pause naming the run; his own Free GPU, or a pause already stored, stays) and touches
-        Ollama only after the run's active.json is gone (after_cli). restore_failed.json (code
-        cli_stop_late) makes health FAIL meanwhile."""
+        (a stored pause naming the run and its attempt) and touches Ollama only after the run's active.json is
+        gone (after_cli). A pause restored at this start stays as it is when it is his own (it names no run);
+        one naming this run and attempt (the hold a mind before this restart took for it) is adopted as this
+        run's, and one naming any other run (left by a crash) is replaced by this run's, so after_cli ends
+        either. restore_failed.json (code cli_stop_late) makes health FAIL meanwhile."""
         run_id = active.get("id") if isinstance(active.get("id"), str) and _ID.fullmatch(active["id"]) else None
-        attempt = active.get("attempt") if type(active.get("attempt")) is int else None
-        held = False
+        attempt = active.get("attempt") if type(active.get("attempt")) is int and active["attempt"] >= 1 else None
+        gpu = self.app.gpu
+        held = adopted = False
         try:  # an id that cannot be read still holds: a stored pause that names no run
-            held = self.app.gpu.hold_for_run(run_id)
+            held = gpu.hold_for_run(run_id, attempt)
+            if not held and gpu.paused and gpu.run is not None:
+                if gpu.run == run_id and attempt_value(self.app.store.get_meta(KEY)) == attempt:
+                    adopted = True       # this run's hold from before the restart: after_cli ends it
+                else:                    # another run's, never his: ended, and this run's taken instead
+                    log("gpu_run_cli_pause_replaced", id=run_id or "-", code="stale_run_pause")
+                    gpu.forget_run_pause()
+                    held = gpu.hold_for_run(run_id, attempt)
         except Exception as e:
             log("gpu_run_cli_hold_failed", level=logging.WARNING, error=type(e).__name__)
         _write_marker(self.data_dir, RESTORE_FAILED, run_id, attempt, CLI_LATE, self.app.clock.now())
-        log("gpu_run_cli_alive", level=logging.WARNING, id=run_id or "-", held=int(held), s=int(CLI_STOP_WAIT_S))
+        log("gpu_run_cli_alive", level=logging.WARNING, id=run_id or "-", held=int(held), adopted=int(adopted),
+            s=int(CLI_STOP_WAIT_S))
         late = {"id": run_id, "attempt": attempt, "pid": pid, "born": born,
-                "since": self.app.gpu.since if held else None, "file": tuple(active.get(k) for k in CLI_FILE)}
+                "since": gpu.since if held or adopted else None, "file": tuple(active.get(k) for k in CLI_FILE)}
         self.app.register_background(self.after_cli)
         # Only once its waiter is registered (a failure before ends in _recovery_failed, nothing left behind):
         # the hand-over wait and the arbiter's block (no night, image stage or borrow until the run is gone).
