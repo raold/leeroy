@@ -302,6 +302,7 @@ class Detector:
         self._cross_streak = 0
         self.last_foreign = 0
         self.last_own = 0
+        self.preflight_bad_rows = 0  # rows dropped for a bad status over the last preflight's samples
 
     @staticmethod
     def _chain(pid: int, ppid: dict[int, int]) -> list[int]:
@@ -338,7 +339,8 @@ class Detector:
         """PREFLIGHT_SAMPLES samples SAMPLE_S apart (25 s, within PREFLIGHT_S). The pids of the FIRST sample are the
         baseline (his idle desktop) and use the relaxed bar; a pid that first appears later uses the strict bar.
         Returns the last Finding, or None. A failed sample raises OSError("pdh"), and a preflight in which nvidia-smi
-        never answered raises OSError("no_baseline"): REFUSE the run, never clear. Each sample runs in a thread.
+        never answered raises OSError("no_baseline"): REFUSE the run, never clear. Rows dropped for a bad status in
+        any of the samples add up in `preflight_bad_rows` (a partial preflight). Each sample runs in a thread.
         Cancelling the preflight does not stop a sample already in its thread: it finishes and still updates the
         detector's state, so callers serialize detector calls (the runner waits for its `_inflight` call first)."""
         found: Finding | None = None
@@ -346,6 +348,7 @@ class Detector:
         self._streak = {}
         self.baseline_keys = frozenset()
         self.baseline_mb = None  # never the previous preflight's: unknown until this one measures it
+        self.preflight_bad_rows = 0
         for i in range(PREFLIGHT_SAMPLES):
             if i:
                 await sleep(SAMPLE_S)
@@ -361,6 +364,8 @@ class Detector:
     def _preflight_sample(self, first: bool) -> tuple[Finding | None, int | None]:
         """One preflight sample (blocking; preflight runs it in a thread): its Finding, and its baseline."""
         procs = self._checked(self.source.sample())
+        bad = getattr(self.source, "bad_rows", 0)
+        self.preflight_bad_rows += bad if isinstance(bad, int) else 0
         used = self._used()
         if first:
             self.baseline_keys = self.keys_of(procs)

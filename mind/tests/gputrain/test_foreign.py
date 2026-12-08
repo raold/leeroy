@@ -214,6 +214,27 @@ def test_unreadable_image_is_relaxed_only_if_unreadable_at_baseline_too():
     assert d.observe().pids == (5,)
 
 
+def test_preflight_counts_bad_rows_in_every_sample():
+    """A partial sample anywhere in the preflight is seen, not only in the last one."""
+    class Src(FakeSource):
+        def __init__(self, samples, bad):
+            super().__init__(samples)
+            self.bad = list(bad)
+            self.bad_rows = 0
+
+        def sample(self):
+            self.bad_rows = self.bad.pop(0)
+            return super().sample()
+
+    d = Detector(Src([{1: (10, 0.0)}], [0, 3, 0, 0, 0, 0]), own=lambda: frozenset(), names=lambda pids: {},
+                 parents=lambda: {}, used=lambda: 100)
+    asyncio.run(d.preflight(lambda s: asyncio.sleep(0)))
+    assert d.preflight_bad_rows == 3 and d.source.bad_rows == 0
+    d.source.bad = [0] * 6
+    asyncio.run(d.preflight(lambda s: asyncio.sleep(0)))
+    assert d.preflight_bad_rows == 0
+
+
 def test_a_baseline_pid_vanishing_for_one_sample_stays_baseline():
     d = detector(samples=[{5: (166, 24.0), 1: (1, 0.0)}, {1: (1, 0.0)}, {5: (166, 24.0), 1: (1, 0.0)},
                           {5: (166, 24.0), 1: (1, 0.0)}], baseline_pids={5})

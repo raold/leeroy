@@ -18,6 +18,7 @@ LEDGER = "gputrain/ledger.jsonl"
 ACTIVE = "gputrain/active.json"
 STOP = "gputrain/stop.request"
 RESTORE_FAILED = "gputrain/restore_failed.json"
+DETECTOR_BLIND = "gputrain/detector_blind.json"
 OUTCOMES = ("done", "login_abort", "foreign_abort", "owner_abort", "stopped_by_owner",
             "failed", "interrupted")
 
@@ -42,6 +43,7 @@ class Receipt:
     restore_ms: int | None
     live_gpu: bool | None
     by: str
+    kill_failed: bool = False
 
 
 def plans(data_dir: Path) -> list[tuple[Path, Plan | PlanError]]:

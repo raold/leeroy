@@ -105,6 +105,14 @@ def test_plans_lists_good_and_refused_files(tmp_path):
     assert found[good] == PICKER_1 and isinstance(found[bad], PlanError) and found[bad].code == "no_checks"
 
 
+def test_receipt_records_a_failed_kill_apart_from_its_outcome(tmp_path):
+    assert RECEIPT.kill_failed is False
+    path = write_receipt(tmp_path, replace(RECEIPT, kill_failed=True))
+    import json
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["kill_failed"] is True and data["outcome"] == "login_abort"
+
+
 def test_plans_lists_a_file_whose_inputs_are_not_a_list(tmp_path):
     good = write_plan(tmp_path, PICKER_1)
     bad = tmp_path / "gputrain" / "plans" / "bad-inputs.toml"

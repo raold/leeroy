@@ -16,7 +16,7 @@ from leeroy_mind.gputrain import fake_trainer, procs
 from leeroy_mind.gputrain.plan import Phase
 from leeroy_mind.gputrain.procs import (EVENTS, KILL_S, RUN_ENV, THREAD_VARS, EventError, Ollama, OllamaError,
                                         PhaseProc, RamWatch, free_disk_gib, gpu_memory, ollama_env, parse_event,
-                                        phase_env)
+                                        phase_env, process_created)
 from leeroy_mind.selfies.job import pid_alive
 
 TRAINER = ""
@@ -154,12 +154,29 @@ def test_a_quiet_trainer_has_empty_stderr_counts(tmp_path):
     run(go())
 
 
-def test_a_nan_loss_is_one_bad_event_then_the_stream_ends(tmp_path):
+def test_a_nan_loss_is_one_nan_loss_error_then_the_stream_ends(tmp_path):
     async def go():
         p, events = await run_to_end(fake_phase("--steps", "5", "--every-ms", "1", "--nan-at", "2"), tmp_path)
         assert [e["type"] for e in events] == ["loaded", "step", "error"]
-        assert events[-1] == {"type": "error", "code": "bad_event"}
+        assert events[-1] == {"type": "error", "code": "nan_loss"}
     run(go())
+
+
+@pytest.mark.parametrize("line", [b'{"type":"step","step":2,"loss":NaN}', b'{"type":"eval","auc":-Infinity}',
+                                  b'{"type":"loaded","load_s":Infinity}',
+                                  b'{"type":"done","outputs":{},"metrics":{"m":NaN}}'])
+def test_a_non_finite_number_is_refused_as_nan_loss(line):
+    with pytest.raises(EventError) as e:
+        parse_event(line)
+    assert e.value.code == "nan_loss"
+
+
+@pytest.mark.parametrize("line", [b'{"type":"step","loss":"NaN"}', b'{"type":"step","x":' + b"9" * 400 + b"}",
+                                  b'{"type":"done","outputs":{},"metrics":{"m":"NaN"}}', b'not json'])
+def test_other_bad_numbers_are_not_nan_loss(line):
+    with pytest.raises(EventError) as e:
+        parse_event(line)
+    assert e.value.code != "nan_loss" and e.value.code
 
 
 def test_kill_ends_the_whole_tree_within_five_seconds(tmp_path):
@@ -413,6 +430,7 @@ class FakeOllamaServer:
         self.url = f"http://127.0.0.1:{self.port}"
         self.ps, self.tags, self.server = ps or [], tags or [], None
         self.timer = None
+        self.posts = []
 
     def up(self):
         outer = self
@@ -424,6 +442,13 @@ class FakeOllamaServer:
                 self.send_response(200 if body is not None else 404)
                 self.end_headers()
                 self.wfile.write(json.dumps(body or {}).encode())
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                outer.posts.append((self.path, json.loads(body)))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
 
             def log_message(self, *a):
                 pass
@@ -514,6 +539,17 @@ def test_ollama_stop_then_start_with_fakes():
         args, kw = spawn.calls[0]
         assert Path(str(args[0] if isinstance(args, (list, tuple)) else args)).name == "ollama app.exe"
         assert kw["env"]["OLLAMA_MODELS"] == "F:/m"
+    finally:
+        server.down()
+
+
+def test_ollama_unload_asks_for_keep_alive_zero():
+    server = FakeOllamaServer()
+    server.up()
+    try:
+        o, _ = make_ollama(server)
+        run(o.unload("reflection:27b"))
+        assert server.posts == [("/api/generate", {"model": "reflection:27b", "keep_alive": 0})]
     finally:
         server.down()
 
@@ -656,3 +692,14 @@ def test_start_breaks_away_from_the_job_and_falls_back_when_refused():
         assert flags[-1] & subprocess.DETACHED_PROCESS
     finally:
         server.down()
+
+
+def test_process_created_tells_a_reused_pid_apart():
+    me = process_created(os.getpid())
+    assert isinstance(me, int) and me > 0 and process_created(os.getpid()) == me
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    born = process_created(child.pid)
+    child.wait()
+    assert born is None or born != me                  # a different process, a different birth
+    assert process_created(child.pid) in (None, born)   # gone (or, rarely, not yet reaped): never another birth
+    assert process_created(2 ** 31 - 1) is None

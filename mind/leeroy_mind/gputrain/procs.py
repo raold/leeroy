@@ -4,8 +4,10 @@ A phase is one child process (its own tree, on Windows a kill-on-close job: self
 whose stdout is a stream of JSON event lines, one per line. `parse_event` accepts only the shapes below,
 and every other value is refused: numbers and hex digests, never free text, so nothing a trainer prints
 can reach a log or a message. A line that fails to parse is reported once as `error` / `bad_event` and
-ends the stream; the caller kills the phase. Reasons in EventError and every log line are codes, never
-the line itself.
+ends the stream; the caller kills the phase. A `loaded`, `step` or `eval` line carrying NaN or an
+infinity (a diverged loss), or a `done` metric that is one, is reported the same way with the code
+`nan_loss`. Reasons in EventError and
+every log line are codes, never the line itself.
 
     loaded, step, eval   every value but `type` a finite number
     checkpoint           step (int), path (str)
@@ -59,7 +61,12 @@ _BAD = {"type": "error", "code": "bad_event"}
 
 
 class EventError(ValueError):
-    """An event line that is not one of the shapes above. The text is a code, never the line."""
+    """An event line that is not one of the shapes above. `code` (also the text) is a code, never the line:
+    `nan_loss` for a NaN or infinite number, others for every other refusal."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 def _num(v: object) -> bool:
@@ -95,7 +102,10 @@ def _validate(obj: object) -> dict:
     _need(isinstance(kind, str) and kind in EVENTS, "unknown_type")
     rest = {k: v for k, v in obj.items() if k != "type"}
     if kind in ("loaded", "step", "eval"):
-        _need(all(_num(v) for v in rest.values()), "not_numbers")
+        values = rest.values()
+        _need(all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values), "not_numbers")
+        _need(not any(isinstance(v, float) and not math.isfinite(v) for v in values), "nan_loss")
+        _need(all(_num(v) for v in values), "not_numbers")     # an integer too big for a float
     elif kind == "checkpoint":
         _need(set(rest) == {"step", "path"}, "checkpoint_keys")
         _need(type(rest["step"]) is int and isinstance(rest["path"], str), "checkpoint_types")
@@ -104,6 +114,7 @@ def _validate(obj: object) -> dict:
         outputs, metrics = rest["outputs"], rest["metrics"]
         _need(isinstance(outputs, dict) and isinstance(metrics, dict), "done_types")
         _need(all(isinstance(v, str) and _HEX.fullmatch(v) for v in outputs.values()), "done_outputs")
+        _need(not any(isinstance(v, float) and not math.isfinite(v) for v in metrics.values()), "nan_loss")
         _need(all(_num(v) for v in metrics.values()), "done_metrics")
     else:
         _need(set(rest) == {"code"} and isinstance(rest["code"], str) and bool(_CODE.fullmatch(rest["code"])),
@@ -200,8 +211,9 @@ class PhaseProc:
 
     async def events(self) -> AsyncIterator[dict]:
         """The parsed events until the trainer's stdout ends. A bad line (or one longer than the
-        stream limit) yields {"type": "error", "code": "bad_event"} once and ends the stream. Cancelling a
-        pending read (asyncio.wait_for) closes the generator: pump it in a task and watch the task."""
+        stream limit) yields {"type": "error", "code": "bad_event"} once and ends the stream; a non-finite
+        number yields code `nan_loss` instead. Cancelling a pending read (asyncio.wait_for) closes the
+        generator: pump it in a task and watch the task."""
         out = self._tree.process.stdout
         while True:
             try:
@@ -215,8 +227,8 @@ class PhaseProc:
                 continue
             try:
                 yield parse_event(line)
-            except EventError:
-                yield dict(_BAD)
+            except EventError as e:
+                yield {"type": "error", "code": "nan_loss"} if e.code == "nan_loss" else dict(_BAD)
                 return
         with suppress(ProcessLookupError, OSError):
             await self._tree.process.wait()
@@ -329,6 +341,34 @@ def commit_headroom_gib() -> float:
 
 def free_disk_gib(path: Path) -> float:
     return shutil.disk_usage(path).free / 2 ** 30
+
+
+def process_created(pid: int) -> int | None:
+    """When the process started (Windows: GetProcessTimes' creation FILETIME; elsewhere /proc's starttime ticks),
+    or None when it cannot be read (gone, or no access). With the pid it names one process: a reused pid has
+    another creation time."""
+    if os.name == "nt":
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = k.OpenProcess(job.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not k.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+                return None
+            return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        finally:
+            k.CloseHandle(handle)
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return int(f.read().rsplit(b")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def gpu_memory() -> tuple[int, int] | None:
@@ -540,6 +580,10 @@ class Ollama:
     async def loaded(self) -> list[dict]:
         """name, size and size_vram of each model in memory (/api/ps)."""
         return await HttpOllamaAdmin(self.url).loaded()
+
+    async def unload(self, model: str) -> None:
+        """What `ollama stop <model>` does (keep_alive 0). LLMError when Ollama does not answer."""
+        await HttpOllamaAdmin(self.url).unload(model)
 
 
 def http_client_error():
