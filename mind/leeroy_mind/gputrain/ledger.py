@@ -20,6 +20,7 @@ STOP = "gputrain/stop.request"
 RESTORE_FAILED = "gputrain/restore_failed.json"
 DETECTOR_BLIND = "gputrain/detector_blind.json"
 ATTACH_FAILED = "gputrain/attach_failed.json"  # GPU runs could not start in this mind
+RECEIPT_UNREADABLE = "gputrain/receipt_unreadable.json"  # a crashed run's receipt.json could not be replayed
 OUTCOMES = ("done", "login_abort", "foreign_abort", "owner_abort", "stopped_by_owner",
             "failed", "interrupted")
 

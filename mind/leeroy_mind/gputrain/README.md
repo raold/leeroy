@@ -228,7 +228,11 @@ A failed check writes `restore_failed.json` with code `handover` or `ollama_down
 
 At the next start:
 - An `active.json` of a mind run, or of a CLI run whose owner is gone, gets an `interrupted` receipt
-  (code `crashed`). No receipt is written when that attempt already has one.
+  (code `crashed`). When that attempt's receipt.json exists it is replayed instead (writing the
+  identical receipt again completes a missing ledger line or `gpu_run` row). `active.json` is cleared only once the
+  receipt is persisted in full: a write or replay that fails keeps it for the next start, and a
+  receipt.json that cannot be read as that attempt's keeps it and writes `receipt_unreadable.json`
+  (health FAIL; the console's clear ends the marker).
 - Ollama is then started if it is not running. If it will not start, `restore_failed.json` is
   written with code `ollama_start`.
 - A live CLI run gets `stop.request` and is waited for, 30 s at most. If it does not stop, it is left
