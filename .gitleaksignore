@@ -6,3 +6,5 @@ d3d1da1ced6cd466551145973e35d587dd021444:mind/tests/console/js/key.test.mjs:gene
 # (mediapipe); the lines carry gitleaks:allow since.
 8da0949613104a5ec27bd75b361f742aea7e1580:selfie/leeroy_selfie/models.py:generic-api-key:67
 8da0949613104a5ec27bd75b361f742aea7e1580:selfie/leeroy_selfie/models.py:generic-api-key:71
+# The GPU run tests' invented API key (sk-invented-never-logged-...): a fake value that tests assert never reaches a log
+a996506bae0c47cddf326c30fe11cbaebe444558:mind/tests/gputrain/test_control.py:generic-api-key:38
