@@ -240,9 +240,12 @@ At the next start:
 - An `active.json` of a mind run, or of a CLI run whose owner is gone, gets an `interrupted` receipt
   (code `crashed`). When that attempt's receipt.json exists it is replayed instead (writing the
   identical receipt again completes a missing ledger line or `gpu_run` row). `active.json` is cleared only once the
-  receipt is persisted in full: a write or replay that fails keeps it for the next start, and a
-  receipt.json that cannot be read as that attempt's keeps it and writes `receipt_unreadable.json`
-  (health FAIL; the console's clear ends the marker). A CLI owner is gone when
+  receipt is persisted in full: a write or replay that fails keeps it for the next start and writes
+  `receipt_unreadable.json` with code `replay_failed` (health FAIL: every go and release waits; a
+  later save that succeeds ends it), and a receipt.json that cannot be read as that attempt's keeps it
+  and writes that marker with code `receipt_unreadable` (the console's clear ends it). A receipt.json
+  that reads back as the same receipt (written before a defaulted field existed) is completed as it
+  is, never rewritten. A CLI owner is gone when
   its pid is dead, or alive with a creation time other than the `owner_created` active.json recorded
   (a reused pid: no `stop.request`, no wait). One whose creation time cannot be read now, or an
   active.json from older code without `owner_created`, is trusted by its pid alone.

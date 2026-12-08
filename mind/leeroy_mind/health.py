@@ -1468,7 +1468,7 @@ def _gpu_run(data: Path) -> Check:
     detector_blind: the next clean preflight or the console's clear ends it), while
     gputrain/ollama_blind.json says a run held the GPU while Ollama's /api/ps did not answer (code
     ollama_blind), while gputrain/receipt_unreadable.json says a crashed run left a receipt a start
-    could not replay (code receipt_unreadable) and while gputrain/unload_unconfirmed.json says a run handed the GPU back without
+    could not read (code receipt_unreadable) or could not save in full (code replay_failed) and while gputrain/unload_unconfirmed.json says a run handed the GPU back without
     confirming its own models were unloaded (code unload_unconfirmed; the console's clear ends both);
     a note while gputrain/active.json says a run is under way. Reads only: ids and codes, never more."""
     from .gputrain.ledger import (ACTIVE, ATTACH_FAILED, DETECTOR_BLIND, RECEIPT_UNREADABLE, RESTORE_FAILED,
@@ -1492,8 +1492,13 @@ def _gpu_run(data: Path) -> Check:
         fails.append(f"GPU run {ps_blind['id'] or '?'} held the GPU while Ollama's model list could not be read "
                      "(ollama_blind); the console's clear ends it")
     unreadable = read_marker(data, RECEIPT_UNREADABLE)
-    if unreadable is not None:
-        fails.append(f"GPU run {unreadable['id'] or '?'} left a receipt.json a start could not replay "
+    if unreadable is not None and unreadable["code"] == "replay_failed":
+        fails.append(f"GPU run {unreadable['id'] or '?'} has a receipt a start could not save in full "
+                     "(replay_failed): its active.json stays, so every go is refused (run_active) and "
+                     "ac-release.sh refuses; check mind.db and gputrain/ledger.jsonl are writable (see "
+                     "gpu_run_recovered in the log), then restart the mind: a save that succeeds ends this")
+    elif unreadable is not None:
+        fails.append(f"GPU run {unreadable['id'] or '?'} left a receipt.json a start could not read "
                      "(receipt_unreadable); its active.json stays until the file is fixed, then the console's "
                      "clear ends it")
     unconfirmed = read_marker(data, UNLOAD_UNCONFIRMED)
