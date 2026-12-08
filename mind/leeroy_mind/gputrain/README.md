@@ -92,7 +92,8 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
 - Leading CPU phases run with the guild talking; presence and the detector are checked again before
   the first GPU phase. His login, unknown presence or a post of his on Discord (`owner_active`) ends
   the run `login_abort` with that code and nothing paused; a Finding ends it `foreign_abort`. A refused pause is `gpu_held`
-  (a refusal when no phase ran yet).
+  (a refusal when no phase ran yet). From the pause request on the run counts the mind as maybe
+  paused, so a cancel while the host pauses still resumes it; only an explicit refusal clears that.
 - PREPARE_GPU: while the detector is still blind from the phase before, a good sample first (the
   five minutes run on). `exclusive` stops Ollama, then needs free VRAM of `vram_gib + 1.5` GiB (else
   `foreign_abort` when the detector finds a program, `failed`/`vram_short` when not); `free` empties
@@ -127,8 +128,9 @@ bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock
 - At a hand-back (his login, post or Free GPU) and in the last resort, the run's own listed models are
   unloaded within 10 s (`UNLOAD_WAIT_S`), so his hand-over is never held up; while his Free GPU
   stands they are tried again within 30 s. No unload is sent past that bound. When it is not
-  confirmed (the list unknown, an unload failed or timed out; also a restore after the hold, which
-  no check follows) the receipt gets the metric `restore/unload_unconfirmed` and
+  confirmed (the list unknown, an unload failed or timed out; also after any hold the restore goes on
+  from, his Abort or a blind one, where the unload is checked once more) the receipt gets the metric
+  `restore/unload_unconfirmed` and
   `gputrain/unload_unconfirmed.json` names those models (health FAIL). A known `/api/ps` that lists
   none of them ends it (a run reads the list before its pause while the marker stands); the
   console's clear ends it too. One unload request per model is in flight at a time: a stop that
