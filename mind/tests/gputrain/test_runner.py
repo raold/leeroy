@@ -2063,3 +2063,13 @@ def test_his_abort_in_the_restores_hold_past_an_unconfirmed_unload_marks_it(rig)
         assert r.live_gpu is True and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
         assert any(m["name"] == "model-a:latest" for m in rig.ollama.models)   # truly still loaded
     go(body())
+
+
+def test_a_refused_pause_after_cpu_work_restores_nothing(rig):                           # review of Codex round 2
+    async def body():
+        rig.host.pause_result = False                       # refused after the leading CPU phase: nothing paused
+        r = await rig.run(rig.lead_cpu_plan, rig.lead_path)
+        assert (r.outcome, r.quiet_s) == ("failed", 0.0) and rig.spawned == ["curate"]
+        assert "RESTORING" not in rig.states and "resume" not in rig.host.calls
+        assert "ensure_live" not in rig.host.calls and not (rig.data_dir / RESTORE_FAILED).exists()
+    go(body())
