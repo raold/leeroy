@@ -219,7 +219,9 @@ class GpuControl:
 
     @property
     def paused(self):
-        return self.gate.paused
+        """The pause (his Free GPU, or a GPU run's own). The gate may be closed beside it while a GPU run
+        of another process still holds the GPU (PauseGate.held)."""
+        return self.gate.own
 
     def _presence(self):
         """(known, online): known only from a hello on a live bridge; before the first one, while the

@@ -825,6 +825,58 @@ def test_cli_mode_abort_request_is_his_abort_with_the_full_restore(cli_rig):
     assert cli_rig.ollama.calls == ["stop", "start"] and not (cli_rig.data / ABORT).exists()
 
 
+def test_a_second_go_during_a_cli_run_leaves_its_abort_request_alone(cli_rig):      # PRRT_kwDOVcK35c7A0R8Z
+    """Another CLI process's go while this run is active: refused run_active at its claim, before it touches a
+    request file, so the Abort he sent this run still reaches it."""
+    rig = cli_rig
+    other = CliHost(rig.data, root=rig.root, live_model=LIVE, embedding_model=EMBED, ollama=FakeOllama(),
+                    clock=rig.clock.poll, soap=rig.soap, world_open=rig._world, newest_post=lambda: rig.post_ts,
+                    release_lock=rig.root / "no-release.lock", chat_conf=rig.root / "absent.conf")
+    other._fails = _no_fails
+
+    async def fresh():                                              # in its first step: before this run acts
+        other.reading = other._read()
+        return other.reading
+    other.refresh = fresh
+    second = Runner(other, detector=StubDetector(), ollama=FakeOllama(), clock=rig.clock, disk=lambda path: 2000.0,
+                    ram=lambda: 64.0, available=lambda: 32.0, gpu=lambda: (1500, 23000))
+    seen: dict = {}
+
+    async def second_go():
+        plan, path = rig.plan("rehearsal-2")
+        with pytest.raises(RunRefused) as refused:
+            await clihost.go(other, second, plan, path)
+        seen["code"] = refused.value.refusal.code
+        seen["abort_left"] = (rig.data / ABORT).exists()
+
+    def at_running():
+        rig.write_abort()                                           # his Abort, for the run under way
+        seen["task"] = asyncio.ensure_future(second_go())           # and a second go from another terminal
+    rig.when("RUNNING", at_running)
+
+    async def go():
+        r = await rig.run("rehearsal-1")
+        await seen["task"]
+        return r
+    r = arun(go())
+    assert seen["code"] == "run_active" and seen["abort_left"]     # refused, the request left for its run
+    assert rig.stops[0][:2] == ("owner", None)
+    assert (r.id, r.outcome, r.code, r.live_gpu) == ("rehearsal-1", "owner_abort", "owner", True)
+    assert not (rig.data / ABORT).exists()                          # its own run removed it at its end
+
+
+def test_a_go_refused_at_its_claim_never_removes_a_request_file(cli_rig):            # PRRT_kwDOVcK35c7A0R8Z
+    write_active(cli_rig.data, {"id": "rehearsal-1", "attempt": 1, "state": "RUNNING", "mode": "cli",
+                                "owner_pid": os.getpid(), "owner_created": cli.process_created(os.getpid())})
+    cli_rig.write_abort()
+    cli_rig.write_stop()
+    plan, path = cli_rig.plan("rehearsal-2")
+    with pytest.raises(RunRefused) as refused:
+        arun(clihost.go(cli_rig.host, cli_rig.runner, plan, path))
+    assert refused.value.refusal.code == "run_active"
+    assert (cli_rig.data / ABORT).exists() and (cli_rig.data / STOP).exists()
+
+
 def test_a_stop_during_the_runs_own_preflight_is_a_refusal(cli_rig):
     cli_rig.soap.players = [0, 1]
 

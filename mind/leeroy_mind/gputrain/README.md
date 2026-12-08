@@ -259,8 +259,12 @@ At the next start:
   stands, the marker is dropped. A CLI run that dies without clearing active.json gets its
   `interrupted` receipt then. A run id that cannot be read still holds: a stored pause naming no run
   (a later start keeps that one as his own, the fail-safe side; `after_cli` ends it by its time). His
-  Resume, a post or his login ends the pause as it ends any (his replies may go out), but not the
-  run's block: the arbiter's `run_hold` (`gpu_run_cli`) stays until the run is gone, so no reflection
+  Resume, a post or his login ends the pause as it ends any, but not the run's block: the model gate
+  stays closed beside the pause (`PauseGate.hold`, owner ruling 2026-12-08), so no live reply,
+  embedding or preload of the mind reaches Ollama while the CLI run holds the GPU; his messages are
+  held as during his Free GPU (`owed_held reason=gpu_paused`) and answered once `after_cli` lifts it
+  (a wait bounded by the CLI run's own stop, and visible as the `cli_stop_late` health FAIL). The
+  arbiter's `run_hold` (`gpu_run_cli`) stays until the run is gone too, so no reflection
   is allowed and `ensure_model`, `make_room` and every borrow refuse (`GpuRunHeld`, an interruption
   for the night and the booth), and the let-go and `night_over` do nothing. His Resume answers "GPU
   use resumes once the stopping GPU run has given the GPU back." A hand-over waits for the run before
@@ -271,8 +275,8 @@ At the next start:
   `gpu_run_cli_handover_held code=cli_still_stopping`) before it unloads or loads anything. The guild's
   `gpu_paused()` is true while the block stands, so a raid due meanwhile waits (`offline_raid_waiting`)
   without trying or spending an attempt. After his
-  Resume or a post the run's hold is taken back (the guild quiet again), while his login keeps the
-  guild talking (a gate closed then would refuse his replies). His Free GPU meanwhile joins the
+  Resume or a post the run's pause is taken back, while his login only waits; the gate is held either
+  way. His Free GPU meanwhile joins the
   block: it pauses at once and preempts or unloads nothing beside the run. The marker stays, and
   `after_cli` confirms the live model once the run is gone. The CLI removes `stop.request` when its
   run ends.

@@ -4,7 +4,9 @@ a FakeLLM and a fake Ollama admin. The bank freezes the captured turns that answ
 split by conversation with the salt it stores; `stats` and `run` print numbers only; the test
 half needs --confirm-final and is logged before it is read; the 95% CI resamples
 conversations. Nothing here is real guild data."""
+import asyncio
 import json
+import os
 import re
 import statistics
 import sys
@@ -449,9 +451,52 @@ def bank_rig(data, store, monkeypatch):
 def test_bank_run_inside_its_gpu_run_skips_the_mind_lock(bank_rig, capsys):
     bank_rig.active_run("pref-1c", models=("short:1", "reflection"))
     assert bank_rig.run("--gpu-run", "pref-1c") == 0
-    assert "win_rate=" in capsys.readouterr().out and bank_rig.llm.calls
+    out = capsys.readouterr()
+    assert "win_rate=" in out.err and bank_rig.llm.calls                # the report, off the event stream
+    (line,) = out.out.splitlines()                                     # stdout: the phase's one done event
+    event = json.loads(line)
+    assert event["type"] == "done" and event["outputs"] == {} and event["metrics"]["win_rate"] == 1.0
     assert bank_rig.run() == 1                       # without the flag the running mind still refuses it
     assert "the mind is running" in capsys.readouterr().err
+
+
+PHASE_CHILD = """
+import sys
+from pathlib import Path
+root, tests = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path[:0] = [str(tests.parent), str(tests), str(tests / "eval")]
+import test_bank
+llm, admin, _ = test_bank.ollama(root)
+sys.exit(test_bank.eval_bank(root, "run", "--model", "short:1", "--split", "dev", "--gpu-run", "pref-1c",
+                             llm=llm, admin=admin))
+"""
+
+
+def test_bank_run_as_a_gpu_run_phase_completes_through_the_runners_event_stream(bank_rig, tmp_path):
+    """The real command as an `ollama` phase's process (a FakeLLM inside it): PhaseProc.events() reads one
+    `done` event carrying the figures and the process exits 0, which is a phase the runner completes; the
+    report went to stderr, which the runner only counts.                              PRRT_kwDOVcK35c7A0R8j"""
+    from leeroy_mind.gputrain.procs import PhaseProc
+    bank_rig.active_run("pref-1c")
+    script = tmp_path / "bank_phase.py"
+    script.write_text(PHASE_CHILD, encoding="utf-8")
+    phase = Phase("bank-dev", "none", 1.0, 0.0,
+                  (sys.executable, str(script), str(bank_rig.root), str(Path(__file__).resolve().parent.parent)))
+
+    async def go():
+        proc = await PhaseProc.start(phase, run_dir=tmp_path / "run", base_env=os.environ)
+        try:
+            events = [e async for e in proc.events()]
+            return events, proc.returncode, await proc.stderr_summary()
+        finally:
+            await proc.kill()
+            proc.close()
+    events, rc, stderr = asyncio.run(asyncio.wait_for(go(), 120))
+    assert [e["type"] for e in events] == ["done"] and rc == 0
+    metrics = events[0]["metrics"]
+    assert metrics["win_rate"] == 1.0 and metrics["cases"] == metrics["ok"] > 0 and metrics["errors"] == 0
+    assert metrics["kind.whisper.win_rate"] == 1.0 and events[0]["outputs"] == {}
+    assert stderr["lines"] >= 3 and stderr["returncode"] == 0
 
 
 def test_bank_run_with_another_runs_id_is_refused(bank_rig, capsys):

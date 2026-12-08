@@ -26,7 +26,8 @@ reading every CLI_POLL_S, and stops the run:
   A starting mind waits CLI_STOP_S for active.json to go: the most this run can take to give the GPU back
   (see CLI_STOP_S); past that it starts paused for the run and leaves Ollama alone until active.json is gone
   (control.py).
-`go` removes both request files when the run ends.
+`go` claims the run first and removes older request files only once the run is its own, then both when the run
+ends; a go refused at its claim (another run active) touches neither.
 
 Logs carry ids, codes and counts only: never SOAP's answer, a post or a process name."""
 from __future__ import annotations
@@ -343,16 +344,23 @@ class CliHost:
 
 async def go(host: CliHost, runner: Runner, plan: Plan, path: Path) -> Receipt:
     """A recorded go of `plan` run in the foreground with the mind stopped: a fresh reading of his presence,
-    the run with the host's poll beside it, the request files removed when it ends. RunRefused when its
-    preflight refuses (nothing changed)."""
-    for rel in (STOP, ABORT):                  # an old request is never this run's
-        (host.data_dir / rel).unlink(missing_ok=True)
-    host.begin(plan.id)
+    then the run's claim (Runner.start: RunRefused `run_active` while another run's active.json stands), and
+    only then, the run being this process's, the older request files removed, the run with the host's poll
+    beside it, and the request files removed when it ends. A go refused at its claim touches no request file,
+    so another run's abort.request or stop.request stays for that run. RunRefused when its preflight refuses
+    (nothing changed)."""
+    await host.refresh()                       # his presence for the preflight; no file is touched
+    task = runner.start(plan, path, by="cli")  # the claim; its first step writes this run's active.json
     try:
-        await host.refresh()
+        for rel in (STOP, ABORT):              # an older request is never this run's
+            try:
+                (host.data_dir / rel).unlink(missing_ok=True)
+            except OSError as e:               # it stays: a stop it asks for is the safe side
+                log("gpu_run_cli_request_left", level=logging.WARNING, file=Path(rel).name, error=type(e).__name__)
+        host.begin(plan.id)
         poll = asyncio.create_task(host.watch(runner), name=f"gpu-run-cli-poll-{plan.id}")
         try:
-            return await runner.run(plan, path, by="cli")
+            return await task
         finally:
             poll.cancel()
             await asyncio.gather(poll, return_exceptions=True)

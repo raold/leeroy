@@ -872,8 +872,8 @@ def test_a_late_cli_run_past_the_hand_overs_bound_keeps_ollama_alone(tmp_path, m
             await asyncio.wait_for(hand_over, 10)
         assert ollama_touched(rig, mark) == []
         assert read_marker(rig.data, RESTORE_FAILED)["code"] == "cli_stop_late"
-        # his Resume or post gets the run's hold back; his login keeps the guild talking (it only waits)
-        assert gpu.paused is held and (gpu.run == "rehearsal-1") is held
+        # his Resume or post gets the run's pause back; his login only waits; the gate is held either way
+        assert gpu.paused is held and (gpu.run == "rehearsal-1") is held and gpu.gate.paused
         (rig.data / ACTIVE).unlink()
         await asyncio.wait_for(waiter, 10)
         assert not gpu.paused and f"preload:{rig.live}" in ollama_touched(rig, mark)   # the owed hand-over
@@ -894,7 +894,7 @@ def test_his_resume_ends_his_pause_but_not_the_late_cli_runs_block(tmp_path, mon
     async def body(rig):
         gpu, arb = rig.app.gpu, rig.app.arbiter
         reply = await gpu.action({"action": "resume"})
-        assert reply["ok"] and not gpu.paused                           # his replies may go out (the gate is open)
+        assert reply["ok"] and not gpu.paused and gpu.gate.paused        # his pause ended; the gate stays held
         assert reply["message"] == gpucontrol.RUN_STOPPING != "GPU use resumed."
         await asyncio.sleep(0.2)
         mark = len(rig.o.order)
@@ -1029,6 +1029,60 @@ def test_his_free_gpu_during_a_late_cli_run_stays_his(tmp_path, monkeypatch):   
         await asyncio.wait_for(waiter, 10)
         assert gpu.paused and gpu.run is None and json.loads(rig.app.store.get_meta(KEY)) == {"at": gpu.since}
         assert not (rig.data / RESTORE_FAILED).exists()                 # nothing owed while his pause stands
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()
+
+
+async def live_reply(app) -> str:
+    """One live request as the talk pipeline makes it: through the LLM scheduler (the gate checks it there and
+    again around the job) to /api/chat."""
+    from leeroy_mind.llm.presets import LIVE
+    from leeroy_mind.llm.scheduler import Priority
+
+    async def job(llm):
+        result = await llm.chat(app.cfg.models.live, [{"role": "user", "content": "invented line"}],
+                                options=dict(LIVE.options), think=False)
+        return result.text
+    return await app.scheduler.submit(Priority.REPLY_HUMAN, job)
+
+
+def test_his_login_during_a_late_cli_hold_reaches_no_model_until_the_run_is_gone(tmp_path, monkeypatch):
+    """Owner ruling 2026-12-08 (PRRT_kwDOVcK35c7A0R8w): his login ends the pause, but the model gate stays held
+    while the late CLI run holds the GPU, so no reply, embedding or preload reaches Ollama; once after_cli is
+    done the gate opens and a held reply goes out."""
+    from leeroy_mind.llm.client import GpuPaused
+    from leeroy_mind.llm.scheduler import Priority
+    cli, state = late_cli(tmp_path, monkeypatch)
+    monkeypatch.setattr(control, "CLI_HANDOVER_WAIT_S", 0.2)
+
+    async def body(rig):
+        app, gpu = rig.app, rig.app.gpu
+        llm = app.llm
+        rig.o.models = []                                                # the CLI run left Ollama empty
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        mark, asked = len(rig.o.order), len(llm.calls)
+        rig.login()                                                      # his login: the pause ends
+        with pytest.raises(control.CliStillStopping):
+            await asyncio.wait_for(rig.handover, 10)                     # its hand-over gives up, as before
+        assert not gpu.paused and gpu.gate.paused                        # the pause is over, the gate is held
+        for _ in range(3):
+            with pytest.raises(GpuPaused):
+                await live_reply(app)
+            with pytest.raises(GpuPaused):
+                await app.scheduler.submit(Priority.EXTRACTION, lambda llm: llm.embed(app.cfg.models.embedding,
+                                                                                      ["invented"]))
+            await asyncio.sleep(0.05)
+        assert len(llm.calls) == asked and ollama_touched(rig, mark) == []   # no /api/chat, embed or preload
+        assert app.owed._paused()                                        # his messages are held meanwhile
+        (rig.data / ACTIVE).unlink()                                     # the CLI run gave the GPU back
+        await asyncio.wait_for(waiter, 10)
+        assert not gpu.gate.paused and app.arbiter.run_hold is None and not app.owed._paused()
+        assert f"preload:{rig.live}" in ollama_touched(rig, mark)        # after_cli's own live model, after the lift
+        assert await live_reply(app) == "(nothing)"                      # the held reply goes out
+        assert llm.calls[-1]["model"] == app.cfg.models.live
     try:
         rig_run(tmp_path, body, active=state)
     finally:

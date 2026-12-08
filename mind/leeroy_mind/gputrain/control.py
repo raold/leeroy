@@ -48,10 +48,13 @@ and touches Ollama only once its active.json is gone (after_cli). Its active.jso
 after_cli never writes a receipt for or removes. Until after_cli is done a go is refused (run_stopping), so
 no run of this mind can join the CLI run's hold or be taken for it. Meanwhile the arbiter's run_hold
 blocks the night, image stages and borrows whatever his pause does (his Resume ends his pause, not
-this); a hand-over (after his Resume, a post or his login) waits for the run before it takes the
-arbiter's lock (before_hand_over), CLI_HANDOVER_WAIT_S at most, and past that makes no Ollama call
-(CliStillStopping); his Free GPU pauses at once and unloads nothing beside the run. A stored pause
-that names a run ends when no active.json remains; his own Free GPU, which names none, stays.
+this), and the model gate stays closed beside any pause (PauseGate.hold): no live reply, embedding or
+preload of this mind reaches Ollama, whether his Resume, a post or his login ended the pause, and his
+messages are held (talk.owed, `gpu_paused`) and answered once the run is gone; a hand-over (after his
+Resume, a post or his login) waits for the run before it takes the arbiter's lock (before_hand_over),
+CLI_HANDOVER_WAIT_S at most, and past that makes no Ollama call (CliStillStopping); his Free GPU
+pauses at once and unloads nothing beside the run. A stored pause that names a run ends when no
+active.json remains; his own Free GPU, which names none, stays.
 
 Logs carry ids, codes and counts only, never a plan's text or a process name."""
 from __future__ import annotations
@@ -316,6 +319,7 @@ class GpuRuns:
     def _lift_run_hold(self) -> None:
         if self.app.arbiter.run_hold == CLI_HOLDER:
             self.app.arbiter.run_hold = None
+            self.app.gpu.gate.hold(False)  # open again unless a pause stands
             log("gpu_run_cli_block_lifted")
 
     async def before_hand_over(self) -> None:
@@ -329,9 +333,10 @@ class GpuRuns:
         """A hand-over (his Resume's or a post's next lease, his login's) while the late CLI run still has
         its active.json: wait for it outside the arbiter's lock, CLI_HANDOVER_WAIT_S at most (so his Free
         GPU, a let-go or the pause's cleanup never queue behind it). Past that, no Ollama call: his Resume or
-        post gets the run's hold back (the guild quiet again), his login keeps the guild talking, and the
-        hand-over ends with CliStillStopping before it unloads or loads anything; after_cli then confirms
-        the live model once the run is gone. The cli_stop_late marker stays meanwhile."""
+        post gets the run's hold back, his login only waits (the gate stays held either way, so his replies
+        are held, not sent), and the hand-over ends with CliStillStopping before it unloads or loads
+        anything; after_cli then confirms the live model once the run is gone. The cli_stop_late marker
+        stays meanwhile."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + CLI_HANDOVER_WAIT_S
         while not self._cli_gone(late):
@@ -693,6 +698,7 @@ class GpuRuns:
         # the hand-over wait and the arbiter's block (no night, image stage or borrow until the run is gone).
         self._cli_late = late
         self.app.arbiter.run_hold = CLI_HOLDER
+        self.app.gpu.gate.hold(True)  # no model request of this mind until the run is gone, whatever the pause
 
     async def after_cli(self) -> None:
         """After _hold_for_cli: wait for the CLI run's own active.json to go (_cli_file: none, or another

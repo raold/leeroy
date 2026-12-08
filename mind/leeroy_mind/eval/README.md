@@ -241,7 +241,8 @@ pulls). As a phase of a GPU run (`gputrain/README.md`), `--gpu-run ID` lets it r
 running and under that run's pause, only while `gputrain/active.json` names run ID in state
 `RUNNING` on an `ollama:` phase whose models include `--model` and the reflection model (`<live>`
 is the live model) and the stored GPU pause carries `"run": ID`; else `bank run: not inside GPU run
-ID`. The WoW check stays. It makes room on the GPU (every loaded model but the embedding model), asks `--model`
+ID`. The WoW check stays. Its stdout is then the run's event stream: one `done` event (no outputs, the
+report's figures as metrics, a kind's as `kind.<kind>.<figure>`), and the report goes to stderr. It makes room on the GPU (every loaded model but the embedding model), asks `--model`
 every case of the split with the case's request and options (think false, as live; a seed per
 case and sample, the same for every model; a turn that had a beat live first asks the model its
 own beat, bakeoff/beat.py), unloads it, then compares each answer with the reference through the
