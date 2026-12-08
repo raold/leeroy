@@ -533,8 +533,11 @@ class GpuRuns:
             write_receipt(self.data_dir, receipt, self.app.store.conn)
         except (OSError, ValueError, sqlite3.Error) as e:
             log("gpu_run_receipt_failed", level=logging.WARNING, id=run_id, error=type(e).__name__)
-            return False  # active.json stays: the next start replays what was written, or writes it
+            # active.json stays: the next start replays what was written, or writes it; meanwhile health FAILs
+            _write_marker(self.data_dir, RECEIPT_UNREADABLE, run_id, attempt, "replay_failed", now)
+            return False
         log("gpu_run_recovered", id=run_id, attempt=attempt, code="crashed")
+        self._receipt_saved(run_id, attempt)
         return True
 
     def _replay(self, path: Path, run_id: str, attempt: int) -> bool:
@@ -542,7 +545,9 @@ class GpuRuns:
         the identical receipt written again, which completes what is missing (write_receipt never rewrites the
         file nor repeats a line or row). True once that succeeded. A replay that fails keeps active.json for
         the next start. A file that cannot be read as this attempt's receipt changes nothing either and writes
-        receipt_unreadable.json (health FAIL) for him to look at."""
+        receipt_unreadable.json (health FAIL) for him to look at; a replay that fails writes it too, code
+        `replay_failed`, since that active.json refuses every go and every release meanwhile. A replay that
+        succeeds ends the marker for that attempt."""
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             receipt = Receipt(**raw) if isinstance(raw, dict) else None
@@ -559,9 +564,18 @@ class GpuRuns:
         except (OSError, ValueError, sqlite3.Error) as e:
             log("gpu_run_recovered", level=logging.WARNING, id=run_id, attempt=attempt, code="replay_failed",
                 error=type(e).__name__)
+            _write_marker(self.data_dir, RECEIPT_UNREADABLE, run_id, attempt, "replay_failed", self.app.clock.now())
             return False
         log("gpu_run_recovered", id=run_id, attempt=attempt, code="receipt_completed")
+        self._receipt_saved(run_id, attempt)
         return True
+
+    def _receipt_saved(self, run_id: str, attempt: int) -> None:
+        """That attempt's receipt is persisted in full: a receipt_unreadable marker naming it ends."""
+        marker = read_marker(self.data_dir, RECEIPT_UNREADABLE)
+        if marker is not None and marker["id"] == run_id and marker["attempt"] == attempt:
+            (self.data_dir / RECEIPT_UNREADABLE).unlink(missing_ok=True)
+            log("gpu_run_marker_cleared", marker="receipt_unreadable", existed=1, by="recover")
 
     def recover(self) -> None:
         """At start, before anything serves (see the module docstring)."""

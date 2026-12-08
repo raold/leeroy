@@ -230,9 +230,12 @@ At the next start:
 - An `active.json` of a mind run, or of a CLI run whose owner is gone, gets an `interrupted` receipt
   (code `crashed`). When that attempt's receipt.json exists it is replayed instead (writing the
   identical receipt again completes a missing ledger line or `gpu_run` row). `active.json` is cleared only once the
-  receipt is persisted in full: a write or replay that fails keeps it for the next start, and a
-  receipt.json that cannot be read as that attempt's keeps it and writes `receipt_unreadable.json`
-  (health FAIL; the console's clear ends the marker).
+  receipt is persisted in full: a write or replay that fails keeps it for the next start and writes
+  `receipt_unreadable.json` with code `replay_failed` (health FAIL: every go and release waits; a
+  later save that succeeds ends it), and a receipt.json that cannot be read as that attempt's keeps it
+  and writes that marker with code `receipt_unreadable` (the console's clear ends it). A receipt.json
+  that reads back as the same receipt (written before a defaulted field existed) is completed as it
+  is, never rewritten.
 - Ollama is then started if it is not running. If it will not start, `restore_failed.json` is
   written with code `ollama_start`.
 - A live CLI run gets `stop.request` and is waited for, 30 s at most. If it does not stop, it is left

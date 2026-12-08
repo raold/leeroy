@@ -1619,6 +1619,9 @@ def test_a_start_completes_a_receipt_written_before_the_crash_exactly_once(tmp_p
 
 
 def test_a_replay_that_fails_keeps_active_json_for_the_next_start(tmp_path, monkeypatch, caplog):
+    from leeroy_mind.gputrain.ledger import RECEIPT_UNREADABLE
+    from leeroy_mind.health import FAIL, _gpu_run
+
     async def go():                                                                       # PRRT_kwDOVcK35c7Bd-M7
         data = tmp_path / "mind-data"
         data.mkdir()
@@ -1632,11 +1635,14 @@ def test_a_replay_that_fails_keeps_active_json_for_the_next_start(tmp_path, monk
             try:
                 assert read_active(rig.data) is not None and rig.receipts() == []
                 assert not rig.app.gpu.paused                        # the guild is not held for its bookkeeping
+                check = _gpu_run(rig.data)                           # and he sees why every go is refused
+                assert check.status == FAIL and "(replay_failed)" in check.text and "run_active" in check.text
             finally:
                 await rig.app.stop()
         again = Rig(tmp_path)                                         # the next start tries again
         try:
             assert again.receipts() == [("rehearsal-1", 1, "owner_abort", "owner")] and read_active(again.data) is None
+            assert not (data / RECEIPT_UNREADABLE).exists()          # saved in full: the marker ends
         finally:
             await again.app.stop()
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
@@ -1664,4 +1670,57 @@ def test_a_receipt_that_cannot_be_read_changes_nothing_and_is_marked(tmp_path):
             assert (await rig.runs.action({"action": "clear", "marker": "receipt_unreadable"}))["cleared"]
         finally:
             await rig.app.stop()
+    run(go())
+
+
+def test_a_receipt_written_before_a_defaulted_field_existed_is_completed_as_it_is(tmp_path, monkeypatch):
+    from dataclasses import asdict                                                        # review of round 3
+
+    from leeroy_mind.gputrain.ledger import RECEIPT_UNREADABLE, RUNS, Receipt
+
+    async def go():
+        data = tmp_path / "mind-data"
+        path = data / RUNS / "rehearsal-1" / "1" / "receipt.json"
+        path.parent.mkdir(parents=True)
+        old = asdict(Receipt(id="rehearsal-1", attempt=1, track="rehearsal", digest="ab" * 32, outcome="done", code="",
+                             started=1.0, ended=2.0, phases=[], quiet_s=1.0, vram_peak_mb=None, last_checkpoint=None,
+                             outputs={}, metrics={}, kill_ms=None, restore_ms=None, live_gpu=True, by="console"))
+        del old["kill_failed"]                              # written before that field existed
+        path.write_text(json.dumps(old, sort_keys=True, indent=2), encoding="utf-8")
+        body = path.read_bytes()
+        rig = Rig(tmp_path, active=active_state(pid=dead_pid()))
+        try:
+            assert rig.receipts() == [("rehearsal-1", 1, "done", "")]
+            assert gpu_run_rows(rig) == [("rehearsal-1", 1, "done")]
+            assert read_active(rig.data) is None and path.read_bytes() == body      # completed, not rewritten
+            assert not (data / RECEIPT_UNREADABLE).exists()
+        finally:
+            await rig.app.stop()
+    run(go())
+
+
+def test_a_failed_crashed_receipt_write_keeps_active_json(tmp_path, monkeypatch):    # review of round 3
+    from leeroy_mind.gputrain.ledger import RECEIPT_UNREADABLE
+
+    async def go():
+        data = tmp_path / "mind-data"
+        data.mkdir()
+
+        def locked(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+        with monkeypatch.context() as m:
+            m.setattr(control, "write_receipt", locked)
+            rig = Rig(tmp_path, active=active_state(pid=dead_pid()))   # no receipt.json: the crashed one is owed
+            try:
+                assert read_active(rig.data) is not None and rig.receipts() == []
+                marker = json.loads((data / RECEIPT_UNREADABLE).read_text(encoding="utf-8"))
+                assert (marker["id"], marker["code"]) == ("rehearsal-1", "replay_failed")
+            finally:
+                await rig.app.stop()
+        again = Rig(tmp_path)
+        try:
+            assert again.receipts() == [("rehearsal-1", 1, "interrupted", "crashed")]
+            assert read_active(again.data) is None and not (data / RECEIPT_UNREADABLE).exists()
+        finally:
+            await again.app.stop()
     run(go())
