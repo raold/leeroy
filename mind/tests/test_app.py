@@ -1141,6 +1141,23 @@ def test_event_memories_are_written_off_the_dispatcher(tmp_path, clock):
     run(main())
 
 
+def test_bg_score_is_remembered_by_the_member_who_played(tmp_path, clock):
+    async def main():
+        row = {"team": "horde", "hk": 8, "honor": 100, "damage": 0, "healing": 0, "objectives": [2, 0]}
+        events = [hello(HUMAN), CAST,
+                  {"type": "bg_join", "instance_id": 9, "bg_type": 3, "guid": 101, "team": "horde"},
+                  {"type": "bg_score", "instance_id": 9, "bg_type": 3, "map": 529, "duration_ms": 298000,
+                   "winner": "horde", "alliance": 0, "horde": 1600,
+                   "rows": [{"guid": HUMAN, "kb": 69, "deaths": 0, **row},
+                            {"guid": 101, "kb": 3, "deaths": 0, **row}]}]
+        async with running(tmp_path, clock, events=events) as h:
+            await h.wait(lambda: any("Arathi Basin" in t for _, t, _ in h.memories()))
+            owner, text, evidence = next(m for m in h.memories() if "Arathi Basin" in m[1])
+            assert owner == 101 and evidence[0].startswith("event:")
+            assert text.startswith(f"I played Arathi Basin with {NICK}: we won 1600-0 in 4:58, a shutout.")
+    run(main())
+
+
 def test_writer_screens_the_owners_real_name(tmp_path, clock):
     async def main():
         async with running(tmp_path, clock, events=[hello(HUMAN), CAST]) as h:

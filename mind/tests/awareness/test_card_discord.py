@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from awareness.test_card import populated, section, claim, context
+from awareness.test_card import populated, section, claim, context, played
 from leeroy_mind.awareness import CardContext, card
 from leeroy_mind.protocol import Chat, TextEmote
 from leeroy_mind.text import estimate_tokens
@@ -91,3 +91,14 @@ def test_romantic_emotes_only_in_her_dm(populated, clock, channel, expected):
     populated.conn.execute("UPDATE persona_core SET json=json_set(json,'$.play.guild_role','officer') WHERE guid=101")
     populated.insert_game_event(TextEmote(0,1,'kiss',101), session_id=None)
     assert ('Emote kiss' in card(populated,101,context=discord(clock,channel,to_guid=1)).render()) is expected
+
+
+@pytest.mark.parametrize('channel,server', [('discord:general',True), ('dm:101',True), ('dm:101',False),
+                                            ('discord:general',False)])
+def test_discord_card_has_the_last_match_for_a_participant(populated, clock, channel, server):
+    played(populated, clock)
+    ctx = replace(discord(clock, channel, to_guid=1, names={1: 'Rabbi', 101: 'Arkon', 102: 'Belra'}), server=server)
+    card_text = card(populated, 101, context=ctx).render()
+    assert 'Last battleground (35 min ago): Arathi Basin with Rabbi, Horde won 1600-0' in card_text
+    assert [p.key for p in card(populated, 101, context=ctx).parts][0] == 'match'
+    assert 'Last battleground' not in card(populated, 102, context=ctx).render()

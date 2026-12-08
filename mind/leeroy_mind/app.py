@@ -65,7 +65,7 @@ from leeroy_mind.owner_say import OwnerSpeech
 from leeroy_mind.personas.io import PersonaCache, cast_without_persona
 from leeroy_mind.tuning.world import merge as merge_world
 from leeroy_mind.tuning.service import TuningService
-from leeroy_mind.protocol import (CORE_EVENT_TYPES, Ack, Achievement, AfkEvent, BgEnd, Boss,
+from leeroy_mind.protocol import (CORE_EVENT_TYPES, Ack, Achievement, AfkEvent, BgEnd, BgScore, Boss,
                                   Cast, Chat, Death, Error, Event, Group, Hello, Login, Logout,
                                   LootWon, OwnerFlag, TextEmote, Zone, event_type)
 from leeroy_mind.storage.db import VEC_DIM, check_embedding_meta, checkpoint, open_db
@@ -120,7 +120,7 @@ LOCK_FILE = "mind.lock"
 LIBRARY_FILE = "library.db"  # the reference shelf `python -m leeroy_mind.library` builds
 OLLAMA_CHAT_CONF = Path(
     r"F:\azerothcore\build\bin\RelWithDebInfo\configs\modules\mod_ollama_chat.conf")
-_MEMORY_EVENTS = (Boss, Death, LootWon, Achievement, BgEnd, Zone)
+_MEMORY_EVENTS = (Boss, Death, LootWon, Achievement, BgEnd, BgScore, Zone)
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,7 +393,7 @@ class MindApp:
         self._human_name = self.store.get_meta("human_name")
         self.writer = MemoryWriter(self.store, self.embedder, self.clock, human=self._identity)
         self.event_rules = EventMemoryRules(self.writer, self.store, self.clock, self.personas.get,
-                                            self._human_guid)
+                                            self._human_guid, called=lambda: self._identity().called)
         self.threads = ThreadTracker(self.store)
         self.extractor = Extractor(self.store, self.scheduler, self.writer,
                                    lambda: self.cfg.models.live, human_guid=self._human_guid,

@@ -11,19 +11,21 @@ from leeroy_mind.bodies import ALL
 from leeroy_mind.guild.raids import shown_kills
 from leeroy_mind.claims.store import nearest
 from leeroy_mind.claims.visibility import claim_visible
+from leeroy_mind.culture.wowcal import BOOT_KEY, load_boot
 from leeroy_mind.discord.channels import (OFFICER_GAME, is_private, is_discord, is_restricted,
                                          is_group, is_officer_channel, same_medium)
 from leeroy_mind.talk.emote_names import ROMANTIC_EMOTES
 from leeroy_mind.memory.recall import scope_ok, whisper_ok
 from leeroy_mind.personas.facts import conflicts as persona_conflicts, facts_of_json, owner_texts
 from leeroy_mind.realm.action_store import released_members
+from leeroy_mind.talk.battleground import match_lines
 from leeroy_mind.text import estimate_tokens, strip_wow_markup
 
 RECENT_S = 15 * 60
 DAY_S = 86400
 SIGNUPS_PER_EVENT = 4
-PRIORITY = ("game", "context", "here", "recent", "claims", "raid", "calendar", "standing", "decisions",
-            "bank", "drama")
+PRIORITY = ("game", "match", "context", "here", "recent", "claims", "raid", "calendar", "standing",
+            "decisions", "bank", "drama")
 DECISION_LINES, POLL_LINES = 5, 2
 HOLD_CODES = frozenset({"raid", "offline_raid", "training", "benchmark", "realm_event", "realm_day"})
 _CODE = re.compile(r"[a-zA-Z0-9_-]{1,48}\Z")
@@ -363,6 +365,30 @@ def _game(reader, source, guid, meta, now, ctx):
     return lines, recent, human
 
 
+def _match(reader, source, guid, human, now, ctx, meta):
+    """Her battleground (talk/battleground.py): the live match she is in, else her last one
+    within six hours; in game and in Discord alike, her own vantage whatever the room. One read:
+    the worldserver's start comes from the card's own meta read."""
+    world = source.world
+    if type(getattr(world, "human_guid", None)) is int and world.human_guid > 0:
+        human = world.human_guid
+    if "game_event" not in reader.tables:
+        reader.missing.add("game_event")
+        return []
+    names = ctx.names or {}
+    # with no name for him in the map, what the guild calls him by default (HumanIdentity.called)
+    called = (names.get(human) or "the guild master") if ctx.names is not None else f"#{human}"
+    try:
+        boot = load_boot(meta.get(BOOT_KEY))
+        return match_lines(reader.conn, guid=guid, human=human, now=now, names=names, called=called,
+                           boot=boot[0] if boot else None)
+    except sqlite3.OperationalError as exc:
+        if not _old_schema(exc):
+            raise
+        reader.missing.add("game_event")
+        return []
+
+
 def _claims(reader, guid, officer, ctx, now):
     if "member_claim" not in reader.tables:
         reader.missing.add("member_claim")
@@ -587,7 +613,8 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
     if roles and roles[0]["tier"] == "world":
         return Card(guid,(),("world_excluded",))
     meta = {r["key"]: r["value"] for r in reader.rows(("meta",),
-        "SELECT key,value FROM meta WHERE key IN ('human_guid','tg:lab:owned','tg:benchmark:active')")}
+        "SELECT key,value FROM meta WHERE key IN ('human_guid','tg:lab:owned','tg:benchmark:active',?)",
+        (BOOT_KEY,))}
     officer = bool(roles and roles[0]["role"] == "officer")
     discord = is_discord(context.channel)
     human = int(meta.get('human_guid', '0')) if str(meta.get('human_guid', '0')).isdecimal() else 0
@@ -595,6 +622,7 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
                                       or is_restricted(context.channel) and not is_group(context.channel) and not officer):
         return Card(guid, ())
     conversation = _context(guid, officer, context)
+    match = _match(reader, source, guid, human, now, context, meta)
     here = ([context.self_line] if context.self_line else []) + list(context.here[:6]) if context.server and discord else []
     day = []
     if context.day_plans and {"day_plan", "day_permit"} <= reader.tables:
@@ -605,7 +633,8 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
     if context.server and discord:
         conversation += _directed_emotes(reader,guid,human,context,now)
     if discord and (not context.server or is_private(context.channel)):
-        parts = (("context","Conversation",conversation),
+        parts = (("match","Battleground",match),
+                 ("context","Conversation",conversation),
                  ("here","Here",here),
                  ("claims","Your claims",_claims(reader,guid,officer,context,now)),
                  ("decisions","Guild decisions",_decisions(reader,guid,officer,context,now)
@@ -629,6 +658,7 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
         if 'bond_mood' in reader.tables:
             from leeroy_mind.bond.policy import whisper_context
             conversation += whisper_context(source.conn, guid, human, now, jealousy=context.jealousy)
+    add("match", "Battleground", match)
     add("context", "Conversation", conversation)
     add("here", "Here", here)
     add("recent", "Recent events", recent)
@@ -660,13 +690,22 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
             f"{_person(context,g)} {_text(status, 40)}" for g, status in _json(r['signups'], [])) for r in calendar]
         + (_holidays(reader, context, now) if context.holidays else []))
     standing = []
-    dkp = reader.rows(("dkp_ledger",), "WITH b AS (SELECT guid,sum(delta) AS balance FROM dkp_ledger "
-        "GROUP BY guid) SELECT balance,1+(SELECT count(*) FROM b other WHERE other.balance>b.balance) "
-        "AS place FROM b WHERE guid=?", (guid,))
+    dkp_sql = ("WITH b AS (SELECT guid,sum(delta) AS balance FROM dkp_ledger GROUP BY guid) "
+               "SELECT balance,1+(SELECT count(*) FROM b other WHERE other.balance>b.balance) AS place "
+               "FROM b WHERE guid=?")
+    attendance_sql = "SELECT status,count(*) AS n FROM guild_attendance WHERE guid=? GROUP BY status"
+    if {"dkp_ledger", "guild_attendance"} <= reader.tables:
+        # both in one read, so the card stays within its bounded reads; apart on an older database
+        both = reader.rows(("dkp_ledger", "guild_attendance"),
+            f"SELECT 'dkp' AS part,balance AS a,place AS b FROM ({dkp_sql}) "
+            f"UNION ALL SELECT 'attendance',status,n FROM ({attendance_sql}) ORDER BY 1,2", (guid, guid))
+        dkp = [{"balance": r["a"], "place": r["b"]} for r in both if r["part"] == "dkp"]
+        attendance = [{"status": r["a"], "n": r["b"]} for r in both if r["part"] == "attendance"]
+    else:
+        dkp = reader.rows(("dkp_ledger",), dkp_sql, (guid,))
+        attendance = reader.rows(("guild_attendance",), attendance_sql + " ORDER BY status", (guid,))
     if dkp and not context.grounded:  # grounded: the grounding card says her DKP
         standing.append(f"DKP: {dkp[0]['balance']:g}; rank {dkp[0]['place']}")
-    attendance = reader.rows(("guild_attendance",), "SELECT status,count(*) AS n FROM guild_attendance "
-                             "WHERE guid=? GROUP BY status ORDER BY status", (guid,))
     if context.attendance:
         standing.extend(f"Attendance: {r['n']} {r['status']}" for r in attendance)
     add("standing", "Your standing", standing)
