@@ -44,8 +44,9 @@ from leeroy_mind.gputrain import clihost
 from leeroy_mind.gputrain.clihost import MIND_STARTED, POSTED, RECEIPT_DB_S, STOP_POLL_S, CliHost
 from leeroy_mind.gputrain.control import machine_checks
 from leeroy_mind.gputrain.foreign import PREFLIGHT_S
-from leeroy_mind.gputrain.ledger import (ABORT, ATTACH_FAILED, DETECTOR_BLIND, PLANS, RESTORE_FAILED, RUNS, entries,
-                                         go_digest, plans, read_active, read_marker, record_go)
+from leeroy_mind.gputrain.ledger import (ABORT, ATTACH_FAILED, DETECTOR_BLIND, PLANS, RECEIPT_UNREADABLE,
+                                         RESTORE_FAILED, RUNS, entries, go_digest, plans, read_active, read_marker,
+                                         record_go)
 from leeroy_mind.gputrain.plan import ID_RE, Check, Phase, Plan, PlanError, digest, dump, load, preview, quiet_min
 from leeroy_mind.gputrain.procs import process_created
 from leeroy_mind.gputrain.runner import OLLAMA_BLIND, REFUSALS, UNLOAD_UNCONFIRMED, Refusal, Runner, RunRefused
@@ -63,7 +64,8 @@ MAX_HOLD_MIN = 240.0
 GPU_CHECK = "no other GPU program"
 _HEX12 = re.compile(r"[0-9a-fA-F]{12}")
 MARKERS = {"restore_failed": RESTORE_FAILED, "detector_blind": DETECTOR_BLIND, "ollama_blind": OLLAMA_BLIND,
-           "unload_unconfirmed": UNLOAD_UNCONFIRMED, "attach_failed": ATTACH_FAILED}
+           "unload_unconfirmed": UNLOAD_UNCONFIRMED, "receipt_unreadable": RECEIPT_UNREADABLE,
+           "attach_failed": ATTACH_FAILED}
 OK, REFUSED, USAGE, RUN_FAILED, NOT_RESTORED, INTERRUPTED, CUT_SHORT = 0, 1, 2, 3, 4, 5, 130
 EXIT_CODES = f"""exit codes:
   {OK}    ok; for a go, the run ended as the protocol intends with the GPU given back: done, owner_abort

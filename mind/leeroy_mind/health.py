@@ -1467,10 +1467,12 @@ def _gpu_run(data: Path) -> Check:
     gputrain/detector_blind.json says a run held the GPU with its foreign detector blind (code
     detector_blind: the next clean preflight or the console's clear ends it), while
     gputrain/ollama_blind.json says a run held the GPU while Ollama's /api/ps did not answer (code
-    ollama_blind) and while gputrain/unload_unconfirmed.json says a run handed the GPU back without
+    ollama_blind), while gputrain/receipt_unreadable.json says a crashed run left a receipt a start
+    could not replay (code receipt_unreadable) and while gputrain/unload_unconfirmed.json says a run handed the GPU back without
     confirming its own models were unloaded (code unload_unconfirmed; the console's clear ends both);
     a note while gputrain/active.json says a run is under way. Reads only: ids and codes, never more."""
-    from .gputrain.ledger import ACTIVE, ATTACH_FAILED, DETECTOR_BLIND, RESTORE_FAILED, read_active, read_marker
+    from .gputrain.ledger import (ACTIVE, ATTACH_FAILED, DETECTOR_BLIND, RECEIPT_UNREADABLE, RESTORE_FAILED,
+                                  read_active, read_marker)
     from .gputrain.plan import ID_RE
     from .gputrain.runner import OLLAMA_BLIND, UNLOAD_UNCONFIRMED, State
     fails = []
@@ -1489,6 +1491,11 @@ def _gpu_run(data: Path) -> Check:
     if ps_blind is not None:
         fails.append(f"GPU run {ps_blind['id'] or '?'} held the GPU while Ollama's model list could not be read "
                      "(ollama_blind); the console's clear ends it")
+    unreadable = read_marker(data, RECEIPT_UNREADABLE)
+    if unreadable is not None:
+        fails.append(f"GPU run {unreadable['id'] or '?'} left a receipt.json a start could not replay "
+                     "(receipt_unreadable); its active.json stays until the file is fixed, then the console's "
+                     "clear ends it")
     unconfirmed = read_marker(data, UNLOAD_UNCONFIRMED)
     if unconfirmed is not None:
         fails.append(f"GPU run {unconfirmed['id'] or '?'} handed the GPU back without confirming its own models "

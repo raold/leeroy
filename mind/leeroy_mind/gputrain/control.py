@@ -32,29 +32,34 @@ Free GPU stands, Ollama answering. Either failing writes `gputrain/restore_faile
 
 At the next start (recover): an `active.json` of a mind-mode run, or of a CLI run whose owner is
 gone (its pid dead, or alive with a creation time other than the `owner_created` the run recorded:
-a reused pid is another process), gets an `interrupted` receipt (code `crashed`; none when that
-attempt's receipt exists), and Ollama is started in the background if it is not running (`restore_failed.json`, code
-`ollama_start`, when it will not). When a stored pause named a run (the hand-off of a mind that
-stopped mid-run came to this start), the live model is then confirmed (MindHost.ensure_live), else
-`restore_failed.json` code `recovery`. A recovery that breaks (or a GpuRuns that cannot be built)
-still ends a stored pause that names a run, never his own, and writes `restore_failed.json` (code
-`recover_failed`), or `attach_failed.json` when GPU runs could not be built at all (the next start
-that attaches them removes it). A CLI run whose owner is alive is asked to stop
-(`gputrain/stop.request`) and waited for, CLI_STOP_WAIT_S at most (the CLI run's own worst case,
-clihost.CLI_STOP_S), blocking the start. One that does not stop by then keeps the GPU: this mind
-starts paused for it (a stored pause naming the run) with restore_failed.json (code cli_stop_late),
-and touches Ollama only once its active.json is gone (after_cli). Its active.json is the file with its mode
-(cli), owner pid, owner creation time, run id and attempt exactly; any other file is another run's, which
-after_cli never writes a receipt for or removes. Until after_cli is done a go is refused (run_stopping), so
-no run of this mind can join the CLI run's hold or be taken for it. Meanwhile the arbiter's run_hold
-blocks the night, image stages and borrows whatever his pause does (his Resume ends his pause, not
-this), and the model gate stays closed beside any pause (PauseGate.hold): no live reply, embedding or
-preload of this mind reaches Ollama, whether his Resume, a post or his login ended the pause, and his
-messages are held (talk.owed, `gpu_paused`) and answered once the run is gone; a hand-over (after his
-Resume, a post or his login) waits for the run before it takes the arbiter's lock (before_hand_over),
-CLI_HANDOVER_WAIT_S at most, and past that makes no Ollama call (CliStillStopping); his Free GPU
-pauses at once and unloads nothing beside the run. A stored pause that names a run ends when no
-active.json remains; his own Free GPU, which names none, stays.
+a reused pid is another process), gets an `interrupted` receipt (code `crashed`). When that attempt's
+receipt.json exists it is replayed instead: writing the identical receipt again completes a ledger line
+or gpu_run row its write left out. active.json is cleared only once the receipt is persisted in full; a
+write or replay that fails keeps it for the next start, and a receipt.json that cannot be read as that
+attempt's keeps it and writes `receipt_unreadable.json` (health FAIL). Ollama is started in the
+background if it is not running (`restore_failed.json`, code `ollama_start`, when it will not). When a
+stored pause named a run (the hand-off of a mind that stopped mid-run came to this start), the live
+model is then confirmed (MindHost.ensure_live), else `restore_failed.json` code `recovery`. A recovery
+that breaks (or a GpuRuns that cannot be built) still ends a stored pause that names a run, never his
+own, and writes `restore_failed.json` (code `recover_failed`), or `attach_failed.json` when GPU runs
+could not be built at all (the next start that attaches them removes it). A CLI run whose owner is alive
+is asked to stop (`gputrain/stop.request`) and waited for, CLI_STOP_WAIT_S at most (the CLI run's own
+worst case, clihost.CLI_STOP_S), blocking the start. One that does not stop by then keeps the GPU: this
+mind starts paused for it (a stored pause naming the run) with restore_failed.json (code cli_stop_late),
+and touches Ollama only once its active.json is gone (after_cli). Its active.json is the file with its
+mode (cli), owner pid, owner creation time, run id and attempt exactly; any other file is another run's,
+which after_cli never writes a receipt for or removes. When its process ends without clearing it,
+after_cli writes or replays its receipt by the same rule and clears it only once that succeeded. Until
+after_cli is done a go is refused (run_stopping), so no run of this mind can join the CLI run's hold or
+be taken for it. Meanwhile the arbiter's run_hold blocks the night, image stages and borrows whatever
+his pause does (his Resume ends his pause, not this), and the model gate stays closed beside any pause
+(PauseGate.hold): no live reply, embedding or preload of this mind reaches Ollama, whether his Resume, a
+post or his login ended the pause, and his messages are held (talk.owed, `gpu_paused`) and answered once
+the run is gone; a hand-over (after his Resume, a post or his login) waits for the run before it takes
+the arbiter's lock (before_hand_over), CLI_HANDOVER_WAIT_S at most, and past that makes no Ollama call
+(CliStillStopping); his Free GPU pauses at once and unloads nothing beside the run. Otherwise a stored
+pause that names a run ends at the start, even while an active.json stays for its receipt (the pause
+held for a late CLI run ends in after_cli); his own Free GPU, which names none, stays.
 
 Logs carry ids, codes and counts only, never a plan's text or a process name."""
 from __future__ import annotations
@@ -74,9 +79,9 @@ from leeroy_mind.gpucontrol import RUN_STOPPING
 from leeroy_mind.gputrain.clihost import CLI_STOP_S
 from leeroy_mind.gputrain.foreign import Detector, PdhSource
 from leeroy_mind.gputrain.host import MindHost
-from leeroy_mind.gputrain.ledger import (ATTACH_FAILED, DETECTOR_BLIND, PLANS, RESTORE_FAILED, RUNS, STOP, Receipt,
-                                         clear_active, go_digest, plans, read_active, read_marker, record_go,
-                                         write_receipt)
+from leeroy_mind.gputrain.ledger import (ATTACH_FAILED, DETECTOR_BLIND, PLANS, RECEIPT_UNREADABLE, RESTORE_FAILED,
+                                         RUNS, STOP, Receipt, clear_active, go_digest, plans, read_active,
+                                         read_marker, record_go, write_receipt)
 from leeroy_mind.gputrain.plan import ID_RE, Check, Plan, PlanError, digest, load, preview, quiet_min
 from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib, process_created
 from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, OLLAMA_BLIND, PRESENCE,
@@ -102,7 +107,7 @@ OLLAMA_TRIES = 2
 SHAPES = {"plans": {"action"}, "status": {"action"}, "abort": {"action"}, "show": {"action", "id"},
           "go": {"action", "id", "digest"}, "veto": {"action", "guid", "on"}, "clear": {"action", "marker"}}
 MARKERS = {"detector_blind": DETECTOR_BLIND, "restore_failed": RESTORE_FAILED, "ollama_blind": OLLAMA_BLIND,
-           "unload_unconfirmed": UNLOAD_UNCONFIRMED}
+           "unload_unconfirmed": UNLOAD_UNCONFIRMED, "receipt_unreadable": RECEIPT_UNREADABLE}
 UNAVAILABLE = "The mind is stopping: GPU runs are unavailable."
 NO_PLAN = "There is no plan with that id."
 BAD_PLAN = "This plan cannot be read: prepare it again."
@@ -625,16 +630,18 @@ class GpuRuns:
                and self._owner_alive(pid, born)):
             time.sleep(0.1)
 
-    def _interrupted(self, active: dict) -> None:
-        """The receipt of a run the mind (or a CLI) never ended: interrupted, code `crashed`."""
+    def _interrupted(self, active: dict) -> bool:
+        """The receipt of a run the mind (or a CLI) never ended: interrupted, code `crashed`. A receipt.json
+        already written is replayed instead (_replay). True when the receipt is persisted in full (file, ledger
+        line, gpu_run row), so active.json may go; False keeps it for the next start."""
         run_id, attempt = active.get("id"), active.get("attempt")
         if not (isinstance(run_id, str) and _ID.fullmatch(run_id) and type(attempt) is int and attempt >= 1):
             log("gpu_run_recovered", level=logging.WARNING, id="-", code="unreadable")
-            return
+            return True
         self._recovered = {"id": run_id, "attempt": attempt}
-        if (self.data_dir / RUNS / run_id / str(attempt) / "receipt.json").exists():
-            log("gpu_run_recovered", id=run_id, attempt=attempt, code="receipt_written")
-            return
+        path = self.data_dir / RUNS / run_id / str(attempt) / "receipt.json"
+        if path.exists():
+            return self._replay(path, run_id, attempt)
         try:
             track = load(self._path(run_id)).track
         except (PlanError, OSError):
@@ -651,7 +658,35 @@ class GpuRuns:
             write_receipt(self.data_dir, receipt, self.app.store.conn)
         except (OSError, ValueError, sqlite3.Error) as e:
             log("gpu_run_receipt_failed", level=logging.WARNING, id=run_id, error=type(e).__name__)
+            return False  # active.json stays: the next start replays what was written, or writes it
         log("gpu_run_recovered", id=run_id, attempt=attempt, code="crashed")
+        return True
+
+    def _replay(self, path: Path, run_id: str, attempt: int) -> bool:
+        """A receipt.json the run wrote before it crashed, or whose ledger line or gpu_run row did not land:
+        the identical receipt written again, which completes what is missing (write_receipt never rewrites the
+        file nor repeats a line or row). True once that succeeded. A replay that fails keeps active.json for
+        the next start. A file that cannot be read as this attempt's receipt changes nothing either and writes
+        receipt_unreadable.json (health FAIL) for him to look at."""
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            receipt = Receipt(**raw) if isinstance(raw, dict) else None
+            if receipt is None or receipt.id != run_id or receipt.attempt != attempt:
+                raise ValueError("not this attempt's receipt")
+        except (OSError, ValueError, TypeError) as e:
+            log("gpu_run_recovered", level=logging.WARNING, id=run_id, attempt=attempt, code="receipt_unreadable",
+                error=type(e).__name__)
+            _write_marker(self.data_dir, RECEIPT_UNREADABLE, run_id, attempt, "receipt_unreadable",
+                          self.app.clock.now())
+            return False
+        try:
+            write_receipt(self.data_dir, receipt, self.app.store.conn)
+        except (OSError, ValueError, sqlite3.Error) as e:
+            log("gpu_run_recovered", level=logging.WARNING, id=run_id, attempt=attempt, code="replay_failed",
+                error=type(e).__name__)
+            return False
+        log("gpu_run_recovered", id=run_id, attempt=attempt, code="receipt_completed")
+        return True
 
     def recover(self) -> None:
         """At start, before anything serves (see the module docstring)."""
@@ -666,8 +701,10 @@ class GpuRuns:
                     return  # its GPU and its Ollama until its active.json goes (after_cli)
                 self.ollama_owed = True
         if active is not None:
-            self._interrupted(active)
-            clear_active(self.data_dir)  # the guild never stays paused for a run's bookkeeping
+            if self._interrupted(active):
+                clear_active(self.data_dir)
+            # else: active.json stays (its receipt not yet persisted in full); the guild still never stays
+            # paused for a run's bookkeeping: the stored pause below ends either way
             self.ollama_owed = True
         run = self.app.gpu.run
         if self.app.gpu.forget_run_pause():  # the mind stopped mid-run: its drain started Ollama, or meant to
@@ -702,11 +739,12 @@ class GpuRuns:
 
     async def after_cli(self) -> None:
         """After _hold_for_cli: wait for the CLI run's own active.json to go (_cli_file: none, or another
-        run's, which is left alone) or its process to end without clearing it (an interrupted receipt, and
-        only then is that file removed), then end the pause held for it (a pause that became his own stays),
-        make sure Ollama is up and confirm the live model (ensure_ollama), and drop the cli_stop_late marker
-        when nothing else replaced it. Hand-overs wait for the run meanwhile (preempt), and no go starts a
-        run until all of this is done (_go: run_stopping)."""
+        run's, which is left alone) or its process to end without clearing it (its interrupted receipt
+        written, or a receipt.json it wrote replayed, as recover does; the file is removed only once that
+        succeeded, else it stays for the next start), then end the pause held for it (a pause that became
+        his own stays), make sure Ollama is up and confirm the live model (ensure_ollama), and drop the
+        cli_stop_late marker when nothing else replaced it. Hand-overs wait for the run meanwhile (preempt),
+        and no go starts a run until all of this is done (_go: run_stopping)."""
         late = self._cli_late
         if late is None:
             return
@@ -721,9 +759,12 @@ class GpuRuns:
                                 other=other if isinstance(other, str) and _ID.fullmatch(other) else "-",
                                 code="stale")
                         break
-                    if not self._owner_alive(late["pid"], late["born"]):
-                        self._interrupted(active)  # it ended without clearing it
-                        clear_active(self.data_dir)
+                    if not self._owner_alive(late["pid"], late["born"]):  # it ended without clearing it
+                        if self._interrupted(active):  # its receipt written, or the one it wrote replayed
+                            clear_active(self.data_dir)
+                        else:  # recover's rule: the file stays for the next start; its process is provably gone
+                            log("gpu_run_cli_active_kept", level=logging.WARNING, id=late["id"] or "-",
+                                attempt=late["attempt"] or 0, code="receipt_not_persisted")
                         break
                     await asyncio.sleep(CLI_END_POLL_S)
             finally:

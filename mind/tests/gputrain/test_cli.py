@@ -412,7 +412,8 @@ def test_status_with_the_mind_stopped_reads_the_files(tmp_data, monkeypatch, cap
 
 def test_status_with_the_mind_stopped_lists_every_marker(tmp_data, monkeypatch, capsys):       # G6 review, minor
     monkeypatch.setattr(cli, "mind_running", lambda data: False)
-    names = ("restore_failed", "detector_blind", "ollama_blind", "unload_unconfirmed", "attach_failed")
+    names = ("restore_failed", "detector_blind", "ollama_blind", "unload_unconfirmed", "receipt_unreadable",
+             "attach_failed")
     for name in names:
         (tmp_data.dir / "gputrain" / f"{name}.json").write_text(
             json.dumps({"id": "rehearsal-1", "attempt": 1, "code": name}), encoding="utf-8")

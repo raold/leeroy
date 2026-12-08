@@ -2035,3 +2035,162 @@ def test_a_pause_his_login_opened_is_his_stop_not_a_busy_refusal(tmp_path):     
         await asyncio.sleep(0.1)
         assert not gpu.paused
     rig_run(tmp_path, body)
+
+
+# -- Codex round 3 on #561: a receipt written before the crash is replayed, not taken as persisted ------------
+
+def written_receipt_only(data: Path, monkeypatch) -> bytes:
+    """receipt.json as the run's write_receipt wrote it, then the crash: no ledger line, no gpu_run row."""
+    from leeroy_mind.gputrain import ledger
+    receipt = ledger.Receipt(id="rehearsal-1", attempt=1, track="rehearsal", digest="ab" * 32, outcome="owner_abort",
+                             code="owner", started=1_800_000_000.0, ended=1_800_000_100.0, phases=[], quiet_s=12.5,
+                             vram_peak_mb=1500, last_checkpoint=None, outputs={}, metrics={}, kill_ms=120,
+                             restore_ms=900, live_gpu=True, by="console")
+
+    def crash(*args, **kwargs):
+        raise OSError("the mind went down here")
+    with monkeypatch.context() as m:
+        m.setattr(ledger, "_append", crash)
+        with pytest.raises(OSError):
+            ledger.write_receipt(data, receipt, None)
+    return (data / ledger.RUNS / "rehearsal-1" / "1" / "receipt.json").read_bytes()
+
+
+def gpu_run_rows(rig) -> list[tuple]:
+    return [tuple(r) for r in rig.app.store.conn.execute("SELECT run, attempt, outcome FROM gpu_run")]
+
+
+def test_a_start_completes_a_receipt_written_before_the_crash_exactly_once(tmp_path, monkeypatch):
+    from leeroy_mind.gputrain.ledger import RUNS                                         # PRRT_kwDOVcK35c7Bd-M7
+
+    async def go():
+        data = tmp_path / "mind-data"
+        data.mkdir()
+        body = written_receipt_only(data, monkeypatch)
+        rig = Rig(tmp_path, active=active_state(pid=dead_pid()))
+        try:
+            assert rig.receipts() == [("rehearsal-1", 1, "owner_abort", "owner")]   # its own, not `crashed`
+            assert gpu_run_rows(rig) == [("rehearsal-1", 1, "owner_abort")] and read_active(rig.data) is None
+            assert (data / RUNS / "rehearsal-1" / "1" / "receipt.json").read_bytes() == body
+        finally:
+            await rig.app.stop()
+        write_active(data, active_state(pid=dead_pid()))   # its clear never landed: the next start replays again
+        again = Rig(tmp_path)
+        try:
+            assert again.receipts() == [("rehearsal-1", 1, "owner_abort", "owner")]   # still once each
+            assert gpu_run_rows(again) == [("rehearsal-1", 1, "owner_abort")] and read_active(again.data) is None
+        finally:
+            await again.app.stop()
+    run(go())
+
+
+def test_a_replay_that_fails_keeps_active_json_for_the_next_start(tmp_path, monkeypatch, caplog):
+    async def go():                                                                       # PRRT_kwDOVcK35c7Bd-M7
+        data = tmp_path / "mind-data"
+        data.mkdir()
+        written_receipt_only(data, monkeypatch)
+
+        def locked(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+        with monkeypatch.context() as m:
+            m.setattr(control, "write_receipt", locked)
+            rig = Rig(tmp_path, active=active_state(pid=dead_pid()))
+            try:
+                assert read_active(rig.data) is not None and rig.receipts() == []
+                assert not rig.app.gpu.paused                        # the guild is not held for its bookkeeping
+            finally:
+                await rig.app.stop()
+        again = Rig(tmp_path)                                         # the next start tries again
+        try:
+            assert again.receipts() == [("rehearsal-1", 1, "owner_abort", "owner")] and read_active(again.data) is None
+        finally:
+            await again.app.stop()
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert "code=replay_failed" in caplog.text and "code=receipt_completed" in caplog.text
+
+
+def test_a_receipt_that_cannot_be_read_changes_nothing_and_is_marked(tmp_path):
+    from leeroy_mind.gputrain.ledger import RECEIPT_UNREADABLE, RUNS                     # PRRT_kwDOVcK35c7Bd-M7
+    from leeroy_mind.health import FAIL, _gpu_run
+
+    async def go():
+        data = tmp_path / "mind-data"
+        path = data / RUNS / "rehearsal-1" / "1" / "receipt.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"id": "rehearsal-1", "attempt": 1, "outco', encoding="utf-8")   # cut short
+        rig = Rig(tmp_path, active=active_state(pid=dead_pid()))
+        try:
+            assert read_active(rig.data) is not None and rig.receipts() == [] and gpu_run_rows(rig) == []
+            assert path.read_text(encoding="utf-8").endswith('"outco')                     # untouched
+            marker = json.loads((data / RECEIPT_UNREADABLE).read_text(encoding="utf-8"))
+            assert (marker["id"], marker["attempt"], marker["code"]) == ("rehearsal-1", 1, "receipt_unreadable")
+            check = _gpu_run(rig.data)
+            assert check.status == FAIL and "(receipt_unreadable)" in check.text
+            assert (await rig.runs.action({"action": "clear", "marker": "receipt_unreadable"}))["cleared"]
+        finally:
+            await rig.app.stop()
+    run(go())
+
+
+def test_a_late_cli_run_whose_crashed_receipt_fails_to_write_keeps_its_active_json(tmp_path, monkeypatch,
+                                                                                   caplog):     # G5 merge, G6
+    """after_cli takes recover's rule: a late CLI run that dies without clearing its active.json keeps it while
+    its receipt cannot be persisted (the next start writes it); its process being provably gone, the hold
+    lifts, and a go is run_active meanwhile."""
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def go():
+        rig = Rig(tmp_path, active=state)
+        try:
+            def locked(*args, **kwargs):
+                raise sqlite3.OperationalError("database is locked")
+            with monkeypatch.context() as m:
+                m.setattr(control, "write_receipt", locked)
+                waiter = asyncio.create_task(rig.runs.after_cli())
+                await asyncio.sleep(0.1)
+                cli.kill()
+                cli.wait()                                          # it ends without clearing its active.json
+                await asyncio.wait_for(waiter, 10)
+            assert read_active(rig.data)["owner_pid"] == cli.pid and rig.receipts() == []   # kept for the next start
+            gpu = rig.app.gpu
+            assert rig.app.arbiter.run_hold is None and not gpu.gate.paused and not gpu.paused
+            path = rig.plan("train-9", ("train", "exclusive", 12.0))
+            reply = await rig.runs.action({"action": "go", "id": "train-9", "digest": digest(path)})
+            assert (reply["ok"], reply["error"]) == (False, "run_active")
+        finally:
+            await rig.app.stop()
+        again = Rig(tmp_path)                                        # the next start writes it
+        try:
+            assert again.receipts() == [("rehearsal-1", 1, "interrupted", "crashed")]
+            assert read_active(again.data) is None
+        finally:
+            await again.app.stop()
+    try:
+        with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+            run(go())
+    finally:
+        cli.kill()
+        cli.wait()
+    assert "gpu_run_cli_active_kept" in caplog.text and "code=receipt_not_persisted" in caplog.text
+
+
+def test_a_late_cli_run_that_wrote_its_receipt_before_dying_is_replayed_by_after_cli(tmp_path,
+                                                                                     monkeypatch):  # G5 merge
+    cli, state = late_cli(tmp_path, monkeypatch)
+
+    async def body(rig):
+        body_bytes = written_receipt_only(rig.data, monkeypatch)    # its file, no ledger line, no gpu_run row
+        waiter = asyncio.create_task(rig.runs.after_cli())
+        await asyncio.sleep(0.1)
+        cli.kill()
+        cli.wait()
+        await asyncio.wait_for(waiter, 10)
+        assert rig.receipts() == [("rehearsal-1", 1, "owner_abort", "owner")]      # its own, not `crashed`
+        assert gpu_run_rows(rig) == [("rehearsal-1", 1, "owner_abort")] and read_active(rig.data) is None
+        assert (rig.data / "gputrain" / "runs" / "rehearsal-1" / "1" / "receipt.json").read_bytes() == body_bytes
+    try:
+        rig_run(tmp_path, body, active=state)
+    finally:
+        cli.kill()
+        cli.wait()

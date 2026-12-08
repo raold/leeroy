@@ -238,7 +238,11 @@ A failed check writes `restore_failed.json` with code `handover` or `ollama_down
 
 At the next start:
 - An `active.json` of a mind run, or of a CLI run whose owner is gone, gets an `interrupted` receipt
-  (code `crashed`). No receipt is written when that attempt already has one. A CLI owner is gone when
+  (code `crashed`). When that attempt's receipt.json exists it is replayed instead (writing the
+  identical receipt again completes a missing ledger line or `gpu_run` row). `active.json` is cleared only once the
+  receipt is persisted in full: a write or replay that fails keeps it for the next start, and a
+  receipt.json that cannot be read as that attempt's keeps it and writes `receipt_unreadable.json`
+  (health FAIL; the console's clear ends the marker). A CLI owner is gone when
   its pid is dead, or alive with a creation time other than the `owner_created` active.json recorded
   (a reused pid: no `stop.request`, no wait). One whose creation time cannot be read now, or an
   active.json from older code without `owner_created`, is trusted by its pid alone.
@@ -334,7 +338,7 @@ Exit codes (also in `--help`):
 - `abort` and `status` go through the endpoint while the mind runs (status never prints a foreign
   program's name). With the mind stopped, `abort` writes `abort.request` for a live CLI-mode run, and
   `status` reads active.json and the markers (`restore_failed`, `detector_blind`, `ollama_blind`,
-  `unload_unconfirmed`, `attach_failed`).
+  `unload_unconfirmed`, `receipt_unreadable`, `attach_failed`).
 - `ledger` prints the last receipts: `<id> #<attempt> <outcome> code= by= kill_ms= restore_ms=
   live_gpu= quiet_s= ended=`.
 - `rehearsal` writes `plans/rehearsal-1.toml`: one `hold` phase, `exclusive`, `est_min` the hold
