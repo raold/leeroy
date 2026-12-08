@@ -2018,3 +2018,48 @@ def test_a_foreign_load_named_like_the_unstarted_phases_model_is_not_the_runs(ri
         r = await task
         assert (r.outcome, r.code) == ("foreign_abort", "ps_failed") and rig.ollama.unloaded == []
     go(body())
+
+
+# -- Codex review round 2 of #560: a cancel mid-pause, an Abort in the restore's hold -----------------------
+
+def test_a_cancel_while_the_host_pauses_still_resumes_the_mind(rig):                    # PRRT_kwDOVcK35c7A571k
+    async def body():
+        entered = asyncio.Event()
+
+        async def pause(run_id):
+            rig.host._call("pause")
+            rig.host.paused = True                          # it took effect...
+            entered.set()
+            await asyncio.sleep(30)                         # ...and has not answered yet
+            return True
+        rig.host.pause = pause
+        task = rig.start(rig.exclusive_plan)
+        await asyncio.wait_for(entered.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not rig.host.paused and "resume" in rig.host.calls          # the last resort found the pause
+        assert (rig.data_dir / RESTORE_FAILED).exists() and read_active(rig.data_dir) is None
+        assert [(x["outcome"], x["code"]) for x in rig.receipts()] == [("interrupted", "cancelled")]
+        assert rig.runner.status()["id"] is None
+    go(body())
+
+
+def test_his_abort_in_the_restores_hold_past_an_unconfirmed_unload_marks_it(rig):        # PRRT_kwDOVcK35c7A571p
+    async def body():
+        plan, path = rig.make("restore-hold", ("bench", "ollama:model-a", 19.0),
+                              args=("--steps", "2", "--every-ms", "5"))
+        rig.when("RUNNING", lambda: rig.ollama.models.append(model("model-a:latest")))   # its client loads it
+
+        async def failing(name):
+            raise OSError("timed out")
+        rig.ollama.unload = failing                         # the phase ended; its model will not unload
+        rig.when("FOREIGN_ABORT", lambda: rig.runner.stop("owner"))   # his Abort as the restore holds
+        r = await rig.run(plan, path, limit=600)
+        assert [p["end"] for p in r.phases] == ["done"] and "RESTORING" in rig.states
+        assert (r.outcome, r.code) == ("foreign_abort", "foreign")
+        assert r.metrics["restore/unload_unconfirmed"] == 1.0
+        assert unconfirmed_marker(rig)["models"] == ["model-a:latest"]
+        assert r.live_gpu is True and rig.host.calls[-3:] == ["resume", "ensure_live", "health"]
+        assert any(m["name"] == "model-a:latest" for m in rig.ollama.models)   # truly still loaded
+    go(body())
