@@ -19,6 +19,8 @@ ACTIVE = "gputrain/active.json"
 STOP = "gputrain/stop.request"
 RESTORE_FAILED = "gputrain/restore_failed.json"
 DETECTOR_BLIND = "gputrain/detector_blind.json"
+ATTACH_FAILED = "gputrain/attach_failed.json"  # GPU runs could not start in this mind
+RECEIPT_UNREADABLE = "gputrain/receipt_unreadable.json"  # a crashed run's receipt.json could not be replayed
 OUTCOMES = ("done", "login_abort", "foreign_abort", "owner_abort", "stopped_by_owner",
             "failed", "interrupted")
 
@@ -132,6 +134,22 @@ def clear_active(data_dir: Path) -> None:
     (Path(data_dir) / ACTIVE).unlink(missing_ok=True)
 
 
+def read_marker(data_dir: Path, rel: str) -> dict | None:
+    """A marker's id, attempt and code, each only when well-formed; None when there is no marker."""
+    path = Path(data_dir) / rel
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    run_id, attempt, code = raw.get("id"), raw.get("attempt"), raw.get("code")
+    return {"id": run_id if isinstance(run_id, str) and re.fullmatch(ID_RE, run_id) else None,
+            "attempt": attempt if type(attempt) is int else None,
+            "code": code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,40}", code) else None}
+
+
 def _check(r: Receipt) -> None:
     if not re.fullmatch(ID_RE, r.id):
         raise ValueError("bad run id")
@@ -151,13 +169,23 @@ def _check(r: Receipt) -> None:
             raise ValueError(f"{name} is not a finite number")
 
 
+def _same_receipt(path: Path, r: Receipt) -> bool:
+    """Whether the receipt file at `path` reads back as `r` (its fields, a defaulted one it lacks included)."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(raw, dict) and Receipt(**raw) == r
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def write_receipt(data_dir: Path, r: Receipt, conn: sqlite3.Connection | None = None) -> Path:
     """Write runs/<id>/<attempt>/receipt.json, one ledger line and (if conn has the table) a gpu_run row.
 
     Refuses an unknown outcome, a non-finite or non-number metric, an output that is not a sha256
     digest, and a different receipt already written for that attempt. Writing the identical receipt
     again completes whatever an earlier call left out (the ledger line, the row) and never
-    overwrites the file or repeats the line."""
+    overwrites the file or repeats the line. A file that reads back as the same Receipt (one written
+    before a defaulted field existed) counts as identical and is left as it is."""
     _check(r)
     path = Path(data_dir) / RUNS / r.id / str(r.attempt) / "receipt.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -168,7 +196,7 @@ def write_receipt(data_dir: Path, r: Receipt, conn: sqlite3.Connection | None = 
             f.flush()
             os.fsync(f.fileno())
     except FileExistsError:
-        if path.read_bytes() != data:
+        if path.read_bytes() != data and not _same_receipt(path, r):
             raise
     rel = f"{RUNS}/{r.id}/{r.attempt}/receipt.json"
     line = {

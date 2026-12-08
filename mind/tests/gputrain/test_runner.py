@@ -35,7 +35,8 @@ TRAINER = ""
 LIVE = "orion:latest"
 EMBED = "nomic-embed-text:latest"
 REFUSAL_ORDER = ("run_active", "no_go", "plan_changed", "input_missing", "input_changed", "release_lock",
-                 "build_lock", "in_game", "presence_unknown", "offline_raid", "voice_gpu", "disk", "ram", "foreign")
+                 "build_lock", "in_game", "presence_unknown", "owner_active", "offline_raid", "voice_gpu", "disk",
+                 "ram", "foreign")
 LAB_WORDS = "A Training lab trial holds the GPU. Stop it in the Training tab first."
 # Never in a log or a receipt: process image names, his program's model, the trainer's command, stderr text,
 # event key names other than the receipt's own fields.
@@ -555,7 +556,7 @@ class Rig:
                                              inputs=(Input("inputs/pairs.jsonl", "ab" * 32),))
         elif code in ("release_lock", "build_lock"):
             self.host.lock_list = [code]
-        elif code in ("in_game", "presence_unknown", "offline_raid"):
+        elif code in ("in_game", "presence_unknown", "owner_active", "offline_raid"):
             self.host.set_refusal(code, "GpuControl's own words")
         elif code == "voice_gpu":
             self.host.holder_set = frozenset({"voice_gpu"})
@@ -792,6 +793,18 @@ def test_leading_cpu_phase_then_login_aborts_before_any_pause(rig):             
         r = await rig.run(rig.lead_cpu_plan)
         assert r.outcome == "login_abort" and r.code == "in_game" and not rig.host.paused
         assert rig.ollama.calls == [] and rig.spawned == ["curate"]
+    go(body())
+
+
+def test_leading_cpu_phase_then_his_post_refuses_the_gpu_part_before_any_pause(rig):          # PM ruling G5-1
+    async def body():
+        rig.after_phase("curate", lambda: rig.host.set_refusal("owner_active", "the host's words"))
+        r = await rig.run(rig.lead_cpu_plan)
+        assert (r.outcome, r.code, r.live_gpu, r.quiet_s) == ("login_abort", "owner_active", None, 0.0)
+        assert not rig.host.paused and "pause" not in rig.host.calls and rig.ollama.calls == []
+        assert rig.spawned == ["curate"] and read_active(rig.data_dir) is None
+        assert REFUSALS["owner_active"].words == ("You're talking with the guild on Discord: a GPU run waits "
+                                                  "until they've answered you.")
     go(body())
 
 

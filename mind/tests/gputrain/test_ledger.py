@@ -189,3 +189,19 @@ def test_a_read_snapshot_left_open_on_the_shared_connection_does_not_fail_the_wr
     assert migrated_db.execute(
         "SELECT run, attempt FROM gpu_run ORDER BY run").fetchall() == [("photo-pilot", 1), ("picker-1", 1)]
     assert len(ledger_lines(tmp_path)) == 1
+
+
+def test_a_receipt_file_from_before_a_defaulted_field_counts_as_the_same_receipt(tmp_path, migrated_db):
+    import json
+    from dataclasses import asdict
+    path = tmp_path / "gputrain/runs/picker-1/1/receipt.json"
+    path.parent.mkdir(parents=True)
+    old = asdict(RECEIPT)
+    del old["kill_failed"]                                  # the format before that field existed
+    path.write_text(json.dumps(old, sort_keys=True, indent=2), encoding="utf-8")
+    before = path.read_bytes()
+    assert write_receipt(tmp_path, RECEIPT, migrated_db) == path
+    assert path.read_bytes() == before and len(ledger_lines(tmp_path)) == 1          # left as it is, completed
+    assert migrated_db.execute("SELECT count(*) FROM gpu_run WHERE run='picker-1'").fetchone() == (1,)
+    with pytest.raises(FileExistsError):                    # a different receipt is still refused
+        write_receipt(tmp_path, replace(RECEIPT, outcome="done"), migrated_db)

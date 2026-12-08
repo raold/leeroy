@@ -19,7 +19,10 @@ Stops (`stop(reason, code=)`, no await, from any task or hook):
   "free_gpu" (his Free GPU press during a run) the outcome is `stopped_by_owner`: the run's models are unloaded
   and the mind stays paused, as his Free GPU wants.
 - "shutdown": the mind is stopping. INTERRUPTED: kill, Ollama started if stopped, receipt; no resume.
-The run's own pause and resume are not stops: only these four reasons exist. A stop that comes during the run's
+The run's own pause and resume are not stops: only these four reasons exist. His presence is also read from the
+host before the GPU part: at the go's preflight (a refusal) and, after leading CPU phases, at the recheck before
+PAUSING, where `in_game`, `presence_unknown` or `owner_active` (a post of his on Discord the guild is answering)
+ends the run login_abort with that code and nothing paused. A stop that comes during the run's
 own preflight is a refusal with nothing changed. During RESTORING a stop never cuts a step short (only the mind
 stopping does): his Abort lets the restore finish and then ends the run as owner_abort; his login, post or Free
 GPU before the resume hands the GPU to the mind's own path.
@@ -53,7 +56,9 @@ mind stopping.
 
 Every end writes `gputrain/runs/<id>/<attempt>/receipt.json` (refusals write none); `gputrain/active.json`
 follows every state change and is cleared only once the receipt is written (or on a refusal). A restore the run
-owed whose live model is not confirmed writes `gputrain/restore_failed.json`; the runner's own last resort
+owed whose live model is not confirmed writes `gputrain/restore_failed.json`; a host whose ensure_live answers
+None (no live model owed: his own Free GPU from before the go stands, or the night took the GPU after the resume)
+leaves live_gpu None and writes no marker; the runner's own last resort
 (an exception or a cancelled task) resumes the mind if the run paused it. Logs carry ids, codes, counts and
 timings only: never event keys, paths, process names or anything a trainer prints."""
 from __future__ import annotations
@@ -121,7 +126,7 @@ UNLOAD_UNCONFIRMED = "gputrain/unload_unconfirmed.json"  # a hand-back whose own
 EXIT_WAIT_S = 5.0         # real seconds a phase whose stdout ended gets to report its exit code
 FREE_GPU = "free_gpu"     # stop("owner", code=FREE_GPU): his Free GPU press during a run
 REASONS = ("login", "discord", "owner", "shutdown")
-PRESENCE = ("in_game", "presence_unknown")
+PRESENCE = ("in_game", "presence_unknown", "owner_active")  # his presence: a login_abort, never a failure
 RESTORE_CODES = frozenset({"ollama_start", "models_dir", "resume_timeout", "resume_error", "restore_failed"})
 _NAME = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
 _CKPT = re.compile(r"[\w.:/\\\-]{1,260}")
@@ -150,6 +155,7 @@ REFUSALS = {r.code: r for r in (
     Refusal("build_lock", "A native build is under way."),
     Refusal("in_game", "Log out of WoW first: a GPU run needs the GPU."),
     Refusal("presence_unknown", "Can't tell whether you're in WoW yet; try again in a moment."),
+    Refusal("owner_active", "You're talking with the guild on Discord: a GPU run waits until they've answered you."),
     Refusal("offline_raid", "An offline raid holds the GPU. Stop it in the Raid tab first."),
     Refusal("voice_gpu", "Stop the voice service first: its engines hold VRAM outside Free GPU."),
     Refusal("disk", "F: has less free space than this run needs plus 50 GB."),
@@ -188,8 +194,9 @@ class Host(Protocol):
     embedding_model: str
 
     def refusal(self) -> tuple[str | None, str | None]:
-        """A runner code (`in_game`, `presence_unknown`, `offline_raid`, or `gpu_held` with GpuControl's own
-        words for any other lease) and its words, or (None, None)."""
+        """A runner code (`in_game`, `presence_unknown`, `owner_active` while his Discord conversation holds its
+        lease, `offline_raid`, or `gpu_held` with GpuControl's own words for any other lease) and its words, or
+        (None, None)."""
 
     def holders(self) -> frozenset[str]: ...
 
@@ -203,9 +210,10 @@ class Host(Protocol):
 
     async def resume(self) -> None: ...
 
-    async def ensure_live(self) -> bool:
+    async def ensure_live(self) -> bool | None:
         """The live model in /api/ps with size_vram == size and the embedding model listed, within
-        RESTORE_WAIT_S."""
+        RESTORE_WAIT_S. None: no live model is owed (his own Free GPU, pressed before the go, stands),
+        so the receipt's live_gpu stays None and nothing is marked."""
 
     def waits(self, quiet_min: float) -> list[str]: ...
 
@@ -1559,12 +1567,15 @@ class Runner:
             self._fail(r, str(out))
         r.resumed = True
         r.quiet_end = r.quiet_end or self.clock.monotonic()
-        ok = False
+        ok, owed = False, True
         for _ in range(2):                         # ensure_live, then one retry
             got = await self._race(r, self._host_call(r, "ensure_live", self.host.ensure_live), down_only=True)
             if got is _STOPPED:
                 await self._restore_check(r)
                 return
+            if got[0] and got[1] is None:          # his own Free GPU stands: no live model is owed
+                owed = False
+                break
             if got[0] and got[1]:
                 ok = True
                 break
@@ -1578,10 +1589,10 @@ class Runner:
             r.live_gpu = True
             with suppress(OSError):
                 (Path(self.host.data_dir) / RESTORE_FAILED).unlink(missing_ok=True)
-        else:
+        elif owed:
             self._fail(r, "restore_failed")
             self._mark(r)
-        log("gpu_run_restored", id=r.plan.id, ms=r.restore_ms, live_gpu=int(ok))
+        log("gpu_run_restored", id=r.plan.id, ms=r.restore_ms, live_gpu=int(ok), owed=int(owed))
         r.back.set()
         got = await self._race(r, self._host_call(r, "health", self.host.health), down_only=True)
         if got is not _STOPPED:

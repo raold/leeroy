@@ -562,6 +562,10 @@ class MindApp:
         ext("prune", lambda: attach_prune(self.night_runner, self.data_dir))
         for name in ("boss", "loot_won"):  # [life] state: her feeling; off moves nothing
             self.register_event_handler(name, self.engine.life.on_event)
+        from .gputrain.control import attach as attach_gpu_runs
+        # GPU runs (gputrain): last, after every arbiter.set_preempt caller, so its preempt wraps
+        # theirs; a run starts only from his go (the control endpoint's gpu_run op)
+        self.gpu_runs = ext("gpu_runs", lambda: attach_gpu_runs(self))
 
     # -- extension points --------------------------------------------------------------------
 
