@@ -10,6 +10,9 @@ Re-recorded on 2026-11-16 for DM quality (test_tuning_invariant.py): 14 of its p
 "Lately" hint that named the chat word "line" as a topic, and the first answer to his question
 gains "Answer his question first, plainly, then whatever else."; nothing else moved.
 
+Re-recorded for round 1 task 20: OWN_LIFE_RULE joined the situation rules in all 30 prompts
+(test_tuning_invariant.py); nothing else moved.
+
 Recorded since Task 14 (human-likeness round 1) with [talk] episodes and restraint on, as shipped:
 it did not move (the scenario gives no member an episode of her own in the block's 30 minutes, and
 no line claims a record), so it was not re-recorded."""

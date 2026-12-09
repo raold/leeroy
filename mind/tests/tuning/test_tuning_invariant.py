@@ -24,7 +24,15 @@ sized as at least MID_HIS words). Nothing else moved.
 
 Round 1 task 19 (2026-12-09, restraint's asides, vocatives and hedges steps) re-recorded nothing:
 the sent lines of golden_core.json, golden_voice.json's "core" and golden_wow.json (restraint on)
-hold no stage direction, vocative or filler hedge, so none moved."""
+hold no stage direction, vocative or filler hedge, so none moved.
+
+Re-recorded on 2026-12-09 for round 1 task 20 (no tuning involved): golden_core.json and golden_voice.json (both
+"plain" and "core"). In every prompt of the situation mode ("core": golden_core.json's 30 and golden_voice.json's
+"core" 30) the system rules gain OWN_LIFE_RULE ("Your own life ... comes up only when he asks or it's what
+you're talking about.") before the nothing-rule; in golden_voice.json the replies of a member with a sheet lose the
+"Unasked, you bring up" line (18 prompts of "plain", 13 of "core"), because only an opener, a whisper
+or a flirt of hers (or a turn that initiates) shows it, and this scenario has none for a voiced member. golden_prompts,
+golden_beat, golden_romance and golden_wow did not move (no situation rules, no voice sheet). Nothing else moved."""
 import pytest
 
 from conftest import seed_test_cast

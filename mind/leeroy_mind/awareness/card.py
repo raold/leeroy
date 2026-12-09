@@ -26,6 +26,7 @@ from leeroy_mind.wow import MAP_NAMES, NON_FIGHT_STEPS, PVP_DEATH_S, boss_name
 RECENT_S = 15 * 60
 DAY_S = 86400
 SIGNUPS_PER_EVENT = 4
+GAME_CALENDAR_LINES = 4  # a game card's Upcoming calendar part (round 1 task 20, P10)
 PRIORITY = ("game", "match", "context", "here", "recent", "claims", "raid", "calendar", "standing",
             "decisions", "bank", "drama")
 DECISION_LINES, POLL_LINES = 5, 2
@@ -815,11 +816,19 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
     if context.grounded:
         calendar = [r for r in calendar if r['kind'] != 'raid']  # the grounding card's
     next_raid = next((r['id'] for r in calendar if r['kind'] == 'raid'), None)
-    add("calendar", "Upcoming calendar", [f"{'Next raid' if r['id']==next_raid else 'Event'}" +
+    upcoming = ([f"{'Next raid' if r['id']==next_raid else 'Event'}" +
         (f" #{r['id']} " if context.names is None else " ") +
         f"{_when(context,r['at'],now)}: {_text(r['title'])}; signups (up to {SIGNUPS_PER_EVENT}) " + ", ".join(
             f"{_person(context,g)} {_text(status, 40)}" for g, status in _json(r['signups'], [])) for r in calendar]
         + (_holidays(reader, context, now) if context.holidays else []))
+    # a game channel's card keeps the soonest few (events come in time order): the prompt's budget
+    if context.channel in GAME_CHANNELS and len(upcoming) > GAME_CALENDAR_LINES:
+        keep = set(range(GAME_CALENDAR_LINES))
+        raid_at = next((i for i, r in enumerate(calendar) if r['id'] == next_raid), None)
+        if raid_at is not None and raid_at not in keep:  # the next guild raid always stays
+            keep = set(range(GAME_CALENDAR_LINES - 1)) | {raid_at}
+        upcoming = [x for i, x in enumerate(upcoming) if i in keep]
+    add("calendar", "Upcoming calendar", upcoming)
     standing = []
     dkp_sql = ("WITH b AS (SELECT guid,sum(delta) AS balance FROM dkp_ledger GROUP BY guid) "
                "SELECT balance,1+(SELECT count(*) FROM b other WHERE other.balance>b.balance) AS place "
