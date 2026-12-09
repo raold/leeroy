@@ -809,7 +809,7 @@ def test_the_whole_chain_fuzz(kw):
 
 @pytest.mark.parametrize("line", [
     "ok (back in a sec)", "lol (jk)", "sure (not really)", "yes (i think)", "ok (brb)",
-    "ok (well, sort of)", "[side note: the raid is at 8] ok", "[off the record] i liked it",
+    "ok (well, sort of)", "(side note: the raid is at 8) ok", "(off the record) i liked it",
     "(note: raid at 8) ok", "ok (going to bed soon)", "fine (thats it)", "thank you (means a lot)",
     "(heals on me pls) pull", "(something like that) yes", "(morning babe) hi", "(as always) ok",
     "(this is fine) lol", "(you know what i mean)", "(details later) ok", "(lots of love) bye",
@@ -846,3 +846,29 @@ def test_her_words_in_parentheses_stay(line):
 ])
 def test_stage_directions_still_go(line, kept):
     assert strip_asides(line) == kept
+
+
+# -- S16 ruling: square brackets are no chat speech unless they hold a person word ----------------
+
+@pytest.mark.parametrize("line, kept", [
+    ("[soft voice] come here", "come here"),
+    ("ok [sleepy]", "ok"),
+    ("[long pause] fine", "fine"),
+    ("[side note: the raid is at 8] ok", "ok"),
+    ("[off the record] i liked it", "i liked it"),
+    ("[heavy breathing]\nhi", "hi"),
+])
+def test_a_lowercase_bracket_with_no_person_word_goes(line, kept):
+    """People type parentheses for asides, almost never square brackets but item links (which are
+    capitalised and protected): a lowercase bracket that holds no first- or second-person word is
+    a label or a direction."""
+    assert strip_asides(line) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "[Shadowmourne] dropped", "gz on [Plague Scientist's Boots]", "[i think so] ok",
+    "[i'm not sure you want that] hm", "[ur turn] go", "(back in a sec) ok", "[Side note: raid at 8] ok",
+    "got |cffa335ee|Hitem:1:0|h[soft voice]|h|r",  # a raw link's bracket is never read
+])
+def test_a_bracket_with_a_person_word_a_capital_or_a_link_stays(line):
+    assert strip_asides(line) == line

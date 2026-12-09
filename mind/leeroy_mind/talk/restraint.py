@@ -21,9 +21,10 @@ or back). Every step only deletes. Steps:
   got back to dalaran, where are u") is a statement, never dropped. KEEP FAST (owner,
   2026-12-05): absence is claimed only when she really was away.
 - `asides`, on every channel: her stage directions go (`strip_asides`: "[moans softly]",
-  "(whispering)", "*bites her lip*"), never her own words in parentheses ("(back in a sec)", "(i
-  think)"), an item link, an emoticon or "(lol)". Typography: no word outside them is touched,
-  whatever it says (no content rule).
+  "(whispering)", "*bites her lip*", and a lowercase square bracket with no "i" or "you": "[soft
+  voice]"), never her own words in parentheses ("(back in a sec)", "(i think)"), an item link, an
+  emoticon or "(lol)". Typography: no word outside them is touched, whatever it says (no content
+  rule).
 - `vocatives`, on every channel: the forms that call him go (`drop_vocatives`: "hey Name, how
   was it" -> "hey, how was it", "of course, my king" -> "of course"): the epithets everywhere,
   his names on private lines only, never a name that is the subject or the object. About
@@ -435,6 +436,21 @@ def _directs(span: str) -> bool:
     return verb and follows
 
 
+# A first- or second-person word: a square bracket holding one is her speech ("[i'm not sure you
+# want that]")
+_PERSON = re.compile(r"(?<![\w'’])(?:i|i['’]?m|i['’]d|i['’]ll|i['’]ve|me|my|mine|myself|we|we['’]re"
+                     r"|we['’]ll|we['’]ve|us|our|ours|you|you['’]?re|you['’]ll|you['’]ve|your|yours"
+                     r"|yourself|u|ur|ya|y['’]?all)(?![\w'’])", re.I)
+
+
+def _label(span: str) -> bool:
+    """A square bracket's words are a label or a direction, never her speech: all lowercase, with no
+    first- or second-person word ("[soft voice]", "[sleepy]"). People type parentheses for asides,
+    almost never square brackets but item links, which are capitalised and never cut (ruling
+    2026-12-09 on S16)."""
+    return not any(w[:1].isupper() for w in span.split()) and not _PERSON.search(span)
+
+
 def _strip_once(text: str) -> str:
     raw = [m.span() for m in _RAW_LINK.finditer(text)]
     found = [m.span() for m in ASIDE_RE.finditer(_mask(text, _RAW_LINK))]
@@ -442,7 +458,8 @@ def _strip_once(text: str) -> str:
         if any(start < b and a < end for a, b in raw) or _SHOWN_LINK.search(text, start + 1, end):
             continue  # it holds an item link: never cut
         inner = text[start + 1:end - 1]
-        if "(" in inner or "[" in inner or (text[start] != "*" and not _directs(inner)):
+        if "(" in inner or "[" in inner or (text[start] == "(" and not _directs(inner)) or (
+                text[start] == "[" and not _directs(inner) and not _label(inner)):
             continue  # her own words in parentheses or brackets, or one inside it: never cut
         span = _aside_cut(text, start, end)
         if span is not None:
@@ -459,10 +476,12 @@ def _settle(step: Callable[[str], str], text: str) -> str:
 
 def strip_asides(text: str) -> str:
     """`text` without its stage directions, each with the spaces and marks it would leave doubled
-    or dangling (_aside_cut): of the asides ASIDE_RE finds, every starred one ("*bites her lip*")
-    and the parentheses and brackets whose words read as a direction (_directs: "(whispering)",
-    "(leans in close)", "[moans softly]"). Her own words in parentheses or brackets stay ("(back
-    in a sec)", "(i think)", "[side note: the raid is at 8]"), as does what ASIDE_RE never takes:
+    or dangling (_aside_cut): of the asides ASIDE_RE finds, every starred one ("*bites her lip*"),
+    the parentheses and brackets whose words read as a direction (_directs: "(whispering)",
+    "(leans in close)", "[moans softly]"), and a square bracket that is a label (_label: "[soft
+    voice]", "[sleepy]"). Her own words stay: in parentheses ("(back in a sec)", "(i think)") and
+    in a bracket with a person word or a capital ("[i'm not sure you want that]"), as does what
+    ASIDE_RE never takes:
     item links ("[Shadowmourne]"), "<3", emoticons, a star inside a word, a one-word
     parenthesis that is no stage word ("(lol)", "(jk)"). A raw link's brackets
     ("|Hitem:..|h[Name]|h") are never read, and an aside that holds an item link stays whole.
