@@ -63,8 +63,18 @@ def reached_saurfang(observation, *, control):
             and leader.get("alive") is True and leader.get("owned") is True and leader.get("pinned") is True)
 
 
-def intro_lines(text, instance):
-    """Counts dungeon-clear's own intro lines for one instance (ids and codes only)."""
+STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) ")
+
+
+def intro_lines(text, instance, since=None):
+    """Counts dungeon-clear's own intro lines for one instance (ids and codes only).
+
+    DungeonClear.log is appended across worlds and instance ids restart, so with `since` (a local
+    "YYYY-MM-DD HH:MM:SS" stamp) only lines this world wrote count; an unstamped line then never does.
+    """
+    if since is not None:
+        text = "\n".join(line for line in text.splitlines()
+                         if (m := STAMP.match(line)) and m.group(1) >= since)
     counts = {}
     for code in ("dc_icc_saurfang_intro", "dc_icc_saurfang_intro_refused", "dc_icc_saurfang_intro_stuck",
                  "dc_icc_saurfang_intro_missing"):

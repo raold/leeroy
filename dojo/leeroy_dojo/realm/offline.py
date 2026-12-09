@@ -210,16 +210,18 @@ def retain_runtime_logs(layout, out, started_at):
     return retained
 
 
-def saurfang_lines(report, out, target):
+def saurfang_lines(report, out, target, started_at):
     """dungeon-clear's own intro lines for the measured instance must agree with the native verdict."""
     from .offline_icc import intro_lines, lines_agree
     gate = (report.get("milestone") or report.get("terminal") or {}).get("saurfang_intro", {})
     instance = gate.get("instance")
     path = out / "DungeonClear.log"
-    if type(instance) is not int or instance <= 0 or not path.is_file():
+    if type(instance) is not int or instance <= 0 or not path.is_file() or started_at is None:
         report["saurfang_lines"] = None
         return False
-    counts = intro_lines(path.read_text(encoding="utf-8", errors="replace"), instance)
+    # The log is appended across worlds and instance ids restart: count only this boot's lines.
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(started_at)))
+    counts = intro_lines(path.read_text(encoding="utf-8", errors="replace"), instance, since)
     report["saurfang_lines"] = counts
     return lines_agree(counts, control=target.endswith("-control"), candidate_intro=gate.get("candidate_intro"))
 
@@ -458,7 +460,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
             # Preserve only native logs written after this trial attempted boot.
             report["native_logs"] = retain_runtime_logs(layout, out, runtime_started_at)
             if target in SAURFANG:
-                report["ok"] = report["ok"] and saurfang_lines(report, out, target)
+                report["ok"] = report["ok"] and saurfang_lines(report, out, target, runtime_started_at)
         report["ok"] = report["ok"] and report["stopped"]
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

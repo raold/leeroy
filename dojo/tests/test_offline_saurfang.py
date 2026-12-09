@@ -111,6 +111,17 @@ class SaurfangIntroTest(unittest.TestCase):
         self.assertFalse(lines_agree(dict(counts, dc_icc_saurfang_intro_stuck=1), control=False, candidate_intro=True))
         self.assertTrue(lines_agree(dict(counts, dc_icc_saurfang_intro=0), control=True, candidate_intro=True))
 
+    def test_only_this_boots_lines_count(self):
+        # The log is appended across worlds, and a fresh world reuses instance id 1.
+        text = "\n".join(["2026-12-09 07:17:52 dc_icc_saurfang_intro instance=1",
+                          "2026-12-09 07:21:32 [DC:Dojotank] door-blocked: can't open -> auto-pausing",
+                          "dc_icc_saurfang_intro instance=1"])
+        self.assertEqual(intro_lines(text, 1)["dc_icc_saurfang_intro"], 2)
+        later = intro_lines(text, 1, since="2026-12-09 07:18:50")
+        self.assertEqual(later["dc_icc_saurfang_intro"], 0)
+        self.assertTrue(lines_agree(later, control=True, candidate_intro=True))
+        self.assertEqual(intro_lines(text, 1, since="2026-12-09 07:17:00")["dc_icc_saurfang_intro"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
