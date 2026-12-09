@@ -251,6 +251,44 @@ def test_a_record_kill_in_the_block_backs_her_claim(store, clock, tmp_path, reco
         r.close()
 
 
+
+# -- Task 16: absence only when she was away (KEEP FAST) -----------------------------------------
+
+def test_a_false_absence_leaves_the_sent_line(store, clock, tmp_path):
+    r = restrained_rig(store, clock, tmp_path, "just saw this, yeah 8 works", restraint=True)
+    try:
+        sent = say(r, answer(r, "guild"))
+        assert sent and not any("saw" in x.casefold() for x in sent)
+        assert any("8 works" in x for x in sent)
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize("channel", ["guild", "whisper", "dm:101", "discord:general"])
+def test_her_absence_stays_only_when_her_shape_is_late_and_never_in_a_plain_line(
+        store, clock, tmp_path, channel):
+    """On every channel: a LATE shape (she was away) keeps her "just saw this"; her brb or back
+    line (plain) is never restrained; anything else loses the claim, never the whole line."""
+    from leeroy_mind.talk.shape import Shape, ShapeDraw
+    r = restrained_rig(store, clock, tmp_path, "ok", restraint=True)
+    try:
+        t = answer(r, channel)
+        p = r.engine.personas.get(101)
+        styled = lambda text="just saw this, yeah 8 works", **kw: " ".join(
+            s.line for s in r.engine._style(t, p, text, close=False, **kw))
+        assert "saw" not in styled().casefold() and "8 works" in styled()
+        assert "saw" in styled(plain=True).casefold()
+        assert "saw" in styled("just saw this lol").casefold()  # nothing else to say: kept whole
+        t.shape = ShapeDraw(Shape.LATE, 6, 1, None)
+        assert "saw" in styled().casefold()
+        t.shape = ShapeDraw(Shape.SHORT, 6, 1, None)
+        assert "saw" not in styled().casefold()
+        switch(r, restraint=False)
+        assert "saw" in styled().casefold()
+    finally:
+        r.close()
+
+
 # -- review round 1 -------------------------------------------------------------------------------
 
 DALARAN, ORGRIMMAR = 4395, 1637

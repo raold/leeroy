@@ -4,13 +4,19 @@ pure function over one line's text, and the restraint post-pass over a line she 
 (turing/speech_panel.py). The word lists are generic English.
 
 The post-pass runs its steps in order, each skipped when it would leave the line no letter or digit,
-so a line is never emptied; the pipeline never restrains a `plain` line (her brb or back). Today one
-step, on game turns only (the channels the "What just happened" block is on): a kill or clear record
-she claims with no record among what she saw (Turn.facts, that block) loses its clause
-(`drop_unbacked_record`). Words that claim no record ("the fastest way to Dalaran", "for the
-record", "not a record"), a question ("can we beat our record?") or a goal ("let's try for a new
-record") and item links stay; Discord, DMs and voice are never touched. Logs carry the step's code
-only.
+so a line is never emptied; the pipeline never restrains a `plain` line (her brb or back). Steps:
+
+- `record`, on game turns only (the channels the "What just happened" block is on): a kill or clear
+  record she claims with no record among what she saw (Turn.facts, that block) loses its clause
+  (`drop_unbacked_record`). Words that claim no record ("the fastest way to Dalaran", "for the
+  record", "not a record"), a question ("can we beat our record?") or a goal ("let's try for a new
+  record") and item links stay; Discord, DMs and voice are never touched.
+- `absence`, on every channel (a false "just saw this" is false everywhere): a line that opens on an
+  excuse for having been away loses that clause (`drop_false_absence`) unless her reply's shape is
+  LATE (`late`: she was away, and the LATE line asked her to say so). KEEP FAST (owner, 2026-12-05):
+  absence is claimed only when she really was away.
+
+Logs carry the step's code only.
 
 The detectors:
 
@@ -221,9 +227,29 @@ def drop_unbacked_record(text: str, facts: Sequence[str]) -> str:
     return "".join(out).strip().strip(",;").strip()
 
 
+# Where an absence claim's clause ends: its first mark (a full stop between two digits is a
+# decimal, no mark) with the marks and spaces after it, or its line's end with the break
+_ABSENCE_END = re.compile(r"(?:[,!?]|\.(?!\d))+\s*|[ \t]*\n\s*")
+
+
+def drop_false_absence(text: str) -> str:
+    """`text` without the excuse for having been away it opens on (ABSENCE_RE): the clause the
+    excuse opens, up to its first ",", ".", "!" or "?" or its line's end, with what ends it; the
+    rest as written. Only the leading clause goes: a later excuse stays, and a line that is all
+    excuse comes back empty (restrain then keeps it whole). Item links are read whole, as in
+    drop_unbacked_record. With no excuse at its start, `text` itself."""
+    m = ABSENCE_RE.match(text)
+    if m is None:
+        return text
+    masked = _LINK.sub(lambda x: "x" * len(x.group(0)), text)  # same length: spans map back
+    end = _ABSENCE_END.search(masked, m.end())
+    return "" if end is None else text[end.end():]
+
+
 # The steps in order, each (its code, the step): Tasks 15-21 add theirs
 STEPS: tuple[tuple[str, Callable[[str, RestraintCtx], str]], ...] = (
     ("record", lambda text, ctx: drop_unbacked_record(text, ctx.facts) if ctx.game else text),
+    ("absence", lambda text, ctx: text if ctx.late else drop_false_absence(text)),
 )
 
 

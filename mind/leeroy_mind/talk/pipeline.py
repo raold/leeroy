@@ -2293,6 +2293,23 @@ class Pipeline:
                                       (meta.discord.reply_to,)).fetchone()
         return row is not None and now - row[0] >= LATE_OWN_S
 
+    def _present_recently(self, turn: Turn, meta: TurnMeta, now: float) -> bool:
+        """She wrote in this conversation within talk.shape.PRESENT_S before `now`: a line of her
+        own (origin mind) on the turn's channel (the game channel, her DM or group DM, a Discord
+        channel), in a whisper only one to the turn's addressee (their pair), so another member's
+        private conversation is never read. Her wait before this answer was then no absence
+        (KEEP FAST, round 1 Task 16; the speech panel's S7). One read of her own lines through
+        the chat_line_fingerprint index, made only when a wait would make the answer LATE
+        (_shape)."""
+        from leeroy_mind.talk.shape import PRESENT_S
+        pair = " AND to_guid = ?" if turn.channel == "whisper" else ""
+        row = self.store.conn.execute(
+            "SELECT 1 FROM chat_line WHERE origin = 'mind' AND from_guid = ? AND ts >= ? "
+            "AND ts <= ? AND channel = ?" + pair + " LIMIT 1",
+            (turn.speaker, now - PRESENT_S, now, turn.channel,
+             *((turn.to_guid,) if pair else ()))).fetchone()
+        return row is not None
+
     def _shape(self, turn: Turn, meta: TurnMeta, p: Persona, now: float, talk) -> None:
         family = _family(turn.channel)
         mirror = talk.dm_mirror
@@ -2321,6 +2338,11 @@ class Pipeline:
             his_asks=meta.covers_ask or asks(self._his_line(turn, meta),
                                              buried=self._coherent()),
             voice_words=_voice_words(p))
+        from leeroy_mind.talk.shape import late_wait
+        if not ctx.away and late_wait(ctx):
+            # a wait is no absence when she wrote in this conversation meanwhile: not LATE
+            # (KEEP FAST); a step-away still is
+            ctx = replace(ctx, present=self._present_recently(turn, meta, now))
         local = self.clock.local()
         trigger = turn.trigger_line or (meta.discord.reply_to if meta.discord is not None
                                         else 0) or 0

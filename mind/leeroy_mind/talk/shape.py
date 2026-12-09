@@ -39,7 +39,14 @@ if TYPE_CHECKING:
     from leeroy_mind.personas.schema import Typing
     from leeroy_mind.talk.intent import Intent
 
-LATE_SHAPE_S = 120.0  # a game answer this late since his line is LATE, not drawn
+# A game answer this late since his line is LATE, not drawn, unless she was there (PRESENT_S).
+# KEEP FAST (owner, 2026-12-05; round 1 Task 16): absence is claimed only when she really was
+# away, so a wait of a few minutes says nothing of it (it was 120 s). Wording only: no delay
+# reads it
+LATE_SHAPE_S = 600.0
+# Her own line in the conversation this recently before her answer: she was there, so a wait
+# (`waited`, a game `late_by`) is no absence (the speech panel's S7 counts by the same span)
+PRESENT_S = 1800.0
 ONE_WORD_NUM_PREDICT = 24
 DISCORD_SHORT_WORDS = CHANNEL_BANDS[1][1]  # a quick line on Discord (20 words)
 # A short line, a question or a late reply where a word or two is never her shape (an answer
@@ -168,7 +175,7 @@ class ShapeContext:
     # his line asks for content ([talk] coherence_length; Pipeline._shape): CONTENT_WORDS
     content: bool = False
     # her DM answer waited for her own time (discord/owntime.py) owntime.LATE_OWN_S or more:
-    # LATE, its excuse where she was when he wrote (Pipeline._waited_own_time)
+    # LATE, its excuse where she was when he wrote (Pipeline._waited_own_time), unless `present`
     waited: bool = False
     # his line asks her for something (talk.asking.asks): a short line of his still gets the
     # middle cap (dm_words_for)
@@ -177,6 +184,10 @@ class ShapeContext:
     # "clipped, three to seven words"); None without one. It only moves the word draw of her own
     # line and her habit in a DM's mirror: never the shape's odds, MIN_LINE_WORDS or the caps
     voice_words: tuple[int, int] | None = None
+    # she wrote in this conversation within PRESENT_S before her answer (Pipeline._present_recently,
+    # read only when a wait would make it LATE): the wait was no absence, so it is not LATE; a
+    # step-away (`away`) still is
+    present: bool = False
 
 
 @dataclass(frozen=True)
@@ -348,13 +359,20 @@ def resized(shape: Shape, ctx: ShapeContext, rng) -> ShapeDraw:
     return _sized(shape, ctx, rng)
 
 
+def late_wait(ctx: ShapeContext) -> bool:
+    """Her answer waited long enough to be LATE, unless she was there (`ctx.present`): for her
+    own time (`ctx.waited`), or in game or a whisper LATE_SHAPE_S or more after his line."""
+    return ctx.waited or (ctx.family in GAME_FAMILIES and ctx.late_by >= LATE_SHAPE_S)
+
+
 def draw_shape(ctx: ShapeContext, rng) -> ShapeDraw:
-    """The reply's shape, words, lines and num_predict for `ctx`, drawn with `rng`. A game or
-    whisper answer LATE_SHAPE_S after his line is LATE (not drawn), as is an answer that waited
-    out a time she stepped away (`ctx.away`, a DM's too) or for her own time (`ctx.waited`); a
-    DM with `dm_mirror` 0 is today's DM
-    (a paragraph of up to `dm_words`, not drawn)."""
-    if ctx.away or ctx.waited or (ctx.family in GAME_FAMILIES and ctx.late_by >= LATE_SHAPE_S):
+    """The reply's shape, words, lines and num_predict for `ctx`, drawn with `rng`. An answer
+    that waited out a time she stepped away (`ctx.away`, a DM's too) is LATE (not drawn), as is
+    one that waited (late_wait: for her own time, or a game or whisper answer LATE_SHAPE_S after
+    his line) while she was not there (`ctx.present`: her own line in the conversation within
+    PRESENT_S); a DM with `dm_mirror` 0 is today's DM (a paragraph of up to `dm_words`, not
+    drawn)."""
+    if ctx.away or (late_wait(ctx) and not ctx.present):
         return _sized(Shape.LATE, ctx, rng)
     if ctx.family == "dm" and ctx.dm_words > 0 and ctx.dm_mirror <= 0:
         return ShapeDraw(Shape.PARAGRAPH, ctx.dm_words, 1, num_predict(ctx.dm_words))

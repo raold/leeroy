@@ -190,12 +190,38 @@ def test_a_work_line_needs_a_workplace(store, clock, tmp_path, monkeypatch):
     r.close()
 
 
+def test_a_dm_answer_that_waited_under_the_cap_claims_no_absence(store, tmp_path, caplog,
+                                                                monkeypatch):
+    """KEEP FAST (round 1 Task 16): the same DM waits as long as before, but a wait the cap
+    allows is past no LATE_OWN_S, so her answer is not LATE and no note says she is only now
+    seeing it."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(owntime, "CAP_SPAN", (0.9, 1.0))
+    r = rig_for(store, at(2026, 11, 18, 12), tmp_path,  # a Wednesday noon: at work
+                script=numbered("ah {n}, not yet"), shape=True)
+    set_life(r)
+    talk = talk_for(r)
+    mid = post(r, "dm:101", "did you see the patch notes")
+    posted = r.clock.now()
+    hand(r, talk, mid)
+    assert "discord_dm_later: guid=101" in caplog.text
+    _run(r, talk, 140)
+    got = answers(r, "dm:101", mid)
+    assert len(got) == 1 and 0.9 * 75 <= got[0]["ts"] - posted <= 140
+    user = line_calls(r)[-1]["messages"][-1]["content"]
+    assert "talk_shape: guid=101" in caplog.text and "shape=late" not in caplog.text
+    assert "only now seeing" not in user and "ago while you were" not in user
+    r.close()
+
+
 def test_a_dm_answer_that_waited_for_her_own_time_is_late_and_says_where_she_was(
         store, tmp_path, caplog, monkeypatch):
     """[talk] shape on, [life] availability 6, the cap 75 s: his DM at noon on a workday waits
-    under the cap and her answer's shape is LATE with her day's excuse, once; the own-time late
-    note is left out (one excuse in the prompt)."""
+    under the cap and, past LATE_OWN_S, her answer's shape is LATE with her day's excuse, once;
+    the own-time late note is left out (one excuse in the prompt). The cap's waits are past no
+    LATE_OWN_S since round 1 Task 16: its old 45 s keeps the mechanism in view."""
     caplog.set_level(logging.INFO)
+    monkeypatch.setattr(owntime, "LATE_OWN_S", 45.0)
     monkeypatch.setattr(owntime, "CAP_SPAN", (0.9, 1.0))  # the wait is over LATE_OWN_S
     r = rig_for(store, at(2026, 11, 18, 12), tmp_path,  # a Wednesday noon: at work
                 script=numbered("ah {n}, not yet"), shape=True)
@@ -219,7 +245,9 @@ def test_a_dm_answer_that_waited_for_her_own_time_is_late_and_says_where_she_was
 
 def test_without_shapes_her_waited_dm_answer_carries_the_late_note(store, tmp_path, caplog,
                                                                     monkeypatch):
+    """Past LATE_OWN_S (its old 45 s, which the cap's waits pass: see above) the note says it."""
     caplog.set_level(logging.INFO)
+    monkeypatch.setattr(owntime, "LATE_OWN_S", 45.0)
     monkeypatch.setattr(owntime, "CAP_SPAN", (0.9, 1.0))
     r = rig_for(store, at(2026, 11, 18, 12), tmp_path, script=numbered("ah {n}, not yet"))
     set_life(r)
