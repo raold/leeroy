@@ -17,7 +17,15 @@ cannot positively identify the live install and its database targets. It never
 connects to a database, starts a server or changes a file, except with
 -WriteProvenance, which records the baseline commits and dirty-file
 fingerprints the layout's checkouts derive from, and only inside the data root
-once every live-install and root check has passed. Database passwords and users
+once every live-install and root check has passed.
+
+A layout for a core move names the upstream commits its candidate is built on
+in "bases" ({"core": sha, "playerbots": sha}, either or both): a candidate
+rebased onto a newer upstream does not descend from the live checkouts.
+-WriteProvenance records each named base beside the live baseline, after
+checking that the isolated checkout descends from it; from then on the isolated
+checkout must descend from the recorded base instead of the live head, and the
+layout must keep naming the same base. The live baseline is still recorded. Database passwords and users
 are never printed. The only programs it runs are git (rev-parse, remote, status,
 merge-base, with fsmonitor off), and cmake, Python and vswhere for their
 versions.
@@ -321,6 +329,25 @@ foreach ($name in $rootNames) {
     $roots[$name] = ConvertTo-DojoPath $raw
     $resolved[$name] = Resolve-DojoPath $raw
 }
+# A core-move candidate's upstream bases, which stand in for the live heads as its baseline.
+$bases = [ordered]@{}
+$basesRaw = Get-DojoValue $DojoLayout 'bases'
+if ($null -ne $basesRaw) {
+    if ($basesRaw -isnot [System.Collections.IDictionary] -or $basesRaw.Count -eq 0) {
+        Add-DojoCheck 'FAIL' 'bases' 'layout "bases" must name core and/or playerbots commits'
+    } else {
+        foreach ($name in $basesRaw.Keys) {
+            $sha = [string] $basesRaw[$name]
+            if ($name -notin 'core', 'playerbots') {
+                Add-DojoCheck 'FAIL' 'bases' "layout bases may name only core and playerbots, not '$name'"
+            } elseif ($sha -notmatch '^[0-9a-f]{40}$') {
+                Add-DojoCheck 'FAIL' "base $name" "'$sha' is not a full commit id"
+            } else {
+                $bases[$name] = $sha
+            }
+        }
+    }
+}
 $configsRaw = Get-DojoValue $DojoLayout 'roots.configs' $(if ($roots.runtime) { "$($roots.runtime)/configs" } else { $null })
 $configs = Resolve-DojoPath $configsRaw
 
@@ -461,6 +488,26 @@ if ($WriteProvenance) {
             playerbots = Get-DojoRepoState $resolved.playerbots
         }
     }
+    if ($bases.Count -gt 0) {
+        $candidate = [ordered]@{}
+        foreach ($name in $bases.Keys) {
+            $root = $resolved[$name]
+            $ok = $root -and (Test-Path -LiteralPath $root) -and (Test-DojoGitRoot $root)
+            if ($ok) {
+                Invoke-DojoGit -C $root merge-base --is-ancestor $bases[$name] HEAD 2>$null
+                $ok = $LASTEXITCODE -eq 0
+            }
+            if (-not $ok) {
+                Add-DojoCheck 'FAIL' "base $name" "the isolated $name checkout does not descend from $($bases[$name].Substring(0, 12))"
+                Add-DojoCheck 'FAIL' 'provenance' 'not written: every layout base must be an ancestor of its isolated checkout'
+                Write-DojoReport 0
+                exit 1
+            }
+            $live = $manifest.baseline[$name]
+            $candidate[$name] = [ordered]@{ head = $bases[$name]; live_head = if ($live.Contains('head')) { $live.head } else { $null } }
+        }
+        $manifest.candidate_bases = $candidate
+    }
     $dir = Split-Path -Parent $provenancePath
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $tmp = "$provenancePath.tmp"
@@ -473,6 +520,11 @@ if ($WriteProvenance) {
                 elseif (-not $s.git) { "not a git checkout ($($s.path))" }
                 else { "$($s.branch) $($s.head.Substring(0, 12)), $($s.dirty_count) dirty ($($s.path))" }
             Add-DojoCheck 'ok' "provenance $group $name" $detail
+        }
+    }
+    if ($manifest.Contains('candidate_bases')) {
+        foreach ($name in $manifest.candidate_bases.Keys) {
+            Add-DojoCheck 'ok' "provenance base $name" "$($manifest.candidate_bases[$name].head.Substring(0, 12)) in place of the live head"
         }
     }
     Add-DojoCheck 'ok' 'provenance' "wrote $provenancePath"
@@ -797,6 +849,12 @@ if ($provenance -isnot [System.Collections.IDictionary] -or (Get-DojoValue $prov
     Add-DojoCheck 'ok' 'provenance' "$provenancePath recorded $created"
     foreach ($name in 'core', 'playerbots') {
         $base = Get-DojoValue $provenance "baseline.$name.head"
+        $candidateBase = Get-DojoValue $provenance "candidate_bases.$name.head"
+        if ($candidateBase -cne $(if ($bases.Contains($name)) { $bases[$name] } else { $null })) {
+            Add-DojoCheck 'FAIL' "baseline $name" 'the layout bases and the provenance manifest disagree; write the provenance again'
+            continue
+        }
+        if ($candidateBase) { $base = $candidateBase }
         $root = $resolved[$name]
         if (-not $base) {
             Add-DojoCheck 'FAIL' "baseline $name" 'the manifest records no baseline commit'
@@ -809,7 +867,7 @@ if ($provenance -isnot [System.Collections.IDictionary] -or (Get-DojoValue $prov
             }
             Invoke-DojoGit -C $root merge-base --is-ancestor $base HEAD 2>$null
             switch ($LASTEXITCODE) {
-                0 { Add-DojoCheck 'ok' "baseline $name" "HEAD descends from $($base.Substring(0, 12))" }
+                0 { Add-DojoCheck 'ok' "baseline $name" "HEAD descends from $($base.Substring(0, 12))$(if ($candidateBase) { ' (layout base, not the live head)' })" }
                 1 { Add-DojoCheck 'FAIL' "baseline $name" "HEAD does not descend from the recorded baseline $($base.Substring(0, 12))" }
                 default { Add-DojoCheck 'FAIL' "baseline $name" "baseline $($base.Substring(0, 12)) is not in $root" }
             }

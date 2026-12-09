@@ -621,7 +621,13 @@ whether the layout requests it or a training `worldserver.conf` or
 `authserver.conf` would bind it (a missing key means AzerothCore's default);
 a non-loopback dojo endpoint; missing client data; and a core or playerbots
 checkout that does not descend from the baseline commits in the provenance
-manifest. `-WriteProvenance` records the branch, commit, remotes and SHA-256
+manifest. A candidate for a core move is rebased onto a newer upstream and no
+longer descends from the live checkouts: its layout names those upstream commits
+in `bases` (`{"core": sha, "playerbots": sha}`, either or both). `-WriteProvenance`
+then records each base beside the live baseline, after checking that the isolated
+checkout descends from it; the descent check and `patches.ps1` count from the
+recorded base, and a layout that stops naming the same base fails until the
+provenance is written again. `-WriteProvenance` records the branch, commit, remotes and SHA-256
 fingerprints of every dirty file for the live checkouts the dojo derives from
 and for the isolated checkouts. It writes nothing until every live-install and
 root check has passed, and then only inside the data root, never over a file

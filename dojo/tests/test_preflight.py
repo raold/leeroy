@@ -812,6 +812,45 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("baseline", self.failures(report)["baseline core"])
 
+    def test_a_core_move_candidate_descends_from_its_named_upstream_base(self):
+        target = (self.data / "manifests" / "move.json").as_posix()
+        base = git(self.core, "rev-parse", "HEAD")
+        moved = self.changed(provenance=target, bases={"core": base})
+        write(self.live_core / "src" / "server" / "local.txt", "a live commit the candidate is not built on\n")
+        git(self.live_core, "add", "-A")
+        git(self.live_core, "commit", "-q", "-m", "live local")
+        try:
+            code, report, output = self.run_preflight(moved, "-WriteProvenance")
+            self.assertEqual(code, 0, output)
+            manifest = json.loads(Path(target).read_text(encoding="utf-8"))
+            self.assertEqual(manifest["candidate_bases"]["core"]["head"], base)
+            self.assertEqual(manifest["candidate_bases"]["core"]["live_head"], git(self.live_core, "rev-parse", "HEAD"))
+            self.assertEqual(manifest["baseline"]["core"]["head"], git(self.live_core, "rev-parse", "HEAD"))
+            code, report, output = self.run_preflight(moved)
+            self.assertNotIn("baseline core", self.failures(report), output)
+            checks = {c["check"]: c["detail"] for c in report["checks"]}
+            self.assertIn("layout base", checks["baseline core"])
+            # The layout must keep naming the base the manifest recorded.
+            code, report, _ = self.run_preflight(self.changed(provenance=target))
+            self.assertEqual(code, 1)
+            self.assertIn("disagree", self.failures(report)["baseline core"])
+        finally:
+            git(self.live_core, "reset", "-q", "--hard", "HEAD~1")
+
+    def test_a_named_base_must_be_a_full_ancestor_commit(self):
+        target = (self.data / "manifests" / "bad-base.json").as_posix()
+        code, report, _ = self.run_preflight(self.changed(provenance=target, bases={"core": "abc123"}), "-WriteProvenance")
+        self.assertEqual(code, 1)
+        self.assertIn("not a full commit id", self.failures(report)["base core"])
+        code, report, _ = self.run_preflight(self.changed(provenance=target, bases={"source": "a" * 40}), "-WriteProvenance")
+        self.assertEqual(code, 1)
+        self.assertIn("only core and playerbots", self.failures(report)["bases"])
+        code, report, _ = self.run_preflight(self.changed(provenance=target, bases={"core": "b" * 40}), "-WriteProvenance")
+        self.assertEqual(code, 1)
+        self.assertIn("does not descend", self.failures(report)["base core"])
+        self.assertIn("not written", self.failures(report)["provenance"])
+        self.assertFalse(Path(target).exists())
+
     def test_changes_nothing_outside_the_data_root(self):
         roots = (self.live, self.core, self.pb, self.source, self.tmp / "rt")
         before = snapshot(*roots)
