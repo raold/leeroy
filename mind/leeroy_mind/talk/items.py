@@ -20,9 +20,10 @@ and a one-word name such as "hearthstone" only in brackets. A name the library a
 place, an NPC or a holiday ("the black knight", "feast of winter veil": Library.not_item_names)
 is never one unbracketed. Bracketed mentions take the MAX_LINKS slots first, then unbracketed
 ones, left to right. A bracketed span that names no item, or one past the slots, loses its
-brackets: in WoW chat a bracket reads as a link, and a dead one would mislead. A stage direction or
-a label that names no item ("[moans softly]", restraint.stage_bracket) keeps them, so the restraint
-post-pass run on the line next ([talk] restraint) takes it whole rather than leave its words. A junk name
+brackets: in WoW chat a bracket reads as a link, and a dead one would mislead. A stage direction
+that names no item ("[moans softly]", restraint.stage_bracket) keeps them, so the restraint
+post-pass run on the line next ([talk] restraint) takes it whole rather than leave its words; any
+other bracket, a boss, a place or a label ("[heigan]", "[soft voice]"), keeps its words. A junk name
 (Deprecated, Monster -, [PH]: the library's own rule; a test item), a boss's, a raid's or a dungeon's name, a
 class or a race is no item here, bracketed or not.
 
@@ -242,9 +243,9 @@ class ItemLinker:
 
     def canonical(self, text: str, level: int) -> str:
         """`text` with its item mentions as "[Name]" (the item table's name), at most MAX_LINKS;
-        other bracketed spans without their brackets, but a stage direction or a label that names
-        no item ("[moans softly]": restraint.stage_bracket), which keeps them so restraint, run
-        on the line next, takes it whole. Unchanged but defused with no item table."""
+        other bracketed spans without their brackets, but a true stage direction that names no
+        item ("[moans softly]": restraint.stage_bracket), which keeps them so restraint, run on the
+        line next, takes it whole. Unchanged but defused with no item table."""
         from leeroy_mind.talk.restraint import stage_bracket
         text = defuse(text)
         if not self.ready():
