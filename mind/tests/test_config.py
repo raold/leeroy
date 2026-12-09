@@ -179,3 +179,25 @@ def test_restraint_switch(tmp_path, caplog):
         assert load_config(p).talk.restraint is False
     assert caplog.text.count("talk_restraint_invalid key=restraint") == 1
     assert "restraint-test-on" not in caplog.text
+
+
+def test_close_circle_config(tmp_path, caplog):
+    """[talk] close_circle (his few close members, the only ones who open private talk with him;
+    shipped, so on): CIRCLE_N when the key is missing, as written from 0 to 20, and 0 (anyone may
+    open, as before) for anything else, logged once a value, never echoing it. The members' own
+    whispers come at 1 an hour of his play by default (owner ruling 2026-12-05)."""
+    from leeroy_mind.talk.circle import CIRCLE_N
+    missing = load_config(tmp_path / "missing.toml").talk
+    assert missing.close_circle == CIRCLE_N == 8 and missing.whispers_per_hour == 1
+    assert "\nclose_circle = 8 " in DEFAULT_TOML and "\nwhispers_per_hour = 1 " in DEFAULT_TOML
+    p = tmp_path / "m.toml"
+    for raw in ("0", "5", "20"):
+        p.write_text(f"[talk]\nclose_circle = {raw}\n", encoding="utf-8")
+        assert load_config(p).talk.close_circle == int(raw)
+    with caplog.at_level("WARNING"):
+        for raw in ("21", "-1", "true", "8.0", '"circle-test-on"'):
+            p.write_text(f"[talk]\nclose_circle = {raw}\n", encoding="utf-8")
+            assert load_config(p).talk.close_circle == 0
+            assert load_config(p).talk.close_circle == 0
+    assert caplog.text.count("talk_close_circle_invalid key=close_circle") == 5
+    assert "circle-test-on" not in caplog.text

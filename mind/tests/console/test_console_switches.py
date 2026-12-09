@@ -108,7 +108,7 @@ def test_rows_and_exclusions_name_real_keys():
     for table, key in S.EXCLUDED:
         assert key in known[table]
     numbers = [r[:2] for r in S.SWITCHES if S.is_number(r)]
-    assert numbers == [("talk", "dm_mirror"), ("life", "availability")]
+    assert numbers == [("talk", "dm_mirror"), ("talk", "close_circle"), ("life", "availability")]
 
 
 def test_every_listed_table_has_a_validation_rule_and_its_defaults_are_valid():
@@ -206,6 +206,23 @@ def test_defaults_show_when_a_key_is_absent(tmp_path):
                         ("lab", "promote")) if by[k]["state"] != "off"] == []
     assert all("blocklist" in r for r in rows if (r["table"], r["key"]) == ("realm", "enabled"))
     assert sum("blocklist" in r for r in rows) == 1
+
+
+def test_the_close_circle_row_shows_its_value_and_what_0_means(tmp_path):
+    """[talk] close_circle (talk/circle.py, Task 17): its number, the shipped 8 when the key is
+    absent; 0 is its off (anyone may open), which the label says; an invalid value is shown
+    invalid, which its loader reads as 0."""
+    def row():
+        rows = ops.switches_view(tmp_path, deadline(), mind_started=None)["rows"]
+        return next(r for r in rows if (r["table"], r["key"]) == ("talk", "close_circle"))
+    assert row()["state"] == "number" and row()["value"] == 8
+    assert "0 = anyone may open" in row()["label"]
+    (tmp_path / "mind.toml").write_text("[talk]\nclose_circle=0\n")
+    assert row()["state"] == "number" and row()["value"] == 0
+    # a value test_config.py does not log: the loader warns once a value, process-wide
+    (tmp_path / "mind.toml").write_text("[talk]\nclose_circle=99\n")
+    assert row()["state"] == "invalid"
+    assert core.load_config(tmp_path / "mind.toml").talk.close_circle == 0
 
 
 def test_life_is_judged_a_field_at_a_time_as_its_loader_falls_back(tmp_path):

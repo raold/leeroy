@@ -697,13 +697,16 @@ class Reactions(Pipeline):
     def _raid_flirt(self, g: int, now: float) -> bool:
         """[talk] wow_topic: her flirt while he raids goes to him by whisper (RAID_FLIRT, its
         reason wowtopic.RAID_FLIRT_WHY) when he may be whispered first now (_may_whisper), she is
-        in no whisper with him and the planner has room for one of hers (WhisperPlanner.take);
-        else nowhere. Logs `raid_flirt: guid= sent=whisper|none reason=` (codes only)."""
+        in no whisper with him, she is in his close circle and the planner has room for one of
+        hers (WhisperPlanner.take); else nowhere. Logs `raid_flirt: guid= sent=whisper|none
+        reason=` (codes only)."""
         why = ""
         if not self._may_whisper(now):
             why = "held"
         elif g in self._whisper_threads(now):
             why = "in_whisper"
+        elif not self.whispers.inside(now, g):
+            why = "circle"
         elif not self.whispers.take(now, g):
             why = self.whispers.refusal(now) or "her_gap"
         if why:
