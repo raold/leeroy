@@ -579,7 +579,6 @@ def test_explicit_words_outside_brackets_untouched():
     ("ok\n[laughs]", "ok"),
     ("ok, (giggles)", "ok"),
     ("[sighs] [moans softly] come here", "come here"),
-    ("yes (i think)", "yes"),  # an aside by the detector's rule: a lowercase two-word parenthesis
     ("got [Shadowmourne] [laughs] lol", "got [Shadowmourne] lol"),
     ("(whispering) :) ok", ":) ok"),  # an emoticon's marks are no marks to tidy
     ("ok *sighs* :) fine", "ok :) fine"),
@@ -717,9 +716,9 @@ def test_keep_draw_rates():
                          for i in range(n))
     kept_hedges = sum("honestly" in restrain(hedge, ctx(private=True, seed=f"{i}:dm:101:x"))
                       for i in range(n))
-    assert (KEEP_VOCATIVE_P, KEEP_HEDGE_P) == (0.05, 0.1)
+    assert (KEEP_VOCATIVE_P, KEEP_HEDGE_P) == (0.05, 0.08)  # S20's 5.7% x 0.08: about 0.46%
     assert 0.03 <= kept_vocatives / n <= 0.07
-    assert 0.07 <= kept_hedges / n <= 0.13
+    assert 0.055 <= kept_hedges / n <= 0.105
 
 
 def test_the_draws_are_the_seed_s_own():
@@ -804,3 +803,46 @@ def test_the_whole_chain_fuzz(kw):
             for link in ITEM_LINK.findall(line):
                 assert out.count(link) == line.count(link), (line, out, link)
         assert restrain(out, c) == out, (line, out)
+
+
+# -- pre-review round: only stage directions go; her words in parentheses stay ------------------
+
+@pytest.mark.parametrize("line", [
+    "ok (back in a sec)", "lol (jk)", "sure (not really)", "yes (i think)", "ok (brb)",
+    "ok (well, sort of)", "[side note: the raid is at 8] ok", "[off the record] i liked it",
+    "(note: raid at 8) ok", "ok (going to bed soon)", "fine (thats it)", "thank you (means a lot)",
+    "(heals on me pls) pull", "(something like that) yes", "(morning babe) hi", "(as always) ok",
+    "(this is fine) lol", "(you know what i mean)", "(details later) ok", "(lots of love) bye",
+    "(i nod) ok", "(works for me) sure", "(seems a bit off) hm", "(takes a while) ok",
+    "(adds at the door) careful", "(runs to the bank) brb",
+    "(whispering (back in a sec) ok",  # a direction around her own words: left whole
+])
+def test_her_words_in_parentheses_stay(line):
+    """Speech in parentheses or brackets is hers: no nanny edit, only a stage direction is
+    typography. The detector still counts these (S16); the strip leaves them."""
+    assert strip_asides(line) == line
+    assert restrain(line, ctx(private=True, game=False)) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("ok (whispering) yes", "ok yes"),
+    ("(leans in close) hey", "hey"),
+    ("[moans softly] come here", "come here"),
+    ("*bites her lip* maybe", "maybe"),
+    ("hi (she smiles)", "hi"),
+    ("(a soft moan) yes", "yes"),
+    ("[sends a selfie] cute?", "cute?"),
+    ("(giggling softly) stop", "stop"),
+    ("ugh (rolls her eyes) fine", "ugh fine"),
+    ("*hugs you tight* missed you", "missed you"),
+    ("(a pause) ok", "ok"),
+    ("(smiles softly) hi", "hi"),
+    ("(takes a sip) so", "so"),
+    ("[Moans softly] come here", "come here"),
+    ("*so damn* good", "good"),  # a star span is a direction by its form (no typo fix: one word)
+    ("(pulls you closer) hey", "hey"),  # a game noun's verb before whom it is done to
+    ("ok (laughs nervously)", "ok"),
+    ("[soft giggle] stop", "stop"),
+])
+def test_stage_directions_still_go(line, kept):
+    assert strip_asides(line) == kept

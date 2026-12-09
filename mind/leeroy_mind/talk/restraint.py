@@ -21,8 +21,9 @@ or back). Every step only deletes. Steps:
   got back to dalaran, where are u") is a statement, never dropped. KEEP FAST (owner,
   2026-12-05): absence is claimed only when she really was away.
 - `asides`, on every channel: her stage directions go (`strip_asides`: "[moans softly]",
-  "(whispering)", "*bites her lip*"), never an item link, an emoticon or "(lol)". Typography: no
-  word outside them is touched, whatever it says (no content rule).
+  "(whispering)", "*bites her lip*"), never her own words in parentheses ("(back in a sec)", "(i
+  think)"), an item link, an emoticon or "(lol)". Typography: no word outside them is touched,
+  whatever it says (no content rule).
 - `vocatives`, on every channel: the forms that call him go (`drop_vocatives`: "hey Name, how
   was it" -> "hey, how was it", "of course, my king" -> "of course"): the epithets everywhere,
   his names on private lines only, never a name that is the subject or the object. About
@@ -316,7 +317,8 @@ def drop_false_absence(text: str) -> str:
 # -- asides, vocatives and hedges (Task 19): typography, never a word outside them ---------------
 
 KEEP_VOCATIVE_P = 0.05  # the share of lines whose vocatives stay (a draw of RestraintCtx.seed)
-KEEP_HEDGE_P = 0.1      # the share of lines whose filler hedges stay (likewise)
+KEEP_HEDGE_P = 0.08     # the share of lines whose filler hedges stay (likewise; S20's 5.7% x 0.08
+                        # is about 0.46%, under its 0.5% target)
 _RAW_LINK = re.compile(r"\|H[^|\n]*\|h\[[^\]\n]*\]\|h")
 _SHOWN_LINK = re.compile(r"\[" + _ITEM)  # an item link as shown: "[Shadowmourne]"
 _MARKS = ",;:.!?…"
@@ -373,12 +375,75 @@ def _aside_cut(text: str, start: int, end: int) -> tuple[int, int] | None:
     return None
 
 
+# What makes a parenthesis or a bracket a stage direction rather than her words: it opens on a stage
+# word (ASIDE_WORDS but the markers that open speech: "(note: raid at 8)"), on a verb in the third
+# person or an "-ing" one that a direction's words follow ("leans in", "smiles softly", "bites her
+# lip", "giggling"), maybe after "she" or "he" ("she smiles"), or on an article or a describing word
+# before a stage word ("a soft moan", "a pause")
+_STAGE = frozenset(ASIDE_WORDS) - {"note", "ooc", "aside"}
+_BEFORE_STAGE = frozenset({"a", "an", "the", "another", "soft", "quiet", "small", "little", "tiny",
+                           "big", "long", "deep", "low", "shy", "sly", "slight", "faint", "sharp",
+                           "sudden", "nervous", "playful"})
+_DIRECTION = frozenset({"her", "his", "my", "your", "their", "him", "you", "me", "it", "at", "in",
+                        "into", "onto", "up", "out", "over", "away", "back", "down", "off", "close",
+                        "closer", "a", "an", "the", "toward", "towards", "around", "against",
+                        "through", "with", "for", "and", "again", "together"})
+# words in -s or -ing that open speech, never a direction: "(thats it)", "(means a lot)", "(going to
+# bed)"
+_NOT_VERBS = frozenset({
+    "this", "his", "hers", "its", "yes", "was", "has", "does", "thus", "plus", "always", "sometimes",
+    "perhaps", "thanks", "congrats", "cheers", "lots", "guys", "ages", "news", "less", "unless",
+    "besides", "whereas", "towards", "afterwards", "anyways", "regardless", "series", "kudos",
+    "props", "thats", "whats", "lets", "hes", "shes", "theres", "heres", "wheres", "hows", "whos",
+    "yours", "ours", "theirs", "means", "seems", "sounds", "depends", "happens", "works", "matters",
+    "helps", "nothing", "something", "anything", "everything", "morning", "evening", "during",
+    "being", "going", "kidding", "thinking", "wedding", "building", "meeting", "ending", "feeling",
+    "thing", "things", "bring", "spring", "string", "darling", "sibling"})
+# the game's nouns in -s: a direction only before whom it is done to ("(pulls you closer)", never
+# "(heals on me)", "(adds at the door)")
+_GAME_NOUNS = frozenset({
+    "adds", "heals", "buffs", "mobs", "pulls", "wipes", "kills", "drops", "mats", "stats", "pots",
+    "flasks", "cds", "bosses", "gems", "raids", "runs", "dungeons", "quests", "mounts", "pets",
+    "items", "points"})
+_WHOM = frozenset({"you", "your", "her", "him", "his", "me", "my", "them", "their", "us"})
+# an amount of time or of anything after an article is speech: "(takes a while)", "(helps a lot)"
+_AMOUNT = frozenset({"while", "lot", "bit", "sec", "second", "minute", "min", "moment", "little"})
+
+
+def _directs(span: str) -> bool:
+    """A parenthesis's or a bracket's words read as a stage direction (_STAGE and the rest above),
+    never as her own words ("(back in a sec)", "(i think)", "(not really)")."""
+    words = re.findall(r"[a-z]+(?:['’][a-z]+)*", span.casefold())
+    if words[:1] in (["she"], ["he"]) and len(words) > 1:
+        words = words[1:]
+    if not words:
+        return False
+    first, nxt = words[0], words[1] if len(words) > 1 else None
+    if first in _STAGE:
+        return True
+    if first in _BEFORE_STAGE:
+        return any(w in _STAGE for w in words[1:3])
+    if first in _NOT_VERBS:
+        return False
+    if first in _GAME_NOUNS:
+        return nxt in _WHOM
+    if nxt in ("a", "an", "the") and len(words) > 2 and words[2] in _AMOUNT:
+        return False
+    follows = nxt is None or nxt in _DIRECTION or (len(nxt) > 3 and nxt.endswith("ly"))
+    verb = ((len(first) >= 4 and first.endswith("s") and not first.endswith(("ss", "us", "is")))
+            or (len(first) >= 5 and first.endswith("ing")))
+    return verb and follows
+
+
 def _strip_once(text: str) -> str:
     raw = [m.span() for m in _RAW_LINK.finditer(text)]
     found = [m.span() for m in ASIDE_RE.finditer(_mask(text, _RAW_LINK))]
     for start, end in reversed(found):  # from the right: the text left of each stays as found
         if any(start < b and a < end for a, b in raw) or _SHOWN_LINK.search(text, start + 1, end):
             continue  # it holds an item link: never cut
+        inner = text[start + 1:end - 1]
+        if "(" in inner or "[" in inner or (text[start] != "*" and not _directs(inner)):
+            continue  # her own words in parentheses or brackets, or one inside it: never cut
         span = _aside_cut(text, start, end)
         if span is not None:
             text = _cut(text, [span])
@@ -393,12 +458,15 @@ def _settle(step: Callable[[str], str], text: str) -> str:
 
 
 def strip_asides(text: str) -> str:
-    """`text` without its stage directions (ASIDE_RE: "[moans softly]", "(whispering)", "*bites
-    her lip*"), each with the spaces and marks it would leave doubled or dangling (_aside_cut).
-    What ASIDE_RE never takes stays: item links ("[Shadowmourne]"), "<3", emoticons, a star
-    inside a word, a one-word parenthesis that is no stage verb ("(lol)"). A raw link's brackets
+    """`text` without its stage directions, each with the spaces and marks it would leave doubled
+    or dangling (_aside_cut): of the asides ASIDE_RE finds, every starred one ("*bites her lip*")
+    and the parentheses and brackets whose words read as a direction (_directs: "(whispering)",
+    "(leans in close)", "[moans softly]"). Her own words in parentheses or brackets stay ("(back
+    in a sec)", "(i think)", "[side note: the raid is at 8]"), as does what ASIDE_RE never takes:
+    item links ("[Shadowmourne]"), "<3", emoticons, a star inside a word, a one-word
+    parenthesis that is no stage word ("(lol)", "(jk)"). A raw link's brackets
     ("|Hitem:..|h[Name]|h") are never read, and an aside that holds an item link stays whole.
-    Typography only: every word outside the asides is kept as written."""
+    Typography only: every word outside the directions is kept as written."""
     return _settle(_strip_once, text)
 
 
