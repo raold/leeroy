@@ -1,6 +1,6 @@
-From ac6b5fdf07c75fe39332a0ce4e597e05b43b2ef4 Mon Sep 17 00:00:00 2001
+From 5b75cea7717d36ada8a298032b9f998c6841e5d8 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 9 Dec 2026 01:40:10 -0500
+Date: Wed, 9 Dec 2026 02:07:23 -0500
 Subject: [PATCH 10/10] Start the ICC Saurfang intro through the captain's
  GetGuidData
 
@@ -16,22 +16,29 @@ Resolve the captain (DATA_SAURFANG_EVENT_NPC) and the boss
 IntroDue kernel decides the rest: click while the captain offers the
 gossip, hold the leader while the intro runs (gossip gone, boss still
 ImmuneToPC), and do nothing without both actors. The pass step's
-timeout covers the 66 s Horde intro.
+timeout covers the Horde intro (about 94 s from the click).
 
-When the click goes out, log dc_icc_saurfang_intro and drop the cached
-route the way RelocateParty does, so Advance rebuilds toward the boss on
-the near side of the door; drop it after the pass's own teleport too.
-Log dc_icc_saurfang_intro_missing once per run when the captain or the
-boss cannot be resolved.
+A click counts as started only when the captain drops his gossip in
+the same select. Then log dc_icc_saurfang_intro and drop the cached
+route the way RelocateParty does, so Advance rebuilds toward the boss
+on the near side of the door; drop it after the pass's own teleport
+too. Clicks that start nothing are bounded: at 10 of them over 30 s the
+intro is given up for the run (dc_icc_saurfang_intro_refused) and the
+ordinary door path ends it. A hold the boss's immunity outlives by
+120 s is released once (dc_icc_saurfang_intro_stuck). Whatever keeps
+the intro from running is logged once per run as
+dc_icc_saurfang_intro_missing what=captain|boss|both|captain_hidden|
+captain_dead|boss_dead.
 ---
- .../Data/Events/IcecrownCitadelEvents.cpp     | 77 +++++++++++++++++--
- .../Util/DcIcecrownPassDecision.h             | 20 ++++-
- src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |  1 +
- t/TestIcecrown.cpp                            | 33 ++++++++
- 4 files changed, 123 insertions(+), 8 deletions(-)
+ .../Data/Events/IcecrownCitadelEvents.cpp     | 100 +++++++++++++-
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |   6 +
+ .../Util/DcIcecrownPassDecision.h             |  78 ++++++++++-
+ src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   1 +
+ t/TestIcecrown.cpp                            | 125 ++++++++++++++++++
+ 5 files changed, 302 insertions(+), 8 deletions(-)
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/IcecrownCitadelEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/IcecrownCitadelEvents.cpp
-index 8d4da16..a9a4de8 100644
+index 8d4da16..36ed45a 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/IcecrownCitadelEvents.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/IcecrownCitadelEvents.cpp
 @@ -13,6 +13,9 @@
@@ -44,7 +51,7 @@ index 8d4da16..a9a4de8 100644
  #include "Creature.h"
  #include "CreatureAI.h"
  #include "GameObject.h"
-@@ -21,6 +24,7 @@
+@@ -21,14 +24,18 @@
  #include "Log.h"
  #include "Map.h"
  #include "MotionMaster.h"
@@ -52,7 +59,8 @@ index 8d4da16..a9a4de8 100644
  #include "Player.h"
  #include "PlayerbotAI.h"
  #include "Playerbots.h"
-@@ -28,7 +32,9 @@
+ #include "SpellMgr.h"
++#include "Timer.h"
  #include "TypeContainerVisitor.h"
  #include <unordered_map>
  #include <algorithm>
@@ -62,7 +70,7 @@ index 8d4da16..a9a4de8 100644
  #include <vector>
  
  namespace
-@@ -90,6 +96,46 @@ namespace
+@@ -90,6 +97,51 @@ namespace
              || DcPartyState::IsAnyPartyMemberLooting(bot);
      }
  
@@ -73,18 +81,23 @@ index 8d4da16..a9a4de8 100644
 +        return ObjectAccessor::GetCreature(*bot, inst->GetGuidData(data));
 +    }
 +
-+    // Resolves the captain and the boss and reads the intro kernel. A null is
-+    // logged once per run: a silent null here stranded every raid at the door.
++    // Resolves the captain and the boss and reads the intro kernel. Whatever keeps
++    // the intro from running is logged once per run: a silent null here stranded
++    // every raid at the door.
 +    bool Intro(Player* bot, AiObjectContext* context, InstanceScript* inst, Creature*& captain, Creature*& boss)
 +    {
 +        captain = Actor(bot, inst, CaptainData);
 +        boss = Actor(bot, inst, BossData);
-+        if ((!captain || !boss)
-+            && !DcRun::Of(context).Throttled(DcThrottle::IccIntroMissing, std::numeric_limits<uint32>::max()))
-+            LOG_INFO("playerbots.dungeonclear", "dc_icc_saurfang_intro_missing instance={} what={}",
-+                bot->GetInstanceId(), captain ? "boss" : "captain");
-+        return IntroDue(captain && captain->IsAlive() && captain->IsVisible(),
-+            captain && captain->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP), boss && boss->IsAlive(), boss && boss->IsImmuneToPC());
++        bool const captainAlive = captain && captain->IsAlive();
++        bool const captainVisible = captain && captain->IsVisible();
++        bool const bossAlive = boss && boss->IsAlive();
++        DcRunState& run = DcRun::Of(context);
++        if (char const* what = IntroMissing(captain != nullptr, captainAlive, captainVisible, boss != nullptr, bossAlive))
++            if (!run.Throttled(DcThrottle::IccIntroMissing, std::numeric_limits<uint32>::max()))
++                LOG_INFO("playerbots.dungeonclear", "dc_icc_saurfang_intro_missing instance={} what={}",
++                    bot->GetInstanceId(), what);
++        return IntroDue(captainAlive && captainVisible, captain && captain->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP),
++            bossAlive, boss && boss->IsImmuneToPC(), run.iccIntro);
 +    }
 +
 +    // Drop every cached route artifact, as DungeonEventExecutor::RelocateParty
@@ -109,7 +122,7 @@ index 8d4da16..a9a4de8 100644
      bool PassDue(Player* bot, AiObjectContext* context)
      {
          std::vector<Player*> members;
-@@ -98,8 +144,9 @@ namespace
+@@ -98,8 +150,9 @@ namespace
          if (inst->GetBossState(Gunship) != DONE) return true;
          for (Player* m : members)
              if (Outside(m->GetPositionX(), m->GetPositionY(), m->GetPositionZ())) return true;
@@ -121,7 +134,7 @@ index 8d4da16..a9a4de8 100644
      }
  
      ObjectiveArriveResult Pass(Player* bot, AiObjectContext* context, DungeonBossInfo const&)
-@@ -134,6 +181,8 @@ namespace
+@@ -134,6 +187,8 @@ namespace
                  m->NearTeleportTo(x, y, z, o, false, false, true);
                  ++moved;
              }
@@ -130,7 +143,7 @@ index 8d4da16..a9a4de8 100644
          if (opening)
              // Replay the script's normal saved-instance entry recovery. It restores
              // hidden Saurfang actors when gunship is DONE, without running a
-@@ -141,16 +190,29 @@ namespace
+@@ -141,16 +196,46 @@ namespace
              inst->OnPlayerEnter(bot);
          if (moved || opening) return ObjectiveArriveResult::Done;
  
@@ -140,31 +153,48 @@ index 8d4da16..a9a4de8 100644
 +        Creature* boss = nullptr;
 +        if (!Intro(bot, context, inst, captain, boss))
              return ObjectiveArriveResult::Done;
+         DcRunState& st = DcRun::Of(context);
++        IntroWatch& watch = st.iccIntro;
 +        if (!captain->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP))
 +        {
 +            // The intro runs: the boss walks out, immune, and the door shuts
 +            // behind him. Hold the leader so nothing pulls him or routes at him
-+            // until it ends.
++            // until it ends, but not past StuckMs: then the ordinary path decides.
++            if (HoldStuck(watch, getMSTime()))
++            {
++                LOG_INFO("playerbots.dungeonclear", "dc_icc_saurfang_intro_stuck instance={}", bot->GetInstanceId());
++                return ObjectiveArriveResult::Done;
++            }
 +            if (bot->isMoving())
 +                bot->StopMoving();
 +            return ObjectiveArriveResult::Running;
 +        }
-         DcRunState& st = DcRun::Of(context);
          if (!st.Throttled(DcThrottle::IccIntro, 3000))
          {
              if (bot->GetDistance(captain) > 4.0f)
                  bot->GetMotionMaster()->MovePoint(0, captain->GetPositionX(), captain->GetPositionY(), captain->GetPositionZ());
 -            else
 -                DungeonEventExecutor::SelectGossip(bot, captain, 0);
-+            else if (DungeonEventExecutor::SelectGossip(bot, captain, 0))
++            // SelectGossip is true whenever a select went out, taken or not. The
++            // captain drops his gossip inside the same OnGossipSelect when the
++            // intro starts, so that is the proof.
++            else if (DungeonEventExecutor::SelectGossip(bot, captain, 0) && !captain->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP))
 +            {
++                ClickStarted(watch, getMSTime());
 +                LOG_INFO("playerbots.dungeonclear", "dc_icc_saurfang_intro instance={}", bot->GetInstanceId());
 +                DropRoute(context);
++            }
++            else if (ClickIneffective(watch, getMSTime()))
++            {
++                // Given up for the run: not due any more, so the door ends it.
++                LOG_INFO("playerbots.dungeonclear", "dc_icc_saurfang_intro_refused instance={} clicks={}",
++                    bot->GetInstanceId(), watch.clicks);
++                return ObjectiveArriveResult::Done;
 +            }
          }
          return ObjectiveArriveResult::Running;
      }
-@@ -221,7 +283,8 @@ namespace
+@@ -221,7 +306,8 @@ namespace
  void RegisterIcecrownEvents(std::vector<DungeonEvent>& out)
  {
      out.push_back(EventBuilder(DcIcecrownPass::MapId, DcIcecrownPass::Event, "Gunship pass and Saurfang intro")
@@ -174,11 +204,35 @@ index 8d4da16..a9a4de8 100644
      namespace V = DcValithria;
      out.push_back(EventBuilder(V::Map, V::Event, "Valithria: heal to full")
          .Anchored(V::Order).Persistent()
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index 7c0ec90..eea8879 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -19,6 +19,7 @@
+ #include "Timer.h"
+ 
+ #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRunProgress.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
+@@ -527,6 +528,11 @@ struct DcRunState
+     // when a finished game has to be played again, and by Reset().
+     DcChessRunState chess;
+ 
++    // --- Icecrown Citadel: the Saurfang intro (map 631) -----------------------------
++    // Ineffective clicks, the start and the refused/stuck latches on the RUN OWNER
++    // (see Util/DcIcecrownPassDecision.h). Cleared by Reset().
++    DcIcecrownPass::IntroWatch iccIntro;
++
+     // === test-harness telemetry (leader-owned; SURVIVES Reset) ====================
+     // The seam between a long scripted event and the `.dc test` harness
+     // (Karazhan chess plan, T1). Both fields are written by the event on the RUN
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h
-index ae08359..24b91c9 100644
+index ae08359..14d2a94 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h
-@@ -6,7 +6,15 @@
+@@ -6,7 +6,22 @@
  namespace DcIcecrownPass
  {
      constexpr unsigned MapId = 631, Marrowgar = 0, Deathwhisper = 1, Gunship = 2, Saurfang = 3;
@@ -190,24 +244,82 @@ index ae08359..24b91c9 100644
 +    // DATA_DEATHBRINGER_SAURFANG (the boss).
 +    constexpr unsigned CaptainData = 13, BossData = 3;
 +    // The pass step walks to the captain, clicks him and holds through the
-+    // intro (66.2 s Horde, 15.6 s Alliance), so it outlasts the 30 s default.
-+    constexpr unsigned StepTimeoutMs = 90000;
++    // intro: Horde about 94 s from the click (21.4 s of talk, the walk to his
++    // first step, then 66.2 s), Alliance about 46 s. So it outlasts the 30 s
++    // default.
++    constexpr unsigned StepTimeoutMs = 120000;
++    // A captain that never takes a click (a refused gossip, a boss that never
++    // leaves evade) is given up for the run after this many clicks over at least
++    // this long; the bound outlasts the boss's evade walk home after a wipe. A
++    // hold the boss's immunity outlives by StuckMs after the start is released.
++    constexpr unsigned RefusedClicks = 10, RefusedMs = 30000, StuckMs = 120000;
      constexpr unsigned RiseSpell = 70858;
      constexpr float X = -549.073f, Y = 2211.29f, Z = 539.223f, O = 0.523333f;
      inline bool IsArmory(unsigned entry)
-@@ -30,5 +38,15 @@ namespace DcIcecrownPass
+@@ -30,5 +45,66 @@ namespace DcIcecrownPass
          // the pass. Once Saurfang falls Ready stops all movement, in every wing.
          return x < -600.0f || x > -450.0f || y < 2100.0f || y > 2300.0f || z < 530.0f || z > 560.0f;
      }
++    // The intro's per-run record (DcRunState::iccIntro). Times are getMSTime()
++    // stamps, 0 = unset; differences are wrap-safe.
++    struct IntroWatch
++    {
++        unsigned clicks = 0;       // ineffective clicks since the last real start
++        unsigned firstClickMs = 0; // when the first of them went out
++        unsigned startedMs = 0;    // the real start (or the first hold tick seen)
++        bool refused = false;      // latched for the run: the captain never took a click
++        bool stuck = false;        // the hold outlived StuckMs; cleared by a real start
++    };
++    inline unsigned Stamp(unsigned nowMs) { return nowMs ? nowMs : 1; }
 +    // Saurfang's Door opens only for the captain's intro: his gossip starts it, he
 +    // walks the boss out to the near side of the door, and the boss stays
 +    // ImmuneToPC until it ends. captain: resolved, alive and visible; boss:
 +    // resolved and alive. Due to click while the captain offers the gossip, and
 +    // to hold while the intro runs. Without the boss the core's start returns
-+    // early, so a click would only repeat.
-+    inline bool IntroDue(bool captain, bool gossip, bool boss, bool bossImmune)
++    // early, so a click would only repeat. A refused captain ends both; a stuck
++    // hold ends the hold.
++    inline bool IntroDue(bool captain, bool gossip, bool boss, bool bossImmune, IntroWatch const& watch = IntroWatch{})
 +    {
-+        return captain && boss && (gossip || bossImmune);
++        return !watch.refused && captain && boss && (gossip || (bossImmune && !watch.stuck));
++    }
++    // The click went out and the captain dropped his gossip: the intro started.
++    inline void ClickStarted(IntroWatch& w, unsigned nowMs)
++    {
++        w.clicks = 0;
++        w.firstClickMs = 0;
++        w.startedMs = Stamp(nowMs);
++        w.stuck = false;
++    }
++    // A click that did not start the intro. True once, when it latches refused.
++    inline bool ClickIneffective(IntroWatch& w, unsigned nowMs)
++    {
++        if (w.refused) return false;
++        unsigned const now = Stamp(nowMs);
++        if (w.clicks++ == 0) w.firstClickMs = now;
++        if (w.clicks < RefusedClicks || now - w.firstClickMs < RefusedMs) return false;
++        w.refused = true;
++        return true;
++    }
++    // One tick of the hold. True once, when the boss is still immune StuckMs after
++    // the start; a start this run did not see counts from the first hold tick.
++    inline bool HoldStuck(IntroWatch& w, unsigned nowMs)
++    {
++        unsigned const now = Stamp(nowMs);
++        if (!w.startedMs) w.startedMs = now;
++        if (w.stuck || now - w.startedMs < StuckMs) return false;
++        w.stuck = true;
++        return true;
++    }
++    // Why the intro cannot run, for the once-per-run line; nullptr when it can.
++    inline char const* IntroMissing(bool captainFound, bool captainAlive, bool captainVisible, bool bossFound,
++                                    bool bossAlive)
++    {
++        if (!captainFound) return bossFound ? "captain" : "both";
++        if (!bossFound) return "boss";
++        if (!captainAlive) return "captain_dead";
++        if (!captainVisible) return "captain_hidden";
++        if (!bossAlive) return "boss_dead";
++        return nullptr;
 +    }
  }
  #endif
@@ -224,16 +336,16 @@ index a5f31bd..06842e9 100644
  
      Count
 diff --git a/t/TestIcecrown.cpp b/t/TestIcecrown.cpp
-index 69bbb4d..0a663fa 100644
+index 69bbb4d..286b503 100644
 --- a/t/TestIcecrown.cpp
 +++ b/t/TestIcecrown.cpp
-@@ -48,6 +48,39 @@ TEST(Icecrown, PassIsRegisteredAndRearmsAfterWipes)
+@@ -48,6 +48,131 @@ TEST(Icecrown, PassIsRegisteredAndRearmsAfterWipes)
      ASSERT_EQ(event->steps.size(), 1u);
      EXPECT_EQ(event->steps[0].kind, EventStepKind::Custom);
      EXPECT_EQ(event->steps[0].hookId, Hook);
 +    // The walk, the click and the hold share this step: it must outlast the
-+    // Horde intro (66.2 s), or the 30 s default breaks the hold midway.
-+    EXPECT_GT(event->steps[0].timeoutMs, 66200u);
++    // Horde intro (about 94 s from the click), or the 30 s default breaks the hold.
++    EXPECT_GE(event->steps[0].timeoutMs, 100000u);
 +}
 +
 +TEST(Icecrown, SaurfangActorsAreGetGuidDataIds)
@@ -264,6 +376,98 @@ index 69bbb4d..0a663fa 100644
 +        EXPECT_FALSE(IntroDue(true, gossip, false, immune)); // boss dead or unresolved: the start returns early
 +        EXPECT_FALSE(IntroDue(false, gossip, false, immune));
 +    }
++}
++
++TEST(Icecrown, SaurfangIntroNamesWhatIsMissing)
++{
++    // found, alive and visible captain; found and alive boss
++    EXPECT_EQ(IntroMissing(true, true, true, true, true), nullptr);
++    EXPECT_STREQ(IntroMissing(false, false, false, true, true), "captain");
++    EXPECT_STREQ(IntroMissing(true, true, true, false, false), "boss");
++    EXPECT_STREQ(IntroMissing(false, false, false, false, false), "both");
++    EXPECT_STREQ(IntroMissing(true, false, true, true, true), "captain_dead");
++    EXPECT_STREQ(IntroMissing(true, true, false, true, true), "captain_hidden");
++    EXPECT_STREQ(IntroMissing(true, true, true, true, false), "boss_dead");
++}
++
++TEST(Icecrown, SaurfangIntroGivesUpOnARefusedCaptain)
++{
++    IntroWatch w;
++    unsigned const t0 = 1000;
++    // Ten ineffective clicks 3 s apart reach 27 s: not yet, the boss may still be walking home.
++    for (unsigned i = 0; i < RefusedClicks; ++i)
++        EXPECT_FALSE(ClickIneffective(w, t0 + i * 3000));
++    EXPECT_FALSE(w.refused);
++    EXPECT_TRUE(IntroDue(true, true, true, true, w));
++    EXPECT_TRUE(ClickIneffective(w, t0 + RefusedMs)); // 11 clicks over 30 s: latched
++    EXPECT_TRUE(w.refused);
++    EXPECT_EQ(w.clicks, RefusedClicks + 1);
++    EXPECT_FALSE(ClickIneffective(w, t0 + RefusedMs + 3000)); // logged once
++    // Refused for the run: neither a click nor a hold is due any more.
++    EXPECT_FALSE(IntroDue(true, true, true, true, w));
++    EXPECT_FALSE(IntroDue(true, false, true, true, w));
++}
++
++TEST(Icecrown, SaurfangIntroNeedsTheTimeAndTheClicks)
++{
++    IntroWatch fast;
++    for (unsigned i = 0; i < 2 * RefusedClicks; ++i) // twenty clicks inside 20 s
++        EXPECT_FALSE(ClickIneffective(fast, 5000 + i * 1000));
++    EXPECT_FALSE(fast.refused);
++    IntroWatch slow;
++    EXPECT_FALSE(ClickIneffective(slow, 5000));
++    EXPECT_FALSE(ClickIneffective(slow, 5000 + 10 * RefusedMs)); // two clicks however long apart
++    EXPECT_FALSE(slow.refused);
++}
++
++TEST(Icecrown, SaurfangIntroStartResetsTheClickCount)
++{
++    IntroWatch w;
++    for (unsigned i = 0; i + 1 < RefusedClicks; ++i)
++        EXPECT_FALSE(ClickIneffective(w, 1000 + i * 4000));
++    ClickStarted(w, 50000);
++    EXPECT_EQ(w.clicks, 0u);
++    EXPECT_FALSE(w.refused);
++    // A later re-arm (a wipe) counts afresh.
++    for (unsigned i = 0; i + 1 < RefusedClicks; ++i)
++        EXPECT_FALSE(ClickIneffective(w, 300000 + i * 4000));
++    EXPECT_FALSE(w.refused);
++}
++
++TEST(Icecrown, SaurfangIntroHoldIsCapped)
++{
++    IntroWatch w;
++    ClickStarted(w, 10000);
++    EXPECT_FALSE(HoldStuck(w, 10000 + StuckMs - 1));
++    EXPECT_TRUE(IntroDue(true, false, true, true, w));
++    EXPECT_TRUE(HoldStuck(w, 10000 + StuckMs)); // still immune 120 s after the start
++    EXPECT_FALSE(HoldStuck(w, 10000 + StuckMs + 1000)); // logged once
++    EXPECT_FALSE(IntroDue(true, false, true, true, w)); // the hold is released
++    EXPECT_TRUE(IntroDue(true, true, true, true, w));   // a re-armed captain is still clicked
++    ClickStarted(w, 400000);                            // and a real start holds again
++    EXPECT_TRUE(IntroDue(true, false, true, true, w));
++    EXPECT_FALSE(HoldStuck(w, 400000 + StuckMs - 1));
++}
++
++TEST(Icecrown, SaurfangIntroHoldCapCountsFromTheFirstHoldWhenTheStartWasNotSeen)
++{
++    IntroWatch w; // a run reset mid-intro: no confirmed start
++    EXPECT_FALSE(HoldStuck(w, 70000));
++    EXPECT_FALSE(HoldStuck(w, 70000 + StuckMs - 1));
++    EXPECT_TRUE(HoldStuck(w, 70000 + StuckMs));
++}
++
++TEST(Icecrown, SaurfangIntroTimesSurviveTheClockWrap)
++{
++    unsigned const nearWrap = 0xFFFFFFFFu - 5000;
++    IntroWatch w;
++    ClickStarted(w, nearWrap);
++    EXPECT_FALSE(HoldStuck(w, nearWrap + 60000)); // wraps past zero
++    EXPECT_TRUE(HoldStuck(w, nearWrap + StuckMs));
++    IntroWatch c;
++    for (unsigned i = 0; i <= RefusedClicks; ++i)
++        ClickIneffective(c, nearWrap + i * 3000);
++    EXPECT_TRUE(c.refused);
  }
  
  TEST(Icecrown, RelocksBothFactionsAndAllSizesWithoutTouchingOtherLoot)
