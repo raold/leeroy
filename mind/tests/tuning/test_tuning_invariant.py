@@ -32,7 +32,7 @@ golden_beat, golden_romance and golden_wow did not move (no situation rules, no 
 
 Round 1 task 21 (members may disagree with each other) re-records nothing: Intent.DISAGREE is drawn only on a
 CONTINUE turn between members, and this scenario holds no CONTINUE turn (its 25 "You want to:" lines are answers to him,
-REPLY_HUMAN), so no seeded want draw moved. golden_core.json and golden_beat.json are byte-identical to task 20's."""
+REPLY_HUMAN, and one WHISPER of hers to him), so no seeded want draw moved. golden_core.json and golden_beat.json are byte-identical to task 20's."""
 import pytest
 
 from conftest import seed_test_cast

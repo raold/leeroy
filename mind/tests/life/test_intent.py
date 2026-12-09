@@ -130,11 +130,11 @@ def test_flirt_and_reassurance_by_stance_and_attachment():
 
 def test_rows_by_his_line():
     plain = replace(BASE, owed=False)
-    row = lambda line: [weights(replace(plain, his_line=line))[i] for i in list(Intent)[:12]]  # noqa: E731
-    assert row("hey all") == [1, 2, 0.5, 1, 1, 0.3, 0.3, 0.2, 3, 2, 0, 0.5]
-    assert row("that boss was rough") == [1, 2, 1, 2, 1, 0.3, 0.5, 0.5, 1, 3, 0.3, 0.5]
-    assert row("how was work?") == [0.7, 3, 1, 1.5, 1, 0.3, 0.3, 0.7, 0.5, 1, 0.3, 0.5]
-    assert row("miss you, cutie ;)") == [0.3, 1, 0.5, 2, 4, 1, 0, 1, 0.5, 1, 0.5, 0]
+    row = lambda line: [weights(replace(plain, his_line=line))[i] for i in Intent]  # noqa: E731
+    assert row("hey all") == [1, 2, 0.5, 1, 1, 0.3, 0.3, 0.2, 3, 2, 0, 0.5, 0]
+    assert row("that boss was rough") == [1, 2, 1, 2, 1, 0.3, 0.5, 0.5, 1, 3, 0.3, 0.5, 0]
+    assert row("how was work?") == [0.7, 3, 1, 1.5, 1, 0.3, 0.3, 0.7, 0.5, 1, 0.3, 0.5, 0]
+    assert row("miss you, cutie ;)") == [0.3, 1, 0.5, 2, 4, 1, 0, 1, 0.5, 1, 0.5, 0, 0]
     hers = replace(plain, kind=TurnKind.WHISPER, his_line="")
     assert [weights(hers)[i] for i in Intent] == [1, 2, 1, 1.5, 4, 1, 0, 0, 1, 0, 0, 0, 0]
     assert weights(hers) == weights(replace(hers, kind=TurnKind.FLIRT))
@@ -338,12 +338,16 @@ def test_disagree_only_between_members():   # Task 21; his orbit untouched (owne
     assert weights(MEMBERS)[Intent.DISAGREE] > 0
     for kind in (TurnKind.REPLY_HUMAN, TurnKind.OPEN, TurnKind.WHISPER, TurnKind.FLIRT):
         assert weights(replace(BASE, kind=kind))[Intent.DISAGREE] == 0
+    for kind in (TurnKind.REPLY_HUMAN, TurnKind.OPEN):   # the row layer, not only the to_him gate
+        assert weights(replace(MEMBERS, kind=kind, his_line="that boss was rough"))[
+            Intent.DISAGREE] == 0
     assert weights(replace(MEMBERS, to_him=True))[Intent.DISAGREE] == 0
     assert weights(replace(MEMBERS, bad_news=True))[Intent.DISAGREE] == 0
     assert weights(replace(MEMBERS, family="group"))[Intent.DISAGREE] == 0
     assert weights(replace(MEMBERS, tail=True))[Intent.DISAGREE] == 0
     assert [i for i in Intent][-1] is Intent.DISAGREE   # appended last: stored codes keep meaning
-    assert want_words(Intent.DISAGREE, "Zan") ==         "push back on Zan: you see it differently, so say so plainly"
+    assert want_words(Intent.DISAGREE, "Zan") == (
+        "push back on Zan: you see it differently, so say so plainly")
 
 
 def test_low_agreeableness_disagrees_more():
@@ -362,5 +366,8 @@ def test_the_beat_never_offers_disagree():   # the beat is his DMs and whispers 
 @pytest.mark.parametrize("agreeableness", [2, 6, 9])
 def test_draw_share_in_continue_turns(agreeableness):
     ctx = replace(MEMBERS, agreeableness=agreeableness)
+    w = weights(ctx)
+    if agreeableness >= 6:
+        assert w[Intent.DISAGREE] / sum(w.values()) == pytest.approx(1.2 / 13.0)
     draws = [draw_intent(ctx, random.Random(i)) for i in range(1000)]
     assert 0.08 <= draws.count(Intent.DISAGREE) / 1000 <= 0.25

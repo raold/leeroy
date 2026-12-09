@@ -13,9 +13,9 @@ attitude (never toward a member, never in a group DM), flirting scaled by her fo
 flirt); an answer owed to him never "just reacts" (it adds something); under his explicit whisper
 overlay (`tail`) she never vents, gossips, deflects, draws a line, sorts out plans or keeps it
 light (the overlay wins: PM log 2026-11-16; beat.wants_for drops the same wants from the beat);
-her feeling about him moves only her turns to him. Between members a CONTINUE turn may want to push back (DISAGREE:
-more the less agreeable she is), never on a turn to him, his bad news, a group DM or under his overlay. With [talk] coherence (the pipeline fills
-the context's last fields): on his direct question or his pushback she never seeks reassurance,
+her feeling about him moves only her turns to him. Between members a CONTINUE turn may want to
+push back (DISAGREE: more the less agreeable she is), never on a turn to him, his bad news, a
+group DM or under his overlay. With [talk] coherence (the pipeline fills the context's last fields): on his direct question or his pushback she never seeks reassurance,
 vents, gossips or wants something from him (ANSWER_OFF), on his bad news she neither teases nor
 flirts (BAD_NEWS_OFF), in an explicit scene she never seeks reassurance, and while his question
 or disagreement is open her want is the one she had (`hold`: no draw, and the beat is offered
