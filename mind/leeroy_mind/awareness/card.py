@@ -822,8 +822,13 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
             f"{_person(context,g)} {_text(status, 40)}" for g, status in _json(r['signups'], [])) for r in calendar]
         + (_holidays(reader, context, now) if context.holidays else []))
     # a game channel's card keeps the soonest few (events come in time order): the prompt's budget
-    add("calendar", "Upcoming calendar",
-        upcoming[:GAME_CALENDAR_LINES] if context.channel in GAME_CHANNELS else upcoming)
+    if context.channel in GAME_CHANNELS and len(upcoming) > GAME_CALENDAR_LINES:
+        keep = set(range(GAME_CALENDAR_LINES))
+        raid_at = next((i for i, r in enumerate(calendar) if r['id'] == next_raid), None)
+        if raid_at is not None and raid_at not in keep:  # the next guild raid always stays
+            keep = set(range(GAME_CALENDAR_LINES - 1)) | {raid_at}
+        upcoming = [x for i, x in enumerate(upcoming) if i in keep]
+    add("calendar", "Upcoming calendar", upcoming)
     standing = []
     dkp_sql = ("WITH b AS (SELECT guid,sum(delta) AS balance FROM dkp_ledger GROUP BY guid) "
                "SELECT balance,1+(SELECT count(*) FROM b other WHERE other.balance>b.balance) AS place "

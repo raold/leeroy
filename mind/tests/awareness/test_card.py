@@ -835,7 +835,7 @@ def test_a_match_that_ended_before_the_window_stays_on_the_card(cast, clock, ext
     assert off.startswith("Last battleground (") and "Arathi Basin" in off
 
 
-def test_a_game_cards_calendar_keeps_the_soonest_four_lines(populated, clock):
+def test_a_game_cards_calendar_keeps_four_lines_and_the_next_raid(populated, clock):
     now = clock.now()
     with populated.transaction():
         populated.conn.executemany(
@@ -846,5 +846,9 @@ def test_a_game_cards_calendar_keeps_the_soonest_four_lines(populated, clock):
     game = card(CardSources(populated.conn), 101, context=context(clock, channel="guild", names=names))
     lines = [x for p in game.parts if p.key == "calendar" for x in p.lines]
     assert len(lines) == 4
-    assert [f"Invented evening {i}" in lines[i] for i in range(4)] == [True] * 4  # time order
-    assert "Invented evening 4" not in ("\n".join(lines)) and "Next raid" not in ("\n".join(lines))
+    joined = "\n".join(lines)
+    assert "Invented evening 3" not in joined and "Invented evening 4" not in joined
+    # the next guild raid is never the line that is cut: it keeps its place, the soonest three stay
+    assert sum("Next raid" in x for x in lines) == 1
+    assert [f"Invented evening {i}" in lines[i] for i in range(3)] == [True] * 3
+    assert "Next raid" in lines[3]
