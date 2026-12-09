@@ -1152,6 +1152,9 @@ class Pipeline:
             return [], ""
         from leeroy_mind.personas.speech import (RECIPE_TAG, pick_samples, stance_current,
                                                  unused, voice_block)
+        # her own life comes up only when a turn starts the conversation (round 1, task 20)
+        hooks = hooks and (meta.initiates or turn.kind in (TurnKind.OPEN, TurnKind.WHISPER,
+                                                           TurnKind.FLIRT))
         if not hooks or fresh_says:
             said = [text for _, _, text in self._own_of(turn.speaker)][-SAYS_RECENT:]
             speech = replace(speech, brings_up=speech.brings_up if hooks else (),

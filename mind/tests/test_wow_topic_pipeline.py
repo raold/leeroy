@@ -60,12 +60,12 @@ def test_a_guild_answer_is_held_to_the_channel(store, clock, tmp_path):
     r = make_rig(store, clock, tmp_path, wow_topic=True)
     try:
         row = his_line(r, "who's tanking heigan")
-        text, _ = prompt(r, reply(103, trigger=row.id))
+        text, _ = prompt(r, reply(103, trigger=row.id), TurnMeta("t", initiates=True))
         assert w.hold_text("guild") in text
         assert "Unasked, you bring up" not in text and "night shifts at the depot" not in text
         assert "You say, only now and then: noted, sound as, on my tally, well so." in text
         switch(r, wow_topic=False)
-        off, _ = prompt(r, reply(103, trigger=row.id))
+        off, _ = prompt(r, reply(103, trigger=row.id), TurnMeta("t", initiates=True))
         assert w.hold_text("guild") not in off
         assert "Unasked, you bring up: the allotment; night shifts at the depot." in off
     finally:
@@ -78,7 +78,7 @@ def test_his_line_about_her_life_is_not_held(store, clock, tmp_path):
     r = make_rig(store, clock, tmp_path, wow_topic=True)
     try:
         row = his_line(r, "how was work today")
-        text, _ = prompt(r, reply(103, trigger=row.id))
+        text, _ = prompt(r, reply(103, trigger=row.id), TurnMeta("t", initiates=True))
         assert w.hold_text("guild") not in text
         assert "Unasked, you bring up: the allotment; night shifts at the depot." in text
     finally:

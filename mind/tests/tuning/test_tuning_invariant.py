@@ -20,7 +20,15 @@ as golden_prompts.json (26 hints gone, 1 answer first). No other wording moved.
 Re-recorded on 2026-12-09 for round 1 task 15 (no tuning involved): in golden_core.json and
 golden_voice.json ("core") the DM shape-line word count in 2 prompts each moved 19 -> 13, because
 `dm_words_for` now mirrors his length without inflating it (13, not 12: a line of his that asks is
-sized as at least MID_HIS words). Nothing else moved."""
+sized as at least MID_HIS words). Nothing else moved.
+
+Re-recorded on 2026-12-09 for round 1 task 20 (no tuning involved): golden_core.json and golden_voice.json (both
+"plain" and "core"). In every prompt of the situation mode ("core": golden_core.json's 30 and golden_voice.json's
+"core" 30) the system rules gain OWN_LIFE_RULE ("Your own life ... comes up only when he asks or it's what
+you're talking about.") before the nothing-rule; in golden_voice.json the replies of a member with a sheet lose the
+"Unasked, you bring up" line (18 prompts of "plain", 13 of "core"), because only an opener, a whisper
+or a flirt of hers (or a turn that initiates) shows it, and this scenario has none for a voiced member. golden_prompts,
+golden_beat, golden_romance and golden_wow did not move (no situation rules, no voice sheet). Nothing else moved."""
 import pytest
 
 from conftest import seed_test_cast

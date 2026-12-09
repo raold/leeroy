@@ -197,6 +197,11 @@ polite.
 - Never guilt-trip {{human}} for being away.
 - If you wouldn't say anything, answer exactly (nothing)"""
 
+# Her own life stays out of a reply unless he asked or it is the topic (round 1, task 20: her
+# costume words were in 35-41% of her replies against his 24%).
+OWN_LIFE_RULE = ("Your own life (work, pets, family, your day) comes up only when he asks or "
+                 "it's what you're talking about.")
+
 # The situation mode's rules (spec section 9, bake-off 1: the rule list primed compliance; the
 # variant cut to the hard rules scored best on public turns): only the hard ones, the 2009 rule
 # without the year leak the DM audit found, the history and guilt-trip rules kept, and the
@@ -210,6 +215,7 @@ say the year.
 - Write only your own words: no name in front, no quotes, no one else's lines, no narrated actions.
 - Shared history comes only from your memories. Never invent it.
 - Never guilt-trip {human} for being away.
+- """ + OWN_LIFE_RULE + """
 - If you wouldn't say anything, answer exactly (nothing)"""
 
 
