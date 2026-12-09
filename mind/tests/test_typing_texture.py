@@ -481,3 +481,137 @@ def test_quotes_and_web_addresses_are_typed_as_written():
     # run-ons too: a quoted phrase keeps its full stops
     line = typed('he said "stop. pull now" ok. go', T(), 0, "Member1")
     assert '"stop. pull now"' in line
+
+
+# -- private lines typed the way people text (human-likeness round 1, task 18) -------------------
+
+PRIVATE_PROSE = (  # 3 of 5 lines hold a comma (the live model's 68% of DMs, a line at most two)
+    "Honestly, I think we can clear it tonight. I'll bring the healer.",
+    "That's what they said, but it works. We should go now.",
+    "Sure, I told Belra yesterday. She is sure she can make it.",
+    "It is a good plan and I have already checked the gear. Let us see what drops.",
+    "The tank did not wait so we wiped. I would rather try again if you are free tonight.",
+    "Well, I can't tell. The gear isn't ready and we don't have a healer yet.",
+    "Yes, that's fine. Ping me when you're back.",
+)
+PRIVATE_CASTS = (("proper", "full"), ("proper", "some"), ("mixed", "full"), ("mixed", "some"),
+                 ("lower", "none"), ("lower", "some"), ("proper", "none"), ("mixed", "none"))
+
+
+def _private_lines(n_members=150, per=40, **kw):
+    out = []
+    for i in range(n_members):
+        case, punct = PRIVATE_CASTS[i % len(PRIVATE_CASTS)]
+        t = T(case=case, end_punct=punct, typo_rate=0.03)
+        who = f"Cast{i}"
+        rng = random.Random(f"private:{i}")
+        for j in range(per):
+            out += [s.line for s in style_lines(
+                PRIVATE_PROSE[j % len(PRIVATE_PROSE)], t, SOBER, rng, speaker=who,
+                texture=True, max_lines=1, **kw)]
+    return out
+
+
+def test_private_cast_rates_near_his():
+    """S11-S14 over 150 seeded members x 40 private lines of model prose (S15 is the "*word"
+    fix, realism's: test_private_fixes_are_rare)."""
+    from leeroy_mind.turing.features import APOSTROPHE, text_traits, tokens
+    lines = _private_lines(private=True)
+    n = len(lines)
+    capital_start = sum(text_traits(x)["capital"] > 0 for x in lines) / n
+    end_period = sum(text_traits(x)["end_period"] > 0 for x in lines) / n
+    comma_share = sum("," in x for x in lines) / n
+    apos_per100 = 100 * sum(w in APOSTROPHE for x in lines for w in tokens(x)) / n
+    assert capital_start <= 0.06, capital_start
+    assert end_period <= 0.04, end_period
+    assert comma_share <= 0.40, comma_share
+    assert apos_per100 <= 10, apos_per100
+    # and the lines are still typed from the same words: the old path is far above these
+    old = _private_lines(private=False)
+    assert sum(text_traits(x)["capital"] > 0 for x in old) / len(old) > 0.2
+
+
+def test_a_tenth_of_members_stay_careful():
+    careful = [texture_of(T(case="proper", end_punct="full"), f"Cast{i}").cap_private >= 0.2
+               for i in range(1000)]
+    assert 0.05 <= sum(careful) / len(careful) <= 0.15
+
+
+def test_private_fixes_are_rare():
+    """S15: a planned "*word" is fix_share x fix_private on a private line."""
+    for case, punct in PRIVATE_CASTS:
+        t = T(case=case, end_punct=punct, typo_rate=0.03)
+        shares = [fix_share(t) * texture_of(t, f"Cast{i}").fix_private for i in range(150)]
+        assert sum(shares) / len(shares) <= fix_share(t) * 0.25, (case, punct)
+
+
+def test_game_and_discord_channel_lines_unchanged():
+    """private=False (the default) gives the lines this module gave before private typing:
+    pinned by a digest over 3 typings x 30 members x 2 texts x 3 seeds, game and Discord."""
+    import hashlib
+    cfgs = [T(case="proper", end_punct="full", typo_rate=.03), T(typo_rate=.03),
+            T(case="proper", end_punct="some")]
+    texts = ["Honestly, I don't think we can clear it. I'll bring the healer, and you'll pull. "
+             "That's what they said.", "Sure, I told Belra yesterday. It's fine, really. "
+             "We should go now."]
+    h = hashlib.sha256()
+    for c in cfgs:
+        for i in range(30):
+            for tx in texts:
+                for s in range(3):
+                    for g in (True, False):
+                        out = style_lines(tx, c, SOBER, random.Random(f"{i}:{s}"),
+                                          speaker=f"Member{i}", texture=True, game=g, max_lines=2,
+                                          private=False)
+                        h.update(repr([(x.line, x.plain, x.slip, x.fix) for x in out]).encode())
+    assert h.hexdigest()[:16] == "42fd9c5d37e724a8"
+
+
+def test_existing_habits_are_kept():
+    """The new fields are drawn last: every member's earlier habits are what they were."""
+    import hashlib
+    cfgs = [T(case="proper", end_punct="full", typo_rate=.03), T(typo_rate=.03),
+            T(case="proper", end_punct="some", typo_rate=0)]
+    h = hashlib.sha256()
+    for c in cfgs:
+        for i in range(80):
+            tex = texture_of(c, f"Member{i}")
+            h.update(repr((tex.casual, tex.apostrophes, tex.join, tex.commas, tex.shorthand,
+                           tex.extra, tex.extra_rate, tex.habits, tex.stops)).encode())
+    assert h.hexdigest()[:16] == "abd3ed008b4ebcba"
+
+
+def test_names_and_I_keep_their_case():
+    """Names keep their case always; a leading "I" is lowered like any leading capital, unless
+    the member's keep draw keeps it (Preflight C11): both outcomes happen across members."""
+    t = T(case="proper", end_punct="none")
+    starts = set()
+    for i in range(200):
+        who = f"Cast{i}"
+        line = style_lines("I told Belra", t, SOBER, random.Random(i), speaker=who, texture=True,
+                           private=True, protect=frozenset({"Belra"}))[0].line
+        assert line in ("I told Belra", "i told Belra"), line
+        starts.add(line)
+        line = style_lines("Belra told me", t, SOBER, random.Random(i), speaker=who,
+                           texture=True, private=True, protect=frozenset({"Belra"}))[0].line
+        assert line.startswith("Belra"), line
+        line = style_lines("NASA told me", t, SOBER, random.Random(i), speaker=who,
+                           texture=True, private=True)[0].line
+        assert line.startswith("NASA"), line
+        line = style_lines("Bill told me", t, SOBER, random.Random(i), speaker=who, texture=True,
+                           private=True, keep_case=frozenset({"Bill"}))[0].line
+        assert line.startswith("Bill"), line
+    assert starts == {"I told Belra", "i told Belra"}
+
+
+def test_private_lowers_the_lead_commas_and_apostrophes():
+    t = T(case="proper", end_punct="full")
+    seen = set()
+    for i in range(300):
+        for s in style_lines("We can't, honestly, wait. It's late.", t, SOBER,
+                             random.Random(i), speaker=f"Cast{i}", texture=True, private=True,
+                             max_lines=1):
+            seen.add(s.line)
+    assert any(x.startswith("we ") for x in seen)
+    assert any("," not in x for x in seen) and any("," in x for x in seen)
+    assert any("cant" in x or "wait" in x and "can't" not in x for x in seen)

@@ -5475,6 +5475,7 @@ class Pipeline:
                 his_names=tuple(dict.fromkeys(n for n in (h.called, h.character_name, h.nickname,
                                                           h.real_name) if n and n.strip())),
                 seed=f"{turn.speaker}:{turn.channel}:{text}", game=turn.channel in GAME_CHANNELS))
+        from leeroy_mind.talk.shape import PRIVATE_FAMILIES
         discord = is_discord(turn.channel)
         words = self._discord_words(turn)
         phase = day_phase(self.clock.local())
@@ -5524,7 +5525,8 @@ class Pipeline:
                                            if g != self.human.guid])), game=not discord,
                                cap=cap,
                                max_chars=DISCORD_MAX_TEXT if discord else None,
-                               texture=self.cfg.talk.texture and not plain)
+                               texture=self.cfg.talk.texture and not plain,
+                               private=_family(turn.channel) in PRIVATE_FAMILIES)
         out = out[:max(1, most)]
         if discord and out:
             slipped = next((s for s in reversed(out) if s.slip), Styled("", ""))
