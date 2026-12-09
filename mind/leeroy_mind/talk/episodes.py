@@ -78,12 +78,14 @@ class Fact:
 
 
 def facts_for(conn, *, guid: int, human: int, now: float, names: dict[int, str], called: str,
-              group: frozenset[int], zone: int) -> list[Fact]:
+              group: frozenset[int], zone: int, his_name: str = "") -> list[Fact]:
     """Her facts of the last EPISODE_WINDOW_S, newest first. `group`: his current group, leader
     included (empty: he has none); `zone`: HER current zone (the caller's
     WorldView.place_of(guid)[0]), held against the zone he was in when he died. Who was in his
     group at a death or a paste is not stored, so his group now stands for it (a paste is at most
-    recent_paste's 180 s old)."""
+    recent_paste's 180 s old). `his_name`: his character's name, the one his addon's meter rows show
+    (the caller's `names` may map him to what the guild calls him, `called`); "" reads names[human].
+    Only his paste matches a name of his; every line about him says `called`."""
     if not guid or guid == human:
         return []
     since = now - EPISODE_WINDOW_S
@@ -92,7 +94,8 @@ def facts_for(conn, *, guid: int, human: int, now: float, names: dict[int, str],
              *_his_death(conn, guid=guid, human=human, now=now, since=since, called=called, group=group,
                          zone=zone),
              *_her_deaths(conn, guid=guid, now=now, since=since),
-             *_paste(conn, guid=guid, human=human, now=now, names=names, called=called, group=group),
+             *_paste(conn, guid=guid, human=human, now=now, names=names, called=called, group=group,
+                     his_name=his_name),
              *_achievements(conn, guid=guid, human=human, now=now, since=since, names=names, called=called),
              *_loot(conn, guid=guid, now=now, since=since),
              *_his_group(conn, guid=guid, human=human, now=now, since=since, names=names, called=called,
@@ -120,11 +123,12 @@ def _points(f: Fact) -> bool:
 
 def happened(conn, *, guid: int, human: int, now: float, names: dict[int, str], called: str,
              group: frozenset[int], zone: int, trigger: str, budget: int = HAPPENED_TOKENS,
-             most: int = MAX_FACTS) -> list[str]:
+             most: int = MAX_FACTS, his_name: str = "") -> list[str]:
     """The block's lines: her facts by salience (the newest first among ties), at most `most`, each
     whole, as many as fit `budget` estimated tokens with HAPPENED_HEAD. `trigger`: his line she
-    answers, else ""."""
-    found = facts_for(conn, guid=guid, human=human, now=now, names=names, called=called, group=group, zone=zone)
+    answers, else "". `his_name`: his character's name (facts_for)."""
+    found = facts_for(conn, guid=guid, human=human, now=now, names=names, called=called, group=group, zone=zone,
+                      his_name=his_name)
     newest = (max((f for f in found if _points(f)), key=lambda f: f.at, default=None)
               if REFERENT_FREE.match(trigger or "") else None)
     ranked = sorted(found, key=lambda f: (salience(f, now=now, trigger=trigger, newest=f is newest), f.at),
@@ -440,14 +444,17 @@ def _her_deaths(conn, *, guid, now, since) -> list[Fact]:
     return out
 
 
-def _paste(conn, *, guid, human, now, names, called, group) -> list[Fact]:
+def _paste(conn, *, guid, human, now, names, called, group, his_name="") -> list[Fact]:
+    """His newest paste, for his group: its rows name him by his character (`his_name`, as the
+    engine's paste path reads them), the line says `called`."""
     if guid not in group:
         return []
     found = recent_paste(conn, human=human, now=now)
     if found is None:
         return []
     paste, at = found
-    return [Fact(kind="paste", at=at, text=meaning(paste, guid=guid, names=names, human=human, called=called),
+    rows = {**names, human: his_name} if his_name else names
+    return [Fact(kind="paste", at=at, text=meaning(paste, guid=guid, names=rows, human=human, called=called),
                  shared=True, his=True, surprise=1.0,
                  keys=_keys(paste.segment, words=_CHECK_WORDS if paste.kind == "check" else _PASTE_WORDS))]
 

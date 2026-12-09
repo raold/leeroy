@@ -330,3 +330,22 @@ def test_the_background_head_points_at_the_block_only_where_there_is_one(store, 
             assert g.CARD_HEAD_BACKGROUND + "\n- You:" in prompt
     finally:
         r.close()
+
+
+
+def test_his_meter_share_reaches_the_block_by_his_character_name(rig, store, clock):
+    """Codex round (#571): the rig's human is called Zan and plays Testmage; his addon's rows name
+    Testmage. The block reads his share by his character's name and says Zan."""
+    rows = ["Details!: Damage Done for Heigan the Unclean [0:04 EF]",
+            "1. Testmage .......... 5.13M (327.4k, 91.8%)", "2. Arkon .......... 168.0k (10.5k, 3.0%)"]
+    now = clock.now()
+    for i, row in enumerate(rows):
+        with store.transaction():
+            store.conn.execute(
+                "INSERT INTO chat_line(ts, channel, from_guid, from_name, to_guid, text, map, zone, origin) "
+                "VALUES (?,?,?,?,?,?,?,?,?)", (now - 30 + i, "raid", HUMAN, "Testmage", 0, row, 533, 3456, "human"))
+    t = answer(rig, "raid", text="ok")
+    prompt, _ = compose(rig, t)
+    paste = [x for x in block_of(prompt) if "pasted" in x]
+    assert paste and paste[0].startswith("- Zan pasted") and "he did 91.8%" in paste[0]
+    assert "you were 2nd" in paste[0] and "Testmage" not in paste[0]

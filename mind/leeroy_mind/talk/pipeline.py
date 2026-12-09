@@ -3265,7 +3265,8 @@ class Pipeline:
                     self.store.conn, guid=turn.speaker, human=hg, now=now, names=names,
                     called=human.called,
                     group=frozenset((*g.members, g.leader_guid)) if g is not None else frozenset(),
-                    zone=self.world.place_of(turn.speaker)[0], trigger=his)
+                    zone=self.world.place_of(turn.speaker)[0], trigger=his,
+                    his_name=human.character_name)  # his addon's rows name his character
             except Exception:
                 log.warning("talk_happened_failed guid=%d", turn.speaker)
             if parts.happened:

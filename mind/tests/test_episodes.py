@@ -620,3 +620,21 @@ def test_old_episodes_are_gone(db):
     event(db, NOW - EPISODE_WINDOW_S - 1, "achievement", {"guid": 101, "achievement_id": 7, "name": "Old Deed"},
           guid=101)
     assert lines(db, 101, group={HUMAN, 101}) == []
+
+
+
+def test_his_meter_row_is_read_by_his_character_name(db):
+    """Codex round (#571): his addon names him by his character ("Testmage"), while the guild calls
+    him by his nickname ("Zan" in the live prompt's name map). His share is read by his_name, his
+    character's; the line still says what the guild calls him."""
+    rows = ["Details!: Damage Done for Heigan the Unclean [0:04 EF]",
+            "1. Testmage .......... 5.13M (327.4k, 91.8%)", "2. Arkon .......... 168.0k (10.5k, 3.0%)"]
+    for i, row in enumerate(rows):
+        chat(db, NOW - 30 + i, "raid", HUMAN, row)
+    called = {**NAMES, HUMAN: "Zan"}  # the live map: his guid resolves to what the guild calls him
+    kw = dict(guid=101, human=HUMAN, now=NOW, names=called, called="Zan", group=frozenset(EVERYONE), zone=0,
+              trigger="")
+    got = " ".join(happened(db.conn, his_name="Testmage", **kw))
+    assert "Zan pasted" in got and "he did 91.8%" in got and "you were 2nd" in got
+    assert "Testmage" not in got
+    assert "he did" not in " ".join(happened(db.conn, **kw))  # without his character's name, no share
