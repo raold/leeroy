@@ -68,9 +68,10 @@ digest, so a changed plan needs a new go.
 names the process that runs the run: `owner_pid` with `owner_created`, that process's creation time
 (`procs.process_created`), so a pid reused by another process is not taken for it.
 `gputrain/stop.request` is a starting mind asking a CLI-mode run to give the GPU back;
-`gputrain/abort.request` is his abort of a CLI-mode run from another terminal or the console (a CLI go
-removes both, holding the CLI lock, before its claim: an earlier run's request never stops it, and one written
-once it is claimed always does; the run removes both when it ends); `gputrain/restore_failed.json` marks a run whose
+`gputrain/abort.request` is his abort of a CLI-mode run from another terminal or the console (a CLI go notes
+how both stand when it takes the CLI lock, and once its run is claimed removes only those still exactly as noted:
+an earlier run's request never stops it, one written or replaced after the note always does, and a go refused
+at its lock or claim removes nothing; the run removes both when it ends); `gputrain/restore_failed.json` marks a run whose
 restore did not finish; `gputrain/detector_blind.json` marks a foreign hold the detector could not see
 through, `gputrain/ollama_blind.json` one `/api/ps` could not, and `gputrain/unload_unconfirmed.json` a
 hand-back whose own-model unload was not confirmed (all stay until cleared: health FAIL).
@@ -352,8 +353,8 @@ Exit codes (also in `--help`):
   (`console.mindlink`, `by` cli, answered after the preflight); with the mind stopped it takes the CLI
   lock (`gputrain/cli.lock`, an exclusive OS lock held for the whole run and released by the OS if the
   process dies: a second CLI go is refused `run_active` before it records, removes or writes anything),
-  removes older request files (no CLI run can own them while it holds the lock), claims the run, records the
-  go (`by` cli) and runs the plan in the foreground in CLI mode, printing each
+  claims the run, records the go (`by` cli), removes the request files still as they were when it took the
+  lock (an earlier run's) and runs the plan in the foreground in CLI mode, printing each
   state and then the
   receipt line, and exits by how the run ended (the table). Ctrl+C is his Abort (the full restore); a
   second Ctrl+C cancels (the runner's last resort).

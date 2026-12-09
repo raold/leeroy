@@ -866,10 +866,21 @@ def test_a_second_go_during_a_cli_run_leaves_its_abort_request_alone(cli_rig):  
     assert not (rig.data / ABORT).exists()                          # its own run removed it at its end
 
 
-def test_a_go_never_removes_the_request_files_of_a_cli_run_under_way(cli_rig):      # PRRT_kwDOVcK35c7A0R8Z
+def test_a_go_refused_at_its_claim_never_removes_a_request_file(cli_rig):            # PRRT_kwDOVcK35c7A0R8Z
+    write_active(cli_rig.data, {"id": "rehearsal-1", "attempt": 1, "state": "RUNNING", "mode": "cli",
+                                "owner_pid": os.getpid(), "owner_created": cli.process_created(os.getpid())})
+    cli_rig.write_abort()
+    cli_rig.write_stop()
+    plan, path = cli_rig.plan("rehearsal-2")
+    with pytest.raises(RunRefused) as refused:
+        arun(clihost.go(cli_rig.host, cli_rig.runner, plan, path))
+    assert refused.value.refusal.code == "run_active"
+    assert (cli_rig.data / ABORT).exists() and (cli_rig.data / STOP).exists()
+
+
+def test_a_go_refused_at_the_cli_lock_never_removes_a_request_file(cli_rig):        # G7 fix round 1
     """A CLI-mode run under way holds the CLI lock for its whole run, so a second go is refused at that lock and
-    removes nothing: his Abort, or a starting mind's stop, still reaches the run. (G7 fix round 1: the older
-    request files are removed holding the lock, before the claim, never after it.)"""
+    touches nothing: his Abort, or a starting mind's stop, still reaches the run."""
     write_active(cli_rig.data, {"id": "rehearsal-1", "attempt": 1, "state": "RUNNING", "mode": "cli",
                                 "owner_pid": os.getpid(), "owner_created": cli.process_created(os.getpid())})
     cli_rig.write_abort()
@@ -885,17 +896,8 @@ def test_a_go_never_removes_the_request_files_of_a_cli_run_under_way(cli_rig):  
     assert (cli_rig.data / ABORT).exists() and (cli_rig.data / STOP).exists()
 
 
-def test_an_abort_written_right_after_the_claim_reaches_the_run(cli_rig):           # G7 fix round 1, item 1
-    """His Abort (the console's, or `abort` from another terminal) lands as soon as the run is claimed, while the
-    go still records its ledger line: it is never removed as an older request, and it stops this run."""
-    rig = cli_rig
-    plan, path = rig.plan("rehearsal-1")
-    seen = {}
-
-    def record():                                       # the go's ledger line: the run is claimed by now
-        seen["claimed"] = read_active(rig.data)["id"]
-        (rig.data / ABORT).write_text(json.dumps({"by": "console", "at": rig.clock.now()}), encoding="utf-8")
-
+def go_with_record(rig, plan, path, record):
+    """clihost.go with a `record` step (the go's ledger line, right after the claim), driven on the rig's clock."""
     async def go():
         task = asyncio.ensure_future(clihost.go(rig.host, rig.runner, plan, path, record=record))
         rig.clock.task = task
@@ -904,8 +906,10 @@ def test_an_abort_written_right_after_the_claim_reaches_the_run(cli_rig):       
             if rig.state == "RUNNING":
                 await asyncio.sleep(0.05)
         return task
-    task = arun(go())
-    assert seen["claimed"] == "rehearsal-1"
+    return arun(go())
+
+
+def stopped_by_his_abort(rig, task) -> None:
     assert rig.stops and rig.stops[0][:2] == ("owner", None)     # his stop won
     if task.exception() is not None:                             # inside the run's own preflight: a refusal
         assert isinstance(task.exception(), RunRefused) and task.exception().refusal.code == "owner"
@@ -914,24 +918,51 @@ def test_an_abort_written_right_after_the_claim_reaches_the_run(cli_rig):       
     assert not (rig.data / ABORT).exists() and read_active(rig.data) is None   # removed once the run ended
 
 
-def test_an_earlier_runs_requests_are_removed_before_the_claim(cli_rig):             # G7 fix round 1, item 1
-    """With no CLI run under way (the lock free), the older request files are an earlier run's: they are gone
-    before the claim, whether or not the claim then succeeds, and never stop the new run."""
-    write_active(cli_rig.data, {"id": "rehearsal-1", "attempt": 1, "state": "RUNNING", "mode": "mind",
-                                "owner_pid": os.getpid()})                 # a crashed mind run's leftover
+def test_an_abort_written_right_after_the_claim_reaches_the_run(cli_rig):           # G7 fix round 1, item 1
+    """His Abort (the console's, or `abort` from another terminal) lands as soon as the run is claimed, while the
+    go still records its ledger line: it was not there when the go took its lock, so it is never taken for an
+    earlier run's, and it stops this run."""
+    rig = cli_rig
+    plan, path = rig.plan("rehearsal-1")
+    seen = {}
+
+    def record():                                       # the go's ledger line: the run is claimed by now
+        seen["claimed"] = read_active(rig.data)["id"]
+        (rig.data / ABORT).write_text(json.dumps({"by": "console", "at": rig.clock.now()}), encoding="utf-8")
+    task = go_with_record(rig, plan, path, record)
+    assert seen["claimed"] == "rehearsal-1"
+    stopped_by_his_abort(rig, task)
+
+
+def test_an_abort_that_replaces_an_earlier_one_after_the_claim_reaches_the_run(cli_rig):  # Codex round (PR 570)
+    """An earlier run's abort.request is there when the go takes its lock, and his Abort for this run rewrites it
+    right after the claim: it no longer matches what the go noted, so it stays and stops this run."""
+    rig = cli_rig
+    plan, path = rig.plan("rehearsal-1")
+    rig.write_abort()                                   # an earlier run's, noted at the lock
+    time.sleep(0.01)                                    # a later write: its mtime differs at any clock resolution
+
+    def record():                                       # the run is claimed: his Abort, through the same file
+        (rig.data / ABORT).write_text(json.dumps({"by": "console", "at": rig.clock.now(), "run": "rehearsal-1"}),
+                                      encoding="utf-8")
+    stopped_by_his_abort(rig, go_with_record(rig, plan, path, record))
+
+
+def test_an_earlier_runs_requests_are_removed_once_claimed_and_never_stop_the_run(cli_rig):  # Codex round
+    """Request files an earlier run left, unchanged since the go took its lock, are removed once the run is
+    claimed, before it looks for requests: the run is never stopped by them."""
+    plan, path = cli_rig.plan("rehearsal-1", args=("--steps", "3", "--every-ms", "5"))
     cli_rig.write_abort()
     cli_rig.write_stop()
-    plan, path = cli_rig.plan("rehearsal-2")
-    with pytest.raises(RunRefused) as refused:
-        arun(clihost.go(cli_rig.host, cli_rig.runner, plan, path))
-    assert refused.value.refusal.code == "run_active"
+    seen = {}
+
+    def record():                                       # claimed, not yet cleaned: both still there
+        seen["before"] = ((cli_rig.data / ABORT).exists(), (cli_rig.data / STOP).exists())
+    task = go_with_record(cli_rig, plan, path, record)
+    r = task.result()
+    assert seen["before"] == (True, True)
+    assert r.outcome == "done" and cli_rig.stops == []
     assert not (cli_rig.data / ABORT).exists() and not (cli_rig.data / STOP).exists()
-    assert read_active(cli_rig.data)["id"] == "rehearsal-1"                 # the leftover is the mind's to record
-    from leeroy_mind.gputrain.ledger import clear_active
-    clear_active(cli_rig.data)
-    cli_rig.write_abort()                                                   # stale again, before this go
-    r = arun(cli_rig.run("rehearsal-1", args=("--steps", "3", "--every-ms", "5")))
-    assert r.outcome == "done" and not any(s[0] == "owner" for s in cli_rig.stops)
 
 
 def second_cli(rig):
