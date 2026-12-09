@@ -19,8 +19,9 @@ from leeroy_mind.memory.recall import scope_ok, whisper_ok
 from leeroy_mind.personas.facts import conflicts as persona_conflicts, facts_of_json, owner_texts
 from leeroy_mind.realm.action_store import released_members
 from leeroy_mind.talk.battleground import match_lines
+from leeroy_mind.talk.episodes import EPISODE_WINDOW_S
 from leeroy_mind.text import estimate_tokens, strip_wow_markup
-from leeroy_mind.wow import DUNGEONS, NON_FIGHT_STEPS, RAID_INSTANCES, boss_name
+from leeroy_mind.wow import MAP_NAMES, NON_FIGHT_STEPS, PVP_DEATH_S, boss_name
 
 RECENT_S = 15 * 60
 DAY_S = 86400
@@ -41,9 +42,6 @@ GAME_CHANNELS = frozenset({"guild", "officer", "party", "raid", "raid_warning", 
 # are no episode and stay.
 EPISODE_KINDS = frozenset({"boss", "death", "loot_won", "achievement"})
 RECENT_LINES = 5
-PVP_DEATH_S = 2.0  # a pvp_kill of hers this close to a death of hers is that death's cause
-MAP_NAMES = {0: "Eastern Kingdoms", 1: "Kalimdor", 530: "Outland", 571: "Northrend",
-             **RAID_INSTANCES, **DUNGEONS}
 
 
 @dataclass(frozen=True)
@@ -98,9 +96,10 @@ class CardContext:
     # the raid, its loot, her DKP and the next raid night: this card leaves those out
     grounded: bool = False
     day_plans: bool = False
-    # False: Recent events leaves out the EPISODE_KINDS lines, which the turn's "What just
-    # happened" block ([talk] episodes) says. Every caller keeps the default until that block is
-    # wired into the prompt, so the card never loses an event before the block exists.
+    # False: Recent events leaves out the EPISODE_KINDS lines, and a game card's Battleground part
+    # a match that ended inside the block's window (episodes.EPISODE_WINDOW_S), which the turn's
+    # "What just happened" block ([talk] episodes) says; a match being played stays (the block has
+    # finished ones only). talk/awareness.py passes False on a game turn with [talk] episodes on.
     recent: bool = True
 
 
@@ -495,7 +494,9 @@ def _game(reader, source, guid, meta, now, ctx):
 def _match(reader, source, guid, human, now, ctx, meta):
     """Her battleground (talk/battleground.py): the live match she is in, else her last one
     within six hours; in game and in Discord alike, her own vantage whatever the room. One read:
-    the worldserver's start comes from the card's own meta read."""
+    the worldserver's start comes from the card's own meta read. A game card with ctx.recent False
+    takes only a finished match that ended EPISODE_WINDOW_S ago or longer (the "What just happened"
+    block has the newer ones); a live match is never filtered (match_lines' ended_before)."""
     world = source.world
     if type(getattr(world, "human_guid", None)) is int and world.human_guid > 0:
         human = world.human_guid
@@ -507,8 +508,9 @@ def _match(reader, source, guid, human, now, ctx, meta):
     called = (names.get(human) or "the guild master") if ctx.names is not None else f"#{human}"
     try:
         boot = load_boot(meta.get(BOOT_KEY))
+        ended_before = None if ctx.recent or is_discord(ctx.channel) else now - EPISODE_WINDOW_S
         return match_lines(reader.conn, guid=guid, human=human, now=now, names=names, called=called,
-                           boot=boot[0] if boot else None)
+                           ended_before=ended_before, boot=boot[0] if boot else None)
     except sqlite3.OperationalError as exc:
         if not _old_schema(exc):
             raise

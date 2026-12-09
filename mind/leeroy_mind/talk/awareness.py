@@ -413,6 +413,9 @@ class LiveReview:
         # keeps only her Discord DM's photo lines (history's "Earlier in your Discord DM"), which
         # no Chat shows
         game = raw in GAME_CHANNELS
+        # [talk] episodes: a game turn's "What just happened" block (Pipeline._compose_prompt, on
+        # the same channels) says her episodes, so the card leaves them out (CardContext.recent)
+        episodes = getattr(getattr(e.cfg, "talk", None), "episodes", False) is True
         context = CardContext(channel=raw, to_guid=to, readers=readers, purpose=purpose,
             attendance=planning, day_plans=getattr(getattr(e.cfg, 'life', None), 'day_plans', False),
             thread=tuple(item(h) for h in [h for h in history if not game or h.channel == "dm"][-8:]),
@@ -422,7 +425,7 @@ class LiveReview:
             here=here, self_line=self_line, holidays=getattr(e, 'culture_calendar', False),
             intents=intents, decisions=bool(getattr(e, 'decisions_enabled', False)),
             decision_kinds=getattr(e, 'decisions_kinds', None),
-            grounded=bool(getattr(meta, 'wow_grounded', False)))
+            grounded=bool(getattr(meta, 'wow_grounded', False)), recent=not (game and episodes))
         observation = card(CardSources(conn,world=observed.world),turn.speaker,context=context)
         def clean(text):
             if not close:

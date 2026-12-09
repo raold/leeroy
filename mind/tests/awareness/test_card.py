@@ -733,8 +733,11 @@ def test_a_scoreboard_is_the_match_parts_not_a_recent_line(cast, clock):
 def test_recent_false_drops_only_the_recent_part(cast, clock):
     """With [talk] episodes on, "What just happened" says her boss kills, deaths, loot,
     achievements and battlegrounds: recent=False leaves those out of the card. An emote at her
-    and his whispers are no episode, so they stay (C24); every caller keeps recent=True until
-    the block is wired."""
+    and his whispers are no episode, so they stay (C24). Her match that ended in the block's
+    window is the block's too (Task 14 wires the block: a game card with recent=False reads
+    match_lines with ended_before), so this card, whose match ended 2 min ago, has no
+    Battleground part; test_a_live_match_stays_on_the_card_and_a_fresh_one_goes_to_the_block
+    covers the live and the older match."""
     now = clock.now()
     kill(cast, now, 4, ago=180, fight=4)
     at(cast, Death(0, 101, 533, 0), now - 200)
@@ -745,7 +748,7 @@ def test_recent_false_drops_only_the_recent_part(cast, clock):
     assert all(s in whole for s in ("Recent events", "Boss kill", "Died", "Received", "Earned"))
     off = card(cast, 101, context=named(clock, recent=False)).render(10000)
     assert "Recent events" not in off and "Location:" in off
-    assert "Battleground:" in off  # the match part is not a Recent events line
+    assert "Battleground:" not in off  # ended 2 min ago: the block's (episodes.EPISODE_WINDOW_S)
     at(cast, TextEmote(0, 1, "wave", 101), now - 10)
     say(cast, 1, "HIS_WHISPER_TEXT", channel="whisper", to=101)
     private = dict(channel="whisper", to_guid=1)
@@ -795,3 +798,38 @@ def test_the_live_card_leaves_out_a_stale_continent(rig):
         block = e.live_review.block(live_turn("guild"), TurnMeta("test"), close=False)
         shown = "Orgrimmar, Kalimdor" if ev.map == 1 else "Orgrimmar"
         assert f"- Location: {shown}\n" in block
+
+
+def test_a_live_match_stays_on_the_card_and_a_fresh_one_goes_to_the_block(cast, clock):
+    """C5: with recent=False (the block on) a finished match is the card's only once it ended
+    before the block's window (episodes.EPISODE_WINDOW_S); one being played stays on the card
+    whatever ended_before says, and the block never shows it (it reads finished matches only)."""
+    from leeroy_mind.talk.episodes import happened
+    now = clock.now()
+    played(cast, clock, ago=120)
+    off = dict(channel="guild", recent=False)
+    assert section(card(cast, 101, context=named(clock, **off)), "match") == ""
+    assert "Arathi Basin" in section(card(cast, 101, context=named(clock)), "match")  # recent=True
+    block = happened(cast.conn, guid=101, human=1, now=now, names=NAMES, called="Testy",
+                     group=frozenset(), zone=0, trigger="")
+    assert sum("Arathi Basin" in x for x in block) == 1
+    # a match being played now (its scoreboard 30 s old): the card's, never the block's
+    for g in (1, 101):
+        at(cast, BgJoin(0, 12, 2, g, "horde"), now - 400)
+    at(cast, BgUpdate(0, 12, 2, 300_000, 1, 2, (BgRow(1, "horde", 5, 9, 0, 0, 0, 0, (0, 0)),
+                                                 BgRow(101, "horde", 1, 3, 0, 0, 0, 0, (0, 0)))), now - 30)
+    live = section(card(cast, 101, context=named(clock, **off)), "match")
+    assert live.startswith("In Warsong Gulch with Testy")
+    block = happened(cast.conn, guid=101, human=1, now=now, names=NAMES, called="Testy",
+                     group=frozenset(), zone=0, trigger="")
+    assert not any("Warsong Gulch" in x for x in block)
+
+
+@pytest.mark.parametrize("extra", [60, 0])
+def test_a_match_that_ended_before_the_window_stays_on_the_card(cast, clock, extra):
+    """One that ended EPISODE_WINDOW_S ago or longer is the card's (the block takes only those
+    that ended inside its window)."""
+    from leeroy_mind.talk.episodes import EPISODE_WINDOW_S
+    played(cast, clock, ago=EPISODE_WINDOW_S + extra)
+    off = section(card(cast, 101, context=named(clock, channel="guild", recent=False)), "match")
+    assert off.startswith("Last battleground (") and "Arathi Basin" in off

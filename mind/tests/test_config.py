@@ -161,3 +161,21 @@ def test_episodes_switch(tmp_path, caplog):
         assert load_config(p).talk.episodes is False
     assert caplog.text.count("talk_episodes_invalid key=episodes") == 1
     assert "episodes-test-on" not in caplog.text
+
+
+def test_restraint_switch(tmp_path, caplog):
+    """[talk] restraint (the post-pass over sent lines, talk/restraint.py; shipped, so on): on when
+    the key is missing, as written, off for an explicit false, and off for anything else, logged
+    once."""
+    assert load_config(tmp_path / "missing.toml").talk.restraint is True
+    assert "\nrestraint = true " in DEFAULT_TOML
+    p = tmp_path / "m.toml"
+    for raw, want in (("true", True), ("false", False)):
+        p.write_text(f"[talk]\nrestraint = {raw}\n", encoding="utf-8")
+        assert load_config(p).talk.restraint is want
+    p.write_text('[talk]\nrestraint = "restraint-test-on"\n', encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        assert load_config(p).talk.restraint is False
+        assert load_config(p).talk.restraint is False
+    assert caplog.text.count("talk_restraint_invalid key=restraint") == 1
+    assert "restraint-test-on" not in caplog.text

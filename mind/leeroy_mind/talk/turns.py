@@ -47,3 +47,6 @@ class Turn:
     # its reply shape ([talk] shape, talk/shape.py ShapeDraw), drawn as she starts composing
     # (Pipeline._draw_shape); None: today's length
     shape: "ShapeDraw | None" = None
+    # what just happened, as her prompt's block showed it ([talk] episodes, talk/episodes.py),
+    # set as the prompt is composed: what restraint lets her lines claim (talk/restraint.py)
+    facts: tuple[str, ...] = ()

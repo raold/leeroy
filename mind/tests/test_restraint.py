@@ -108,3 +108,77 @@ def test_opener_stance_reads_the_first_four_words():
     assert opener_stance("the boss is up") is None
     assert opener_stance("the boss is up yeah") is None  # the fifth word
     assert opener_stance("") is None
+
+
+# -- the restraint post-pass (Task 14): a sent line's claims held to what she saw ------------------
+
+import dataclasses  # noqa: E402
+
+import pytest  # noqa: E402
+
+from leeroy_mind.talk.restraint import RestraintCtx, drop_unbacked_record, restrain  # noqa: E402
+
+RECORD_FACT = "Heigan the Unclean died 60 s ago, 4 s after the pull, the fastest Heigan the Unclean kill yet (previous best 21 s)."
+
+
+def ctx(**kw) -> RestraintCtx:
+    base = dict(private=False, to_him=True, late=False, facts=(), his_names=("Testmage", "Testy"), seed="101:t")
+    base.update(kw)
+    return RestraintCtx(**base)
+
+
+def test_restraint_ctx_is_frozen_and_ordered():
+    c = RestraintCtx(True, False, True, ("f",), ("Testy",), "s")
+    assert (c.private, c.to_him, c.late, c.facts, c.his_names, c.seed) == (True, False, True, ("f",), ("Testy",), "s")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        c.late = False
+
+
+def test_unbacked_record_is_dropped_and_backed_kept():
+    assert "record" not in drop_unbacked_record("new record lol, gg", [])
+    assert drop_unbacked_record("new record lol, gg", []) == "gg"
+    assert "fastest" in drop_unbacked_record("fastest one yet", ["fastest Heigan yet (previous best 21 s)"])
+    assert drop_unbacked_record("new record lol, gg", [RECORD_FACT]) == "new record lol, gg"
+    assert drop_unbacked_record("pb on that, gg", ["You died 12 s ago (previous best 9 s)."]) == "pb on that, gg"
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("gg, new record lol", "gg"),
+    ("gg! fastest kill ever", "gg!"),
+    ("nice. personal best for me; ty heals", "nice. ty heals"),
+    ("easy. quickest clear we've had", "easy."),
+    ("new best on that boss, grats all", "grats all"),
+    ("PB!! ok next pull", "ok next pull"),
+    ("we did it in 21.5 s, a new record", "we did it in 21.5 s"),
+    ("server records lol, gg", "gg"),
+    ("gg wp", "gg wp"),  # nothing to drop
+    ("i recorded it for you, gg", "i recorded it for you, gg"),  # not a record claim
+    ("ok pbj time, brb", "ok pbj time, brb"),
+])
+def test_the_clause_with_the_claim_goes_and_the_rest_stays(line, kept):
+    assert drop_unbacked_record(line, []) == kept
+
+
+def test_a_fact_without_a_record_backs_nothing():
+    assert drop_unbacked_record("new record, gg", ["Heigan the Unclean died 60 s ago, 4 s after the pull."]) == "gg"
+
+
+def test_restrain_never_empties_a_line():
+    assert restrain("new record", ctx()).strip()
+    assert restrain("new record", ctx()) == "new record"
+    assert restrain("pb!!", ctx()) == "pb!!"
+    assert restrain("new record, :)", ctx()) == "new record, :)"  # nothing but marks would be left
+
+
+def test_restrain_applies_the_record_step():
+    assert restrain("new record lol, gg", ctx()) == "gg"
+    assert restrain("new record lol, gg", ctx(facts=(RECORD_FACT,))) == "new record lol, gg"
+    assert restrain("gg wp", ctx(private=True, late=True)) == "gg wp"
+
+
+def test_restrain_logs_the_step_code_only(caplog):
+    with caplog.at_level("INFO", logger="leeroy_mind"):
+        restrain("new record lol, gg", ctx())
+        restrain("gg wp", ctx())
+    assert caplog.text.count("talk_restrained") == 1
+    assert "step=record" in caplog.text and "gg" not in caplog.text and "record lol" not in caplog.text

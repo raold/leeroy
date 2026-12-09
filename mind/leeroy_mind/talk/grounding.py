@@ -9,7 +9,11 @@ model's game knowledge, in three sections after the awareness card, in this orde
   two playbook lines for her role (raidplay's `explain`, whole, never cut), the last wipe's top
   causes (the training ground's tg_ tables and stored spell names, as `training hurt` reads
   them), her loot and her DKP; otherwise the guild's next raid night and its last kills. Facts
-  only, from stored rows: a line whose source is missing is left out, never guessed;
+  only, from stored rows: a line whose source is missing is left out, never guessed. Its heading
+  holds them up as facts (CARD_HEAD) only for a raid still on: running, or ended at most
+  STALE_RAID_S ago with nothing newer since (_newer_activity: a battleground's score or end, a
+  boss fight, his death). Otherwise the card is background under CARD_HEAD_EARLIER, below the
+  "What just happened" block that follows it (human-likeness round 1, Task 14);
 - her example lines (`exemplars`, EXEMPLAR_TOKENS): two or three of her own lines from before the
   model switch ([talk] wow_exemplars_before), typed on the guild's public game channels (guild,
   raid, party) or its public WoW Discord channels (officer chat too on an officers' turn of an
@@ -51,6 +55,9 @@ EXPLAINS = 2
 SLANG_TERMS = 4
 
 CARD_HEAD = "Raid and guild (facts; keep to them, never invent more):"
+# The card's heading once its raid is over or something newer happened (card_head)
+CARD_HEAD_EARLIER = "Earlier (background; what just happened comes first):"
+STALE_RAID_S = 1800.0  # a raid that ended longer ago than this is background, whatever came after
 EXEMPLAR_HEAD = "How you talk in raid/guild (your own past lines):"
 GLOSSARY = ("Raid words: pull (start a fight), wipe (all dead), trash (mobs before a boss), "
             "cds (cooldowns), brez, oom, bis, ms/os, dkp, gz.")
@@ -116,12 +123,13 @@ class Grounding:
     card: tuple[str, ...] = ()
     exemplars: tuple[str, ...] = ()
     glossary: str = ""
+    head: str = CARD_HEAD  # the card's heading (card_head): CARD_HEAD or CARD_HEAD_EARLIER
 
     def sections(self) -> list[str]:
         """The rendered sections, highest priority first (the trim drops from the end)."""
         out = []
         if self.card:
-            out.append(_section(CARD_HEAD, self.card))
+            out.append(_section(self.head, self.card))
         if self.exemplars:
             out.append(_section(EXEMPLAR_HEAD, self.exemplars))
         if self.glossary:
@@ -442,6 +450,33 @@ def _last_kills_line(r: _Reader, now: float) -> str | None:
             f"{kills} boss{'es' if kills != 1 else ''}, {_ago(now - when)} ago.")
 
 
+def _newer_activity(r: _Reader, raid, now: float, *, human: int = 0) -> bool:
+    """Whether something newer than the guild raid happened after its end, up to `now`: a
+    battleground's score or end, a boss row (outside the raid's window, as it is after its end),
+    or his death (`human`, his guid). A raid still running has no end, so nothing is newer."""
+    end = raid["ended"]
+    if end is None or end >= now:
+        return False
+    found = r.rows("SELECT 1 AS x FROM game_event WHERE type IN ('bg_score','bg_end','boss') "
+                   "AND ts>? AND ts<=? LIMIT 1", (end, now))
+    if not found and type(human) is int and human > 0:
+        found = r.rows("SELECT 1 AS x FROM game_event WHERE type='death' AND ts>? AND ts<=? "
+                       "AND guid=? LIMIT 1", (end, now, human))
+    return bool(found)
+
+
+def card_head(conn: sqlite3.Connection, now: float, *, human: int = 0) -> str:
+    """The card's heading: CARD_HEAD, its lines held up as facts, only for a guild raid still on
+    (_recent_raid: running, or ended at most STALE_RAID_S ago) with nothing newer since its end
+    (_newer_activity); otherwise CARD_HEAD_EARLIER, the card as background to what just
+    happened."""
+    r = _Reader(conn)
+    raid = _recent_raid(r, now)
+    if raid is None or (raid["ended"] is not None and now - raid["ended"] > STALE_RAID_S):
+        return CARD_HEAD_EARLIER
+    return CARD_HEAD_EARLIER if _newer_activity(r, raid, now, human=human) else CARD_HEAD
+
+
 def card_lines(conn: sqlite3.Connection, sp: Speaker, now: float, *,
                budget: int = CARD_TOKENS) -> list[str]:
     """Her card's lines in display order, fitted whole into `budget` with CARD_HEAD: lines are
@@ -656,7 +691,8 @@ def build(conn: sqlite3.Connection, sp: Speaker, channel: str, now: float, *, be
           pool: list[Candidate] | None = None) -> tuple[Grounding, list[Candidate]]:
     """The turn's grounding and her example pool (read here unless `pool` is given, so a caller
     can keep it a while: it only changes with the night's rewards). Her class and talent tab
-    come from the stored roster (cast_member) when the loop had none for her."""
+    come from the stored roster (cast_member) when the loop had none for her. The card's heading
+    is card_head's."""
     if not sp.cls:
         roster = _Reader(conn).rows("SELECT class,spec_tab FROM cast_member WHERE guid=?",
                                     (sp.guid,))
@@ -667,9 +703,10 @@ def build(conn: sqlite3.Connection, sp: Speaker, channel: str, now: float, *, be
         pool = candidates(conn, sp, officer_turn=channel in OFFICER_CHANNELS, before=before,
                           now=now)
     return Grounding(tuple(card_lines(conn, sp, now)), tuple(exemplars(pool, channel, now)),
-                     glossary(conn)), pool
+                     glossary(conn), card_head(conn, now, human=sp.human)), pool
 
 
-__all__ = ["CARD_HEAD", "CARD_TOKENS", "Candidate", "EXEMPLAR_HEAD", "EXEMPLAR_TOKENS", "GLOSSARY",
-           "GLOSSARY_TOKENS", "Grounding", "Speaker", "build", "candidates", "card_lines",
-           "exemplars", "glossary", "medium", "wow_turn"]
+__all__ = ["CARD_HEAD", "CARD_HEAD_EARLIER", "CARD_TOKENS", "Candidate", "EXEMPLAR_HEAD",
+           "EXEMPLAR_TOKENS", "GLOSSARY", "GLOSSARY_TOKENS", "Grounding", "STALE_RAID_S", "Speaker",
+           "build", "candidates", "card_head", "card_lines", "exemplars", "glossary", "medium",
+           "wow_turn"]

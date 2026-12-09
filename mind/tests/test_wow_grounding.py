@@ -339,3 +339,70 @@ def test_an_older_database_reads_as_nothing(tmp_path):
     ground, pool = g.build(conn, speaker(), "guild", NOW, before=BEFORE)
     assert ground.card == ("You: Holy Paladin, healer.",) and not pool and not ground.exemplars
     assert ground.glossary == g.GLOSSARY
+
+
+# -- the card's head: facts for a raid still on, background otherwise (Task 14) ------------------
+
+def game_event(store, ts, kind, payload, *, guid=0):
+    run(store, "INSERT INTO game_event(ts,type,guid,payload) VALUES (?,?,?,?)",
+        (ts, kind, guid, json.dumps(payload)))
+
+
+def card_lines_head(store, now=NOW):
+    ground, _ = g.build(store.conn, speaker(), "guild", now, before=BEFORE, pool=[])
+    return ground.head
+
+
+def raid_row(store, rid):
+    r = g._Reader(store.conn)
+    return r, r.rows("SELECT * FROM guild_raid WHERE raid_id=?", (rid,))[0]
+
+
+def test_the_heads():
+    assert g.CARD_HEAD_EARLIER == "Earlier (background; what just happened comes first):"
+    assert g.STALE_RAID_S == 1800.0
+    assert "facts; keep to them" not in g.CARD_HEAD_EARLIER  # perception's stale-anchor marker
+
+
+def test_open_raid_keeps_the_facts_head(store):
+    raid(store, started=NOW - 3600)
+    boss(store, NOW - 600, 3, "killed")
+    game_event(store, NOW - 300, "death", {"guid": HUMAN, "map": 649}, guid=HUMAN)  # inside it
+    assert card_lines_head(store) == g.CARD_HEAD
+    ground, _ = g.build(store.conn, speaker(), "guild", NOW, before=BEFORE, pool=[])
+    assert ground.sections()[0].startswith(g.CARD_HEAD + "\n- You: Holy Paladin, healer.")
+
+
+def test_a_raid_that_just_ended_with_nothing_newer_keeps_the_facts_head(store):
+    rid = raid(store, started=NOW - 3600, ended=NOW - 600)
+    boss(store, NOW - 900, 3, "killed")  # inside the raid's window
+    game_event(store, NOW - 300, "death", {"guid": 102, "map": 571}, guid=102)  # a member's, not his
+    assert not g._newer_activity(*raid_row(store, rid), NOW, human=HUMAN)
+    assert card_lines_head(store) == g.CARD_HEAD
+
+
+@pytest.mark.parametrize("kind, payload, guid", [
+    ("bg_score", {"instance_id": 9, "bg_type": 3}, 0),
+    ("bg_end", {"instance_id": 9, "bg_type": 3}, 0),
+    ("boss", {"map": 533, "instance_id": 3, "boss_id": 4, "state": "killed", "members": [HUMAN]}, 0),
+    ("death", {"guid": HUMAN, "map": 571}, HUMAN),
+])
+def test_stale_raid_head_becomes_earlier(store, kind, payload, guid):
+    rid = raid(store, started=NOW - 3600, ended=NOW - 900)
+    game_event(store, NOW - 120, kind, payload, guid=guid)  # after the raid's end
+    assert g._newer_activity(*raid_row(store, rid), NOW, human=HUMAN)
+    assert card_lines_head(store) == g.CARD_HEAD_EARLIER
+    ground, _ = g.build(store.conn, speaker(), "guild", NOW, before=BEFORE, pool=[])
+    assert ground.sections()[0].startswith(g.CARD_HEAD_EARLIER + "\n- You: Holy Paladin, healer.")
+
+
+def test_a_raid_over_half_an_hour_ago_is_background(store):
+    raid(store, started=NOW - 6 * 3600, ended=NOW - 3 * 3600, key="naxx", heroic=0)
+    assert card_lines_head(store) == g.CARD_HEAD_EARLIER
+    assert card_lines_head(store, NOW - 3 * 3600 + g.STALE_RAID_S) == g.CARD_HEAD  # its edge
+    assert card_lines_head(store, NOW - 3 * 3600 + g.STALE_RAID_S + 1) == g.CARD_HEAD_EARLIER
+
+
+def test_no_raid_is_background(store):
+    assert card_lines_head(store) == g.CARD_HEAD_EARLIER
+    assert g.Grounding(card=("You: Druid, tank.",)).sections() == [g.CARD_HEAD + "\n- You: Druid, tank."]

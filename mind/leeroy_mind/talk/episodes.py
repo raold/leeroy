@@ -1,6 +1,8 @@
 """What just happened that she could have seen (human-likeness round 1, Task 12): his and her
 episodes of the last EPISODE_WINDOW_S as facts from her vantage, ranked by salience for the "What
-just happened" block. Pure reads; Task 14 renders the block.
+just happened" block. Pure reads; the prompt renders the block (talk/prompt.py PromptParts.happened)
+on game channels and whispers with [talk] episodes on (Pipeline._compose_prompt), and her lines may
+claim what it says (Turn.facts, talk/restraint.py).
 
 Vantage: a battleground she took part in (battleground.participant); a boss fight whose row lists
 her; his death while she is in his group or in the zone he died in; her own deaths, loot and
@@ -24,8 +26,7 @@ from leeroy_mind.talk.pastes import _ordinal, meaning, recent_paste
 from leeroy_mind.talk.words import COMMON_WORDS
 from leeroy_mind.text import estimate_tokens, strip_wow_markup
 from leeroy_mind.training.store import full_since_ms
-from leeroy_mind.wow import (BATTLEGROUNDS, BOSS_NAMES, DUNGEON_BOSS_NAMES, DUNGEONS, NON_FIGHT_STEPS, OPEN_WORLD,
-                             RAID_INSTANCES)
+from leeroy_mind.wow import BATTLEGROUNDS, MAP_NAMES, NON_FIGHT_STEPS, OPEN_WORLD, PVP_DEATH_S, boss_name
 
 EPISODE_WINDOW_S = 1800.0
 HALF_LIFE_S = 300.0
@@ -35,20 +36,18 @@ ONE_SHOT_S = 5.0
 # A line of his that points at nothing but what just happened ("how was that", "gg", "rez?")
 REFERENT_FREE = re.compile(r"^\W*(?:how (?:was|did) (?:that|it)(?: go)?|gg+|lol+|nice+|rez\??|wtf|\?+)\W*$",
                            re.I)
-# The block's heading (Task 14 renders it); happened() counts it against its budget.
+# The block's heading (talk/prompt.py renders it, the one definition); happened() counts it
+# against its budget.
 HAPPENED_HEAD = "What just happened (you saw it; it comes first):"
 TONIGHT_S = 12 * 3600.0  # a kill with none of the same boss this far before it is tonight's first
 ENGAGE_S = 3600.0  # an engage further back than this before a fight's end is another fight's
 PULL_SLOP_MS = 1000  # a boss row's end and its pull's (training/facts.py EVENT_SLOP_MS)
 DEATH_SLOP_MS = 2000  # a death row and its tg_death, by the server's clock
-PVP_DEATH_S = 2.0  # a death row this close to a pvp_kill of hers is that kill
 ZONE_LOOKBACK_S = 6 * 3600.0  # how far back a zone's name, or his zone at his death, is looked up
 ACHIEVEMENT_BURST_S = 60.0  # one achievement earned again this soon after is the same announcement
 # Battleground maps (the Slavery Valley's 801 too): a death there is the match's, whose scoreboard
 # has it. Arenas keep theirs: no scoreboard of an arena reaches the mind.
 BG_MAPS = frozenset({30, 489, 529, 566, 607, 628, 801})
-MAP_NAMES = {0: "Eastern Kingdoms", 1: "Kalimdor", 530: "Outland", 571: "Northrend", **RAID_INSTANCES,
-             **DUNGEONS}
 # The words a trigger may name a kind of fact by, beside its names
 _BG_WORDS = ("bg", "battleground")
 _KILL_WORDS = ("boss", "kill", "pull")
@@ -295,12 +294,6 @@ def _battlegrounds(conn, *, guid, human, now, since, names, called) -> list[Fact
     return out
 
 
-def _boss_name(p: dict, key: tuple[int, int]) -> str:
-    """The bridge's name, then the raids' table, then the dungeons' (wow.boss_name has no
-    dungeons)."""
-    return _text(p.get("boss_name")) or BOSS_NAMES.get(key) or DUNGEON_BOSS_NAMES.get(key) or "the boss"
-
-
 def _fights(conn, *, guid, human, now, since, called) -> list[Fact]:
     """Each fight she was in (its row lists her) that ended in the window. Rows read back
     TONIGHT_S further count tonight's kills and wipes of each boss, whoever was in them."""
@@ -334,7 +327,7 @@ def _fights(conn, *, guid, human, now, since, called) -> list[Fact]:
 
 
 def _fight(conn, p, key, state, ts, seconds, tonight, *, guid, human, now, called) -> Fact:
-    name = _boss_name(p, key)
+    name = boss_name(*key, _text(p.get("boss_name")))
     his = human in _ids(p.get("members"))
     pull = _pull(conn, p, state)
     took = f", {_length(seconds)} after the pull" if seconds is not None else ""

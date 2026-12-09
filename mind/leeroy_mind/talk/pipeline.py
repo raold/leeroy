@@ -3252,6 +3252,25 @@ class Pipeline:
                 log.warning("awareness_card_failed guid=%d",turn.speaker)
                 if meta.review_required:
                     raise ValueError("awareness_unavailable") from None
+        # [talk] episodes: what she just saw with him (talk/episodes.py), on the game's channels
+        # and whispers (the card's GAME_CHANNELS, whose card then leaves those out), never Discord
+        # or a voice room; the last section before "Right now:" and the instruction. What it
+        # says is what restraint lets her lines claim (Turn.facts), never claim support below.
+        from leeroy_mind.awareness.card import GAME_CHANNELS as EPISODE_CHANNELS
+        if getattr(self.cfg.talk, "episodes", False) is True and turn.channel in EPISODE_CHANNELS:
+            from leeroy_mind.talk import episodes
+            g = self.world.group
+            try:
+                parts.happened = episodes.happened(
+                    self.store.conn, guid=turn.speaker, human=hg, now=now, names=names,
+                    called=human.called,
+                    group=frozenset((*g.members, g.leader_guid)) if g is not None else frozenset(),
+                    zone=self.world.place_of(turn.speaker)[0], trigger=his)
+            except Exception:
+                log.warning("talk_happened_failed guid=%d", turn.speaker)
+            if parts.happened:
+                log.info("talk_happened: guid=%d facts=%d", turn.speaker, len(parts.happened))
+            turn.facts = tuple(parts.happened)
         trimmed = trim_to_budget(redact_for(parts, human, bool(real)),
                                  budget=self._prompt_budget(turn) - (
                                      self._block_reserve(turn, meta) if live else 0))
@@ -5409,7 +5428,17 @@ class Pipeline:
         asks for, which her lines then have room for: the length rule already chose the cut.
         `plain` ([talk] coherence): her brb or back line, typed without slips or an emoticon. The
         line breaks a model burst keeps and a kept draft's split are the length rule's ([talk]
-        coherence_length)."""
+        coherence_length). [talk] restraint: the words go through talk/restraint.py's post-pass
+        first (never a `plain` line's), held to what she saw (Turn.facts)."""
+        if getattr(self.cfg.talk, "restraint", False) is True and not plain:
+            from leeroy_mind.talk.restraint import RestraintCtx, restrain
+            h = self.human
+            text = restrain(text, RestraintCtx(
+                private=is_private(turn.channel), to_him=self._aimed_at_him(turn),
+                late=turn.shape is not None and turn.shape.shape is Shape.LATE, facts=turn.facts,
+                his_names=tuple(dict.fromkeys(n for n in (h.called, h.character_name, h.nickname,
+                                                          h.real_name) if n and n.strip())),
+                seed=f"{turn.speaker}:{turn.channel}:{text}"))
         discord = is_discord(turn.channel)
         words = self._discord_words(turn)
         phase = day_phase(self.clock.local())

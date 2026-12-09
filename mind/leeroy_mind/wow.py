@@ -147,6 +147,14 @@ DUNGEON_BOSS_NAMES: dict[tuple[int, int], str] = {
     (668, 0): "Falric", (668, 1): "Marwyn",
 }
 
+# The continents, and every map named: a card's or an episode's place, perception's yardstick
+CONTINENTS = {0: "Eastern Kingdoms", 1: "Kalimdor", 530: "Outland", 571: "Northrend"}
+MAP_NAMES = {**CONTINENTS, **RAID_INSTANCES, **DUNGEONS}
+
+# A death row and the Realm's pvp_kill of the same victim this close together (mind seconds) are
+# one death: the kill is its cause (the awareness card's death line, the episodes' her deaths).
+PVP_DEATH_S = 2.0
+
 # The zones whose AreaTable entry has AREA_FLAG_CAPITAL (0x100), the core's in-city rule, in this
 # server's DBC: Undercity, Stormwind, Ironforge, Orgrimmar, Thunder Bluff, Darnassus, Silvermoon,
 # the Exodar, Shattrath, Dalaran and Awan (5001, mod-bg-slaveryvalley's map 801).

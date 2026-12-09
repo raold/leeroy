@@ -1,6 +1,14 @@
 """Speech restraint (human-likeness round 1): the detectors of the members' speech tells, each a
-pure function over one line's text. The nightly speech panel counts them (turing/speech_panel.py);
-the restraint post-pass acts on some of them later. The word lists are generic English.
+pure function over one line's text, and the restraint post-pass over a line she is about to send
+([talk] restraint, Pipeline._style; `restrain`). The nightly speech panel counts the tells
+(turing/speech_panel.py). The word lists are generic English.
+
+The post-pass runs its steps in order, each skipped when it would leave the line no letter or digit,
+so a line is never emptied; the pipeline never restrains a `plain` line (her brb or back). Today one
+step: a record she claims with no record among what she saw (Turn.facts, the "What just happened"
+block) loses its clause (`drop_unbacked_record`). Logs carry the step's code only.
+
+The detectors:
 
 - an excuse for having been away, opening the line ("just saw this", "sorry just woke up");
 - a stage direction in brackets, parentheses or stars ("[sighs]", "(whispering)", "*bites her
@@ -9,9 +17,13 @@ the restraint post-pass acts on some of them later. The word lists are generic E
 - his name, and the epithets ("my king") members call him;
 - hedges ("honestly", "i think"), and "honestly" alone;
 - the stance a line opens with: agreeing or disagreeing."""
+import logging
 import re
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import Literal, Sequence
+from typing import Callable, Literal, Sequence
+
+log = logging.getLogger("leeroy_mind")
 
 # An excuse that claims she was away, as the line's first clause: "just saw this" (not "just saw
 # your parse"), "i was out" (not "out of mana"), and "omg sorry" alone on its line or before such
@@ -114,3 +126,54 @@ def opener_stance(text: str) -> Literal["agree", "disagree"] | None:
     if m is None:
         return None
     return "agree" if m.group("agree") is not None else "disagree"
+
+
+# -- the post-pass ---------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class RestraintCtx:
+    """What a restraint step may know of the line: `private` a whisper or a DM; `to_him` the turn
+    is his; `late` her reply shape is LATE; `facts` what just happened, as her block showed it
+    (Turn.facts); `his_names` the names he goes by; `seed` a stable draw for steps that pick."""
+    private: bool
+    to_him: bool
+    late: bool
+    facts: tuple[str, ...]
+    his_names: tuple[str, ...]
+    seed: str
+
+
+# A claimed record: a record, the fastest or quickest, a personal or new best, a pb
+_RECORD = re.compile(r"\b(?:records?|fastest|quickest|personal\s+best|new\s+best|pb)\b", re.I)
+# A fact that holds a record (episodes: "the fastest Heigan the Unclean kill yet (previous best 21 s)")
+_BACKED = re.compile(r"\bfastest\b|\bprevious\s+best\b", re.I)
+# A clause: its words, then the marks that end it (a full stop between two digits is a decimal)
+_CLAUSE = re.compile(r"(?:[^,;.!?\n]|\.(?=\d))+(?:[,;!?\n]|\.(?!\d))*\s*|(?:[,;!?\n]|\.(?!\d))+\s*")
+_SPOKEN = re.compile(r"[^\W_]")  # a letter or a digit, in any script
+
+
+def drop_unbacked_record(text: str, facts: Sequence[str]) -> str:
+    """`text` without each clause that claims a record (a record, the fastest or quickest, a
+    personal or new best, a pb), when no fact holds one ("fastest" or "previous best"); the rest
+    as written. With such a fact, or nothing to drop, `text` itself."""
+    if not _RECORD.search(text) or any(_BACKED.search(f) for f in facts):
+        return text
+    kept = [c for c in _CLAUSE.findall(text) if not _RECORD.search(c)]
+    return "".join(kept).strip().strip(",;").strip()
+
+
+# The steps in order, each (its code, the step): Tasks 15-21 add theirs
+STEPS: tuple[tuple[str, Callable[[str, RestraintCtx], str]], ...] = (
+    ("record", lambda text, ctx: drop_unbacked_record(text, ctx.facts)),
+)
+
+
+def restrain(text: str, ctx: RestraintCtx) -> str:
+    """The line after each step in STEPS; a step that would leave no letter or digit is skipped,
+    so the line is never emptied. A step that changed the line is logged by its code alone."""
+    for code, step in STEPS:
+        out = step(text, ctx)
+        if out != text and _SPOKEN.search(out):
+            log.info("talk_restrained: step=%s", code)
+            text = out
+    return text
