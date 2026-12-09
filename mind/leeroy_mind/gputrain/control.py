@@ -118,6 +118,10 @@ NO_PLAN = "There is no plan with that id."
 BAD_PLAN = "This plan cannot be read: prepare it again."
 NO_RUN = "No GPU run is active."
 VETO_LATER = "Identity vetoes come with the photo identity track."
+# clear of receipt_unreadable (code replay_failed) while that run's active.json stays: only a saved receipt ends it
+RECEIPT_PENDING = ("A crashed GPU run's receipt is not saved yet, so its active.json stays and every go and release "
+                   "waits. Restart the mind: each start saves it again, and this ends once one does. If it keeps "
+                   "failing, ask Claude to look at that run's receipt.")
 _ID = re.compile(ID_RE)
 _HEX = re.compile(r"[0-9a-f]{64}")
 
@@ -520,7 +524,15 @@ class GpuRuns:
                 "refused": self._last_refusal}
 
     def _clear(self, marker: str) -> dict:
+        """His acknowledgement: the marker removed. Not a receipt_unreadable whose code is replay_failed while
+        active.json stays: the receipt is still owed (every go and release waits on that active.json), and only a
+        start that saves it ends both (recover); clearing would hide why. Refused in RECEIPT_PENDING's words."""
         path = self.data_dir / MARKERS[marker]
+        if marker == "receipt_unreadable" and (self.data_dir / ACTIVE).exists():
+            found = read_marker(self.data_dir, RECEIPT_UNREADABLE)
+            if found is not None and found["code"] == "replay_failed":
+                log("gpu_run_marker_kept", marker=marker, code="replay_failed")
+                return {"ok": False, "error": "receipt_pending", "message": RECEIPT_PENDING}
         existed = path.exists()
         path.unlink(missing_ok=True)
         log("gpu_run_marker_cleared", marker=marker, existed=int(existed))
