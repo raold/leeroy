@@ -1135,7 +1135,7 @@ class Pipeline:
                                     apart=apart)
 
     def _voice(self, turn: Turn, meta: TurnMeta, p: Persona, *, live: bool, hooks: bool = True,
-               fresh_says: bool = False) -> tuple[list[str], str]:
+               fresh_says: bool = False, her_life: bool = False) -> tuple[list[str], str]:
         """Her voice sheet for this turn (personas/speech.py; ([], "") without one): the sample
         lines it shows and the block that goes just before the instruction. How she is with him
         only on a turn that is his, her stance only where only he reads and only while her
@@ -1146,15 +1146,18 @@ class Pipeline:
         recipe is tagged `voice.sheet-1` (learn.recipe.voice_used). Without `hooks` ([talk]
         wow_topic's hold) the topics she brings up unasked are left out; with `fresh_says` (a WoW
         turn) so are her own words she used in one of her last SAYS_RECENT lines (speech.unused),
-        so a tic of hers is not handed back to her on every raid line."""
+        so a tic of hers is not handed back to her on every raid line. The topics she brings up
+        unasked are also left out of a turn that does not start the conversation (a reply, a
+        continuation), unless `her_life`: his line asks about her life or the channel is hers
+        (#irl)."""
         speech = getattr(p, "speech", None)
         if speech is None:
             return [], ""
         from leeroy_mind.personas.speech import (RECIPE_TAG, pick_samples, stance_current,
                                                  unused, voice_block)
         # her own life comes up only when a turn starts the conversation (round 1, task 20)
-        hooks = hooks and (meta.initiates or turn.kind in (TurnKind.OPEN, TurnKind.WHISPER,
-                                                           TurnKind.FLIRT))
+        hooks = hooks and (her_life or meta.initiates
+                           or turn.kind in (TurnKind.OPEN, TurnKind.WHISPER, TurnKind.FLIRT))
         if not hooks or fresh_says:
             said = [text for _, _, text in self._own_of(turn.speaker)][-SAYS_RECENT:]
             speech = replace(speech, brings_up=speech.brings_up if hooks else (),
@@ -3116,8 +3119,11 @@ class Pipeline:
         hold = wow_hold or bool(held_to and held_to not in channel_topics.HER_LIFE)
         # a member with a voice sheet shows it by the instruction, with its own samples, in
         # place of the generator's sample lines (and of the card's trait sentences: _card)
+        her_life = (wowtopic.asks_life(trigger or his)
+                    or (isinstance(turn.channel, str) and turn.channel.startswith("discord:")
+                        and channel_id(turn.channel) in channel_topics.HER_LIFE))
         samples, voice = (self._voice(turn, meta, p, live=live, hooks=not hold,
-                                      fresh_says=topic_on)
+                                      fresh_says=topic_on, her_life=her_life)
                           if getattr(p, "speech", None) is not None else (select_samples(p), ""))
         # the facts go to the first answer only: a second recited the same table (rehearsal 2)
         facts = (await self.facts.for_line(meta.facts_line)

@@ -6,7 +6,8 @@ tighter, the mind's own instruction text loses an invented boss, and an opener o
 channel while he raids brings up the game. A whisper's prompt and lines are byte for byte what
 they were. Second round (2026-11-24): a line that hands DKP over is asked again, a held turn's
 "Right now" says her availability only, and the instruction check fires through its real checks.
-Invented cast and lines only."""
+Round 1 task 20: a reply shows her unasked topics only when his line asks about her life (an opener
+always does); an ordinary reply never does, held or not. Invented cast and lines only."""
 import logging
 from dataclasses import replace
 
@@ -60,14 +61,16 @@ def test_a_guild_answer_is_held_to_the_channel(store, clock, tmp_path):
     r = make_rig(store, clock, tmp_path, wow_topic=True)
     try:
         row = his_line(r, "who's tanking heigan")
-        text, _ = prompt(r, reply(103, trigger=row.id), TurnMeta("t", initiates=True))
+        text, _ = prompt(r, reply(103, trigger=row.id))
         assert w.hold_text("guild") in text
         assert "Unasked, you bring up" not in text and "night shifts at the depot" not in text
         assert "You say, only now and then: noted, sound as, on my tally, well so." in text
         switch(r, wow_topic=False)
-        off, _ = prompt(r, reply(103, trigger=row.id), TurnMeta("t", initiates=True))
+        off, _ = prompt(r, reply(103, trigger=row.id))
         assert w.hold_text("guild") not in off
-        assert "Unasked, you bring up: the allotment; night shifts at the depot." in off
+        assert "Unasked, you bring up" not in off  # an ordinary reply, held or not, never has them
+        opener, _ = prompt(r, Turn(kind=TurnKind.OPEN, speaker=103, channel="guild"))
+        assert "Unasked, you bring up: the allotment; night shifts at the depot." in opener
     finally:
         r.close()
 
@@ -78,7 +81,7 @@ def test_his_line_about_her_life_is_not_held(store, clock, tmp_path):
     r = make_rig(store, clock, tmp_path, wow_topic=True)
     try:
         row = his_line(r, "how was work today")
-        text, _ = prompt(r, reply(103, trigger=row.id), TurnMeta("t", initiates=True))
+        text, _ = prompt(r, reply(103, trigger=row.id))
         assert w.hold_text("guild") not in text
         assert "Unasked, you bring up: the allotment; night shifts at the depot." in text
     finally:

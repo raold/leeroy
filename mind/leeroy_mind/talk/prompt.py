@@ -198,7 +198,7 @@ polite.
 - If you wouldn't say anything, answer exactly (nothing)"""
 
 # Her own life stays out of a reply unless he asked or it is the topic (round 1, task 20: her
-# costume words were in 35-41% of her replies against his 24%).
+# costume words were in 29.3% over 14 days (member median; his 24%)).
 OWN_LIFE_RULE = ("Your own life (work, pets, family, your day) comes up only when he asks or "
                  "it's what you're talking about.")
 

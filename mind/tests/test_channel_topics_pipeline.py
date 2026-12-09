@@ -2,7 +2,8 @@
 on a guild Discord channel is held to the channel's purpose by its hold line, leaves her unasked
 topics out but in #irl, and its drafts are checked against the purpose; #general, DMs, group DMs
 and every answer to him are as they were, and so is a WoW channel's turn under [talk] wow_topic.
-Invented cast and lines only."""
+Round 1 task 20: only an opener, or a turn in #irl (her own channel), shows her unasked topics; an
+ordinary reply never does. Invented cast and lines only."""
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -69,9 +70,11 @@ def test_a_server_turn_gets_its_channels_hold_line(rig):
 
 
 def test_food_and_memes_leave_her_unasked_topics_out_but_irl_keeps_them(rig):
-    assert HOOKS not in prompt(rig, turn("discord:food"), meta(initiates=True))
-    assert HOOKS not in prompt(rig, turn("discord:memes"), meta(initiates=True))
-    assert HOOKS in prompt(rig, turn("discord:irl"), meta(initiates=True))
+    for kind in (TurnKind.OPEN, TurnKind.CONTINUE):
+        assert HOOKS not in prompt(rig, turn("discord:food", kind=kind))
+        assert HOOKS not in prompt(rig, turn("discord:memes", kind=kind))
+    assert HOOKS in prompt(rig, turn("discord:irl"))  # her own channel: a reply keeps them
+    assert HOOKS in prompt(rig, turn("discord:irl", kind=TurnKind.OPEN))
 
 
 def test_general_dms_and_group_dms_are_as_they_were(rig):
@@ -110,8 +113,9 @@ def test_a_template_turn_is_never_held(rig):
 
 def test_off_holds_nothing(rig):
     serve(rig, False)
-    text = prompt(rig, turn("discord:food"), meta(initiates=True))
+    text = prompt(rig, turn("discord:food", kind=TurnKind.OPEN))
     assert "Stay on what this channel is about" not in text and HOOKS in text
+    assert HOOKS not in prompt(rig, turn("discord:food"))  # a reply leaves them out whatever
     assert rig.engine._channel_topic(turn("discord:food"), meta()) == ""
     rig.engine.server_app = None  # the server not attached at all
     assert rig.engine._channel_topic(turn("discord:food"), meta()) == ""

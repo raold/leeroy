@@ -833,3 +833,18 @@ def test_a_match_that_ended_before_the_window_stays_on_the_card(cast, clock, ext
     played(cast, clock, ago=EPISODE_WINDOW_S + extra)
     off = section(card(cast, 101, context=named(clock, channel="guild", recent=False)), "match")
     assert off.startswith("Last battleground (") and "Arathi Basin" in off
+
+
+def test_a_game_cards_calendar_keeps_the_soonest_four_lines(populated, clock):
+    now = clock.now()
+    with populated.transaction():
+        populated.conn.executemany(
+            "INSERT INTO realm_calendar(id,kind,creator,at,title,updated,event_id,state) "
+            "VALUES (?,'event',102,?,?,?,?,'posted')",
+            [(10 + i, now + 3600 * (i + 2), f"Invented evening {i}", now, 90 + i) for i in range(5)])
+    names = {1: "Owner", 101: "Arkon", 102: "Nessa"}
+    game = card(CardSources(populated.conn), 101, context=context(clock, channel="guild", names=names))
+    lines = [x for p in game.parts if p.key == "calendar" for x in p.lines]
+    assert len(lines) == 4
+    assert [f"Invented evening {i}" in lines[i] for i in range(4)] == [True] * 4  # time order
+    assert "Invented evening 4" not in ("\n".join(lines)) and "Next raid" not in ("\n".join(lines))
