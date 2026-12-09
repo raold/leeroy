@@ -267,8 +267,9 @@ def test_a_false_absence_leaves_the_sent_line(store, clock, tmp_path):
 @pytest.mark.parametrize("channel", ["guild", "whisper", "dm:101", "discord:general"])
 def test_her_absence_stays_only_when_her_shape_is_late_and_never_in_a_plain_line(
         store, clock, tmp_path, channel):
-    """On every channel: a LATE shape (she was away) keeps her "just saw this"; her brb or back
-    line (plain) is never restrained; anything else loses the claim, never the whole line."""
+    """On every channel: a LATE shape or a late note her prompt was given (Turn.late_note: she
+    was away) keeps her "just saw this"; her brb or back line (plain) is never restrained;
+    anything else loses the claim, never the whole line."""
     from leeroy_mind.talk.shape import Shape, ShapeDraw
     r = restrained_rig(store, clock, tmp_path, "ok", restraint=True)
     try:
@@ -282,6 +283,11 @@ def test_her_absence_stays_only_when_her_shape_is_late_and_never_in_a_plain_line
         t.shape = ShapeDraw(Shape.LATE, 6, 1, None)
         assert "saw" in styled().casefold()
         t.shape = ShapeDraw(Shape.SHORT, 6, 1, None)
+        assert "saw" not in styled().casefold()
+        t.shape = None  # no shape, but her prompt's late note said she was only now seeing it
+        t.late_note = True
+        assert "saw" in styled().casefold()
+        t.late_note = False
         assert "saw" not in styled().casefold()
         switch(r, restraint=False)
         assert "saw" in styled().casefold()

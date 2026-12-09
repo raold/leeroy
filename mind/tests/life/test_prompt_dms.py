@@ -260,3 +260,76 @@ def test_without_shapes_her_waited_dm_answer_carries_the_late_note(store, tmp_pa
     assert "ago while you were at work; you are only now seeing it" in user
     assert "You're only now seeing this" not in user
     r.close()
+
+
+# -- Task 16 pre-review: her absence claim follows the note her prompt was given ----------------
+
+def _own_time_answer(r, mid, guid=101):
+    """Her DM answer to his post `mid`, queued when her own time came (discord.talk's tick)."""
+    from leeroy_mind.discord.transport import DiscordTarget
+    turn = Turn(TurnKind.REPLY_HUMAN, guid, f"dm:{guid}", to_guid=HUMAN, addressee=HUMAN)
+    meta = TurnMeta(r.engine._new_id(), answers_human=True, why="discord:reply", own_time=True,
+                    discord=DiscordTarget(reply_to=mid, thread=None))
+    return turn, meta
+
+
+def _speak(r, turn, meta, seconds=200):
+    import asyncio
+
+    async def go():
+        task = asyncio.create_task(r.engine._speak(turn, meta))
+        for _ in range(seconds):
+            if task.done():
+                break
+            await r.advance(1)
+            await asyncio.sleep(0.002)
+        return task.result()
+    return r.sync(go())
+
+
+def _wait(r, seconds):
+    async def go():
+        await r.advance(seconds)
+    r.sync(go())
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_a_shapeless_dm_answer_keeps_a_true_absence_and_drops_a_false_one(store, tmp_path,
+                                                                         present):
+    """[talk] shape off, restraint on: her answer waited ten minutes for her own time. With no
+    line of hers in their DM meanwhile, the late note says she is only now seeing it and her
+    "just saw this" stays (Turn.late_note, the note her prompt was given). With her own DM line
+    five minutes before, she was there: no note, and the claim goes, never the rest."""
+    from leeroy_mind.protocol import Chat
+    r = rig_for(store, at(2026, 11, 18, 12), tmp_path, script=numbered("just saw this, yeah {n}"),
+                restraint=True)
+    set_life(r)
+    talk_for(r)
+    mid = post(r, "dm:101", "did you see the patch notes")
+    _wait(r, owntime.LATE_OWN_S + 100 - (300 if present else 0))
+    if present:
+        r.store.insert_chat_line(Chat(ts=0, channel="dm:101", from_guid=101, from_name="Arkon",
+                                      to_guid=HUMAN, text="one sec", map=0, zone=0),
+                                 session_id=None, origin="mind", ts=r.clock.now())
+        _wait(r, 300)
+    turn, meta = _own_time_answer(r, mid)
+    assert _speak(r, turn, meta)
+    user = line_calls(r)[-1]["messages"][-1]["content"]
+    sent = " ".join(m["text"] for m in answers(r, "dm:101", mid))
+    assert turn.shape is None and turn.late_note is (not present)
+    assert ("you are only now seeing it" in user) is (not present)
+    assert ("just saw this" in sent.casefold()) is (not present)
+    assert "yeah" in sent
+    r.close()
+
+
+def test_a_carried_dm_answer_carries_its_late_note(store, clock, tmp_path):
+    """A carried DM's CARRY_TEXT is its excuse (he logged off before she saw his whisper): the
+    turn records it, so restraint keeps her saying she is only now seeing it."""
+    r = rig(store, clock, tmp_path)
+    try:
+        w = said(r, "you still around", to_guid=102)
+        turn, _ = r.engine.life.carry_turn(102, w.id, delay=0.0)
+        assert turn.late_note and "before you saw it" in turn.instruction
+    finally:
+        r.close()

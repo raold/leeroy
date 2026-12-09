@@ -11,10 +11,11 @@ so a line is never emptied; the pipeline never restrains a `plain` line (her brb
   (`drop_unbacked_record`). Words that claim no record ("the fastest way to Dalaran", "for the
   record", "not a record"), a question ("can we beat our record?") or a goal ("let's try for a new
   record") and item links stay; Discord, DMs and voice are never touched.
-- `absence`, on every channel (a false "just saw this" is false everywhere): a line that opens on an
-  excuse for having been away loses that clause (`drop_false_absence`) unless her reply's shape is
-  LATE (`late`: she was away, and the LATE line asked her to say so). KEEP FAST (owner, 2026-12-05):
-  absence is claimed only when she really was away.
+- `absence`, on every channel (a false "just saw this" is false everywhere): a line that opens on
+  excuses for having been away loses them (`drop_false_absence`) unless she was away (`late`: her
+  reply's shape is LATE, or her prompt's late note said she is only now seeing his message, and
+  she was asked to say so). KEEP FAST (owner, 2026-12-05): absence is claimed only when she
+  really was away.
 
 Logs carry the step's code only.
 
@@ -143,7 +144,8 @@ def opener_stance(text: str) -> Literal["agree", "disagree"] | None:
 @dataclass(frozen=True)
 class RestraintCtx:
     """What a restraint step may know of the line: `private` a whisper or a DM; `to_him` the turn
-    is his; `late` her reply shape is LATE; `facts` what just happened, as her block showed it
+    is his; `late` her reply shape is LATE or her prompt carried a late note (Turn.late_note: she
+    was away, and told to say so); `facts` what just happened, as her block showed it
     (Turn.facts); `his_names` the names he goes by; `seed` a stable draw for steps that pick."""
     private: bool
     to_him: bool
@@ -232,18 +234,31 @@ def drop_unbacked_record(text: str, facts: Sequence[str]) -> str:
 _ABSENCE_END = re.compile(r"(?:[,!?]|\.(?!\d))+\s*|[ \t]*\n\s*")
 
 
-def drop_false_absence(text: str) -> str:
-    """`text` without the excuse for having been away it opens on (ABSENCE_RE): the clause the
-    excuse opens, up to its first ",", ".", "!" or "?" or its line's end, with what ends it; the
-    rest as written. Only the leading clause goes: a later excuse stays, and a line that is all
-    excuse comes back empty (restrain then keeps it whole). Item links are read whole, as in
-    drop_unbacked_record. With no excuse at its start, `text` itself."""
+def _drop_leading_absence(text: str) -> str:
+    """`text` without its leading excuse clause (drop_false_absence); `text` with none."""
     m = ABSENCE_RE.match(text)
     if m is None:
         return text
     masked = _LINK.sub(lambda x: "x" * len(x.group(0)), text)  # same length: spans map back
     end = _ABSENCE_END.search(masked, m.end())
     return "" if end is None else text[end.end():]
+
+
+def drop_false_absence(text: str) -> str:
+    """`text` without the excuses for having been away it opens on (ABSENCE_RE): the clause an
+    excuse opens, up to its first ",", ".", "!" or "?" or its line's end, with what ends it,
+    and again while the line still opens on one ("just saw this, just woke up, yeah" keeps
+    "yeah"); the rest as written. Only leading excuses go: one after other words stays. A chain
+    stops before the drop that would leave no letter or digit, so its last excuse stays; a line
+    that is one excuse comes back empty (restrain then keeps it whole). Item links are read
+    whole, as in drop_unbacked_record. With no excuse at its start, `text` itself."""
+    out = _drop_leading_absence(text)
+    while ABSENCE_RE.match(out):  # each drop is shorter: the chain ends
+        nxt = _drop_leading_absence(out)
+        if not _SPOKEN.search(nxt):
+            break
+        out = nxt
+    return out
 
 
 # The steps in order, each (its code, the step): Tasks 15-21 add theirs

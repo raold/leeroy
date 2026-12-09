@@ -345,8 +345,35 @@ def test_no_leading_claim_leaves_the_line(line):
     assert drop_false_absence(line) == line
 
 
-def test_only_the_leading_clause_goes():
-    assert drop_false_absence("just woke up, just saw this, yeah") == "just saw this, yeah"
+def test_chained_leading_claims_all_go():
+    """Task 16 pre-review: while the line still opens on a claim, its next clause goes too."""
+    assert drop_false_absence("just saw this, just woke up, yeah 8 works") == "yeah 8 works"
+    assert drop_false_absence("just woke up, just saw this, yeah") == "yeah"
+    assert drop_false_absence("omg sorry. i was at work! sure, 8") == "sure, 8"
+    assert restrain("just saw this, just woke up, yeah 8 works", ctx()) == "yeah 8 works"
+
+
+def test_only_leading_claims_go():
+    """A claim after other words stays: only the claims the line opens on go."""
+    assert drop_false_absence("just saw this, yeah, i was at work earlier") == (
+        "yeah, i was at work earlier")
+    assert drop_false_absence("yeah, just saw this") == "yeah, just saw this"
+
+
+def test_a_chain_stops_before_it_would_empty_the_line():
+    """The last claim of a line that is all claims stays (never emptied): the chain stops before
+    the drop that would leave no letter or digit."""
+    assert drop_false_absence("just saw this, i was asleep") == "i was asleep"
+    assert restrain("just saw this, i was asleep", ctx()) == "i was asleep"
+    assert restrain("just saw this, i was asleep!!", ctx()) == "i was asleep!!"
+
+
+def test_a_claim_with_no_mark_after_it_stays_whole():
+    """The clause of a claim with no mark after it runs to its line's end ("just saw this yeah 8
+    works"): dropping it would empty the line, so restrain keeps it whole. Its words are not
+    bounded at the claim's own: "i was out with friends", "just woke up to this" run on."""
+    assert drop_false_absence("just saw this yeah 8 works") == ""
+    assert restrain("just saw this yeah 8 works", ctx()) == "just saw this yeah 8 works"
 
 
 def test_a_line_that_is_only_a_claim_is_never_emptied():
@@ -383,11 +410,12 @@ def test_the_absence_step_fuzz_only_deletes_and_never_empties():
     rest = ["yeah 8 works", "lol", ":)", "2.5k dps", "[Shadowmourne] dropped", "", "ok", "sure"]
     joins = [", ", ". ", "! ", "? ", "\n", " ", "... ", "!! "]
     for _ in range(2000):
-        line = (rng.choice(claims) + rng.choice(joins)
+        line = ("".join(rng.choice(claims) + rng.choice(joins) for _ in range(rng.randint(1, 3)))
                 + "".join(rng.choice(rest) + rng.choice(joins) for _ in range(rng.randint(0, 3)))).strip()
         out = restrain(line, ctx(game=False, private=True))
         assert re.search(r"[^\W_]", out), line
         it = iter(line)
         assert all(ch in it for ch in out), (line, out)  # only deletions
         assert out == line or out == drop_false_absence(line)
+        assert restrain(out, ctx(game=False, private=True)) == out  # a second pass: nothing more
         assert restrain(line, ctx(game=False, private=True, late=True)) == line

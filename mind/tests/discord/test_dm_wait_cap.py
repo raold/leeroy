@@ -188,3 +188,27 @@ def test_health_keeps_her_own_time_for_a_group_line_that_names_nobody(store, tmp
     finally:
         gstore.readers = orig
     rig.close()
+
+
+def test_the_late_note_is_said_only_when_she_was_away(store, tmp_path):
+    """Task 16 pre-review: the note her prompt is given, and whether it was given
+    (instruction_noted, the truth Turn.late_note keeps): a wait while she was there
+    (`present`, Pipeline._present_recently) gets none; a step-away keeps its note; the LATE
+    shape's turn ("shape") carries none."""
+    rig = rig_for(store, at(2026, 11, 18, 12), tmp_path)
+    capped(rig)
+    talk = talk_for(rig)
+    mid = post(rig, "dm:101", "the kettle finally died this morning")
+
+    async def go():
+        await rig.advance(owntime.LATE_OWN_S + 10)
+    rig.sync(go())
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, waited=True)
+    assert noted and "you are only now seeing it" in text
+    assert text == talk.instruction(101, "dm:101", mid, None, waited=True)
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, waited=True, present=True)
+    assert not noted and "only now" not in text
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, away="note", present=True)
+    assert noted and "while you were away" in text
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, away="shape", waited=True)
+    assert not noted and "only now" not in text
