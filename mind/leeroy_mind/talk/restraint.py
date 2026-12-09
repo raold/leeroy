@@ -184,7 +184,7 @@ class RestraintCtx:
 _CLAIM = re.compile(r"""
     \b(?:new|server|guild|world|realm|our|a)\s+(?:new\s+|server\s+|guild\s+|world\s+|kill\s+|clear\s+)?
         records?\b(?!\s+(?:of|for)\b)
-  | \b(?:broke|beaten|set|smashed|crushed)\s+(?:the|our|a|that)\s+(?:\w+\s+)?records?\b
+  | \b(?:broke|beat|beaten|set|smashed|crushed)\s+(?:the|our|a|that)\s+(?:\w+\s+)?records?\b
   | \brecord[-\s]+(?:time|kill|clear|run|pull|pace|speed)s?\b
   | \b(?:fastest|quickest)\b(?!\s+(?:way|ways|route|routes|path|road|to|mount|flight|flights|portal)\b)
         (?:\s+(?:\w+\s+)?(?:kill|clear|pull|run|one|time|attempt|try)s?\b
@@ -211,6 +211,14 @@ _GOAL = re.compile(r"\b(?:(?:try|trying|tried|go|going|aim|aiming|shoot|shooting
                    r"|(?:let'?s|lets)\s+(?:try|get|go\s+for|set|break|beat|aim|shoot|chase|see|make|hit|push)"
                    r"|(?:need|needs|try|tries|tried|trying|have|has|plan|planning)\s+to"
                    r"|could\s+get|might\s+get|may\s+get|next\s+time|before\s+the\s+record)\b", re.I)
+# A modal right before the claim's verb is a goal too (Codex on #577): "we can beat our record",
+# "we should beat our record tonight", "let us beat our record", "we'll beat our record", "to beat
+# our record"; and a clause that opens on the bare verb is an imperative ("beat our record tonight,
+# go"). Never a past claim: "we beat our record", "just beat the record"
+_MODAL_END = re.compile(r"(?:\b(?:can|could|should|shall|will|would|might|may|must|let\s+us"
+                        r"|gonna|gotta|wanna)|['’]ll)(?:\s+[\w'’]+){0,2}\s*$"
+                        r"|\bto(?:\s+(?:get|set|hit|break|beat))?\s*$", re.I)
+_IMPERATIVE = re.compile(r"(?:beat|break|set|smash|crush)\b", re.I)
 # A fact that holds a record (episodes: "the fastest Heigan the Unclean kill yet (previous best 21 s)")
 _BACKED = re.compile(r"\bfastest\b|\bprevious\s+best\b", re.I)
 # An item link, raw ("|Hitem:...|h[Name]|h") or as shown ("[Name]"): never a claim, never split
@@ -222,11 +230,18 @@ _SPOKEN = re.compile(r"[^\W_]")  # a letter or a digit, in any script
 
 def _claims(clause: str) -> bool:
     """The clause (its links masked) asserts a record that the words before it neither deny nor
-    plan (_DENIED, _GOAL), and the clause's own line asks nothing (_ASKED)."""
+    plan (_planned), and the clause's own line asks nothing (_ASKED)."""
     if _ASKED.search(clause.split("\n", 1)[0]):
         return False
-    return any(not _DENIED.search(clause[:m.start()]) and not _GOAL.search(clause[:m.start()])
-               for m in _CLAIM.finditer(clause))
+    return any(not _planned(clause[:m.start()], clause[m.start():]) for m in _CLAIM.finditer(clause))
+
+
+def _planned(before: str, claim: str) -> bool:
+    """The words before a claim deny it or make it a goal (_DENIED, _GOAL, _MODAL_END), or the
+    clause opens on its bare verb, an imperative (_IMPERATIVE)."""
+    if _DENIED.search(before) or _GOAL.search(before) or _MODAL_END.search(before):
+        return True
+    return not _SPOKEN.search(before) and bool(_IMPERATIVE.match(claim))
 
 
 def drop_unbacked_record(text: str, facts: Sequence[str]) -> str:
@@ -378,11 +393,13 @@ def _aside_cut(text: str, start: int, end: int) -> tuple[int, int] | None:
     return None
 
 
-# What makes a parenthesis or a bracket a stage direction rather than her words: it opens on a stage
-# word (ASIDE_WORDS but the markers that open speech: "(note: raid at 8)"), on a verb in the third
-# person or an "-ing" one that a direction's words follow ("leans in", "smiles softly", "bites her
-# lip", "giggling"), maybe after "she" or "he" ("she smiles"), or on an article or a describing word
-# before a stage word ("a soft moan", "a pause")
+# What makes a parenthesis or a bracket a stage direction rather than her words, on positive
+# evidence only (Codex on #577: when a rule is not sure, it keeps the words): it opens on a stage
+# word (ASIDE_WORDS but the markers that open speech: "(note: raid at 8)") or a gesture
+# (_GESTURES: "(shrugs it off)"), maybe after "she" or "he" ("she smiles"); on a physical action
+# (_PHYSICAL) that a direction's words follow ("leans in close", "bites her lip"); or on an
+# article or a describing word before a stage word ("a soft moan", "a pause"). Never on any other
+# verb: "(looking for a healer)", "(takes a sip)" are hers
 _STAGE = frozenset(ASIDE_WORDS) - {"note", "ooc", "aside"}
 # a photo's nouns: alone in parentheses a fake attachment ("(photo)"), before more words her own
 # ("(pic in a sec)")
@@ -394,30 +411,13 @@ _DIRECTION = frozenset({"her", "his", "my", "your", "their", "him", "you", "me",
                         "into", "onto", "up", "out", "over", "away", "back", "down", "off", "close",
                         "closer", "a", "an", "the", "toward", "towards", "around", "against",
                         "through", "with", "for", "and", "again", "together"})
-# words in -s or -ing that open speech, never a direction: "(thats it)", "(means a lot)", "(going to
-# bed)"
-_NOT_VERBS = frozenset({
-    "this", "his", "hers", "its", "yes", "was", "has", "does", "thus", "plus", "always", "sometimes",
-    "perhaps", "thanks", "congrats", "cheers", "lots", "guys", "ages", "news", "less", "unless",
-    "besides", "whereas", "towards", "afterwards", "anyways", "regardless", "series", "kudos",
-    "props", "thats", "whats", "lets", "hes", "shes", "theres", "heres", "wheres", "hows", "whos",
-    "yours", "ours", "theirs", "means", "seems", "sounds", "depends", "happens", "works", "matters",
-    "helps", "nothing", "something", "anything", "everything", "morning", "evening", "during",
-    "being", "going", "kidding", "thinking", "wedding", "building", "meeting", "ending", "feeling",
-    "thing", "things", "bring", "spring", "string", "darling", "sibling", "coming", "heading",
-    "missing", "loving", "beats", "reminds", "starts", "opens", "logging", "needs", "brings",
-    "hoping", "ends", "closes"})
 # the game's nouns in -s: a direction only before whom it is done to ("(pulls you closer)", never
-# "(heals on me)", "(adds at the door)")
-_GAME_NOUNS = frozenset({
-    "adds", "heals", "buffs", "mobs", "pulls", "wipes", "kills", "drops", "mats", "stats", "pots",
-    "flasks", "cds", "bosses", "gems", "raids", "runs", "dungeons", "quests", "mounts", "pets",
-    "items", "points"})
+# "(pulls at the boss)")
+_GAME_NOUNS = frozenset({"pulls"})
 _WHOM = frozenset({"you", "your", "her", "him", "his", "me", "my", "them", "their", "us"})
-# an amount of time or of anything after an article is speech: "(takes a while)", "(helps a lot)"
+# an amount of time or of anything after an article is speech: "(holds a moment)"
 _AMOUNT = frozenset({"while", "lot", "bit", "sec", "second", "minute", "min", "moment", "little"})
-# gestures that are a direction as one word ("[shrugs]"); any other lone -s or -ing word may be a
-# thing ("[boots]") and stays
+# gestures: a direction, alone or with more words ("[shrugs]", "(shrugs it off)")
 _GESTURES = frozenset({
     "shrugs", "shrugging", "waves", "waving", "blinks", "blinking", "pouts", "pouting", "squeals",
     "squealing", "groans", "groaning", "snorts", "snorting", "chuckles", "chuckling", "purrs",
@@ -431,30 +431,30 @@ _CHAT = re.compile(r"(?<![\w'’])(?:brb|afk|lol|tbh|jk|pls|plz|idk|rn|omw|gtg)(
 
 
 def _directs(span: str) -> bool:
-    """A parenthesis's or a bracket's words read as a stage direction (_STAGE and the rest above),
-    never as her own words ("(back in a sec)", "(i think)", "(not really)")."""
+    """A parenthesis's or a bracket's words read as a stage direction, on positive evidence only
+    (the comment above), never as her own words ("(back in a sec)", "(i think)", "(looking for a
+    healer)")."""
     words = re.findall(r"[a-z]+(?:['’][a-z]+)*", span.casefold())
     if words[:1] in (["she"], ["he"]) and len(words) > 1:
         words = words[1:]
     if not words:
         return False
     first, nxt = words[0], words[1] if len(words) > 1 else None
-    if first in _STAGE:
+    if first in _STAGE or first in _GESTURES:
         return True
-    if nxt is None:  # one word: a known gesture, never any -s noun ("[boots]", "[drums]")
-        return first in _PHYSICAL or first in _GESTURES
+    if nxt is None:  # one word: a physical action ("[hugs]"), never any noun ("[boots]")
+        return first in _PHYSICAL
     if first in _BEFORE_STAGE:
         return any(w in _STAGE for w in words[1:3])
-    if first in _NOT_VERBS:
-        return False
+    if first in _BY_HAND:
+        return nxt in _WHOSE
     if first in _GAME_NOUNS:
         return nxt in _WHOM
+    if first not in _PHYSICAL:
+        return False
     if nxt in ("a", "an", "the") and len(words) > 2 and words[2] in _AMOUNT:
         return False
-    follows = nxt is None or nxt in _DIRECTION or (len(nxt) > 3 and nxt.endswith("ly"))
-    verb = ((len(first) >= 4 and first.endswith("s") and not first.endswith(("ss", "us", "is")))
-            or (len(first) >= 5 and first.endswith("ing")))
-    return verb and follows
+    return nxt in _DIRECTION or (len(nxt) > 3 and nxt.endswith("ly"))
 
 
 # A first- or second-person word: a square bracket holding one is her speech ("[i'm not sure you
@@ -478,8 +478,9 @@ def _label(span: str) -> bool:
 
 
 # A physical action opening a parenthesis makes it a direction even with "you" or "me" in it
-# ("(pulls you closer)"; ruling 2026-12-09): these verbs and their -ing forms, and "runs" only
-# before whose hand ("(runs her fingers through your hair)", never "(runs to the bank)")
+# ("(pulls you closer)"; ruling 2026-12-09): these verbs and their -ing forms, and "runs" or
+# "rolls" only before whose hand or eyes ("(runs her fingers through your hair)", "(rolls her
+# eyes)", never "(runs to the bank)", "(rolls need)")
 _PHYSICAL = frozenset(
     {v for _, s, ing in (
         ("pull", "pulls", "pulling"), ("kiss", "kisses", "kissing"), ("hug", "hugs", "hugging"),
@@ -491,7 +492,7 @@ _PHYSICAL = frozenset(
         ("trace", "traces", "tracing"), ("squeeze", "squeezes", "squeezing"),
         ("caress", "caresses", "caressing"), ("tug", "tugs", "tugging"))
      for v in (s, ing)})
-_RUNS = frozenset({"runs", "running"})
+_BY_HAND = frozenset({"runs", "running", "rolls", "rolling"})
 _WHOSE = frozenset({"her", "his", "my", "your", "their"})
 
 
@@ -502,7 +503,7 @@ def _physical(span: str) -> bool:
         words = words[1:]
     if not words:
         return False
-    return words[0] in _PHYSICAL or (words[0] in _RUNS and words[1:2] != [] and words[1] in _WHOSE)
+    return words[0] in _PHYSICAL or (words[0] in _BY_HAND and words[1:2] != [] and words[1] in _WHOSE)
 
 
 def _cuttable(span: str, *, labels: bool = True) -> bool:
@@ -540,6 +541,22 @@ _WORD_BEFORE = re.compile(r"\w[^\n]*$")
 _WORD_AFTER = re.compile(r"[^\n]*\w")
 
 
+def _emphasis(text: str, start: int, end: int) -> bool:
+    """The star span at [start, end) is emphasis in her sentence, not a direction. In the middle of
+    it (a word on both sides on its line) unless it is one stage word ("ok *laughs* sure") or a
+    physical action on him or her ("ok *hugs you* sure", "ok *bites her lip*, fine"): "i will
+    *whisper the password* to you" stays. At the start or the end of her line unless its words
+    direct (_directs: "*bites her lip* maybe"). Alone on its line it is a direction by its form."""
+    before, after = _WORD_BEFORE.search(text, 0, start), _WORD_AFTER.match(text, end)
+    inner = text[start + 1:end - 1]
+    if before and after:
+        words = re.findall(r"[a-z]+(?:['’][a-z]+)*", inner.casefold())
+        one_stage = len(words) == 1 and words[0] in _STAGE
+        on_whom = len(words) > 1 and _physical(inner) and words[1] in _WHOM
+        return not (one_stage or on_whom)
+    return bool(before or after) and not _directs(inner)
+
+
 def _strip_once(text: str, labels: bool = True) -> str:
     raw = [m.span() for m in _RAW_LINK.finditer(text)]
     found = [m.span() for m in ASIDE_RE.finditer(_mask(text, _RAW_LINK))]
@@ -548,8 +565,7 @@ def _strip_once(text: str, labels: bool = True) -> str:
             continue  # it holds an item link: never cut
         if not _cuttable(text[start:end], labels=labels):
             continue  # her own words, information, or a bracket inside: never cut
-        if (text[start] == "*" and not _directs(text[start + 1:end - 1])
-                and (_WORD_BEFORE.search(text, 0, start) or _WORD_AFTER.match(text, end))):
+        if text[start] == "*" and _emphasis(text, start, end):
             continue  # emphasis in her sentence: "you *have to* come"
         span = _aside_cut(text, start, end)
         if span is not None:
@@ -592,6 +608,13 @@ _GREETING = (r"(?:hey+|hi+|hello|heya|hiya|yo|oh+|omg|aw+|ok|okay|haha|lol|yes|y
 _AFTER_NAME = r"(?:i|i'?m|im|i'?ll|i'?d|you|u|you'?re|youre|ur|we)(?![\w'’])"
 # "oh my lord, that was close": an exclamation, never calling him
 _EXCLAIMS = r"(?![ \t]*oh+[ \t]+my[ \t])"
+# A name in a list is one of the people the line is about, never calling him (Codex on #577):
+# after a leading "Name," another name and a comma, or any word and "and" or "or" ("Name, Alice
+# and Bob are coming"); before a trailing ", Name" one word after a comma or after "and"/"or"
+# ("invite Alice, Bob, Name")
+_LIST_WORDS = r"(?:(?-i:[A-Z])[\w'’]*[ \t]*,|[\w'’]+[ \t]+(?:and|or|&)(?![\w'’]))"
+_LIST_NEXT = r"(?![ \t]*,?[ \t]*" + _LIST_WORDS + ")"
+_LIST_BEFORE = re.compile(r"(?:,|\b(?:and|or|&))[ \t]*[\w'’]+[ \t]*$", re.I)
 # what may follow a trailing vocative: marks, emoji or emoticons ("<3", ":D") to its line's end,
 # or a sentence's end
 _TAIL = (r"(?=(?:[ \t]*(?:<3+|[:;=]-?[DPpOo3]\b|[xX]D+\b|[^\w\s,]))*[ \t]*(?:\n|\Z)"
@@ -613,13 +636,13 @@ def _vocatives(names: tuple[str, ...]) -> tuple[re.Pattern, ...]:
     return (
         # "hey Name," / "hey, Name!" / "hey Name" -> "hey," / "hey!" / "hey"
         re.compile(r"^" + _EXCLAIMS + r"[ \t]*" + _GREETING + r"(?P<cut>[ \t]*,?[ \t]+" + either
-                   + r")(?=[ \t]*[,!.?…]|[ \t]*(?:\n|\Z))", flags),
+                   + r")(?=[ \t]*[,!.?…]|[ \t]*(?:\n|\Z))" + _LIST_NEXT, flags),
         # "hey Name you're back" / "yes, my lord i will" -> "hey you're back" / "yes, i will"
         re.compile(r"^" + _EXCLAIMS + r"[ \t]*" + _GREETING + r"[ \t]*,?(?P<cut>[ \t]+" + either
                    + r")(?=[ \t]+" + _AFTER_NAME + ")", flags),
         # "Name, how was it" / "My king! you're back" / "Name i missed you"
         re.compile(r"^(?P<cut>[ \t]*" + either + r"(?:[ \t]*[,!]+[ \t]*|[ \t]+(?=" + _AFTER_NAME
-                   + r")))(?=\S)", flags),
+                   + r")))(?=\S)" + _LIST_NEXT, flags),
         # "see you, Name!" / "of course, my king" / "love you, Name <3" / "ok, Name. see you"
         re.compile(r"(?P<cut>[ \t]*,[ \t]*" + either + ")" + _TAIL, flags),
         # "of course, my king, i'll be there" / "yes, my lord i will": an epithet only (a name
@@ -649,21 +672,27 @@ def drop_vocatives(text: str, names: Sequence[str], *, keep: bool) -> str:
     (the line's draw, KEEP_VOCATIVE_P): `text` itself."""
     if keep:
         return text
-    return _settle(lambda t: _drop_once(_vocatives(tuple(names)), t), text)
+    return _settle(lambda t: _drop_vocatives_once(_vocatives(tuple(names)), t), text)
+
+
+_TRAILING = 3  # the trailing ", Name" form's place in _vocatives: none after a list's item
+
+
+def _drop_vocatives_once(patterns: Sequence[re.Pattern], text: str) -> str:
+    """_drop_once, but a trailing ", Name" after a list's item stays (_LIST_BEFORE)."""
+    for i, pattern in enumerate(patterns):
+        masked = _mask(text, _LINK)
+        text = _cut(text, [m.span("cut") for m in pattern.finditer(masked)
+                           if i != _TRAILING or not _LIST_BEFORE.search(masked, 0, m.start())])
+    return text
 
 
 _OPENER = r"(?:and|but|so|or|cause|cuz|because|lol|haha|ok|okay|oh|ugh|well|yeah|yea|nah|omg)"
-# a clause's start: the line's, or after a mark, with an opener read past ("but honestly")
-_CLAUSE_AT = r"(?:^|(?<=[.!?;:…,\n]))[ \t]*(?:" + _OPENER + r"[ \t]+)?"
+# a clause's start: the line's, after a mark, or after a conjunction that opens a clause ("we won
+# and honestly i'm proud"), with an opener read past ("but honestly")
+_CLAUSE_AT = (r"(?:^|(?<=[.!?;:…,\n])|(?<=\band )|(?<=\bbut )|(?<=\bso )|(?<=\bor )|(?<=\bcause )"
+              r"|(?<=\bcuz )|(?<=\bbecause ))[ \t]*(?:" + _OPENER + r"[ \t]+)?")
 _HONEST = r"(?:honestly(?:\s+speaking)?|to\s+be\s+honest(?:\s+with\s+(?:you|u|ya))?)"
-# a verb "honestly" says the manner of, maybe with its object: "answer me honestly", "we won that
-# honestly"; there it means truthfully and stays
-_MANNER = re.compile(
-    r"(?<![\w'’])(?:answer(?:s|ed|ing)?|tell(?:s|ing)?|told|say(?:s|ing)?|said|speak(?:s|ing)?|spoke"
-    r"|talk(?:s|ed|ing)?|play(?:s|ed|ing)?|earn(?:s|ed|ing)?|win(?:s|ning)?|won|act(?:s|ed|ing)?"
-    r"|deal(?:s|t|ing)?|live(?:s|d)?|living|admit(?:s|ted|ting)?|ask(?:s|ed|ing)?|vote(?:s|d)?"
-    r"|voting|work(?:s|ed|ing)?|behave(?:s|d)?|report(?:s|ed|ing)?|fight(?:s|ing)?|fought)"
-    r"(?:[ \t]+(?:me|him|her|us|them|you|u|it|that|this))?[ \t]*$|(?<![\w'’])not[ \t]*$", re.I)
 _HEDGES = (
     # clause-initial with its comma: "honestly, that was fun", "but i mean, it was ok"
     re.compile(_CLAUSE_AT + r"(?P<cut>(?:" + _HONEST + r"|i\s+mean|genuinely|truthfully(?:\s+speaking)?)"
@@ -672,27 +701,25 @@ _HEDGES = (
     # start of a phrase that goes on ("to be honest with you about the raid", "honestly speaking")
     re.compile(_CLAUSE_AT + r"(?P<cut>" + _HONEST + r"[ \t]+)(?!(?:is|was|isn'?t|wasn'?t|about|with"
                r"|speaking|regarding)(?![\w'’]))(?=[\w'’])", re.I | re.M),
-    # trailing: "it was fun, honestly." / "it was fun, to be honest"
-    re.compile(r"(?P<cut>[ \t]*,[ \t]*" + _HONEST + r")(?![\w'’])(?![ \t]*\?)" + _TAIL, re.I | re.M),
+    # trailing: "it was fun, honestly." / "it was fun, to be honest" / "it was fun, tbh"
+    re.compile(r"(?P<cut>[ \t]*,[ \t]*(?:" + _HONEST + r"|tbh))(?![\w'’])(?![ \t]*\?)" + _TAIL, re.I | re.M),
 )
-_FILLER = re.compile(r"(?P<cut>[ \t]+honestly(?:[ \t]+speaking)?)(?![\w'’])(?![ \t]*\?)", re.I)
 
 
 def _drop_hedges_once(text: str) -> str:
-    text = _drop_once(_HEDGES, text)
-    masked = _mask(text, _LINK)
-    return _cut(text, [m.span("cut") for m in _FILLER.finditer(masked)
-                       if not _MANNER.search(masked[:m.start()])])
+    return _drop_once(_HEDGES, text)
 
 
 def drop_hedges(text: str, *, keep: bool) -> str:
-    """`text` without its filler hedges: a clause-initial "honestly,", "to be honest,", "i mean,",
-    "genuinely," or "truthfully," (after the line's start, a mark or an opener: "but honestly,
-    it was"), and "honestly" or "to be honest" with no comma at a clause's start, trailing
-    (", honestly.") or anywhere "honestly" is filler ("it was honestly great"); never "honestly"
-    saying a verb's manner ("answer me honestly") or asking ("honestly?"), "to be honest"
-    inside a clause ("i want you to be honest"), nor the hedges that carry meaning ("maybe", "i
-    think", "kinda", "i mean it"). `keep` (the line's draw, KEEP_HEDGE_P): `text` itself."""
+    """`text` without its filler hedges, as clause filler only (Codex on #577): a clause-initial
+    "honestly,", "to be honest,", "i mean,", "genuinely," or "truthfully," (after the line's start,
+    a mark or an opener: "but honestly, it was"), "honestly" or "to be honest" with no comma at a
+    clause's start ("honestly that was fun"), and a trailing ", honestly", ", to be honest" or
+    ", tbh" before the line's end or its marks. Never one inside a clause, after a verb or an
+    object ("it was honestly great", "speak to me honestly", "i didn't answer the question
+    honestly"), asking ("honestly?"), "to be honest" inside a clause ("i want you to be
+    honest"), nor the hedges that carry meaning ("maybe", "i think", "kinda", "i mean it").
+    `keep` (the line's draw, KEEP_HEDGE_P): `text` itself."""
     if keep:
         return text
     return _settle(_drop_hedges_once, text)

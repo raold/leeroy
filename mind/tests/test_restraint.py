@@ -681,9 +681,6 @@ def test_hedges_dropped_but_meaningful_ones_kept():
     ("it was fun, honestly, see you", "it was fun, see you"),
     ("it was fun, honestly.", "it was fun."),
     ("it was fun, to be honest", "it was fun"),
-    ("that was fun honestly", "that was fun"),
-    ("it was honestly the best night", "it was the best night"),
-    ("i honestly don't know", "i don't know"),
     ("it was fun, i mean, mostly", "it was fun, mostly"),
     ("lol honestly same", "lol same"),
     ("honestly speaking, no", "no"),
@@ -837,7 +834,6 @@ def test_her_words_in_parentheses_stay(line):
     ("*hugs you tight* missed you", "missed you"),
     ("(a pause) ok", "ok"),
     ("(smiles softly) hi", "hi"),
-    ("(takes a sip) so", "so"),
     ("[Moans softly] come here", "come here"),
     ("*sips coffee*", ""),  # alone on its line, a direction by its form (strip_asides may empty)
     ("ok (laughs nervously)", "ok"),
@@ -1023,3 +1019,87 @@ def test_the_linker_keeps_only_a_true_directions_brackets():
     assert stage_bracket("[moans softly]") and stage_bracket("[sighs]")
     assert not any(map(stage_bracket, ["[soft voice]", "[sleepy]", "[heigan]", "[boots]", "[ok lol]", "[x]",
                                        "[frost orb]", "[drums]"]))
+
+
+# -- Codex round (#577): when a rule is not sure, it keeps the words -----------------------------
+
+@pytest.mark.parametrize("line", [
+    "Testmage, Alice and Bob are coming", "Testmage, Alice, and Bob all died",
+    "invite Alice, Bob, Testmage", "i invited Alice, Bob, Testmage", "Testmage, alice or bob can tank",
+])
+def test_his_name_in_a_list_stays(line):
+    assert drop_vocatives(line, ["Testmage"], keep=False) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("Testmage, you coming?", "you coming?"), ("ok see you, Testmage", "ok see you"),
+    ("Testmage, ok, see you", "ok, see you"), ("see you soon, love you, Testmage", "see you soon, love you"),
+])
+def test_his_name_calling_him_still_goes(line, kept):
+    assert drop_vocatives(line, ["Testmage"], keep=False) == kept
+
+
+@pytest.mark.parametrize("line", ["i will *whisper the password* to you", "that is *laughing stock* material",
+                                  "it *moans softly* in the wind tonight"])
+def test_a_star_span_in_mid_sentence_stays_unless_one_stage_word_or_a_physical_action(line):
+    assert strip_asides(line) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("ok *laughs* sure", "ok sure"), ("ok *hugs you* sure", "ok sure"), ("ok *bites her lip*, fine", "ok, fine"),
+    ("*bites her lip* maybe", "maybe"), ("ok *hugs you*", "ok"),
+])
+def test_a_star_direction_still_goes(line, kept):
+    assert strip_asides(line) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "we can beat our record, pull now", "let us beat our record", "we should beat our record tonight",
+    "we will beat our record next pull", "we can beat our record, ready?", "we'll beat our record",
+    "we can totally beat our record", "beat our record tonight, go",
+])
+def test_a_modal_or_an_imperative_beat_is_a_goal(line):
+    assert drop_unbacked_record(line, []) == line
+    assert restrain(line, ctx()) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("we beat our record, gg", "gg"), ("just beat the record lol, gg", "gg"),
+])
+def test_a_past_beat_still_goes(line, kept):
+    assert drop_unbacked_record(line, []) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "i didn't answer the question honestly", "speak to me honestly", "it was honestly great",
+    "i honestly don't know", "that was fun honestly", "you were honestly amazing tonight",
+])
+def test_honestly_inside_a_clause_stays(line):
+    assert drop_hedges(line, keep=False) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("honestly, that was fun", "that was fun"), ("honestly that was fun", "that was fun"),
+    ("it was fun, honestly.", "it was fun."), ("it was fun, tbh", "it was fun"), ("ok, tbh!", "ok!"),
+])
+def test_honestly_as_clause_filler_still_goes(line, kept):
+    assert drop_hedges(line, keep=False) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "(looking for a healer) come join", "(waiting for the tank) ready", "(saving for a mount) not yet",
+    "(takes a sip) so", "[looking for a healer] come join",
+])
+def test_status_in_parentheses_stays(line):
+    """A parenthesis or a bracket directs only on strong evidence: a stage word, a physical action,
+    a gesture (never any -ing word before a preposition)."""
+    assert strip_asides(line, labels=False) == line
+    assert restrain(line, ctx(private=False, game=True)) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("we won and honestly i'm proud", "we won and i'm proud"),
+    ("it was long but honestly, it was fun", "it was long but it was fun"),
+])
+def test_honestly_opening_a_clause_after_a_conjunction_goes(line, kept):
+    assert drop_hedges(line, keep=False) == kept
