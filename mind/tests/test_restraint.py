@@ -839,8 +839,7 @@ def test_her_words_in_parentheses_stay(line):
     ("(smiles softly) hi", "hi"),
     ("(takes a sip) so", "so"),
     ("[Moans softly] come here", "come here"),
-    ("*so damn* good", "good"),  # a star span is a direction by its form (no typo fix: one word)
-    ("(pulls you closer) hey", "hey"),  # a game noun's verb before whom it is done to
+    ("*sips coffee*", ""),  # alone on its line, a direction by its form (strip_asides may empty)
     ("ok (laughs nervously)", "ok"),
     ("[soft giggle] stop", "stop"),
 ])
@@ -888,3 +887,71 @@ def test_a_bracket_with_a_label_colon_a_digit_or_a_question_stays(line):
 def test_brackets_with_none_of_those_still_go():
     assert strip_asides("[soft voice] come here") == "come here" and strip_asides("ok [sleepy]") == "ok"
     assert strip_asides("[off the record] i liked it") == "i liked it"
+
+
+# -- fix round 1 (Task 19 review): no rule takes words that are no direction, vocative or filler --
+
+@pytest.mark.parametrize("line", [
+    "raid tonight (starts at 8)", "(logging off at 10)", "(heading out in 5)", "(coming with us?)",
+    "(missing you)", "(loving it)", "(beats me)", "(reminds me of you)", "ok (coming back soon)",
+    "(opens at 9) ok", "(note: raid at 8) ok",
+    "(pulls you closer) hey", "(whispers in your ear) hi",  # a person word: she speaks to him
+])
+def test_speech_in_parentheses_is_never_cut(line):
+    """A parenthesis with a digit, a question mark, a label's colon or a first- or second-person
+    word is her speech, and so is one that opens on a common speech verb (_NOT_VERBS)."""
+    assert strip_asides(line) == line
+    assert restrain(line, ctx(private=True, game=False)) == line
+
+
+@pytest.mark.parametrize("line", [
+    "ok, my king is here, let's go",  # the subject
+    "well, my king said no",
+    "who do i serve, my king or the guild?",  # the object
+    "oh my lord, that was close",  # an exclamation
+    "the guild, my king, and the raid",  # one of a list
+    "Testmage lol pulled again",  # "lol" is no sign that a leading name is calling him
+])
+def test_an_epithet_or_a_name_that_is_no_vocative_stays(line):
+    assert drop_vocatives(line, NAMES, keep=False) == line
+
+
+def test_a_vocative_epithet_before_her_next_words_still_goes():
+    assert drop_vocatives("yes, my lord i will", NAMES, keep=False) == "yes, i will"
+    assert drop_vocatives("i'd die for you, my king, truly", NAMES, keep=False) == "i'd die for you, truly"
+
+
+@pytest.mark.parametrize("line", [
+    "to be honest with you about the raid, i hated it",
+    "promise me one thing, to be honest with me",
+    "honestly speaking",
+])
+def test_a_hedge_phrase_that_carries_its_clause_stays(line):
+    assert drop_hedges(line, keep=False) == line
+
+
+def test_a_hedge_phrase_alone_before_its_comma_still_goes():
+    assert drop_hedges("to be honest with you, i hated it", keep=False) == "i hated it"
+
+
+@pytest.mark.parametrize("line", ["i *do not* care", "you *have to* come", "that was *really really* good",
+                                  "that is *not my fault*", "*you know who* did it", "*so damn* good",
+                                  "(pic in a sec)", "ok (selfie later)", "(screenshot pls) ok"])
+def test_emphasis_in_her_sentence_and_her_photo_words_stay(line):
+    """A star span with a word beside it on its line is emphasis in her sentence unless its words
+    read as a direction ("ok *bites her lip*, fine" still loses it; "*sips coffee*" alone on its
+    line too); a parenthesis opening on a photo's noun before more words is what she will send,
+    in her words."""
+    assert strip_asides(line) == line
+    assert strip_asides("ok *bites her lip*, fine") == "ok, fine"
+    assert strip_asides("(photo)") == ""
+
+
+def test_the_predicate_the_item_linker_asks():
+    """restraint.stage_bracket: the bracket strip_asides would cut, for ItemLinker.canonical to keep
+    its brackets until restraint takes it."""
+    from leeroy_mind.talk.restraint import stage_bracket
+    assert all(map(stage_bracket, ["[moans softly]", "[soft voice]", "[sleepy]", "[sighs]"]))
+    assert not any(map(stage_bracket, ["[Shadowmourne]", "[i think so]", "[side note: raid at 8]",
+                                       "[raid at 8]", "[soft voice?]", "(whispering)", "*sighs*",
+                                       "[Epic Sword of Doom]", "[a [b]"]))

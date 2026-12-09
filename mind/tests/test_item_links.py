@@ -117,9 +117,50 @@ def test_junk_boss_and_place_names_are_never_items():
 
 
 def test_brackets_that_name_no_item_lose_them():
+    """But for a stage direction or a label (restraint.stage_bracket: "[lol]" and "[x]" are
+    lowercase brackets with no person word since Task 19's bracket ruling), which keeps its
+    brackets for restraint to take whole."""
     lk = linker()
-    assert lk.canonical("[lol] that [Epic Sword of Doom] tho", 80) == "lol that Epic Sword of Doom tho"
-    assert lk.canonical("ok :] [x]", 80) == "ok :] x"
+    assert lk.canonical("[ok lol] that [Epic Sword of Doom] tho", 80) == "[ok lol] that Epic Sword of Doom tho"
+    assert lk.canonical("[i lol'd] that [Epic Sword of Doom] tho", 80) == "i lol'd that Epic Sword of Doom tho"
+    assert lk.canonical("ok :] [x]", 80) == "ok :] [x]"
+
+
+def test_a_stage_direction_keeps_its_brackets_for_restraint():
+    """Task 19 fix round 1: canonical ran before restraint and took a direction's brackets
+    ("moans softly come here"), so restraint never saw it on a game turn."""
+    lk = linker()
+    assert lk.canonical("[moans softly] come here", 80) == "[moans softly] come here"
+    assert lk.canonical("[soft voice] gz on [shadowmourne]", 80) == "[soft voice] gz on [Shadowmourne]"
+    assert lk.canonical("[Epic Sword of Doom] [side note: raid at 8]",
+                        80) == "Epic Sword of Doom side note: raid at 8"
+    # an item's name past the slots is no direction: it loses its brackets as before
+    assert lk.canonical("[Shadowmourne] [Hearthstone] [linen cloth]",
+                        80) == "[Shadowmourne] [Hearthstone] linen cloth"
+
+
+@pytest.mark.parametrize("channel", ["whisper", "guild"])
+def test_restraint_takes_a_direction_whole_on_game_turns(store, clock, tmp_path, channel):
+    """End to end with an item table: the line is linked (_link_items) then styled with
+    restraint on (_style), as the pipeline does; the direction goes, the item links stay and an
+    unknown capitalised bracket loses its brackets as before."""
+    from leeroy_mind.talk.pipeline import TurnMeta
+    from leeroy_mind.talk import restraint
+    r = plain_rig(store, clock, tmp_path, restraint=True)
+    try:
+        t = reply_to_human(101, channel)
+        t.to_guid = HUMAN if channel == "whisper" else 0
+        p = r.engine.personas.get(101)
+        meta = TurnMeta("t")
+        styled = lambda text: " ".join(s.line for s in r.engine._style(
+            t, p, r.engine._link_items(t, meta, text), close=False))
+        assert styled("[moans softly] come here") == "come here"
+        out = styled("[moans softly] gz on [shadowmourne] and [Epic Sword of Doom]")
+        assert "moans" not in out and "[Shadowmourne]" in out
+        assert "epic sword of doom" in out.casefold() and "[" not in out.replace("[Shadowmourne]", "")
+        assert restraint.strip_asides("[Shadowmourne] dropped") == "[Shadowmourne] dropped"
+    finally:
+        r.close()
 
 
 def test_at_most_two_links_and_brackets_go_first():

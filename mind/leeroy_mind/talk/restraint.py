@@ -382,6 +382,9 @@ def _aside_cut(text: str, start: int, end: int) -> tuple[int, int] | None:
 # lip", "giggling"), maybe after "she" or "he" ("she smiles"), or on an article or a describing word
 # before a stage word ("a soft moan", "a pause")
 _STAGE = frozenset(ASIDE_WORDS) - {"note", "ooc", "aside"}
+# a photo's nouns: alone in parentheses a fake attachment ("(photo)"), before more words her own
+# ("(pic in a sec)")
+_PHOTO_NOUNS = frozenset({"photo", "pic", "selfie", "screenshot", "attached"})
 _BEFORE_STAGE = frozenset({"a", "an", "the", "another", "soft", "quiet", "small", "little", "tiny",
                            "big", "long", "deep", "low", "shy", "sly", "slight", "faint", "sharp",
                            "sudden", "nervous", "playful"})
@@ -399,7 +402,9 @@ _NOT_VERBS = frozenset({
     "yours", "ours", "theirs", "means", "seems", "sounds", "depends", "happens", "works", "matters",
     "helps", "nothing", "something", "anything", "everything", "morning", "evening", "during",
     "being", "going", "kidding", "thinking", "wedding", "building", "meeting", "ending", "feeling",
-    "thing", "things", "bring", "spring", "string", "darling", "sibling"})
+    "thing", "things", "bring", "spring", "string", "darling", "sibling", "coming", "heading",
+    "missing", "loving", "beats", "reminds", "starts", "opens", "logging", "needs", "brings",
+    "hoping", "ends", "closes"})
 # the game's nouns in -s: a direction only before whom it is done to ("(pulls you closer)", never
 # "(heals on me)", "(adds at the door)")
 _GAME_NOUNS = frozenset({
@@ -456,16 +461,50 @@ def _label(span: str) -> bool:
     return not any(w[:1].isupper() for w in span.split()) and not _PERSON.search(span)
 
 
+def _cuttable(span: str) -> bool:
+    """The aside `span` (with its marks) is a stage direction or a label by its own words: a
+    starred one; a parenthesis whose words read as a direction (_directs) with no digit, question
+    mark, label's colon (_INFO) or first- or second-person word (_PERSON: "(missing you)" is
+    speech to him); a square bracket with no _INFO that reads as a direction or is a label
+    (_label). Never one that holds another bracket or parenthesis."""
+    inner = span[1:-1]
+    if "(" in inner or "[" in inner:
+        return False
+    if span[0] == "*":
+        return True
+    if _INFO.search(inner):
+        return False
+    if span[0] == "(":
+        words = inner.split()
+        if len(words) > 1 and words[0].casefold() in _PHOTO_NOUNS:
+            return False  # "(pic in a sec)", "(selfie later)": what she will send, in her words
+        return not _PERSON.search(inner) and _directs(inner)
+    return _directs(inner) or _label(inner)
+
+
+def stage_bracket(span: str) -> bool:
+    """`span`, a whole "[...]", is one strip_asides would cut (a direction or a label, never an
+    item link): what ItemLinker.canonical keeps bracketed for restraint to take whole."""
+    return span[:1] == "[" and bool(ASIDE_RE.fullmatch(span)) and _cuttable(span)
+
+
+# a word beside a star span on its line: it is part of her sentence, emphasis ("i *do not* care",
+# "that is *not my fault*", "*you know who* did it") unless its words direct
+_WORD_BEFORE = re.compile(r"\w[^\n]*$")
+_WORD_AFTER = re.compile(r"[^\n]*\w")
+
+
 def _strip_once(text: str) -> str:
     raw = [m.span() for m in _RAW_LINK.finditer(text)]
     found = [m.span() for m in ASIDE_RE.finditer(_mask(text, _RAW_LINK))]
     for start, end in reversed(found):  # from the right: the text left of each stays as found
         if any(start < b and a < end for a, b in raw) or _SHOWN_LINK.search(text, start + 1, end):
             continue  # it holds an item link: never cut
-        inner = text[start + 1:end - 1]
-        if "(" in inner or "[" in inner or (text[start] == "(" and not _directs(inner)) or (
-                text[start] == "[" and (_INFO.search(inner) or not (_directs(inner) or _label(inner)))):
-            continue  # her own words, information in a bracket, or a bracket inside: never cut
+        if not _cuttable(text[start:end]):
+            continue  # her own words, information, or a bracket inside: never cut
+        if (text[start] == "*" and not _directs(text[start + 1:end - 1])
+                and (_WORD_BEFORE.search(text, 0, start) or _WORD_AFTER.match(text, end))):
+            continue  # emphasis in her sentence: "you *have to* come"
         span = _aside_cut(text, start, end)
         if span is not None:
             text = _cut(text, [span])
@@ -481,13 +520,15 @@ def _settle(step: Callable[[str], str], text: str) -> str:
 
 def strip_asides(text: str) -> str:
     """`text` without its stage directions, each with the spaces and marks it would leave doubled
-    or dangling (_aside_cut): of the asides ASIDE_RE finds, every starred one ("*bites her lip*"),
-    the parentheses and brackets whose words read as a direction (_directs: "(whispering)",
-    "(leans in close)", "[moans softly]"), and a square bracket that is a label (_label: "[soft
-    voice]", "[sleepy]"). Her own words stay: in parentheses ("(back in a sec)", "(i think)") and
-    in a bracket with a person word or a capital ("[i'm not sure you want that]"); so does a
-    bracket that carries information (_INFO: "[side note: the raid is at 8]", "[edit: 2 more]",
-    a question mark), and what ASIDE_RE never takes:
+    or dangling (_aside_cut): of the asides ASIDE_RE finds (_cuttable), a starred one that directs
+    or stands alone on its line ("*bites her lip*", never her emphasis: "i *do not* care"), the
+    parentheses and brackets whose words read as a direction (_directs: "(whispering)", "(leans
+    in close)", "[moans softly]"), and a square bracket that is a label (_label: "[soft voice]",
+    "[sleepy]"). Her own words stay: a parenthesis with a person word, a digit, a question mark or
+    a label's colon ("(missing you)", "(starts at 8)", "(coming with us?)"), or one that does not
+    direct ("(back in a sec)", "(i think)"), and a bracket with a person word or a capital ("[i'm
+    not sure you want that]") or that carries information (_INFO: "[side note: the raid is at
+    8]", "[edit: 2 more]"); so does what ASIDE_RE never takes:
     item links ("[Shadowmourne]"), "<3", emoticons, a star inside a word, a one-word
     parenthesis that is no stage word ("(lol)", "(jk)"). A raw link's brackets
     ("|Hitem:..|h[Name]|h") are never read, and an aside that holds an item link stays whole.
@@ -499,7 +540,10 @@ def strip_asides(text: str) -> str:
 _GREETING = (r"(?:hey+|hi+|hello|heya|hiya|yo|oh+|omg|aw+|ok|okay|haha|lol|yes|yeah|yay|thanks"
              r"|thank\s+you|ty|morning|good\s+morning|night|good\s+night|gm|gn)")
 # words a leading name before them can only be calling: "Name i missed you", never its subject
-_AFTER_NAME = r"(?:i|i'?m|im|i'?ll|i'?d|you|u|you'?re|youre|ur|we|omg|lol|haha)(?![\w'’])"
+# ("Name lol pulled again" is its subject)
+_AFTER_NAME = r"(?:i|i'?m|im|i'?ll|i'?d|you|u|you'?re|youre|ur|we)(?![\w'’])"
+# "oh my lord, that was close": an exclamation, never calling him
+_EXCLAIMS = r"(?![ \t]*oh+[ \t]+my[ \t])"
 # what may follow a trailing vocative: marks, emoji or emoticons ("<3", ":D") to its line's end,
 # or a sentence's end
 _TAIL = (r"(?=(?:[ \t]*(?:<3+|[:;=]-?[DPpOo3]\b|[xX]D+\b|[^\w\s,]))*[ \t]*(?:\n|\Z)"
@@ -520,20 +564,22 @@ def _vocatives(names: tuple[str, ...]) -> tuple[re.Pattern, ...]:
     flags = re.I | re.M
     return (
         # "hey Name," / "hey, Name!" / "hey Name" -> "hey," / "hey!" / "hey"
-        re.compile(r"^[ \t]*" + _GREETING + r"(?P<cut>[ \t]*,?[ \t]+" + either + r")"
-                   r"(?=[ \t]*[,!.?…]|[ \t]*(?:\n|\Z))", flags),
+        re.compile(r"^" + _EXCLAIMS + r"[ \t]*" + _GREETING + r"(?P<cut>[ \t]*,?[ \t]+" + either
+                   + r")(?=[ \t]*[,!.?…]|[ \t]*(?:\n|\Z))", flags),
         # "hey Name you're back" / "yes, my lord i will" -> "hey you're back" / "yes, i will"
-        re.compile(r"^[ \t]*" + _GREETING + r"[ \t]*,?(?P<cut>[ \t]+" + either + r")"
-                   r"(?=[ \t]+" + _AFTER_NAME + ")", flags),
+        re.compile(r"^" + _EXCLAIMS + r"[ \t]*" + _GREETING + r"[ \t]*,?(?P<cut>[ \t]+" + either
+                   + r")(?=[ \t]+" + _AFTER_NAME + ")", flags),
         # "Name, how was it" / "My king! you're back" / "Name i missed you"
         re.compile(r"^(?P<cut>[ \t]*" + either + r"(?:[ \t]*[,!]+[ \t]*|[ \t]+(?=" + _AFTER_NAME
                    + r")))(?=\S)", flags),
         # "see you, Name!" / "of course, my king" / "love you, Name <3" / "ok, Name. see you"
         re.compile(r"(?P<cut>[ \t]*,[ \t]*" + either + ")" + _TAIL, flags),
         # "of course, my king, i'll be there" / "yes, my lord i will": an epithet only (a name
-        # between commas may be one of a list)
-        re.compile(r"(?P<cut>[ \t]*,[ \t]*" + epithet + r")(?=[ \t]*,)", flags),
-        re.compile(r",(?P<cut>[ \t]*" + epithet + r")(?=[ \t]+[\w'’])", flags),
+        # between commas may be one of a list), never one of a list ("the guild, my king, and
+        # the raid") nor the subject or the object ("ok, my king is here")
+        re.compile(r"(?P<cut>[ \t]*,[ \t]*" + epithet + r")(?=[ \t]*,(?![ \t]*(?:and|or|&)(?![\w'’])))",
+                   flags),
+        re.compile(r",(?P<cut>[ \t]*" + epithet + r")(?=[ \t]+" + _AFTER_NAME + ")", flags),
     )
 
 
@@ -574,9 +620,10 @@ _HEDGES = (
     # clause-initial with its comma: "honestly, that was fun", "but i mean, it was ok"
     re.compile(_CLAUSE_AT + r"(?P<cut>(?:" + _HONEST + r"|i\s+mean|genuinely|truthfully(?:\s+speaking)?)"
                r"[ \t]*,[ \t]*)(?=\S)", re.I | re.M),
-    # "honestly" and "to be honest" clause-initial with none: "honestly that was fun"
-    re.compile(_CLAUSE_AT + r"(?P<cut>" + _HONEST + r"[ \t]+)(?!(?:is|was|isn'?t|wasn'?t)(?![\w'’]))"
-               r"(?=[\w'’])", re.I | re.M),
+    # "honestly" and "to be honest" clause-initial with none: "honestly that was fun"; never the
+    # start of a phrase that goes on ("to be honest with you about the raid", "honestly speaking")
+    re.compile(_CLAUSE_AT + r"(?P<cut>" + _HONEST + r"[ \t]+)(?!(?:is|was|isn'?t|wasn'?t|about|with"
+               r"|speaking|regarding)(?![\w'’]))(?=[\w'’])", re.I | re.M),
     # trailing: "it was fun, honestly." / "it was fun, to be honest"
     re.compile(r"(?P<cut>[ \t]*,[ \t]*" + _HONEST + r")(?![\w'’])(?![ \t]*\?)" + _TAIL, re.I | re.M),
 )
