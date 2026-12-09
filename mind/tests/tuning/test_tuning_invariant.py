@@ -32,7 +32,11 @@ Re-recorded on 2026-12-09 for round 1 task 20 (no tuning involved): golden_core.
 you're talking about.") before the nothing-rule; in golden_voice.json the replies of a member with a sheet lose the
 "Unasked, you bring up" line (18 prompts of "plain", 13 of "core"), because only an opener, a whisper
 or a flirt of hers (or a turn that initiates) shows it, and this scenario has none for a voiced member. golden_prompts,
-golden_beat, golden_romance and golden_wow did not move (no situation rules, no voice sheet). Nothing else moved."""
+golden_beat, golden_romance and golden_wow did not move (no situation rules, no voice sheet). Nothing else moved.
+
+Round 1 task 21 (members may disagree with each other) re-records nothing: Intent.DISAGREE is drawn only on a
+CONTINUE turn between members, and this scenario holds no CONTINUE turn (its 25 "You want to:" lines are answers to him,
+REPLY_HUMAN, and one WHISPER of hers to him), so no seeded want draw moved. golden_core.json and golden_beat.json are byte-identical to task 20's."""
 import pytest
 
 from conftest import seed_test_cast
