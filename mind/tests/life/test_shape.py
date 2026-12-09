@@ -35,7 +35,7 @@ def test_dm_mirror_dial():
     tight = [dm_words_for(10, T, 10, 200, random.Random(i)) for i in range(1000)]
     assert sorted(tight)[950] <= 30
     mid = statistics.median(dm_words_for(28, T, 5, 200, random.Random(i)) for i in range(1000))
-    assert 40 <= mid <= 110
+    assert 8 <= mid <= 16  # round 1 task 15: matches or undershoots his 28
 
 def test_one_word_draws_are_small():
     ctx = replace(OWED, owed=False, family="game", kind=TurnKind.CONTINUE)
@@ -209,9 +209,28 @@ def test_dm_mirror_follows_his_length_with_a_spread():   # review #331 ruling
         return w[200], w[1000], w[1800]
     short, mid, long = spread(3), spread(28), spread(120)
     # his short lines cap her (self-play audit, 2026-11-17; test_short_lines.py)
-    assert 8 <= short[1] <= 12 and 60 <= mid[1] <= 90 and 120 <= long[1] <= 160
+    # round 1 task 15: she matches or undershoots him instead of inflating
+    assert 5 <= short[1] <= 8 and 8 <= mid[1] <= 15 and 12 <= long[1] <= 26
     assert mid[2] / mid[0] >= 1.4  # a distribution for one message, not one length
     assert dm_words_for(28, T, 0, 200, random.Random(1)) == 200
+
+
+def test_dm_words_for_matches_or_undershoots():
+    import math
+    rng = random.Random(7)
+    his = [max(1, round(random.Random(i).lognormvariate(math.log(13), 0.8))) for i in range(4000)]
+    out = [dm_words_for(h, T, 8, 200, rng) for h in his]
+    ratios = sorted(o / h for o, h in zip(out, his))
+    assert 0.6 <= ratios[len(ratios) // 2] <= 1.0
+    assert sum(o < h for o, h in zip(out, his)) / len(out) >= 0.35
+    assert sorted(out)[int(0.9 * len(out))] <= 40
+    for lo, hi in ((6, 15), (16, 40), (41, 999)):
+        pairs = [(o, h) for o, h in zip(out, his) if lo <= h <= hi]
+        assert statistics.median(o for o, _ in pairs) <= statistics.median(h for _, h in pairs)
+
+
+def test_dm_mirror_zero_keeps_the_cap():
+    assert dm_words_for(14, T, 0, 200, random.Random(1)) == 200
 
 
 def test_zero_setting_is_one_short_line():
