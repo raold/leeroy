@@ -1470,9 +1470,11 @@ def _gpu_run(data: Path) -> Check:
     ollama_blind), while gputrain/receipt_unreadable.json says a crashed run left a receipt a start
     could not read (code receipt_unreadable) or could not save in full (code replay_failed) and while gputrain/unload_unconfirmed.json says a run handed the GPU back without
     confirming its own models were unloaded (code unload_unconfirmed; the console's clear ends both);
+    while gputrain/active.json exists but cannot be read, and while gputrain/active_unreadable.json says one
+    was moved aside (code active_unreadable: a run's receipt may be missing; the console's clear ends it);
     a note while gputrain/active.json says a run is under way. Reads only: ids and codes, never more."""
-    from .gputrain.ledger import (ACTIVE, ATTACH_FAILED, DETECTOR_BLIND, RECEIPT_UNREADABLE, RESTORE_FAILED,
-                                  read_active, read_marker)
+    from .gputrain.ledger import (ACTIVE, ACTIVE_UNREADABLE, ATTACH_FAILED, DETECTOR_BLIND, RECEIPT_UNREADABLE,
+                                  RESTORE_FAILED, read_active, read_marker)
     from .gputrain.plan import ID_RE
     from .gputrain.runner import OLLAMA_BLIND, UNLOAD_UNCONFIRMED, State
     fails = []
@@ -1505,7 +1507,15 @@ def _gpu_run(data: Path) -> Check:
     if unconfirmed is not None:
         fails.append(f"GPU run {unconfirmed['id'] or '?'} handed the GPU back without confirming its own models "
                      "were unloaded (unload_unconfirmed); check `ollama ps`, then the console's clear ends it")
+    if read_marker(data, ACTIVE_UNREADABLE) is not None:
+        fails.append("an active.json that could not be read was moved aside (active_unreadable: "
+                     "gputrain/active.json.unreadable-*): a run's receipt may be missing; check gputrain/runs and "
+                     "the ledger, then the console's clear ends it")
     active = read_active(data) if (data / ACTIVE).exists() else None
+    if active is None and (data / ACTIVE).exists():
+        fails.append("gputrain/active.json cannot be read: every go is refused (run_active) and ac-release.sh "
+                     "refuses until a mind start, or a go while no CLI-mode run holds gputrain/cli.lock, moves "
+                     "it aside")
     note = None
     if active is not None:
         run_id, state = active.get("id"), active.get("state")

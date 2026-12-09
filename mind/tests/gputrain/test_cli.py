@@ -413,7 +413,7 @@ def test_status_with_the_mind_stopped_reads_the_files(tmp_data, monkeypatch, cap
 def test_status_with_the_mind_stopped_lists_every_marker(tmp_data, monkeypatch, capsys):       # G6 review, minor
     monkeypatch.setattr(cli, "mind_running", lambda data: False)
     names = ("restore_failed", "detector_blind", "ollama_blind", "unload_unconfirmed", "receipt_unreadable",
-             "attach_failed")
+             "active_unreadable", "attach_failed")
     for name in names:
         (tmp_data.dir / "gputrain" / f"{name}.json").write_text(
             json.dumps({"id": "rehearsal-1", "attempt": 1, "code": name}), encoding="utf-8")
@@ -941,6 +941,29 @@ def test_two_runners_on_one_data_dir_claim_active_json_once(cli_rig):           
         await asyncio.gather(first, return_exceptions=True)
         return refused.value.refusal.code
     assert arun(go()) == "run_active" and read_active(rig.data) is None
+
+
+def test_a_cli_go_losing_the_claim_to_a_mind_run_records_nothing(cli_rig):            # Codex round 2b
+    rig = cli_rig
+    plan = quick_plan("rehearsal-2")
+    path = write_plan(rig.data, plan)
+    write_active(rig.data, {"id": "rehearsal-1", "attempt": 1, "state": "RUNNING", "mode": "mind",
+                            "owner_pid": os.getpid()})
+    recorded: list[str] = []
+    with pytest.raises(RunRefused) as refused:
+        arun(clihost.go(rig.host, rig.runner, plan, path, record=lambda: recorded.append(plan.id)))
+    assert refused.value.refusal.code == "run_active" and recorded == [] and ledger_rows(rig.data) == []
+    assert read_active(rig.data)["id"] == "rehearsal-1"
+
+
+def test_a_cli_go_sets_an_empty_active_json_aside_and_runs(cli_rig):                     # Codex round 2b
+    from leeroy_mind.gputrain.ledger import ACTIVE, ACTIVE_UNREADABLE, read_marker
+    (cli_rig.data / ACTIVE).parent.mkdir(parents=True, exist_ok=True)
+    (cli_rig.data / ACTIVE).write_bytes(b"")              # a claimant died mid-write (older code, a torn disk)
+    r = arun(cli_rig.run("rehearsal-1", args=("--steps", "3", "--every-ms", "5")))
+    assert r.outcome == "done" and read_active(cli_rig.data) is None
+    assert read_marker(cli_rig.data, ACTIVE_UNREADABLE)["code"] == "active_unreadable"
+    assert [p.read_bytes() for p in (cli_rig.data / "gputrain").glob("active.json.unreadable-*")] == [b""]
 
 
 LOCK_HOLDER = """

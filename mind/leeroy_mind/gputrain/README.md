@@ -85,9 +85,18 @@ cleared only once the receipt is written. Every end writes a receipt (a failed k
 writes none and changes nothing. A stop during the run's own preflight is a refusal. Host calls are
 bounded (`HOST_WAIT_S`); the detector is used one sample at a time, under a lock.
 
-- A run's claim creates `active.json` exclusively (`ledger.claim_active`, `O_EXCL`), so of two runners on
-  one data dir, in one process or two, one claims and the other is refused `run_active`; an `active.json`
-  already there refuses whatever it holds, and a task cancelled before it first ran removes its claim's file.
+- A run's claim creates `active.json` exclusively and whole (`ledger.claim_active`: the JSON is written and
+  fsynced to a temporary beside it, then hard-linked as `active.json`, which fails when one exists), so of two
+  runners on one data dir, in one process or two, one claims and the other is refused `run_active`, and a crash
+  at any step leaves no `active.json` or a whole one, never an empty one; a task cancelled before it first ran
+  removes its claim's file. A go's ledger line is written only once its run is claimed, so a go refused at the
+  claim (another run, in this mode or the other) leaves none.
+- An `active.json` that exists but cannot be read (older code's torn write, a torn disk, a hand edit) blocks
+  every go, and health FAILs on it. A mind start, a mind go and a CLI go move it aside to
+  `active.json.unreadable-<ms>` (`ledger.set_aside_active`; leftover claim temporaries are swept too) and write
+  `active_unreadable.json` (health FAIL: a run's receipt may be missing; the console's clear ends it), then gos
+  are accepted. The mind does so only while no CLI-mode go holds `gputrain/cli.lock` (it probes the lock: a live
+  CLI run may be writing the file) and no run of its own is under way; a CLI go does so holding the lock.
 - Preflight refuses in this order, with fixed words (`REFUSALS`): `run_active`, `no_go`,
   `plan_changed` (the go's digest is not the file's, or the plan differs from its file),
   `input_missing`, `input_changed` (inputs are relative to the host's root), `release_lock`,
@@ -342,7 +351,8 @@ Exit codes (also in `--help`):
   (`console.mindlink`, `by` cli, answered after the preflight); with the mind stopped it takes the CLI
   lock (`gputrain/cli.lock`, an exclusive OS lock held for the whole run and released by the OS if the
   process dies: a second CLI go is refused `run_active` before it records, removes or writes anything),
-  records the go (`by` cli) and runs the plan in the foreground in CLI mode, printing each state and then the
+  claims the run, records the go (`by` cli) and runs the plan in the foreground in CLI mode, printing each
+  state and then the
   receipt line, and exits by how the run ended (the table). Ctrl+C is his Abort (the full restore); a
   second Ctrl+C cancels (the runner's last resort).
 - `abort` and `status` go through the endpoint while the mind runs (status never prints a foreign

@@ -46,7 +46,7 @@ from pathlib import Path
 from leeroy_mind import gpucontrol
 from leeroy_mind.app import AlreadyRunning, InstanceLock, instance_lock_held
 from leeroy_mind.gputrain.host import HEALTH_WAIT_S, health_fails, lock_codes, release_lock_path
-from leeroy_mind.gputrain.ledger import ABORT, CLI_LOCK, STOP, Receipt
+from leeroy_mind.gputrain.ledger import ABORT, CLI_LOCK, STOP, Receipt, set_aside_active
 from leeroy_mind.gputrain.plan import Plan
 from leeroy_mind.gputrain.procs import KILL_S, OLLAMA_START_S
 from leeroy_mind.gputrain.runner import OLLAMA_START_TRIES, REFUSALS, Runner, RunRefused
@@ -358,18 +358,31 @@ def cli_lock(data_dir: Path, run_id: str = "-") -> InstanceLock:
 async def go(host: CliHost, runner: Runner, plan: Plan, path: Path, *, record=None) -> Receipt:
     """A go of `plan` run in the foreground with the mind stopped. First the CLI lock (cli_lock, held until the
     run ends): a second CLI-mode go is refused `run_active` there, before it records, removes or writes
-    anything. Then `record()` (the go's ledger line), a fresh reading of his presence, the run's claim
-    (Runner.start: active.json created exclusively, RunRefused `run_active` while one stands), and only then,
-    the run being this process's, the older request files removed, the run with the host's poll beside it,
-    and the request files removed when it ends. A go refused at its claim touches no request file, so another
-    run's abort.request or stop.request stays for that run. RunRefused when its preflight refuses."""
+    anything. Holding it (and the mind stopped), an active.json that cannot be read is set aside and marked
+    (ledger.set_aside_active). Then a fresh reading of his presence, the run's claim (Runner.start: active.json
+    created atomically and exclusively, RunRefused `run_active` while one stands), and only once claimed
+    `record()` (the go's ledger line, before the run's own preflight reads it), the older request files
+    removed, the run with the host's poll beside it, and the request files removed when it ends. A go refused
+    at its claim records nothing and touches no request file, so another run's abort.request or stop.request
+    stays for that run. RunRefused when its preflight refuses."""
     lock = cli_lock(host.data_dir, plan.id)
     try:
-        if record is not None:
-            record()
+        try:
+            if set_aside_active(host.data_dir, host.clock.now()) is not None:
+                log("gpu_run_active_unreadable", level=logging.WARNING, code="set_aside", by="cli")
+        except OSError as e:                       # it stays; the claim below refuses on it
+            log("gpu_run_active_unreadable", level=logging.WARNING, code="set_aside_failed", by="cli",
+                error=type(e).__name__)
         await host.refresh()                       # his presence for the preflight; no file is touched
         task = runner.start(plan, path, by="cli")  # the claim: this run's active.json, created exclusively
         try:
+            if record is not None:
+                try:
+                    record()                       # only a claimed go is recorded; its first step reads it
+                except BaseException:              # never ran: its claim ends with it (Runner._unclaim)
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise
             for rel in (STOP, ABORT):              # an older request is never this run's
                 try:
                     (host.data_dir / rel).unlink(missing_ok=True)

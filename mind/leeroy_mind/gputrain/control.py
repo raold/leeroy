@@ -36,10 +36,12 @@ a reused pid is another process), gets an `interrupted` receipt (code `crashed`)
 receipt.json exists it is replayed instead: writing the identical receipt again completes a ledger line
 or gpu_run row its write left out. active.json is cleared only once the receipt is persisted in full; a
 write or replay that fails keeps it for the next start, and a receipt.json that cannot be read as that
-attempt's keeps it and writes `receipt_unreadable.json` (health FAIL). Ollama is started in the
-background if it is not running (`restore_failed.json`, code `ollama_start`, when it will not). When a
-stored pause named a run (the hand-off of a mind that stopped mid-run came to this start), the live
-model is then confirmed (MindHost.ensure_live), else `restore_failed.json` code `recovery`. A recovery
+attempt's keeps it and writes `receipt_unreadable.json` (health FAIL). An active.json that exists but
+cannot be read is first moved aside and marked (`active_unreadable.json`, health FAIL; a go does the same)
+unless a CLI-mode go holds cli.lock. Ollama is started in the background if it is not running
+(`restore_failed.json`, code `ollama_start`, when it will not). When a stored pause named a run (the
+hand-off of a mind that stopped mid-run came to this start), the live model is then confirmed
+(MindHost.ensure_live), else `restore_failed.json` code `recovery`. A recovery
 that breaks (or a GpuRuns that cannot be built) still ends a stored pause that names a run, never his
 own, and writes `restore_failed.json` (code `recover_failed`), or `attach_failed.json` when GPU runs
 could not be built at all (the next start that attaches them removes it). A CLI run whose owner is alive
@@ -79,9 +81,11 @@ from leeroy_mind.gpucontrol import KEY, RUN_STOPPING, attempt_value
 from leeroy_mind.gputrain.clihost import CLI_STOP_S
 from leeroy_mind.gputrain.foreign import Detector, PdhSource
 from leeroy_mind.gputrain.host import MindHost
-from leeroy_mind.gputrain.ledger import (ATTACH_FAILED, DETECTOR_BLIND, PLANS, RECEIPT_UNREADABLE, RESTORE_FAILED,
-                                         RUNS, STOP, Receipt, clear_active, go_digest, plans, read_active,
-                                         read_marker, record_go, write_receipt)
+from leeroy_mind.app import AlreadyRunning, InstanceLock
+from leeroy_mind.gputrain.ledger import (ACTIVE, ACTIVE_UNREADABLE, ATTACH_FAILED, CLI_LOCK, DETECTOR_BLIND, PLANS,
+                                         RECEIPT_UNREADABLE, RESTORE_FAILED, RUNS, STOP, Receipt, clear_active,
+                                         go_digest, plans, read_active, read_marker, record_go, set_aside_active,
+                                         write_receipt)
 from leeroy_mind.gputrain.plan import ID_RE, Check, Plan, PlanError, digest, load, preview, quiet_min
 from leeroy_mind.gputrain.procs import Ollama, commit_headroom_gib, free_disk_gib, process_created
 from leeroy_mind.gputrain.runner import (DISK_MARGIN_GIB, FREE_GPU, HOST_WAIT_S, OLLAMA_BLIND, PRESENCE,
@@ -107,7 +111,8 @@ OLLAMA_TRIES = 2
 SHAPES = {"plans": {"action"}, "status": {"action"}, "abort": {"action"}, "show": {"action", "id"},
           "go": {"action", "id", "digest"}, "veto": {"action", "guid", "on"}, "clear": {"action", "marker"}}
 MARKERS = {"detector_blind": DETECTOR_BLIND, "restore_failed": RESTORE_FAILED, "ollama_blind": OLLAMA_BLIND,
-           "unload_unconfirmed": UNLOAD_UNCONFIRMED, "receipt_unreadable": RECEIPT_UNREADABLE}
+           "unload_unconfirmed": UNLOAD_UNCONFIRMED, "receipt_unreadable": RECEIPT_UNREADABLE,
+           "active_unreadable": ACTIVE_UNREADABLE}
 UNAVAILABLE = "The mind is stopping: GPU runs are unavailable."
 NO_PLAN = "There is no plan with that id."
 BAD_PLAN = "This plan cannot be read: prepare it again."
@@ -533,19 +538,25 @@ class GpuRuns:
         if self._cli_late is not None:  # a late CLI run's hold: no run starts until after_cli is done
             log("gpu_run_refused", id=plan.id, reason=CLI_PENDING.code)
             return _refused(CLI_PENDING)
-        if self.active or read_active(self.data_dir) is not None:
+        if not self.active and read_active(self.data_dir) is None and (self.data_dir / ACTIVE).exists():
+            self._set_aside("go")  # one that cannot be read, while no CLI-mode go holds cli.lock
+        if self.active or (self.data_dir / ACTIVE).exists():
             return _refused(REFUSALS["run_active"])
         await self.host.resolve_locks()  # git, once, off the event loop
         await self.app.gpu.world_fresh()  # his presence may hang on the worldserver: a fresh answer (bounded)
         if self.app.stopping or self._closing or self.active:
             return _refused(REFUSALS["run_active"]) if self.active else {
                 "ok": False, "error": "mind_unavailable", "message": UNAVAILABLE}
-        record_go(self.data_dir, plan.id, plan_digest, by=by, now=self.app.clock.now())
         self._last_refusal = None
         try:
             task = self.runner.start(plan, path, by=by)  # claims the runner now: a second go is run_active
         except RunRefused as e:
-            return _refused(e.refusal)
+            return _refused(e.refusal)  # a loser records no go line
+        try:  # only a claimed go is recorded, before the task's first step (its preflight) reads it
+            record_go(self.data_dir, plan.id, plan_digest, by=by, now=self.app.clock.now())
+        except BaseException:
+            task.cancel()  # never ran: its claim ends with it (Runner._unclaim)
+            raise
         # From here the run is under way (active_id names it): his Abort, Free GPU, login or post during
         # its own preflight stop it, and the preflight turns that stop into its refusal.
         self.host.begin(plan.id)  # before the task first runs
@@ -702,8 +713,32 @@ class GpuRuns:
             (self.data_dir / RECEIPT_UNREADABLE).unlink(missing_ok=True)
             log("gpu_run_marker_cleared", marker="receipt_unreadable", existed=1, by="recover")
 
+    def _set_aside(self, by: str) -> None:
+        """An active.json that exists but cannot be read is set aside and marked (ledger.set_aside_active) when
+        no run of this mind is under way and no CLI-mode go holds cli.lock (probed here: a live CLI run may be
+        writing it); while one does, it is left alone and the go stays refused."""
+        if self.active:
+            return
+        try:
+            probe = InstanceLock(self.data_dir / CLI_LOCK).acquire()
+        except AlreadyRunning:
+            log("gpu_run_active_unreadable", level=logging.WARNING, code="cli_lock_held", by=by)
+            return
+        try:
+            moved = set_aside_active(self.data_dir, self.app.clock.now())
+        except OSError as e:
+            log("gpu_run_active_unreadable", level=logging.WARNING, code="set_aside_failed", by=by,
+                error=type(e).__name__)
+            return
+        finally:
+            probe.release()
+        if moved is not None:
+            log("gpu_run_active_unreadable", level=logging.WARNING, code="set_aside", by=by)
+
     def recover(self) -> None:
         """At start, before anything serves (see the module docstring)."""
+        if read_active(self.data_dir) is None and (self.data_dir / ACTIVE).exists():
+            self._set_aside("recover")
         active = read_active(self.data_dir)
         if active is not None and active.get("mode") == "cli":
             pid, born = active.get("owner_pid"), active.get("owner_created")

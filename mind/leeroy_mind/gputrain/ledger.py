@@ -5,7 +5,9 @@ import json
 import math
 import os
 import re
+import secrets
 import sqlite3
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -23,6 +25,8 @@ DETECTOR_BLIND = "gputrain/detector_blind.json"
 ATTACH_FAILED = "gputrain/attach_failed.json"  # GPU runs could not start in this mind
 CLI_LOCK = "gputrain/cli.lock"     # a CLI-mode go holds an exclusive OS lock on it for its whole run
 RECEIPT_UNREADABLE = "gputrain/receipt_unreadable.json"  # a crashed run's receipt.json could not be replayed
+ACTIVE_UNREADABLE = "gputrain/active_unreadable.json"    # an active.json that could not be read was moved aside
+CLAIM_SUFFIX = ".claim"            # claim_active's temporary beside active.json, linked into place
 OUTCOMES = ("done", "login_abort", "foreign_abort", "owner_abort", "stopped_by_owner",
             "failed", "interrupted")
 
@@ -130,24 +134,51 @@ def write_active(data_dir: Path, state: dict) -> None:
 
 
 def claim_active(data_dir: Path, state: dict) -> bool:
-    """Creates active.json with `state` only when none exists (an exclusive create, so one claim wins across
-    processes): False when a file is there already, whatever it holds. A write that fails after the create
-    removes the file again and raises."""
+    """Creates active.json with `state` only when none exists, atomically and with its content in place: the
+    JSON is written and fsynced to a temporary file beside it (CLAIM_SUFFIX), then hard-linked as active.json
+    (os.link fails when the target exists, on NTFS as elsewhere), so of two claims, in one process or two, one
+    wins, and a crash at any step leaves either no active.json or a whole one, never an empty one (at worst a
+    temporary, which set_aside_active sweeps). False when a file is there already, whatever it holds."""
     path = Path(data_dir) / ACTIVE
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}{CLAIM_SUFFIX}")
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))
-    except FileExistsError:
-        return False
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with open(tmp, "x", encoding="utf-8") as f:
             json.dump(state, f, sort_keys=True, allow_nan=False)
             f.flush()
             os.fsync(f.fileno())
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
-    return True
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
+def set_aside_active(data_dir: Path, now: float) -> str | None:
+    """For a caller that holds the claim's exclusivity (no CLI-mode go holds cli.lock, or it is the one that
+    does; no run of its own under way): leftover claim temporaries are removed, and an active.json that exists
+    but cannot be read (older code's torn write, a torn disk, a hand edit) is moved aside to
+    active.json.unreadable-<ms> and marked (ACTIVE_UNREADABLE, code active_unreadable: a run's receipt may be
+    missing), so a go is accepted again. The moved-aside name, or None when there was nothing to move. OSError
+    when the move fails (the file stays)."""
+    path = Path(data_dir) / ACTIVE
+    for tmp in path.parent.glob(f"{path.name}.*{CLAIM_SUFFIX}"):
+        with suppress(OSError):
+            tmp.unlink()
+    if not path.exists() or read_active(data_dir) is not None:
+        return None
+    aside = path.with_name(f"{path.name}.unreadable-{int(now * 1000)}")
+    os.replace(path, aside)
+    marker = Path(data_dir) / ACTIVE_UNREADABLE
+    with suppress(OSError):
+        tmp = marker.with_name(marker.name + ".tmp")
+        tmp.write_text(json.dumps({"id": None, "attempt": None, "at": now, "code": "active_unreadable",
+                                   "moved": aside.name}), encoding="utf-8")
+        os.replace(tmp, marker)
+    return aside.name
 
 
 def read_active(data_dir: Path) -> dict | None:

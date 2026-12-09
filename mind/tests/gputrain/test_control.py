@@ -2292,3 +2292,74 @@ def test_a_failed_crashed_receipt_write_keeps_active_json(tmp_path, monkeypatch)
         finally:
             await again.app.stop()
     run(go())
+
+
+# -- Codex round 2b on #562: an active.json that cannot be read never wedges every go ---------------------------
+
+def test_an_empty_active_json_left_by_a_crash_is_set_aside_at_start_and_a_go_runs(tmp_path, caplog):
+    """The reviewer's probe (test_probe_g6c2), adopted: an active.json a claimant left empty when it died is
+    moved aside and marked by the next start (no CLI-mode go holds cli.lock), health FAILs on the marker, and a
+    go is accepted."""
+    from leeroy_mind.gputrain.ledger import ACTIVE_UNREADABLE
+    from leeroy_mind.health import FAIL, _gpu_run
+    data = tmp_path / "mind-data"
+    (data / "gputrain").mkdir(parents=True)
+    (data / ACTIVE).write_bytes(b"")
+
+    async def body(rig):
+        assert not (rig.data / ACTIVE).exists()
+        assert [p.name for p in (rig.data / "gputrain").glob("active.json.unreadable-*")]
+        assert read_marker(rig.data, ACTIVE_UNREADABLE)["code"] == "active_unreadable"
+        check = _gpu_run(rig.data)
+        assert check.status == FAIL and "active_unreadable" in check.text
+        await rig.go("train-9", ("train", "exclusive", 12.0))            # accepted
+        await rig.until("RUNNING")
+        assert read_active(rig.data)["id"] == "train-9"
+        assert (await rig.runs.action({"action": "clear", "marker": "active_unreadable"}))["cleared"]
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        rig_run(tmp_path, body)
+    assert "gpu_run_active_unreadable" in caplog.text and "code=set_aside" in caplog.text
+
+
+def test_an_unreadable_active_json_found_at_a_go_is_set_aside_unless_a_cli_go_holds_its_lock(tmp_path, caplog):
+    from leeroy_mind.app import InstanceLock
+    from leeroy_mind.gputrain.ledger import ACTIVE_UNREADABLE, CLI_LOCK
+    from leeroy_mind.health import FAIL, _gpu_run
+
+    async def body(rig):
+        (rig.data / ACTIVE).parent.mkdir(parents=True, exist_ok=True)
+        (rig.data / ACTIVE).write_bytes(b'{"id": "train-8", "atte')     # torn after the start
+        check = _gpu_run(rig.data)
+        assert check.status == FAIL and "cannot be read" in check.text
+        path = rig.plan("train-9", ("train", "exclusive", 12.0))
+        go = {"action": "go", "id": "train-9", "digest": digest(path)}
+        held = InstanceLock(rig.data / CLI_LOCK).acquire()             # a CLI-mode go may be live and writing
+        try:
+            reply = await rig.runs.action(go)
+            assert (reply["ok"], reply["error"]) == (False, "run_active")
+            assert (rig.data / ACTIVE).read_bytes().endswith(b'"atte') and not (rig.data / ACTIVE_UNREADABLE).exists()
+        finally:
+            held.release()
+        assert (await rig.runs.action(go)) == {"ok": True, "started": True, "id": "train-9"}   # its lock free
+        assert read_marker(rig.data, ACTIVE_UNREADABLE)["code"] == "active_unreadable"
+        assert [p.read_bytes() for p in (rig.data / "gputrain").glob("active.json.unreadable-*")] == [
+            b'{"id": "train-8", "atte']
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        rig_run(tmp_path, body)
+    assert "code=cli_lock_held" in caplog.text and "code=set_aside" in caplog.text
+
+
+def test_a_mind_go_that_loses_the_claim_to_another_process_records_no_go_line(tmp_path):
+    async def body(rig):
+        path = rig.plan("train-9", ("train", "exclusive", 12.0))
+        resolve = rig.host.resolve_locks
+
+        async def cli_claims_meanwhile():                              # a CLI-mode go claims in this gap
+            write_active(rig.data, active_state("rehearsal-2", mode="cli", pid=dead_pid()))
+            await resolve()
+        rig.host.resolve_locks = cli_claims_meanwhile
+        reply = await rig.runs.action({"action": "go", "id": "train-9", "digest": digest(path)})
+        assert (reply["ok"], reply["error"]) == (False, "run_active")
+        assert [r for r in ledger_rows(rig.data) if r.get("kind") == "go"] == []   # no orphan go line
+        assert read_active(rig.data)["id"] == "rehearsal-2"            # the winner's file, untouched
+    rig_run(tmp_path, body)
