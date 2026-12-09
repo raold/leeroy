@@ -33,6 +33,14 @@ function activeOf(value) {
   return record(value) && (typeof value.id === 'string' || typeof value.state === 'string') ? value : null;
 }
 
+// What the panel's poll asks for: the full view while its dialog is open, the brief one (files only) while it is
+// closed, and nothing while the page is hidden (the console's rule: a hidden page reads only the unread feed) or
+// has lost its key.
+export function pollPath({open = false, hidden = false, keyLost = false} = {}) {
+  if (hidden || keyLost) { return null; }
+  return open ? '/api/gpurun' : '/api/gpurun?brief=1';
+}
+
 // "Running photo-pilot: train (2/3), 12 of about 40 min"
 export function activeLine(a) {
   if (!record(a) || typeof a.id !== 'string') { return ''; }

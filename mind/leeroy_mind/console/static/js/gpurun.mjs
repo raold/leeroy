@@ -1,11 +1,12 @@
 import { $, KEY_REFUSED, api, clear, el, emit, keyGen, obj, on, refused } from "./core.mjs";
-import { previewText, receiptLine, runModel, runResult } from "./gpurunmodel.mjs";
+import { pollPath, previewText, receiptLine, runModel, runResult } from "./gpurunmodel.mjs";
 
 // The top bar's GPU runs (console/gpurunview.py): a button after Free GPU, a line under the strip while a
 // restore failed or another program holds the GPU, and a dialog with each prepared plan's preview, Go and
 // Not now, Abort run, every marker with its Clear, the Identity check (the photo identity track fills it)
 // and the last receipts. GET /api/gpurun every OPEN_MS while the dialog is open, else every CLOSED_MS
-// (brief: no previews) while the page is visible. A go waits for the run's own preflight (GO_MS).
+// (brief: no previews); never while the page is hidden (a hidden page reads only the unread feed), and at once
+// when it is shown again. A go waits for the run's own preflight (GO_MS).
 const OPEN_MS = 5000, CLOSED_MS = 60000, GO_MS = 200000;
 const NO_ANSWER = 'The console did not confirm this action. It may have completed; check its state before trying again.';
 let status = null, busy = false, aborting = false, keyLost = false, reading = false, again = false, timer = null;
@@ -149,11 +150,12 @@ function render() {
 }
 
 async function read() {
-  if (keyLost) { return; }
+  const path = pollPath({open: dialog.open, hidden: document.hidden, keyLost});
+  if (!path) { return; }                  // hidden or keyless: read again when shown (visibilitychange)
   if (reading) { again = true; return; }  // asked again meanwhile (the dialog opened): once more after this
   reading = true;
   try {
-    const r = await api('/api/gpurun' + (dialog.open ? '' : '?brief=1'), {poll: true});
+    const r = await api(path, {poll: true});
     if (!refused(r) && r.status === 200) { status = await r.json(); }
   } catch (e) { /* the strip says when the console cannot be reached */ }
   reading = false;
@@ -163,7 +165,7 @@ async function read() {
 
 function schedule() {
   clearInterval(timer);
-  timer = setInterval(() => { if (dialog.open || !document.hidden) { read(); } }, dialog.open ? OPEN_MS : CLOSED_MS);
+  timer = setInterval(read, dialog.open ? OPEN_MS : CLOSED_MS);  // read() asks nothing while the page is hidden
 }
 
 open.addEventListener('click', () => {

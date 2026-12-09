@@ -1,10 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeLine, markerList, previewText, receiptLine, runModel, runResult } from '../../../leeroy_mind/console/static/js/gpurunmodel.mjs';
+import { activeLine, markerList, pollPath, previewText, receiptLine, runModel, runResult } from '../../../leeroy_mind/console/static/js/gpurunmodel.mjs';
 
 const VALID = {id: 'photo-pilot', track: 'photo', purpose: 'a synthetic pilot', digest: 'a'.repeat(64),
                est_min: 20, quiet_min: 21, vram_gib: 14, phases: 1, went: false, preview: 'GPU run photo-pilot'};
 
+test('a hidden page asks nothing, open dialog or not; a shown one asks the view it shows', () => {
+  for (const open of [false, true]) {
+    assert.equal(pollPath({open, hidden: true}), null);
+    assert.equal(pollPath({open, keyLost: true}), null);
+  }
+  assert.equal(pollPath({open: true, hidden: false}), '/api/gpurun');
+  assert.equal(pollPath({open: false, hidden: false}), '/api/gpurun?brief=1');
+});
 test('a held run shows the program names and the hold rule', () => {
   const m = runModel({active: {state: 'FOREIGN_ABORT'}, foreign_names: ['somegame.exe']}, {});
   assert.match(m.hold, /somegame\.exe/); assert.match(m.hold, /gone 5 minutes/);
