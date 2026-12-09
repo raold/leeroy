@@ -2473,6 +2473,27 @@ bool DojoPrimeTocStates(std::string const& id)
     return true;
 }
 
+// The ICC Saurfang intro fixture: Marrowgar, Deathwhisper and the Gunship are
+// prepared DONE, never earned kills; every later encounter is still untouched.
+bool DojoPrimeIccStates(std::string const& id)
+{
+    if (!active || active->event.id != id || active->command.mapId != 631
+        || active->stage != Stage::Running || active->stageElapsed > 10000) return false;
+    auto* leader = FindOnline(active->command.leaderGuid);
+    auto* instance = leader ? leader->GetInstanceScript() : nullptr;
+    if (!instance || instance->GetEncounterCount() < 4) return false;
+    std::vector<uint8> states;
+    for (uint32 i = 0; i < instance->GetEncounterCount(); ++i)
+    {
+        auto const state = instance->GetBossState(i);
+        if (i < 3 ? state != DONE : (state == DONE || state == IN_PROGRESS)) return false;
+        states.push_back(static_cast<uint8>(state));
+    }
+    active->previousBossStates = states;
+    active->dojoPreparedBossStates = states;
+    return true;
+}
+
 bool DojoStopOffline(std::string const& id)
 {
     if (!active || active->event.id != id) return false;

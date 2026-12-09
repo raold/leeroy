@@ -53,6 +53,7 @@
 #include "DojoNaxxPass.h"
 #include "DojoTocIntro.h"
 #include "DojoStall.h"
+#include "DojoSaurfang.h"
 
 // Older production baselines can run this harness. A worm-support trial
 // refuses unless the candidate includes that feature's policy.
@@ -123,6 +124,7 @@ struct OfflineFixture
     DojoNaxxPass naxxPass;
     DojoTocIntro tocIntro;
     DojoStall stall;
+    DojoSaurfang saurfang;
 
     std::array<Player*, 10> RaidActors() const
     {
@@ -389,6 +391,7 @@ struct OfflineFixture
             naxxPass.Tick(RaidActors(), native, token, error, diff);
             tocIntro.Tick(RaidActors(), native, token, error, diff);
             stall.Tick(RaidActors(), native, error, diff);
+            saurfang.Tick(RaidActors(), native, token, error, diff);
             if (!native.value("active", false)) { RestoreWormSupport(); ReleaseFrontier(); }
             PrepareFrontier(native, diff);
             if (frontier == "ready")
@@ -471,9 +474,10 @@ struct OfflineFixture
         bool const tocIntroTrial = scenario == "toc-anub-intro" || scenario == "toc-anub-pass";
         bool const stallTrial = scenario == "offline-native-stall";
         bool const valithriaTrial = scenario == "icc-valithria-frontier";
+        bool const saurfangTrial = scenario == "icc-saurfang-intro" || scenario == "icc-saurfang-intro-control";
         if (wormTrial && !DOJO_HAS_TOC_WORM_SUPPORT) return "toc_worm_feature_missing_from_candidate";
         map = scenario == "toc" || scenario == "toc-full" || reserveTrial || wormTrial || tocIntroTrial || stallTrial ? 649
-            : scenario == "ulduar" || scenario == "ulduar-full" ? 603 : scenario == "icc" || valithriaTrial ? 631 : naxxTrial ? 533 : 0;
+            : scenario == "ulduar" || scenario == "ulduar-full" ? 603 : scenario == "icc" || valithriaTrial || saurfangTrial ? 631 : naxxTrial ? 533 : 0;
         if (!map) return "unknown offline scenario";
         std::vector<std::size_t> requested{1, 2, 3, 4, 5, 6, 7, 8, 9};
         requested.push_back(reserveTrial ? 11 : 10);
@@ -509,6 +513,9 @@ struct OfflineFixture
         tocIntro.completeEncounter = scenario == "toc-anub-pass";
         stall = {};
         stall.state = stallTrial ? "pending" : "none";
+        saurfang = {};
+        saurfang.state = saurfangTrial ? "pending" : "none";
+        saurfang.control = scenario == "icc-saurfang-intro-control";
         scriptedWipe = restartingSeen = false; restartsAtWipe = wipeBoss = mainTankAtWipe = 0;
         tankSwapForced = false;
         selfResSuppressed = 0;
@@ -588,6 +595,7 @@ struct OfflineFixture
         if (!native.value("active", false)) naxxPass.Release(RaidActors());
         if (!native.value("active", false)) tocIntro.Release(RaidActors());
         if (!native.value("active", false)) stall.Release(RaidActors());
+        if (!native.value("active", false)) saurfang.Release(RaidActors());
         json bodies = json::array(), damage = json::array(), pools = json::array();
         json enemies = json::array(), spellSamples = json::array();
         json ulduarBosses = json::array(), ulduarHarpoons = json::array(), ulduarSupport = json::array();
@@ -744,6 +752,7 @@ struct OfflineFixture
             {"naxx_pass", naxxPass.Snapshot()},
             {"toc_intro", tocIntro.Snapshot()},
             {"native_stall", stall.Snapshot()},
+            {"saurfang_intro", saurfang.Snapshot()},
             {"toc_worm_support", {{"requested", wormRequested}, {"active_samples", wormSamples}, {"restored", wormRestored}}},
             {"toc_twins", {{"enabled", sPlayerbotAIConfig.TwinValkyrInteractions},
                 {"active_samples", twinsSamples}, {"essence_seen", twinsEssenceSeen}}},

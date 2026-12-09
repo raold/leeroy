@@ -28,7 +28,8 @@ def add_parser(sub) -> None:
     offline.add_argument("--target", required=True, choices=("toc-beasts", "toc-full", "ulduar-full", "ulduar-route", "toc-slime-pools", "toc-slime-pools-control",
         "ulduar-xt", "ulduar-restart", "ulduar-tank-restart", "ulduar-forced-tank-restart",
         "icc-deathwhisper", "icc-gunship", "icc-valithria", "icc-valithria-frontier", "offline-reserves",
-        "naxx-gothik-pass", "naxx-gothik-pass-control", "toc-anub-intro", "toc-anub-pass", "offline-native-stall"))
+        "naxx-gothik-pass", "naxx-gothik-pass-control", "toc-anub-intro", "toc-anub-pass", "offline-native-stall",
+        "icc-saurfang-intro", "icc-saurfang-intro-control"))
     offline.add_argument("--toc-worm-support", action="store_true", help="measure the candidate worm support in this isolated run")
     offline.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")

@@ -27,7 +27,10 @@ TARGETS = {"toc-beasts": ("toc", 649, 0), "ulduar-xt": ("ulduar", 603, 3),
            "icc-valithria": ("icc", 631, 10), "icc-valithria-frontier": ("icc-valithria-frontier", 631, 10),
            "offline-reserves": ("toc-reserves", 649, None),
            "ulduar-restart": ("ulduar", 603, None), "ulduar-tank-restart": ("ulduar", 603, None),
-           "ulduar-forced-tank-restart": ("ulduar", 603, None)}
+           "ulduar-forced-tank-restart": ("ulduar", 603, None),
+           "icc-saurfang-intro": ("icc-saurfang-intro", 631, None),
+           "icc-saurfang-intro-control": ("icc-saurfang-intro-control", 631, None)}
+SAURFANG = {"icc-saurfang-intro", "icc-saurfang-intro-control"}
 
 # Ulduar's production offline route currently supports five encounters.
 # The omitted nine remain explicitly unverified, never counted as kills.
@@ -67,6 +70,9 @@ def reached(observation, *, target, token):
     if target == "offline-native-stall":
         from .offline_stall import reached_stall
         return reached_stall(observation)
+    if target in SAURFANG:
+        from .offline_icc import reached_saurfang
+        return reached_saurfang(observation, control=target.endswith("-control"))
     if target in FULL_ROUTES:
         count, required = FULL_ROUTES[target]
         states = native.get("boss_states")
@@ -202,6 +208,20 @@ def retain_runtime_logs(layout, out, started_at):
             shutil.copyfile(path, destination)
             retained[name] = raids.fingerprint(destination)
     return retained
+
+
+def saurfang_lines(report, out, target):
+    """dungeon-clear's own intro lines for the measured instance must agree with the native verdict."""
+    from .offline_icc import intro_lines, lines_agree
+    gate = (report.get("milestone") or report.get("terminal") or {}).get("saurfang_intro", {})
+    instance = gate.get("instance")
+    path = out / "DungeonClear.log"
+    if type(instance) is not int or instance <= 0 or not path.is_file():
+        report["saurfang_lines"] = None
+        return False
+    counts = intro_lines(path.read_text(encoding="utf-8", errors="replace"), instance)
+    report["saurfang_lines"] = counts
+    return lines_agree(counts, control=target.endswith("-control"), candidate_intro=gate.get("candidate_intro"))
 
 
 def _fixture_accounts(layout, log):
@@ -345,7 +365,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                             report["gate_failure"] = "naxx_pass_deadline_or_wipe"
                             report["failure_observation"] = observed
                             client.command("dojo offline stop")
-                    if (target == "icc-valithria-frontier" and not report.get("gate_failure")
+                    if (target in {"icc-valithria-frontier", *SAURFANG} and not report.get("gate_failure")
                             and native.get("event", {}).get("wipes", 0) > 0):
                         # A restart returns to a fresh ICC instance at Marrowgar.
                         # That unrelated full route cannot certify this prepared frontier.
@@ -396,6 +416,8 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                             report["cleanup"] = report["cleanup"] and observed.get("native_stall", {}).get("released") is True
                         if target == "icc-valithria-frontier":
                             report["cleanup"] = report["cleanup"] and observed.get("valithria_frontier", {}).get("setup_strategies_restored") is True
+                        if target in SAURFANG:
+                            report["cleanup"] = report["cleanup"] and observed.get("saurfang_intro", {}).get("strategies_restored") is True
                         if toc_worm_support:
                             report["cleanup"] = report["cleanup"] and observed.get("toc_worm_support", {}).get("restored") is True
                         if target == "offline-reserves":
@@ -435,6 +457,8 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
             _set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.OfflineValithria": "0"})
             # Preserve only native logs written after this trial attempted boot.
             report["native_logs"] = retain_runtime_logs(layout, out, runtime_started_at)
+            if target in SAURFANG:
+                report["ok"] = report["ok"] and saurfang_lines(report, out, target)
         report["ok"] = report["ok"] and report["stopped"]
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

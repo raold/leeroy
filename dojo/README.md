@@ -181,6 +181,28 @@ measurement. Passing requires real raid heals, observed dragon health gain,
 native Valithria DONE, restored strategies, job cleanup and shutdown. The report
 labels this setup explicitly; it is not evidence of clearing the earlier bosses.
 
+`--target icc-saurfang-intro` checks dc patch 0010 on the real offline job. After
+the job admits the synthetic raid into a fresh ICC instance, the fixture stops its
+driver, holds the actors with stay/passive, kills Lord Marrowgar and Lady Deathwhisper
+without player credit (a living boss whose grid loads later resets its own state),
+sets the Gunship Battle DONE through the base instance setter as a saved instance
+holds it (no ship victory, armory or encounter credit), primes the job's prepared
+states so none counts as an earned kill, and places the raid on Deathbringer's Rise
+at the stock teleporter's point. Should the faction captain still be hidden, the
+fixture replays the script's own saved-instance entry recovery once and says so.
+It then requires the captain alive, visible and offering his gossip, and the boss
+alive, immune and out of combat, restores every actor's strategies and resumes the
+ordinary driver. Measurement supplies nothing: dungeon-clear alone must click the
+captain (his gossip drops), hold the leader within ten yards while the boss stays
+immune, and engage the real boss (`IN_PROGRESS`, in combat) within 300 s of
+measurement, with no pull during the intro, no wipe and no earned kill. Its
+`DungeonClear.log` must name `dc_icc_saurfang_intro` for that instance, with no
+refused or stuck line. `--target icc-saurfang-intro-control` prepares the same
+fixture, then latches the candidate's own intro record refused (or runs a candidate
+without dc 0010); the captain must never be clicked and the run must end
+`dc_door_blocked` through the ordinary five-minute door hold, with cleanup. A
+candidate without dc 0010 refuses the positive target. Neither proves a Saurfang kill.
+
 ToC observations include at most sixteen nearby Beasts actors and pools with health,
 enrage, current cast/channel, target and position. Raid actor observations also retain
 health/mana limits, healer role, casts/channels and targets. Movement diagnostics retain
