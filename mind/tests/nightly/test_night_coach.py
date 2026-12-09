@@ -74,13 +74,23 @@ def test_one_think_and_one_json_per_unit_and_replay(h):
 def test_validator_drops_forbidden(h):
     bad = reply(cards=[dict(lever="formation", value="circle", roles=["ranged"],
                             call="Follow Testmage", why="Try spacing"),
-                       dict(lever="mana save level", value=99, roles=["healer"], call="", why="")],
+                       dict(lever="wait for attack time", value=99, roles=["melee"], call="", why="")],
                 call="a"*70)
     result = coach.validate_output(bad, Vocab({}, {}, {}, frozenset(), 0, complete=True),
                                    names=set(), human=h.ident, facts={})
     assert not result.cards and not result.call
     assert {"call_names_someone", "bad_value", "call_too_long"} <= set(result.reasons)
     assert "maxLength" not in json.dumps(coach.COACH_SCHEMA)
+
+
+@pytest.mark.parametrize("value", [1, 2])
+def test_validator_drops_a_retired_lever(h, value):
+    # mod-playerbots #3063 removed "mana save level"; a coach card naming it is refused, never stored.
+    retired = reply(cards=[dict(lever="mana save level", value=value, roles=["healer"],
+                                call="Healers save mana", why="Healers ran dry")])
+    result = coach.validate_output(retired, full_vocab(), names=set(), human=h.ident, facts={})
+    assert not result.cards
+    assert "unknown_lever" in result.reasons
 
 
 def test_lesson_over_200_is_cut(h):
@@ -472,7 +482,9 @@ def test_worst_case_prompt_fits_the_model_context_with_its_instruction_whole(h, 
 def test_a_run_of_whole_numbers_is_two_ends_and_the_menu_stays_valid(h):
     menu = coach._allowed_menu(full_vocab())
     assert menu["PartyMaxSpread"] == [{"roles": [], "whole_numbers_from": 50, "to": 150}]
-    assert menu["mana save level"][0]["values"] == [1, 2]
+    assert "mana save level" not in menu  # retired by mod-playerbots #3063
+    assert menu["lust_at"] == [{"roles": [], "values": [0, *range(20, 101, 5)]}]
+    assert coach._values([1, 2]) == {"values": [1, 2]}
     assert coach.prompt_tokens(json.dumps(menu)) < 2000
 
 
