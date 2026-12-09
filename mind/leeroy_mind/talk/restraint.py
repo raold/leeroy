@@ -4,19 +4,32 @@ pure function over one line's text, and the restraint post-pass over a line she 
 (turing/speech_panel.py). The word lists are generic English.
 
 The post-pass runs its steps in order, each skipped when it would leave the line no letter or digit,
-so a line is never emptied; the pipeline never restrains a `plain` line (her brb or back). Steps:
+so a line is never emptied, and runs them again while a round changed the line (one step's cut can
+bare another's: "Name, just saw this, sure"); the pipeline never restrains a `plain` line (her brb
+or back). Every step only deletes. Steps:
 
 - `record`, on game turns only (the channels the "What just happened" block is on): a kill or clear
   record she claims with no record among what she saw (Turn.facts, that block) loses its clause
   (`drop_unbacked_record`). Words that claim no record ("the fastest way to Dalaran", "for the
-  record", "not a record"), a question ("can we beat our record?") or a goal ("let's try for a new
-  record") and item links stay; Discord, DMs and voice are never touched.
+  record", "not a record"), a question ("can we beat our record?") or a goal before the claim
+  ("let's try for a new record") and item links stay; Discord, DMs and voice are never touched.
 - `absence`, on every channel (a false "just saw this" is false everywhere): a line that opens on
-  excuses for having been away loses them (`drop_false_absence`) unless she was away (`late`: her
+  excuses for having been away, behind a "sorry" or "omg" or none, loses them
+  (`drop_false_absence`) unless she was away (`late`: her
   reply's shape is LATE, or her prompt's late note said she is only now seeing his message, and
   she was asked to say so). An excuse with a place, an activity or a question after it ("just
   got back to dalaran, where are u") is a statement, never dropped. KEEP FAST (owner,
   2026-12-05): absence is claimed only when she really was away.
+- `asides`, on every channel: her stage directions go (`strip_asides`: "[moans softly]",
+  "(whispering)", "*bites her lip*"), never an item link, an emoticon or "(lol)". Typography: no
+  word outside them is touched, whatever it says (no content rule).
+- `vocatives`, on every channel: the forms that call him go (`drop_vocatives`: "hey Name, how
+  was it" -> "hey, how was it", "of course, my king" -> "of course"): the epithets everywhere,
+  his names on private lines only, never a name that is the subject or the object. About
+  KEEP_VOCATIVE_P of lines keep theirs, by the line's own draw (RestraintCtx.seed).
+- `hedges`, on every channel: filler hedges go (`drop_hedges`: "honestly, that was fun" -> "that
+  was fun"); the ones that carry meaning ("maybe", "i think", "kinda") stay. About KEEP_HEDGE_P
+  of lines keep theirs, by the line's own draw.
 
 Logs carry the step's code only.
 
@@ -30,6 +43,7 @@ The detectors:
 - hedges ("honestly", "i think"), and "honestly" alone;
 - the stance a line opens with: agreeing or disagreeing."""
 import logging
+import random
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -176,18 +190,23 @@ _CLAIM = re.compile(r"""
   | \bpbs?\s+(?:on|for|in)\b
 """, re.I | re.X)
 # A claim the clause denies: a negation up to three words before it ("not a record", "not our
-# fastest kill")
-_DENIED = re.compile(r"\b(?:not|no|never|nowhere|hardly|isn'?t|wasn'?t|ain'?t|aint|didn'?t|won'?t)\b"
-                     r"(?:\s+\S+){0,3}\s*$", re.I)
+# fastest kill", "we can't beat our record")
+_DENIED = re.compile(r"\b(?:not|no|never|nowhere|hardly|isn'?t|wasn'?t|ain'?t|aint|didn'?t|won'?t"
+                     r"|can'?t|couldn'?t|don'?t|doesn'?t|haven'?t|hasn'?t)\b(?:\s+\S+){0,3}\s*$", re.I)
 # A clause that asks (Codex on #571: "can we beat our record? pull when ready" lost its question):
-# it holds a question mark, or opens as a question ("can we", "is that", "did you")
-_ASKED = re.compile(r"\?|^\W*(?:can|could|should|shall|will|would|do|does|did|is|are|was|were|have|has|am)"
+# its own line holds a question mark (a run of them: a "?" in a "!?" run is surprise, and one
+# starting the next line is that line's), or it opens as a question ("can we", "is that", "did you")
+_ASKED = re.compile(r"(?<![!?])\?+(?![!?])"
+                    r"|^\W*(?:can|could|should|shall|will|would|do|does|did|is|are|was|were|have|has|am)"
                     r"\s+(?:we|you|u|ya|they|i|he|she|it|that|this|these|those|there|y'?all)\b", re.I)
-# A clause about a record still to get, a goal or a plan ("let's try for a new record", "we might
-# get a new record", "next time"): no claim that one was had
-_GOAL = re.compile(r"\b(?:(?:try|trying|tried|go|going|aim|aiming|shoot|shooting)\s+for|beat|break|breaking"
-                   r"|chase|chasing|gonna|going\s+to|let'?s|lets|wants?\s+to|wanna|could\s+get|might\s+get"
-                   r"|may\s+get|next\s+time|before\s+the\s+record)\b", re.I)
+# Words before a claim that make it a record still to get, a goal or a plan ("let's try for a new
+# record", "we might get a new record", "next time", "need to beat our record"): no claim that one
+# was had. Never a cheer ("LETS GOOO new record") nor a bare "beat" ("we beat our record")
+_GOAL = re.compile(r"\b(?:(?:try|trying|tried|go|going|aim|aiming|shoot|shooting)\s+for|break|breaking"
+                   r"|chase|chasing|gonna|going\s+to|gotta|hope|hoping|wants?\s+to|wanna"
+                   r"|(?:let'?s|lets)\s+(?:try|get|go\s+for|set|break|beat|aim|shoot|chase|see|make|hit|push)"
+                   r"|(?:need|needs|try|tries|tried|trying|have|has|plan|planning)\s+to"
+                   r"|could\s+get|might\s+get|may\s+get|next\s+time|before\s+the\s+record)\b", re.I)
 # A fact that holds a record (episodes: "the fastest Heigan the Unclean kill yet (previous best 21 s)")
 _BACKED = re.compile(r"\bfastest\b|\bprevious\s+best\b", re.I)
 # An item link, raw ("|Hitem:...|h[Name]|h") or as shown ("[Name]"): never a claim, never split
@@ -198,11 +217,12 @@ _SPOKEN = re.compile(r"[^\W_]")  # a letter or a digit, in any script
 
 
 def _claims(clause: str) -> bool:
-    """The clause (its links masked) asserts a record it does not deny: never a question nor a goal
-    (_ASKED, _GOAL)."""
-    if _ASKED.search(clause) or _GOAL.search(clause):
+    """The clause (its links masked) asserts a record that the words before it neither deny nor
+    plan (_DENIED, _GOAL), and the clause's own line asks nothing (_ASKED)."""
+    if _ASKED.search(clause.split("\n", 1)[0]):
         return False
-    return any(not _DENIED.search(clause[:m.start()]) for m in _CLAIM.finditer(clause))
+    return any(not _DENIED.search(clause[:m.start()]) and not _GOAL.search(clause[:m.start()])
+               for m in _CLAIM.finditer(clause))
 
 
 def drop_unbacked_record(text: str, facts: Sequence[str]) -> str:
@@ -237,19 +257,33 @@ _ABSENCE_END = re.compile(r"(?:[,!?]|\.(?!\d))+\s*|[ \t]*\n\s*")
 # seeing these now", "just got home lol"
 _CLAIM_TAIL = re.compile(r"(?:\s+(?:to\s+(?:this|these|(?:ur|your)\s+(?:msg|message)s?)|now|lol"
                          r"|lmao|haha)\b)*", re.I)
+# A word of feeling an excuse may open behind ("sorry just saw this", "omg just woke up"): the drop
+# reads past it; the detector (absence_opener) reads the line's own start
+_LEAD_IN = re.compile(r"[ \t]*(?:omg|oh|oops|sorry)(?:[ \t]+sorry)?[,!.]*[ \t]+", re.I)
+
+
+def _absence_end(text: str) -> int | None:
+    """Where the excuse the line opens on ends (ABSENCE_RE), after a lead-in or none; None when
+    it opens on none."""
+    m = ABSENCE_RE.match(text)
+    if m is not None:
+        return m.end()
+    lead = _LEAD_IN.match(text)
+    m = ABSENCE_RE.match(text[lead.end():]) if lead is not None else None
+    return None if m is None else lead.end() + m.end()
 
 
 def _drop_leading_absence(text: str) -> str:
-    """`text` without its leading excuse clause (drop_false_absence): the excuse, the words that
-    are its own (_CLAIM_TAIL), then the marks or the line break that end it. `text` itself with
-    no excuse at its start, or when any other word stands before that end ("just got back to
-    dalaran", "i was out farming herbs", "just saw this what time do we start?": a place, an
-    activity or a question, never dropped) or a question mark ends it."""
-    m = ABSENCE_RE.match(text)
-    if m is None:
+    """`text` without its leading excuse clause (drop_false_absence): a lead-in (_LEAD_IN), the
+    excuse, the words that are its own (_CLAIM_TAIL), then the marks or the line break that end
+    it. `text` itself with no excuse at its start, or when any other word stands before that end
+    ("just got back to dalaran", "i was out farming herbs", "just saw this what time do we
+    start?": a place, an activity or a question, never dropped) or a question mark ends it."""
+    claim = _absence_end(text)
+    if claim is None:
         return text
     masked = _LINK.sub(lambda x: "x" * len(x.group(0)), text)  # same length: spans map back
-    at = _CLAIM_TAIL.match(masked, m.end()).end()
+    at = _CLAIM_TAIL.match(masked, claim).end()
     end = _ABSENCE_END.search(masked, at)
     if _SPOKEN.search(masked[at:len(masked) if end is None else end.start()]):
         return text
@@ -259,7 +293,8 @@ def _drop_leading_absence(text: str) -> str:
 
 
 def drop_false_absence(text: str) -> str:
-    """`text` without the excuses for having been away it opens on (ABSENCE_RE): an excuse and
+    """`text` without the excuses for having been away it opens on (ABSENCE_RE, behind a "sorry",
+    "omg", "oh" or "oops" or none): an excuse and
     the words that are its own ("to this", "now", "lol"), up to the ",", ".", "!" or line end
     right after them, with what ends it, and again while the line still opens on one ("just
     saw this, just woke up, yeah" keeps "yeah"); the rest as written. An excuse with any other
@@ -270,7 +305,7 @@ def drop_false_absence(text: str) -> str:
     excuse comes back empty (restrain then keeps it whole). Item links are words, read whole as
     in drop_unbacked_record. With no excuse at its start, `text` itself."""
     out = _drop_leading_absence(text)
-    while ABSENCE_RE.match(out):
+    while _absence_end(out) is not None:
         nxt = _drop_leading_absence(out)
         if nxt == out or not _SPOKEN.search(nxt):  # left whole, or it would empty the line
             break
@@ -278,19 +313,233 @@ def drop_false_absence(text: str) -> str:
     return out
 
 
+# -- asides, vocatives and hedges (Task 19): typography, never a word outside them ---------------
+
+KEEP_VOCATIVE_P = 0.05  # the share of lines whose vocatives stay (a draw of RestraintCtx.seed)
+KEEP_HEDGE_P = 0.1      # the share of lines whose filler hedges stay (likewise)
+_RAW_LINK = re.compile(r"\|H[^|\n]*\|h\[[^\]\n]*\]\|h")
+_SHOWN_LINK = re.compile(r"\[" + _ITEM)  # an item link as shown: "[Shadowmourne]"
+_MARKS = ",;:.!?…"
+_JOINS = ",;:"
+
+
+def _mask(text: str, links: re.Pattern) -> str:
+    """`text` with each link as as many "x": same length, so spans map back, and read as a word."""
+    return links.sub(lambda m: "x" * len(m.group(0)), text)
+
+
+def _cut(text: str, spans: Sequence[tuple[int, int]]) -> str:
+    for start, end in sorted(spans, reverse=True):
+        text = text[:start] + text[end:]
+    return text
+
+
+def _aside_cut(text: str, start: int, end: int) -> tuple[int, int] | None:
+    """What goes with the aside at [start, end): the spaces and marks it would leave doubled or
+    dangling ("ok (whispering) yes" -> "ok yes", "ok, *sighs*, fine" -> "ok, fine", "*sighs*...
+    ok" -> "ok"), or its whole line when it stood alone on one. None when nothing would keep the
+    words on its sides apart ("ok(whispering)yes")."""
+    left, right = start, end
+    while left > 0 and text[left - 1] in " \t":
+        left -= 1
+    while right < len(text) and text[right] in " \t":
+        right += 1
+    opens = left == 0 or text[left - 1] == "\n"
+    if opens:  # it opens its line: a run of marks right after it goes too, never an emoticon's
+        marks = right
+        while marks < len(text) and text[marks] in _MARKS:
+            marks += 1
+        if marks > right and (marks == len(text) or text[marks] in " \t\n"):
+            right = marks
+            while right < len(text) and text[right] in " \t":
+                right += 1
+        if right < len(text) and text[right] == "\n":
+            return left, right + 1  # alone on its line: the line goes, with its break
+        if right == len(text):
+            return max(left - 1, 0), right  # its line was the last: the break before it goes
+        return left, right
+    if right == len(text) or text[right] == "\n":  # it ends its line: the "," before it goes too
+        while left > 0 and text[left - 1] in _JOINS + " \t":
+            left -= 1
+        return left, right
+    if text[right] in _MARKS:  # a mark follows: the spaces before it go, and a "," before them
+        while left > 0 and text[left - 1] in _JOINS + " \t":
+            left -= 1
+        return left, end
+    if left < start:  # a space before it stays between the words
+        return start, right
+    if right > end or not (text[start - 1].isalnum() and text[end].isalnum()):
+        return start, end
+    return None
+
+
+def _strip_once(text: str) -> str:
+    raw = [m.span() for m in _RAW_LINK.finditer(text)]
+    found = [m.span() for m in ASIDE_RE.finditer(_mask(text, _RAW_LINK))]
+    for start, end in reversed(found):  # from the right: the text left of each stays as found
+        if any(start < b and a < end for a, b in raw) or _SHOWN_LINK.search(text, start + 1, end):
+            continue  # it holds an item link: never cut
+        span = _aside_cut(text, start, end)
+        if span is not None:
+            text = _cut(text, [span])
+    return text
+
+
+def _settle(step: Callable[[str], str], text: str) -> str:
+    """`step` again until it changes nothing (it only deletes, so it ends)."""
+    while (out := step(text)) != text:
+        text = out
+    return text
+
+
+def strip_asides(text: str) -> str:
+    """`text` without its stage directions (ASIDE_RE: "[moans softly]", "(whispering)", "*bites
+    her lip*"), each with the spaces and marks it would leave doubled or dangling (_aside_cut).
+    What ASIDE_RE never takes stays: item links ("[Shadowmourne]"), "<3", emoticons, a star
+    inside a word, a one-word parenthesis that is no stage verb ("(lol)"). A raw link's brackets
+    ("|Hitem:..|h[Name]|h") are never read, and an aside that holds an item link stays whole.
+    Typography only: every word outside the asides is kept as written."""
+    return _settle(_strip_once, text)
+
+
+# a greeting or an interjection a line may open on before calling him: "hey Name,", "omg Name,"
+_GREETING = (r"(?:hey+|hi+|hello|heya|hiya|yo|oh+|omg|aw+|ok|okay|haha|lol|yes|yeah|yay|thanks"
+             r"|thank\s+you|ty|morning|good\s+morning|night|good\s+night|gm|gn)")
+# words a leading name before them can only be calling: "Name i missed you", never its subject
+_AFTER_NAME = r"(?:i|i'?m|im|i'?ll|i'?d|you|u|you'?re|youre|ur|we|omg|lol|haha)(?![\w'’])"
+# what may follow a trailing vocative: marks, emoji or emoticons ("<3", ":D") to its line's end,
+# or a sentence's end
+_TAIL = (r"(?=(?:[ \t]*(?:<3+|[:;=]-?[DPpOo3]\b|[xX]D+\b|[^\w\s,]))*[ \t]*(?:\n|\Z)"
+         r"|[.!?…]+[ \t]+\S)")
+
+
+def _words(phrases: Sequence[str]) -> str:
+    return "|".join(r"\s+".join(re.escape(w) for w in p.split()) for p in phrases)
+
+
+@lru_cache(maxsize=32)
+def _vocatives(names: tuple[str, ...]) -> tuple[re.Pattern, ...]:
+    """The vocative forms, each with its `cut` group: what goes."""
+    names = tuple(sorted({n.strip() for n in names if n and len(n.strip()) >= 2}, key=len,
+                         reverse=True))
+    epithet = "(?:" + _words(EPITHETS) + r")(?![\w'’])"
+    either = "(?:" + (_words(names) + "|" if names else "") + _words(EPITHETS) + r")(?![\w'’])"
+    flags = re.I | re.M
+    return (
+        # "hey Name," / "hey, Name!" / "hey Name" -> "hey," / "hey!" / "hey"
+        re.compile(r"^[ \t]*" + _GREETING + r"(?P<cut>[ \t]*,?[ \t]+" + either + r")"
+                   r"(?=[ \t]*[,!.?…]|[ \t]*(?:\n|\Z))", flags),
+        # "hey Name you're back" / "yes, my lord i will" -> "hey you're back" / "yes, i will"
+        re.compile(r"^[ \t]*" + _GREETING + r"[ \t]*,?(?P<cut>[ \t]+" + either + r")"
+                   r"(?=[ \t]+" + _AFTER_NAME + ")", flags),
+        # "Name, how was it" / "My king! you're back" / "Name i missed you"
+        re.compile(r"^(?P<cut>[ \t]*" + either + r"(?:[ \t]*[,!]+[ \t]*|[ \t]+(?=" + _AFTER_NAME
+                   + r")))(?=\S)", flags),
+        # "see you, Name!" / "of course, my king" / "love you, Name <3" / "ok, Name. see you"
+        re.compile(r"(?P<cut>[ \t]*,[ \t]*" + either + ")" + _TAIL, flags),
+        # "of course, my king, i'll be there" / "yes, my lord i will": an epithet only (a name
+        # between commas may be one of a list)
+        re.compile(r"(?P<cut>[ \t]*,[ \t]*" + epithet + r")(?=[ \t]*,)", flags),
+        re.compile(r",(?P<cut>[ \t]*" + epithet + r")(?=[ \t]+[\w'’])", flags),
+    )
+
+
+def _drop_once(patterns: Sequence[re.Pattern], text: str) -> str:
+    """`text` less each pattern's `cut`, one pattern after the other, links read as words."""
+    for pattern in patterns:
+        masked = _mask(text, _LINK)
+        text = _cut(text, [m.span("cut") for m in pattern.finditer(masked)])
+    return text
+
+
+def drop_vocatives(text: str, names: Sequence[str], *, keep: bool) -> str:
+    """`text` without the forms that call him (vocatives): a leading "Name," or "hey Name," ("hey
+    Name, how was it" -> "hey, how was it", "Name, how was it" -> "how was it", also "Name"
+    before "i" or "you"), a trailing ", Name" or ", my king" before the line's end, its marks
+    or a sentence's end, and a mid-line ", my king," (-> ","). `names`: his (restrain passes
+    them on private lines only); EPITHETS always. A name that is the sentence's subject or
+    object ("Name pulled too early", "tell Name"), a possessive and an item link stay. `keep`
+    (the line's draw, KEEP_VOCATIVE_P): `text` itself."""
+    if keep:
+        return text
+    return _settle(lambda t: _drop_once(_vocatives(tuple(names)), t), text)
+
+
+_OPENER = r"(?:and|but|so|or|cause|cuz|because|lol|haha|ok|okay|oh|ugh|well|yeah|yea|nah|omg)"
+# a clause's start: the line's, or after a mark, with an opener read past ("but honestly")
+_CLAUSE_AT = r"(?:^|(?<=[.!?;:…,\n]))[ \t]*(?:" + _OPENER + r"[ \t]+)?"
+_HONEST = r"(?:honestly(?:\s+speaking)?|to\s+be\s+honest(?:\s+with\s+(?:you|u|ya))?)"
+# a verb "honestly" says the manner of, maybe with its object: "answer me honestly", "we won that
+# honestly"; there it means truthfully and stays
+_MANNER = re.compile(
+    r"(?<![\w'’])(?:answer(?:s|ed|ing)?|tell(?:s|ing)?|told|say(?:s|ing)?|said|speak(?:s|ing)?|spoke"
+    r"|talk(?:s|ed|ing)?|play(?:s|ed|ing)?|earn(?:s|ed|ing)?|win(?:s|ning)?|won|act(?:s|ed|ing)?"
+    r"|deal(?:s|t|ing)?|live(?:s|d)?|living|admit(?:s|ted|ting)?|ask(?:s|ed|ing)?|vote(?:s|d)?"
+    r"|voting|work(?:s|ed|ing)?|behave(?:s|d)?|report(?:s|ed|ing)?|fight(?:s|ing)?|fought)"
+    r"(?:[ \t]+(?:me|him|her|us|them|you|u|it|that|this))?[ \t]*$|(?<![\w'’])not[ \t]*$", re.I)
+_HEDGES = (
+    # clause-initial with its comma: "honestly, that was fun", "but i mean, it was ok"
+    re.compile(_CLAUSE_AT + r"(?P<cut>(?:" + _HONEST + r"|i\s+mean|genuinely|truthfully(?:\s+speaking)?)"
+               r"[ \t]*,[ \t]*)(?=\S)", re.I | re.M),
+    # "honestly" and "to be honest" clause-initial with none: "honestly that was fun"
+    re.compile(_CLAUSE_AT + r"(?P<cut>" + _HONEST + r"[ \t]+)(?!(?:is|was|isn'?t|wasn'?t)(?![\w'’]))"
+               r"(?=[\w'’])", re.I | re.M),
+    # trailing: "it was fun, honestly." / "it was fun, to be honest"
+    re.compile(r"(?P<cut>[ \t]*,[ \t]*" + _HONEST + r")(?![\w'’])(?![ \t]*\?)" + _TAIL, re.I | re.M),
+)
+_FILLER = re.compile(r"(?P<cut>[ \t]+honestly(?:[ \t]+speaking)?)(?![\w'’])(?![ \t]*\?)", re.I)
+
+
+def _drop_hedges_once(text: str) -> str:
+    text = _drop_once(_HEDGES, text)
+    masked = _mask(text, _LINK)
+    return _cut(text, [m.span("cut") for m in _FILLER.finditer(masked)
+                       if not _MANNER.search(masked[:m.start()])])
+
+
+def drop_hedges(text: str, *, keep: bool) -> str:
+    """`text` without its filler hedges: a clause-initial "honestly,", "to be honest,", "i mean,",
+    "genuinely," or "truthfully," (after the line's start, a mark or an opener: "but honestly,
+    it was"), and "honestly" or "to be honest" with no comma at a clause's start, trailing
+    (", honestly.") or anywhere "honestly" is filler ("it was honestly great"); never "honestly"
+    saying a verb's manner ("answer me honestly") or asking ("honestly?"), "to be honest"
+    inside a clause ("i want you to be honest"), nor the hedges that carry meaning ("maybe", "i
+    think", "kinda", "i mean it"). `keep` (the line's draw, KEEP_HEDGE_P): `text` itself."""
+    if keep:
+        return text
+    return _settle(_drop_hedges_once, text)
+
+
+def _kept(seed: str, code: str, p: float) -> bool:
+    """The line's own draw for a step (RestraintCtx.seed and the step's code): True about `p` of
+    the time. Never the shared rng, so no delay draw moves (KEEP FAST)."""
+    return random.Random(f"{seed}|{code}").random() < p
+
+
 # The steps in order, each (its code, the step): Tasks 15-21 add theirs
 STEPS: tuple[tuple[str, Callable[[str, RestraintCtx], str]], ...] = (
     ("record", lambda text, ctx: drop_unbacked_record(text, ctx.facts) if ctx.game else text),
     ("absence", lambda text, ctx: text if ctx.late else drop_false_absence(text)),
+    ("asides", lambda text, ctx: strip_asides(text)),
+    ("vocatives", lambda text, ctx: drop_vocatives(text, ctx.his_names if ctx.private else (),
+                                                   keep=_kept(ctx.seed, "vocatives", KEEP_VOCATIVE_P))),
+    ("hedges", lambda text, ctx: drop_hedges(text, keep=_kept(ctx.seed, "hedges", KEEP_HEDGE_P))),
 )
+ROUNDS = 6  # the steps run again while a round changed the line: one step's cut can bare another's
 
 
 def restrain(text: str, ctx: RestraintCtx) -> str:
-    """The line after each step in STEPS; a step that would leave no letter or digit is skipped,
-    so the line is never emptied. A step that changed the line is logged by its code alone."""
-    for code, step in STEPS:
-        out = step(text, ctx)
-        if out != text and _SPOKEN.search(out):
-            log.info("talk_restrained: step=%s", code)
-            text = out
+    """The line after each step in STEPS, round after round while one changed it ("Name, just saw
+    this, sure": the vocative's cut bares the excuse); a step that would leave no letter or digit
+    is skipped, so the line is never emptied. A step that changed the line is logged by its
+    code alone."""
+    for _ in range(ROUNDS):
+        before = text
+        for code, step in STEPS:
+            out = step(text, ctx)
+            if out != text and _SPOKEN.search(out):
+                log.info("talk_restrained: step=%s", code)
+                text = out
+        if text == before:
+            break
     return text

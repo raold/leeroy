@@ -459,3 +459,348 @@ def test_the_absence_step_fuzz_only_deletes_and_never_empties():
         assert out == line or out == drop_false_absence(line)
         assert restrain(out, ctx(game=False, private=True)) == out  # a second pass: nothing more
         assert restrain(line, ctx(game=False, private=True, late=True)) == line
+
+
+# -- Task 14 deferred to Task 19: a goal before the claim, a "!?" or a next line's "?" ------------
+
+@pytest.mark.parametrize("line, kept", [
+    ("LETS GOOO new record!! gg", "gg"),  # a cheer, not a goal: "let's" alone plans nothing
+    ("new record lol gonna screenshot it, gg", "gg"),  # the goal word comes after the claim
+    ("we beat our record, gg", "gg"),  # "beat" alone is no goal
+    ("new record!? gg", "gg"),  # a "?" in a "!?" run asks nothing
+    ("new record?! gg", "gg"),
+    ("new record\n? gg", "gg"),  # the "?" starting the next line is that line's
+])
+def test_an_assertion_is_no_goal_or_question_by_words_after_it(line, kept):
+    assert drop_unbacked_record(line, []) == kept
+    assert restrain(line, ctx()) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "let's try for a new record",
+    "lets go for a new record, pull",
+    "let's get a new record tonight",
+    "can we beat our record?",
+    "can we beat our record? pull when ready",
+    "we need to beat our record, gl",
+    "trying to beat our record tonight",
+    "hope we beat our record, gl",
+    "we can't beat our record lol",
+    "we haven't beaten our record yet",
+    "new record?? gg",
+    "is that a new record?!",
+])
+def test_a_goal_before_the_claim_or_a_question_still_keeps_it(line):
+    assert drop_unbacked_record(line, []) == line
+    assert restrain(line, ctx()) == line
+
+
+# -- Task 16 deferred to Task 19: a lead-in before the excuse ------------------------------------
+
+@pytest.mark.parametrize("line, kept", [
+    ("sorry just saw this, yeah 8 works", "yeah 8 works"),
+    ("omg just saw this, sure", "sure"),
+    ("oops just woke up lol, yeah", "yeah"),
+    ("Sorry, just got back! u on?", "u on?"),
+    ("oh just saw this\nok 8 works", "ok 8 works"),
+])
+def test_an_excuse_behind_a_lead_in_goes_too(line, kept):
+    assert drop_false_absence(line) == kept
+    assert restrain(line, ctx(game=False, private=True)) == kept
+    assert restrain(line, ctx(late=True)) == line
+
+
+@pytest.mark.parametrize("line", [
+    "sorry i pulled, my bad",
+    "omg just saw your parse, nice",
+    "omg wait just saw this, ok",  # one lead-in word only
+    "so sorry just saw this, yeah",
+    "sorry just got back to dalaran, where are u",  # a place: a statement
+    "oh just saw this what time do we start? i can do 8",  # a question
+    "sorry, just saw this?? lol",
+    "sorry",
+    "omg",
+])
+def test_a_lead_in_never_makes_a_statement_an_excuse(line):
+    assert drop_false_absence(line) == line
+    assert restrain(line, ctx(game=False, private=True)) == line
+
+
+def test_the_detector_reads_the_line_own_start():
+    """The S6 detector is unchanged: only the drop reads past a lead-in."""
+    assert not absence_opener("sorry just saw this, yeah") and not absence_opener("omg just saw this")
+
+
+# -- Task 19: no stage directions, fewer vocatives and hedges --------------------------------------
+
+import random  # noqa: E402
+import re  # noqa: E402
+
+from leeroy_mind.talk import restraint as R  # noqa: E402
+from leeroy_mind.talk.restraint import (KEEP_HEDGE_P, KEEP_VOCATIVE_P, drop_hedges,  # noqa: E402
+                                        drop_vocatives, strip_asides)
+
+NAMES = ("Testmage", "Testy")
+# an invented line with the owner's kind of words outside the brackets: never touched
+EXPLICIT_LINE = "get naked and come to bed, i want you so bad"
+
+
+@pytest.fixture
+def no_keeps(monkeypatch):
+    """Every vocative and hedge goes (the keep draws never keep)."""
+    monkeypatch.setattr(R, "KEEP_VOCATIVE_P", 0.0)
+    monkeypatch.setattr(R, "KEEP_HEDGE_P", 0.0)
+
+
+def test_strip_keeps_item_links_and_emoticons():  # Review Focus 1
+    for t in ["[Shadowmourne] dropped", "gz on [Plague Scientist's Boots]", "<3", "ok :)", "(lol) fine"]:
+        assert strip_asides(t) == t
+
+
+def test_strip_removes_stage_directions():
+    assert strip_asides("[moans softly] come here") == "come here"
+    assert strip_asides("ok (whispering) yes") == "ok yes" and strip_asides("*bites her lip* maybe") == "maybe"
+
+
+def test_explicit_words_outside_brackets_untouched():
+    assert strip_asides(EXPLICIT_LINE) == EXPLICIT_LINE
+    assert strip_asides("[moans softly] " + EXPLICIT_LINE) == EXPLICIT_LINE
+    assert strip_asides(EXPLICIT_LINE + " *bites her lip*") == EXPLICIT_LINE
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("sure (smiles)", "sure"),
+    ("ok *bites her lip*, fine", "ok, fine"),
+    ("ok, *sighs*, fine", "ok, fine"),
+    ("*sighs*... ok", "ok"),
+    ("hmm *sighs*...", "hmm..."),
+    ("[sighs]\nok", "ok"),
+    ("hi\n*smiles*\nok", "hi\nok"),
+    ("ok\n[laughs]", "ok"),
+    ("ok, (giggles)", "ok"),
+    ("[sighs] [moans softly] come here", "come here"),
+    ("yes (i think)", "yes"),  # an aside by the detector's rule: a lowercase two-word parenthesis
+    ("got [Shadowmourne] [laughs] lol", "got [Shadowmourne] lol"),
+    ("(whispering) :) ok", ":) ok"),  # an emoticon's marks are no marks to tidy
+    ("ok *sighs* :) fine", "ok :) fine"),
+])
+def test_an_aside_goes_with_the_spaces_and_marks_it_would_leave(line, kept):
+    assert strip_asides(line) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "got |cffa335ee|Hitem:49623:0|h[Shadowmourne]|h|r lol",
+    "look |cffa335ee|Hitem:1:0|h[sighs softly]|h|r",  # a raw link's bracket is no aside
+    "(got [Shadowmourne] today) lol",  # an aside holding an item link stays whole
+    "*waves [Plague Scientist's Boots] at you* ok",
+    "(got |cffa335ee|Hitem:1:0|h[Ring, of Record]|h|r today) lol",
+    "[Record of the Fallen] dropped",
+    "it was *so* good", "f*ck that", "2*3", "**bold text**", "(:", "ok (Fine by me)",
+    "ok(whispering)yes",  # no space to keep the words apart: left as written
+])
+def test_strip_leaves_links_and_what_is_no_aside(line):
+    assert strip_asides(line) == line
+
+
+def test_vocatives_dropped():
+    assert drop_vocatives("hey Testmage, how was it", ["Testmage"], keep=False) == "hey, how was it"
+
+
+def test_epithet_dropped():
+    assert drop_vocatives("of course, my king", [], keep=False) == "of course"
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("hey Testmage, how was it", "hey, how was it"),
+    ("Testmage, how was it", "how was it"),
+    ("testmage, how was it", "how was it"),  # any case
+    ("hey Testy! you're back", "hey! you're back"),
+    ("hey Testmage", "hey"),
+    ("hey Testmage you're back", "hey you're back"),
+    ("Testmage i missed you", "i missed you"),  # before a pronoun a leading name is no subject
+    ("see you tonight, Testmage!", "see you tonight!"),
+    ("ok, Testy. see you at 8", "ok. see you at 8"),
+    ("love you, Testmage <3", "love you <3"),
+    ("miss you, testmage 😘", "miss you 😘"),
+    ("of course, my king", "of course"),
+    ("Yes, Sire.", "Yes."),
+    ("of course, my king, i'll be there", "of course, i'll be there"),
+    ("yes, my lord i will", "yes, i will"),
+    ("My king, you're back", "you're back"),
+    ("hey my king, how was it", "hey, how was it"),
+    ("as you wish, your  majesty", "as you wish"),
+    ("ok\nTestmage, how was it", "ok\nhow was it"),
+    ("omg Testmage, you're back", "omg, you're back"),
+    ("thanks Testmage!", "thanks!"),
+    ("hi, Testmage, how are you", "hi, how are you"),
+    ("ok, Testmage :D", "ok :D"),
+    ("for you, my king? sure", "for you? sure"),
+])
+def test_vocative_forms_go(line, kept):
+    assert drop_vocatives(line, NAMES, keep=False) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "Testmage pulled too early",  # the subject
+    "tell Testmage the raid is at 8",  # the object
+    "ask testmage, he knows",
+    "Testmage's raid was fun",
+    "Testmage and i went",
+    "me and Testy, then the rest",
+    "gz Testmage",
+    "lol Testmage pulled again",  # after an interjection, the subject
+    "anything for my king",  # an object
+    "my kingdom for a mount",
+    "i desire it",
+    "Testmagery, lol",
+    "[Ring, My Lord] dropped",  # inside an item link
+    "|cffa335ee|Hitem:1:0|h[Ring, Testmage]|h|r",
+])
+def test_names_and_epithets_that_are_no_vocative_stay(line):
+    assert drop_vocatives(line, NAMES, keep=False) == line
+
+
+def test_keep_leaves_the_vocatives():
+    assert drop_vocatives("hey Testmage, of course, my king", NAMES, keep=True) == "hey Testmage, of course, my king"
+
+
+def test_hedges_dropped_but_meaningful_ones_kept():
+    assert drop_hedges("honestly, that was fun", keep=False) == "that was fun"
+    assert drop_hedges("maybe tomorrow", keep=False) == "maybe tomorrow"
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("Honestly that was fun", "that was fun"),
+    ("to be honest, i forgot", "i forgot"),
+    ("to be honest with you, i forgot", "i forgot"),
+    ("i mean, it was ok", "it was ok"),
+    ("genuinely, thank you", "thank you"),
+    ("truthfully, no idea", "no idea"),
+    ("but honestly i loved it", "but i loved it"),
+    ("and honestly, it was fun", "and it was fun"),
+    ("ok. honestly, it was fun", "ok. it was fun"),
+    ("it was fun, honestly, see you", "it was fun, see you"),
+    ("it was fun, honestly.", "it was fun."),
+    ("it was fun, to be honest", "it was fun"),
+    ("that was fun honestly", "that was fun"),
+    ("it was honestly the best night", "it was the best night"),
+    ("i honestly don't know", "i don't know"),
+    ("it was fun, i mean, mostly", "it was fun, mostly"),
+    ("lol honestly same", "lol same"),
+    ("honestly speaking, no", "no"),
+    ("maybe, honestly, tomorrow", "maybe, tomorrow"),
+    ("fun, honestly 😂", "fun 😂"),
+])
+def test_filler_hedges_go(line, kept):
+    assert drop_hedges(line, keep=False) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "maybe tomorrow", "i think so", "kinda tired", "sort of", "i guess so",
+    "i mean it", "that's what i mean, ok", "genuinely curious", "truthfully speaking",
+    "answer me honestly", "tell me honestly, was it bad?", "we won that honestly",
+    "honestly?", "wait, honestly?", "i want you to be honest with me", "be honest",
+    "dishonestly", "to be honest is hard", "[Honestly, the Ring] dropped", "not honestly",
+])
+def test_hedges_that_carry_meaning_stay(line):
+    assert drop_hedges(line, keep=False) == line
+
+
+def test_keep_leaves_the_hedges():
+    assert drop_hedges("honestly, that was fun", keep=True) == "honestly, that was fun"
+
+
+def test_keep_draw_rates():
+    n = 4000
+    line, hedge = "hey Testmage, how was it", "honestly, that was fun"
+    kept_vocatives = sum("Testmage" in restrain(line, ctx(private=True, seed=f"{i}:dm:101:x"))
+                         for i in range(n))
+    kept_hedges = sum("honestly" in restrain(hedge, ctx(private=True, seed=f"{i}:dm:101:x"))
+                      for i in range(n))
+    assert (KEEP_VOCATIVE_P, KEEP_HEDGE_P) == (0.05, 0.1)
+    assert 0.03 <= kept_vocatives / n <= 0.07
+    assert 0.07 <= kept_hedges / n <= 0.13
+
+
+def test_the_draws_are_the_seed_s_own():
+    """Draws come from ctx.seed alone: the same seed always draws the same, and the shared rng
+    (timing's) is never touched."""
+    line = "hey Testmage, honestly, how was it"
+    outs = {restrain(line, ctx(private=True, seed="101:dm:101:x")) for _ in range(5)}
+    assert len(outs) == 1
+    random.seed(1919)
+    before = random.random()
+    random.seed(1919)
+    for i in range(50):
+        restrain(line, ctx(private=True, seed=f"{i}"))
+    assert random.random() == before
+
+
+def test_names_go_only_in_private_lines_and_epithets_everywhere(no_keeps):
+    line = "hey Testmage, of course, my king"
+    assert restrain(line, ctx(private=True, game=False)) == "hey, of course"
+    assert restrain(line, ctx(private=False)) == "hey Testmage, of course"
+    assert restrain("Testmage, of course", ctx(private=False, game=False)) == "Testmage, of course"
+
+
+def test_restrain_order_asides_vocatives_hedges(no_keeps):
+    line = "Testmage, [moans softly] honestly, that was fun"
+    assert restrain(line, ctx(private=True, game=False)) == "that was fun"
+    assert restrain("[sighs] just saw this, yeah 8 works", ctx(private=True, game=False)) == "yeah 8 works"
+    assert restrain("Testy, just saw this, sure", ctx(private=True, game=False)) == "sure"
+
+
+def test_the_new_steps_never_empty_a_line(no_keeps):
+    for line in ("*smiles*", "[moans softly]", "Testmage!", "hey Testmage", "honestly", "honestly!!",
+                 "my king", "(whispering) :)"):
+        out = restrain(line, ctx(private=True, game=False))
+        assert re.search(r"[^\W_]", out), line
+
+
+def test_the_new_steps_log_their_codes_only(caplog, no_keeps):
+    with caplog.at_level("INFO", logger="leeroy_mind"):
+        restrain("Testmage, [moans softly] honestly, that was fun", ctx(private=True, game=False))
+    for code in ("asides", "vocatives", "hedges"):
+        assert f"step={code}" in caplog.text
+    assert "fun" not in caplog.text and "moans" not in caplog.text and "Testmage" not in caplog.text
+
+
+def test_restraint_steps_are_in_order():
+    assert [code for code, _ in R.STEPS] == ["record", "absence", "asides", "vocatives", "hedges"]
+
+
+CHAIN_PARTS = ["[moans softly]", "(whispering)", "*bites her lip*", "[sighs]", "(lol)", "<3", ":)",
+               "[Shadowmourne]", "[Plague Scientist's Boots]", "[Record of the Fallen]",
+               "|cffa335ee|Hitem:1:0|h[Ring, of Record]|h|r", "|cffa335ee|Hitem:2:0|h[sighs softly]|h|r",
+               "Testmage,", "hey Testmage,", "Testy", "my king", ", my lord", "honestly,", "to be honest",
+               "i mean,", "maybe", "i think", "kinda", "just saw this,", "sorry just woke up,", "new record",
+               "gg", "come here", EXPLICIT_LINE, "ok", "8 works", "tell Testmage", "lol", "", "😘"]
+CHAIN_JOINS = [", ", " ", ". ", "! ", "? ", "\n", "... ", ""]
+ITEM_LINK = re.compile(r"\|H[^|\n]*\|h\[[^\]\n]*\]\|h|\[[A-Z0-9][\w'’:-]*(?:\s+(?:of|the|[A-Z0-9][\w'’:-]*))*\]")
+
+
+@pytest.mark.parametrize("kw", [dict(private=True, game=False), dict(private=True), dict(private=False),
+                                dict(private=False, game=False, late=True)])
+def test_the_whole_chain_fuzz(kw):
+    """Seeded fuzz over the whole chain: never empties a line, only deletes (the output is a
+    subsequence of the line), keeps every item link whole, and a second pass changes nothing. Off
+    game turns every link stays; on them the record step may drop a claim's whole clause, a link
+    in it too (Task 14), but no link is ever cut into."""
+    rng = random.Random(1919)
+    for i in range(2500):
+        line = "".join(rng.choice(CHAIN_PARTS) + rng.choice(CHAIN_JOINS)
+                       for _ in range(rng.randint(1, 6))).strip()
+        c = ctx(seed=f"{i}", **kw)
+        out = restrain(line, c)
+        if re.search(r"[^\W_]", line):
+            assert re.search(r"[^\W_]", out), (line, out)
+        it = iter(line)
+        assert all(ch in it for ch in out), (line, out)
+        if c.game:
+            raw = [x for x in ITEM_LINK.findall(out) if x.startswith("|H")]
+            assert out.count("|H") == out.count("|h[") == len(raw), (line, out)
+            assert all(b in line for b in re.findall(r"\[[^\]\n]*\]", out)), (line, out)
+        else:
+            for link in ITEM_LINK.findall(line):
+                assert out.count(link) == line.count(link), (line, out, link)
+        assert restrain(out, c) == out, (line, out)
