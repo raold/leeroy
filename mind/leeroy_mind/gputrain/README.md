@@ -220,8 +220,8 @@ The `gpu_run` control op takes these actions:
 
 A `go` is answered only after the run's own preflight: its inputs hashed, then the detector's 30 s
 sample (25-30 s in all, more for large inputs). A caller of the op waits that long: the CLI waits up to
-`GO_S` (180 s); the console's `POST /api/gpurun` go (G7) needs a timeout of that order too, not
-mindlink's 3 s `STATUS_S`. A `gpu_run` request may carry the endpoint's optional top-level key `by`
+`GO_S` (180 s), and so does the console's `POST /api/gpurun` go (`console/gpurunview.py`; a preview
+waits 10 s, its other actions mindlink's `STATUS_S`). A `gpu_run` request may carry the endpoint's optional top-level key `by`
 (`console` or `cli`, nowhere else) naming who said go; the args stay the console's exact shapes.
 
 How each stop reaches the runner:
