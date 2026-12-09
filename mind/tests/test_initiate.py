@@ -271,31 +271,36 @@ def started(r, since=0.0):
 
 @pytest.mark.parametrize("seed", [1, 2])
 def test_an_hour_of_his_play_brings_whispers_and_openers_to_him(store, clock, tmp_path, seed):
+    """The openers' clock over his first hour; the whispers' over four, at their shipped rate
+    (one an hour, round 1's ruling of 2026-12-05: a quarter of the 4 this was written for, so four
+    times the window and the same 3-6), with his close circle installed as the live mind does
+    (all five of the test cast are in it)."""
     async def main():
         cast_for_initiation(store)
         r = make_rig(store, clock, tmp_path, seed=seed, script=numbered("thought {n} here"))
+        r.engine.install_circle(r.cfg)
         r.engine.bits.p_fire = 0.0
         await r.session()
         t0 = clock.now()
         await r.event(Login(ts=0, guid=HUMAN, human=True))
         await play(r, 3600)
+        hour = started(r, t0)
+        to_him = [x for x in hour if x[3] == "burst:to_him"]
+        guild = [u["ts"] for u in r.store.conn.execute(
+            "SELECT ts FROM utterance WHERE dropped IS NULL AND why LIKE 'burst:guild:%'")]
+        await play(r, 3 * 3600)
         await r.engine.end_session()
         lines = started(r, t0)
         whispers = [x for x in lines if x[2] == "whisper"]
-        to_him = [x for x in lines if x[3] == "burst:to_him"]
-        guild = [u["ts"] for u in r.store.conn.execute(
-            "SELECT ts FROM utterance WHERE dropped IS NULL AND why LIKE 'burst:guild:%'")]
-        # the whispers' clock at its shipped rate, about one an hour (round 1, owner ruling
-        # 2026-12-05; 3-6 at the earlier 4): never more than the hour's ceiling
-        assert len(whispers) <= WHISPERS_HOUR_MAX, lines
+        assert 3 <= len(whispers) <= 6, lines
         # the openers' clock at 2 an hour (2026-11-15), most of them to the guild
-        assert 1 <= len(to_him) + len(guild) <= 4, (lines, guild)
+        assert 1 <= len(to_him) + len(guild) <= 4, (hour, guild)
         assert all(ts >= t0 + LOGIN_QUIET_S for ts, *_ in lines)  # never in his login's quiet
         assert all(ch == "guild" for _, _, ch, _ in to_him)  # he isn't grouped: guild
         assert {g for _, g, _, _ in whispers} <= {101, 102, 103, 104}  # Ebbo has no reason
         whisper_to = {u["to_guid"] for u in store.conn.execute(
             "SELECT to_guid FROM utterance WHERE why LIKE 'whisper:%'")}
-        assert whisper_to <= {HUMAN}
+        assert whisper_to == {HUMAN}
     run(main())
 
 
