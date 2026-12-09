@@ -8,8 +8,9 @@ so a line is never emptied; the pipeline never restrains a `plain` line (her brb
 step, on game turns only (the channels the "What just happened" block is on): a kill or clear record
 she claims with no record among what she saw (Turn.facts, that block) loses its clause
 (`drop_unbacked_record`). Words that claim no record ("the fastest way to Dalaran", "for the
-record", "not a record") and item links stay; Discord, DMs and voice are never touched. Logs carry
-the step's code only.
+record", "not a record"), a question ("can we beat our record?") or a goal ("let's try for a new
+record") and item links stay; Discord, DMs and voice are never touched. Logs carry the step's code
+only.
 
 The detectors:
 
@@ -156,7 +157,7 @@ class RestraintCtx:
 _CLAIM = re.compile(r"""
     \b(?:new|server|guild|world|realm|our|a)\s+(?:new\s+|server\s+|guild\s+|world\s+|kill\s+|clear\s+)?
         records?\b(?!\s+(?:of|for)\b)
-  | \b(?:broke|beat|beaten|set|smashed|crushed)\s+(?:the|our|a|that)\s+(?:\w+\s+)?records?\b
+  | \b(?:broke|beaten|set|smashed|crushed)\s+(?:the|our|a|that)\s+(?:\w+\s+)?records?\b
   | \brecord[-\s]+(?:time|kill|clear|run|pull|pace|speed)s?\b
   | \b(?:fastest|quickest)\b(?!\s+(?:way|ways|route|routes|path|road|to|mount|flight|flights|portal)\b)
         (?:\s+(?:\w+\s+)?(?:kill|clear|pull|run|one|time|attempt|try)s?\b
@@ -169,6 +170,15 @@ _CLAIM = re.compile(r"""
 # fastest kill")
 _DENIED = re.compile(r"\b(?:not|no|never|nowhere|hardly|isn'?t|wasn'?t|ain'?t|aint|didn'?t|won'?t)\b"
                      r"(?:\s+\S+){0,3}\s*$", re.I)
+# A clause that asks (Codex on #571: "can we beat our record? pull when ready" lost its question):
+# it holds a question mark, or opens as a question ("can we", "is that", "did you")
+_ASKED = re.compile(r"\?|^\W*(?:can|could|should|shall|will|would|do|does|did|is|are|was|were|have|has|am)"
+                    r"\s+(?:we|you|u|ya|they|i|he|she|it|that|this|these|those|there|y'?all)\b", re.I)
+# A clause about a record still to get, a goal or a plan ("let's try for a new record", "we might
+# get a new record", "next time"): no claim that one was had
+_GOAL = re.compile(r"\b(?:(?:try|trying|tried|go|going|aim|aiming|shoot|shooting)\s+for|beat|break|breaking"
+                   r"|chase|chasing|gonna|going\s+to|let'?s|lets|wants?\s+to|wanna|could\s+get|might\s+get"
+                   r"|may\s+get|next\s+time|before\s+the\s+record)\b", re.I)
 # A fact that holds a record (episodes: "the fastest Heigan the Unclean kill yet (previous best 21 s)")
 _BACKED = re.compile(r"\bfastest\b|\bprevious\s+best\b", re.I)
 # An item link, raw ("|Hitem:...|h[Name]|h") or as shown ("[Name]"): never a claim, never split
@@ -179,12 +189,15 @@ _SPOKEN = re.compile(r"[^\W_]")  # a letter or a digit, in any script
 
 
 def _claims(clause: str) -> bool:
-    """The clause (its links masked) claims a record it does not deny."""
+    """The clause (its links masked) asserts a record it does not deny: never a question nor a goal
+    (_ASKED, _GOAL)."""
+    if _ASKED.search(clause) or _GOAL.search(clause):
+        return False
     return any(not _DENIED.search(clause[:m.start()]) for m in _CLAIM.finditer(clause))
 
 
 def drop_unbacked_record(text: str, facts: Sequence[str]) -> str:
-    """`text` without each clause that claims a kill or clear record (_CLAIM, not denied), when no
+    """`text` without each clause that asserts a kill or clear record (_claims), when no
     fact holds one ("fastest" or "previous best"); the rest as written. Item links are read as
     opaque: their names claim nothing and their commas end no clause. A dropped clause's line break
     stays, so two lines never run into one. With such a fact, or nothing to drop, `text` itself."""

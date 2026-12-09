@@ -241,3 +241,71 @@ def test_restrain_logs_the_step_code_only(caplog):
         restrain("gg wp", ctx())
     assert caplog.text.count("talk_restrained") == 1
     assert "step=record" in caplog.text and "gg" not in caplog.text and "record lol" not in caplog.text
+
+
+
+# -- Codex round (#571): a question or a goal claims nothing ------------------------------------
+
+@pytest.mark.parametrize("line", [
+    "can we beat our record? pull when ready",  # Codex
+    "let's try for a new record, pull when ready",  # Codex
+    "is that a new record?",
+    "new record? gg",
+    "could we get a new pb on loatheb tonight, gl",
+    "gonna go for a record clear next time, ok",
+    "want to chase the fastest kill yet, pull",
+    "aim for a new record, go",
+    "we might get a new record, pull",
+    "next time a new record, gl",
+    "one more try before the record, gl",
+    "lets break the server record tonight",
+    "going to set a new record, ready?",
+    "did we just get a new record",
+])
+def test_a_question_or_a_goal_is_no_claim(line):
+    assert drop_unbacked_record(line, []) == line
+    assert restrain(line, ctx()) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("new record lol, gg", "gg"),
+    ("21.5 s, fastest yet", "21.5 s"),
+    ("pb on loatheb, ty heals", "ty heals"),
+    ("we set a new record, gg", "gg"),
+    ("gg! new record. can we pull?", "gg! can we pull?"),
+])
+def test_an_asserted_record_still_goes(line, kept):
+    assert drop_unbacked_record(line, []) == kept
+    assert restrain(line, ctx()) == kept
+
+
+FUZZ_PARTS = ["new record", "fastest kill ever", "pb on loatheb", "personal best", "gg", "ty heals",
+              "can we beat our record?", "let's try for a new record", "fastest way to dalaran",
+              "not a record", "for the record", "[Record of the Fallen]", "21.5 s", "lol", ":)", "",
+              "|cffa335ee|Hitem:1:0|h[Ring, of Record]|h|r", "nice", "is that a new record?", "brb"]
+FUZZ_JOINS = [", ", "; ", ". ", "! ", "\n", " ", "? ", "... "]
+
+
+def test_the_record_step_fuzz_never_empties_never_adds_and_keeps_every_other_clause():
+    """Seeded fuzz over claims, non-claims, links, questions and goals: the result is never empty
+    (it has a letter or a digit whenever the line had one), it only deletes (a subsequence of the
+    line), every clause that claims nothing is kept whole, and a second pass changes nothing."""
+    import random
+    import re
+
+    from leeroy_mind.talk.restraint import _CLAUSE, _LINK, _claims
+    rng = random.Random(1405)
+    for _ in range(3000):
+        line = "".join(rng.choice(FUZZ_PARTS) + rng.choice(FUZZ_JOINS) for _ in range(rng.randint(1, 5))).strip()
+        out = restrain(line, ctx())
+        if re.search(r"[^\W_]", line):
+            assert re.search(r"[^\W_]", out), line
+        it = iter(line)
+        assert all(ch in it for ch in out), (line, out)  # only deletions
+        masked = _LINK.sub(lambda m: "x" * len(m.group(0)), line)
+        if out != line:
+            for m in _CLAUSE.finditer(masked):
+                if not _claims(m.group(0)):
+                    kept = line[m.start():m.end()].strip().rstrip(",;").strip()
+                    assert kept in out, (line, out, kept)
+        assert restrain(out, ctx()) == out, (line, out)
