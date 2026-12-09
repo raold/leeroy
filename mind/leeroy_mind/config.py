@@ -47,7 +47,7 @@ wow_topic = true               # raid and guild turns stay on the game: no unask
 invites = true                 # his invitations in game ("come to the inn", "let's go fishing"): her answer and her body agree (invites/README.md)
 lead = true                    # his "you lead" in game ("take the lead", "take us questing", "lead us to the inn"): a member of his group leads it and he follows (lead/README.md)
 episodes = true                # a "What just happened" block from what she saw with him (his kills, deaths, battlegrounds, pastes); her card then leaves those out of Recent events
-restraint = true               # sent lines keep to what she saw: a record claimed with no record among her facts, and a "just saw this" when she was not away (no LATE reply, no late note), lose their clause (never the whole line)
+restraint = true               # sent lines keep to what she saw: a record claimed with no record among her facts, and a "just saw this" when she was not away (no LATE reply, no late note), lose their clause (never the whole line); her stage directions ("[sighs]"), the vocatives that call him ("hey <name>,", "my king") and filler hedges ("honestly,") go too, her words never
 close_circle = 8               # 0-20: his close members, the ones he talks to privately the most, are the only ones who whisper or DM him first (0: anyone)
 
 [life]

@@ -79,7 +79,10 @@ the topic hold line at its instruction's end and nothing else (the greetings are
 unless a test asks) are on in the core recordings (golden_core.json, golden_voice.json's "core") and
 the WoW recording, as the shipped defaults have them. Neither moved a prompt or a line there: no
 member has an episode of her own in the block's 30 minutes (the loot is his), and no line claims a
-record. golden_wow.json moved for the grounding's head only (its raid is three hours old and its
+record. Round 1 Task 19's steps (asides, vocatives, hedges; 2026-12-09) moved no line either: no
+scenario line holds a stage direction, a name of his or an epithet calling him, or a filler hedge
+("mm hey u, was hoping you'd whisper" calls him "u"), so nothing was re-recorded. golden_wow.json
+moved for the grounding's head only (its raid is three hours old and its
 turns carry no block: "Earlier (background):", tests/tuning/test_wow_golden.py)."""
 import asyncio
 import json

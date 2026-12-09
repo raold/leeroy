@@ -22,6 +22,10 @@ golden_voice.json ("core") the DM shape-line word count in 2 prompts each moved 
 `dm_words_for` now mirrors his length without inflating it (13, not 12: a line of his that asks is
 sized as at least MID_HIS words). Nothing else moved.
 
+Round 1 task 19 (2026-12-09, restraint's asides, vocatives and hedges steps) re-recorded nothing:
+the sent lines of golden_core.json, golden_voice.json's "core" and golden_wow.json (restraint on)
+hold no stage direction, vocative or filler hedge, so none moved.
+
 Re-recorded on 2026-12-09 for round 1 task 20 (no tuning involved): golden_core.json and golden_voice.json (both
 "plain" and "core"). In every prompt of the situation mode ("core": golden_core.json's 30 and golden_voice.json's
 "core" 30) the system rules gain OWN_LIFE_RULE ("Your own life ... comes up only when he asks or it's what
