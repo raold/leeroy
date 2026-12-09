@@ -1716,7 +1716,7 @@ example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "INFO", "event": "ta
 [[feature]]
 id = "close_circle"
 name = "His close circle: only his few close members whisper or DM him first"
-prs = []
+prs = [575]
 note = "[talk] close_circle is a number (0-20, default 8; 0: anyone), so no switch row. The circle is logged only when a new one is read: at the mind's start, at his login's config reload, and when his private talk moves a member in or out."
 
 [[feature.evidence]]
