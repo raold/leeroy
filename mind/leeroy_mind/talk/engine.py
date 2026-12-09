@@ -217,7 +217,6 @@ class TalkEngine(EmoteReactions):
         self.bits = BitScheduler(store, clock, rng)
         self.whispers = WhisperPlanner(rng, per_hour=whisper_rate(cfg),
                                        events=whisper_rate(cfg) > 0)
-        self._install_circle(cfg)
         self._to_him_at: dict[int, float] = {}  # a member's last opener to him (TO_HIM_GAP_S)
         self._public_flirt_at = -math.inf  # the last public flirt planned (_flirt_turn)
         self._guild_used: dict[str, set[str]] = {}  # tonight's guild opener topics (_open_to_guild)
@@ -250,16 +249,19 @@ class TalkEngine(EmoteReactions):
         self.budget.set_to_him_rate(cfg.talk.openers_per_hour)
         self.whispers.set_rate(whisper_rate(cfg))
         self.whispers.events = whisper_rate(cfg) > 0  # chattiness 0: no unprompted whisper
-        self._install_circle(cfg)
+        self.install_circle(cfg)
         self.recall.set_tau(cfg.memory.depth_days)
         self.asides.set_jealousy(cfg.romance.jealousy)
         self.set_human(self.human.guid)
         self.life.configure(cfg)  # last: its meta write never stops the rest
 
-    def _install_circle(self, cfg: MindConfig) -> None:
+    def install_circle(self, cfg: MindConfig) -> None:
         """[talk] close_circle: his few close members (talk/circle.py), read fresh from here and
         every CIRCLE_REFRESH_S, are the only ones whose whispers and DM openers start private
-        talk with him (WhisperPlanner); 0: anyone, as before round 1."""
+        talk with him (WhisperPlanner); 0: anyone, as before round 1. The circle is process-wide,
+        so only the live mind installs it: MindApp right after building this engine, and
+        apply_config, which only the live engine gets. The constructor never does (the weekly
+        eval's scratch engine over a copy it closes must not replace it)."""
         circle.install(circle.CircleCache(self.store, lambda: self.human.guid,
                                           cfg.talk.close_circle))
 

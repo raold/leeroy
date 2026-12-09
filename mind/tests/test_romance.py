@@ -539,6 +539,26 @@ def test_planner_draws_only_inside_the_circle():
     assert run_planner(WhisperPlanner(R(3), per_hour=60.0), cands, hours=2) == []
 
 
+def test_the_rate_pull_is_read_from_the_circle():
+    """start reads the members' pull on the clock's rate from his circle's candidates only: a
+    bold member inside it speeds the clock (about twice the written rate) however many quiet
+    members outside it would slow it if they counted (Task 17 review)."""
+    from leeroy_mind.tuning.state import Tuning
+
+    def dialled(guid, dial, value):
+        return Tuning().with_value("member", str(guid), dial, value).apply(
+            woman(guid, f"W{guid}", "lust"))
+    cands = {201: (dialled(201, "forward", 10), rel("none", 0.0, a=201))}
+    cands.update({g: (dialled(g, "talkative", 0), rel("none", 0.0, a=g)) for g in range(202, 211)})
+    circle.install(StubCircle({201}))
+    w, n, now = WhisperPlanner(R(3), per_hour=0.5), 0, 10_000.0
+    while now < 10_000.0 + 40 * 3600:
+        if w.due(now) and w.start(now, cands) is not None:
+            n += 1
+        now += 5.0
+    assert n / 40 >= 0.8  # read over everyone, the quiet nine would pull it to about 0.1
+
+
 def test_no_circle_means_everyone():
     circle.install(None)
     drawn = run_planner(WhisperPlanner(R(3), per_hour=60.0), five(), hours=24)

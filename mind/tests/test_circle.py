@@ -149,12 +149,17 @@ def test_dm_openers_share_the_circle(store, clock, monkeypatch):
     run(go())
 
 
-def test_the_engine_installs_his_circle_from_talk_close_circle(store, clock, tmp_path):
+def test_the_engine_installs_his_circle_only_when_asked(store, clock, tmp_path):
+    """A TalkEngine's constructor installs nothing (the weekly eval builds a second one over a
+    scratch copy); the live app asks (install_circle) and every apply_config, which only the
+    live engine gets, installs it again from [talk] close_circle."""
     from engine_rig import make_rig
     r = make_rig(store, clock, tmp_path)
     try:
         now = clock.now()
         assert r.cfg.talk.close_circle == CIRCLE_N
+        assert circle.current(now) is None
+        r.engine.install_circle(r.cfg)
         assert circle.current(now) == frozenset({101, 102, 103, 104, 105})  # 8 of a cast of 5
         for i in range(3):
             whisper(store, now - 60 + i, HUMAN, 104)
@@ -203,3 +208,69 @@ def test_a_raid_flirt_from_outside_the_circle_goes_nowhere(store, clock, tmp_pat
         assert [(t.channel, m.why) for t, m in seen] == [("whisper", "whisper:raid_flirt")]
     finally:
         r.close()
+
+
+def test_the_live_app_installs_his_circle_and_a_second_engine_leaves_it(store, clock, tmp_path):
+    """MindApp installs the circle over its own store right after building its engine; another
+    TalkEngine in the process (a scratch one, a rig) leaves it in place."""
+    from engine_rig import make_rig
+    from leeroy_mind.app import MindApp
+    from leeroy_mind.config import load_config
+    from leeroy_mind.testing.fake_llm import FakeLLM
+    from shipped_off import off
+    data = tmp_path / "live"
+    data.mkdir()
+    (data / "mind.toml").write_text(off(), encoding="utf-8")
+
+    async def main():
+        app = MindApp(load_config(data / "mind.toml"), data, llm=FakeLLM(), clock=clock)
+        try:
+            live = circle._CACHE
+            assert live is not None and live.store is app.store and live.n == CIRCLE_N
+            other = make_rig(store, clock, tmp_path / "rig")
+            other.close()
+            assert circle._CACHE is live
+        finally:
+            await app.stop()
+    run(main())
+
+
+class ReadyFor:
+    """The real Outreach.has_ready over a fixed set of members with an item ready for him."""
+
+    def __init__(self, ready, clock):
+        from leeroy_mind.outreach.service import Outreach
+        self.has_ready = Outreach.has_ready.__get__(self)
+        self.app = type("App", (), {"clock": clock})()
+        self._ready = frozenset(ready)
+
+    def select(self, guid, via):
+        return object() if guid in self._ready else None
+
+    def eligible(self, guid):
+        return True
+
+    def fallback_seed(self, guid, seed):
+        return True
+
+
+def test_an_outreach_item_outside_the_circle_never_starves_its_dm_openers(store, clock,
+                                                                         monkeypatch):
+    """The DM openers narrow to members with something to tell him (Outreach.has_ready) before
+    the planner draws: a member outside the circle has nothing ready for an opener, so items held
+    only outside it leave the circle's slots to the circle (Task 17 review). The real has_ready,
+    over items for 101 and 102, with a circle of 103 and 105."""
+    from server.test_dms import due, fixture
+
+    async def go():
+        opener, _, calls = fixture(store, clock, monkeypatch)
+        opener.app.outreach = ReadyFor({101, 102}, clock)
+        circle.install(Stub({103, 105}))
+        assert not opener.app.outreach.has_ready(101, "dm")
+        for _ in range(6):
+            await due(opener, clock)
+            await clock.advance(2401, step=2401)
+        assert sorted(turn.speaker for turn, _ in calls) == [103, 105]
+        circle.install(Stub({101, 103}))  # an item inside the circle still comes first
+        assert opener.app.outreach.has_ready(101, "dm") and not opener.app.outreach.has_ready(102, "dm")
+    run(go())

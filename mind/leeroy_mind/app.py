@@ -421,6 +421,7 @@ class MindApp:
             on_line_sent=self._on_line_sent, facts=self.facts,
             items=ItemLinker.for_library(self.library, self.clock.now))
         self.engine.heat = self.heat
+        self.engine.install_circle(cfg)  # his close circle: this live mind's alone (talk/circle.py)
         self.bridge = BridgeClient(cfg.bridge.host, cfg.bridge.port, self.handle,
                                    clock=self.clock, on_connection=self._on_connection)
         self._row_delivery: _RowDelivery | None = None
