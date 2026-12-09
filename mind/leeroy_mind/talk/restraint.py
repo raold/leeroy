@@ -443,6 +443,11 @@ _PERSON = re.compile(r"(?<![\w'’])(?:i|i['’]?m|i['’]d|i['’]ll|i['’]ve|
                      r"|yourself|u|ur|ya|y['’]?all)(?![\w'’])", re.I)
 
 
+# What a square bracket that carries information holds: a label and a colon at its start ("note:",
+# "side note:", "ooc:", "edit:", "ps:"), a digit (a time, a count, a score) or a question mark
+_INFO = re.compile(r"^\s*[a-z][a-z'’ ]{0,24}:|\d|\?", re.I)
+
+
 def _label(span: str) -> bool:
     """A square bracket's words are a label or a direction, never her speech: all lowercase, with no
     first- or second-person word ("[soft voice]", "[sleepy]"). People type parentheses for asides,
@@ -459,8 +464,8 @@ def _strip_once(text: str) -> str:
             continue  # it holds an item link: never cut
         inner = text[start + 1:end - 1]
         if "(" in inner or "[" in inner or (text[start] == "(" and not _directs(inner)) or (
-                text[start] == "[" and not _directs(inner) and not _label(inner)):
-            continue  # her own words in parentheses or brackets, or one inside it: never cut
+                text[start] == "[" and (_INFO.search(inner) or not (_directs(inner) or _label(inner)))):
+            continue  # her own words, information in a bracket, or a bracket inside: never cut
         span = _aside_cut(text, start, end)
         if span is not None:
             text = _cut(text, [span])
@@ -480,8 +485,9 @@ def strip_asides(text: str) -> str:
     the parentheses and brackets whose words read as a direction (_directs: "(whispering)",
     "(leans in close)", "[moans softly]"), and a square bracket that is a label (_label: "[soft
     voice]", "[sleepy]"). Her own words stay: in parentheses ("(back in a sec)", "(i think)") and
-    in a bracket with a person word or a capital ("[i'm not sure you want that]"), as does what
-    ASIDE_RE never takes:
+    in a bracket with a person word or a capital ("[i'm not sure you want that]"); so does a
+    bracket that carries information (_INFO: "[side note: the raid is at 8]", "[edit: 2 more]",
+    a question mark), and what ASIDE_RE never takes:
     item links ("[Shadowmourne]"), "<3", emoticons, a star inside a word, a one-word
     parenthesis that is no stage word ("(lol)", "(jk)"). A raw link's brackets
     ("|Hitem:..|h[Name]|h") are never read, and an aside that holds an item link stays whole.

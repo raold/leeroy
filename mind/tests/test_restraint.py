@@ -854,7 +854,6 @@ def test_stage_directions_still_go(line, kept):
     ("[soft voice] come here", "come here"),
     ("ok [sleepy]", "ok"),
     ("[long pause] fine", "fine"),
-    ("[side note: the raid is at 8] ok", "ok"),
     ("[off the record] i liked it", "i liked it"),
     ("[heavy breathing]\nhi", "hi"),
 ])
@@ -872,3 +871,20 @@ def test_a_lowercase_bracket_with_no_person_word_goes(line, kept):
 ])
 def test_a_bracket_with_a_person_word_a_capital_or_a_link_stays(line):
     assert strip_asides(line) == line
+
+
+@pytest.mark.parametrize("line", [
+    "[side note: the raid is at 8] ok", "[ooc: brb 5 min]", "[edit: 2 more]", "[ps: bring flasks] ok",
+    "[fyi: summons up] go", "[note: gear check] ok", "[raid at 8] ok", "[2 more] then", "[soft voice?] hm",
+    "[moans softly 2x] ok",  # a digit keeps even a direction's bracket whole
+])
+def test_a_bracket_with_a_label_colon_a_digit_or_a_question_stays(line):
+    """A square bracket that opens on a label and a colon, or holds a digit or a question mark,
+    carries information (the raid's time, a count, a question): it stays whole."""
+    assert strip_asides(line) == line
+    assert restrain(line, ctx(private=True, game=False)) == line
+
+
+def test_brackets_with_none_of_those_still_go():
+    assert strip_asides("[soft voice] come here") == "come here" and strip_asides("ok [sleepy]") == "ok"
+    assert strip_asides("[off the record] i liked it") == "i liked it"
