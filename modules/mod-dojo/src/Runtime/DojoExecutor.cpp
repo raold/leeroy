@@ -12,6 +12,7 @@
 
 #if DOJO_TRAINING_BUILD
 
+#include "DojoCooldowns.h"
 #include "Arena.h"
 #include "Battleground.h"
 #include "GameTime.h"
@@ -1033,12 +1034,12 @@ std::string Control::Fingerprint(Player* self) const
             aura->GetDuration(), application->GetEffectMask()});
     }
     json cooldowns = json::array();
-    for (auto const& [spellId, cooldown] : self->GetSpellCooldownMap())
-        cooldowns.push_back({spellId, cooldown.end, cooldown.category});
+    Dojo::Cooldowns::ForEach(self, [&cooldowns](std::uint32_t spellId, std::uint64_t end, std::uint32_t category)
+        { cooldowns.push_back({spellId, end, category}); });
     json gcd = json::array();
     for (KitAbility const& ability : _catalog->kit)
         if (SpellInfo const* info = sSpellMgr->GetSpellInfo(ability.spellId))
-            gcd.push_back(self->GetGlobalCooldownMgr().HasGlobalCooldown(info));
+            gcd.push_back(Dojo::Cooldowns::HasGcd(self, info));
     Spell const* current = self->GetCurrentSpell(CURRENT_GENERIC_SPELL);
     json doc = {{"health", self->GetHealth()}, {"mana", self->GetPower(POWER_MANA)},
         {"target", self->GetTarget().GetRawValue()}, {"victim", GuidOf(self->GetVictim())}, {"auras", auras},
@@ -1222,7 +1223,7 @@ std::string Control::Restore(std::size_t slot)
     std::uint32_t const removed = RestoreBaseline(self);
     for (KitAbility const& ability : _catalog->kit)
         if (SpellInfo const* info = sSpellMgr->GetSpellInfo(ability.spellId))
-            self->GetGlobalCooldownMgr().CancelGlobalCooldown(info);
+            Dojo::Cooldowns::CancelGcd(self, info);
     Slot& s = _slots[slot];
     s.casts.clear();
     s.spline = self->movespline->GetId();
@@ -1252,11 +1253,11 @@ std::string Control::ClearCooldowns(std::size_t slot)
     Player* self = Find(slot);
     if (!self || !self->IsInWorld() || !Owns(slot))
         return "dojo harness cooldowns: actor " + std::to_string(slot) + " is not owned and in the world";
-    std::size_t const before = self->GetSpellCooldownMap().size();
-    self->RemoveAllSpellCooldown();
+    std::size_t const before = Dojo::Cooldowns::Count(self);
+    Dojo::Cooldowns::ClearAll(self);
     for (KitAbility const& ability : _catalog->kit)
         if (SpellInfo const* info = sSpellMgr->GetSpellInfo(ability.spellId))
-            self->GetGlobalCooldownMgr().CancelGlobalCooldown(info);
+            Dojo::Cooldowns::CancelGcd(self, info);
     std::uint64_t const at = Now();
     Record({0, 0, slot, "harness", "cooldowns", 0, "", "", 0, 0, 0, "executed",
         std::to_string(before) + " cooldowns and the global cooldown cleared at " + std::to_string(at)});
@@ -1271,7 +1272,7 @@ std::uint32_t Control::RestoreBaseline(Player* player)
             transient.push_back(spellId);
     for (std::uint32_t const spellId : transient)
         player->RemoveAurasDueToSpell(spellId);
-    player->RemoveAllSpellCooldown();
+    Dojo::Cooldowns::ClearAll(player);
     player->DurabilityRepairAll(false, 0.0f, false);
     player->SetFullHealth();
     player->SetPower(POWER_MANA, player->GetMaxPower(POWER_MANA));
