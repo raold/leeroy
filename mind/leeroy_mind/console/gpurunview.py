@@ -37,9 +37,12 @@ actions, as the mind checks them, and shows its answers in its words.
                             before. Everything else on /api/gpu goes to that route unchanged. routes() is
                             unpacked right after the app's /api/gpu entries, so this entry is the one in force.
 
-cli.lock is probed without taking it or waiting for it (cli_held): on Windows msvcrt's byte lock is mandatory,
-so a read of the locked byte fails while a CLI go holds it; elsewhere it is tried for an instant, as
-app.instance_lock_held does. Logs carry ids and codes only: never a plan's text, a preview or a program name."""
+cli.lock is probed without waiting for it (cli_held). On Windows, the live machine, it is never taken: msvcrt's
+byte lock is mandatory, so a read of the locked byte fails while a CLI go holds it. Elsewhere (flock is advisory;
+only CI runs there) the probe takes the lock for an instant and releases it, as app.instance_lock_held does, so
+a CLI go at that very instant would be refused run_active. A lock that cannot be probed is unknown: nothing is
+asked to stop and nothing is unloaded, and he is told so. Logs carry ids and codes only: never a plan's text, a
+preview or a program name."""
 from __future__ import annotations
 
 import asyncio
@@ -64,6 +67,10 @@ from .mindlink import LinkError
 GO_S = 180.0        # a go is answered after the run's own preflight: the CLI's GO_S (gputrain.__main__)
 SHOW_S = 10.0       # a preview: the mind awaits a fresh worldserver answer (1 s at most) and git, once
 PREVIEW_S = 30.0    # a plan's preview, with the checks the mind took for it, is asked again after this
+# All the previews one GET asks for, together: with plans and status (STATUS_S each) well inside the page's 30 s
+# GET deadline. A plan whose preview has not come by then is "not ready" (no Go) until a later GET brings it.
+PREVIEWS_S = 10.0
+ASK_MIN_S = 1.0     # less time than this left: that preview is not asked for in this GET
 RECEIPTS = 5
 MAX_PLANS = 24
 MAX_NAMES = 8
@@ -75,6 +82,8 @@ CLI_STARTING = "A GPU run from the command line is starting: press Abort run aga
 CLI_UNDER_WAY = "A GPU run started from the command line is under way: press Abort run to stop it first."
 CLI_UNKNOWN = ("Can't tell whether a GPU run from the command line holds the GPU: GPU use was not changed. "
                "Try again in a moment.")
+CLI_UNKNOWN_ABORT = ("Can't tell whether a GPU run from the command line is under way: nothing was asked to stop. "
+                     "Try again in a moment, or press Ctrl+C in its window.")
 FREE_GPU_CLI = ("A GPU run started from the command line holds the GPU: it was asked to stop, and gives the GPU "
                 "back as it ends.")
 UNWRITTEN = "The stop request could not be written: nothing was asked to stop."
@@ -244,9 +253,10 @@ def file_show(data_dir: Path, plan_id: str, note: str) -> dict:
 
 
 def cli_held(data_dir: Path) -> bool | None:
-    """Whether a CLI-mode go holds gputrain/cli.lock, probed without taking it or waiting: on Windows, where
-    msvcrt's byte lock is mandatory, a read of the locked byte fails while another handle holds it; elsewhere
-    (flock is advisory) the lock is tried for an instant, as app.instance_lock_held does. None: unknown."""
+    """Whether a CLI-mode go holds gputrain/cli.lock, probed without waiting. On Windows (the live machine) it is
+    never taken: msvcrt's byte lock is mandatory, so a read of the locked byte fails while another handle holds
+    it. Elsewhere (flock is advisory; CI only) the lock is taken for an instant and released, as
+    app.instance_lock_held does. None: unknown."""
     from ..app import AlreadyRunning, InstanceLock
     path = Path(data_dir) / CLI_LOCK
     if not path.exists():
@@ -271,17 +281,19 @@ def cli_held(data_dir: Path) -> bool | None:
 
 
 def cli_state(data_dir: Path) -> tuple[str, dict | None]:
-    """("running", its active.json) while a CLI-mode run is under way (its lock held, or unknown, and
-    active.json in CLI mode); "starting" while a CLI go holds the lock with no run claimed yet; "unknown"
-    when the lock cannot be probed and no CLI run is recorded; "none" when no CLI go holds the lock (an
-    active.json a dead CLI run left included: the mind's next start records it)."""
+    """("running", its active.json) while a CLI-mode run is under way (its lock held and active.json in CLI
+    mode); "starting" while a CLI go holds the lock with no run claimed yet; "unknown" when the lock cannot be
+    probed, whatever active.json says; "none" when no CLI go holds the lock (an active.json a dead CLI run left
+    included: the mind's next start records it)."""
     held = cli_held(data_dir)
+    if held is None:
+        return "unknown", None
     if held is False:
         return "none", None
     active = read_active(data_dir)
     if active is not None and active.get("mode") == "cli":
         return "running", active
-    return ("starting" if held else "unknown"), None
+    return "starting", None
 
 
 def file_active(data_dir: Path, mind: str, now: float) -> dict | None:
@@ -364,14 +376,18 @@ class GpuRunView:
                 and isinstance(text_, str)):
             self._previews[pid] = (d, self.app._monotonic(), text_[:8000])
 
-    async def _preview(self, entry: dict) -> str | None:
+    async def _preview(self, entry: dict, deadline: float) -> str | None:
+        """The plan's preview: one kept for its digest, else the mind's `show` within what is left of this GET's
+        PREVIEWS_S. None: not ready (not asked in time, or no answer), and no Go is offered for it."""
         kept = self._previews.get(entry["id"])
-        if kept is not None and kept[0] == entry["digest"] and self.app._monotonic() - kept[1] < PREVIEW_S:
+        now = self.app._monotonic()
+        if kept is not None and kept[0] == entry["digest"] and now - kept[1] < PREVIEW_S:
             return kept[2]
-        try:
-            self._keep(await self._ask({"action": "show", "id": entry["id"]}, SHOW_S))
-        except LinkError:
-            pass
+        if deadline - now >= ASK_MIN_S:
+            try:
+                self._keep(await self._ask({"action": "show", "id": entry["id"]}, min(SHOW_S, deadline - now)))
+            except LinkError:
+                pass
         kept = self._previews.get(entry["id"])
         return kept[2] if kept is not None and kept[0] == entry["digest"] else None
 
@@ -397,9 +413,10 @@ class GpuRunView:
                 out["foreign_names"] = foreign_names(status.get("foreign_names"), out["active"])
                 out["refused"] = refused_entry(status.get("refused"))
                 if not brief:
+                    deadline = app._monotonic() + PREVIEWS_S
                     for entry in out["plans"]:
                         if "error" not in entry:
-                            entry["preview"] = await self._preview(entry)
+                            entry["preview"] = await self._preview(entry, deadline)
                 self._previews = {k: v for k, v in self._previews.items()
                                   if any(e.get("id") == k for e in out["plans"])}
                 return json_response(200, out)
@@ -460,7 +477,8 @@ class GpuRunView:
             return json_response(200, {"ok": True, "id": run_id, "stopping": True,
                                        "message": f"{run_id}: asked to stop. It sees the request within a second "
                                                   "and ends with the full restore."})
-        words = {"starting": CLI_STARTING, "unknown": CLI_UNKNOWN}.get(state, NO_CLI_RUN if mind == "stopped" else UNKNOWN)
+        words = {"starting": CLI_STARTING, "unknown": CLI_UNKNOWN_ABORT}.get(
+            state, NO_CLI_RUN if mind == "stopped" else UNKNOWN)
         return json_response(409, {"ok": False, "error": error, "message": words})
 
     async def _ask_cli_to_stop(self, active: dict, why: str) -> str | None:

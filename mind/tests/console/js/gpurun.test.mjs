@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeLine, markerList, receiptLine, runModel, runResult } from '../../../leeroy_mind/console/static/js/gpurunmodel.mjs';
+import { activeLine, markerList, previewText, receiptLine, runModel, runResult } from '../../../leeroy_mind/console/static/js/gpurunmodel.mjs';
 
 const VALID = {id: 'photo-pilot', track: 'photo', purpose: 'a synthetic pilot', digest: 'a'.repeat(64),
                est_min: 20, quiet_min: 21, vram_gib: 14, phases: 1, went: false, preview: 'GPU run photo-pilot'};
@@ -35,12 +35,25 @@ test('no go while busy, without control, with an unreadable status or an unknown
   assert.equal(runModel({...ok, enabled: false}, {}).canGo('photo-pilot'), false);
   assert.equal(runModel({...ok, error: 'The mind did not answer.'}, {}).canGo('photo-pilot'), false);
   assert.equal(runModel({...ok, mind: 'unknown'}, {}).canGo('photo-pilot'), false);
-  assert.equal(runModel({...ok, mind: 'stopped'}, {}).canGo('photo-pilot'), true);  // the console answers why
+  assert.equal(runModel({...ok, mind: 'running'}, {}).canGo('photo-pilot'), true);
   for (const bad of [{...VALID, digest: 'A'.repeat(64)}, {...VALID, id: '../x'}, {...VALID, error: 'bad_plan'},
                      {...VALID, preview: undefined}, {...VALID, preview: ''}]) {
     assert.equal(runModel({plans: [bad]}, {}).canGo(bad.id), false);
   }
   assert.equal(runModel(ok, {}).canGo('another-plan'), false);
+});
+test('a preview that has not come is "not ready" and offers no go until it comes', () => {
+  const late = {...VALID, preview: null};
+  assert.match(previewText(late), /^Preview not ready/);
+  assert.equal(runModel({plans: [late], active: null}, {}).canGo('photo-pilot'), false);
+  assert.equal(previewText(VALID), 'GPU run photo-pilot');
+  assert.equal(runModel({plans: [VALID], active: null}, {}).canGo('photo-pilot'), true);
+});
+test('no go while the mind is stopped: its why says to ask Claude', () => {
+  const words = 'The mind is stopped: ask Claude to run it from the CLI.';
+  const m = runModel({plans: [VALID], active: null, mind: 'stopped', why: words}, {});
+  assert.equal(m.canGo('photo-pilot'), false);
+  assert.equal(m.why, words);
 });
 test('the active line names the phase, its place and the time', () => {
   assert.equal(activeLine({id: 'photo-pilot', state: 'RUNNING', phase: 'train', index: 1, phases: 3,

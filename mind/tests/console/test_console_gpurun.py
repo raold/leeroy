@@ -59,6 +59,7 @@ class Mind:
                        "foreign": None, "foreign_names": [], "refused": None}
         self.plans = []
         self.previews = {}
+        self.on_show = None  # called with each show's args (a test's slow mind)
         self.answers = {"go": {"ok": True, "started": True, "id": "photo-pilot"},
                         "abort": {"ok": True, "id": "photo-pilot", "stopping": True},
                         "clear": {"ok": True, "cleared": True},
@@ -72,6 +73,8 @@ class Mind:
         if action == "plans":
             return {"ok": True, "plans": self.plans}
         if action == "show":
+            if self.on_show is not None:
+                self.on_show(args)
             plan = next(p for p in self.plans if p.get("id") == args["id"])
             return {"ok": True, **plan, "preview": self.previews.get(args["id"], "")}
         return self.answers[action]
@@ -92,9 +95,11 @@ class Rig:
         self.link = FakeLink(self.mind)
         self.stopped = False
         self.enabled = True
+        self.monotonic = None
 
     def app(self):
-        app = make_app(self.data, mind=FakeMind(self.data) if self.stopped else running(self.data), link=self.link)
+        app = make_app(self.data, mind=FakeMind(self.data) if self.stopped else running(self.data), link=self.link,
+                       monotonic=self.monotonic)
         app.controls.enabled = self.enabled
         return app
 
@@ -276,13 +281,14 @@ def test_a_busy_console_refuses_every_action(console_rig, fake_link):
 
 
 def test_clear_forwards_the_marker_and_shows_the_minds_refusal_in_its_words(console_rig, fake_link):
+    from leeroy_mind.gputrain.control import RECEIPT_PENDING
     r = console_rig.post("/api/gpurun", {"action": "clear", "marker": "receipt_unreadable"})
     assert r.status == 200 and r.json()["cleared"] is True
     assert fake_link.calls[-1][2] == {"action": "clear", "marker": "receipt_unreadable"}
-    words = "The run's receipt is still not saved: its active.json stays until a start saves it."
-    console_rig.mind.answers["clear"] = {"ok": False, "error": "receipt_pending", "message": words}
+    # the mind's own refusal (replay_failed while active.json stays: G7 fix round 1, item 2), word for word
+    console_rig.mind.answers["clear"] = {"ok": False, "error": "receipt_pending", "message": RECEIPT_PENDING}
     r = console_rig.post("/api/gpurun", {"action": "clear", "marker": "receipt_unreadable"})
-    assert r.status == 409 and r.json()["message"] == words
+    assert r.status == 409 and r.json() == {"ok": False, "error": "receipt_pending", "message": RECEIPT_PENDING}
 
 
 # -- the status -------------------------------------------------------------------------------------------
@@ -321,6 +327,26 @@ def test_status_with_the_mind_running_asks_plans_status_and_one_preview_per_dige
     assert first["restore_failed"] is True and first["markers"]["restore_failed"]["code"] == "restore_failed"
     assert second["plans"][0]["preview"] == plan["preview"]
     assert brief["plans"] == [] and "receipts" not in brief and brief["restore_failed"] is True
+
+
+def test_previews_share_one_deadline_and_a_late_one_is_not_ready(console_rig, fake_link):  # G7 fix round 1, 3
+    clock = [1000.0]
+    console_rig.monotonic = lambda: clock[0]
+    plans = [summary(plan_id=f"plan-{n}") for n in (1, 2, 3)]
+    console_rig.mind.plans = plans
+    console_rig.mind.previews.update({p["id"]: "GPU run " + p["id"] for p in plans})
+
+    def slow(args):                     # each preview takes the mind 6 s
+        clock[0] += 6.0
+    console_rig.mind.on_show = slow
+    view = console_rig.get("/api/gpurun").json()
+    shows = [(c[2]["id"], t) for c, t in zip(fake_link.calls, fake_link.timeouts) if c[2]["action"] == "show"]
+    assert shows == [("plan-1", gpurunview.SHOW_S), ("plan-2", gpurunview.PREVIEWS_S - 6.0)]
+    assert [p["preview"] for p in view["plans"]] == ["GPU run plan-1", "GPU run plan-2", None]  # not ready: no Go
+    assert gpurunview.PREVIEWS_S + 2 * mindlink.STATUS_S < 30  # plans, status and previews: inside the page's GET
+    console_rig.mind.on_show = None
+    view = console_rig.get("/api/gpurun").json()                # a later GET brings it
+    assert view["plans"][2]["preview"] == "GPU run plan-3"
 
 
 def test_status_with_the_mind_stopped_reads_plans_receipts_and_markers_without_writing(console_rig, fake_link):
@@ -473,6 +499,18 @@ def test_free_gpu_with_the_mind_running_still_goes_to_the_mind(console_rig, fake
     r = console_rig.post("/api/gpu", {"action": "pause"})
     assert r.status == 200 and fake_link.calls[-1][1:] == ("gpu", {"action": "pause"})
     assert not (console_rig.data / ABORT).exists() and no_ollama == []
+
+
+def test_an_unreadable_cli_lock_is_answered_in_words_and_asks_nothing(console_rig, no_ollama, monkeypatch):
+    console_rig.mind_stopped()                                                         # G7 fix round 1, item 4
+    cli_run(console_rig.data)                                       # a CLI-mode active.json, its lock unknown
+    monkeypatch.setattr(gpurunview, "cli_held", lambda data: None)
+    r = console_rig.post("/api/gpu", {"action": "pause"})
+    assert r.status == 409 and r.json()["message"] == gpurunview.CLI_UNKNOWN and r.json()["ok"] is False
+    r = console_rig.post("/api/gpurun", {"action": "abort"})
+    assert r.status == 409 and r.json() == {"ok": False, "error": "mind_stopped",
+                                            "message": gpurunview.CLI_UNKNOWN_ABORT}
+    assert not (console_rig.data / ABORT).exists() and no_ollama == []   # nothing asked, nothing unloaded
 
 
 def test_the_cli_lock_probe_never_takes_the_lock_on_windows(tmp_path, monkeypatch):

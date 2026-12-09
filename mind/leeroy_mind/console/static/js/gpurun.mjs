@@ -1,5 +1,5 @@
 import { $, KEY_REFUSED, api, clear, el, emit, keyGen, obj, on, refused } from "./core.mjs";
-import { receiptLine, runModel, runResult } from "./gpurunmodel.mjs";
+import { previewText, receiptLine, runModel, runResult } from "./gpurunmodel.mjs";
 
 // The top bar's GPU runs (console/gpurunview.py): a button after Free GPU, a line under the strip while a
 // restore failed or another program holds the GPU, and a dialog with each prepared plan's preview, Go and
@@ -87,7 +87,7 @@ function planCard(p, m) {
     card.appendChild(el('p', 'muted', 'This plan cannot run (' + p.error + '): prepare it again.'));
     return card;
   }
-  const shown = el('pre', '', typeof p.preview === 'string' && p.preview ? p.preview : 'Preview: waiting for the mind…');
+  const shown = el('pre', '', previewText(p));
   shown.style.setProperty('overflow-x', 'auto');  // a narrow window scrolls the preview, not the dialog
   card.appendChild(shown);
   const row = el('div', 'ops-action-buttons'), go = button(m.words.go), later = button(m.words.notNow);

@@ -25,6 +25,8 @@ export function validPlan(p) {
 }
 // His go is given on what he was shown: a plan whose preview has not come yet offers no Go.
 const previewed = p => typeof p.preview === 'string' && p.preview !== '';
+export const NOT_READY = 'Preview not ready: the mind is asked again in a moment.';
+export function previewText(p) { return record(p) && previewed(p) ? p.preview : NOT_READY; }
 
 // The run under way: one the status names by its id or its state (null: none).
 function activeOf(value) {
@@ -65,7 +67,8 @@ export function runModel(status, {busy=false} = {}) {
   const active = activeOf(s.active);
   const enabled = s.enabled !== false;
   const unreadable = typeof s.error === 'string' && s.error !== '';
-  const blocked = busy || !!active || !enabled || unreadable || s.mind === 'unknown';
+  // The mind decides a go: none while it is stopped (the console would only answer why) or unknown.
+  const blocked = busy || !!active || !enabled || unreadable || s.mind === 'unknown' || s.mind === 'stopped';
   return {
     label: ready.length ? 'GPU runs (' + ready.length + ')' : 'GPU runs',
     plans, active, words: WORDS,

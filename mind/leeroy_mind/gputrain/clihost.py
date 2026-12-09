@@ -27,9 +27,11 @@ reading every CLI_POLL_S, and stops the run:
   (see CLI_STOP_S); past that it starts paused for the run and leaves Ollama alone until active.json is gone
   (control.py).
 `go` takes the CLI lock first (gputrain/cli.lock, an exclusive OS lock for its whole run: a second CLI go is
-refused `run_active` before it records or touches anything), claims the run (active.json created exclusively)
-and removes older request files only once the run is its own, then both when the run ends; a go refused at its
-lock or its claim touches neither.
+refused `run_active` before it records or touches anything). Holding it, it removes older request files before
+its claim: no other CLI-mode run can be under way then (it would hold the lock), so they are an earlier run's
+and never stop this one, while a request written once this run is claimed (his Abort from the console or another
+terminal, a starting mind's stop) always reaches it. Then it claims the run (active.json created exclusively),
+and removes both files when the run ends.
 
 Logs carry ids, codes and counts only: never SOAP's answer, a post or a process name."""
 from __future__ import annotations
@@ -358,15 +360,22 @@ def cli_lock(data_dir: Path, run_id: str = "-") -> InstanceLock:
 async def go(host: CliHost, runner: Runner, plan: Plan, path: Path, *, record=None) -> Receipt:
     """A go of `plan` run in the foreground with the mind stopped. First the CLI lock (cli_lock, held until the
     run ends): a second CLI-mode go is refused `run_active` there, before it records, removes or writes
-    anything. Holding it (and the mind stopped), an active.json that cannot be read is set aside and marked
-    (ledger.set_aside_active). Then a fresh reading of his presence, the run's claim (Runner.start: active.json
-    created atomically and exclusively, RunRefused `run_active` while one stands), and only once claimed
-    `record()` (the go's ledger line, before the run's own preflight reads it), the older request files
-    removed, the run with the host's poll beside it, and the request files removed when it ends. A go refused
-    at its claim records nothing and touches no request file, so another run's abort.request or stop.request
-    stays for that run. RunRefused when its preflight refuses."""
+    anything, so the request files of the run that holds the lock stay for it. Holding it (and the mind
+    stopped), the older request files are removed (no CLI-mode run is under way to own them), and an
+    active.json that cannot be read is set aside and marked (ledger.set_aside_active). Then a fresh reading of
+    his presence, the run's claim (Runner.start: active.json created atomically and exclusively, RunRefused
+    `run_active` while one stands), and only once claimed `record()` (the go's ledger line, before the run's own
+    preflight reads it), the run with the host's poll beside it, and the request files removed when it ends.
+    No request file is removed after the claim: the console and `abort` write abort.request only for a
+    claimed CLI-mode run, so his stop always reaches it. A go refused at its claim records nothing. RunRefused
+    when its preflight refuses."""
     lock = cli_lock(host.data_dir, plan.id)
     try:
+        for rel in (STOP, ABORT):                  # an earlier run's request: never this run's
+            try:
+                (host.data_dir / rel).unlink(missing_ok=True)
+            except OSError as e:                   # it stays: a stop it asks for is the safe side
+                log("gpu_run_cli_request_left", level=logging.WARNING, file=Path(rel).name, error=type(e).__name__)
         try:
             if set_aside_active(host.data_dir, host.clock.now()) is not None:
                 log("gpu_run_active_unreadable", level=logging.WARNING, code="set_aside", by="cli")
@@ -383,12 +392,6 @@ async def go(host: CliHost, runner: Runner, plan: Plan, path: Path, *, record=No
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                     raise
-            for rel in (STOP, ABORT):              # an older request is never this run's
-                try:
-                    (host.data_dir / rel).unlink(missing_ok=True)
-                except OSError as e:               # it stays: a stop it asks for is the safe side
-                    log("gpu_run_cli_request_left", level=logging.WARNING, file=Path(rel).name,
-                        error=type(e).__name__)
             host.begin(plan.id)
             poll = asyncio.create_task(host.watch(runner), name=f"gpu-run-cli-poll-{plan.id}")
             try:
