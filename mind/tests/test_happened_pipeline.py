@@ -393,3 +393,46 @@ def test_his_meter_share_reaches_the_block_by_his_character_name(rig, store, clo
     paste = [x for x in block_of(prompt) if "pasted" in x]
     assert paste and paste[0].startswith("- Zan pasted") and "he did 91.8%" in paste[0]
     assert "you were 2nd" in paste[0] and "Testmage" not in paste[0]
+
+
+# -- Task 19: no stage directions, fewer vocatives and hedges -------------------------------------
+
+@pytest.fixture
+def no_keeps(monkeypatch):
+    """Every vocative and hedge goes (the keep draws never keep)."""
+    from leeroy_mind.talk import restraint
+    monkeypatch.setattr(restraint, "KEEP_VOCATIVE_P", 0.0)
+    monkeypatch.setattr(restraint, "KEEP_HEDGE_P", 0.0)
+
+
+@pytest.mark.parametrize("channel", ["guild", "whisper", "dm:101", "discord:general"])
+def test_asides_vocatives_and_hedges_leave_her_line(store, clock, tmp_path, channel, no_keeps):
+    """On every channel her stage direction, the epithet and the filler hedge go and her words
+    stay; his name (Zan) goes only from a private line. Never from a plain line, nor with the
+    switch off."""
+    r = restrained_rig(store, clock, tmp_path, "ok", restraint=True)
+    try:
+        t = answer(r, channel)
+        p = r.engine.personas.get(101)
+        styled = lambda text, **kw: " ".join(s.line for s in r.engine._style(t, p, text, close=False, **kw))
+        line = "Zan, [moans softly] honestly, that was fun, my king"
+        out = styled(line)
+        assert "moans" not in out and "honest" not in out.casefold() and "king" not in out
+        assert "that was fun" in out.casefold()
+        assert ("zan" in out.casefold()) is (channel in ("guild", "discord:general"))
+        assert "moans" in styled(line, plain=True)
+        switch(r, restraint=False)
+        assert "moans" in styled(line)
+    finally:
+        r.close()
+
+
+def test_an_aside_an_epithet_and_a_hedge_leave_the_sent_line(store, clock, tmp_path, no_keeps):
+    r = restrained_rig(store, clock, tmp_path, "[laughs] honestly, that was a clean pull, my king",
+                       restraint=True)
+    try:
+        sent = say(r, answer(r, "guild"))
+        assert sent and not any("laughs" in x or "honest" in x.casefold() or "king" in x for x in sent)
+        assert any("that was a clean pull" in x for x in sent)
+    finally:
+        r.close()
