@@ -202,7 +202,8 @@ _DENIED = re.compile(r"\b(?:not|no|never|nowhere|hardly|isn'?t|wasn'?t|ain'?t|ai
 # starting the next line is that line's), or it opens as a question ("can we", "is that", "did you")
 _ASKED = re.compile(r"(?<![!?])\?+(?![!?])"
                     r"|^\W*(?:can|could|should|shall|will|would|do|does|did|is|are|was|were|have|has|am)"
-                    r"\s+(?:we|you|u|ya|they|i|he|she|it|that|this|these|those|there|y'?all)\b", re.I)
+                    r"\s+(?:we|you|u|ya|they|i|he|she|it|that|this|these|those|there|y'?all)\b"
+                    r"|^\W*(?:who|what|why|how|where)\b", re.I)
 # Words before a claim that make it a record still to get, a goal or a plan ("let's try for a new
 # record", "we might get a new record", "next time", "need to beat our record"): no claim that one
 # was had. Never a cheer ("LETS GOOO new record") nor a bare "beat" ("we beat our record")
@@ -210,7 +211,10 @@ _GOAL = re.compile(r"\b(?:(?:try|trying|tried|go|going|aim|aiming|shoot|shooting
                    r"|chase|chasing|gonna|going\s+to|gotta|hope|hoping|wants?\s+to|wanna"
                    r"|(?:let'?s|lets)\s+(?:try|get|go\s+for|set|break|beat|aim|shoot|chase|see|make|hit|push)"
                    r"|(?:need|needs|try|tries|tried|trying|have|has|plan|planning)\s+to"
-                   r"|could\s+get|might\s+get|may\s+get|next\s+time|before\s+the\s+record)\b", re.I)
+                   r"|could\s+get|might\s+get|may\s+get|next\s+time|before\s+the\s+record"
+                   # a condition, a near miss or an errand, never a claim (re-review of #577):
+                   # "if we beat the record", "we almost beat the record", "go beat the record"
+                   r"|if|when|whenever|once|until|till|unless|tryna|go|almost|nearly)\b", re.I)
 # A modal right before the claim's verb is a goal too (Codex on #577): "we can beat our record",
 # "we should beat our record tonight", "let us beat our record", "we'll beat our record", "to beat
 # our record"; and a clause that opens on the bare verb is an imperative ("beat our record tonight,
@@ -430,6 +434,13 @@ _GESTURES = frozenset({
 _CHAT = re.compile(r"(?<![\w'’])(?:brb|afk|lol|tbh|jk|pls|plz|idk|rn|omw|gtg)(?![\w'’])", re.I)
 
 
+# roleplay moves that are a direction when they open the span (re-review of #577): only at a line's
+# start or end or in parentheses, never her emphasis mid-sentence (_emphasis keeps "ok *takes a
+# sip* sure")
+_ROLEPLAY = re.compile(r"(?:takes a sip|sips|walks over|sits(?: down)?|steps closer|turns around"
+                       r"|twirls (?:her|his) hair|plays with (?:her|his) hair|rolls (?:her|his) eyes)\b")
+
+
 def _directs(span: str) -> bool:
     """A parenthesis's or a bracket's words read as a stage direction, on positive evidence only
     (the comment above), never as her own words ("(back in a sec)", "(i think)", "(looking for a
@@ -440,6 +451,8 @@ def _directs(span: str) -> bool:
     if not words:
         return False
     first, nxt = words[0], words[1] if len(words) > 1 else None
+    if _ROLEPLAY.match(" ".join(words)):
+        return True
     if first in _STAGE or first in _GESTURES:
         return True
     if nxt is None:  # one word: a physical action ("[hugs]"), never any noun ("[boots]")
@@ -552,7 +565,9 @@ def _emphasis(text: str, start: int, end: int) -> bool:
     if before and after:
         words = re.findall(r"[a-z]+(?:['’][a-z]+)*", inner.casefold())
         one_stage = len(words) == 1 and words[0] in _STAGE
-        on_whom = len(words) > 1 and _physical(inner) and words[1] in _WHOM
+        # a physical verb proper ("ok *bites her lip*, fine"), never "rolls" or "runs" in her
+        # sentence ("she *rolls her eyes* at me")
+        on_whom = len(words) > 1 and words[0] in _PHYSICAL and words[1] in _WHOM
         return not (one_stage or on_whom)
     return bool(before or after) and not _directs(inner)
 
@@ -612,7 +627,9 @@ _EXCLAIMS = r"(?![ \t]*oh+[ \t]+my[ \t])"
 # after a leading "Name," another name and a comma, or any word and "and" or "or" ("Name, Alice
 # and Bob are coming"); before a trailing ", Name" one word after a comma or after "and"/"or"
 # ("invite Alice, Bob, Name")
-_LIST_WORDS = r"(?:(?-i:[A-Z])[\w'’]*[ \t]*,|[\w'’]+[ \t]+(?:and|or|&)(?![\w'’]))"
+# (a pronoun before "and" is no list's name: "Name, you and me tonight?" calls him)
+_LIST_WORDS = (r"(?:(?-i:[A-Z])[\w'’]*[ \t]*,|(?!(?:you|u|me|i|we)(?![\w'’]))[\w'’]+[ \t]+(?:and|or|&)"
+               r"(?![\w'’]))")
 _LIST_NEXT = r"(?![ \t]*,?[ \t]*" + _LIST_WORDS + ")"
 _LIST_BEFORE = re.compile(r"(?:,|\b(?:and|or|&))[ \t]*[\w'’]+[ \t]*$", re.I)
 # what may follow a trailing vocative: marks, emoji or emoticons ("<3", ":D") to its line's end,
@@ -626,14 +643,17 @@ def _words(phrases: Sequence[str]) -> str:
 
 
 @lru_cache(maxsize=32)
-def _vocatives(names: tuple[str, ...]) -> tuple[re.Pattern, ...]:
-    """The vocative forms, each with its `cut` group: what goes."""
+def _vocatives(names: tuple[str, ...]) -> tuple[tuple[re.Pattern, bool], ...]:
+    """The vocative forms, each with its `cut` group (what goes) and whether it is the trailing
+    ", Name" form, which stays after a list's item (_LIST_BEFORE)."""
     names = tuple(sorted({n.strip() for n in names if n and len(n.strip()) >= 2}, key=len,
                          reverse=True))
     epithet = "(?:" + _words(EPITHETS) + r")(?![\w'’])"
     either = "(?:" + (_words(names) + "|" if names else "") + _words(EPITHETS) + r")(?![\w'’])"
     flags = re.I | re.M
-    return (
+    # "see you, Name!" / "of course, my king" / "love you, Name <3" / "ok, Name. see you"
+    trailing = re.compile(r"(?P<cut>[ \t]*,[ \t]*" + either + ")" + _TAIL, flags)
+    forms = (
         # "hey Name," / "hey, Name!" / "hey Name" -> "hey," / "hey!" / "hey"
         re.compile(r"^" + _EXCLAIMS + r"[ \t]*" + _GREETING + r"(?P<cut>[ \t]*,?[ \t]+" + either
                    + r")(?=[ \t]*[,!.?…]|[ \t]*(?:\n|\Z))" + _LIST_NEXT, flags),
@@ -643,8 +663,7 @@ def _vocatives(names: tuple[str, ...]) -> tuple[re.Pattern, ...]:
         # "Name, how was it" / "My king! you're back" / "Name i missed you"
         re.compile(r"^(?P<cut>[ \t]*" + either + r"(?:[ \t]*[,!]+[ \t]*|[ \t]+(?=" + _AFTER_NAME
                    + r")))(?=\S)" + _LIST_NEXT, flags),
-        # "see you, Name!" / "of course, my king" / "love you, Name <3" / "ok, Name. see you"
-        re.compile(r"(?P<cut>[ \t]*,[ \t]*" + either + ")" + _TAIL, flags),
+        trailing,
         # "of course, my king, i'll be there" / "yes, my lord i will": an epithet only (a name
         # between commas may be one of a list), never one of a list ("the guild, my king, and
         # the raid") nor the subject or the object ("ok, my king is here")
@@ -652,6 +671,7 @@ def _vocatives(names: tuple[str, ...]) -> tuple[re.Pattern, ...]:
                    flags),
         re.compile(r",(?P<cut>[ \t]*" + epithet + r")(?=[ \t]+" + _AFTER_NAME + ")", flags),
     )
+    return tuple((p, p is trailing) for p in forms)
 
 
 def _drop_once(patterns: Sequence[re.Pattern], text: str) -> str:
@@ -675,34 +695,58 @@ def drop_vocatives(text: str, names: Sequence[str], *, keep: bool) -> str:
     return _settle(lambda t: _drop_vocatives_once(_vocatives(tuple(names)), t), text)
 
 
-_TRAILING = 3  # the trailing ", Name" form's place in _vocatives: none after a list's item
-
-
-def _drop_vocatives_once(patterns: Sequence[re.Pattern], text: str) -> str:
-    """_drop_once, but a trailing ", Name" after a list's item stays (_LIST_BEFORE)."""
-    for i, pattern in enumerate(patterns):
+def _drop_vocatives_once(forms: Sequence[tuple[re.Pattern, bool]], text: str) -> str:
+    """_drop_once over _vocatives' forms, but the trailing ", Name" after a list's item stays
+    (_LIST_BEFORE)."""
+    for pattern, trailing in forms:
         masked = _mask(text, _LINK)
         text = _cut(text, [m.span("cut") for m in pattern.finditer(masked)
-                           if i != _TRAILING or not _LIST_BEFORE.search(masked, 0, m.start())])
+                           if not trailing or not _LIST_BEFORE.search(masked, 0, m.start())])
     return text
 
 
-_OPENER = r"(?:and|but|so|or|cause|cuz|because|lol|haha|ok|okay|oh|ugh|well|yeah|yea|nah|omg)"
-# a clause's start: the line's, after a mark, or after a conjunction that opens a clause ("we won
-# and honestly i'm proud"), with an opener read past ("but honestly")
-_CLAUSE_AT = (r"(?:^|(?<=[.!?;:…,\n])|(?<=\band )|(?<=\bbut )|(?<=\bso )|(?<=\bor )|(?<=\bcause )"
-              r"|(?<=\bcuz )|(?<=\bbecause ))[ \t]*(?:" + _OPENER + r"[ \t]+)?")
+_INTERJECTION = r"(?:lol|haha|ok|okay|oh|ugh|well|yeah|yea|nah|omg)"
+_CONJUNCTION = r"(?:and|but|so|or|cause|cuz|because)"
+_MARK_START = r"(?:^|(?<=[.!?;:…,\n]))[ \t]*"
+# a clause's start: the line's or after a mark, an interjection read past ("lol honestly same")
+_CLAUSE_AT = _MARK_START + r"(?:" + _INTERJECTION + r"[ \t]+)?"
+# after a conjunction, a clause starts only where a subject or a determiner follows the hedge ("and
+# honestly i'm proud"; "you can lie or honestly admit it" keeps it: re-review of #577)
+_AFTER_CONJUNCTION = (r"(?:" + _MARK_START + _CONJUNCTION + r"[ \t]+|(?<=\band )|(?<=\bbut )"
+                      r"|(?<=\bso )|(?<=\bor )|(?<=\bcause )|(?<=\bcuz )|(?<=\bbecause ))")
+_SUBJECT = (r"(?=(?:i|i['’]?m|i['’]ll|i['’]ve|i['’]d|we|we['’]re|we['’]ll|you|you['’]re|u|it|it['’]s|its"
+            r"|that|that['’]s|thats|this|they|they['’]re|he|he['’]s|she|she['’]s|who|what|what['’]s"
+            # a determiner opens the clause's subject: "and honestly the raid was fine"
+            r"|the|a|an|my|our|your|his|her|their|these|those|some|no|every|all)"
+            r"(?![\w'’]))")
 _HONEST = r"(?:honestly(?:\s+speaking)?|to\s+be\s+honest(?:\s+with\s+(?:you|u|ya))?)"
+_COMMA_HEDGE = (r"(?P<cut>(?:" + _HONEST + r"|i\s+mean|genuinely|truthfully(?:\s+speaking)?)"
+                r"[ \t]*,[ \t]*)(?=\S)")
+_BARE_HEDGE = (r"(?P<cut>" + _HONEST + r"[ \t]+)(?!(?:is|was|isn'?t|wasn'?t|about|with|speaking"
+               r"|regarding)(?![\w'’]))(?=[\w'’])")
+# a past participle after "honestly": "it was honestly earned" means it fairly, and keeps it
+_PARTICIPLE = (r"(?:[\w'’]*(?:ed|en)|won|done|made|meant|said|told|paid|built|bought|brought"
+               r"|caught|taught|thought|felt|kept|left|lost|held|sold|sent|spent|gone|known|shown"
+               r"|seen|got|put|set|cut|hit|let|read|run|become|come|begun)(?![\w'’])")
 _HEDGES = (
     # clause-initial with its comma: "honestly, that was fun", "but i mean, it was ok"
-    re.compile(_CLAUSE_AT + r"(?P<cut>(?:" + _HONEST + r"|i\s+mean|genuinely|truthfully(?:\s+speaking)?)"
-               r"[ \t]*,[ \t]*)(?=\S)", re.I | re.M),
+    re.compile(_CLAUSE_AT + _COMMA_HEDGE, re.I | re.M),
+    re.compile(_AFTER_CONJUNCTION + _COMMA_HEDGE + _SUBJECT, re.I | re.M),
     # "honestly" and "to be honest" clause-initial with none: "honestly that was fun"; never the
     # start of a phrase that goes on ("to be honest with you about the raid", "honestly speaking")
-    re.compile(_CLAUSE_AT + r"(?P<cut>" + _HONEST + r"[ \t]+)(?!(?:is|was|isn'?t|wasn'?t|about|with"
-               r"|speaking|regarding)(?![\w'’]))(?=[\w'’])", re.I | re.M),
+    re.compile(_CLAUSE_AT + _BARE_HEDGE, re.I | re.M),
+    re.compile(_AFTER_CONJUNCTION + _BARE_HEDGE + _SUBJECT, re.I | re.M),
     # trailing: "it was fun, honestly." / "it was fun, to be honest" / "it was fun, tbh"
     re.compile(r"(?P<cut>[ \t]*,[ \t]*(?:" + _HONEST + r"|tbh))(?![\w'’])(?![ \t]*\?)" + _TAIL, re.I | re.M),
+    # an intensifier after "be" before what is no participle: "it was honestly great", "that's
+    # honestly the best" (never "it was honestly earned")
+    re.compile(r"(?:(?<=\bam )|(?<=\bis )|(?<=\bare )|(?<=\bwas )|(?<=\bwere )|(?<=\bbe )|(?<=\bbeen )"
+               r"|(?<=['’]s )|(?<=['’]re )|(?<=['’]m )|(?<=\bthats )|(?<=\bits )|(?<=\bim )"
+               r"|(?<=\byoure )|(?<=\btheyre ))(?P<cut>honestly[ \t]+)(?!" + _PARTICIPLE + r")(?=[\w'’])",
+               re.I | re.M),
+    # after a subject, before what she thinks or cannot do: "i honestly don't know"
+    re.compile(r"(?:(?<=\bi )|(?<=\bwe )|(?<=\byou )|(?<=\bu )|(?<=\bthey )|(?<=\bhe )|(?<=\bshe ))"
+               r"(?P<cut>honestly[ \t]+)(?=(?:don['’]?t|can['’]?t|think|believe)(?![\w'’]))", re.I | re.M),
 )
 
 

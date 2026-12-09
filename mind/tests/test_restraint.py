@@ -1071,10 +1071,12 @@ def test_a_past_beat_still_goes(line, kept):
 
 
 @pytest.mark.parametrize("line", [
-    "i didn't answer the question honestly", "speak to me honestly", "it was honestly great",
-    "i honestly don't know", "that was fun honestly", "you were honestly amazing tonight",
+    "i didn't answer the question honestly", "speak to me honestly", "that was fun honestly",
+    "she answered honestly and quickly", "i was honestly earned it",
 ])
 def test_honestly_inside_a_clause_stays(line):
+    """But for the narrow cases of the re-review (test_the_narrow_honestly_cases_go): after "be"
+    before what is no participle, and after a subject before "don't", "can't", "think", "believe"."""
     assert drop_hedges(line, keep=False) == line
 
 
@@ -1088,7 +1090,7 @@ def test_honestly_as_clause_filler_still_goes(line, kept):
 
 @pytest.mark.parametrize("line", [
     "(looking for a healer) come join", "(waiting for the tank) ready", "(saving for a mount) not yet",
-    "(takes a sip) so", "[looking for a healer] come join",
+    "(takes a seat at the back) so", "[looking for a healer] come join",
 ])
 def test_status_in_parentheses_stays(line):
     """A parenthesis or a bracket directs only on strong evidence: a stage word, a physical action,
@@ -1103,3 +1105,90 @@ def test_status_in_parentheses_stays(line):
 ])
 def test_honestly_opening_a_clause_after_a_conjunction_goes(line, kept):
     assert drop_hedges(line, keep=False) == kept
+
+
+# -- re-review of e2f5b1c9: conditional, near-miss and "go" beats; narrow safe cases ------------
+
+@pytest.mark.parametrize("line", [
+    "if we beat the record, drinks on me", "when we beat the record, i'm buying",
+    "until we beat the record, no breaks", "once we beat the record, we can rest",
+    "unless we beat the record, no loot", "let's go beat the record, ok", "go beat the record, guys",
+    "tryna beat the record, ok", "we almost beat the record, gg", "we nearly beat our record, gg",
+])
+def test_a_condition_a_near_miss_or_a_go_is_no_claim(line):
+    assert drop_unbacked_record(line, []) == line
+    assert restrain(line, ctx()) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("just beat the record lol, gg", "gg"), ("we beat the record, gg", "gg"),
+    ("omg we beat the record, gg", "gg"), ("LETS GOOO new record!! gg", "gg"),
+])
+def test_a_beat_that_happened_still_goes(line, kept):
+    assert drop_unbacked_record(line, []) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "you can lie or honestly admit it", "answer quickly and honestly for once", "ok and honestly lol",
+    "it was honestly earned", "it was honestly won", "we played clean and honestly won",
+])
+def test_honestly_after_a_conjunction_or_before_a_participle_stays(line):
+    assert drop_hedges(line, keep=False) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("and honestly i'm proud", "and i'm proud"), ("we lost and honestly, it's fine", "we lost and it's fine"),
+    ("so honestly what now", "so what now"),
+    ("it was honestly great", "it was great"), ("you were honestly amazing", "you were amazing"),
+    ("that's honestly the best", "that's the best"), ("thats honestly fine", "thats fine"),
+    ("i honestly don't know", "i don't know"), ("we honestly can't wait", "we can't wait"),
+    ("i honestly think so", "i think so"), ("they honestly believe it", "they believe it"),
+])
+def test_the_narrow_honestly_cases_go(line, kept):
+    assert drop_hedges(line, keep=False) == kept
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("*takes a sip* yeah", "yeah"), ("(takes a sip) so", "so"), ("*twirls her hair* maybe", "maybe"),
+    ("ok (sits down)", "ok"), ("(walks over) hey", "hey"), ("mm (steps closer)", "mm"),
+    ("(turns around) what", "what"), ("(plays with her hair) hm", "hm"), ("ugh *rolls her eyes*", "ugh"),
+    ("(sips her tea) mm", "mm"),  # a lone "*sips*" is no aside to ASIDE_RE (one word, no stage word)
+])
+def test_a_roleplay_verb_at_a_line_end_or_in_parentheses_goes(line, kept):
+    assert strip_asides(line) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "she takes a sip of coffee every morning", "ok *takes a sip* sure", "i *sit down* every time",
+])
+def test_a_roleplay_verb_in_her_sentence_stays(line):
+    assert strip_asides(line) == line
+
+
+def test_a_pronoun_before_and_is_no_list():
+    assert drop_vocatives("Testmage, you and me tonight?", ["Testmage"], keep=False) == "you and me tonight?"
+    assert drop_vocatives("Testmage, Alice and Bob are coming", ["Testmage"], keep=False) == (
+        "Testmage, Alice and Bob are coming")
+
+
+def test_the_trailing_form_is_named_not_counted():
+    """The list guard follows the trailing ", Name" form wherever _vocatives puts it."""
+    forms = R._vocatives(("Testmage",))
+    assert sum(1 for _, trailing in forms if trailing) == 1
+    trailing = next(p for p, t in forms if t)
+    assert trailing.search("ok see you, Testmage") and not trailing.search("Testmage, how was it")
+
+
+def test_a_question_word_opening_the_clause_asks():
+    """"who beat the record, lol" asks, with or without its question mark."""
+    assert drop_unbacked_record("who beat the record, lol", []) == "who beat the record, lol"
+
+
+def test_rolls_in_her_sentence_stays():
+    assert strip_asides("she *rolls her eyes* at me") == "she *rolls her eyes* at me"
+    assert strip_asides("ugh *rolls her eyes*") == "ugh"
+
+
+def test_a_determiner_after_honestly_opens_the_clause():
+    assert drop_hedges("we wiped and honestly the raid was fine", keep=False) == "we wiped and the raid was fine"
+    assert drop_hedges("you can lie or honestly admit it", keep=False) == "you can lie or honestly admit it"
