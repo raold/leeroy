@@ -1692,7 +1692,7 @@ what = "the block could not be read for a turn, which went on without it (talk_h
 log = "mind"
 token = "talk_happened_failed"
 pattern = '^talk_happened_failed guid=\d+'
-example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "WARNING", "event": "talk_happened_failed", "guid": 1618}'
+example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "WARNING", "event": "log", "msg": "talk_happened_failed guid=1618"}'
 
 [[feature]]
 id = "speech_restraint"

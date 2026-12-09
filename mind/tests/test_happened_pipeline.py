@@ -249,3 +249,84 @@ def test_a_record_kill_in_the_block_backs_her_claim(store, clock, tmp_path, reco
         assert any("gg" in x for x in sent)
     finally:
         r.close()
+
+
+# -- review round 1 -------------------------------------------------------------------------------
+
+DALARAN, ORGRIMMAR = 4395, 1637
+
+
+def test_the_block_reads_her_group_her_zone_and_his_line(store, clock, tmp_path):
+    """The block's inputs as the pipeline wires them: his group (world.group), HER zone
+    (world.place_of of the speaker, never his) and his line she answers (the trigger). His death in
+    Dalaran: a member in his group elsewhere saw it, one outside it elsewhere did not, one outside
+    it in Dalaran did; "how was that" puts the newest fact she shared with him (the wipe) first."""
+    from leeroy_mind.protocol import Cast, Death, Member, Zone
+    r = make_rig(store, clock, tmp_path, reply="fair enough", episodes=True)
+    try:
+        now = clock.now()
+        where = {101: (ORGRIMMAR, 1), 102: (ORGRIMMAR, 1), 103: (DALARAN, 571), HUMAN: (DALARAN, 571)}
+        members = [dataclasses.replace(m, zone=where.get(g, (10, 0))[0], map=where.get(g, (10, 0))[1])
+                   for g, m in r.world.members.items()]
+        members.append(Member(guid=HUMAN, name="Testmage", race=1, class_=8, gender=0, level=80, rank=0,
+                              online=True, map=571, zone=DALARAN, spec_tab=-1))
+        r.world.apply(Cast(0, tuple(members)), now)
+        r.world.apply(Group(0, HUMAN, False, (HUMAN, 101)), now)
+        store.insert_game_event(Zone(0, HUMAN, DALARAN, "Dalaran", map=571), session_id=None, ts=now - 3600)
+        store.insert_game_event(Death(0, HUMAN, 571, 0), session_id=None, ts=now - 100)
+        fight(store, now - 30, 10, state="wiped", members=(HUMAN, 101))
+
+        def block(guid, text):
+            prompt, _ = compose(r, answer(r, "guild", text=text, guid=guid))
+            return block_of(prompt) if HAPPENED_HEAD in prompt else []
+        mine = block(101, "ok cool")
+        assert mine and mine[0].startswith("- Zan died 100 s ago")  # her group, another zone
+        assert any(x.startswith("- Your group wiped on Heigan the Unclean") for x in mine)
+        lifted = block(101, "how was that")
+        assert lifted[0].startswith("- Your group wiped on Heigan the Unclean")  # his line points at it
+        assert not any("Zan died" in x for x in block(102, "ok cool"))  # not his group, not his zone
+        assert any(x.startswith("- Zan died") for x in block(103, "ok cool"))  # not his group, his zone
+    finally:
+        r.close()
+
+
+def test_a_discord_line_keeps_its_record_claim(store, clock, tmp_path):
+    """Restraint's record step runs on game turns only: a Discord or DM line has no block to back
+    a claim, and her real-life "new pb at the gym" is hers to say."""
+    r = restrained_rig(store, clock, tmp_path, "ok", restraint=True)
+    try:
+        p = r.engine.personas.get(101)
+        for channel in ("dm:101", "discord:general"):
+            t = Turn(TurnKind.REPLY_HUMAN, 101, channel, to_guid=HUMAN if channel.startswith("dm:") else 0,
+                     addressee=HUMAN)
+            line = " ".join(s.line for s in r.engine._style(t, p, "new pb at the gym today, so tired",
+                                                             close=False))
+            assert "new pb at the gym" in line, channel
+        t = answer(r, "guild")
+        line = " ".join(s.line for s in r.engine._style(t, p, "new pb at the gym today, so tired", close=False))
+        assert "pb" not in line and "so tired" in line
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize("case", ["block", "nothing", "off", "discord"])
+def test_the_background_head_points_at_the_block_only_where_there_is_one(store, clock, tmp_path, case):
+    """With no raid on, the grounding card is background. Where the turn carries the block its
+    head says so (CARD_HEAD_EARLIER); a turn without one (nothing happened, [talk] episodes off, a
+    Discord WoW channel) reads CARD_HEAD_BACKGROUND, which points at nothing."""
+    from leeroy_mind.talk import grounding as g
+    r = make_rig(store, clock, tmp_path, reply="fair enough", episodes=case != "off", wow_grounding=True)
+    try:
+        r.world.apply(Group(0, HUMAN, True, RAID), clock.now())
+        if case != "nothing":
+            heigan(r)
+        prompt, _ = compose(r, answer(r, "discord:strategy" if case == "discord" else "guild"))
+        assert g.CARD_HEAD not in prompt
+        if case == "block":
+            assert HAPPENED_HEAD in prompt and g.CARD_HEAD_EARLIER + "\n- You:" in prompt
+            assert prompt.index(g.CARD_HEAD_EARLIER) < prompt.index(HAPPENED_HEAD)
+        else:
+            assert HAPPENED_HEAD not in prompt and g.CARD_HEAD_EARLIER not in prompt
+            assert g.CARD_HEAD_BACKGROUND + "\n- You:" in prompt
+    finally:
+        r.close()

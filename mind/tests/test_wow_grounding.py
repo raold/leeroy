@@ -406,3 +406,15 @@ def test_a_raid_over_half_an_hour_ago_is_background(store):
 def test_no_raid_is_background(store):
     assert card_lines_head(store) == g.CARD_HEAD_EARLIER
     assert g.Grounding(card=("You: Druid, tank.",)).sections() == [g.CARD_HEAD + "\n- You: Druid, tank."]
+
+
+def test_the_background_head_without_the_block():
+    """Review round 1: CARD_HEAD_EARLIER says "what just happened comes first", so a turn with no
+    block (a Discord WoW channel, a voice room, [talk] episodes off, nothing happened) reads
+    CARD_HEAD_BACKGROUND; a raid still on keeps CARD_HEAD either way."""
+    assert g.CARD_HEAD_BACKGROUND == "Earlier (background):"
+    earlier = g.Grounding(card=("You: Druid, tank.",), head=g.CARD_HEAD_EARLIER)
+    assert earlier.for_block(True) is earlier
+    assert earlier.for_block(False).sections() == [g.CARD_HEAD_BACKGROUND + "\n- You: Druid, tank."]
+    on = g.Grounding(card=("You: Druid, tank.",))
+    assert on.for_block(False) is on and on.for_block(True) is on

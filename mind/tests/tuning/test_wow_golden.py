@@ -22,14 +22,18 @@ ended at most STALE_RAID_S (30 min) ago with nothing newer since. The scenario's
 three hours before it, so each of the 35 grounded guild prompts reads its card under
 CARD_HEAD_EARLIER ("Earlier (background; what just happened comes first):") in place of "Raid and
 guild (facts; ...)". A diff helper (then deleted) showed exactly that line changed in those 35
-prompts, nothing else in any prompt and the same lines sent. The recording now runs with [talk]
+prompts, nothing else in any prompt and the same lines sent. Re-recorded again in Task 14's review
+round 1: CARD_HEAD_EARLIER says "what just happened comes first", and these guild turns have no
+block (nothing happened in the window), so they read CARD_HEAD_BACKGROUND ("Earlier
+(background):", grounding.Grounding.for_block). The same diff helper showed exactly that line
+changed in the same 35 prompts and nothing else. The recording now runs with [talk]
 episodes and restraint on, as the shipped defaults have them: the scenario has no episode of a
 member's in the block's 30 minutes (his loot is his own) and no line claims a record, so neither
 moved a prompt or a line.
 
 What it pins: each guild prompt (35 of the 41) gains the three grounding sections after the
-instruction's preamble blocks, in this order: "Earlier (background; ...)" (the card's head for a
-raid three hours old) with her class and role, the last raid with her seat, its last boss with its playbook line for her role, the last
+instruction's preamble blocks, in this order: "Earlier (background):" (the card's head for a
+raid three hours old, with no block on the turn) with her class and role, the last raid with her seat, its last boss with its playbook line for her role, the last
 wipe's deaths and her DKP (and Belra's won item on hers); "How you talk in raid/guild (your own
 past lines):" with her lines; and the "Raid words: ..." glossary with the slang. Nothing else in
 any prompt moves: with the sections taken out every prompt is golden_prompts.json's, and the six
@@ -82,8 +86,8 @@ def public(plain):
 def strip(prompt):
     """A prompt without its grounding sections and without the topic hold line."""
     return "\n\n".join(block for block in prompt.replace(HOLD, "").split("\n\n")
-                       if not block.startswith((g.CARD_HEAD, g.CARD_HEAD_EARLIER, g.EXEMPLAR_HEAD,
-                                                "Raid words: ")))
+                       if not block.startswith((g.CARD_HEAD, g.CARD_HEAD_EARLIER, g.CARD_HEAD_BACKGROUND,
+                                                g.EXEMPLAR_HEAD, "Raid words: ")))
 
 
 def test_only_the_guild_prompts_gain_the_sections_and_nothing_else_moves():
@@ -96,8 +100,9 @@ def test_only_the_guild_prompts_gain_the_sections_and_nothing_else_moves():
             assert on == off  # a whisper's prompt is byte for byte what it was
             continue
         assert on != off and strip(on) == public(off)
-        assert g.CARD_HEAD_EARLIER in on and g.CARD_HEAD not in on and g.GLOSSARY in on
-        assert on.index(g.CARD_HEAD_EARLIER) < on.index(g.GLOSSARY)
+        assert g.CARD_HEAD_BACKGROUND in on and g.GLOSSARY in on
+        assert g.CARD_HEAD not in on and g.CARD_HEAD_EARLIER not in on
+        assert on.index(g.CARD_HEAD_BACKGROUND) < on.index(g.GLOSSARY)
         greeting = "just logged on. Greet" in on
         assert (HOLD in on) is not greeting  # every guild answer is held, no greeting is
         assert wowtopic.DKP_RULE not in on

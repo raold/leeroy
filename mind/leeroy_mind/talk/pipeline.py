@@ -3271,6 +3271,9 @@ class Pipeline:
             if parts.happened:
                 log.info("talk_happened: guid=%d facts=%d", turn.speaker, len(parts.happened))
             turn.facts = tuple(parts.happened)
+        if ground is not None:  # its "what just happened comes first" only above a block
+            ground = ground.for_block(bool(parts.happened))
+            parts.wow = ground.sections()
         trimmed = trim_to_budget(redact_for(parts, human, bool(real)),
                                  budget=self._prompt_budget(turn) - (
                                      self._block_reserve(turn, meta) if live else 0))
@@ -5431,6 +5434,7 @@ class Pipeline:
         coherence_length). [talk] restraint: the words go through talk/restraint.py's post-pass
         first (never a `plain` line's), held to what she saw (Turn.facts)."""
         if getattr(self.cfg.talk, "restraint", False) is True and not plain:
+            from leeroy_mind.awareness.card import GAME_CHANNELS
             from leeroy_mind.talk.restraint import RestraintCtx, restrain
             h = self.human
             text = restrain(text, RestraintCtx(
@@ -5438,7 +5442,7 @@ class Pipeline:
                 late=turn.shape is not None and turn.shape.shape is Shape.LATE, facts=turn.facts,
                 his_names=tuple(dict.fromkeys(n for n in (h.called, h.character_name, h.nickname,
                                                           h.real_name) if n and n.strip())),
-                seed=f"{turn.speaker}:{turn.channel}:{text}"))
+                seed=f"{turn.speaker}:{turn.channel}:{text}", game=turn.channel in GAME_CHANNELS))
         discord = is_discord(turn.channel)
         words = self._discord_words(turn)
         phase = day_phase(self.clock.local())

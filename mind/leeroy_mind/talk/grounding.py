@@ -12,8 +12,10 @@ model's game knowledge, in three sections after the awareness card, in this orde
   only, from stored rows: a line whose source is missing is left out, never guessed. Its heading
   holds them up as facts (CARD_HEAD) only for a raid still on: running, or ended at most
   STALE_RAID_S ago with nothing newer since (_newer_activity: a battleground's score or end, a
-  boss fight, his death). Otherwise the card is background under CARD_HEAD_EARLIER, below the
-  "What just happened" block that follows it (human-likeness round 1, Task 14);
+  boss fight, his death). Otherwise the card is background: CARD_HEAD_EARLIER above the "What
+  just happened" block that follows it, CARD_HEAD_BACKGROUND on a turn with no block (a Discord
+  WoW channel, a voice room, [talk] episodes off, nothing happened: Grounding.for_block; human-
+  likeness round 1, Task 14);
 - her example lines (`exemplars`, EXEMPLAR_TOKENS): two or three of her own lines from before the
   model switch ([talk] wow_exemplars_before), typed on the guild's public game channels (guild,
   raid, party) or its public WoW Discord channels (officer chat too on an officers' turn of an
@@ -55,8 +57,10 @@ EXPLAINS = 2
 SLANG_TERMS = 4
 
 CARD_HEAD = "Raid and guild (facts; keep to them, never invent more):"
-# The card's heading once its raid is over or something newer happened (card_head)
+# The card's heading once its raid is over or something newer happened (card_head), on a turn
+# with the "What just happened" block; CARD_HEAD_BACKGROUND on one without (Grounding.for_block)
 CARD_HEAD_EARLIER = "Earlier (background; what just happened comes first):"
+CARD_HEAD_BACKGROUND = "Earlier (background):"
 STALE_RAID_S = 1800.0  # a raid that ended longer ago than this is background, whatever came after
 EXEMPLAR_HEAD = "How you talk in raid/guild (your own past lines):"
 GLOSSARY = ("Raid words: pull (start a fight), wipe (all dead), trash (mobs before a boss), "
@@ -123,7 +127,16 @@ class Grounding:
     card: tuple[str, ...] = ()
     exemplars: tuple[str, ...] = ()
     glossary: str = ""
-    head: str = CARD_HEAD  # the card's heading (card_head): CARD_HEAD or CARD_HEAD_EARLIER
+    # the card's heading: card_head's CARD_HEAD or CARD_HEAD_EARLIER (CARD_HEAD_BACKGROUND, for_block)
+    head: str = CARD_HEAD
+
+    def for_block(self, block: bool) -> "Grounding":
+        """The grounding for a turn with (`block`) or without the "What just happened" block:
+        CARD_HEAD_EARLIER points at that block, so without one it reads CARD_HEAD_BACKGROUND;
+        any other head is kept."""
+        if block or self.head != CARD_HEAD_EARLIER:
+            return self
+        return replace(self, head=CARD_HEAD_BACKGROUND)
 
     def sections(self) -> list[str]:
         """The rendered sections, highest priority first (the trim drops from the end)."""
@@ -706,7 +719,7 @@ def build(conn: sqlite3.Connection, sp: Speaker, channel: str, now: float, *, be
                      glossary(conn), card_head(conn, now, human=sp.human)), pool
 
 
-__all__ = ["CARD_HEAD", "CARD_HEAD_EARLIER", "CARD_TOKENS", "Candidate", "EXEMPLAR_HEAD",
-           "EXEMPLAR_TOKENS", "GLOSSARY", "GLOSSARY_TOKENS", "Grounding", "STALE_RAID_S", "Speaker",
-           "build", "candidates", "card_head", "card_lines", "exemplars", "glossary", "medium",
-           "wow_turn"]
+__all__ = ["CARD_HEAD", "CARD_HEAD_BACKGROUND", "CARD_HEAD_EARLIER", "CARD_TOKENS", "Candidate",
+           "EXEMPLAR_HEAD", "EXEMPLAR_TOKENS", "GLOSSARY", "GLOSSARY_TOKENS", "Grounding",
+           "STALE_RAID_S", "Speaker", "build", "candidates", "card_head", "card_lines", "exemplars",
+           "glossary", "medium", "wow_turn"]

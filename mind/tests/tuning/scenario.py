@@ -79,8 +79,8 @@ the topic hold line at its instruction's end and nothing else (the greetings are
 unless a test asks) are on in the core recordings (golden_core.json, golden_voice.json's "core") and
 the WoW recording, as the shipped defaults have them. Neither moved a prompt or a line there: no
 member has an episode of her own in the block's 30 minutes (the loot is his), and no line claims a
-record. golden_wow.json moved for the grounding's head only (its raid is three hours old:
-tests/tuning/test_wow_golden.py)."""
+record. golden_wow.json moved for the grounding's head only (its raid is three hours old and its
+turns carry no block: "Earlier (background):", tests/tuning/test_wow_golden.py)."""
 import asyncio
 import json
 import random

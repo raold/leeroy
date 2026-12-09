@@ -122,7 +122,9 @@ RECORD_FACT = "Heigan the Unclean died 60 s ago, 4 s after the pull, the fastest
 
 
 def ctx(**kw) -> RestraintCtx:
-    base = dict(private=False, to_him=True, late=False, facts=(), his_names=("Testmage", "Testy"), seed="101:t")
+    """A game turn's context (the record step runs on game channels only)."""
+    base = dict(private=False, to_him=True, late=False, facts=(), his_names=("Testmage", "Testy"), seed="101:t",
+                game=True)
     base.update(kw)
     return RestraintCtx(**base)
 
@@ -130,6 +132,7 @@ def ctx(**kw) -> RestraintCtx:
 def test_restraint_ctx_is_frozen_and_ordered():
     c = RestraintCtx(True, False, True, ("f",), ("Testy",), "s")
     assert (c.private, c.to_him, c.late, c.facts, c.his_names, c.seed) == (True, False, True, ("f",), ("Testy",), "s")
+    assert c.game is False  # not a game turn unless the caller says so
     with pytest.raises(dataclasses.FrozenInstanceError):
         c.late = False
 
@@ -148,7 +151,13 @@ def test_unbacked_record_is_dropped_and_backed_kept():
     ("nice. personal best for me; ty heals", "nice. ty heals"),
     ("easy. quickest clear we've had", "easy."),
     ("new best on that boss, grats all", "grats all"),
-    ("PB!! ok next pull", "ok next pull"),
+    ("pb on heigan, ty heals", "ty heals"),
+    ("new pb, gg", "gg"),
+    ("record time tonight, gz", "gz"),
+    ("record kill on that one; nice", "nice"),
+    ("fastest one yet!! gg", "gg"),
+    ("broke the record lol, gg", "gg"),
+    ("fastest heigan yet lol, gg", "gg"),
     ("we did it in 21.5 s, a new record", "we did it in 21.5 s"),
     ("server records lol, gg", "gg"),
     ("gg wp", "gg wp"),  # nothing to drop
@@ -159,6 +168,46 @@ def test_the_clause_with_the_claim_goes_and_the_rest_stays(line, kept):
     assert drop_unbacked_record(line, []) == kept
 
 
+@pytest.mark.parametrize("line", [
+    "fastest way to dalaran is the portal, hf",  # review probe: a route, never a record
+    "the quickest route is through the gate, ok",
+    "fastest to get there is a mage port, ty",
+    "not a record, but close",  # review probe: a negated claim
+    "no record tonight, sadly",
+    "not our fastest kill, but fine",
+    "For the record, i was afk",  # review probe: an idiom
+    "off the record, i liked it",
+    "a record of 21 s would be nice, gl",
+    "PB!! ok next pull",  # a bare pb claims nothing about a kill
+    "my record player broke lol, brb",
+])
+def test_words_that_claim_no_record_stay(line):
+    assert drop_unbacked_record(line, []) == line
+
+
+def test_a_dropped_clause_keeps_its_line_break():
+    assert drop_unbacked_record("gg, new record\nnext line", []) == "gg\nnext line"
+    assert drop_unbacked_record("gg\nnew record\nnext line", []) == "gg\nnext line"
+    assert drop_unbacked_record("gg\nok, new record lol\nnext line", []) == "gg\nok\nnext line"
+    assert drop_unbacked_record("gg\nnew record", []) == "gg"
+
+
+@pytest.mark.parametrize("line", [
+    "got [Record of the Fallen] from heigan, gg",  # review probe: an item named like a claim
+    "got |cffa335ee|Hitem:40384:0:0:0|h[Record of the Fallen]|h|r from heigan, gg",
+    "linking [Fastest Kill Yet Trophy], lol",
+    "[Personal Best], gz",
+])
+def test_an_item_link_is_never_a_claim(line):
+    assert drop_unbacked_record(line, []) == line
+
+
+def test_a_link_beside_a_claim_stays_whole():
+    assert drop_unbacked_record("[Shiny Helm, Heroic] dropped, new record", []) == "[Shiny Helm, Heroic] dropped"
+    link = "|cffa335ee|Hitem:1:0|h[Ring, of Record]|h|r"
+    assert drop_unbacked_record(f"won {link}, new record lol", []) == f"won {link}"
+
+
 def test_a_fact_without_a_record_backs_nothing():
     assert drop_unbacked_record("new record, gg", ["Heigan the Unclean died 60 s ago, 4 s after the pull."]) == "gg"
 
@@ -166,7 +215,7 @@ def test_a_fact_without_a_record_backs_nothing():
 def test_restrain_never_empties_a_line():
     assert restrain("new record", ctx()).strip()
     assert restrain("new record", ctx()) == "new record"
-    assert restrain("pb!!", ctx()) == "pb!!"
+    assert restrain("new pb!!", ctx()) == "new pb!!"
     assert restrain("new record, :)", ctx()) == "new record, :)"  # nothing but marks would be left
 
 
@@ -174,6 +223,16 @@ def test_restrain_applies_the_record_step():
     assert restrain("new record lol, gg", ctx()) == "gg"
     assert restrain("new record lol, gg", ctx(facts=(RECORD_FACT,))) == "new record lol, gg"
     assert restrain("gg wp", ctx(private=True, late=True)) == "gg wp"
+
+
+@pytest.mark.parametrize("line", ["new pb at the gym today, so tired", "new record lol, gg",
+                                  "fastest kill ever, gg"])
+def test_the_record_step_runs_on_game_turns_only(line):
+    """Discord, DMs and voice have no block, so no fact could back a claim there: their lines are
+    left alone (review round 1: her real-life "new pb at the gym" on Discord)."""
+    assert restrain(line, ctx(game=False)) == line
+    assert restrain(line, ctx(game=False, private=True)) == line
+    assert restrain(line, ctx()) != line
 
 
 def test_restrain_logs_the_step_code_only(caplog):
