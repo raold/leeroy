@@ -21,6 +21,8 @@ IN_GAME = 'Log out of WoW first: your game keeps the model loaded'
 UNKNOWN = "Can't tell whether you're in WoW yet; try again in a moment."
 STOPPING = 'GPU use is paused and will finish once the night has stopped.'
 TAKEN_OVER = 'GPU use is paused. The GPU run stops and leaves the GPU free.'
+RUN_STOPPING = 'GPU use resumes once the stopping GPU run has given the GPU back.'
+JOINED = 'GPU use is paused. A stopping GPU run still holds the GPU and gives it back itself.'
 RUN_ENDED = 'That GPU run is no longer under way: nothing was paused for it.'
 PAUSE_WAIT_S = 60  # the op's wait for the night's cleanup; the pause then finishes by itself
 REASONS = ('console', 'login', 'discord', 'gpu_run')
@@ -51,6 +53,15 @@ def run_value(raw):
     except (ValueError, TypeError, AttributeError):
         return None
     return run if isinstance(run, str) and _RUN_ID.fullmatch(run) else None
+
+
+def attempt_value(raw):
+    """The attempt a stored pause names (a CLI-mode run's hold records it beside the run), or None."""
+    try:
+        attempt = json.loads(raw).get('attempt')
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return attempt if type(attempt) is int and attempt >= 1 else None
 
 
 def world_port(conf: Path) -> int:
@@ -217,7 +228,9 @@ class GpuControl:
 
     @property
     def paused(self):
-        return self.gate.paused
+        """The pause (his Free GPU, or a GPU run's own). The gate may be closed beside it while a GPU run
+        of another process still holds the GPU (PauseGate.held)."""
+        return self.gate.own
 
     def _presence(self):
         """(known, online): known only from a hello on a live bridge; before the first one, while the
@@ -328,7 +341,8 @@ class GpuControl:
                 # past its GPU part): the run still hears his Resume. The pause is left as it is.
                 self._tell(self.resume_hooks, 'gpu_resume_hook_failed', 'console_idle')
             await self.restore()
-            return {'ok': True, **self.snapshot(), 'message': 'GPU use resumed.'}
+            held = getattr(self.app.arbiter, 'run_hold', None) is not None  # a stopping run still holds it
+            return {'ok': True, **self.snapshot(), 'message': RUN_STOPPING if held else 'GPU use resumed.'}
         await self.world_fresh()  # his presence may hang on the worldserver: a fresh answer first
         async with self._lock:
             if run is not None and self._active_run() != run:
@@ -443,6 +457,12 @@ class GpuControl:
         hand-over is never held behind a slow worker tree."""
         names, freed = [], 0
         arbiter = self.app.arbiter
+        if getattr(arbiter, 'run_hold', None) is not None:
+            # A GPU run of another process still holds the GPU (gputrain): the pause stands at once, and
+            # nothing is preempted or unloaded beside that run, which gives the GPU back by itself.
+            self.unload_failed = False
+            log('gpu_paused', unloaded=0, vram_mb=0, joined=arbiter.run_hold)
+            return {'ok': True, **self.snapshot(), 'unloaded': [], 'freed_bytes': 0, 'message': JOINED}
         try:
             await arbiter.wait_borrow()
             if arbiter._preempt is not None:
@@ -512,6 +532,36 @@ class GpuControl:
             task = asyncio.create_task(self.restore(), name='gpu-resume')
             self._restore_tasks.add(task)
             task.add_done_callback(self._restored)
+        return True
+
+    def hold_for_run(self, run, attempt=None):
+        """At start: a GPU run of another process (CLI mode) is still giving the GPU back, so this mind
+        starts paused for it: a stored pause naming the run (and its `attempt`, when given), as the run's
+        own would be (nothing runs yet, so nothing is stopped or unloaded). A pause already in force (his
+        own Free GPU, or a run's) stays as it is. True when it paused. The gate closes before the store: a
+        failed write still pauses. `run` None (the run's id could not be read): a stored pause that names
+        no run, which a later start keeps as his own (the fail-safe side); the caller ends it by its
+        `since`."""
+        if run is not None and (not isinstance(run, str) or not _RUN_ID.fullmatch(run)):
+            raise ValueError('a run id names the pause')
+        if attempt is not None and (type(attempt) is not int or attempt < 1):
+            raise ValueError('an attempt is a positive int')
+        if self.paused:
+            return False
+        self.since, self.run = self.app.clock.now(), run
+        self.unload_failed = True
+        self.gate.set(True)
+        self.app.arbiter.paused = True
+        self.app.arbiter.needs_live_reload = True
+        log('gpu_paused_for_run', run=run or '-')
+        try:
+            with self.app.store.transaction():
+                stored = {'at': self.since} if run is None else {'at': self.since, 'run': run}
+                if run is not None and attempt is not None:
+                    stored['attempt'] = attempt
+                self.app.store.set_meta(KEY, json.dumps(stored))
+        except Exception as e:
+            log('gpu_pause_store_failed', level=logging.WARNING, reason=type(e).__name__)
         return True
 
     def forget_run_pause(self):

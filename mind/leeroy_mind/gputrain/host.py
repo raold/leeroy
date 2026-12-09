@@ -219,26 +219,11 @@ class MindHost:
 
     def _release_lock_path(self) -> Path:
         if self._release_lock is None:
-            path = self.root / ".git" / RELEASE_LOCK
-            try:
-                out = subprocess.run(["git", "-C", str(self.root), "rev-parse", "--git-path", RELEASE_LOCK],
-                                     capture_output=True, text=True, timeout=10,
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                if out.returncode == 0 and out.stdout.strip():
-                    found = Path(out.stdout.strip())
-                    path = found if found.is_absolute() else self.root / found
-            except (OSError, subprocess.SubprocessError):
-                pass
-            self._release_lock = path
+            self._release_lock = release_lock_path(self.root)
         return self._release_lock
 
     def locks(self) -> list[str]:
-        found = []
-        if self._release_lock_path().exists():
-            found.append("release_lock")
-        if (self.root / BUILD_LOCK).exists():
-            found.append("build_lock")
-        return found
+        return lock_codes(self.root, self._release_lock_path())
 
     # -- the pause and the resume --------------------------------------------------------------------
 
@@ -470,23 +455,7 @@ class MindHost:
 
     async def _fails(self) -> frozenset[str] | None:
         """The names of the FAIL checks `health --json` prints now; None when it gave no answer."""
-        code_dir = Path(__file__).resolve().parents[2]  # mind/: where leeroy_mind imports from
-        proc = await asyncio.create_subprocess_exec(
-            *self.health_argv(), cwd=str(code_dir), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        try:
-            out, _ = await proc.communicate()
-        finally:
-            if proc.returncode is None:  # cancelled (its bound passed): the check ends with it
-                with suppress(ProcessLookupError, OSError):
-                    proc.kill()
-        try:
-            checks = json.loads(out.decode("utf-8", "replace"))["checks"]
-            return frozenset(c["name"] for c in checks if c.get("status") == "fail"
-                             and isinstance(c.get("name"), str) and _CHECK_NAME.fullmatch(c["name"]))
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return None
+        return await health_fails(self.health_argv())
 
     async def health(self) -> int:
         """FAIL checks new since the go (all of them when the go's baseline is missing). Raises
@@ -498,6 +467,55 @@ class MindHost:
         if now is None:
             raise ValueError("health gave no answer")
         return len(now - (base or frozenset()))
+
+
+def release_lock_path(root: Path) -> Path:
+    """Where `ac-release.sh` keeps its lock for the checkout at `root` (git rev-parse --git-path; a
+    blocking git call), or `<root>/.git/ac-release.lock` when git cannot say."""
+    root = Path(root)
+    path = root / ".git" / RELEASE_LOCK
+    try:
+        out = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-path", RELEASE_LOCK],
+                             capture_output=True, text=True, timeout=10,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if out.returncode == 0 and out.stdout.strip():
+            found = Path(out.stdout.strip())
+            path = found if found.is_absolute() else root / found
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return path
+
+
+def lock_codes(root: Path, release_lock: Path) -> list[str]:
+    """`release_lock` and/or `build_lock` while one is present."""
+    found = []
+    if Path(release_lock).exists():
+        found.append("release_lock")
+    if (Path(root) / BUILD_LOCK).exists():
+        found.append("build_lock")
+    return found
+
+
+async def health_fails(argv: list[str]) -> frozenset[str] | None:
+    """The names of the FAIL checks a `health --json` command line prints now (read-only: no --toast);
+    None when it gave no answer."""
+    code_dir = Path(__file__).resolve().parents[2]  # mind/: where leeroy_mind imports from
+    proc = await asyncio.create_subprocess_exec(
+        *argv, cwd=str(code_dir), stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        out, _ = await proc.communicate()
+    finally:
+        if proc.returncode is None:  # cancelled (its bound passed): the check ends with it
+            with suppress(ProcessLookupError, OSError):
+                proc.kill()
+    try:
+        checks = json.loads(out.decode("utf-8", "replace"))["checks"]
+        return frozenset(c["name"] for c in checks if c.get("status") == "fail"
+                         and isinstance(c.get("name"), str) and _CHECK_NAME.fullmatch(c["name"]))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def _retrieve(fut: asyncio.Future) -> None:

@@ -30,11 +30,11 @@ def verify() -> None:
         raise ContractError("control endpoint contract broken: " + "; ".join(found))
 
 
-def refusal(op, args=None, *, key: str = KEY) -> dict | None:
+def refusal(op, args=None, *, key: str = KEY, by: str | None = None) -> dict | None:
     """The endpoint's answer refusing this request, or None when it would take it. A request
     that cannot be sent at all (not JSON) is a ContractError."""
     try:
-        line = endpoint.request_line(key, op, args)
+        line = endpoint.request_line(key, op, args, by=by)
     except (TypeError, ValueError) as e:
         raise _breach(f"control {op!r}: the request cannot be sent ({type(e).__name__}: {e})") \
             from None
@@ -57,11 +57,11 @@ def wire(reply, op="?") -> dict:
                       f"({type(e).__name__}: {e}): {reply!r:.200}") from None
 
 
-def answer(op, args=None, reply=None, *, key: str = KEY) -> dict:
+def answer(op, args=None, reply=None, *, key: str = KEY, by: str | None = None) -> dict:
     """What MindLink.call returns for (op, args) from an endpoint whose handler answers `reply`
     (or reply(op, args), when it is callable): the endpoint's own refusal for a request it
     refuses, else the reply as it crosses the wire."""
-    refused = refusal(op, args, key=key)
+    refused = refusal(op, args, key=key, by=by)
     if refused is not None:
         return refused
     return wire(reply(op, args) if callable(reply) else reply, op)
@@ -69,9 +69,13 @@ def answer(op, args=None, reply=None, *, key: str = KEY) -> dict:
 
 def request(reply):
     """A stand-in for endpoint.request (MindLink's `request=`) whose handler answers `reply`, as
-    answer() gives it. Its calls are kept in .calls: (port, key, op, args)."""
-    def fake(port, key, op, args=None, *, timeout):
+    answer() gives it. Its calls are kept in .calls: (port, key, op, args); a request's `by`, when
+    one was sent, in .by."""
+    def fake(port, key, op, args=None, *, timeout, by=None):
         fake.calls.append((port, key, op, args))
-        return answer(op, args, reply, key=key)
+        if by is not None:
+            fake.by.append(by)
+        return answer(op, args, reply, key=key, by=by)
     fake.calls = []
+    fake.by = []
     return fake

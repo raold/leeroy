@@ -54,6 +54,8 @@ RUN_ENV = {"HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "WANDB_DISABL
 THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 KILL_S = 5.0
 POLL_S = 0.05
+OLLAMA_STOP_S = 15.0   # Ollama.stop()'s wait for its tree to be gone
+OLLAMA_START_S = 30.0  # Ollama.start()'s wait for /api/version
 STDERR_CHUNK = 1 << 16
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
 _HEX = re.compile(r"[0-9a-f]{64}")
@@ -251,6 +253,14 @@ class PhaseProc:
         """Releases the tree's handles; whatever of it is still running is killed (as a job's close does).
         After close(), left() is 0 and pids() is empty."""
         self._tree.close()
+
+    def release(self) -> None:
+        """After a kill that failed and close(): the child's asyncio transport and its pipes closed now (the
+        child, if still running, is ended with it). Left alone, a child nobody waited for is finalized only by
+        the garbage collector, with a ResourceWarning for the transport and its pipes."""
+        transport = getattr(self._tree.process, "_transport", None)
+        if transport is not None and not transport.is_closing():
+            transport.close()
 
     def _job(self):
         return self._tree._contained.handle if os.name == "nt" else None
@@ -456,8 +466,8 @@ class Ollama:
     `stop_s` and `start_s` are the waits (15 s and 30 s)."""
 
     def __init__(self, url: str, *, app: Path = OLLAMA_APP, env=ollama_env, run=subprocess.run,
-                 spawn=subprocess.Popen, parents: Callable[[], dict[int, int]] = parent_map, stop_s: float = 15.0,
-                 start_s: float = 30.0, poll_s: float = 0.25):
+                 spawn=subprocess.Popen, parents: Callable[[], dict[int, int]] = parent_map,
+                 stop_s: float = OLLAMA_STOP_S, start_s: float = OLLAMA_START_S, poll_s: float = 0.25):
         self.url, self.app, self._env, self._run, self._spawn = url.rstrip("/"), app, env, run, spawn
         self._parents = parents
         self.stop_s, self.start_s, self.poll_s = stop_s, start_s, poll_s

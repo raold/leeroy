@@ -205,3 +205,76 @@ def test_a_receipt_file_from_before_a_defaulted_field_counts_as_the_same_receipt
     assert migrated_db.execute("SELECT count(*) FROM gpu_run WHERE run='picker-1'").fetchone() == (1,)
     with pytest.raises(FileExistsError):                    # a different receipt is still refused
         write_receipt(tmp_path, replace(RECEIPT, outcome="done"), migrated_db)
+
+
+# -- claiming active.json (Codex round 2b on #562) ------------------------------------------------------------
+
+STATE = {"id": "picker-1", "attempt": 1, "state": "PLANNED", "mode": "cli", "owner_pid": 4321}
+
+
+class Crash(BaseException):
+    """The process dies here: nothing after it in claim_active runs (not even its cleanup's OSError guard)."""
+
+
+def test_a_claim_is_exclusive_and_lands_whole(tmp_path):
+    from leeroy_mind.gputrain.ledger import ACTIVE, CLAIM_SUFFIX, claim_active
+    assert claim_active(tmp_path, STATE) is True and read_active(tmp_path) == STATE
+    assert claim_active(tmp_path, dict(STATE, id="photo-pilot")) is False and read_active(tmp_path) == STATE
+    assert not list((tmp_path / ACTIVE).parent.glob(f"*{CLAIM_SUFFIX}"))        # its temporary is gone
+
+
+def test_a_crash_before_the_link_leaves_no_active_json(tmp_path, monkeypatch):
+    from leeroy_mind.gputrain import ledger
+
+    def crash(*args, **kwargs):
+        raise Crash()
+    monkeypatch.setattr(ledger.os, "link", crash)
+    with pytest.raises(Crash):
+        ledger.claim_active(tmp_path, STATE)
+    assert not (tmp_path / ledger.ACTIVE).exists()                         # never an empty one
+    monkeypatch.undo()
+    assert ledger.claim_active(tmp_path, STATE) is True                    # the next claim goes through
+
+
+def test_a_crash_after_the_link_leaves_a_whole_active_json(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from leeroy_mind.gputrain import ledger
+    real = Path.unlink
+
+    def crash(self, *args, **kwargs):
+        if self.name.endswith(ledger.CLAIM_SUFFIX):
+            raise Crash()
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "unlink", crash)
+    with pytest.raises(Crash):
+        ledger.claim_active(tmp_path, STATE)
+    monkeypatch.undo()
+    assert read_active(tmp_path) == STATE                                  # whole, not empty
+    left = list((tmp_path / ledger.ACTIVE).parent.glob(f"*{ledger.CLAIM_SUFFIX}"))
+    assert len(left) == 1
+    clear_active(tmp_path)
+    assert ledger.set_aside_active(tmp_path, 1.0) is None and not left[0].exists()   # the temporary is swept
+
+
+@pytest.mark.parametrize("body", [b"", b'{"id": "picker-1", "atte', b"[1, 2]"], ids=["empty", "torn", "not_object"])
+def test_an_active_json_that_cannot_be_read_is_set_aside_and_marked(tmp_path, body):
+    import json
+
+    from leeroy_mind.gputrain.ledger import ACTIVE, ACTIVE_UNREADABLE, claim_active, read_marker, set_aside_active
+    (tmp_path / ACTIVE).parent.mkdir(parents=True)
+    (tmp_path / ACTIVE).write_bytes(body)
+    assert claim_active(tmp_path, STATE) is False                          # it blocks every claim
+    moved = set_aside_active(tmp_path, 1_800_000_000.5)
+    assert moved == "active.json.unreadable-1800000000500" and not (tmp_path / ACTIVE).exists()
+    assert (tmp_path / ACTIVE).with_name(moved).read_bytes() == body       # kept as it was, for him
+    assert read_marker(tmp_path, ACTIVE_UNREADABLE)["code"] == "active_unreadable"
+    assert json.loads((tmp_path / ACTIVE_UNREADABLE).read_text(encoding="utf-8"))["moved"] == moved
+    assert claim_active(tmp_path, STATE) is True                           # claims go through again
+
+
+def test_a_readable_active_json_is_never_set_aside(tmp_path):
+    from leeroy_mind.gputrain.ledger import ACTIVE_UNREADABLE, claim_active, set_aside_active
+    claim_active(tmp_path, STATE)
+    assert set_aside_active(tmp_path, 1.0) is None and read_active(tmp_path) == STATE
+    assert not (tmp_path / ACTIVE_UNREADABLE).exists()

@@ -80,8 +80,8 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from leeroy_mind.gputrain.foreign import CLEAR_S, PREFLIGHT_S, Finding
-from leeroy_mind.gputrain.ledger import (DETECTOR_BLIND, RESTORE_FAILED, RUNS, Receipt, clear_active, go_digest,
-                                         next_attempt, read_active, write_active, write_receipt)
+from leeroy_mind.gputrain.ledger import (DETECTOR_BLIND, RESTORE_FAILED, RUNS, Receipt, claim_active, clear_active,
+                                         go_digest, next_attempt, read_active, write_active, write_receipt)
 from leeroy_mind.gputrain.plan import LIVE_MODEL, RESTORE_MIN, Phase, Plan, PlanError, digest, load
 from leeroy_mind.gputrain.procs import (KILL_S, KillError, OllamaError, PhaseProc, RamWatch, available_ram_gib,
                                         commit_headroom_gib, free_disk_gib, gpu_memory, process_created)
@@ -114,6 +114,7 @@ BLIND_HOLD_S = 900.0      # a hold whose samples all fail ends after this, with 
 HOST_WAIT_S = RESTORE_WAIT_S + 15.0   # bound on each host call: outside the host's own RESTORE_WAIT_S waits
 DETECT_WAIT_S = 30.0      # bound on one detector sample (the preflight gets PREFLIGHT_S x 3)
 VRAM_TRIES = 3            # free VRAM is read up to this often after Ollama stops, VRAM_RETRY_S apart
+OLLAMA_START_TRIES = 2    # an Ollama start is tried this often (each waits up to procs.OLLAMA_START_S)
 VRAM_RETRY_S = 2.0
 PS_TRIES = 3              # /api/ps is asked up to this often before a GPU phase, PS_RETRY_S apart
 PS_RETRY_S = 2.0
@@ -258,6 +259,7 @@ class _Run:
     started: float
     t0: float
     gpu_over: bool                          # no GPU work remains: a CPU-only plan, or the planned restore is done
+    owner_created: int | None = None        # this process's creation time: with its pid, it names this process
     digest: str = ""
     state: State = State.PLANNED
     index: int | None = None
@@ -372,11 +374,14 @@ class Runner:
         return task
 
     def _unclaim(self, r: _Run) -> None:
-        """After the run's task: the claim ends if _go never did (nothing was written or changed before it)."""
+        """After the run's task: the claim ends if _go never did (nothing was changed before it but the claim's own
+        active.json, which goes with it)."""
         r.closing = True
         r.back.set()
         if self._run is r:
             self._run = None
+            with suppress(OSError):
+                clear_active(self.host.data_dir)
 
     async def run(self, plan: Plan, path: Path, *, by: str) -> Receipt:
         """The whole run, its own preflight first. RunRefused when that refuses (nothing changed, no receipt)."""
@@ -463,13 +468,25 @@ class Runner:
     # -- preflight -------------------------------------------------------------------------------------------
 
     def _claim(self, plan: Plan, path: Path, by: str) -> _Run:
+        """The run's claim: this runner's, and active.json created exclusively (claim_active), so of two runners
+        on one data dir, in this process or another, one claims and the other is refused `run_active`. An
+        active.json already there refuses whatever it holds; one that cannot be created refuses too."""
         data = self.host.data_dir
-        if self._run is not None or read_active(data) is not None:
+        if self._run is not None:
             log("gpu_run_refused", id=plan.id, reason="run_active")
             raise RunRefused(REFUSALS["run_active"])
         attempt = next_attempt(data, plan.id)
         r = _Run(plan=plan, path=path, by=by, attempt=attempt, run_dir=Path(data) / RUNS / plan.id / str(attempt),
-                 started=self.clock.now(), t0=self.clock.monotonic(), gpu_over=not any(p.quiet for p in plan.phases))
+                 started=self.clock.now(), t0=self.clock.monotonic(), gpu_over=not any(p.quiet for p in plan.phases),
+                 owner_created=self._created(os.getpid()))
+        try:
+            claimed = claim_active(data, self._active_state(r))
+        except (OSError, ValueError) as e:
+            log("gpu_run_active_failed", level=logging.WARNING, id=plan.id, error=type(e).__name__)
+            claimed = False
+        if not claimed:
+            log("gpu_run_refused", id=plan.id, reason="run_active")
+            raise RunRefused(REFUSALS["run_active"])
         r.back.set()
         self._run = r
         return r
@@ -702,13 +719,15 @@ class Runner:
         for i in range(gpu_at[-1] + 1, len(phases)):
             await self._phase(r, i)
 
+    def _active_state(self, r: _Run) -> dict:
+        return {"id": r.plan.id, "attempt": r.attempt, "state": str(r.state), "index": r.index,
+                "phase": r.plan.phases[r.index].name if r.index is not None else None, "mode": self.host.mode,
+                "owner_pid": os.getpid(), "owner_created": r.owner_created, "started": r.started, "by": r.by,
+                "paused": r.paused, "ollama_stopped": r.ollama_stopped}
+
     def _save(self, r: _Run) -> None:
         try:
-            write_active(self.host.data_dir, {
-                "id": r.plan.id, "attempt": r.attempt, "state": str(r.state), "index": r.index,
-                "phase": r.plan.phases[r.index].name if r.index is not None else None, "mode": self.host.mode,
-                "owner_pid": os.getpid(), "started": r.started, "by": r.by, "paused": r.paused,
-                "ollama_stopped": r.ollama_stopped})
+            write_active(self.host.data_dir, self._active_state(r))
         except (OSError, ValueError) as e:
             log("gpu_run_active_failed", level=logging.WARNING, id=r.plan.id, error=type(e).__name__)
 
@@ -1099,7 +1118,7 @@ class Runner:
 
     async def _ollama_start(self, r: _Run) -> bool:
         """Ollama started, one retry; True when it answers."""
-        for _ in range(2):
+        for _ in range(OLLAMA_START_TRIES):
             try:
                 await self.ollama.start()
             except Exception as e:
@@ -1275,6 +1294,9 @@ class Runner:
         finally:
             with suppress(Exception):
                 proc.close()
+            if failed:                         # nobody waits for this child: its transport is closed here,
+                with suppress(Exception):      # not left to the garbage collector
+                    proc.release()
         if failed and pids:
             t0 = time.monotonic()
             while any(self._survives(r, p) for p in pids) and time.monotonic() - t0 < self.kill_wait_s:
@@ -1289,8 +1311,9 @@ class Runner:
         """Survivors of a failed kill hold the GPU like a foreign program: Ollama stays down until they are gone
         (True: the end goes on). His Abort or Resume goes on at once (True). His login, post or Free GPU hands the
         GPU to the mind's own path now, Ollama started (False): his presence outweighs the pressure on the GPU.
-        The mind stopping starts Ollama (no model) and marks the live model not restored (False). After
-        BLIND_HOLD_S the end goes on regardless (logged)."""
+        The mind stopping (during the wait, or the stop that caused this end) starts Ollama (no model) and marks
+        the live model not restored (False): a stopping mind, or a CLI-mode run a starting mind asked to stop,
+        never waits for survivors. After BLIND_HOLD_S the end goes on regardless (logged)."""
         self._set(r, State.FOREIGN_ABORT)
         t0 = self.clock.monotonic()
         while True:
@@ -1298,6 +1321,8 @@ class Runner:
             if not r.survivors:
                 return True
             stop = self._take(r)
+            if stop is None and r.down.is_set():   # the mind stopping caused this end: it never waits for them
+                stop = ("shutdown", r.code if r.outcome is State.INTERRUPTED and r.code else "shutdown")
             if stop is not None:
                 reason, code = stop
                 if reason == "shutdown":
