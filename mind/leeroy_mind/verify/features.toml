@@ -940,6 +940,15 @@ pattern = '^dc_icc_gunship_pass instance=\d+ earned=\d+'
 example = "2026-11-24 00:40:00 dc_icc_gunship_pass instance=901 earned=0"
 
 [[feature.evidence]]
+id = "intro"
+kind = "observed"
+what = "dungeon-clear clicked the faction captain to start the Saurfang intro (dc_icc_saurfang_intro)"
+log = "playerbots"
+token = "dc_icc_saurfang_intro "
+pattern = '^dc_icc_saurfang_intro instance=\d+'
+example = "2026-12-10 00:35:00 dc_icc_saurfang_intro instance=1825"
+
+[[feature.evidence]]
 id = "saurfang"
 kind = "working"
 what = "an offline run pulled Deathbringer Saurfang (tg_pull kind=offline, 631:3)"

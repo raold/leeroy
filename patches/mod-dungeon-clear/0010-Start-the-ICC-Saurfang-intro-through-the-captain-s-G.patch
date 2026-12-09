@@ -1,0 +1,269 @@
+From ac6b5fdf07c75fe39332a0ce4e597e05b43b2ef4 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:40:10 -0500
+Subject: [PATCH 10/10] Start the ICC Saurfang intro through the captain's
+ GetGuidData
+
+The gunship pass looked up the faction captain with
+InstanceScript::GetCreature(13). That reads only ObjectData, which ICC
+fills for Sindragosa and the two ships, so the captain was always null:
+the intro gossip was never clicked, Deathbringer Saurfang stayed at his
+spawn behind Saurfang's Door, and every offline ICC raid paused at that
+door after Lady Deathwhisper.
+
+Resolve the captain (DATA_SAURFANG_EVENT_NPC) and the boss
+(DATA_DEATHBRINGER_SAURFANG) through the script's GetGuidData. A pure
+IntroDue kernel decides the rest: click while the captain offers the
+gossip, hold the leader while the intro runs (gossip gone, boss still
+ImmuneToPC), and do nothing without both actors. The pass step's
+timeout covers the 66 s Horde intro.
+
+When the click goes out, log dc_icc_saurfang_intro and drop the cached
+route the way RelocateParty does, so Advance rebuilds toward the boss on
+the near side of the door; drop it after the pass's own teleport too.
+Log dc_icc_saurfang_intro_missing once per run when the captain or the
+boss cannot be resolved.
+---
+ .../Data/Events/IcecrownCitadelEvents.cpp     | 77 +++++++++++++++++--
+ .../Util/DcIcecrownPassDecision.h             | 20 ++++-
+ src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |  1 +
+ t/TestIcecrown.cpp                            | 33 ++++++++
+ 4 files changed, 123 insertions(+), 8 deletions(-)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/IcecrownCitadelEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/IcecrownCitadelEvents.cpp
+index 8d4da16..a9a4de8 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/Events/IcecrownCitadelEvents.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/IcecrownCitadelEvents.cpp
+@@ -13,6 +13,9 @@
+ #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcThrottle.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
++#include "Ai/Dungeon/DungeonClear/DcApproachState.h"
++#include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
++#include "Ai/Dungeon/DungeonClear/Util/DungeonPathFollower.h"
+ #include "Creature.h"
+ #include "CreatureAI.h"
+ #include "GameObject.h"
+@@ -21,6 +24,7 @@
+ #include "Log.h"
+ #include "Map.h"
+ #include "MotionMaster.h"
++#include "ObjectAccessor.h"
+ #include "Player.h"
+ #include "PlayerbotAI.h"
+ #include "Playerbots.h"
+@@ -28,7 +32,9 @@
+ #include "TypeContainerVisitor.h"
+ #include <unordered_map>
+ #include <algorithm>
++#include <limits>
+ #include <list>
++#include <optional>
+ #include <vector>
+ 
+ namespace
+@@ -90,6 +96,46 @@ namespace
+             || DcPartyState::IsAnyPartyMemberLooting(bot);
+     }
+ 
++    // CaptainData and BossData are GetGuidData ids (see DcIcecrownPassDecision.h):
++    // InstanceScript::GetCreature would always return null for them.
++    Creature* Actor(Player* bot, InstanceScript* inst, unsigned data)
++    {
++        return ObjectAccessor::GetCreature(*bot, inst->GetGuidData(data));
++    }
++
++    // Resolves the captain and the boss and reads the intro kernel. A null is
++    // logged once per run: a silent null here stranded every raid at the door.
++    bool Intro(Player* bot, AiObjectContext* context, InstanceScript* inst, Creature*& captain, Creature*& boss)
++    {
++        captain = Actor(bot, inst, CaptainData);
++        boss = Actor(bot, inst, BossData);
++        if ((!captain || !boss)
++            && !DcRun::Of(context).Throttled(DcThrottle::IccIntroMissing, std::numeric_limits<uint32>::max()))
++            LOG_INFO("playerbots.dungeonclear", "dc_icc_saurfang_intro_missing instance={} what={}",
++                bot->GetInstanceId(), captain ? "boss" : "captain");
++        return IntroDue(captain && captain->IsAlive() && captain->IsVisible(),
++            captain && captain->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP), boss && boss->IsAlive(), boss && boss->IsImmuneToPC());
++    }
++
++    // Drop every cached route artifact, as DungeonEventExecutor::RelocateParty
++    // does after its teleport. After the pass's teleport the route starts in the
++    // wrong place. After the click, a route built toward the boss's pre-intro
++    // spawn crosses Saurfang's Door once it shuts behind him, and the blocking
++    // door value matches the route by target entry only, so it would keep
++    // flagging that door and Advance would never rebuild it.
++    void DropRoute(AiObjectContext* context)
++    {
++        DcApproachState& appr = context->GetValue<DcApproachState&>(DcKey::ApproachState)->Get();
++        appr.longPathTargetEntry = 0;
++        appr.longPathExpiresMs = 0;
++        appr.pendingPathJob = 0;
++        appr.pendingPathSinceMs = 0;
++        context->GetValue<ChunkedPathfinder::Result&>(DcKey::LongPath)->Reset();
++        context->GetValue<DungeonFollowerState&>(DcKey::FollowerState)->Get() = DungeonFollowerState{};
++        context->GetValue<uint32>(DcKey::CurrentHop)->Set(0u);
++        context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Reset();
++    }
++
+     bool PassDue(Player* bot, AiObjectContext* context)
+     {
+         std::vector<Player*> members;
+@@ -98,8 +144,9 @@ namespace
+         if (inst->GetBossState(Gunship) != DONE) return true;
+         for (Player* m : members)
+             if (Outside(m->GetPositionX(), m->GetPositionY(), m->GetPositionZ())) return true;
+-        Creature* captain = inst->GetCreature(CaptainData);
+-        return captain && captain->IsAlive() && captain->IsVisible() && captain->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP);
++        Creature* captain = nullptr;
++        Creature* boss = nullptr;
++        return Intro(bot, context, inst, captain, boss);
+     }
+ 
+     ObjectiveArriveResult Pass(Player* bot, AiObjectContext* context, DungeonBossInfo const&)
+@@ -134,6 +181,8 @@ namespace
+                 m->NearTeleportTo(x, y, z, o, false, false, true);
+                 ++moved;
+             }
++        if (moved)
++            DropRoute(context);
+         if (opening)
+             // Replay the script's normal saved-instance entry recovery. It restores
+             // hidden Saurfang actors when gunship is DONE, without running a
+@@ -141,16 +190,29 @@ namespace
+             inst->OnPlayerEnter(bot);
+         if (moved || opening) return ObjectiveArriveResult::Done;
+ 
+-        Creature* captain = inst->GetCreature(CaptainData);
+-        if (!captain || !captain->IsVisible() || !captain->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP))
++        Creature* captain = nullptr;
++        Creature* boss = nullptr;
++        if (!Intro(bot, context, inst, captain, boss))
+             return ObjectiveArriveResult::Done;
++        if (!captain->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP))
++        {
++            // The intro runs: the boss walks out, immune, and the door shuts
++            // behind him. Hold the leader so nothing pulls him or routes at him
++            // until it ends.
++            if (bot->isMoving())
++                bot->StopMoving();
++            return ObjectiveArriveResult::Running;
++        }
+         DcRunState& st = DcRun::Of(context);
+         if (!st.Throttled(DcThrottle::IccIntro, 3000))
+         {
+             if (bot->GetDistance(captain) > 4.0f)
+                 bot->GetMotionMaster()->MovePoint(0, captain->GetPositionX(), captain->GetPositionY(), captain->GetPositionZ());
+-            else
+-                DungeonEventExecutor::SelectGossip(bot, captain, 0);
++            else if (DungeonEventExecutor::SelectGossip(bot, captain, 0))
++            {
++                LOG_INFO("playerbots.dungeonclear", "dc_icc_saurfang_intro instance={}", bot->GetInstanceId());
++                DropRoute(context);
++            }
+         }
+         return ObjectiveArriveResult::Running;
+     }
+@@ -221,7 +283,8 @@ namespace
+ void RegisterIcecrownEvents(std::vector<DungeonEvent>& out)
+ {
+     out.push_back(EventBuilder(DcIcecrownPass::MapId, DcIcecrownPass::Event, "Gunship pass and Saurfang intro")
+-        .Conditional(&PassDue).Repeatable().Optional().StepsOwnMovement().Custom(DcIcecrownPass::Hook).Build());
++        .Conditional(&PassDue).Repeatable().Optional().StepsOwnMovement().Custom(DcIcecrownPass::Hook)
++        .Timeout(DcIcecrownPass::StepTimeoutMs).Build());
+     namespace V = DcValithria;
+     out.push_back(EventBuilder(V::Map, V::Event, "Valithria: heal to full")
+         .Anchored(V::Order).Persistent()
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h
+index ae08359..24b91c9 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h
+@@ -6,7 +6,15 @@
+ namespace DcIcecrownPass
+ {
+     constexpr unsigned MapId = 631, Marrowgar = 0, Deathwhisper = 1, Gunship = 2, Saurfang = 3;
+-    constexpr unsigned Hook = 70, Event = 1, CaptainData = 13;
++    constexpr unsigned Hook = 70, Event = 1;
++    // GetGuidData ids, not ObjectData ids: ICC's ObjectData registers only
++    // Sindragosa and the ships, so InstanceScript::GetCreature(13) is always
++    // null. 13 = DATA_SAURFANG_EVENT_NPC (the faction captain), 3 =
++    // DATA_DEATHBRINGER_SAURFANG (the boss).
++    constexpr unsigned CaptainData = 13, BossData = 3;
++    // The pass step walks to the captain, clicks him and holds through the
++    // intro (66.2 s Horde, 15.6 s Alliance), so it outlasts the 30 s default.
++    constexpr unsigned StepTimeoutMs = 90000;
+     constexpr unsigned RiseSpell = 70858;
+     constexpr float X = -549.073f, Y = 2211.29f, Z = 539.223f, O = 0.523333f;
+     inline bool IsArmory(unsigned entry)
+@@ -30,5 +38,15 @@ namespace DcIcecrownPass
+         // the pass. Once Saurfang falls Ready stops all movement, in every wing.
+         return x < -600.0f || x > -450.0f || y < 2100.0f || y > 2300.0f || z < 530.0f || z > 560.0f;
+     }
++    // Saurfang's Door opens only for the captain's intro: his gossip starts it, he
++    // walks the boss out to the near side of the door, and the boss stays
++    // ImmuneToPC until it ends. captain: resolved, alive and visible; boss:
++    // resolved and alive. Due to click while the captain offers the gossip, and
++    // to hold while the intro runs. Without the boss the core's start returns
++    // early, so a click would only repeat.
++    inline bool IntroDue(bool captain, bool gossip, bool boss, bool bossImmune)
++    {
++        return captain && boss && (gossip || bossImmune);
++    }
+ }
+ #endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
+index a5f31bd..06842e9 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
+@@ -127,6 +127,7 @@ enum class DcThrottle : uint8
+                          // takes ~1s to read IN_PROGRESS)
+ 
+     IccIntro,
++    IccIntroMissing,     // the once-per-run line when the captain or boss can't be resolved
+     IccValithria,
+ 
+     Count
+diff --git a/t/TestIcecrown.cpp b/t/TestIcecrown.cpp
+index 69bbb4d..0a663fa 100644
+--- a/t/TestIcecrown.cpp
++++ b/t/TestIcecrown.cpp
+@@ -48,6 +48,39 @@ TEST(Icecrown, PassIsRegisteredAndRearmsAfterWipes)
+     ASSERT_EQ(event->steps.size(), 1u);
+     EXPECT_EQ(event->steps[0].kind, EventStepKind::Custom);
+     EXPECT_EQ(event->steps[0].hookId, Hook);
++    // The walk, the click and the hold share this step: it must outlast the
++    // Horde intro (66.2 s), or the 30 s default breaks the hold midway.
++    EXPECT_GT(event->steps[0].timeoutMs, 66200u);
++}
++
++TEST(Icecrown, SaurfangActorsAreGetGuidDataIds)
++{
++    EXPECT_EQ(CaptainData, 13u); // DATA_SAURFANG_EVENT_NPC
++    EXPECT_EQ(BossData, 3u);     // DATA_DEATHBRINGER_SAURFANG
++}
++
++TEST(Icecrown, SaurfangIntroClicksAReadyCaptain)
++{
++    EXPECT_TRUE(IntroDue(/*captain*/ true, /*gossip*/ true, /*boss*/ true, /*bossImmune*/ true));
++    // The captain's own gossip gates on the boss state; while he offers it, click.
++    EXPECT_TRUE(IntroDue(true, true, true, false));
++}
++
++TEST(Icecrown, SaurfangIntroHoldsWhileItRunsAndEndsWithTheImmunity)
++{
++    EXPECT_TRUE(IntroDue(true, false, true, true));   // running: gossip gone, boss still immune
++    EXPECT_FALSE(IntroDue(true, false, true, false)); // finished: the boss is attackable
++}
++
++TEST(Icecrown, SaurfangIntroNeedsBothActors)
++{
++    for (unsigned bits = 0; bits < 4; ++bits)
++    {
++        bool const gossip = bits & 1, immune = bits & 2;
++        EXPECT_FALSE(IntroDue(false, gossip, true, immune)); // captain hidden, dead or unresolved
++        EXPECT_FALSE(IntroDue(true, gossip, false, immune)); // boss dead or unresolved: the start returns early
++        EXPECT_FALSE(IntroDue(false, gossip, false, immune));
++    }
+ }
+ 
+ TEST(Icecrown, RelocksBothFactionsAndAllSizesWithoutTouchingOtherLoot)
