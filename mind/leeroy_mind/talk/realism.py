@@ -9,7 +9,7 @@ from leeroy_mind.fingerprint import fingerprint
 from leeroy_mind.protocol import Boss, Hello, Logout, Zone
 from leeroy_mind.talk.discord_length import TYPING_CAP_S as DISCORD_TYPING_S, words_for
 from leeroy_mind.talk.raid import MAX_FIGHT_S, RaidPhase
-from leeroy_mind.talk.style import Styled, carries, fix_share
+from leeroy_mind.talk.style import Styled, carries, fix_share, texture_of
 from leeroy_mind.talk.turns import TurnKind
 from leeroy_mind.talk.states import effects_for
 from leeroy_mind.wow import DUNGEONS, RAID_INSTANCES
@@ -201,7 +201,11 @@ class Realism:
         slipped = next((s for s in reversed(out) if carries(s.line, s.slip) and s.fix), None)
         if may_fix and slipped is not None:
             # her own slip ([talk] texture), noticed at her share: no allowance spent
-            if rng.random() < fix_share(persona.typing):
+            share = fix_share(persona.typing)
+            if is_private(turn.channel) and engine.cfg.talk.texture:
+                # texted, not typed up: private lines are rarely followed by "*word" (task 18)
+                share *= texture_of(persona.typing, persona.character_name).fix_private
+            if rng.random() < share:
                 correction, correction_delay = "*" + slipped.fix, rng.uniform(*SLIP_FIX_DELAY)
         elif may_fix and state.credit >= 1 and rng.random() < CORRECTION_RATE:
             chosen = typo(out[-1], engine._protect(turn.channel), rng)

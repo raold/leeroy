@@ -77,3 +77,22 @@ def test_cli_prints_numbers_and_labels_only(store, capsys):
     assert main(["turing", "texture", "--json", "--until", until, "--data-dir", str(root)]) == 0
     data = json.loads(capsys.readouterr().out)
     assert 0 < data["parts"]["all"]["private"]["him"]["lines"] < 120
+
+
+def test_private_lines_are_retyped_the_way_people_text():
+    """Task 18: a whisper or DM goes through the private steps (commas, apostrophes) in the
+    replay; the same words as a game line do not."""
+    from conftest import make_persona
+    t = make_persona(101, "Arkon").typing
+    t = type(t)(**{**{f: getattr(t, f) for f in t.__dataclass_fields__},
+                   "abbreviations": {}, "case": "lower", "end_punct": "none"})
+    text = "well, i can't tell, but it's fine, and we don't mind"
+    cal = style.Calibration(careful_apostrophes=0.0, apos_base=0.0, apos_span=0.0,
+                            private_careful=0.0)
+    got = {}
+    for fam, ch in (("private", "whisper"), ("game", "guild")):
+        outs = [texture.retype(Line(f"c:{i}", 0.0, fam, "x", ch, 101, False, text), "Arkon", t,
+                               cal, frozenset(), "s") for i in range(200)]
+        got[fam] = (sum(o.count(",") for o in outs), sum(o.count("'") for o in outs))
+    assert got["private"][0] < got["game"][0] * 0.6
+    assert got["private"][1] < got["game"][1] * 0.3

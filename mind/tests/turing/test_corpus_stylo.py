@@ -152,6 +152,15 @@ def test_spoken_whispers_are_not_typed_lines(store):
     assert corpus.read_refs(store.conn, [f"c:{voiced}"], human=HUMAN) is None
 
 
+def test_read_lines_drops_details_check_dbm_and_gm_rows(store):
+    for i, text in enumerate(["Details!: Damage Done for Trash Cleanup [0:16 EF]",
+                              "1. Arkon ............... 5.13M (327.4k, 91.8%)", " <Well Fed>: Belra, Dunna",
+                              "{rt8} Combat starts in 5", ".instance unbind all", "typed line"]):
+        chat(store, T0 + i, "guild", HUMAN, text)
+    conn = store.conn
+    assert {l.text for l in corpus.read_lines(conn, human=1, start=0, end=9e9)} == {"typed line"}
+
+
 def test_game_conversations_are_kept_apart_by_session_place_and_group(store):
     one, two = store.start_session(T0), store.start_session(T0 + 50)
 

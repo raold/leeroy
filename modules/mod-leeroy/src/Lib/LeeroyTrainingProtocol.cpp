@@ -194,6 +194,7 @@ std::optional<TelemetryCmd> ParseTelemetry(json const& j, std::string& error)
     TelemetryCmd out;
     f.Boolean("record", out.record, false);
     f.List("watch", out.watch, 0, 32, 1, kU32Max, true);
+    f.Boolean("member_pose", out.memberPose);
     return f.Result(std::move(out));
 }
 

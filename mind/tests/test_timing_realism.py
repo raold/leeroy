@@ -453,3 +453,31 @@ def test_the_switch_reaches_the_styler_and_a_discord_message_keeps_its_slip(rig,
     (msg,) = e._style(turn("discord:general"), e.personas.get(101), "first. second one", close=False)
     assert seen == [texture]
     assert msg == Styled("first\nsecnod one", "first second one", "secnod", "second")
+
+
+class Fixed:
+    def __init__(self, x):
+        self.x = x
+
+    def random(self):
+        return self.x
+
+    def uniform(self, a, b):
+        return a
+
+
+def test_private_slips_are_rarely_followed_by_a_star_fix(rig):
+    """Task 18: a whisper's or DM's "*word" is her share x fix_private (0.2); a guild line
+    keeps her whole share. The draw sits between the two."""
+    from leeroy_mind.talk.style import fix_share, texture_of
+    e = rig.engine
+    e.cfg = replace(e.cfg, talk=replace(e.cfg.talk, texture=True))
+    p = e.personas.get(101)
+    private = texture_of(p.typing, p.character_name).fix_private
+    assert private < 1
+    e.rng = Fixed(fix_share(p.typing) * (private + 1) / 2)
+    for channel in ("whisper", "dm:5"):
+        assert not e.realism.plan(e, turn(channel), TurnMeta("t1"), p, [SLIPPED],
+                                  [2]).correction, channel
+    assert e.realism.plan(e, turn("guild"), TurnMeta("t1"), p, [SLIPPED],
+                          [2]).correction == "*ready"

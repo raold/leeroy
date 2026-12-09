@@ -170,6 +170,7 @@ from ..discord import layout as discord_layout, store as discord_store
 from ..realm.config import ConfigError, RealmConfig, load_realm_config
 from .guide import checkout_commit, running_guide
 from . import opsview
+from . import gpurunview
 from . import playbookview
 from . import unreadview
 from . import (bankview, boardview, calendarview, discordview, dojoview, faces, feed, libraryview, mindlog,
@@ -1026,6 +1027,7 @@ class ConsoleApp:
                   ("GET", "/api/tonight"): self._api_tonight,
                   ("GET", "/api/gpu"): self._api_gpu,
                   ("POST", "/api/gpu"): self._api_gpu,
+                  **gpurunview.routes(self),
                   ("POST", "/api/selfies/render"): self._api_render,
                   ("GET", "/api/lab"): self._api_lab,
                   ("GET", "/api/lab/line"): self._api_lab_line,

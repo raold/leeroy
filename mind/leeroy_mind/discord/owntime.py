@@ -16,8 +16,10 @@ back waits of 10-20 minutes at work and 72-86 on a do-not-disturb day): with `[l
 dm_wait_cap_s` above 0 (default 75) no wait for an idle or dnd member is longer than the cap,
 and none for one asleep or not about longer than twice it, after the availability scaling. A
 capped wait is drawn in the cap's upper half (CAP_SPAN), so answers do not all land on one
-second. She still says where she was (the LATE shape, or late_note from LATE_OWN_S). `capped`
-false (a group DM line that does not name her) keeps her own time.
+second. `capped` false (a group DM line that does not name her) keeps her own time. She says
+where she was (the LATE shape, or late_note from LATE_OWN_S) only after a real wait: LATE_OWN_S
+is past every capped wait (KEEP FAST, owner 2026-12-05: absence is claimed only when she really
+was away), and no wait reads it.
 
 With `[life] availability` above 0 (life/config.py) her presence is her day's (presence.py), the
 glance and back-online waits are PHONE_S and BACK_S scaled by availability / 6 (never under
@@ -50,7 +52,13 @@ LATE_S = 600.0  # an answer this long after his post says she is only now seeing
 LIFE_FLOOR_S = 30.0  # [life] availability's scaled waits are never shorter
 CAP_SPAN = (0.5, 1.0)  # a capped wait, as a share of the cap
 ASLEEP_CAP = 2.0  # asleep or not about: the cap times this
-LATE_OWN_S = 45.0  # an own-time answer that waited this long says where she was
+# An own-time answer that waited this long says where she was: past every capped wait (the cap
+# times ASLEEP_CAP), so a capped answer never claims she was away (it was 45 s; wording only)
+LATE_OWN_S = 600.0
+# An answer that waited out a time she stepped away (life/interrupt.py: her brb) says she was away
+# from this long after his post, within the cap too: she really was away (LATE_OWN_S's old value;
+# wording only, no wait reads it)
+AWAY_LATE_S = 45.0
 
 
 def _scaled(bounds: tuple[float, float]) -> tuple[float, float]:
@@ -179,7 +187,8 @@ def late_note(p, *, post_ts: float, now: float, local_now: datetime, forms,
     """The instruction's note for an answer `after` seconds (LATE_S) or more after his post; ""
     sooner. `why` says where she was in place of her presence then ("away": she stepped away
     mid-conversation, life/interrupt.py). An answer that waited for her own time passes
-    LATE_OWN_S: the cap keeps every wait far under LATE_S, and she still says where she was."""
+    LATE_OWN_S, which the cap's waits never reach: she says where she was only after a real
+    wait."""
     if now - post_ts < after:
         return ""
     why = why or away_words(p, shifted(local_now, post_ts - now))

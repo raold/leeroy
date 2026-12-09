@@ -19,7 +19,12 @@ on.
   compares each answer with the reference through the lab judge's pairwise interface
   (`judge.prefer`, asked both ways round), printing the win rate with a 95% percentile
   bootstrap CI over conversations. `--split test` needs `--confirm-final` and appends a line
-  (id, model, time) to `test-runs.log` before a test case is read.
+  (id, model, time) to `test-runs.log` before a test case is read. It refuses while the mind runs
+  or the GPU is paused, except as a phase of a GPU run: `--gpu-run ID` runs only while
+  `gputrain/active.json` names that run RUNNING an `ollama` phase whose models include `--model`
+  and the reflection model, under that run's own pause (WoW must still be closed). Its stdout is then
+  the run's event stream: one `done` event whose metrics are the report's figures (done_event); the
+  report itself goes to stderr.
 
 Nothing here prints or logs a line, a prompt, a name or a reply: versions, kinds, model names,
 counts, codes and numbers only."""
@@ -72,6 +77,13 @@ def version_name(text: str) -> str:
     return text
 
 
+def _run_id(text: str) -> str:
+    from leeroy_mind.gputrain.plan import ID_RE
+    if not re.fullmatch(ID_RE, text):
+        raise argparse.ArgumentTypeError("a GPU run id is a plan's id")
+    return text
+
+
 def _samples(text: str) -> int:
     value = _positive(text)
     if value > MAX_SAMPLES:
@@ -102,6 +114,9 @@ def add_parser(actions) -> None:
     run.add_argument("--version", type=version_name, help="default: the newest bank")
     run.add_argument("--samples", type=_samples, default=1,
                      help=f"answers per case, each with its own seed (1-{MAX_SAMPLES})")
+    run.add_argument("--gpu-run", type=_run_id, metavar="ID",
+                     help="run as a phase of that GPU run (gputrain), under its own pause, with the mind "
+                          "running")
 
 
 def main(args, clock, *, make_llm=None, make_admin=None, wow_open=None) -> int:
@@ -428,13 +443,54 @@ def _run(root: Path, clock, args, make_llm, make_admin, wow_open) -> int:
         raise Refused("cannot tell whether WoW is open; the run takes the GPU, so it waits")
     if state:
         raise Refused("WoW is open: the run takes the GPU; close WoW first")
-    with _exclusive(root, gpu=True):
+    gpu_run = getattr(args, "gpu_run", None)
+    if gpu_run is not None:
         with _read_store(root / "mind.db", clock) as store:
-            if store.get_meta(GPU_PAUSED) is not None:
-                raise Refused("the GPU is paused from the console (Free GPU): resume it first")
+            stored = store.get_meta(GPU_PAUSED)
+        if not inside_gpu_run(root, cfg, gpu_run, args.model, stored):
+            raise Refused(f"not inside GPU run {gpu_run}")
         units, logged = asyncio.run(_go(path, manifest, cfg, clock, args, make_llm, make_admin))
+        # stdout is the GPU run's event stream (gputrain/procs.py): the report goes to stderr, and the
+        # figures reach the run's receipt as one `done` event
+        _report(units, manifest, args, logged, file=sys.stderr)
+        print(json.dumps(done_event(units, manifest, args), sort_keys=True), flush=True)
+        return 0
+    else:
+        with _exclusive(root, gpu=True):
+            with _read_store(root / "mind.db", clock) as store:
+                if store.get_meta(GPU_PAUSED) is not None:
+                    raise Refused("the GPU is paused from the console (Free GPU): resume it first")
+            units, logged = asyncio.run(_go(path, manifest, cfg, clock, args, make_llm, make_admin))
     _report(units, manifest, args, logged)
     return 0
+
+
+def inside_gpu_run(root: Path, cfg, run_id: str, model: str, stored_pause: str | None) -> bool:
+    """Whether this process is a phase of GPU run `run_id` that may load `model` and the judge: its
+    active.json names the run RUNNING a phase whose mode is `ollama` and whose models include both
+    (`<live>` is the live model), and the stored GPU pause is that run's. Then the guild is paused for
+    it and the run's runner watches the GPU, so the mind may keep running."""
+    from leeroy_mind.gpucontrol import run_value
+    from leeroy_mind.gputrain.ledger import PLANS, read_active
+    from leeroy_mind.gputrain.plan import LIVE_MODEL, PlanError, load
+    from leeroy_mind.nightly.gpu import norm
+    active = read_active(root)
+    if active is None or active.get("id") != run_id or active.get("state") != "RUNNING":
+        return False
+    if run_value(stored_pause) != run_id:
+        return False
+    index = active.get("index")
+    try:
+        plan = load(root / PLANS / f"{run_id}.toml")
+    except (PlanError, OSError):
+        return False
+    if plan.id != run_id or type(index) is not int or not 0 <= index < len(plan.phases):
+        return False
+    phase = plan.phases[index]
+    if phase.mode != "ollama":
+        return False
+    names = {norm(cfg.models.live if m == LIVE_MODEL else m) for m in phase.models}
+    return norm(model) in names and norm(cfg.models.reflection) in names
 
 
 async def _go(path, manifest, cfg, clock, args, make_llm, make_admin):
@@ -571,36 +627,69 @@ def _median(values) -> str:
 
 
 
-def _line(units: list[dict], seed) -> str:
+def _figures(units: list[dict], seed) -> dict:
+    """decided and conversations, with win_rate, ci95_low and ci95_high when any comparison was decided."""
     groups = defaultdict(list)
     for u in units:
         if u["share"] is not None:
             groups[u["conversation"]].append(u["share"])
     rate, ci = win_rate(groups), bootstrap_ci(groups, seed=seed)
-    decided = sum(len(v) for v in groups.values())
     if rate is None:
-        return f"win_rate=none decided=0 conversations={len({u['conversation'] for u in units})}"
-    return (f"win_rate={rate:.4f} ci95_low={ci[0]:.4f} ci95_high={ci[1]:.4f} decided={decided} "
-            f"conversations={len(groups)}")
+        return {"decided": 0, "conversations": len({u["conversation"] for u in units})}
+    return {"win_rate": rate, "ci95_low": ci[0], "ci95_high": ci[1],
+            "decided": sum(len(v) for v in groups.values()), "conversations": len(groups)}
 
 
-def _report(units: list[dict], manifest: dict, args, logged: str | None) -> None:
+def _line(units: list[dict], seed) -> str:
+    f = _figures(units, seed)
+    if "win_rate" not in f:
+        return f"win_rate=none decided=0 conversations={f['conversations']}"
+    return (f"win_rate={f['win_rate']:.4f} ci95_low={f['ci95_low']:.4f} ci95_high={f['ci95_high']:.4f} "
+            f"decided={f['decided']} conversations={f['conversations']}")
+
+
+def _ci_seed(manifest: dict, args, *kind):
     from leeroy_mind.lab import judge
+    return judge.seed_of(f"bank|{manifest['version']}", "ci", args.split, args.model, *kind)
+
+
+def _report(units: list[dict], manifest: dict, args, logged: str | None, *, file=None) -> None:
     status = Counter(u["status"] for u in units)
     cases = len(units) // args.samples
-    base = f"bank|{manifest['version']}"
     print(f"bank run: version={manifest['version']} split={args.split} model={args.model} "
           f"cases={cases} conversations={len({u['conversation'] for u in units})} "
-          f"samples={args.samples}")
+          f"samples={args.samples}", file=file)
     # the judge's same-line preference leans to the shorter reply (lab/README.md): lengths beside it
     print(f"answers: ok={status['ok']} silent={status['silent']} errors={status['error']} "
           f"median_words={_median(u['words'] for u in units)} "
-          f"reference_median_words={_median(u['reference_words'] for u in units)}")
+          f"reference_median_words={_median(u['reference_words'] for u in units)}", file=file)
     undecided = sum(u["share"] is None for u in units)
-    print(_line(units, judge.seed_of(base, "ci", args.split, args.model)) + f" undecided={undecided} "
-          f"judge_errors={sum(u['judge_error'] for u in units)}")
+    print(_line(units, _ci_seed(manifest, args)) + f" undecided={undecided} "
+          f"judge_errors={sum(u['judge_error'] for u in units)}", file=file)
     for kind in sorted({u["kind"] for u in units}):
         mine = [u for u in units if u["kind"] == kind]
-        print(f"kind={kind} " + _line(mine, judge.seed_of(base, "ci", args.split, args.model, kind)))
+        print(f"kind={kind} " + _line(mine, _ci_seed(manifest, args, kind)), file=file)
     if logged is not None:
-        print(f"test_run={logged} (recorded in {TEST_LOG})")
+        print(f"test_run={logged} (recorded in {TEST_LOG})", file=file)
+
+
+def done_event(units: list[dict], manifest: dict, args) -> dict:
+    """A `--gpu-run` phase's `done` event (gputrain/procs.py's protocol): no output files, the report's
+    figures as metrics (numbers only; a kind's as `kind.<kind>.<figure>`; a figure with no value is left
+    out)."""
+    status = Counter(u["status"] for u in units)
+    metrics = {"cases": len(units) // args.samples, "samples": args.samples,
+               "conversations": len({u["conversation"] for u in units}), "ok": status["ok"],
+               "silent": status["silent"], "errors": status["error"],
+               "undecided": sum(u["share"] is None for u in units),
+               "judge_errors": sum(u["judge_error"] for u in units)}
+    for name, key in (("median_words", "words"), ("reference_median_words", "reference_words")):
+        values = [u[key] for u in units if u[key] is not None]
+        if values:
+            metrics[name] = statistics.median(values)
+    whole = _figures(units, _ci_seed(manifest, args))
+    metrics.update({k: v for k, v in whole.items() if k != "conversations"})
+    for kind in sorted({u["kind"] for u in units}):
+        mine = _figures([u for u in units if u["kind"] == kind], _ci_seed(manifest, args, kind))
+        metrics.update({f"kind.{kind}.{k}": v for k, v in mine.items()})
+    return {"type": "done", "outputs": {}, "metrics": metrics}

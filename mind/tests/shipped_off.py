@@ -29,7 +29,7 @@ SHIPPED = {
                 "param_bandit", "romance_styling", "snaps", "varied_sets", "variety"),
     "server": ("enabled",), "signals": ("enabled",),
     "talk": ("aware", "coherence", "combat_quiet", "intent", "realism", "recall_diversity", "shape",
-             "situation", "texture"),
+             "situation", "texture", "episodes", "restraint"),
     "training": ("enabled", "playbooks"), "turing": ("enabled",), "videos": ("enabled",),
     "voice": ("enabled",), "voice_notes": ("enabled",), "watchdog": ("enabled",),
     "world": ("enabled", "realm", "selfies"),
@@ -57,13 +57,14 @@ def off(text: str = "", *, keep=()) -> str:
 
 def keep_pins(monkeypatch) -> None:
     """Put back, when the test ends, the process-wide pins a mind's start sets ([drama]
-    member_romance, [life], the heat dial): a mind with the shipped features on would otherwise
-    leave them on for the tests after it."""
+    member_romance, [life], the heat dial, his close circle): a mind with the shipped features on
+    would otherwise leave them on for the tests after it."""
     from leeroy_mind.drama import config as drama
     from leeroy_mind.heat import live as heat
     from leeroy_mind.life import config as life
+    from leeroy_mind.talk import circle
     for module, names in ((drama, ("_PINNED",)), (life, ("_availability", "_state", "_dm_wait_cap")),
-                          (heat, ("_LIVE",))):
+                          (heat, ("_LIVE",)), (circle, ("_CACHE",))):
         for name in names:
             monkeypatch.setattr(module, name, getattr(module, name))
 

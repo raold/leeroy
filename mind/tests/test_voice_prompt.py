@@ -319,3 +319,41 @@ def test_a_persona_with_a_sheet_never_composes_the_trait_sentences(rig, store):
         system, user = composed(rig, turn(101, channel))
         assert "TRAITONE" not in system + user and "TRAITTWO" not in system + user
         assert "Your humour is" not in system and "Opinions:" in system
+
+
+# -- her own life comes up only when it is the topic (round 1, task 20) ---------------------------
+
+UNASKED = "Unasked, you bring up"
+
+
+@pytest.mark.parametrize("channel,kind", [
+    ("guild", TurnKind.REPLY_HUMAN), ("whisper", TurnKind.REPLY_HUMAN),
+    ("guild", TurnKind.CONTINUE), ("dm:102", TurnKind.REPLY_HUMAN)])
+def test_reply_turns_show_no_unasked_topics(rig, channel, kind):
+    _, user = composed(rig, turn(102, channel, kind))
+    assert "Your voice: bubbly" in user and UNASKED not in user
+
+
+@pytest.mark.parametrize("kind,channel", [
+    (TurnKind.OPEN, "guild"), (TurnKind.WHISPER, "whisper"), (TurnKind.FLIRT, "whisper")])
+def test_openers_keep_their_topics(rig, kind, channel):
+    _, user = composed(rig, Turn(kind, 102, channel, to_guid=1 if channel == "whisper" else 0,
+                                 addressee=1))
+    assert UNASKED in user
+
+
+def test_a_turn_that_initiates_keeps_its_topics_whatever_its_kind(rig):
+    t = turn(102, "whisper")
+    meta = TurnMeta("t-init", why="whisper:x", initiates=True)
+    c = rig.sync(rig.engine._compose(t, meta, live=False))
+    assert UNASKED in c.messages[1]["content"]
+
+
+def test_situation_rules_carry_the_own_life_rule():
+    from leeroy_mind.talk.prompt import OWN_LIFE_RULE, SITUATION_RULES, situation_rules
+    assert OWN_LIFE_RULE == ("Your own life (work, pets, family, your day) comes up only when he "
+                             "asks or it's what you're talking about.")
+    assert OWN_LIFE_RULE.format(human="Zan") == OWN_LIFE_RULE
+    assert OWN_LIFE_RULE in SITUATION_RULES
+    from test_prompt import GM
+    assert OWN_LIFE_RULE in situation_rules(GM)

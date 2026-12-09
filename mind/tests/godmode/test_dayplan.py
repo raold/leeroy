@@ -304,6 +304,56 @@ def test_planner_fills_no_slot_past_the_away_cap(h, monkeypatch):
     assert rows and all(n <= 4 for _, n in rows)
 
 
+def one_slot_room(monkeypatch):
+    real = plan.remaining_schedule
+    def only_one(ctx, **kw):
+        slots, cohorts, edits = real(ctx, **kw)
+        return dict(list(slots.items())[:1]), cohorts, edits
+    monkeypatch.setattr(plan, "remaining_schedule", only_one)
+
+
+def test_a_one_slot_room_asks_for_exactly_one_block():
+    places = Places.load(DIST)
+    layout = plan.schema(plan.choices(places, holiday=False, paired=False), ("08",))
+    assert layout["properties"]["blocks"]["minItems"] == 1 and layout["properties"]["blocks"]["maxItems"] == 1
+    wide = plan.schema(plan.choices(places, holiday=False, paired=False), ("08", "10", "12", "14", "16"))
+    assert wide["properties"]["blocks"]["maxItems"] == 4
+
+
+def test_a_one_slot_room_gets_a_one_block_plan(h, monkeypatch):
+    places = Places.load(DIST)
+    inn = places.by_kind("inn")[0].name
+    one_slot_room(monkeypatch)
+    ctx = h.ctx({"day_plans": [{"blocks": [{"slot": "08", "activity": "inn", "place": inn}]}] * 5})
+    ctx.settings = replace(ctx.settings, day_plans=True)
+    asked = []
+    real_json = ctx.reasoner.json
+    async def spy(system, question, *a, **kw):
+        asked.append(json.loads(question))
+        return await real_json(system, question, *a, **kw)
+    monkeypatch.setattr(ctx.reasoner, "json", spy)
+    asyncio.run(plan.stage_day_plans(ctx, places))
+    assert not ctx.failures["day_plans"]
+    assert h.store.conn.execute("SELECT count(*) FROM day_plan WHERE activity='inn'").fetchone()[0] > 0
+    assert asked and asked[0]["min_blocks"] == 1 and asked[0]["max_blocks"] == 1
+
+
+def test_a_duplicate_slot_fails_the_unit_with_its_own_code(h, monkeypatch, caplog):
+    import logging
+    places = Places.load(DIST)
+    inn = places.by_kind("inn")[0].name
+    one_slot_room(monkeypatch)
+    block = {"slot": "08", "activity": "inn", "place": inn}
+    ctx = h.ctx({"day_plans": [{"blocks": [block, block]}] * 9})
+    ctx.settings = replace(ctx.settings, day_plans=True)
+    monkeypatch.setattr(plan, "schema", lambda options, slots: {"title": "day_plans", "type": "object"})  # a model that ignores the layout
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(plan.stage_day_plans(ctx, places))
+    assert ctx.failures["day_plans"] > 0
+    assert h.store.conn.execute("SELECT count(*) FROM day_plan").fetchone()[0] == 0
+    assert "duplicate_day_slot" in caplog.text and "invalid_day_plan" not in caplog.text
+
+
 def test_a_resumed_night_whose_day_is_over_plans_tonights_day(h):
     from leeroy_mind.nightly.scheduler import tonight
     places = Places.load(DIST)

@@ -37,6 +37,10 @@ export function reactionBar(reactions, human, nameOf) {
       who: members.map(function (g) { return nameOf ? nameOf(g) : "#" + g; }).join(", ") };
   });
 }
+export function reactActionFor(message, emoji) {
+  // his robot emoji is a private bot flag (never a reaction row): choosing it again on a flagged message removes it
+  return emoji === "\u{1F916}" && message && message.bot_flagged ? "unreact" : "react";
+}
 export function unread(messages, lastRead, human) {
   return arr(messages).filter(function (m) {
     return m.id > num(lastRead) && m.deleted === null && m.author !== human;

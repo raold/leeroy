@@ -4,9 +4,12 @@ a FakeLLM and a fake Ollama admin. The bank freezes the captured turns that answ
 split by conversation with the salt it stores; `stats` and `run` print numbers only; the test
 half needs --confirm-final and is logged before it is read; the 95% CI resamples
 conversations. Nothing here is real guild data."""
+import asyncio
 import json
+import os
 import re
 import statistics
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +20,9 @@ from leeroy_mind.protocol import Chat
 from leeroy_mind.app import acquire_instance_lock
 from leeroy_mind.config import load_config
 from leeroy_mind.eval import bank
+from leeroy_mind.gpucontrol import KEY as GPU_PAUSED
+from leeroy_mind.gputrain.ledger import write_active
+from leeroy_mind.gputrain.plan import Phase, Plan, dump
 from leeroy_mind.lab import judge
 from leeroy_mind.nightly import cli as nightly_cli
 from leeroy_mind.talk import beat as beats
@@ -401,6 +407,130 @@ def test_a_run_refuses_while_the_mind_runs_wow_is_open_a_model_is_missing(data, 
     assert eval_bank(data, "run", "--model", "absent:1", "--split", "dev", llm=llm, admin=admin) == 1
     assert "not pulled" in capsys.readouterr().err
     assert llm.calls == []
+
+
+class BankRig:
+    """A built bank, the mind running (its instance lock held) and a GPU run whose `ollama` phase lets the
+    bank's run load its models (gputrain: active.json, the plan, the stored pause naming the run)."""
+
+    def __init__(self, root: Path, store, monkeypatch):
+        self.root, self.store = root, store
+        monkeypatch.setattr(bank, "new_salt", both_ways)
+        assert eval_bank(root, "build", "--version", "v1") == 0
+        self.cfg = load_config(root / "mind.toml")
+        self.llm, self.admin, _ = ollama(root)
+        self.wow = False
+
+    def active_run(self, run_id, *, models=("short:1", "reflection"), state="RUNNING", mode="ollama",
+                   paused: str | None = "same"):
+        names = [self.cfg.models.reflection if m == "reflection" else m for m in models]
+        gpu = "ollama:" + ",".join(names) if mode == "ollama" else mode
+        plan = Plan(id=run_id, track="pref", purpose="judge a candidate on the talk bank", prepared=1.0e9,
+                    inputs=(), phases=(Phase("bank-dev", gpu, 40.0, 19.0, (sys.executable, "-m", "x")),),
+                    disk_gib=0.0, ram_gib=0.0, checks=("a dev win",))
+        path = self.root / "gputrain" / "plans" / f"{run_id}.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(dump(plan), encoding="utf-8")
+        write_active(self.root, {"id": run_id, "attempt": 1, "state": state, "index": 0, "phase": "bank-dev",
+                                 "mode": "mind", "owner_pid": 1})
+        stored = {"at": 1.0} if paused is None else {"at": 1.0, "run": run_id if paused == "same" else paused}
+        self.store.set_meta(GPU_PAUSED, json.dumps(stored))
+        self.store.conn.commit()
+
+    def run(self, *args, model="short:1"):
+        with acquire_instance_lock(self.root):       # the mind runs: it paused the guild for the GPU run
+            return eval_bank(self.root, "run", "--model", model, "--split", "dev", *args, llm=self.llm,
+                             admin=self.admin, wow=self.wow)
+
+
+@pytest.fixture
+def bank_rig(data, store, monkeypatch):
+    return BankRig(data, store, monkeypatch)
+
+
+def test_bank_run_inside_its_gpu_run_skips_the_mind_lock(bank_rig, capsys):
+    bank_rig.active_run("pref-1c", models=("short:1", "reflection"))
+    assert bank_rig.run("--gpu-run", "pref-1c") == 0
+    out = capsys.readouterr()
+    assert "win_rate=" in out.err and bank_rig.llm.calls                # the report, off the event stream
+    (line,) = out.out.splitlines()                                     # stdout: the phase's one done event
+    event = json.loads(line)
+    assert event["type"] == "done" and event["outputs"] == {} and event["metrics"]["win_rate"] == 1.0
+    assert bank_rig.run() == 1                       # without the flag the running mind still refuses it
+    assert "the mind is running" in capsys.readouterr().err
+
+
+PHASE_CHILD = """
+import sys
+from pathlib import Path
+root, tests = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path[:0] = [str(tests.parent), str(tests), str(tests / "eval")]
+import test_bank
+llm, admin, _ = test_bank.ollama(root)
+sys.exit(test_bank.eval_bank(root, "run", "--model", "short:1", "--split", "dev", "--gpu-run", "pref-1c",
+                             llm=llm, admin=admin))
+"""
+
+
+def test_bank_run_as_a_gpu_run_phase_completes_through_the_runners_event_stream(bank_rig, tmp_path):
+    """The real command as an `ollama` phase's process (a FakeLLM inside it): PhaseProc.events() reads one
+    `done` event carrying the figures and the process exits 0, which is a phase the runner completes; the
+    report went to stderr, which the runner only counts.                              PRRT_kwDOVcK35c7A0R8j"""
+    from leeroy_mind.gputrain.procs import PhaseProc
+    bank_rig.active_run("pref-1c")
+    script = tmp_path / "bank_phase.py"
+    script.write_text(PHASE_CHILD, encoding="utf-8")
+    phase = Phase("bank-dev", "none", 1.0, 0.0,
+                  (sys.executable, str(script), str(bank_rig.root), str(Path(__file__).resolve().parent.parent)))
+
+    async def go():
+        proc = await PhaseProc.start(phase, run_dir=tmp_path / "run", base_env=os.environ)
+        try:
+            events = [e async for e in proc.events()]
+            return events, proc.returncode, await proc.stderr_summary()
+        finally:
+            await proc.kill()
+            proc.close()
+    events, rc, stderr = asyncio.run(asyncio.wait_for(go(), 120))
+    assert [e["type"] for e in events] == ["done"] and rc == 0
+    metrics = events[0]["metrics"]
+    assert metrics["win_rate"] == 1.0 and metrics["cases"] == metrics["ok"] > 0 and metrics["errors"] == 0
+    assert metrics["kind.whisper.win_rate"] == 1.0 and events[0]["outputs"] == {}
+    assert stderr["lines"] >= 3 and stderr["returncode"] == 0
+
+
+def test_bank_run_with_another_runs_id_is_refused(bank_rig, capsys):
+    bank_rig.active_run("pref-1c")
+    assert bank_rig.run("--gpu-run", "picker-1") == 1
+    assert "bank run: not inside GPU run picker-1" in capsys.readouterr().err
+    assert bank_rig.llm.calls == []
+
+
+@pytest.mark.parametrize("setup, model", [
+    (dict(state="PREPARE_GPU"), "short:1"),           # not running its phase yet
+    (dict(paused=None), "short:1"),                   # his own Free GPU, not the run's pause
+    (dict(paused="picker-1"), "short:1"),             # another run's pause
+    (dict(models=("short:1",)), "short:1"),           # the judge's model is not the phase's
+    (dict(), "long:1"),                               # --model is not the phase's
+    (dict(mode="exclusive"), "short:1"),              # Ollama is not the phase's
+])
+def test_bank_run_outside_its_gpu_runs_ollama_phase_is_refused(bank_rig, capsys, setup, model):
+    bank_rig.active_run("pref-1c", **setup)
+    assert bank_rig.run("--gpu-run", "pref-1c", model=model) == 1
+    assert "bank run: not inside GPU run pref-1c" in capsys.readouterr().err
+    assert bank_rig.llm.calls == []
+
+
+def test_bank_run_inside_a_gpu_run_still_refuses_while_wow_is_open(bank_rig, capsys):
+    bank_rig.active_run("pref-1c")
+    bank_rig.wow = True
+    assert bank_rig.run("--gpu-run", "pref-1c") == 1
+    assert "WoW is open" in capsys.readouterr().err and bank_rig.llm.calls == []
+
+
+def test_bank_run_with_no_active_gpu_run_is_refused(bank_rig, capsys):
+    assert bank_rig.run("--gpu-run", "pref-1c") == 1
+    assert "not inside GPU run pref-1c" in capsys.readouterr().err
 
 
 def test_a_turn_that_had_a_beat_live_asks_the_candidate_its_own_beat_first(
