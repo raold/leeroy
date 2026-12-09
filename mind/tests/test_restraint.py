@@ -1227,3 +1227,22 @@ def test_sits_and_turns_around_as_directions_still_go(line, kept):
 ])
 def test_the_last_honestly_guards(line):
     assert drop_hedges(line, keep=False) == line
+
+
+# -- Codex P2 on b633f5a5: "once" and "go" only in their goal shapes ----------------------------
+
+@pytest.mark.parametrize("line, kept", [
+    ("we once set a record, gg", "gg"), ("our first go was our fastest kill, gg", "gg"),
+    ("we had a go and set a new record, gg", "gg"),
+])
+def test_once_and_go_inside_a_past_claim_still_drop(line, kept):
+    assert drop_unbacked_record(line, []) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "once we beat the record, drinks on me", "and once we beat the record, drinks on me",
+    "let's go beat the record, ok", "lets go beat the record!! ok", "go beat the record, guys",
+    "go for a new record", "gonna go beat the record, ok", "let us go beat the record",
+])
+def test_once_and_go_in_their_goal_shapes_keep_the_line(line):
+    assert drop_unbacked_record(line, []) == line

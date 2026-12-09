@@ -212,9 +212,15 @@ _GOAL = re.compile(r"\b(?:(?:try|trying|tried|go|going|aim|aiming|shoot|shooting
                    r"|(?:let'?s|lets)\s+(?:try|get|go\s+for|set|break|beat|aim|shoot|chase|see|make|hit|push)"
                    r"|(?:need|needs|try|tries|tried|trying|have|has|plan|planning)\s+to"
                    r"|could\s+get|might\s+get|may\s+get|next\s+time|before\s+the\s+record"
-                   # a condition, a near miss or an errand, never a claim (re-review of #577):
-                   # "if we beat the record", "we almost beat the record", "go beat the record"
-                   r"|if|when|whenever|once|until|till|unless|tryna|go|almost|nearly)\b", re.I)
+                   # a condition or a near miss, never a claim (re-review of #577): "if we beat the
+                   # record", "we almost beat the record"
+                   r"|if|when|whenever|until|till|unless|tryna|almost|nearly)\b"
+                   # "once" only as a condition opening the clause before its subject ("once we
+                   # beat the record"), never "we once set a record" (Codex on b633f5a5)
+                   r"|^\W*(?:(?:and|but)\s+)?once\s+(?:we|you|u|i|they|he|she|it|the|our)\b"
+                   # "go" only as an errand: opening the clause, after "let's", "let us", "gonna",
+                   # "wanna" ("let's go beat the record"), never "our first go was our fastest kill"
+                   r"|^\W*go\b|\b(?:let'?s|lets|let\s+us|gonna|wanna)\s+go\b", re.I)
 # A modal right before the claim's verb is a goal too (Codex on #577): "we can beat our record",
 # "we should beat our record tonight", "let us beat our record", "we'll beat our record", "to beat
 # our record"; and a clause that opens on the bare verb is an imperative ("beat our record tonight,
