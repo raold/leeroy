@@ -2301,9 +2301,11 @@ class Pipeline:
         own (origin mind) on the turn's channel (the game channel, her DM or group DM, a Discord
         channel), in a whisper only one to the turn's addressee (their pair), so another member's
         private conversation is never read. Her wait before this answer was then no absence
-        (KEEP FAST, round 1 Task 16; the speech panel's S7). One read of her own lines through
-        the chat_line_fingerprint index, made only when a wait would make the answer LATE
-        (_shape)."""
+        (KEEP FAST, round 1 Task 16; the speech panel's S7). The window ends at `now`, not at his
+        post, as S7 counts. One read of her own lines through the chat_line_fingerprint index,
+        made only where it decides something: when a wait would make the answer LATE (_shape),
+        and for a DM or group DM answer's late note with her own time on (discord.talk's answer
+        hook, instruction_noted)."""
         from leeroy_mind.talk.shape import PRESENT_S
         pair = " AND to_guid = ?" if turn.channel == "whisper" else ""
         row = self.store.conn.execute(

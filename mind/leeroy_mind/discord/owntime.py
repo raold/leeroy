@@ -55,6 +55,10 @@ ASLEEP_CAP = 2.0  # asleep or not about: the cap times this
 # An own-time answer that waited this long says where she was: past every capped wait (the cap
 # times ASLEEP_CAP), so a capped answer never claims she was away (it was 45 s; wording only)
 LATE_OWN_S = 600.0
+# An answer that waited out a time she stepped away (life/interrupt.py: her brb) says she was away
+# from this long after his post, within the cap too: she really was away (LATE_OWN_S's old value;
+# wording only, no wait reads it)
+AWAY_LATE_S = 45.0
 
 
 def _scaled(bounds: tuple[float, float]) -> tuple[float, float]:

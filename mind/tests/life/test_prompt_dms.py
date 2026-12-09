@@ -333,3 +333,24 @@ def test_a_carried_dm_answer_carries_its_late_note(store, clock, tmp_path):
         assert turn.late_note and "before you saw it" in turn.instruction
     finally:
         r.close()
+
+
+def test_a_shapeless_step_away_answer_within_the_cap_keeps_her_claim(store, tmp_path,
+                                                                    monkeypatch):
+    """Fix round 1: her answer to his DM waited out a time she stepped away (_waited_away) and
+    comes a minute after his post, within the cap. The step-away note is said from
+    owntime.AWAY_LATE_S (45 s), so her "just got back" stays (Turn.late_note)."""
+    r = rig_for(store, at(2026, 11, 18, 12), tmp_path, script=numbered("just got back, yeah {n}"),
+                restraint=True)
+    set_life(r)
+    talk_for(r)
+    mid = post(r, "dm:101", "did you see the patch notes")
+    _wait(r, 60)
+    monkeypatch.setattr(type(r.engine), "_waited_away", lambda self, turn, meta, now: True)
+    turn, meta = _own_time_answer(r, mid)
+    assert _speak(r, turn, meta)
+    user = line_calls(r)[-1]["messages"][-1]["content"]
+    sent = " ".join(m["text"] for m in answers(r, "dm:101", mid))
+    assert turn.shape is None and turn.late_note
+    assert "while you were away" in user and "just got back" in sent.casefold()
+    r.close()

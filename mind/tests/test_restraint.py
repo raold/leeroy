@@ -323,14 +323,55 @@ def test_drop_false_absence():
 @pytest.mark.parametrize("line, kept", [
     ("omg sorry, just woke up, yeah 8 works", "yeah 8 works"),  # the whole claim, not "omg sorry"
     ("sorry i was at work! what's up", "what's up"),
-    ("Just seeing this now... sure, 8", "sure, 8"),
+    ("Just seeing this now... sure, 8", "sure, 8"),  # "now" is the claim's own
     ("just got home lol\nyeah 8 works", "yeah 8 works"),  # its line ends the clause
-    ("i was in the shower?? ok so", "ok so"),
-    ("just got back 2.5k dps lol, nice", "nice"),  # a decimal's full stop ends nothing
-    ("just saw this [Ring, of Record] lol. ok", "ok"),  # an item link is read whole
+    ("just woke up to this, i want you too", "i want you too"),  # "to this" is the claim's own
+    ("i just woke up to these 😅, sure", "sure"),  # no word before the mark
+    ("just saw this!\nwait, which boss?\nok 8 works", "wait, which boss?\nok 8 works"),
 ])
 def test_the_leading_claim_goes_up_to_its_first_mark(line, kept):
     assert drop_false_absence(line) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "just saw this what time do we start? i can do 8",  # Codex #571 P2's class: a question
+    "just woke up to this?? lol ok so 8 works",  # a question mark ends it: maybe a question
+    "i was in the shower?? ok so",
+    "just got back 2.5k dps lol, nice",  # words between the claim and its mark
+    "just saw this [Ring, of Record] lol. ok",  # an item link is words
+    "just saw this between pulls, sure",
+])
+def test_a_clause_with_a_question_or_other_words_is_left_whole(line):
+    """Fix round 1: the drop never takes a question mark or words past the claim's own (a
+    question, a place, an activity): the step leaves the line as written instead."""
+    assert drop_false_absence(line) == line
+    assert restrain(line, ctx()) == line and restrain(line, ctx(game=False, private=True)) == line
+
+
+@pytest.mark.parametrize("line", [
+    "just got back to dalaran, where are u",
+    "just got back from ICC, that was rough",
+    "i was out farming herbs, whats up",
+    "was driving the demolisher, missed ur call out. sorry",
+    "i was at work in orgrimmar, ok",
+    "just got home from the raid, gg",
+])
+def test_an_in_world_statement_is_no_absence_claim(line):
+    """Fix round 1: a claim with a place or an activity after it is a statement ("just got back
+    to dalaran"), never dropped, in game or anywhere else."""
+    assert restrain(line, ctx()) == line
+    assert restrain(line, ctx(game=False, private=True)) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("just got back, whats up", "whats up"),
+    ("was driving, missed ur call out", "missed ur call out"),
+    ("i was out, whats up", "whats up"),
+    ("just got home, u on?", "u on?"),
+])
+def test_the_bare_claim_still_goes(line, kept):
+    assert restrain(line, ctx()) == kept
+    assert restrain(line, ctx(game=False, private=True)) == kept
 
 
 @pytest.mark.parametrize("line", [
@@ -369,10 +410,9 @@ def test_a_chain_stops_before_it_would_empty_the_line():
 
 
 def test_a_claim_with_no_mark_after_it_stays_whole():
-    """The clause of a claim with no mark after it runs to its line's end ("just saw this yeah 8
-    works"): dropping it would empty the line, so restrain keeps it whole. Its words are not
-    bounded at the claim's own: "i was out with friends", "just woke up to this" run on."""
-    assert drop_false_absence("just saw this yeah 8 works") == ""
+    """A claim with words after it and no mark ("just saw this yeah 8 works") is left whole: its
+    words are not bounded at the claim's own ("i was out with friends", "i was asleep but")."""
+    assert drop_false_absence("just saw this yeah 8 works") == "just saw this yeah 8 works"
     assert restrain("just saw this yeah 8 works", ctx()) == "just saw this yeah 8 works"
 
 

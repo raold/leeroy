@@ -809,11 +809,12 @@ class DiscordTalk:
         """The answer turn's instruction for `speaker` on `place` (a turn channel), answering
         his message `message`; None once it is gone or deleted. A speaker outside the channel's
         audience sees none of its messages. `away`: her answer waited out a time she stepped
-        away (Pipeline._waited_away): "note", its late note says she was away; "shape", there is
-        none (the LATE shape says so: one excuse in the prompt). `waited`: it waited for her
-        own time (TurnMeta.own_time), so its late note is said from owntime.LATE_OWN_S on.
-        `present`: she wrote in this conversation lately (Pipeline._present_recently), so a wait
-        was no absence and no late note is said, but a step-away's (KEEP FAST, round 1 Task 16).
+        away (Pipeline._waited_away): "note", its late note says she was away, from
+        owntime.AWAY_LATE_S on; "shape", there is none (the LATE shape says so: one excuse in the
+        prompt). `waited`: it waited for her own time (TurnMeta.own_time), so its late note is
+        said from owntime.LATE_OWN_S on. `present`: she wrote in this conversation lately
+        (Pipeline._present_recently), so a wait was no absence and no late note is said, but a
+        step-away's (KEEP FAST, round 1 Task 16).
         `covers`: his posts this answer is built with (_coalesce; None at plan time: read
         again)."""
         return self.instruction_noted(speaker, place, message, thread, away=away, waited=waited,
@@ -862,7 +863,8 @@ class DiscordTalk:
                 late = owntime.late_note(p, post_ts=row[2], now=app.clock.now(),
                                          local_now=app.clock.local(), forms=app.engine.human.forms,
                                          why=AWAY_EXCUSE if away else "",
-                                         **({"after": owntime.LATE_OWN_S} if waited or away
+                                         **({"after": owntime.AWAY_LATE_S} if away
+                                            else {"after": owntime.LATE_OWN_S} if waited
                                             else {}))
         answer = f"Answer {their} message: "
         # a DM's instruction holds no history: his message may take the room it leaves
@@ -968,9 +970,11 @@ class DiscordTalk:
         if late_own and not away and engine._shapes(turn, meta):
             away = "shape"  # the LATE shape says where she was: one excuse in the prompt
         # a wait while she wrote here lately was no absence: no note says so (the LATE shape's
-        # rule, Pipeline._shape); a step-away still does
+        # rule, Pipeline._shape); a step-away still does. Read only where a note can be: a DM or
+        # group DM answer with her own time on (instruction_noted)
         there = getattr(engine, "_present_recently", None)
-        present = (not away and there is not None
+        present = (not away and there is not None and self.own_time()
+                   and (layout.dm_peer(cid) is not None or is_group(cid))
                    and there(turn, meta, self.app.clock.now()))
         fresh, turn.late_note = self.instruction_noted(
             turn.speaker, turn.channel, target.reply_to, target.thread, away=away,
