@@ -948,10 +948,10 @@ def test_emphasis_in_her_sentence_and_her_photo_words_stay(line):
 
 
 def test_the_predicate_the_item_linker_asks():
-    """restraint.stage_bracket: the bracket strip_asides would cut, for ItemLinker.canonical to keep
-    its brackets until restraint takes it."""
+    """restraint.stage_bracket: a bracket that is a true stage direction (fix round 2: never a
+    label), for ItemLinker.canonical to keep its brackets until restraint takes it."""
     from leeroy_mind.talk.restraint import stage_bracket
-    assert all(map(stage_bracket, ["[moans softly]", "[soft voice]", "[sleepy]", "[sighs]"]))
+    assert all(map(stage_bracket, ["[moans softly]", "[sighs]", "[leans in close]"]))
     assert not any(map(stage_bracket, ["[Shadowmourne]", "[i think so]", "[side note: raid at 8]",
                                        "[raid at 8]", "[soft voice?]", "(whispering)", "*sighs*",
                                        "[Epic Sword of Doom]", "[a [b]"]))
@@ -980,3 +980,46 @@ def test_a_physical_action_is_a_direction_even_with_a_person_word(line, kept):
 def test_speech_and_information_stay_beside_the_physical_rule(line):
     assert strip_asides(line) == line
     assert strip_asides("*hugs you*") == ""
+
+
+# -- fix round 2: a physical verb only lifts the person guard; chat tokens are speech -----------
+
+@pytest.mark.parametrize("line", [
+    "(pulling now)", "(pulls when ready)", "(holds aggro)", "(grabs adds)", "(grabbing food)",
+    "(grabbing food brb)", "(touching grass)", "(holds up, brb)", "(lol jk)", "[afk 5] ok", "[brb] ok",
+    "(gtg sorry)", "*grabbing food brb*",
+])
+def test_game_talk_and_chat_tokens_in_asides_stay(line):
+    """A physical verb lifts the person-word guard only for what reads as a direction (_directs);
+    a span holding a chat token (brb, afk, lol, tbh, jk, pls, idk, rn, omw, gtg) is speech."""
+    assert strip_asides(line) == line
+    assert restrain(line, ctx(private=True, game=False)) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("(pulls you closer) hey", "hey"), ("(kisses you softly) night", "night"), ("*hugs you*\nhi", "hi"),
+    ("ok (leans against you)", "ok"), ("(she wraps her arms around you) hi", "hi"),
+    ("(runs her fingers through your hair) mm", "mm"), ("(nuzzling into you) ok", "ok"),
+])
+def test_the_rulings_physical_directions_still_go(line, kept):
+    assert strip_asides(line) == kept
+
+
+@pytest.mark.parametrize("line", ["we wiped on [heigan] lol", "meet me in [dalaran]", "pop [bloodlust] on pull",
+                                  "gz on [shadowmorne]", "need [frost orb] x2", "[icc] at 8?", "need [boots] tho",
+                                  "[soft voice] hi"])
+def test_game_turns_cut_no_label_only_directions(line):
+    """On game turns (the whisper and the game's channels) a lowercase bracket is no label to cut:
+    the item linker already took a non-item's brackets there, and with no item table the words
+    stay too (round 2 ruling). Only a direction goes: "[moans softly]"."""
+    assert restrain(line, ctx(private=True, game=True)) == line
+    assert restrain(line, ctx(private=False, game=True)) == line
+    assert restrain("[moans softly] come here", ctx(game=True)) == "come here"
+    assert restrain("[soft voice] hi", ctx(private=True, game=False)) == "hi"  # Discord and DMs: a label
+
+
+def test_the_linker_keeps_only_a_true_directions_brackets():
+    from leeroy_mind.talk.restraint import stage_bracket
+    assert stage_bracket("[moans softly]") and stage_bracket("[sighs]")
+    assert not any(map(stage_bracket, ["[soft voice]", "[sleepy]", "[heigan]", "[boots]", "[ok lol]", "[x]",
+                                       "[frost orb]", "[drums]"]))

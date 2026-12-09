@@ -21,10 +21,12 @@ or back). Every step only deletes. Steps:
   got back to dalaran, where are u") is a statement, never dropped. KEEP FAST (owner,
   2026-12-05): absence is claimed only when she really was away.
 - `asides`, on every channel: her stage directions go (`strip_asides`: "[moans softly]",
-  "(whispering)", "*bites her lip*", and a lowercase square bracket with no "i" or "you": "[soft
-  voice]"), never her own words in parentheses ("(back in a sec)", "(i think)"), an item link, an
-  emoticon or "(lol)". Typography: no word outside them is touched, whatever it says (no content
-  rule).
+  "(whispering)", "*bites her lip*", and off game turns a lowercase square bracket with no "i" or
+  "you": "[soft voice]"), never her own words in parentheses ("(back in a sec)", "(i think)"), a
+  chat token's span ("(grabbing food brb)"), an item link, an emoticon or "(lol)". On game turns a
+  bracket that names no item keeps its words (talk/items.py takes only its brackets) but for a
+  direction ("[moans softly]", stage_bracket), which it leaves for this step. Typography: no word
+  outside them is touched, whatever it says (no content rule).
 - `vocatives`, on every channel: the forms that call him go (`drop_vocatives`: "hey Name, how
   was it" -> "hey, how was it", "of course, my king" -> "of course"): the epithets everywhere,
   his names on private lines only, never a name that is the subject or the object. About
@@ -414,6 +416,18 @@ _GAME_NOUNS = frozenset({
 _WHOM = frozenset({"you", "your", "her", "him", "his", "me", "my", "them", "their", "us"})
 # an amount of time or of anything after an article is speech: "(takes a while)", "(helps a lot)"
 _AMOUNT = frozenset({"while", "lot", "bit", "sec", "second", "minute", "min", "moment", "little"})
+# gestures that are a direction as one word ("[shrugs]"); any other lone -s or -ing word may be a
+# thing ("[boots]") and stays
+_GESTURES = frozenset({
+    "shrugs", "shrugging", "waves", "waving", "blinks", "blinking", "pouts", "pouting", "squeals",
+    "squealing", "groans", "groaning", "snorts", "snorting", "chuckles", "chuckling", "purrs",
+    "purring", "yawns", "yawning", "stretches", "stretching", "frowns", "frowning", "beams",
+    "beaming", "sniffles", "sniffling", "whimpers", "whimpering", "hums", "humming", "smirking",
+    "grinning", "winking", "nodding", "sighing", "gasping", "cries", "crying", "sobs", "sobbing",
+    "screams", "screaming", "squirms", "squirming", "shivers", "shivering", "trembles", "trembling",
+    "swoons", "swooning", "facepalms", "facepalming"})
+# chat tokens: a span holding one is her speech ("(grabbing food brb)", "[afk 5]")
+_CHAT = re.compile(r"(?<![\w'’])(?:brb|afk|lol|tbh|jk|pls|plz|idk|rn|omw|gtg)(?![\w'’])", re.I)
 
 
 def _directs(span: str) -> bool:
@@ -427,6 +441,8 @@ def _directs(span: str) -> bool:
     first, nxt = words[0], words[1] if len(words) > 1 else None
     if first in _STAGE:
         return True
+    if nxt is None:  # one word: a known gesture, never any -s noun ("[boots]", "[drums]")
+        return first in _PHYSICAL or first in _GESTURES
     if first in _BEFORE_STAGE:
         return any(w in _STAGE for w in words[1:3])
     if first in _NOT_VERBS:
@@ -489,14 +505,15 @@ def _physical(span: str) -> bool:
     return words[0] in _PHYSICAL or (words[0] in _RUNS and words[1:2] != [] and words[1] in _WHOSE)
 
 
-def _cuttable(span: str) -> bool:
+def _cuttable(span: str, *, labels: bool = True) -> bool:
     """The aside `span` (with its marks) is a stage direction or a label by its own words: a
     starred one; a parenthesis whose words read as a direction (_directs) with no digit, question
     mark, label's colon (_INFO) or first- or second-person word (_PERSON: "(missing you)" is
-    speech to him); a square bracket with no _INFO that reads as a direction or is a label
-    (_label). Never one that holds another bracket or parenthesis."""
+    speech to him) but for a physical action (_physical: "(pulls you closer)"); a square
+    bracket with no _INFO that reads as a direction or, with `labels`, is a label (_label).
+    Never one that holds another bracket or parenthesis or a chat token (_CHAT)."""
     inner = span[1:-1]
-    if "(" in inner or "[" in inner:
+    if "(" in inner or "[" in inner or _CHAT.search(inner):
         return False
     if span[0] == "*":
         return True
@@ -506,14 +523,15 @@ def _cuttable(span: str) -> bool:
         words = inner.split()
         if len(words) > 1 and words[0].casefold() in _PHOTO_NOUNS:
             return False  # "(pic in a sec)", "(selfie later)": what she will send, in her words
-        return _physical(inner) or (not _PERSON.search(inner) and _directs(inner))
-    return _directs(inner) or _label(inner)
+        return _directs(inner) and (_physical(inner) or not _PERSON.search(inner))
+    return _directs(inner) or (labels and _label(inner))
 
 
 def stage_bracket(span: str) -> bool:
-    """`span`, a whole "[...]", is one strip_asides would cut (a direction or a label, never an
-    item link): what ItemLinker.canonical keeps bracketed for restraint to take whole."""
-    return span[:1] == "[" and bool(ASIDE_RE.fullmatch(span)) and _cuttable(span)
+    """`span`, a whole "[...]", is a true stage direction strip_asides would cut ("[moans
+    softly]"), never a label ("[heigan]", "[soft voice]") nor an item link: what
+    ItemLinker.canonical keeps bracketed on a game turn for restraint to take whole."""
+    return span[:1] == "[" and bool(ASIDE_RE.fullmatch(span)) and _cuttable(span, labels=False)
 
 
 # a word beside a star span on its line: it is part of her sentence, emphasis ("i *do not* care",
@@ -522,13 +540,13 @@ _WORD_BEFORE = re.compile(r"\w[^\n]*$")
 _WORD_AFTER = re.compile(r"[^\n]*\w")
 
 
-def _strip_once(text: str) -> str:
+def _strip_once(text: str, labels: bool = True) -> str:
     raw = [m.span() for m in _RAW_LINK.finditer(text)]
     found = [m.span() for m in ASIDE_RE.finditer(_mask(text, _RAW_LINK))]
     for start, end in reversed(found):  # from the right: the text left of each stays as found
         if any(start < b and a < end for a, b in raw) or _SHOWN_LINK.search(text, start + 1, end):
             continue  # it holds an item link: never cut
-        if not _cuttable(text[start:end]):
+        if not _cuttable(text[start:end], labels=labels):
             continue  # her own words, information, or a bracket inside: never cut
         if (text[start] == "*" and not _directs(text[start + 1:end - 1])
                 and (_WORD_BEFORE.search(text, 0, start) or _WORD_AFTER.match(text, end))):
@@ -546,13 +564,15 @@ def _settle(step: Callable[[str], str], text: str) -> str:
     return text
 
 
-def strip_asides(text: str) -> str:
+def strip_asides(text: str, *, labels: bool = True) -> str:
     """`text` without its stage directions, each with the spaces and marks it would leave doubled
     or dangling (_aside_cut): of the asides ASIDE_RE finds (_cuttable), a starred one that directs
     or stands alone on its line ("*bites her lip*", never her emphasis: "i *do not* care"), the
     parentheses and brackets whose words read as a direction (_directs: "(whispering)", "(leans
-    in close)", "[moans softly]"), and a square bracket that is a label (_label: "[soft voice]",
-    "[sleepy]"). Her own words stay: a parenthesis with a person word, a digit, a question mark or
+    in close)", "[moans softly]"), and, with `labels` (Discord and DMs: restrain passes it off on
+    game turns, where a lowercase bracket may name a boss, a place or an item), a square bracket
+    that is a label (_label: "[soft voice]", "[sleepy]"). Her own words stay, and any span with a
+    chat token (_CHAT: "(grabbing food brb)"): a parenthesis with a person word, a digit, a question mark or
     a label's colon ("(missing you)", "(starts at 8)", "(coming with us?)"), or one that does not
     direct ("(back in a sec)", "(i think)"), and a bracket with a person word or a capital ("[i'm
     not sure you want that]") or that carries information (_INFO: "[side note: the raid is at
@@ -561,7 +581,7 @@ def strip_asides(text: str) -> str:
     parenthesis that is no stage word ("(lol)", "(jk)"). A raw link's brackets
     ("|Hitem:..|h[Name]|h") are never read, and an aside that holds an item link stays whole.
     Typography only: every word outside the directions is kept as written."""
-    return _settle(_strip_once, text)
+    return _settle(lambda t: _strip_once(t, labels), text)
 
 
 # a greeting or an interjection a line may open on before calling him: "hey Name,", "omg Name,"
@@ -688,7 +708,7 @@ def _kept(seed: str, code: str, p: float) -> bool:
 STEPS: tuple[tuple[str, Callable[[str, RestraintCtx], str]], ...] = (
     ("record", lambda text, ctx: drop_unbacked_record(text, ctx.facts) if ctx.game else text),
     ("absence", lambda text, ctx: text if ctx.late else drop_false_absence(text)),
-    ("asides", lambda text, ctx: strip_asides(text)),
+    ("asides", lambda text, ctx: strip_asides(text, labels=not ctx.game)),
     ("vocatives", lambda text, ctx: drop_vocatives(text, ctx.his_names if ctx.private else (),
                                                    keep=_kept(ctx.seed, "vocatives", KEEP_VOCATIVE_P))),
     ("hedges", lambda text, ctx: drop_hedges(text, keep=_kept(ctx.seed, "hedges", KEEP_HEDGE_P))),

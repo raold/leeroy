@@ -117,13 +117,11 @@ def test_junk_boss_and_place_names_are_never_items():
 
 
 def test_brackets_that_name_no_item_lose_them():
-    """But for a stage direction or a label (restraint.stage_bracket: "[lol]" and "[x]" are
-    lowercase brackets with no person word since Task 19's bracket ruling), which keeps its
-    brackets for restraint to take whole."""
+    """But for a true stage direction (restraint.stage_bracket), which keeps its brackets for
+    restraint to take whole (Task 19); a label keeps its words (fix round 2)."""
     lk = linker()
-    assert lk.canonical("[ok lol] that [Epic Sword of Doom] tho", 80) == "[ok lol] that Epic Sword of Doom tho"
-    assert lk.canonical("[i lol'd] that [Epic Sword of Doom] tho", 80) == "i lol'd that Epic Sword of Doom tho"
-    assert lk.canonical("ok :] [x]", 80) == "ok :] [x]"
+    assert lk.canonical("[lol] that [Epic Sword of Doom] tho", 80) == "lol that Epic Sword of Doom tho"
+    assert lk.canonical("ok :] [x]", 80) == "ok :] x"
 
 
 def test_a_stage_direction_keeps_its_brackets_for_restraint():
@@ -131,7 +129,7 @@ def test_a_stage_direction_keeps_its_brackets_for_restraint():
     ("moans softly come here"), so restraint never saw it on a game turn."""
     lk = linker()
     assert lk.canonical("[moans softly] come here", 80) == "[moans softly] come here"
-    assert lk.canonical("[soft voice] gz on [shadowmourne]", 80) == "[soft voice] gz on [Shadowmourne]"
+    assert lk.canonical("[soft voice] gz on [shadowmourne]", 80) == "soft voice gz on [Shadowmourne]"
     assert lk.canonical("[Epic Sword of Doom] [side note: raid at 8]",
                         80) == "Epic Sword of Doom side note: raid at 8"
     # an item's name past the slots is no direction: it loses its brackets as before
@@ -557,3 +555,25 @@ def item_library(path, clock):
         lib.build([World()])
     finally:
         lib.close()
+
+
+@pytest.mark.parametrize("line, words", [
+    ("we wiped on [heigan] lol", "heigan"), ("meet me in [dalaran]", "dalaran"),
+    ("pop [bloodlust] on pull", "bloodlust"), ("gz on [shadowmorne]", "shadowmorne"),
+    ("need [frost orb] x2", "frost orb"), ("[icc] at 8?", "icc"), ("[soft voice] hi", "soft voice"),
+])
+@pytest.mark.parametrize("channel", ["whisper", "guild"])
+def test_a_non_item_name_keeps_its_words_on_game_turns(store, clock, tmp_path, line, words, channel):
+    """Task 19 fix round 2: on a game turn a lowercase bracket that names no item and directs
+    nothing loses only its brackets (as before Task 19), never its words."""
+    from leeroy_mind.talk.pipeline import TurnMeta
+    r = plain_rig(store, clock, tmp_path, restraint=True)
+    try:
+        t = reply_to_human(101, channel)
+        t.to_guid = HUMAN if channel == "whisper" else 0
+        p = r.engine.personas.get(101)
+        out = " ".join(s.line for s in r.engine._style(t, p, r.engine._link_items(t, TurnMeta("t"), line),
+                                                        close=False))
+        assert words in out.casefold() and "[" not in out
+    finally:
+        r.close()
