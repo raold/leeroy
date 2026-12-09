@@ -471,7 +471,8 @@ def dm_words_for(his_words: int, typing: Typing, dm_mirror: int, dm_words: int, 
     (`dm_mirror` 0-10; 0 returns `dm_words`: today's). She matches or undershoots him instead of
     inflating (round 1 task 15; before it the median DM ran 2x his and the p90 was 96 words).
     A long line of his (40 words or more) gets a reply of half to all his length with
-    probability LONG_REPLY_P. Always within [3, dm_words]. His short lines cap her (short_cap;
+    probability LONG_REPLY_P. A line of his that asks (`asks`) is sized as at least MID_HIS words, so
+    a short question is not answered as short as a short statement. Always within [3, dm_words]. His short lines cap her (short_cap;
     `asks`: his line asks her for something): a draw over the cap is drawn again in its upper
     third, never under 3 words.
     `habit`: her voice sheet's line length in place of her typing's (the same draws)."""
@@ -480,7 +481,8 @@ def dm_words_for(his_words: int, typing: Typing, dm_mirror: int, dm_words: int, 
     m = min(dm_mirror, 10) / 10
     lo, hi = habit or typing.words_per_line
     her = rng.uniform(lo, hi) * DM_HABIT_SCALE
-    mirrored = max(his_words, 1) * rng.lognormvariate(MIRROR_MU, MIRROR_SIGMA)
+    base = max(his_words, MID_HIS) if asks else max(his_words, 1)  # a question gets room to answer
+    mirrored = base * rng.lognormvariate(MIRROR_MU, MIRROR_SIGMA)
     e = HIS_ELASTICITY * m
     words = round(mirrored ** e * max(her, 1.0) ** (1 - e))
     if his_words >= 40 and rng.random() < LONG_REPLY_P:

@@ -18,8 +18,9 @@ only be null when nothing is offered. golden_romance.json ([romance] realism) mo
 as golden_prompts.json (26 hints gone, 1 answer first). No other wording moved.
 
 Re-recorded on 2026-12-09 for round 1 task 15 (no tuning involved): in golden_core.json and
-golden_voice.json ("core") the DM shape-line word count in 2 prompts each moved 19 -> 12, because
-`dm_words_for` now mirrors his length without inflating it. Nothing else moved."""
+golden_voice.json ("core") the DM shape-line word count in 2 prompts each moved 19 -> 13, because
+`dm_words_for` now mirrors his length without inflating it (13, not 12: a line of his that asks is
+sized as at least MID_HIS words). Nothing else moved."""
 import pytest
 
 from conftest import seed_test_cast
