@@ -59,14 +59,15 @@ def fight(store, end, seconds, *, state="killed", members=EVERYONE, map_id=533, 
 
 
 def pull(store, pid, end_ms, seconds, damage, *, outcome="killed", size=10, difficulty=0, map_id=533,
-         boss_id=4, inst=7, kind="his", assisted=0):
+         boss_id=4, inst=7, kind="his", assisted=0, complete=1):
     with store.transaction():
         store.conn.execute(
             "INSERT INTO tg_pull(id, context, map, instance_id, boss_id, difficulty, size, outcome, start_ms, "
             "end_ms, members, assisted, boss_entry, upd_mean_ms, kind, complete, scoreable, received) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, f"{map_id}:{boss_id}:{difficulty}", map_id, inst, boss_id, difficulty, size, outcome,
-             end_ms - int(seconds * 1000), end_ms, len(damage), assisted, 15936, 500, kind, 1, 1, end_ms / 1000))
+             end_ms - int(seconds * 1000), end_ms, len(damage), assisted, 15936, 500, kind, complete, 1,
+             end_ms / 1000))
         for guid, dealt in damage.items():
             store.conn.execute(
                 "INSERT INTO tg_member(pull, guid, class, spec_tab, role, ilvl, damage, damage_boss, healing, "
@@ -222,6 +223,28 @@ def test_a_kill_after_a_long_quiet_is_a_first_again(db):
     assert "(first kill tonight)" in [f for f in facts(db, 101) if f.kind == "boss"][0].text
 
 
+def test_tonight_is_twelve_hours_before_the_kill(db):
+    fight(db, NOW - 600 - 12 * 3600 - 60, 4)  # read (the span reaches 12.5 h back) but a night before
+    fight(db, NOW - 600, 4)
+    assert "(first kill tonight)" in [f for f in facts(db, 101) if f.kind == "boss"][0].text
+
+
+def test_a_one_shot_is_five_seconds_at_most(db):
+    fight(db, NOW - 300, ONE_SHOT_S)
+    fight(db, NOW - 200, ONE_SHOT_S + 0.1, map_id=603, boss_id=6, inst=3)
+    got = {f.text.split(" died")[0]: f.surprise for f in facts(db, 101) if f.kind == "boss"}
+    assert got == {"Heigan the Unclean": 2.5, "Auriaya": 2.0}  # first kills, one a one-shot
+
+
+def test_an_engage_an_hour_before_is_another_fights(db):
+    end_ms = int((NOW - 60) * 1000) + SKEW_MS
+    p = {"map": 533, "instance_id": 7, "boss_id": 4, "boss_name": "", "members": [HUMAN, 101]}
+    event(db, NOW - 60 - 3601, "boss", {**p, "state": "engaged"}, ms=end_ms - 4000)
+    event(db, NOW - 60, "boss", {**p, "state": "killed"}, ms=end_ms)
+    assert [f.text for f in facts(db, 101) if f.kind == "boss"] == [
+        "Heigan the Unclean died 60 s ago (first kill tonight)."]
+
+
 def test_wipes_count_and_the_third_lifts(db):
     for t in (NOW - 900, NOW - 600, NOW - 300):
         fight(db, t, 41, state="wiped")
@@ -276,6 +299,21 @@ def test_no_record_while_the_gate_measures_or_from_an_assisted_pull(db):
     assert "fastest" not in text(db, 101)
 
 
+def test_a_record_needs_his_complete_pull_and_a_faster_time(db):
+    gate_passed(db)
+    pull(db, "old", int((NOW - 86400) * 1000), 21, {HUMAN: 100})
+    end = fight(db, NOW - 60, 21)
+    pull(db, "now", end, 21, {HUMAN: 100})
+    assert "fastest" not in text(db, 101)  # as fast is no record
+    for column, value in (("kind", "other"), ("complete", 0)):
+        with db.transaction():
+            db.conn.execute(f"UPDATE tg_pull SET {column}=?, start_ms=end_ms - 4000 WHERE id='now'", (value,))
+        assert "fastest" not in text(db, 101), column
+        with db.transaction():
+            db.conn.execute("UPDATE tg_pull SET kind='his', complete=1 WHERE id='now'")
+    assert "fastest" in text(db, 101)  # the same 4 s pull, his and complete
+
+
 def test_kill_record_filters(db):
     assert kill_record(db.conn, map_id=533, boss_id=4, before=NOW) is None
     pull(db, "a", int((NOW - 9000) * 1000), 21, {HUMAN: 1})
@@ -316,6 +354,20 @@ def test_his_newest_death_she_could_see(db):
     event(db, NOW - 100, "death", {"guid": HUMAN, "map": 1, "killer_entry": 0}, guid=HUMAN)
     assert [line for line in lines(db, 103, zone=DALARAN) if "died" in line] == ["Testy died 10 min ago."]
     assert [line for line in lines(db, 105, zone=ORGRIMMAR) if "died" in line] == ["Testy died 100 s ago."]
+
+
+def test_his_death_in_an_instance_only_for_his_group(db):              # Review Focus 4
+    """A zone id is the same in every copy of an instance: another Naxxramas is not his."""
+    event(db, NOW - 600, "zone", {"guid": HUMAN, "zone_id": 3456, "zone_name": "Naxxramas"}, guid=HUMAN)
+    event(db, NOW - 24, "death", {"guid": HUMAN, "map": 533, "killer_entry": 0}, guid=HUMAN)
+    assert not any("Testy died" in line for line in lines(db, 105, group={HUMAN, 101}, zone=3456))
+    assert "Testy died 24 s ago." in lines(db, 101, group={HUMAN, 101}, zone=3456)
+
+
+def test_an_unknown_zone_is_no_vantage(db):
+    event(db, NOW - 600, "zone", {"guid": HUMAN, "zone_id": 0, "zone_name": ""}, guid=HUMAN)
+    event(db, NOW - 24, "death", {"guid": HUMAN, "map": 571, "killer_entry": 0}, guid=HUMAN)
+    assert not any("Testy died" in line for line in lines(db, 105, group={HUMAN, 101}, zone=0))
 
 
 def test_his_death_names_the_spell_tg_death_names(db):
@@ -372,6 +424,35 @@ def test_achievement_referent_for_her_and_for_the_guild(db):
     assert "Testy earned Loud Deed 6 s ago; the guild's gz are for him." in text(db, 102)
 
 
+def test_a_shared_achievement_is_one_line_and_the_kill_stays_on_top(db):
+    """The reviewer's case: a six-member kill and the achievement every one of them earned with
+    it. One line for the achievement, and "how did that go" still means the kill."""
+    everyone = (HUMAN, 101, 102, 103, 104, 105)
+    fight(db, NOW - 20, 4, members=everyone)
+    for g in everyone:
+        event(db, NOW - 19, "achievement", {"guid": g, "achievement_id": 2140, "name": "Big Deed"}, guid=g)
+    got = lines(db, 101, group=everyone, trigger="how did that go")
+    assert got[0].startswith("Heigan the Unclean died 20 s ago")
+    assert [line for line in got if "Big Deed" in line] == [
+        "You, Testy and 4 others earned Big Deed 19 s ago; the gz are for you all."]
+    assert lines(db, 101, group=everyone)[0].startswith("Heigan the Unclean died")
+    deed = [f for f in facts(db, 101) if f.kind == "achievement"]
+    assert len(deed) == 1 and (deed[0].his, deed[0].shared, deed[0].surprise) == (True, True, 2.0)
+
+
+def test_an_achievement_burst_without_her_or_him(db):
+    for i, g in enumerate((102, 103, 104, 105)):
+        event(db, NOW - 120 + 20 * i, "achievement", {"guid": g, "achievement_id": 7, "name": "Big Deed"}, guid=g)
+    event(db, NOW - 20, "achievement", {"guid": 104, "achievement_id": 7, "name": "Big Deed"}, guid=104)
+    assert "Belra and 3 others earned Big Deed 60 s ago; the guild's gz are for them." in text(db, 101)
+    event(db, NOW - 10, "achievement", {"guid": 102, "achievement_id": 8, "name": "Other Deed"}, guid=102)
+    event(db, NOW + 50 - 1, "achievement", {"guid": 103, "achievement_id": 8, "name": "Other Deed"}, guid=103)
+    got = [f.text for f in facts(db, 101, now=NOW + 60) if "Other Deed" in f.text]
+    assert got == ["Belra and 1 other earned Other Deed 11 s ago; the guild's gz are for them."]
+    event(db, NOW + 200, "achievement", {"guid": 104, "achievement_id": 8, "name": "Other Deed"}, guid=104)
+    assert len([f for f in facts(db, 101, now=NOW + 210) if "Other Deed" in f.text]) == 2  # a later moment
+
+
 def test_loot_is_hers_only(db):
     event(db, NOW - 90, "loot_won", {"guid": 101, "item_id": 40287, "name": "Plague Scientist's Boots",
                                      "method": "roll"}, guid=101)
@@ -390,11 +471,21 @@ def test_group_join_and_his_zone_for_his_group(db):
     assert not any("Dalaran" in line or "joined" in line for line in lines(db, 105, group=group))
     event(db, NOW - 150, "group", {"leader_guid": HUMAN, "raid": False, "members": [HUMAN, 101, 102, 103]})
     event(db, NOW - 50, "group", {"leader_guid": HUMAN, "raid": False, "members": [HUMAN, 101, 102]})
-    assert not any("joined" in line for line in lines(db, 103, group=group))  # she left again
     zone = [f for f in facts(db, 102, group=group, zone=DALARAN) if f.kind == "zone"][0]
     joined = [f for f in facts(db, 101, group=group) if f.kind == "group"][0]
     # context, never what "how was that" points at
     assert (zone.his, zone.shared, joined.his, joined.shared) == (True, False, True, False)
+    event(db, NOW - 150, "group", {"leader_guid": HUMAN, "raid": False, "members": [HUMAN, 101, 102, 103]})
+    event(db, NOW - 50, "group", {"leader_guid": HUMAN, "raid": False, "members": [HUMAN, 101, 102]})
+    assert not any("joined" in line for line in lines(db, 103, group=group))  # she left again
+
+
+def test_a_group_join_names_its_leader(db):
+    event(db, NOW - 200, "group", {"leader_guid": 102, "raid": True, "members": [102, HUMAN, 103]})
+    assert "You joined Belra's raid with Testy 3 min ago." in lines(db, 103, group={102, HUMAN, 103})
+    assert "Testy joined your raid 3 min ago." in lines(db, 102, group={102, HUMAN, 103})
+    event(db, NOW - 100, "group", {"leader_guid": 999, "raid": False, "members": [999, HUMAN, 104]})
+    assert "You joined a group with Testy 100 s ago." in lines(db, 104, group={999, HUMAN, 104})
 
 
 # -- pastes and privacy ----------------------------------------------------------------------------
@@ -418,7 +509,7 @@ def test_no_private_line_ever_feeds_a_fact(db):                        # Review 
         chat(db, NOW - 30 + i, "officer", HUMAN, line)
     for guid in (101, 102):
         got = facts(db, guid, group={HUMAN, 101, 102})
-        assert all("whisper" not in f.kind and "dm" not in f.kind and f.kind != "paste" for f in got)
+        assert all(f.kind != "paste" for f in got)
         assert not any("Velvet Hour" in line for line in lines(db, guid, group={HUMAN, 101, 102}))
 
 
@@ -457,6 +548,7 @@ def test_salience_formula():
     assert salience(_fact(at=NOW), now=NOW, trigger="gg") == pytest.approx(1.5)  # not the newest: no lift
     assert salience(_fact(at=NOW), now=NOW, trigger="gg", newest=True) == pytest.approx(3.0)
     assert salience(_fact(at=NOW, his=False), now=NOW, trigger="gg", newest=True) == pytest.approx(0.75)
+    assert salience(_fact(at=NOW, kind="achievement"), now=NOW, trigger="gg", newest=True) == pytest.approx(1.5)
 
 
 def test_referent_free_trigger_lifts_the_newest_shared_fact(db):

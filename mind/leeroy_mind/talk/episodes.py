@@ -19,12 +19,12 @@ from dataclasses import dataclass
 
 from leeroy_mind.clock import local_at
 from leeroy_mind.personas.facts import PRONOUNS
-from leeroy_mind.talk.battleground import match_line, matches, participant, shutout
-from leeroy_mind.talk.pastes import meaning, recent_paste
+from leeroy_mind.talk.battleground import _ago as _match_ago, _cap, match_line, matches, participant, shutout
+from leeroy_mind.talk.pastes import _ordinal, meaning, recent_paste
 from leeroy_mind.talk.words import COMMON_WORDS
 from leeroy_mind.text import estimate_tokens, strip_wow_markup
 from leeroy_mind.training.store import full_since_ms
-from leeroy_mind.wow import (BATTLEGROUNDS, BOSS_NAMES, DUNGEON_BOSS_NAMES, DUNGEONS, NON_FIGHT_STEPS,
+from leeroy_mind.wow import (BATTLEGROUNDS, BOSS_NAMES, DUNGEON_BOSS_NAMES, DUNGEONS, NON_FIGHT_STEPS, OPEN_WORLD,
                              RAID_INSTANCES)
 
 EPISODE_WINDOW_S = 1800.0
@@ -43,6 +43,7 @@ PULL_SLOP_MS = 1000  # a boss row's end and its pull's (training/facts.py EVENT_
 DEATH_SLOP_MS = 2000  # a death row and its tg_death, by the server's clock
 PVP_DEATH_S = 2.0  # a death row this close to a pvp_kill of hers is that kill
 ZONE_LOOKBACK_S = 6 * 3600.0  # how far back a zone's name, or his zone at his death, is looked up
+ACHIEVEMENT_BURST_S = 60.0  # one achievement earned again this soon after is the same announcement
 # Battleground maps (the Slavery Valley's 801 too): a death there is the match's, whose scoreboard
 # has it. Arenas keep theirs: no scoreboard of an arena reaches the mind.
 BG_MAPS = frozenset({30, 489, 529, 566, 607, 628, 801})
@@ -95,7 +96,8 @@ def facts_for(conn, *, guid: int, human: int, now: float, names: dict[int, str],
              *_paste(conn, guid=guid, human=human, now=now, names=names, called=called, group=group),
              *_achievements(conn, guid=guid, human=human, now=now, since=since, names=names, called=called),
              *_loot(conn, guid=guid, now=now, since=since),
-             *_his_group(conn, guid=guid, human=human, now=now, since=since, called=called, group=group),
+             *_his_group(conn, guid=guid, human=human, now=now, since=since, names=names, called=called,
+                         group=group),
              *_his_zone(conn, guid=guid, human=human, now=now, since=since, called=called, group=group)]
     return sorted(found, key=lambda f: f.at, reverse=True)
 
@@ -103,11 +105,18 @@ def facts_for(conn, *, guid: int, human: int, now: float, names: dict[int, str],
 def salience(f: Fact, *, now: float, trigger: str, newest: bool = False) -> float:
     """Recency (halved every HALF_LIFE_S) x his part x hers x surprise x relevance. Relevance is 2
     when the trigger names one of the fact's keys, or when it is REFERENT_FREE and this is the
-    newest fact that is shared and his (`newest`: happened() knows which); else 1."""
+    newest fact it may point at (`newest`: happened() knows which, _points); else 1."""
     trigger = trigger or ""
-    lifted = (newest and f.shared and f.his and REFERENT_FREE.match(trigger)) or _named(trigger, f.keys)
+    lifted = (newest and _points(f) and REFERENT_FREE.match(trigger)) or _named(trigger, f.keys)
     return (0.5 ** (max(0.0, now - f.at) / HALF_LIFE_S) * (1.0 if f.his else 0.5) * (1.0 if f.shared else 0.6)
             * f.surprise * (2.0 if lifted else 1.0))
+
+
+def _points(f: Fact) -> bool:
+    """Whether a referent-free line of his ("how was that", "gg") may point at this fact: one she
+    went through with him. An achievement is the game's word on such a moment (the kill, the
+    match it came with), never the moment itself."""
+    return f.shared and f.his and f.kind != "achievement"
 
 
 def happened(conn, *, guid: int, human: int, now: float, names: dict[int, str], called: str,
@@ -117,7 +126,7 @@ def happened(conn, *, guid: int, human: int, now: float, names: dict[int, str], 
     whole, as many as fit `budget` estimated tokens with HAPPENED_HEAD. `trigger`: his line she
     answers, else ""."""
     found = facts_for(conn, guid=guid, human=human, now=now, names=names, called=called, group=group, zone=zone)
-    newest = (max((f for f in found if f.shared and f.his), key=lambda f: f.at, default=None)
+    newest = (max((f for f in found if _points(f)), key=lambda f: f.at, default=None)
               if REFERENT_FREE.match(trigger or "") else None)
     ranked = sorted(found, key=lambda f: (salience(f, now=now, trigger=trigger, newest=f is newest), f.at),
                     reverse=True)
@@ -224,19 +233,14 @@ def _text(value) -> str:
     return " ".join(strip_wow_markup(value).split()) if isinstance(value, str) else ""
 
 
-def _cap(text: str) -> str:
-    return text[:1].upper() + text[1:]
-
-
-def _ordinal(n: int) -> str:
-    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
-
-
 def _ago(seconds: float) -> str:
+    """Seconds under two minutes, as the brief's fixed copy has them ("died 24 s ago", "died 60 s
+    ago"); from two minutes on the battleground's own wording ("12 min ago"), so every line of the
+    block agrees once it counts minutes."""
     s = max(0, int(seconds))
-    if s == 0:
-        return "just now"
-    return f"{s} s ago" if s < 120 else f"{s // 60} min ago"
+    if s >= 120:
+        return _match_ago(s)
+    return "just now" if s == 0 else f"{s} s ago"
 
 
 def _length(seconds: float) -> str:
@@ -393,9 +397,12 @@ def _meter(conn, pull_id: str, *, guid, human, called) -> str:
 
 
 def _his_death(conn, *, guid, human, now, since, called, group, zone) -> list[Fact]:
-    """His newest death she could see: she is in his group, or in the zone he was in then."""
+    """His newest death she could see: she is in his group, or, in the open world, in the zone he
+    was in then. An instance's zone id is the same in every copy of it, so inside one only his
+    group saw it."""
     for ts, p in reversed(_events(conn, "death", since, now, guid=human)):
-        if guid in group or (_int(zone) and zone > 0 and zone == _zone_at(conn, human, ts)):
+        if guid in group or (p.get("map") in OPEN_WORLD and _int(zone) and zone > 0
+                             and zone == _zone_at(conn, human, ts)):
             spell = _spell(conn, human, p)
             text = f"{_cap(called)} died {_ago(now - ts)}" + (f" to {spell}" if spell else "") + "."
             return [Fact(kind="his_death", at=ts, text=text, shared=True, his=True, surprise=2.0,
@@ -463,22 +470,48 @@ def _whom(conn, who: int, human: int) -> str:
 
 
 def _achievements(conn, *, guid, human, now, since, names, called) -> list[Fact]:
-    out = []
+    """One fact per achievement and moment: the same achievement earned again within
+    ACHIEVEMENT_BURST_S of the last earner (a raid at a kill, a team at a match's end) is the same
+    announcement, whoever earned it."""
+    bursts: list[tuple[str, dict[int, float]]] = []
+    open_: dict[object, tuple[str, dict[int, float]]] = {}
     for ts, p in _events(conn, "achievement", since, now):
         who, name = p.get("guid"), _text(p.get("name"))
         if not _int(who) or not name:
             continue
-        keys = _keys(name, words=_ACHIEVEMENT_WORDS)
-        if who == guid:
-            out.append(Fact(kind="achievement", at=ts, text=f"You earned {name} {_ago(now - ts)}; the gz are for you.",
-                            shared=True, his=False, surprise=2.0, keys=keys))
-            continue
-        by = called if who == human else names.get(who)
-        if by:
-            text = f"{_cap(by)} earned {name} {_ago(now - ts)}; the guild's gz are for {_whom(conn, who, human)}."
-            out.append(Fact(kind="achievement", at=ts, text=text, shared=True, his=who == human, surprise=1.0,
-                            keys=keys))
-    return out
+        key = p["achievement_id"] if _int(p.get("achievement_id")) else name
+        burst = open_.get(key)
+        if burst is None or ts - max(burst[1].values()) > ACHIEVEMENT_BURST_S:
+            burst = open_[key] = (name, {})
+            bursts.append(burst)
+        burst[1].setdefault(who, ts)
+    return [f for name, earned in bursts
+            if (f := _achievement(conn, name, earned, guid=guid, human=human, now=now, names=names,
+                                  called=called)) is not None]
+
+
+def _achievement(conn, name, earned: dict[int, float], *, guid, human, now, names, called) -> Fact | None:
+    """"You earned X 12 s ago; the gz are for you." (the brief's copy) for her own, "Dunna earned
+    X 12 s ago; the guild's gz are for her." for another's; earned by several: "You, Testy and 4
+    others earned X ...; the gz are for you all." or "Belra and 3 others earned X ...; the guild's
+    gz are for them." (her first, then him, then the first other earner with a name)."""
+    hers, his = guid in earned, human in earned
+    who = [*(["You"] if hers else []), *([called] if his else [])]
+    if not who:
+        first = next((g for g in earned if names.get(g)), None)
+        if first is None:
+            return None
+        who = [names[first]]
+    rest = len(earned) - len(who)
+    who += [f"{rest} other{'s' if rest != 1 else ''}"] if rest else []
+    by = who[0] if len(who) == 1 else f"{', '.join(who[:-1])} and {who[-1]}"
+    if hers:
+        gz = "the gz are for you" + (" all" if len(earned) > 1 else "")
+    else:
+        gz = "the guild's gz are for " + (_whom(conn, next(iter(earned)), human) if len(earned) == 1 else "them")
+    at = max(earned.values())
+    return Fact(kind="achievement", at=at, text=f"{_cap(by)} earned {name} {_ago(now - at)}; {gz}.", shared=True,
+                his=his, surprise=2.0 if hers else 1.0, keys=_keys(name, words=_ACHIEVEMENT_WORDS))
 
 
 def _loot(conn, *, guid, now, since) -> list[Fact]:
@@ -496,8 +529,9 @@ def _with_him(p: dict | None, guid: int, human: int) -> bool:
     return guid in members and human in members
 
 
-def _his_group(conn, *, guid, human, now, since, called, group) -> list[Fact]:
-    """When she joined his group (or he hers), the newest time in the window, while she is in it."""
+def _his_group(conn, *, guid, human, now, since, names, called, group) -> list[Fact]:
+    """When she joined his group (or he hers), the newest time in the window, while she is in it;
+    named by its leader."""
     if guid not in group:
         return []
     before = conn.execute("SELECT payload FROM game_event WHERE type='group' AND ts<? AND json_valid(payload) "
@@ -511,9 +545,15 @@ def _his_group(conn, *, guid, human, now, since, called, group) -> list[Fact]:
     if joined is None:
         return []
     ts, p = joined
-    what = "raid" if p.get("raid") is True else "group"
-    text = (f"{_cap(called)} joined your {what} {_ago(now - ts)}." if p.get("leader_guid") == guid
-            else f"You joined {called}'s {what} {_ago(now - ts)}.")
+    what, ago, leader = "raid" if p.get("raid") is True else "group", _ago(now - ts), p.get("leader_guid")
+    owner = called if leader == human else names.get(leader) if _int(leader) else None
+    if leader == guid:
+        text = f"{_cap(called)} joined your {what} {ago}."
+    elif leader == human:
+        text = f"You joined {called}'s {what} {ago}."
+    else:
+        whose = f"{owner}'s" if owner else "a"
+        text = f"You joined {whose} {what} with {called} {ago}."
     return [Fact(kind="group", at=ts, text=text, shared=False, his=True, surprise=1.0, keys=frozenset(_GROUP_WORDS))]
 
 
