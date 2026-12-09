@@ -309,3 +309,153 @@ def test_the_record_step_fuzz_never_empties_never_adds_and_keeps_every_other_cla
                     kept = line[m.start():m.end()].strip().rstrip(",;").strip()
                     assert kept in out, (line, out, kept)
         assert restrain(out, ctx()) == out, (line, out)
+
+
+# -- Task 16: absence is claimed only when she was away (KEEP FAST) -------------------------------
+
+from leeroy_mind.talk.restraint import drop_false_absence  # noqa: E402
+
+
+def test_drop_false_absence():
+    assert drop_false_absence("just saw this, yeah 8 works") == "yeah 8 works"
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("omg sorry, just woke up, yeah 8 works", "yeah 8 works"),  # the whole claim, not "omg sorry"
+    ("sorry i was at work! what's up", "what's up"),
+    ("Just seeing this now... sure, 8", "sure, 8"),  # "now" is the claim's own
+    ("just got home lol\nyeah 8 works", "yeah 8 works"),  # its line ends the clause
+    ("just woke up to this, i want you too", "i want you too"),  # "to this" is the claim's own
+    ("i just woke up to these 😅, sure", "sure"),  # no word before the mark
+    ("just saw this!\nwait, which boss?\nok 8 works", "wait, which boss?\nok 8 works"),
+])
+def test_the_leading_claim_goes_up_to_its_first_mark(line, kept):
+    assert drop_false_absence(line) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "just saw this what time do we start? i can do 8",  # Codex #571 P2's class: a question
+    "just woke up to this?? lol ok so 8 works",  # a question mark ends it: maybe a question
+    "i was in the shower?? ok so",
+    "just got back 2.5k dps lol, nice",  # words between the claim and its mark
+    "just saw this [Ring, of Record] lol. ok",  # an item link is words
+    "just saw this between pulls, sure",
+])
+def test_a_clause_with_a_question_or_other_words_is_left_whole(line):
+    """Fix round 1: the drop never takes a question mark or words past the claim's own (a
+    question, a place, an activity): the step leaves the line as written instead."""
+    assert drop_false_absence(line) == line
+    assert restrain(line, ctx()) == line and restrain(line, ctx(game=False, private=True)) == line
+
+
+@pytest.mark.parametrize("line", [
+    "just got back to dalaran, where are u",
+    "just got back from ICC, that was rough",
+    "i was out farming herbs, whats up",
+    "was driving the demolisher, missed ur call out. sorry",
+    "i was at work in orgrimmar, ok",
+    "just got home from the raid, gg",
+])
+def test_an_in_world_statement_is_no_absence_claim(line):
+    """Fix round 1: a claim with a place or an activity after it is a statement ("just got back
+    to dalaran"), never dropped, in game or anywhere else."""
+    assert restrain(line, ctx()) == line
+    assert restrain(line, ctx(game=False, private=True)) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("just got back, whats up", "whats up"),
+    ("was driving, missed ur call out", "missed ur call out"),
+    ("i was out, whats up", "whats up"),
+    ("just got home, u on?", "u on?"),
+])
+def test_the_bare_claim_still_goes(line, kept):
+    assert restrain(line, ctx()) == kept
+    assert restrain(line, ctx(game=False, private=True)) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "yeah 8 works, just saw this",  # not leading
+    "i just saw a dragon, cool",
+    "just saw your parse, nice",
+    "omg sorry i pulled, my bad",
+    "ok just saw this",
+    "",
+])
+def test_no_leading_claim_leaves_the_line(line):
+    assert drop_false_absence(line) == line
+
+
+def test_chained_leading_claims_all_go():
+    """Task 16 pre-review: while the line still opens on a claim, its next clause goes too."""
+    assert drop_false_absence("just saw this, just woke up, yeah 8 works") == "yeah 8 works"
+    assert drop_false_absence("just woke up, just saw this, yeah") == "yeah"
+    assert drop_false_absence("omg sorry. i was at work! sure, 8") == "sure, 8"
+    assert restrain("just saw this, just woke up, yeah 8 works", ctx()) == "yeah 8 works"
+
+
+def test_only_leading_claims_go():
+    """A claim after other words stays: only the claims the line opens on go."""
+    assert drop_false_absence("just saw this, yeah, i was at work earlier") == (
+        "yeah, i was at work earlier")
+    assert drop_false_absence("yeah, just saw this") == "yeah, just saw this"
+
+
+def test_a_chain_stops_before_it_would_empty_the_line():
+    """The last claim of a line that is all claims stays (never emptied): the chain stops before
+    the drop that would leave no letter or digit."""
+    assert drop_false_absence("just saw this, i was asleep") == "i was asleep"
+    assert restrain("just saw this, i was asleep", ctx()) == "i was asleep"
+    assert restrain("just saw this, i was asleep!!", ctx()) == "i was asleep!!"
+
+
+def test_a_claim_with_no_mark_after_it_stays_whole():
+    """A claim with words after it and no mark ("just saw this yeah 8 works") is left whole: its
+    words are not bounded at the claim's own ("i was out with friends", "i was asleep but")."""
+    assert drop_false_absence("just saw this yeah 8 works") == "just saw this yeah 8 works"
+    assert restrain("just saw this yeah 8 works", ctx()) == "just saw this yeah 8 works"
+
+
+def test_a_line_that_is_only_a_claim_is_never_emptied():
+    """drop_false_absence may leave nothing; restrain then skips the step (an owed answer is never
+    dropped)."""
+    assert drop_false_absence("just woke up lol") == ""
+    for line in ("just woke up lol", "just saw this!!", "omg sorry", "just got back :)"):
+        assert restrain(line, ctx()) == line
+
+
+def test_absence_kept_when_late():
+    assert restrain("just woke up, yeah", ctx(late=True)) == "just woke up, yeah"
+
+
+@pytest.mark.parametrize("kw", [dict(), dict(game=False), dict(game=False, private=True),
+                                dict(private=True), dict(to_him=False)])
+def test_a_false_absence_goes_on_every_channel(kw):
+    """A false "just saw this" is false in game, on Discord, in a whisper and in a DM alike."""
+    assert restrain("just saw this, yeah 8 works", ctx(**kw)) == "yeah 8 works"
+
+
+def test_the_absence_step_logs_its_code_only(caplog):
+    with caplog.at_level("INFO", logger="leeroy_mind"):
+        restrain("just saw this, yeah 8 works", ctx(game=False, private=True))
+    assert "step=absence" in caplog.text and "yeah" not in caplog.text and "saw" not in caplog.text
+
+
+def test_the_absence_step_fuzz_only_deletes_and_never_empties():
+    import random
+    import re
+    rng = random.Random(1606)
+    claims = ["just saw this", "omg sorry", "sorry just woke up", "i was at work", "just got back",
+              "Just seeing this now", "was driving"]
+    rest = ["yeah 8 works", "lol", ":)", "2.5k dps", "[Shadowmourne] dropped", "", "ok", "sure"]
+    joins = [", ", ". ", "! ", "? ", "\n", " ", "... ", "!! "]
+    for _ in range(2000):
+        line = ("".join(rng.choice(claims) + rng.choice(joins) for _ in range(rng.randint(1, 3)))
+                + "".join(rng.choice(rest) + rng.choice(joins) for _ in range(rng.randint(0, 3)))).strip()
+        out = restrain(line, ctx(game=False, private=True))
+        assert re.search(r"[^\W_]", out), line
+        it = iter(line)
+        assert all(ch in it for ch in out), (line, out)  # only deletions
+        assert out == line or out == drop_false_absence(line)
+        assert restrain(out, ctx(game=False, private=True)) == out  # a second pass: nothing more
+        assert restrain(line, ctx(game=False, private=True, late=True)) == line

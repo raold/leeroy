@@ -4,13 +4,21 @@ pure function over one line's text, and the restraint post-pass over a line she 
 (turing/speech_panel.py). The word lists are generic English.
 
 The post-pass runs its steps in order, each skipped when it would leave the line no letter or digit,
-so a line is never emptied; the pipeline never restrains a `plain` line (her brb or back). Today one
-step, on game turns only (the channels the "What just happened" block is on): a kill or clear record
-she claims with no record among what she saw (Turn.facts, that block) loses its clause
-(`drop_unbacked_record`). Words that claim no record ("the fastest way to Dalaran", "for the
-record", "not a record"), a question ("can we beat our record?") or a goal ("let's try for a new
-record") and item links stay; Discord, DMs and voice are never touched. Logs carry the step's code
-only.
+so a line is never emptied; the pipeline never restrains a `plain` line (her brb or back). Steps:
+
+- `record`, on game turns only (the channels the "What just happened" block is on): a kill or clear
+  record she claims with no record among what she saw (Turn.facts, that block) loses its clause
+  (`drop_unbacked_record`). Words that claim no record ("the fastest way to Dalaran", "for the
+  record", "not a record"), a question ("can we beat our record?") or a goal ("let's try for a new
+  record") and item links stay; Discord, DMs and voice are never touched.
+- `absence`, on every channel (a false "just saw this" is false everywhere): a line that opens on
+  excuses for having been away loses them (`drop_false_absence`) unless she was away (`late`: her
+  reply's shape is LATE, or her prompt's late note said she is only now seeing his message, and
+  she was asked to say so). An excuse with a place, an activity or a question after it ("just
+  got back to dalaran, where are u") is a statement, never dropped. KEEP FAST (owner,
+  2026-12-05): absence is claimed only when she really was away.
+
+Logs carry the step's code only.
 
 The detectors:
 
@@ -137,7 +145,8 @@ def opener_stance(text: str) -> Literal["agree", "disagree"] | None:
 @dataclass(frozen=True)
 class RestraintCtx:
     """What a restraint step may know of the line: `private` a whisper or a DM; `to_him` the turn
-    is his; `late` her reply shape is LATE; `facts` what just happened, as her block showed it
+    is his; `late` her reply shape is LATE or her prompt carried a late note (Turn.late_note: she
+    was away, and told to say so); `facts` what just happened, as her block showed it
     (Turn.facts); `his_names` the names he goes by; `seed` a stable draw for steps that pick."""
     private: bool
     to_him: bool
@@ -221,9 +230,58 @@ def drop_unbacked_record(text: str, facts: Sequence[str]) -> str:
     return "".join(out).strip().strip(",;").strip()
 
 
+# Where an absence claim's clause ends: its first mark (a full stop between two digits is a
+# decimal, no mark) with the marks and spaces after it, or its line's end with the break
+_ABSENCE_END = re.compile(r"(?:[,!?]|\.(?!\d))+\s*|[ \t]*\n\s*")
+# Words an excuse may run on with and still be only the excuse: "just woke up to this", "just
+# seeing these now", "just got home lol"
+_CLAIM_TAIL = re.compile(r"(?:\s+(?:to\s+(?:this|these|(?:ur|your)\s+(?:msg|message)s?)|now|lol"
+                         r"|lmao|haha)\b)*", re.I)
+
+
+def _drop_leading_absence(text: str) -> str:
+    """`text` without its leading excuse clause (drop_false_absence): the excuse, the words that
+    are its own (_CLAIM_TAIL), then the marks or the line break that end it. `text` itself with
+    no excuse at its start, or when any other word stands before that end ("just got back to
+    dalaran", "i was out farming herbs", "just saw this what time do we start?": a place, an
+    activity or a question, never dropped) or a question mark ends it."""
+    m = ABSENCE_RE.match(text)
+    if m is None:
+        return text
+    masked = _LINK.sub(lambda x: "x" * len(x.group(0)), text)  # same length: spans map back
+    at = _CLAIM_TAIL.match(masked, m.end()).end()
+    end = _ABSENCE_END.search(masked, at)
+    if _SPOKEN.search(masked[at:len(masked) if end is None else end.start()]):
+        return text
+    if end is None:
+        return ""
+    return text if "?" in end.group(0) else text[end.end():]
+
+
+def drop_false_absence(text: str) -> str:
+    """`text` without the excuses for having been away it opens on (ABSENCE_RE): an excuse and
+    the words that are its own ("to this", "now", "lol"), up to the ",", ".", "!" or line end
+    right after them, with what ends it, and again while the line still opens on one ("just
+    saw this, just woke up, yeah" keeps "yeah"); the rest as written. An excuse with any other
+    word before that end, or a question mark ending it, is no claim to drop: a place, an
+    activity or a question ("just got back to dalaran, where are u"), and the line stays as it
+    is from there. Only leading excuses go: one after other words stays. A chain stops before
+    the drop that would leave no letter or digit, so its last excuse stays; a line that is one
+    excuse comes back empty (restrain then keeps it whole). Item links are words, read whole as
+    in drop_unbacked_record. With no excuse at its start, `text` itself."""
+    out = _drop_leading_absence(text)
+    while ABSENCE_RE.match(out):
+        nxt = _drop_leading_absence(out)
+        if nxt == out or not _SPOKEN.search(nxt):  # left whole, or it would empty the line
+            break
+        out = nxt
+    return out
+
+
 # The steps in order, each (its code, the step): Tasks 15-21 add theirs
 STEPS: tuple[tuple[str, Callable[[str, RestraintCtx], str]], ...] = (
     ("record", lambda text, ctx: drop_unbacked_record(text, ctx.facts) if ctx.game else text),
+    ("absence", lambda text, ctx: text if ctx.late else drop_false_absence(text)),
 )
 
 

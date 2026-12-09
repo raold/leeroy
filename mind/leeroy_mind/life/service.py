@@ -208,7 +208,8 @@ class LifeService:
                    life_presence=None):
         """(Turn, TurnMeta) of her answer in her Discord DM to his whisper `line`: REPLY_HUMAN
         on dm:<guid> to him, CARRY_TEXT with his forms, owed, his whisper as recall's query
-        (the prompt shows it in its "elsewhere" block), after `delay`."""
+        (the prompt shows it in its "elsewhere" block), after `delay`. CARRY_TEXT is its late
+        note (Turn.late_note): she is only now seeing his whisper, and may say so."""
         from leeroy_mind.talk.pipeline import TurnMeta
         from leeroy_mind.talk.turns import Turn, TurnKind
         pipe = self.engine
@@ -216,7 +217,8 @@ class LifeService:
         rows = self.store.chat_lines([line])
         turn = Turn(kind=TurnKind.REPLY_HUMAN, speaker=guid, channel=f"dm:{guid}", to_guid=hg,
                     addressee=hg, delay=max(0.0, delay),
-                    instruction=CARRY_TEXT.format(He=pipe.human.forms[0].capitalize()))
+                    instruction=CARRY_TEXT.format(He=pipe.human.forms[0].capitalize()),
+                    late_note=True)
         meta = TurnMeta(pipe._new_id(), answers_human=True, owed_answer=True, why=CARRY_WHY,
                         recall_query=rows[0].text if rows else "", heard_at=heard_at,
                         life_presence=life_presence)

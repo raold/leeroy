@@ -27,7 +27,7 @@ def test_non_owed_channel_can_leave_or_react():
     assert {Shape.LEAVE, Shape.REACTION} <= got
 
 def test_late_is_forced_in_game():
-    assert draw_shape(replace(OWED, late_by=300.0), random.Random(1)).shape is Shape.LATE
+    assert draw_shape(replace(OWED, late_by=900.0), random.Random(1)).shape is Shape.LATE
 
 def test_dm_mirror_dial():
     rng = random.Random(3)
@@ -179,7 +179,7 @@ def test_two_lines_keeps_two_lines():
 
 
 def test_two_lines_keeps_two_lines_when_late():   # review #331 P2-1
-    ctx = replace(OWED, two_lines=True, late_by=300.0)
+    ctx = replace(OWED, two_lines=True, late_by=900.0)
     for i in range(100):
         d = draw_shape(ctx, random.Random(i))
         assert d.shape is Shape.LATE and d.lines == 2 and 6 <= d.words <= 16
@@ -432,10 +432,67 @@ def test_the_two_line_band_never_asks_a_terse_typist_for_two_words():   # re-rev
     for kind in (TurnKind.REPLY_HUMAN, TurnKind.CONTINUE):
         ctx = replace(OWED, owed=False, family="game", kind=kind, typing=T_TERSE,
                       two_lines=True)
-        for late in (0.0, 300.0):
+        for late in (0.0, 900.0):
             for i in range(400):
                 d = draw_shape(replace(ctx, late_by=late), random.Random(i))
                 if d.shape in (Shape.SHORT, Shape.QUESTION, Shape.LATE):
                     assert d.lines == 2 and d.words >= 2 * MIN_LINE_WORDS, d
                 line = shape_line(d, ctx, forms=him)
                 assert "about 1 " not in line and "about 2 " not in line
+
+
+# -- Task 16: absence only when she was away (KEEP FAST) -----------------------------------------
+
+def test_present_member_is_not_late():
+    rng = random.Random(1)
+    assert draw_shape(replace(OWED, late_by=900.0, present=True), rng).shape is not Shape.LATE
+    assert draw_shape(replace(OWED, family="dm", waited=True, present=True),
+                      random.Random(1)).shape is not Shape.LATE
+
+
+def test_away_is_still_late():
+    assert draw_shape(replace(OWED, away=True, present=True), random.Random(1)).shape is Shape.LATE
+    assert draw_shape(replace(OWED, family="dm", away=True, present=True),
+                      random.Random(1)).shape is Shape.LATE
+
+
+def test_a_wait_is_late_only_from_ten_minutes_and_when_she_was_not_there():
+    from leeroy_mind.talk.shape import LATE_SHAPE_S, PRESENT_S
+    assert (LATE_SHAPE_S, PRESENT_S) == (600.0, 1800.0)
+    assert draw_shape(replace(OWED, late_by=599.0), random.Random(1)).shape is not Shape.LATE
+    assert draw_shape(replace(OWED, late_by=600.0), random.Random(1)).shape is Shape.LATE
+    assert draw_shape(replace(OWED, family="dm", waited=True), random.Random(1)).shape is Shape.LATE
+
+
+def test_presence_is_the_speech_panels():
+    """The shape's PRESENT_S is the one the speech panel's S7 counts by."""
+    from leeroy_mind.talk.shape import PRESENT_S
+    from leeroy_mind.turing.speech_panel import PRESENT_S as PANEL_PRESENT_S
+    assert PRESENT_S == PANEL_PRESENT_S
+
+
+def test_presence_only_takes_a_waits_late_away_seeded():
+    """The property test's rule over a seeded grid (Hypothesis is a test extra): presence
+    changes a draw only where a wait made it LATE; a step-away stays LATE, and every other draw,
+    the rng's order included, is the one it is without presence."""
+    import itertools
+    rng = random.Random(1616)
+    grid = itertools.product(("game", "whisper", "discord", "dm", "group"),
+                             (TurnKind.REPLY_HUMAN, TurnKind.CONTINUE, TurnKind.OPEN, TurnKind.FLIRT),
+                             (False, True), (0.0, 119.9, 120.0, 599.9, 600.0, 900.0),
+                             (False, True), (False, True), (0, 5))
+    changed = 0
+    for fam, kind, owed, late_by, waited, away, mirror in grid:
+        ctx = replace(OWED, family=fam, kind=kind, owed=owed, late_by=late_by, waited=waited,
+                      away=away, dm_mirror=mirror, two_lines=fam == "whisper" and rng.random() < .5)
+        for seed in range(6):
+            absent = draw_shape(replace(ctx, present=False), random.Random(seed))
+            there = draw_shape(replace(ctx, present=True), random.Random(seed))
+            if away:
+                assert absent.shape is there.shape is Shape.LATE
+            elif absent.shape is not Shape.LATE:
+                assert there == absent
+            else:
+                assert there.shape is not Shape.LATE
+                changed += 1
+    assert changed  # the grid holds waits that were LATE
