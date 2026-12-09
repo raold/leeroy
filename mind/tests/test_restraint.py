@@ -1151,7 +1151,7 @@ def test_the_narrow_honestly_cases_go(line, kept):
 @pytest.mark.parametrize("line, kept", [
     ("*takes a sip* yeah", "yeah"), ("(takes a sip) so", "so"), ("*twirls her hair* maybe", "maybe"),
     ("ok (sits down)", "ok"), ("(walks over) hey", "hey"), ("mm (steps closer)", "mm"),
-    ("(turns around) what", "what"), ("(plays with her hair) hm", "hm"), ("ugh *rolls her eyes*", "ugh"),
+    ("(turns around to look) what", "what"), ("(plays with her hair) hm", "hm"), ("ugh *rolls her eyes*", "ugh"),
     ("(sips her tea) mm", "mm"),  # a lone "*sips*" is no aside to ASIDE_RE (one word, no stage word)
 ])
 def test_a_roleplay_verb_at_a_line_end_or_in_parentheses_goes(line, kept):
@@ -1192,3 +1192,38 @@ def test_rolls_in_her_sentence_stays():
 def test_a_determiner_after_honestly_opens_the_clause():
     assert drop_hedges("we wiped and honestly the raid was fine", keep=False) == "we wiped and the raid was fine"
     assert drop_hedges("you can lie or honestly admit it", keep=False) == "you can lie or honestly admit it"
+
+
+# -- final re-review: "sits" and "turns around" need their direction's shape --------------------
+
+@pytest.mark.parametrize("line", [
+    "Alice (sits out next raid)", "(sits this one out) sorry", "ok (sits on the fence)", "my luck (turns around soon)",
+    "ok *turns around soon* lol",
+])
+def test_game_status_with_sits_or_turns_stays(line):
+    assert strip_asides(line) == line
+    assert restrain(line, ctx(private=True, game=False)) == line
+
+
+@pytest.mark.parametrize("line", ["[sits out] next raid", "[sits this one out] sorry"])
+def test_a_sits_out_bracket_keeps_its_words_on_game_turns(line):
+    from leeroy_mind.talk.restraint import stage_bracket
+    assert not stage_bracket(line[:line.index("]") + 1])
+    assert restrain(line, ctx(private=False, game=True)) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("ok (sits down)", "ok"), ("hi *sits next to you*", "hi"), ("(sits beside the fire) mm", "mm"),
+    ("(sits closer) hey", "hey"), ("hi *sits on your lap*", "hi"), ("*turns around* hi", "hi"),
+    ("hey *turns around*", "hey"), ("(turns around to look) what", "what"),
+])
+def test_sits_and_turns_around_as_directions_still_go(line, kept):
+    assert strip_asides(line) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "it was honestly fought", "it was honestly dealt", "it was honestly drawn", "let's honestly talk about it",
+    "tell me straight and honestly, ok",
+])
+def test_the_last_honestly_guards(line):
+    assert drop_hedges(line, keep=False) == line

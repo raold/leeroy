@@ -437,8 +437,13 @@ _CHAT = re.compile(r"(?<![\w'’])(?:brb|afk|lol|tbh|jk|pls|plz|idk|rn|omw|gtg)(
 # roleplay moves that are a direction when they open the span (re-review of #577): only at a line's
 # start or end or in parentheses, never her emphasis mid-sentence (_emphasis keeps "ok *takes a
 # sip* sure")
-_ROLEPLAY = re.compile(r"(?:takes a sip|sips|walks over|sits(?: down)?|steps closer|turns around"
+_ROLEPLAY = re.compile(r"(?:takes a sip|sips|walks over|steps closer|turns around to"
+                       # never "sits out" or "sits on the fence": game status and her words
+                       r"|sits (?:down|next to|beside|closer|on (?:your|my|his|her))"
                        r"|twirls (?:her|his) hair|plays with (?:her|his) hair|rolls (?:her|his) eyes)\b")
+# "turns around" alone is a direction only as a star span opening or ending her line ("*turns
+# around* hi"), never her words ("my luck (turns around soon)")
+_STAR_ROLEPLAY = re.compile(r"turns around\b")
 
 
 def _directs(span: str) -> bool:
@@ -569,7 +574,8 @@ def _emphasis(text: str, start: int, end: int) -> bool:
         # sentence ("she *rolls her eyes* at me")
         on_whom = len(words) > 1 and words[0] in _PHYSICAL and words[1] in _WHOM
         return not (one_stage or on_whom)
-    return bool(before or after) and not _directs(inner)
+    directs = _directs(inner) or bool(_STAR_ROLEPLAY.match(" ".join(inner.casefold().split())))
+    return bool(before or after) and not directs
 
 
 def _strip_once(text: str, labels: bool = True) -> str:
@@ -727,7 +733,7 @@ _BARE_HEDGE = (r"(?P<cut>" + _HONEST + r"[ \t]+)(?!(?:is|was|isn'?t|wasn'?t|abou
 # a past participle after "honestly": "it was honestly earned" means it fairly, and keeps it
 _PARTICIPLE = (r"(?:[\w'’]*(?:ed|en)|won|done|made|meant|said|told|paid|built|bought|brought"
                r"|caught|taught|thought|felt|kept|left|lost|held|sold|sent|spent|gone|known|shown"
-               r"|seen|got|put|set|cut|hit|let|read|run|become|come|begun)(?![\w'’])")
+               r"|seen|got|put|set|cut|hit|let|read|run|become|come|begun|fought|dealt|drawn)(?![\w'’])")
 _HEDGES = (
     # clause-initial with its comma: "honestly, that was fun", "but i mean, it was ok"
     re.compile(_CLAUSE_AT + _COMMA_HEDGE, re.I | re.M),
@@ -741,7 +747,7 @@ _HEDGES = (
     # an intensifier after "be" before what is no participle: "it was honestly great", "that's
     # honestly the best" (never "it was honestly earned")
     re.compile(r"(?:(?<=\bam )|(?<=\bis )|(?<=\bare )|(?<=\bwas )|(?<=\bwere )|(?<=\bbe )|(?<=\bbeen )"
-               r"|(?<=['’]s )|(?<=['’]re )|(?<=['’]m )|(?<=\bthats )|(?<=\bits )|(?<=\bim )"
+               r"|(?<=['’]s )(?<!\blet['’]s )|(?<=['’]re )|(?<=['’]m )|(?<=\bthats )|(?<=\bits )|(?<=\bim )"
                r"|(?<=\byoure )|(?<=\btheyre ))(?P<cut>honestly[ \t]+)(?!" + _PARTICIPLE + r")(?=[\w'’])",
                re.I | re.M),
     # after a subject, before what she thinks or cannot do: "i honestly don't know"
