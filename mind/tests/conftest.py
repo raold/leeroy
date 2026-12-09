@@ -267,6 +267,17 @@ def _heat_off():
 
 
 @pytest.fixture(autouse=True)
+def _circle_off():
+    """His close circle is process-wide while a mind runs (talk/circle.py, installed by every
+    TalkEngine): every test starts and ends with none, anyone may open, whatever an engine or a
+    test installed."""
+    from leeroy_mind.talk import circle
+    circle.install(None)
+    yield
+    circle.install(None)
+
+
+@pytest.fixture(autouse=True)
 def _pictures_off():
     """The romance ladder skips "picture" unless a test attaches the photo sender."""
     from leeroy_mind.nightly.romance import set_pictures_available

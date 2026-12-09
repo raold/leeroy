@@ -7,8 +7,9 @@ sends what they say over the bridge.
 - tick runs the social bursts the budget allows, moves the altered states on, fires the whisper
   triggers once per event and polls the registered TurnSources (P1d and phase 3);
 - members start conversations with him on two clocks (owner, 2026-11-07: "they only respond,
-  never actually initiate"): the WhisperPlanner's whispers (romantic and personal, by whisper)
-  and the budget's openers, [talk] openers_to_him of them addressed to him (casual, party when
+  never actually initiate"): the WhisperPlanner's whispers (romantic and personal, by whisper,
+  only from his close circle: talk/circle.py, [talk] close_circle) and the budget's openers,
+  [talk] openers_to_him of them addressed to him (casual, party when
   he is grouped with them, else guild) and the rest starting a conversation among the members
   about the guild's own business (_open_to_guild, 2026-11-15), at mind.toml's [talk]
   whispers_per_hour and openers_per_hour, both scaled with chattiness (whisper_rate) and the
@@ -66,7 +67,7 @@ from leeroy_mind.talk.budget import (GAP_REFERENCE_CHATTINESS, PHASE_MODS, Burst
 from leeroy_mind.talk.channels import choose_channel
 from leeroy_mind.talk.emotes import EmoteReactions
 from leeroy_mind.talk.facts import LibraryFacts
-from leeroy_mind.talk import guild_topics, pastes, wowtopic
+from leeroy_mind.talk import circle, guild_topics, pastes, wowtopic
 from leeroy_mind.talk.guards import Guards
 from leeroy_mind.talk.items import ItemLinker
 from leeroy_mind.talk.pastes import PASTE_BURST_S, PASTE_SETTLE_S, PasteBurst, machine_kind
@@ -216,6 +217,7 @@ class TalkEngine(EmoteReactions):
         self.bits = BitScheduler(store, clock, rng)
         self.whispers = WhisperPlanner(rng, per_hour=whisper_rate(cfg),
                                        events=whisper_rate(cfg) > 0)
+        self._install_circle(cfg)
         self._to_him_at: dict[int, float] = {}  # a member's last opener to him (TO_HIM_GAP_S)
         self._public_flirt_at = -math.inf  # the last public flirt planned (_flirt_turn)
         self._guild_used: dict[str, set[str]] = {}  # tonight's guild opener topics (_open_to_guild)
@@ -248,10 +250,18 @@ class TalkEngine(EmoteReactions):
         self.budget.set_to_him_rate(cfg.talk.openers_per_hour)
         self.whispers.set_rate(whisper_rate(cfg))
         self.whispers.events = whisper_rate(cfg) > 0  # chattiness 0: no unprompted whisper
+        self._install_circle(cfg)
         self.recall.set_tau(cfg.memory.depth_days)
         self.asides.set_jealousy(cfg.romance.jealousy)
         self.set_human(self.human.guid)
         self.life.configure(cfg)  # last: its meta write never stops the rest
+
+    def _install_circle(self, cfg: MindConfig) -> None:
+        """[talk] close_circle: his few close members (talk/circle.py), read fresh from here and
+        every CIRCLE_REFRESH_S, are the only ones whose whispers and DM openers start private
+        talk with him (WhisperPlanner); 0: anyone, as before round 1."""
+        circle.install(circle.CircleCache(self.store, lambda: self.human.guid,
+                                          cfg.talk.close_circle))
 
     def register_source(self, src: TurnSource) -> None:
         self._sources.append(src)

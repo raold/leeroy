@@ -44,6 +44,16 @@ def clock():
     return engine_clock()
 
 
+@pytest.fixture
+def written_pacing(monkeypatch):
+    """The whisper pacing the hold tests were written for (before round 1: one member 10
+    minutes apart, 8 an hour), so their short windows still see the clock start whispers; the
+    holds are what they test. Round 1's pacing (40 minutes, 2 an hour; owner ruling 2026-12-05)
+    has its own tests (test_romance.py, test_circle.py and the rate tests here)."""
+    monkeypatch.setattr(romance_mod, "WHISPER_GAP_S", 600.0)
+    monkeypatch.setattr(romance_mod, "WHISPERS_HOUR_MAX", 8)
+
+
 def woman(guid, name, stance, **kw):
     return make_persona(guid, name, player_gender="female", stance=stance, **kw)
 
@@ -76,7 +86,8 @@ def tune(p, **dials):
 
 def test_the_rates_are_talk_keys_with_defaults_and_validation(tmp_path):
     cfg = load_config(tmp_path / "missing.toml")
-    assert (cfg.talk.whispers_per_hour, cfg.talk.openers_per_hour) == (4, 2)
+    # whispers: about one an hour (owner ruling 2026-12-05, "a few close ones"; 4 before)
+    assert (cfg.talk.whispers_per_hour, cfg.talk.openers_per_hour) == (1, 2)
     (tmp_path / "ok.toml").write_text("[talk]\nwhispers_per_hour = 2.5\nopeners_per_hour = 0\n",
                                       encoding="utf-8")
     ok = load_config(tmp_path / "ok.toml")
@@ -131,26 +142,30 @@ def hours_of_whispers(per_hour, cands, *, hours=40, lift=1.0, seed=3):
 
 
 def test_the_planner_whispers_at_its_rate_with_pacing():
+    """About `per_hour` an hour (1, the shipped rate since round 1's ruling of 2026-12-05),
+    drawn by who wants him most; whatever the rate, at most WHISPERS_HOUR_MAX in any hour."""
     cands = {g: (woman(g, f"W{g}", s), rel(g, 20.0)) for g, s in
              ((201, "lust"), (202, "drawn"), (203, "fond"), (204, "lust"))}
-    rate, by = hours_of_whispers(4.0, cands)
-    assert 3.5 <= rate <= 4.5
+    rate, by = hours_of_whispers(1.0, cands, hours=120)
+    assert 0.85 <= rate <= 1.15
     assert by[201] > by[203] and by[204] > by[203]
     assert hours_of_whispers(0.0, cands, hours=5)[0] == 0
-    # within one session, an hour holds 3-6 of them
+    # a rate of 4 (the default before round 1) saturates under the hour's ceiling
+    assert hours_of_whispers(4.0, cands)[0] <= WHISPERS_HOUR_MAX
     for seed in range(20):
         n = hours_of_whispers(4.0, cands, hours=1, seed=seed)[0]
-        assert 3 <= n <= 6, seed
+        assert 1 <= n <= WHISPERS_HOUR_MAX, seed
 
 
 def test_member_dials_move_the_rate_itself():
+    """At half the shipped rate, so the hour's ceiling never caps the bold dials' pull."""
     base = {g: (woman(g, f"W{g}", "lust"), rel(g)) for g in (201, 202, 203)}
     bold = {g: (tune(p, forward=10), r) for g, (p, r) in base.items()}
     quiet = {g: (tune(p, talkative=0), r) for g, (p, r) in base.items()}
-    assert hours_of_whispers(4.0, bold)[0] > 1.6 * hours_of_whispers(4.0, base)[0]
-    assert hours_of_whispers(4.0, quiet, hours=5)[0] == 0
-    assert (hours_of_whispers(4.0, base, lift=romance_lift(9))[0]
-            > hours_of_whispers(4.0, base, lift=romance_lift(1))[0])
+    assert hours_of_whispers(0.5, bold)[0] > 1.6 * hours_of_whispers(0.5, base)[0]
+    assert hours_of_whispers(0.5, quiet, hours=5)[0] == 0
+    assert (hours_of_whispers(0.5, base, lift=romance_lift(9))[0]
+            > hours_of_whispers(0.5, base, lift=romance_lift(1))[0])
 
 
 def test_an_event_whisper_takes_the_clocks_place_and_a_hold_waits():
@@ -270,7 +285,9 @@ def test_an_hour_of_his_play_brings_whispers_and_openers_to_him(store, clock, tm
         to_him = [x for x in lines if x[3] == "burst:to_him"]
         guild = [u["ts"] for u in r.store.conn.execute(
             "SELECT ts FROM utterance WHERE dropped IS NULL AND why LIKE 'burst:guild:%'")]
-        assert 3 <= len(whispers) <= 6, lines
+        # the whispers' clock at its shipped rate, about one an hour (round 1, owner ruling
+        # 2026-12-05; 3-6 at the earlier 4): never more than the hour's ceiling
+        assert len(whispers) <= WHISPERS_HOUR_MAX, lines
         # the openers' clock at 2 an hour (2026-11-15), most of them to the guild
         assert 1 <= len(to_him) + len(guild) <= 4, (lines, guild)
         assert all(ts >= t0 + LOGIN_QUIET_S for ts, *_ in lines)  # never in his login's quiet
@@ -278,7 +295,7 @@ def test_an_hour_of_his_play_brings_whispers_and_openers_to_him(store, clock, tm
         assert {g for _, g, _, _ in whispers} <= {101, 102, 103, 104}  # Ebbo has no reason
         whisper_to = {u["to_guid"] for u in store.conn.execute(
             "SELECT to_guid FROM utterance WHERE why LIKE 'whisper:%'")}
-        assert whisper_to == {HUMAN}
+        assert whisper_to <= {HUMAN}
     run(main())
 
 
@@ -328,7 +345,8 @@ def test_an_opener_to_him_goes_to_party_when_he_is_grouped_with_them(store, cloc
     run(main())
 
 
-def test_nothing_is_started_in_a_fight_the_wipe_or_its_debrief(store, clock, tmp_path):
+def test_nothing_is_started_in_a_fight_the_wipe_or_its_debrief(store, clock, tmp_path,
+                                                                 written_pacing):
     async def main():
         cast_for_initiation(store)
         r = make_rig(store, clock, tmp_path, script=numbered("thought {n} here"))
@@ -489,7 +507,8 @@ def test_him_chatting_through_the_hour_still_gets_every_reply(store, clock, tmp_
 
 
 def test_afk_holds_both_clocks_and_no_two_whispers_come_within_two_minutes(store, clock,
-                                                                           tmp_path):
+                                                                           tmp_path,
+                                                                           written_pacing):
     async def main():
         cast_for_initiation(store)
         r = make_rig(store, clock, tmp_path, script=numbered("thought {n} here"))
@@ -561,7 +580,7 @@ def test_a_due_whisper_the_spacing_refuses_is_logged_as_spacing(store, clock, tm
         now = clock.now()
         while w.maybe(now, "idle", r.engine._whisper_cands(now)) is None:
             pass  # an event's whisper drawn just now: the clock's next is seconds away
-        await r.advance(20)
+        await r.advance(60)  # the clock's next, at two an hour, is under a minute away
         assert w.next_at <= clock.now()
         with caplog.at_level(logging.INFO, logger="leeroy_mind"):
             await r.engine.tick(clock.now())
@@ -612,7 +631,7 @@ def test_the_openers_clock_starts_over_each_session(store, clock, tmp_path):
     run(main())
 
 
-def test_whatever_the_dials_at_most_8_whispers_and_12_openers_an_hour():
+def test_whatever_the_dials_at_most_2_whispers_and_12_openers_an_hour():
     bold = {g: (tune(woman(g, f"W{g}", "lust"), forward=10, talkative=10), rel(g, 80.0))
             for g in range(201, 221)}
     w = WhisperPlanner(R(2), per_hour=60.0)
@@ -626,7 +645,7 @@ def test_whatever_the_dials_at_most_8_whispers_and_12_openers_an_hour():
         now += 5.0
     assert times
     assert max(sum(1 for t in times if a <= t < a + 3600) for a in times) <= WHISPERS_HOUR_MAX
-    assert WHISPERS_HOUR_MAX == 8 and TO_HIM_HOUR_MAX == 12
+    assert WHISPERS_HOUR_MAX == 2 and TO_HIM_HOUR_MAX == 12  # whispers: round 1 (8 before)
     b = BurstBudget(10, R(4), to_him_per_hour=60.0)
     planned, now = [], 0.0
     while now < 6 * 3600:
@@ -693,7 +712,7 @@ def test_the_guild_calendar_is_an_opener_topic_within_a_day(store, clock, tmp_pa
     run(main())
 
 
-def test_a_5man_boss_fight_holds_both_clocks(store, clock, tmp_path):
+def test_a_5man_boss_fight_holds_both_clocks(store, clock, tmp_path, written_pacing):
     async def main():
         cast_for_initiation(store)
         r = make_rig(store, clock, tmp_path, script=numbered("thought {n} here"))
@@ -736,7 +755,7 @@ def test_a_live_rescale_through_apply_config(store, clock, tmp_path):
         r.engine.apply_config(replace(cfg, talk=replace(cfg.talk, chattiness=8)))
         assert r.engine.whispers.next_at - now == pytest.approx(w_left / 2)
         assert r.engine.budget.to_him_next - now == pytest.approx(o_left / 2)
-        r.engine.apply_config(replace(cfg, talk=replace(cfg.talk, whispers_per_hour=2,
+        r.engine.apply_config(replace(cfg, talk=replace(cfg.talk, whispers_per_hour=0.5,
                                                         openers_per_hour=1)))
         assert r.engine.whispers.next_at - now == pytest.approx(w_left * 2)
         assert r.engine.budget.to_him_next - now == pytest.approx(o_left * 2)

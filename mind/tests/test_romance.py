@@ -10,7 +10,7 @@ from conftest import _base_persona_dict
 from leeroy_mind.human import HumanIdentity
 from leeroy_mind.personas.schema import persona_from_dict
 from leeroy_mind.storage.rows import ROMANCE_STAGES, Relationship
-from leeroy_mind.talk import romance
+from leeroy_mind.talk import circle, romance
 from leeroy_mind.talk.budget import DayPhase
 from leeroy_mind.talk.raid import RaidPhase
 from leeroy_mind.talk.romance import (ARC_STAGES, ASIDE_INSTRUCTIONS, ATTITUDE_TEXT, BANDS,
@@ -454,12 +454,12 @@ def test_whisper_pacing_without_caps():
     w.start_session()
     last: dict[int, float] = {}
     by: Counter = Counter()
-    for minute in range(240):
+    for minute in range(24 * 60):
         now = 50_000.0 + minute * 60
         g = w.maybe(now, ("after_kill", "idle", "late")[minute % 3], cands)
         if g is None:
             continue
-        assert now - last.get(g, -1e9) >= 600  # one woman, 10 minutes apart at least
+        assert now - last.get(g, -1e9) >= romance.WHISPER_GAP_S  # one woman, 40 minutes apart
         last[g] = now
         by[g] += 1
     assert sum(by.values()) > 5  # no per-session cap
@@ -486,7 +486,77 @@ def test_whisper_pacing_survives_a_relog():
         t += 1
     w.start_session()  # he logged out and back in
     assert all(w.maybe(t + 60 + i, "idle", one) is None for i in range(500))
-    assert any(w.maybe(t + 600 + i, "idle", one) == 201 for i in range(100))
+    assert any(w.maybe(t + romance.WHISPER_GAP_S + i, "idle", one) == 201 for i in range(100))
+
+
+# -- his close circle (owner ruling 2026-12-05, "a few close ones": Task 17) ---------------------
+
+class StubCircle:
+    def __init__(self, members):
+        self._members = frozenset(members)
+
+    def members(self, now):
+        return self._members
+
+
+def five():
+    """Five members, each with a reason to whisper him: three women who want or like him, two
+    men who like him."""
+    return {101: (woman(101, "Arka", "lust"), rel("none", 20.0, a=101)),
+            102: (woman(102, "Belra", "drawn"), rel("none", 20.0, a=102)),
+            103: (woman(103, "Coros", "fond"), rel("none", 20.0, a=103)),
+            104: (man(104, "Dunna", "teaser"), rel("none", 60.0, a=104)),
+            105: (man(105, "Ebbo", "sulker"), rel("none", 60.0, a=105))}
+
+
+def run_planner(w, cands, *, hours, step=5.0, t0=10_000.0):
+    """(time, guid) of every whisper the planner's clock and an idle event per step draw."""
+    out, now = [], t0
+    while now < t0 + hours * 3600:
+        if w.due(now):
+            g = w.start(now, cands)
+            if g is not None:
+                out.append((now, g))
+        g = w.maybe(now, "idle", cands)
+        if g is not None:
+            out.append((now, g))
+        now += step
+    return out
+
+
+def test_planner_draws_only_inside_the_circle():
+    circle.install(StubCircle({101, 102}))
+    cands = five()
+    drawn = run_planner(WhisperPlanner(R(3), per_hour=60.0), cands, hours=6)
+    assert drawn and {g for _, g in drawn} == {101, 102}
+    # the owner's DM photo-holder preference reads the planner's pool (server/dms.py): the same
+    assert set(WhisperPlanner(R(1))._pool(10_000.0, cands, 1.0)) == {101, 102}
+    # a whisper she starts of her own accord (a raid flirt) too
+    w = WhisperPlanner(R(1), per_hour=1.0)
+    assert not w.inside(10_000.0, 104) and not w.take(10_000.0, 104)
+    assert w.inside(10_000.0, 101) and w.take(10_000.0, 101)
+    circle.install(StubCircle(()))  # an empty circle: nobody opens
+    assert run_planner(WhisperPlanner(R(3), per_hour=60.0), cands, hours=2) == []
+
+
+def test_no_circle_means_everyone():
+    circle.install(None)
+    drawn = run_planner(WhisperPlanner(R(3), per_hour=60.0), five(), hours=24)
+    assert {g for _, g in drawn} == {101, 102, 103, 104, 105}
+
+
+def test_at_most_two_an_hour_and_one_member_every_40_min():
+    circle.install(None)
+    assert (romance.WHISPERS_HOUR_MAX, romance.WHISPER_GAP_S) == (2, 2400.0)
+    drawn = run_planner(WhisperPlanner(R(2), per_hour=60.0), five(), hours=3)
+    times = [t for t, _ in drawn]
+    assert max(sum(1 for t in times if a <= t < a + 3600) for a in times) == 2
+    last, gaps = {}, []
+    for t, g in drawn:
+        if g in last:
+            gaps.append(t - last[g])
+        last[g] = t
+    assert gaps and min(gaps) >= 2400
 
 
 def test_an_aside_never_said_gives_its_place_in_the_hour_back():
