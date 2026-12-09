@@ -144,3 +144,20 @@ def test_the_raidplay_table_is_read_by_its_own_module_without_a_warning(tmp_path
     p.write_text("[raidplay]\nrespond = true\n", encoding="utf-8")
     load_config(p)
     assert "unknown section" not in caplog.text
+
+
+def test_episodes_switch(tmp_path, caplog):
+    """[talk] episodes (the "What just happened" block; shipped, so on): on when the key is
+    missing, as written, off for an explicit false, and off for anything else, logged once."""
+    assert load_config(tmp_path / "missing.toml").talk.episodes is True
+    assert "\nepisodes = true " in DEFAULT_TOML
+    p = tmp_path / "m.toml"
+    for raw, want in (("true", True), ("false", False)):
+        p.write_text(f"[talk]\nepisodes = {raw}\n", encoding="utf-8")
+        assert load_config(p).talk.episodes is want
+    p.write_text('[talk]\nepisodes = "episodes-test-on"\n', encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        assert load_config(p).talk.episodes is False
+        assert load_config(p).talk.episodes is False
+    assert caplog.text.count("talk_episodes_invalid key=episodes") == 1
+    assert "episodes-test-on" not in caplog.text

@@ -92,9 +92,11 @@ ENCOUNTER_MEMBERS: dict[str, tuple[str, ...]] = {
 
 
 def boss_name(map_id: int, boss_id: int, given: str = "") -> str:
-    """A non-empty name from the bridge wins, then the table, then a generic phrase."""
+    """A non-empty name from the bridge wins, then the raids' table, then the dungeons', then a
+    generic phrase."""
     given = (given or "").strip()
-    return given or BOSS_NAMES.get((map_id, boss_id)) or "the boss"
+    return (given or BOSS_NAMES.get((map_id, boss_id)) or DUNGEON_BOSS_NAMES.get((map_id, boss_id))
+            or "the boss")
 
 
 RAID_MAPS = frozenset(m for m, _ in BOSS_NAMES)

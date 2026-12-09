@@ -88,6 +88,37 @@ def test_cast_logout_zone_and_idle():
     assert w.human_idle(1000.0 + 301, idle_s=300)
 
 
+def test_zone_with_map_updates_the_continent():
+    w = make_world()
+    w.apply(Zone(1, 101, 1637, "Orgrimmar", map=1), 0.0)
+    assert w.place_of(101) == (1637, 1, True)
+    assert w.members[101].map == 1
+
+
+def test_a_zone_without_its_map_leaves_the_map_stale_until_one_is_seen():
+    """place_of says whether her map was seen at least as late as her zone: a zone event from an
+    older native carries no map, so the cast's continent no longer goes with the zone. Order
+    decides, not the clock: one second holds many events."""
+    w = make_world()
+    assert w.place_of(101) == (10, 0, True)  # the cast's own observation
+    w.apply(Zone(1, 101, 1637, "Orgrimmar"), 1.0)
+    assert w.place_of(101) == (1637, 0, False)
+    w.apply(Death(2, 101, 1, 0), 1.0)
+    assert w.place_of(101) == (1637, 1, True)
+    w.apply(Zone(3, 101, 14, "Durotar"), 1.0)
+    assert w.place_of(101) == (14, 1, False)
+    w.apply(Chat(ts=0, channel="discord:general", from_guid=101, from_name="x", to_guid=0,
+                 text="hi", map=0, zone=0), 2.0)
+    assert w.place_of(101) == (14, 1, False)  # a Discord line says nothing of where she is
+    w.apply(Chat(ts=0, channel="guild", from_guid=101, from_name="x", to_guid=0, text="hi",
+                 map=1, zone=14), 2.0)
+    assert w.place_of(101) == (14, 1, True)
+    w.apply(Zone(4, 101, 1637, "Orgrimmar"), 3.0)
+    w.apply(Cast(ts=0, members=(mem(101, zone=12),)), 3.0)  # a push carries both
+    assert w.place_of(101) == (12, 0, True)
+    assert w.place_of(999) == (0, -1, False)  # nobody the world knows
+
+
 def test_afk_events():
     w = make_world()
     w.apply(Zone(ts=0, guid=HUMAN, zone_id=10, zone_name="z"), 100.0)

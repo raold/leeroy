@@ -329,6 +329,15 @@ def test_boss_table_known_indices():
     assert boss_name(631, 11, "  ") == "Sindragosa"
 
 
+def test_boss_name_falls_back_to_the_dungeons_before_the_boss():
+    """The bridge's name, then the raids', then the dungeons' (Task 2's yardstick names dungeon
+    bosses so), then "the boss"; one (map, boss) never borrows another map's name."""
+    assert boss_name(574, 2) == "Ingvar the Plunderer" and boss_name(632, 1) == "the Devourer of Souls"
+    assert boss_name(601, 2) == "Anub'arak" and boss_name(649, 4) == "Anub'arak"
+    assert boss_name(574, 2, "Ingvar") == "Ingvar"  # a bridge name still wins
+    assert boss_name(576, 5) == boss_name(608, 0) == "the boss"  # left out on purpose: not fights
+
+
 def test_boss_table_covers_the_wotlk_raids():
     counts = {}
     for (m, _), name in BOSS_NAMES.items():
