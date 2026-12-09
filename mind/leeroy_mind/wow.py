@@ -101,6 +101,11 @@ def boss_name(map_id: int, boss_id: int, given: str = "") -> str:
 
 RAID_MAPS = frozenset(m for m, _ in BOSS_NAMES)
 
+# The open world: the four continents and Ebon Hold. Every other map is an instance (a dungeon or
+# a raid of any expansion, the Wrath ones boss tables leave out among them), or a battleground,
+# whose zone id is the same in every copy of it.
+OPEN_WORLD = frozenset({0, 1, 530, 571, 609})
+
 # The Wrath 5-man dungeons, named as prose ("in the Nexus").
 DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Stratholme",
             599: "the Halls of Stone", 600: "Drak'Tharon Keep", 601: "Azjol-Nerub",

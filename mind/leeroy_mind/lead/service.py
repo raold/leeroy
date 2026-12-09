@@ -32,6 +32,7 @@ from leeroy_mind.logs import log as log_event
 from leeroy_mind.raidlead.designate import nights
 from leeroy_mind.talk.select import ReplyTurn
 from leeroy_mind.talk.turns import Turn, TurnKind
+from leeroy_mind.wow import OPEN_WORLD
 
 from . import parse as P
 from . import words as W
@@ -41,9 +42,6 @@ log = logging.getLogger(__name__)
 GAME_CHANNELS = frozenset({"party", "raid", "raid_warning", "whisper"})
 FEATURE = "lead"  # the hello feature: lead_do (LeeroyProtocol.h)
 BG_MAPS = frozenset({30, 489, 529, 559, 562, 566, 572, 607, 617, 618, 628})
-# The open world: the four continents and Ebon Hold. Every other map is an instance (a dungeon or
-# a raid of any expansion, the Wrath ones boss tables leave out among them), or a battleground.
-OPEN_WORLD = frozenset({0, 1, 530, 571, 609})
 RAID_QUIET = frozenset({"combat", "wipe_silence", "wipe_debrief"})
 # raid_control refusals that mean no dungeon-clear run is left for his group to stop
 DC_GONE = frozenset({"no_group", "not_cast", "no_tank"})

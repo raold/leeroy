@@ -288,13 +288,20 @@ def summary(paste: Paste, *, called: str) -> str:
     return f"({called} pasted {what_pasted(paste)}: {', '.join(bits)})"
 
 
+# The game channels a paste of his is read from: never a whisper, a Discord line (a DM, a group DM
+# or a channel) or officer chat, since the episode block gives it to everyone in his group.
+PASTE_CHANNELS = ("party", "raid", "raid_warning", "guild", "say", "yell")
+
+
 def recent_paste(conn, *, human: int, now: float, window_s: float = 180.0) -> tuple[Paste, float] | None:
     """His newest paste burst (the rows of one kind, each within PASTE_BURST_S of the next) that
-    ended within `window_s` before `now`, with the time of its last row. Whispers are not read."""
+    ended within `window_s` before `now`, with the time of its last row. Only PASTE_CHANNELS are
+    read."""
     found = conn.execute(
         "SELECT id, ts, channel, from_guid, from_name, to_guid, text, map, zone, session_id, thread_id, origin "
-        "FROM chat_line WHERE from_guid=? AND origin='human' AND channel != 'whisper' AND ts BETWEEN ? AND ? "
-        "ORDER BY ts DESC, id DESC LIMIT 400", (human, now - window_s, now)).fetchall()
+        f"FROM chat_line WHERE from_guid=? AND origin='human' AND channel IN ({','.join('?' * len(PASTE_CHANNELS))}) "
+        "AND ts BETWEEN ? AND ? ORDER BY ts DESC, id DESC LIMIT 400",
+        (human, *PASTE_CHANNELS, now - window_s, now)).fetchall()
     burst: list[ChatLineRow] = []
     kind = ""
     for t in found:
