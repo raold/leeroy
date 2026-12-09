@@ -524,33 +524,36 @@ def _loot(conn, *, guid, now, since) -> list[Fact]:
     return out
 
 
-def _with_him(p: dict | None, guid: int, human: int) -> bool:
-    members = (_ids(p.get("members")) | _ids([p.get("leader_guid")])) if p is not None else set()
-    return guid in members and human in members
+def _members(p: dict | None) -> set[int]:
+    return (_ids(p.get("members")) | _ids([p.get("leader_guid")])) if p is not None else set()
 
 
 def _his_group(conn, *, guid, human, now, since, names, called, group) -> list[Fact]:
-    """When she joined his group (or he hers), the newest time in the window, while she is in it;
-    named by its leader."""
+    """When she came to be in his group, the newest time in the window, while she is in it; named
+    by its leader. A group row is always his group, so who joined whom is read from its leader: a
+    leader other than him who was not in his group before led a group he joined, she already in it."""
     if guid not in group:
         return []
     before = conn.execute("SELECT payload FROM game_event WHERE type='group' AND ts<? AND json_valid(payload) "
                           "ORDER BY ts DESC, id DESC LIMIT 1", (since,)).fetchone()
-    was, joined = _with_him(_json(before[0]) if before else None, guid, human), None
+    prev = _json(before[0]) if before else None
+    joined = None
     for ts, p in _events(conn, "group", since, now):
-        inside = _with_him(p, guid, human)
-        if inside and not was:
-            joined = (ts, p)
-        was = inside
+        if {guid, human} <= _members(p) and not {guid, human} <= _members(prev):
+            joined = (ts, p, p.get("leader_guid") not in _members(prev))
+        prev = p
     if joined is None:
         return []
-    ts, p = joined
+    ts, p, he_joined = joined
     what, ago, leader = "raid" if p.get("raid") is True else "group", _ago(now - ts), p.get("leader_guid")
-    owner = called if leader == human else names.get(leader) if _int(leader) else None
+    owner = names.get(leader) if _int(leader) else None
     if leader == guid:
         text = f"{_cap(called)} joined your {what} {ago}."
     elif leader == human:
         text = f"You joined {called}'s {what} {ago}."
+    elif he_joined:
+        text = (f"{_cap(called)} joined {owner}'s {what}, with you in it, {ago}." if owner
+                else f"{_cap(called)} joined the {what} you are in {ago}.")
     else:
         whose = f"{owner}'s" if owner else "a"
         text = f"You joined {whose} {what} with {called} {ago}."

@@ -440,6 +440,13 @@ def test_a_shared_achievement_is_one_line_and_the_kill_stays_on_top(db):
     assert len(deed) == 1 and (deed[0].his, deed[0].shared, deed[0].surprise) == (True, True, 2.0)
 
 
+def test_an_achievement_burst_chains_from_its_last_earner(db):
+    for i, g in enumerate((102, 103, 104)):  # 50 s apart: the third is 100 s after the first
+        event(db, NOW - 150 + 50 * i, "achievement", {"guid": g, "achievement_id": 9, "name": "Slow Deed"}, guid=g)
+    assert [f.text for f in facts(db, 101) if f.kind == "achievement"] == [
+        "Belra and 2 others earned Slow Deed 50 s ago; the guild's gz are for them."]
+
+
 def test_an_achievement_burst_without_her_or_him(db):
     for i, g in enumerate((102, 103, 104, 105)):
         event(db, NOW - 120 + 20 * i, "achievement", {"guid": g, "achievement_id": 7, "name": "Big Deed"}, guid=g)
@@ -469,8 +476,6 @@ def test_group_join_and_his_zone_for_his_group(db):
     assert not any("joined" in line for line in lines(db, 102, group=group))  # in it all along
     assert "Testy went to Dalaran 100 s ago." in lines(db, 102, group=group)
     assert not any("Dalaran" in line or "joined" in line for line in lines(db, 105, group=group))
-    event(db, NOW - 150, "group", {"leader_guid": HUMAN, "raid": False, "members": [HUMAN, 101, 102, 103]})
-    event(db, NOW - 50, "group", {"leader_guid": HUMAN, "raid": False, "members": [HUMAN, 101, 102]})
     zone = [f for f in facts(db, 102, group=group, zone=DALARAN) if f.kind == "zone"][0]
     joined = [f for f in facts(db, 101, group=group) if f.kind == "group"][0]
     # context, never what "how was that" points at
@@ -480,12 +485,25 @@ def test_group_join_and_his_zone_for_his_group(db):
     assert not any("joined" in line for line in lines(db, 103, group=group))  # she left again
 
 
-def test_a_group_join_names_its_leader(db):
+def test_he_joins_a_group_she_is_in(db):
+    """A group row is always his group: Belra's raid appears with Coros already in it, so he joined."""
+    event(db, NOW - 300, "group", {"leader_guid": HUMAN, "raid": False, "members": [HUMAN, 105]})
     event(db, NOW - 200, "group", {"leader_guid": 102, "raid": True, "members": [102, HUMAN, 103]})
-    assert "You joined Belra's raid with Testy 3 min ago." in lines(db, 103, group={102, HUMAN, 103})
+    assert "Testy joined Belra's raid, with you in it, 3 min ago." in lines(db, 103, group={102, HUMAN, 103})
     assert "Testy joined your raid 3 min ago." in lines(db, 102, group={102, HUMAN, 103})
     event(db, NOW - 100, "group", {"leader_guid": 999, "raid": False, "members": [999, HUMAN, 104]})
+    assert "Testy joined the group you are in 100 s ago." in lines(db, 104, group={999, HUMAN, 104})
+
+
+def test_she_joins_a_group_he_is_in(db):
+    event(db, NOW - 300, "group", {"leader_guid": 102, "raid": True, "members": [102, HUMAN]})
+    event(db, NOW - 200, "group", {"leader_guid": 102, "raid": True, "members": [102, HUMAN, 103]})
+    assert "You joined Belra's raid with Testy 3 min ago." in lines(db, 103, group={102, HUMAN, 103})
+    event(db, NOW - 120, "group", {"leader_guid": 999, "raid": False, "members": [999, HUMAN]})
+    event(db, NOW - 100, "group", {"leader_guid": 999, "raid": False, "members": [999, HUMAN, 104]})
     assert "You joined a group with Testy 100 s ago." in lines(db, 104, group={999, HUMAN, 104})
+    event(db, NOW - 60, "group", {"leader_guid": HUMAN, "raid": False, "members": [HUMAN, 999, 104, 105]})
+    assert "You joined Testy's group 60 s ago." in lines(db, 105, group={999, HUMAN, 104, 105})
 
 
 # -- pastes and privacy ----------------------------------------------------------------------------
