@@ -1669,7 +1669,7 @@ db = { from = "game_event", where = "type = 'bg_score'", time = "ts", unit = "s"
 [[feature]]
 id = "what_happened"
 name = "What just happened: a member's prompt on a game channel or whisper says what she saw with him"
-prs = []
+prs = [571]
 note = "No line is logged for a turn with nothing to say (no fact in the last 30 min of her vantage), so a quiet evening leaves it unverified."
 
 [[feature.switch]]
@@ -1697,7 +1697,7 @@ example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "WARNING", "event": 
 [[feature]]
 id = "speech_restraint"
 name = "Speech restraint: a sent line keeps to what she saw (a record she never saw loses its clause)"
-prs = []
+prs = [571]
 note = "Only a changed line is logged: a quiet evening, or lines with nothing to restrain, leave it unverified."
 
 [[feature.switch]]
