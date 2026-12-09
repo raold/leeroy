@@ -13,10 +13,13 @@ from leeroy_mind.bodies import ALL
 from leeroy_mind.claims.store import add, supersede
 from leeroy_mind.culture.wowcal import BOOT_KEY
 from leeroy_mind.personas.io import save_persona
-from leeroy_mind.protocol import (BgJoin, BgRow, BgScore, BgUpdate, Boss, Chat, Death, Group, Hello,
-                                  Login, Logout, LootWon, TextEmote, Zone)
+from leeroy_mind.protocol import (Achievement, BgJoin, BgRow, BgScore, BgUpdate, Boss, Chat, Death, Group,
+                                  Hello, Login, Logout, LootWon, Member, TextEmote, Zone)
 from leeroy_mind.storage.rows import pack_vec
+from leeroy_mind.talk import awareness as live
+from leeroy_mind.talk.pipeline import TurnMeta
 from leeroy_mind.text import estimate_tokens
+from guards.test_live import rig, source, turn as live_turn  # noqa: F401 (rig: a fixture)
 
 
 def section(result, key):
@@ -68,11 +71,16 @@ def context(clock, **kw):
 
 def test_all_parts_have_real_sources_and_no_generated_cause(populated, clock):
     result = card(populated, 101, context=context(clock, channel="guild", purpose="Raid planning"))
-    assert tuple(p.key for p in result.parts) == tuple(k for k in PRIORITY if k not in ('here', 'decisions', 'match'))
+    # a game channel's name and purpose alone make no Conversation part (card hygiene, R1)
+    assert tuple(p.key for p in result.parts) == tuple(k for k in PRIORITY
+                                                       if k not in ('here', 'decisions', 'match', 'context'))
+    thread = context(clock, channel="guild", purpose="Raid planning", thread=(ContextItem("THREAD_LINE"),))
+    assert section(card(populated, 101, context=thread), "context") == (
+        "Channel: guild\nPurpose: Raid planning\nThread: THREAD_LINE")
     game = section(result,"game")
     assert "online (last stored observation)" in game
     assert "zone: 210" in game and "instance: 9 (last encounter)" in game
-    assert "area: unknown" in game and "Combat: unknown" in game
+    assert "area: unknown" in game and "Combat:" not in game  # an unknown state is never written
     assert "His raid: #1, #101, #102" in game
     assert "Emote wave" not in section(result,"recent")
     assert "Received item #123" in section(result,"recent") and "Died" in section(result,"recent")
@@ -275,7 +283,7 @@ def test_all_body_hold_snapshot_and_finished_training(store,clock):
     assert "Holds: training" in card(source,101,context=context(clock)).render()
     store.set_meta("tg:lab:owned",json.dumps({"phase":"complete","guids":[101]}))
     store.set_meta("tg:benchmark:active",json.dumps({"members":[102],"owner":"PRIVATE"}))
-    assert "Holds: none recorded" in card(store,101,context=context(clock)).render()
+    assert "Holds:" not in card(store,101,context=context(clock)).render()  # none: no line
 
 
 def test_durable_realm_hold_codes_ignore_completed_and_other_members(clock):
@@ -301,7 +309,7 @@ def test_durable_realm_hold_codes_leave_out_a_failed_leaves_released_members(clo
         conn.execute("CREATE TABLE realm_action(owner, reserved_manifest, role, state, transport_state, policy, kind, evidence)")
         released=json.dumps({"job":{"state":"failed","released":[101]}})
         conn.execute("INSERT INTO realm_action VALUES ('raid','[101,102]','root','unknown','settled','ordinary','leave_pvp',?)",(released,))
-        assert "Holds: none recorded" in card(conn,101,context=context(clock)).render()
+        assert "Holds:" not in card(conn,101,context=context(clock)).render()
         assert "Holds: raid" in card(conn,102,context=context(clock)).render()
         conn.execute("UPDATE realm_action SET kind='rearm'")  # another kind cannot borrow the proof
         assert "Holds: raid" in card(conn,101,context=context(clock)).render()
@@ -549,3 +557,279 @@ def test_your_standing_reads_whole_on_both_paths(populated, clock, merged):
     if merged:
         lines.insert(0, "DKP: 20; rank 2")
     assert section(card(populated, 101, context=context(clock, channel="guild")), "standing") == "\n".join(lines)
+
+
+# -- card hygiene (human-likeness round 1, Task 13) -------------------------------------------
+
+NAMES = {1: "Testy", 101: "Arkon", 102: "Belra"}
+SKEW_S = 3.217  # row times lag the server's ms: a duration from the rows would show it
+
+
+def at(store, ev, ts):
+    store.insert_game_event(ev, session_id=None, ts=ts)
+
+
+def pvp_kill(store, ts, *, victim=101, killer=9001, map_id=571, zone=2817):
+    """The Realm's pvp_kill (realm/protocol.py PvpKill): a row with no guid of its own."""
+    with store.transaction():
+        store.conn.execute("INSERT INTO game_event(ts,type,guid,payload) VALUES (?,'pvp_kill',NULL,?)",
+                           (ts, json.dumps({"ts": int(ts * 1000), "killer": killer, "victim": victim,
+                                            "map": map_id, "zone": zone})))
+
+
+def kill(store, now, boss_id, *, ago, fight=None, map_id=533, members=(1, 101, 102)):
+    """A kill `ago` seconds before now; with `fight`, its engage that many server seconds before."""
+    end = now - ago
+    if fight is not None:
+        at(store, Boss(int((end - fight) * 1000), map_id, 7, boss_id, "", "engaged", members),
+           end - fight - SKEW_S)
+    at(store, Boss(int(end * 1000), map_id, 7, boss_id, "", "killed", members), end)
+
+
+@pytest.fixture
+def cast(store, clock):
+    seed_test_cast(store)
+    store.set_meta("human_guid", "1")
+    with store.transaction():
+        store.conn.execute("UPDATE cast_member SET online=1,map=533,zone=3456,updated=? WHERE guid=101",
+                           (clock.now() - 1000,))
+    at(store, Zone(0, 101, 3456, "Naxxramas", map=533), clock.now() - 1000)
+    return store
+
+
+def named(clock, **kw):
+    return CardContext(**{"now": clock.now(), "channel": "guild", "names": NAMES, **kw})
+
+
+def test_boss_kill_named(cast, clock):
+    """The bridge sends boss_name "": the card names the boss from the tables (wow.boss_name),
+    never "a boss", with the fight's length by the server's clock."""
+    now = clock.now()
+    kill(cast, now, 4, ago=180, fight=4)
+    result = card(cast, 101, context=named(clock))
+    assert section(result, "recent") == "Boss kill: Heigan the Unclean (4 s) 3 min ago"
+    assert "a boss" not in result.render(10000)
+    kill(cast, now, 2, ago=60, map_id=574)  # a dungeon's: the dungeons' table names it
+    assert section(card(cast, 101, context=named(clock)), "recent").startswith(
+        "2 boss kills in 2 min: Heigan the Unclean (4 s), Ingvar the Plunderer;")
+
+
+def test_duplicate_boss_kills_collapse(cast, clock):
+    from leeroy_mind.perception.coverage import covered
+    from leeroy_mind.perception.observed import Observed
+    now = clock.now()
+    kill(cast, now, 4, ago=14 * 60, fight=4)
+    kill(cast, now, 5, ago=8 * 60, fight=6)
+    kill(cast, now, 9, ago=2 * 60)  # its engage was never seen
+    kill(cast, now, 13, ago=60, map_id=631)  # an ICC gauntlet step is not a fight
+    result = card(cast, 101, context=named(clock))
+    recent = section(result, "recent")
+    assert recent.lower().count("boss kill") == 1
+    assert recent == ("3 boss kills in 12 min: Heigan the Unclean (4 s), Loatheb (6 s), Thaddius; "
+                      "the last 2 min ago")
+    assert covered(Observed("boss_name_block", ("Thaddius",), now - 120), result.render(10000))
+    assert "the boss" not in recent
+
+
+def test_no_combat_line_when_unknown(cast, clock):
+    assert "Combat:" not in card(cast, 101, context=named(clock)).render(10000)
+    known = CardSources(cast.conn, game={101: {"combat": True}})
+    assert "Combat: in combat" in section(card(known, 101, context=named(clock)), "game")
+
+
+def test_location_without_a_stale_continent(cast, clock):
+    """A zone event from an older native carries no map: the stored continent no longer goes
+    with the zone, so the card names the zone alone; a zone with its map names both."""
+    now = clock.now()
+    with cast.transaction():
+        cast.conn.execute("UPDATE cast_member SET map=571,zone=4395 WHERE guid=101")
+    at(cast, Zone(0, 101, 4395, "Dalaran", map=571), now - 1000)
+    at(cast, Zone(0, 101, 1637, "Orgrimmar"), now - 60)
+    text = card(cast, 101, context=named(clock)).render(10000)
+    assert "Location: Orgrimmar\n" in text or text.endswith("Location: Orgrimmar")
+    at(cast, Zone(0, 101, 1637, "Orgrimmar", map=1), now - 30)
+    assert "- Location: Orgrimmar, Kalimdor\n" in card(cast, 101, context=named(clock)).render(10000)
+
+
+@pytest.mark.parametrize("place,shown", [((1637, 571, False), "Location: Orgrimmar"),
+                                         ((1637, 1, True), "Location: Orgrimmar, Kalimdor"),
+                                         ((3456, 533, True), "Location: Naxxramas"),
+                                         ((999, 571, True), "Location: Northrend")])
+def test_the_live_world_says_whether_the_map_is_current(cast, clock, place, shown):
+    """The live card reads her place from the world (WorldView.place_of): a stale map is left
+    out, a zone named like its instance is said once, and a zone without a name gives the map."""
+    at(cast, Zone(0, 101, 1637, "Orgrimmar"), clock.now() - 60)
+    member = Member(101, "Arkon", 2, 1, 0, 80, 3, True, place[1], place[0], -1)
+    world = SimpleNamespace(members={101: member}, online={101}, group=None, human_guid=1,
+                            place_of={101: place}.get)
+    game = section(card(CardSources(cast.conn, world=world), 101, context=named(clock)), "game")
+    assert shown in game.splitlines() and "unknown" not in game
+
+
+@pytest.mark.parametrize("zone_id,zone,map_id", [
+    (4987, "The Ruby Sanctum", 724), (4493, "The Obsidian Sanctum", 615),
+    (4500, "The Eye of Eternity", 616), (4272, "Halls of Lightning", 602),
+    (4264, "Halls of Stone", 599), (4723, "Trial of the Champion", 650),
+    (4820, "Halls of Reflection", 668)])
+def test_an_instance_zone_is_said_once_whatever_its_the(cast, clock, zone_id, zone, map_id):
+    """The zone and the map table can differ by a leading "the" alone ("The Ruby Sanctum" and
+    "Ruby Sanctum", "Halls of Lightning" and "the Halls of Lightning"): one place, said once."""
+    at(cast, Zone(0, 101, zone_id, zone, map=map_id), clock.now() - 60)
+    assert f"Location: {zone}" in section(card(cast, 101, context=named(clock)), "game").splitlines()
+
+
+def test_no_location_line_when_nothing_is_known(store, clock):
+    game = section(card(store, 101, context=named(clock)), "game")
+    assert game.splitlines()[0] == "Arkon: unknown" and "Location" not in game
+    at(store, Zone(0, 101, 4395, "Dalaran"), clock.now() - 60)  # her zone, on a map not yet seen
+    assert "Location: Dalaran" in section(card(store, 101, context=named(clock)), "game").splitlines()
+
+
+def test_death_has_place_and_cause(cast, clock):
+    now = clock.now()
+    at(cast, Zone(0, 101, 2817, "Crystalsong Forest", map=571), now - 400)
+    at(cast, Death(0, 101, 571, 0), now - 120)
+    pvp_kill(cast, now - 121.5)                # hers, within 2 s
+    pvp_kill(cast, now - 600, victim=102)      # another member's
+    at(cast, Death(0, 101, 533, 0), now - 600)
+    pvp_kill(cast, now - 605)                  # 5 s off: not that death
+    recent = section(card(cast, 101, context=named(clock)), "recent").splitlines()
+    assert recent == ["Died in Crystalsong Forest (killed by a player) 2 min ago",
+                      "Died in Naxxramas 10 min ago"]
+    diagnostic = section(card(cast, 101, context=CardContext(now=now)), "recent")
+    assert "Died in map #571 (killed by a player)" in diagnostic
+
+
+def test_repeated_deaths_in_one_place_collapse(cast, clock):
+    now = clock.now()
+    at(cast, Zone(0, 101, 2817, "Crystalsong Forest", map=571), now - 800)
+    for ago in (700, 500, 300, 100, 30):
+        at(cast, Death(0, 101, 571, 0), now - ago)
+        pvp_kill(cast, now - ago + 1)
+    at(cast, Death(0, 101, 571, 0), now - 60)  # not by a player: another line
+    recent = section(card(cast, 101, context=named(clock)), "recent").splitlines()
+    assert recent == ["Died 5 times in Crystalsong Forest (killed by players); the last just now",
+                      "Died in Northrend 1 min ago"]
+
+
+def test_achievement_and_loot_rows_read_by_name(cast, clock):
+    now = clock.now()
+    at(cast, Achievement(0, 101, 1153, "Arathi Basin Perfection"), now - 30)
+    at(cast, LootWon(0, 101, 40384, "Invented Band", "need"), now - 90)
+    at(cast, Achievement(0, 102, 1154, "OTHER_MEMBER_ACHIEVEMENT"), now - 20)
+    recent = section(card(cast, 101, context=named(clock)), "recent").splitlines()
+    assert recent == ["Earned Arathi Basin Perfection just now", "Received Invented Band 1 min ago"]
+    diagnostic = section(card(cast, 101, context=CardContext(now=now)), "recent")
+    assert "Earned achievement #1153" in diagnostic and "Received item #40384" in diagnostic
+
+
+def test_a_scoreboard_is_the_match_parts_not_a_recent_line(cast, clock):
+    """C7: the Battleground part says her match; Recent events never repeats it."""
+    played(cast, clock, ago=120)
+    result = card(cast, 101, context=named(clock))
+    assert section(result, "match") and not section(result, "recent")
+
+
+def test_recent_false_drops_only_the_recent_part(cast, clock):
+    """With [talk] episodes on, "What just happened" says her boss kills, deaths, loot,
+    achievements and battlegrounds: recent=False leaves those out of the card. An emote at her
+    and his whispers are no episode, so they stay (C24). Her match that ended in the block's
+    window is the block's too (Task 14 wires the block: a game card with recent=False reads
+    match_lines with ended_before), so this card, whose match ended 2 min ago, has no
+    Battleground part; test_a_live_match_stays_on_the_card_and_a_fresh_one_goes_to_the_block
+    covers the live and the older match."""
+    now = clock.now()
+    kill(cast, now, 4, ago=180, fight=4)
+    at(cast, Death(0, 101, 533, 0), now - 200)
+    at(cast, LootWon(0, 101, 40384, "Invented Band", "need"), now - 90)
+    at(cast, Achievement(0, 101, 1153, "Arathi Basin Perfection"), now - 30)
+    played(cast, clock, ago=120)
+    whole = card(cast, 101, context=named(clock)).render(10000)
+    assert all(s in whole for s in ("Recent events", "Boss kill", "Died", "Received", "Earned"))
+    off = card(cast, 101, context=named(clock, recent=False)).render(10000)
+    assert "Recent events" not in off and "Location:" in off
+    assert "Battleground:" not in off  # ended 2 min ago: the block's (episodes.EPISODE_WINDOW_S)
+    at(cast, TextEmote(0, 1, "wave", 101), now - 10)
+    say(cast, 1, "HIS_WHISPER_TEXT", channel="whisper", to=101)
+    private = dict(channel="whisper", to_guid=1)
+    kept = section(card(cast, 101, context=named(clock, recent=False, **private)), "recent")
+    assert kept.splitlines() == ["Emote wave from Testy just now", "His whisper: HIS_WHISPER_TEXT"]
+
+
+def test_game_turn_card_has_no_conversation_copy(rig):
+    """A game prompt's Chat shows the chat; its card repeats none of it (no Thread, no Reply
+    to) and says no Conversation part of the channel alone. Discord keeps its part."""
+    e = rig.engine
+    e.cfg = dataclasses.replace(e.cfg, talk=dataclasses.replace(e.cfg.talk, aware=True))
+    line = source(rig, "CHAT_LINE_ONCE")  # stored, as the card's thread reads it
+    rig.world.add_line(rig.store.chat_lines([line])[0], rig.clock.now())  # and seen, as Chat reads it
+    for channel in ("guild", "party", "raid", "whisper"):
+        messages, _ = rig.sync(e.compose(live_turn(channel)))
+        game_prompt = "\n".join(m["content"] for m in messages)
+        assert live.BEGIN in game_prompt and "Conversation:" not in game_prompt, channel
+        if channel == "guild":  # the guild line reaches its own prompt once: in Chat
+            assert game_prompt.count("CHAT_LINE_ONCE") == 1
+    messages, _ = rig.sync(e.compose(live_turn("discord:general")))
+    assert "Conversation:\n- Channel: discord:general" in "\n".join(m["content"] for m in messages)
+
+
+def test_a_busy_whisper_keeps_her_dm_photo_line(rig, monkeypatch):
+    """Her Discord DM's photo lines come first in the card's history (no Chat shows them): a
+    busy whisper's own lines are left out before the last eight are taken, so they never push
+    the photo line out."""
+    from leeroy_mind.guards import HistoryLine
+    e = rig.engine
+    e.cfg = dataclasses.replace(e.cfg, talk=dataclasses.replace(e.cfg.talk, aware=True))
+    now = rig.clock.now()
+    photo = HistoryLine(1, now - 3600, 101, "Earlier in your Discord DM: PHOTO_LINE", "dm", 1, "101")
+    chat = tuple(HistoryLine(10 + i, now - 60 + i, 101 if i % 2 else 1, f"WHISPER_LINE_{i}", "whisper",
+                             1 if i % 2 else 101, "whisper") for i in range(10))
+    monkeypatch.setattr(e.live_review, "history", lambda *a, **kw: ((photo, *chat), (photo, *chat)))
+    block = e.live_review.block(live_turn("whisper"), TurnMeta("test"), close=False)
+    assert "PHOTO_LINE" in block and "WHISPER_LINE" not in block
+
+
+def test_the_live_card_leaves_out_a_stale_continent(rig):
+    e = rig.engine
+    e.cfg = dataclasses.replace(e.cfg, talk=dataclasses.replace(e.cfg.talk, aware=True))
+    for ev in (Zone(0, 101, 1637, "Orgrimmar"), Zone(0, 101, 1637, "Orgrimmar", map=1)):
+        rig.store.insert_game_event(ev, session_id=None)
+        rig.world.apply(ev, rig.clock.now())
+        block = e.live_review.block(live_turn("guild"), TurnMeta("test"), close=False)
+        shown = "Orgrimmar, Kalimdor" if ev.map == 1 else "Orgrimmar"
+        assert f"- Location: {shown}\n" in block
+
+
+def test_a_live_match_stays_on_the_card_and_a_fresh_one_goes_to_the_block(cast, clock):
+    """C5: with recent=False (the block on) a finished match is the card's only once it ended
+    before the block's window (episodes.EPISODE_WINDOW_S); one being played stays on the card
+    whatever ended_before says, and the block never shows it (it reads finished matches only)."""
+    from leeroy_mind.talk.episodes import happened
+    now = clock.now()
+    played(cast, clock, ago=120)
+    off = dict(channel="guild", recent=False)
+    assert section(card(cast, 101, context=named(clock, **off)), "match") == ""
+    assert "Arathi Basin" in section(card(cast, 101, context=named(clock)), "match")  # recent=True
+    block = happened(cast.conn, guid=101, human=1, now=now, names=NAMES, called="Testy",
+                     group=frozenset(), zone=0, trigger="")
+    assert sum("Arathi Basin" in x for x in block) == 1
+    # a match being played now (its scoreboard 30 s old): the card's, never the block's
+    for g in (1, 101):
+        at(cast, BgJoin(0, 12, 2, g, "horde"), now - 400)
+    at(cast, BgUpdate(0, 12, 2, 300_000, 1, 2, (BgRow(1, "horde", 5, 9, 0, 0, 0, 0, (0, 0)),
+                                                 BgRow(101, "horde", 1, 3, 0, 0, 0, 0, (0, 0)))), now - 30)
+    live = section(card(cast, 101, context=named(clock, **off)), "match")
+    assert live.startswith("In Warsong Gulch with Testy")
+    block = happened(cast.conn, guid=101, human=1, now=now, names=NAMES, called="Testy",
+                     group=frozenset(), zone=0, trigger="")
+    assert not any("Warsong Gulch" in x for x in block)
+
+
+@pytest.mark.parametrize("extra", [60, 0])
+def test_a_match_that_ended_before_the_window_stays_on_the_card(cast, clock, extra):
+    """One that ended EPISODE_WINDOW_S ago or longer is the card's (the block takes only those
+    that ended inside its window)."""
+    from leeroy_mind.talk.episodes import EPISODE_WINDOW_S
+    played(cast, clock, ago=EPISODE_WINDOW_S + extra)
+    off = section(card(cast, 101, context=named(clock, channel="guild", recent=False)), "match")
+    assert off.startswith("Last battleground (") and "Arathi Basin" in off

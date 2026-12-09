@@ -21,7 +21,12 @@ The situation mode (human-likeness core, spec section 9; wired by the pipeline o
 [talk] situation) keeps only the hard rules in the system message (SITUATION_RULES,
 situation_rules), moves "Right now:" next to the instruction (PromptParts.situation) and takes
 the reply's length from the caller (SITUATION_INSTRUCTIONS, render_instruction's
-`length_text`)."""
+`length_text`).
+
+What just happened ([talk] episodes, talk/episodes.py; human-likeness round 1, Task 14) is the last
+section before "Right now:" in the situation mode, her voice block and the instruction, under
+HAPPENED_HEAD: the live model attends only to the last 1,024 tokens in most of its layers, so what
+she just saw sits in that tail. The budget never cuts it (episodes.happened bounds it)."""
 import logging
 import random
 import re
@@ -35,6 +40,7 @@ from leeroy_mind.personas.schema import Persona, Typing
 from leeroy_mind.personas.screens import redact_real_name
 from leeroy_mind.storage.rows import ROMANCE_STAGES, ChatLineRow, PersonaStateRow, Relationship
 from leeroy_mind.talk.budget import DayPhase
+from leeroy_mind.talk.episodes import HAPPENED_HEAD
 from leeroy_mind.talk.states import RAID_CALLS, Altered, state_line
 from leeroy_mind.talk.turns import TurnKind
 from leeroy_mind.text import estimate_tokens, strip_wow_markup, truncate_words
@@ -137,6 +143,11 @@ class PromptParts:
     # sections, highest priority first (the card, her example lines, the glossary), after the
     # awareness card; the trim drops them from the end, before memories and chat give way
     wow: list[str] = field(default_factory=list)
+    # What just happened ([talk] episodes, talk/episodes.py happened): her facts by salience, each
+    # a "- " line under HAPPENED_HEAD after the grounding, the last section before "Right now:"
+    # (situation mode), her voice and the instruction; at most episodes.HAPPENED_TOKENS with its
+    # heading, so the trim never cuts it
+    happened: list[str] = field(default_factory=list)
 
 
 def replay(text: str, words: int = REPLAY_WORDS) -> str:
@@ -890,12 +901,20 @@ def _section(head: str, lines: list[str]) -> str:
     return head + "\n" + "\n".join(lines) if lines else ""
 
 
+def _happened(lines: list[str]) -> str:
+    """The block as episodes.happened measures it against its budget: HAPPENED_HEAD, then "- "
+    and each fact."""
+    return _section(HAPPENED_HEAD, ["- " + x for x in lines if x])
+
+
 SAMPLES_HEAD = "How you type (examples of your style; don't repeat them):"
 
 
 def render_messages(p: PromptParts) -> list[dict]:
     """The two messages, untrimmed. Empty sections are left out. In the situation mode
-    (p.situation) "Right now:" comes after the awareness card, just before the instruction."""
+    (p.situation) "Right now:" comes after the awareness card, just before the instruction.
+    What just happened (p.happened) follows the awareness card and the grounding, before
+    "Right now:" there, her voice and the instruction."""
     system = "\n\n".join(x for x in (
         p.card.strip(), _section(SAMPLES_HEAD, p.samples), p.rules.strip()) if x)
     people = [*p.rel_cards, *([p.real_name] if p.real_name else [])]
@@ -914,6 +933,7 @@ def render_messages(p: PromptParts) -> list[dict]:
         _section("Your last lines (don't make the same move again):", p.own_recent),
         p.awareness.strip(),
         *(w.strip() for w in p.wow),
+        _happened(p.happened),
         right_now if p.situation else "",
         p.voice.strip(),
         p.instruction.strip()) if x)
@@ -942,6 +962,7 @@ def section_tokens(p: PromptParts) -> dict[str, int]:
         ("own_recent", _section("Your last lines (don't make the same move again):", p.own_recent)),
         ("awareness", p.awareness.strip()),
         *((("wow", "\n\n".join(w.strip() for w in p.wow)),) if p.wow else ()),
+        *((("happened", _happened(p.happened)),) if p.happened else ()),
         ("instruction", p.instruction.strip()))}
 
 
@@ -963,13 +984,14 @@ def trim_to_budget(p: PromptParts, *, budget: int = LIVE_BUDGET) -> PromptParts:
     when later answers came after it. The speaker's own line his pushback is about (kept, fix
     wave G6) is never cut nor shortened either, and the last resort keeps it with the floor.
     The system message, the untrimmed sections, mood, real-name line, facts, the conversation's
-    "so far" lines (bounded where they are built), her voice block and instruction are never
-    cut (the mood in either place: PromptParts.situation). Memories stay a prefix of the input,
-    so len(result.memories) says which recalled memories were used."""
+    "so far" lines (bounded where they are built), what just happened (bounded by
+    episodes.happened), her voice block and instruction are never cut (the mood in either place:
+    PromptParts.situation). Memories stay a prefix of the input, so len(result.memories) says
+    which recalled memories were used."""
     t = replace(p, rel_cards=list(p.rel_cards), memories=list(p.memories), chat=list(p.chat),
                 elsewhere=list(p.elsewhere), style=list(p.style), so_far=list(p.so_far),
                 own_recent=list(p.own_recent), untrimmed=list(p.untrimmed), place=list(p.place),
-                wow=list(p.wow))
+                wow=list(p.wow), happened=list(p.happened))
     pin = p.pinned if p.facts and p.pinned is not None and 0 <= p.pinned < len(p.chat) else None
     kept = p.kept if p.kept is not None and 0 <= p.kept < len(p.chat) else None
     least = 1 if kept is None else 2  # the chat the last resort leaves

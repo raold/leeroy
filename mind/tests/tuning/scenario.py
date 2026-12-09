@@ -73,7 +73,14 @@ golden_prompts.json recorded them (tests/tuning/test_wow_golden.py proves both).
 geography (2026-11-20): its six whisper prompts gain the place line as golden_prompts.json's do;
 the guild prompts, which carry the grounding, get no place line (a game channel). Re-recorded for
 [talk] wow_topic (talk/wowtopic.py, on with the grounding there): each held guild answer gains
-the topic hold line at its instruction's end and nothing else (the greetings are not held)."""
+the topic hold line at its instruction's end and nothing else (the greetings are not held).
+
+[talk] episodes and restraint (human-likeness round 1, Task 14; on by default, off in every rig
+unless a test asks) are on in the core recordings (golden_core.json, golden_voice.json's "core") and
+the WoW recording, as the shipped defaults have them. Neither moved a prompt or a line there: no
+member has an episode of her own in the block's 30 minutes (the loot is his), and no line claims a
+record. golden_wow.json moved for the grounding's head only (its raid is three hours old and its
+turns carry no block: "Earlier (background):", tests/tuning/test_wow_golden.py)."""
 import asyncio
 import json
 import random
@@ -119,7 +126,8 @@ async def _run(store, clock, data_dir, core: bool = False, *, realism: bool = Fa
                heat=None, wow: bool = False) -> dict:
     r = make_rig(store, clock, data_dir, script=numbered("ok so line {n} then"), seed=7,
                  availability=6 if core else 0, life_state=core, intent=core, situation=core,
-                 shape=core, romance_realism=realism, wow_grounding=wow, wow_topic=wow)
+                 shape=core, romance_realism=realism, wow_grounding=wow, wow_topic=wow,
+                 episodes=core or wow, restraint=core or wow)
     if heat is not None:  # [heat] on (tests/heat): a function that attaches it to the rig
         heat(r)
     # the initiation clocks came later and have their own tests (test_initiate.py): off here,

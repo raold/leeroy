@@ -505,7 +505,9 @@ def test_the_recorded_raid_flag_is_kept_and_an_older_case_reads_one(rows, tmp_pa
 
 def test_the_copys_own_recent_events_are_not_the_episodes(tmp_path):
     """The copy holds a match Arkon played seconds before the replay: it is no part of a boss
-    episode an hour old, so it is never measured."""
+    episode an hour old, so it is never measured. The replayed answer's card names the boss and
+    its fight's length (card hygiene, R1: wow.boss_name and the engage's server ms), so both
+    categories are carried after the replay; the recorded prompt carried neither."""
     live, base, ids = live_with_episode(tmp_path, recent_bg=True)
     layout = prepared(tmp_path, live)
     with closing(sqlite3.connect(f"{(live / 'mind.db').resolve().as_uri()}?mode=ro",
@@ -524,8 +526,8 @@ def test_the_copys_own_recent_events_are_not_the_episodes(tmp_path):
                                        out=printed.append)
         assert code == 0
         result = json.loads("\n".join(printed))
-        assert result["categories"] == {"boss_name_block": [False, False],
-                                        "kill_time": [False, False]}
+        assert result["categories"] == {"boss_name_block": [False, True],
+                                        "kill_time": [False, True]}
     run(tmp_path, layout, body, real_clock=True, quick=True)
 
 

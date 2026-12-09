@@ -108,3 +108,204 @@ def test_opener_stance_reads_the_first_four_words():
     assert opener_stance("the boss is up") is None
     assert opener_stance("the boss is up yeah") is None  # the fifth word
     assert opener_stance("") is None
+
+
+# -- the restraint post-pass (Task 14): a sent line's claims held to what she saw ------------------
+
+import dataclasses  # noqa: E402
+
+import pytest  # noqa: E402
+
+from leeroy_mind.talk.restraint import RestraintCtx, drop_unbacked_record, restrain  # noqa: E402
+
+RECORD_FACT = "Heigan the Unclean died 60 s ago, 4 s after the pull, the fastest Heigan the Unclean kill yet (previous best 21 s)."
+
+
+def ctx(**kw) -> RestraintCtx:
+    """A game turn's context (the record step runs on game channels only)."""
+    base = dict(private=False, to_him=True, late=False, facts=(), his_names=("Testmage", "Testy"), seed="101:t",
+                game=True)
+    base.update(kw)
+    return RestraintCtx(**base)
+
+
+def test_restraint_ctx_is_frozen_and_ordered():
+    c = RestraintCtx(True, False, True, ("f",), ("Testy",), "s")
+    assert (c.private, c.to_him, c.late, c.facts, c.his_names, c.seed) == (True, False, True, ("f",), ("Testy",), "s")
+    assert c.game is False  # not a game turn unless the caller says so
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        c.late = False
+
+
+def test_unbacked_record_is_dropped_and_backed_kept():
+    assert "record" not in drop_unbacked_record("new record lol, gg", [])
+    assert drop_unbacked_record("new record lol, gg", []) == "gg"
+    assert "fastest" in drop_unbacked_record("fastest one yet", ["fastest Heigan yet (previous best 21 s)"])
+    assert drop_unbacked_record("new record lol, gg", [RECORD_FACT]) == "new record lol, gg"
+    assert drop_unbacked_record("pb on that, gg", ["You died 12 s ago (previous best 9 s)."]) == "pb on that, gg"
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("gg, new record lol", "gg"),
+    ("gg! fastest kill ever", "gg!"),
+    ("nice. personal best for me; ty heals", "nice. ty heals"),
+    ("easy. quickest clear we've had", "easy."),
+    ("new best on that boss, grats all", "grats all"),
+    ("pb on heigan, ty heals", "ty heals"),
+    ("new pb, gg", "gg"),
+    ("record time tonight, gz", "gz"),
+    ("record kill on that one; nice", "nice"),
+    ("fastest one yet!! gg", "gg"),
+    ("broke the record lol, gg", "gg"),
+    ("fastest heigan yet lol, gg", "gg"),
+    ("we did it in 21.5 s, a new record", "we did it in 21.5 s"),
+    ("server records lol, gg", "gg"),
+    ("gg wp", "gg wp"),  # nothing to drop
+    ("i recorded it for you, gg", "i recorded it for you, gg"),  # not a record claim
+    ("ok pbj time, brb", "ok pbj time, brb"),
+])
+def test_the_clause_with_the_claim_goes_and_the_rest_stays(line, kept):
+    assert drop_unbacked_record(line, []) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "fastest way to dalaran is the portal, hf",  # review probe: a route, never a record
+    "the quickest route is through the gate, ok",
+    "fastest to get there is a mage port, ty",
+    "not a record, but close",  # review probe: a negated claim
+    "no record tonight, sadly",
+    "not our fastest kill, but fine",
+    "For the record, i was afk",  # review probe: an idiom
+    "off the record, i liked it",
+    "a record of 21 s would be nice, gl",
+    "PB!! ok next pull",  # a bare pb claims nothing about a kill
+    "my record player broke lol, brb",
+])
+def test_words_that_claim_no_record_stay(line):
+    assert drop_unbacked_record(line, []) == line
+
+
+def test_a_dropped_clause_keeps_its_line_break():
+    assert drop_unbacked_record("gg, new record\nnext line", []) == "gg\nnext line"
+    assert drop_unbacked_record("gg\nnew record\nnext line", []) == "gg\nnext line"
+    assert drop_unbacked_record("gg\nok, new record lol\nnext line", []) == "gg\nok\nnext line"
+    assert drop_unbacked_record("gg\nnew record", []) == "gg"
+
+
+@pytest.mark.parametrize("line", [
+    "got [Record of the Fallen] from heigan, gg",  # review probe: an item named like a claim
+    "got |cffa335ee|Hitem:40384:0:0:0|h[Record of the Fallen]|h|r from heigan, gg",
+    "linking [Fastest Kill Yet Trophy], lol",
+    "[Personal Best], gz",
+])
+def test_an_item_link_is_never_a_claim(line):
+    assert drop_unbacked_record(line, []) == line
+
+
+def test_a_link_beside_a_claim_stays_whole():
+    assert drop_unbacked_record("[Shiny Helm, Heroic] dropped, new record", []) == "[Shiny Helm, Heroic] dropped"
+    link = "|cffa335ee|Hitem:1:0|h[Ring, of Record]|h|r"
+    assert drop_unbacked_record(f"won {link}, new record lol", []) == f"won {link}"
+
+
+def test_a_fact_without_a_record_backs_nothing():
+    assert drop_unbacked_record("new record, gg", ["Heigan the Unclean died 60 s ago, 4 s after the pull."]) == "gg"
+
+
+def test_restrain_never_empties_a_line():
+    assert restrain("new record", ctx()).strip()
+    assert restrain("new record", ctx()) == "new record"
+    assert restrain("new pb!!", ctx()) == "new pb!!"
+    assert restrain("new record, :)", ctx()) == "new record, :)"  # nothing but marks would be left
+
+
+def test_restrain_applies_the_record_step():
+    assert restrain("new record lol, gg", ctx()) == "gg"
+    assert restrain("new record lol, gg", ctx(facts=(RECORD_FACT,))) == "new record lol, gg"
+    assert restrain("gg wp", ctx(private=True, late=True)) == "gg wp"
+
+
+@pytest.mark.parametrize("line", ["new pb at the gym today, so tired", "new record lol, gg",
+                                  "fastest kill ever, gg"])
+def test_the_record_step_runs_on_game_turns_only(line):
+    """Discord, DMs and voice have no block, so no fact could back a claim there: their lines are
+    left alone (review round 1: her real-life "new pb at the gym" on Discord)."""
+    assert restrain(line, ctx(game=False)) == line
+    assert restrain(line, ctx(game=False, private=True)) == line
+    assert restrain(line, ctx()) != line
+
+
+def test_restrain_logs_the_step_code_only(caplog):
+    with caplog.at_level("INFO", logger="leeroy_mind"):
+        restrain("new record lol, gg", ctx())
+        restrain("gg wp", ctx())
+    assert caplog.text.count("talk_restrained") == 1
+    assert "step=record" in caplog.text and "gg" not in caplog.text and "record lol" not in caplog.text
+
+
+
+# -- Codex round (#571): a question or a goal claims nothing ------------------------------------
+
+@pytest.mark.parametrize("line", [
+    "can we beat our record? pull when ready",  # Codex
+    "let's try for a new record, pull when ready",  # Codex
+    "is that a new record?",
+    "new record? gg",
+    "could we get a new pb on loatheb tonight, gl",
+    "gonna go for a record clear next time, ok",
+    "want to chase the fastest kill yet, pull",
+    "aim for a new record, go",
+    "we might get a new record, pull",
+    "next time a new record, gl",
+    "one more try before the record, gl",
+    "lets break the server record tonight",
+    "going to set a new record, ready?",
+    "did we just get a new record",
+])
+def test_a_question_or_a_goal_is_no_claim(line):
+    assert drop_unbacked_record(line, []) == line
+    assert restrain(line, ctx()) == line
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("new record lol, gg", "gg"),
+    ("21.5 s, fastest yet", "21.5 s"),
+    ("pb on loatheb, ty heals", "ty heals"),
+    ("we set a new record, gg", "gg"),
+    ("gg! new record. can we pull?", "gg! can we pull?"),
+])
+def test_an_asserted_record_still_goes(line, kept):
+    assert drop_unbacked_record(line, []) == kept
+    assert restrain(line, ctx()) == kept
+
+
+FUZZ_PARTS = ["new record", "fastest kill ever", "pb on loatheb", "personal best", "gg", "ty heals",
+              "can we beat our record?", "let's try for a new record", "fastest way to dalaran",
+              "not a record", "for the record", "[Record of the Fallen]", "21.5 s", "lol", ":)", "",
+              "|cffa335ee|Hitem:1:0|h[Ring, of Record]|h|r", "nice", "is that a new record?", "brb"]
+FUZZ_JOINS = [", ", "; ", ". ", "! ", "\n", " ", "? ", "... "]
+
+
+def test_the_record_step_fuzz_never_empties_never_adds_and_keeps_every_other_clause():
+    """Seeded fuzz over claims, non-claims, links, questions and goals: the result is never empty
+    (it has a letter or a digit whenever the line had one), it only deletes (a subsequence of the
+    line), every clause that claims nothing is kept whole, and a second pass changes nothing."""
+    import random
+    import re
+
+    from leeroy_mind.talk.restraint import _CLAUSE, _LINK, _claims
+    rng = random.Random(1405)
+    for _ in range(3000):
+        line = "".join(rng.choice(FUZZ_PARTS) + rng.choice(FUZZ_JOINS) for _ in range(rng.randint(1, 5))).strip()
+        out = restrain(line, ctx())
+        if re.search(r"[^\W_]", line):
+            assert re.search(r"[^\W_]", out), line
+        it = iter(line)
+        assert all(ch in it for ch in out), (line, out)  # only deletions
+        masked = _LINK.sub(lambda m: "x" * len(m.group(0)), line)
+        if out != line:
+            for m in _CLAUSE.finditer(masked):
+                if not _claims(m.group(0)):
+                    kept = line[m.start():m.end()].strip().rstrip(",;").strip()
+                    assert kept in out, (line, out, kept)
+        assert restrain(out, ctx()) == out, (line, out)

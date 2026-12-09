@@ -29,6 +29,8 @@ SWITCHES = (
     ('talk','dm_own_time','DM answers on her own time',''),
     ('talk','invites','His invitations in game carried out','Leeroy.Invites.Enable = 1',True),
     ('talk','lead','His "you lead" in game carried out','Leeroy.Lead.Enable = 1',True),
+    ('talk','episodes','What just happened block','',True),
+    ('talk','restraint','Restraint on sent lines','',True),
     ('life','availability','Availability (0-10; the world dial overrides it)','',NUMBER),
     ('life','state','Her feeling through the day','',True),
     ('life','day_plans','Member day plans','realm.enabled; Leeroy.DayPlans.Enable = 1',True),

@@ -44,6 +44,8 @@ wow_exemplars_before = "2026-11-19T14:22:45-05:00"  # her example lines are from
 wow_topic = true               # raid and guild turns stay on the game: no unasked life topics, chat register, short game lines, bids in DKP
 invites = true                 # his invitations in game ("come to the inn", "let's go fishing"): her answer and her body agree (invites/README.md)
 lead = true                    # his "you lead" in game ("take the lead", "take us questing", "lead us to the inn"): a member of his group leads it and he follows (lead/README.md)
+episodes = true                # a "What just happened" block from what she saw with him (his kills, deaths, battlegrounds, pastes); her card then leaves those out of Recent events
+restraint = true               # sent lines keep to what she saw: a record claimed with no record among her facts loses its clause (never the whole line)
 
 [life]
 day_plans = true              # coordinated in-game activities between raids
@@ -160,6 +162,8 @@ class TalkCfg:
     wow_topic: bool = True
     invites: bool = True  # [talk] invites: invites/service.py (a non-boolean: off, logged once)
     lead: bool = True  # [talk] lead: lead/service.py (a non-boolean: off, logged once)
+    episodes: bool = True  # [talk] episodes: talk/episodes.py's block (a non-boolean: off, logged once)
+    restraint: bool = True  # [talk] restraint: talk/restraint.py's post-pass (a non-boolean: off, logged once)
 
 
 @dataclass(frozen=True)
@@ -294,6 +298,8 @@ _RULES = {
                                  "an ISO date and time with its UTC offset"),
         "invites": (lambda v: type(v) is bool, "a boolean"),
         "lead": (lambda v: type(v) is bool, "a boolean"),
+        "episodes": (lambda v: type(v) is bool, "a boolean"),
+        "restraint": (lambda v: type(v) is bool, "a boolean"),
         **{k: (lambda v: _num_in(v, 0, MAX_PER_HOUR), f"a number 0-{MAX_PER_HOUR}")
            for k in ("whispers_per_hour", "openers_per_hour")},
         "openers_to_him": (lambda v: _num_in(v, 0, 1), "a number 0-1"),
@@ -384,7 +390,8 @@ def _build(data: dict, source: str) -> MindConfig:
                     log.warning("talk_wow_exemplars_before_invalid key=wow_exemplars_before "
                                 "want=%s default=%s", want, defaults[section][key])
                 v = defaults[section][key]
-            if (section == "talk" and key in ("intent", "situation", "shape", "invites", "lead")
+            if (section == "talk" and key in ("intent", "situation", "shape", "invites", "lead",
+                                              "episodes", "restraint")
                     and type(v) is not bool):
                 if (key, repr(v)) not in _WARNED:  # off, logged once (each login reads it again)
                     _WARNED.add((key, repr(v)))

@@ -19,7 +19,9 @@ from leeroy_mind.memory.recall import scope_ok, whisper_ok
 from leeroy_mind.personas.facts import conflicts as persona_conflicts, facts_of_json, owner_texts
 from leeroy_mind.realm.action_store import released_members
 from leeroy_mind.talk.battleground import match_lines
+from leeroy_mind.talk.episodes import EPISODE_WINDOW_S
 from leeroy_mind.text import estimate_tokens, strip_wow_markup
+from leeroy_mind.wow import MAP_NAMES, NON_FIGHT_STEPS, PVP_DEATH_S, boss_name
 
 RECENT_S = 15 * 60
 DAY_S = 86400
@@ -29,6 +31,17 @@ PRIORITY = ("game", "match", "context", "here", "recent", "claims", "raid", "cal
 DECISION_LINES, POLL_LINES = 5, 2
 HOLD_CODES = frozenset({"raid", "offline_raid", "training", "benchmark", "realm_event", "realm_day"})
 _CODE = re.compile(r"[a-zA-Z0-9_-]{1,48}\Z")
+# The game's chat channels: a game prompt's Chat shows their lines with the channel of each, and
+# its instruction says where she answers, so a game turn's card repeats neither (talk/awareness.py
+# passes them no reply and no thread of that chat, and the channel's name alone makes no
+# Conversation part).
+GAME_CHANNELS = frozenset({"guild", "officer", "party", "raid", "raid_warning", "say", "yell", "whisper"})
+# The game_event kinds whose Recent events lines the "What just happened" block says instead
+# (CardContext.recent False): her group's boss kills, her deaths, loot and achievements. Her
+# battleground is the match part's, never a Recent events line. Emotes at her and his whispers
+# are no episode and stay.
+EPISODE_KINDS = frozenset({"boss", "death", "loot_won", "achievement"})
+RECENT_LINES = 5
 
 
 @dataclass(frozen=True)
@@ -83,6 +96,11 @@ class CardContext:
     # the raid, its loot, her DKP and the next raid night: this card leaves those out
     grounded: bool = False
     day_plans: bool = False
+    # False: Recent events leaves out the EPISODE_KINDS lines, and a game card's Battleground part
+    # a match that ended inside the block's window (episodes.EPISODE_WINDOW_S), which the turn's
+    # "What just happened" block ([talk] episodes) says; a match being played stays (the block has
+    # finished ones only). talk/awareness.py passes False on a game turn with [talk] episodes on.
+    recent: bool = True
 
 
 @dataclass(frozen=True)
@@ -218,11 +236,12 @@ def _visible(channel, frm, to, guid, officer, context, readers=None):
 
 
 def _context(guid, officer, ctx):
-    lines = []
+    """The Conversation part's head (the room's channel and purpose) and its lines."""
+    head, lines = [], []
     if ctx.channel and _visible(ctx.channel, guid, ctx.to_guid, guid, officer, ctx, ctx.readers):
-        lines.append("Channel: " + _text(ctx.channel, 100))
+        head.append("Channel: " + _text(ctx.channel, 100))
         if purpose := _text(ctx.purpose):
-            lines.append("Purpose: " + purpose)
+            head.append("Purpose: " + purpose)
     for label, items in (("Reply to", (ctx.reply_to,) if ctx.reply_to else ()),
                          ("Thread", ctx.thread[-8:]), ("Pin", ctx.pins[:4]),
                          ("Directed at you", ctx.discord_events[-4:])):
@@ -232,7 +251,7 @@ def _context(guid, officer, ctx):
                     if ctx.names is not None and label in {"Reply to","Thread","Pin"}:
                         text = _person(ctx,item.from_guid) + ": " + text
                     lines.append(f"{label}: {text}")
-    return lines
+    return head, lines
 
 
 def _holds(reader, source, guid, meta):
@@ -273,26 +292,146 @@ def _when(ctx,ts,now):
     return text+" ago" if ts<=now else "in "+text
 
 
+def _named(table, key):
+    """table[key] for an int key; None for anything else a payload may hold."""
+    return table.get(key) if type(key) is int else None
+
+
+def _place(world, guid, member):
+    """Her zone and map from the world, and whether the map was seen at least as late as the
+    zone (WorldView.place_of; the talk caller's snapshot carries hers). A world without it has
+    both from one observation."""
+    place_of = getattr(world, "place_of", None)
+    place = place_of(guid) if callable(place_of) else None
+    return tuple(place) if place is not None else (member.zone, member.map, True)
+
+
+def _bare(name):
+    """A place's name as compared: casefolded, without a leading "the" ("The Ruby Sanctum" is
+    the map table's "Ruby Sanctum", "Halls of Lightning" its "the Halls of Lightning")."""
+    name = name.casefold()
+    return name[4:] if name.startswith("the ") else name
+
+
+def _location(zone, map_name):
+    """"Orgrimmar, Kalimdor"; a zone named like its instance once, as the zone ("Naxxramas",
+    "The Ruby Sanctum"); either alone."""
+    if zone and map_name and _bare(zone) != _bare(map_name):
+        return f"{zone}, {map_name}"
+    return zone or map_name or ""
+
+
+def _fight(seconds):
+    s = round(seconds)
+    return f"{s} s" if s < 60 else f"{s // 60}:{s % 60:02d}"
+
+
+def _recent(events, guid, ctx, now, zone_names):
+    """Her Recent events, newest first, at most RECENT_LINES lines: emotes at her, her loot,
+    achievements and deaths, and her group's boss kills, each boss named (wow.boss_name) with the
+    fight's length by the server's clock when its engage was seen. Two or more kills are one line,
+    as are two or more deaths in one place by one cause. ctx.recent False leaves out EPISODE_KINDS."""
+    named = ctx.names is not None
+    killed = [(r["ts"], p) for r, p in events if r["type"] == "pvp_kill" and p.get("victim") == guid]
+    engages = [p for r, p in events if r["type"] == "boss" and p.get("state") == "engaged"]
+    groups = {}  # key -> [(ts, text)], newest first, in the order of each key's newest event
+    for row, payload in events:
+        kind, ts = row["type"], row["ts"]
+        if kind in EPISODE_KINDS and not ctx.recent:
+            continue
+        key, text = ("line", row["id"]), ""
+        if kind == "text_emote" and payload.get("target_guid") == guid:
+            code = payload.get("emote", "")
+            private_pair = ctx.channel=="whisper" and ctx.to_guid==payload.get("guid")
+            if not (isinstance(code,str) and _CODE.fullmatch(code) and
+                    (private_pair or ctx.channel=="say" and code not in ROMANTIC_EMOTES)):
+                continue
+            text = f"Emote {code} from {_person(ctx,_uint(payload.get('guid')))} {_when(ctx,ts,now)}"
+        elif kind == "loot_won" and payload.get("guid") == guid:
+            item = _text(payload.get("name")) or "an item" if named else f"item #{_uint(payload.get('item_id'))}"
+            text = f"Received {item} {_when(ctx,ts,now)}"
+        elif kind == "achievement" and payload.get("guid") == guid:
+            name = (_text(payload.get("name")) or "an achievement" if named
+                    else f"achievement #{_uint(payload.get('achievement_id'))}")
+            text = f"Earned {name} {_when(ctx,ts,now)}"
+        elif kind == "death" and payload.get("guid") == guid:
+            cause = next((p for at, p in killed if abs(at - ts) <= PVP_DEATH_S), None)
+            if not named:
+                place = f"map #{_uint(payload.get('map'))}"
+            else:  # killed by a player: the zone she was killed in, else the map
+                place = ((_named(zone_names, cause.get("zone")) if cause else None)
+                         or _named(MAP_NAMES, payload.get("map")) or "")
+            key = ("death", place, cause is not None)
+        elif kind == "boss" and payload.get("state") == "killed" and guid in _ids(payload.get("members")):
+            map_id, boss_id = payload.get("map"), payload.get("boss_id")
+            fight = type(map_id) is int and type(boss_id) is int
+            if fight and (map_id, boss_id) in NON_FIGHT_STEPS:
+                continue  # a gauntlet or an intro stage, not a fight
+            if not named:
+                text = f"map #{_uint(map_id)}, boss #{_uint(boss_id)}"
+            else:
+                given = _text(payload.get("boss_name"))
+                text = boss_name(map_id, boss_id, given) if fight else given or "the boss"
+            end = payload.get("ts")
+            start = max((e["ts"] for e in engages if type(e.get("ts")) is int and type(end) is int
+                         and e["ts"] < end and (e.get("instance_id"), e.get("boss_id"))
+                         == (payload.get("instance_id"), boss_id)), default=None)
+            if start is not None:
+                text += f" ({_fight((end - start) / 1000)})"
+            key = ("boss",)
+        else:
+            continue
+        groups.setdefault(key, []).append((ts, text))
+    return [_recent_line(key, items, ctx, now) for key, items in list(groups.items())[:RECENT_LINES]]
+
+
+def _recent_line(key, items, ctx, now):
+    when = _when(ctx, items[0][0], now)
+    if key[0] == "boss":
+        kills = [text for _, text in reversed(items)]  # in the order they died
+        if len(kills) == 1:
+            return f"Boss kill: {kills[0]} {when}"
+        minutes = max(1, round((items[0][0] - items[-1][0]) / 60))
+        return f"{len(kills)} boss kills in {minutes} min: {', '.join(kills)}; the last {when}"
+    if key[0] == "death":
+        _, place, by_player = key
+        where = f" in {place}" if place else ""
+        if len(items) == 1:
+            return f"Died{where}" + (" (killed by a player)" if by_player else "") + f" {when}"
+        return (f"Died {len(items)} times{where}" + (" (killed by players)" if by_player else "")
+                + f"; the last {when}")
+    return items[0][1]
+
+
 def _game(reader, source, guid, meta, now, ctx):
     roster = reader.rows(("cast_member",), "SELECT * FROM cast_member WHERE guid=?", (guid,))
     observed = dict(roster[0]) if roster else {}
     world = source.world
     member = getattr(world, "members", {}).get(guid)
+    map_current = True  # the map was seen at least as late as the zone
     if member is not None:
-        observed.update(online=guid in world.online, map=member.map, zone=member.zone)
+        zone, map_id, map_current = _place(world, guid, member)
+        observed.update(online=guid in world.online, map=map_id, zone=zone)
     current = member is not None
     raw = reader.rows(("game_event",),
         "SELECT id,ts,type,payload FROM game_event WHERE ts BETWEEN ? AND ? AND json_valid(payload) "
         "AND (guid=? OR type IN ('group','hello') OR "
         "(type='text_emote' AND json_extract(payload,'$.target_guid')=?) OR "
+        "(type='pvp_kill' AND json_extract(payload,'$.victim')=?) OR "
         "(type='boss' AND EXISTS (SELECT 1 FROM json_each(payload,'$.members') WHERE value=?))) "
-        "ORDER BY ts DESC,id DESC LIMIT 80", (now-RECENT_S, now, guid, guid, guid))
+        "ORDER BY ts DESC,id DESC LIMIT 80", (now-RECENT_S, now, guid, guid, guid, guid))
     events = [(r, _json(r["payload"], {})) for r in raw]
     events = [(r, p) for r, p in events if isinstance(p, dict)]
     if not current:
         event = next(((r, p) for r, p in events if r["type"] == "zone" and p.get("guid") == guid), None)
         if event and event[0]["ts"] >= observed.get("updated", 0):
             observed["zone"] = event[1].get("zone_id", observed.get("zone", "unknown"))
+            # a zone event from an older native carries no map (Zone.map -1): the stored map
+            # may then be another continent's
+            if type(event[1].get("map")) is int and event[1]["map"] >= 0:
+                observed["map"] = event[1]["map"]
+            else:
+                map_current = False
         presence = next(((r, p) for r, p in events if r["type"] in ("login", "logout")
                          and p.get("guid") == guid), None)
         if presence and presence[0]["ts"] >= observed.get("updated", 0):
@@ -327,48 +466,37 @@ def _game(reader, source, guid, meta, now, ctx):
     lines = [f"Member #{guid}: {state}" + (" (current observer)" if current else " (last stored observation)"),
              f"Map: {observed.get('map', 'unknown')}; zone: {observed.get('zone', 'unknown')}; "
              f"area: {area}; instance: {instance}" + (" (last encounter)" if instance_observed else "")]
+    zone_names = {}  # her zones' names, newest first
     if ctx.names is not None:
-        from leeroy_mind.wow import RAID_INSTANCES,DUNGEONS
-        maps = {0:"Eastern Kingdoms",1:"Kalimdor",530:"Outland",571:"Northrend",**RAID_INSTANCES,**DUNGEONS}
         zones = reader.rows(("game_event",),"SELECT payload FROM game_event WHERE type='zone' AND guid=? "
             "AND ts BETWEEN ? AND ? ORDER BY ts DESC,id DESC LIMIT 16",(guid,now-7*DAY_S,now))
-        place = next((_text(p.get("zone_name")) for r in zones if isinstance(p:=_json(r["payload"]),dict)
-                      and p.get("zone_id")==observed.get("zone") and _text(p.get("zone_name"))),"unknown zone")
-        lines = [f"{_person(ctx,guid)}: {state}", f"Location: {place}, {maps.get(observed.get('map'),'unknown map')}"]
+        for r in zones:
+            if isinstance(p := _json(r["payload"]), dict) and type(p.get("zone_id")) is int \
+                    and (name := _text(p.get("zone_name"))):
+                zone_names.setdefault(p["zone_id"], name)
+        # the map only while it goes with the zone; nothing for what is not known
+        where = _location(_named(zone_names, observed["zone"]),
+                          _named(MAP_NAMES, observed["map"]) if map_current else None)
+        lines = [f"{_person(ctx,guid)}: {state}"] + ([f"Location: {where}"] if where else [])
     combat = extra.get("combat")
-    lines.append("Combat: " + ("in combat" if combat is True else "rest" if combat is False else "unknown"))
+    if type(combat) is bool:  # a state nobody observed is left out, never "unknown"
+        lines.append("Combat: " + ("in combat" if combat else "rest"))
     if guid in members and human in members:
         lines.append(("His raid" if raid else "His group") + ": " + ", ".join(_person(ctx,g) for g in members))
     else:
         lines.append("His group: " + ("not in it" if world is not None or members else "unknown"))
     codes = _holds(reader, source, guid, meta)
-    lines.append("Holds: " + (", ".join(codes) if codes else "none recorded"))
-    recent = []
-    for row, payload in events:
-        kind = row["type"]
-        if kind == "text_emote" and payload.get("target_guid") == guid:
-            code = payload.get("emote", "")
-            private_pair = ctx.channel=="whisper" and ctx.to_guid==payload.get("guid")
-            if (isinstance(code,str) and _CODE.fullmatch(code) and
-                    (private_pair or ctx.channel=="say" and code not in ROMANTIC_EMOTES)):
-                recent.append(f"Emote {code} from {_person(ctx,_uint(payload.get('guid')))} {_when(ctx,row['ts'],now)}")
-        elif kind == "loot_won" and payload.get("guid") == guid:
-            item = _text(payload.get("item_name")) or "an item" if ctx.names is not None else f"item #{_uint(payload.get('item_id'))}"
-            recent.append(f"Received {item} {_when(ctx,row['ts'],now)}")
-        elif kind == "death" and payload.get("guid") == guid:
-            recent.append(f"Died {_when(ctx,row['ts'],now)}")
-        elif kind == "boss" and guid in _ids(payload.get("members")) and payload.get("state") == "killed":
-            boss = (_text(payload.get("boss_name")) or "a boss") if ctx.names is not None else f"map #{_uint(payload.get('map'))}, boss #{_uint(payload.get('boss_id'))}"
-            recent.append(f"Boss kill: {boss} {_when(ctx,row['ts'],now)}")
-        if len(recent) == 5:
-            break
-    return lines, recent, human
+    if codes:  # like an unknown combat state, "none recorded" says nothing: a hold is written
+        lines.append("Holds: " + ", ".join(codes))
+    return lines, _recent(events, guid, ctx, now, zone_names), human
 
 
 def _match(reader, source, guid, human, now, ctx, meta):
     """Her battleground (talk/battleground.py): the live match she is in, else her last one
     within six hours; in game and in Discord alike, her own vantage whatever the room. One read:
-    the worldserver's start comes from the card's own meta read."""
+    the worldserver's start comes from the card's own meta read. A game card with ctx.recent False
+    takes only a finished match that ended EPISODE_WINDOW_S ago or longer (the "What just happened"
+    block has the newer ones); a live match is never filtered (match_lines' ended_before)."""
     world = source.world
     if type(getattr(world, "human_guid", None)) is int and world.human_guid > 0:
         human = world.human_guid
@@ -380,8 +508,9 @@ def _match(reader, source, guid, human, now, ctx, meta):
     called = (names.get(human) or "the guild master") if ctx.names is not None else f"#{human}"
     try:
         boot = load_boot(meta.get(BOOT_KEY))
+        ended_before = None if ctx.recent or is_discord(ctx.channel) else now - EPISODE_WINDOW_S
         return match_lines(reader.conn, guid=guid, human=human, now=now, names=names, called=called,
-                           boot=boot[0] if boot else None)
+                           ended_before=ended_before, boot=boot[0] if boot else None)
     except sqlite3.OperationalError as exc:
         if not _old_schema(exc):
             raise
@@ -621,7 +750,7 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
     if discord and context.server and (context.readers is None or guid not in context.readers
                                       or is_restricted(context.channel) and not is_group(context.channel) and not officer):
         return Card(guid, ())
-    conversation = _context(guid, officer, context)
+    head, conversation = _context(guid, officer, context)
     match = _match(reader, source, guid, human, now, context, meta)
     here = ([context.self_line] if context.self_line else []) + list(context.here[:6]) if context.server and discord else []
     day = []
@@ -634,7 +763,7 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
         conversation += _directed_emotes(reader,guid,human,context,now)
     if discord and (not context.server or is_private(context.channel)):
         parts = (("match","Battleground",match),
-                 ("context","Conversation",conversation),
+                 ("context","Conversation",head+conversation),
                  ("here","Here",here),
                  ("claims","Your claims",_claims(reader,guid,officer,context,now)),
                  ("decisions","Guild decisions",_decisions(reader,guid,officer,context,now)
@@ -659,7 +788,9 @@ def card(app_or_stores, guid: int, *, context: CardContext) -> Card:
             from leeroy_mind.bond.policy import whisper_context
             conversation += whisper_context(source.conn, guid, human, now, jealousy=context.jealousy)
     add("match", "Battleground", match)
-    add("context", "Conversation", conversation)
+    # a game channel's name and purpose alone say nothing its prompt does not (GAME_CHANNELS)
+    add("context", "Conversation", head + conversation
+        if conversation or context.channel not in GAME_CHANNELS else [])
     add("here", "Here", here)
     add("recent", "Recent events", recent)
     add("claims", "Your claims", _claims(reader, guid, officer, context, now))

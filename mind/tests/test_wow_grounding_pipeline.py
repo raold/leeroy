@@ -2,7 +2,12 @@
 her example lines and the glossary after the awareness card; a whisper's prompt is byte for byte
 what it was; the example lines shown reach the filters and the guards; the awareness card leaves
 out what the card says; a line of his that names a boss or a raid brings its facts; the trim drops
-the grounding before memories and chat. Invented cast and rows only."""
+the grounding before memories and chat. Invented cast and rows only.
+
+The card's heading (Task 14, grounding.card_head): CARD_HEAD for a raid still on, background
+otherwise: CARD_HEAD_EARLIER above the "What just happened" block, CARD_HEAD_BACKGROUND on a turn
+with none. These rigs run [talk] episodes off, so a guild turn with no raid reads
+CARD_HEAD_BACKGROUND (review round 1; tests/test_happened_pipeline.py covers the block's turns)."""
 import asyncio
 import json
 from dataclasses import replace
@@ -66,15 +71,17 @@ def test_a_guild_turn_carries_the_card_her_examples_and_the_glossary(store, cloc
     r = make_rig(store, clock, tmp_path, script=numbered(), wow_grounding=True)
     example(store, clock, "pulling the next pack stay behind me")
     text, c = prompt(r, turn())
-    assert g.CARD_HEAD + "\n- You: Druid, tank." in text
+    # no raid and no block: the card is background (CARD_HEAD_BACKGROUND, Task 14)
+    assert g.CARD_HEAD_BACKGROUND + "\n- You: Druid, tank." in text and g.CARD_HEAD not in text
+    assert g.CARD_HEAD_EARLIER not in text
     assert g.EXEMPLAR_HEAD + "\n- pulling the next pack stay behind me" in text
     assert g.GLOSSARY in text
-    assert text.index(g.CARD_HEAD) < text.index(g.EXEMPLAR_HEAD) < text.index(g.GLOSSARY)
+    assert text.index(g.CARD_HEAD_BACKGROUND) < text.index(g.EXEMPLAR_HEAD) < text.index(g.GLOSSARY)
     assert "pulling the next pack stay behind me" in c.samples  # never said back word for word
     switch(r, wow_grounding=False)
     off, _ = prompt(r, turn())
-    assert g.CARD_HEAD not in off and g.GLOSSARY not in off
-    on_sections = [g.CARD_HEAD + "\n- You: Druid, tank.",
+    assert g.CARD_HEAD_BACKGROUND not in off and g.GLOSSARY not in off
+    on_sections = [g.CARD_HEAD_BACKGROUND + "\n- You: Druid, tank.",
                    g.EXEMPLAR_HEAD + "\n- pulling the next pack stay behind me", g.GLOSSARY]
     assert without(text, on_sections) == off
 
@@ -88,7 +95,8 @@ def test_a_whisper_or_say_prompt_is_byte_identical(store, clock, tmp_path, chann
     on, c = prompt(r, turn(channel=channel, kind=kind))
     switch(r, wow_grounding=False)
     off, _ = prompt(r, turn(channel=channel, kind=kind))
-    assert on == off and g.CARD_HEAD not in on
+    assert on == off and not any(h in on for h in (g.CARD_HEAD, g.CARD_HEAD_EARLIER,
+                                                   g.CARD_HEAD_BACKGROUND))
     assert "pulling the next pack stay behind me" not in c.samples
 
 
@@ -108,13 +116,14 @@ def test_the_raid_on_the_card_and_out_of_the_awareness_card(store, clock, tmp_pa
     raid_rows(store, clock)
     switch(r, aware=True)
     text, c = prompt(r, turn())
-    assert "Raid now: Naxxramas 25, 4 kills, 1 wipe so far." in text
+    assert g.CARD_HEAD + "\n- You: Druid, tank.\n- Raid now: Naxxramas 25, 4 kills, 1 wipe so far." in text
     assert "Your DKP: 30, 1st of 1." in text
     assert "Guild raid:" not in text and "DKP: 30; rank" not in text
     assert "Raid now: Naxxramas 25, 4 kills, 1 wipe so far." in c.support  # it may back her words
     switch(r, wow_grounding=False)
     off, _ = prompt(r, turn())
     assert "Guild raid:" in off and "DKP: 30; rank 1" in off and g.CARD_HEAD not in off
+    assert g.CARD_HEAD_EARLIER not in off and g.CARD_HEAD_BACKGROUND not in off
 
 
 def test_his_line_naming_a_raid_brings_its_facts(store, clock, tmp_path):
@@ -156,7 +165,7 @@ def test_a_failed_read_leaves_the_turn_without_grounding(store, clock, tmp_path,
         raise OSError("disk")
     monkeypatch.setattr(g, "build", broken)
     text, _ = prompt(r, turn())
-    assert g.CARD_HEAD not in text
+    assert not any(h in text for h in (g.CARD_HEAD, g.CARD_HEAD_EARLIER, g.CARD_HEAD_BACKGROUND))
     assert "wow_grounding_failed guid=102" in caplog.text
 
 

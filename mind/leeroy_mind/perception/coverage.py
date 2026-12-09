@@ -7,14 +7,12 @@ import sqlite3
 from collections import Counter, defaultdict
 from typing import Sequence
 
-from leeroy_mind.wow import DUNGEONS, RAID_INSTANCES
+from leeroy_mind.wow import DUNGEONS, MAP_NAMES, RAID_INSTANCES
 
 from .observed import Observed
 
-# The awareness card's names for a map (awareness/card.py), and the continent each named instance
+# The continent each instance the card names (wow.MAP_NAMES, the awareness card's names for a map)
 # lies on: "Icecrown Citadel, Northrend" is a stale continent, not a contradiction.
-CONTINENTS = {0: "Eastern Kingdoms", 1: "Kalimdor", 530: "Outland", 571: "Northrend"}
-MAP_NAMES = {**CONTINENTS, **RAID_INSTANCES, **DUNGEONS}
 INSTANCE_CONTINENT = {**{n: "Northrend" for n in (*RAID_INSTANCES.values(), *DUNGEONS.values())},
                       "Onyxia's Lair": "Kalimdor", "the Culling of Stratholme": "Kalimdor"}
 FACTS = "facts; keep to them"  # the grounding card's head

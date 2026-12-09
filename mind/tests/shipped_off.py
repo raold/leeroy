@@ -29,7 +29,7 @@ SHIPPED = {
                 "param_bandit", "romance_styling", "snaps", "varied_sets", "variety"),
     "server": ("enabled",), "signals": ("enabled",),
     "talk": ("aware", "coherence", "combat_quiet", "intent", "realism", "recall_diversity", "shape",
-             "situation", "texture"),
+             "situation", "texture", "episodes", "restraint"),
     "training": ("enabled", "playbooks"), "turing": ("enabled",), "videos": ("enabled",),
     "voice": ("enabled",), "voice_notes": ("enabled",), "watchdog": ("enabled",),
     "world": ("enabled", "realm", "selfies"),

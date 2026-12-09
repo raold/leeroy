@@ -83,7 +83,7 @@ def test_card_uses_people_and_place_names_and_relative_time(rig):
     rig.store.insert_game_event(Zone(0,101,10,"Invented Meadow"),session_id=None)
     rig.store.insert_game_event(TextEmote(0,1,"wave",101),session_id=None,ts=rig.clock.now()-180)
     block = e.live_review.block(turn("say"),TurnMeta("test"),close=False)
-    assert "Channel: say" in block and "Invented Meadow" in block
+    assert "In game:" in block and "Invented Meadow" in block
     assert "#101" not in block and "#1" not in block and "1.793" not in block
     assert "3 min ago" in block and e.human.called in block
 
@@ -225,7 +225,7 @@ def test_nearby_card_uses_channel_and_zone_audience(rig,monkeypatch,channel):
         return original(*args,**kwargs)
     monkeypatch.setattr(e.world,"audience",audience)
     block = e.live_review.block(turn(channel),TurnMeta("zone"),close=False)
-    assert f"Channel: {channel}" in block
+    assert "In game:" in block and "Conversation:" not in block
     assert any(c.get("zone")==e.world.members[101].zone for c in calls)
 
 
