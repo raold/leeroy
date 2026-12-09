@@ -895,7 +895,7 @@ def test_brackets_with_none_of_those_still_go():
     "raid tonight (starts at 8)", "(logging off at 10)", "(heading out in 5)", "(coming with us?)",
     "(missing you)", "(loving it)", "(beats me)", "(reminds me of you)", "ok (coming back soon)",
     "(opens at 9) ok", "(note: raid at 8) ok",
-    "(pulls you closer) hey", "(whispers in your ear) hi",  # a person word: she speaks to him
+    "(whispers in your ear) hi",  # a person word: she speaks to him
 ])
 def test_speech_in_parentheses_is_never_cut(line):
     """A parenthesis with a digit, a question mark, a label's colon or a first- or second-person
@@ -955,3 +955,28 @@ def test_the_predicate_the_item_linker_asks():
     assert not any(map(stage_bracket, ["[Shadowmourne]", "[i think so]", "[side note: raid at 8]",
                                        "[raid at 8]", "[soft voice?]", "(whispering)", "*sighs*",
                                        "[Epic Sword of Doom]", "[a [b]"]))
+
+
+# -- ruling: a physical action is a direction even with "you" or "me" in it ----------------------
+
+@pytest.mark.parametrize("line, kept", [
+    ("(pulls you closer) hey", "hey"),
+    ("(kisses you softly) night", "night"),
+    ("*hugs you*\nmissed you", "missed you"),
+    ("ok (leans against you)", "ok"),
+    ("(she wraps her arms around you) hi", "hi"),
+    ("(runs her fingers through your hair) mm", "mm"),
+    ("(nuzzling into you) ok", "ok"),
+    ("[presses closer to you] hi", "hi"),
+])
+def test_a_physical_action_is_a_direction_even_with_a_person_word(line, kept):
+    assert strip_asides(line) == kept
+
+
+@pytest.mark.parametrize("line", [
+    "(missing you)", "(reminds me of you)", "(loving it)", "(back in a sec)", "(runs to the bank) brb",
+    "(hugs you 2x)", "(kisses?) ok", "(holds: 3 pots) ok",  # the information guard comes first
+])
+def test_speech_and_information_stay_beside_the_physical_rule(line):
+    assert strip_asides(line) == line
+    assert strip_asides("*hugs you*") == ""

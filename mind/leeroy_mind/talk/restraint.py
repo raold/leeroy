@@ -461,6 +461,34 @@ def _label(span: str) -> bool:
     return not any(w[:1].isupper() for w in span.split()) and not _PERSON.search(span)
 
 
+# A physical action opening a parenthesis makes it a direction even with "you" or "me" in it
+# ("(pulls you closer)"; ruling 2026-12-09): these verbs and their -ing forms, and "runs" only
+# before whose hand ("(runs her fingers through your hair)", never "(runs to the bank)")
+_PHYSICAL = frozenset(
+    {v for _, s, ing in (
+        ("pull", "pulls", "pulling"), ("kiss", "kisses", "kissing"), ("hug", "hugs", "hugging"),
+        ("hold", "holds", "holding"), ("lean", "leans", "leaning"), ("touch", "touches", "touching"),
+        ("wrap", "wraps", "wrapping"), ("grab", "grabs", "grabbing"), ("bite", "bites", "biting"),
+        ("lick", "licks", "licking"), ("stroke", "strokes", "stroking"),
+        ("nuzzle", "nuzzles", "nuzzling"), ("cuddle", "cuddles", "cuddling"),
+        ("press", "presses", "pressing"), ("slide", "slides", "sliding"),
+        ("trace", "traces", "tracing"), ("squeeze", "squeezes", "squeezing"),
+        ("caress", "caresses", "caressing"), ("tug", "tugs", "tugging"))
+     for v in (s, ing)})
+_RUNS = frozenset({"runs", "running"})
+_WHOSE = frozenset({"her", "his", "my", "your", "their"})
+
+
+def _physical(span: str) -> bool:
+    """`span` opens on a physical action (_PHYSICAL), maybe after "she" or "he"."""
+    words = re.findall(r"[a-z]+(?:['’][a-z]+)*", span.casefold())
+    if words[:1] in (["she"], ["he"]):
+        words = words[1:]
+    if not words:
+        return False
+    return words[0] in _PHYSICAL or (words[0] in _RUNS and words[1:2] != [] and words[1] in _WHOSE)
+
+
 def _cuttable(span: str) -> bool:
     """The aside `span` (with its marks) is a stage direction or a label by its own words: a
     starred one; a parenthesis whose words read as a direction (_directs) with no digit, question
@@ -478,7 +506,7 @@ def _cuttable(span: str) -> bool:
         words = inner.split()
         if len(words) > 1 and words[0].casefold() in _PHOTO_NOUNS:
             return False  # "(pic in a sec)", "(selfie later)": what she will send, in her words
-        return not _PERSON.search(inner) and _directs(inner)
+        return _physical(inner) or (not _PERSON.search(inner) and _directs(inner))
     return _directs(inner) or _label(inner)
 
 
