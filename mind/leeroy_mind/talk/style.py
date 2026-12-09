@@ -359,17 +359,17 @@ class Calibration:
     stops_full: float = 0.15  # a line's last full stop typed: she declares them, no period typer
     stops_some: float = 0.1  # she declares some
     stops_typer: tuple[float, float] = (0.7, 1.0)  # a period typer who declares full stops
-    # private lines (whispers, DMs) are texted: the owner's own sit at 2.5-4% capital starts,
+    # private lines (whispers, DMs) are texted (names, acronyms and `keep_case` words keep their
+    # capital besides): the owner's own sit at 2.5-4% capital starts,
     # 1.5-2% end full stops, 31% commas, 3.5-5.4 apostrophes and no "*word" per 100 lines
     private_careful: float = 0.1  # of members: still type a private line with some care
     private_cap: tuple[float, float] = (0.0, 0.05)  # the share of leading capitals she keeps
-    private_cap_careful: tuple[float, float] = (0.2, 0.4)  # ... a careful one (names, acronyms and
-    #   `keep_case` words keep theirs besides)
+    private_cap_careful: tuple[float, float] = (0.2, 0.4)  # the same, a careful typer's
     private_stops_mult: float = 0.2  # her last full stop typed: stops x this
     private_comma_drop: float = 0.6  # a mid-line comma left out
     private_apos_floor: float = 0.93  # apostrophes left out at least this often
     private_apos_careful: float = 0.75  # ... a careful typer: this x the floor
-    private_fix_mult: float = 0.2  # a planned "*word" fix: fix_share x this
+    private_fix_mult: float = 0.14  # a planned "*word" fix: fix_share x this
 
 
 CAL = Calibration()
@@ -571,21 +571,29 @@ def _texture(who: str, case: str, end_punct: str, typos: bool, cal: Calibration 
 
 
 def _lower_lead(text: str, protect: frozenset[str]) -> str:
-    """A private line's first word without its capital, "I" and "I'm" too; a protected name,
-    an acronym, shouting, a word with another capital in it, a mark or a link keeps it."""
+    """A private line's first word without its capital, "I" and "I'm" too. It keeps it when the
+    word, or the name before an "'s" or "-chan", is protected; in shouting, an acronym ("U.S.",
+    "I'M"), a word with another capital in it ("O'Neil"), a code-like token ("Abc123"), a mark,
+    a link or a quoted phrase."""
     m = re.match(r"\S+", text)
     if m is None:
         return text
     token = m.group(0)
     core = token.lstrip("\"'(")
-    bare = _bare(token)
-    letters = _LETTERS.findall(core)
-    if (not core[:1].isupper() or not letters or bare in protect or "[" in token
+    letters = "".join(_LETTERS.findall(core))
+    first = re.split(r"['’.\-]", core.rstrip(".,!?;:\"')"))[0].casefold()
+    if (not core[:1].isupper() or not letters or _bare(token) in protect or first in protect
+            or letters[1:] != letters[1:].lower() or any(c.isdigit() for c in token)
             or _EMOTICON.fullmatch(core.rstrip(".,!?")) or _LINK.search(token)
-            or (len(letters[0]) >= 2 and letters[0][1:] != letters[0][1:].lower())):
+            or any(a <= m.start() < z for a, z in _kept_spans(text))):
         return text
     at = len(token) - len(core)
     return text[:at] + core[0].lower() + text[at + 1:]
+
+
+def private_texture(tex: Texture) -> Texture:
+    """Her habits on a private line: apostrophes left out at least at apos_private."""
+    return replace(tex, apostrophes=max(tex.apostrophes, tex.apos_private))
 
 
 _MID_COMMA = re.compile(r",(?= \S)")
@@ -595,7 +603,7 @@ def _drop_commas(text: str, rate: float, rng: random.Random) -> str:
     """Each mid-line comma left out on its own draw, outside quoted phrases and links."""
     if rate <= 0 or "," not in text:
         return text
-    kept = _kept_spans(text) + [m.span() for m in _LINK.finditer(text)]
+    kept = _kept_spans(text)
     out, last = [], 0
     for m in _MID_COMMA.finditer(text):
         if any(a <= m.start() < b for a, b in kept) or rng.random() >= rate:
@@ -1114,8 +1122,7 @@ def style_lines(text: str, t: Typing, eff: Effects, rng: random.Random, *,
             # typed, not plain: a slip is placed on the words as they will be sent
             said = plain if rng.random() < tex.cap_private else _lower_lead(plain, _words_cf(protected))
             said = _drop_commas(said, tex.comma_drop, rng)
-            tex_i = replace(tex, apostrophes=max(tex.apostrophes, tex.apos_private))
-            typed, slip, fix = _textured(said, t, tex_i, eff, rng, protected, phone=not game)
+            typed, slip, fix = _textured(said, t, private_texture(tex), eff, rng, protected, phone=not game)
         elif tex is None:
             typed = _typos(_abbreviate(plain, t.abbreviations), t.typo_rate * eff.typo_mult,
                            rng, protected)

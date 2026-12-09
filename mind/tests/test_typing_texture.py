@@ -485,7 +485,7 @@ def test_quotes_and_web_addresses_are_typed_as_written():
 
 # -- private lines typed the way people text (human-likeness round 1, task 18) -------------------
 
-PRIVATE_PROSE = (  # 3 of 5 lines hold a comma (the live model's 68% of DMs, a line at most two)
+PRIVATE_PROSE = (  # 5 of 7 lines hold a comma (the live model's 68% of DMs, a line at most two)
     "Honestly, I think we can clear it tonight. I'll bring the healer.",
     "That's what they said, but it works. We should go now.",
     "Sure, I told Belra yesterday. She is sure she can make it.",
@@ -498,51 +498,54 @@ PRIVATE_CASTS = (("proper", "full"), ("proper", "some"), ("mixed", "full"), ("mi
                  ("lower", "none"), ("lower", "some"), ("proper", "none"), ("mixed", "none"))
 
 
-def _private_lines(n_members=150, per=40, **kw):
+def _private_styled(n_members=150, per=40, **kw):
+    """(Styled, the chance realism follows its slip with "*word") per line."""
     out = []
     for i in range(n_members):
         case, punct = PRIVATE_CASTS[i % len(PRIVATE_CASTS)]
         t = T(case=case, end_punct=punct, typo_rate=0.03)
         who = f"Cast{i}"
+        share = fix_share(t) * (texture_of(t, who).fix_private if kw.get("private") else 1)
         rng = random.Random(f"private:{i}")
         for j in range(per):
-            out += [s.line for s in style_lines(
-                PRIVATE_PROSE[j % len(PRIVATE_PROSE)], t, SOBER, rng, speaker=who,
-                texture=True, max_lines=1, **kw)]
+            for s in style_lines(PRIVATE_PROSE[j % len(PRIVATE_PROSE)], t, SOBER, rng,
+                                 speaker=who, texture=True, max_lines=1, **kw):
+                out.append((s, share if s.fix and carries(s.line, s.slip) else 0.0))
     return out
 
 
+def _private_lines(**kw):
+    return [s.line for s, _ in _private_styled(**kw)]
+
+
 def test_private_cast_rates_near_his():
-    """S11-S14 over 150 seeded members x 40 private lines of model prose (S15 is the "*word"
-    fix, realism's: test_private_fixes_are_rare)."""
+    """S11-S15 over 150 seeded members x 40 private lines of model prose. S15 is the "*word"
+    fix, planned by realism: the expected fixes are, over the lines whose slip is carried, her
+    fix_share x her fix_private (the chance realism.plan draws against)."""
     from leeroy_mind.turing.features import APOSTROPHE, text_traits, tokens
-    lines = _private_lines(private=True)
+    got = _private_styled(private=True)
+    lines = [s.line for s, _ in got]
     n = len(lines)
     capital_start = sum(text_traits(x)["capital"] > 0 for x in lines) / n
     end_period = sum(text_traits(x)["end_period"] > 0 for x in lines) / n
     comma_share = sum("," in x for x in lines) / n
     apos_per100 = 100 * sum(w in APOSTROPHE for x in lines for w in tokens(x)) / n
+    fixes_per100 = 100 * sum(share for _, share in got) / n
     assert capital_start <= 0.06, capital_start
     assert end_period <= 0.04, end_period
     assert comma_share <= 0.40, comma_share
     assert apos_per100 <= 10, apos_per100
+    assert fixes_per100 <= 0.2, fixes_per100
     # and the lines are still typed from the same words: the old path is far above these
-    old = _private_lines(private=False)
-    assert sum(text_traits(x)["capital"] > 0 for x in old) / len(old) > 0.2
+    old = _private_styled(private=False)
+    assert sum(text_traits(s.line)["capital"] > 0 for s, _ in old) / len(old) > 0.2
+    assert 100 * sum(share for _, share in old) / len(old) > 0.5
 
 
 def test_a_tenth_of_members_stay_careful():
     careful = [texture_of(T(case="proper", end_punct="full"), f"Cast{i}").cap_private >= 0.2
                for i in range(1000)]
     assert 0.05 <= sum(careful) / len(careful) <= 0.15
-
-
-def test_private_fixes_are_rare():
-    """S15: a planned "*word" is fix_share x fix_private on a private line."""
-    for case, punct in PRIVATE_CASTS:
-        t = T(case=case, end_punct=punct, typo_rate=0.03)
-        shares = [fix_share(t) * texture_of(t, f"Cast{i}").fix_private for i in range(150)]
-        assert sum(shares) / len(shares) <= fix_share(t) * 0.25, (case, punct)
 
 
 def test_game_and_discord_channel_lines_unchanged():
@@ -614,4 +617,33 @@ def test_private_lowers_the_lead_commas_and_apostrophes():
             seen.add(s.line)
     assert any(x.startswith("we ") for x in seen)
     assert any("," not in x for x in seen) and any("," in x for x in seen)
-    assert any("cant" in x or "wait" in x and "can't" not in x for x in seen)
+    assert any("cant" in x for x in seen) and any("can't" in x for x in seen)
+
+
+def test_the_lead_keeps_names_shouting_acronyms_and_quotes():
+    """Task 18 review: "Belra's", "Belra-chan", shouting, acronyms, code-like tokens and quoted
+    phrases keep their capital on every draw (a plain word is lowered on most)."""
+    t = T(case="proper", end_punct="none")
+    keep = [("Belra's here", {"protect": frozenset({"Belra"})}),
+            ("Belra-chan is here", {"protect": frozenset({"Belra"})}),
+            ("Bill's here", {"keep_case": frozenset({"Bill"})}),
+            ("I'M SO DONE WITH THIS", {}), ("U.S. rules", {}), ("A.I. is here", {}),
+            ("O'Neil said so", {}), ("Abc123 is here", {}), ('"Stop" she said', {})]
+    for text, kw in keep:
+        for i in range(120):
+            line = style_lines(text, t, SOBER, random.Random(i), speaker=f"Cast{i}", texture=True,
+                               private=True, **kw)[0].line
+            assert line[:1] == text[:1], (text, line)
+    lowered = {style_lines("Sure thing", t, SOBER, random.Random(i), speaker=f"Cast{i}",
+                           texture=True, private=True)[0].line for i in range(120)}
+    assert "sure thing" in lowered
+
+
+def test_the_comma_drop_leaves_links_and_quotes_alone():
+    """A comma inside a bracketed item link or a quoted phrase is never dropped."""
+    t = T(case="lower", end_punct="none")
+    for text in ("got [Plague Scientist, Boots] today, finally", 'she said "stop, now" ok, fine'):
+        for i in range(120):
+            line = style_lines(text, t, SOBER, random.Random(i), speaker=f"Cast{i}",
+                               texture=True, private=True, max_lines=1)[0].line
+            assert "Scientist, Boots" in line or "stop, now" in line, line
