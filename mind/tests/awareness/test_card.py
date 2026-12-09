@@ -283,7 +283,7 @@ def test_all_body_hold_snapshot_and_finished_training(store,clock):
     assert "Holds: training" in card(source,101,context=context(clock)).render()
     store.set_meta("tg:lab:owned",json.dumps({"phase":"complete","guids":[101]}))
     store.set_meta("tg:benchmark:active",json.dumps({"members":[102],"owner":"PRIVATE"}))
-    assert "Holds: none recorded" in card(store,101,context=context(clock)).render()
+    assert "Holds:" not in card(store,101,context=context(clock)).render()  # none: no line
 
 
 def test_durable_realm_hold_codes_ignore_completed_and_other_members(clock):
@@ -309,7 +309,7 @@ def test_durable_realm_hold_codes_leave_out_a_failed_leaves_released_members(clo
         conn.execute("CREATE TABLE realm_action(owner, reserved_manifest, role, state, transport_state, policy, kind, evidence)")
         released=json.dumps({"job":{"state":"failed","released":[101]}})
         conn.execute("INSERT INTO realm_action VALUES ('raid','[101,102]','root','unknown','settled','ordinary','leave_pvp',?)",(released,))
-        assert "Holds: none recorded" in card(conn,101,context=context(clock)).render()
+        assert "Holds:" not in card(conn,101,context=context(clock)).render()
         assert "Holds: raid" in card(conn,102,context=context(clock)).render()
         conn.execute("UPDATE realm_action SET kind='rearm'")  # another kind cannot borrow the proof
         assert "Holds: raid" in card(conn,101,context=context(clock)).render()
@@ -666,6 +666,18 @@ def test_the_live_world_says_whether_the_map_is_current(cast, clock, place, show
     assert shown in game.splitlines() and "unknown" not in game
 
 
+@pytest.mark.parametrize("zone_id,zone,map_id", [
+    (4987, "The Ruby Sanctum", 724), (4493, "The Obsidian Sanctum", 615),
+    (4500, "The Eye of Eternity", 616), (4272, "Halls of Lightning", 602),
+    (4264, "Halls of Stone", 599), (4723, "Trial of the Champion", 650),
+    (4820, "Halls of Reflection", 668)])
+def test_an_instance_zone_is_said_once_whatever_its_the(cast, clock, zone_id, zone, map_id):
+    """The zone and the map table can differ by a leading "the" alone ("The Ruby Sanctum" and
+    "Ruby Sanctum", "Halls of Lightning" and "the Halls of Lightning"): one place, said once."""
+    at(cast, Zone(0, 101, zone_id, zone, map=map_id), clock.now() - 60)
+    assert f"Location: {zone}" in section(card(cast, 101, context=named(clock)), "game").splitlines()
+
+
 def test_no_location_line_when_nothing_is_known(store, clock):
     game = section(card(store, 101, context=named(clock)), "game")
     assert game.splitlines()[0] == "Arkon: unknown" and "Location" not in game
@@ -746,14 +758,32 @@ def test_game_turn_card_has_no_conversation_copy(rig):
     to) and says no Conversation part of the channel alone. Discord keeps its part."""
     e = rig.engine
     e.cfg = dataclasses.replace(e.cfg, talk=dataclasses.replace(e.cfg.talk, aware=True))
-    source(rig, "CHAT_LINE_ONCE")
+    line = source(rig, "CHAT_LINE_ONCE")  # stored, as the card's thread reads it
+    rig.world.add_line(rig.store.chat_lines([line])[0], rig.clock.now())  # and seen, as Chat reads it
     for channel in ("guild", "party", "raid", "whisper"):
         messages, _ = rig.sync(e.compose(live_turn(channel)))
         game_prompt = "\n".join(m["content"] for m in messages)
         assert live.BEGIN in game_prompt and "Conversation:" not in game_prompt, channel
-        assert game_prompt.count("CHAT_LINE_ONCE") <= 1, channel
+        if channel == "guild":  # the guild line reaches its own prompt once: in Chat
+            assert game_prompt.count("CHAT_LINE_ONCE") == 1
     messages, _ = rig.sync(e.compose(live_turn("discord:general")))
     assert "Conversation:\n- Channel: discord:general" in "\n".join(m["content"] for m in messages)
+
+
+def test_a_busy_whisper_keeps_her_dm_photo_line(rig, monkeypatch):
+    """Her Discord DM's photo lines come first in the card's history (no Chat shows them): a
+    busy whisper's own lines are left out before the last eight are taken, so they never push
+    the photo line out."""
+    from leeroy_mind.guards import HistoryLine
+    e = rig.engine
+    e.cfg = dataclasses.replace(e.cfg, talk=dataclasses.replace(e.cfg.talk, aware=True))
+    now = rig.clock.now()
+    photo = HistoryLine(1, now - 3600, 101, "Earlier in your Discord DM: PHOTO_LINE", "dm", 1, "101")
+    chat = tuple(HistoryLine(10 + i, now - 60 + i, 101 if i % 2 else 1, f"WHISPER_LINE_{i}", "whisper",
+                             1 if i % 2 else 101, "whisper") for i in range(10))
+    monkeypatch.setattr(e.live_review, "history", lambda *a, **kw: ((photo, *chat), (photo, *chat)))
+    block = e.live_review.block(live_turn("whisper"), TurnMeta("test"), close=False)
+    assert "PHOTO_LINE" in block and "WHISPER_LINE" not in block
 
 
 def test_the_live_card_leaves_out_a_stale_continent(rig):

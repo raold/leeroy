@@ -307,9 +307,17 @@ def _place(world, guid, member):
     return tuple(place) if place is not None else (member.zone, member.map, True)
 
 
+def _bare(name):
+    """A place's name as compared: casefolded, without a leading "the" ("The Ruby Sanctum" is
+    the map table's "Ruby Sanctum", "Halls of Lightning" its "the Halls of Lightning")."""
+    name = name.casefold()
+    return name[4:] if name.startswith("the ") else name
+
+
 def _location(zone, map_name):
-    """"Orgrimmar, Kalimdor"; a zone named like its instance once ("Naxxramas"); either alone."""
-    if zone and map_name and zone.casefold() != map_name.casefold():
+    """"Orgrimmar, Kalimdor"; a zone named like its instance once, as the zone ("Naxxramas",
+    "The Ruby Sanctum"); either alone."""
+    if zone and map_name and _bare(zone) != _bare(map_name):
         return f"{zone}, {map_name}"
     return zone or map_name or ""
 
@@ -479,7 +487,8 @@ def _game(reader, source, guid, meta, now, ctx):
     else:
         lines.append("His group: " + ("not in it" if world is not None or members else "unknown"))
     codes = _holds(reader, source, guid, meta)
-    lines.append("Holds: " + (", ".join(codes) if codes else "none recorded"))
+    if codes:  # like an unknown combat state, "none recorded" says nothing: a hold is written
+        lines.append("Holds: " + ", ".join(codes))
     return lines, _recent(events, guid, ctx, now, zone_names), human
 
 

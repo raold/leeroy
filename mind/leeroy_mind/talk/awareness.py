@@ -415,7 +415,7 @@ class LiveReview:
         game = raw in GAME_CHANNELS
         context = CardContext(channel=raw, to_guid=to, readers=readers, purpose=purpose,
             attendance=planning, day_plans=getattr(getattr(e.cfg, 'life', None), 'day_plans', False),
-            thread=tuple(item(h) for h in history[-8:] if not game or h.channel == "dm"),
+            thread=tuple(item(h) for h in [h for h in history if not game or h.channel == "dm"][-8:]),
             reply_to=None if game else parent, pins=pins,
             discord_events=tuple(events[-4:]), now=now,names=names,
             romance_activities=bond[0] and not is_group(raw), jealousy=0 if is_group(raw) else bond[1], server=observed.server,
