@@ -5524,7 +5524,8 @@ class Pipeline:
                                            if g != self.human.guid])), game=not discord,
                                cap=cap,
                                max_chars=DISCORD_MAX_TEXT if discord else None,
-                               texture=self.cfg.talk.texture and not plain)
+                               texture=self.cfg.talk.texture and not plain,
+                               private=is_private(turn.channel))
         out = out[:max(1, most)]
         if discord and out:
             slipped = next((s for s in reversed(out) if s.slip), Styled("", ""))
