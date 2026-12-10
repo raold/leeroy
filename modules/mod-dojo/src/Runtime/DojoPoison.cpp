@@ -359,13 +359,17 @@ struct Trial
                     {"alive", p->IsAlive()}, {"x", p->GetPositionX()}, {"y", p->GetPositionY()}, {"z", p->GetPositionZ()},
                     {"health_pct", p->GetHealthPct()}, {"mana_pct", p->getPowerType() == POWER_MANA ? p->GetPowerPct(POWER_MANA) : -1.f},
                     {"combat", p->IsInCombat()},
-                    {"poison_hits", hitsBySlot[i]}, {"raised", raisedBySlot[i]},
-                    {"dc_enabled", DcRun::Of(GET_PLAYERBOT_AI(p)).enabled},
-                    {"stall", GET_PLAYERBOT_AI(p)->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get()},
-                    {"phase", GET_PLAYERBOT_AI(p)->GetAiObjectContext()->GetValue<std::string&>(DcKey::Phase)->Get()},
-                    {"last_action", GET_PLAYERBOT_AI(p)->GetCurrentEngine() ? std::string(GET_PLAYERBOT_AI(p)->GetCurrentEngine()->GetLastAction()).substr(0, 80) : std::string()},
-                    {"moving", p->isMoving()}, {"master", GET_PLAYERBOT_AI(p)->GetMaster() ? GET_PLAYERBOT_AI(p)->GetMaster()->GetName() : std::string("-")},
-                    {"idle_strategies", GET_PLAYERBOT_AI(p)->GetStrategies(BOT_STATE_NON_COMBAT)}});
+                    {"poison_hits", hitsBySlot[i]}, {"raised", raisedBySlot[i]}});
+                if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p); ai && p->IsInWorld())
+                {
+                    json& row = bodies.back();
+                    row["dc_enabled"] = DcRun::Of(ai).enabled;
+                    row["stall"] = ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get();
+                    row["phase"] = ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::Phase)->Get();
+                    row["last_action"] = ai->GetCurrentEngine() ? std::string(ai->GetCurrentEngine()->GetLastAction()).substr(0, 80) : std::string();
+                    row["moving"] = p->isMoving();
+                    row["master"] = ai->GetMaster() ? ai->GetMaster()->GetName() : std::string("-");
+                }
             }
         for (auto const& d : deaths)
             killed.push_back({{"slot", d.slot}, {"killer_entry", d.killer}, {"at_ms", d.atMs},
