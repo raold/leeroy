@@ -1,7 +1,7 @@
 import pytest
 
 from leeroy_mind.guild.protocol import BotDo
-from leeroy_mind.training.cards import Directive, LEVERS, Targets
+from leeroy_mind.training.cards import Directive, LEVERS, RETIRED_LEVERS, Targets
 from leeroy_mind.training.levers import MemberInfo, to_commands
 from leeroy_mind.training.protocol import CustomStrategy, DcSetting
 
@@ -44,6 +44,17 @@ def test_never_touches_p1ds_names_or_human():
             assert applied.inverse is None or isinstance(applied.inverse, DcSetting) or applied.inverse.action == "restore"
 
 
+def test_no_lever_sends_or_restores_a_retired_value():
+    # mod-playerbots #3063 removed "mana save level"; no command or restore may name it.
+    for name, lever in LEVERS.items():
+        directive = (Directive(name, "tg_frost", Targets(specs=((8, 2),))) if name == "rotation"
+                     else Directive(name, lever.values[-1]))
+        for applied in commands(directive):
+            for command in (applied.command, applied.inverse):
+                if isinstance(command, BotDo):
+                    assert not any(retired in command.param for retired in RETIRED_LEVERS)
+
+
 def test_wait_for_attack_time_adds_its_strategy():
     applied = commands(Directive("wait for attack time", 6))
     assert [(a.command.action, a.command.param) for a in applied] == [
@@ -81,7 +92,9 @@ def test_rotation_primes_then_adds_to_exact_spec():
 
 
 @pytest.mark.parametrize("directive", [Directive("boost", "+"), Directive("threat", "-"),
-    Directive("mana save level", True), Directive("rotation", "tg_missing", Targets(specs=((8, 2),))),
+    Directive("mana save level", True), Directive("wait for attack time", True),
+    Directive("mana save level", 1, Targets(roles=("healer",))), Directive("mana save level", 2),
+    Directive("rotation", "tg_missing", Targets(specs=((8, 2),))),
     Directive("save mana", "-", Targets(roles=("ranged",)))])
 def test_invalid_directive_never_produces_commands(directive):
     with pytest.raises(ValueError):

@@ -30,7 +30,10 @@ own. The lock serializes only the GPU work:
   same num_ctx. So the next hand_over unloads a loaded live model before its preload; the mark
   ends with that preload, or with an ensure_model that unloads the live model;
 - foreign_models: what else is loaded, for the night's count of loads it did not ask for (with
-  None, every loaded model but the embedding model).
+  None, every loaded model but the embedding model);
+- run_hold: while a GPU run of another process still holds the GPU (gputrain sets and clears it),
+  no reflection is allowed and ensure_model, make_room and a borrow refuse (GpuRunHeld), the let-go
+  and night_over do nothing; hand_over first awaits `before_hand_over`, outside the lock.
 
 A lease counts from the call, so it is held even if the GPU work fails or its caller is
 cancelled. Use `async with arbiter.live(holder)`, or a bare acquire_live inside the try whose
@@ -85,6 +88,17 @@ class PausedRoom(GpuPaused, LiveLeaseHeld):
         Exception.__init__(self, "The GPU is paused.")
 
 
+class GpuRunHeld(PausedRoom):
+    """A GPU run of another process still holds the GPU (a CLI-mode run giving it back while this mind
+    starts: gputrain.control). Like his pause, an interruption for the night and the booth, never a
+    failure; unlike it, his Resume does not end it (`run_hold`)."""
+
+    def __init__(self, holder: str):
+        self.holders = frozenset({holder})
+        self.diagnostics = None
+        Exception.__init__(self, "A GPU run still holds the GPU.")
+
+
 def _error_body(e: urllib.error.HTTPError) -> str:
     try:
         return e.read()[:200].decode("utf-8", "replace")
@@ -126,7 +140,7 @@ class HttpOllamaAdmin:
             raise LLMError(f"{path}: {e}") from e
 
     async def loaded(self, *, timeout: float | None = None) -> list[dict]:
-        """The names GET /api/ps lists: the models in memory now."""
+        """The models GET /api/ps lists, in memory now: name, size (bytes, 0 when absent) and size_vram."""
         raw = await asyncio.to_thread(self._request, "/api/ps", None, self._timeout if timeout is None else timeout)
         try:
             out = json.loads(raw)
@@ -134,7 +148,8 @@ class HttpOllamaAdmin:
             raise LLMError("/api/ps: reply is not JSON") from e
         if not isinstance(out, dict):
             raise LLMError("/api/ps: reply is not an object")
-        return [{"name": m["name"], "size_vram": max(0, m.get("size_vram", 0))
+        return [{"name": m["name"], "size": max(0, m["size"]) if type(m.get("size")) is int else 0,
+                 "size_vram": max(0, m.get("size_vram", 0))
                  if type(m.get("size_vram")) is int else 0} for m in out.get("models") or ()
                 if isinstance(m, dict) and isinstance(m.get("name"), str)]
 
@@ -220,6 +235,12 @@ class GpuArbiter:
         self.live_admission = None  # opt-in requested-photo gate; absent leaves old paths alone
         self.borrow_busy = None
         self.borrow_timeout = 180.0
+        # A GPU run of another process holds the GPU (gputrain sets and clears it): no reflection, borrow,
+        # ensure_model, make_room, let-go or night_over runs meanwhile; leases and his replies are untouched.
+        self.run_hold: str | None = None
+        # Awaited by hand_over before it takes the lock (gputrain: wait for that run to give the GPU back),
+        # so such a wait never holds up the pause, a let-go, ensure_model or a borrow.
+        self.before_hand_over: Callable[[], Awaitable[None]] | None = None
         self._borrow = None
         self._borrow_cleanup = None
 
@@ -266,7 +287,7 @@ class GpuArbiter:
         return frozenset(self._holders)
 
     def reflection_allowed(self, *, gate: bool = True) -> bool:
-        return (not self.paused and not self._holders and
+        return (not self.paused and not self._holders and self.run_hold is None and
                 not (gate and self.live_admission is not None and self.live_admission.blocked))
 
     def hold(self, holder: str) -> bool:
@@ -315,7 +336,9 @@ class GpuArbiter:
         live model is unloaded too, since it may have loaded beside the worker partly on the
         CPU: the preload then loads it whole, and the mark ends there. It does nothing if the
         lease has ended by the time it gets the lock. A failed step raises; the lease stays
-        held."""
+        held. `before_hand_over`, when set, is awaited first, outside the lock."""
+        if self.before_hand_over is not None:
+            await self.before_hand_over()
         async with self._lock:
             if self.paused or not self._holders:
                 return
@@ -443,6 +466,8 @@ class GpuArbiter:
         if not isinstance(holder, str) or not holder or holder in {
                 'server', 'discord', 'human', 'offline_raid', 'voice_gpu'}:
             raise ValueError('borrow needs its own request holder')
+        if self.run_hold is not None:
+            raise GpuRunHeld(self.run_hold)
         if gate is None:
             raise LiveLeaseHeld(frozenset({'requests_disabled'}))
         if self._borrow is not None:
@@ -450,6 +475,8 @@ class GpuArbiter:
         async with self._lock:
             if self.paused:
                 raise PausedRoom()
+            if self.run_hold is not None:
+                raise GpuRunHeld(self.run_hold)
             if held := self.holders - allowed:
                 raise LiveLeaseHeld(held)
             if priority is True and self.borrow_busy is not None and self.borrow_busy():
@@ -549,7 +576,7 @@ class GpuArbiter:
         live requests use so it is not reloaded. It never loads a model, and a login that came
         first keeps the pin its hand-over set."""
         async with self._lock:
-            if (self.paused or self._holders or
+            if (self.paused or self._holders or self.run_hold is not None or
                     self.live_admission is not None and self.live_admission.blocked):
                 return
             for name in await self.admin.loaded_models():
@@ -592,6 +619,8 @@ class GpuArbiter:
         async with self._lock:
             if self.paused:
                 raise GpuPaused('The GPU is paused.')
+            if self.run_hold is not None:
+                raise GpuRunHeld(self.run_hold)
             if self.live_admission is not None and self.live_admission.blocked:
                 from leeroy_mind.llm.borrow import LiveReloadFailed
                 raise LiveReloadFailed('live_recovery_pending')
@@ -615,6 +644,8 @@ class GpuArbiter:
     def _refuse_if_held(self) -> None:
         if self.paused:
             raise PausedRoom()
+        if self.run_hold is not None:
+            raise GpuRunHeld(self.run_hold)
         if self._holders:
             raise LiveLeaseHeld(frozenset(self._holders))
         if self.live_admission is not None and self.live_admission.blocked:
@@ -660,7 +691,7 @@ class GpuArbiter:
         once anything loaded that, one of the two partly on the CPU. Nothing is loaded here and
         the live model is left alone. A paused GPU has nothing loaded."""
         async with self._lock:
-            if self.paused:
+            if self.paused or self.run_hold is not None:
                 return []
             listed = await self.admin.loaded_models()
             gone = [name for name in listed if norm(name) == norm(self._reflection)

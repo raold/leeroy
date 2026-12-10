@@ -933,6 +933,24 @@ async def test_offline_raid_whose_gpu_hold_meets_a_pause_waits_without_blocking_
 
 
 @_run_async
+async def test_offline_raid_whose_hold_meets_a_stopping_cli_gpu_run_waits_like_a_pause(setup, caplog):  # G6 r3
+    from leeroy_mind.gputrain.control import CliStillStopping
+    ports, _, controller = setup
+
+    async def still_stopping(holder):  # the hand-over gave up waiting for a late CLI-mode GPU run
+        ports.gpu.append(f"acquire:{holder}")
+        raise CliStillStopping("cli_still_stopping")
+    ports.acquire_gpu = still_stopping
+    with caplog.at_level("INFO"):
+        await controller.tick()
+    assert not ports.sent and not controller.active and controller._owned["phase"] == "rejected"
+    day = controller._day_state()
+    assert day["attempts"] == 0 and not day["blocked"]
+    assert any("offline_raid_waiting reason=gpu_paused" in r.message for r in caplog.records)
+    assert not any("could not complete" in r.message for r in caplog.records)
+
+
+@_run_async
 async def test_native_kills_never_count_more_than_the_maps_fights(setup):
     """Native's count holds the instance script's steps (Ruby Sanctum's Halion intro steps made
     "7 kills", 2026-11-20): the stored count is never more than the map's fights."""

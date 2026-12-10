@@ -16,8 +16,9 @@ from leeroy_mind.talk.prompt import (COMMS_RULES, EXTRA_CAP_TOKENS, INNER_FAMILI
                                      PromptParts, build_messages, redact_for,
                                      chat_line_text, comms_rules, is_close, mood_line,
                                      quest_help, real_name_line, relationship_card,
-                                     render_instruction, render_messages, select_samples,
-                                     trim_to_budget)
+                                     render_instruction, render_messages, section_tokens,
+                                     select_samples, trim_to_budget)
+from leeroy_mind.talk import episodes, prompt as prompt_module
 from leeroy_mind.talk.states import Altered
 from leeroy_mind.talk.turns import TurnKind
 from leeroy_mind.text import estimate_tokens
@@ -656,3 +657,64 @@ def test_the_last_lines_heading_is_about_moves():
     user = build_messages(parts())[1]["content"]
     assert "Your last lines (don't make the same move again):" in user
     assert "reuse their wording" not in user
+
+
+# -- the "What just happened" block (human-likeness round 1, Task 14) -----------------------------
+
+INSTRUCTION = "INSTRUCTION LAST"
+RAID_CARD = "Raid and guild (facts; keep to them, never invent more):\n- You: Druid, tank."
+
+
+def happened_parts(**kw) -> PromptParts:
+    base = dict(awareness="<awareness_observations>card</awareness_observations>",
+                wow=[RAID_CARD, "Raid words: pull, wipe."], happened=["X"], instruction=INSTRUCTION)
+    base.update(kw)
+    return parts(**base)
+
+
+def test_happened_sits_after_the_cards_and_before_the_instruction():
+    u = render_messages(happened_parts())[1]["content"]
+    at = u.index("What just happened")
+    assert at > u.index("Raid and guild") and at > u.index("Raid words:") and at > u.index("card")
+    assert at < u.index(INSTRUCTION)
+    assert episodes.HAPPENED_HEAD + "\n- X" in u  # the block as episodes.happened budgets it
+
+
+def test_happened_comes_before_right_now_and_her_voice_in_the_situation_mode():
+    u = render_messages(happened_parts(situation=True, voice="VOICE BLOCK", happened=["A", "B"]))[1]["content"]
+    at = [u.index(x) for x in (episodes.HAPPENED_HEAD, "Right now:", "VOICE BLOCK", INSTRUCTION)]
+    assert at == sorted(at)
+    assert episodes.HAPPENED_HEAD + "\n- A\n- B" in u
+    plain = render_messages(happened_parts(happened=["A"]))[1]["content"]
+    assert plain.index("Right now:") < plain.index(episodes.HAPPENED_HEAD)  # its usual place
+
+
+def test_no_block_without_facts():
+    assert "What just happened" not in render_messages(happened_parts(happened=[]))[1]["content"]
+    fields = {f.name: getattr(happened_parts(), f.name) for f in dataclasses.fields(PromptParts)
+              if f.name != "happened"}
+    assert PromptParts(**fields).happened == []  # the default
+
+
+def test_one_happened_head():
+    assert prompt_module.HAPPENED_HEAD is episodes.HAPPENED_HEAD
+    assert episodes.HAPPENED_HEAD == "What just happened (you saw it; it comes first):"
+
+
+def test_trim_never_cuts_the_block():
+    big = big_parts(happened=["X"])
+    t = trim_to_budget(big, budget=600)
+    assert t.happened == ["X"]
+    assert "What just happened" in render_messages(t)[1]["content"]
+    assert trim_to_budget(big_parts(happened=["X"]), budget=10).happened == ["X"]  # past the last resort
+
+
+def test_the_block_counts_toward_the_budget_and_its_section():
+    with_block = big_parts(happened=["Y" * 400])
+    assert section_tokens(with_block)["happened"] == estimate_tokens(
+        episodes.HAPPENED_HEAD + "\n- " + "Y" * 400)
+    assert "happened" not in section_tokens(big_parts())
+    budget = 2000
+    t, plain = trim_to_budget(with_block, budget=budget), trim_to_budget(big_parts(), budget=budget)
+    assert tokens(render_messages(t)) <= budget
+    assert t != dataclasses.replace(plain, happened=t.happened)  # something else gave way for it

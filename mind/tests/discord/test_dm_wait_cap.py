@@ -64,8 +64,10 @@ def test_online_she_still_answers_at_once(store, tmp_path):
 
 
 @pytest.mark.parametrize("hour,limit,where", [(12, 75, "at work"), (3, 150, "asleep")])
-def test_his_dm_is_answered_within_the_cap_and_she_says_where_she_was(store, tmp_path, caplog,
+def test_his_dm_is_answered_within_the_cap_and_she_claims_no_absence(store, tmp_path, caplog,
                                                                      hour, limit, where):
+    """Within the cap she answers in a minute or two: no note says she is only now seeing it
+    (KEEP FAST, round 1 Task 16: owntime.LATE_OWN_S is past every capped wait)."""
     rig = rig_for(store, at(2026, 11, 18, hour), tmp_path)  # a Wednesday, her own clock (US)
     capped(rig)
     talk = talk_for(rig)
@@ -79,12 +81,13 @@ def test_his_dm_is_answered_within_the_cap_and_she_says_where_she_was(store, tmp
     got = answers(rig, "dm:101", mid)
     assert len(got) == 1
     assert got[0]["ts"] - posted <= limit + OWED_TICK_S + 30
-    if "discord_dm_answered_later" in caplog.text:  # it waited for her: she says so
+    if "discord_dm_answered_later" in caplog.text:  # it waited for her, within the cap
         row = store.conn.execute("SELECT ts FROM discord_message WHERE id = ?", (mid,)).fetchone()
         note = owntime.late_note(rig.engine.personas.get(101), post_ts=row[0],
-                                 now=row[0] + 60, local_now=rig.clock.local(),
+                                 now=got[0]["ts"], local_now=rig.clock.local(),
                                  forms=rig.engine.human.forms, after=owntime.LATE_OWN_S)
-        assert "a minute ago while you were" in note and "only now seeing it" in note
+        assert note == ""
+        assert "only now" not in talk.instruction(101, "dm:101", mid, None, waited=True)
     assert "the kettle finally died" not in caplog.text
 
 
@@ -101,18 +104,22 @@ def test_with_no_cap_her_day_decides_as_before(store, tmp_path):
                                  capped=False)
 
 
-def test_the_late_note_starts_at_45_seconds_for_an_answer_that_waited(store, tmp_path):
+def test_the_late_note_starts_at_ten_minutes_for_an_answer_that_waited(store, tmp_path):
+    """owntime.LATE_OWN_S (45 s until round 1 Task 16): a wait the cap allows says nothing; one
+    of ten minutes (no cap, or a group DM line that does not name her) says where she was."""
     rig = rig_for(store, at(2026, 11, 18, 12), tmp_path)
     capped(rig)
     talk = talk_for(rig)
     mid = post(rig, "dm:101", "the kettle finally died this morning")
 
-    async def go():
-        await rig.advance(50)
-    rig.sync(go())
+    async def go(seconds):
+        await rig.advance(seconds)
+    rig.sync(go(150))
     assert "only now" not in talk.instruction(101, "dm:101", mid, None)  # answered at once: none
+    assert "only now" not in talk.instruction(101, "dm:101", mid, None, waited=True)
+    rig.sync(go(owntime.LATE_OWN_S - 150))
     waited = talk.instruction(101, "dm:101", mid, None, waited=True)
-    assert "wrote this a minute ago while you were at work" in waited
+    assert "wrote this 10 minutes ago while you were at work" in waited
     assert "only now seeing it" in waited and waited.count("only now") == 1
     assert "only now" not in talk.instruction(101, "dm:101", mid, None, away="shape",
                                               waited=True)  # the LATE shape says it instead
@@ -181,3 +188,68 @@ def test_health_keeps_her_own_time_for_a_group_line_that_names_nobody(store, tmp
     finally:
         gstore.readers = orig
     rig.close()
+
+
+def test_the_late_note_is_said_only_when_she_was_away(store, tmp_path):
+    """Task 16 pre-review: the note her prompt is given, and whether it was given
+    (instruction_noted, the truth Turn.late_note keeps): a wait while she was there
+    (`present`, Pipeline._present_recently) gets none; a step-away keeps its note; the LATE
+    shape's turn ("shape") carries none. A step-away's note comes from owntime.AWAY_LATE_S
+    (45 s, as before Task 16), so an answer the cap brings within a minute still says she was
+    away (fix round 1: at LATE_OWN_S it was never said)."""
+    rig = rig_for(store, at(2026, 11, 18, 12), tmp_path)
+    capped(rig)
+    talk = talk_for(rig)
+    mid = post(rig, "dm:101", "the kettle finally died this morning")
+
+    async def go(seconds):
+        await rig.advance(seconds)
+    rig.sync(go(30))
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, away="note")
+    assert owntime.AWAY_LATE_S == 45.0 and not noted and "only now" not in text
+    rig.sync(go(30))  # 60 s after his post, within the cap
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, away="note")
+    assert noted and "while you were away" in text
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, away="note", present=True)
+    assert noted and "while you were away" in text  # her brb is her own line: still away
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, waited=True)
+    assert not noted and "only now" not in text  # her own time, within the cap: none
+    rig.sync(go(owntime.LATE_OWN_S - 50))
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, waited=True)
+    assert noted and "you are only now seeing it" in text
+    assert text == talk.instruction(101, "dm:101", mid, None, waited=True)
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, waited=True, present=True)
+    assert not noted and "only now" not in text
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, away="note", present=True)
+    assert noted and "while you were away" in text
+    text, noted = talk.instruction_noted(101, "dm:101", mid, None, away="shape", waited=True)
+    assert not noted and "only now" not in text
+
+
+@pytest.mark.parametrize("place,availability,reads", [("dm:101", 6, True), ("general", 6, False),
+                                                      ("dm:101", 0, False)])
+def test_the_answer_hook_reads_presence_only_where_a_late_note_can_be(store, tmp_path,
+                                                                      place, availability, reads):
+    """Fix round 1: _present_recently is read for a DM or group DM answer with her own time on,
+    the only answers a late note is ever given; never for a server channel's."""
+    from leeroy_mind.discord.talk import WHY
+    from leeroy_mind.discord.transport import DiscordTarget
+    from leeroy_mind.talk.pipeline import TurnMeta
+    from leeroy_mind.talk.turns import Turn, TurnKind
+    rig = rig_for(store, at(2026, 11, 18, 12), tmp_path)
+    capped(rig, availability=availability)
+    talk = talk_for(rig)
+    mid = post(rig, place, "the kettle finally died this morning")
+    calls = []
+    engine = rig.engine
+    engine._present_recently = lambda turn, meta, now: calls.append(turn.channel) or False
+    channel = place if place.startswith("dm:") else "discord:" + place
+    turn = Turn(TurnKind.REPLY_HUMAN, 101, channel, to_guid=1 if place.startswith("dm:") else 0,
+                addressee=1)
+    meta = TurnMeta(engine._new_id(), answers_human=True, why=WHY,
+                    discord=DiscordTarget(reply_to=mid, thread=None))
+    try:
+        talk._instruction_hook(turn, meta, "")
+    except Exception:
+        pass  # a channel answer may be withdrawn here: only the read is under test
+    assert bool(calls) is reads

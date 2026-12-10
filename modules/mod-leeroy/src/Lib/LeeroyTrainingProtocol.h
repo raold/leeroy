@@ -29,11 +29,13 @@ inline constexpr std::array<std::string_view, 18> kDcKeys = {
 inline constexpr std::array<std::string_view, 5> kTierTwoStrategies = {
     "threat", "dps aoe", "focus heal targets", "wait for attack", "save mana"
 };
-inline constexpr std::array<std::string_view, 4> kTrainingValues = {
-    "mana save level", "wait for attack time", "focus heal targets", "formation"
+// mod-playerbots #3063 removed "mana save level"; it is refused like any unknown value.
+inline constexpr std::array<std::string_view, 3> kTrainingValues = {
+    "wait for attack time", "focus heal targets", "formation"
 };
 
-struct TelemetryCmd { bool record = false; std::vector<std::uint32_t> watch; };
+// memberPose: the mind reads member headings and heights in pull_track (o, zs); an older mind leaves it out.
+struct TelemetryCmd { bool record = false; std::vector<std::uint32_t> watch; bool memberPose = false; };
 struct GetStatsCmd { };
 struct GetTrainingCleanupCmd { std::string trainingRun; };
 struct GetVocabCmd

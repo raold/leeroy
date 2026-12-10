@@ -20,7 +20,8 @@ from leeroy_mind.guild.protocol import BotDo, Job, RaidControl
 from leeroy_mind.protocol import Ack
 
 from . import store
-from .cards import Card, Directive, LEVERS, Targets, validate_card, validate_directive
+from .cards import (Card, Directive, LEVERS, RETIRED_LEVERS, Targets, live_vals, validate_card,
+                    validate_directive)
 from .levers import Applied, MemberInfo, to_commands
 from .protocol import CustomStrategy, DcSetting
 from .native_cleanup import NativeRun, PREFIX as NATIVE_PREFIX, PROOF_PREFIX
@@ -205,7 +206,7 @@ class Applier:
                 if any(type(t) is not str or len(t) < 2 or t[0] not in "+-" for t in toggles):
                     return True
                 directives = [Directive(t[1:], t[0]) for t in toggles]
-                directives.extend(Directive(k, v) for k, v in values.items())
+                directives.extend(Directive(k, v) for k, v in live_vals(values).items())
                 if row["rotation"] is not None:
                     rotation = rotations[row["rotation"]]
                     member = state.members[guid]
@@ -644,6 +645,10 @@ class Applier:
             return False
         if any(r["id"] not in self._receipts for r in self._rows()):
             return False  # Restart recovery must precede any fresh mutation.
+        if any(type(getattr(d, "lever", None)) is str and d.lever in RETIRED_LEVERS for d in card.directives):
+            # A card stored before its lever was retired (a rollback, an old champion) is never sent.
+            log.info("training_retired_lever_skipped card=%s", card.id)
+            return False
         if validate_card(card, state.vocab, names={m.name for m in self.ports.cast().values()},
                          human=self.ports.human()):
             return False
@@ -729,6 +734,13 @@ class Applier:
     async def _undo_row(self, row):
         try:
             envelope, inverse = json.loads(row["command"]), _decode(json.loads(row["inverse"]))
+            if (isinstance(inverse, BotDo) and inverse.action == "restore" and type(inverse.param) is str
+                    and inverse.param in RETIRED_LEVERS):
+                # Journaled before the lever was retired. The core no longer has the value and the
+                # game refuses its restore, so there is nothing to send back; close the receipt.
+                store.mark_undone(self.ports.conn, [row["id"]], self.ports.clock.now())
+                log.info("training_retired_lever_skipped row=%d", row["id"])
+                return True
             scope = envelope["scope"]
             if not envelope["settled"] or not self._matches(scope, epoch=False):
                 return False
@@ -1004,7 +1016,11 @@ class Applier:
             try:
                 for toggle in json.loads(row["toggles"]):
                     directives.append(Directive(toggle[1:], toggle[0]))
-                directives.extend(Directive(k, v) for k, v in json.loads(row["vals"]).items())
+                vals = json.loads(row["vals"])
+                kept = live_vals(vals)
+                if isinstance(vals, Mapping) and len(kept) != len(vals):
+                    log.info("training_retired_lever_skipped setup=%d", row["id"])
+                directives.extend(Directive(k, v) for k, v in kept.items())
                 if row["rotation"] is not None:
                     rotation = rotations[row["rotation"]]
                     directives.append(Directive("rotation", rotation["name"], Targets(specs=((m.cls, m.spec_tab),))))

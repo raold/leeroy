@@ -41,8 +41,12 @@ No training job takes a GPU lease today (lab trials and benchmarks are native
 body jobs), so the Training refusal is only a defence. It also refuses while your
 WoW presence is unknown: before the first hello after a mind start, while the
 bridge is down, or when the session cannot be read ("Can't tell whether you're in
-WoW yet; try again in a moment."). With the worldserver down, stop the mind
-instead; the console then unloads directly.
+WoW yet; try again in a moment."), but only while the worldserver's own port
+(`WorldServerPort` in worldserver.conf, 8085 when it names none) answers on this
+machine. With the worldserver down you cannot be in WoW, so the pause goes ahead.
+While your presence is unknown the mind checks that port every 5 seconds, and
+each pause checks it again first (one second at most); an answer that cannot be
+had in time counts as unknown, never as offline.
 An unload failure leaves model use paused and offers **Retry Free GPU**; it does
 not claim that the GPU is free. The normal status feed refreshes residency in the
 background with a short timeout, so a slow Ollama cannot block the status strip.
@@ -57,6 +61,52 @@ redirects. `--no-control` prevents both pause and resume.
 Ops Switches and Tonight show the pause time. Health reports a note while paused
 and, after 24 hours, when the last night finished; a deliberate pause is never a
 failure.
+
+## GPU runs
+
+A GPU run (`leeroy_mind.gputrain`) starts only from your Go on a prepared plan
+(the `gpu_run` control op), and uses this same pause: the stored pause then names
+the run (`gpu:paused` = `{"at", "run"}`), and the run's restore ends it with the
+reason `gpu_run`. Your login or Discord post stops the run and the guild comes back
+as usual; **Resume** stops it too, as an Abort: with the full restore once it has
+paused the guild, and with nothing paused during its checks or CPU work before that
+(once its restore has resumed the guild, Resume changes nothing). While the guild
+is answering a Discord post of yours (its lease holds), a run does not take the GPU:
+a Go is refused, and a run whose CPU work came first ends before its GPU part, with
+nothing paused (`owner_active`). **Free GPU**
+pressed while a run holds the pause unloads nothing new: the pause becomes yours,
+the run ends `stopped_by_owner` and takes its own model away, and the GPU stays
+free until you resume. A run never ends a Free GPU you pressed before its Go. If
+the mind stops mid-run, the run ends `interrupted` and its pause stays stored; the
+next start clears a stored pause that names a run (yours names none and stays)
+and starts Ollama if the run left it stopped. While a run is active
+(`mind-data/gputrain/active.json`) `ac-release.sh` refuses. Health FAILs on
+`gputrain/restore_failed.json` (the live model was not confirmed back, also after
+your login or post handed the GPU to the mind) and on
+`gputrain/detector_blind.json` (a run held the GPU while the foreign-GPU detector
+could not see; the next clean run preflight, or `gpu_run` `clear`, removes it), on
+`gputrain/ollama_blind.json` (a run held the GPU while Ollama's model list, `/api/ps`,
+did not answer; `gpu_run` `clear` removes it) and on
+`gputrain/unload_unconfirmed.json` (a run handed the GPU back, or restored, without
+confirming its own models were unloaded; it names them. The next run that reads
+Ollama's model list and finds none of them removes it, and so does `gpu_run`
+`clear` once `ollama ps` shows them gone).
+
+The top-bar **GPU runs** button (`gpurunview.py`, counting the plans ready) opens
+the panel: each prepared plan's preview as the mind gives it, with the checks it
+took, **Go** and **Not now**; the run under way with **Abort run**; every marker as
+a banner with **Clear** (the mind's answer is shown in its words); and the last five
+receipts. A Go waits for the run's own preflight, up to 180 seconds, as the CLI's
+does. Under the strip, a line says when the live model was not restored, or names
+the program that holds the GPU while a run keeps it for that program. A plan
+whose preview has not come yet shows "Preview not ready" and offers no Go. With the
+mind stopped the panel reads the plan and ledger files only and offers no Go (ask
+Claude to run it from the command line), and **Abort run** stops a run started
+from the command line through `gputrain/abort.request`. **Free GPU** with the mind stopped does the same
+while such a run holds the GPU, instead of unloading Ollama beside it: the run's own
+stop unloads its models, and nothing reloads the live model while the mind is
+stopped. While that run's go is still starting, or when its lock cannot be read, Free GPU
+is refused in words and nothing is unloaded.
 
 ## Operator notes
 

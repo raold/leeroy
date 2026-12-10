@@ -65,9 +65,9 @@ from leeroy_mind.owner_say import OwnerSpeech
 from leeroy_mind.personas.io import PersonaCache, cast_without_persona
 from leeroy_mind.tuning.world import merge as merge_world
 from leeroy_mind.tuning.service import TuningService
-from leeroy_mind.protocol import (CORE_EVENT_TYPES, Ack, Achievement, AfkEvent, BgEnd, Boss,
+from leeroy_mind.protocol import (CORE_EVENT_TYPES, Ack, Achievement, AfkEvent, BgEnd, BgScore, Boss,
                                   Cast, Chat, Death, Error, Event, Group, Hello, Login, Logout,
-                                  LootWon, TextEmote, Zone, event_type)
+                                  LootWon, OwnerFlag, TextEmote, Zone, event_type)
 from leeroy_mind.storage.db import VEC_DIM, check_embedding_meta, checkpoint, open_db
 from leeroy_mind.storage.store import Store
 from leeroy_mind.talk.engine import COMMAND_CHANNELS, TalkEngine
@@ -120,7 +120,7 @@ LOCK_FILE = "mind.lock"
 LIBRARY_FILE = "library.db"  # the reference shelf `python -m leeroy_mind.library` builds
 OLLAMA_CHAT_CONF = Path(
     r"F:\azerothcore\build\bin\RelWithDebInfo\configs\modules\mod_ollama_chat.conf")
-_MEMORY_EVENTS = (Boss, Death, LootWon, Achievement, BgEnd, Zone)
+_MEMORY_EVENTS = (Boss, Death, LootWon, Achievement, BgEnd, BgScore, Zone)
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,7 +393,7 @@ class MindApp:
         self._human_name = self.store.get_meta("human_name")
         self.writer = MemoryWriter(self.store, self.embedder, self.clock, human=self._identity)
         self.event_rules = EventMemoryRules(self.writer, self.store, self.clock, self.personas.get,
-                                            self._human_guid)
+                                            self._human_guid, called=lambda: self._identity().called)
         self.threads = ThreadTracker(self.store)
         self.extractor = Extractor(self.store, self.scheduler, self.writer,
                                    lambda: self.cfg.models.live, human_guid=self._human_guid,
@@ -421,6 +421,7 @@ class MindApp:
             on_line_sent=self._on_line_sent, facts=self.facts,
             items=ItemLinker.for_library(self.library, self.clock.now))
         self.engine.heat = self.heat
+        self.engine.install_circle(cfg)  # his close circle: this live mind's alone (talk/circle.py)
         self.bridge = BridgeClient(cfg.bridge.host, cfg.bridge.port, self.handle,
                                    clock=self.clock, on_connection=self._on_connection)
         self._row_delivery: _RowDelivery | None = None
@@ -476,6 +477,10 @@ class MindApp:
         self.voice = ext("voice", lambda: attach_voice(self))
         self.guild = ext("guild", lambda: install_guild(self))
         self.training = ext("training", lambda: attach_training(self))
+        from .telemetry.service import attach as attach_owner_move
+        # [telemetry] owner_move: his own movement, armed on a hello that lists it, into
+        # telemetry/move.db (never mind.db); off adds nothing
+        self.owner_move = ext("owner_move", lambda: attach_owner_move(self))
         # profile photos: the control endpoint's selfie op
         self.selfies = ext("selfies", lambda: attach_selfies(self))
         self.claims = ext("claims", lambda: attach_claims(self))
@@ -558,6 +563,10 @@ class MindApp:
         ext("prune", lambda: attach_prune(self.night_runner, self.data_dir))
         for name in ("boss", "loot_won"):  # [life] state: her feeling; off moves nothing
             self.register_event_handler(name, self.engine.life.on_event)
+        from .gputrain.control import attach as attach_gpu_runs
+        # GPU runs (gputrain): last, after every arbiter.set_preempt caller, so its preempt wraps
+        # theirs; a run starts only from his go (the control endpoint's gpu_run op)
+        self.gpu_runs = ext("gpu_runs", lambda: attach_gpu_runs(self))
 
     # -- extension points --------------------------------------------------------------------
 
@@ -990,6 +999,9 @@ class MindApp:
                 if isinstance(ev, TextEmote) and not backlog and self.world.human_online:
                     # only his own get an answer; the row id is the night's receipt key
                     await self.engine.on_text_emote(ev, now, event_id=event_id)
+        elif isinstance(ev, OwnerFlag):
+            at = self._event_at(ev, now, backlog)  # None for a live event: it is now
+            self._on_owner_flag(ev, now if at is None else at)
         elif isinstance(ev, Error):
             log.warning("bridge_error: message=%r", ev.message)
         elif name not in CORE_EVENT_TYPES:
@@ -1010,6 +1022,27 @@ class MindApp:
                 self._memory_queue.put_nowait((ev, event_id, at))
             if not backlog and self.world.human_online:
                 await self.engine.on_event(ev, now)
+
+    def _on_owner_flag(self, ev: OwnerFlag, at: float) -> None:
+        """His `.bot`: stored in owner_flag only, never in game_event (the awareness card reads
+        that by guid), never applied to the world or the talk."""
+        from leeroy_mind.signals import flags
+        if ev.guid < 0:
+            log.warning("owner_flag_malformed: source=game")
+            return
+        inserted = False
+        with self.store.transaction():
+            target = flags.game_target(self.store.conn, human=self._human, guid=ev.guid, now=at)
+            if target is None:
+                flags.unmatched(self.store.conn, source="game", now=at, guid=ev.guid)
+            else:
+                ref, guid, family = target
+                inserted = flags.flag(self.store.conn, ref=ref, guid=guid, family=family,
+                                      source="game", now=at)
+        if target is None:
+            log.info("owner_flag_unmatched: source=game")
+        elif inserted:
+            log.info("owner_flag: source=game guid=%d", target[1])
 
     async def _on_hello(self, ev: Hello, now: float) -> None:
         self._hello_ts = ev.ts

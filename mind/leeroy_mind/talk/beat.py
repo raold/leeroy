@@ -48,7 +48,10 @@ from leeroy_mind.text import estimate_tokens, truncate_words
 # intents) and the words "You want to:" reads for each, keyed here as the beat has always keyed
 # them (by code, {human} for what the guild calls him). MEANING is each one's one-line meaning in
 # the ask and the schema.
-WANTS = {i.value: WANT_WORDS[i].replace("{who}", "{human}") for i in Intent}
+# DISAGREE is a want between members (a CONTINUE turn): the beat is his whispers and DMs, so it
+# never offers it.
+WANTS = {i.value: WANT_WORDS[i].replace("{who}", "{human}") for i in Intent
+         if i is not Intent.DISAGREE}
 MEANING = {
     "vent": "you need to get something that is bothering you off your chest",
     "share": "you want to tell {human} something of your own: news, a story, your day",
@@ -118,7 +121,8 @@ def wants_for(can_flirt: bool, *, tail: bool = False, asking: bool = False) -> t
     PM log 2026-11-16, review-332), whatever [talk] intent says. `asking`: his line asks her
     something (asking.asks), so the wants that answer him lead (intent.ordered)."""
     return tuple(i.value for i in ordered(
-        (i for i in Intent if (can_flirt or i is not Intent.FLIRT) and not (tail and i in TAIL_OFF)),
+        (i for i in Intent if i is not Intent.DISAGREE and (can_flirt or i is not Intent.FLIRT)
+         and not (tail and i in TAIL_OFF)),
         asking))
 
 

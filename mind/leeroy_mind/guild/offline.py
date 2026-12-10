@@ -337,13 +337,13 @@ class OfflineRaids:
         with self.ports.conn:
             _put(self.ports.conn, DAY_PREFIX + day, value)
 
-    def _due(self, *, admitted=False):
+    def _quota_and_open(self, day):
+        """(the day's quota of offline raids is spent, a guild raid is open): two of `_due`'s inputs."""
         now = self.ports.clock.local()
         begin = now.replace(hour=0, minute=0, second=0, microsecond=0)
         end = begin + timedelta(days=1)
         # Local calendar-day boundaries. A voided run never fought (no fresh boss, or a
         # busy body at setup), so it gives its place to the day's next try.
-        day = self._day_state()
         voided = day.get("voided", [])
         void = [entry["raid_id"] for entry in voided if type(entry.get("raid_id")) is int]
         held = self.ports.conn.execute(
@@ -352,6 +352,38 @@ class OfflineRaids:
             (begin.timestamp(), end.timestamp(), *void)).fetchone()[0]
         quota = max(held, day.get("accepted", 0) - len(voided)) >= self.cfg.offline_raids_per_day
         active = self.ports.conn.execute("SELECT 1 FROM guild_raid WHERE ended IS NULL").fetchone() is not None
+        return quota, active
+
+    def due_within(self, seconds):
+        """The first moment from now to `seconds` ahead at which `_due` would name today's raid, with
+        his presence as it is now and the GPU free; None when there is none. It is `_due`'s own
+        decision (the one that logs offline_raid_waiting reason=gpu_paused while the GPU is paused),
+        asked ahead for a GPU run's "waits meanwhile" line. Reads only."""
+        if self.active or self._online or self.ports.human_online():
+            return None
+        day = self._day_state()
+        if day["blocked"] or day["attempts"] >= MAX_ATTEMPTS or any(self._quota_and_open(day)):
+            return None
+        local, now = self.ports.clock.local(), self.ports.clock.now()
+        window = tuple(time.fromisoformat(t) for t in self.cfg.offline_window)
+        next_try = day.get("next_try") or 0
+        moments = {now, next_try}
+        for days in (0, 1):
+            start = datetime.combine(local.date() + timedelta(days=days), window[0], tzinfo=local.tzinfo)
+            moments.add(start.timestamp())
+        if self._last_logout is not None:
+            moments.add(self._last_logout.timestamp() + self.cfg.offline_min_away_min * 60)
+        for at in sorted(m for m in moments if now <= m <= now + seconds and m >= next_try):
+            if is_due(datetime.fromtimestamp(at, local.tzinfo), human_online=False,
+                      last_logout=self._last_logout, raided_today=False, window=window,
+                      min_away_min=self.cfg.offline_min_away_min, raid_active=False):
+                return at
+        return None
+
+    def _due(self, *, admitted=False):
+        now = self.ports.clock.local()
+        day = self._day_state()
+        quota, active = self._quota_and_open(day)
         due = (not day["blocked"] and (admitted or (day["attempts"] < MAX_ATTEMPTS
                and self.ports.clock.now() >= day["next_try"]))
                and is_due(now, human_online=self._online or self.ports.human_online(),
