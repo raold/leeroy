@@ -370,6 +370,39 @@ illusion. One successful wave does not certify the other two illusions, later
 waves, a complete kill, keeper variants or 25-player teams. Live enablement
 requires actual passing receipts for the required coverage.
 
+### Living Poison hall, dungeon-clear led
+
+`realm --layout <layout> poison-acceptance --case cross|rest|rez` runs the production path that the single-bot
+`poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
+geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
+group rez, Smart Rest is on (as the live install runs it) in the `rest` case only, and the elected tank leads with `dc on`, sent to every
+member as party chat sends it. The core's own lane table sends Living Poison (npc 16027) south from three points on the hall's north wall, one
+wave every 5 s in each lane, across the strip a clear walks, rests and rezzes in on its way from Patchwerk to
+Grobbulus (the owner's 2026-12-05 run met the slimes with dungeon-clear targeting Grobbulus, then Gluth). Everything up
+to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the clear's next boss is Grobbulus and its
+route is the lanes. The earlier gates used one bot behind a teleporting leader with no dungeon-clear and so never met the
+owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute with the hazard exit live).
+
+| Case | Stimulus, once `dc on` leads | Pass |
+|---|---|---|
+| `cross` | none: the party starts between the first two lane heads, the corridor's trash already dead, and the clear walks the lanes | no hit event, no death of any kind, every member reached the lanes' ends (y <= -3162) alive within 45 s of the leader (a 20 s food-cheat drink, the walk and a margin), judged from the fixture's per-member snapshot kept through cleanup |
+| `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down a lane (120 s) | Smart Rest latched and its first rest held at least 10 s (two waves of every lane pass any point in 10 s; the stimulus' food-cheat recovery holds a real rest about 20 s); no hit, no death of any kind, and while that first rest holds at least 90% of member samples within 12 yd of where each member stood when it latched |
+| `rez` | one member killed where the party stands in the lane | no hit, no death beyond the staged one, the body is raised, and every rez group rez STARTED (prepare succeeded) had its caster outside each slime's 5 yd blast along its walk for the spell's own cast time; refused prepares and dungeon-clear's or playerbots' own rez casts are counted and reported (refusals by reason) |
+
+The rez case proves outcome safety for whichever rezzer wins the body (no hit, no death, raised). Group rez's own start check is proven by the native and Python tests, and by the case only in a run where group rez started a cast: each run reports `group_rez_starts`, `dc_rez_starts` and `group_rez_exercised`, and the gate and campaign lines say "group rez start check: not exercised" when no run exercised it. A start is group rez's when its `dojo_poison_rez_start` line is the latest earlier one with the caster guid, body guid and spell of group rez's own `group_rez_cast` line; a cast line without such a start, or a start that the log and the observation do not both carry, is a plumbing failure.
+
+The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
+
+`poison-acceptance --case <case>` runs the case 3 times by default (`--runs N`) and the case passes only if every run passes; fewer than 3 runs is a sample, never a pass. `gate-campaign --gate poison-cross|poison-rest|poison-rez` runs consecutive passes on one immutable candidate like the other gates.
+
+Every case also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
+instance with hazard samples from aware bots, at least 20 samples and a continuous world tick; anything missing is a
+plumbing failure, not a pass. The report keeps the native counts (poison hit events and damage by slot, deaths with
+the killer entry, raised bodies, rez casts with their slime distance, exposure samples, spread, park fraction) and
+the log counts side by side. A build without the fix is expected to fail: its numbers are the baseline. Where the slimes are when the party arrives depends on the instance's timing, so one crossing can pass by luck:
+judge a candidate over several runs of each case. The whole
+Naxxramas clear is not claimed, and the cases are mechanic checks of the hall, not DPS or healing parity.
+
 ### Open-world leading
 
 `realm --layout <layout> lead-acceptance` uses the same synthetic guild checkpoint

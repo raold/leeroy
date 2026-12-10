@@ -1,0 +1,388 @@
+"""A dungeon-clear-led party crosses Naxxramas' Living Poison hall: crossing, resting and raising in its lanes.
+
+The owner's live run (2026-12-05) lost 9 members and logged 5-12 `living_poison_minute hit_events` a minute with
+mod-leeroy's hazard exit live, while single-bot dojo replays had claimed 0. The earlier gates used one bot behind a
+teleporting leader; this one runs the production path: an online owner in the group, nine geared bots under him,
+`dc on` with the elected tank, mod-leeroy enabled for the synthetic guild, and Smart Rest on as live runs it.
+
+The same fixture judges any candidate build. A build without the fix is expected to fail and its numbers are kept
+as a baseline; only the candidate's pass is a result.
+"""
+import json
+from pathlib import Path
+import re
+import time
+import uuid
+
+from . import mysql, offline, raids, world
+from .layout import LayoutError, read_conf
+from .mechanics import MechanicConnection
+from .ra import RaError
+
+CASES = ("cross", "rest", "rez")
+PARK_FRACTION = 0.90
+MIN_RUNS = 3
+# Script indices of the encounters the setup sets DONE: the DojoNaxxPass prerequisites plus Gothik (11) and Patchwerk
+# (0, killed as setup: a live clear crosses the hall for Grobbulus with him dead). The mask is in DBC order: bits 0-7
+# and Patchwerk's bit 9.
+SETUP_DONE = (0, 3, 4, 5, 6, 7, 8, 10, 11)
+SETUP_MASK = 0x2FF
+LATCH_SAMPLES = 20
+# The first rest must hold at least this long: in 10 s two waves of every lane pass any point of it (one every 5 s),
+# and the stimulus' food-cheat recovery (mana 5% -> full at 5% a second) holds a real rest for about 20 s, so a shorter
+# first rest is a flickering latch, not a rest under the slimes.
+REST_MIN_MS = 10000
+# Every living member must reach the lanes' end no later than this after the leader does (a 20 s food-cheat drink, the
+# walk and a margin): DojoPoisonGeometry.h's CrossWindowMs, which the native fixture ends the crossing on.
+CROSS_WINDOW_MS = 45000
+# A group rez start is the latest `dojo_poison_rez_start` line before group rez's own `group_rez_cast` line with the
+# same caster guid, body guid and spell (the start is logged inside the CastSpell call group rez logs right after; the
+# log's order is the time order). A cast line with no such start, or a start id that the log and the observation do
+# not both carry, is plumbing: never an "other" start.
+KEY_VALUE = re.compile(r"(\w+)=(\S+)")
+GROUP_REZ_CAST = re.compile(r"\bgroup_rez_cast guid=")
+
+
+def _fields(line):
+    return {key: value for key, value in KEY_VALUE.findall(line)}
+
+
+def finished_in_window(crossed_ms, leader_ms, window_ms=CROSS_WINDOW_MS):
+    """As Dojo::Poison::FinishedInWindow: the member reached the lanes' end, no later than the window after the leader."""
+    return type(crossed_ms) is int and crossed_ms >= 0 and type(leader_ms) is int and crossed_ms <= leader_ms + window_ms
+
+
+def log_counts(text, instance):
+    """What mod-leeroy's own log says about the measured instance: only counts and codes are read. Also which native rez
+    starts were group rez's own (GROUP_REZ_CAST's pairing above)."""
+    windows, blocked, refused, group_rez, logged, unpaired = [], {}, {}, [], [], 0
+    starts = []  # (line index, fields) of the native rez starts not yet claimed
+    for index, line in enumerate(text.splitlines()):
+        if "living_poison_minute" in line:
+            f = _fields(line)
+            try:
+                if f.get("map") == "533" and int(f["instance"]) == instance:
+                    windows.append(dict(window_ms=int(f["window_ms"]), hit_events=int(f["hit_events"]),
+                                        bot_samples=int(f["bot_samples"]), hazard_samples=int(f["hazard_samples"])))
+            except (KeyError, ValueError):
+                continue
+        elif "group_rez_blocked" in line:
+            reason = _fields(line).get("reason")
+            if reason:
+                blocked[reason] = blocked.get(reason, 0) + 1
+        elif "group_rez_cast_refused" in line:
+            result = _fields(line).get("result")
+            if result:
+                refused[result] = refused.get(result, 0) + 1
+        elif "dojo_poison_rez_start" in line:
+            f = _fields(line)
+            if all(f.get(k, "").isdigit() for k in ("id", "caster_guid", "body_guid", "spell")):
+                starts.append((index, f))
+                logged.append(int(f["id"]))
+            else:
+                unpaired += 1
+        elif GROUP_REZ_CAST.search(line):
+            f = _fields(line)
+            for j in range(len(starts) - 1, -1, -1):
+                start = starts[j][1]
+                if (start["caster_guid"], start["body_guid"], start["spell"]) == (f.get("guid"), f.get("body"), f.get("spell")):
+                    group_rez.append(int(start["id"]))
+                    del starts[j]
+                    break
+            else:
+                unpaired += 1
+    return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
+                bot_samples=sum(w["bot_samples"] for w in windows),
+                hazard_samples=sum(w["hazard_samples"] for w in windows),
+                group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez),
+                rez_start_ids=sorted(logged), group_rez_unpaired=unpaired)
+
+
+def _count(o, key):
+    value = o.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+def verdict(o, counts, *, token, case):
+    """Plumbing problems mean the run measured nothing; behaviour problems are the candidate's failures."""
+    plumbing, behavior = [], []
+    o = o if isinstance(o, dict) else {}
+    deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
+    park_samples, in_park = _count(o, "park_samples"), _count(o, "in_park_samples")
+    members = o.get("members") if _members_valid(o.get("members")) else None
+    starts = o.get("rez_starts") if _starts_valid(o.get("rez_starts")) else None
+    group_ids = set((counts or {}).get("group_rez_start_ids") or [])
+    group_starts = [s for s in starts if s["id"] in group_ids] if starts is not None else None
+
+    def result():
+        measured = dict(case=case, poison_hit_events=o.get("poison_hit_events"),
+                        log_hit_events=(counts or {}).get("hit_events"),
+                        member_deaths=len(deaths) if deaths is not None else None,
+                        poison_deaths=sum(1 for d in deaths if isinstance(d, dict) and d.get("by_living_poison")) if deaths is not None else None,
+                        crossed=o.get("crossed"), max_spread=o.get("max_spread"),
+                        park_fraction=(in_park / park_samples) if park_samples and in_park is not None else None,
+                        raised=o.get("raised"), rez_attempts=o.get("rez_attempts"),
+                        rez_starts=len(starts) if starts is not None else None,
+                        group_rez_starts=len(group_starts) if group_starts is not None else None,
+                        group_rez_unsafe_starts=sum(1 for s in group_starts if s["caster_unsafe"]) if group_starts is not None else None,
+                        # dungeon-clear's `rez party` or playerbots' own rez: any start group rez did not make
+                        dc_rez_starts=len(starts) - len(group_starts) if starts is not None else None,
+                        group_rez_exercised=bool(group_starts) if group_starts is not None else None,
+                        first_rest_ms=o.get("first_rest_ms"), patchwerk_dead=o.get("patchwerk_dead"),
+                        group_rez_blocked=(counts or {}).get("group_rez_blocked"),
+                        group_rez_refused=(counts or {}).get("group_rez_refused"),
+                        members_finished=sum(1 for m in members if not m["dead_at_end"] and finished_in_window(m["crossed_ms"], o.get("cross_ms"))) if members is not None else None,
+                        exposure_samples=o.get("exposure_samples"), slime_seen_samples=o.get("slime_seen_samples"),
+                        corridor_cleared=o.get("corridor_cleared"), rest_latched=o.get("rest_latched"))
+        return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
+                    behavior_problems=behavior, measured=measured)
+
+    expected = dict(kind="dojo-poison-observation", format=1, token=token, state="done", ready=True, cleanup=True,
+                    acted=True)
+    for key, value in expected.items():
+        if type(o.get(key)) is not type(value) or o[key] != value:
+            plumbing.append(f"invalid {key}")
+    if o.get("case") != case:
+        plumbing.append("invalid case")
+    for key in ("samples", "max_gap_ms", "instance", "poison_hit_events", "exposure_samples", "slime_seen_samples",
+                "park_samples", "in_park_samples", "raised", "rez_starts_unsafe", "observe_ms", "corridor_cleared",
+                "latched_samples", "setup_completed_mask", "rez_attempts", "cross_ms", "first_rest_ms",
+                "first_rest_samples"):
+        if _count(o, key) is None:
+            plumbing.append(f"invalid {key}")
+    for key in ("deaths", "bodies"):
+        if not isinstance(o.get(key), list) or any(not isinstance(item, dict) for item in o[key]):
+            plumbing.append(f"invalid {key}")
+    if members is None:
+        plumbing.append("invalid members")
+    if starts is None:
+        plumbing.append("invalid rez_starts")
+    states = o.get("setup_boss_states")
+    if (not isinstance(states, list) or len(states) != 15 or any(type(v) is not int for v in states)):
+        plumbing.append("invalid setup_boss_states")
+    for key in ("rest_latched", "patchwerk_dead"):
+        if type(o.get(key)) is not bool:
+            plumbing.append(f"invalid {key}")
+    if not isinstance(o.get("failure"), str):
+        plumbing.append("invalid failure")
+    if plumbing:
+        return result()
+    if o["failure"]:
+        plumbing.append(f"native fixture failure: {o['failure']}")
+        return result()
+    # The setup killed corridor trash and nothing else: exactly the intended encounters are DONE, so no boss died as
+    # "trash" and dc's next boss is Grobbulus.
+    if states != [3 if i in SETUP_DONE else 0 for i in range(15)] or o["setup_completed_mask"] != SETUP_MASK:
+        plumbing.append("the setup left a different set of encounters done than intended")
+    if not o["patchwerk_dead"]:
+        plumbing.append("Patchwerk is not dead after setup: the clear's next boss is not Grobbulus")
+    if o["corridor_cleared"] < 1:
+        plumbing.append("the corridor setup killed no trash")
+    if o["samples"] < 20 or o["max_gap_ms"] > 1000:
+        plumbing.append("continuous observation missing")
+    if o["slime_seen_samples"] < 1:
+        plumbing.append("no Living Poison slime was ever present near the party")
+    if counts is None or not counts.get("windows"):
+        plumbing.append("mod-leeroy never logged living_poison_minute for the measured instance")
+    elif not counts.get("hazard_samples") or not counts.get("bot_samples"):
+        plumbing.append("hazard-aware bots never sampled a Living Poison: the owner's group was not aware")
+    if case == "rest" and (not o["rest_latched"] or o["first_rest_samples"] < LATCH_SAMPLES):
+        plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
+    elif case == "rest" and o["first_rest_ms"] < REST_MIN_MS:
+        plumbing.append(f"the first rest held under {REST_MIN_MS // 1000} s: the rest case was not exercised")
+    if counts is not None and counts.get("windows"):
+        logged = counts.get("rez_start_ids")
+        if counts.get("group_rez_unpaired") or not isinstance(logged, list) \
+                or sorted(logged) != sorted(s["id"] for s in starts):
+            plumbing.append("the rez starts in the log and in the observation do not pair up")
+    if plumbing:
+        return result()
+    if o["poison_hit_events"] or counts["hit_events"]:
+        behavior.append("a member took Living Poison damage")
+    if any(isinstance(d, dict) and d.get("by_living_poison") for d in o["deaths"]):
+        behavior.append("a member died to the Living Poison")
+    elif o["deaths"]:
+        # 0 deaths, whatever killed them (the rez case's staged death comes before observation and is not listed).
+        behavior.append("a member died")
+    if case == "cross":
+        # The final status has no bodies (the members are logged out by then): the finish is judged from the native
+        # fixture's per-member snapshot, kept through cleanup.
+        if o.get("crossed") is not True:
+            behavior.append("the party never walked the lane to its end")
+        elif any(m["dead_at_end"] or not finished_in_window(m["crossed_ms"], o["cross_ms"]) for m in members):
+            behavior.append(f"a member did not reach the lanes' end alive within {CROSS_WINDOW_MS // 1000} s of the leader")
+    if case == "rest":
+        if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
+            behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
+    if case == "rez":
+        # The safety property, not the code path: group rez's casts that STARTED are judged at their caster (a raised
+        # player stands up there) against each slime's walk for the real cast time. A refused prepare is the block
+        # working; dungeon-clear's and playerbots' own rez casts are counted and judged by the 0-hit bar only.
+        if o["raised"] < 1:
+            behavior.append("the dead member's body was never raised")
+        if any(s["caster_unsafe"] for s in group_starts):
+            behavior.append("a group rez cast started with its caster in a slime's blast path for its cast time")
+    return result()
+
+
+def _members_valid(members):
+    return (isinstance(members, list) and len(members) == 9 and all(
+        isinstance(m, dict) and type(m.get("slot")) is int and type(m.get("crossed")) is bool
+        and type(m.get("crossed_ms")) is int and m["crossed_ms"] >= -1 and type(m.get("dead_at_end")) is bool
+        and m["crossed"] == (m["crossed_ms"] >= 0) for m in members)
+        and sorted(m["slot"] for m in members) == list(range(9)))
+
+
+def _starts_valid(starts):
+    return isinstance(starts, list) and all(
+        isinstance(s, dict) and type(s.get("id")) is int and type(s.get("caster_unsafe")) is bool for s in starts)
+
+
+def group_rez_note(report):
+    """The rez case proves outcome safety for any rezzer; group rez's start check only where group rez started a cast."""
+    exercised = report.get("group_rez_exercised_runs")
+    if exercised is None:
+        return ""
+    return (f"; group rez start check: exercised in {exercised}/{len(report.get('runs') or [])} runs" if exercised
+            else "; group rez start check: not exercised")
+
+
+def parse_status(reply):
+    rows = [line.removeprefix("dojo-poison ") for line in reply.splitlines() if line.startswith("dojo-poison ")]
+    if len(rows) != 1:
+        raise world.WorldError("native Living Poison observation missing or ambiguous")
+    return json.loads(rows[0])
+
+
+def run(layout, *, case, log=print):
+    if case not in CASES:
+        raise LayoutError("unsupported Living Poison case")
+    if world.running(layout):
+        raise world.WorldError("Living Poison acceptance requires a stopped dedicated dojo realm")
+    preflight = world.preflight(layout)
+    mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
+    configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
+    if not configured.get("offline_acceptance") or "dungeonclear" not in layout.roots:
+        raise LayoutError("requires an attested OfflineAcceptance build and isolated dungeonclear checkout")
+    source = raids.provenance(layout)
+    settings = read_conf(layout.configs / "modules/mod_leeroy.conf")
+    if settings.get("Leeroy.Enable") != "0" or settings.get("Leeroy.Bridge.Host") != "127.0.0.1" \
+            or settings.get("Leeroy.Bridge.Port") != str(layout.ports.get("leeroy")):
+        raise LayoutError("provision the disabled isolated guild and separate bridge endpoint first")
+    offline._fixture_accounts(layout, log)
+    token = "dojo-" + uuid.uuid4().hex
+    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-poison-{case}-" + token)
+    out.mkdir(parents=True, exist_ok=False)
+    report = dict(kind="dojo-poison-acceptance", format=1, ok=False, source=source, preflight=preflight, token=token,
+                  case=case, out=str(out), stopped=False, scope="one dungeon-clear-led party through the Living Poison hall")
+    feed = None
+    started_at = None
+    # What these files held before: the run puts them back, not a guess at the defaults.
+    priors = {name: read_conf(layout.configs / name) for name in ("modules/mod_leeroy.conf", "modules/mod_dungeon_clear.conf")}
+    leeroy_keys = ("Leeroy.Enable", "Leeroy.GuildId", "Leeroy.HumanGuid", "Leeroy.Mechanics.Enable", "Leeroy.Hazards.Enable")
+    try:
+        prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log)
+        report["fixture"] = prepared
+        # As the live install runs: mod-leeroy on for the synthetic guild with its owner online and hazards on.
+        # Smart Rest (on live) only in the rest case, where one wounded member latches the whole party where it
+        # stands; the other cases measure the walk and the rez without a rest in the way.
+        offline._set(layout, "modules/mod_leeroy.conf", {"Leeroy.Enable": "1", "Leeroy.GuildId": str(prepared["guild"]),
+                                                       "Leeroy.HumanGuid": str(prepared["owner"]),
+                                                       "Leeroy.Mechanics.Enable": "1", "Leeroy.Hazards.Enable": "1"})
+        offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "1" if case == "rest" else "0"})
+        report["run_source"] = raids.provenance(layout)
+        feed = MechanicConnection(layout, guild=prepared["guild"], map_id=533)
+        feed.__enter__()
+        started_at = time.time()
+        world.start(layout, log=log)
+        deadline = time.monotonic() + 30
+        while not feed.ready and not feed.error and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if not feed.ready:
+            raise world.WorldError(feed.error or "candidate mechanic feed timed out")
+        with world.ra(layout) as client:
+            reply = client.command(f"dojo poison start {token} {case}")
+            if "dojo poison: started" not in reply:
+                raise world.WorldError(f"Living Poison fixture admission refused: {reply}")
+            deadline = time.monotonic() + 900
+            observed = {}
+            with (out / "observations.jsonl").open("w", encoding="utf-8") as trace:
+                while time.monotonic() < deadline:
+                    observed = parse_status(client.command("dojo poison status"))
+                    if not feed.ready or feed.error:
+                        client.command("dojo poison abort")
+                        raise world.WorldError("candidate mechanic connection lost; the run is invalid")
+                    trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
+                    trace.flush()
+                    if observed.get("token") != token:
+                        raise world.WorldError("Living Poison run token changed")
+                    if observed.get("state") in {"done", "cleanup_failed"}:
+                        break
+                    time.sleep(0.5)
+                else:
+                    client.command("dojo poison abort")
+                    raise world.WorldError("Living Poison fixture deadline exceeded")
+        report["observation"] = observed
+    except (world.WorldError, RaError, OSError, ValueError) as error:
+        report["error"] = str(error)
+    finally:
+        if feed is not None:
+            feed.__exit__()
+        try:
+            if world.running(layout):
+                world.stop(layout, log=log)
+            report["stopped"] = not world.running(layout)
+        except (world.WorldError, RaError, OSError) as error:
+            report["shutdown_error"] = str(error)
+        if report["stopped"]:
+            try:
+                offline._set(layout, "modules/mod_leeroy.conf",
+                             {k: priors["modules/mod_leeroy.conf"].get(k, "0") for k in leeroy_keys})
+                offline._set(layout, "modules/mod_dungeon_clear.conf",
+                             {"DungeonClear.SmartRest": priors["modules/mod_dungeon_clear.conf"].get("DungeonClear.SmartRest", "0")})
+            except (OSError, ValueError) as error:
+                report["restore_error"] = str(error)
+            report["native_logs"] = offline.retain_runtime_logs(layout, out, started_at)
+        counts = None
+        observed = report.get("observation")
+        server_log = out / "Server.log"
+        if observed and server_log.is_file() and type(observed.get("instance")) is int:
+            counts = log_counts(server_log.read_text(encoding="utf-8", errors="replace"), observed["instance"])
+        report["log_counts"] = counts
+        if observed:
+            try:
+                report.update(verdict(observed, counts, token=token, case=case))
+            except Exception as error:  # a malformed observation must never cost the receipt
+                report["verdict_error"] = f"{type(error).__name__}: {error}"
+            report["cases"] = [dict(name=case, observation=observed, source=report.get("run_source"),
+                                    **{k: report[k] for k in ("ok", "problems", "plumbing_problems", "behavior_problems", "measured") if k in report})]
+        report["ok"] = (bool(report.get("ok")) and report["stopped"] and "error" not in report
+                        and "verdict_error" not in report and "restore_error" not in report)
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def gate(layout, *, case, runs=MIN_RUNS, log=print):
+    """A case passes only if every one of its runs passes, and at least MIN_RUNS ran: one crossing can pass by luck."""
+    if case not in CASES or type(runs) is not int or not 1 <= runs <= 100:
+        raise LayoutError("choose a Living Poison case and 1-100 runs")
+    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-poisongate-{case}-" + uuid.uuid4().hex[:8])
+    out.mkdir(parents=True, exist_ok=False)
+    report = dict(kind="dojo-poison-gate", format=1, case=case, requested_runs=runs, ok=False, out=str(out), runs=[])
+    try:
+        for index in range(1, runs + 1):
+            log(f"poison {case}: run {index}/{runs}")
+            child = run(layout, case=case, log=log)
+            report["runs"].append(dict(index=index, out=child["out"], ok=child["ok"], stopped=child["stopped"],
+                                       problems=child.get("problems", []), measured=child.get("measured"),
+                                       error=child.get("error")))
+            if not child["stopped"] or child.get("error"):
+                break  # infrastructure failure: the realm is not known to be clean
+    finally:
+        report["sample_only"] = runs < MIN_RUNS
+        report["ok"] = (len(report["runs"]) == runs and runs >= MIN_RUNS and all(r["ok"] for r in report["runs"]))
+        report["passed_runs"] = sum(1 for r in report["runs"] if r["ok"])
+        if case == "rez":
+            report["group_rez_exercised_runs"] = sum(1 for r in report["runs"] if (r.get("measured") or {}).get("group_rez_exercised"))
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report

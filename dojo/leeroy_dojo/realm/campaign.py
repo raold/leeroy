@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 import uuid
 
-from . import raids, vehicles, world, yogg
+from . import poison, raids, vehicles, world, yogg
 from .layout import LayoutError
 from .ra import RaError
 
@@ -18,6 +18,9 @@ GATES = {
     "leviathan-reset": ("vehicle", ("leviathan-reset",)),
     "malygos": ("vehicle", ("malygos",)),
     "yogg": ("yogg", ()),
+    "poison-cross": ("poison", ("cross",)),
+    "poison-rest": ("poison", ("rest",)),
+    "poison-rez": ("poison", ("rez",)),
 }
 
 
@@ -27,12 +30,42 @@ def _execute(layout, gate, log):
         return raids.run(layout, scenarios=scenarios, log=log)
     if family == "vehicle":
         return vehicles.run(layout, scenarios=scenarios, log=log)
+    if family == "poison":
+        return poison.run(layout, case=scenarios[0], log=log)
     return yogg.run(layout, log=log)
+
+
+def _assess_poison(child, case, source):
+    """One Living Poison run: the saved verdict must be what the native evidence and the log counts give."""
+    plumbing, behavior = [], []
+    if child.get("kind") != "dojo-poison-acceptance" or child.get("format") != 1:
+        plumbing.append("invalid child report")
+    if child.get("stopped") is not True:
+        plumbing.append("shutdown unproved")
+    if child.get("source") != source:
+        plumbing.append("candidate changed in child report")
+    if any(child.get(key) for key in ("error", "shutdown_error", "verdict_error", "restore_error")):
+        plumbing.append("child infrastructure failure")
+    cases = child.get("cases")
+    observed = cases[0].get("observation") if isinstance(cases, list) and len(cases) == 1 and isinstance(cases[0], dict) else None
+    if not isinstance(observed, dict) or not isinstance(observed.get("token"), str) or not observed["token"] or cases[0].get("name") != case:
+        plumbing.append("native observation missing")
+        return plumbing, behavior
+    checked = poison.verdict(observed, child.get("log_counts"), token=observed["token"], case=case)
+    if any(child.get(key) != value for key, value in checked.items()):
+        plumbing.append("saved verdict does not match native evidence")
+    plumbing.extend(checked["plumbing_problems"])
+    behavior.extend(checked["behavior_problems"])
+    if child.get("ok") is not True and not plumbing and not behavior:
+        plumbing.append("unexplained failed child report")
+    return plumbing, behavior
 
 
 def _assess(child, gate, source):
     plumbing, behavior = [], []
     family, scenarios = GATES[gate]
+    if family == "poison":
+        return _assess_poison(child, scenarios[0], source)
     expected = ([mode for mode in ("negative", "normal")] if family == "yogg" else
                 [f"{scenario}-{mode}" for scenario in scenarios for mode in ("negative", "normal")])
     if child.get("kind") != f"dojo-{family}-acceptance" or type(child.get("format")) is not int or child["format"] != 1:
@@ -125,6 +158,9 @@ def run(layout, *, gate, runs=3, log=print):
                         trial_plumbing.append("fixture checkpoint changed between cases or runs")
             entry = dict(index=index, out=str(child_dir), report_sha256=raids.fingerprint(receipt),
                          plumbing_problems=trial_plumbing, behavior_problems=trial_behavior, ok=False)
+            if gate == "poison-rez":
+                exercised = bool((child.get("measured") or {}).get("group_rez_exercised"))
+                report["group_rez_exercised_runs"] = report.get("group_rez_exercised_runs", 0) + exercised
             report["runs"].append(entry)
             if world.running(layout):
                 trial_plumbing.append("realm still running after child")

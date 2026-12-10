@@ -37,6 +37,10 @@ def add_parser(sub) -> None:
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     yogg = cmds.add_parser("yogg-acceptance", help="observe one real Yogg brain-team wave and its actual illusion")
     yogg.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
+    poison = cmds.add_parser("poison-acceptance",
+                             help="a dungeon-clear-led party in Naxxramas' Living Poison hall: crossing, resting or a rez in its lanes")
+    poison.add_argument("--case", required=True, choices=("cross", "rest", "rez"))
+    poison.add_argument("--runs", type=int, default=3, help="consecutive runs of the case (default 3); it passes only if all pass, and fewer than 3 is a sample, never a pass")
     from .campaign import GATES
     campaign = cmds.add_parser("gate-campaign", help="require consecutive complete gate pairs on one candidate")
     campaign.add_argument("--gate", required=True, choices=tuple(GATES))
@@ -186,10 +190,19 @@ def run(args: argparse.Namespace) -> int:
             report = run_yogg(layout, profile=args.profile)
             print(f"Yogg wave: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             return 0 if report["ok"] else 1
+        elif command == "poison-acceptance":
+            from .poison import gate as gate_poison, group_rez_note
+            report = gate_poison(layout, case=args.case, runs=args.runs)
+            print(f"Living Poison {args.case}: {report['passed_runs']}/{args.runs} runs passed"
+                  + (" (a sample, not a pass)" if report["sample_only"] else "")
+                  + f"; {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report) + f" ({report['out']})")
+            return 0 if report["ok"] else 1
         elif command == "gate-campaign":
             from .campaign import run as run_campaign
+            from .poison import group_rez_note
             report = run_campaign(layout, gate=args.gate, runs=args.runs)
-            print(f"Gate campaign: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            print(f"Gate campaign: {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report)
+                  + f" ({report['out']})")
             return 0 if report["ok"] else 1
         elif command == "valithria-encounter":
             from .raids import ENCOUNTER_RUNS, encounter
