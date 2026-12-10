@@ -12,6 +12,7 @@
 #include "CommandScript.h"
 #include "Corpse.h"
 #include "Creature.h"
+#include "Engine.h"
 #include "Event.h"
 #include "Group.h"
 #include "GroupMgr.h"
@@ -234,6 +235,13 @@ struct Trial
             }
             if (phaseMs < 3000) return;  // let the grid, the hall's slimes and the members' own AI settle
             parkX = StartX; parkY = StartY;
+            // A bot that fell a few yards in or buffed itself below Smart Rest's triggers would latch the party at once.
+            for (std::size_t i = 0; i < actors.size(); ++i)
+                if (auto* p = Actor(i))
+                {
+                    p->SetFullHealth();
+                    if (p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
+                }
             DungeonClear(human, true);
             Phase("primed");
         }
@@ -349,8 +357,15 @@ struct Trial
             {
                 bodies.push_back({{"slot", i}, {"name", Names[i]}, {"map", p->GetMapId()}, {"instance", p->GetInstanceId()},
                     {"alive", p->IsAlive()}, {"x", p->GetPositionX()}, {"y", p->GetPositionY()}, {"z", p->GetPositionZ()},
-                    {"health_pct", p->GetHealthPct()}, {"combat", p->IsInCombat()},
-                    {"poison_hits", hitsBySlot[i]}, {"raised", raisedBySlot[i]}});
+                    {"health_pct", p->GetHealthPct()}, {"mana_pct", p->getPowerType() == POWER_MANA ? p->GetPowerPct(POWER_MANA) : -1.f},
+                    {"combat", p->IsInCombat()},
+                    {"poison_hits", hitsBySlot[i]}, {"raised", raisedBySlot[i]},
+                    {"dc_enabled", DcRun::Of(GET_PLAYERBOT_AI(p)).enabled},
+                    {"stall", GET_PLAYERBOT_AI(p)->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get()},
+                    {"phase", GET_PLAYERBOT_AI(p)->GetAiObjectContext()->GetValue<std::string&>(DcKey::Phase)->Get()},
+                    {"last_action", GET_PLAYERBOT_AI(p)->GetCurrentEngine() ? std::string(GET_PLAYERBOT_AI(p)->GetCurrentEngine()->GetLastAction()).substr(0, 80) : std::string()},
+                    {"moving", p->isMoving()}, {"master", GET_PLAYERBOT_AI(p)->GetMaster() ? GET_PLAYERBOT_AI(p)->GetMaster()->GetName() : std::string("-")},
+                    {"idle_strategies", GET_PLAYERBOT_AI(p)->GetStrategies(BOT_STATE_NON_COMBAT)}});
             }
         for (auto const& d : deaths)
             killed.push_back({{"slot", d.slot}, {"killer_entry", d.killer}, {"at_ms", d.atMs},
