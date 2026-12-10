@@ -84,7 +84,7 @@ struct Trial
     std::array<uint32, Names.size()> hitsBySlot{}, raisedBySlot{};
     std::vector<Death> deaths;
     std::vector<RezCast> rezCasts;
-    uint32 raised = 0, rezInLane = 0, raisedMs = 0, nextTrailMs = 0, wipedMs = 0;
+    uint32 raised = 0, rezInLane = 0, raisedMs = 0, nextTrailMs = 0, wipedMs = 0, corridorCleared = 0;
     std::vector<std::array<float, 3>> trail;
     std::map<uint32, std::pair<uint32, uint64>> damageBy;  // attacker entry (0: not a creature) -> hits, damage
 
@@ -122,7 +122,7 @@ struct Trial
         token = id; scenario = how; failure.clear(); group.Clear();
         elapsed = phaseMs = observeMs = samples = maxGap = instance = 0;
         poisonHits = exposure = slimeSeen = parkSamples = inParkSamples = crossMs = raised = rezInLane = raisedMs = 0;
-        poisonDamage = 0; damageBy.clear(); nextTrailMs = wipedMs = 0; trail.clear(); maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
+        poisonDamage = 0; corridorCleared = 0; damageBy.clear(); nextTrailMs = wipedMs = 0; trail.clear(); maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
         ready = cleanup = humanGone = acted = crossed = false;
         std::fill(std::begin(wasDead), std::end(wasDead), false);
         hitsBySlot = {}; raisedBySlot = {}; deaths.clear(); rezCasts.clear();
@@ -232,6 +232,7 @@ struct Trial
             for (uint32 boss : {3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) instanceScript->SetBossState(boss, DONE);
             // The clear reads the completed-encounter mask, in DBC order: Anub'Rekhan..Razuvious and Gothik.
             instanceScript->SetCompletedEncountersMask(0xff, false);
+            ClearCorridor(human->GetMap());
             instance = human->GetInstanceId();
             for (std::size_t i = 0; i < actors.size(); ++i)
             {
@@ -306,6 +307,22 @@ struct Trial
         }
     }
 
+    // The corridor from the south end to Patchwerk's door is what a live clear has already fought through when it
+    // reaches the door; the party stands in it unarmed by nothing else here. Setup deaths, never credit.
+    void ClearCorridor(Map* map)
+    {
+        for (float x = 3090.f; x <= 3220.f; x += 40.f)
+            for (float y = -3320.f; y <= -3150.f; y += 40.f) map->LoadGrid(x, y);
+        for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
+            if (creature && creature->IsAlive() && creature->GetEntry() != LivingPoison && creature->GetEntry() != 16028
+                && !creature->IsPet() && !creature->IsTotem() && creature->GetPositionX() >= 3085.f && creature->GetPositionX() <= 3225.f
+                && creature->GetPositionY() >= -3330.f && creature->GetPositionY() <= -3150.f && creature->IsHostileToPlayers())
+            {
+                Unit::Kill(creature, creature, false);
+                ++corridorCleared;
+            }
+    }
+
     // The owner walks with his party; the fixture's player has no client, so he is set down beside the leader.
     void FollowOwner(Player* human)
     {
@@ -317,6 +334,8 @@ struct Trial
 
     void Observe(Player* human, uint32 diff)
     {
+        // A map change recalculates his health; the real player in this fixture is never what is measured.
+        if (human && human->IsAlive() && human->GetMaxHealth() < 1000000) { human->SetMaxHealth(1000000); human->SetFullHealth(); }
         if (!human || !human->IsAlive()) { Fail("owner_lost"); return; }
         observeMs += diff; ++samples; maxGap = std::max(maxGap, diff);
         std::vector<Player*> living;
@@ -396,7 +415,7 @@ struct Trial
             {"elapsed_ms", elapsed}, {"observe_ms", observeMs}, {"samples", samples}, {"max_gap_ms", maxGap},
             {"instance", instance}, {"poison_hit_events", poisonHits}, {"poison_damage", poisonDamage},
             {"exposure_samples", exposure}, {"slime_seen_samples", slimeSeen}, {"min_slime_yards", minSlime},
-            {"crossed", crossed}, {"cross_ms", crossMs}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
+            {"crossed", crossed}, {"cross_ms", crossMs}, {"corridor_cleared", corridorCleared}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
             {"park", {parkX, parkY}}, {"park_samples", parkSamples}, {"in_park_samples", inParkSamples},
             {"raised", raised}, {"rez_casts_in_lane", rezInLane}, {"rez_casts", rez}, {"deaths", killed},
             {"bodies", bodies}};
