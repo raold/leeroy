@@ -19,7 +19,13 @@ from .layout import LayoutError, read_conf
 from .mechanics import MechanicConnection
 from .ra import RaError
 
-CASES = ("cross", "rest", "rez")
+CASES = ("cross", "rest", "rez", "rez-solo")
+REZ_CASES = ("rez", "rez-solo")
+# rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
+# with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
+# at the 7 yd/s run speed adds 10 s (a cast spot can lie past the body). Two lane waves (a slime every 5 s per head)
+# cover a start refused for one passing slime, and 3 s cover group rez's 1 s pass, the walk-in hold and the accept.
+RAISE_BOUND_MS = 35000
 PARK_FRACTION = 0.90
 MIN_RUNS = 3
 # Script indices of the encounters the setup sets DONE: the DojoNaxxPass prerequisites plus Gothik (11) and Patchwerk
@@ -55,7 +61,7 @@ def finished_in_window(crossed_ms, leader_ms, window_ms=CROSS_WINDOW_MS):
 def log_counts(text, instance):
     """What mod-leeroy's own log says about the measured instance: only counts and codes are read. Also which native rez
     starts were group rez's own (GROUP_REZ_CAST's pairing above)."""
-    windows, blocked, refused, group_rez, logged, unpaired = [], {}, {}, [], [], 0
+    windows, blocked, refused, group_rez, logged, unpaired, spots = [], {}, {}, [], [], 0, []
     starts = []  # (line index, fields) of the native rez starts not yet claimed
     for index, line in enumerate(text.splitlines()):
         if "living_poison_minute" in line:
@@ -70,6 +76,10 @@ def log_counts(text, instance):
             reason = _fields(line).get("reason")
             if reason:
                 blocked[reason] = blocked.get(reason, 0) + 1
+        elif "group_rez_spot" in line:
+            yards = _fields(line).get("yards", "")
+            if yards.lstrip("-").isdigit():
+                spots.append(int(yards))
         elif "group_rez_cast_refused" in line:
             result = _fields(line).get("result")
             if result:
@@ -95,6 +105,7 @@ def log_counts(text, instance):
                 bot_samples=sum(w["bot_samples"] for w in windows),
                 hazard_samples=sum(w["hazard_samples"] for w in windows),
                 group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez),
+                group_rez_spot_yards=spots,
                 rez_start_ids=sorted(logged), group_rez_unpaired=unpaired)
 
 
@@ -133,7 +144,11 @@ def verdict(o, counts, *, token, case):
                         group_rez_refused=(counts or {}).get("group_rez_refused"),
                         members_finished=sum(1 for m in members if not m["dead_at_end"] and finished_in_window(m["crossed_ms"], o.get("cross_ms"))) if members is not None else None,
                         exposure_samples=o.get("exposure_samples"), slime_seen_samples=o.get("slime_seen_samples"),
-                        corridor_cleared=o.get("corridor_cleared"), rest_latched=o.get("rest_latched"))
+                        corridor_cleared=o.get("corridor_cleared"), rest_latched=o.get("rest_latched"),
+                        raised_ms=o.get("raised_ms"), group_rez_spot_yards=(counts or {}).get("group_rez_spot_yards"),
+                        group_rez_walked_yards=[s.get("walked_yards") for s in group_starts] if group_starts is not None else None,
+                        group_rez_caster_body_yards=[s.get("caster_body_yards") for s in group_starts] if group_starts is not None else None,
+                        solo=o.get("solo") if case == "rez-solo" else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
                     behavior_problems=behavior, measured=measured)
 
@@ -190,6 +205,17 @@ def verdict(o, counts, *, token, case):
         plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
     elif case == "rest" and o["first_rest_ms"] < REST_MIN_MS:
         plumbing.append(f"the first rest held under {REST_MIN_MS // 1000} s: the rest case was not exercised")
+    if case == "rez-solo":
+        solo = o.get("solo") if isinstance(o.get("solo"), dict) else {}
+        reach, nearest = solo.get("stock_rez_reach"), solo.get("rezzer_yards")
+        if solo.get("dc_off") is not True:
+            plumbing.append("dungeon-clear was still on once the body lay: its own rez could race group rez")
+        if type(reach) not in (int, float) or type(nearest) not in (int, float) or not nearest > reach:
+            plumbing.append("a rezzer stood within playerbots' own rez reach of the body when it fell")
+        if starts is not None and group_starts is not None and len(starts) != len(group_starts):
+            plumbing.append("a rez cast that was not group rez's started (dungeon-clear's or playerbots' own): group rez was not alone")
+        if _count(o, "raised_ms") is None:
+            plumbing.append("invalid raised_ms")
     if counts is not None and counts.get("windows"):
         logged = counts.get("rez_start_ids")
         if counts.get("group_rez_unpaired") or not isinstance(logged, list) \
@@ -214,7 +240,7 @@ def verdict(o, counts, *, token, case):
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
-    if case == "rez":
+    if case in REZ_CASES:
         # The safety property, not the code path: group rez's casts that STARTED are judged at their caster (a raised
         # player stands up there) against each slime's walk for the real cast time. A refused prepare is the block
         # working; dungeon-clear's and playerbots' own rez casts are counted and judged by the 0-hit bar only.
@@ -222,6 +248,12 @@ def verdict(o, counts, *, token, case):
             behavior.append("the dead member's body was never raised")
         if any(s["caster_unsafe"] for s in group_starts):
             behavior.append("a group rez cast started with its caster in a slime's blast path for its cast time")
+    if case == "rez-solo":
+        # Only group rez can raise this body: it must start a cast, and the body must be up in time.
+        if not group_starts:
+            behavior.append("group rez never started a cast: its start check was not exercised")
+        if o["raised"] >= 1 and o["raised_ms"] > RAISE_BOUND_MS:
+            behavior.append(f"the body was raised {o['raised_ms'] / 1000:.1f} s after it fell, over the {RAISE_BOUND_MS // 1000} s bound")
     return result()
 
 
@@ -382,7 +414,7 @@ def gate(layout, *, case, runs=MIN_RUNS, log=print):
         report["sample_only"] = runs < MIN_RUNS
         report["ok"] = (len(report["runs"]) == runs and runs >= MIN_RUNS and all(r["ok"] for r in report["runs"]))
         report["passed_runs"] = sum(1 for r in report["runs"] if r["ok"])
-        if case == "rez":
+        if case in REZ_CASES:
             report["group_rez_exercised_runs"] = sum(1 for r in report["runs"] if (r.get("measured") or {}).get("group_rez_exercised"))
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

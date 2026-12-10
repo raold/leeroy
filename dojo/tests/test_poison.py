@@ -508,9 +508,111 @@ class NativeSourceTest(unittest.TestCase):
         self.assertIn('"dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={}"', self.source)
 
 
+SOLO = dict(dc_off=True, rezzer_yards=66.0, stock_rez_reach=57.0, body=[3151.5, -3147.0], party=[3201.0, -3190.0])
+SOLO_START = dict(id=1, caster=2, target=7, spell=48950, at_ms=6000, cast_ms=10000, caster_unsafe=False,
+                  body_reached=False, walked_yards=38.5, caster_body_yards=27.0)
+SOLO_LOG = (LOG + "group_rez_spot guid=4 body=10 yards=12\n" + REZ_START.format(id=1, unsafe=0)
+            + "group_rez_cast guid=4 body=10 spell=48950\n")
+
+
+class RezSoloTest(unittest.TestCase):
+    """rez-solo: only group rez can raise the body; it must start a safe cast and have the body up within the bound."""
+
+    def judge(self, log=SOLO_LOG, **changes):
+        o = observation("rez-solo")
+        o.update(solo=dict(SOLO), raised_ms=18000, rez_starts=[dict(SOLO_START)], rez_attempts=1)
+        o.update(changes)
+        return poison.verdict(o, poison.log_counts(log, 7), token="run", case="rez-solo")
+
+    def test_a_safe_group_rez_start_that_raises_the_body_in_time_passes(self):
+        result = self.judge()
+        self.assertTrue(result["ok"], result["problems"])
+        measured = result["measured"]
+        self.assertIs(measured["group_rez_exercised"], True)
+        self.assertEqual((measured["group_rez_starts"], measured["dc_rez_starts"]), (1, 0))
+        self.assertEqual(measured["group_rez_spot_yards"], [12])
+        self.assertEqual((measured["raised_ms"], measured["group_rez_walked_yards"], measured["group_rez_caster_body_yards"]),
+                         (18000, [38.5], [27.0]))
+        self.assertEqual(measured["solo"], SOLO)
+
+    def test_not_exercised_fails_the_candidate(self):
+        # Nobody started a cast, whether or not something raised the body: group rez's start check never ran.
+        for raised in (0, 1):
+            with self.subTest(raised=raised):
+                result = self.judge(log=LOG, rez_starts=[], raised=raised)
+                self.assertFalse(result["ok"])
+                self.assertIn("group rez never started a cast: its start check was not exercised", result["behavior_problems"])
+                self.assertIs(result["measured"]["group_rez_exercised"], False)
+
+    def test_the_body_must_be_raised_within_the_bound(self):
+        self.assertTrue(self.judge(raised_ms=poison.RAISE_BOUND_MS)["ok"])
+        late = self.judge(raised_ms=poison.RAISE_BOUND_MS + 1)
+        self.assertFalse(late["ok"])
+        self.assertTrue(any("over the 35 s bound" in p for p in late["behavior_problems"]))
+        never = self.judge(raised=0, raised_ms=0)
+        self.assertIn("the dead member's body was never raised", never["behavior_problems"])
+
+    def test_an_unsafe_group_rez_start_fails_as_in_the_rez_case(self):
+        unsafe = dict(SOLO_START, caster_unsafe=True)
+        result = self.judge(rez_starts=[unsafe], rez_starts_unsafe=1, log=SOLO_LOG.replace("caster_unsafe=0", "caster_unsafe=1"))
+        self.assertFalse(result["ok"])
+        self.assertIn("a group rez cast started with its caster in a slime's blast path for its cast time", result["behavior_problems"])
+
+    def test_a_broken_solo_staging_is_plumbing_never_a_verdict_on_group_rez(self):
+        other = dict(SOLO_START, id=2, caster=4, spell=49277)
+        cases = {
+            "dc still on": dict(solo=dict(SOLO, dc_off=False)),
+            "rezzer in stock reach": dict(solo=dict(SOLO, rezzer_yards=56.9)),
+            "reach unknown": dict(solo=dict(SOLO, stock_rez_reach=None)),
+            "no solo record": dict(solo=None),
+            "raise time missing": dict(raised_ms=None),
+        }
+        for name, changes in cases.items():
+            with self.subTest(name=name):
+                result = self.judge(**changes)
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["plumbing_problems"])
+        # Another rezzer's start (dungeon-clear's or playerbots' own) means the staging did not keep them out.
+        log = SOLO_LOG + "dojo_poison_rez_start id=2 caster_guid=6 body_guid=10 spell=49277 caster_unsafe=0\n"
+        result = self.judge(log=log, rez_starts=[dict(SOLO_START), other])
+        self.assertIn("a rez cast that was not group rez's started (dungeon-clear's or playerbots' own): group rez was not alone", result["plumbing_problems"])
+
+    def test_the_plain_rez_case_still_needs_no_group_rez_start(self):
+        result = poison.verdict(observation("rez"), counts(), token="run", case="rez")
+        self.assertTrue(result["ok"])
+        self.assertIs(result["measured"]["group_rez_exercised"], False)
+        self.assertIsNone(result["measured"]["solo"])
+
+    def test_spot_lines_are_counted_with_their_yards(self):
+        found = poison.log_counts(LOG + "group_rez_spot guid=4 body=10 yards=7\ngroup_rez_spot guid=2 body=10 yards=0\n"
+                                  "group_rez_spot guid=2 body=10 yards=\n", 7)
+        self.assertEqual(found["group_rez_spot_yards"], [7, 0])
+
+    def test_the_gate_counts_exercised_runs_for_rez_solo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            layout = SimpleNamespace(data=Path(folder))
+            (layout.data / "runs").mkdir()
+            results = iter([dict(ok=True, stopped=True, out="a", measured=dict(group_rez_exercised=True))] * 3)
+            with patch.object(poison, "run", lambda layout, *, case, log=print: next(results)):
+                report = poison.gate(layout, case="rez-solo", runs=3, log=lambda *_: None)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["group_rez_exercised_runs"], 3)
+
+    def test_the_native_fixture_stages_the_solo_body_and_switches_the_clear_off(self):
+        source = NativeSourceTest.source
+        self.assertIn('how != "rez-solo"', source)
+        stage = source[source.index('else if (state == "stage")'):source.index('else if (state == "observe")')]
+        self.assertLess(stage.index("p->KillPlayer();"), stage.index("DungeonClear(human, false);"))
+        self.assertIn("soloDcOff = Leader() == nullptr;", stage)
+        self.assertIn("member->GetDistance(p)", stage)
+        self.assertIn('{"raised_ms", raisedMs}', source)
+        self.assertIn('{"stock_rez_reach", sPlayerbotAIConfig.SpellDistance * 2}', source)
+
+
 class CampaignWiringTest(unittest.TestCase):
     def test_the_three_cases_are_campaign_gates_that_recheck_the_saved_verdict(self):
-        self.assertTrue({"poison-cross", "poison-rest", "poison-rez"} <= set(campaign.GATES))
+        self.assertTrue({"poison-cross", "poison-rest", "poison-rez", "poison-rez-solo"} <= set(campaign.GATES))
+        self.assertEqual(campaign.GATES["poison-rez-solo"], ("poison", ("rez-solo",)))
         source = dict(revisions={"source": "c"})
         o = observation("rez", token="t")
         checked = poison.verdict(o, counts(), token="t", case="rez")

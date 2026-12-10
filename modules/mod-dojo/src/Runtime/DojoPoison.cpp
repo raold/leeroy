@@ -57,6 +57,12 @@ namespace
 constexpr float CrossX = 3141.f, CrossY = -3121.f, CrossZ = 293.4f;  // between the first two lane heads, 8+ yards from both
 constexpr float DoorX = 3149.f, DoorY = -3142.f, DoorZ = 293.4f;
 constexpr float LaneEndY = -3162.f;
+// `rez-solo` waits on the clear's own way out of the hall (the cross runs walked through it to (3225,-3208)), about
+// 66 yards from where the rez case's body lies. Playerbots' own rez only looks for a dead member within twice its
+// SpellDistance (57 yards) and in sight, and dungeon-clear is switched off once the body lies, so only group rez,
+// which walks a rezzer in from up to 100 yards, can raise it. The body is the rez case's: halfway down the middle lane.
+constexpr float SoloX = 3201.f, SoloY = -3190.f, SoloZ = 294.1f;
+constexpr float SoloBodyX = DoorX + 2.5f, SoloBodyY = DoorY - 5.f;
 constexpr float PatchwerkX = 3256.36f, PatchwerkY = -3230.33f;  // his spawn (world creature 128135)
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",
     "Dojodpsa", "Dojodpsb", "Dojodpsd", "Dojodpse"};
@@ -84,6 +90,7 @@ struct RezStart
     float bodyYards, casterYards;
     uint32 bodyArrivalMs, casterArrivalMs;
     bool casterUnsafe, bodyReached;
+    float walked = 0.f, casterBodyYards = 0.f;  // from where it stood when the body fell; to the body at the start
 };
 
 struct Trial
@@ -110,6 +117,10 @@ struct Trial
     uint32 raised = 0, rezUnsafe = 0, raisedMs = 0, latchedSamples = 0, nextTrailMs = 0, wipedMs = 0, corridorCleared = 0;
     uint32 rezAttempts = 0, nextRezId = 1;
     bool patchwerkDead = false;
+    // rez-solo: every member's spot when the body fell, the nearest other rezzer to the body then, and dc off.
+    std::array<std::array<float, 2>, Names.size()> fellAt{};
+    float soloRezzerYards = 0.f;
+    bool soloDcOff = false;
     // Rest: the first rest's length (observe ms from its latch to its release, or to the end while it holds) and its
     // samples; only that rest is judged.
     uint32 firstRestMs = 0, firstRestSamples = 0;
@@ -136,7 +147,7 @@ struct Trial
         if (Dojo::State().plan.state != Dojo::RuntimeState::Armed || Dojo::State().manifest) return "fixture_not_armed";
         if (id.empty() || id.size() > 64 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
             return "invalid_token";
-        if (how != "cross" && how != "rest" && how != "rez") return "invalid_case";
+        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-solo") return "invalid_case";
         uint32 const account = AccountMgr::GetId("RNDBOTDOJO");
         for (std::size_t i = 0; i < actors.size(); ++i)
         {
@@ -157,6 +168,7 @@ struct Trial
         std::fill(std::begin(memberCrossed), std::end(memberCrossed), false);
         latched = parkOpen = false; parkAt = {}; latchMs = 0; setupBossStates.fill(-1); setupMask = 0;
         hitsBySlot = {}; raisedBySlot = {}; deaths.clear(); rezStarts.clear();
+        fellAt = {}; soloRezzerYards = 0.f; soloDcOff = false;
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
         Phase("login");
@@ -242,8 +254,10 @@ struct Trial
             }
             // The raid's main tank is the leader the clear elects, as the offline job designates it.
             party->SetGroupMemberFlag(actors[0], true, MEMBER_FLAG_MAINTANK);
-            float const startX = scenario == "cross" ? CrossX : DoorX, startY = scenario == "cross" ? CrossY : DoorY;
-            float const startZ = scenario == "cross" ? CrossZ : DoorZ;
+            bool const solo = scenario == "rez-solo";
+            float const startX = scenario == "cross" ? CrossX : solo ? SoloX : DoorX;
+            float const startY = scenario == "cross" ? CrossY : solo ? SoloY : DoorY;
+            float const startZ = scenario == "cross" ? CrossZ : solo ? SoloZ : DoorZ;
             parkX = startX; parkY = startY;
             for (std::size_t i = 0; i < actors.size(); ++i)
                 if (!Actor(i)->TeleportTo(533, startX + float(i % 3) * 2.5f, startY - float(i / 3) * 2.5f, startZ, 0.f))
@@ -307,6 +321,44 @@ struct Trial
                 auto* p = Actor(Victim);
                 if (p) { wasDead[Victim] = false; p->KillPlayer(); }
             }
+            else if (scenario == "rez-solo")
+            {
+                // The member goes down in the middle lane, where the rez case's body lies, far from the party.
+                auto* p = Actor(Victim);
+                if (!p || !p->IsAlive()) { Fail("rez_solo_victim_missing"); return; }
+                p->NearTeleportTo(SoloBodyX, SoloBodyY, DoorZ, 0.f);
+                Phase("stage");
+                return;
+            }
+            ready = true; acted = true; observeMs = 0;
+            Phase("observe");
+        }
+        else if (state == "stage")
+        {
+            auto* p = Actor(Victim);
+            if (!p || !p->IsAlive()) { Fail("rez_solo_victim_missing"); return; }
+            if (p->IsBeingTeleported() || p->GetExactDist2d(SoloBodyX, SoloBodyY) > 3.f)
+            {
+                if (phaseMs > 10000) Fail("rez_solo_staging_timeout");
+                return;
+            }
+            wasDead[Victim] = false;
+            p->KillPlayer();
+            // dungeon-clear's own rez is switched off with the clear (the party-chat `dc off`), once the body lies.
+            DungeonClear(human, false);
+            soloDcOff = Leader() == nullptr;
+            // Where each member stood when the body fell, and the nearest other rezzer's distance to it as playerbots
+            // measures its own rez's reach (Player::GetDistance).
+            soloRezzerYards = 1000.f;
+            for (std::size_t i = 0; i < actors.size(); ++i)
+                if (auto* member = Actor(i))
+                {
+                    fellAt[i] = {member->GetPositionX(), member->GetPositionY()};
+                    uint8 const cls = member->getClass();
+                    if (i != Victim && member->IsAlive()
+                        && (cls == CLASS_PALADIN || cls == CLASS_PRIEST || cls == CLASS_SHAMAN || cls == CLASS_DRUID))
+                        soloRezzerYards = std::min(soloRezzerYards, member->GetDistance(p));
+                }
             ready = true; acted = true; observeMs = 0;
             Phase("observe");
         }
@@ -485,7 +537,7 @@ struct Trial
                 Phase("cleanup");
         }
         else if (scenario == "rest" && observeMs >= 120000) Phase("cleanup");
-        else if (scenario == "rez" && (observeMs >= 200000 || (raised && observeMs > raisedMs + 8000
+        else if ((scenario == "rez" || scenario == "rez-solo") && (observeMs >= 200000 || (raised && observeMs > raisedMs + 8000
                 && std::none_of(wasDead, wasDead + Names.size(), [](bool d) { return d; })))) Phase("cleanup");
     }
 
@@ -523,7 +575,8 @@ struct Trial
             rez.push_back({{"id", c.id}, {"caster", c.caster}, {"target", c.target}, {"spell", c.spell}, {"at_ms", c.atMs},
                 {"cast_ms", c.castMs}, {"body_slime_yards", c.bodyYards}, {"caster_slime_yards", c.casterYards},
                 {"body_slime_arrival_ms", c.bodyArrivalMs}, {"caster_slime_arrival_ms", c.casterArrivalMs},
-                {"caster_unsafe", c.casterUnsafe}, {"body_reached", c.bodyReached}});
+                {"caster_unsafe", c.casterUnsafe}, {"body_reached", c.bodyReached},
+                {"walked_yards", c.walked}, {"caster_body_yards", c.casterBodyYards}});
         json damageJson = json::array();
         for (auto const& [entry, hit] : damageBy) damageJson.push_back({{"entry", entry}, {"hits", hit.first}, {"damage", hit.second}});
         return {{"kind", "dojo-poison-observation"}, {"format", 1}, {"token", token}, {"state", state},
@@ -535,7 +588,10 @@ struct Trial
             {"rest_latched", latched}, {"rest_latch_ms", latchMs}, {"latched_samples", latchedSamples},
             {"first_rest_ms", firstRestMs}, {"first_rest_samples", firstRestSamples}, {"patchwerk_dead", patchwerkDead}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
             {"park", {parkX, parkY}}, {"park_samples", parkSamples}, {"in_park_samples", inParkSamples},
-            {"raised", raised}, {"rez_starts_unsafe", rezUnsafe}, {"rez_starts", rez}, {"rez_attempts", rezAttempts},
+            {"raised", raised}, {"raised_ms", raisedMs}, {"rez_starts_unsafe", rezUnsafe},
+            {"solo", {{"dc_off", soloDcOff}, {"rezzer_yards", soloRezzerYards},
+                {"stock_rez_reach", sPlayerbotAIConfig.SpellDistance * 2}, {"body", {SoloBodyX, SoloBodyY}},
+                {"party", {SoloX, SoloY}}}}, {"rez_starts", rez}, {"rez_attempts", rezAttempts},
             {"deaths", killed}, {"bodies", bodies}, {"members", members}};
     }
 };
@@ -555,7 +611,7 @@ public:
     {
         std::istringstream in{std::string(args)};
         std::string token, how, extra; in >> token >> how >> extra;
-        if (!extra.empty()) h->SendSysMessage("dojo poison: expected token cross|rest|rez");
+        if (!extra.empty()) h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-solo");
         else h->SendSysMessage("dojo poison: " + trial.Start(token, how));
         return true;
     }
@@ -659,6 +715,10 @@ public:
             start.casterUnsafe = start.casterUnsafe || atCaster.reaches;
             start.bodyReached = start.bodyReached || atBody.reaches;
         }
+        auto const& fell = trial.fellAt[start.caster];
+        start.walked = trial.scenario == "rez-solo"
+            ? std::hypot(player->GetPositionX() - fell[0], player->GetPositionY() - fell[1]) : 0.f;
+        start.casterBodyYards = player->GetExactDist2d(body);
         trial.rezStarts.push_back(start);
         if (start.casterUnsafe) ++trial.rezUnsafe;
         LOG_INFO("module.dojo", "dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={}", start.id,
