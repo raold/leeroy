@@ -98,7 +98,7 @@ def test_report_numbers_from_stored_pulls(pulls):
     assert vile["members"] == [dict(guid=101, name="Testa", hits=4, over_allowance=2, pulls=2, amount=4000)]
     assert fester["checks"] == {"complete_pulls": 0, "coverage": ["avoid:unverified_damage", "coverage_unavailable"]}
     assert report["spell_names"] == "spell_book" and set(report["evidence"]) == {
-        "deaths", "damage_taken", "avoidable", "mechanics"}
+        "deaths", "damage_taken", "avoidable", "mechanics", "trivial"}
 
 
 def test_last_context_and_kind_filters(pulls):
@@ -223,3 +223,27 @@ def test_hurt_separates_the_played_guild_strategy(fake):
     fake.conn.execute("""UPDATE tg_pull SET covariates='{"guild_strategy":19}' WHERE id='modified'""")
     report = hurt_report(fake.conn, last=1)
     assert [(r.get("guild_strategy"),r["kills"],r["wipes"]) for r in report["contexts"]] == [(19,1,0),(None,0,1)]
+
+
+def test_trivial_pulls_are_labelled(pulls):
+    # A deathless kill under 10 s, or one he did at least 99% of the boss damage in: still read and
+    # counted, but labelled.
+    from dataclasses import replace
+    save(pulls, "4000-77-4", start=4_000_000, outcome="killed", members=((101, "ranged", ()),))
+    with pulls.conn:
+        pulls.conn.execute("UPDATE tg_pull SET end_ms=start_ms+4000 WHERE id='4000-77-4'")
+    save(pulls, "5000-77-4", start=5_000_000, outcome="killed", members=((101, "ranged", ()), (OWNER, "melee", ())))
+    with pulls.conn:
+        pulls.conn.execute("UPDATE tg_member SET damage_boss=CASE guid WHEN 1 THEN 99000 ELSE 900 END "
+                           "WHERE pull='5000-77-4'")
+    # A 4-second wipe he carried, with a death: never trivial (a wipe or a death carries signal).
+    save(pulls, "6000-77-4", start=6_000_000, outcome="wiped", members=((101, "ranged", ()), (OWNER, "melee", ())),
+         deaths=((101, VILE_GAS),))
+    with pulls.conn:
+        pulls.conn.execute("UPDATE tg_pull SET end_ms=start_ms+4000 WHERE id='6000-77-4'")
+        pulls.conn.execute("UPDATE tg_member SET damage_boss=CASE guid WHEN 1 THEN 99000 ELSE 0 END "
+                           "WHERE pull='6000-77-4'")
+    fester = by_context(hurt_report(pulls.conn, spells=SpellNames(book())))["631:4:0"]
+    assert fester["pulls"] == 5 and fester["trivial_pulls"] == 2
+    assert fester["trivial"] == {"carried": 1, "short": 1}
+    assert by_context(hurt_report(pulls.conn))["631:5:0"]["trivial_pulls"] == 0

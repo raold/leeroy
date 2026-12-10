@@ -1,7 +1,7 @@
 import { $, api, arr, clear, el, num, obj, plural, refused, str } from "./core.mjs";
 import { notSetUp, pollTab, renderKpis } from "./tabkit.mjs";
-import { adaptText, avoidText, changeText, coverageText, deathsBy, deathsText, evidenceNotes, gateText, hitHardest, hurtHead,
-  mechanicsText, playbookGroups, playbookTotals, scopeText, trialText } from "./trainmodel.mjs";
+import { adaptText, avoidText, changeText, coverageText, deathsBy, deathsText, evidenceNotes, fixClass, fixHead, fixText,
+  fixWhere, gateText, hitHardest, hurtHead, mechanicsText, playbookGroups, playbookTotals, scopeText, trialText } from "./trainmodel.mjs";
 import { when } from "./words.mjs";
 
 // -- the training tab: mind.db only, read-only -----------------------------------------------------
@@ -16,7 +16,7 @@ function kinds(o) {
 }
 
 function renderTraining(v) {
-  var ids = ["training-week", "training-hurt", "training-trials", "training-cards", "training-done", "training-evidence"];
+  var ids = ["training-week", "training-hurt", "training-fixes", "training-trials", "training-cards", "training-done", "training-evidence"];
   if (!v.setup) {
     renderKpis($("training-kpis"), []);
     ids.forEach(function (id) { notSetUp($(id), str(v.why)); });
@@ -45,6 +45,7 @@ function renderTraining(v) {
   empty(week, "No scored fights this week.");
 
   renderHurt($("training-hurt"), obj(v.hurt));
+  renderFixes($("training-fixes"), obj(v.fixes));
 
   var trials = $("training-trials");
   clear(trials);
@@ -112,6 +113,25 @@ function renderHurt(box, h) {
   if (arr(h.contexts).length) {
     var ev = obj(h.evidence);
     ["damage_taken", "avoidable"].forEach(function (k) { if (str(ev[k])) { box.appendChild(el("p", "muted", str(ev[k]))); } });
+  }
+}
+
+// What to fix first: the things that hurt them most, ranked by deaths over the pulls they showed in,
+// each with why nothing handles it. Responder activations come only from `training fixes` (native logs).
+function renderFixes(box, f) {
+  clear(box);
+  arr(f.items).forEach(function (i) {
+    var r = row();
+    r.appendChild(el("span", "chip", fixClass(i)));
+    r.appendChild(el("strong", "", fixHead(i)));
+    r.appendChild(el("span", "", fixText(i)));
+    r.appendChild(el("span", "muted", fixWhere(i)));
+    box.appendChild(r);
+  });
+  empty(box, "Nothing recorded has hurt them yet.");
+  if (arr(f.items).length) {
+    box.appendChild(el("p", "muted", plural(num(f.pulls), "pull") + " read" + (num(f.trivial_pulls) ? ", " + num(f.trivial_pulls) + " of them trivial" : "")
+      + ". Responder activations are read from the native logs by training fixes, not here."));
   }
 }
 

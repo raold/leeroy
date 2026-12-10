@@ -16,8 +16,6 @@
 
 #include <algorithm>
 #include <charconv>
-#include <cmath>
-#include <limits>
 #include <list>
 #include <map>
 
@@ -41,16 +39,6 @@ template<class T> bool Number(std::string_view text, T& out)
 std::optional<std::string> ReadValue(PlayerbotAI* ai, std::string const& name)
 {
     auto* context = ai->GetAiObjectContext();
-    if (name == "mana save level")
-    {
-        auto* value = context->GetValue<double>(name);
-        if (!value || !std::isfinite(value->Get())) return {};
-        char text[64];
-        auto result = std::to_chars(text, text + sizeof(text), value->Get(),
-            std::chars_format::general, std::numeric_limits<double>::max_digits10);
-        if (result.ec != std::errc{}) return {};
-        return std::string(text, result.ptr); // Save() uses lossy default ostream precision in this playerbots version.
-    }
     if (name == "wait for attack time")
     {
         auto* value = context->GetValue<uint8>(name);
@@ -80,14 +68,6 @@ std::optional<std::string> ReadValue(PlayerbotAI* ai, std::string const& name)
 bool WriteValue(Player* bot, std::string const& name, std::string const& text, bool restoring)
 {
     auto* context = GET_PLAYERBOT_AI(bot)->GetAiObjectContext();
-    if (name == "mana save level")
-    {
-        double parsed = 0;
-        auto* value = context->GetValue<double>(name);
-        if (!value || !Number(text, parsed) || !std::isfinite(parsed)) return false;
-        value->Set(parsed);
-        return value->Get() == parsed;
-    }
     if (name == "wait for attack time")
     {
         unsigned parsed = 0;

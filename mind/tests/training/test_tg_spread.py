@@ -163,7 +163,7 @@ def test_diversity_counts_same_spec_members_in_other_roles():
 @pytest.mark.parametrize("bad", [
     {"toggles": ["-threat"]}, {"toggles": ["+damage"]}, {"toggles": ["+threat", "+threat"]},
     {"vals": {"formation": "stock"}}, {"vals": {"PartyMaxSpread": 100}},
-    {"vals": {"wait for attack time": True}}, {"vals": {"mana save level": 2}},
+    {"vals": {"wait for attack time": True}}, {"vals": {"focus tanks": "on"}},
     {"rotation": 999}, {"rotation": True}, {"premade": 2}, {"premade": 99},
     {"guessed_provenance": "field"}, {"guid": 999},
 ])
@@ -171,6 +171,31 @@ def test_invalid_or_cross_role_setup_fails_closed(bad):
     groups, scores, setups = pure_inputs()
     setups[108] = bad
     assert plan_week(groups, scores, setups, policy(), NoExplore()) == []
+
+
+def test_a_stored_retired_lever_is_skipped_not_failed_closed():
+    # mod-playerbots #3063 removed "mana save level"; a desired setup that still names it plans as if it did not.
+    groups, scores, setups = pure_inputs()
+    clean = plan_week(groups, scores, setups, policy(), NoExplore())
+    assert clean
+    for guid in (101, 108):
+        setups[guid] = SetupChange(guid, vals=dict(setups[guid].vals) | {"mana save level": 2})
+    planned = plan_week(groups, scores, setups, policy(), NoExplore())
+    assert planned == clean
+    assert not any("mana save level" in change.vals for change in planned)
+
+
+def test_exploration_never_offers_a_retired_lever():
+    healer = MemberPolicy(5, 1, "healer", "holy", 10)
+    snapshot = PolicySnapshot({201: healer})
+    setup = spread._setup(201, {"vals": {"mana save level": 2}}, healer, snapshot)
+    assert setup is not None and dict(setup.vals) == {}
+    seen = set()
+    for seed in range(200):
+        explored = spread._explore(setup, healer, snapshot, random.Random(seed))
+        seen.add(explored.explored)
+        assert "mana save level" not in explored.vals
+    assert seen == {"save mana", "formation", "focus tanks"}
 
 
 def test_only_actual_field_champion_rotation_and_own_tab_premade():
@@ -426,6 +451,13 @@ def test_all_weekly_admission_requirements_are_binding(fake, weekly, condition):
     assert _receipt(fake, week) is None
 
 
+def test_a_negative_passed_verdict_admits_the_week_like_any_pass(fake, weekly):
+    # The gate's own rule (gate.verdict_passes): finite and at most gate_max_ms, whatever the sign.
+    applier, proof, week = weekly
+    _put_meta(fake, "tg_gate", {"phase": "passed", "verdict_ms": -3.2})
+    assert asyncio.run(run_week(fake, applier, week, schedule=lambda: proof, rng=NoExplore())) == 2
+
+
 def test_current_identity_and_holder_exclusion_are_not_defaults(fake, weekly):
     applier, proof, week = weekly
     # Leave only two eligible members: no population group may be formed.
@@ -497,3 +529,22 @@ def test_weekly_uses_installed_always_open_transaction_connection(fake, weekly):
     fake.conn.rollback()  # The operation already committed its rows and receipt together.
     assert _receipt(fake, week)["state"] == "desired"
     assert fake.conn.execute("SELECT COUNT(*) FROM tg_setup").fetchone()[0] == 10
+
+
+def test_trivial_pulls_count_toward_no_farm_and_no_healer_score(fake, weekly):
+    # A deathless kill under 10 s carries no signal (score.trivial_reason): it makes no context
+    # farm, and its healing never becomes an HPS (a 0.014 s kill divides healing by 0.014 s).
+    _, _, week = weekly
+    now = fake.clock.now()
+    assert len(score_evidence(fake.conn, week, now=now, tz=timezone.utc)) == 8
+    with fake.conn:
+        fake.conn.execute("UPDATE tg_pull SET start_ms=end_ms-2000 WHERE id IN "
+                          "('old','history-0','history-1','history-2')")
+        fake.conn.execute("UPDATE tg_pull SET start_ms=end_ms-14 WHERE id='week-3'")
+    ids = {r["id"] for r in spread._guild_pulls(fake.conn, now)}
+    assert ids == {"week-0", "week-1", "week-2"}
+    # With the short kills gone, week-0..2 have no farm history before them: nothing is scored.
+    assert score_evidence(fake.conn, week, now=now, tz=timezone.utc) == {}
+    with fake.conn:  # a short wipe, or a short kill with a death, is never trivial
+        fake.conn.execute("UPDATE tg_pull SET outcome='wiped' WHERE id='history-0'")
+    assert "history-0" in {r["id"] for r in spread._guild_pulls(fake.conn, now)}

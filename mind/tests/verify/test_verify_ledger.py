@@ -287,7 +287,7 @@ def test_native_and_playerbots_defaults_are_the_compiled_ones():
             if s.source == "mind":
                 continue
             found = (patched_defaults(patches, s.key) if s.source == "playerbots" else
-                     set(re.findall(r'GetOption<bool>\("' + re.escape(s.key) + r'",\s*(true|false)\)',
+                     set(re.findall(r'(?:GetOption<bool>|BoolSwitch)\("' + re.escape(s.key) + r'",\s*(true|false)\)',
                                     text[s.source])))
             assert found == {"true" if s.default else "false"}, (f.id, s.key, found)
             checked += 1
@@ -300,7 +300,7 @@ def test_the_dist_sets_every_native_switch_to_its_compiled_default():
     if not src.is_dir() or not dist.is_file():
         pytest.skip("not a full checkout: modules/ is absent")
     text = "\n".join(p.read_text("utf-8", errors="replace") for p in sorted(src.rglob("*.cpp")))
-    compiled = dict(re.findall(r'GetOption<bool>\("(Leeroy\.[A-Za-z.]+)",\s*(true|false)\)', text))
+    compiled = dict(re.findall(r'(?:GetOption<bool>|BoolSwitch)\("(Leeroy\.[A-Za-z.]+)",\s*(true|false)\)', text))
     written = dict(re.findall(r"^(Leeroy\.[A-Za-z.]+) = ([01])$", dist.read_text("utf-8"), re.MULTILINE))
     assert {"Leeroy.Telemetry.Enable", "Leeroy.Training.Enable"} <= set(compiled)
     assert {k: compiled[k] for k in ("Leeroy.CastGuard", "Leeroy.GuildAdd.FollowRoster")} ==         {"Leeroy.CastGuard": "true", "Leeroy.GuildAdd.FollowRoster": "true"}

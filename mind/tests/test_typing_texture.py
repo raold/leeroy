@@ -481,3 +481,169 @@ def test_quotes_and_web_addresses_are_typed_as_written():
     # run-ons too: a quoted phrase keeps its full stops
     line = typed('he said "stop. pull now" ok. go', T(), 0, "Member1")
     assert '"stop. pull now"' in line
+
+
+# -- private lines typed the way people text (human-likeness round 1, task 18) -------------------
+
+PRIVATE_PROSE = (  # 5 of 7 lines hold a comma (the live model's 68% of DMs, a line at most two)
+    "Honestly, I think we can clear it tonight. I'll bring the healer.",
+    "That's what they said, but it works. We should go now.",
+    "Sure, I told Belra yesterday. She is sure she can make it.",
+    "It is a good plan and I have already checked the gear. Let us see what drops.",
+    "The tank did not wait so we wiped. I would rather try again if you are free tonight.",
+    "Well, I can't tell. The gear isn't ready and we don't have a healer yet.",
+    "Yes, that's fine. Ping me when you're back.",
+)
+PRIVATE_CASTS = (("proper", "full"), ("proper", "some"), ("mixed", "full"), ("mixed", "some"),
+                 ("lower", "none"), ("lower", "some"), ("proper", "none"), ("mixed", "none"))
+
+
+def _private_styled(n_members=150, per=40, **kw):
+    """(Styled, the chance realism follows its slip with "*word") per line."""
+    out = []
+    for i in range(n_members):
+        case, punct = PRIVATE_CASTS[i % len(PRIVATE_CASTS)]
+        t = T(case=case, end_punct=punct, typo_rate=0.03)
+        who = f"Cast{i}"
+        share = fix_share(t) * (texture_of(t, who).fix_private if kw.get("private") else 1)
+        rng = random.Random(f"private:{i}")
+        for j in range(per):
+            for s in style_lines(PRIVATE_PROSE[j % len(PRIVATE_PROSE)], t, SOBER, rng,
+                                 speaker=who, texture=True, max_lines=1, **kw):
+                out.append((s, share if s.fix and carries(s.line, s.slip) else 0.0))
+    return out
+
+
+def _private_lines(**kw):
+    return [s.line for s, _ in _private_styled(**kw)]
+
+
+def test_private_cast_rates_near_his():
+    """S11-S15 over 150 seeded members x 40 private lines of model prose. S15 is the "*word"
+    fix, planned by realism: the expected fixes are, over the lines whose slip is carried, her
+    fix_share x her fix_private (the chance realism.plan draws against)."""
+    from leeroy_mind.turing.features import APOSTROPHE, text_traits, tokens
+    got = _private_styled(private=True)
+    lines = [s.line for s, _ in got]
+    n = len(lines)
+    capital_start = sum(text_traits(x)["capital"] > 0 for x in lines) / n
+    end_period = sum(text_traits(x)["end_period"] > 0 for x in lines) / n
+    comma_share = sum("," in x for x in lines) / n
+    apos_per100 = 100 * sum(w in APOSTROPHE for x in lines for w in tokens(x)) / n
+    fixes_per100 = 100 * sum(share for _, share in got) / n
+    assert capital_start <= 0.06, capital_start
+    assert end_period <= 0.04, end_period
+    assert comma_share <= 0.40, comma_share
+    assert apos_per100 <= 10, apos_per100
+    assert fixes_per100 <= 0.2, fixes_per100
+    # and the lines are still typed from the same words: the old path is far above these
+    old = _private_styled(private=False)
+    assert sum(text_traits(s.line)["capital"] > 0 for s, _ in old) / len(old) > 0.2
+    assert 100 * sum(share for _, share in old) / len(old) > 0.5
+
+
+def test_a_tenth_of_members_stay_careful():
+    careful = [texture_of(T(case="proper", end_punct="full"), f"Cast{i}").cap_private >= 0.2
+               for i in range(1000)]
+    assert 0.05 <= sum(careful) / len(careful) <= 0.15
+
+
+def test_game_and_discord_channel_lines_unchanged():
+    """private=False (the default) gives the lines this module gave before private typing:
+    pinned by a digest over 3 typings x 30 members x 2 texts x 3 seeds, game and Discord."""
+    import hashlib
+    cfgs = [T(case="proper", end_punct="full", typo_rate=.03), T(typo_rate=.03),
+            T(case="proper", end_punct="some")]
+    texts = ["Honestly, I don't think we can clear it. I'll bring the healer, and you'll pull. "
+             "That's what they said.", "Sure, I told Belra yesterday. It's fine, really. "
+             "We should go now."]
+    h = hashlib.sha256()
+    for c in cfgs:
+        for i in range(30):
+            for tx in texts:
+                for s in range(3):
+                    for g in (True, False):
+                        out = style_lines(tx, c, SOBER, random.Random(f"{i}:{s}"),
+                                          speaker=f"Member{i}", texture=True, game=g, max_lines=2,
+                                          private=False)
+                        h.update(repr([(x.line, x.plain, x.slip, x.fix) for x in out]).encode())
+    assert h.hexdigest()[:16] == "42fd9c5d37e724a8"
+
+
+def test_existing_habits_are_kept():
+    """The new fields are drawn last: every member's earlier habits are what they were."""
+    import hashlib
+    cfgs = [T(case="proper", end_punct="full", typo_rate=.03), T(typo_rate=.03),
+            T(case="proper", end_punct="some", typo_rate=0)]
+    h = hashlib.sha256()
+    for c in cfgs:
+        for i in range(80):
+            tex = texture_of(c, f"Member{i}")
+            h.update(repr((tex.casual, tex.apostrophes, tex.join, tex.commas, tex.shorthand,
+                           tex.extra, tex.extra_rate, tex.habits, tex.stops)).encode())
+    assert h.hexdigest()[:16] == "abd3ed008b4ebcba"
+
+
+def test_names_and_I_keep_their_case():
+    """Names keep their case always; a leading "I" is lowered like any leading capital, unless
+    the member's keep draw keeps it (Preflight C11): both outcomes happen across members."""
+    t = T(case="proper", end_punct="none")
+    starts = set()
+    for i in range(200):
+        who = f"Cast{i}"
+        line = style_lines("I told Belra", t, SOBER, random.Random(i), speaker=who, texture=True,
+                           private=True, protect=frozenset({"Belra"}))[0].line
+        assert line in ("I told Belra", "i told Belra"), line
+        starts.add(line)
+        line = style_lines("Belra told me", t, SOBER, random.Random(i), speaker=who,
+                           texture=True, private=True, protect=frozenset({"Belra"}))[0].line
+        assert line.startswith("Belra"), line
+        line = style_lines("NASA told me", t, SOBER, random.Random(i), speaker=who,
+                           texture=True, private=True)[0].line
+        assert line.startswith("NASA"), line
+        line = style_lines("Bill told me", t, SOBER, random.Random(i), speaker=who, texture=True,
+                           private=True, keep_case=frozenset({"Bill"}))[0].line
+        assert line.startswith("Bill"), line
+    assert starts == {"I told Belra", "i told Belra"}
+
+
+def test_private_lowers_the_lead_commas_and_apostrophes():
+    t = T(case="proper", end_punct="full")
+    seen = set()
+    for i in range(300):
+        for s in style_lines("We can't, honestly, wait. It's late.", t, SOBER,
+                             random.Random(i), speaker=f"Cast{i}", texture=True, private=True,
+                             max_lines=1):
+            seen.add(s.line)
+    assert any(x.startswith("we ") for x in seen)
+    assert any("," not in x for x in seen) and any("," in x for x in seen)
+    assert any("cant" in x for x in seen) and any("can't" in x for x in seen)
+
+
+def test_the_lead_keeps_names_shouting_acronyms_and_quotes():
+    """Task 18 review: "Belra's", "Belra-chan", shouting, acronyms, code-like tokens and quoted
+    phrases keep their capital on every draw (a plain word is lowered on most)."""
+    t = T(case="proper", end_punct="none")
+    keep = [("Belra's here", {"protect": frozenset({"Belra"})}),
+            ("Belra-chan is here", {"protect": frozenset({"Belra"})}),
+            ("Bill's here", {"keep_case": frozenset({"Bill"})}),
+            ("I'M SO DONE WITH THIS", {}), ("U.S. rules", {}), ("A.I. is here", {}),
+            ("O'Neil said so", {}), ("Abc123 is here", {}), ('"Stop" she said', {})]
+    for text, kw in keep:
+        for i in range(120):
+            line = style_lines(text, t, SOBER, random.Random(i), speaker=f"Cast{i}", texture=True,
+                               private=True, **kw)[0].line
+            assert line[:1] == text[:1], (text, line)
+    lowered = {style_lines("Sure thing", t, SOBER, random.Random(i), speaker=f"Cast{i}",
+                           texture=True, private=True)[0].line for i in range(120)}
+    assert "sure thing" in lowered
+
+
+def test_the_comma_drop_leaves_links_and_quotes_alone():
+    """A comma inside a bracketed item link or a quoted phrase is never dropped."""
+    t = T(case="lower", end_punct="none")
+    for text in ("got [Plague Scientist, Boots] today, finally", 'she said "stop, now" ok, fine'):
+        for i in range(120):
+            line = style_lines(text, t, SOBER, random.Random(i), speaker=f"Cast{i}",
+                               texture=True, private=True, max_lines=1)[0].line
+            assert "Scientist, Boots" in line or "stop, now" in line, line

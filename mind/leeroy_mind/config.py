@@ -6,6 +6,8 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from leeroy_mind.talk.circle import CIRCLE_N
+
 log = logging.getLogger("leeroy_mind")
 
 DEFAULT_TOML = '''\
@@ -19,7 +21,7 @@ embedding = "qwen3-embedding:0.6b"
 [talk]
 chattiness = 4                # 0-10, social chat outside raids
 raid_rule = "leaders_and_urgent"
-whispers_per_hour = 4         # members whispering him first, per hour of his play, at chattiness 4
+whispers_per_hour = 1         # members whispering him first, per hour of his play, at chattiness 4
 openers_per_hour = 2          # members starting a conversation in party or guild, per hour, likewise
 openers_to_him = 0.35         # 0-1: the share of those openers addressed to him; the rest are guild business
 selfies = 3                    # 0-10, member photos in your DMs and guild channels (rendered at night)
@@ -44,6 +46,9 @@ wow_exemplars_before = "2026-11-19T14:22:45-05:00"  # her example lines are from
 wow_topic = true               # raid and guild turns stay on the game: no unasked life topics, chat register, short game lines, bids in DKP
 invites = true                 # his invitations in game ("come to the inn", "let's go fishing"): her answer and her body agree (invites/README.md)
 lead = true                    # his "you lead" in game ("take the lead", "take us questing", "lead us to the inn"): a member of his group leads it and he follows (lead/README.md)
+episodes = true                # a "What just happened" block from what she saw with him (his kills, deaths, battlegrounds, pastes); her card then leaves those out of Recent events
+restraint = true               # sent lines keep to what she saw: a record claimed with no record among her facts, and a "just saw this" when she was not away (no LATE reply, no late note), lose their clause (never the whole line); her stage directions ("[sighs]"), the vocatives that call him ("hey <name>,", "my king") and filler hedges ("honestly,") go too, her words never
+close_circle = 8               # 0-20: his close members, the ones he talks to privately the most, are the only ones who whisper or DM him first (0: anyone)
 
 [life]
 day_plans = true              # coordinated in-game activities between raids
@@ -83,6 +88,7 @@ max_inflight = 3              # 1-4 of Ollama's 4 slots
 
 RAID_RULES = frozenset({"leaders_and_urgent"})
 MAX_PER_HOUR = 60  # [talk] whispers_per_hour and openers_per_hour
+CLOSE_CIRCLE_MAX = 20  # [talk] close_circle
 DISCORD_WORDS_MAX = 200  # [talk] discord_words and dm_words
 DM_MIRROR_MAX = 10  # [talk] dm_mirror
 DM_WAIT_CAP_MAX = 3600  # [life] dm_wait_cap_s
@@ -97,7 +103,8 @@ EXTENSION_SECTIONS = frozenset({"console", "guild", "dkp", "voice", "training", 
                                 "tuning", "playstyle", "signals", "fingerprint", "callbacks", "world", "learn", "looks", "server",
                                 "banter", "photos", "videos", "voice_notes", "groups", "culture", "outreach",
                                 "godmode", "decisions", "raidlead", "raidplay", "drama", "turing",
-                                "bakeoff", "lab", "prune", "heat", "geography", "owner", "watchdog"})
+                                "bakeoff", "lab", "prune", "heat", "geography", "owner", "watchdog",
+                                "telemetry"})
 _HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -130,7 +137,7 @@ class ModelsCfg:
 class TalkCfg:
     chattiness: int
     raid_rule: str
-    whispers_per_hour: float = 4
+    whispers_per_hour: float = 1  # owner ruling 2026-12-05: about one an hour (was 4)
     openers_per_hour: float = 2
     openers_to_him: float = 0.35  # the share of the openers addressed to him (talk.engine)
     selfies: int = 3
@@ -159,6 +166,10 @@ class TalkCfg:
     wow_topic: bool = True
     invites: bool = True  # [talk] invites: invites/service.py (a non-boolean: off, logged once)
     lead: bool = True  # [talk] lead: lead/service.py (a non-boolean: off, logged once)
+    episodes: bool = True  # [talk] episodes: talk/episodes.py's block (a non-boolean: off, logged once)
+    restraint: bool = True  # [talk] restraint: talk/restraint.py's post-pass (a non-boolean: off, logged once)
+    # [talk] close_circle: talk/circle.py, the members who open private talk (invalid: 0, anyone, logged once)
+    close_circle: int = CIRCLE_N
 
 
 @dataclass(frozen=True)
@@ -293,6 +304,9 @@ _RULES = {
                                  "an ISO date and time with its UTC offset"),
         "invites": (lambda v: type(v) is bool, "a boolean"),
         "lead": (lambda v: type(v) is bool, "a boolean"),
+        "episodes": (lambda v: type(v) is bool, "a boolean"),
+        "restraint": (lambda v: type(v) is bool, "a boolean"),
+        "close_circle": (lambda v: _int_in(v, 0, CLOSE_CIRCLE_MAX), f"an integer 0-{CLOSE_CIRCLE_MAX}"),
         **{k: (lambda v: _num_in(v, 0, MAX_PER_HOUR), f"a number 0-{MAX_PER_HOUR}")
            for k in ("whispers_per_hour", "openers_per_hour")},
         "openers_to_him": (lambda v: _num_in(v, 0, 1), "a number 0-1"),
@@ -383,12 +397,18 @@ def _build(data: dict, source: str) -> MindConfig:
                     log.warning("talk_wow_exemplars_before_invalid key=wow_exemplars_before "
                                 "want=%s default=%s", want, defaults[section][key])
                 v = defaults[section][key]
-            if (section == "talk" and key in ("intent", "situation", "shape", "invites", "lead")
+            if (section == "talk" and key in ("intent", "situation", "shape", "invites", "lead",
+                                              "episodes", "restraint")
                     and type(v) is not bool):
                 if (key, repr(v)) not in _WARNED:  # off, logged once (each login reads it again)
                     _WARNED.add((key, repr(v)))
                     log.warning("talk_%s_invalid key=%s want=%s default=false", key, key, want)
                 v = False
+            if section == "talk" and key == "close_circle" and not check(v):
+                if (key, repr(v)) not in _WARNED:  # off, logged once (each login reads it again)
+                    _WARNED.add((key, repr(v)))
+                    log.warning("talk_close_circle_invalid key=close_circle want=%s default=0", want)
+                v = 0
             if section == "talk" and key in ("discord_words", "dm_words", "think_budget",
                                              "dm_mirror") and not check(v):
                 if (key, repr(v)) not in _WARNED:  # the default, logged once (each login reads it again)

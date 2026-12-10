@@ -75,6 +75,18 @@ jobs:
         if: ${{ !cancelled() && steps.plan.conclusion == 'success' && contains(steps.plan.outputs.checks, 'patches') }}
         run: bash "$RUNNER" --ci --only patches "$BASE" | tee -a "$RUNNER_TEMP/verify.txt"
 
+      # In addition to the upstream tips above: the series must also apply to the live install's own upstream bases
+      # (the same pins as build.yml), since that is what a release applies them to. Bump these with build.yml's pins
+      # after `ac-update.sh` moves the live checkouts:
+      #   git -C azerothcore-wotlk/modules/<module> merge-base HEAD origin/master
+      - name: Patch series on the live install's bases, with the pin guard
+        if: ${{ !cancelled() && steps.plan.conclusion == 'success' && contains(steps.plan.outputs.checks, 'patches') }}
+        env:
+          VERIFY_UPSTREAM_PLAYERBOTS_REF: b239315262c40ddb968ed6f14878aded345e908a
+          VERIFY_UPSTREAM_DUNGEON_CLEAR_REF: 92b250f98829f3334f29fe9f68fef7e21f7d141e
+          VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF: 6075543c588d60af6a543bb6892839d1fe2c8e44
+        run: bash "$RUNNER" --ci --only patches "$BASE" | tee -a "$RUNNER_TEMP/verify.txt"
+
       - name: Migrations on a fixture database at the base's schema
         if: ${{ !cancelled() && steps.plan.conclusion == 'success' && ((contains(steps.plan.outputs.checks, 'numbering') && !contains(steps.plan.outputs.checks, 'migrate')) || (contains(steps.plan.outputs.checks, 'migrate') && steps.mind.conclusion == 'success')) }}
         run: bash "$RUNNER" --ci --only numbering,migrate "$BASE" | tee -a "$RUNNER_TEMP/verify.txt"

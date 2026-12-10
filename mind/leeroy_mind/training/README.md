@@ -67,7 +67,11 @@ cost nor hide it. The fail-closed verdict is unchanged: the mean of at least
 `gate_pulls` differences (each one boss context within one kind, so a boss
 measured in both kinds counts twice), `passed` at most `gate_max_ms`, `failed`
 final, after which nothing is armed. The pass time is saved (`tg_gate`
-`passed_at`).
+`passed_at`). Every reader of the verdict (the applier through the gate's phase,
+trials, spread and the report's overhead milestone) uses the gate's one rule,
+`gate.verdict_passes`: a finite mean at most `gate_max_ms`. The sign is not part
+of it, so a passed gate with a negative mean (noise around zero) opens trials and
+spread exactly as a positive one does.
 
 `training_gate_waiting` reports raid count, paired and unmatched boss contexts,
 the required context count and rejected fight receipts whenever those counts
@@ -114,6 +118,28 @@ after `passed_at` (`store.full_since_ms`): the Realm's "faster than us"
 (`realm/race.py` `_guild_best`) and the lead's "fastest kill yet"
 (`facts.TalkHook`). Medians and descriptive counts may still use the sample.
 
+# Untanked seconds
+
+The generic `behind` (melee in the boss's front half for more than 30% of the
+time) and `aggro` (a non-tank held by the boss for 2 s or more) checks leave out
+every second nobody can tank the boss (`checks.untanked_seconds`): each observed
+second the boss track names no player victim (not attackable, in the air, in the
+other realm, holding no one), and with `[training] playbooks` each second of a
+playbook phase marked `no_tank` (raidplay README; today Kel'Thuzad's phase one).
+The `behind` share is of the remaining seconds. Pulls store checks version 3, or
+4 with the playbooks (1 and 2 before); every stored pull below it is rechecked
+once, by `rescore_stored` in the training ground's load step at the next mind
+start (after the spell book loads, with him offline and no raid running) or by
+`training rescore` with the mind stopped. A recheck zeroes the pull's old
+`tg_failure` counts and writes the new ones. Each pull is its own unit and takes
+the write lock before it reads (`score._write_first`, as `Store.write_first`): a
+read-then-write unit on an older WAL snapshot fails at once with `database is
+locked` when another connection commits in between. A pull whose lock another
+connection keeps past `busy_timeout` is left as it was, logged
+`training_rescore_deferred pull=`, and rechecked on the next pass. Tracks older than 30 days are
+pruned at 04:30, so a pull rechecked after that has no positions: its `behind`,
+`aggro` and `spread` failures become `*:tracks` coverage gaps, not passes.
+
 # What hurt them
 
 `python -m leeroy_mind training hurt [--context MAP:BOSS:DIFFICULTY|MAP:*:DIFFICULTY]
@@ -129,7 +155,57 @@ database login); without it, from meta `tg:spell_names`, which the training
 ground fills with the names of the spells its stored pulls name and of every
 avoidable effect's spells. Its pass at each book load reads only pulls stored
 since the last one (meta `tg:spell_names:rowid`). The console's Training tab
-shows the same report for the 12 most recently fought bosses.
+shows the same report for the 12 most recently fought bosses. Each context also
+counts its trivial pulls (`trivial_pulls`, `trivial` by reason), see below.
+
+# Trivial pulls
+
+A pull is trivial when it is a kill with no recorded death (his included) and
+either lasted under 10 s or he did at least 99% of the recorded boss damage
+(`score.trivial_reason`; damage is requested, so this is a share, and his guid
+is meta `human_guid`). A wipe, or any pull with a death, is never trivial (PM
+ruling 2026-12-05): a wipe he carried, such as an H25 Lich King wipe with 30
+deaths, keeps its score. A trivial pull carries no signal about the cast:
+its checks are stored as usual, but it gets no score (`score` NULL,
+`score_basis = "trivial"`), so it stays out of every score, the weekly report's
+contexts, the coach and every farm status (listener, experiments, report, new
+benchmark baselines, and spread, whose farm history and healer HPS skip it in
+`spread._guild_pulls`). Stored pulls get it when they are next scored, which
+the checks version bump forces once for all of them. `hurt` and `fixes` still
+read trivial pulls and label them.
+
+# What to fix first
+
+`python -m leeroy_mind training fixes [--since DAYS] [--no-logs]
+[--native-log-dir PATH]` (read-only, never migrates) joins what hurt the cast
+in his raids and offline raids (`tg_death`, recorded hits by avoidable
+mechanics, `tg_failure`, and the native responder's `mechanic_response`
+activations from the retained native logs) against the raid playbooks and
+prints the top 10 (`training/fixes.py`). Each item names its class: `unnamed`
+(no mechanic of the boss names the spell), `stock_claims` (the playbook says
+stock playerbots handles it, yet it kills), `rule_fires` (the responder answers
+it, yet hits continue; with its activations), `unhandled` (named, nothing
+handles it), `threat_tank` (the boss's own melee killing blows, tank swaps,
+`behind`, `aggro`, `tank_range`) or `throughput` (enrage, raid-wide spikes, `healer_oom`); its
+deaths, hits, failures, pull count, wipes, trivial pulls and contexts. Items rank
+by deaths times the pulls they showed in. A melee killing blow goes by its
+killer (`tg_death.source`, a creature entry): the boss's creatures to
+`threat_tank`, a mechanic's adds (its `adds`, or an adds check's `entries`) to
+that mechanic, any other creature to its own `unnamed` item ("Melee by creature
+N"). A proved check failure goes to the mechanic it belongs to: when several
+mechanics share the check, the ones the check exempts drop out, then the one named
+like the failure's key wins, then (for `spread`) a spread mechanic; never playbook
+order. A failure still shared after that stays on its check (`candidates` lists
+the mechanics; class `shared` unless they agree on one). A spell id the playbook lacks but
+whose name a mechanic shares is its own `unnamed` item with `like` set, never
+merged; `data_gaps` lists those and the stock mechanics with deaths. When one
+spell id belongs to several mechanics of a boss, the one it lands as at that
+difficulty wins, then the one the responder answers. Logs: newest first, at most
+4 GiB and 120 s; an activation counts only when its whole logged second lies in
+exactly one stored pull of that instance and the mechanic is in that boss's
+playbook (the debrief's rule), and the counts are lower bounds. The console's
+Training tab shows the same list ("What to fix first") from mind.db only,
+without the logs' activations.
 
 The rotation lab (`[training] lab`) starts a night only after this process has seen a hello whose
 `features` list `dummy_party_on_arrival` (`lab_runner.DUMMY_FEATURE`). A native without it formed each

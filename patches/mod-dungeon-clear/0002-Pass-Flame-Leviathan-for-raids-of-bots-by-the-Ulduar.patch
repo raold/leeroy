@@ -1,4 +1,4 @@
-From 97fc35a50789166402b1c684c56b59b080f03ae0 Mon Sep 17 00:00:00 2001
+From c3f9433b5acaf4873e0d32ce0b89f3d33946e740 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 21:06:49 -0500
 Subject: [PATCH 2/2] Pass Flame Leviathan for raids of bots by the Ulduar
@@ -90,10 +90,10 @@ index faeeb43..b514ba6 100644
  Faction-specific events run only for the relevant side, and heroic-only events
  never fire on a normal run. If an event cannot complete (for example, a scripted
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
-index 8cca0d1..46f9cec 100644
+index a07b943..f71eb37 100644
 --- a/mod-dungeon-clear.cmake
 +++ b/mod-dungeon-clear.cmake
-@@ -122,6 +122,7 @@ if (BUILD_TESTING)
+@@ -123,6 +123,7 @@ if (BUILD_TESTING)
              "${MOD_PATH}/t/TestCullingOfStratholme.cpp"
              "${MOD_PATH}/t/TestTrialOfTheChampion.cpp"
              "${MOD_PATH}/t/TestTrialOfTheCrusader.cpp"

@@ -445,10 +445,20 @@ class Store:
         for chat lines). The server's ms ts is also kept in the payload JSON."""
         with self.transaction():
             guid = getattr(ev, "guid", None)
-            return self.conn.execute(
+            kind = protocol.event_type(ev)
+            event_id = self.conn.execute(
                 "INSERT INTO game_event(ts, type, guid, payload, session_id) VALUES (?,?,?,?,?)",
-                (self.clock.now() if ts is None else ts, protocol.event_type(ev), guid,
+                (self.clock.now() if ts is None else ts, kind, guid,
                  _j(protocol._jsonable(ev)), session_id)).lastrowid
+            if kind == "bg_update":
+                # Only a battleground's newest running scoreboard is ever read (the live match);
+                # one row per live battleground instead of one every few seconds. The type index
+                # keeps this to the handful of bg_update rows there are. Newest by arrival (id), not
+                # ts: one outbox, one stream, dispatched and replayed in order is native's own order.
+                self.conn.execute(
+                    "DELETE FROM game_event WHERE type = 'bg_update' AND id < ? "
+                    "AND json_extract(payload, '$.instance_id') = ?", (event_id, ev.instance_id))
+            return event_id
 
     # -- memory: writes ----------------------------------------------------------------
 

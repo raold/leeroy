@@ -284,6 +284,7 @@ class Announcer:
         self._own_unit()
         now = self._clock.now()
         with self._store.transaction():
+            self._store.write_first()  # lock first: a read first cannot wait for another writer
             row = self._row(cmd)
             if row is None:
                 raise AnnouncementRefused("not_owned")
@@ -302,6 +303,7 @@ class Announcer:
         """Settle a dispatched row from its native ack, also while disabled; True if it did."""
         self._own_unit()
         with self._store.transaction():
+            self._store.write_first()
             row = self._row(cmd)
             if (row is None or row["state"] != "dispatched" or type(ack) is not Ack
                     or ack.id != cmd.id or type(ack.ok) is not bool or type(ack.error) is not str):
@@ -313,6 +315,7 @@ class Announcer:
         """A failed transport is final: refused when nothing was written, otherwise unknown."""
         self._own_unit()
         with self._store.transaction():
+            self._store.write_first()
             row = self._row(cmd)
             if row is None or row["state"] != "dispatched":
                 return False
@@ -325,7 +328,11 @@ class Announcer:
     def abandon_unsent(self, cmd, *, now) -> bool:
         """Close a row whose send never reached the barrier (cancelled, disabled, failed)."""
         self._own_unit()
+        row = self._row(cmd)
+        if row is None or row["state"] != "prepared":
+            return False  # nothing to close: no lock to take
         with self._store.transaction():
+            self._store.write_first()
             row = self._row(cmd)
             if row is None or row["state"] != "prepared":
                 return False

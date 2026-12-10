@@ -368,17 +368,35 @@ class LivePorts:
         from leeroy_mind.nightly.store import active_away
         return active_away(self.app.store)
 
+    async def refresh_cast(self):
+        """Ask native for a fresh cast snapshot (get_cast: every online member's live map and zone).
+        Its ack comes when the snapshot is read; the snapshot itself reaches the store through the
+        app's event queue, so cast_updated() says when it has landed."""
+        from leeroy_mind.protocol import GetCast
+        if not self.enabled:
+            raise TransportUnavailable("guild transport unavailable")
+        await self.app.bridge.send(GetCast(""))
+
+    def cast_updated(self):
+        """When the stored cast last took a snapshot (mind seconds; 0 when it has none)."""
+        row = self.conn.execute("SELECT MAX(updated) FROM cast_member").fetchone()
+        return row[0] or 0
+
     def in_dungeon(self):
         """Cast members the last cast snapshot put in a raid or 5-man map who have not changed
-        zone since: zone events are live, the snapshot's map is not, so a moved member is unknown."""
+        zone since: zone events are live, the snapshot's map is not, so a moved member is unknown.
+        Offline planning asks for a fresh snapshot first (refresh_cast), so its maps are live."""
         from .offline import INSTANCE_MAPS
         live = self.app.world.members
         return {g for g, m in self.app.store.cast().items()
                 if m.map in INSTANCE_MAPS and g in live and live[g].zone == m.zone}
 
     def gpu_paused(self):
-        """The owner's GPU pause: every lease but his login's is refused until it ends."""
-        return bool(getattr(self.app.arbiter, "paused", False))
+        """The owner's GPU pause: every lease but his login's is refused until it ends. A GPU run of
+        another process still holding the GPU (the arbiter's run_hold, gputrain) counts the same, so a
+        raid due meanwhile waits rather than trying."""
+        arbiter = self.app.arbiter
+        return bool(getattr(arbiter, "paused", False)) or getattr(arbiter, "run_hold", None) is not None
 
     async def acquire_gpu(self, holder):
         arbiter = self.app.arbiter

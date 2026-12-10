@@ -13,11 +13,15 @@ std::vector<std::string_view> SiblingGroup(std::string_view strategy)
 
 std::optional<std::string> StockValue(std::string_view value)
 {
-    if (value == "mana save level") return "1";
     if (value == "wait for attack time") return "10";
     if (value == "focus heal targets") return "";
     if (value == "formation") return "chaos";
     return std::nullopt;
+}
+
+bool RetiredValue(std::string_view value)
+{
+    return value == "mana save level";
 }
 
 void BotJournal::NoteStrategy(Engine engine, std::string_view strategy, Present const& present)
@@ -33,6 +37,7 @@ void BotJournal::NoteStrategy(Engine engine, std::string_view strategy, Present 
 
 void BotJournal::NoteValue(std::string_view value, std::string current)
 {
+    if (RetiredValue(value)) return;
     _values.try_emplace(std::string(value), std::move(current));
 }
 
@@ -65,6 +70,7 @@ std::vector<std::pair<Engine, std::string>> BotJournal::RestoreStrategy(std::str
 
 std::optional<std::string> BotJournal::RestoreValue(std::string_view value)
 {
+    if (RetiredValue(value)) return std::nullopt;
     auto found = _values.find(value);
     if (found == _values.end()) return StockValue(value);
     std::string original = found->second;

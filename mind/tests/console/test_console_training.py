@@ -191,3 +191,19 @@ def test_what_hurt_them_names_spells_the_mind_stored_and_members(db):
     assert fester["avoidable"][0]["members"][0] == dict(guid=101, name="Testa", hits=3, over_allowance=2,
                                                          pulls=1, amount=3000)
     assert len(fester["damage_taken"]["top"]) <= trainview.HURT_TOP
+
+
+def test_what_to_fix_first_joins_stored_harm_with_the_playbooks(db):
+    # Festergut's Vile Gas (10-man 69240) is a stock-handled mechanic; the console reads no logs.
+    from training.test_tg_hurt import save
+    from leeroy_mind.training.hurt import NAMES_KEY
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (NAMES_KEY, json.dumps({"69240": "Vile Gas"})))
+    save(_Fake(db), "9100000-77-4", start=int(NOW * 1000) - 60_000, outcome="wiped",
+         members=((101, "ranged", ((69240, 3000, 3),)), (102, "ranged", ())), deaths=((101, 69240), (102, 69240)))
+    fixes = trainview.training_view(db, now=NOW)["fixes"]
+    [gas] = [i for i in fixes["items"] if i["mechanic"] == "icc.festergut.vile_gas"]
+    assert (gas["cls"], gas["title"], gas["boss"], gas["deaths"], gas["hits"]) == (
+        "stock_claims", "Vile Gas", "Festergut", 2, 3)
+    assert [i["rank"] for i in fixes["items"]] == list(range(1, len(fixes["items"]) + 1))
+    assert gas["contexts"] == ["631:4:0"] and gas["modes"] == ["10-man"] and gas["activations"] is None
+    assert fixes["responder"] == "not_read" and fixes["spell_names"] == "stored_names"

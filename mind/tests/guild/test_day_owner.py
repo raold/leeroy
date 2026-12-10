@@ -281,3 +281,48 @@ def test_lockout_refusal_accepts_only_distinct_canonical_requested_guids(suffix)
     assert check_refusal(command, "in_instance:" + suffix) == "refused"
     assert check_refusal(command, "in_instance:4294967295,1") == "in_instance:4294967295,1"
     assert check_refusal(StringDo("string", 101, "come_to_me"), "in_instance:101,1") == "refused"
+
+
+def test_a_day_checked_offline_refusal_holds_every_unavailable_member_out_of_one_replan(tmp_path, clock, offline_setup):
+    """Planned raiders on an open day permit: the handoff first sends native's admission check, which runs the
+    start's own validation and lists every unavailable roster member. All of them, both leads included, are held
+    out, and the replan a minute later goes without any of them."""
+    from leeroy_mind.guild.offline import RETRY_S
+    from leeroy_mind.protocol import Ack, AckUnavailable
+    from .test_raid_night import advance
+
+    async def go():
+        ports, _, controller = offline_setup
+        rig = Rehearsal(tmp_path, Store(ports.conn, clock=clock), clock)
+        await rig.begin(activity="inn", place="org_inn")
+        ports.app = rig.app
+        original_send = rig.app.send
+        checks, listed = [], []
+
+        async def reply(cmd, **kwargs):
+            if not getattr(cmd, "day_check", None):
+                return await original_send(cmd, **kwargs)
+            checks.append(cmd)
+            if len(checks) > 1:
+                return Ack(0, cmd.id, False, "busy")
+            others = [g for g in cmd.members if g != cmd.loot_master_guid][:2]
+            listed.extend([cmd.leader_guid, cmd.loot_master_guid, *others])
+            return Ack(0, cmd.id, False, f"in_instance:{cmd.leader_guid}",
+                       (*(AckUnavailable(g, "in_instance") for g in listed[:3]), AckUnavailable(listed[3], "dead")))
+
+        rig.app.send = reply
+        await controller.tick()
+        day = controller._day_state()
+        assert len(checks) == 1 and sorted(g for g, _ in day["held"]) == sorted(listed)
+        assert day["refused"] == f"in_instance:{listed[0]}" and day["next_try"] == ports.clock.now() + RETRY_S
+        assert not ports.sent and rig.day.permit(1)["state"] == "open"
+        await advance(ports, RETRY_S)
+        await controller.tick()
+        # The replan goes through another check when it still overlaps the permit, else straight to native.
+        replans = [*checks[1:], *(c for c in ports.sent if isinstance(c, StartOfflineRaid))]
+        assert len(replans) == 1 and controller._day_state()["attempts"] == 2
+        replan = replans[0]
+        assert not set(listed) & {replan.leader_guid, *replan.members}
+        assert replan.leader_guid != listed[0] and replan.loot_master_guid != listed[1]
+        await rig.realm.close()
+    asyncio.run(go())

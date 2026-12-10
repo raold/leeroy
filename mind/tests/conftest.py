@@ -267,6 +267,17 @@ def _heat_off():
 
 
 @pytest.fixture(autouse=True)
+def _circle_off():
+    """His close circle is process-wide while a mind runs (talk/circle.py, installed by every
+    TalkEngine): every test starts and ends with none, anyone may open, whatever an engine or a
+    test installed."""
+    from leeroy_mind.talk import circle
+    circle.install(None)
+    yield
+    circle.install(None)
+
+
+@pytest.fixture(autouse=True)
 def _pictures_off():
     """The romance ladder skips "picture" unless a test attaches the photo sender."""
     from leeroy_mind.nightly.romance import set_pictures_available
@@ -296,6 +307,16 @@ def _coherence_switches():
     day.COHERENT = interrupt.COHERENT = pronouns.COHERENT = False
     yield
     day.COHERENT = interrupt.COHERENT = pronouns.COHERENT = False
+
+
+@pytest.fixture(autouse=True)
+def _worldserver_listening(monkeypatch):
+    """GpuControl's worldserver check (gpucontrol.world_server_listening) reads the live
+    worldserver.conf and dials its port: every test sees the worldserver listening, so a bridge
+    that is down still leaves his presence unknown, as before the check; a test of the rule sets
+    app.gpu.world_listening itself."""
+    from leeroy_mind import gpucontrol
+    monkeypatch.setattr(gpucontrol, "world_server_listening", lambda conf=None: True)
 
 
 @pytest.fixture

@@ -2,7 +2,9 @@
 #include "OwnerAuras.h"
 #include "GuildPorts.h"
 #include "LeeroyOwnerAuras.h"
+#include "LeeroyOwnerBolts.h"
 #include "LeeroyOwnerPet.h"
+#include "LeeroySwitch.h"
 #include "CharmInfo.h"
 #include "Config.h"
 #include "Creature.h"
@@ -21,12 +23,17 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#if __has_include("SpellHistory.h")
+#include "SpellHistory.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,7 +47,7 @@ std::uint64_t NowMs()
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-OwnerAuraSpell Lookup(std::uint32_t spell)
+OwnerAuraSpell LookupSpell(std::uint32_t spell)
 {
     SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
     if (!info)
@@ -49,6 +56,12 @@ OwnerAuraSpell Lookup(std::uint32_t spell)
         if (info->Effects[i].IsUnitOwnedAuraEffect() && info->Effects[i].ApplyAuraName != SPELL_AURA_NONE)
             return OwnerAuraSpell::Ok;
     return OwnerAuraSpell::NotAnAura;
+}
+
+// The instant-bolts carrier listed is skipped with owner_aura_invalid reason=reserved, once per config load.
+OwnerAuraSpell Lookup(std::uint32_t spell)
+{
+    return ReserveInstantBoltsCarrier(spell, LookupSpell(spell));
 }
 
 // One configured list: his own auras (Leeroy.OwnerAuras) or his pets' (Leeroy.OwnerPetAuras). The world
@@ -288,6 +301,179 @@ void TickPets(std::uint32_t diffMs)
     }
 }
 
+// His instant bolts (Leeroy.Owner.InstantBolts; pure policy: LeeroyOwnerBolts).
+//
+// The carrier: world thread at startup only, inside SpellMgr::LoadSpellInfoCustomAttributes. Rewritten whatever the
+// switch says, so turning it on later needs no restart: the spell is unused, and only he ever carries it.
+struct BoltsCarrier
+{
+    CarrierFacts facts;
+    bool ready = false;         // its effect is the casting-time modifier
+    std::uint32_t bolts = 0;    // bolt ranks the modifier reaches
+};
+BoltsCarrier boltsCarrier;
+
+void BoltsSpellLoaded(SpellInfo* spell)
+{
+    SpellFamilyFlags const flags{spell->SpellFamilyFlags[0], spell->SpellFamilyFlags[1], spell->SpellFamilyFlags[2]};
+    if (IsInstantBolt(spell->Id) && InstantBoltsReach(spell->SpellFamilyName, flags))
+        ++boltsCarrier.bolts;
+    if (spell->Id != kInstantBoltsCarrier)
+        return;
+    CarrierFacts& facts = boltsCarrier.facts;
+    facts.found = true;
+    facts.passive = spell->IsPassive();
+    facts.permanent = !spell->DurationEntry || spell->GetMaxDuration() == -1;
+    facts.family = spell->SpellFamilyName;
+    for (SpellEffectInfo const& effect : spell->Effects)
+        if (effect.Effect)
+            ++facts.effects;
+    SpellEffectInfo& modifier = spell->Effects[EFFECT_0];
+    facts.effect = modifier.Effect;
+    facts.aura = modifier.ApplyAuraName;
+    facts.target = modifier.TargetA.GetTarget();
+    facts.procFlags = spell->ProcFlags;
+    facts.charges = spell->ProcCharges;
+    if (!InstantBoltsCarrierProblem(facts).empty())
+        return;
+    // AuraEffect::CalculateSpellMod builds the modifier from these: op, amount and the family bits it reaches.
+    modifier.MiscValue = kSpellModCastingTime;
+    modifier.BasePoints = kInstantBoltsBasePoints;
+    modifier.DieSides = kInstantBoltsDieSides;
+    modifier.RealPointsPerLevel = 0.0f;
+    modifier.SpellClassMask = flag96(kInstantBoltsMask[0], kInstantBoltsMask[1], kInstantBoltsMask[2]);
+    boltsCarrier.ready = true;
+}
+
+// The switch: read at each config load (world thread). The pass runs on the world tick; the aura hooks (map threads)
+// wake it when the carrier comes off him, and queue any other player that gets the carrier.
+bool boltsOn = false;
+bool boltsSweep = false;   // turned off: the next pass takes the carrier off him
+OwnerAuraPass boltsPass;
+std::atomic<bool> boltsWoken{false};
+OwnerAuraLogGate boltsGate;   // applied/refused, and removed per reason
+enum BoltsLog : std::uint32_t { BoltsApplied, BoltsRemovedOff, BoltsRemovedNotMage, BoltsRemovedNotHis };
+std::mutex boltsStrayLock;
+std::vector<ObjectGuid> boltsStrays;
+std::atomic<bool> boltsStrayQueued{false};
+
+// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
+// take `def` for it. A config value never holds a line break, so one stands for an unset key.
+SwitchValue BoolSwitch(char const* key, bool def)
+{
+    static std::string const unset = "\n";
+    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
+    return ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
+}
+
+void ReloadInstantBolts()
+{
+    SwitchValue const value = BoolSwitch("Leeroy.Owner.InstantBolts", true);
+    bool const on = value.on;
+    if (value.invalid)
+        LOG_WARN("module.leeroy", "owner_instant_bolts_invalid reason=switch_not_boolean");
+    if (boltsOn && !on)
+        boltsSweep = true;
+    if (on)
+        LOG_INFO("module.leeroy", "owner_instant_bolts on spell={}", kInstantBoltsCarrier);
+    else if (boltsOn)
+        LOG_INFO("module.leeroy", "owner_instant_bolts off");
+    boltsOn = on;
+    boltsWoken.store(true);
+}
+
+bool IsHisCharacter(Unit const* unit)
+{
+    return IsOwnerCharacter(unit->IsPlayer(), unit->GetGUID().GetCounter(), HumanGuid());
+}
+
+void QueueBoltStray(ObjectGuid guid)
+{
+    {
+        std::lock_guard<std::mutex> guard(boltsStrayLock);
+        if (std::find(boltsStrays.begin(), boltsStrays.end(), guid) == boltsStrays.end())
+            boltsStrays.push_back(guid);
+    }
+    boltsStrayQueued.store(true);
+}
+
+// Map threads: only he carries it. Any other player that gets it (a GM's .aura or .learn) loses it on the next world
+// tick it is in the world (it stays queued through a loading screen), never inside the application, while the core
+// is still working on that player's aura lists. A creature takes no spell modifier at all (Player::AddSpellMod), so
+// one never casts faster for it.
+void BoltsAuraApplied(Unit* unit, Aura* aura)
+{
+    if (!aura || aura->GetId() != kInstantBoltsCarrier || !unit || !unit->IsPlayer() || IsHisCharacter(unit))
+        return;
+    QueueBoltStray(unit->GetGUID());
+}
+
+void SweepBoltStrays(std::uint64_t now)
+{
+    std::vector<ObjectGuid> strays;
+    {
+        std::lock_guard<std::mutex> guard(boltsStrayLock);
+        strays.swap(boltsStrays);
+    }
+    for (ObjectGuid const& guid : strays)
+    {
+        // A loading screen takes a player out of the world but keeps the character; a logout deletes it.
+        Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+        bool const inWorld = player && player->IsInWorld() && !player->IsDuringRemoveFromWorld();
+        switch (InstantBoltsStrayStep(player != nullptr, inWorld, player && IsHisCharacter(player),
+            inWorld && player->HasAura(kInstantBoltsCarrier)))
+        {
+            case InstantBoltsStray::Drop:
+                break;
+            case InstantBoltsStray::Wait:
+                QueueBoltStray(guid);
+                break;
+            case InstantBoltsStray::Remove:
+                player->RemoveAurasDueToSpell(kInstantBoltsCarrier);
+                if (boltsGate.Allow(BoltsRemovedNotHis, false, now))
+                    LOG_INFO("module.leeroy", "owner_instant_bolts_removed spell={} reason=not_his guid={}",
+                        kInstantBoltsCarrier, guid.GetCounter());
+                break;
+        }
+    }
+}
+
+void TickInstantBolts(std::uint32_t diffMs)
+{
+    if (boltsStrayQueued.exchange(false))
+        SweepBoltStrays(NowMs());
+    if ((!boltsOn && !boltsSweep) || !GuildEnabled() || !boltsPass.Due(diffMs, boltsWoken.exchange(false)))
+        return;
+    Player* player = FindOnline(HumanGuid());
+    // On a loading screen he is out of the world yet still carries it: a switch-off sweep waits for the next pass.
+    bool const connected = player
+        || ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(HumanGuid()));
+    InstantBoltsPlan const plan = InstantBoltsNext(boltsOn && boltsCarrier.ready, StateOf(player), connected,
+        player && player->getClass() == CLASS_MAGE, player && player->HasAura(kInstantBoltsCarrier));
+    if (plan.settled)
+        boltsSweep = false;
+    if (plan.step == InstantBoltsStep::None)
+        return;
+
+    std::uint64_t const now = NowMs();
+    if (plan.step == InstantBoltsStep::Remove)
+    {
+        player->RemoveAurasDueToSpell(kInstantBoltsCarrier);
+        if (boltsGate.Allow(plan.reason == "off" ? BoltsRemovedOff : BoltsRemovedNotMage, false, now))
+            LOG_INFO("module.leeroy", "owner_instant_bolts_removed spell={} reason={} guid={}", kInstantBoltsCarrier,
+                plan.reason, HumanGuid());
+        return;
+    }
+    bool const on = Put(player, kInstantBoltsCarrier);
+    if (boltsGate.Allow(BoltsApplied, !on, now))
+    {
+        if (on)
+            LOG_INFO("module.leeroy", "owner_instant_bolts_applied spell={}", kInstantBoltsCarrier);
+        else
+            LOG_INFO("module.leeroy", "owner_instant_bolts_refused spell={}", kInstantBoltsCarrier);
+    }
+}
+
 // His Water Elemental (Leeroy.WaterElemental.*; pure policy: LeeroyOwnerPet).
 //
 // Range: world thread at startup only, inside SpellMgr::LoadSpellInfoCustomAttributes (the module configs and the
@@ -313,7 +499,10 @@ SpellRangeEntry const* FindSpellRange(std::uint32_t yards)
 
 void SpellLoaded(SpellInfo* spell)
 {
-    if (!spell || !IsWaterbolt(spell->Id))
+    if (!spell)
+        return;
+    BoltsSpellLoaded(spell);
+    if (!IsWaterbolt(spell->Id))
         return;
     WaterboltRange& range = waterboltRange;
     if (!range.resolved)
@@ -451,8 +640,14 @@ void PetSpellPrepared(Spell* spell, Unit* caster, SpellInfo const* info)
     CharmInfo* charm = caster->GetCharmInfo();
     if (!charm)
         return;
+#if __has_include("SpellHistory.h")
+    // A core with SpellHistory keeps a controlled unit's GCD there, not in its CharmInfo.
+    SpellHistory& gcds = *caster->GetSpellHistory();
+    std::uint32_t const left = gcds.HasGlobalCooldown(info) ? gcds.GetRemainingGlobalCooldown(info) : 0;
+#else
     GlobalCooldownMgr& gcds = charm->GetGlobalCooldownMgr();
     std::uint32_t const left = gcds.HasGlobalCooldown(info) ? gcds.GetGlobalCooldown(info) : 0;
+#endif
     std::uint32_t const gcd = PetGcdToSet(info->StartRecoveryTime, caster->GetFloatValue(UNIT_MOD_CAST_SPEED), left);
     if (gcd)
         gcds.AddGlobalCooldown(info, gcd);
@@ -461,8 +656,11 @@ void PetSpellPrepared(Spell* spell, Unit* caster, SpellInfo const* info)
 // Map thread (or world thread): never re-applies inside a removal, only notes it and wakes the next tick.
 void AuraRemoved(Unit* unit, AuraApplication* app, AuraRemoveMode mode)
 {
-    if ((!own.Any() && !pets.Any()) || !unit || !app || !app->GetBase() || !unit->IsInWorld()
-        || unit->IsDuringRemoveFromWorld())
+    if (!unit || !app || !app->GetBase())
+        return;
+    if (app->GetBase()->GetId() == kInstantBoltsCarrier && IsHisCharacter(unit))
+        boltsWoken.store(true);
+    if ((!own.Any() && !pets.Any()) || !unit->IsInWorld() || unit->IsDuringRemoveFromWorld())
         return;
     if (Player* player = unit->ToPlayer())
     {
@@ -488,8 +686,10 @@ void PetArrived(Unit* pet)
 class OwnerAuraUnitScript : public UnitScript
 {
 public:
-    OwnerAuraUnitScript() : UnitScript("LeeroyOwnerAuraUnitScript", true, {UNITHOOK_ON_AURA_REMOVE}) { }
+    OwnerAuraUnitScript() : UnitScript("LeeroyOwnerAuraUnitScript", true,
+        {UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE}) { }
 
+    void OnAuraApply(Unit* unit, Aura* aura) override { BoltsAuraApplied(unit, aura); }
     void OnAuraRemove(Unit* unit, AuraApplication* app, AuraRemoveMode mode) override { AuraRemoved(unit, app, mode); }
 };
 
@@ -503,10 +703,10 @@ public:
     void OnPetAddToWorld(Pet* pet) override { PetArrived(pet); }
 };
 
-class OwnerPetSpellLoadScript : public GlobalScript
+class OwnerSpellLoadScript : public GlobalScript
 {
 public:
-    OwnerPetSpellLoadScript() : GlobalScript("LeeroyOwnerPetSpellLoad", {GLOBALHOOK_ON_LOAD_SPELL_CUSTOM_ATTR}) { }
+    OwnerSpellLoadScript() : GlobalScript("LeeroyOwnerSpellLoad", {GLOBALHOOK_ON_LOAD_SPELL_CUSTOM_ATTR}) { }
 
     void OnLoadSpellCustomAttr(SpellInfo* spell) override { SpellLoaded(spell); }
 };
@@ -528,6 +728,7 @@ void ReloadOwnerAuras()
     own.Reload();
     pets.Reload();
     ReloadScales();
+    ReloadInstantBolts();
 }
 
 void TickOwnerAuras(std::uint32_t diffMs)
@@ -535,6 +736,17 @@ void TickOwnerAuras(std::uint32_t diffMs)
     TickOwn(diffMs);
     TickPets(diffMs);
     TickScales(diffMs);
+    TickInstantBolts(diffMs);
+}
+
+void ReportInstantBolts()
+{
+    if (boltsCarrier.ready)
+        LOG_INFO("module.leeroy", "owner_instant_bolts_carrier spell={} bolts={}", kInstantBoltsCarrier,
+            boltsCarrier.bolts);
+    else
+        LOG_WARN("module.leeroy", "owner_instant_bolts_invalid spell={} reason={}", kInstantBoltsCarrier,
+            InstantBoltsCarrierProblem(boltsCarrier.facts));
 }
 
 void ReportWaterElementalRange()
@@ -551,7 +763,7 @@ void AddOwnerAuraScripts()
 {
     new OwnerAuraUnitScript();
     new OwnerPetAuraScript();
-    new OwnerPetSpellLoadScript();
+    new OwnerSpellLoadScript();
     new OwnerPetSpellScript();
 }
 }

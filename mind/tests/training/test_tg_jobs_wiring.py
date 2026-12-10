@@ -15,6 +15,7 @@ from leeroy_mind.guild.config import GuildConfig
 from leeroy_mind.guild.loot import _put
 from leeroy_mind.guild.offline import LOGOUT_KEY, OfflineRaids
 from leeroy_mind.guild.raid_night import RaidNight
+from leeroy_mind.training.checks import CHECKS_VERSION
 from leeroy_mind.training.config import TrainingConfig
 from leeroy_mind.training.discoveries import ATTEMPT_PREFIX, Discoveries
 from leeroy_mind.training.protocol import GetRivals, Rivals
@@ -146,7 +147,7 @@ async def test_ledger_forwards_only_stored_scored_header_to_benchmark(jobs):
     seen = []
     async def observe(event):
         row = ground.ports.conn.execute("SELECT checks_version,score FROM tg_pull WHERE id=?", (event.id,)).fetchone()
-        assert row is not None and row[0] == 1 and row[1] is not None
+        assert row is not None and row[0] == CHECKS_VERSION and row[1] is not None
         seen.append(event.id)
     ground.jobs.benchmarks.on_pull = observe
     pull = header(ground.ports)

@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable, Mapping
 from leeroy_mind.wow import boss_name, is_raid_fight
 
 from .mechanics import BOSS_MECHANICS
+from .score import trivial_reason
 
 NAMES_KEY = "tg:spell_names"
 MARK_KEY = "tg:spell_names:rowid"  # the last stored pull whose spells a naming pass read
@@ -41,6 +42,9 @@ EVIDENCE = {
     "damage_taken": "requested damage before the core's final adjustments, not health lost; shares rank spells",
     "avoidable": "recorded hits by an avoidable effect's spell (best-effort attribution), not proof a member stood in it",
     "mechanics": "failures the checks proved; checks that could not run are listed under coverage, never a pass",
+    "trivial": "a trivial pull (a kill with no death that lasted under 10 s, or in which he did at least 99% of "
+               "the boss damage) carries no signal: it has no score and no part in farm status; its numbers are "
+               "still counted here and labelled; a wipe or a pull with a death is never trivial",
 }
 
 
@@ -258,7 +262,9 @@ def _context(conn, ctx, rows, incomplete, spells, names, owner, top):
     roles, taken, seen = {}, defaultdict(lambda: [0, 0, set(), set()]), set()
     per_pull_hits = defaultdict(Counter)  # (pull, guid) -> spell -> hits
     amounts = defaultdict(Counter)
-    for m in conn.execute(f"SELECT pull, guid, role, detail FROM tg_member WHERE pull IN ({marks})", ids):
+    boss_damage = defaultdict(dict)  # pull -> guid -> boss damage, his included (trivial_reason)
+    for m in conn.execute(f"SELECT pull, guid, role, detail, damage_boss FROM tg_member WHERE pull IN ({marks})", ids):
+        boss_damage[m["pull"]][m["guid"]] = m["damage_boss"]
         if m["guid"] == owner:
             continue  # the owner is not a cast member; his own hits are not theirs
         seen.add(m["guid"])
@@ -276,7 +282,9 @@ def _context(conn, ctx, rows, incomplete, spells, names, owner, top):
     deaths = defaultdict(lambda: [0, set(), set()])
     causes = Counter()
     death_total = 0
+    pull_deaths = Counter()  # every recorded death, his included (trivial_reason)
     for d in conn.execute(f"SELECT pull, guid, spell, cause FROM tg_death WHERE pull IN ({marks})", ids):
+        pull_deaths[d["pull"]] += 1
         if d["guid"] == owner:
             continue
         death_total += 1
@@ -333,11 +341,15 @@ def _context(conn, ctx, rows, incomplete, spells, names, owner, top):
                               hits=sum(m["hits"] for m in members), members=members[:top]))
 
     kills = sum(r["outcome"] == "killed" for r in rows)
+    trivial = Counter(reason for r in rows
+                      if (reason := trivial_reason(r["outcome"], pull_deaths[r["id"]], (r["end_ms"] - r["start_ms"]) / 1000,
+                                                   boss_damage[r["id"]], owner)))
     return dict(
         context=ctx, boss=boss_name(map_id, boss_id), map=map_id, boss_id=boss_id, difficulty=difficulty,
         size=first["size"], pulls=len(rows), kills=kills, wipes=len(rows) - kills,
         by_kind=dict(sorted(Counter(r["kind"] for r in rows).items())),
         incomplete_pulls=incomplete, first_ms=rows[-1]["start_ms"], last_ms=first["start_ms"],
+        trivial_pulls=sum(trivial.values()), trivial=dict(sorted(trivial.items())),
         members=len(seen),
         bases=dict(damage=sorted({r["damage_basis"] for r in rows}), spell=sorted({r["spell_basis"] for r in rows})),
         deaths=dict(total=death_total, per_pull=round(death_total / len(rows), 3),

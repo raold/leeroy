@@ -7,8 +7,9 @@ sends what they say over the bridge.
 - tick runs the social bursts the budget allows, moves the altered states on, fires the whisper
   triggers once per event and polls the registered TurnSources (P1d and phase 3);
 - members start conversations with him on two clocks (owner, 2026-11-07: "they only respond,
-  never actually initiate"): the WhisperPlanner's whispers (romantic and personal, by whisper)
-  and the budget's openers, [talk] openers_to_him of them addressed to him (casual, party when
+  never actually initiate"): the WhisperPlanner's whispers (romantic and personal, by whisper,
+  only from his close circle: talk/circle.py, [talk] close_circle) and the budget's openers,
+  [talk] openers_to_him of them addressed to him (casual, party when
   he is grouped with them, else guild) and the rest starting a conversation among the members
   about the guild's own business (_open_to_guild, 2026-11-15), at mind.toml's [talk]
   whispers_per_hour and openers_per_hour, both scaled with chattiness (whisper_rate) and the
@@ -66,10 +67,10 @@ from leeroy_mind.talk.budget import (GAP_REFERENCE_CHATTINESS, PHASE_MODS, Burst
 from leeroy_mind.talk.channels import choose_channel
 from leeroy_mind.talk.emotes import EmoteReactions
 from leeroy_mind.talk.facts import LibraryFacts
-from leeroy_mind.talk import guild_topics, pastes, wowtopic
+from leeroy_mind.talk import circle, guild_topics, pastes, wowtopic
 from leeroy_mind.talk.guards import Guards
 from leeroy_mind.talk.items import ItemLinker
-from leeroy_mind.talk.pastes import PASTE_BURST_S, PASTE_SETTLE_S, PasteBurst, is_addon_row
+from leeroy_mind.talk.pastes import PASTE_BURST_S, PASTE_SETTLE_S, PasteBurst, machine_kind
 from leeroy_mind.talk.filters import holds, word_counts
 from leeroy_mind.talk.pipeline import (FOLLOW_SOURCES, KEEPER, NOBODY, NOBODY_WHO,
                                        REPLY_KINDS, THEIRS, TurnMeta, _asks, _names_list,
@@ -101,8 +102,8 @@ COMMAND_CHANNELS = frozenset({"party", "raid", "raid_warning"})
 # Where a line of his can push back on a member (fix wave G6): every reply channel but /say.
 PUSHBACK_CHANNELS = frozenset({"guild", "officer", "party", "raid", "whisper"})
 REPLY_FIRST_S, REPLY_NEXT_S = (1.0, 4.0), (2.0, 6.0)
-PASTE_TEXT = ("{called} pasted an addon's output in chat. React to this one line of it in your own "
-              "words, in one short line, and leave the rest.")
+PASTE_TEXT = ("{called} pasted {what} in chat. {meaning} React the way a guildmate reacts to a pasted "
+              "meter, in one short line of your own; never read rows out or list names.")
 OPEN_S, CONTINUE_S = (0.0, 3.0), (4.0, 15.0)
 STATE_STEP_S = 600.0
 HUMAN_ACTIVE_S = 600.0
@@ -221,6 +222,7 @@ class TalkEngine(EmoteReactions):
         self._guild_used: dict[str, set[str]] = {}  # tonight's guild opener topics (_open_to_guild)
         self._item_names: dict[int, str] | None = None  # item id -> name (_item_name)
         self.human = human_identity(cfg, store, human_guid)
+        world.human_called = self.human.called
         self.asides = JealousyAsides(rng, jealousy=cfg.romance.jealousy, human=self.human)
         now = clock.now()
         self._init_pipeline(now)
@@ -247,10 +249,21 @@ class TalkEngine(EmoteReactions):
         self.budget.set_to_him_rate(cfg.talk.openers_per_hour)
         self.whispers.set_rate(whisper_rate(cfg))
         self.whispers.events = whisper_rate(cfg) > 0  # chattiness 0: no unprompted whisper
+        self.install_circle(cfg)
         self.recall.set_tau(cfg.memory.depth_days)
         self.asides.set_jealousy(cfg.romance.jealousy)
         self.set_human(self.human.guid)
         self.life.configure(cfg)  # last: its meta write never stops the rest
+
+    def install_circle(self, cfg: MindConfig) -> None:
+        """[talk] close_circle: his few close members (talk/circle.py), read fresh from here and
+        every CIRCLE_REFRESH_S, are the only ones whose whispers and DM openers start private
+        talk with him (WhisperPlanner); 0: anyone, as before round 1. The circle is process-wide,
+        so only the live mind installs it: MindApp right after building this engine, and
+        apply_config, which only the live engine gets. The constructor never does (the weekly
+        eval's scratch engine over a copy it closes must not replace it)."""
+        circle.install(circle.CircleCache(self.store, lambda: self.human.guid,
+                                          cfg.talk.close_circle))
 
     def register_source(self, src: TurnSource) -> None:
         self._sources.append(src)
@@ -346,7 +359,11 @@ class TalkEngine(EmoteReactions):
         if row.channel in COMMAND_CHANNELS and looks_like_bot_command(row.text):
             return
         now = self.clock.now()
-        if is_addon_row(row.text):
+        kind = machine_kind(row.text)
+        if kind in ("dbm", "gm"):  # a boss-mod announce or a GM command: nobody answers it
+            log.info("machine_line_skipped: line=%d kind=%s", row.id, kind)
+            return
+        if kind is not None:
             self._on_paste(row, reply_to, now)
             return
         if row.from_guid and row.from_guid != self.human.guid:
@@ -639,20 +656,41 @@ class TalkEngine(EmoteReactions):
         if not picked:
             return
         speaker = picked[0]
+        # one trigger row for every answerer: _earlier_answers finds the first answer by it
         line = (pastes.row_naming(rows, speaker, names) or focus) if hit else focus
-        channel = choose_channel(TurnKind.REPLY_HUMAN, speaker=speaker, world=self.world,
-                                 raid=self.raid, now=now, rng=self.rng, reply_to=reply_to)
-        if channel is None:
-            log.info("reply_skipped: line=%d reason=no_channel guid=%d", first.id, speaker)
-            return
-        turn = Turn(kind=TurnKind.REPLY_HUMAN, speaker=speaker, channel=channel,
-                    to_guid=first.to_guid, addressee=self.human.guid, trigger_line=line.id,
-                    instruction=PASTE_TEXT.format(called=self.human.called),
-                    delay=self.rng.uniform(*REPLY_FIRST_S) * self._effects(speaker).delay_mult)
-        meta = TurnMeta(f"paste-{first.id}", answers_human=True, whisper_reply=whisper,
-                        why="reply:paste", first_question_answer=classify_human_line(line.text) == "question_all")
-        log.info("paste_burst: channel=%s rows=%d guid=%d", reply_to, len(rows), speaker)
-        self._queue([(turn, meta)])
+        paste = pastes.parse_burst(rows)
+        named_by = {g: m.name for g, m in self.world.members.items()}
+        named_by[self.human.guid] = self.human.character_name
+        order = [speaker]
+        if not whisper:
+            his = pastes.his_share(paste, human=self.human.guid, names=named_by)
+            second_ok = his is not None and his >= pastes.PASTE_JOKE_SHARE
+            if self.rng.random() < pastes.PASTE_SECOND_P or second_ok:
+                rest = [g for g in (hit or cands) if g != speaker] or [g for g in cands if g != speaker]
+                if rest:
+                    w2, _ = self._weigh(rest, last=speaker, ctx=ctx, reply=True)
+                    order += pick_speakers(w2, 1, self.rng)
+        items = []
+        for n, who in enumerate(order):
+            channel = choose_channel(TurnKind.REPLY_HUMAN, speaker=who, world=self.world,
+                                     raid=self.raid, now=now, rng=self.rng, reply_to=reply_to)
+            if channel is None:
+                log.info("reply_skipped: line=%d reason=no_channel guid=%d", first.id, who)
+                continue
+            delay = self.rng.uniform(*(REPLY_FIRST_S if n == 0 else CONTINUE_S)) * self._effects(who).delay_mult
+            what = pastes.what_pasted(paste)
+            says = pastes.meaning(paste, guid=who, names=named_by, human=self.human.guid,
+                                  called=self.human.called)
+            turn = Turn(kind=TurnKind.REPLY_HUMAN, speaker=who, channel=channel,
+                        to_guid=first.to_guid, addressee=self.human.guid, trigger_line=line.id,
+                        instruction=PASTE_TEXT.format(called=self.human.called, what=what, meaning=says),
+                        delay=delay)
+            meta = TurnMeta(f"paste-{first.id}" if n == 0 else f"paste-{first.id}-{n + 1}",
+                            answers_human=True, whisper_reply=whisper, why="reply:paste",
+                            first_question_answer=classify_human_line(line.text) == "question_all")
+            items.append((turn, meta))
+        log.info("paste_burst: channel=%s rows=%d guid=%d answers=%d", reply_to, len(rows), speaker, len(items))
+        self._queue(items)
 
     def _mid_raid(self) -> str | None:
         """His group's channel ("raid" or "party") when he is in a formed raid or leads his

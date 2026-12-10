@@ -1,7 +1,8 @@
-From e7b6af49cc39e740cfa274a55177413867357e13 Mon Sep 17 00:00:00 2001
+From f2b33e7b27ccaa1a347c40b96854bf752a683fb5 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 13:55:24 -0500
-Subject: [PATCH] Keep healers on Valithria and log what they do each pull
+Subject: [PATCH] Keep healers on Valithria and log what they do each
+ pull
 
 Raid healers stayed off the dragon even with the raid at full health, and
 holy paladins' stock "reach party member to heal" (ACTION_EMERGENCY + 3)
@@ -184,7 +185,7 @@ index 19c746a1..c4bfac25 100644
          Position gsbLastStarPos;
          std::map<ObjectGuid, uint32> gsbLastRocketPackUse;
 diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
-index 79ef001d..956e12c7 100644
+index 8e4c64c9..5c62c51e 100644
 --- a/src/Ai/Raid/ICC/ICCShared.cpp
 +++ b/src/Ai/Raid/ICC/ICCShared.cpp
 @@ -7,13 +7,19 @@

@@ -7,9 +7,12 @@
 #include "LeeroyProtocol.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 class Player;
@@ -41,6 +44,8 @@ struct LeeroyCommandResult
     // The handler owns the eventual reply to the original connection serial.
     // Used only when admission itself must await an asynchronous durable proof.
     bool deferred = false;
+    // A refusal's every unavailable body with its code (the ack's "unavailable"); empty for most commands.
+    std::vector<std::pair<std::uint32_t, std::string>> unavailable = {};
 };
 
 using LeeroyCommandHandler = std::function<LeeroyCommandResult(nlohmann::json const& msg)>;

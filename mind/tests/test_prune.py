@@ -61,7 +61,8 @@ def test_events_past_their_days_go_and_everything_cited_or_unlisted_stays(store)
         odd_death = event(store, "death", 40, {"nothing": 1})
     found = by_rule(prune.plan(store.conn, NOW))
     assert found == {"events:pvp_flag": 1, "events:resurrect": 1, "events:pvp_kill": 1,
-                     "events:zone": 1, "events:death": 1, "realm_facts": 0, "review": 0}
+                     "events:zone": 1, "events:death": 1, "events:bg_update": 1, "realm_facts": 0,
+                     "review": 0}
     assert rows(store, "game_event") == len(old) + len(young) + 6      # the dry run wrote nothing
     assert by_rule(prune.apply(store.conn, NOW))["events:death"] == 1
     left = {r[0] for r in store.conn.execute("SELECT id FROM game_event")}

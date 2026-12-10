@@ -16,6 +16,7 @@ from leeroy_mind.bodies import BodyLedger
 from leeroy_mind.bridge import TransportState
 from leeroy_mind.config import ConfigError
 from leeroy_mind.protocol import BgEnd, Chat, event_type
+from leeroy_mind.storage.db import TRANSIENT_CODES, error_code
 from leeroy_mind.talk.turns import TurnKind
 
 from . import protocol, store
@@ -33,6 +34,7 @@ from .parts import build_parts, install_night
 from .ports import LivePorts, RealmDisabled
 from .provenance import cannot_qualify, capture_qualification_in_unit
 from .recall import Recall
+from .receipts import ReceiptHold
 from .records import RealmObservation, Rejected
 
 log = logging.getLogger(__name__)
@@ -140,6 +142,9 @@ class Realm:
                                  store=self.action_store, context=self.action_context,
                                  actor_probe=self._actor_probe)
         self.recall = Recall(self.ports, self.queue, self.bodies, app.clock)
+        # Acks, send errors and job terminals a busy write lock refused, for every ledger above.
+        self.receipts = ReceiptHold(app.clock, self.action_store.lock_free, lock_wait=self.action_store.lock_wait)
+        self.queue.receipt_held = self.receipts.holds
         self._raid_state = self.ports.raid_state()
         app.bodies = self.bodies
 
@@ -630,7 +635,8 @@ class Realm:
                     and guard.before_transport(intent, context=self.action_context()))
 
         def on_recorded(line_id, ack):
-            guard.on_recorded(intent, line_id, ack)
+            self.receipts.receive(intent.ask_id, "guard_recorded",
+                                  lambda at: guard.on_recorded(intent, line_id, ack))
 
         async def ask():
             if valid():
@@ -644,6 +650,8 @@ class Realm:
                 self._asking = None
             if not task.cancelled() and task.exception() is not None:
                 log.debug("realm_guard_question_unsent: %s", type(task.exception()).__name__)
+            if self.receipts.holds(intent.ask_id):
+                return  # its recorded receipt waits for the lock: delivered once it lands, not unknown now
             try:
                 guard.settle_question(intent)
             except Exception as error:  # Startup recovery makes a reserved row unknown.
@@ -667,6 +675,8 @@ class Realm:
                 except Exception as error:
                     log.debug("realm_guard_readmit_unsent: %s", type(error).__name__)
                 guard.abandon_admission(cmd)  # Only a row that never reached its barrier.
+                while valid() and self.receipts.holds(cmd.id):  # its ack waits for the lock: read it once it lands
+                    await self.app.clock.sleep(1)
             state = guard.admission_state(admission.episode_id)
             if state is not None and state[0] == "refused":
                 await self._fallback(admission, valid)
@@ -772,6 +782,10 @@ class Realm:
     async def tick(self):
         # Retained reservations and provider releases continue to be observed
         # while disabled. Callbacks still cannot admit local-disabled work.
+        try:
+            self.receipts.replay()
+        except Exception as error:  # Never the Realm loop's failure; the receipts wait for the next tick.
+            log.warning("realm_receipts_failed: %s", type(error).__name__)
         self.bodies.poll()
         if not self._stopping:
             try:
@@ -838,6 +852,7 @@ class Realm:
             await self._queue_task
         # Actual settlement callbacks remain active while both drains wait.
         await self.ports.close()
+        self.receipts.close()
 
     def on_send(self, cmd):
         if not self.enabled or self._stopping:
@@ -884,27 +899,44 @@ class Realm:
         while len(self._completed) > self.COMPLETED:
             self._completed.popitem(last=False)
 
+    def _receipt_row(self, **fields):
+        """The bounded diagnostic row. A busy lock skips it: it never holds or fails the receipt
+        whose ledger already has it."""
+        try:
+            return store.record_receipt(self.ports.conn, **fields)
+        except sqlite3.Error as error:
+            code = error_code(error)
+            if code not in TRANSIENT_CODES:
+                raise
+            log.warning("realm_receipt_row_skipped stage=%s code=%s", fields["stage"], code)
+            return False
+
     def _queued_receipt(self, command_id, *, stage, ok, reason, ts, value=0):
         record = self.action_store.get(command_id)
         if record is not None:
-            return store.record_receipt(self.ports.conn, command_id=command_id, kind=record.kind,
-                                        stage=stage, ok=ok, reason=reason, value=value, ts=ts)
+            return self._receipt_row(command_id=command_id, kind=record.kind,
+                                     stage=stage, ok=ok, reason=reason, value=value, ts=ts)
 
+    # Every receipt goes through self.receipts: a ledger unit a busy lock refused (rolled back
+    # whole) is kept and this routing runs again later, at the receipt's arrival time `at`.
+    # A ledger that does not own a receipt writes nothing, so running it again is safe.
     def on_ack(self, cmd, ack):
+        return self.receipts.receive(getattr(cmd, "id", None), "ack", lambda at: self._on_ack(cmd, ack, at))
+
+    def _on_ack(self, cmd, ack, at):
         if type(cmd) is protocol.Announce:
-            now = self.ports.now()
-            if self.announcer.on_ack(cmd, ack, now=now):
-                store.record_receipt(self.ports.conn, command_id=cmd.id, kind="announce",
-                                     stage="ack", ok=ack.ok, reason=ack.error, ts=now)
+            if self.announcer.on_ack(cmd, ack, now=at):
+                self._receipt_row(command_id=cmd.id, kind="announce",
+                                  stage="ack", ok=ack.ok, reason=ack.error, ts=at)
             return
-        if self.queue.on_ack(cmd, ack):
-            self._queued_receipt(cmd.id, stage="ack", ok=ack.ok, reason=ack.error, ts=self.ports.now())
+        if self.queue.on_ack(cmd, ack, now=at):
+            self._queued_receipt(cmd.id, stage="ack", ok=ack.ok, reason=ack.error, ts=at)
             return
         direct = self.parts.get("direct")
         if direct is not None and direct.on_ack(cmd, ack):
             if type(ack.ok) is bool and type(ack.error) is str:
-                store.record_receipt(self.ports.conn, command_id=cmd.id, kind=_kind(cmd),
-                                     stage="ack", ok=ack.ok, reason=ack.error, ts=self.ports.now())
+                self._receipt_row(command_id=cmd.id, kind=_kind(cmd),
+                                  stage="ack", ok=ack.ok, reason=ack.error, ts=at)
             return
         if type(cmd) is protocol.GuildReadmit:
             self.guard.on_admission_ack(cmd, ack)  # Its receipt is recorded below, as any direct one.
@@ -916,17 +948,21 @@ class Realm:
             if (bond := self.parts.get('bond')) is not None:
                 bond.probe_ack(cmd,ack)
         else:
-            store.record_receipt(self.ports.conn, command_id=cmd.id, kind=sent.kind,
-                                 stage="ack", ok=ack.ok, reason=ack.error, ts=self.ports.now())
+            self._receipt_row(command_id=cmd.id, kind=sent.kind,
+                              stage="ack", ok=ack.ok, reason=ack.error, ts=at)
         sent.ack = True
         if not ack.ok or not sent.expects_job or sent.job:
             self._finish(cmd.id)
 
     def on_send_error(self, cmd, error_type):
+        return self.receipts.receive(getattr(cmd, "id", None), "send_error",
+                                     lambda at: self._on_send_error(cmd, error_type, at))
+
+    def _on_send_error(self, cmd, error_type, at):
         if type(cmd) is protocol.Announce:
-            self.announcer.on_send_error(cmd, error_type, now=self.ports.now())
+            self.announcer.on_send_error(cmd, error_type, now=at)
             return
-        if self.queue.on_send_error(cmd, error_type):
+        if self.queue.on_send_error(cmd, error_type, now=at):
             return
         direct = self.parts.get("direct")
         if direct is not None and direct.on_send_error(cmd, error_type):
@@ -939,14 +975,17 @@ class Realm:
 
     def on_job(self, ev):
         """RealmJob authority and independent first-job diagnostics."""
-        if self.queue.on_realm_job(ev):
+        return self.receipts.receive(getattr(ev, "id", None), "realm_job", lambda at: self._on_job(ev, at))
+
+    def _on_job(self, ev, at):
+        if self.queue.on_realm_job(ev, now=at):
             return self._queued_receipt(ev.id, stage="job", ok=ev.state == "done", reason=ev.reason,
                                         value=ev.value, ts=ev.ts / 1000)
         direct = self.parts.get("direct")
         if direct is not None and direct.on_job(ev):
             # The part reads the job's value (an event id, a count) itself; this is diagnostics.
-            store.record_receipt(self.ports.conn, command_id=ev.id, kind=ev.kind, stage="job",
-                                 ok=ev.state == "done", reason=ev.reason, value=ev.value, ts=ev.ts / 1000)
+            self._receipt_row(command_id=ev.id, kind=ev.kind, stage="job",
+                              ok=ev.state == "done", reason=ev.reason, value=ev.value, ts=ev.ts / 1000)
             return True
         sent = self._pending.get(ev.id) or self._completed.get(ev.id)
         if (sent is None or not sent.expects_job or sent.job or ev.kind != sent.kind
@@ -955,22 +994,30 @@ class Realm:
         # ItemCount is the sole direct no-body command which emits a result.
         if ev.guid != sent.command.guid:
             return False
-        store.record_receipt(self.ports.conn, command_id=ev.id, kind=sent.kind,
-                             stage="job", ok=ev.state == "done", reason=ev.reason,
-                             value=ev.value, ts=ev.ts / 1000)
+        self._receipt_row(command_id=ev.id, kind=sent.kind,
+                          stage="job", ok=ev.state == "done", reason=ev.reason,
+                          value=ev.value, ts=ev.ts / 1000)
         sent.job = True
         if sent.ack and ev.id in self._pending:
             self._finish(ev.id)
         return True
 
     def on_bot_job(self, ev):
-        if not self.queue.on_job(ev):
+        # Job events are shared with Guild progress and Training: only the journal's wait here.
+        ident = getattr(ev, "id", None)
+        if type(ident) is not str or self.action_store.get(ident) is None:
+            return False
+        return self.receipts.receive(ident, "job", lambda at: self._on_bot_job(ev, at))
+
+    def _on_bot_job(self, ev, at):
+        if not self.queue.on_job(ev, now=at):
             return False
         return self._queued_receipt(ev.id, stage="job", ok=ev.state == "done" and not ev.skipped,
                                     reason=ev.reason, ts=ev.ts / 1000)
 
     def on_realm_pvp(self, ev):
-        return self.queue.on_realm_pvp(ev)
+        return self.receipts.receive(getattr(ev, "id", None), "realm_pvp",
+                                     lambda at: self.queue.on_realm_pvp(ev, now=at))
 
 
 def attach_realm(app) -> Realm:

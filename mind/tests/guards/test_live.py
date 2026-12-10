@@ -116,7 +116,10 @@ def test_composed_prompts_get_one_bounded_card_only_when_on(rig, channel):
     after, _ = rig.sync(e.compose(t))
     text = "\n".join(m["content"] for m in after)
     assert text.count(live.BEGIN) == text.count(live.END) == 1
-    assert "Channel: " + channel in text
+    if is_discord(channel):
+        assert "Channel: " + channel in text
+    else:  # a game prompt's Chat and instruction say the channel: no Conversation part
+        assert "Conversation:" not in text
     e.cfg = replace(e.cfg, talk=replace(e.cfg.talk, aware=False))
     again, _ = rig.sync(e.compose(t))
     assert again == before

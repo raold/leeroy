@@ -91,6 +91,21 @@ ownership, cleanup and attendance; unused members report `reserve_unused` and
 remain on the bench. The log reports admitted counts as
 `leeroy: raid <id> reserves=<n> members=<n> minimum=<n>`.
 
+# Offline raid admission: every unavailable member at once
+
+A `start_offline_raid` refused for one roster body (`busy:realm_owner:<guid>`, `busy:realm_group:<guid>`,
+`busy:<guid>`, `busy:string:<guid>`, `not_cast:<guid>`, `in_instance:<guid>` or
+`leader_unavailable:<code>`) keeps that error and adds `"unavailable": [{"guid", "code"}, ...]` to its ack:
+every requested body the start cannot use now, in request order, coded by the first check that applies
+(pure `OfflineBodyCode`: the Realm, its group's Realm owner, a dummy trial, his come_to_me stay, not the
+cast's, in or bound for a dungeon, then `offline`, `not_available`, `in_bg`, `dead`, `in_flight`,
+`in_lfg`, `teleporting`, `in_instance` or `in_combat`). A Grouping failure for one body (in or bound for
+a dungeon, a Realm owner) puts the same list in the failed job's `skipped`; `too_few` already lists every
+skip. The field is additive: an older mind ignores it. On 2026-11-29 six members still inside his ICC copy
+were refused one at a time, a quarter hour apart, and the first pull came 92 minutes late; the mind now
+holds every listed member out and replans from the bench a minute later (`guild/README.md`). **Native
+rebuild and updated mind required; no migration.**
+
 # Trial of the Crusader and Ulduar offline raids (patches/mod-dungeon-clear)
 
 The local mod-dungeon-clear commits (`patches/mod-dungeon-clear`, exported by `scripts/ac-snapshot.sh` and applied
@@ -159,8 +174,15 @@ an offline raid, so `paused` is dungeon-clear's null-door
 fallback or, once the Training Ground acts (`[training] act` and 28 days of pulls), its boss hold:
 the training listener sets WaitAtBoss on every offline run's tank and releases each hold, native
 resuming it after 20 s, so `dc_phase=paused` then appears at every boss and only a stuck hold
-reaches the 5 minutes. An engaged or unreadable encounter, or any other phase, restarts the clock;
-every existing stop and restart rule still wins. Benchmarks keep their own rules (the hold stop,
+reaches the 5 minutes. The clock counts held time for one dungeon-clear target (its next boss, read
+while held) until the run makes real progress: a boss engaged, killed or wiped, an engaged boss or a
+new target restarts it, while time in any other phase is neither counted nor lost (pure `DcHold`).
+Dungeon-clear clears a route stall itself whenever it moves again, so a stall that comes and goes before
+the same boss still ends after 5 held minutes: on 2026-11-27 a Naxx 10 run sat 4 minutes stalled
+before Gluth, 9 s on, then held at his door, and the reset cost it 4 more minutes. It does not stop a
+run that stays `on` without progress (2026-11-30, Naxx 10: 21 minutes en route to Gluth, one 23 s
+stall, 9 minutes replanning its route): that remains the 30-minute no-progress stop's. Every existing
+stop and restart rule still wins. Benchmarks keep their own rules (the hold stop,
 the reachable clear and the phase are offline only; the roster check applies to both).
 
 Naxxramas's Sapphiron and Kel'Thuzad (instance bosses 13 and 14) are reached only by the hub's
@@ -345,7 +367,9 @@ he dies like any aura. `Leeroy.OwnerAuras` (a comma list of spell ids, default e
 - **Checks.** The ids are read at each config load and checked against the spell store on the
   next tick (at startup the config loads before the spells): an unknown id or one with no
   unit aura effect is skipped with one `owner_aura_invalid spell= reason=unknown_spell|not_an_aura`
-  line, an entry that is not a positive number with `owner_aura_invalid entry= reason=not_a_spell_id`;
+  line, 45365 (the carrier of `Leeroy.Owner.InstantBolts`, which keeps it itself) with
+  `reason=reserved`, an entry that is not a positive number with
+  `owner_aura_invalid entry= reason=not_a_spell_id`;
   the ids in force are logged `owner_auras spells=6560`.
 - **Logs.** `owner_aura_reapplied spell= why=`, and `owner_aura_refused spell= why=` when
   `AddAura` gave nothing (immunity, a spell that cannot apply to him), each at most once a minute
@@ -384,8 +408,9 @@ holds both lists in one `Keeper` each; pure policy `Lib/LeeroyOwnerAuras`).
   (`OnPetAddToWorld`: a resummon after a death, or the pet coming back after a teleport or a
   zone change). Passes stay at least 500 ms apart; a dead pet waits until it is alive or summoned
   again.
-- **Checks.** As for his own list: `owner_pet_aura_invalid spell= reason=unknown_spell|not_an_aura`
-  once per load, `owner_pet_aura_invalid entry= reason=not_a_spell_id` for an entry that is not a
+- **Checks.** As for his own list:
+  `owner_pet_aura_invalid spell= reason=unknown_spell|not_an_aura|reserved` once per load,
+  `owner_pet_aura_invalid entry= reason=not_a_spell_id` for an entry that is not a
   positive number (so a comment written after the value shows up here: config values take no inline
   comments), and `owner_pet_auras spells=6560,51040,31750` for the ids in force (`owner_pet_auras
   off` when emptied).
@@ -450,6 +475,73 @@ Water, or the summoned 510), all on by default (`Guild/OwnerAuras`, pure policy
   once. The range needs `Leeroy.WaterElemental.Range = 0` and a worldserver restart.
   `Leeroy.Enable = 0` stops the passes and the GCD hook; carriers already on stay until the pet is
   next summoned (passive auras are not saved with it).
+
+**Native rebuild required.**
+
+## His instant bolts (`Leeroy.Owner.InstantBolts`)
+
+Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner's character
+(`Leeroy.HumanGuid`, a mage) and for nobody else, so he casts them on the move
+(`Leeroy.Owner.InstantBolts = 1`, on by default, `.reload config`; `Guild/OwnerAuras`, pure policy
+`Lib/LeeroyOwnerBolts`).
+
+- **Why `.cheat casttime` does not do it.** It zeroes only the server's cast time (`Spell::prepare`);
+  his client keeps its own cast time, shows the bar and stops the cast when he moves. The server
+  refuses a cast on the move only for a spell with a cast time (`SPELL_FAILED_MOVING` in
+  `Spell::prepare`, the cancel in `Spell::update`), so both sides need a cast time of 0.
+- **How.** A spell modifier, as Presence of Mind's: `SPELL_AURA_ADD_PCT_MODIFIER`,
+  `SPELLMOD_CASTING_TIME`, -100 %, on the three bolts' mage family bits: Fireball 0x1 and Frostbolt
+  0x20 of the first word, Frostfire Bolt 0x1000 of the second (never the third word's 0x8, which
+  they share with Pyroblast, Presence of Mind and most mage spells). `Player::AddSpellMod` sends it to
+  his client (`SMSG_SET_PCT_SPELL_MODIFIER`), so his client casts them with no bar, the server's
+  `m_casttime` is 0, and neither moving check applies. Nothing else he casts has those bits (his
+  spellbook against Spell.dbc; the other mage-family spells with them are npc and test spells), nor
+  does anything his Water Elemental (warlock family) or Mirror Images (no family) cast.
+- **The carrier.** 45365 "Mod Crowd Damage Test", a mage-family test aura: passive (so never sent to
+  a client and never saved), hidden, permanent, one `ADD_PCT_MODIFIER` effect on its caster, and
+  given by nothing on the realm (no item, trainer, talent, glyph, item set, script or world database
+  row). A `GlobalScript` `OnLoadSpellCustomAttr` hook rewrites that effect while the spells load (the
+  op, -100 and the mask), whatever the switch says, so turning it on needs no restart.
+  `InstantBoltsCarrierProblem` refuses a carrier that is not such an aura: then nothing is rewritten
+  or applied, and startup logs `owner_instant_bolts_invalid spell= reason=`. In force, startup logs
+  `owner_instant_bolts_carrier spell=45365 bolts=34` (the bolt ranks the modifier reaches).
+- **Keeping it on him.** A pass like `Leeroy.OwnerAuras`' (every 2 s; sooner when it comes off him):
+  while he can take his own auras (`OwnerAuraBlock`) and is a mage, the carrier goes on him
+  (`AddAura`) when he lacks it. A passive aura survives death and teleports and is not saved, so it
+  goes on again within about 2 s of each login; `.unaura` is undone the same way. Not a mage, it
+  comes off (his client would read the mage bits as his own class's spells).
+- **Only him.** An `OnAuraApply` hook (map threads) queues any other player that gets the carrier (a
+  GM's `.aura` or `.learn`) and the next world tick takes it off (`reason=not_his`); one on a loading
+  screen stays queued until it is back in the world, or logs out (the passive goes with it). Listed
+  in `Leeroy.OwnerAuras` or `Leeroy.OwnerPetAuras`, 45365 is skipped (`reason=reserved`), so the two
+  keepers never fight over it. A creature
+  takes no spell modifier (`Player::AddSpellMod` only), so it never casts faster for it.
+- **GCD and procs.** The GCD stays (1.5 s, hasted, at least 1 s), so a bolt every GCD, each with its
+  full damage: the spell power coefficient is the spell's own (`BonusMultiplier`,
+  `spell_bonus_data`), never taken from the cast time he gets. Hot Streak is
+  Pyroblast's alone and untouched. Brain Freeze ("Fireball!", 57761) is still spent by his next
+  Fireball or Frostfire Bolt, and its cost half (-100 % mana) still makes that bolt free. Presence
+  of Mind: `Player::ApplySpellMod` skips a casting-time modifier once the cast time is already 0, but
+  it visits a player's modifiers in an `unordered_set`, so with Presence of Mind up a bolt sometimes
+  spends it and sometimes leaves it for his next spell with a cast time. That order is the core's
+  and is not changed here: keep Presence of Mind for Pyroblast, Arcane Blast or Polymorph.
+- **Logs.** `owner_instant_bolts on spell=45365` at each config load (`owner_instant_bolts off` when it
+  goes off); `owner_instant_bolts_applied spell=`, `owner_instant_bolts_refused spell=` (`AddAura`
+  gave nothing) and `owner_instant_bolts_removed spell= reason=off|not_mage|not_his guid=`, each at
+  most once a minute.
+- **Check in game.** `/run for _, id in ipairs({42833, 42842, 47610}) do print(id, select(7,
+  GetSpellInfo(id))) end` prints a cast time of 0 for Fireball 16, Frostbolt 16 and Frostfire Bolt
+  2 (`GetSpellInfo(133)` for rank 1 the same), their tooltips say Instant, and each casts while he
+  runs.
+- **The switch.** Read at each config load as the core reads a boolean (1/0, y/n, yes/no, on/off,
+  true/false, any case), except that any other value is off rather than the default: `GetOption<bool>`
+  would fall back to on, so the switch is read as text (`BoolSwitch`, pure `Lib/LeeroySwitch`) and
+  logs `owner_instant_bolts_invalid reason=switch_not_boolean` once per load. Unset is on.
+- **Reload and rollback.** `Leeroy.Owner.InstantBolts = 0` and `.reload config`: the next pass takes
+  the carrier off him and the bolts have their cast times again. On a loading screen he is out of the
+  world but still carries it (a passive aura survives a map change), so the passes go on every 2 s
+  until one finds him in the world, or he logs out. `Leeroy.Enable = 0` stops the pass;
+  a carrier already on stays until he logs out.
 
 **Native rebuild required.**
 
@@ -1562,3 +1654,86 @@ Rollback: `Leeroy.PvpStanding.Enable = 0` with `.reload config` (or a restart) s
 and the HK line at once; titles already applied stay. Setting the IP key back to 1 (with `.reload config`) returns
 the ranks to its kill-count ladder at each character's next map change. The two tables stay and are never read while
 the feature is off.
+
+# Battlegrounds the mind sees (`Leeroy.Battleground.*`) and his `.bot`
+
+The mind saw a battleground only as `bg_end` (who of the cast played, the winner). Now, while a battleground holds
+the owner or a cast member, it gets the match as it happens and its final scoreboard (`LeeroyEvents.cpp`'s
+`AllBattlegroundScript`; pure half `Lib/LeeroyBattleground`), every `zone` event names its map, and his `.bot` marks a
+member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`bg_end` for them is as before).
+
+- **Who and when.** A battleground is followed from the first tracked player's `OnBattlegroundAddPlayer` until its
+  `OnBattlegroundEnd`, or until its last tracked player's `OnBattlegroundRemovePlayerAtLeave` (a per-instance set
+  under a mutex: `Attendance`). The core calls `OnBattlegroundUpdate` once a second for every battleground
+  (`BATTLEGROUND_UPDATE_INTERVAL`, 1000 ms: `Battleground::Update` returns early in between); every battleground not
+  followed returns at once, and with nobody followed anywhere it reads one atomic. The set is kept whatever the switch
+  says, so `.reload config` turning it on mid-match picks the match up; only publishing follows the switch.
+- **Events** (each with `v`, `type`, `ts`; ids, numbers and two team words only):
+  - `bg_join {instance_id, bg_type, guid, team}` when a tracked player enters, `team` `"alliance"` or `"horde"`;
+    `bg_leave {instance_id, guid}` when one leaves before the end (after `bg_end` nothing is sent).
+  - `bg_start {instance_id, bg_type, map}` when the gates open (`OnBattlegroundStart`), if it holds anyone then.
+  - `bg_update {instance_id, bg_type, elapsed_ms, alliance, horde, rows}` while it is in progress: its scoreboard is
+    read on each of those once-a-second updates, and a line goes out when `Leeroy.Battleground.UpdateMs` (default
+    5000) passed since the last one and something on it changed (a fingerprint of everything but the clock), and in
+    any case once a minute (`kKeepaliveMs`), so a quiet match (a Warsong Gulch standoff) never looks over to the
+    mind. Droppable, like `zone`. The mind keeps only each battleground's newest `bg_update` row (each one stored
+    deletes the older ones of its `instance_id`; the two-day prune stays as a backstop), so the measured rate is
+    native's: at most one line per `UpdateMs` per battleground, which `Battleground_ThrottleWaitsForPeriodAndChange`
+    pins, not a count of stored rows.
+  - `bg_score {instance_id, bg_type, map, duration_ms, winner, alliance, horde, rows}`, the final scoreboard, right
+    before the unchanged `bg_end`.
+  - A row is `{guid, team, kb, hk, deaths, honor, damage, healing, objectives}`, for tracked players only, from
+    `GetPlayerScores()` and `BattlegroundScore`'s public getters; `honor` is the scoreboard's bonus honor (at the end
+    it includes the win or loss bonus the core adds just before).
+  - `zone {guid, zone_id, zone_name, map}`: `map` is new (the player's map id).
+  - `owner_flag {guid}`: his `.bot`, `guid` the member he named or 0.
+  - Example: `{"v":1,"type":"bg_score","ts":1700000000000,"instance_id":9,"bg_type":3,"map":529,
+    "duration_ms":298000,"winner":"horde","alliance":0,"horde":1600,"rows":[{"guid":101,"team":"horde","kb":31,
+    "hk":40,"deaths":1,"honor":260,"damage":412000,"healing":0,"objectives":[0,3]}]}`. Every shape is a row of
+    `tests/fixtures/perception_protocol.jsonl`, which `tests/TestBattleground.cpp` checks against the encoders and
+    `mind/tests/test_protocol_perception.py` parses.
+- **Objectives, by `bg_type`, in the scoreboard's order** (the per-type score structs' public getters;
+  `BattlegroundScore::GetAttr1..5` are protected). The mind's battleground card reads them in this order:
+  - 1 Alterac Valley: graveyards assaulted, graveyards defended, towers assaulted, towers defended, mines captured
+  - 2 Warsong Gulch: flag captures, flag returns
+  - 3 Arathi Basin: bases assaulted, bases defended
+  - 7 Eye of the Storm: flag captures
+  - 9 Strand of the Ancients: demolishers destroyed, gates destroyed
+  - 30 Isle of Conquest: bases assaulted, bases defended
+  - any other type: none (`[]`)
+- **The numbers.** `bg_type` is the battleground played (`GetBgTypeID(true)`): a random queue's real one, never 32
+  (`bg_end` keeps `GetBgTypeID()`, which is 32 for a random queue). `elapsed_ms` and `duration_ms` are the core's
+  match clock (`GetStartTime()`, from the battleground's creation, preparation included, as the client's own timer
+  shows it). `alliance` and `horde` are `GetTeamScore`: resources in Arathi Basin and Eye of the Storm, captures in
+  Warsong Gulch, the only types that fill it (`TeamScoresKnown`). Every other type's lines carry -1 for both
+  (unknown, as the protocol's -1 means elsewhere), never 0: Alterac Valley, Isle of Conquest, Strand of the Ancients
+  and Slavery Valley keep their scores where the core gives no getter, and a custom or future type is unknown until
+  it is listed. The owner's
+  check of a final score against his scoreboard covers Arathi Basin, Eye of the Storm and Warsong Gulch only, and the
+  mind never reads -1 as a score (no "0-0", no shutout).
+- **PvP kills.** No second hook: the Realm's `OnPlayerPVPKill` (`pvp_kill`, `Realm/RealmBodies.cpp`) already sends
+  every killing blow on a watched player, in and out of battlegrounds. The scoreboard's `kb`, `hk` and `deaths` are
+  the match's own numbers.
+- **`.bot [name]`** (a `CommandScript`, `SEC_PLAYER`, not from the console). Only `Leeroy.HumanGuid` may use it.
+  With no name it sends `owner_flag {guid: 0}`; with one word it looks the name up among the cast (as the core
+  normalizes names, so any case) and sends that member's guid. A sent flag answers "Noted." to him alone: the game
+  cannot know whether the mind finds the moment (the mind stores it in `owner_flag`, or counts it in
+  `owner_flag_unmatched`, which `turing flags` shows). Refusals, to him alone and sending nothing: "No guild member
+  by that name.", "Usage: .bot [name]" for more than one word, and "Not noted: mod-leeroy is off." when
+  `Leeroy.Enable` is 0. Anyone else gets no reply at all: the handler sets the core's error flag and returns false,
+  so the core shows neither a reply nor the syntax help it prints for a plain false (its "no such command" cannot be
+  had for a command that exists). Logs `owner_flag_sent guid=`.
+- **Switches.** `Leeroy.Battleground.Enable` (default 1): 0, or a value that is not a boolean (one
+  `battleground_invalid reason=switch_not_boolean` line per config load), sends no `bg_*` event; `bg_end`, `zone`'s
+  map and `.bot` do not depend on it. `Leeroy.Battleground.UpdateMs` (default 5000, 1000 to 60000): a value outside
+  sends no `bg_update` (one `battleground_update_invalid update_ms= reason=out_of_range` line per config load); the
+  other events go on. Both apply on `.reload config`.
+- **An older mind.** The protocol stays version 1. A mind without these types refuses each new line as
+  `bridge_line_rejected: unknown type: bg_...` and drops it (no crash, nothing stored), and ignores `zone`'s `map`;
+  release the mind half with the native one. Nothing is armed per connection (unlike `owner_move`): a followed
+  match sends at most one `bg_update` every `UpdateMs` besides its joins, leaves, start and score.
+
+- **A name to mind.** Inside `namespace Leeroy`, `Battleground` now names the namespace `Leeroy::Battleground`, not
+  the core's class: game code in `namespace Leeroy` that means the class writes `::Battleground` (none does today).
+
+**Native rebuild required.** Add both keys to the live `mod_leeroy.conf`, then run `scripts/ac-snapshot.sh`.
