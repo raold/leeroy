@@ -151,6 +151,14 @@ def verdict(o, counts, *, token, case):
     return result()
 
 
+def with_last_bodies(final, last_observing):
+    """The fixture lists bodies only for members still online, so the final (`done`) observation, taken after the
+    cleanup logged them out, has none: judge the members as the last observing sample saw them."""
+    if isinstance(final, dict) and final.get("bodies") == [] and isinstance(last_observing, dict)             and isinstance(last_observing.get("bodies"), list) and last_observing["bodies"]:
+        return final | {"bodies": last_observing["bodies"], "bodies_from_observe_ms": last_observing.get("observe_ms")}
+    return final
+
+
 def parse_status(reply):
     rows = [line.removeprefix("dojo-poison ") for line in reply.splitlines() if line.startswith("dojo-poison ")]
     if len(rows) != 1:
@@ -210,9 +218,12 @@ def run(layout, *, case, log=print):
                 raise world.WorldError(f"Living Poison fixture admission refused: {reply}")
             deadline = time.monotonic() + 900
             observed = {}
+            last_observing = None
             with (out / "observations.jsonl").open("w", encoding="utf-8") as trace:
                 while time.monotonic() < deadline:
                     observed = parse_status(client.command("dojo poison status"))
+                    if observed.get("state") == "observe":
+                        last_observing = observed
                     if not feed.ready or feed.error:
                         client.command("dojo poison abort")
                         raise world.WorldError("candidate mechanic connection lost; the run is invalid")
@@ -226,7 +237,7 @@ def run(layout, *, case, log=print):
                 else:
                     client.command("dojo poison abort")
                     raise world.WorldError("Living Poison fixture deadline exceeded")
-        report["observation"] = observed
+        report["observation"] = with_last_bodies(observed, last_observing)
     except (world.WorldError, RaError, OSError, ValueError) as error:
         report["error"] = str(error)
     finally:

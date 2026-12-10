@@ -107,6 +107,24 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(other["ok"])
         self.assertTrue(other["plumbing_problems"])
 
+    def test_a_done_observation_is_judged_with_the_bodies_the_last_observing_sample_saw(self):
+        # The fixture lists online members only: after cleanup logs them out, `done` carries no bodies (2026-12-10
+        # receipt: three crossings with every member past the lanes failed as "a living member never walked").
+        final = observation() | dict(bodies=[])
+        self.assertFalse(poison.verdict(final, counts(), token="run", case="cross")["ok"])
+        observing = observation() | dict(state="observe", observe_ms=59000)
+        merged = poison.with_last_bodies(final, observing)
+        self.assertEqual(merged["bodies"], observing["bodies"])
+        self.assertEqual(merged["bodies_from_observe_ms"], 59000)
+        self.assertTrue(poison.verdict(merged, counts(), token="run", case="cross")["ok"])
+        lagging = observation() | dict(state="observe")
+        lagging["bodies"][4]["crossed"] = False
+        self.assertFalse(poison.verdict(poison.with_last_bodies(final, lagging), counts(), token="run", case="cross")["ok"])
+        # A final observation that still has its bodies, or no observing sample at all, is left as it is.
+        kept = observation()
+        self.assertIs(poison.with_last_bodies(kept, observing), kept)
+        self.assertEqual(poison.with_last_bodies(final, None), final)
+
     def test_every_living_member_must_walk_the_lane(self):
         self.assertTrue(self.judge()["ok"])
         self.assertFalse(self.judge(crossed=False)["ok"])
