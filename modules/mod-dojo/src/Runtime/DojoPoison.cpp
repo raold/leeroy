@@ -47,7 +47,7 @@ namespace
 // owner's live failure. The prerequisites before Patchwerk are set DONE, never earned, so the next boss is his.
 // `cross` starts down the corridor and lets dc walk up to the door; `rest` and `rez` start at the door itself.
 constexpr float CrossX = 3135.f, CrossY = -3237.f, CrossZ = 294.1f;
-constexpr float DoorX = 3138.f, DoorY = -3170.f, DoorZ = 293.5f;
+constexpr float DoorX = 3145.f, DoorY = -3157.5f, DoorZ = 293.4f;  // the middle lane's end: where a party parks at the door
 constexpr float LaneEndY = -3172.f;
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",
     "Dojodpsa", "Dojodpsb", "Dojodpsd", "Dojodpse"};
