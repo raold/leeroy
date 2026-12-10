@@ -1,0 +1,94 @@
+From e8f740fff09635d2deda9d35d24ed2affba19ba1 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 06:28:41 -0500
+Subject: [PATCH 69/69] fix(AI/Movement): Keep the hazard exit's tick while the
+ bot walks out
+
+A module's hazard exit (AvoidAoeAction case 4) sets out with MoveTo at combat
+priority. On the next ticks MoveTo refuses the same exit while the walk's own
+wait runs, or as a duplicate, so the action failed and the engine went on to
+lower movers in the same tick. A mover that installs its generator directly
+(dungeon-clear's follow-tank: MoveFollow or an escort glide) then replaced the
+walk 0.1 s in, leaving the bot where the hazard reaches it.
+
+The exit remembers the spot it last set out for and owns the tick only while
+the bot still walks there. While its own move is the last one recorded, that
+wait and that duplicate are the exit's: they are cleared and it sets out, for
+a fresh answer during its walk or after a mover that records none took the bot
+elsewhere. Another mover's recorded walk leaves the tick to the other actions,
+as before.
+---
+ src/Ai/Base/Actions/MovementActions.cpp | 44 ++++++++++++++++++++++++-
+ src/Ai/Base/Actions/MovementActions.h   |  4 +++
+ 2 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index 44d18585..4a53b66d 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -1969,7 +1969,49 @@ bool AvoidAoeAction::AvoidFilteredHazard()
+     if (!filter || !filter->HazardExit(bot, x, y, z))
+         return false;
+ 
+-    return MoveTo(bot->GetMapId(), x, y, z, false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
++    // A cast that holds the bot where it stands (a channel without the action-allowed attribute) stalls any point move
++    // until it ends: no move is sent meanwhile, and the tick goes to the other actions. A module that must move the bot
++    // ends the cast first.
++    if (bot->IsMovementPreventedByCasting())
++        return false;
++
++    auto setOut = [&]()
++    {
++        if (!MoveTo(bot->GetMapId(), x, y, z, false, false, false, false, MovementPriority::MOVEMENT_COMBAT))
++            return false;
++        exitSet = true;
++        exitX = x;
++        exitY = y;
++        return true;
++    };
++    if (setOut())
++        return true;
++
++    // MoveTo refuses the exit while the walk the bot is on still runs (that walk's own wait) and the same spot for
++    // MaxWaitForMove (a duplicate). While that walk is the exit's own (it still heads for the spot the exit last set
++    // out for), keep the tick: a lower mover that sets its generator directly (a module's follow or glide) would
++    // otherwise replace it before the bot is out.
++    float dx = 0.0f;
++    float dy = 0.0f;
++    float dz = 0.0f;
++    bool const ownWalk = exitSet && bot->isMoving() && bot->GetMotionMaster()->GetDestination(dx, dy, dz) &&
++                         std::hypot(dx - exitX, dy - exitY) < 1.0f;
++
++    // The last move recorded is the exit's own (its spot): that wait and that duplicate are the exit's. Clear them and
++    // set out, for a fresh answer during its walk, or when a mover that records none (a module's point move, a follow
++    // or a glide) has taken the bot elsewhere. Another mover's recorded walk keeps the tick for the other actions.
++    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
++    bool const lastIsExit = exitSet && last.lastMoveShort.GetMapId() == bot->GetMapId() &&
++                            last.lastMoveShort.GetExactDist2d(exitX, exitY) < 0.5f;
++    bool const fresh = std::hypot(x - exitX, y - exitY) >= 0.5f;
++    if (lastIsExit && (fresh || !ownWalk))
++    {
++        last.lastdelayTime = 0.0f;
++        last.setShort(WorldPosition());
++        if (setOut())
++            return true;
++    }
++    return ownWalk; // its own walk keeps the tick, a fresh answer refused or not
+ }
+ 
+ bool AvoidAoeAction::AvoidAuraWithDynamicObj()
+diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
+index abed4deb..e783de57 100644
+--- a/src/Ai/Base/Actions/MovementActions.h
++++ b/src/Ai/Base/Actions/MovementActions.h
+@@ -135,6 +135,10 @@ protected:
+     time_t lastTellTimer = 0;
+     int lastMoveTimer = 0;
+     int moveInterval;
++    // Where the filtered hazard's exit last set out for: it keeps the tick only while the bot still walks there.
++    bool exitSet = false;
++    float exitX = 0.0f;
++    float exitY = 0.0f;
+ };
+ 
+ class CombatFormationMoveAction : public MovementAction

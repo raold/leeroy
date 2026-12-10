@@ -87,11 +87,18 @@ struct ProximityHazardRule
     float trigger = 0;       // how near sets it off, centre to centre
     bool edges = false;      // its check counts its own reach on top (SelectNearbyTarget), not centre to centre
     std::uint32_t blast = 0; // the spell it then casts, whose radius counts when larger; 0: the trigger alone
+    bool walks = false;      // it walks a path and stands at its end until it despawns (HazardHaltedZone)
+    std::uint32_t burst = 0; // the spell it casts when set off, where its zone leaves that out (`blast` 0): a body
+                             // that cannot move for a while (a rez cast) keeps out of its radius too
 };
 std::optional<ProximityHazardRule> ProximityHazardFor(std::uint32_t entry);
 // Its zone: the trigger distance (plus its own reach for an `edges` check), or the blast's radius when larger, up
 // to kHazardLargeCapYards; 0 for a rule with nothing to measure.
 float HazardProximityRadius(ProximityHazardRule const& rule, float blastRadius, float unitReach);
+// What a body that cannot move keeps out of round such an npc, beyond its own reach (HazardBlastComes): whoever sets
+// the npc off near it catches it, so the radius of the spell it casts when set off (`burstRadius`, its `burst`'s),
+// and never less than its zone plus kHazardMarginYards, as the step aside keeps; 0 when neither has a radius.
+float HazardBurstRadius(ProximityHazardRule const& rule, float burstRadius, float blastRadius, float unitReach);
 
 struct HazardPoint
 {
@@ -115,6 +122,10 @@ struct HazardZone
 // path makes for, at `speed` yards a second, never past that point. Unchanged when it stands still.
 inline constexpr float kHazardLeadSeconds = 1.0f;
 HazardZone HazardLeadZone(HazardZone zone, std::optional<HazardPoint> next, float speed);
+// A mover that walked to its path's end and stands there (a slime at its lane's end, until it despawns) is still
+// judged as one: never yielded to another mover, no spot near it one to wait on, and waited for rather than given up
+// on as a pocket. Its velocity is nought, its own radius unchanged.
+HazardZone HazardHaltedZone(HazardZone zone);
 // A walk meets a moving npc as both move: the bot at kHazardWalkSpeed from start to end, then standing
 // kHazardStandAfter at the end (until its next leg), the npc on its way from a pass up to kHazardScanAge old. The
 // walk crosses its zone when the two come within the npc's own radius plus the bot's reach at any moment; passing
@@ -204,6 +215,153 @@ std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std
     std::vector<HazardZone> const& zones, float reach, float minLeg,
     std::function<bool(HazardPoint const&)> const& reachable = {});
 
+// The exit also guards a bot from moving npcs whoever moves it: in a dungeon-clear run follow never asks the follow
+// spot (dungeon-clear holds, rests, rezzes and glides his group itself), and a bot parked in a slime's lane met each
+// slime there. A moving npc will come onto the bot's spot (HazardStandClear's test: its own radius plus the bot's
+// reach plus kHazardMarginYards within kHazardStandSeconds), and the walk the bot is on (to `heading`, another
+// mover's) does not reach a spot to wait on, within kHazardMovingNearYards, before it meets anything.
+bool HazardMovingThreat(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+    float reach);
+// A spot to leave such a threat, or a moving npc's zone, for: one to wait on (HazardStandClear) that no moving npc
+// comes near (its radius, the reach and kHazardMarginYards) for the rest of its walk, so the bot leaves the lane and
+// not just the next two seconds of it; walked to without crossing a zone that stays and the bot is not in already,
+// and never nearer a moving npc than its radius plus the bot's reach, or than it is now when it is that near
+// already, nor within its radius, as both move. With `kept` (an escape under way, so a fresh pass does not plan the
+// bot onto another spot mid-walk; or none found that way): the walk need only keep out of the npc's radius, or
+// never come nearer than it is now.
+bool HazardEscapeClear(HazardPoint at, HazardPoint spot, std::vector<HazardZone> const& zones, float reach,
+    bool kept = false);
+// The step-aside search (HazardMovingLeg's): such spots in rings round the bot out to kHazardAsideYards, nearest
+// ring first and in it nearest `toward`; at most `limit`. `kept`: none passed the strict test and these pass the
+// `kept` one (a bot already that near a slime), which a caller re-checking a landed spot must use too. With
+// `keptTier`, the `kept` ones straight away (walls clipped every strict one).
+struct HazardEscapes
+{
+    std::vector<HazardPoint> spots;
+    bool kept = false;
+};
+HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones, float reach,
+    std::size_t limit, bool keptTier = false);
+
+// A bot cannot move while it casts (playerbots waits a cast out before any action), so the guard cannot reach it.
+// A moving npc comes within its radius, the reach and kHazardMarginYards of p within `seconds`: a cast that ends
+// later than the npc's arrival less kHazardEscapeAfterCast (the escape it then needs) is not begun there, and one in
+// progress is interrupted.
+inline constexpr float kHazardEscapeAfterCast = 1.0f;
+bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds);
+// An npc on the proximity list that walks, as a scan sees it at the moment of asking (not a pass's snapshot, up to
+// half a second old, which misses one that spawned since): where it is, its velocity and how long it keeps it (then
+// it stands there: a slime at its lane's end), and what it catches when set off (HazardBurstRadius).
+struct HazardBlaster
+{
+    HazardPoint at;
+    float vx = 0, vy = 0, until = 0;
+    float burst = 0;
+    bool lane = false; // it walks a lane: straight to a known end, where it stands (its rule `walks`: Living Poison)
+};
+// A rez is not begun where such an npc comes within its burst plus the caster's reach of the caster, on its floor,
+// within `seconds` (the cast and kHazardEscapeAfterCast): the caster stands still all that time, and anyone setting
+// the npc off near it catches it, so the trigger distance the step aside keeps (HazardMovingComes) is not enough.
+bool HazardBlastComes(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
+// Where such a body should stand is judged on the lanes those npcs walk, not on where they are now: each lane walker
+// the scan sees (`lane`; one that circles, as Yogg-Saron's Ominous Clouds, marks none: its path curves away from any
+// line, and the blast check alone judges it) marks its lane, the line through where it is and where it walks to,
+// carried kHazardLaneBackYards back toward where it came from (the next one spawns there: a Living Poison lane's head
+// is at most 38 yards from its end), as wide as its burst plus the body's reach. One standing still marks a circle
+// round itself. A spot out of every band stays clear of every npc on those lanes, the ones that spawn after the scan
+// too.
+inline constexpr float kHazardLaneBackYards = 40.0f;
+struct HazardLaneBand
+{
+    HazardPoint from, to;
+    float radius = 0;
+};
+std::vector<HazardLaneBand> HazardLaneBands(std::vector<HazardBlaster> const& npcs, float reach);
+// Out of every band on its floor.
+bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands);
+// Whether group rez refuses to begin a rez where the caster stands (`at`), on one scan's walkers: a blast comes within
+// the cast and the escape (HazardBlastComes, every walker there now), or it stands in a lane walker's band (a slime
+// that spawns after the scan, on a stretch of its lane now empty behind the caster, would pass it within its blast).
+// Every cast spot (HazardRezSpots) is out of the bands, so a rezzer refused for a band always has somewhere to go.
+bool HazardRezStartRefused(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
+// Where a rezzer so refused walks to cast from instead of the body: spots on a kHazardRezGridYards grid round the
+// body, within `range` of it (the rez spell's range less a margin) and out of every band, the nearest the rezzer in
+// each of kHazardRezSectors sectors round the body (so the job's navmesh and sight checks try every side, not one
+// wall's length of the same exit), those nearest the rezzer first (ties nearest the body); at most `limit`; none when
+// there is no such spot. The job keeps the first the navmesh reaches that sees the body.
+inline constexpr float kHazardRezGridYards = 0.5f;
+inline constexpr int kHazardRezSectors = 8;
+std::vector<HazardPoint> HazardRezSpots(HazardPoint rezzer, HazardPoint body, float range,
+    std::vector<HazardLaneBand> const& bands, std::size_t limit);
+// The spot a rezzer already walks to stays its cast spot while it is still within `range` of the body and out of
+// every band on the fresh scan (the job adds the body's line of sight); only then is a new one searched for.
+bool HazardRezSpotHolds(HazardPoint spot, HazardPoint body, float range, std::vector<HazardLaneBand> const& bands);
+// Whether to interrupt a member's cast for a moving npc.
+// - Preparing: a cast-time spell (playerbots waits it out before any action, so the exit cannot even ask): when a
+//   moving npc reaches the spot before `castLeft` seconds plus kHazardEscapeAfterCast, unless the exit found no way
+//   out from here (it would only loop; HazardExitStateForCast).
+// - Channel: a channel holds the bot where it stands (Unit::IsMovementPreventedByCasting), its AI still turning: only
+//   when the exit would move it now, a moving npc coming within the guard's kHazardStandSeconds and the exit having a
+//   spot for it, so a long channel (a cooldown, or mana paid up front) is not cut seconds early.
+// - MovableChannel: one with the action-allowed attribute moves as it channels: never.
+enum class HazardCast : std::uint8_t
+{
+    Preparing,
+    Channel,
+    MovableChannel,
+};
+enum class HazardExitState : std::uint8_t
+{
+    Unknown, // the exit has not answered from here
+    Moves,   // it has a spot for the bot from here
+    None,    // it found no way out from here
+};
+bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
+    float castLeft, HazardExitState exit);
+// The exit's last answer for a bot, as a pass reads it between the bot's own updates (InterruptDoomedCasts,
+// WakeHeldMembers): where it was asked, whether it had a spot, and when (steady clock, ms).
+struct HazardExitAnswer
+{
+    HazardPoint asked;
+    bool moved = false;
+    std::uint64_t askedMs = 0;
+};
+// Moves or None when the answer was asked within half a yard of `at`, else Unknown. A None ("no way out") counts only
+// for kHazardNoWayOutMs (the guard's kHazardStandSeconds) after it was asked: a held bot asks the exit nothing, so an
+// older one would stand for its whole hold while later slimes, on other ways, may leave it one.
+inline constexpr std::uint64_t kHazardNoWayOutMs = 2000;
+HazardExitState HazardExitStateAt(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now);
+// The same answer for a cast-time spell in progress (InterruptDoomedCasts' Preparing path). A casting bot asks the exit
+// nothing until its cast ends, so a None that was fresh when the cast began (asked no more than kHazardNoWayOutMs
+// before it, or since) stands for the whole cast: lapsing mid-cast, it would let each such cast be interrupted and
+// begun again, every 2 s, for nothing. The cast began `castMs - castLeftMs` ago (its cast time less what is left;
+// pushback puts the start that much later).
+HazardExitState HazardExitStateForCast(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now,
+    std::int32_t castMs, std::int32_t castLeftMs);
+// A bot whose AI an action holds (playerbots' food cheat sits it down to eat and drink for up to 20 s, SetActionDuration;
+// dungeon-clear's Smart Rest sits a whole party down) never asks the exit until the hold ends. Whether to wake it: the
+// exit would move it now (HazardMovingThreat over every zone that concerns it, moving or not, as the exit reads them;
+// `heading` the walk it is on, if any), unless the exit found no way out from here (it would only sit down again).
+bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+    float reach, HazardExitState exit);
+// What held a member's AI when a pass ended that hold (the wake, or a cast interrupt), read before the reset. Between
+// two of its updates a free bot's AI waits too (playerbots' react delay, 0.1 s plus a stagger of up to 0.2 s per bot),
+// so the wake ends a hold on nearly every threatened member; bringing that forward is harmless, but only a real hold
+// the pass ended counts (wake_members=):
+// - seated, unless its master sits too: playerbots sits a bot beside a seated master each update, with no hold;
+// - casting a spell with a cast time, only when the pass also requested its interrupt: a woken caster's next update
+//   just waits the cast out, so ending its hold frees it only with the interrupt (a channel never holds the AI);
+// - or held at least playerbots' MaxWaitForMove (5 s; PlayerbotAIBase::IsActive false), the only hold length it shows.
+struct HazardWakeFacts
+{
+    bool seated = false;       // sitting: the food cheat's sit or a real meal
+    bool masterSeated = false; // its master sits
+    std::int32_t castMs = 0;   // the cast time of a spell it is casting (0: none, or an instant waiting on its update)
+    bool interrupted = false;  // this pass requested that cast's interrupt (InterruptDoomedCasts)
+    bool longHold = false;     // held at least MaxWaitForMove
+};
+bool HazardWakeCounts(HazardWakeFacts const& facts);
+
 // One bot's recent exits, counted per hazard, so an exit never loops with another mover (follow, dungeon-clear's
 // route) that walks it back into the same hazards, overlapping ones included.
 struct HazardExitCount
@@ -234,6 +392,18 @@ HazardEntry NoteHazardEntry(HazardExitGuard& guard, std::vector<std::uint64_t> c
 // walked onto the bot (no mover walked the bot back into it): never counted, never yielded, and Exit whenever the
 // bot stands in one. Otherwise Yielded / YieldStarts once every zone it stands in is yielded, as NoteHazardEntry.
 HazardEntry NoteHazardZoneEntry(HazardExitGuard& guard, std::vector<HazardZone> const& inside, std::uint64_t now);
+// What the exit does with that answer. A moving npc coming onto the bot's spot (`movingThreat`, HazardMovingThreat)
+// before the bot stands in its zone is no entry into a yielded zone: the yield is to another mover that walks the bot
+// back into the zones that stay, not to the npc. So with a threat, a Yielded or YieldStarts answer still plans the
+// escape from the npc, though not an exit from the yielded zones; their entries were counted all the same, and the
+// yield holds for the answers after. Otherwise Exit steps out (escaping first), and Yielded or YieldStarts yields.
+enum class HazardExitPlan : std::uint8_t
+{
+    Exit,       // step out of what it stands in, escaping a moving npc first
+    EscapeOnly, // yielded, but a moving npc comes: escape from it only
+    Yield,      // yielded: leave the bot to its movers
+};
+HazardExitPlan HazardExitPlanFor(HazardEntry entry, bool movingThreat);
 
 // A body the tick looks at: one of the owner's group, or one whose non-combat avoid aoe it added.
 struct HazardMemberFacts

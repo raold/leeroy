@@ -74,6 +74,7 @@ char const* GroupRezBlockCode(GroupRezBlock block)
         case GroupRezBlock::Unreachable: return "unreachable";
         case GroupRezBlock::CasterCombat: return "caster_combat";
         case GroupRezBlock::CastersBusy: return "casters_busy";
+        case GroupRezBlock::Hazard: return "hazard";
     }
     return "unknown";
 }
@@ -137,7 +138,8 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
         }
         if (memory.approachCaster == c.guid)
             walking = &c;
-        if (InReachOfSpell(c) && Closer(c, ready))
+        // Where a moving npc comes first it walks on toward the body instead (to a spot it may cast from).
+        if (InReachOfSpell(c) && !c.hazard && Closer(c, ready))
             ready = &c;
         if (Closer(c, nearest))
             nearest = &c;
@@ -145,6 +147,13 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
 
     if (GroupRezCandidate const* pick = ready ? ready : walking ? walking : nearest)
     {
+        // In range where a moving npc comes first: it walks on toward the body to a spot it may cast from (the hazard
+        // exit steps it aside meanwhile), on no approach clock, so a passing slime never benches it as unreachable.
+        if (InReachOfSpell(*pick) && pick->hazard)
+        {
+            memory.approachCaster.reset();
+            return {GroupRezStep::Approach, pick->guid, GroupRezBlock::Hazard};
+        }
         if (InReachOfSpell(*pick))
         {
             memory.approachCaster.reset();
