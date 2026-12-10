@@ -26,6 +26,22 @@ REZ_CASES = ("rez", "rez-solo")
 # at the 7 yd/s run speed adds 10 s (a cast spot can lie past the body). Two lane waves (a slime every 5 s per head)
 # cover a start refused for one passing slime, and 3 s cover group rez's 1 s pass, the walk-in hold and the accept.
 RAISE_BOUND_MS = 35000
+# The raise must be group rez's own: a paired group rez start on the staged body (DojoPoison.cpp `Victim`) whose cast
+# completes (at_ms + cast_ms) at most RAISE_EARLY_MS after the raise and at most RAISE_LATE_MS before it. Early: the
+# fixture's clock moves once a world tick (the gate allows up to 1 s between samples, typically about 0.1 s) and a cast
+# never ends before its prepared cast time out of combat. Late: the dead bot accepts on its next AI tick once the request
+# lands (playerbots' `resurrect request` -> `accept resurrect`); the receipts show 92-112 ms, and 3 s covers a slow or
+# held tick. A raise outside every such window came some other way (a corpse run, a self-rez), not from group rez.
+VICTIM_SLOT = 7
+RAISE_EARLY_MS, RAISE_LATE_MS = 500, 3000
+
+
+def group_raise_lag(starts, raised_ms):
+    """Milliseconds from the matching group rez cast's completion to the raise, or None when no cast explains it."""
+    lags = [raised_ms - (s["at_ms"] + s["cast_ms"]) for s in starts
+            if s.get("target") == VICTIM_SLOT and type(s.get("at_ms")) is int and type(s.get("cast_ms")) is int]
+    lags = [lag for lag in lags if -RAISE_EARLY_MS <= lag <= RAISE_LATE_MS]
+    return min(lags, key=abs) if lags else None
 PARK_FRACTION = 0.90
 MIN_RUNS = 3
 # Script indices of the encounters the setup sets DONE: the DojoNaxxPass prerequisites plus Gothik (11) and Patchwerk
@@ -148,7 +164,9 @@ def verdict(o, counts, *, token, case):
                         raised_ms=o.get("raised_ms"), group_rez_spot_yards=(counts or {}).get("group_rez_spot_yards"),
                         group_rez_walked_yards=[s.get("walked_yards") for s in group_starts] if group_starts is not None else None,
                         group_rez_caster_body_yards=[s.get("caster_body_yards") for s in group_starts] if group_starts is not None else None,
-                        solo=o.get("solo") if case == "rez-solo" else None)
+                        solo=o.get("solo") if case == "rez-solo" else None,
+                        group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
+                        if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
                     behavior_problems=behavior, measured=measured)
 
@@ -254,6 +272,8 @@ def verdict(o, counts, *, token, case):
             behavior.append("group rez never started a cast: its start check was not exercised")
         if o["raised"] >= 1 and o["raised_ms"] > RAISE_BOUND_MS:
             behavior.append(f"the body was raised {o['raised_ms'] / 1000:.1f} s after it fell, over the {RAISE_BOUND_MS // 1000} s bound")
+        if o["raised"] >= 1 and group_raise_lag(group_starts, o["raised_ms"]) is None:
+            behavior.append("the body came up, but no group rez cast on it completed just before: the raise was not group rez's")
     return result()
 
 

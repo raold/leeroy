@@ -520,7 +520,7 @@ class RezSoloTest(unittest.TestCase):
 
     def judge(self, log=SOLO_LOG, **changes):
         o = observation("rez-solo")
-        o.update(solo=dict(SOLO), raised_ms=18000, rez_starts=[dict(SOLO_START)], rez_attempts=1)
+        o.update(solo=dict(SOLO), raised_ms=16100, rez_starts=[dict(SOLO_START)], rez_attempts=1)
         o.update(changes)
         return poison.verdict(o, poison.log_counts(log, 7), token="run", case="rez-solo")
 
@@ -532,7 +532,8 @@ class RezSoloTest(unittest.TestCase):
         self.assertEqual((measured["group_rez_starts"], measured["dc_rez_starts"]), (1, 0))
         self.assertEqual(measured["group_rez_spot_yards"], [12])
         self.assertEqual((measured["raised_ms"], measured["group_rez_walked_yards"], measured["group_rez_caster_body_yards"]),
-                         (18000, [38.5], [27.0]))
+                         (16100, [38.5], [27.0]))
+        self.assertEqual(measured["group_raise_lag_ms"], 100)
         self.assertEqual(measured["solo"], SOLO)
 
     def test_not_exercised_fails_the_candidate(self):
@@ -545,12 +546,42 @@ class RezSoloTest(unittest.TestCase):
                 self.assertIs(result["measured"]["group_rez_exercised"], False)
 
     def test_the_body_must_be_raised_within_the_bound(self):
-        self.assertTrue(self.judge(raised_ms=poison.RAISE_BOUND_MS)["ok"])
-        late = self.judge(raised_ms=poison.RAISE_BOUND_MS + 1)
+        # A group rez cast that completes at the bound: on time at the bound, late one millisecond after it.
+        at_bound = dict(SOLO_START, at_ms=poison.RAISE_BOUND_MS - SOLO_START["cast_ms"])
+        self.assertTrue(self.judge(raised_ms=poison.RAISE_BOUND_MS, rez_starts=[at_bound])["ok"])
+        late = self.judge(raised_ms=poison.RAISE_BOUND_MS + 1, rez_starts=[at_bound])
         self.assertFalse(late["ok"])
         self.assertTrue(any("over the 35 s bound" in p for p in late["behavior_problems"]))
         never = self.judge(raised=0, raised_ms=0)
         self.assertIn("the dead member's body was never raised", never["behavior_problems"])
+
+    def test_the_raise_must_be_the_completion_of_a_group_rez_cast_on_the_body(self):
+        completes = SOLO_START["at_ms"] + SOLO_START["cast_ms"]
+        for lag in (-poison.RAISE_EARLY_MS, 0, 100, poison.RAISE_LATE_MS):
+            with self.subTest(lag=lag):
+                self.assertTrue(self.judge(raised_ms=completes + lag)["ok"])
+        # Up before the cast could finish (it was interrupted or refused, and the body came up another way), or long
+        # after it: not group rez's raise.
+        for lag in (-poison.RAISE_EARLY_MS - 1, -4000, poison.RAISE_LATE_MS + 1, 9000):
+            with self.subTest(lag=lag):
+                result = self.judge(raised_ms=completes + lag)
+                self.assertFalse(result["ok"])
+                self.assertIn("the body came up, but no group rez cast on it completed just before: the raise was not group rez's",
+                              result["behavior_problems"])
+                self.assertIsNone(result["measured"]["group_raise_lag_ms"])
+        # A group rez cast aimed at another member never explains this body's raise.
+        other_body = self.judge(rez_starts=[dict(SOLO_START, target=3)])
+        self.assertFalse(other_body["ok"])
+        # Of several group rez starts (an interrupted one, then one that landed), the one that completed explains it.
+        interrupted = dict(SOLO_START, at_ms=1000)
+        landed = dict(SOLO_START, id=2)
+        log = SOLO_LOG + REZ_START.format(id=2, unsafe=0) + "group_rez_cast guid=4 body=10 spell=48950\n"
+        result = self.judge(log=log, rez_starts=[interrupted, landed])
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual(result["measured"]["group_raise_lag_ms"], 100)
+        # The body is the fixture's victim.
+        self.assertIn("constexpr std::size_t Wounded = 5, Victim = 7;", NativeSourceTest.source)
+        self.assertEqual(poison.VICTIM_SLOT, 7)
 
     def test_an_unsafe_group_rez_start_fails_as_in_the_rez_case(self):
         unsafe = dict(SOLO_START, caster_unsafe=True)
