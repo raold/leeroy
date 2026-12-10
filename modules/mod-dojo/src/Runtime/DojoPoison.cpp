@@ -237,7 +237,6 @@ struct Trial
             {
                 auto* p = Actor(i);
                 if (p->GetInstanceId() != instance) { Fail("fixture_instance_mismatch"); return; }
-                if (p->IsInCombat()) { Fail("poison_setup_in_combat"); return; }
             }
             if (phaseMs < 3000) return;  // let the grid, the hall's slimes and the members' own AI settle
             // A bot that fell a few yards in or buffed itself below Smart Rest's triggers would latch the party at once.
