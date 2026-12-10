@@ -682,6 +682,72 @@ bool HazardBlastComes(HazardPoint at, std::vector<HazardBlaster> const& npcs, fl
     return false;
 }
 
+std::vector<HazardLaneBand> HazardLaneBands(std::vector<HazardBlaster> const& npcs, float reach)
+{
+    std::vector<HazardLaneBand> bands;
+    for (HazardBlaster const& npc : npcs)
+    {
+        if (!(npc.burst > 0.0f))
+            continue;
+        HazardLaneBand band{npc.at, npc.at, npc.burst + reach};
+        float const speed = std::hypot(npc.vx, npc.vy);
+        if (speed > 0.0001f)
+        {
+            float const ux = npc.vx / speed;
+            float const uy = npc.vy / speed;
+            band.from = {npc.at.x - ux * kHazardLaneBackYards, npc.at.y - uy * kHazardLaneBackYards, npc.at.z};
+            float const ahead = std::max(0.0f, npc.until);
+            band.to = {npc.at.x + npc.vx * ahead, npc.at.y + npc.vy * ahead, npc.at.z};
+        }
+        bands.push_back(band);
+    }
+    return bands;
+}
+
+bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands)
+{
+    for (HazardLaneBand const& band : bands)
+    {
+        if (std::fabs(band.from.z - spot.z) > kHazardHeightYards)
+            continue;
+        float const dx = band.to.x - band.from.x;
+        float const dy = band.to.y - band.from.y;
+        float const length2 = dx * dx + dy * dy;
+        float const along = length2 > 0.0001f
+            ? std::clamp(((spot.x - band.from.x) * dx + (spot.y - band.from.y) * dy) / length2, 0.0f, 1.0f) : 0.0f;
+        if (std::hypot(band.from.x + dx * along - spot.x, band.from.y + dy * along - spot.y) <= band.radius)
+            return false;
+    }
+    return true;
+}
+
+std::vector<HazardPoint> HazardRezSpots(HazardPoint rezzer, HazardPoint body, float range,
+    std::vector<HazardLaneBand> const& bands, std::size_t limit)
+{
+    std::vector<std::tuple<float, float, HazardPoint>> found;
+    if (!(range > 0.0f) || !limit)
+        return {};
+    int const steps = static_cast<int>(range / kHazardRezGridYards);
+    for (int i = -steps; i <= steps; ++i)
+        for (int j = -steps; j <= steps; ++j)
+        {
+            HazardPoint const spot{body.x + static_cast<float>(i) * kHazardRezGridYards,
+                body.y + static_cast<float>(j) * kHazardRezGridYards, body.z};
+            float const fromBody = Distance2d(body, spot.x, spot.y);
+            if (fromBody <= range && HazardOutOfBands(spot, bands))
+                found.emplace_back(Distance2d(rezzer, spot.x, spot.y), fromBody, spot);
+        }
+    auto const order = [](auto const& a, auto const& b)
+    { return std::tie(std::get<0>(a), std::get<1>(a)) < std::tie(std::get<0>(b), std::get<1>(b)); };
+    std::size_t const keep = std::min(limit, found.size());
+    std::partial_sort(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(keep), found.end(), order);
+    std::vector<HazardPoint> out;
+    out.reserve(keep);
+    for (std::size_t k = 0; k < keep; ++k)
+        out.push_back(std::get<2>(found[k]));
+    return out;
+}
+
 bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
     float castLeft, HazardExitState exit)
 {

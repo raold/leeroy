@@ -262,6 +262,27 @@ struct HazardBlaster
 // within `seconds` (the cast and kHazardEscapeAfterCast): the caster stands still all that time, and anyone setting
 // the npc off near it catches it, so the trigger distance the step aside keeps (HazardMovingComes) is not enough.
 bool HazardBlastComes(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
+// Where such a body should stand is judged on the lanes those npcs walk, not on where they are now: each walker the
+// scan sees marks its lane, the line through where it is and where it walks to, carried kHazardLaneBackYards back
+// toward where it came from (the next one spawns there: a Living Poison lane's head is at most 38 yards from its
+// end), as wide as its burst plus the body's reach. One standing still marks a circle round itself. A spot out of
+// every band stays clear of every npc on those lanes, the ones that spawn after the scan too.
+inline constexpr float kHazardLaneBackYards = 40.0f;
+struct HazardLaneBand
+{
+    HazardPoint from, to;
+    float radius = 0;
+};
+std::vector<HazardLaneBand> HazardLaneBands(std::vector<HazardBlaster> const& npcs, float reach);
+// Out of every band on its floor.
+bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands);
+// Where a rezzer refused for a blast (HazardBlastComes) walks to cast from instead of the body: spots on a
+// kHazardRezGridYards grid round the body, within `range` of it (the rez spell's range less a margin) and out of every
+// band, nearest the rezzer first (ties nearest the body); at most `limit`; none when there is no such spot. The job
+// keeps the first the navmesh reaches that sees the body.
+inline constexpr float kHazardRezGridYards = 0.5f;
+std::vector<HazardPoint> HazardRezSpots(HazardPoint rezzer, HazardPoint body, float range,
+    std::vector<HazardLaneBand> const& bands, std::size_t limit);
 // Whether to interrupt a member's cast for a moving npc.
 // - Preparing: a cast-time spell (playerbots waits it out before any action, so the exit cannot even ask): when a
 //   moving npc reaches the spot before `castLeft` seconds plus kHazardEscapeAfterCast, unless the exit found no way

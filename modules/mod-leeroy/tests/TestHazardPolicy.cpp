@@ -1,8 +1,10 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+#include "LeeroyGroupRezPolicy.h"
 #include "LeeroyHazardPolicy.h"
 #include "TestHarness.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <optional>
@@ -1509,8 +1511,9 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
         {
             // Group rez (GroupRezJob, each second, once the party has settled on its park): a 10 s rez from where the
             // rezzer stands, motion cleared, once it is in range; with
-            // `castRules` only where no moving npc comes before the cast's end plus the escape it then needs
-            // (HazardMovingComesFor), and each pass a cast that a moving npc would outlast is interrupted.
+            // `castRules` only where no moving npc comes before the cast's end plus the escape it then needs (round
+            // 2's start rule, HazardMovingComes on the pass's zones; group rez now judges a fresh scan's blasts,
+            // HazardBlastComes), and each pass a cast that a moving npc would outlast is interrupted.
             if (rezzer.castEnd >= 0.0f && t >= rezzer.castEnd)
             {
                 rezzer.castEnd = -1.0f;
@@ -2068,6 +2071,339 @@ LEEROY_TEST(Hazard_ARezStartSeesASlimeThatSpawnedJustBefore)
     // A scan at the cast: that slime 1 yard on, and the new one at the lane's head, 8.1 s from the caster.
     CHECK(!HazardBlastComes(caster, {walker(28.0f)}, reach, cast));
     CHECK(HazardBlastComes(caster, {walker(28.0f), walker(0.2f)}, reach, cast));
+}
+
+namespace
+{
+// How near p comes to a Living Poison lane's walk, head to end (instance_naxxramas.cpp LivingPoisonDataList).
+float LaneYards(HazardPoint p)
+{
+    float best = 1000.0f;
+    for (PoisonLane const& lane : kPoisonLanes)
+    {
+        float const dx = lane.end.x - lane.start.x;
+        float const dy = lane.end.y - lane.start.y;
+        float const along =
+            std::clamp(((p.x - lane.start.x) * dx + (p.y - lane.start.y) * dy) / (dx * dx + dy * dy), 0.0f, 1.0f);
+        best = std::min(best, std::hypot(lane.start.x + dx * along - p.x, lane.start.y + dy * along - p.y));
+    }
+    return best;
+}
+
+// What a scan at the moment of asking sees of the slimes (HazardBlastersNear): each walking on down its lane, or
+// standing at its end, Explode's 5 yards round it.
+std::vector<HazardBlaster> PoisonBlasters(float t, std::vector<std::uint64_t> const& gone)
+{
+    std::vector<HazardBlaster> out;
+    for (Poison const& p : PoisonsAt(t))
+    {
+        if (std::find(gone.begin(), gone.end(), p.id) != gone.end())
+            continue;
+        HazardBlaster npc{p.at, 0.0f, 0.0f, 0.0f, 5.0f};
+        if (p.next)
+        {
+            float const left = Dist(p.at, *p.next);
+            npc.vx = (p.next->x - p.at.x) / left * kPoisonSpeed;
+            npc.vy = (p.next->y - p.at.y) / left * kPoisonSpeed;
+            npc.until = left / kPoisonSpeed;
+        }
+        out.push_back(npc);
+    }
+    return out;
+}
+
+struct HallRez
+{
+    bool raised = false;
+    float seconds = 0;   // until the body stood up
+    int casts = 0;       // rez casts begun
+    int castsInBand = 0; // of which within a slime's blast and the caster's reach (6.5 yards) of a lane's walk
+    int interrupts = 0;  // casts interrupted for a slime
+    int spots = 0;       // walks to a cast spot out of the lanes
+    int setOff = 0;      // slimes a rezzer set off
+    int caught = 0;      // rezzers caught in a blast
+};
+
+// He leads the hall himself, dungeon-clear off: a member lies dead on `lane`, `walked` yards from its head, and he
+// stands `aside` yards off that lane's line beside the body, his two rezzers following him. Group rez, each second:
+// a rezzer in range and clear of every slime's blast for its 10 s cast and 1 s (HazardBlastComes on a scan made then)
+// casts; refused, it walks on, held 1.5 s a pass and let go when a moving npc threatens it: to the body (round 5), or
+// with `spots` to the nearest spot out of every lane band (HazardRezSpots), the body when there is none. Its AI
+// otherwise turns every 0.1 s: the exit with the guard and patch 0069, else follow back to its slot by him. Each pass
+// a cast a slime would outlast is interrupted (the exit's answer as it stood when the cast began). Up to `seconds`.
+HallRez RezInTheHall(int lane, float walked, float aside, float start, bool spots, float seconds)
+{
+    HazardPoint const body = OnLane(lane, walked);
+    PoisonLane const& l = kPoisonLanes[lane];
+    float const length = Dist(l.start, l.end);
+    float const nx = -(l.end.y - l.start.y) / length;
+    float const ny = (l.end.x - l.start.x) / length;
+    HazardPoint const owner{body.x + nx * aside, body.y + ny * aside, body.z};
+    std::array<Held, 2> rezzers;
+    rezzers[0].at = rezzers[0].slot = {owner.x + 1.5f, owner.y + 1.0f, owner.z};
+    rezzers[1].at = rezzers[1].slot = {owner.x - 1.5f, owner.y - 1.0f, owner.z};
+    for (Held& bot : rezzers)
+        bot.dest.reset();
+    GroupRezMemory memory;
+    GroupRezCasters casters;
+    std::vector<std::uint64_t> gone;
+    std::vector<HazardZone> zones;
+    std::uint64_t version = 0;
+    HallRez out;
+    int casting = -1;
+    float const dt = 0.05f;
+    for (int tick = 0; static_cast<float>(tick) * dt < seconds; ++tick)
+    {
+        float const t = start + static_cast<float>(tick) * dt;
+        auto const now = static_cast<std::uint64_t>(t * 1000.0f);
+        for (Poison const& p : PoisonsAt(t))
+        {
+            if (std::find(gone.begin(), gone.end(), p.id) != gone.end()
+                || std::none_of(rezzers.begin(), rezzers.end(), [&](Held const& m) { return Dist(m.at, p.at) <= 1.5f; }))
+                continue;
+            ++out.setOff;
+            gone.push_back(p.id);
+            out.caught += static_cast<int>(std::count_if(rezzers.begin(), rezzers.end(),
+                [&](Held const& m) { return Dist(m.at, p.at) <= 5.0f; }));
+        }
+        if (tick % 10 == 0)
+        {
+            zones.clear();
+            for (HazardZone const& zone : PoisonZones(t))
+                if (std::find(gone.begin(), gone.end(), zone.id) == gone.end())
+                    zones.push_back(zone);
+            ++version;
+        }
+        for (Held& bot : rezzers) // ReleaseThreatenedWalkers
+            if (t < bot.heldUntil && HazardMovingThreat(bot.at, bot.dest, zones, 1.5f))
+                bot.heldUntil = -1.0f;
+        if (casting >= 0)
+        {
+            Held& caster = rezzers[static_cast<std::size_t>(casting)];
+            if (t >= caster.castEnd)
+            {
+                out.raised = true;
+                out.seconds = t - start;
+                return out;
+            }
+            if (tick % 10 == 0) // InterruptDoomedCasts
+            {
+                std::optional<HazardExitAnswer> answer;
+                if (caster.memo)
+                    answer = HazardExitAnswer{caster.asked, caster.moved, caster.askedMs};
+                auto const left = static_cast<std::int32_t>((caster.castEnd - t) * 1000.0f);
+                if (HazardInterruptCast(caster.at, zones, 1.5f, HazardCast::Preparing, caster.castEnd - t,
+                        HazardExitStateForCast(answer, caster.at, now, 10000, left)))
+                {
+                    caster.castEnd = -1.0f;
+                    casting = -1;
+                    ++out.interrupts;
+                }
+            }
+        }
+        if (tick % 20 == 0 && casting < 0) // TickGroupRez
+        {
+            std::vector<HazardBlaster> const blasters = PoisonBlasters(t, gone);
+            std::vector<GroupRezCandidate> candidates;
+            for (std::size_t i = 0; i < rezzers.size(); ++i)
+            {
+                GroupRezCandidate c;
+                c.guid = static_cast<std::uint32_t>(i + 1);
+                c.distance = Dist(rezzers[i].at, body);
+                c.castRange = 30.0f;
+                c.los = true;
+                c.mana = 1000;
+                c.manaCost = 100;
+                c.hazard = HazardBlastComes(rezzers[i].at, blasters, 1.5f, 10.0f + kHazardEscapeAfterCast);
+                candidates.push_back(c);
+            }
+            GroupRezBody state;
+            state.bot = true;
+            state.instance = true;
+            GroupRezDecision const decision = DecideGroupRez(state, false, candidates, memory, casters, now, 0);
+            if (decision.step == GroupRezStep::Cast)
+            {
+                Held& caster = rezzers[decision.caster - 1];
+                caster.castEnd = t + 10.0f;
+                caster.dest.reset();
+                caster.exitWalk = false;
+                caster.heldUntil = -1.0f;
+                casting = static_cast<int>(decision.caster) - 1;
+                ++out.casts;
+                out.castsInBand += LaneYards(caster.at) <= 6.5f ? 1 : 0;
+            }
+            else if (decision.step == GroupRezStep::Approach)
+            {
+                Held& walker = rezzers[decision.caster - 1];
+                HazardPoint target = body;
+                if (spots && decision.block == GroupRezBlock::Hazard)
+                    if (auto const found = HazardRezSpots(walker.at, body, 28.0f, HazardLaneBands(blasters, 1.5f), 1);
+                        !found.empty())
+                    {
+                        target = found.front();
+                        ++out.spots;
+                    }
+                walker.dest = target;
+                walker.exitWalk = false;
+                walker.heldUntil = t + 1.5f;
+            }
+        }
+        if (tick % 2 == 0)
+            for (std::size_t i = 0; i < rezzers.size(); ++i)
+                if (static_cast<int>(i) != casting && t >= rezzers[i].heldUntil)
+                    AiTurn(rezzers[i], zones, version, now, t, owner, true, true);
+        for (std::size_t i = 0; i < rezzers.size(); ++i)
+        {
+            Held& bot = rezzers[i];
+            if (!bot.dest || static_cast<int>(i) == casting)
+                continue;
+            float const left = Dist(bot.at, *bot.dest);
+            float const move = std::min(left, kRunSpeed * dt);
+            if (left > 0.001f)
+            {
+                bot.at.x += (bot.dest->x - bot.at.x) / left * move;
+                bot.at.y += (bot.dest->y - bot.at.y) / left * move;
+            }
+            if (left - move < 0.001f)
+            {
+                bot.dest.reset();
+                bot.exitWalk = false;
+            }
+        }
+    }
+    return out;
+}
+}
+
+// Where a rezzer refused for a blast casts from instead, on the hall's lanes: a scan seeing one slime on each marks
+// each lane, its line carried back toward the head and on to its end, 6.5 yards wide (Explode's 5 and the reach). For
+// a body on lane 1's line, the spots lie out of every lane's walk by more than that, within range of the body, nearest
+// the rezzer first; a slime spawned after the scan reaches none of them; out of range of any, none.
+LEEROY_TEST(Hazard_ARezzerRefusedInALaneGetsASpotOutOfEveryLane)
+{
+    float const reach = 1.5f;
+    std::vector<HazardBlaster> npcs;
+    for (int lane = 0; lane < 3; ++lane)
+    {
+        PoisonLane const& l = kPoisonLanes[lane];
+        float const length = Dist(l.start, l.end);
+        HazardPoint const at = OnLane(lane, length / 2.0f);
+        npcs.push_back({at, (l.end.x - l.start.x) / length * kPoisonSpeed, (l.end.y - l.start.y) / length * kPoisonSpeed,
+            length / 2.0f / kPoisonSpeed, 5.0f});
+    }
+    std::vector<HazardLaneBand> const bands = HazardLaneBands(npcs, reach);
+    CHECK_EQ(bands.size(), 3u);
+    for (int lane = 0; lane < 3; ++lane)
+    {
+        PoisonLane const& l = kPoisonLanes[lane];
+        CHECK(Dist(bands[lane].to, l.end) < 0.01f);                                   // on to its end
+        CHECK(Dist(bands[lane].from, OnLane(lane, Dist(l.start, l.end) / 2.0f - kHazardLaneBackYards)) < 0.01f);
+        CHECK(Dist(bands[lane].from, npcs[lane].at) > Dist(l.start, npcs[lane].at)); // back past its head
+        CHECK_EQ(bands[lane].radius, 6.5f);
+    }
+    HazardPoint const body = OnLane(1, 20.0f);
+    HazardPoint const rezzer{body.x + 1.5f, body.y + 1.0f, body.z};
+    CHECK(!HazardOutOfBands(body, bands)); // round 5 walked it onto the body
+    std::vector<HazardPoint> const spots = HazardRezSpots(rezzer, body, 28.0f, bands, 8);
+    CHECK_EQ(spots.size(), 8u);
+    if (spots.empty())
+        return;
+    for (std::size_t k = 0; k < spots.size(); ++k)
+    {
+        CHECK(HazardOutOfBands(spots[k], bands));
+        CHECK(LaneYards(spots[k]) > 6.5f);
+        CHECK(Dist(spots[k], body) <= 28.0f);
+        CHECK(k == 0 || Dist(rezzer, spots[k - 1]) <= Dist(rezzer, spots[k]));
+    }
+    // A slime that spawns at lane 1's head after the scan never reaches the spot within a 10 s rez and 1 s.
+    PoisonLane const& middle = kPoisonLanes[1];
+    float const length = Dist(middle.start, middle.end);
+    HazardBlaster const spawned{middle.start, (middle.end.x - middle.start.x) / length * kPoisonSpeed,
+        (middle.end.y - middle.start.y) / length * kPoisonSpeed, length / kPoisonSpeed, 5.0f};
+    CHECK(!HazardBlastComes(spots.front(), {spawned}, reach, 11.0f));
+    CHECK(HazardBlastComes(rezzer, {spawned}, reach, 11.0f));
+    // No spot within range: none, and the job walks it to the body as before.
+    CHECK(HazardRezSpots(rezzer, body, 4.0f, bands, 8).empty());
+    CHECK(HazardRezSpots(rezzer, body, 0.0f, bands, 8).empty());
+}
+
+// The spot is the nearest to the rezzer out of the bands: on one lane down the y axis, from just either side of its
+// line, the first grid point past 6.5 yards on its own side; a rezzer already out of every band stays where it is; a
+// slime standing still marks a circle; a lane on another floor marks nothing here.
+LEEROY_TEST(Hazard_TheCastSpotIsTheNearestOutOfTheLanes)
+{
+    HazardPoint const body{0, 0, 0};
+    std::vector<HazardLaneBand> const bands = HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 5.0f}}, 1.5f);
+    CHECK_EQ(bands.size(), 1u);
+    CHECK(Dist(bands[0].from, {0, 50, 0}) < 0.01f);
+    CHECK(Dist(bands[0].to, {0, -10, 0}) < 0.01f);
+    auto const first = [&](HazardPoint rezzer, std::vector<HazardLaneBand> const& in)
+    {
+        auto const found = HazardRezSpots(rezzer, body, 28.0f, in, 1);
+        return found.empty() ? HazardPoint{1000, 1000, 0} : found.front();
+    };
+    CHECK(Dist(first({-1, 0, 0}, bands), {-7, 0, 0}) < 0.01f);
+    CHECK(Dist(first({1, 0, 0}, bands), {7, 0, 0}) < 0.01f);
+    CHECK(Dist(first({-1, 3, 0}, bands), {-7, 3, 0}) < 0.01f);
+    CHECK(Dist(first({0, -20, 0}, bands), {0, -20, 0}) < 0.01f); // past the lane's end: out already
+    // Just past its end: round the end's cap, nearer than straight on down the line (0, -17).
+    HazardPoint const capped = first({0, -12, 0}, bands);
+    CHECK(HazardOutOfBands(capped, bands));
+    CHECK(Dist(capped, {0, -12, 0}) < 5.0f);
+    std::vector<HazardLaneBand> const standing = HazardLaneBands({HazardBlaster{{0, 0, 0}, 0, 0, 0, 5.0f}}, 1.5f);
+    CHECK(Dist(standing[0].from, standing[0].to) < 0.01f);
+    HazardPoint const round = first({1, 0, 0}, standing);
+    CHECK(Dist(round, body) > 6.5f);
+    CHECK(Dist(round, {1, 0, 0}) < 6.0f); // just out of the circle, on the rezzer's side
+    std::vector<HazardLaneBand> const above = HazardLaneBands({HazardBlaster{{0, 10, 12.0f}, 0.0f, -2.5f, 8.0f, 5.0f}}, 1.5f);
+    CHECK(Dist(first({1, 0, 0}, above), {1, 0, 0}) < 0.01f);
+    CHECK(HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 0.0f}}, 1.5f).empty()); // nothing that blasts
+}
+
+// Dungeon-clear off, he leads the hall himself and stands by a member that died on a lane, his two rezzers following
+// him (RezInTheHall). Round 5 refused every start in the lane's band and walked the elected rezzer onto the body: the
+// guard stepped it 4.5-6 yards aside, still in the band, follow took it back by him, and the next pass sent it to the
+// body again, so the body was not raised. Walked to the nearest spot out of every lane instead, it casts from there.
+LEEROY_TEST(Hazard_AGroupRezInTheHallWithDungeonClearOffRaisesTheBody)
+{
+    int runs = 0, raised5 = 0, raised6 = 0, inBand6 = 0, casts6 = 0, setOff6 = 0, caught6 = 0, spots6 = 0;
+    int interrupts6 = 0, setOff5 = 0, inBand5 = 0;
+    float slowest = 0.0f, total = 0.0f;
+    for (int lane = 0; lane < 3; ++lane)
+        for (float walked : {12.0f, 20.0f, 28.0f})
+            for (float aside : {-4.0f, 4.0f})
+                for (int phase = 0; phase < 5; ++phase)
+                {
+                    float const start = 20.0f + static_cast<float>(phase);
+                    ++runs;
+                    HallRez const round5 = RezInTheHall(lane, walked, aside, start, false, 60.0f);
+                    HallRez const round6 = RezInTheHall(lane, walked, aside, start, true, 60.0f);
+                    raised5 += round5.raised ? 1 : 0;
+                    setOff5 += round5.setOff;
+                    inBand5 += round5.castsInBand;
+                    raised6 += round6.raised ? 1 : 0;
+                    inBand6 += round6.castsInBand;
+                    casts6 += round6.casts;
+                    setOff6 += round6.setOff;
+                    caught6 += round6.caught;
+                    spots6 += round6.spots;
+                    interrupts6 += round6.interrupts;
+                    if (round6.raised)
+                    {
+                        slowest = std::max(slowest, round6.seconds);
+                        total += round6.seconds;
+                    }
+                }
+    std::printf("group rez in the hall, dc off, over %d runs: round 5 raised %d (casts in a band %d, set off %d); "
+                "cast spots raised %d, slowest %.1f s, mean %.1f s, casts %d (in a band %d), interrupts %d, walks to a "
+                "spot %d, set off %d, caught %d\n",
+        runs, raised5, inBand5, setOff5, raised6, static_cast<double>(slowest),
+        static_cast<double>(raised6 ? total / static_cast<float>(raised6) : 0.0f), casts6, inBand6, interrupts6, spots6,
+        setOff6, caught6);
+    CHECK_EQ(raised6, runs);
+    CHECK_EQ(inBand6, 0);
+    CHECK(slowest <= 30.0f);
+    CHECK(raised5 * 2 < runs); // round 5 shuttles
 }
 
 // The dojo gate's rest case (#583, 2026-12-10): dungeon-clear's Smart Rest sits the party down in a lane and

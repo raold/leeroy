@@ -1303,15 +1303,15 @@ void TickHazards(std::uint32_t diffMs)
     WakeHeldMembers(aware);
 }
 
-bool HazardBlastComesFor(Player* bot, float seconds)
+std::vector<HazardBlaster> HazardBlastersNear(Player* bot)
 {
+    std::vector<HazardBlaster> npcs;
     Map* map = bot && bot->IsInWorld() ? bot->GetMap() : nullptr;
     if (!map || !ContextEnabled())
-        return false;
-    std::vector<HazardBlaster> npcs;
+        return npcs;
     BlastScanner scanner{bot, npcs};
     Cell::VisitObjects(bot->GetPositionX(), bot->GetPositionY(), map, scanner, kScanYards);
-    return HazardBlastComes(PointOf(bot), npcs, bot->GetCombatReach(), seconds);
+    return npcs;
 }
 
 bool HazardThreatenedFor(Player* bot)
