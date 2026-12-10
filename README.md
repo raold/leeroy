@@ -542,9 +542,9 @@ output in `patches/`:
   dungeon-clear revives and moves nobody and turns off; what happens to the
   bodies is his call (bots following him release when he does). `dc on` while
   most of the raid is still down holds until everyone is alive back in the
-  instance (a released bot that comes back at a spirit healer outside is still
-  waited for; 'dc off' goes on without them), instead of turning off again or
-  going on with the survivors. The Oculus follows the same rule for its party wipe and its drake
+  instance, in its own copy (a released bot that comes back at a spirit healer
+  outside is still waited for; 'dc off' stops the wait), instead of turning off
+  again or going on with the survivors. The Oculus follows the same rule for its party wipe and its drake
   driver's regroup (a body hanging in the air has to be released first). Each
   hand-back logs `dc_raid_wipe_handback`.
   `DungeonClear.RaidWipeRegroupWithPlayer = 1` gives such a group the old
