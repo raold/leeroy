@@ -41,6 +41,19 @@ DOJO_TEST(a_slime_on_its_way_threatens_a_cast_it_reaches_before_the_cast_ends)
     CHECK(Threat(3149.5f, -3142.f, 3149.5f, -3139.f, 3144.8f, -3158.4f, 2.5f, 10000, 5.f, 2000).reaches);
 }
 
+DOJO_TEST(a_ten_second_rez_is_unsafe_when_a_slime_arrives_six_seconds_in)
+{
+    // A body 15 yd down lane 2's walk from a slime at its head: it arrives 6 s into a 10 s rez.
+    float const length = std::hypot(3144.8f - 3154.3f, -3158.4f + 3125.7f);
+    float const px = 3154.3f + (3144.8f - 3154.3f) * 15.f / length, py = -3125.7f + (-3158.4f + 3125.7f) * 15.f / length;
+    auto const ten = Threat(px, py, 3154.3f, -3125.7f, 3144.8f, -3158.4f, 2.5f, 10000, 5.f, 2000);
+    CHECK(ten.arrivalMs >= 5900 && ten.arrivalMs <= 6100);
+    CHECK(ten.reaches);
+    // Judged with the cast time a prepare hook reads from the spell itself (0: not computed yet), only the 2 s grace
+    // counts and the same slime is missed.
+    CHECK(!Threat(px, py, 3154.3f, -3125.7f, 3144.8f, -3158.4f, 2.5f, 0, 5.f, 2000).reaches);
+}
+
 DOJO_TEST(a_slime_that_cannot_arrive_in_time_or_passes_wide_does_not_threaten)
 {
     // Too far along for a 3 s cast.

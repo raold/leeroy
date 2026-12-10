@@ -47,13 +47,15 @@ namespace
 // The Naxxramas Construct Quarter's hall. The core's own lane table (instance_naxxramas.cpp, LivingPoisonDataList)
 // summons Living Poison (16027) every 5 s at three points on the north wall, (3128.6,-3118.8), (3154.3,-3125.7) and
 // (3175.4,-3134.9), and walks each south at 2.5 yards a second to (3130.3,-3156.5), (3144.8,-3158.4) and
-// (3158.8,-3164.2), gone after about 15 s: the strip in front of Patchwerk's door that a clear walks through and
-// parks in before it pulls him, the owner's live failure. The prerequisites before Patchwerk are set DONE, never
-// earned, so the next boss is his. `cross` starts between the first two lane heads, so the clear walks the lanes' whole length;
+// (3158.8,-3164.2), gone after about 15 s: the strip a clear walks through and parks in on its way from Patchwerk
+// to Grobbulus, the owner's live failure (2026-12-05: dungeon-clear's target was Grobbulus, then Gluth, at each slime
+// contact). Everything up to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the next boss is
+// Grobbulus, beyond the hall. `cross` starts between the first two lane heads, so the clear walks the lanes' whole length;
 // `rest` and `rez` start halfway down it, where the party parks.
 constexpr float CrossX = 3141.f, CrossY = -3121.f, CrossZ = 293.4f;  // between the first two lane heads, 8+ yards from both
 constexpr float DoorX = 3149.f, DoorY = -3142.f, DoorZ = 293.4f;
 constexpr float LaneEndY = -3162.f;
+constexpr float PatchwerkX = 3256.36f, PatchwerkY = -3230.33f;  // his spawn (world creature 128135)
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",
     "Dojodpsa", "Dojodpsb", "Dojodpsd", "Dojodpse"};
 // Case actions: the rest case wounds this member so Smart Rest latches the party where it stands; the rez case
@@ -244,10 +246,12 @@ struct Trial
             if (!instanceScript || instanceScript->GetEncounterCount() != 15) { Fail("naxx_instance_missing"); return; }
             // Setup, never earned kills: the encounters before Patchwerk's wing, as DojoNaxxPass sets them (script
             // indices Noth, Heigan, Loatheb, Anub'Rekhan, Faerlina, Maexxna, Razuvious) plus Gothik (11), so dc does
-            // not detour to him; his mask bit (7) is set below. Patchwerk stays alive: the next boss is his.
-            for (uint32 boss : {3u, 4u, 5u, 6u, 7u, 8u, 10u, 11u}) instanceScript->SetBossState(boss, DONE);
-            // The clear reads the completed-encounter mask, in DBC order: Anub'Rekhan..Razuvious and Gothik.
-            instanceScript->SetCompletedEncountersMask(0xff, false);
+            // not detour to him, and Patchwerk (0), dead as he is when a live clear crosses the hall for Grobbulus.
+            KillPatchwerk(human->GetMap());
+            for (uint32 boss : {0u, 3u, 4u, 5u, 6u, 7u, 8u, 10u, 11u}) instanceScript->SetBossState(boss, DONE);
+            // The clear reads the completed-encounter mask, in DBC order: Anub'Rekhan..Razuvious, Gothik and Patchwerk
+            // (bit 9).
+            instanceScript->SetCompletedEncountersMask(0x2ff, false);
             ClearCorridor(human->GetMap());
             instance = human->GetInstanceId();
             // What the setup left: the verdict requires exactly the intended encounters DONE, so a boss killed as
@@ -332,6 +336,15 @@ struct Trial
 
     // The corridor from the south end to Patchwerk's door is what a live clear has already fought through when it
     // reaches the door; the party stands in it unarmed by nothing else here. Setup deaths, never credit.
+    // Patchwerk, killed as setup (never credit): a live clear has killed him before it crosses the hall for Grobbulus.
+    static void KillPatchwerk(Map* map)
+    {
+        map->LoadGrid(PatchwerkX, PatchwerkY);
+        for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
+            if (creature && creature->IsAlive() && creature->GetEntry() == Dojo::Poison::Patchwerk)
+                Unit::Kill(creature, creature, false);
+    }
+
     void ClearCorridor(Map* map)
     {
         using namespace Dojo::Poison;
@@ -544,7 +557,8 @@ public:
         int const target = trial.Slot(targetGuid);
         Player* body = target < 0 ? nullptr : trial.Actor(std::size_t(target));
         if (!body) return true;
-        uint32 const castMs = uint32(std::max(0, spell->GetCastTime()));
+        // The prepare hook runs before the spell computes its cast time (GetCastTime() is still 0 here).
+        uint32 const castMs = info->CalcCastTime(spell->GetCaster(), spell);
         RezStart start{std::size_t(caster), std::size_t(target), trial.observeMs, castMs, 1000.f, 1000.f, 0, 0, false};
         std::list<Creature*> slimes;
         body->GetCreatureListWithEntryInGrid(slimes, LivingPoison, 60.f);

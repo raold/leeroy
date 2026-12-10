@@ -27,7 +27,7 @@ def observation(case="cross", token="run"):
                 min_slime_yards=9.0, crossed=True, cross_ms=40000, max_spread=14.0, park=[3108.0, -3141.0],
                 park_samples=5000, in_park_samples=4950, raised=1, rez_starts_unsafe=0, rez_starts=[], deaths=[],
                 bodies=bodies, corridor_cleared=40, setup_boss_states=[3 if i in poison.SETUP_DONE else 0 for i in range(15)],
-                setup_completed_mask=0xFF, rest_latched=case == "rest", rest_latch_ms=3000, latched_samples=900)
+                setup_completed_mask=poison.SETUP_MASK, rest_latched=case == "rest", rest_latch_ms=3000, latched_samples=900)
 
 
 def counts(text=LOG):
@@ -367,14 +367,19 @@ class NativeSourceTest(unittest.TestCase):
             self.assertIn(f"entry == {boss}", geometry)
 
     def test_the_setup_states_match_what_the_verdict_requires(self):
-        self.assertIn("{3u, 4u, 5u, 6u, 7u, 8u, 10u, 11u}", self.source)
-        self.assertEqual(poison.SETUP_DONE, (3, 4, 5, 6, 7, 8, 10, 11))
-        self.assertIn("SetCompletedEncountersMask(0xff", self.source)
-        self.assertEqual(poison.SETUP_MASK, 0xFF)
+        # Patchwerk (0, mask bit 9) is dead when a live clear crosses the hall for Grobbulus (2026-12-05).
+        self.assertIn("{0u, 3u, 4u, 5u, 6u, 7u, 8u, 10u, 11u}", self.source)
+        self.assertEqual(poison.SETUP_DONE, (0, 3, 4, 5, 6, 7, 8, 10, 11))
+        self.assertIn("SetCompletedEncountersMask(0x2ff", self.source)
+        self.assertEqual(poison.SETUP_MASK, 0x2FF)
+        self.assertIn("KillPatchwerk(human->GetMap())", self.source)
 
     def test_a_rez_is_judged_when_it_starts(self):
         self.assertIn("ALLSPELLHOOK_CAN_PREPARE", self.source)
         self.assertNotIn("PLAYERHOOK_ON_SPELL_CAST", self.source)
+        # The prepare hook runs before Spell::prepare computes m_casttime: GetCastTime() is 0 there.
+        self.assertIn("info->CalcCastTime(spell->GetCaster(), spell)", self.source)
+        self.assertNotIn("spell->GetCastTime()", self.source)
 
 
 class CampaignWiringTest(unittest.TestCase):

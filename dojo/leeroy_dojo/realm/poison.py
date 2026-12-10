@@ -22,9 +22,11 @@ from .ra import RaError
 CASES = ("cross", "rest", "rez")
 PARK_FRACTION = 0.90
 MIN_RUNS = 3
-# Script indices of the encounters the setup sets DONE: the DojoNaxxPass prerequisites plus Gothik (11).
-SETUP_DONE = (3, 4, 5, 6, 7, 8, 10, 11)
-SETUP_MASK = 0xFF
+# Script indices of the encounters the setup sets DONE: the DojoNaxxPass prerequisites plus Gothik (11) and Patchwerk
+# (0, killed as setup: a live clear crosses the hall for Grobbulus with him dead). The mask is in DBC order: bits 0-7
+# and Patchwerk's bit 9.
+SETUP_DONE = (0, 3, 4, 5, 6, 7, 8, 10, 11)
+SETUP_MASK = 0x2FF
 LATCH_SAMPLES = 20
 KEY_VALUE = re.compile(r"(\w+)=(\S+)")
 
@@ -109,7 +111,7 @@ def verdict(o, counts, *, token, case):
         plumbing.append(f"native fixture failure: {o['failure']}")
         return result()
     # The setup killed corridor trash and nothing else: exactly the intended encounters are DONE, so no boss died as
-    # "trash" and dc's next boss is Patchwerk's.
+    # "trash" and dc's next boss is Grobbulus.
     if states != [3 if i in SETUP_DONE else 0 for i in range(15)] or o["setup_completed_mask"] != SETUP_MASK:
         plumbing.append("the setup left a different set of encounters done than intended")
     if o["corridor_cleared"] < 1:
