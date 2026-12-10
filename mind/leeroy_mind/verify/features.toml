@@ -916,7 +916,7 @@ db = { from = "guild_raid", where = "offline = 1 AND raid_key = 'ulduar' AND end
 [[feature]]
 id = "offline_icc_gunship"
 name = "Offline ICC passes the gunship and starts Saurfang"
-prs = [409]
+prs = [409, 568]
 since = "2026-11-21T10:10"
 note = "Dungeon-clear's own lines reach Playerbots.log only while its channel falls back there; mod_dungeon_clear.conf routes it to DungeonClear.log, which has no times and is not read, so they are observed only. The pulls and raid rows in mind.db decide."
 
@@ -938,6 +938,24 @@ log = "playerbots"
 token = "dc_icc_gunship_pass "
 pattern = '^dc_icc_gunship_pass instance=\d+ earned=\d+'
 example = "2026-11-24 00:40:00 dc_icc_gunship_pass instance=901 earned=0"
+
+[[feature.evidence]]
+id = "intro"
+kind = "observed"
+what = "dungeon-clear started the Saurfang intro at the faction captain (dc_icc_saurfang_intro)"
+log = "playerbots"
+token = "dc_icc_saurfang_intro "
+pattern = '^dc_icc_saurfang_intro instance=\d+'
+example = "2026-12-10 00:35:00 dc_icc_saurfang_intro instance=1825"
+
+[[feature.evidence]]
+id = "intro_gave_up"
+kind = "observed"
+what = "dungeon-clear gave up the Saurfang intro: the captain refused every click, or the boss stayed immune past the hold cap (code: refused or stuck)"
+log = "playerbots"
+token = "dc_icc_saurfang_intro_"
+pattern = '^dc_icc_saurfang_intro_(?P<code>refused|stuck) instance=\d+'
+example = "2026-12-10 00:36:00 dc_icc_saurfang_intro_refused instance=1825 clicks=11"
 
 [[feature.evidence]]
 id = "saurfang"
