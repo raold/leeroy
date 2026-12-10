@@ -930,7 +930,9 @@ training state or pending bot command leaves the body to its owner (nothing adde
   a moving npc's zone, which walked onto the bot (`NoteHazardZoneEntry`; it is always stepped out of), and a
   hazard's third entry within 20 seconds yields it to the bot's own movers for 20
   seconds; a bot standing only in yielded hazards is let through, overlapping ones included
-  (`hazard_exit_yield guid= zones=`).
+  (`hazard_exit_yield guid= zones=`). A moving npc coming onto its spot overrides that yield for its escape only
+  (`HazardExitPlanFor`, EscapeOnly: no exit from the yielded hazards, whose entries still count and whose yield holds
+  for the answers after), so a yielded bot is not left in a slime's way.
 - **The exit guards against moving npcs, whoever moves the bot** (2026-12-05). In a dungeon-clear run follow never
   runs (dungeon-clear zeroes playerbots' `FollowAction` for every member of an active run and holds, rests, rezzes and
   glides the group itself), so the follow rules above never reached his bots: dungeon-clear parked them where the

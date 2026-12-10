@@ -1087,18 +1087,20 @@ public:
         bool known = false;
         bool yielded = false;
         bool yieldStarts = false;
+        bool escapeOnly = false;
         std::optional<Memo> previous;
         {
             std::lock_guard<std::mutex> lock(memoLock);
             auto const found = exitMemo.find(guid);
             // Entries count per zone, into a zone it did not stand in at its last answer and never into one that
-            // moves (it walked onto the bot); an exit planned again inside the same zones counts nothing.
-            if (HazardEntry const entry = NoteHazardZoneEntry(exitGuards[guid], standing, now);
-                entry != HazardEntry::Exit)
-            {
+            // moves (it walked onto the bot); an exit planned again inside the same zones counts nothing. A moving
+            // npc coming for it overrides a yield to the zones that stay, for its escape only (HazardExitPlanFor).
+            HazardEntry const entry = NoteHazardZoneEntry(exitGuards[guid], standing, now);
+            HazardExitPlan const plan = HazardExitPlanFor(entry, threat);
+            yieldStarts = entry == HazardEntry::YieldStarts;
+            escapeOnly = plan == HazardExitPlan::EscapeOnly;
+            if (plan == HazardExitPlan::Yield)
                 yielded = true;
-                yieldStarts = entry == HazardEntry::YieldStarts;
-            }
             else if (found != exitMemo.end())
                 previous = found->second;
             if (yielded)
@@ -1142,7 +1144,7 @@ public:
             if (moving && !escaped && !escapes.kept) // walls clipped every strict spot: the other tier, as with none
                 escaped = FirstEscape(bot, at, HazardEscapeSpots(at, toward, *zones, reach, kEscapeCandidates, true),
                     *zones, reach, memo.answer);
-            auto const candidates = escaped || standing.empty() ? std::vector<HazardPoint>{}
+            auto const candidates = escaped || standing.empty() || escapeOnly ? std::vector<HazardPoint>{}
                 : HazardExitSpots(at, goal, toward, *zones, reach, kCandidates);
             memo.moved = escaped || (!candidates.empty()
                 && FirstReachable(bot, at, candidates, *zones, reach, false, 0.0f, memo.answer));

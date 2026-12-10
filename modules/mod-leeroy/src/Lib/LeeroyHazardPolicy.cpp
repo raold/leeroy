@@ -893,6 +893,13 @@ bool CountEntries(HazardExitGuard& guard, std::vector<std::uint64_t> const& zone
 }
 }
 
+HazardExitPlan HazardExitPlanFor(HazardEntry entry, bool movingThreat)
+{
+    if (entry == HazardEntry::Exit)
+        return HazardExitPlan::Exit;
+    return movingThreat ? HazardExitPlan::EscapeOnly : HazardExitPlan::Yield;
+}
+
 HazardEntry NoteHazardEntry(HazardExitGuard& guard, std::vector<std::uint64_t> const& zones, std::uint64_t now)
 {
     if (HazardExitYielded(guard, zones, now))

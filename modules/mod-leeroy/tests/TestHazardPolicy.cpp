@@ -1348,7 +1348,8 @@ std::optional<HazardPoint> ExitFor(Held& bot, std::vector<HazardZone> const& zon
         bot.guard.standing.clear();
         return std::nullopt;
     }
-    if (NoteHazardZoneEntry(bot.guard, inside, now) != HazardEntry::Exit)
+    HazardExitPlan const plan = HazardExitPlanFor(NoteHazardZoneEntry(bot.guard, inside, now), threat);
+    if (plan == HazardExitPlan::Yield)
     {
         bot.memo = false;
         return std::nullopt;
@@ -1368,7 +1369,7 @@ std::optional<HazardPoint> ExitFor(Held& bot, std::vector<HazardZone> const& zon
     std::vector<HazardPoint> spots;
     if (guardRules && moving) // FirstEscape: no walls here, so the landed spot is the candidate
         spots = HazardEscapeSpots(bot.at, goal, zones, reach, 1).spots;
-    if (spots.empty() && !inside.empty())
+    if (spots.empty() && !inside.empty() && plan != HazardExitPlan::EscapeOnly)
         spots = HazardExitSpots(bot.at, goal, goal, zones, reach, 1);
     bot.memo = true;
     bot.version = version;
@@ -2480,6 +2481,48 @@ LEEROY_TEST(Hazard_ACirclingCloudMarksNoLaneButItsBlastStillRefuses)
     CHECK(HazardRezStartRefused({8, 5, 0}, {cloud}, reach, cast)); // within its blast and reach of its drift
     CHECK(HazardBlastComes({8, 5, 0}, {cloud}, reach, cast));
     CHECK(HazardRezSpots({8, 5, 0}, {8, 0, 0}, 28.0f, HazardLaneBands({cloud}, reach), 8).size() == 8u); // no band
+}
+
+// A bot walked back into a zone that stays three times in the window yields it to that mover (NoteHazardZoneEntry).
+// A moving npc coming onto its spot before it stands in the npc's zone is no such entry: the escape from it is still
+// planned (EscapeOnly), though not an exit from the yielded zone, and the zone's entries count all the same, so the
+// yield starts on that answer and holds for the answers after; with nothing coming, the yield stands (Codex, #544).
+LEEROY_TEST(Hazard_AMovingThreatOverridesAYieldToZonesThatStay)
+{
+    HazardZone const pool{0, 0, 0, 3.0f, 7};
+    CHECK(HazardExitPlanFor(HazardEntry::Exit, false) == HazardExitPlan::Exit);
+    CHECK(HazardExitPlanFor(HazardEntry::Exit, true) == HazardExitPlan::Exit);
+    CHECK(HazardExitPlanFor(HazardEntry::Yielded, false) == HazardExitPlan::Yield);
+    CHECK(HazardExitPlanFor(HazardEntry::YieldStarts, false) == HazardExitPlan::Yield);
+    CHECK(HazardExitPlanFor(HazardEntry::Yielded, true) == HazardExitPlan::EscapeOnly);
+    CHECK(HazardExitPlanFor(HazardEntry::YieldStarts, true) == HazardExitPlan::EscapeOnly);
+    // The same walk back into the pool, with and without a slime coming at the last two answers: the guard keeps
+    // the same counts and yield, and only what the exit does differs.
+    auto const walk = [&](bool threat)
+    {
+        HazardExitGuard guard;
+        std::vector<HazardExitPlan> plans;
+        std::uint64_t now = 1000;
+        int const entries = static_cast<int>(kHazardExitsPerWindow) + 1;
+        for (int entry = 0; entry < entries; ++entry, now += 1000)
+        {
+            plans.push_back(HazardExitPlanFor(NoteHazardZoneEntry(guard, {pool}, now), threat && entry + 2 >= entries));
+            guard.standing.clear(); // stood clear between entries
+        }
+        return std::pair{guard, plans};
+    };
+    auto const [calm, calmPlans] = walk(false);
+    auto const [coming, comingPlans] = walk(true);
+    CHECK(calmPlans.back() == HazardExitPlan::Yield);
+    CHECK(comingPlans.back() == HazardExitPlan::EscapeOnly);
+    CHECK(calmPlans[kHazardExitsPerWindow - 1] == HazardExitPlan::Yield); // the entry that starts the yield
+    CHECK(comingPlans[kHazardExitsPerWindow - 1] == HazardExitPlan::EscapeOnly);
+    CHECK(calmPlans.front() == HazardExitPlan::Exit);
+    CHECK(comingPlans.front() == HazardExitPlan::Exit);
+    CHECK_EQ(coming.zones.size(), calm.zones.size());
+    CHECK_EQ(coming.zones.at(7).exits, calm.zones.at(7).exits);
+    CHECK_EQ(coming.zones.at(7).yieldUntil, calm.zones.at(7).yieldUntil);
+    CHECK(HazardExitYielded(coming, {7}, 1000 + 1000 * kHazardExitsPerWindow));
 }
 
 // Dungeon-clear off, he leads the hall himself and stands by a member that died on a lane, his two rezzers following

@@ -392,6 +392,18 @@ HazardEntry NoteHazardEntry(HazardExitGuard& guard, std::vector<std::uint64_t> c
 // walked onto the bot (no mover walked the bot back into it): never counted, never yielded, and Exit whenever the
 // bot stands in one. Otherwise Yielded / YieldStarts once every zone it stands in is yielded, as NoteHazardEntry.
 HazardEntry NoteHazardZoneEntry(HazardExitGuard& guard, std::vector<HazardZone> const& inside, std::uint64_t now);
+// What the exit does with that answer. A moving npc coming onto the bot's spot (`movingThreat`, HazardMovingThreat)
+// before the bot stands in its zone is no entry into a yielded zone: the yield is to another mover that walks the bot
+// back into the zones that stay, not to the npc. So with a threat, a Yielded or YieldStarts answer still plans the
+// escape from the npc, though not an exit from the yielded zones; their entries were counted all the same, and the
+// yield holds for the answers after. Otherwise Exit steps out (escaping first), and Yielded or YieldStarts yields.
+enum class HazardExitPlan : std::uint8_t
+{
+    Exit,       // step out of what it stands in, escaping a moving npc first
+    EscapeOnly, // yielded, but a moving npc comes: escape from it only
+    Yield,      // yielded: leave the bot to its movers
+};
+HazardExitPlan HazardExitPlanFor(HazardEntry entry, bool movingThreat);
 
 // A body the tick looks at: one of the owner's group, or one whose non-combat avoid aoe it added.
 struct HazardMemberFacts
