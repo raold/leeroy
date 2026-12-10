@@ -41,13 +41,14 @@ using nlohmann::json;
 using namespace Acore::ChatCommands;
 namespace
 {
-// The Naxxramas Construct Quarter hall: Living Poison (16027) walks its three lanes between these two ends.
-// The party starts at the east end, at Patchwerk's door, with Patchwerk and the encounters before his wing set
-// DONE, so the clear's next boss lies beyond the hall: the walk back west along the lanes is the owner's live
-// crossing (a Grobbulus pull after the hall).
-constexpr float StartX = 3195.f, StartY = -3148.f, StartZ = 293.34f, WestX = 3112.f;
-constexpr float PatchwerkX = 3196.f, PatchwerkY = -3175.4f;
-constexpr float OwnerX = 3197.f, OwnerY = -3152.f, OwnerZ = StartZ;
+// The Naxxramas Construct Quarter, in front of Patchwerk's door. The core's own lane table (instance_naxxramas.cpp,
+// LivingPoisonDataList) sends Living Poison (16027) south from the north wall in three lanes that end at
+// (3130,-3156), (3145,-3158) and (3159,-3164): the strip a clear walks and parks in before it pulls Patchwerk, the
+// owner's live failure. The prerequisites before Patchwerk are set DONE, never earned, so the next boss is his.
+// `cross` starts down the corridor and lets dc walk up to the door; `rest` and `rez` start at the door itself.
+constexpr float CrossX = 3135.f, CrossY = -3237.f, CrossZ = 294.1f;
+constexpr float DoorX = 3138.f, DoorY = -3170.f, DoorZ = 293.5f;
+constexpr float LaneEndY = -3172.f;
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",
     "Dojodpsa", "Dojodpsb", "Dojodpsd", "Dojodpse"};
 // Case actions: the rest case wounds this member so Smart Rest latches the party where it stands; the rez case
@@ -142,7 +143,7 @@ struct Trial
         return true;
     }
 
-    // What mod-leeroy gives a bot it fills a raid with (OfflineRaidJob's ApplyRaidHabits), and the live install's raid cheat.
+    // What mod-leeroy gives a bot it fills a raid with (OfflineRaidJob's ApplyRaidHabits).
     static void RaidHabits(Player* p)
     {
         PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
@@ -155,7 +156,6 @@ struct Trial
             ai->GetAiObjectContext()->GetValue<uint8>("wait for attack time")->Set(4);
         }
         if (sPlayerbotAIConfig.AutoAvoidAoe) ai->ChangeStrategy("+avoid aoe", BOT_STATE_COMBAT);
-        ai->SetCheat(BotCheatMask::raid);
     }
 
     // The same message party chat sends: every member hears it, the elected tank leads.
@@ -207,13 +207,16 @@ struct Trial
             }
             // The raid's main tank is the leader the clear elects, as the offline job designates it.
             party->SetGroupMemberFlag(actors[0], true, MEMBER_FLAG_MAINTANK);
+            float const startX = scenario == "cross" ? CrossX : DoorX, startY = scenario == "cross" ? CrossY : DoorY;
+            float const startZ = scenario == "cross" ? CrossZ : DoorZ;
+            parkX = startX; parkY = startY;
             for (std::size_t i = 0; i < actors.size(); ++i)
-                if (!Actor(i)->TeleportTo(533, StartX + float(i % 3) * 2.5f, StartY - float(i / 3) * 2.5f, StartZ, 0.f))
+                if (!Actor(i)->TeleportTo(533, startX + float(i % 3) * 2.5f, startY - float(i / 3) * 2.5f, startZ, 0.f))
                 { Fail("fixture_teleport_refused"); return; }
             // The owner stands with his party, as he does live; he is a real player, so he is made unkillable here
             // and never counted: the finding is about his bots.
             human->SetMaxHealth(1000000); human->SetFullHealth();
-            if (!human->TeleportTo(533, OwnerX, OwnerY, OwnerZ, 0.f)) { Fail("human_teleport_refused"); return; }
+            if (!human->TeleportTo(533, startX - 3.f, startY, startZ, 0.f)) { Fail("human_teleport_refused"); return; }
             Phase("arrive");
         }
         else if (state == "arrive")
@@ -223,14 +226,9 @@ struct Trial
             if (!instanceScript || instanceScript->GetEncounterCount() != 15) { Fail("naxx_instance_missing"); return; }
             // Setup, never earned kills: Patchwerk and every encounter before the Construct Quarter's second half are
             // DONE, so the clear's next boss is past the hall.
-            human->GetMap()->LoadGrid(PatchwerkX, PatchwerkY);
-            Creature* patchwerk = instanceScript->GetCreature(100); // Naxx DATA_PATCHWERK_BOSS
-            if (!patchwerk || patchwerk->GetEntry() != 16028) { Fail("patchwerk_missing"); return; }
-            // Setup, never a kill credit: a boss set DONE must not stay alive at the party's door.
-            if (patchwerk->IsAlive()) Unit::Kill(patchwerk, patchwerk, false);
-            for (uint32 boss : {0u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) instanceScript->SetBossState(boss, DONE);
-            // The clear reads the completed-encounter mask, in DBC order: Anub'Rekhan..Razuvious, Gothik, Patchwerk.
-            instanceScript->SetCompletedEncountersMask(0x2ff, false);
+            for (uint32 boss : {3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) instanceScript->SetBossState(boss, DONE);
+            // The clear reads the completed-encounter mask, in DBC order: Anub'Rekhan..Razuvious and Gothik.
+            instanceScript->SetCompletedEncountersMask(0xff, false);
             instance = human->GetInstanceId();
             for (std::size_t i = 0; i < actors.size(); ++i)
             {
@@ -239,7 +237,6 @@ struct Trial
                 if (p->IsInCombat()) { Fail("poison_setup_in_combat"); return; }
             }
             if (phaseMs < 3000) return;  // let the grid, the hall's slimes and the members' own AI settle
-            parkX = StartX; parkY = StartY;
             // A bot that fell a few yards in or buffed itself below Smart Rest's triggers would latch the party at once.
             for (std::size_t i = 0; i < actors.size(); ++i)
                 if (auto* p = Actor(i))
@@ -268,7 +265,7 @@ struct Trial
             ready = true; acted = true; observeMs = 0;
             Phase("observe");
         }
-        else if (state == "observe") Observe(human, diff);
+        else if (state == "observe") { FollowOwner(human); Observe(human, diff); }
         else if (state == "cleanup")
         {
             if (human) DungeonClear(human, false);
@@ -307,6 +304,15 @@ struct Trial
         }
     }
 
+    // The owner walks with his party; the fixture's player has no client, so he is set down beside the leader.
+    void FollowOwner(Player* human)
+    {
+        auto* leader = Leader();
+        if (!human || !leader || human->IsBeingTeleported() || leader->IsBeingTeleported()) return;
+        if (human->GetExactDist2d(leader) > 30.f)
+            human->NearTeleportTo(leader->GetPositionX() - 2.f, leader->GetPositionY(), leader->GetPositionZ(), 0.f);
+    }
+
     void Observe(Player* human, uint32 diff)
     {
         if (!human || !human->IsAlive()) { Fail("owner_lost"); return; }
@@ -334,7 +340,7 @@ struct Trial
         if (leader)
         {
             for (Player* p : living) maxSpread = std::max(maxSpread, p->GetExactDist2d(leader));
-            if (!crossed && leader->GetPositionX() <= WestX && leader->GetPositionY() > -3175.f) { crossed = true; crossMs = observeMs; }
+            if (!crossed && leader->GetPositionY() >= LaneEndY && leader->GetPositionX() > 3100.f) { crossed = true; crossMs = observeMs; }
             if (observeMs >= nextTrailMs && trail.size() < 160)
             {
                 nextTrailMs = observeMs + 5000;
@@ -347,7 +353,7 @@ struct Trial
             if (std::hypot(p->GetPositionX() - parkX, p->GetPositionY() - parkY) <= 12.f) ++inParkSamples;
         }
         // Each case ends on its own evidence, then on a deadline.
-        if (scenario == "cross" && (crossed ? observeMs >= crossMs + 15000 : observeMs >= 300000)) Phase("cleanup");
+        if (scenario == "cross" && (crossed ? observeMs >= crossMs + 20000 : observeMs >= 300000)) Phase("cleanup");
         else if (scenario == "rest" && observeMs >= 120000) Phase("cleanup");
         else if (scenario == "rez" && (observeMs >= 200000 || (raised && observeMs > raisedMs + 8000
                 && std::none_of(wasDead, wasDead + Names.size(), [](bool d) { return d; })))) Phase("cleanup");
