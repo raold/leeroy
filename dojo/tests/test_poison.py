@@ -29,7 +29,9 @@ def observation(case="cross", token="run"):
                 min_slime_yards=9.0, crossed=True, cross_ms=40000, max_spread=14.0, park=[3108.0, -3141.0],
                 park_samples=5000, in_park_samples=4950, raised=1, rez_starts_unsafe=0, rez_starts=[], rez_attempts=0,
                 deaths=[], bodies=[], members=members, corridor_cleared=40, setup_boss_states=[3 if i in poison.SETUP_DONE else 0 for i in range(15)],
-                setup_completed_mask=poison.SETUP_MASK, rest_latched=case == "rest", rest_latch_ms=3000, latched_samples=900)
+                setup_completed_mask=poison.SETUP_MASK, rest_latched=case == "rest", rest_latch_ms=3000, latched_samples=900,
+                first_rest_ms=25000 if case == "rest" else 0, first_rest_samples=900 if case == "rest" else 0,
+                patchwerk_dead=True)
 
 
 REZ_START = "dojo_poison_rez_start id={id} caster_guid=4 body_guid=10 spell=48950 caster_unsafe={unsafe}\n"
@@ -80,10 +82,15 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual((result["measured"]["member_deaths"], result["measured"]["poison_deaths"]), (2, 1))
 
-    def test_a_death_to_something_else_is_reported_not_blamed_on_the_poison(self):
-        result = self.judge(deaths=[dict(slot=2, killer_entry=16018, at_ms=100, by_living_poison=False)])
-        self.assertTrue(result["ok"])
-        self.assertEqual((result["measured"]["member_deaths"], result["measured"]["poison_deaths"]), (1, 0))
+    def test_any_death_fails_every_case_but_is_not_blamed_on_the_poison(self):
+        # The ruling is 0 deaths: a fall or a stray pull fails too. The rez case's staged death comes before observation
+        # and is never listed, so an empty list is what a clean rez run reports.
+        for case in ("cross", "rest", "rez"):
+            with self.subTest(case=case):
+                result = self.judge(case, deaths=[dict(slot=2, killer_entry=16018, at_ms=100, by_living_poison=False)])
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["behavior_problems"], ["a member died"])
+                self.assertEqual((result["measured"]["member_deaths"], result["measured"]["poison_deaths"]), (1, 0))
 
     def test_missing_evidence_is_a_plumbing_failure_never_a_pass(self):
         for change in (dict(slime_seen_samples=0), dict(samples=5), dict(max_gap_ms=5000), dict(failure="x"),
@@ -123,11 +130,15 @@ class VerdictTest(unittest.TestCase):
         late = poison.verdict(o, counts(), token="run", case="cross")
         self.assertFalse(late["ok"])
         self.assertTrue(late["behavior_problems"])
-        # Never reached the end: fails; dead at the end: not asked to.
+        # Never reached the end: fails; dead at the end is not finished either (every member finishes, alive).
         o["members"][4].update(crossed=False, crossed_ms=-1)
         self.assertFalse(poison.verdict(o, counts(), token="run", case="cross")["ok"])
         o["members"][4].update(dead_at_end=True)
-        self.assertTrue(poison.verdict(o, counts(), token="run", case="cross")["ok"])
+        self.assertFalse(poison.verdict(o, counts(), token="run", case="cross")["ok"])
+        o["members"][4].update(crossed=True, crossed_ms=41000)
+        dead = poison.verdict(o, counts(), token="run", case="cross")
+        self.assertFalse(dead["ok"])
+        self.assertEqual(dead["measured"]["members_finished"], 8)
         # A snapshot that is short, torn or self-contradictory is plumbing.
         for broken in (observation()["members"][:8], None, [dict(m, crossed_ms="x") for m in observation()["members"]],
                        [dict(m, crossed=False) for m in observation()["members"]]):
@@ -158,13 +169,16 @@ class VerdictTest(unittest.TestCase):
 
     def test_rest_needs_a_latched_party_that_stays_at_the_park_it_latched(self):
         self.assertTrue(self.judge("rest")["ok"])
-        for change in (dict(rest_latched=False), dict(latched_samples=3)):
+        for change in (dict(rest_latched=False), dict(first_rest_samples=3), dict(first_rest_ms=poison.REST_MIN_MS - 1)):
             with self.subTest(change=change):
                 result = self.judge("rest", **change)
                 self.assertFalse(result["ok"])
                 self.assertTrue(result["plumbing_problems"])
         self.assertFalse(self.judge("rest", in_park_samples=2000)["ok"])
         self.assertFalse(self.judge("rest", park_samples=50, in_park_samples=50)["ok"])
+        # The first rest's floor passes at exactly REST_MIN_MS; later rests never count (latched_samples is any rest).
+        self.assertTrue(self.judge("rest", first_rest_ms=poison.REST_MIN_MS)["ok"])
+        self.assertFalse(self.judge("rest", first_rest_samples=3, latched_samples=900)["ok"])
         # Exactly 90% passes; a sample below it does not.
         self.assertTrue(self.judge("rest", park_samples=1000, in_park_samples=900)["ok"])
         self.assertFalse(self.judge("rest", park_samples=1000, in_park_samples=899)["ok"])
@@ -183,14 +197,26 @@ class VerdictTest(unittest.TestCase):
         result = self.judge("rez", log=group, rez_starts=[unsafe], rez_starts_unsafe=1)
         self.assertFalse(result["ok"])
         self.assertEqual(result["measured"]["group_rez_unsafe_starts"], 1)
-        # The same start by dungeon-clear's or playerbots' own rez (no group_rez_cast after it): counted, not judged.
+        self.assertIs(result["measured"]["group_rez_exercised"], True)
+        # The same start by dungeon-clear's or playerbots' own rez (no group_rez_cast for it): counted, not judged, and
+        # the run says group rez's start check was not exercised.
         other = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1), 7)
         result = self.judge("rez", log=other, rez_starts=[unsafe], rez_starts_unsafe=1)
         self.assertTrue(result["ok"])
-        self.assertEqual((result["measured"]["group_rez_starts"], result["measured"]["other_rez_starts"]), (0, 1))
+        self.assertEqual((result["measured"]["group_rez_starts"], result["measured"]["dc_rez_starts"]), (0, 1))
+        self.assertIs(result["measured"]["group_rez_exercised"], False)
         # A group rez start whose caster stands clear: passes, whatever happens at the body.
         clear = dict(unsafe, caster_unsafe=False)
         self.assertTrue(self.judge("rez", log=group, rez_starts=[clear])["ok"])
+
+    def test_the_gate_and_campaign_lines_say_whether_group_rez_was_exercised(self):
+        def runs(*flags):
+            return dict(runs=[dict(measured=dict(group_rez_exercised=f)) for f in flags])
+        self.assertEqual(poison.group_rez_note(runs(False, False, False) | dict(group_rez_exercised_runs=0)),
+                         "; group rez start check: not exercised")
+        self.assertEqual(poison.group_rez_note(runs(True, False, True) | dict(group_rez_exercised_runs=2)),
+                         "; group rez start check: exercised in 2/3 runs")
+        self.assertEqual(poison.group_rez_note(dict(runs=[])), "")
 
     def test_a_refused_prepare_alone_is_not_an_unsafe_start(self):
         refused = poison.log_counts(LOG + "group_rez_cast_refused guid=4 body=10 result=67\n", 7)
@@ -199,13 +225,38 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(result["measured"]["group_rez_refused"], {"67": 1})
         self.assertEqual((result["measured"]["rez_attempts"], result["measured"]["rez_starts"]), (3, 0))
 
-    def test_a_group_rez_cast_line_claims_only_the_start_just_before_it(self):
+    def test_a_group_rez_cast_pairs_with_its_start_by_ids_never_by_distance(self):
+        # The latest earlier start with the same caster guid, body guid and spell, however many lines lie between.
         text = (REZ_START.format(id=1, unsafe=0) + "something else\n" + REZ_START.format(id=2, unsafe=0)
-                + "group_rez_cast guid=4 body=10 spell=48950\n" + "x\n" * 9 + REZ_START.format(id=3, unsafe=0)
-                + "x\n" * (poison.GROUP_REZ_LINES + 1) + "group_rez_cast guid=4 body=10 spell=48950\n")
-        self.assertEqual(poison.log_counts(text, 7)["group_rez_start_ids"], [2])
-        other_caster = REZ_START.format(id=4, unsafe=0) + "group_rez_cast guid=6 body=10 spell=48950\n"
-        self.assertEqual(poison.log_counts(other_caster, 7)["group_rez_start_ids"], [])
+                + "x\n" * 40 + "group_rez_cast guid=4 body=10 spell=48950\n")
+        found = poison.log_counts(text, 7)
+        self.assertEqual((found["group_rez_start_ids"], found["rez_start_ids"], found["group_rez_unpaired"]), ([2], [1, 2], 0))
+        # A cast line with no start of its ids (another caster, spell or body) is unpaired: plumbing, never "other".
+        for line in ("group_rez_cast guid=6 body=10 spell=48950\n", "group_rez_cast guid=4 body=10 spell=49277\n",
+                     "group_rez_cast guid=4 body=11 spell=48950\n"):
+            with self.subTest(line=line):
+                self.assertEqual(poison.log_counts(REZ_START.format(id=4, unsafe=0) + line, 7)["group_rez_unpaired"], 1)
+        unpaired = poison.log_counts(LOG + "group_rez_cast guid=4 body=10 spell=48950\n", 7)
+        result = self.judge("rez", log=unpaired)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["plumbing_problems"])
+
+    def test_rez_starts_must_be_in_both_the_log_and_the_observation(self):
+        start = dict(id=1, caster=2, target=7, spell=48950, at_ms=5000, cast_ms=8183, caster_unsafe=False, body_reached=False)
+        logged = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=0), 7)
+        self.assertTrue(self.judge("rez", log=logged, rez_starts=[start])["ok"])
+        for log, starts in ((counts(), [start]), (logged, []), (logged, [dict(start, id=2)])):
+            with self.subTest(starts=starts):
+                result = self.judge("rez", log=log, rez_starts=starts)
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["plumbing_problems"])
+
+    def test_patchwerk_must_be_dead_after_setup(self):
+        for value in (False, None, 1):
+            with self.subTest(value=value):
+                result = self.judge(patchwerk_dead=value)
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["plumbing_problems"])
 
     def test_malformed_observations_never_raise(self):
         for broken in ({}, None, "text", dict(observation(), deaths=None), dict(observation(), in_park_samples="x"),
@@ -437,7 +488,11 @@ class NativeSourceTest(unittest.TestCase):
         self.assertEqual(poison.SETUP_DONE, (0, 3, 4, 5, 6, 7, 8, 10, 11))
         self.assertIn("SetCompletedEncountersMask(0x2ff", self.source)
         self.assertEqual(poison.SETUP_MASK, 0x2FF)
-        self.assertIn("KillPatchwerk(human->GetMap())", self.source)
+        self.assertIn("patchwerkDead = KillPatchwerk(human->GetMap());", self.source)
+        self.assertIn('{"patchwerk_dead", patchwerkDead}', self.source)
+        # Only the first rest is judged, and its length is the window the floor applies to.
+        self.assertIn('{"first_rest_ms", firstRestMs}, {"first_rest_samples", firstRestSamples}', self.source)
+        self.assertRegex(self.source, r"if \(parkOpen\)\s*\{\s*\+\+firstRestSamples;")
 
     def test_a_rez_is_judged_when_it_starts(self):
         # Started: the prepare succeeded (OnSpellPrepare); a refused prepare only counts as an attempt.

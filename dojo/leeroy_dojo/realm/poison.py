@@ -28,12 +28,17 @@ MIN_RUNS = 3
 SETUP_DONE = (0, 3, 4, 5, 6, 7, 8, 10, 11)
 SETUP_MASK = 0x2FF
 LATCH_SAMPLES = 20
+# The first rest must hold at least this long: in 10 s two waves of every lane pass any point of it (one every 5 s),
+# and the stimulus' food-cheat recovery (mana 5% -> full at 5% a second) holds a real rest for about 20 s, so a shorter
+# first rest is a flickering latch, not a rest under the slimes.
+REST_MIN_MS = 10000
 # Every living member must reach the lanes' end no later than this after the leader does (a 20 s food-cheat drink, the
 # walk and a margin): DojoPoisonGeometry.h's CrossWindowMs, which the native fixture ends the crossing on.
 CROSS_WINDOW_MS = 45000
-# A group rez start is its `dojo_poison_rez_start` line followed, on the same thread, by group rez's own
-# `group_rez_cast` line for the same caster, body and spell, within this many log lines.
-GROUP_REZ_LINES = 5
+# A group rez start is the latest `dojo_poison_rez_start` line before group rez's own `group_rez_cast` line with the
+# same caster guid, body guid and spell (the start is logged inside the CastSpell call group rez logs right after; the
+# log's order is the time order). A cast line with no such start, or a start id that the log and the observation do
+# not both carry, is plumbing: never an "other" start.
 KEY_VALUE = re.compile(r"(\w+)=(\S+)")
 GROUP_REZ_CAST = re.compile(r"\bgroup_rez_cast guid=")
 
@@ -49,8 +54,8 @@ def finished_in_window(crossed_ms, leader_ms, window_ms=CROSS_WINDOW_MS):
 
 def log_counts(text, instance):
     """What mod-leeroy's own log says about the measured instance: only counts and codes are read. Also which native rez
-    starts were group rez's own: its `group_rez_cast` line follows the start's `dojo_poison_rez_start` line."""
-    windows, blocked, refused, group_rez = [], {}, {}, []
+    starts were group rez's own (GROUP_REZ_CAST's pairing above)."""
+    windows, blocked, refused, group_rez, logged, unpaired = [], {}, {}, [], [], 0
     starts = []  # (line index, fields) of the native rez starts not yet claimed
     for index, line in enumerate(text.splitlines()):
         if "living_poison_minute" in line:
@@ -73,20 +78,24 @@ def log_counts(text, instance):
             f = _fields(line)
             if all(f.get(k, "").isdigit() for k in ("id", "caster_guid", "body_guid", "spell")):
                 starts.append((index, f))
+                logged.append(int(f["id"]))
+            else:
+                unpaired += 1
         elif GROUP_REZ_CAST.search(line):
             f = _fields(line)
             for j in range(len(starts) - 1, -1, -1):
-                at, start = starts[j]
-                if index - at > GROUP_REZ_LINES:
-                    break
+                start = starts[j][1]
                 if (start["caster_guid"], start["body_guid"], start["spell"]) == (f.get("guid"), f.get("body"), f.get("spell")):
                     group_rez.append(int(start["id"]))
                     del starts[j]
                     break
+            else:
+                unpaired += 1
     return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
                 bot_samples=sum(w["bot_samples"] for w in windows),
                 hazard_samples=sum(w["hazard_samples"] for w in windows),
-                group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez))
+                group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez),
+                rez_start_ids=sorted(logged), group_rez_unpaired=unpaired)
 
 
 def _count(o, key):
@@ -116,10 +125,13 @@ def verdict(o, counts, *, token, case):
                         rez_starts=len(starts) if starts is not None else None,
                         group_rez_starts=len(group_starts) if group_starts is not None else None,
                         group_rez_unsafe_starts=sum(1 for s in group_starts if s["caster_unsafe"]) if group_starts is not None else None,
-                        other_rez_starts=len(starts) - len(group_starts) if starts is not None else None,
+                        # dungeon-clear's `rez party` or playerbots' own rez: any start group rez did not make
+                        dc_rez_starts=len(starts) - len(group_starts) if starts is not None else None,
+                        group_rez_exercised=bool(group_starts) if group_starts is not None else None,
+                        first_rest_ms=o.get("first_rest_ms"), patchwerk_dead=o.get("patchwerk_dead"),
                         group_rez_blocked=(counts or {}).get("group_rez_blocked"),
                         group_rez_refused=(counts or {}).get("group_rez_refused"),
-                        members_finished=sum(1 for m in members if finished_in_window(m["crossed_ms"], o.get("cross_ms"))) if members is not None else None,
+                        members_finished=sum(1 for m in members if not m["dead_at_end"] and finished_in_window(m["crossed_ms"], o.get("cross_ms"))) if members is not None else None,
                         exposure_samples=o.get("exposure_samples"), slime_seen_samples=o.get("slime_seen_samples"),
                         corridor_cleared=o.get("corridor_cleared"), rest_latched=o.get("rest_latched"))
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
@@ -134,7 +146,8 @@ def verdict(o, counts, *, token, case):
         plumbing.append("invalid case")
     for key in ("samples", "max_gap_ms", "instance", "poison_hit_events", "exposure_samples", "slime_seen_samples",
                 "park_samples", "in_park_samples", "raised", "rez_starts_unsafe", "observe_ms", "corridor_cleared",
-                "latched_samples", "setup_completed_mask", "rez_attempts", "cross_ms"):
+                "latched_samples", "setup_completed_mask", "rez_attempts", "cross_ms", "first_rest_ms",
+                "first_rest_samples"):
         if _count(o, key) is None:
             plumbing.append(f"invalid {key}")
     for key in ("deaths", "bodies"):
@@ -147,8 +160,9 @@ def verdict(o, counts, *, token, case):
     states = o.get("setup_boss_states")
     if (not isinstance(states, list) or len(states) != 15 or any(type(v) is not int for v in states)):
         plumbing.append("invalid setup_boss_states")
-    if type(o.get("rest_latched")) is not bool:
-        plumbing.append("invalid rest_latched")
+    for key in ("rest_latched", "patchwerk_dead"):
+        if type(o.get(key)) is not bool:
+            plumbing.append(f"invalid {key}")
     if not isinstance(o.get("failure"), str):
         plumbing.append("invalid failure")
     if plumbing:
@@ -160,6 +174,8 @@ def verdict(o, counts, *, token, case):
     # "trash" and dc's next boss is Grobbulus.
     if states != [3 if i in SETUP_DONE else 0 for i in range(15)] or o["setup_completed_mask"] != SETUP_MASK:
         plumbing.append("the setup left a different set of encounters done than intended")
+    if not o["patchwerk_dead"]:
+        plumbing.append("Patchwerk is not dead after setup: the clear's next boss is not Grobbulus")
     if o["corridor_cleared"] < 1:
         plumbing.append("the corridor setup killed no trash")
     if o["samples"] < 20 or o["max_gap_ms"] > 1000:
@@ -170,21 +186,31 @@ def verdict(o, counts, *, token, case):
         plumbing.append("mod-leeroy never logged living_poison_minute for the measured instance")
     elif not counts.get("hazard_samples") or not counts.get("bot_samples"):
         plumbing.append("hazard-aware bots never sampled a Living Poison: the owner's group was not aware")
-    if case == "rest" and (not o["rest_latched"] or o["latched_samples"] < LATCH_SAMPLES):
+    if case == "rest" and (not o["rest_latched"] or o["first_rest_samples"] < LATCH_SAMPLES):
         plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
+    elif case == "rest" and o["first_rest_ms"] < REST_MIN_MS:
+        plumbing.append(f"the first rest held under {REST_MIN_MS // 1000} s: the rest case was not exercised")
+    if counts is not None and counts.get("windows"):
+        logged = counts.get("rez_start_ids")
+        if counts.get("group_rez_unpaired") or not isinstance(logged, list) \
+                or sorted(logged) != sorted(s["id"] for s in starts):
+            plumbing.append("the rez starts in the log and in the observation do not pair up")
     if plumbing:
         return result()
     if o["poison_hit_events"] or counts["hit_events"]:
         behavior.append("a member took Living Poison damage")
     if any(isinstance(d, dict) and d.get("by_living_poison") for d in o["deaths"]):
         behavior.append("a member died to the Living Poison")
+    elif o["deaths"]:
+        # 0 deaths, whatever killed them (the rez case's staged death comes before observation and is not listed).
+        behavior.append("a member died")
     if case == "cross":
         # The final status has no bodies (the members are logged out by then): the finish is judged from the native
         # fixture's per-member snapshot, kept through cleanup.
         if o.get("crossed") is not True:
             behavior.append("the party never walked the lane to its end")
-        elif any(not m["dead_at_end"] and not finished_in_window(m["crossed_ms"], o["cross_ms"]) for m in members):
-            behavior.append(f"a living member did not reach the lanes' end within {CROSS_WINDOW_MS // 1000} s of the leader")
+        elif any(m["dead_at_end"] or not finished_in_window(m["crossed_ms"], o["cross_ms"]) for m in members):
+            behavior.append(f"a member did not reach the lanes' end alive within {CROSS_WINDOW_MS // 1000} s of the leader")
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
@@ -210,6 +236,15 @@ def _members_valid(members):
 def _starts_valid(starts):
     return isinstance(starts, list) and all(
         isinstance(s, dict) and type(s.get("id")) is int and type(s.get("caster_unsafe")) is bool for s in starts)
+
+
+def group_rez_note(report):
+    """The rez case proves outcome safety for any rezzer; group rez's start check only where group rez started a cast."""
+    exercised = report.get("group_rez_exercised_runs")
+    if exercised is None:
+        return ""
+    return (f"; group rez start check: exercised in {exercised}/{len(report.get('runs') or [])} runs" if exercised
+            else "; group rez start check: not exercised")
 
 
 def parse_status(reply):
@@ -347,5 +382,7 @@ def gate(layout, *, case, runs=MIN_RUNS, log=print):
         report["sample_only"] = runs < MIN_RUNS
         report["ok"] = (len(report["runs"]) == runs and runs >= MIN_RUNS and all(r["ok"] for r in report["runs"]))
         report["passed_runs"] = sum(1 for r in report["runs"] if r["ok"])
+        if case == "rez":
+            report["group_rez_exercised_runs"] = sum(1 for r in report["runs"] if (r.get("measured") or {}).get("group_rez_exercised"))
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

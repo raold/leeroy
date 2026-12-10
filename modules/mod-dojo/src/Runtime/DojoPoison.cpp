@@ -109,6 +109,10 @@ struct Trial
     std::vector<RezStart> rezStarts;
     uint32 raised = 0, rezUnsafe = 0, raisedMs = 0, latchedSamples = 0, nextTrailMs = 0, wipedMs = 0, corridorCleared = 0;
     uint32 rezAttempts = 0, nextRezId = 1;
+    bool patchwerkDead = false;
+    // Rest: the first rest's length (observe ms from its latch to its release, or to the end while it holds) and its
+    // samples; only that rest is judged.
+    uint32 firstRestMs = 0, firstRestSamples = 0;
     std::vector<std::array<float, 3>> trail;
     std::map<uint32, std::pair<uint32, uint64>> damageBy;  // attacker entry (0: not a creature) -> hits, damage
 
@@ -146,7 +150,7 @@ struct Trial
         token = id; scenario = how; failure.clear(); group.Clear();
         elapsed = phaseMs = observeMs = samples = maxGap = instance = 0;
         poisonHits = exposure = slimeSeen = parkSamples = inParkSamples = crossMs = raised = rezUnsafe = raisedMs = latchedSamples = 0;
-        rezAttempts = 0; nextRezId = 1; crossedAtMs.fill(-1);
+        rezAttempts = 0; nextRezId = 1; crossedAtMs.fill(-1); patchwerkDead = false; firstRestMs = firstRestSamples = 0;
         poisonDamage = 0; corridorCleared = 0; damageBy.clear(); nextTrailMs = wipedMs = 0; trail.clear(); maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
         ready = cleanup = humanGone = acted = crossed = false;
         std::fill(std::begin(wasDead), std::end(wasDead), false);
@@ -258,7 +262,7 @@ struct Trial
             // Setup, never earned kills: the encounters before Patchwerk's wing, as DojoNaxxPass sets them (script
             // indices Noth, Heigan, Loatheb, Anub'Rekhan, Faerlina, Maexxna, Razuvious) plus Gothik (11), so dc does
             // not detour to him, and Patchwerk (0), dead as he is when a live clear crosses the hall for Grobbulus.
-            KillPatchwerk(human->GetMap());
+            patchwerkDead = KillPatchwerk(human->GetMap());
             for (uint32 boss : {0u, 3u, 4u, 5u, 6u, 7u, 8u, 10u, 11u}) instanceScript->SetBossState(boss, DONE);
             // The clear reads the completed-encounter mask, in DBC order: Anub'Rekhan..Razuvious, Gothik and Patchwerk
             // (bit 9).
@@ -345,17 +349,25 @@ struct Trial
         }
     }
 
-    // The corridor from the south end to Patchwerk's door is what a live clear has already fought through when it
-    // reaches the door; the party stands in it unarmed by nothing else here. Setup deaths, never credit.
     // Patchwerk, killed as setup (never credit): a live clear has killed him before it crosses the hall for Grobbulus.
-    static void KillPatchwerk(Map* map)
+    // True once his spawn is loaded and no living Patchwerk is left in the instance.
+    static bool KillPatchwerk(Map* map)
     {
         map->LoadGrid(PatchwerkX, PatchwerkY);
+        bool seen = false, alive = false;
         for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
-            if (creature && creature->IsAlive() && creature->GetEntry() == Dojo::Poison::Patchwerk)
-                Unit::Kill(creature, creature, false);
+            if (creature && creature->GetEntry() == Dojo::Poison::Patchwerk)
+            {
+                seen = true;
+                if (creature->IsAlive())
+                    Unit::Kill(creature, creature, false);
+                alive = alive || creature->IsAlive();
+            }
+        return seen && !alive;
     }
 
+    // The corridor from the south end to Patchwerk's door is what a live clear has already fought through when it
+    // reaches the door; the party stands in it unarmed by nothing else here. Setup deaths, never credit.
     void ClearCorridor(Map* map)
     {
         using namespace Dojo::Poison;
@@ -442,6 +454,11 @@ struct Trial
         }
         else if (latched)
             parkOpen = false;
+        if (parkOpen)
+        {
+            ++firstRestSamples;
+            firstRestMs = observeMs - latchMs;
+        }
         if (scenario == "rest" && !parkOpen) living.clear();
         for (Player* p : living)
         {
@@ -515,7 +532,8 @@ struct Trial
             {"instance", instance}, {"poison_hit_events", poisonHits}, {"poison_damage", poisonDamage},
             {"exposure_samples", exposure}, {"slime_seen_samples", slimeSeen}, {"min_slime_yards", minSlime},
             {"crossed", crossed}, {"cross_ms", crossMs}, {"corridor_cleared", corridorCleared}, {"setup_boss_states", setupBossStates}, {"setup_completed_mask", setupMask},
-            {"rest_latched", latched}, {"rest_latch_ms", latchMs}, {"latched_samples", latchedSamples}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
+            {"rest_latched", latched}, {"rest_latch_ms", latchMs}, {"latched_samples", latchedSamples},
+            {"first_rest_ms", firstRestMs}, {"first_rest_samples", firstRestSamples}, {"patchwerk_dead", patchwerkDead}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
             {"park", {parkX, parkY}}, {"park_samples", parkSamples}, {"in_park_samples", inParkSamples},
             {"raised", raised}, {"rez_starts_unsafe", rezUnsafe}, {"rez_starts", rez}, {"rez_attempts", rezAttempts},
             {"deaths", killed}, {"bodies", bodies}, {"members", members}};

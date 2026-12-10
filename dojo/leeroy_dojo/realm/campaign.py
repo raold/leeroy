@@ -158,6 +158,9 @@ def run(layout, *, gate, runs=3, log=print):
                         trial_plumbing.append("fixture checkpoint changed between cases or runs")
             entry = dict(index=index, out=str(child_dir), report_sha256=raids.fingerprint(receipt),
                          plumbing_problems=trial_plumbing, behavior_problems=trial_behavior, ok=False)
+            if gate == "poison-rez":
+                exercised = bool((child.get("measured") or {}).get("group_rez_exercised"))
+                report["group_rez_exercised_runs"] = report.get("group_rez_exercised_runs", 0) + exercised
             report["runs"].append(entry)
             if world.running(layout):
                 trial_plumbing.append("realm still running after child")

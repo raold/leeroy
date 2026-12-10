@@ -191,16 +191,18 @@ def run(args: argparse.Namespace) -> int:
             print(f"Yogg wave: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             return 0 if report["ok"] else 1
         elif command == "poison-acceptance":
-            from .poison import gate as gate_poison
+            from .poison import gate as gate_poison, group_rez_note
             report = gate_poison(layout, case=args.case, runs=args.runs)
             print(f"Living Poison {args.case}: {report['passed_runs']}/{args.runs} runs passed"
                   + (" (a sample, not a pass)" if report["sample_only"] else "")
-                  + f"; {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+                  + f"; {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report) + f" ({report['out']})")
             return 0 if report["ok"] else 1
         elif command == "gate-campaign":
             from .campaign import run as run_campaign
+            from .poison import group_rez_note
             report = run_campaign(layout, gate=args.gate, runs=args.runs)
-            print(f"Gate campaign: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            print(f"Gate campaign: {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report)
+                  + f" ({report['out']})")
             return 0 if report["ok"] else 1
         elif command == "valithria-encounter":
             from .raids import ENCOUNTER_RUNS, encounter
