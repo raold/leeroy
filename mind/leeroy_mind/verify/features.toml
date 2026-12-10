@@ -840,7 +840,7 @@ example = "2026-12-05 22:10:00 owner_instant_bolts_removed spell=45365 reason=of
 [[feature]]
 id = "offline_toc"
 name = "Offline raids in Trial of the Crusader"
-prs = [397, 410]
+prs = [397, 410, 582]
 since = "2026-11-20T22:20"
 note = "Dungeon-clear's own lines reach Playerbots.log only while its channel falls back there; mod_dungeon_clear.conf routes it to DungeonClear.log, which has no times and is not read, so they are observed only. The pulls and raid rows in mind.db decide."
 
