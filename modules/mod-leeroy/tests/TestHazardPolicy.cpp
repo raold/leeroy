@@ -2017,7 +2017,7 @@ LEEROY_TEST(Hazard_ARezCasterKeepsOutOfASlimesBlastNotJustItsTrigger)
     CHECK_EQ(HazardBurstRadius(*ProximityHazardFor(34362), 0.0f, 3.0f, 1.0f), 3.0f + kHazardMarginYards);
     CHECK_EQ(HazardBurstRadius(ProximityHazardRule{}, 0.0f, 0.0f, 1.0f), 0.0f);
     // A slime walking down the y axis from (0, 20) at 2.5 yards a second, 16 s to its lane's end at (0, -20).
-    HazardBlaster const slime{{0, 20, 0}, 0.0f, -2.5f, 16.0f, burst};
+    HazardBlaster const slime{{0, 20, 0}, 0.0f, -2.5f, 16.0f, burst, true};
     float const cast = 10.0f + kHazardEscapeAfterCast;
     HazardPoint const off{4.7f, 0, 0};
     HazardZone const zone = HazardLeadZone({0, 20, 0, HazardProximityRadius(poison, 0.0f, 1.0f), 1},
@@ -2034,9 +2034,9 @@ LEEROY_TEST(Hazard_ARezCasterKeepsOutOfASlimesBlastNotJustItsTrigger)
     CHECK(HazardBlastComes({0, 26, 0}, {slime}, reach, cast)); // behind it, 6 yards off where it starts: within 6.5
     CHECK(!HazardBlastComes({0, 27, 0}, {slime}, reach, cast));
     CHECK(!HazardBlastComes({0, 0, 12.0f}, {slime}, reach, cast));
-    CHECK(!HazardBlastComes(off, {HazardBlaster{{0, 20, 0}, 0.0f, -2.5f, 16.0f, 0.0f}}, reach, cast));
+    CHECK(!HazardBlastComes(off, {HazardBlaster{{0, 20, 0}, 0.0f, -2.5f, 16.0f, 0.0f, true}}, reach, cast));
     // A slime at its lane's end stands there until it despawns: whoever walks into it sets it off.
-    HazardBlaster const halted{{0, -20, 0}, 0.0f, 0.0f, 0.0f, burst};
+    HazardBlaster const halted{{0, -20, 0}, 0.0f, 0.0f, 0.0f, burst, true};
     CHECK(HazardBlastComes({5.0f, -20, 0}, {halted}, reach, cast));
     CHECK(!HazardBlastComes({7.0f, -20, 0}, {halted}, reach, cast));
 }
@@ -2061,7 +2061,7 @@ LEEROY_TEST(Hazard_ARezStartSeesASlimeThatSpawnedJustBefore)
     auto const walker = [&](float yards)
     {
         return HazardBlaster{down(yards, 0.0f), ux * kPoisonSpeed, uy * kPoisonSpeed,
-            (length - yards) / kPoisonSpeed, burst};
+            (length - yards) / kPoisonSpeed, burst, true};
     };
     HazardPoint const caster = down(20.2f, 2.5f);
     // The last pass, 0.42 s before the cast: the lane's previous slime had passed the caster and walks on, away.
@@ -2099,7 +2099,7 @@ std::vector<HazardBlaster> PoisonBlasters(float t, std::vector<std::uint64_t> co
     {
         if (std::find(gone.begin(), gone.end(), p.id) != gone.end())
             continue;
-        HazardBlaster npc{p.at, 0.0f, 0.0f, 0.0f, 5.0f};
+        HazardBlaster npc{p.at, 0.0f, 0.0f, 0.0f, 5.0f, true};
         if (p.next)
         {
             float const left = Dist(p.at, *p.next);
@@ -2299,7 +2299,7 @@ LEEROY_TEST(Hazard_ARezzerRefusedInALaneGetsASpotOutOfEveryLane)
         float const length = Dist(l.start, l.end);
         HazardPoint const at = OnLane(lane, length / 2.0f);
         npcs.push_back({at, (l.end.x - l.start.x) / length * kPoisonSpeed, (l.end.y - l.start.y) / length * kPoisonSpeed,
-            length / 2.0f / kPoisonSpeed, 5.0f});
+            length / 2.0f / kPoisonSpeed, 5.0f, true});
     }
     std::vector<HazardLaneBand> const bands = HazardLaneBands(npcs, reach);
     CHECK_EQ(bands.size(), 3u);
@@ -2329,7 +2329,7 @@ LEEROY_TEST(Hazard_ARezzerRefusedInALaneGetsASpotOutOfEveryLane)
     PoisonLane const& middle = kPoisonLanes[1];
     float const length = Dist(middle.start, middle.end);
     HazardBlaster const spawned{middle.start, (middle.end.x - middle.start.x) / length * kPoisonSpeed,
-        (middle.end.y - middle.start.y) / length * kPoisonSpeed, length / kPoisonSpeed, 5.0f};
+        (middle.end.y - middle.start.y) / length * kPoisonSpeed, length / kPoisonSpeed, 5.0f, true};
     CHECK(!HazardBlastComes(spots.front(), {spawned}, reach, 11.0f));
     CHECK(HazardBlastComes(rezzer, {spawned}, reach, 11.0f));
     // No spot within range: none, and the job walks it to the body as before.
@@ -2343,7 +2343,8 @@ LEEROY_TEST(Hazard_ARezzerRefusedInALaneGetsASpotOutOfEveryLane)
 LEEROY_TEST(Hazard_TheCastSpotIsTheNearestOutOfTheLanes)
 {
     HazardPoint const body{0, 0, 0};
-    std::vector<HazardLaneBand> const bands = HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 5.0f}}, 1.5f);
+    std::vector<HazardLaneBand> const bands =
+        HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 5.0f, true}}, 1.5f);
     CHECK_EQ(bands.size(), 1u);
     CHECK(Dist(bands[0].from, {0, 50, 0}) < 0.01f);
     CHECK(Dist(bands[0].to, {0, -10, 0}) < 0.01f);
@@ -2360,14 +2361,16 @@ LEEROY_TEST(Hazard_TheCastSpotIsTheNearestOutOfTheLanes)
     HazardPoint const capped = first({0, -12, 0}, bands);
     CHECK(HazardOutOfBands(capped, bands));
     CHECK(Dist(capped, {0, -12, 0}) < 5.0f);
-    std::vector<HazardLaneBand> const standing = HazardLaneBands({HazardBlaster{{0, 0, 0}, 0, 0, 0, 5.0f}}, 1.5f);
+    std::vector<HazardLaneBand> const standing = HazardLaneBands({HazardBlaster{{0, 0, 0}, 0, 0, 0, 5.0f, true}}, 1.5f);
     CHECK(Dist(standing[0].from, standing[0].to) < 0.01f);
     HazardPoint const round = first({1, 0, 0}, standing);
     CHECK(Dist(round, body) > 6.5f);
     CHECK(Dist(round, {1, 0, 0}) < 6.0f); // just out of the circle, on the rezzer's side
-    std::vector<HazardLaneBand> const above = HazardLaneBands({HazardBlaster{{0, 10, 12.0f}, 0.0f, -2.5f, 8.0f, 5.0f}}, 1.5f);
+    std::vector<HazardLaneBand> const above =
+        HazardLaneBands({HazardBlaster{{0, 10, 12.0f}, 0.0f, -2.5f, 8.0f, 5.0f, true}}, 1.5f);
     CHECK(Dist(first({1, 0, 0}, above), {1, 0, 0}) < 0.01f);
-    CHECK(HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 0.0f}}, 1.5f).empty()); // nothing that blasts
+    // Nothing that blasts.
+    CHECK(HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 0.0f, true}}, 1.5f).empty());
 }
 
 // The start check sees only the slimes there now. A rezzer standing 5.5 yards off lane 1's line near its head, the
@@ -2390,7 +2393,7 @@ LEEROY_TEST(Hazard_ARezIsNotBegunInALaneBandWithNoSlimeBehindIt)
     auto const walker = [&](float yards)
     {
         return HazardBlaster{down(yards, 0.0f), ux * kPoisonSpeed, uy * kPoisonSpeed,
-            (length - yards) / kPoisonSpeed, 5.0f};
+            (length - yards) / kPoisonSpeed, 5.0f, true};
     };
     HazardPoint const rezzer = down(8.0f, 5.5f);
     std::vector<HazardBlaster> const scan{walker(14.0f)}; // past it, walking on down the lane
@@ -2417,7 +2420,7 @@ LEEROY_TEST(Hazard_CastSpotsSpreadRoundTheBody)
     HazardPoint const body{0, 0, 0};
     HazardPoint const rezzer{-1, 0, 0};
     std::vector<HazardLaneBand> const bands =
-        HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 5.0f}}, 1.5f);
+        HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 5.0f, true}}, 1.5f);
     std::vector<HazardPoint> const spots = HazardRezSpots(rezzer, body, 28.0f, bands, kHazardRezSectors);
     CHECK_EQ(spots.size(), static_cast<std::size_t>(kHazardRezSectors));
     if (spots.empty())
@@ -2447,15 +2450,36 @@ LEEROY_TEST(Hazard_ARezzersCastSpotHoldsWhileOutOfTheLanes)
 {
     HazardPoint const body{0, 0, 0};
     HazardPoint const spot{-7, 0, 0};
-    std::vector<HazardLaneBand> const now = HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 5.0f}}, 1.5f);
+    std::vector<HazardLaneBand> const now =
+        HazardLaneBands({HazardBlaster{{0, 10, 0}, 0.0f, -2.5f, 8.0f, 5.0f, true}}, 1.5f);
     std::vector<HazardLaneBand> const later =
-        HazardLaneBands({HazardBlaster{{0, 5, 0}, 0.0f, -2.5f, 6.0f, 5.0f}}, 1.5f);
+        HazardLaneBands({HazardBlaster{{0, 5, 0}, 0.0f, -2.5f, 6.0f, 5.0f, true}}, 1.5f);
     CHECK(HazardRezSpotHolds(spot, body, 28.0f, now));
     CHECK(HazardRezSpotHolds(spot, body, 28.0f, later));
     std::vector<HazardLaneBand> const across =
-        HazardLaneBands({HazardBlaster{{-20, -1, 0}, 2.5f, 0.0f, 12.0f, 5.0f}}, 1.5f); // a lane along the x axis
+        HazardLaneBands({HazardBlaster{{-20, -1, 0}, 2.5f, 0.0f, 12.0f, 5.0f, true}}, 1.5f); // a lane along the x axis
     CHECK(!HazardRezSpotHolds(spot, body, 28.0f, across));
     CHECK(!HazardRezSpotHolds(spot, body, 6.0f, now));
+}
+
+// Yogg-Saron's Ominous Clouds drift round the room in circles (MoveCirclePath): a band along a cloud's current tangent
+// would refuse a rezzer on a line the cloud curves away from. Only lane walkers (a rule's `walks`: straight to a known
+// end) mark lanes; a cloud marks none, and only its blast within the cast refuses a start, as round 5's check did.
+LEEROY_TEST(Hazard_ACirclingCloudMarksNoLaneButItsBlastStillRefuses)
+{
+    float const reach = 1.5f;
+    float const cast = 10.0f + kHazardEscapeAfterCast;
+    float const burst = HazardBurstRadius(*ProximityHazardFor(33292), 0.0f, 0.0f, 1.0f); // 6 + 1 + 1.5
+    CHECK(!ProximityHazardFor(33292)->walks);
+    // Drifting east along y = 0 at 2 yards a second for 3 s, to its next circle point at (6, 0).
+    HazardBlaster const cloud{{0, 0, 0}, 2.0f, 0.0f, 3.0f, burst, false};
+    CHECK(HazardLaneBands({cloud}, reach).empty());
+    HazardPoint const behind{-25, 0, 0}; // on its tangent, behind it: a lane walker's band would cover it
+    CHECK(!HazardOutOfBands(behind, HazardLaneBands({HazardBlaster{{0, 0, 0}, 2.0f, 0.0f, 3.0f, burst, true}}, reach)));
+    CHECK(!HazardRezStartRefused(behind, {cloud}, reach, cast));
+    CHECK(HazardRezStartRefused({8, 5, 0}, {cloud}, reach, cast)); // within its blast and reach of its drift
+    CHECK(HazardBlastComes({8, 5, 0}, {cloud}, reach, cast));
+    CHECK(HazardRezSpots({8, 5, 0}, {8, 0, 0}, 28.0f, HazardLaneBands({cloud}, reach), 8).size() == 8u); // no band
 }
 
 // Dungeon-clear off, he leads the hall himself and stands by a member that died on a lane, his two rezzers following

@@ -687,7 +687,7 @@ std::vector<HazardLaneBand> HazardLaneBands(std::vector<HazardBlaster> const& np
     std::vector<HazardLaneBand> bands;
     for (HazardBlaster const& npc : npcs)
     {
-        if (!(npc.burst > 0.0f))
+        if (!npc.lane || !(npc.burst > 0.0f))
             continue;
         HazardLaneBand band{npc.at, npc.at, npc.burst + reach};
         float const speed = std::hypot(npc.vx, npc.vy);

@@ -995,9 +995,10 @@ training state or pending bot command leaves the body to its owner (nothing adde
   exit leaves the other side of the lane, and keeps the spot it walks to while it stays in range, out of the bands and
   in sight (`HazardRezSpotHolds`), searching again only when it does not (`HazardLaneBands`, `HazardRezSpots`: each
   slime the scan sees marks its lane, the line through where it is and where it walks to, carried 40 yards back toward
-  its head, 6.5 yards wide, so the spot stays clear of the slimes that spawn after the scan too); to the body only when
-  there is no such spot. Round 5 walked it to the body: the step aside left it 4.5-6 yards off the line, still in the
-  band, follow took it back, and with dungeon-clear off the body was never raised
+  its head, 6.5 yards wide, so the spot stays clear of the slimes that spawn after the scan too; only lane walkers, a
+  rule's `walks`, mark lanes: Yogg-Saron's circling Ominous Clouds mark none and are judged by their blast alone, with
+  no spot search); to the body only when there is no such spot. Round 5 walked it to the body: the step aside left it
+  4.5-6 yards off the line, still in the band, follow took it back, and with dungeon-clear off the body was never raised
   (`Hazard_AGroupRezInTheHallWithDungeonClearOffRaisesTheBody`: he stands by a member dead on a lane, his two rezzers
   following him, 90 runs: round 5 raised 0 in 60 s; walked to a spot, 90, the slowest 12 s, no cast within 6.5 yards of
   a lane's walk, no slime set off). The walk-in is on no approach clock, so a passing slime never benches it as

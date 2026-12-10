@@ -229,7 +229,8 @@ HazardPoint PointOf(WorldObject const* object)
 // (HazardRezSpotHolds on this scan) and the body sees it; else, of the spots out of every lane band its scan marks
 // (HazardRezSpots, one a sector round the body), the first the navmesh reaches whose path ends within the spell's
 // range of the body (less kSpotMarginYards), still out of the bands, and in sight of the body. None when there is no
-// such spot: it then walks to the body, as before.
+// such spot, or no lane walker in the scan (a circling cloud is judged by its blast alone): it then walks to the body,
+// as before.
 std::optional<HazardPoint> CastSpot(Player* caster, Player* body, float castRange,
     std::vector<HazardBlaster> const& npcs, std::optional<HazardPoint> aimed)
 {

@@ -257,16 +257,19 @@ struct HazardBlaster
     HazardPoint at;
     float vx = 0, vy = 0, until = 0;
     float burst = 0;
+    bool lane = false; // it walks a lane: straight to a known end, where it stands (its rule `walks`: Living Poison)
 };
 // A rez is not begun where such an npc comes within its burst plus the caster's reach of the caster, on its floor,
 // within `seconds` (the cast and kHazardEscapeAfterCast): the caster stands still all that time, and anyone setting
 // the npc off near it catches it, so the trigger distance the step aside keeps (HazardMovingComes) is not enough.
 bool HazardBlastComes(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
-// Where such a body should stand is judged on the lanes those npcs walk, not on where they are now: each walker the
-// scan sees marks its lane, the line through where it is and where it walks to, carried kHazardLaneBackYards back
-// toward where it came from (the next one spawns there: a Living Poison lane's head is at most 38 yards from its
-// end), as wide as its burst plus the body's reach. One standing still marks a circle round itself. A spot out of
-// every band stays clear of every npc on those lanes, the ones that spawn after the scan too.
+// Where such a body should stand is judged on the lanes those npcs walk, not on where they are now: each lane walker
+// the scan sees (`lane`; one that circles, as Yogg-Saron's Ominous Clouds, marks none: its path curves away from any
+// line, and the blast check alone judges it) marks its lane, the line through where it is and where it walks to,
+// carried kHazardLaneBackYards back toward where it came from (the next one spawns there: a Living Poison lane's head
+// is at most 38 yards from its end), as wide as its burst plus the body's reach. One standing still marks a circle
+// round itself. A spot out of every band stays clear of every npc on those lanes, the ones that spawn after the scan
+// too.
 inline constexpr float kHazardLaneBackYards = 40.0f;
 struct HazardLaneBand
 {
@@ -277,9 +280,9 @@ std::vector<HazardLaneBand> HazardLaneBands(std::vector<HazardBlaster> const& np
 // Out of every band on its floor.
 bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands);
 // Whether group rez refuses to begin a rez where the caster stands (`at`), on one scan's walkers: a blast comes within
-// the cast and the escape (HazardBlastComes, the slimes there now), or it stands in a lane band (a slime that spawns
-// after the scan, on a stretch of its lane now empty behind the caster, would pass it within its blast). Every cast
-// spot (HazardRezSpots) is out of the bands, so a refused rezzer always has somewhere to go.
+// the cast and the escape (HazardBlastComes, every walker there now), or it stands in a lane walker's band (a slime
+// that spawns after the scan, on a stretch of its lane now empty behind the caster, would pass it within its blast).
+// Every cast spot (HazardRezSpots) is out of the bands, so a rezzer refused for a band always has somewhere to go.
 bool HazardRezStartRefused(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
 // Where a rezzer so refused walks to cast from instead of the body: spots on a kHazardRezGridYards grid round the
 // body, within `range` of it (the rez spell's range less a margin) and out of every band, the nearest the rezzer in

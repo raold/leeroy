@@ -527,7 +527,7 @@ struct BlastScanner
             }
             HazardPoint const at = PointOf(unit);
             HazardZone const led = HazardLeadZone({at.x, at.y, at.z, burst}, next, speed);
-            npcs.push_back({at, led.vx, led.vy, led.until, burst});
+            npcs.push_back({at, led.vx, led.vy, led.until, burst, rule->walks});
         }
     }
 
