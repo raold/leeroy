@@ -37,6 +37,9 @@ def add_parser(sub) -> None:
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     yogg = cmds.add_parser("yogg-acceptance", help="observe one real Yogg brain-team wave and its actual illusion")
     yogg.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
+    poison = cmds.add_parser("poison-acceptance",
+                             help="a dungeon-clear-led party in Naxxramas' Living Poison hall: crossing, resting or a rez in its lanes")
+    poison.add_argument("--case", required=True, choices=("cross", "rest", "rez"))
     from .campaign import GATES
     campaign = cmds.add_parser("gate-campaign", help="require consecutive complete gate pairs on one candidate")
     campaign.add_argument("--gate", required=True, choices=tuple(GATES))
@@ -185,6 +188,11 @@ def run(args: argparse.Namespace) -> int:
             from .yogg import run as run_yogg
             report = run_yogg(layout, profile=args.profile)
             print(f"Yogg wave: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            return 0 if report["ok"] else 1
+        elif command == "poison-acceptance":
+            from .poison import run as run_poison
+            report = run_poison(layout, case=args.case)
+            print(f"Living Poison {args.case}: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             return 0 if report["ok"] else 1
         elif command == "gate-campaign":
             from .campaign import run as run_campaign
