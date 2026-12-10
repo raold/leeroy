@@ -1,6 +1,6 @@
 """What she wants from a turn (human-likeness spec section 2; core plan Task 4).
 
-One want enum for the whole mind: `Intent`, the twelve codes think-dm's beat (talk/beat.py, spec
+One want enum for the whole mind: `Intent`, the codes think-dm's beat (talk/beat.py, spec
 section 7) asks the model to choose from on his whispers and DMs, with the words "You want to:"
 reads (WANT_WORDS). Everywhere else the want is drawn by code: `weights` is a small table by
 situation (his line's class, or the turn kind) times multipliers from her persona, her stance
@@ -13,8 +13,9 @@ attitude (never toward a member, never in a group DM), flirting scaled by her fo
 flirt); an answer owed to him never "just reacts" (it adds something); under his explicit whisper
 overlay (`tail`) she never vents, gossips, deflects, draws a line, sorts out plans or keeps it
 light (the overlay wins: PM log 2026-11-16; beat.wants_for drops the same wants from the beat);
-her feeling about him moves only her turns to him. With [talk] coherence (the pipeline fills
-the context's last fields): on his direct question or his pushback she never seeks reassurance,
+her feeling about him moves only her turns to him. Between members a CONTINUE turn may want to
+push back (DISAGREE: more the less agreeable she is), never on a turn to him, his bad news, a
+group DM or under his overlay. With [talk] coherence (the pipeline fills the context's last fields): on his direct question or his pushback she never seeks reassurance,
 vents, gossips or wants something from him (ANSWER_OFF), on his bad news she neither teases nor
 flirts (BAD_NEWS_OFF), in an explicit scene she never seeks reassurance, and while his question
 or disagreement is open her want is the one she had (`hold`: no draw, and the beat is offered
@@ -63,6 +64,7 @@ class Intent(StrEnum):
     REACT = "react"
     BOUNDARY = "boundary"
     LOGISTICS = "logistics"
+    DISAGREE = "disagree"  # appended last: stored codes keep their meaning
 
 
 # What "You want to:" reads for each (think-dm's words as merged, #329). {who} is the addressee:
@@ -80,6 +82,7 @@ WANT_WORDS: dict[Intent, str] = {
     Intent.REACT: "just react",
     Intent.BOUNDARY: "draw a line",
     Intent.LOGISTICS: "sort out the plan",
+    Intent.DISAGREE: "push back on {who}: you see it differently, so say so plainly",
 }
 
 INTENT_KINDS = frozenset({TurnKind.REPLY_HUMAN, TurnKind.CONTINUE, TurnKind.OPEN,
@@ -135,9 +138,9 @@ class IntentContext:
 
 def _row(vent=0.0, share=0.0, ask=0.0, tease=0.0, flirt=0.0, reassure_seek=0.0, gossip=0.0,
          deflect=0.0, small_talk=0.0, react=0.0, boundary=0.0,
-         logistics=0.0) -> dict[Intent, float]:
+         logistics=0.0, disagree=0.0) -> dict[Intent, float]:
     return dict(zip(Intent, (vent, share, ask, tease, flirt, reassure_seek, gossip, deflect,
-                             small_talk, react, boundary, logistics)))
+                             small_talk, react, boundary, logistics, disagree)))
 
 
 # Spec section 2's "small table": the base weights by situation, before the multipliers. His
@@ -148,7 +151,7 @@ ROWS: dict[str, dict[Intent, float]] = {
     "greeting": _row(1, 2, .5, 1, 1, .3, .3, .2, 3, 2, 0, .5),
     "remark": _row(1, 2, 1, 2, 1, .3, .5, .5, 1, 3, .3, .5),
     "flirt": _row(.3, 1, .5, 2, 4, 1, 0, 1, .5, 1, .5, 0),
-    "continue": _row(1, 1.5, 1, 2, 0, 0, 1, .5, 1, 3, .3, .5),
+    "continue": _row(1, 1.5, 1, 2, 0, 0, 1, .5, 1, 3, .3, .5, 1.2),
     "open": _row(1.5, 3, 1.5, 0, 0, 0, 1, 0, 1, 0, 0, 0),
     "hers": _row(1, 2, 1, 1.5, 4, 1, 0, 0, 1, 0, 0, 0),  # WHISPER, FLIRT: hers to him
 }
@@ -231,6 +234,12 @@ def weights(ctx: IntentContext) -> dict[Intent, float]:
         w[Intent.REASSURE_SEEK] *= 2
     if ctx.family == "group":
         w[Intent.FLIRT] = w[Intent.REASSURE_SEEK] = 0.0
+    # members push back on each other, the less agreeable the more; never at him (owner rule:
+    # every message from him gets a reply that adds something), on his bad news, in a group DM
+    # or under his overlay
+    w[Intent.DISAGREE] *= 1 + max(0, 6 - ctx.agreeableness) / 5
+    if ctx.to_him or ctx.bad_news or ctx.family == "group" or ctx.tail:
+        w[Intent.DISAGREE] = 0.0
     if ctx.tail:
         for i in TAIL_OFF:
             w[i] = 0.0

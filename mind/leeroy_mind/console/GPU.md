@@ -92,6 +92,22 @@ confirming its own models were unloaded; it names them. The next run that reads
 Ollama's model list and finds none of them removes it, and so does `gpu_run`
 `clear` once `ollama ps` shows them gone).
 
+The top-bar **GPU runs** button (`gpurunview.py`, counting the plans ready) opens
+the panel: each prepared plan's preview as the mind gives it, with the checks it
+took, **Go** and **Not now**; the run under way with **Abort run**; every marker as
+a banner with **Clear** (the mind's answer is shown in its words); and the last five
+receipts. A Go waits for the run's own preflight, up to 180 seconds, as the CLI's
+does. Under the strip, a line says when the live model was not restored, or names
+the program that holds the GPU while a run keeps it for that program. A plan
+whose preview has not come yet shows "Preview not ready" and offers no Go. With the
+mind stopped the panel reads the plan and ledger files only and offers no Go (ask
+Claude to run it from the command line), and **Abort run** stops a run started
+from the command line through `gputrain/abort.request`. **Free GPU** with the mind stopped does the same
+while such a run holds the GPU, instead of unloading Ollama beside it: the run's own
+stop unloads its models, and nothing reloads the live model while the mind is
+stopped. While that run's go is still starting, or when its lock cannot be read, Free GPU
+is refused in words and nothing is unloaded.
+
 ## Operator notes
 
 Native `mod-ollama-chat` is outside the mind's pause. A native bot event can still

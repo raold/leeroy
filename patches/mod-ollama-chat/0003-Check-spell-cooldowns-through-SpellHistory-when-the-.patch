@@ -1,0 +1,40 @@
+From 444ceca27d9751fce514511899e6fc47e01fee5c Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 15:27:12 -0500
+Subject: [PATCH 3/3] Check spell cooldowns through SpellHistory when the core
+ has it
+
+AzerothCore #28578 moved unit cooldowns to SpellHistory and removed
+Player::HasSpellCooldown. The spell list given to the model asks
+SpellHistory when the core provides SpellHistory.h, and the old call
+otherwise, so the module builds against either core.
+---
+ src/mod-ollama-chat_handler.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/mod-ollama-chat_handler.cpp b/src/mod-ollama-chat_handler.cpp
+index a03d8a3..61b51d5 100644
+--- a/src/mod-ollama-chat_handler.cpp
++++ b/src/mod-ollama-chat_handler.cpp
+@@ -5,6 +5,9 @@
+ #include "Channel.h"
+ #include "PlayerbotAI.h"
+ #include "PlayerbotMgr.h"
++#if __has_include("SpellHistory.h")
++#include "SpellHistory.h"
++#endif
+ #include "Config.h"
+ #include "Common.h"
+ #include "Guild.h"
+@@ -717,7 +720,11 @@ std::string ChatHandler_GetBotSpellInfo(Player* bot)
+             continue;
+         if (spellInfo->SpellFamilyName == SPELLFAMILY_GENERIC)
+             continue;
++#if __has_include("SpellHistory.h")
++        if (bot->GetSpellHistory()->HasCooldown(spellId))
++#else
+         if (bot->HasSpellCooldown(spellId))
++#endif
+             continue;
+         
+         const char* name = spellInfo->SpellName[0];

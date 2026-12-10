@@ -27,9 +27,12 @@ reading every CLI_POLL_S, and stops the run:
   (see CLI_STOP_S); past that it starts paused for the run and leaves Ollama alone until active.json is gone
   (control.py).
 `go` takes the CLI lock first (gputrain/cli.lock, an exclusive OS lock for its whole run: a second CLI go is
-refused `run_active` before it records or touches anything), claims the run (active.json created exclusively)
-and removes older request files only once the run is its own, then both when the run ends; a go refused at its
-lock or its claim touches neither.
+refused `run_active` before it records or touches anything) and notes how the request files stand then (each
+one's mtime, size and file id, or none). Only once the run is claimed (active.json created exclusively) does it
+remove the request files still exactly as noted: an earlier run's, which never stop this one. A file written or
+replaced since (his Abort from the console or another terminal right after the claim, a starting mind's stop)
+differs and stays, so it reaches this run. A go refused at its lock or its claim removes nothing; the run
+removes both files when it ends.
 
 Logs carry ids, codes and counts only: never SOAP's answer, a post or a process name."""
 from __future__ import annotations
@@ -358,15 +361,17 @@ def cli_lock(data_dir: Path, run_id: str = "-") -> InstanceLock:
 async def go(host: CliHost, runner: Runner, plan: Plan, path: Path, *, record=None) -> Receipt:
     """A go of `plan` run in the foreground with the mind stopped. First the CLI lock (cli_lock, held until the
     run ends): a second CLI-mode go is refused `run_active` there, before it records, removes or writes
-    anything. Holding it (and the mind stopped), an active.json that cannot be read is set aside and marked
-    (ledger.set_aside_active). Then a fresh reading of his presence, the run's claim (Runner.start: active.json
-    created atomically and exclusively, RunRefused `run_active` while one stands), and only once claimed
-    `record()` (the go's ledger line, before the run's own preflight reads it), the older request files
-    removed, the run with the host's poll beside it, and the request files removed when it ends. A go refused
-    at its claim records nothing and touches no request file, so another run's abort.request or stop.request
-    stays for that run. RunRefused when its preflight refuses."""
+    anything. Holding it, how the request files stand is noted (request_stats), and (the mind stopped) an
+    active.json that cannot be read is set aside and marked (ledger.set_aside_active). Then a fresh reading of
+    his presence, the run's claim (Runner.start: active.json created atomically and exclusively, RunRefused
+    `run_active` while one stands), and only once claimed `record()` (the go's ledger line, before the run's own
+    preflight reads it), the request files removed that are still exactly as noted (an earlier run's: never this
+    run's), the run with the host's poll beside it, and the request files removed when it ends. A request
+    written or replaced after the note (his Abort right after the claim) is kept and reaches the run. A go
+    refused at its claim records nothing and touches no request file. RunRefused when its preflight refuses."""
     lock = cli_lock(host.data_dir, plan.id)
     try:
+        before = request_stats(host.data_dir)     # what an earlier run left: removed once this run is claimed
         try:
             if set_aside_active(host.data_dir, host.clock.now()) is not None:
                 log("gpu_run_active_unreadable", level=logging.WARNING, code="set_aside", by="cli")
@@ -383,12 +388,7 @@ async def go(host: CliHost, runner: Runner, plan: Plan, path: Path, *, record=No
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                     raise
-            for rel in (STOP, ABORT):              # an older request is never this run's
-                try:
-                    (host.data_dir / rel).unlink(missing_ok=True)
-                except OSError as e:               # it stays: a stop it asks for is the safe side
-                    log("gpu_run_cli_request_left", level=logging.WARNING, file=Path(rel).name,
-                        error=type(e).__name__)
+            drop_unchanged(host.data_dir, before)  # an earlier run's request; one written since stays
             host.begin(plan.id)
             poll = asyncio.create_task(host.watch(runner), name=f"gpu-run-cli-poll-{plan.id}")
             try:
@@ -400,6 +400,44 @@ async def go(host: CliHost, runner: Runner, plan: Plan, path: Path, *, record=No
             host.end()
     finally:
         lock.release()
+
+
+_UNREAD = "unreadable"                     # a request file whose stat failed at the note: never taken as unchanged
+
+
+def _stat(path: Path) -> tuple[int, int, int]:
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def request_stats(data_dir: Path) -> dict[str, tuple[int, int, int] | str | None]:
+    """How stop.request and abort.request stand now: each one's (mtime ns, size, file id), None when absent."""
+    out: dict[str, tuple[int, int, int] | str | None] = {}
+    for rel in (STOP, ABORT):
+        try:
+            out[rel] = _stat(Path(data_dir) / rel)
+        except FileNotFoundError:
+            out[rel] = None
+        except OSError:
+            out[rel] = _UNREAD
+    return out
+
+
+def drop_unchanged(data_dir: Path, before: dict) -> None:
+    """Removes each request file that is still exactly as `before` noted it (an earlier run's). A file written or
+    replaced since differs and stays (a stop it asks for is the safe side), as does one whose stat fails."""
+    for rel, seen in before.items():
+        if seen is None or seen == _UNREAD:
+            continue
+        path = Path(data_dir) / rel
+        try:
+            if _stat(path) != seen:
+                continue                           # written since the note: this run's
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as e:                       # it stays: a stop it asks for is the safe side
+            log("gpu_run_cli_request_left", level=logging.WARNING, file=Path(rel).name, error=type(e).__name__)
 
 
 def _retrieve(fut: asyncio.Future) -> None:

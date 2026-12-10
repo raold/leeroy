@@ -2,7 +2,7 @@
 
 The GPU is used only when the owner says go. A run is a prepared plan shown to him; his Go (console
 button or his "go" to Claude) is recorded against the plan's digest. Nothing here starts a process,
-loads a model or schedules anything: this package is the data layer (stdlib only, GPL-2.0-only).
+loads a model or schedules anything: this package is the data layer (stdlib only, GPL-2.0-or-later).
 Everything lives under the data dir (`gputrain/...`); logs and receipts carry ids, counts, digests,
 codes and timings only, never text.
 
@@ -68,8 +68,10 @@ digest, so a changed plan needs a new go.
 names the process that runs the run: `owner_pid` with `owner_created`, that process's creation time
 (`procs.process_created`), so a pid reused by another process is not taken for it.
 `gputrain/stop.request` is a starting mind asking a CLI-mode run to give the GPU back;
-`gputrain/abort.request` is his abort of a CLI-mode run from another terminal (the CLI-mode run removes
-both when it ends); `gputrain/restore_failed.json` marks a run whose
+`gputrain/abort.request` is his abort of a CLI-mode run from another terminal or the console (a CLI go notes
+how both stand when it takes the CLI lock, and once its run is claimed removes only those still exactly as noted:
+an earlier run's request never stops it, one written or replaced after the note always does, and a go refused
+at its lock or claim removes nothing; the run removes both when it ends); `gputrain/restore_failed.json` marks a run whose
 restore did not finish; `gputrain/detector_blind.json` marks a foreign hold the detector could not see
 through, `gputrain/ollama_blind.json` one `/api/ps` could not, and `gputrain/unload_unconfirmed.json` a
 hand-back whose own-model unload was not confirmed (all stay until cleared: health FAIL).
@@ -215,13 +217,13 @@ The `gpu_run` control op takes these actions:
 | `go {id, digest}` | a stale digest is `plan_changed`, and while a late CLI-mode run's hold stands (until `after_cli` is done) it is `run_stopping`; otherwise it records the go (by the request's `by`: `console` unless the CLI sends `cli`) and starts the run's task at once (under way through its one preflight, so his stops reach it); answered `started` once the preflight passes, or with the refusal's code and words |
 | `status` | the runner's status, both markers, the last refusal, and the foreign names (console only) |
 | `abort` | his Abort |
-| `clear {marker}` | his acknowledgement of a marker |
+| `clear {marker}` | his acknowledgement of a marker; refused (`receipt_pending`, with what to do) for `receipt_unreadable` with code `replay_failed` while `active.json` stays: the receipt is still owed, and only a start that saves it ends both |
 | `veto` | reserved for the identity track |
 
 A `go` is answered only after the run's own preflight: its inputs hashed, then the detector's 30 s
 sample (25-30 s in all, more for large inputs). A caller of the op waits that long: the CLI waits up to
-`GO_S` (180 s); the console's `POST /api/gpurun` go (G7) needs a timeout of that order too, not
-mindlink's 3 s `STATUS_S`. A `gpu_run` request may carry the endpoint's optional top-level key `by`
+`GO_S` (180 s), and so does the console's `POST /api/gpurun` go (`console/gpurunview.py`; a preview
+waits 10 s, its other actions mindlink's `STATUS_S`). A `gpu_run` request may carry the endpoint's optional top-level key `by`
 (`console` or `cli`, nowhere else) naming who said go; the args stay the console's exact shapes.
 
 How each stop reaches the runner:
@@ -351,7 +353,8 @@ Exit codes (also in `--help`):
   (`console.mindlink`, `by` cli, answered after the preflight); with the mind stopped it takes the CLI
   lock (`gputrain/cli.lock`, an exclusive OS lock held for the whole run and released by the OS if the
   process dies: a second CLI go is refused `run_active` before it records, removes or writes anything),
-  claims the run, records the go (`by` cli) and runs the plan in the foreground in CLI mode, printing each
+  claims the run, records the go (`by` cli), removes the request files still as they were when it took the
+  lock (an earlier run's) and runs the plan in the foreground in CLI mode, printing each
   state and then the
   receipt line, and exits by how the run ended (the table). Ctrl+C is his Abort (the full restore); a
   second Ctrl+C cancels (the runner's last resort).

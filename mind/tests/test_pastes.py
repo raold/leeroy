@@ -274,6 +274,24 @@ def test_recent_paste_stops_at_a_head_and_at_a_channel_change(store):
     assert (p.metric, [r.name for r in p.rows]) == ("healing", ["Belra"])
 
 
+def test_recent_paste_reads_no_private_or_restricted_line(store):
+    """The episode block gives his paste to his group (talk/episodes.py): a paste he whispered,
+    sent in a Discord DM, group DM or channel, or posted in officer chat is never one."""
+    from leeroy_mind.protocol import Chat
+
+    def say(text, ts, channel):
+        store.insert_chat_line(Chat(ts=0, channel=channel, from_guid=1, from_name="x", to_guid=0, text=text,
+                                    map=0, zone=0), session_id=None, origin="human", ts=ts)
+    for i, channel in enumerate(("whisper", "dm:101", "gdm:7", "discord:123", "officer")):
+        say(DETAILS[0], 6000.0 + i * 10, channel)
+        say(DETAILS[1], 6000.3 + i * 10, channel)
+    assert recent_paste(store.conn, human=1, now=6060.0) is None
+    for i, channel in enumerate(("party", "raid", "raid_warning", "guild", "say", "yell")):
+        say(DETAILS[0], 7000.0 + i * 100, channel)
+        say(DETAILS[1], 7000.3 + i * 100, channel)
+        assert recent_paste(store.conn, human=1, now=7010.0 + i * 100)[1] == 7000.3 + i * 100, channel
+
+
 def test_a_meter_nothing_parses_is_still_a_meter():
     text = "1. Zan 12.5k (900.1"
     assert machine_kind(text) == "meter"

@@ -1597,6 +1597,31 @@ def test_the_clear_op_clears_a_marker_he_acknowledged(tmp_path, caplog):
     assert "gpu_run_marker_cleared" in caplog.text
 
 
+def test_clear_refuses_a_replay_failed_marker_while_its_active_json_stays(tmp_path, caplog):  # G7 fix round 1, 2
+    from leeroy_mind.gputrain.ledger import RECEIPT_UNREADABLE
+
+    async def body(rig):
+        marker = rig.data / RECEIPT_UNREADABLE
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"id": "rehearsal-1", "attempt": 1, "at": 1.0, "code": "replay_failed"}),
+                          encoding="utf-8")
+        write_active(rig.data, active_state(pid=dead_pid()))           # the receipt is still owed
+        refused = await rig.runs.action({"action": "clear", "marker": "receipt_unreadable"})
+        assert refused == {"ok": False, "error": "receipt_pending", "message": control.RECEIPT_PENDING}
+        assert marker.exists() and "Restart the mind" in refused["message"]
+        (rig.data / "gputrain" / "active.json").unlink()                # saved since (or set aside): it may go
+        assert await rig.runs.action({"action": "clear", "marker": "receipt_unreadable"}) == {"ok": True,
+                                                                                              "cleared": True}
+        assert not marker.exists()
+        marker.write_text(json.dumps({"id": "rehearsal-1", "attempt": 1, "at": 1.0, "code": "receipt_unreadable"}),
+                          encoding="utf-8")
+        write_active(rig.data, active_state(pid=dead_pid()))           # a receipt.json he must look at: his clear
+        assert (await rig.runs.action({"action": "clear", "marker": "receipt_unreadable"}))["cleared"]
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        rig_run(tmp_path, body)
+    assert "gpu_run_marker_kept" in caplog.text and "code=replay_failed" in caplog.text
+
+
 def test_plans_and_show_log_each_plan_once_per_digest(tmp_path, caplog):
     async def body(rig):
         rig.plan("rehearsal-1")

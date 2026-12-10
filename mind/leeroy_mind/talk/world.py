@@ -74,6 +74,9 @@ class WorldView:
         self.human_zone = 0
         self.human_map = 0  # his map by his last line, death or raid zone (human_raiding)
         self.group: Group | None = None
+        # when each member's zone and map were last seen, in event order (place_of)
+        self._place_seen: dict[int, tuple[int, int]] = {}
+        self._seen_n = 0
         self.afk: set[int] = set()
         self.history: deque[SeenLine] = deque(maxlen=300)
         self.last_spoke: dict[int, float] = {}
@@ -103,6 +106,23 @@ class WorldView:
         m = self.members.get(guid)
         if m is not None:
             self.members[guid] = dataclasses.replace(m, **changes)
+            if "zone" in changes or "map" in changes:
+                self._seen_n += 1
+                zone_at, map_at = self._place_seen.get(guid, (0, 0))
+                self._place_seen[guid] = (self._seen_n if "zone" in changes else zone_at,
+                                          self._seen_n if "map" in changes else map_at)
+
+    def place_of(self, guid: int) -> tuple[int, int, bool]:
+        """(zone, map, current) for `guid`: current says the map was seen at least as late as
+        the zone. A zone event from an older native carries no map, so after it the map may be
+        another continent's until a line, a death or a zone with its map says it again. Callers
+        pass the speaking member's guid, so the zone is hers. (0, -1, False) for a guid the
+        world does not know."""
+        m = self.members.get(guid)
+        if m is None:
+            return 0, -1, False
+        zone_at, map_at = self._place_seen.get(guid, (0, 0))
+        return m.zone, m.map, map_at >= zone_at
 
     def mark_offline(self, guid: int, now: float) -> None:
         """The bridge answered "offline" for her: out of `online` until she shows up again or
@@ -145,6 +165,7 @@ class WorldView:
             self._cast_seen = True
             self._saved_discord_members = None
             self.members = {m.guid: m for m in ev.members}
+            self._place_seen.clear()  # a push says each member's zone and map at once
             cast = self.cast_guids()
             self.online = {g for g in cast if self.members[g].online}
             self._acked_off.clear()
@@ -188,7 +209,8 @@ class WorldView:
             else:
                 self.afk.discard(guid)
         elif isinstance(ev, Zone):
-            self._touch_member(guid, zone=ev.zone_id)
+            # Zone.map is -1 from an older native, which sent no map
+            self._touch_member(guid, zone=ev.zone_id, **({"map": ev.map} if ev.map >= 0 else {}))
             if is_human:
                 self.human_zone = ev.zone_id
                 self.human_map = RAID_ZONES.get(ev.zone_id, 0)

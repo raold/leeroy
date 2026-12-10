@@ -1,8 +1,8 @@
-From 5535dc32aaddf0c038907d94dd7f06084cf20fa3 Mon Sep 17 00:00:00 2001
+From 09a58de0e1d275dd770a3c671e10325f09a46057 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 20:36:19 -0500
-Subject: [PATCH] Keep every healer but one on Valithria, in mana, and alive in
- the dream
+Subject: [PATCH] Keep every healer but one on Valithria, in mana, and
+ alive in the dream
 
 Playerbots.ValithriaHealerFocus (default 1) and Playerbots.ValithriaPortals (default 1).
 
@@ -240,7 +240,7 @@ index c4bfac25..60eef5c3 100644
  
      struct ValithriaWatch
 diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
-index 956e12c7..b08011d7 100644
+index 5c62c51e..bd95f24c 100644
 --- a/src/Ai/Raid/ICC/ICCShared.cpp
 +++ b/src/Ai/Raid/ICC/ICCShared.cpp
 @@ -294,7 +294,8 @@ bool ValithriaChasedBy(Player* bot, uint32 entry)
@@ -324,7 +324,7 @@ index 956e12c7..b08011d7 100644
 +        ValithriaHealerKind(bot->getClass()), bot->GetPowerPct(POWER_MANA),
 +        [&](uint32 spell)
 +        {
-+            if (!bot->HasSpell(spell) || bot->HasSpellCooldown(spell) || bot->HasAura(spell))
++            if (!bot->HasSpell(spell) || bot->GetSpellHistory()->HasCooldown(spell) || bot->HasAura(spell))
 +                return false;
 +            Unit* const candidate = spell == RaidInteractions::Shadowfiend ? ValithriaFiendTarget(bot, botAI) : bot;
 +            if (!candidate || !botAI->CanCastSpell(spell, candidate, true))

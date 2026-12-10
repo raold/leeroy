@@ -2,6 +2,7 @@
 channel family and turn kind, owed or not, her typing, voice, state and attention, and the
 owner's [talk] length settings."""
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -44,7 +45,7 @@ def shape_contexts(draw):
         dm_mirror=draw(st.integers(0, 10)), realism=draw(st.booleans()),
         two_lines=family == "whisper" and draw(st.booleans()), away=draw(st.booleans()),
         content=draw(st.booleans()), waited=draw(st.booleans()), his_asks=draw(st.booleans()),
-        voice_words=draw(st.one_of(st.none(), word_range)))
+        voice_words=draw(st.one_of(st.none(), word_range)), present=draw(st.booleans()))
 
 
 def cap_of(ctx):
@@ -81,6 +82,22 @@ def test_a_drawn_shape_keeps_the_owed_and_channel_rules(ctx, seed):
         assert cap > 0
     if cap > 0:
         assert draw.words <= cap
+
+
+@given(shape_contexts(), st.integers(0, 2**32))
+def test_presence_only_takes_a_waits_late_away(ctx, seed):
+    """KEEP FAST (round 1 Task 16): her presence in the conversation (ShapeContext.present)
+    changes a draw only where a wait (`waited`, a game `late_by`) made it LATE: a step-away is
+    LATE whatever it says, and every other draw, the rng's order included, is the one it is
+    without presence."""
+    absent = draw_shape(replace(ctx, present=False), random.Random(seed))
+    there = draw_shape(replace(ctx, present=True), random.Random(seed))
+    if ctx.away:
+        assert absent.shape is there.shape is Shape.LATE
+    elif absent.shape is not Shape.LATE:
+        assert there == absent
+    else:
+        assert there.shape is not Shape.LATE
 
 
 @given(st.integers(-5, 400), typings, st.integers(0, 10), st.integers(0, 200), st.booleans(),

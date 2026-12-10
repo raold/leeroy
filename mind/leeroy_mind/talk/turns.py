@@ -47,3 +47,11 @@ class Turn:
     # its reply shape ([talk] shape, talk/shape.py ShapeDraw), drawn as she starts composing
     # (Pipeline._draw_shape); None: today's length
     shape: "ShapeDraw | None" = None
+    # what just happened, as her prompt's block showed it ([talk] episodes, talk/episodes.py),
+    # set as the prompt is composed: what restraint lets her lines claim (talk/restraint.py)
+    facts: tuple[str, ...] = ()
+    # her prompt says she is only now seeing his message: the late note of her DM answer
+    # (discord.talk instruction_noted, owntime.late_note), set each time it is composed, or a
+    # carried DM's CARRY_TEXT (life.service carry_turn). Restraint keeps her saying so
+    # (RestraintCtx.late), as it does under a LATE shape
+    late_note: bool = False

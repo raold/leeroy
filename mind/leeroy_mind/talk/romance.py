@@ -37,6 +37,7 @@ from leeroy_mind.human import HumanIdentity
 from leeroy_mind.personas.schema import Persona
 from leeroy_mind.prompts import load_prompt
 from leeroy_mind.storage.rows import ROMANCE_STAGES, Relationship
+from leeroy_mind.talk import circle
 from leeroy_mind.talk.budget import GAP_SPREAD, HOLD_PUSH_S, DayPhase
 from leeroy_mind.talk.moves import classify
 from leeroy_mind.talk.pieces import text as pieces_text
@@ -930,7 +931,9 @@ WHISPER_TRIGGERS = frozenset({"after_kill", "idle", "late", "evening"})
 # its whispers are why "whisper:start". The event triggers above still draw with WHISPER_P.
 START = "start"
 WHISPER_P = 0.3
-WHISPER_GAP_S = 600.0
+# One member's unprompted whispers (and DM openers) at least this far apart (owner ruling
+# 2026-12-05, "a few close ones": about one an hour, from his close circle).
+WHISPER_GAP_S = 2400.0
 # Lust and drawn women whisper him most; a fond woman at a quarter of a lust woman's weight at
 # equal affinity (FOND_SHARE, controller ruling 2026-11-07); men and women with no attitude
 # only from warmth (affinity / 50). Only drawn and lust women's whispers are romantic.
@@ -942,7 +945,7 @@ WHISPER_AFFINITY_SCALE = 50.0
 RATE_MULT_MAX = 2.0
 # Whatever the rate and the dials: at most this many unprompted whispers in any hour, and two
 # of them never closer than this (an event's draw right after the clock's, his AFK return).
-WHISPERS_HOUR_MAX = 8
+WHISPERS_HOUR_MAX = 2
 WHISPERS_APART_S = 120.0
 WhisperKind = Literal["romantic", "casual"]
 
@@ -994,6 +997,9 @@ class WhisperPlanner:
     One member's unprompted whispers are at least WHISPER_GAP_S apart, across sessions too,
     so a relog never resets it. There is no per-session cap and no stage or affinity
     threshold; someone with neither an attitude nor warmth has no reason to whisper him.
+    Only his close circle (talk/circle.py, [talk] close_circle; owner ruling 2026-12-05) opens:
+    every draw (_pool: start, maybe, the DM openers' photo-holder check) and take() read the
+    installed circle; with none installed, anyone may.
     Replies to his own whispers never come through here and are never paced
     (select.plan_replies). Call maybe() once per event, not on every tick; due() every tick."""
 
@@ -1071,10 +1077,21 @@ class WhisperPlanner:
         """Whether one more unprompted whisper fits (refusal)."""
         return self.refusal(now) is None
 
+    def inside(self, now: float, guid: int) -> bool:
+        """Whether `guid` may open private talk with him now: in his close circle, or anyone
+        while no circle is installed (talk/circle.py)."""
+        ring = circle.current(now)
+        return ring is None or guid in ring
+
+    def _circle(self, now: float, candidates: dict[int, tuple[Persona, Relationship]]):
+        """The candidates in his close circle (all of them while none is installed)."""
+        ring = circle.current(now)
+        return candidates if ring is None else {g: v for g, v in candidates.items() if g in ring}
+
     def _pool(self, now: float, candidates: dict[int, tuple[Persona, Relationship]],
               lift: float, starts=None) -> dict[int, float]:
         pool = {}
-        for g, (p, r) in sorted(candidates.items()):
+        for g, (p, r) in sorted(self._circle(now, candidates).items()):
             if now - self._last.get(g, -math.inf) < WHISPER_GAP_S:
                 continue
             w = whisper_weight(p, r, lift=lift if starts is None else lift * starts(p))
@@ -1096,7 +1113,9 @@ class WhisperPlanner:
         same candidates and the next gap drawn. None when nobody may whisper now, or the hour
         or the last whisper leaves no room: the slot passes. `starts` ([heat] on): each
         member's own multiplier on that lift (heat's "she starts it"), a function of her
-        persona; None: the lift as it is."""
+        persona; None: the lift as it is. Only his close circle among them may whisper, so the
+        pull is read from those."""
+        candidates = self._circle(now, candidates)
         live = sum(whisper_weight(p, r, lift=lift if starts is None else lift * starts(p))
                    for p, r in candidates.values())
         written = sum(whisper_weight(p, r, neutral=True) for p, r in candidates.values())
@@ -1112,10 +1131,11 @@ class WhisperPlanner:
         """A whisper one member starts of her own accord (a flirt she would have typed in his
         raid: TalkEngine._raid_flirt): True, and counted as one of the planner's (her
         WHISPER_GAP_S, the hour's WHISPERS_HOUR_MAX, WHISPERS_APART_S), when those leave room;
-        it takes no slot of the clock's. False, and nothing counted, otherwise, and always with
-        the planner off (a rate of 0: the owner's setting stops every unprompted whisper)."""
+        it takes no slot of the clock's. False, and nothing counted, otherwise, outside his close
+        circle (inside), and always with the planner off (a rate of 0: the owner's setting stops
+        every unprompted whisper)."""
         if (self._per_hour <= 0 or now - self._last.get(guid, -math.inf) < WHISPER_GAP_S
-                or not self._room(now)):
+                or not self.inside(now, guid) or not self._room(now)):
             return False
         self._last[guid] = now
         self._said.append(now)

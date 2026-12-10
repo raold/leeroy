@@ -737,9 +737,13 @@ section, what it is planned for. The main threads:
 
 ## License
 
-GPL-2.0, matching AzerothCore and mod-playerbots, except the separate `voice/`
-service and `selfie/` worker, which are GPL-3.0-or-later under [voice/LICENSE](voice/LICENSE)
-and [selfie/LICENSE](selfie/LICENSE). Two bundled data sets keep their own permissive licences:
+GPL-2.0, matching AzerothCore and mod-playerbots, with two exceptions:
+- The mind (`mind/`) is GPL-2.0-or-later. It is a separate program that talks to the server over a socket, so it can
+  take GPL-3.0 and Apache-2.0 code.
+- The separate `voice/` service and `selfie/` worker are GPL-3.0-or-later, under
+  [voice/LICENSE](voice/LICENSE) and [selfie/LICENSE](selfie/LICENSE).
+
+Two bundled data sets keep their own permissive licences:
 the console's fonts (SIL OFL, `mind/leeroy_mind/console/static/fonts/OFL-*.txt`) and the everyday
 English word list the slang filter reads, a selection from SCOWL
 ([mind/leeroy_mind/talk/data/SCOWL-Copyright.txt](mind/leeroy_mind/talk/data/SCOWL-Copyright.txt)).

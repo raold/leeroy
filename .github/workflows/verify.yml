@@ -82,9 +82,9 @@ jobs:
       - name: Patch series on the live install's bases, with the pin guard
         if: ${{ !cancelled() && steps.plan.conclusion == 'success' && contains(steps.plan.outputs.checks, 'patches') }}
         env:
-          VERIFY_UPSTREAM_PLAYERBOTS_REF: ecc4a537a3b43056e412fae63fb4a4271849b472
-          VERIFY_UPSTREAM_DUNGEON_CLEAR_REF: 142732c59ce1597e6407ec5a23c6b308a9d4b219
-          VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF: e1795553d381e561ab5f37585566c22e23cdff73
+          VERIFY_UPSTREAM_PLAYERBOTS_REF: b239315262c40ddb968ed6f14878aded345e908a
+          VERIFY_UPSTREAM_DUNGEON_CLEAR_REF: 92b250f98829f3334f29fe9f68fef7e21f7d141e
+          VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF: 6075543c588d60af6a543bb6892839d1fe2c8e44
         run: bash "$RUNNER" --ci --only patches "$BASE" | tee -a "$RUNNER_TEMP/verify.txt"
 
       - name: Migrations on a fixture database at the base's schema

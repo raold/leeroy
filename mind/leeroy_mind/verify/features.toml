@@ -1683,3 +1683,74 @@ id = "score_stored"
 kind = "working"
 what = "a battleground's final scoreboard was stored (game_event bg_score)"
 db = { from = "game_event", where = "type = 'bg_score'", time = "ts", unit = "s" }
+
+[[feature]]
+id = "what_happened"
+name = "What just happened: a member's prompt on a game channel or whisper says what she saw with him"
+prs = [571]
+note = "No line is logged for a turn with nothing to say (no fact in the last 30 min of her vantage), so a quiet evening leaves it unverified."
+
+[[feature.switch]]
+source = "mind"
+key = "talk.episodes"
+
+[[feature.evidence]]
+id = "block"
+kind = "working"
+what = "a prompt carried the block (talk_happened; facts: how many)"
+log = "mind"
+token = "talk_happened"
+pattern = '^talk_happened guid=\d+ facts=[1-9]\d*'
+example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "INFO", "event": "talk_happened", "guid": 1618, "facts": 2}'
+
+[[feature.evidence]]
+id = "block_failed"
+kind = "failed"
+what = "the block could not be read for a turn, which went on without it (talk_happened_failed)"
+log = "mind"
+token = "talk_happened_failed"
+pattern = '^talk_happened_failed guid=\d+'
+example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "WARNING", "event": "log", "msg": "talk_happened_failed guid=1618"}'
+
+[[feature]]
+id = "speech_restraint"
+name = "Speech restraint: a sent line keeps to what she saw (a record she never saw loses its clause)"
+prs = [571]
+note = "Only a changed line is logged: a quiet evening, or lines with nothing to restrain, leave it unverified."
+
+[[feature.switch]]
+source = "mind"
+key = "talk.restraint"
+
+[[feature.evidence]]
+id = "restrained"
+kind = "working"
+what = "a restraint step changed a line before it was sent (talk_restrained; code: the step)"
+log = "mind"
+token = "talk_restrained"
+pattern = '^talk_restrained step=(?P<code>[a-z_]+)'
+example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "INFO", "event": "talk_restrained", "step": "record"}'
+
+[[feature]]
+id = "close_circle"
+name = "His close circle: only his few close members whisper or DM him first"
+prs = [575]
+note = "[talk] close_circle is a number (0-20, default 8; 0: anyone), so no switch row. The circle is logged only when a new one is read: at the mind's start, at his login's config reload, and when his private talk moves a member in or out."
+
+[[feature.evidence]]
+id = "read"
+kind = "working"
+what = "the live circle was read (talk_circle; size: how many members)"
+log = "mind"
+token = "talk_circle"
+pattern = '^talk_circle size=[1-9]\d*'
+example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "INFO", "event": "talk_circle", "size": 8}'
+
+[[feature.evidence]]
+id = "read_failed"
+kind = "failed"
+what = "the circle could not be read; the last one stood (none yet: anyone may open) (talk_circle_failed)"
+log = "mind"
+token = "talk_circle_failed"
+pattern = '^talk_circle_failed code=(?P<code>\w+)'
+example = '{"ts": "2026-12-09T20:01:02.123-05:00", "level": "WARNING", "event": "talk_circle_failed", "code": "busy"}'

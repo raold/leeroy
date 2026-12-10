@@ -23,7 +23,7 @@ from leeroy_mind.wow import is_raid_fight
 
 from .score import strategy_id
 from . import store
-from .cards import CLASSES, LEVERS
+from .cards import CLASSES, LEVERS, live_vals
 from .gate import gate_passed
 from .ledger import combat_role
 from .levers import MemberInfo
@@ -280,6 +280,7 @@ def _setup(guid, raw, policy, ports):
         vals = json.loads(vals) if isinstance(vals, str) else vals
         if not isinstance(toggles, (tuple, list)) or not isinstance(vals, Mapping):
             return None
+        vals = live_vals(vals)
         if any(type(t) is not str or len(t) < 2 or t[1:] not in LEVERS
                or LEVERS[t[1:]].kind != "strategy" or t[0] not in LEVERS[t[1:]].values
                or policy.role not in LEVERS[t[1:]].roles for t in toggles):

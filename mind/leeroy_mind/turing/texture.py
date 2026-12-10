@@ -67,14 +67,19 @@ def retype(line: Line, name: str, typing, cal: style.Calibration, protect: froze
            seed: str) -> str:
     """One stored member line as the texture would type it."""
     tex = style._texture(name, typing.case, typing.end_punct, typing.typo_rate > 0, cal)
+    private = line.family == "private"  # a whisper or DM: texted (style_lines(private=True))
     rng = random.Random(f"{seed}:{line.ref}")
     plain = _expand(line.text, typing)
     if typing.end_punct in ("full", "some") and plain.endswith(".") and not plain.endswith(".."):
         # stored with its last full stop always (full) or on half the lines (some)
-        keep = tex.stops if typing.end_punct == "full" else min(1.0, tex.stops / style.SOME_DROP_P)
+        stops = tex.stops * (tex.stops_private if private else 1.0)
+        keep = stops if typing.end_punct == "full" else min(1.0, stops / style.SOME_DROP_P)
         if rng.random() >= keep:
             plain = plain[:-1].rstrip()
     plain = style._run_on(plain, tex, rng, protect, typing.words_per_line[1])
+    if private:  # stored lines are already lower case, so the lead needs no lowering
+        plain = style._drop_commas(plain, tex.comma_drop, rng)
+        tex = style.private_texture(tex)
     typed, _, _ = style._textured(plain, replace(typing, typo_rate=0.0), tex,
                                   EFFECTS[Altered.SOBER], rng, protect,
                                   phone=line.channel != "whisper" and line.channel not in GAME)
