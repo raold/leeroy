@@ -1,0 +1,430 @@
+From 117858407d55b181ec9249392848b10e22bb3ca0 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 22:29:38 -0500
+Subject: [PATCH 11/11] Pull Anub'arak as he surfaces from his chamber intro
+
+Since AzerothCore #28499 Anub'arak waits submerged (NOT_SELECTABLE,
+immune) when the floor breaks, until areatrigger 5475 fires; he then
+emerges and turns attackable 7 s later. Patch 0007 fires that trigger,
+but once he surfaced the driver handed the tick back to the ordinary
+ladder. Its between-pulls rest held the raid in the chamber until
+every member was back above the rest floors (65% mana), and bots
+without the food cheat only drink below Playerbots.MediumMana (40%), so
+a healer between the two waited on natural regeneration. The raid
+routed to him 53 s after the floor broke, or not within two minutes,
+and then spent the raid muster's 65 s budget before the pull.
+
+The driver now latches the instance whose chamber trigger it fired.
+Once he is out of the ground and not yet engaged, it walks the tank to
+25 yd from him and force-pulls him the first tick he is attackable,
+provided the whole raid is idle bots past the Web Door, which shuts
+when his encounter starts. Anything that keeps the pull off for 30 s
+hands it back to the ordinary approach. A respawn after a wipe has no
+intro the driver fired, so the ordinary rest and raid muster keep that
+pull.
+
+Pure kernels SurfacePullDue, DecideSurface and PastWebDoor with gtest
+cases. Log lines: dc_toc_anub_trigger instance=<id> when the driver
+first fires the trigger, dc_toc_anub_surface_pull instance=<id>
+after_ms=<ms> members=<n> at the pull, and dc_toc_anub_surface_gave_up
+instance=<id> reason=approach|immune|raid outside=<n>.
+---
+ .../Data/Events/DungeonEventTables.h          |  16 +++
+ .../Data/Events/TrialOfTheCrusaderEvents.cpp  |  28 +++--
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |  15 +++
+ .../Overrides/TrialOfTheCrusaderDriver.cpp    | 117 +++++++++++++++++-
+ .../DungeonClear/Util/DcTocRaidDecision.h     |  44 ++++++-
+ t/TestTrialOfTheCrusader.cpp                  |  45 ++++++-
+ 6 files changed, 247 insertions(+), 18 deletions(-)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+index 43d6958..86b7dda 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+@@ -5293,6 +5293,22 @@ namespace DcTrialOfTheCrusader
+     constexpr float LANDING_X = 650.0f, LANDING_Y = 139.0f, LANDING_Z = 142.0f;
+     constexpr float SPLIT_Z = 300.0f;
+ 
++    // His intro (upstream #28499). The floor breaking submerges him NOT_SELECTABLE
++    // and immune; areatrigger 5475 (his chamber) makes him emerge, and he turns
++    // attackable 7s later. The Web Door (GO 195485) shuts behind the raid the
++    // moment his encounter goes IN_PROGRESS, so nobody may stand west of it then.
++    //
++    // The surface pull: once the driver has fired that trigger and he is out of
++    // the ground, the tank walks to SURFACE_PULL_STANDOFF from him and pulls him
++    // as soon as he is attackable and the whole raid is past the door. Anything
++    // that keeps it from doing so for SURFACE_GIVE_UP_MS hands the pull back to
++    // the ordinary approach and raid muster.
++    constexpr float WEB_DOOR_X = 661.6f;
++    constexpr float WEB_DOOR_CLEARANCE = 5.0f;
++    constexpr float SURFACE_PULL_STANDOFF = 25.0f;
++    constexpr float SURFACE_PULL_REACH = 30.0f;
++    constexpr uint32 SURFACE_GIVE_UP_MS = 30000;
++
+     // --- the driver's tuning -----------------------------------------------------
+     //
+     // A census radius that covers the whole bowl from anywhere in it (its radius
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/TrialOfTheCrusaderEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/TrialOfTheCrusaderEvents.cpp
+index 601e030..416c945 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/Events/TrialOfTheCrusaderEvents.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/TrialOfTheCrusaderEvents.cpp
+@@ -17,6 +17,7 @@
+ #include "SharedDefines.h"
+ 
+ #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTocRaidDecision.h"
+ 
+@@ -45,7 +46,7 @@ namespace
+     // DUE for the whole arena part of the run, as Trial of the Champion's driver
+     // is: every actor the driver deals with stands inside the bowl, and it owns its
+     // own movement.
+-    bool TocRaidDriverDue(Player* bot, AiObjectContext* /*context*/)
++    bool TocRaidDriverDue(Player* bot, AiObjectContext* context)
+     {
+         if (!bot || bot->GetMapId() != MAP_ID)
+             return false;
+@@ -54,12 +55,19 @@ namespace
+         if (!inst)
+             return false;
+         Creature* anub = inst->GetCreature(DATA_ANUBARAK);
+-        return inst->GetData(TYPE_INSTANCE_PROGRESS) < PROGRESS_ANUB_ARAK ||
+-            DcTocRaid::RecoveryDue(inst->GetData(TYPE_INSTANCE_PROGRESS),
+-                inst->GetBossState(BOSS_ANUBARAK), anub != nullptr) ||
+-            DcTocRaid::IntroDue(inst->GetData(TYPE_INSTANCE_PROGRESS), inst->GetBossState(BOSS_ANUBARAK),
+-                anub && anub->IsAlive(), anub && bot->IsValidAttackTarget(anub),
+-                bot->IsAlive() && !DcTocRaid::AboveSplit(bot->GetPositionZ()));
++        uint32 const progress = inst->GetData(TYPE_INSTANCE_PROGRESS);
++        uint32 const state = inst->GetBossState(BOSS_ANUBARAK);
++        bool const inChamber = bot->IsAlive() && !DcTocRaid::AboveSplit(bot->GetPositionZ());
++        // The surface pull's latch: this driver fired his chamber trigger in this instance.
++        bool const fired = context && DcRun::Of(context).tocrIntroInstance != 0 &&
++            DcRun::Of(context).tocrIntroInstance == bot->GetInstanceId();
++        return progress < PROGRESS_ANUB_ARAK ||
++            DcTocRaid::RecoveryDue(progress, state, anub != nullptr) ||
++            DcTocRaid::IntroDue(progress, state, anub && anub->IsAlive(), anub && bot->IsValidAttackTarget(anub),
++                inChamber) ||
++            DcTocRaid::SurfacePullDue(progress, state, anub && anub->IsAlive(),
++                anub && anub->IsAlive() && !anub->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE),
++                anub && anub->IsInCombat(), inChamber, fired);
+     }
+ 
+     // --- event 7's gate: a bot left at arena level once the floor is down ----------
+@@ -201,8 +209,10 @@ void RegisterTrialOfTheCrusaderEvents(std::vector<DungeonEvent>& out)
+ // reads 9 (doneInstanceData): from then on the arena is behind the raid.
+ //
+ // Anub'arak is the one real boss row: his kill credit (34564, bit 4) is a creature
+-// kill, and he stands still in his chamber, so the ordinary approach, raid muster
+-// and engage take him. He is NON_ATTACKABLE until a player comes within 80yd.
++// kill, and he stands still in his chamber. He waits submerged until his chamber
++// trigger (5475) fires; the driver fires it, and pulls him as soon as he surfaces
++// (the surface pull). After a wipe he respawns with no intro, and the ordinary
++// approach, raid muster and engage take him.
+ void RegisterTrialOfTheCrusaderRoster(std::vector<BossRosterPatch>& t)
+ {
+     using namespace DcRoster;
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index eea8879..55ea795 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -482,6 +482,13 @@ struct DcRunState
+     uint32 tocrLootSinceMs = 0;             // the last kill's loot pending since
+     uint32 tocrClickSinceMs = 0;            // first click on Barrett's current offer
+     uint32 tocrLastProgress = 0xFFFFFFFFu;  // the progress the telemetry last reported
++    // The surface pull's latch: the instance whose chamber trigger this driver
++    // fired (0 = none), when it first fired, and the first tick the pull was due
++    // (its give-up clock). Cleared by the pull and the give-up; a different
++    // instance id drops it.
++    uint32 tocrIntroInstance = 0;
++    uint32 tocrIntroFiredMs = 0;
++    uint32 tocrSurfaceSinceMs = 0;
+ 
+     // --- The Oculus: the party plan (map 578, on the RUN OWNER) ----------------
+     //
+@@ -813,6 +820,14 @@ struct DcRunState
+         ClearThrottle(DcThrottle::TocrClick);
+     }
+ 
++    // Drop the surface pull's latch (Anub'arak pulled, given up, or another instance).
++    void ClearTocSurface()
++    {
++        tocrIntroInstance = 0;
++        tocrIntroFiredMs = 0;
++        tocrSurfaceSinceMs = 0;
++    }
++
+     // Drop this member's drake leg: a new leg, a dismount, or a mount on a
+     // different drake all start from where the drake is, never from a stale cursor.
+     void ClearOcLeg()
+diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/TrialOfTheCrusaderDriver.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/TrialOfTheCrusaderDriver.cpp
+index 70db788..47ad1bb 100644
+--- a/src/Ai/Dungeon/DungeonClear/Overrides/TrialOfTheCrusaderDriver.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Overrides/TrialOfTheCrusaderDriver.cpp
+@@ -45,7 +45,8 @@
+ //
+ // TWO hooks:
+ //
+-//   67  TocRaidDrive  — Barrett's clicks, and the pulls of the champions and twins
++//   67  TocRaidDrive  — Barrett's clicks, and the pulls of the champions and twins;
++//                       in the chamber, Anub'arak's trigger and his surface pull
+ //   68  TocRaidDescend — the bots into Anub'arak's chamber once the floor is down
+ //
+ // THE DECISIONS ARE NOT HERE. They are the pure kernels in
+@@ -212,6 +213,96 @@ namespace
+         }
+     }
+ 
++    // --- the surface pull (Anub'arak's intro) -------------------------------------
++    //
++    // Out of the ground and not yet engaged: this driver fired his chamber trigger,
++    // so it takes the raid to him and pulls as soon as he is attackable. The kernel
++    // is DcTocRaid::DecideSurface; this is the census, the walk and the pull.
++
++    bool Surfaced(Creature* anub)
++    {
++        return anub && anub->IsAlive() && !anub->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
++    }
++
++    // The raid may be pulled: every member an idle bot of an autonomous raid
++    // (RecoveryParty), and every one in the chamber past the Web Door, which shuts
++    // when his encounter starts. `outside` counts the members short of the door.
++    bool SurfaceRaidGathered(Player* bot, uint32& outside)
++    {
++        outside = 0;
++        Group* group = bot->GetGroup();
++        if (!group)
++            return false;
++        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++        {
++            Player* m = ref->GetSource();
++            if (!m || m->GetMapId() != bot->GetMapId() || DcTocRaid::AboveSplit(m->GetPositionZ()) ||
++                !DcTocRaid::PastWebDoor(m->GetPositionX()))
++                ++outside;
++        }
++        return outside == 0 && RecoveryParty(bot);
++    }
++
++    ObjectiveArriveResult TocSurfacePull(Player* bot, AiObjectContext* context, PlayerbotAI* botAI,
++                                         DcRunState& st, Creature* anub)
++    {
++        uint32 const now = getMSTime();
++        if (!st.tocrSurfaceSinceMs)
++            st.tocrSurfaceSinceMs = now ? now : 1;
++
++        float const dist = bot->GetExactDist2d(anub);
++        bool const attackable = Attackable(bot, anub);
++        uint32 outside = 0;
++        bool const gathered = SurfaceRaidGathered(bot, outside);
++        switch (DcTocRaid::DecideSurface(dist, attackable, gathered, getMSTimeDiff(st.tocrSurfaceSinceMs, now)))
++        {
++            case DcTocRaid::SurfaceStep::GiveUp:
++                LOG_INFO("playerbots.dungeonclear", "dc_toc_anub_surface_gave_up instance={} reason={} outside={}",
++                    bot->GetInstanceId(), dist > SURFACE_PULL_REACH ? "approach" : !attackable ? "immune" : "raid",
++                    outside);
++                st.ClearTocSurface();
++                return ObjectiveArriveResult::Done;
++
++            case DcTocRaid::SurfaceStep::Approach:
++            {
++                // SURFACE_PULL_STANDOFF short of him on his bearing to the tank, on
++                // the chamber floor (pathfinding is off on this map: a straight line).
++                float dx = bot->GetPositionX() - anub->GetPositionX();
++                float dy = bot->GetPositionY() - anub->GetPositionY();
++                float const d = std::hypot(dx, dy);
++                if (d > 0.1f)
++                {
++                    dx /= d;
++                    dy /= d;
++                }
++                else
++                {
++                    dx = -1.0f;  // west, back toward the landing
++                    dy = 0.0f;
++                }
++                return TocRaidMoveTo(bot, botAI, st, anub->GetPositionX() + dx * SURFACE_PULL_STANDOFF,
++                                     anub->GetPositionY() + dy * SURFACE_PULL_STANDOFF, anub->GetPositionZ())
++                           ? ObjectiveArriveResult::Running
++                           : ObjectiveArriveResult::Done;
++            }
++
++            case DcTocRaid::SurfaceStep::Pull:
++            {
++                Group* group = bot->GetGroup();
++                LOG_INFO("playerbots.dungeonclear", "dc_toc_anub_surface_pull instance={} after_ms={} members={}",
++                    bot->GetInstanceId(), getMSTimeDiff(st.tocrIntroFiredMs, now),
++                    group ? group->GetMembersCount() : 1u);
++                st.ClearTocSurface();
++                TocRaidForcePull(bot, context, botAI, anub);
++                return ObjectiveArriveResult::Running;
++            }
++
++            case DcTocRaid::SurfaceStep::Hold:
++            default:
++                return ObjectiveArriveResult::Running;
++        }
++    }
++
+     // --- telemetry ---------------------------------------------------------------
+     //
+     // `DcTocRaid progress=<n> barrett=<up|offering|gone> ...` on every progress
+@@ -271,11 +362,17 @@ namespace
+                     bot->GetInstanceId(), inst->GetCreature(DATA_ANUBARAK) != nullptr);
+             }
+             Creature* anub = inst->GetCreature(DATA_ANUBARAK);
+-            if (DcTocRaid::IntroDue(PROGRESS_ANUB_ARAK, inst->GetBossState(BOSS_ANUBARAK),
+-                    anub && anub->IsAlive(), Attackable(bot, anub),
+-                    bot->IsAlive() && !DcTocRaid::AboveSplit(bot->GetPositionZ())) &&
+-                !bot->IsBeingTeleported() && !bot->GetVehicle() && !bot->GetTransport() &&
+-                !DcPlayerbotCompat::IsHumanControlled(bot) && !DcCombatFlag::AnyPartyEngagement(bot))
++            uint32 const anubState = inst->GetBossState(BOSS_ANUBARAK);
++            bool const inChamber = bot->IsAlive() && !DcTocRaid::AboveSplit(bot->GetPositionZ());
++            bool const steerable = !bot->IsBeingTeleported() && !bot->GetVehicle() && !bot->GetTransport() &&
++                !DcPlayerbotCompat::IsHumanControlled(bot) && !DcCombatFlag::AnyPartyEngagement(bot);
++            if (st.tocrIntroInstance && st.tocrIntroInstance != bot->GetInstanceId())
++                st.ClearTocSurface();
++            if (steerable && DcTocRaid::SurfacePullDue(PROGRESS_ANUB_ARAK, anubState, anub && anub->IsAlive(),
++                    Surfaced(anub), anub && anub->IsInCombat(), inChamber, st.tocrIntroInstance != 0))
++                return TocSurfacePull(bot, context, botAI, st, anub);
++            if (DcTocRaid::IntroDue(PROGRESS_ANUB_ARAK, anubState, anub && anub->IsAlive(), Attackable(bot, anub),
++                    inChamber) && steerable)
+             {
+                 AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(ANUBARAK_CHAMBER_TRIGGER);
+                 if (!trigger || trigger->map != MAP_ID || !bot->GetSession())
+@@ -296,6 +393,14 @@ namespace
+                     packet << ANUBARAK_CHAMBER_TRIGGER;
+                     packet.rpos(0);
+                     bot->GetSession()->HandleAreaTriggerOpcode(packet);
++                    if (st.tocrIntroInstance != bot->GetInstanceId())
++                    {
++                        st.ClearTocSurface();
++                        st.tocrIntroInstance = bot->GetInstanceId();
++                        st.tocrIntroFiredMs = getMSTime();
++                        LOG_INFO("playerbots.dungeonclear", "dc_toc_anub_trigger instance={}",
++                            bot->GetInstanceId());
++                    }
+                 }
+                 return ObjectiveArriveResult::Running;
+             }
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTocRaidDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcTocRaidDecision.h
+index 25e24b9..f570a7a 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcTocRaidDecision.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcTocRaidDecision.h
+@@ -39,8 +39,10 @@
+ // in that window the raid HOLDS where it stands.
+ //
+ // From progress 9 (the floor is down) the arena decisions are done: the descent
+-// puts bots into the chamber and Anub'arak is an ordinary boss row. The same
+-// hook retains its separate missing-boss recovery path after wipe cleanup.
++// puts bots into the chamber, the same hook fires Anub'arak's chamber trigger and
++// pulls him when he surfaces (IntroDue, SurfacePullDue), and after a wipe he is an
++// ordinary boss row. The hook retains its separate missing-boss recovery path
++// after wipe cleanup.
+ //
+ // THE RETURN CONTRACT is the module's: Yield is "Done" (hand the tick back: the
+ // anchored hold re-parks the tank at the stage and rests the raid), everything
+@@ -57,6 +59,44 @@ namespace DcTocRaid
+     {
+         return progress == 9 && (state == 0 || state == 2) && present && !attackable && inChamber;
+     }
++
++    // THE SURFACE PULL. Once the driver has fired his chamber trigger (`fired`) and
++    // he is out of the ground (`surfaced`: no longer NOT_SELECTABLE), the driver
++    // keeps the tick: walk in and pull him as soon as he is attackable. Handing it
++    // to the ordinary ladder stood the raid in the chamber for 40-120s after the
++    // floor broke (the between-pulls rest, then the raid muster's budget).
++    // Only the intro the driver started: a respawn after a wipe has no intro, and
++    // the ordinary rest and raid muster take that pull.
++    inline bool SurfacePullDue(uint32 progress, uint32 state, bool present, bool surfaced, bool bossEngaged,
++                               bool inChamber, bool fired)
++    {
++        return progress == 9 && (state == 0 || state == 2) && present && surfaced && !bossEngaged &&
++               inChamber && fired;
++    }
++
++    enum class SurfaceStep : uint8
++    {
++        Approach,  // walk to SURFACE_PULL_STANDOFF from him
++        Hold,      // in reach: he is still immune, or a member is short of the Web Door
++        Pull,      // in reach, attackable, the raid past the door: pull him
++        GiveUp,    // SURFACE_GIVE_UP_MS without a pull: back to the ordinary approach
++    };
++
++    // `waitedMs` runs from the first tick the surface pull was due.
++    inline SurfaceStep DecideSurface(float dist, bool attackable, bool gathered, uint32 waitedMs)
++    {
++        if (waitedMs >= DcTrialOfTheCrusader::SURFACE_GIVE_UP_MS)
++            return SurfaceStep::GiveUp;
++        if (dist > DcTrialOfTheCrusader::SURFACE_PULL_REACH)
++            return SurfaceStep::Approach;
++        return attackable && gathered ? SurfaceStep::Pull : SurfaceStep::Hold;
++    }
++
++    // Is a member at x past the Web Door, on his side of it?
++    inline bool PastWebDoor(float x)
++    {
++        return x > DcTrialOfTheCrusader::WEB_DOOR_X + DcTrialOfTheCrusader::WEB_DOOR_CLEARANCE;
++    }
+     inline uint32 ClickAchievement(uint32 difficulty, uint32 barrettEntry, bool botsOnly)
+     {
+         if (!botsOnly || barrettEntry != 35909) return 0;
+diff --git a/t/TestTrialOfTheCrusader.cpp b/t/TestTrialOfTheCrusader.cpp
+index 616e8ef..76c01c2 100644
+--- a/t/TestTrialOfTheCrusader.cpp
++++ b/t/TestTrialOfTheCrusader.cpp
+@@ -490,7 +490,7 @@ TEST(TrialOfTheCrusader, PlacesAreWhereTheScriptPutsThings)
+     EXPECT_GT(STAGE_Y, BARRETT_Y + 20.0f) << "the stage is in the bowl, not at Barrett";
+     EXPECT_LT(std::hypot(BARRETT_X - cx, BARRETT_Y - cy), 60.0f);
+     EXPECT_GT(ARENA_SCAN, std::hypot(563.61f - cx, 80.68f - cy) + 60.0f)
+-        << "the census covers the far wall from the entrance";
++        << "the census covers the outOfReach wall from the entrance";
+     for (float z : { STAGE_Z, BARRETT_Z })
+         EXPECT_TRUE(DcTocRaid::AboveSplit(z));
+ 
+@@ -631,3 +631,46 @@ TEST(TrialOfTheCrusader, ChamberIntroNeverReplaysCombatOrCompletion)
+             EXPECT_FALSE(DcTocRaid::IntroDue(progress, state, true, false, false));
+         }
+ }
++
++TEST(TrialOfTheCrusader, SurfacePullOnlyForTheIntroTheDriverFired)
++{
++    for (uint32 progress = 0; progress <= 10; ++progress)
++        for (uint32 state = 0; state <= 5; ++state)
++        {
++            bool const intro = progress == 9 && (state == 0 || state == 2);
++            EXPECT_EQ(DcTocRaid::SurfacePullDue(progress, state, true, true, false, true, true), intro);
++            // No boss, still submerged, already engaged, the leader above the split.
++            EXPECT_FALSE(DcTocRaid::SurfacePullDue(progress, state, false, true, false, true, true));
++            EXPECT_FALSE(DcTocRaid::SurfacePullDue(progress, state, true, false, false, true, true));
++            EXPECT_FALSE(DcTocRaid::SurfacePullDue(progress, state, true, true, true, true, true));
++            EXPECT_FALSE(DcTocRaid::SurfacePullDue(progress, state, true, true, false, false, true));
++            // A respawn after a wipe has no intro the driver fired: the ordinary pull takes him.
++            EXPECT_FALSE(DcTocRaid::SurfacePullDue(progress, state, true, true, false, true, false));
++        }
++}
++
++TEST(TrialOfTheCrusader, SurfacePullWalksInThenPullsOrHandsBack)
++{
++    using Step = DcTocRaid::SurfaceStep;
++    float const outOfReach = SURFACE_PULL_REACH + 10.0f;
++    float const inReach = SURFACE_PULL_REACH - 1.0f;
++
++    EXPECT_EQ(DcTocRaid::DecideSurface(outOfReach, false, false, 0), Step::Approach);
++    EXPECT_EQ(DcTocRaid::DecideSurface(outOfReach, true, true, 0), Step::Approach);
++    EXPECT_EQ(DcTocRaid::DecideSurface(inReach, true, true, 0), Step::Pull);
++    // Emerged but still immune, or a member short of the Web Door: hold in reach.
++    EXPECT_EQ(DcTocRaid::DecideSurface(inReach, false, true, 1000), Step::Hold);
++    EXPECT_EQ(DcTocRaid::DecideSurface(inReach, true, false, 1000), Step::Hold);
++    // Bounded: whatever kept the pull off, it goes back to the ordinary approach.
++    EXPECT_EQ(DcTocRaid::DecideSurface(inReach, false, true, SURFACE_GIVE_UP_MS), Step::GiveUp);
++    EXPECT_EQ(DcTocRaid::DecideSurface(inReach, true, false, SURFACE_GIVE_UP_MS), Step::GiveUp);
++    EXPECT_EQ(DcTocRaid::DecideSurface(outOfReach, true, true, SURFACE_GIVE_UP_MS), Step::GiveUp);
++    EXPECT_EQ(DcTocRaid::DecideSurface(inReach, true, true, SURFACE_GIVE_UP_MS - 1), Step::Pull);
++
++    // Arriving at the standoff ends the walk, and the standoff on the landing's side
++    // of him is past the Web Door, so the tank never pulls from behind it.
++    EXPECT_LT(SURFACE_PULL_STANDOFF, SURFACE_PULL_REACH);
++    EXPECT_TRUE(DcTocRaid::PastWebDoor(ANUB_X - SURFACE_PULL_STANDOFF));
++    EXPECT_FALSE(DcTocRaid::PastWebDoor(LANDING_X));
++    EXPECT_FALSE(DcTocRaid::PastWebDoor(WEB_DOOR_X));
++}

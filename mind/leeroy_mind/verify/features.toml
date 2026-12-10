@@ -870,6 +870,24 @@ pattern = '^\[DC:[^\]]*\] ToC raid '
 example = "2026-11-21 15:45:00 [DC:Botname] ToC raid — fighting (progress 1)"
 
 [[feature.evidence]]
+id = "anub_surface"
+kind = "observed"
+what = "dungeon-clear pulled Anub'arak as he surfaced from his chamber intro (dc_toc_anub_surface_pull)"
+log = "playerbots"
+token = "dc_toc_anub_surface_pull "
+pattern = '^dc_toc_anub_surface_pull instance=\d+ after_ms=\d+ members=\d+'
+example = "2026-12-10 22:30:00 dc_toc_anub_surface_pull instance=1830 after_ms=13200 members=10"
+
+[[feature.evidence]]
+id = "anub_surface_gave_up"
+kind = "observed"
+what = "dungeon-clear handed Anub'arak's surface pull back to the ordinary approach (code: approach, immune or raid)"
+log = "playerbots"
+token = "dc_toc_anub_surface_gave_up "
+pattern = '^dc_toc_anub_surface_gave_up instance=\d+ reason=(?P<code>approach|immune|raid)'
+example = "2026-12-10 22:31:00 dc_toc_anub_surface_gave_up instance=1830 reason=raid outside=1"
+
+[[feature.evidence]]
 id = "no_kills"
 kind = "failed"
 what = "an offline ToC run that ended with no kill (guild_raid; code: its outcome)"
