@@ -169,6 +169,16 @@ int main()
     info.ChangeToGoCamp(camp);
     ai.player.at = {0.0f, 195.0f};
     check(action.Execute(Event{}) && info.GetStatus() == RPG_WANDER_NPC, "arrival at the camp");
+
+    // Arrival still wins once the cap has passed.
+    info.ChangeToGoGrind(grindSpot);
+    now += action.GrindCap() + 1;
+    ai.player.at = {95.0f, 0.0f};
+    check(action.Execute(Event{}) && info.GetStatus() == RPG_WANDER_RANDOM, "late arrival at the grind spot");
+    info.ChangeToGoCamp(camp);
+    now += action.CampCap() + 1;
+    ai.player.at = {0.0f, 195.0f};
+    check(action.Execute(Event{}) && info.GetStatus() == RPG_WANDER_NPC, "late arrival at the camp");
     ai.player.at = {0.0f, 0.0f};
 
     // Dying on the way: one short of the limit keeps the trip, the limit ends it.
@@ -190,6 +200,10 @@ int main()
     check(!action.Execute(Event{}) && info.GetStatus() == RPG_GO_CAMP, "earlier deaths counted against the camp");
     Die(info);
     check(action.Execute(Event{}) && info.GetStatus() == RPG_IDLE, "camp kept past the death limit");
+    // The camp's deaths are not carried into the next trip.
+    check(info.travelDeaths >= action.DeathLimit(), "camp deaths not counted");
+    info.ChangeToGoGrind(grindSpot);
+    check(!action.Execute(Event{}) && info.GetStatus() == RPG_GO_GRIND, "earlier deaths counted against the grind");
 
     std::cout << "rpg travel give-up: ok\n";
     return 0;

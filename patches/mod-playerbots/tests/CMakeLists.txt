@@ -41,6 +41,14 @@ extract_method("${rpg}/NewRpgInfo.cpp" "NewRpgStatus NewRpgInfo::GetStatus()" Rp
 extract_method("${rpg}/Action/NewRpgAction.h" "class NewRpgStatusUpdateAction : public NewRpgBaseAction"
     RpgStatusUpdateAction)
 extract_method("${rpg}/Action/NewRpgAction.cpp" "bool NewRpgStatusUpdateAction::Execute(" RpgStatusUpdateExecute)
+# The death limit counts only deaths PlayerbotAI::UpdateAI notes, before UpdateAIReaction can return.
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::UpdateAI(" RpgUpdateAI)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/RpgUpdateAI.inc" update_ai)
+string(FIND "${update_ai}" "rpgInfo.NoteLife(bot->IsAlive());" note_life)
+string(FIND "${update_ai}" "if (UpdateAIReaction(" reaction)
+if(note_life LESS 0 OR reaction LESS 0 OR NOT note_life LESS reaction)
+    message(FATAL_ERROR "PlayerbotAI::UpdateAI must call rpgInfo.NoteLife(bot->IsAlive()) before UpdateAIReaction")
+endif()
 add_executable(rocket_pack_test RocketPack.cpp)
 target_include_directories(rocket_pack_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(hazard_exit_tick_test HazardExitTick.cpp)

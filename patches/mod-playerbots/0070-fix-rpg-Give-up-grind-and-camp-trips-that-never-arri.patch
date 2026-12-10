@@ -1,6 +1,6 @@
-From c8ec52fa8b5f55a98a9de6e932299f4ec4eb5743 Mon Sep 17 00:00:00 2001
+From 134cf7dab6e7886efaff11e8305a135068ed742a Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 10 Dec 2026 14:51:44 -0500
+Date: Thu, 10 Dec 2026 15:48:01 -0500
 Subject: [PATCH 70/70] fix(rpg): Give up grind and camp trips that never
  arrive
 
@@ -59,14 +59,14 @@ index 2b72a327..40012058 100644
          }
          case RPG_WANDER_RANDOM:
 diff --git a/src/Ai/World/Rpg/Action/NewRpgAction.h b/src/Ai/World/Rpg/Action/NewRpgAction.h
-index 61efae30..af9ae89d 100644
+index 61efae30..4396b5e8 100644
 --- a/src/Ai/World/Rpg/Action/NewRpgAction.h
 +++ b/src/Ai/World/Rpg/Action/NewRpgAction.h
 @@ -68,6 +68,10 @@ protected:
      const int32 statusDoQuestDuration = 30 * MINUTE  * IN_MILLISECONDS ;
      const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS ;
      const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
-+    // GO_GRIND/GO_CAMP end only on arrival, so a destination they never reach needs a time and a death limit.
++    // Arrival alone cannot end a trip the bot never finishes, so GO_GRIND/GO_CAMP also have a time and death limit.
 +    const int32 statusGoGrindDuration = 15 * MINUTE * IN_MILLISECONDS;
 +    const int32 statusGoCampDuration = 15 * MINUTE * IN_MILLISECONDS;
 +    const uint32 travelDeathLimit = 3;
