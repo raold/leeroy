@@ -1307,6 +1307,8 @@ struct Held
     float castEnd = -1.0f;   // casting until then: playerbots waits a cast out, so nothing moves it
     float channelEnd = -1.0f; // channelling until then: held where it stands, its AI still turning
     float heldUntil = -1.0f; // group rez holds its AI until then (SetNextCheckDelay)
+    float eatUntil = -1.0f;  // sat down to eat and drink: playerbots' food cheat holds its AI until then
+    bool rested = false;     // dungeon-clear's Smart Rest holds it: it sits down to eat wherever it stands
     std::uint64_t version = 0;
     HazardPoint asked, answer;
     HazardExitGuard guard;
@@ -1432,8 +1434,12 @@ HazardPoint OnLane(int lane, float walked)
 // `channelRule`: one ring member channels an 8 s spell (Blizzard) each second it is not on an exit walk, held where it
 // stands as it channels (its AI still turns, nothing moves it): 0 none; 1 never interrupted (round 2); 2 cut when a
 // moving npc would outlast the channel (round 1); 3 cut only when the exit would move it now (HazardCast::Channel).
+// `eatRule`: dungeon-clear's Smart Rest (its rest outranks its follow) sits each ring member down where it stands once
+// it has reached its slot and the exit does not take its turn, and playerbots' food cheat then holds its AI for 20 s
+// (SetActionDuration): 0 no rest; 1 nothing wakes it (as released); 2 each pass wakes a held member the exit would
+// move (HazardWakeHeld).
 RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTick, bool rezCast = false,
-    bool castRules = false, int channelRule = 0)
+    bool castRules = false, int channelRule = 0, int eatRule = 0)
 {
     HazardPoint const tank = OnLane(lane, walked);
     HazardPoint const body = OnLane(lane, std::min(walked + 3.0f, 33.0f));
@@ -1460,9 +1466,18 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
     party.back().at = body;
     party.back().dest.reset();
     party.back().alive = false;
+    RestRun out;
+    // Smart Rest latches the whole ring at once on its slots (the gate wounds and drains it 1.5 s after the clear
+    // starts there); a member the exit does not take sits down where it stands.
+    if (eatRule)
+        for (std::size_t i = 0; i < 7; ++i)
+        {
+            party[i].at = party[i].slot;
+            party[i].dest.reset();
+            party[i].rested = true;
+        }
     int raised = -1;
     HazardPoint const raisedSlot{tank.x - 2.0f, tank.y + 2.0f, tank.z};
-    RestRun out;
     std::vector<std::uint64_t> gone;
     std::vector<HazardZone> zones;
     std::uint64_t version = 0;
@@ -1529,6 +1544,11 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
             if (std::none_of(party.begin(), party.end(),
                     [&](Held const& m) { return m.alive && Dist(m.at, p.at) <= 1.5f; }))
                 continue;
+            if (eatRule && tick < 10) // set down on a slime as the rest latched: not the rest's doing
+            {
+                gone.push_back(p.id);
+                continue;
+            }
             ++out.setOff;
             gone.push_back(p.id);
             out.hits += static_cast<int>(std::count_if(party.begin(), party.end(),
@@ -1576,10 +1596,20 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
         for (Held& bot : party)
             if (t < bot.heldUntil && HazardMovingThreat(bot.at, bot.dest, zones, 1.5f))
                 bot.heldUntil = -1.0f;
-        if (tick % 2 == 0)
+        // WakeHeldMembers, each pass: a member whose AI an action holds is woken when the exit would move it.
+        if (eatRule == 2 && tick % 10 == 0)
             for (Held& bot : party)
             {
-                if (!bot.alive || bot.castEnd >= 0.0f || t < bot.heldUntil)
+                HazardExitState const exit = !bot.memo || Dist(bot.asked, bot.at) >= 0.5f ? HazardExitState::Unknown
+                    : bot.moved ? HazardExitState::Moves : HazardExitState::None;
+                if (bot.alive && t < bot.eatUntil && HazardWakeHeld(bot.at, bot.dest, zones, 1.5f, exit))
+                    bot.eatUntil = -1.0f;
+            }
+        if (tick % 2 == 0)
+            for (std::size_t i = 0; i < party.size(); ++i)
+            {
+                Held& bot = party[i];
+                if (!bot.alive || bot.castEnd >= 0.0f || t < bot.heldUntil || t < bot.eatUntil)
                     continue;
                 if (bot.channelEnd >= 0.0f) // its AI turns, but 0069 sends no move and nothing else moves it
                 {
@@ -1587,6 +1617,11 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
                     continue;
                 }
                 AiTurn(bot, zones, version, now, t, goal, guardRules, keepTick);
+                if (eatRule && i < 7 && !bot.exitWalk && bot.rested)
+                {
+                    bot.dest.reset();
+                    bot.eatUntil = t + 20.0f;
+                }
             }
         if (tick >= 200)
             for (Held const& bot : party)
@@ -1836,4 +1871,57 @@ LEEROY_TEST(Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff)
     CHECK_EQ(channelNow.setOff, 0);
     CHECK_EQ(channelNow.hits, 0);
     CHECK(channelNow.channelled > channelEarly.channelled); // and more of each channel's cost spent channelling
+}
+
+// A bot whose AI an action holds never asks the exit: playerbots' food cheat sits it down to eat and drink and holds
+// its AI for up to 20 s (SetActionDuration), and dungeon-clear's Smart Rest sits the whole party down. It is woken
+// when the exit would move it now (a moving npc comes onto its spot within the guard's time, and the walk it is on, if
+// any, does not take it off first), and never where the exit found no way out (it would only sit down again).
+LEEROY_TEST(Hazard_AHeldBotIsWokenOnlyWhenTheExitWouldMoveIt)
+{
+    float const reach = 1.5f;
+    HazardPoint const at{0, 0, 0};
+    HazardZone const coming = HazardLeadZone({0, 12, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // ~4 s away
+    HazardZone const close = HazardLeadZone({0, 7, 0, 1.5f, 2}, HazardPoint{0, -40, 0}, 2.5f);   // within 2 s
+    CHECK(!HazardWakeHeld(at, std::nullopt, {coming}, reach, HazardExitState::Unknown)); // not yet: let it eat
+    CHECK(HazardWakeHeld(at, std::nullopt, {close}, reach, HazardExitState::Unknown));
+    CHECK(HazardWakeHeld(at, std::nullopt, {close}, reach, HazardExitState::Moves));
+    CHECK(!HazardWakeHeld(at, std::nullopt, {close}, reach, HazardExitState::None)); // no way out from here
+    CHECK(!HazardWakeHeld({8, 0, 0}, std::nullopt, {close}, reach, HazardExitState::Unknown)); // beside the lane
+    CHECK(!HazardWakeHeld(at, std::nullopt, {}, reach, HazardExitState::Unknown));
+    HazardZone const pool{0, 0, 0, 3.0f, 3}; // a zone that stays: the stock exit's, not this guard's
+    CHECK(!HazardWakeHeld(at, std::nullopt, {pool}, reach, HazardExitState::Unknown));
+}
+
+// The dojo gate's rest case (#583, 2026-12-10): dungeon-clear's Smart Rest sits the party down in a lane and
+// playerbots' food cheat holds each member's AI for up to 20 s, so the exit never runs and slime after slime walks
+// into a seated party. Waking a held member the exit would move lets it step aside and sit down again off the lane.
+LEEROY_TEST(Hazard_ADungeonClearSmartRestInALaneSetsNoSlimeOff)
+{
+    RestRun asleep, woken;
+    int runs = 0;
+    for (int lane = 0; lane < 3; ++lane)
+        for (float walked : {20.0f, 27.0f})
+            for (int phase = 0; phase < 20; ++phase)
+            {
+                float const start = 20.0f + static_cast<float>(phase) * 0.25f;
+                ++runs;
+                auto add = [](RestRun& total, RestRun const& run)
+                {
+                    total.setOff += run.setOff;
+                    total.hits += run.hits;
+                    total.samples += run.samples;
+                    total.nearSlot += run.nearSlot;
+                };
+                add(asleep, DcRest(lane, walked, start, true, true, false, false, 0, 1));
+                add(woken, DcRest(lane, walked, start, true, true, false, false, 0, 2));
+            }
+    std::printf("smart rest over %d runs: set off / caught: nothing wakes a held member %d/%d, woken when the exit "
+                "would move it %d/%d (near park %d/%d)\n",
+        runs, asleep.setOff, asleep.hits, woken.setOff, woken.hits, woken.nearSlot, woken.samples);
+    CHECK(asleep.setOff > runs); // the gate's shape: slime after slime walks into the seated party
+    CHECK(asleep.hits > asleep.setOff);
+    CHECK_EQ(woken.setOff, 0);
+    CHECK_EQ(woken.hits, 0);
+    CHECK(woken.nearSlot * 100 >= woken.samples * 90); // and the party still rests round its park
 }

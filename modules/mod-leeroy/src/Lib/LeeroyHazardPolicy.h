@@ -265,6 +265,12 @@ enum class HazardExitState : std::uint8_t
 };
 bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
     float castLeft, HazardExitState exit);
+// A bot whose AI an action holds (playerbots' food cheat sits it down to eat and drink for up to 20 s, SetActionDuration;
+// dungeon-clear's Smart Rest sits a whole party down) never asks the exit until the hold ends. Whether to wake it: the
+// exit would move it now (HazardMovingThreat, `heading` the walk it is on, if any), unless the exit found no way out
+// from here (it would only sit down again).
+bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+    float reach, HazardExitState exit);
 
 // One bot's recent exits, counted per hazard, so an exit never loops with another mover (follow, dungeon-clear's
 // route) that walks it back into the same hazards, overlapping ones included.

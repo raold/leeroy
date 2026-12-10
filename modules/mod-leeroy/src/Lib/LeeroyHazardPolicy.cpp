@@ -668,6 +668,12 @@ bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, f
     return false;
 }
 
+bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+    float reach, HazardExitState exit)
+{
+    return exit != HazardExitState::None && HazardMovingThreat(at, heading, zones, reach);
+}
+
 bool HazardExitYielded(HazardExitGuard const& guard, std::vector<std::uint64_t> const& zones, std::uint64_t now)
 {
     if (zones.empty())
