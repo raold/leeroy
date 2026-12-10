@@ -986,20 +986,25 @@ training state or pending bot command leaves the body to its owner (nothing adde
   the caster's reach, not the 1.5-yard trigger the step aside keeps (dojo 065000 began a 10 s rez 4.5 yards off a
   slime's walk); a walker with no burst spell counts its zone plus the margin. It is judged on a scan round the caster
   at that moment (`HazardBlastersNear`, once a rezzer a pass), not the last pass: dojo 072354 began a 10 s Redemption
-  2.5 yards off the middle lane on a pass that missed the slime spawned 0.08 s before the cast. That rezzer walks on
-  (`group_rez_blocked reason=hazard`) to the nearest spot it may cast from (`group_rez_spot guid= body= yards=`, once a
-  rezzer and body): within the spell's range of the body less 2 yards, in sight of it, reached by the navmesh, and out
-  of every lane band (`HazardLaneBands`, `HazardRezSpots`: each slime the scan sees marks its lane, the line through
-  where it is and where it walks to, carried 40 yards back toward its head, 6.5 yards wide, so the spot stays clear of
-  the slimes that spawn after the scan too); to the body only when there is no such spot. Round 5 walked it to the body:
-  the step aside left it 4.5-6 yards off the line, still in the band, follow took it back, and with dungeon-clear off
-  the body was never raised (`Hazard_AGroupRezInTheHallWithDungeonClearOffRaisesTheBody`: he stands by a member dead on
-  a lane, his two rezzers following him, 90 runs: round 5 raised 0 in 60 s; walked to a spot, 90, the slowest 12 s, no
-  cast within 6.5 yards of a lane's walk, no slime set off). The walk-in is on no approach clock, so a passing slime
-  never benches it as unreachable (with no path, it waits and casts once its spot is clear), and a walker whose AI the
-  walk-in holds is let go, every world tick, the moment a moving npc threatens it (`HazardThreatenedFor`), for the exit
-  to step it aside; left free near a lane regardless (round 1), follow took the walk back each tick and the rezzer never
-  came into range. A replay of the dungeon-clear
+  2.5 yards off the middle lane on a pass that missed the slime spawned 0.08 s before the cast. Nor does it begin one
+  where the caster stands in a lane band (below; `HazardRezStartRefused`): the scan sees only the slimes there now, and
+  the next one spawning at the head of a stretch now empty behind it would pass it within its blast. That rezzer walks
+  on (`group_rez_blocked reason=hazard`) to the nearest spot it may cast from (`group_rez_spot guid= body= yards=`, once
+  a rezzer and body): within the spell's range of the body less 2 yards, in sight of it, reached by the navmesh, and out
+  of every lane band; the job tries the nearest in each of 8 sectors round the body, so a wall or pillar at the nearest
+  exit leaves the other side of the lane, and keeps the spot it walks to while it stays in range, out of the bands and
+  in sight (`HazardRezSpotHolds`), searching again only when it does not (`HazardLaneBands`, `HazardRezSpots`: each
+  slime the scan sees marks its lane, the line through where it is and where it walks to, carried 40 yards back toward
+  its head, 6.5 yards wide, so the spot stays clear of the slimes that spawn after the scan too); to the body only when
+  there is no such spot. Round 5 walked it to the body: the step aside left it 4.5-6 yards off the line, still in the
+  band, follow took it back, and with dungeon-clear off the body was never raised
+  (`Hazard_AGroupRezInTheHallWithDungeonClearOffRaisesTheBody`: he stands by a member dead on a lane, his two rezzers
+  following him, 90 runs: round 5 raised 0 in 60 s; walked to a spot, 90, the slowest 12 s, no cast within 6.5 yards of
+  a lane's walk, no slime set off). The walk-in is on no approach clock, so a passing slime never benches it as
+  unreachable (with no path, it waits and casts once its spot is clear), and a walker whose AI the walk-in holds is let
+  go, every world tick, the moment a moving npc threatens it (`HazardThreatenedFor`), for the exit to step it aside;
+  left free near a lane regardless (round 1), follow took the walk back each tick and the rezzer never came into range.
+  A replay of the dungeon-clear
   rest (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a
   rezzer and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught;
   the guard alone 759; 0069 alone 0 (with its own wait cleared, the exit as released also clears this open floor; the

@@ -39,10 +39,10 @@ namespace
 constexpr std::uint32_t kApproachPointId = 0x4c525a;
 // Playerbots' AI is held this long on each second of a walk-in, so its follow does not undo it.
 constexpr std::uint32_t kApproachHoldMs = 1500;
-// A cast spot lies this far inside the rez spell's range of the body; this many of the nearest are tried on the
-// navmesh each pass.
+// A cast spot lies this far inside the rez spell's range of the body; up to one a sector round the body
+// (HazardRezSpots) is tried on the navmesh when a new one is needed.
 constexpr float kSpotMarginYards = 2.0f;
-constexpr std::size_t kSpotTries = 8;
+constexpr std::size_t kSpotTries = kHazardRezSectors;
 
 bool enabled = true;
 std::uint64_t releaseMs = kGroupRezDefaultReleaseSeconds * 1000ull;
@@ -225,18 +225,22 @@ HazardPoint PointOf(WorldObject const* object)
     return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
 }
 
-// Where a rezzer refused for a blast may cast from: of the spots out of every lane band its scan marks
-// (HazardRezSpots), the first the navmesh reaches whose path ends within the spell's range of the body (less
-// kSpotMarginYards), still out of the bands, and in sight of the body. None when there is no such spot: it then walks
-// to the body, as before.
+// Where a rezzer refused for a blast may cast from. The spot it already walks to (`aimed`) while it still holds
+// (HazardRezSpotHolds on this scan) and the body sees it; else, of the spots out of every lane band its scan marks
+// (HazardRezSpots, one a sector round the body), the first the navmesh reaches whose path ends within the spell's
+// range of the body (less kSpotMarginYards), still out of the bands, and in sight of the body. None when there is no
+// such spot: it then walks to the body, as before.
 std::optional<HazardPoint> CastSpot(Player* caster, Player* body, float castRange,
-    std::vector<HazardBlaster> const& npcs)
+    std::vector<HazardBlaster> const& npcs, std::optional<HazardPoint> aimed)
 {
     std::vector<HazardLaneBand> const bands = HazardLaneBands(npcs, caster->GetCombatReach());
     if (bands.empty())
         return std::nullopt;
     float const range = castRange - kSpotMarginYards;
-    for (HazardPoint const& spot : HazardRezSpots(PointOf(caster), PointOf(body), range, bands, kSpotTries))
+    HazardPoint const at = PointOf(body);
+    if (aimed && HazardRezSpotHolds(*aimed, at, range, bands) && body->IsWithinLOS(aimed->x, aimed->y, aimed->z))
+        return aimed;
+    for (HazardPoint const& spot : HazardRezSpots(PointOf(caster), at, range, bands, kSpotTries))
     {
         PathGenerator path(caster);
         path.CalculatePath(spot.x, spot.y, spot.z, false);
@@ -463,9 +467,9 @@ void TickGroupRez(std::uint32_t diffMs)
                     || member->IsBeingTeleported() || used.contains(id)
                     || (other != claimed.end() && other->second != guid);
                 // It cannot move while it casts: no rez begins where a walking npc's blast reaches it before the cast
-                // and the escape after it end, judged on a scan made now.
+                // and the escape after it end, nor in a lane band, judged on a scan made now.
                 candidate.hazard = candidate.distance <= kGroupRezReachYards
-                    && HazardBlastComes(PointOf(member), scanOf(member), member->GetCombatReach(),
+                    && HazardRezStartRefused(PointOf(member), scanOf(member), member->GetCombatReach(),
                         static_cast<float>(rezzer.info->CalcCastTime(member)) / 1000.0f + kHazardEscapeAfterCast);
                 auto const power = Powers(rezzer.info->PowerType);
                 if (power < MAX_POWERS)
@@ -497,8 +501,12 @@ void TickGroupRez(std::uint32_t diffMs)
             {
                 Rezzer const& rezzer = *byGuid.at(decision.caster);
                 // Refused for a blast where it stands: to a spot out of the slimes' lanes, else to the body.
+                std::optional<HazardPoint> aimed;
+                if (auto const sent = walkingTo.find(decision.caster); sent != walkingTo.end() && sent->second == guid)
+                    if (auto const spotAimed = spotsAimed.find(decision.caster); spotAimed != spotsAimed.end())
+                        aimed = spotAimed->second;
                 std::optional<HazardPoint> const spot = decision.block == GroupRezBlock::Hazard
-                    ? CastSpot(rezzer.player, body, rezzer.info->GetMaxRange(true), scanOf(rezzer.player))
+                    ? CastSpot(rezzer.player, body, rezzer.info->GetMaxRange(true), scanOf(rezzer.player), aimed)
                     : std::nullopt;
                 bool const path = Approach(rezzer.player, body, rezzer.info->GetMaxRange(true), spot);
                 if (spot && spotsLogged.emplace(guid, decision.caster).second)

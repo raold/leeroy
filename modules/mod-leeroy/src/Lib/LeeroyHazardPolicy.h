@@ -276,13 +276,23 @@ struct HazardLaneBand
 std::vector<HazardLaneBand> HazardLaneBands(std::vector<HazardBlaster> const& npcs, float reach);
 // Out of every band on its floor.
 bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands);
-// Where a rezzer refused for a blast (HazardBlastComes) walks to cast from instead of the body: spots on a
-// kHazardRezGridYards grid round the body, within `range` of it (the rez spell's range less a margin) and out of every
-// band, nearest the rezzer first (ties nearest the body); at most `limit`; none when there is no such spot. The job
-// keeps the first the navmesh reaches that sees the body.
+// Whether group rez refuses to begin a rez where the caster stands (`at`), on one scan's walkers: a blast comes within
+// the cast and the escape (HazardBlastComes, the slimes there now), or it stands in a lane band (a slime that spawns
+// after the scan, on a stretch of its lane now empty behind the caster, would pass it within its blast). Every cast
+// spot (HazardRezSpots) is out of the bands, so a refused rezzer always has somewhere to go.
+bool HazardRezStartRefused(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
+// Where a rezzer so refused walks to cast from instead of the body: spots on a kHazardRezGridYards grid round the
+// body, within `range` of it (the rez spell's range less a margin) and out of every band, the nearest the rezzer in
+// each of kHazardRezSectors sectors round the body (so the job's navmesh and sight checks try every side, not one
+// wall's length of the same exit), those nearest the rezzer first (ties nearest the body); at most `limit`; none when
+// there is no such spot. The job keeps the first the navmesh reaches that sees the body.
 inline constexpr float kHazardRezGridYards = 0.5f;
+inline constexpr int kHazardRezSectors = 8;
 std::vector<HazardPoint> HazardRezSpots(HazardPoint rezzer, HazardPoint body, float range,
     std::vector<HazardLaneBand> const& bands, std::size_t limit);
+// The spot a rezzer already walks to stays its cast spot while it is still within `range` of the body and out of
+// every band on the fresh scan (the job adds the body's line of sight); only then is a new one searched for.
+bool HazardRezSpotHolds(HazardPoint spot, HazardPoint body, float range, std::vector<HazardLaneBand> const& bands);
 // Whether to interrupt a member's cast for a moving npc.
 // - Preparing: a cast-time spell (playerbots waits it out before any action, so the exit cannot even ask): when a
 //   moving npc reaches the spot before `castLeft` seconds plus kHazardEscapeAfterCast, unless the exit found no way

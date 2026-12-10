@@ -721,31 +721,91 @@ bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands
     return true;
 }
 
+bool HazardRezStartRefused(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds)
+{
+    return HazardBlastComes(at, npcs, reach, seconds) || !HazardOutOfBands(at, HazardLaneBands(npcs, reach));
+}
+
 std::vector<HazardPoint> HazardRezSpots(HazardPoint rezzer, HazardPoint body, float range,
     std::vector<HazardLaneBand> const& bands, std::size_t limit)
 {
-    std::vector<std::tuple<float, float, HazardPoint>> found;
     if (!(range > 0.0f) || !limit)
         return {};
+    // Each band's box (its segment widened by its radius): a grid point outside every box needs no distance.
+    struct Box
+    {
+        float minX, maxX, minY, maxY;
+    };
+    std::vector<Box> boxes;
+    boxes.reserve(bands.size());
+    for (HazardLaneBand const& band : bands)
+        boxes.push_back({std::min(band.from.x, band.to.x) - band.radius, std::max(band.from.x, band.to.x) + band.radius,
+            std::min(band.from.y, band.to.y) - band.radius, std::max(band.from.y, band.to.y) + band.radius});
+    auto const clear = [&](HazardPoint spot)
+    {
+        for (std::size_t b = 0; b < bands.size(); ++b)
+        {
+            Box const& box = boxes[b];
+            if (spot.x < box.minX || spot.x > box.maxX || spot.y < box.minY || spot.y > box.maxY)
+                continue;
+            HazardLaneBand const& band = bands[b];
+            if (std::fabs(band.from.z - spot.z) > kHazardHeightYards)
+                continue;
+            float const dx = band.to.x - band.from.x;
+            float const dy = band.to.y - band.from.y;
+            float const length2 = dx * dx + dy * dy;
+            float const along = length2 > 0.0001f
+                ? std::clamp(((spot.x - band.from.x) * dx + (spot.y - band.from.y) * dy) / length2, 0.0f, 1.0f)
+                : 0.0f;
+            if (std::hypot(band.from.x + dx * along - spot.x, band.from.y + dy * along - spot.y) <= band.radius)
+                return false;
+        }
+        return true;
+    };
+    // The nearest to the rezzer in each sector round the body, by (yards from the rezzer, yards from the body).
+    struct Best
+    {
+        float fromRezzer = 0, fromBody = 0;
+        HazardPoint spot;
+        bool found = false;
+    };
+    std::array<Best, kHazardRezSectors> best{};
     int const steps = static_cast<int>(range / kHazardRezGridYards);
     for (int i = -steps; i <= steps; ++i)
-        for (int j = -steps; j <= steps; ++j)
+    {
+        float const dx = static_cast<float>(i) * kHazardRezGridYards;
+        int const half = static_cast<int>(std::sqrt(std::max(0.0f, range * range - dx * dx)) / kHazardRezGridYards);
+        for (int j = -half; j <= half; ++j)
         {
-            HazardPoint const spot{body.x + static_cast<float>(i) * kHazardRezGridYards,
-                body.y + static_cast<float>(j) * kHazardRezGridYards, body.z};
+            HazardPoint const spot{body.x + dx, body.y + static_cast<float>(j) * kHazardRezGridYards, body.z};
             float const fromBody = Distance2d(body, spot.x, spot.y);
-            if (fromBody <= range && HazardOutOfBands(spot, bands))
-                found.emplace_back(Distance2d(rezzer, spot.x, spot.y), fromBody, spot);
+            if (fromBody > range)
+                continue;
+            float const fromRezzer = Distance2d(rezzer, spot.x, spot.y);
+            int const sector = std::clamp(static_cast<int>((std::atan2(spot.y - body.y, spot.x - body.x) + kPi)
+                / (2.0f * kPi / static_cast<float>(kHazardRezSectors))), 0, kHazardRezSectors - 1);
+            Best& kept = best[static_cast<std::size_t>(sector)];
+            if (kept.found && std::tie(kept.fromRezzer, kept.fromBody) <= std::tie(fromRezzer, fromBody))
+                continue;
+            if (clear(spot))
+                kept = {fromRezzer, fromBody, spot, true};
         }
-    auto const order = [](auto const& a, auto const& b)
-    { return std::tie(std::get<0>(a), std::get<1>(a)) < std::tie(std::get<0>(b), std::get<1>(b)); };
-    std::size_t const keep = std::min(limit, found.size());
-    std::partial_sort(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(keep), found.end(), order);
+    }
+    std::vector<Best> found;
+    for (Best const& kept : best)
+        if (kept.found)
+            found.push_back(kept);
+    std::sort(found.begin(), found.end(), [](Best const& a, Best const& b)
+        { return std::tie(a.fromRezzer, a.fromBody) < std::tie(b.fromRezzer, b.fromBody); });
     std::vector<HazardPoint> out;
-    out.reserve(keep);
-    for (std::size_t k = 0; k < keep; ++k)
-        out.push_back(std::get<2>(found[k]));
+    for (std::size_t k = 0; k < found.size() && k < limit; ++k)
+        out.push_back(found[k].spot);
     return out;
+}
+
+bool HazardRezSpotHolds(HazardPoint spot, HazardPoint body, float range, std::vector<HazardLaneBand> const& bands)
+{
+    return Distance2d(body, spot.x, spot.y) <= range && HazardOutOfBands(spot, bands);
 }
 
 bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
