@@ -417,6 +417,13 @@ output in `patches/`:
   of their group, and never logged out to meet the online bot count. A pinned
   bot revives in place, skips playerbots' canned status and hello whispers,
   and stays out of random bot arena teams. mod-leeroy pins the guild with it.
+- **Random bots give up trips they never finish** (playerbots patch 0070): a
+  random bot heading for a grind spot or a camp (RPG `GO_GRIND`/`GO_CAMP`)
+  picks something else to do after 15 minutes, or at its third death since it
+  set out. Those trips used to end only on arrival; since upstream #3032 stopped
+  the stuck teleport in combat, bots bound for Ymirheim kept fighting and dying
+  at Icecrown's Vrykul Central graveyard until a restart, and the pile grew the
+  world tick by about 15 ms an hour.
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
   install so a bot's follow position, and its way out of a ground effect,
   avoid known hazards. mod-leeroy installs it for the player's group only.
