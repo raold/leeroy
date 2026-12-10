@@ -156,6 +156,9 @@ struct Trial
             ai->GetAiObjectContext()->GetValue<uint8>("wait for attack time")->Set(4);
         }
         if (sPlayerbotAIConfig.AutoAvoidAoe) ai->ChangeStrategy("+avoid aoe", BOT_STATE_COMBAT);
+        // The live install runs Playerbots.BotCheats = "food,taxi,raid"; the isolated config keeps stock rules, so the
+        // fixture gives its bots the two cheats that matter here: a bot never waits on a drink, and a taunt holds.
+        ai->SetCheat(BotCheatMask(uint32(BotCheatMask::raid) | uint32(BotCheatMask::food)));
     }
 
     // The same message party chat sends: every member hears it, the elected tank leads.
