@@ -47,7 +47,7 @@ namespace
 // crossing (a Grobbulus pull after the hall).
 constexpr float StartX = 3195.f, StartY = -3148.f, StartZ = 293.34f, WestX = 3112.f;
 constexpr float PatchwerkX = 3196.f, PatchwerkY = -3175.4f;
-constexpr float OwnerX = 3019.34f, OwnerY = -3434.36f, OwnerZ = 293.99f;
+constexpr float OwnerX = 3197.f, OwnerY = -3152.f, OwnerZ = StartZ;
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",
     "Dojodpsa", "Dojodpsb", "Dojodpsd", "Dojodpse"};
 // Case actions: the rest case wounds this member so Smart Rest latches the party where it stands; the rez case
@@ -210,6 +210,9 @@ struct Trial
             for (std::size_t i = 0; i < actors.size(); ++i)
                 if (!Actor(i)->TeleportTo(533, StartX + float(i % 3) * 2.5f, StartY - float(i / 3) * 2.5f, StartZ, 0.f))
                 { Fail("fixture_teleport_refused"); return; }
+            // The owner stands with his party, as he does live; he is a real player, so he is made unkillable here
+            // and never counted: the finding is about his bots.
+            human->SetMaxHealth(1000000); human->SetFullHealth();
             if (!human->TeleportTo(533, OwnerX, OwnerY, OwnerZ, 0.f)) { Fail("human_teleport_refused"); return; }
             Phase("arrive");
         }
