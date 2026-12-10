@@ -31,6 +31,7 @@
 #include "WorldScript.h"
 #include <algorithm>
 #include <array>
+#include <map>
 #include <cmath>
 #include <mutex>
 #include <sstream>
@@ -84,6 +85,7 @@ struct Trial
     std::vector<RezCast> rezCasts;
     uint32 raised = 0, rezInLane = 0, raisedMs = 0, nextTrailMs = 0, wipedMs = 0;
     std::vector<std::array<float, 3>> trail;
+    std::map<uint32, std::pair<uint32, uint64>> damageBy;  // attacker entry (0: not a creature) -> hits, damage
 
     Player* Actor(std::size_t i) const
     {
@@ -119,7 +121,7 @@ struct Trial
         token = id; scenario = how; failure.clear(); group.Clear();
         elapsed = phaseMs = observeMs = samples = maxGap = instance = 0;
         poisonHits = exposure = slimeSeen = parkSamples = inParkSamples = crossMs = raised = rezInLane = raisedMs = 0;
-        poisonDamage = 0; nextTrailMs = wipedMs = 0; trail.clear(); maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
+        poisonDamage = 0; damageBy.clear(); nextTrailMs = wipedMs = 0; trail.clear(); maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
         ready = cleanup = humanGone = acted = crossed = false;
         std::fill(std::begin(wasDead), std::end(wasDead), false);
         hitsBySlot = {}; raisedBySlot = {}; deaths.clear(); rezCasts.clear();
@@ -376,12 +378,14 @@ struct Trial
                 {"by_living_poison", d.killer == LivingPoison}});
         for (auto const& c : rezCasts)
             rez.push_back({{"caster", c.caster}, {"target", c.target}, {"at_ms", c.atMs}, {"slime_yards", c.slimeYards}});
+        json damageJson = json::array();
+        for (auto const& [entry, hit] : damageBy) damageJson.push_back({{"entry", entry}, {"hits", hit.first}, {"damage", hit.second}});
         return {{"kind", "dojo-poison-observation"}, {"format", 1}, {"token", token}, {"state", state},
             {"case", scenario}, {"failure", failure}, {"ready", ready}, {"cleanup", cleanup}, {"acted", acted},
             {"elapsed_ms", elapsed}, {"observe_ms", observeMs}, {"samples", samples}, {"max_gap_ms", maxGap},
             {"instance", instance}, {"poison_hit_events", poisonHits}, {"poison_damage", poisonDamage},
             {"exposure_samples", exposure}, {"slime_seen_samples", slimeSeen}, {"min_slime_yards", minSlime},
-            {"crossed", crossed}, {"cross_ms", crossMs}, {"trail", trail}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
+            {"crossed", crossed}, {"cross_ms", crossMs}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
             {"park", {parkX, parkY}}, {"park_samples", parkSamples}, {"in_park_samples", inParkSamples},
             {"raised", raised}, {"rez_casts_in_lane", rezInLane}, {"rez_casts", rez}, {"deaths", killed},
             {"bodies", bodies}};
@@ -429,10 +433,12 @@ public:
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
         std::lock_guard<std::recursive_mutex> lock(trial.mutex);
-        if (trial.state != "observe" || !attacker || !victim || !damage || !attacker->IsCreature()
-            || attacker->GetEntry() != LivingPoison) return;
+        if (trial.state != "observe" || !attacker || !victim || !damage) return;
         int const slot = trial.Slot(victim->GetGUID());
         if (slot < 0) return;
+        auto& other = trial.damageBy[attacker->IsCreature() ? attacker->GetEntry() : 0u];
+        ++other.first; other.second += damage;
+        if (!attacker->IsCreature() || attacker->GetEntry() != LivingPoison) return;
         ++trial.poisonHits; trial.poisonDamage += damage; ++trial.hitsBySlot[slot];
     }
     void OnUnitDeath(Unit* unit, Unit* killer) override
