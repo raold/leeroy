@@ -376,23 +376,24 @@ requires actual passing receipts for the required coverage.
 `poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
 geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
 group rez, Smart Rest is on (as the live install runs it) in the `rest` case only, and the elected tank leads with `dc on`, sent to every
-member as party chat sends it. The party starts at the east end of the Construct Quarter's hall (Living Poison, npc
-16027, walks its three lanes there), at Patchwerk's door. Patchwerk and the encounters before the quarter's second
-half are set DONE, never earned, so the clear's next boss lies past the hall and its route is the walk back west. The earlier gates used one bot behind a teleporting leader
-with no dungeon-clear and so never met the owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a
-minute with the hazard exit live).
+member as party chat sends it. The core's own lane table sends Living Poison (npc 16027) south from three points on the hall's north wall, one
+wave every 5 s in each lane, to the strip in front of Patchwerk's door, where a clear parks to rest and rez before
+it pulls him. Everything before Patchwerk is set DONE, never earned, so the clear's next boss is his and its route
+is the lanes. The earlier gates used one bot behind a teleporting leader with no dungeon-clear and so never met the
+owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute with the hazard exit live).
 
 | Case | Stimulus, once `dc on` leads | Pass |
 |---|---|---|
-| `cross` | none: the clear walks west along the hall to its far end (x <= 3112) and 15 s beyond | no hit event, no death to the poison, the west end reached |
-| `rest` | one member wounded to 30% so Smart Rest latches the whole party where it stands, in the lane (120 s) | no hit, no death, at least 90% of member samples within 12 yards of the park |
-| `rez` | one member killed where the party stands | the body is raised, no rez cast with a slime within 6 yards of the body, `group_rez_blocked reason=hazard` logged |
+| `cross` | none: the party starts at the middle lane's head, the corridor's trash already dead, and the clear walks it to the lanes' ends (y <= -3162) and 20 s beyond | no hit event, no death to the poison, the lanes' ends reached |
+| `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down the lane (120 s) | no hit, no death, at least 90% of member samples within 12 yards of the park |
+| `rez` | one member killed where the party stands in the lane | the body is raised, no rez cast with a slime within 6 yards of the body, `group_rez_blocked reason=hazard` logged |
 
 Every case also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
 instance with hazard samples from aware bots, at least 20 samples and a continuous world tick; anything missing is a
 plumbing failure, not a pass. The report keeps the native counts (poison hit events and damage by slot, deaths with
 the killer entry, raised bodies, rez casts with their slime distance, exposure samples, spread, park fraction) and
-the log counts side by side. A build without the fix is expected to fail: its numbers are the baseline. The whole
+the log counts side by side. A build without the fix is expected to fail: its numbers are the baseline. Where the slimes are when the party arrives depends on the instance's timing, so one crossing can pass by luck:
+judge a candidate over several runs of each case. The whole
 Naxxramas clear is not claimed, and the cases are mechanic checks of the hall, not DPS or healing parity.
 
 ### Open-world leading

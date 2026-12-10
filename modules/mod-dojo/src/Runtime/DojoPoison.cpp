@@ -41,14 +41,16 @@ using nlohmann::json;
 using namespace Acore::ChatCommands;
 namespace
 {
-// The Naxxramas Construct Quarter, in front of Patchwerk's door. The core's own lane table (instance_naxxramas.cpp,
-// LivingPoisonDataList) sends Living Poison (16027) south from the north wall in three lanes that end at
-// (3130,-3156), (3145,-3158) and (3159,-3164): the strip a clear walks and parks in before it pulls Patchwerk, the
-// owner's live failure. The prerequisites before Patchwerk are set DONE, never earned, so the next boss is his.
-// `cross` starts down the corridor and lets dc walk up to the door; `rest` and `rez` start at the door itself.
-constexpr float CrossX = 3135.f, CrossY = -3237.f, CrossZ = 294.1f;
-constexpr float DoorX = 3145.f, DoorY = -3157.5f, DoorZ = 293.4f;  // the middle lane's end: where a party parks at the door
-constexpr float LaneEndY = -3172.f;
+// The Naxxramas Construct Quarter's hall. The core's own lane table (instance_naxxramas.cpp, LivingPoisonDataList)
+// summons Living Poison (16027) every 5 s at three points on the north wall, (3128.6,-3118.8), (3154.3,-3125.7) and
+// (3175.4,-3134.9), and walks each south at 2.5 yards a second to (3130.3,-3156.5), (3144.8,-3158.4) and
+// (3158.8,-3164.2), gone after about 15 s: the strip in front of Patchwerk's door that a clear walks through and
+// parks in before it pulls him, the owner's live failure. The prerequisites before Patchwerk are set DONE, never
+// earned, so the next boss is his. `cross` starts at the middle lane's head, so the clear walks the whole lane;
+// `rest` and `rez` start halfway down it, where the party parks.
+constexpr float CrossX = 3150.f, CrossY = -3122.f, CrossZ = 293.4f;
+constexpr float DoorX = 3149.f, DoorY = -3142.f, DoorZ = 293.4f;
+constexpr float LaneEndY = -3162.f;
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",
     "Dojodpsa", "Dojodpsb", "Dojodpsd", "Dojodpse"};
 // Case actions: the rest case wounds this member so Smart Rest latches the party where it stands; the rez case
@@ -257,8 +259,11 @@ struct Trial
             // The case's stimulus comes after dc is leading, as it does when a member is hurt or dies on the road.
             if (scenario == "rest")
             {
-                auto* p = Actor(Wounded);
-                if (p) p->SetHealth(std::max<uint32>(1, p->GetMaxHealth() * 3 / 10));
+                // Four members hurt and every caster dry, so Smart Rest holds the party in the lane for minutes.
+                for (std::size_t i : {Wounded, std::size_t(1), std::size_t(3), std::size_t(6)})
+                    if (auto* p = Actor(i)) p->SetHealth(std::max<uint32>(1, p->GetMaxHealth() * 3 / 10));
+                for (std::size_t i = 0; i < actors.size(); ++i)
+                    if (auto* p = Actor(i); p && p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA) / 20);
             }
             else if (scenario == "rez")
             {
@@ -312,11 +317,11 @@ struct Trial
     void ClearCorridor(Map* map)
     {
         for (float x = 3090.f; x <= 3220.f; x += 40.f)
-            for (float y = -3320.f; y <= -3150.f; y += 40.f) map->LoadGrid(x, y);
+            for (float y = -3320.f; y <= -3080.f; y += 40.f) map->LoadGrid(x, y);
         for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
             if (creature && creature->IsAlive() && creature->GetEntry() != LivingPoison && creature->GetEntry() != 16028
                 && !creature->IsPet() && !creature->IsTotem() && creature->GetPositionX() >= 3085.f && creature->GetPositionX() <= 3225.f
-                && creature->GetPositionY() >= -3330.f && creature->GetPositionY() <= -3150.f && creature->IsHostileToPlayers())
+                && creature->GetPositionY() >= -3330.f && creature->GetPositionY() <= -3080.f && creature->IsHostileToPlayers())
             {
                 Unit::Kill(creature, creature, false);
                 ++corridorCleared;
@@ -361,7 +366,7 @@ struct Trial
         if (leader)
         {
             for (Player* p : living) maxSpread = std::max(maxSpread, p->GetExactDist2d(leader));
-            if (!crossed && leader->GetPositionY() >= LaneEndY && leader->GetPositionX() > 3100.f) { crossed = true; crossMs = observeMs; }
+            if (!crossed && leader->GetPositionY() <= LaneEndY && leader->GetPositionX() > 3100.f) { crossed = true; crossMs = observeMs; }
             if (observeMs >= nextTrailMs && trail.size() < 160)
             {
                 nextTrailMs = observeMs + 5000;
