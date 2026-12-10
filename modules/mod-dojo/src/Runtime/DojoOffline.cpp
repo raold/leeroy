@@ -50,6 +50,8 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <type_traits>
+#include <utility>
 #include "DojoNaxxPass.h"
 #include "DojoTocIntro.h"
 #include "DojoStall.h"
@@ -87,6 +89,21 @@ uint32 MainTank(Player* player)
     return 0;
 }
 
+// dc 0011's Anub'arak surface latch, read only (null for a candidate without it).
+template <typename State, typename = void> struct HasTocSurfaceLatch : std::false_type { };
+template <typename State>
+struct HasTocSurfaceLatch<State, std::void_t<decltype(std::declval<State&>().tocrSurfaceSpentInstance)>>
+    : std::true_type { };
+template <typename State>
+json TocSurfaceLatch(State const& run)
+{
+    if constexpr (HasTocSurfaceLatch<State>::value)
+        return {{"instance", run.tocrIntroInstance}, {"boss", run.tocrIntroBoss.GetCounter()},
+            {"spent", run.tocrSurfaceSpentInstance}};
+    else
+        return nullptr;
+}
+
 struct OfflineFixture
 {
     struct SlimePool
@@ -105,7 +122,7 @@ struct OfflineFixture
     uint32 restartsAtWipe = 0;
     uint32 wipeBoss = 0, mainTankAtWipe = 0;
     bool tankSwapForced = false;
-    uint32 selfResSuppressed = 0;
+    uint32 selfResSuppressed = 0, wipeKilled = 0;
     std::map<uint32, std::pair<uint64, uint64>> hits;
     struct SpellDamageSample
     {
@@ -516,7 +533,7 @@ struct OfflineFixture
         saurfang = {};
         saurfang.state = saurfangTrial ? "pending" : "none";
         saurfang.control = scenario == "icc-saurfang-intro-control";
-        scriptedWipe = restartingSeen = false; restartsAtWipe = wipeBoss = mainTankAtWipe = 0;
+        scriptedWipe = restartingSeen = false; restartsAtWipe = wipeBoss = mainTankAtWipe = wipeKilled = 0;
         tankSwapForced = false;
         selfResSuppressed = 0;
         slimePools.clear(); clockMs = slimeGap = slimeInside = slimeEscapes = slimeOutsideMs = 0;
@@ -536,16 +553,18 @@ struct OfflineFixture
 #endif
         return "started";
     }
-    std::string Wipe(std::string const& id, bool swappedTank = false, bool forceTankSwap = false)
+    std::string Wipe(std::string const& id, bool swappedTank = false, bool forceTankSwap = false, bool anub = false)
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (!Armed() || state != "running" || id != token || scriptedWipe || map != 603) return "wipe_not_admitted";
+        if (!Armed() || state != "running" || id != token || scriptedWipe || map != (anub ? 649u : 603u))
+            return "wipe_not_admitted";
         auto const native = Leeroy::Guild::DojoOfflineSnapshot();
         if (!native.value("active", false) || native.value("stage", "") != "running") return "wipe_not_running";
         auto* leader = Actor(1);
         auto* instance = leader ? leader->GetInstanceScript() : nullptr;
-        uint32 const encounter = swappedTank ? 2 : 3; // Actual Razorscale or XT-002.
-        auto* boss = instance ? instance->GetCreature(encounter) : nullptr;
+        // Actual Anub'arak, or Ulduar's Razorscale or XT-002.
+        uint32 const encounter = anub ? DcTrialOfTheCrusader::BOSS_ANUBARAK : swappedTank ? 2 : 3;
+        auto* boss = instance ? instance->GetCreature(anub ? DcTrialOfTheCrusader::DATA_ANUBARAK : encounter) : nullptr;
         if (!instance || instance->GetBossState(encounter) != IN_PROGRESS || !boss || !boss->IsAlive() || !boss->IsInCombat())
             return "wipe_boss_not_engaged";
         uint32 tank = MainTank(leader);
@@ -555,7 +574,8 @@ struct OfflineFixture
         for (std::size_t i = 1; i <= 10; ++i)
         {
             auto* p = Actor(i);
-            if (!p || !p->IsAlive() || p->IsBeingTeleported() || p->GetMap() != leader->GetMap() ||
+            // At Anub'arak a member the fight already killed is part of the wipe.
+            if (!p || (!anub && !p->IsAlive()) || p->IsBeingTeleported() || p->GetMap() != leader->GetMap() ||
                 p->GetGroup() != group || !sRandomPlayerbotMgr.IsPinned(actors[i].GetCounter()) ||
                 !Leeroy::Guild::OfflineRaidOwns(actors[i].GetCounter())) return "wipe_actor_not_ready";
         }
@@ -573,12 +593,13 @@ struct OfflineFixture
         scriptedWipe = true;
         // A test stimulus, never an earned combat outcome. All recovery after
         // these real deaths belongs to the ordinary offline job and core.
-        for (std::size_t i = 1; i <= 10; ++i) Unit::Kill(boss, Actor(i));
+        for (std::size_t i = 1; i <= 10; ++i)
+            if (auto* p = Actor(i); p && p->IsAlive()) { Unit::Kill(boss, p); ++wipeKilled; }
         // The forced full-wipe stimulus includes declining pending Ankh and
         // Soulstone offers. Otherwise automatic self-rescues turn it into a
         // partial wipe before the ordinary full-wipe detector can observe it.
         // Spirit of Redemption expires naturally; no healing/revival is supplied.
-        if (forceTankSwap)
+        if (forceTankSwap || anub)
             for (std::size_t i = 1; i <= 10; ++i)
                 if (auto* p = Actor(i); p && p->GetUInt32Value(PLAYER_SELF_RES_SPELL))
                 {
@@ -648,6 +669,7 @@ struct OfflineFixture
                     {"speed_run", p->GetSpeed(MOVE_RUN)}, {"tank", PlayerbotAI::IsTank(p)},
                     {"grouped", p->GetGroup() != nullptr}, {"owned", Leeroy::Guild::OfflineRaidOwns(actors[i].GetCounter())},
                     {"pinned", sRandomPlayerbotMgr.IsPinned(actors[i].GetCounter())},
+                    {"toc_surface_latch", TocSurfaceLatch(DcRun::Of(ai))},
                     {"master", GET_PLAYERBOT_AI(p)->GetMaster() ? GET_PLAYERBOT_AI(p)->GetMaster()->GetGUID().GetCounter() : 0}});
             }
         for (auto const& [entry, value] : hits) damage.push_back({{"entry", entry}, {"hits", value.first}, {"requested", value.second}});
@@ -763,7 +785,7 @@ struct OfflineFixture
             {"scripted_wipe", scriptedWipe}, {"restarting_seen", restartingSeen}, {"restarts_at_wipe", restartsAtWipe},
             {"main_tank", MainTank(Actor(1))}, {"wipe_boss", wipeBoss}, {"main_tank_at_wipe", mainTankAtWipe},
             {"tank_swap_forced", tankSwapForced},
-            {"self_res_suppressed", selfResSuppressed},
+            {"self_res_suppressed", selfResSuppressed}, {"wipe_killed", wipeKilled},
             {"slime", {{"pools", pools}, {"max_gap_ms", slimeGap}, {"inside_samples", slimeInside},
                 {"escapes", slimeEscapes}, {"outside_ms", slimeOutsideMs}, {"hits", slimeHits},
                 {"late_hits", slimeLateHits}, {"unknown_hits", slimeUnknownHits},
@@ -781,7 +803,8 @@ public:
             {"start", Start, SEC_CONSOLE, Console::Yes}, {"status", Status, SEC_CONSOLE, Console::Yes},
             {"stop", Stop, SEC_CONSOLE, Console::Yes}, {"wipe", Wipe, SEC_CONSOLE, Console::Yes},
             {"wipe-tank-swap", WipeTankSwap, SEC_CONSOLE, Console::Yes},
-            {"wipe-force-tank-swap", WipeForceTankSwap, SEC_CONSOLE, Console::Yes}};
+            {"wipe-force-tank-swap", WipeForceTankSwap, SEC_CONSOLE, Console::Yes},
+            {"wipe-anub", WipeAnub, SEC_CONSOLE, Console::Yes}};
         static ChatCommandTable dojo{{"offline", commands}};
         return {{"dojo", dojo}};
     }
@@ -791,6 +814,8 @@ public:
     { h->SendSysMessage("dojo offline: " + fixture.Wipe(std::string(args), true)); return true; }
     static bool WipeForceTankSwap(ChatHandler* h, Tail args)
     { h->SendSysMessage("dojo offline: " + fixture.Wipe(std::string(args), true, true)); return true; }
+    static bool WipeAnub(ChatHandler* h, Tail args)
+    { h->SendSysMessage("dojo offline: " + fixture.Wipe(std::string(args), false, false, true)); return true; }
     static bool Start(ChatHandler* h, Tail args)
     {
         std::istringstream in{std::string(args)};
