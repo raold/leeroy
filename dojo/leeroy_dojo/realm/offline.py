@@ -13,7 +13,8 @@ from .layout import LayoutError, read_conf
 from .ra import RaError
 from .mechanics import MechanicConnection
 from .offline_fixture import FixtureCheckpoint
-from .offline_toc import ANUB_WIPE, ANUB_WIPE_AFTER_S, anub_engaged, surface_agrees, surface_lines, track_latch
+from .offline_toc import (ANUB_WIPE, ANUB_WIPE_AFTER_S, anub_engaged, surface_agrees, surface_lines, track_latch,
+                          wipe_refused)
 
 TARGETS = {"toc-beasts": ("toc", 649, 0), "ulduar-xt": ("ulduar", 603, 3),
            "offline-native-stall": ("offline-native-stall", 649, None),
@@ -96,6 +97,7 @@ def reached(observation, *, target, token):
                 and (observation.get("scripted_wipe") is False if target != ANUB_WIPE else
                      # The forced wipe at Anub'arak, then the ordinary job's own clear.
                      observation.get("scripted_wipe") is True and observation.get("wipe_boss") == 4
+                     and type(observation.get("wipe_killed")) is int and observation["wipe_killed"] > 0
                      and type(event.get("wipes")) is int and event["wipes"] >= 1))
     if native.get("stage") != "running":
         return False
@@ -421,7 +423,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                             reply = client.command(f"dojo offline {command} {token}")
                             if "dojo offline: wiped" in reply:
                                 log(f"offline {target}: applied scripted full-wipe stimulus")
-                    if target == ANUB_WIPE:
+                    if target == ANUB_WIPE and not report.get("gate_failure"):
                         track_latch(report.setdefault("surface_latch", {}), observed)
                         if anub_engaged(observed):
                             engaged_at = engaged_at or observed["observed_at"]
@@ -431,6 +433,16 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                                 if "dojo offline: wiped" in reply:
                                     report["anub_wipe_at"] = time.time()
                                     log(f"offline {target}: applied scripted full-wipe stimulus at Anub'arak")
+                                else:
+                                    # Each refusal code is logged once and counted; a stimulus that keeps being
+                                    # refused fails the run as plumbing instead of waiting out the deadline.
+                                    code, first, exhausted = wipe_refused(report.setdefault("anub_wipe_refusals", {}), reply)
+                                    if first:
+                                        log(f"offline {target}: wipe-anub refused: {code}")
+                                    if exhausted:
+                                        report["gate_failure"] = "anub_wipe_refused"
+                                        report["failure_observation"] = observed
+                                        client.command("dojo offline stop")
                         else:
                             engaged_at = None
                     if not report.get("gate_failure") and reached(observed, target=target, token=token) and not report["reached"]:
