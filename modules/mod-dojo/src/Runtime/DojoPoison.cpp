@@ -277,7 +277,7 @@ struct Trial
             wasDead[i] = dead;
             if (!dead) living.push_back(p);
             if (p->GetMapId() != 533 || p->GetInstanceId() != instance) { if (!dead) { Fail("fixture_left_instance"); return; } }
-            if (!dead && Creature* near = p->FindNearestCreature(LivingPoison, 5.f)) { ++exposure; (void)near; }
+            if (!dead && p->FindNearestCreature(LivingPoison, 5.f)) ++exposure;
             if (!dead) if (Creature* seen = p->FindNearestCreature(LivingPoison, 70.f))
             {
                 ++slimeSeen;
