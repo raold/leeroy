@@ -1,6 +1,6 @@
-From a590d33fcee2d624a28b015c34853bcc595623a0 Mon Sep 17 00:00:00 2001
+From 77a8a3b6a75f0684638154579594da9a01cea37c Mon Sep 17 00:00:00 2001
 From: quadseven <59060157+quadseven@users.noreply.github.com>
-Date: Thu, 10 Dec 2026 07:15:03 -0500
+Date: Thu, 10 Dec 2026 07:34:34 -0500
 Subject: [PATCH 12/13] Leave a raid wipe where it fell while a player is in
  the raid
 
@@ -30,28 +30,36 @@ turn the run straight back off on the next tick with the same wipe.
 With a player in the group (MayRegroup false) it now arms the run
 (DcRunState::raidDownArmed). The raid it counts is the group on the
 map plus its dead off it: a bot told to release is a ghost on a
-graveyard's map (DcRezDecision::RaidCensus). While armed:
-- DcRezRecovery::IsPending holds the run whenever anyone in the group
-  is dead, ghosts included, whatever the corpse;
+graveyard's map (DcRezDecision::RaidCensus). It remembers exactly those
+members (raidDownAwaited) and waits until each is alive on the run's
+map, has left the group or is offline (DcRezDecision::StillAwaited):
+a released bot back alive at a spirit healer outside the instance is
+still waited for. While armed:
+- DcRezRecovery::IsPending holds the run while any of them is still
+  awaited, whatever kept them: a corpse among idle hostiles, a
+  resurrection block, a ghost running back;
 - Decide gives no fraction wipe verdict and no recovery timeout, and
   holds instead of standing down: a block past its cap stays
   BlockedWaiting, and corpses that all lie among idle hostiles give the
   new Hold reason RaidDownWaiting, electing nobody ("Waiting for the
   raid to get back up").
-So the survivors are never taken back to the boss that wiped them. The
-arm clears once nobody in the group is dead; everyone on the map dead
-is still a wipe that hands back, and every disable clears it. The
-enable line says "Waiting for the raid to get back up (N of M down),
-then heading to <boss>".
+So the survivors are never taken back to the boss that wiped them. With
+only released members left to wait for, the panel and one announcement
+(said again only after a corpse is back on the map) read "Waiting for
+N released members to get back here ('dc off' to go on without
+them)". The arm clears once nobody it remembered is awaited; everyone
+on the map dead is still a wipe that hands back, and every disable
+clears it. The enable line says "Waiting for the raid to get back up
+(N of M down), then heading to <boss>".
 
 The Oculus, the one five-man map that regroups, follows the same rule
 in both places it regroups: its party wipe (reason "The party wiped
 ..."), and its drake driver's regroup for a member nobody can reach on
 foot (OculusRegroup), which with a player in the party disables the run
 instead of reviving and moving the bots, and says why: "A body in the
-air can't be raised, so tell that bot to release first (a bot standing
-off the floor has to come back onto it); 'dc on' before that stops
-again." The driver's census no longer counts a player standing off the
+air can't be raised, so release it first (yourself, or tell that bot
+to); a bot standing off the floor has to come back onto it. 'dc on'
+before that stops again." The driver's census no longer counts a player standing off the
 navmesh as fallen. Every hand-back logs dc_raid_wipe_handback
 map=<id> instance=<id> members=<n> dead=<n> cause=wipe|unreachable
 once (same-instance group members). DungeonClear.RaidWipeRegroupWithPlayer
@@ -65,9 +73,10 @@ raid and regroups when the same raid is all bots; the fraction edges;
 `dc on` with 23 of 25 down, which wiped again unarmed and now holds a
 recovery past its timeout, while everyone dead still hands back; an
 armed Festergut wipe whose 23 bodies all lie beside the boss, which
-holds instead of carrying on (and a block past its cap the same); and
-23 released ghosts, which count as down for the arm until the last is
-up again.
+holds instead of carrying on (and a block past its cap the same); 23
+released ghosts, which count as down when `dc on` arms; and a member
+back alive at a spirit healer outside, which keeps the hold until it
+is alive on the run's map (or leaves the group or logs out).
 
 Ported from quadseven/mod-dungeon-clear@c1ae85db4f0b9882b7d43b5fa3475bf6b9d0c172
 (quadseven/mod-dungeon-clear#4, "a live raid wipe disables instead of
@@ -78,17 +87,17 @@ regroup for a raid a player is in, and `dc on` after the hand-back
 waits for the raid instead of wiping again.
 ---
  README.md                                     |   5 +
- conf/mod_dungeon_clear.conf.dist              |  13 ++
- .../DungeonClear/Action/DcEngageActions.cpp   |  26 ++-
- .../Action/DungeonClearChatActions.cpp        |  17 +-
- src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
- .../DungeonClear/Overrides/OculusDriver.cpp   |  23 ++-
+ conf/mod_dungeon_clear.conf.dist              |  13 +
+ .../DungeonClear/Action/DcEngageActions.cpp   |  26 +-
+ .../Action/DungeonClearChatActions.cpp        |  20 +-
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |  11 +
+ .../DungeonClear/Overrides/OculusDriver.cpp   |  24 +-
  .../Settings/DcSettingsRegistry.h             |   7 +
- .../Dungeon/DungeonClear/Util/DcRezDecision.h |  99 +++++++++-
- .../DungeonClear/Util/DcRezRecovery.cpp       | 158 +++++++++++++++-
- .../Dungeon/DungeonClear/Util/DcRezRecovery.h |  18 ++
- t/TestRaidScale.cpp                           | 179 +++++++++++++++++-
- 11 files changed, 526 insertions(+), 26 deletions(-)
+ .../Dungeon/DungeonClear/Util/DcRezDecision.h | 118 ++++++++-
+ .../DungeonClear/Util/DcRezRecovery.cpp       | 240 +++++++++++++++++-
+ .../Dungeon/DungeonClear/Util/DcRezRecovery.h |  22 ++
+ t/TestRaidScale.cpp                           | 187 +++++++++++++-
+ 11 files changed, 646 insertions(+), 27 deletions(-)
 
 diff --git a/README.md b/README.md
 index c623054..11cc2bc 100644
@@ -175,10 +184,10 @@ index 3dcc018..31e8368 100644
              break;
          case DcRezDecision::Reason::NoRezzer:
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
-index b85f29d..925cd0c 100755
+index b85f29d..5524e76 100755
 --- a/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
-@@ -366,6 +366,14 @@ bool DcOnAction::Execute(Event event)
+@@ -366,6 +366,17 @@ bool DcOnAction::Execute(Event event)
  
      // Reset transient state and enable.
      DcRun::Of(context).enabled = true;
@@ -190,10 +199,13 @@ index b85f29d..925cd0c 100755
 +    bool const raidDown =
 +        !DcRezRecovery::MayRegroup(bot) && DcRezRecovery::RaidStillDown(bot, downDead, downTotal);
 +    DcRun::Of(context).raidDownArmed = raidDown;
++    DcRun::Of(context).raidDownSaid = false;
++    DcRun::Of(context).raidDownAwaited =
++        raidDown ? DcRezRecovery::RaidDownRoster(bot) : std::vector<ObjectGuid>{};
      // Raid runs flip the non-interference contract (boss stand-down; see
      // DcRunState). Map::IsDungeon() was verified above, so this is the honest
      // map type, stamped once for the run session.
-@@ -417,8 +425,13 @@ bool DcOnAction::Execute(Event event)
+@@ -417,8 +428,13 @@ bool DcOnAction::Execute(Event event)
      // Say which wing was picked: a bare `dc on` at the shared Blackrock Spire
      // portal means LBRS, and `dc on ubrs` is the way to the other half.
      std::string const wingNote = runWing ? " — " + runWing->name : "";
@@ -210,25 +222,29 @@ index b85f29d..925cd0c 100755
      // Trigger instant status addon message update
      botAI->DoSpecificAction("dc status", event, true);
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index 6413cb5..976edd2 100644
+index 6413cb5..e4870f2 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-@@ -168,6 +168,13 @@ struct DcRunState
+@@ -168,6 +168,17 @@ struct DcRunState
                                     // (dedup: one announce per recovery episode; also
                                     // marks the episode so the "party restored" resume
                                     // line fires exactly once when deaths clear)
 +    // `dc on` came while RaidWipeFractionPct of the raid was still dead, with a
 +    // player in the group (after a wipe handed back to him): the run holds
-+    // (DcRezRecovery::IsPending) while anyone in the group is dead, released
-+    // ghosts included, with no fraction wipe verdict, no recovery timeout and no
-+    // stand-down, instead of turning straight back off or carrying on with the
-+    // survivors. Cleared once nobody is dead; set only by `dc on`.
++    // (DcRezRecovery::IsPending) until every member it counted then (those on
++    // the map, and the dead anywhere: raidDownAwaited) is alive on the run's
++    // map, has left the group or is offline (DcRezDecision::StillAwaited), with
++    // no fraction wipe verdict, no recovery timeout and no stand-down, instead
++    // of turning straight back off or carrying on with the survivors. Set only
++    // by `dc on`; raidDownSaid is the one "waiting for released members" line.
 +    bool   raidDownArmed     = false;
++    bool   raidDownSaid      = false;
++    std::vector<ObjectGuid> raidDownAwaited;
      // The NoRezzer floor's two clocks — see the branch in DcRezDecision.h. Stamped
      // off the PREVIOUS tick's verdict (the kernel is the thing that decides whether
      // a rezzer is left, so the glue cannot know before calling it); a tick of lag is
 diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/OculusDriver.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/OculusDriver.cpp
-index 6b46cd8..59bc00c 100644
+index 6b46cd8..43f568e 100644
 --- a/src/Ai/Dungeon/DungeonClear/Overrides/OculusDriver.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Overrides/OculusDriver.cpp
 @@ -20,6 +20,7 @@
@@ -260,7 +276,7 @@ index 6b46cd8..59bc00c 100644
              Vec const p = PosOf(m);
              Vec snap;
              if (p.z < BASEMENT_Z || !DcFlightLeg::SnapOnMesh(m->GetMap(), p.x, p.y, p.z, snap))
-@@ -392,11 +398,26 @@ bool OculusRegroup(Player* bot)
+@@ -392,11 +398,27 @@ bool OculusRegroup(Player* bot)
          return false;
  
      DcRunState& st = DcRun::Of(ownerAI);
@@ -279,8 +295,9 @@ index 6b46cd8..59bc00c 100644
 +        DcActionShared::DisableDungeonClear(
 +            ownerAI, "A member can't be reached on foot \xe2\x80\x94 dungeon clear disabled; it "
 +                     "revives and moves nobody while a player is in the party. A body in the air "
-+                     "can't be raised, so tell that bot to release first (a bot standing off the "
-+                     "floor has to come back onto it); 'dc on' before that stops again.");
++                     "can't be raised, so release it first (yourself, or tell that bot to); a bot "
++                     "standing off the floor has to come back onto it. 'dc on' before that stops "
++                     "again.");
 +        return true;
 +    }
 +
@@ -306,7 +323,7 @@ index 0b25b8c..26e1b23 100644
      // Blackwing Lair, the Suppression Rooms transit: how far off the leader's
      // route cursor a member may be before the pack rung walks it back in.
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
-index e6c481f..ce569fb 100644
+index e6c481f..564103a 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
 @@ -101,9 +101,16 @@ namespace DcRezDecision
@@ -338,7 +355,7 @@ index e6c481f..ce569fb 100644
      };
  
      struct Result
-@@ -245,6 +254,66 @@ namespace DcRezDecision
+@@ -245,6 +254,85 @@ namespace DcRezDecision
          return pairs;
      }
  
@@ -359,10 +376,11 @@ index e6c481f..ce569fb 100644
 +        bool dead = false;
 +    };
 +
-+    // The raid an armed run waits for: every member on the map, and every member
-+    // off it who is dead (a ghost running back). A member alive elsewhere is not
-+    // in it, as for the wipe verdict's same-map snapshot. `dc on` arms when
-+    // FractionDown(dead, total) holds; the arm lasts while dead > 0.
++    // The raid `dc on` counts: every member on the map, and every member off it
++    // who is dead (a ghost running back). A member alive elsewhere is not in it,
++    // as for the wipe verdict's same-map snapshot. `dc on` arms when
++    // FractionDown(dead, total) holds, and remembers exactly these members
++    // (DcRunState::raidDownAwaited); see StillAwaited for when the arm ends.
 +    inline void RaidCensus(std::vector<Body> const& group, std::size_t& dead, std::size_t& total)
 +    {
 +        dead = total = 0;
@@ -373,6 +391,24 @@ index e6c481f..ce569fb 100644
 +            ++total;
 +            dead += b.dead ? 1 : 0;
 +        }
++    }
++
++    // One member the arm remembered, as it reads now: still in the group and
++    // online (present), alive, and on the run's map.
++    struct Awaited
++    {
++        bool present = true;
++        bool alive = false;
++        bool onMap = true;
++    };
++
++    // Is an armed run still waiting for this member? Until it is alive on the
++    // run's map, or has left the group or gone offline. A released bot that comes
++    // back alive at a spirit healer outside the instance is still awaited: the
++    // raid is not back until it walks in.
++    inline bool StillAwaited(Awaited const& a)
++    {
++        return a.present && !(a.alive && a.onMap);
 +    }
 +
 +    // May a wipe be answered with the ENTRANCE REGROUP?
@@ -405,7 +441,7 @@ index e6c481f..ce569fb 100644
      // The verdict. Empty roster / no deaths -> None. See the header comment
      // for the election and timeout rules.
      inline Result Decide(Inputs const& in, std::vector<Member> const& members)
-@@ -276,8 +345,13 @@ namespace DcRezDecision
+@@ -276,8 +364,13 @@ namespace DcRezDecision
          // dead with nobody still fighting. The engagement test keeps a losing-
          // but-live fight out of the verdict — it resolves to full wipe or to a
          // normal recovery once combat drops.
@@ -421,7 +457,7 @@ index e6c481f..ce569fb 100644
          if (!anyAlive || fractionWipe)
          {
              r.outcome = in.regroupOnWipe ? Outcome::Regroup : Outcome::Disable;
-@@ -329,8 +403,10 @@ namespace DcRezDecision
+@@ -329,8 +422,10 @@ namespace DcRezDecision
              // to drive the run (tr-20261022-020358-103, the tank dead on Attumen). Hold
              // until the encounter releases the spell — a boss fight ends in a kill or
              // a wipe, and the ordinary election below takes over the moment it does.
@@ -433,7 +469,7 @@ index e6c481f..ce569fb 100644
                  (in.blockedHoldMaxMs == 0 ||
                   (in.blockedSinceMs != 0 && in.nowMs >= in.blockedSinceMs &&
                    (in.nowMs - in.blockedSinceMs) >= in.blockedHoldMaxMs));
-@@ -446,9 +522,12 @@ namespace DcRezDecision
+@@ -446,9 +541,12 @@ namespace DcRezDecision
                  anySafeCorpse = anySafeCorpse || (m.isDead && !SkipAsUnsafe(m));
              if (!anySafeCorpse)
              {
@@ -448,7 +484,7 @@ index e6c481f..ce569fb 100644
                  return r;
              }
          }
-@@ -458,8 +537,10 @@ namespace DcRezDecision
+@@ -458,8 +556,10 @@ namespace DcRezDecision
  
          // Timeout: only while the glue's no-fight clock is running. A fight
          // freezes it (the glue additionally clears the stamp, so a fight resets
@@ -462,7 +498,7 @@ index e6c481f..ce569fb 100644
          {
              r.outcome = Outcome::Disable;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
-index a47853f..4bd2f50 100644
+index a47853f..618ab66 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
 @@ -12,6 +12,7 @@
@@ -481,14 +517,13 @@ index a47853f..4bd2f50 100644
  #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
  #include "Util/DcSpellCooldownCompat.h"
  
-@@ -266,6 +268,76 @@ namespace
+@@ -266,6 +268,107 @@ namespace
          return false;
      }
  
-+    // `p`'s group as an armed run counts it (DcRezDecision::RaidCensus): the
-+    // members on its map, plus the dead off it. A released member is a ghost
-+    // running back from a graveyard outside the instance: dead, but on no
-+    // snapshot. Only `dc on` and an armed run (DcRunState::raidDownArmed) ask.
++    // `p`'s group as `dc on` counts it (DcRezDecision::RaidCensus): the members on
++    // its map, plus the dead off it. A released member is a ghost running back
++    // from a graveyard outside the instance: dead, but on no snapshot.
 +    void GroupCensus(Player* p, std::size_t& dead, std::size_t& total)
 +    {
 +        std::vector<DcRezDecision::Body> bodies;
@@ -505,11 +540,43 @@ index a47853f..4bd2f50 100644
 +        DcRezDecision::RaidCensus(bodies, dead, total);
 +    }
 +
-+    bool AnyGroupMemberDead(Player* p)
++    // How many of the members an armed run remembered (DcRunState::raidDownAwaited)
++    // it is still waiting for (DcRezDecision::StillAwaited), read from `p`'s
++    // group; offMap, when given, gets how many of those are off the run's map (a
++    // released ghost, or a member back alive at a spirit healer outside). A
++    // member no longer among the group's online members has left it or logged
++    // out: no longer awaited.
++    uint32 AwaitedLeft(Player* p, DcRunState const& run, uint32* offMap)
 +    {
-+        std::size_t dead = 0, total = 0;
-+        GroupCensus(p, dead, total);
-+        return dead > 0;
++        if (offMap)
++            *offMap = 0;
++        uint32 left = 0;
++        for (ObjectGuid const& guid : run.raidDownAwaited)
++        {
++            Player* m = nullptr;
++            if (Group* group = p->GetGroup())
++            {
++                for (GroupReference* ref = group->GetFirstMember(); ref && !m; ref = ref->next())
++                    if (Player* member = ref->GetSource(); member && member->GetGUID() == guid)
++                        m = member;
++            }
++            else if (p->GetGUID() == guid)
++                m = p;
++            DcRezDecision::Awaited const a{m != nullptr, m && m->IsAlive(),
++                                           m && m->GetMapId() == p->GetMapId()};
++            if (!DcRezDecision::StillAwaited(a))
++                continue;
++            ++left;
++            if (offMap && !a.onMap)
++                ++*offMap;
++        }
++        return left;
++    }
++
++    std::string ReleasedWaitLine(uint32 n)
++    {
++        return "Waiting for " + std::to_string(n) + (n == 1 ? " released member" : " released members") +
++               " to get back here ('dc off' to go on without them).";
 +    }
 +
 +    // A player in the run's group, on any map (he may be running back from the
@@ -558,29 +625,52 @@ index a47853f..4bd2f50 100644
      DcRezRecovery::Plan EvaluateImpl(Player* bot, bool mutate)
      {
          DcRezRecovery::Plan plan;
-@@ -292,7 +364,11 @@ namespace
+@@ -292,7 +395,20 @@ namespace
  
          if (!anyDead)
          {
 -            if (mutate && (run.rezPendingSinceMs || run.rezAnnounceMs))
 +            // An armed run also waits for members who released: their ghosts are
-+            // off the map, so nothing above saw them. IsPending holds the run on
-+            // them; the episode is not over until they are alive again.
-+            bool const ghosts = run.raidDownArmed && AnyGroupMemberDead(owner);
++            // off the map, so nothing above saw them, and one may come back alive
++            // at a spirit healer outside. IsPending holds the run on them until
++            // each is alive here again; the episode is not over until then.
++            uint32 offMap = 0;
++            bool const ghosts = run.raidDownArmed && AwaitedLeft(owner, run, &offMap) > 0;
++            if (mutate && ghosts && offMap && !run.raidDownSaid)
++            {
++                // Said once each time only released members are left to wait for.
++                run.raidDownSaid = true;
++                if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
++                    DcStatusPublisher::SendAddonMessage(botAI, "CHAT\t" + ReleasedWaitLine(offMap));
++            }
 +            if (mutate && !ghosts && (run.rezPendingSinceMs || run.rezAnnounceMs))
              {
                  // A recovery episode just completed — everyone is back up. The
                  // rezzed member's low HP/mana now holds the tank via the
-@@ -316,6 +392,8 @@ namespace
+@@ -316,10 +432,22 @@ namespace
              {
                  run.noRezzerSinceMs = 0;
                  run.noRezzerQuietSinceMs = 0;
 +                if (!ghosts)
-+                    run.raidDownArmed = false;  // everyone is up: an ordinary run again
++                {
++                    // Everyone is up and back: an ordinary run again.
++                    run.raidDownArmed = false;
++                    run.raidDownSaid = false;
++                    run.raidDownAwaited.clear();
++                }
              }
              return plan;  // None / NoDeaths
          }
-@@ -401,9 +479,15 @@ namespace
+ 
++        // A corpse on the map again: the "released members" line may be said anew
++        // once only released members are left.
++        if (mutate)
++            run.raidDownSaid = false;
++
+         // First corpse by group order, for the disable messages.
+         for (std::size_t i = 0; i < members.size(); ++i)
+             if (members[i].isDead)
+@@ -401,9 +529,15 @@ namespace
              if (m.isDead && !DcRezDecision::SkipAsUnsafe(m))
                  allCorpsesUnsafe = false;
          bool const partyEngaged = AnyMemberEngaged(players);
@@ -597,7 +687,7 @@ index a47853f..4bd2f50 100644
                  run.rezPendingSinceMs = 0;
              else if (run.rezPendingSinceMs == 0)
                  run.rezPendingSinceMs = now ? now : 1;
-@@ -430,17 +514,17 @@ namespace
+@@ -430,17 +564,17 @@ namespace
          // Raid wipe semantics: fraction verdict + entrance regroup (the run
          // continues; DungeonClearDisableOnDeathAction routes Regroup to
          // RegroupAtEntrance instead of the disable funnel).
@@ -622,7 +712,7 @@ index a47853f..4bd2f50 100644
          // Raid corpse piles get more clock: even in parallel, waves of raises
          // (each adding rezzers back) and the drinking between them take real
          // time. Scale by the corpses beyond the first, capped at twice the
-@@ -548,6 +632,11 @@ namespace
+@@ -548,6 +682,11 @@ namespace
                  // fight ends, at which point the verdict becomes the classic disable.
                  line = plan.targetName + " died and no one left can resurrect \xe2\x80\x94 "
                         "finishing this fight first.";
@@ -634,21 +724,22 @@ index a47853f..4bd2f50 100644
              else
                  line = plan.targetName + " died \xe2\x80\x94 " + plan.rezzerName +
                         " is coming to resurrect them.";
-@@ -662,6 +751,13 @@ namespace DcRezRecovery
+@@ -662,6 +801,14 @@ namespace DcRezRecovery
          if (leaderTank->isDead())
              return true;
  
-+        // A run switched on with the raid still down holds while anyone in the
-+        // group is dead, whatever the corpse: one among idle hostiles, one the
-+        // instance will not let anyone raise, or a ghost running back. Carrying on
-+        // would take the survivors back to the boss that wiped them.
-+        if (run.raidDownArmed && AnyGroupMemberDead(leaderTank))
++        // A run switched on with the raid still down holds until every member it
++        // counted then is alive here again, whatever kept them: a corpse among idle
++        // hostiles, one the instance will not let anyone raise, or a ghost running
++        // back (or back alive at a spirit healer outside). Carrying on would take
++        // the survivors back to the boss that wiped them.
++        if (run.raidDownArmed && AwaitedLeft(leaderTank, run, nullptr) > 0)
 +            return true;
 +
          // THE ONE CLOCK READ THIS PREDICATE MAKES, and it is here to stop a hold that
          // can never end. When the instance refuses every resurrect (see
          // RezBlockedByInstance) a corpse is not a recovery in progress, it is just a
-@@ -717,6 +813,48 @@ namespace DcRezRecovery
+@@ -717,6 +864,66 @@ namespace DcRezRecovery
          return false;
      }
  
@@ -682,6 +773,24 @@ index a47853f..4bd2f50 100644
 +                 bot->GetMapId(), bot->GetInstanceId(), members, dead, cause);
 +    }
 +
++    std::vector<ObjectGuid> RaidDownRoster(Player* bot)
++    {
++        std::vector<ObjectGuid> out;
++        if (!bot)
++            return out;
++        auto add = [&](Player* m)
++        {
++            if (m && (m->GetMapId() == bot->GetMapId() || !m->IsAlive()))
++                out.push_back(m->GetGUID());
++        };
++        if (Group* group = bot->GetGroup())
++            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++                add(ref->GetSource());
++        else
++            add(bot);
++        return out;
++    }
++
 +    bool RaidStillDown(Player* bot, uint32& dead, uint32& total)
 +    {
 +        dead = total = 0;
@@ -697,7 +806,27 @@ index a47853f..4bd2f50 100644
      bool IsElectedRezzer(Player* bot)
      {
          // Cheapest read first — this runs on every follower rung, every tick,
-@@ -932,6 +1070,8 @@ namespace DcRezRecovery
+@@ -921,7 +1128,18 @@ namespace DcRezRecovery
+     {
+         Plan const plan = EvaluateImpl(bot, /*mutate*/ false);
+         if (plan.verdict.outcome != DcRezDecision::Outcome::Hold)
+-            return "";
++        {
++            // An armed run held on released members alone has no corpse on the
++            // map to describe: name the wait instead of the generic line.
++            Player* owner = bot ? ResolveRunOwner(bot) : nullptr;
++            PlayerbotAI* ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
++            if (!ownerAI || !DcRun::Of(ownerAI).raidDownArmed)
++                return "";
++            uint32 offMap = 0;
++            if (AwaitedLeft(owner, DcRun::Of(ownerAI), &offMap) == 0 || offMap == 0)
++                return "";
++            return ReleasedWaitLine(offMap);
++        }
+         if (plan.verdict.reason == DcRezDecision::Reason::WaitingOnHuman)
+             return "Waiting for you to resurrect " + plan.targetName + ".";
+         if (plan.verdict.reason == DcRezDecision::Reason::BlockedWaiting)
+@@ -932,6 +1150,8 @@ namespace DcRezRecovery
          if (plan.verdict.reason == DcRezDecision::Reason::NoRezzerInFight)
              return "No one left can resurrect " + plan.targetName +
                     " \xe2\x80\x94 finishing this fight first.";
@@ -707,10 +836,10 @@ index a47853f..4bd2f50 100644
      }
  }
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
-index 58bae45..785e28b 100644
+index 58bae45..87d2dc9 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
-@@ -118,6 +118,24 @@ namespace DcRezRecovery
+@@ -118,6 +118,28 @@ namespace DcRezRecovery
      // falls back to the classic disable).
      bool RegroupAtEntrance(Player* bot);
  
@@ -732,11 +861,15 @@ index 58bae45..785e28b 100644
 +    // are the counts it read.
 +    bool RaidStillDown(Player* bot, uint32& dead, uint32& total);
 +
++    // The members `dc on` arms with (DcRunState::raidDownAwaited): those on
++    // `bot`'s map and those dead anywhere, the raid RaidStillDown counted.
++    std::vector<ObjectGuid> RaidDownRoster(Player* bot);
++
      // "Neko is coming to resurrect Bib." / "Waiting for you to resurrect
      // Bib." — one status-panel sentence for the current recovery, empty when
      // none is in progress. Read-only (no clock side effects).
 diff --git a/t/TestRaidScale.cpp b/t/TestRaidScale.cpp
-index 143c863..56f48ee 100644
+index 143c863..b2d5a2e 100644
 --- a/t/TestRaidScale.cpp
 +++ b/t/TestRaidScale.cpp
 @@ -9,8 +9,8 @@
@@ -750,7 +883,7 @@ index 143c863..56f48ee 100644
  
  namespace
  {
-@@ -162,6 +162,181 @@ TEST(DcRaidRezTest, DungeonDefaultKeepsLiteralWipeSemantics)
+@@ -162,6 +162,189 @@ TEST(DcRaidRezTest, DungeonDefaultKeepsLiteralWipeSemantics)
      EXPECT_EQ(r.reason, DcRezDecision::Reason::Recovering);
  }
  
@@ -906,9 +1039,9 @@ index 143c863..56f48ee 100644
 +TEST(DcRaidRezTest, ReleasedGhostsCountAsDownForTheArm)
 +{
 +    using DcRezDecision::Body;
-+    // After the hand-back he tells the 23 dead bots to release: their ghosts are
-+    // on a graveyard's map. He and the tank are in the instance; one bot that
-+    // left alive is in Dalaran.
++    // After the hand-back he tells the 23 dead bots to release before typing
++    // `dc on`: their ghosts are on a graveyard's map. He and the tank are in the
++    // instance; one bot that left alive is in Dalaran.
 +    std::vector<Body> group(23, Body{/*onMap*/ false, /*dead*/ true});
 +    group.push_back(Body{true, false});
 +    group.push_back(Body{true, false});
@@ -919,14 +1052,22 @@ index 143c863..56f48ee 100644
 +    EXPECT_EQ(total, 25u);  // the bot alive elsewhere is not in the raid
 +    EXPECT_TRUE(DcRezDecision::FractionDown(dead, total, 90));  // `dc on` arms
 +
-+    // While they run back the arm holds; it lets go only once they are all up.
-+    for (int i = 0; i < 22; ++i)
-+        group[i] = Body{true, false};  // revived at their bodies
-+    DcRezDecision::RaidCensus(group, dead, total);
-+    EXPECT_EQ(dead, 1u);   // one ghost still running: still armed
-+    group[22] = Body{true, false};
-+    DcRezDecision::RaidCensus(group, dead, total);
-+    EXPECT_EQ(dead, 0u);   // everyone up: the arm clears
++}
++
++TEST(DcRaidRezTest, AnArmedRunWaitsUntilEachMemberIsAliveBackHere)
++{
++    using DcRezDecision::Awaited;
++    using DcRezDecision::StillAwaited;
++    // The members `dc on` remembered, as the arm reads them later.
++    // {present (in the group and online), alive, on the run's map}
++    EXPECT_TRUE(StillAwaited(Awaited{true, false, true}));    // a corpse here
++    EXPECT_TRUE(StillAwaited(Awaited{true, false, false}));   // a released ghost
++    // Back alive at a spirit healer outside the instance: still waited for, the
++    // raid is not back until it walks in.
++    EXPECT_TRUE(StillAwaited(Awaited{true, true, false}));
++    EXPECT_FALSE(StillAwaited(Awaited{true, true, true}));    // alive here: done
++    EXPECT_FALSE(StillAwaited(Awaited{false, false, false})); // left or offline
++    EXPECT_FALSE(StillAwaited(Awaited{false, true, false}));
 +}
 +
  // --- Formation geometry ----------------------------------------------------

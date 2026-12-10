@@ -1,7 +1,7 @@
-From 00e1850d2d85de067b8be68c8611b456abc16214 Mon Sep 17 00:00:00 2001
+From c3ef10601dd4a2e1e655d40760f3d3b6914520d0 Mon Sep 17 00:00:00 2001
 From: "agent-anthropic-claude-code[bot]"
  <agent-anthropic-claude-code[bot]@users.noreply.github.com>
-Date: Thu, 10 Dec 2026 07:15:04 -0500
+Date: Thu, 10 Dec 2026 07:34:34 -0500
 Subject: [PATCH 13/13] Log the group's bars when the objective boss touches it
 
 The first-contact line says which member a boss touched and from how
@@ -68,10 +68,10 @@ index 1b54cf5..41fd435 100644
              "${MOD_PATH}/t/TestMoltenCore.cpp"
              "${MOD_PATH}/t/TestKarazhan.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index 976edd2..adfd7a8 100644
+index e4870f2..44c4242 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-@@ -187,6 +187,13 @@ struct DcRunState
+@@ -191,6 +191,13 @@ struct DcRunState
      // lifts, so a boss mid-reset gets a fresh wait rather than a stale verdict.
      uint32 rezBlockedSinceMs    = 0;
  
@@ -311,10 +311,10 @@ index ecbc4d7..2d36e6d 100644
      // no other record anywhere, so it gets its own greppable line at WARN. This is
      // the one that answers the Delrissa question: it fires, or it does not, and
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
-index 4bd2f50..bab1df6 100644
+index 618ab66..fb9e19c 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
-@@ -1044,6 +1044,9 @@ namespace DcRezRecovery
+@@ -1113,6 +1113,9 @@ namespace DcRezRecovery
          run.noRezzerSinceMs = 0;
          run.noRezzerQuietSinceMs = 0;
          run.progress.stampMs = 0;  // stranded clock re-arms on the next evaluation
