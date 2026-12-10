@@ -152,7 +152,7 @@ def run(layout, *, case, log=print):
                                                        "Leeroy.Mechanics.Enable": "1", "Leeroy.Hazards.Enable": "1"})
         offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "1" if case == "rest" else "0"})
         # The live install's cheats: bots are never short of food and drink, so a drink is not what holds the tank.
-        offline._set(layout, "modules/playerbots.conf", {"Playerbots.BotCheats": '"food,taxi,raid"'})
+        offline._set(layout, "modules/playerbots.conf", {"Playerbots.BotCheats": "food,taxi,raid"})
         report["run_source"] = raids.provenance(layout)
         feed = MechanicConnection(layout, guild=prepared["guild"], map_id=533)
         feed.__enter__()
@@ -200,7 +200,7 @@ def run(layout, *, case, log=print):
         if report["stopped"]:
             offline._set(layout, "modules/mod_leeroy.conf", {"Leeroy.Enable": "0", "Leeroy.GuildId": "0", "Leeroy.HumanGuid": "0"})
             offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "0"})
-            offline._set(layout, "modules/playerbots.conf", {"Playerbots.BotCheats": '""'})
+            offline._set(layout, "modules/playerbots.conf", {"Playerbots.BotCheats": ""})
             report["native_logs"] = offline.retain_runtime_logs(layout, out, started_at)
         counts = None
         observed = report.get("observation")
