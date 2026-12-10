@@ -92,7 +92,8 @@ struct Trial
     uint64 poisonDamage = 0;
     float maxSpread = 0.f, parkX = 0.f, parkY = 0.f, minSlime = 1000.f;
     bool active = false, ready = false, cleanup = false, humanGone = false, acted = false, crossed = false;
-    bool wasDead[Names.size()]{}, memberCrossed[Names.size()]{}, latched = false;
+    bool wasDead[Names.size()]{}, memberCrossed[Names.size()]{}, latched = false, parkOpen = false;
+    std::array<std::array<float, 2>, Names.size()> parkAt{}; // rest: where each member stood when the rest latched
     std::array<int, 15> setupBossStates{};
     uint32 setupMask = 0, latchMs = 0;
     std::array<uint32, Names.size()> hitsBySlot{}, raisedBySlot{};
@@ -140,7 +141,7 @@ struct Trial
         ready = cleanup = humanGone = acted = crossed = false;
         std::fill(std::begin(wasDead), std::end(wasDead), false);
         std::fill(std::begin(memberCrossed), std::end(memberCrossed), false);
-        latched = false; latchMs = 0; setupBossStates.fill(-1); setupMask = 0;
+        latched = parkOpen = false; parkAt = {}; latchMs = 0; setupBossStates.fill(-1); setupMask = 0;
         hitsBySlot = {}; raisedBySlot = {}; deaths.clear(); rezStarts.clear();
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
@@ -409,23 +410,32 @@ struct Trial
                 trail.push_back({float(observeMs), leader->GetPositionX(), leader->GetPositionY()});
             }
         }
-        // The rest case's park is where the party latched Smart Rest (dc walks a little before it latches), and only
-        // the time after the latch is judged; the other cases are judged against their start.
-        if (scenario == "rest" && leader && DcRun::Of(GET_PLAYERBOT_AI(leader)).smartRestLatched)
+        // The rest case's park is where each member stood when the party latched Smart Rest (dc walks a little before
+        // it latches, and the party is spread round its leader then), and only the first rest is judged: once it
+        // releases, dc walks the party on and later rests are elsewhere. The other cases are judged against their start.
+        bool const restHolds = scenario == "rest" && leader && DcRun::Of(GET_PLAYERBOT_AI(leader)).smartRestLatched;
+        if (restHolds)
         {
             ++latchedSamples;
             if (!latched)
             {
-                latched = true; latchMs = observeMs;
+                latched = parkOpen = true; latchMs = observeMs;
                 parkX = leader->GetPositionX(); parkY = leader->GetPositionY();
+                for (std::size_t i = 0; i < actors.size(); ++i)
+                    if (auto* p = Actor(i)) parkAt[i] = {p->GetPositionX(), p->GetPositionY()};
                 parkSamples = inParkSamples = 0;
             }
         }
-        if (scenario == "rest" && !latched) living.clear();
+        else if (latched)
+            parkOpen = false;
+        if (scenario == "rest" && !parkOpen) living.clear();
         for (Player* p : living)
         {
+            int const slot = Slot(p->GetGUID());
+            float const x = scenario == "rest" && slot >= 0 ? parkAt[std::size_t(slot)][0] : parkX;
+            float const y = scenario == "rest" && slot >= 0 ? parkAt[std::size_t(slot)][1] : parkY;
             ++parkSamples;
-            if (std::hypot(p->GetPositionX() - parkX, p->GetPositionY() - parkY) <= 12.f) ++inParkSamples;
+            if (std::hypot(p->GetPositionX() - x, p->GetPositionY() - y) <= 12.f) ++inParkSamples;
         }
         // Each case ends on its own evidence, then on a deadline.
         if (scenario == "cross" && (crossed ? observeMs >= crossMs + 20000 : observeMs >= 300000)) Phase("cleanup");

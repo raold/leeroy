@@ -140,7 +140,7 @@ def verdict(o, counts, *, token, case):
             behavior.append("a living member never walked the lane to its end")
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
-            behavior.append("the party did not stay within 12 yards of the point where it latched its rest")
+            behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
     if case == "rez":
         if o["raised"] < 1:
             behavior.append("the dead member's body was never raised")
