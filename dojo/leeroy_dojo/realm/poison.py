@@ -28,17 +28,31 @@ MIN_RUNS = 3
 SETUP_DONE = (0, 3, 4, 5, 6, 7, 8, 10, 11)
 SETUP_MASK = 0x2FF
 LATCH_SAMPLES = 20
+# Every living member must reach the lanes' end no later than this after the leader does (a 20 s food-cheat drink, the
+# walk and a margin): DojoPoisonGeometry.h's CrossWindowMs, which the native fixture ends the crossing on.
+CROSS_WINDOW_MS = 45000
+# A group rez start is its `dojo_poison_rez_start` line followed, on the same thread, by group rez's own
+# `group_rez_cast` line for the same caster, body and spell, within this many log lines.
+GROUP_REZ_LINES = 5
 KEY_VALUE = re.compile(r"(\w+)=(\S+)")
+GROUP_REZ_CAST = re.compile(r"\bgroup_rez_cast guid=")
 
 
 def _fields(line):
     return {key: value for key, value in KEY_VALUE.findall(line)}
 
 
+def finished_in_window(crossed_ms, leader_ms, window_ms=CROSS_WINDOW_MS):
+    """As Dojo::Poison::FinishedInWindow: the member reached the lanes' end, no later than the window after the leader."""
+    return type(crossed_ms) is int and crossed_ms >= 0 and type(leader_ms) is int and crossed_ms <= leader_ms + window_ms
+
+
 def log_counts(text, instance):
-    """What mod-leeroy's own log says about the measured instance: only counts and codes are read."""
-    windows, blocked = [], {}
-    for line in text.splitlines():
+    """What mod-leeroy's own log says about the measured instance: only counts and codes are read. Also which native rez
+    starts were group rez's own: its `group_rez_cast` line follows the start's `dojo_poison_rez_start` line."""
+    windows, blocked, refused, group_rez = [], {}, {}, []
+    starts = []  # (line index, fields) of the native rez starts not yet claimed
+    for index, line in enumerate(text.splitlines()):
         if "living_poison_minute" in line:
             f = _fields(line)
             try:
@@ -51,10 +65,28 @@ def log_counts(text, instance):
             reason = _fields(line).get("reason")
             if reason:
                 blocked[reason] = blocked.get(reason, 0) + 1
+        elif "group_rez_cast_refused" in line:
+            result = _fields(line).get("result")
+            if result:
+                refused[result] = refused.get(result, 0) + 1
+        elif "dojo_poison_rez_start" in line:
+            f = _fields(line)
+            if all(f.get(k, "").isdigit() for k in ("id", "caster_guid", "body_guid", "spell")):
+                starts.append((index, f))
+        elif GROUP_REZ_CAST.search(line):
+            f = _fields(line)
+            for j in range(len(starts) - 1, -1, -1):
+                at, start = starts[j]
+                if index - at > GROUP_REZ_LINES:
+                    break
+                if (start["caster_guid"], start["body_guid"], start["spell"]) == (f.get("guid"), f.get("body"), f.get("spell")):
+                    group_rez.append(int(start["id"]))
+                    del starts[j]
+                    break
     return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
                 bot_samples=sum(w["bot_samples"] for w in windows),
                 hazard_samples=sum(w["hazard_samples"] for w in windows),
-                group_rez_blocked=blocked)
+                group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez))
 
 
 def _count(o, key):
@@ -68,6 +100,10 @@ def verdict(o, counts, *, token, case):
     o = o if isinstance(o, dict) else {}
     deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
     park_samples, in_park = _count(o, "park_samples"), _count(o, "in_park_samples")
+    members = o.get("members") if _members_valid(o.get("members")) else None
+    starts = o.get("rez_starts") if _starts_valid(o.get("rez_starts")) else None
+    group_ids = set((counts or {}).get("group_rez_start_ids") or [])
+    group_starts = [s for s in starts if s["id"] in group_ids] if starts is not None else None
 
     def result():
         measured = dict(case=case, poison_hit_events=o.get("poison_hit_events"),
@@ -76,8 +112,14 @@ def verdict(o, counts, *, token, case):
                         poison_deaths=sum(1 for d in deaths if isinstance(d, dict) and d.get("by_living_poison")) if deaths is not None else None,
                         crossed=o.get("crossed"), max_spread=o.get("max_spread"),
                         park_fraction=(in_park / park_samples) if park_samples and in_park is not None else None,
-                        raised=o.get("raised"), rez_starts_unsafe=o.get("rez_starts_unsafe"),
+                        raised=o.get("raised"), rez_attempts=o.get("rez_attempts"),
+                        rez_starts=len(starts) if starts is not None else None,
+                        group_rez_starts=len(group_starts) if group_starts is not None else None,
+                        group_rez_unsafe_starts=sum(1 for s in group_starts if s["caster_unsafe"]) if group_starts is not None else None,
+                        other_rez_starts=len(starts) - len(group_starts) if starts is not None else None,
                         group_rez_blocked=(counts or {}).get("group_rez_blocked"),
+                        group_rez_refused=(counts or {}).get("group_rez_refused"),
+                        members_finished=sum(1 for m in members if finished_in_window(m["crossed_ms"], o.get("cross_ms"))) if members is not None else None,
                         exposure_samples=o.get("exposure_samples"), slime_seen_samples=o.get("slime_seen_samples"),
                         corridor_cleared=o.get("corridor_cleared"), rest_latched=o.get("rest_latched"))
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
@@ -92,12 +134,16 @@ def verdict(o, counts, *, token, case):
         plumbing.append("invalid case")
     for key in ("samples", "max_gap_ms", "instance", "poison_hit_events", "exposure_samples", "slime_seen_samples",
                 "park_samples", "in_park_samples", "raised", "rez_starts_unsafe", "observe_ms", "corridor_cleared",
-                "latched_samples", "setup_completed_mask"):
+                "latched_samples", "setup_completed_mask", "rez_attempts", "cross_ms"):
         if _count(o, key) is None:
             plumbing.append(f"invalid {key}")
-    for key in ("deaths", "rez_starts", "bodies"):
-        if not isinstance(o.get(key), list):
+    for key in ("deaths", "bodies"):
+        if not isinstance(o.get(key), list) or any(not isinstance(item, dict) for item in o[key]):
             plumbing.append(f"invalid {key}")
+    if members is None:
+        plumbing.append("invalid members")
+    if starts is None:
+        plumbing.append("invalid rez_starts")
     states = o.get("setup_boss_states")
     if (not isinstance(states, list) or len(states) != 15 or any(type(v) is not int for v in states)):
         plumbing.append("invalid setup_boss_states")
@@ -133,30 +179,37 @@ def verdict(o, counts, *, token, case):
     if any(isinstance(d, dict) and d.get("by_living_poison") for d in o["deaths"]):
         behavior.append("a member died to the Living Poison")
     if case == "cross":
-        bodies = [b for b in o["bodies"] if isinstance(b, dict)]
+        # The final status has no bodies (the members are logged out by then): the finish is judged from the native
+        # fixture's per-member snapshot, kept through cleanup.
         if o.get("crossed") is not True:
             behavior.append("the party never walked the lane to its end")
-        elif any(b.get("alive") is True and b.get("crossed") is not True for b in bodies) or len(bodies) != 9:
-            behavior.append("a living member never walked the lane to its end")
+        elif any(not m["dead_at_end"] and not finished_in_window(m["crossed_ms"], o["cross_ms"]) for m in members):
+            behavior.append(f"a living member did not reach the lanes' end within {CROSS_WINDOW_MS // 1000} s of the leader")
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
     if case == "rez":
+        # The safety property, not the code path: group rez's casts that STARTED are judged at their caster (a raised
+        # player stands up there) against each slime's walk for the real cast time. A refused prepare is the block
+        # working; dungeon-clear's and playerbots' own rez casts are counted and judged by the 0-hit bar only.
         if o["raised"] < 1:
             behavior.append("the dead member's body was never raised")
-        if o["rez_starts_unsafe"]:
-            behavior.append("a rez started where a slime's walk reached the body or the caster before the cast ended")
-        if not counts["group_rez_blocked"].get("hazard"):
-            behavior.append("group rez never held a cast for the hazard")
+        if any(s["caster_unsafe"] for s in group_starts):
+            behavior.append("a group rez cast started with its caster in a slime's blast path for its cast time")
     return result()
 
 
-def with_last_bodies(final, last_observing):
-    """The fixture lists bodies only for members still online, so the final (`done`) observation, taken after the
-    cleanup logged them out, has none: judge the members as the last observing sample saw them."""
-    if isinstance(final, dict) and final.get("bodies") == [] and isinstance(last_observing, dict)             and isinstance(last_observing.get("bodies"), list) and last_observing["bodies"]:
-        return final | {"bodies": last_observing["bodies"], "bodies_from_observe_ms": last_observing.get("observe_ms")}
-    return final
+def _members_valid(members):
+    return (isinstance(members, list) and len(members) == 9 and all(
+        isinstance(m, dict) and type(m.get("slot")) is int and type(m.get("crossed")) is bool
+        and type(m.get("crossed_ms")) is int and m["crossed_ms"] >= -1 and type(m.get("dead_at_end")) is bool
+        and m["crossed"] == (m["crossed_ms"] >= 0) for m in members)
+        and sorted(m["slot"] for m in members) == list(range(9)))
+
+
+def _starts_valid(starts):
+    return isinstance(starts, list) and all(
+        isinstance(s, dict) and type(s.get("id")) is int and type(s.get("caster_unsafe")) is bool for s in starts)
 
 
 def parse_status(reply):
@@ -218,12 +271,9 @@ def run(layout, *, case, log=print):
                 raise world.WorldError(f"Living Poison fixture admission refused: {reply}")
             deadline = time.monotonic() + 900
             observed = {}
-            last_observing = None
             with (out / "observations.jsonl").open("w", encoding="utf-8") as trace:
                 while time.monotonic() < deadline:
                     observed = parse_status(client.command("dojo poison status"))
-                    if observed.get("state") == "observe":
-                        last_observing = observed
                     if not feed.ready or feed.error:
                         client.command("dojo poison abort")
                         raise world.WorldError("candidate mechanic connection lost; the run is invalid")
@@ -237,7 +287,7 @@ def run(layout, *, case, log=print):
                 else:
                     client.command("dojo poison abort")
                     raise world.WorldError("Living Poison fixture deadline exceeded")
-        report["observation"] = with_last_bodies(observed, last_observing)
+        report["observation"] = observed
     except (world.WorldError, RaError, OSError, ValueError) as error:
         report["error"] = str(error)
     finally:

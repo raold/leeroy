@@ -41,6 +41,14 @@ struct SlimeThreat
 // A slime at (sx,sy) walking straight to (dx,dy) at `speed` yards a second, against a spot (px,py) a cast of
 // `castMs` is aimed at or standing on. It threatens the spot when its remaining walk passes within `blast` yards of
 // it before the cast ends (plus `graceMs`). A slime that is not walking threatens only a spot within `blast`.
+// The crossing case's completion window: every living member must reach the lanes' end no later than this after the
+// leader does (a 20 s food-cheat drink, the walk and a margin). `crossedAtMs` < 0: it never did. poison.py mirrors it.
+inline constexpr std::uint32_t CrossWindowMs = 45000;
+inline bool FinishedInWindow(std::int32_t crossedAtMs, std::uint32_t leaderMs, std::uint32_t windowMs = CrossWindowMs)
+{
+    return crossedAtMs >= 0 && std::uint64_t(std::uint32_t(crossedAtMs)) <= std::uint64_t(leaderMs) + windowMs;
+}
+
 inline SlimeThreat Threat(float px, float py, float sx, float sy, float dx, float dy, float speed,
     std::uint32_t castMs, float blast, std::uint32_t graceMs)
 {

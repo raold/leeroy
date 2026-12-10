@@ -20,6 +20,7 @@
 #include "Group.h"
 #include "GroupMgr.h"
 #include "InstanceScript.h"
+#include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -38,6 +39,7 @@
 #include <cmath>
 #include <mutex>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 using nlohmann::json;
@@ -71,14 +73,17 @@ struct Death
     std::size_t slot;
     uint32 killer, atMs;
 };
-// A rez as it STARTS: how near the nearest slime's walk comes to the body and to the caster, and when it gets there.
+// A rez that STARTED (prepare succeeded): how near the nearest slime's walk comes to the body and to the caster, and
+// when it gets there. Only the caster is judged (a raised player stands up where the caster stands); the body is
+// reported.
 struct RezStart
 {
+    uint32 id;
     std::size_t caster, target;
-    uint32 atMs, castMs;
+    uint32 spell, atMs, castMs;
     float bodyYards, casterYards;
     uint32 bodyArrivalMs, casterArrivalMs;
-    bool unsafe;
+    bool casterUnsafe, bodyReached;
 };
 
 struct Trial
@@ -93,6 +98,9 @@ struct Trial
     float maxSpread = 0.f, parkX = 0.f, parkY = 0.f, minSlime = 1000.f;
     bool active = false, ready = false, cleanup = false, humanGone = false, acted = false, crossed = false;
     bool wasDead[Names.size()]{}, memberCrossed[Names.size()]{}, latched = false, parkOpen = false;
+    // Each member's crossing evidence, kept through cleanup for the final status: when it first reached the lanes' end
+    // (observe ms, -1: never) and whether it was dead at the last observing sample.
+    std::array<int32, Names.size()> crossedAtMs{};
     std::array<std::array<float, 2>, Names.size()> parkAt{}; // rest: where each member stood when the rest latched
     std::array<int, 15> setupBossStates{};
     uint32 setupMask = 0, latchMs = 0;
@@ -100,6 +108,7 @@ struct Trial
     std::vector<Death> deaths;
     std::vector<RezStart> rezStarts;
     uint32 raised = 0, rezUnsafe = 0, raisedMs = 0, latchedSamples = 0, nextTrailMs = 0, wipedMs = 0, corridorCleared = 0;
+    uint32 rezAttempts = 0, nextRezId = 1;
     std::vector<std::array<float, 3>> trail;
     std::map<uint32, std::pair<uint32, uint64>> damageBy;  // attacker entry (0: not a creature) -> hits, damage
 
@@ -137,6 +146,7 @@ struct Trial
         token = id; scenario = how; failure.clear(); group.Clear();
         elapsed = phaseMs = observeMs = samples = maxGap = instance = 0;
         poisonHits = exposure = slimeSeen = parkSamples = inParkSamples = crossMs = raised = rezUnsafe = raisedMs = latchedSamples = 0;
+        rezAttempts = 0; nextRezId = 1; crossedAtMs.fill(-1);
         poisonDamage = 0; corridorCleared = 0; damageBy.clear(); nextTrailMs = wipedMs = 0; trail.clear(); maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
         ready = cleanup = humanGone = acted = crossed = false;
         std::fill(std::begin(wasDead), std::end(wasDead), false);
@@ -389,7 +399,11 @@ struct Trial
             wasDead[i] = dead;
             if (!dead) living.push_back(p);
             if (p->GetMapId() != 533 || p->GetInstanceId() != instance) { if (!dead) { Fail("fixture_left_instance"); return; } }
-            if (!dead && p->GetPositionY() <= LaneEndY && p->GetPositionX() > 3100.f) memberCrossed[i] = true;
+            if (!dead && !memberCrossed[i] && p->GetPositionY() <= LaneEndY && p->GetPositionX() > 3100.f)
+            {
+                memberCrossed[i] = true;
+                crossedAtMs[i] = int32(observeMs);
+            }
             if (!dead && p->FindNearestCreature(LivingPoison, 5.f)) ++exposure;
             if (!dead) if (Creature* seen = p->FindNearestCreature(LivingPoison, 70.f))
             {
@@ -437,8 +451,22 @@ struct Trial
             ++parkSamples;
             if (std::hypot(p->GetPositionX() - x, p->GetPositionY() - y) <= 12.f) ++inParkSamples;
         }
-        // Each case ends on its own evidence, then on a deadline.
-        if (scenario == "cross" && (crossed ? observeMs >= crossMs + 20000 : observeMs >= 300000)) Phase("cleanup");
+        // Each case ends on its own evidence, then on a deadline. A crossing ends 5 s after every living member is past
+        // the lanes' end, or when the completion window after the leader closes.
+        if (scenario == "cross")
+        {
+            bool everyone = crossed;
+            uint32 last = crossMs;
+            for (std::size_t i = 0; i < actors.size(); ++i)
+                if (!wasDead[i])
+                {
+                    everyone = everyone && memberCrossed[i];
+                    last = std::max(last, uint32(std::max<int32>(0, crossedAtMs[i])));
+                }
+            if (crossed ? (everyone ? observeMs >= last + 5000 : observeMs >= crossMs + Dojo::Poison::CrossWindowMs)
+                        : observeMs >= 300000)
+                Phase("cleanup");
+        }
         else if (scenario == "rest" && observeMs >= 120000) Phase("cleanup");
         else if (scenario == "rez" && (observeMs >= 200000 || (raised && observeMs > raisedMs + 8000
                 && std::none_of(wasDead, wasDead + Names.size(), [](bool d) { return d; })))) Phase("cleanup");
@@ -447,7 +475,11 @@ struct Trial
     json Status()
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        json bodies = json::array(), killed = json::array(), rez = json::array();
+        json bodies = json::array(), killed = json::array(), rez = json::array(), members = json::array();
+        // Kept through cleanup: the final (`done`) status has no bodies, since the members are logged out by then.
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            members.push_back({{"slot", i}, {"crossed", memberCrossed[i]}, {"crossed_ms", crossedAtMs[i]},
+                {"dead_at_end", wasDead[i]}, {"guid", actors[i].GetCounter()}});
         for (std::size_t i = 0; i < actors.size(); ++i)
             if (auto* p = ObjectAccessor::FindConnectedPlayer(actors[i]))
             {
@@ -471,9 +503,10 @@ struct Trial
             killed.push_back({{"slot", d.slot}, {"killer_entry", d.killer}, {"at_ms", d.atMs},
                 {"by_living_poison", d.killer == LivingPoison}});
         for (auto const& c : rezStarts)
-            rez.push_back({{"caster", c.caster}, {"target", c.target}, {"at_ms", c.atMs}, {"cast_ms", c.castMs},
-                {"body_slime_yards", c.bodyYards}, {"caster_slime_yards", c.casterYards},
-                {"body_slime_arrival_ms", c.bodyArrivalMs}, {"caster_slime_arrival_ms", c.casterArrivalMs}, {"unsafe", c.unsafe}});
+            rez.push_back({{"id", c.id}, {"caster", c.caster}, {"target", c.target}, {"spell", c.spell}, {"at_ms", c.atMs},
+                {"cast_ms", c.castMs}, {"body_slime_yards", c.bodyYards}, {"caster_slime_yards", c.casterYards},
+                {"body_slime_arrival_ms", c.bodyArrivalMs}, {"caster_slime_arrival_ms", c.casterArrivalMs},
+                {"caster_unsafe", c.casterUnsafe}, {"body_reached", c.bodyReached}});
         json damageJson = json::array();
         for (auto const& [entry, hit] : damageBy) damageJson.push_back({{"entry", entry}, {"hits", hit.first}, {"damage", hit.second}});
         return {{"kind", "dojo-poison-observation"}, {"format", 1}, {"token", token}, {"state", state},
@@ -484,8 +517,8 @@ struct Trial
             {"crossed", crossed}, {"cross_ms", crossMs}, {"corridor_cleared", corridorCleared}, {"setup_boss_states", setupBossStates}, {"setup_completed_mask", setupMask},
             {"rest_latched", latched}, {"rest_latch_ms", latchMs}, {"latched_samples", latchedSamples}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
             {"park", {parkX, parkY}}, {"park_samples", parkSamples}, {"in_park_samples", inParkSamples},
-            {"raised", raised}, {"rez_starts_unsafe", rezUnsafe}, {"rez_starts", rez}, {"deaths", killed},
-            {"bodies", bodies}};
+            {"raised", raised}, {"rez_starts_unsafe", rezUnsafe}, {"rez_starts", rez}, {"rez_attempts", rezAttempts},
+            {"deaths", killed}, {"bodies", bodies}, {"members", members}};
     }
 };
 Trial trial;
@@ -547,31 +580,53 @@ public:
         trial.deaths.push_back({std::size_t(slot), killer && killer->IsCreature() ? killer->GetEntry() : 0u, trial.observeMs});
     }
 };
-// A rez is judged when it STARTS (the prepare hook): by completion the slime that made the cast unsafe has walked on.
+// A rez is judged when it STARTS: a prepare that succeeded (OnSpellPrepare, after the spell computed its cast time). A
+// prepare that is refused (CanPrepare seen, no OnSpellPrepare) is counted as an attempt only: a refusal never puts a
+// caster in a slime's way. Each start is logged with its id, so the verdict can tell group rez's casts (its own
+// `group_rez_cast` line follows at once, on the same thread) from dungeon-clear's and playerbots' own.
 class Casts : public AllSpellScript
 {
 public:
-    Casts() : AllSpellScript("DojoPoisonCasts", {ALLSPELLHOOK_CAN_PREPARE}) { }
+    Casts() : AllSpellScript("DojoPoisonCasts", {ALLSPELLHOOK_CAN_PREPARE, ALLSPELLHOOK_ON_PREPARE}) { }
+
+    static bool IsRez(SpellInfo const* info)
+    {
+        return info && (info->HasEffect(SPELL_EFFECT_RESURRECT) || info->HasEffect(SPELL_EFFECT_RESURRECT_NEW));
+    }
+
+    // The fixture's caster and body for a rez aimed at a fixture member, or none.
+    static std::pair<Player*, Player*> Parties(Spell* spell, SpellCastTargets const& targets)
+    {
+        Player* player = spell->GetCaster() ? spell->GetCaster()->ToPlayer() : nullptr;
+        if (!player || trial.Slot(player->GetGUID()) < 0) return {nullptr, nullptr};
+        ObjectGuid targetGuid;
+        if (Unit* unit = targets.GetUnitTarget()) targetGuid = unit->GetGUID();
+        else if (Corpse* corpse = targets.GetCorpseTarget()) targetGuid = corpse->GetOwnerGUID();
+        int const target = trial.Slot(targetGuid);
+        return {player, target < 0 ? nullptr : trial.Actor(std::size_t(target))};
+    }
+
     bool CanPrepare(Spell* spell, SpellCastTargets const* targets, AuraEffect const*) override
     {
         std::lock_guard<std::recursive_mutex> lock(trial.mutex);
-        if (trial.state != "observe" || !spell || !targets || !spell->GetCaster()) return true;
-        SpellInfo const* info = spell->GetSpellInfo();
-        if (!info || !(info->HasEffect(SPELL_EFFECT_RESURRECT) || info->HasEffect(SPELL_EFFECT_RESURRECT_NEW))) return true;
-        Player* player = spell->GetCaster()->ToPlayer();
-        int const caster = player ? trial.Slot(player->GetGUID()) : -1;
-        if (caster < 0) return true;
-        ObjectGuid targetGuid;
-        if (Unit* unit = targets->GetUnitTarget()) targetGuid = unit->GetGUID();
-        else if (Corpse* corpse = targets->GetCorpseTarget()) targetGuid = corpse->GetOwnerGUID();
-        int const target = trial.Slot(targetGuid);
-        Player* body = target < 0 ? nullptr : trial.Actor(std::size_t(target));
-        if (!body) return true;
-        // The prepare hook runs before the spell computes its cast time (GetCastTime() is still 0 here).
+        if (trial.state == "observe" && spell && targets && IsRez(spell->GetSpellInfo()) && Parties(spell, *targets).second)
+            ++trial.rezAttempts;
+        return true;
+    }
+
+    void OnSpellPrepare(Spell* spell, Unit*, SpellInfo const* info) override
+    {
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        if (trial.state != "observe" || !spell || !IsRez(info)) return;
+        auto const [player, body] = Parties(spell, spell->m_targets);
+        if (!player || !body) return;
+        // The spell's own cast time, as CanPrepare would read it before Spell::prepare computes m_casttime.
         uint32 const castMs = info->CalcCastTime(spell->GetCaster(), spell);
-        RezStart start{std::size_t(caster), std::size_t(target), trial.observeMs, castMs, 1000.f, 1000.f, 0, 0, false};
+        RezStart start{trial.nextRezId++, std::size_t(trial.Slot(player->GetGUID())), std::size_t(trial.Slot(body->GetGUID())),
+            info->Id, trial.observeMs, castMs, 1000.f, 1000.f, 0, 0, false, false};
         std::list<Creature*> slimes;
         body->GetCreatureListWithEntryInGrid(slimes, LivingPoison, 60.f);
+        player->GetCreatureListWithEntryInGrid(slimes, LivingPoison, 60.f);
         for (Creature* slime : slimes)
         {
             if (!slime->IsAlive()) continue;
@@ -583,11 +638,13 @@ public:
                 slime->GetPositionY(), dx, dy, SlimeSpeed, castMs, BlastYards, CastGraceMs);
             if (atBody.yards < start.bodyYards) { start.bodyYards = atBody.yards; start.bodyArrivalMs = atBody.arrivalMs; }
             if (atCaster.yards < start.casterYards) { start.casterYards = atCaster.yards; start.casterArrivalMs = atCaster.arrivalMs; }
-            start.unsafe = start.unsafe || atBody.reaches || atCaster.reaches;
+            start.casterUnsafe = start.casterUnsafe || atCaster.reaches;
+            start.bodyReached = start.bodyReached || atBody.reaches;
         }
         trial.rezStarts.push_back(start);
-        if (start.unsafe) ++trial.rezUnsafe;
-        return true;
+        if (start.casterUnsafe) ++trial.rezUnsafe;
+        LOG_INFO("module.dojo", "dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={}", start.id,
+            player->GetGUID().GetCounter(), body->GetGUID().GetCounter(), info->Id, start.casterUnsafe ? 1 : 0);
     }
 };
 }

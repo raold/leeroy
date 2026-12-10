@@ -20,14 +20,19 @@ group_rez_blocked reason=combat
 
 
 def observation(case="cross", token="run"):
-    bodies = [dict(slot=i, alive=True, crossed=True) for i in range(9)]
+    # As the native fixture's final status: `done` comes after cleanup logged the members out, so it has no bodies;
+    # each member's crossing evidence is the snapshot kept through cleanup.
+    members = [dict(slot=i, crossed=True, crossed_ms=40000 + 500 * i, dead_at_end=False, guid=100 + i) for i in range(9)]
     return dict(kind="dojo-poison-observation", format=1, token=token, state="done", case=case, failure="",
                 ready=True, cleanup=True, acted=True, elapsed_ms=90000, observe_ms=60000, samples=900, max_gap_ms=120,
                 instance=7, poison_hit_events=0, poison_damage=0, exposure_samples=0, slime_seen_samples=300,
                 min_slime_yards=9.0, crossed=True, cross_ms=40000, max_spread=14.0, park=[3108.0, -3141.0],
-                park_samples=5000, in_park_samples=4950, raised=1, rez_starts_unsafe=0, rez_starts=[], deaths=[],
-                bodies=bodies, corridor_cleared=40, setup_boss_states=[3 if i in poison.SETUP_DONE else 0 for i in range(15)],
+                park_samples=5000, in_park_samples=4950, raised=1, rez_starts_unsafe=0, rez_starts=[], rez_attempts=0,
+                deaths=[], bodies=[], members=members, corridor_cleared=40, setup_boss_states=[3 if i in poison.SETUP_DONE else 0 for i in range(15)],
                 setup_completed_mask=poison.SETUP_MASK, rest_latched=case == "rest", rest_latch_ms=3000, latched_samples=900)
+
+
+REZ_START = "dojo_poison_rez_start id={id} caster_guid=4 body_guid=10 spell=48950 caster_unsafe={unsafe}\n"
 
 
 def counts(text=LOG):
@@ -107,38 +112,49 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(other["ok"])
         self.assertTrue(other["plumbing_problems"])
 
-    def test_a_done_observation_is_judged_with_the_bodies_the_last_observing_sample_saw(self):
-        # The fixture lists online members only: after cleanup logs them out, `done` carries no bodies (2026-12-10
-        # receipt: three crossings with every member past the lanes failed as "a living member never walked").
-        final = observation() | dict(bodies=[])
-        self.assertFalse(poison.verdict(final, counts(), token="run", case="cross")["ok"])
-        observing = observation() | dict(state="observe", observe_ms=59000)
-        merged = poison.with_last_bodies(final, observing)
-        self.assertEqual(merged["bodies"], observing["bodies"])
-        self.assertEqual(merged["bodies_from_observe_ms"], 59000)
-        self.assertTrue(poison.verdict(merged, counts(), token="run", case="cross")["ok"])
-        lagging = observation() | dict(state="observe")
-        lagging["bodies"][4]["crossed"] = False
-        self.assertFalse(poison.verdict(poison.with_last_bodies(final, lagging), counts(), token="run", case="cross")["ok"])
-        # A final observation that still has its bodies, or no observing sample at all, is left as it is.
-        kept = observation()
-        self.assertIs(poison.with_last_bodies(kept, observing), kept)
-        self.assertEqual(poison.with_last_bodies(final, None), final)
-
-    def test_every_living_member_must_walk_the_lane(self):
+    def test_every_living_member_must_finish_within_the_window_after_the_leader(self):
         self.assertTrue(self.judge()["ok"])
         self.assertFalse(self.judge(crossed=False)["ok"])
-        lagging = observation()
-        lagging["bodies"][4]["crossed"] = False
-        result = poison.verdict(lagging, counts(), token="run", case="cross")
-        self.assertFalse(result["ok"])
-        self.assertTrue(result["behavior_problems"])
-        dead = observation()
-        dead["bodies"][4].update(alive=False, crossed=False)
-        self.assertTrue(poison.verdict(dead, counts(), token="run", case="cross")["ok"])
-        short = observation()
-        del short["bodies"][4]
-        self.assertFalse(poison.verdict(short, counts(), token="run", case="cross")["ok"])
+        # The window's last moment passes, a moment later fails (the leader reached the end at 40 s).
+        o = observation()
+        o["members"][4].update(crossed_ms=40000 + poison.CROSS_WINDOW_MS)
+        self.assertTrue(poison.verdict(o, counts(), token="run", case="cross")["ok"])
+        o["members"][4].update(crossed_ms=40001 + poison.CROSS_WINDOW_MS)
+        late = poison.verdict(o, counts(), token="run", case="cross")
+        self.assertFalse(late["ok"])
+        self.assertTrue(late["behavior_problems"])
+        # Never reached the end: fails; dead at the end: not asked to.
+        o["members"][4].update(crossed=False, crossed_ms=-1)
+        self.assertFalse(poison.verdict(o, counts(), token="run", case="cross")["ok"])
+        o["members"][4].update(dead_at_end=True)
+        self.assertTrue(poison.verdict(o, counts(), token="run", case="cross")["ok"])
+        # A snapshot that is short, torn or self-contradictory is plumbing.
+        for broken in (observation()["members"][:8], None, [dict(m, crossed_ms="x") for m in observation()["members"]],
+                       [dict(m, crossed=False) for m in observation()["members"]]):
+            with self.subTest(broken=str(broken)[:30]):
+                result = self.judge(members=broken)
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["plumbing_problems"])
+
+    def test_a_hit_fails_every_case(self):
+        for case in ("cross", "rest", "rez"):
+            with self.subTest(case=case):
+                self.assertTrue(self.judge(case)["ok"])
+                self.assertFalse(self.judge(case, poison_hit_events=1)["ok"])
+
+    def test_finish_snapshot_rule_matches_the_native_one(self):
+        # The cases of TestPoisonGeometry.cpp's a_member_finishes_a_crossing_only_within_the_window_after_the_leader.
+        header = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(encoding="utf-8")
+        self.assertIn(f"CrossWindowMs = {poison.CROSS_WINDOW_MS};", header)
+        for crossed, leader, expected in ((40000, 40000, True), (10000, 40000, True), (85000, 40000, True),
+                                          (85001, 40000, False), (-1, 40000, False), (0, 0, True)):
+            with self.subTest(crossed=crossed, leader=leader):
+                self.assertIs(poison.finished_in_window(crossed, leader), expected)
+        # The native status carries the snapshot the verdict reads, under the same names.
+        source = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Runtime/DojoPoison.cpp").read_text(encoding="utf-8")
+        for field in ('{"crossed", memberCrossed[i]}', '{"crossed_ms", crossedAtMs[i]}', '{"dead_at_end", wasDead[i]}',
+                      '{"members", members}', "Dojo::Poison::CrossWindowMs"):
+            self.assertIn(field, source)
 
     def test_rest_needs_a_latched_party_that_stays_at_the_park_it_latched(self):
         self.assertTrue(self.judge("rest")["ok"])
@@ -153,12 +169,43 @@ class VerdictTest(unittest.TestCase):
         self.assertTrue(self.judge("rest", park_samples=1000, in_park_samples=900)["ok"])
         self.assertFalse(self.judge("rest", park_samples=1000, in_park_samples=899)["ok"])
 
-    def test_the_rez_case_needs_a_raised_body_a_hazard_hold_and_no_unsafe_start(self):
+    def test_the_rez_case_judges_group_rez_starts_at_the_caster(self):
         self.assertTrue(self.judge("rez")["ok"])
         self.assertFalse(self.judge("rez", raised=0)["ok"])
-        self.assertFalse(self.judge("rez", rez_starts_unsafe=1)["ok"])
+        # No `reason=hazard` hold is required any more: the refusals are reported by reason instead.
         unheld = poison.log_counts(LOG.replace("reason=hazard", "reason=combat"), 7)
-        self.assertFalse(self.judge("rez", log=unheld)["ok"])
+        self.assertTrue(self.judge("rez", log=unheld)["ok"])
+        unsafe = dict(id=1, caster=2, target=7, spell=48950, at_ms=5000, cast_ms=8183, caster_unsafe=True, body_reached=True)
+        started = LOG + REZ_START.format(id=1, unsafe=1) + "group_rez_cast guid=4 body=10 spell=48950\n"
+        group = poison.log_counts(started, 7)
+        self.assertEqual(group["group_rez_start_ids"], [1])
+        # A started group rez cast with its caster in a slime's blast path for its cast time: FAIL.
+        result = self.judge("rez", log=group, rez_starts=[unsafe], rez_starts_unsafe=1)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["measured"]["group_rez_unsafe_starts"], 1)
+        # The same start by dungeon-clear's or playerbots' own rez (no group_rez_cast after it): counted, not judged.
+        other = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1), 7)
+        result = self.judge("rez", log=other, rez_starts=[unsafe], rez_starts_unsafe=1)
+        self.assertTrue(result["ok"])
+        self.assertEqual((result["measured"]["group_rez_starts"], result["measured"]["other_rez_starts"]), (0, 1))
+        # A group rez start whose caster stands clear: passes, whatever happens at the body.
+        clear = dict(unsafe, caster_unsafe=False)
+        self.assertTrue(self.judge("rez", log=group, rez_starts=[clear])["ok"])
+
+    def test_a_refused_prepare_alone_is_not_an_unsafe_start(self):
+        refused = poison.log_counts(LOG + "group_rez_cast_refused guid=4 body=10 result=67\n", 7)
+        result = self.judge("rez", log=refused, rez_attempts=3, rez_starts=[])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["measured"]["group_rez_refused"], {"67": 1})
+        self.assertEqual((result["measured"]["rez_attempts"], result["measured"]["rez_starts"]), (3, 0))
+
+    def test_a_group_rez_cast_line_claims_only_the_start_just_before_it(self):
+        text = (REZ_START.format(id=1, unsafe=0) + "something else\n" + REZ_START.format(id=2, unsafe=0)
+                + "group_rez_cast guid=4 body=10 spell=48950\n" + "x\n" * 9 + REZ_START.format(id=3, unsafe=0)
+                + "x\n" * (poison.GROUP_REZ_LINES + 1) + "group_rez_cast guid=4 body=10 spell=48950\n")
+        self.assertEqual(poison.log_counts(text, 7)["group_rez_start_ids"], [2])
+        other_caster = REZ_START.format(id=4, unsafe=0) + "group_rez_cast guid=6 body=10 spell=48950\n"
+        self.assertEqual(poison.log_counts(other_caster, 7)["group_rez_start_ids"], [])
 
     def test_malformed_observations_never_raise(self):
         for broken in ({}, None, "text", dict(observation(), deaths=None), dict(observation(), in_park_samples="x"),
@@ -393,11 +440,17 @@ class NativeSourceTest(unittest.TestCase):
         self.assertIn("KillPatchwerk(human->GetMap())", self.source)
 
     def test_a_rez_is_judged_when_it_starts(self):
-        self.assertIn("ALLSPELLHOOK_CAN_PREPARE", self.source)
+        # Started: the prepare succeeded (OnSpellPrepare); a refused prepare only counts as an attempt.
+        self.assertIn("ALLSPELLHOOK_ON_PREPARE", self.source)
+        self.assertIn("void OnSpellPrepare(", self.source)
+        self.assertIn("++trial.rezAttempts", self.source)
         self.assertNotIn("PLAYERHOOK_ON_SPELL_CAST", self.source)
-        # The prepare hook runs before Spell::prepare computes m_casttime: GetCastTime() is 0 there.
+        # The spell's own cast time (N1: GetCastTime() is 0 in the CanPrepare hook).
         self.assertIn("info->CalcCastTime(spell->GetCaster(), spell)", self.source)
         self.assertNotIn("spell->GetCastTime()", self.source)
+        # Judged at the caster only; the start line the verdict attributes by.
+        self.assertIn("start.casterUnsafe = start.casterUnsafe || atCaster.reaches;", self.source)
+        self.assertIn('"dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={}"', self.source)
 
 
 class CampaignWiringTest(unittest.TestCase):
@@ -410,7 +463,7 @@ class CampaignWiringTest(unittest.TestCase):
                      log_counts=counts(), cases=[dict(name="rez", observation=o)])
         self.assertEqual(campaign._assess(child, "poison-rez", source), ([], []))
         forged = dict(child, ok=True, problems=[], plumbing_problems=[], behavior_problems=[])
-        forged["cases"] = [dict(name="rez", observation=dict(o, rez_starts_unsafe=2))]
+        forged["cases"] = [dict(name="rez", observation=dict(o, raised=0))]
         plumbing, behavior = campaign._assess(forged, "poison-rez", source)
         self.assertTrue(plumbing or behavior)
         self.assertTrue(any("saved verdict" in p for p in plumbing))

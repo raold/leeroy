@@ -54,6 +54,18 @@ DOJO_TEST(a_ten_second_rez_is_unsafe_when_a_slime_arrives_six_seconds_in)
     CHECK(!Threat(px, py, 3154.3f, -3125.7f, 3144.8f, -3158.4f, 2.5f, 0, 5.f, 2000).reaches);
 }
 
+// poison.py's finished_in_window runs the same cases (test_finish_snapshot_rule_matches_the_native_one).
+DOJO_TEST(a_member_finishes_a_crossing_only_within_the_window_after_the_leader)
+{
+    static_assert(CrossWindowMs == 45000u);
+    CHECK(FinishedInWindow(40000, 40000));         // with the leader
+    CHECK(FinishedInWindow(10000, 40000));         // ahead of him
+    CHECK(FinishedInWindow(85000, 40000));         // the window's last moment
+    CHECK(!FinishedInWindow(85001, 40000));        // a moment late
+    CHECK(!FinishedInWindow(-1, 40000));           // never reached the lanes' end
+    CHECK(FinishedInWindow(0, 0));
+}
+
 DOJO_TEST(a_slime_that_cannot_arrive_in_time_or_passes_wide_does_not_threaten)
 {
     // Too far along for a 3 s cast.
