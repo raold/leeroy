@@ -91,7 +91,8 @@ jobs:
       - name: Apply the local patches
         working-directory: ollama
         run: |
-          git -c user.name=leeroy-ci -c user.email=ci@invalid am --3way ../leeroy/patches/mod-ollama-chat/*.patch
+          # --keep-cr: mod-ollama-chat_handler.cpp is CRLF upstream, and git am strips CRs from a patch by default.
+          git -c user.name=leeroy-ci -c user.email=ci@invalid am --3way --keep-cr ../leeroy/patches/mod-ollama-chat/*.patch
           git log --oneline -n "$(find ../leeroy/patches/mod-ollama-chat -name '*.patch' | wc -l)"
 
       - name: Open or update the drift issue

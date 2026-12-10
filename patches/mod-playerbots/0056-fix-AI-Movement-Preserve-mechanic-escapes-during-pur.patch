@@ -1,4 +1,4 @@
-From d678adf114d3a137fe2c78c84793d46049a562c3 Mon Sep 17 00:00:00 2001
+From 83b559f13c7de0533c5da931b1ba8462a669c85b Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 19:12:05 -0500
 Subject: [PATCH 56/63] fix(AI/Movement): Preserve mechanic escapes during
@@ -9,7 +9,7 @@ Subject: [PATCH 56/63] fix(AI/Movement): Preserve mechanic escapes during
  1 file changed, 15 insertions(+), 2 deletions(-)
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index fb759365..c3d3011d 100644
+index 19736cb9..44d18585 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
 @@ -41,6 +41,19 @@

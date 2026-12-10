@@ -1,4 +1,4 @@
-From 847196fe3c91531600a37d1b1c4cba764c89a319 Mon Sep 17 00:00:00 2001
+From 070b9910b96e07b7244523b512117f2f0b986e3f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 13:16:02 -0500
 Subject: [PATCH] Add opt-in Malygos and Flame Leviathan vehicle support
@@ -11,7 +11,7 @@ Subject: [PATCH] Add opt-in Malygos and Flame Leviathan vehicle support
  src/Ai/Raid/EoE/EoETriggerContext.h |   2 +
  src/Ai/Raid/EoE/EoETriggers.cpp     |   3 +
  src/Ai/Raid/EoE/EoETriggers.h       |   7 +
- src/Ai/Raid/RaidVehicleActions.cpp  | 229 ++++++++++++++++++++++++++++
+ src/Ai/Raid/RaidVehicleActions.cpp  | 232 ++++++++++++++++++++++++++++
  src/Ai/Raid/RaidVehicleActions.h    |  18 +++
  src/Ai/Raid/RaidVehiclePolicy.h     | 149 ++++++++++++++++++
  src/Ai/Raid/Uld/UldActions.cpp      | 167 +++++++++++++++-----
@@ -19,8 +19,8 @@ Subject: [PATCH] Add opt-in Malygos and Flame Leviathan vehicle support
  src/Bot/PlayerbotAI.cpp             |   3 +-
  src/PlayerbotAIConfig.cpp           |   1 +
  src/PlayerbotAIConfig.h             |   1 +
- tests/raid_vehicles_test.cpp        | 171 +++++++++++++++++++++
- 16 files changed, 733 insertions(+), 37 deletions(-)
+ tests/raid_vehicles_test.cpp        | 171 ++++++++++++++++++++
+ 16 files changed, 736 insertions(+), 37 deletions(-)
  create mode 100644 src/Ai/Raid/RaidVehicleActions.cpp
  create mode 100644 src/Ai/Raid/RaidVehicleActions.h
  create mode 100644 src/Ai/Raid/RaidVehiclePolicy.h
@@ -42,7 +42,7 @@ index 18c47d30..41196a64 100644
  # Default: 1 (enabled)
  Playerbots.AutoAvoidAoe = 1
 diff --git a/src/Ai/Raid/EoE/EoEActions.cpp b/src/Ai/Raid/EoE/EoEActions.cpp
-index 8c606489..934cc5f8 100644
+index 7521ca91..b81d3e70 100644
 --- a/src/Ai/Raid/EoE/EoEActions.cpp
 +++ b/src/Ai/Raid/EoE/EoEActions.cpp
 @@ -7,6 +7,7 @@
@@ -149,10 +149,10 @@ index 6bfec6b3..89d9bde1 100644
  #endif
 diff --git a/src/Ai/Raid/RaidVehicleActions.cpp b/src/Ai/Raid/RaidVehicleActions.cpp
 new file mode 100644
-index 00000000..baf18dbd
+index 00000000..254c9bc7
 --- /dev/null
 +++ b/src/Ai/Raid/RaidVehicleActions.cpp
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,232 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -195,8 +195,11 @@ index 00000000..baf18dbd
 +    if (!ai->CanCastVehicleSpell(spell, target) || !ai->CastVehicleSpell(spell, target))
 +        return false;
 +    // Spell::prepare validates the cast, but creature spells need their normal
-+    // DBC/category recovery installed by the caller (as the vehicle opcode does).
-+    vehicle->AddSpellCooldown(spell, 0, 0);
++    // DBC/category recovery. The core starts it when a charmed vehicle's spell
++    // goes off; install it here when that has not happened yet.
++    if (!vehicle->GetSpellHistory()->HasCooldown(spell))
++        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spell))
++            vehicle->GetSpellHistory()->HandleCooldowns(info, uint32(0));
 +    ai->SetNextCheckDelay(1000);
 +    return true;
 +}
@@ -308,7 +311,7 @@ index 00000000..baf18dbd
 +        facts.surge = facts.surge || boss->AI()->GetGUID(slot) == drake->GetGUID();
 +    facts.surgeActive = drake->HasAura(57407) || drake->HasAura(60936);
 +    facts.surge = facts.surge || facts.surgeActive;
-+    facts.shieldReady = !drake->HasSpellCooldown(57108);
++    facts.shieldReady = !drake->GetSpellHistory()->HasCooldown(57108);
 +    facts.shielded = drake->HasAura(57108);
 +    facts.energy = drake->GetPower(POWER_ENERGY);
 +    facts.points = drake->GetComboPoints();
@@ -562,7 +565,7 @@ index 00000000..1ce15bab
 +}
 +#endif
 diff --git a/src/Ai/Raid/Uld/UldActions.cpp b/src/Ai/Raid/Uld/UldActions.cpp
-index 90f2be30..29ec319a 100644
+index b1b87ad1..310b45b4 100644
 --- a/src/Ai/Raid/Uld/UldActions.cpp
 +++ b/src/Ai/Raid/Uld/UldActions.cpp
 @@ -26,8 +26,28 @@
@@ -705,7 +708,7 @@ index 90f2be30..29ec319a 100644
 -            if (botAI->CastVehicleSpell(spellId, target))
 +            if (CastLeviathanSpell(botAI, spellId, target))
              {
-                 vehicleBase_->AddSpellCooldown(spellId, 0, 1000);
+                 vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(1000));
                  return true;
 @@ -143,7 +211,7 @@ bool FlameLeviathanVehicleAction::DemolisherAction(Unit* target)
      }
@@ -714,7 +717,7 @@ index 90f2be30..29ec319a 100644
 -        if (botAI->CastVehicleSpell(spellId, target))
 +        if (CastLeviathanSpell(botAI, spellId, target))
          {
-             vehicleBase_->AddSpellCooldown(spellId, 0, 1000);
+             vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(1000));
              return true;
 @@ -170,7 +238,7 @@ bool FlameLeviathanVehicleAction::DemolisherTurretAction(Unit* target)
              {
@@ -723,7 +726,7 @@ index 90f2be30..29ec319a 100644
 -                    if (botAI->CastVehicleSpell(spellId, unit))
 +                    if (CastLeviathanSpell(botAI, spellId, unit))
                      {
-                         vehicleBase_->AddSpellCooldown(spellId, 0, 1000);
+                         vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(1000));
                          return true;
 @@ -190,7 +258,7 @@ bool FlameLeviathanVehicleAction::DemolisherTurretAction(Unit* target)
              {
@@ -732,7 +735,7 @@ index 90f2be30..29ec319a 100644
 -                    if (botAI->CastVehicleSpell(spellId, unit))
 +                    if (CastLeviathanSpell(botAI, spellId, unit))
                      {
-                         vehicleBase_->AddSpellCooldown(spellId, 0, 1000);
+                         vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(1000));
                          return true;
 @@ -202,7 +270,7 @@ bool FlameLeviathanVehicleAction::DemolisherTurretAction(Unit* target)
          return false;
@@ -741,7 +744,7 @@ index 90f2be30..29ec319a 100644
 -        if (botAI->CastVehicleSpell(spellId, target))
 +        if (CastLeviathanSpell(botAI, spellId, target))
          {
-             vehicleBase_->AddSpellCooldown(spellId, 0, 1000);
+             vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(1000));
              return true;
 @@ -218,15 +286,16 @@ bool FlameLeviathanVehicleAction::SiegeEngineAction(Unit* target)
      {
@@ -750,7 +753,7 @@ index 90f2be30..29ec319a 100644
 -            if (botAI->CastVehicleSpell(spellId, target))
 +            if (CastLeviathanSpell(botAI, spellId, target))
              {
-                 vehicleBase_->AddSpellCooldown(spellId, 0, 10000);
+                 vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(10000));
                  return true;
              }
      }
@@ -761,7 +764,7 @@ index 90f2be30..29ec319a 100644
 +        botAI->CanCastVehicleSpell(spellId, target))
 +        if (CastLeviathanSpell(botAI, spellId, target))
          {
-             vehicleBase_->AddSpellCooldown(spellId, 0, 1000);
+             vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(1000));
              return true;
 @@ -240,7 +309,7 @@ bool FlameLeviathanVehicleAction::SiegeEngineTurretAction(Unit* target)
          return false;
@@ -770,7 +773,7 @@ index 90f2be30..29ec319a 100644
 -        if (botAI->CastVehicleSpell(spellId, target))
 +        if (CastLeviathanSpell(botAI, spellId, target))
          {
-             vehicleBase_->AddSpellCooldown(spellId, 0, 1000);
+             vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(1000));
              return true;
 @@ -254,14 +323,14 @@ bool FlameLeviathanVehicleAction::ChopperAction(Unit* target)
          return false;
@@ -779,7 +782,7 @@ index 90f2be30..29ec319a 100644
 -        if (botAI->CastVehicleSpell(spellId, target))
 +        if (CastLeviathanSpell(botAI, spellId, target))
          {
-             vehicleBase_->AddSpellCooldown(spellId, 0, 15000);
+             vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(15000));
              return true;
          }
      spellId = 62974;
@@ -787,7 +790,7 @@ index 90f2be30..29ec319a 100644
 -        if (botAI->CastVehicleSpell(spellId, target))
 +        if (CastLeviathanSpell(botAI, spellId, target))
          {
-             vehicleBase_->AddSpellCooldown(spellId, 0, 1000);
+             vehicleBase_->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(1000));
              return true;
 @@ -271,10 +340,14 @@ bool FlameLeviathanVehicleAction::ChopperAction(Unit* target)
  
@@ -864,7 +867,7 @@ index 90f2be30..29ec319a 100644
  
      // dismount because bots can enter vehicle on mount
 diff --git a/src/Ai/Raid/Uld/UldTriggers.cpp b/src/Ai/Raid/Uld/UldTriggers.cpp
-index 9980c152..63d6ce4b 100644
+index 0732fb43..3a90c831 100644
 --- a/src/Ai/Raid/Uld/UldTriggers.cpp
 +++ b/src/Ai/Raid/Uld/UldTriggers.cpp
 @@ -18,6 +18,7 @@
@@ -894,10 +897,10 @@ index 9980c152..63d6ce4b 100644
          return false;
  
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 222c425f..5bd3437f 100644
+index 36a6ce14..1e88c6e5 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
-@@ -4211,7 +4211,8 @@ bool PlayerbotAI::CanCastVehicleSpell(uint32 spellId, Unit* target)
+@@ -4227,7 +4227,8 @@ bool PlayerbotAI::CanCastVehicleSpell(uint32 spellId, Unit* target)
  
      if (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION)
          spell->m_targets.SetDst(dest);
@@ -1108,6 +1111,3 @@ index 00000000..8f2b4829
 +    std::cout << checks << " checks, " << failures << " failures\n";
 +    return failures ? 1 : 0;
 +}
--- 
-2.56.0.windows.2
-

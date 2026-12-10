@@ -1,4 +1,4 @@
-From 87f79749ddcdc6a4c1d79952c7a2bf7705a6f460 Mon Sep 17 00:00:00 2001
+From f92c585afa5c1b606db18e45f7080abfbba51134 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 15:41:21 -0500
 Subject: [PATCH 32/63] fix(Raid/Uld): Follow the actual native Brain Link
@@ -13,7 +13,7 @@ Subject: [PATCH 32/63] fix(Raid/Uld): Follow the actual native Brain Link
  5 files changed, 163 insertions(+), 34 deletions(-)
 
 diff --git a/src/Ai/Raid/Uld/UldActions.cpp b/src/Ai/Raid/Uld/UldActions.cpp
-index 20fea91b..db5c08a7 100644
+index e7aa4bd5..07d0bac5 100644
 --- a/src/Ai/Raid/Uld/UldActions.cpp
 +++ b/src/Ai/Raid/Uld/UldActions.cpp
 @@ -5,6 +5,9 @@
@@ -60,7 +60,7 @@ index 20fea91b..db5c08a7 100644
      if (!group)
          return false;
 diff --git a/src/Ai/Raid/Uld/UldTriggers.cpp b/src/Ai/Raid/Uld/UldTriggers.cpp
-index 9ca86885..c448e1e7 100644
+index e9dd3097..b064527b 100644
 --- a/src/Ai/Raid/Uld/UldTriggers.cpp
 +++ b/src/Ai/Raid/Uld/UldTriggers.cpp
 @@ -5,12 +5,14 @@
@@ -298,7 +298,7 @@ index 2266282e..1b096a6c 100644
  {
  public:
 diff --git a/src/Script/Playerbots.cpp b/src/Script/Playerbots.cpp
-index 024f255b..9d82cbc4 100644
+index 256667fa..cc00407a 100644
 --- a/src/Script/Playerbots.cpp
 +++ b/src/Script/Playerbots.cpp
 @@ -5,17 +5,18 @@

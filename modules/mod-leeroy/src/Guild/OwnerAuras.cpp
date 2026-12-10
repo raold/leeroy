@@ -23,6 +23,9 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#if __has_include("SpellHistory.h")
+#include "SpellHistory.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -637,8 +640,14 @@ void PetSpellPrepared(Spell* spell, Unit* caster, SpellInfo const* info)
     CharmInfo* charm = caster->GetCharmInfo();
     if (!charm)
         return;
+#if __has_include("SpellHistory.h")
+    // A core with SpellHistory keeps a controlled unit's GCD there, not in its CharmInfo.
+    SpellHistory& gcds = *caster->GetSpellHistory();
+    std::uint32_t const left = gcds.HasGlobalCooldown(info) ? gcds.GetRemainingGlobalCooldown(info) : 0;
+#else
     GlobalCooldownMgr& gcds = charm->GetGlobalCooldownMgr();
     std::uint32_t const left = gcds.HasGlobalCooldown(info) ? gcds.GetGlobalCooldown(info) : 0;
+#endif
     std::uint32_t const gcd = PetGcdToSet(info->StartRecoveryTime, caster->GetFloatValue(UNIT_MOD_CAST_SPEED), left);
     if (gcd)
         gcds.AddGlobalCooldown(info, gcd);

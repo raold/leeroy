@@ -1,4 +1,4 @@
-From f4343096d040397f3d2fa427f7c056ee89e1a813 Mon Sep 17 00:00:00 2001
+From 61376bbde17bdebc79442f5f115eb36b1b6741c4 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 09:32:22 -0500
 Subject: [PATCH 31/63] fix(Raid/Uld): Aim moving weapons and honor the Ram
@@ -9,7 +9,7 @@ Subject: [PATCH 31/63] fix(Raid/Uld): Aim moving weapons and honor the Ram
  1 file changed, 18 insertions(+), 1 deletion(-)
 
 diff --git a/src/Ai/Raid/Uld/UldActions.cpp b/src/Ai/Raid/Uld/UldActions.cpp
-index 096093f3..20fea91b 100644
+index af6d0044..e7aa4bd5 100644
 --- a/src/Ai/Raid/Uld/UldActions.cpp
 +++ b/src/Ai/Raid/Uld/UldActions.cpp
 @@ -21,6 +21,8 @@
