@@ -1,0 +1,140 @@
+From c8ec52fa8b5f55a98a9de6e932299f4ec4eb5743 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 14:51:44 -0500
+Subject: [PATCH 70/70] fix(rpg): Give up grind and camp trips that never
+ arrive
+
+GO_GRIND and GO_CAMP ended only within 10 yards of their destination,
+while every other RPG status has a time limit. Since #3032 the stuck
+teleport no longer fires in combat and combat resets its timer, so a
+bot that cannot reach its destination while fights keep recurring
+(PvP and elites at a shared graveyard) keeps that destination until a
+restart. On a realm of about 1500 bots, 223 piled up this way at
+Icecrown's Vrykul Central graveyard and the world tick grew by about
+15 ms an hour; moving them away dropped it from 213 ms to 40 ms.
+
+Both statuses now return to IDLE, which plans a new status and
+destination, after 15 minutes (the DO_GATHER limit, well above a
+2500-yard walk with fights on the way) or at the bot's third death
+since the trip began. The time limit runs from the status start,
+which combat never touches. Deaths are counted in
+PlayerbotAI::UpdateAI because the RPG action does not run while the
+bot is dead. The #3032 rule against teleporting in combat is kept.
+---
+ src/Ai/World/Rpg/Action/NewRpgAction.cpp | 12 ++++++++++++
+ src/Ai/World/Rpg/Action/NewRpgAction.h   |  4 ++++
+ src/Ai/World/Rpg/NewRpgInfo.cpp          |  9 +++++++++
+ src/Ai/World/Rpg/NewRpgInfo.h            |  4 ++++
+ src/Bot/PlayerbotAI.cpp                  |  3 +++
+ 5 files changed, 32 insertions(+)
+
+diff --git a/src/Ai/World/Rpg/Action/NewRpgAction.cpp b/src/Ai/World/Rpg/Action/NewRpgAction.cpp
+index 2b72a327..40012058 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgAction.cpp
++++ b/src/Ai/World/Rpg/Action/NewRpgAction.cpp
+@@ -267,6 +267,12 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
+                 info.ChangeToWanderRandom();
+                 return true;
+             }
++            // GO_GRIND -> IDLE
++            if (info.HasStatusPersisted(statusGoGrindDuration) || info.travelDeaths >= travelDeathLimit)
++            {
++                info.ChangeToIdle();
++                return true;
++            }
+             break;
+         }
+         case RPG_GO_CAMP:
+@@ -280,6 +286,12 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
+                 info.ChangeToWanderNpc();
+                 return true;
+             }
++            // GO_CAMP -> IDLE
++            if (info.HasStatusPersisted(statusGoCampDuration) || info.travelDeaths >= travelDeathLimit)
++            {
++                info.ChangeToIdle();
++                return true;
++            }
+             break;
+         }
+         case RPG_WANDER_RANDOM:
+diff --git a/src/Ai/World/Rpg/Action/NewRpgAction.h b/src/Ai/World/Rpg/Action/NewRpgAction.h
+index 61efae30..af9ae89d 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgAction.h
++++ b/src/Ai/World/Rpg/Action/NewRpgAction.h
+@@ -68,6 +68,10 @@ protected:
+     const int32 statusDoQuestDuration = 30 * MINUTE  * IN_MILLISECONDS ;
+     const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS ;
+     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
++    // GO_GRIND/GO_CAMP end only on arrival, so a destination they never reach needs a time and a death limit.
++    const int32 statusGoGrindDuration = 15 * MINUTE * IN_MILLISECONDS;
++    const int32 statusGoCampDuration = 15 * MINUTE * IN_MILLISECONDS;
++    const uint32 travelDeathLimit = 3;
+ };
+ 
+ class NewRpgGoGrindAction : public NewRpgBaseAction
+diff --git a/src/Ai/World/Rpg/NewRpgInfo.cpp b/src/Ai/World/Rpg/NewRpgInfo.cpp
+index 2c386a0c..a9c33411 100644
+--- a/src/Ai/World/Rpg/NewRpgInfo.cpp
++++ b/src/Ai/World/Rpg/NewRpgInfo.cpp
+@@ -8,15 +8,24 @@
+ #include "Timer.h"
+ #include <cmath>
+ 
++void NewRpgInfo::NoteLife(bool isAlive)
++{
++    if (alive && !isAlive)
++        ++travelDeaths;
++    alive = isAlive;
++}
++
+ void NewRpgInfo::ChangeToGoGrind(WorldPosition pos)
+ {
+     startT = getMSTime();
++    travelDeaths = 0;
+     data = GoGrind{pos};
+ }
+ 
+ void NewRpgInfo::ChangeToGoCamp(WorldPosition pos)
+ {
+     startT = getMSTime();
++    travelDeaths = 0;
+     data = GoCamp{pos};
+ }
+ 
+diff --git a/src/Ai/World/Rpg/NewRpgInfo.h b/src/Ai/World/Rpg/NewRpgInfo.h
+index 71e886aa..d3f135ee 100644
+--- a/src/Ai/World/Rpg/NewRpgInfo.h
++++ b/src/Ai/World/Rpg/NewRpgInfo.h
+@@ -91,6 +91,9 @@ struct NewRpgInfo
+     };
+ 
+     uint32 startT{0};  // start timestamp of the current status
++    // Deaths since the current GO_GRIND/GO_CAMP began. Combat never resets it, unlike the stuck timer below.
++    uint32 travelDeaths{0};
++    bool alive{true};  // the life state NoteLife last saw
+ 
+     // MOVE_FAR
+     float nearestMoveFarDis{FLT_MAX};
+@@ -123,6 +126,7 @@ struct NewRpgInfo
+     NewRpgStatus GetStatus();
+     static NewRpgStatus StatusFromString(std::string const& name);
+     bool HasStatusPersisted(uint32 maxDuration) { return GetMSTimeDiffToNow(startT) > maxDuration; }
++    void NoteLife(bool isAlive);
+     void ChangeToGoGrind(WorldPosition pos);
+     void ChangeToGoCamp(WorldPosition pos);
+     void ChangeToWanderNpc();
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index 1e88c6e5..5e7fa100 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -320,6 +320,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+         inCombat = false;
+     }
+ 
++    // the RPG action does not run while dead, so count deaths toward its travel give-up here
++    rpgInfo.NoteLife(bot->IsAlive());
++
+     bool doMinimalReaction = minimal || !AllowActivity(REACT_ACTIVITY);
+     if (UpdateAIReaction(elapsed, doMinimalReaction, !bot->IsInFlight()))
+         return;

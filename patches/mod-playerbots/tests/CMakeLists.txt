@@ -31,10 +31,23 @@ extract_method("${icc}/Action/ICCActions_GSB.cpp" "Item* IccGunshipRocketPackSet
 extract_method("${icc}/Action/ICCActions_GSB.cpp" "bool IccGunshipRocketPackSetupAction::EquipRocketPack()" Equip)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "bool AvoidAoeAction::AvoidFilteredHazard()"
     AvoidFilteredHazard)
+# Patch 0070: GO_GRIND/GO_CAMP end at a time or death limit, not only on arrival.
+set(rpg "${PLAYERBOTS_SOURCE}/src/Ai/World/Rpg")
+extract_method("${rpg}/NewRpgInfo.h" "struct NewRpgInfo" RpgInfo)
+foreach(method NoteLife ChangeToGoGrind ChangeToGoCamp ChangeToWanderNpc ChangeToWanderRandom ChangeToIdle)
+    extract_method("${rpg}/NewRpgInfo.cpp" "void NewRpgInfo::${method}(" Rpg${method})
+endforeach()
+extract_method("${rpg}/NewRpgInfo.cpp" "NewRpgStatus NewRpgInfo::GetStatus()" RpgGetStatus)
+extract_method("${rpg}/Action/NewRpgAction.h" "class NewRpgStatusUpdateAction : public NewRpgBaseAction"
+    RpgStatusUpdateAction)
+extract_method("${rpg}/Action/NewRpgAction.cpp" "bool NewRpgStatusUpdateAction::Execute(" RpgStatusUpdateExecute)
 add_executable(rocket_pack_test RocketPack.cpp)
 target_include_directories(rocket_pack_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(hazard_exit_tick_test HazardExitTick.cpp)
 target_include_directories(hazard_exit_tick_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(rpg_travel_give_up_test RpgTravelGiveUp.cpp)
+target_include_directories(rpg_travel_give_up_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
+add_test(NAME rpg_travel_give_up_test COMMAND rpg_travel_give_up_test)
