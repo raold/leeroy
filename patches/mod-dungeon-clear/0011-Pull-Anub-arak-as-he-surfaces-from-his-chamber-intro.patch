@@ -1,6 +1,6 @@
-From 117858407d55b181ec9249392848b10e22bb3ca0 Mon Sep 17 00:00:00 2001
+From bd19b7437745d4e9bcef1dbc1151c2e891abea3f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 9 Dec 2026 22:29:38 -0500
+Date: Wed, 9 Dec 2026 22:43:37 -0500
 Subject: [PATCH 11/11] Pull Anub'arak as he surfaces from his chamber intro
 
 Since AzerothCore #28499 Anub'arak waits submerged (NOT_SELECTABLE,
@@ -16,32 +16,36 @@ and then spent the raid muster's 65 s budget before the pull.
 
 The driver now latches the instance whose chamber trigger it fired.
 Once he is out of the ground and not yet engaged, it walks the tank to
-25 yd from him and force-pulls him the first tick he is attackable,
+33 yd from him and force-pulls him the first tick he is attackable,
 provided the whole raid is idle bots past the Web Door, which shuts
-when his encounter starts. Anything that keeps the pull off for 30 s
-hands it back to the ordinary approach. A respawn after a wipe has no
-intro the driver fired, so the ordinary rest and raid muster keep that
-pull.
+when his encounter starts. 33 yd is outside the ordinary boss engage
+hand-off (BossEngageRangeCap, 30 yd), so the at-boss trigger never arms
+the raid muster for this pull; a muster armed and left mid-way would
+keep its rest override and spent budget for the pull after a wipe.
+Anything that keeps the pull off for 30 s hands it back to the
+ordinary approach. A respawn after a wipe has no intro the driver
+fired, so the ordinary rest and raid muster keep that pull.
 
 Pure kernels SurfacePullDue, DecideSurface and PastWebDoor with gtest
-cases. Log lines: dc_toc_anub_trigger instance=<id> when the driver
-first fires the trigger, dc_toc_anub_surface_pull instance=<id>
-after_ms=<ms> members=<n> at the pull, and dc_toc_anub_surface_gave_up
-instance=<id> reason=approach|immune|raid outside=<n>.
+cases, and a pin that the standoff clears the engage hand-off default.
+Log lines: dc_toc_anub_trigger instance=<id> when the driver first fires
+the trigger, dc_toc_anub_surface_pull instance=<id> after_ms=<ms>
+members=<n> at the pull, and dc_toc_anub_surface_gave_up instance=<id>
+reason=approach|immune|raid outside=<n>.
 ---
- .../Data/Events/DungeonEventTables.h          |  16 +++
+ .../Data/Events/DungeonEventTables.h          |  21 ++++
  .../Data/Events/TrialOfTheCrusaderEvents.cpp  |  28 +++--
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |  15 +++
  .../Overrides/TrialOfTheCrusaderDriver.cpp    | 117 +++++++++++++++++-
  .../DungeonClear/Util/DcTocRaidDecision.h     |  44 ++++++-
- t/TestTrialOfTheCrusader.cpp                  |  45 ++++++-
- 6 files changed, 247 insertions(+), 18 deletions(-)
+ t/TestTrialOfTheCrusader.cpp                  |  53 +++++++-
+ 6 files changed, 260 insertions(+), 18 deletions(-)
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 43d6958..86b7dda 100644
+index 43d6958..f0f7279 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-@@ -5293,6 +5293,22 @@ namespace DcTrialOfTheCrusader
+@@ -5293,6 +5293,27 @@ namespace DcTrialOfTheCrusader
      constexpr float LANDING_X = 650.0f, LANDING_Y = 139.0f, LANDING_Z = 142.0f;
      constexpr float SPLIT_Z = 300.0f;
  
@@ -55,10 +59,15 @@ index 43d6958..86b7dda 100644
 +    // as soon as he is attackable and the whole raid is past the door. Anything
 +    // that keeps it from doing so for SURFACE_GIVE_UP_MS hands the pull back to
 +    // the ordinary approach and raid muster.
++    //
++    // The standoff is outside the ordinary boss engage hand-off
++    // (DungeonClear.BossEngageRangeCap, 30yd), so the at-boss trigger never arms
++    // the raid muster for this pull: a muster armed and left mid-way would keep
++    // its rest override and its spent budget for the pull after a wipe.
 +    constexpr float WEB_DOOR_X = 661.6f;
 +    constexpr float WEB_DOOR_CLEARANCE = 5.0f;
-+    constexpr float SURFACE_PULL_STANDOFF = 25.0f;
-+    constexpr float SURFACE_PULL_REACH = 30.0f;
++    constexpr float SURFACE_PULL_STANDOFF = 33.0f;
++    constexpr float SURFACE_PULL_REACH = 36.0f;
 +    constexpr uint32 SURFACE_GIVE_UP_MS = 30000;
 +
      // --- the driver's tuning -----------------------------------------------------
@@ -369,10 +378,18 @@ index 25e24b9..f570a7a 100644
      {
          if (!botsOnly || barrettEntry != 35909) return 0;
 diff --git a/t/TestTrialOfTheCrusader.cpp b/t/TestTrialOfTheCrusader.cpp
-index 616e8ef..76c01c2 100644
+index 616e8ef..82e514d 100644
 --- a/t/TestTrialOfTheCrusader.cpp
 +++ b/t/TestTrialOfTheCrusader.cpp
-@@ -490,7 +490,7 @@ TEST(TrialOfTheCrusader, PlacesAreWhereTheScriptPutsThings)
+@@ -36,6 +36,7 @@
+ #include "Ai/Dungeon/DungeonClear/DcCapabilities.h"
+ #include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcEncounterChests.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTocRaidDecision.h"
+ 
+@@ -490,7 +491,7 @@ TEST(TrialOfTheCrusader, PlacesAreWhereTheScriptPutsThings)
      EXPECT_GT(STAGE_Y, BARRETT_Y + 20.0f) << "the stage is in the bowl, not at Barrett";
      EXPECT_LT(std::hypot(BARRETT_X - cx, BARRETT_Y - cy), 60.0f);
      EXPECT_GT(ARENA_SCAN, std::hypot(563.61f - cx, 80.68f - cy) + 60.0f)
@@ -381,7 +398,7 @@ index 616e8ef..76c01c2 100644
      for (float z : { STAGE_Z, BARRETT_Z })
          EXPECT_TRUE(DcTocRaid::AboveSplit(z));
  
-@@ -631,3 +631,46 @@ TEST(TrialOfTheCrusader, ChamberIntroNeverReplaysCombatOrCompletion)
+@@ -631,3 +632,53 @@ TEST(TrialOfTheCrusader, ChamberIntroNeverReplaysCombatOrCompletion)
              EXPECT_FALSE(DcTocRaid::IntroDue(progress, state, true, false, false));
          }
  }
@@ -427,4 +444,11 @@ index 616e8ef..76c01c2 100644
 +    EXPECT_TRUE(DcTocRaid::PastWebDoor(ANUB_X - SURFACE_PULL_STANDOFF));
 +    EXPECT_FALSE(DcTocRaid::PastWebDoor(LANDING_X));
 +    EXPECT_FALSE(DcTocRaid::PastWebDoor(WEB_DOOR_X));
++
++    // The standoff is outside the ordinary boss engage hand-off, so the at-boss
++    // trigger never arms the raid muster for the surface pull.
++    DcSettingDef const* cap = FindDcSetting("BossEngageRangeCap");
++    ASSERT_NE(cap, nullptr);
++    EXPECT_GT(SURFACE_PULL_STANDOFF, cap->defVal);
++    EXPECT_TRUE(!DcHasRaidDefault(*cap) || SURFACE_PULL_STANDOFF > cap->raidVal);
 +}
