@@ -320,7 +320,8 @@ struct Trial
             for (float y = -3320.f; y <= -3080.f; y += 40.f) map->LoadGrid(x, y);
         for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
             if (creature && creature->IsAlive() && creature->GetEntry() != LivingPoison && creature->GetEntry() != 16028
-                && !creature->IsPet() && !creature->IsTotem() && creature->GetPositionX() >= 3085.f && creature->GetPositionX() <= 3225.f
+                && !creature->IsPet() && !creature->IsTotem() && !creature->IsTrigger()
+                && !creature->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)  // the hall's spawner of the slimes is one && creature->GetPositionX() >= 3085.f && creature->GetPositionX() <= 3225.f
                 && creature->GetPositionY() >= -3330.f && creature->GetPositionY() <= -3080.f && creature->IsHostileToPlayers())
             {
                 Unit::Kill(creature, creature, false);
