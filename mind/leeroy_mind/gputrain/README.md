@@ -2,7 +2,7 @@
 
 The GPU is used only when the owner says go. A run is a prepared plan shown to him; his Go (console
 button or his "go" to Claude) is recorded against the plan's digest. Nothing here starts a process,
-loads a model or schedules anything: this package is the data layer (stdlib only, GPL-2.0-only).
+loads a model or schedules anything: this package is the data layer (stdlib only, GPL-2.0-or-later).
 Everything lives under the data dir (`gputrain/...`); logs and receipts carry ids, counts, digests,
 codes and timings only, never text.
 
