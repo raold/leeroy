@@ -1311,6 +1311,7 @@ struct Held
     bool rested = false;     // dungeon-clear's Smart Rest holds it: it sits down to eat wherever it stands
     std::uint64_t version = 0;
     HazardPoint asked, answer;
+    std::uint64_t askedMs = 0; // when the exit last gave its answer
     HazardExitGuard guard;
 };
 
@@ -1358,7 +1359,10 @@ std::optional<HazardPoint> ExitFor(Held& bot, std::vector<HazardZone> const& zon
         && Dist(bot.answer, bot.at) <= kHazardMaxShiftYards)
         return bot.answer;
     if (bot.memo && !bot.moved && bot.version == version && Dist(bot.asked, bot.at) < 0.5f)
+    {
+        bot.askedMs = now; // still no way out, as of now
         return std::nullopt;
+    }
     std::vector<HazardPoint> spots;
     if (guardRules && moving) // FirstEscape: no walls here, so the landed spot is the candidate
         spots = HazardEscapeSpots(bot.at, goal, zones, reach, 1).spots;
@@ -1367,10 +1371,20 @@ std::optional<HazardPoint> ExitFor(Held& bot, std::vector<HazardZone> const& zon
     bot.memo = true;
     bot.version = version;
     bot.asked = bot.at;
+    bot.askedMs = now;
     bot.moved = !spots.empty();
     if (bot.moved)
         bot.answer = spots.front();
     return bot.moved ? std::optional<HazardPoint>(bot.answer) : std::nullopt;
+}
+
+// The exit's last answer for a member as a pass reads it between the member's own turns (HazardJob's ExitStateAt).
+HazardExitState ExitStateOf(Held const& bot, std::uint64_t now)
+{
+    std::optional<HazardExitAnswer> answer;
+    if (bot.memo)
+        answer = HazardExitAnswer{bot.asked, bot.moved, bot.askedMs};
+    return HazardExitStateAt(answer, bot.at, now);
 }
 
 // One AI turn of a member (every 0.1 s): the exit (as released, or with the guard), MoveTo's waits and duplicates, and
@@ -1574,8 +1588,7 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
             if (mage.channelEnd >= 0.0f && tick % 10 == 0 && channelRule > 1)
             {
                 // InterruptDoomedCasts: round 1 by the time the channel has left, now by the exit's own answer.
-                HazardExitState const exit = !mage.memo || Dist(mage.asked, mage.at) >= 0.5f ? HazardExitState::Unknown
-                    : mage.moved ? HazardExitState::Moves : HazardExitState::None;
+                HazardExitState const exit = ExitStateOf(mage, now);
                 bool const cut = channelRule == 2
                     ? HazardInterruptCast(mage.at, zones, 1.5f, HazardCast::Preparing, mage.channelEnd - t, exit)
                     : HazardInterruptCast(mage.at, zones, 1.5f, HazardCast::Channel, mage.channelEnd - t, exit);
@@ -1600,8 +1613,7 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
         if (eatRule == 2 && tick % 10 == 0)
             for (Held& bot : party)
             {
-                HazardExitState const exit = !bot.memo || Dist(bot.asked, bot.at) >= 0.5f ? HazardExitState::Unknown
-                    : bot.moved ? HazardExitState::Moves : HazardExitState::None;
+                HazardExitState const exit = ExitStateOf(bot, now);
                 if (bot.alive && t < bot.eatUntil && HazardWakeHeld(bot.at, bot.dest, zones, 1.5f, exit))
                     bot.eatUntil = -1.0f;
             }
@@ -1891,6 +1903,63 @@ LEEROY_TEST(Hazard_AHeldBotIsWokenOnlyWhenTheExitWouldMoveIt)
     CHECK(!HazardWakeHeld(at, std::nullopt, {}, reach, HazardExitState::Unknown));
     HazardZone const pool{0, 0, 0, 3.0f, 3}; // a zone that stays: the stock exit's, not this guard's
     CHECK(!HazardWakeHeld(at, std::nullopt, {pool}, reach, HazardExitState::Unknown));
+    // Held on a walk (another mover's, a walk-in group rez holds its AI for): its own walk takes it off first when it
+    // runs across the lane to a spot to wait on, not when it runs up the lane at the slime or stops in it.
+    CHECK(!HazardWakeHeld(at, HazardPoint{8, 0, 0}, {close}, reach, HazardExitState::Unknown));
+    CHECK(HazardWakeHeld(at, HazardPoint{0, 10, 0}, {close}, reach, HazardExitState::Unknown));
+    CHECK(HazardWakeHeld(at, HazardPoint{0, -1, 0}, {close}, reach, HazardExitState::Unknown));
+    // The wake reads every zone that concerns the bot, as the exit does (HazardThreatenedFor's view): the same walk
+    // across the lane, ending in a zone that stays beside it, reaches no spot to wait on, so the bot is woken; judged
+    // on the moving zones alone (above) it was left held.
+    HazardZone const bank{10, 0, 0, 3.0f, 4};
+    CHECK(HazardWakeHeld(at, HazardPoint{8, 0, 0}, {close, bank}, reach, HazardExitState::Unknown));
+    CHECK(!HazardWakeHeld(at, HazardPoint{0, -1, 0}, {close}, reach, HazardExitState::None)); // no way out: never
+}
+
+// The pass reads the exit's last answer between the bot's own updates. A held bot asks the exit nothing, so its
+// "no way out" stands only for the guard's 2 s: a later slime, on another way, may leave it one, and must still wake
+// it or interrupt its cast. "Moves" is kept as before, and any answer only from where it was asked.
+LEEROY_TEST(Hazard_ANoWayOutAnswerStandsOnlyBriefly)
+{
+    float const reach = 1.5f;
+    HazardPoint const at{0, 0, 0};
+    HazardZone const close = HazardLeadZone({0, 7, 0, 1.5f, 2}, HazardPoint{0, -40, 0}, 2.5f); // within 2 s
+    std::uint64_t const asked = 100000;
+    HazardExitAnswer const none{at, false, asked};
+    HazardExitAnswer const moves{at, true, asked};
+    CHECK(HazardExitStateAt(std::nullopt, at, asked) == HazardExitState::Unknown);
+    CHECK(HazardExitStateAt(none, at, asked) == HazardExitState::None);
+    CHECK(HazardExitStateAt(none, at, asked + 1500) == HazardExitState::None);
+    CHECK(HazardExitStateAt(none, at, asked + kHazardNoWayOutMs) == HazardExitState::None);
+    CHECK(HazardExitStateAt(none, at, asked + kHazardNoWayOutMs + 1) == HazardExitState::Unknown);
+    CHECK(HazardExitStateAt(none, at, asked + 20000) == HazardExitState::Unknown); // the food cheat's whole sit
+    CHECK(HazardExitStateAt(moves, at, asked + 20000) == HazardExitState::Moves);
+    CHECK(HazardExitStateAt(none, HazardPoint{0.6f, 0, 0}, asked) == HazardExitState::Unknown); // asked elsewhere
+    CHECK(HazardExitStateAt(moves, HazardPoint{0, 0.6f, 0}, asked) == HazardExitState::Unknown);
+    // A fresh "no way out" stops the wake and a cast's interrupt (they would only loop); one from 2.5 s ago does not.
+    auto const wake = [&](std::uint64_t now)
+    { return HazardWakeHeld(at, std::nullopt, {close}, reach, HazardExitStateAt(none, at, now)); };
+    auto const cut = [&](std::uint64_t now)
+    {
+        return HazardInterruptCast(at, {close}, reach, HazardCast::Preparing, 3.0f, HazardExitStateAt(none, at, now));
+    };
+    CHECK(!wake(asked + 500));
+    CHECK(!cut(asked + 500));
+    CHECK(wake(asked + 2500));
+    CHECK(cut(asked + 2500));
+}
+
+// The wake ends the hold of every threatened member whose AI waits, a free bot's react delay between two updates
+// (0.1-0.3 s) included: harmless. Only a real hold counts as a woken one (wake_members=): seated (the food cheat's
+// sit or a meal), casting a spell with a cast time (an item used on an item), channelling, or held at least
+// MaxWaitForMove (a long walk's wait).
+LEEROY_TEST(Hazard_OnlyARealHoldCountsAsWoken)
+{
+    CHECK(!HazardWakeCounts({})); // a free bot between two updates, or casting an instant that waits on its update
+    CHECK(HazardWakeCounts({true, 0, false, false}));     // seated to eat and drink
+    CHECK(HazardWakeCounts({false, 3000, false, false})); // applying a spellstone
+    CHECK(HazardWakeCounts({false, 0, true, false}));     // channelling
+    CHECK(HazardWakeCounts({false, 0, false, true}));     // a 5 s walk's wait
 }
 
 // The dojo gate's rest case (#583, 2026-12-10): dungeon-clear's Smart Rest sits the party down in a lane and

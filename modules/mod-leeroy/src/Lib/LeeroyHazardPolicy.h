@@ -265,12 +265,37 @@ enum class HazardExitState : std::uint8_t
 };
 bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
     float castLeft, HazardExitState exit);
+// The exit's last answer for a bot, as a pass reads it between the bot's own updates (InterruptDoomedCasts,
+// WakeHeldMembers): where it was asked, whether it had a spot, and when (steady clock, ms).
+struct HazardExitAnswer
+{
+    HazardPoint asked;
+    bool moved = false;
+    std::uint64_t askedMs = 0;
+};
+// Moves or None when the answer was asked within half a yard of `at`, else Unknown. A None ("no way out") counts only
+// for kHazardNoWayOutMs (the guard's kHazardStandSeconds) after it was asked: a held bot asks the exit nothing, so an
+// older one would stand for its whole hold while later slimes, on other ways, may leave it one.
+inline constexpr std::uint64_t kHazardNoWayOutMs = 2000;
+HazardExitState HazardExitStateAt(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now);
 // A bot whose AI an action holds (playerbots' food cheat sits it down to eat and drink for up to 20 s, SetActionDuration;
 // dungeon-clear's Smart Rest sits a whole party down) never asks the exit until the hold ends. Whether to wake it: the
-// exit would move it now (HazardMovingThreat, `heading` the walk it is on, if any), unless the exit found no way out
-// from here (it would only sit down again).
+// exit would move it now (HazardMovingThreat over every zone that concerns it, moving or not, as the exit reads them;
+// `heading` the walk it is on, if any), unless the exit found no way out from here (it would only sit down again).
 bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
     float reach, HazardExitState exit);
+// What held a member's AI when a pass woke it, read before the hold is ended. Between two of its updates a free bot's
+// AI waits too (playerbots' react delay, 0.1 s plus a stagger of up to 0.2 s per bot), so the wake ends a hold on
+// nearly every threatened member; bringing that forward is harmless, but only a real hold counts (wake_members=).
+struct HazardWakeFacts
+{
+    bool seated = false;     // sitting: the food cheat's sit or a real meal
+    std::int32_t castMs = 0; // the cast time of a spell it is casting (0: none, or an instant waiting on its update)
+    bool channel = false;    // channelling
+    bool longHold = false;   // held at least playerbots' MaxWaitForMove (5 s; PlayerbotAIBase::IsActive false), the
+                             // only hold length playerbots shows
+};
+bool HazardWakeCounts(HazardWakeFacts const& facts);
 
 // One bot's recent exits, counted per hazard, so an exit never loops with another mover (follow, dungeon-clear's
 // route) that walks it back into the same hazards, overlapping ones included.

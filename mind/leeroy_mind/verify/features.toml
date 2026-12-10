@@ -548,7 +548,7 @@ default = true
 [[feature.evidence]]
 id = "moved"
 kind = "working"
-what = "a minute in which members took a safe spot, a detour, an exit or an escape from a moving npc, had a cast interrupted or a held AI woken (hazards_minute with members moved)"
+what = "a minute in which members took a safe spot, detour, exit or escape from a moving npc, had a cast interrupted or a real hold (seated, casting, a long wait) woken (hazards_minute with members moved)"
 log = "server"
 token = "hazards_minute "
 pattern = '^hazards_minute aware=\d+ zones=\d+ (?:spot_members=[1-9]|spot_members=\d+ detour_members=[1-9]|spot_members=\d+ detour_members=\d+ exit_members=[1-9]|spot_members=\d+ detour_members=\d+ exit_members=\d+ escape_members=[1-9]|spot_members=\d+ detour_members=\d+ exit_members=\d+ escape_members=\d+ interrupt_members=[1-9]|spot_members=\d+ detour_members=\d+ exit_members=\d+ escape_members=\d+ interrupt_members=\d+ wake_members=[1-9])'

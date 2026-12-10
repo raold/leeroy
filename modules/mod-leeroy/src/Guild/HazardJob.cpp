@@ -198,6 +198,7 @@ struct Memo
     HazardPoint asked;
     bool moved = false;
     HazardPoint answer;
+    std::uint64_t askedMs = 0; // the exit's: when it last gave this answer (NowMs)
 };
 std::mutex memoLock;
 std::unordered_map<std::uint32_t, Memo> spotMemo;
@@ -588,14 +589,47 @@ std::vector<HazardZone> MovingZonesFor(std::shared_ptr<Snapshot const> const& cu
     return out;
 }
 
-// The exit's last answer for the bot from where it stands now: Moves, None, or Unknown when it has not answered here.
+std::uint64_t NowMs()
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// What the exit's guard judges a bot by, from one published snapshot: where it stands, the end of the walk it is on
+// (another mover's, if any) and every zone that concerns it (its phases, its tank reading), moving or not, as the exit
+// reads them; none when no moving zone concerns it.
+struct GuardView
+{
+    HazardPoint at;
+    std::optional<HazardPoint> heading;
+    std::vector<HazardZone> zones;
+};
+std::optional<GuardView> GuardViewOf(std::shared_ptr<Snapshot const> const& current, Player* bot)
+{
+    if (MovingZonesFor(current, bot).empty())
+        return std::nullopt;
+    auto const member = current->aware.find(bot->GetGUID().GetCounter());
+    auto const zones = current->zones.find(member->second);
+    GuardView view{PointOf(bot), std::nullopt,
+        HazardZonesFor(zones->second, bot->GetPhaseMask(), current->tanks.contains(member->first))};
+    if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
+    {
+        G3D::Vector3 const end = bot->movespline->FinalDestination();
+        view.heading = HazardPoint{end.x, end.y, end.z};
+    }
+    return view;
+}
+
+// The exit's last answer for the bot from where it stands now: Moves, None (for HazardExitStateAt's 2 s), or Unknown.
 HazardExitState ExitStateAt(Player* bot, HazardPoint at)
 {
-    std::lock_guard<std::mutex> lock(memoLock);
-    if (auto const memo = exitMemo.find(bot->GetGUID().GetCounter()); memo != exitMemo.end()
-        && std::hypot(memo->second.asked.x - at.x, memo->second.asked.y - at.y) < 0.5f)
-        return memo->second.moved ? HazardExitState::Moves : HazardExitState::None;
-    return HazardExitState::Unknown;
+    std::optional<HazardExitAnswer> answer;
+    {
+        std::lock_guard<std::mutex> lock(memoLock);
+        if (auto const memo = exitMemo.find(bot->GetGUID().GetCounter()); memo != exitMemo.end())
+            answer = HazardExitAnswer{memo->second.asked, memo->second.moved, memo->second.askedMs};
+    }
+    return HazardExitStateAt(answer, at, NowMs());
 }
 
 // World thread, after a pass: the exit cannot move a member while it casts (playerbots waits a cast-time spell out, and
@@ -638,8 +672,9 @@ void InterruptDoomedCasts(std::vector<Player*> const& aware)
 // World thread, after a pass: the exit runs in the bot's own AI update, which an action can hold for seconds:
 // playerbots' food cheat sits a bot down to eat and drink for up to 20 s (SetActionDuration; dungeon-clear's Smart
 // Rest sits a whole party down where it stopped, in a slime's lane in the dojo gate's rest case), and an item used on
-// an item (a warlock's spellstone) holds it for the cast. HazardWakeHeld decides; the hold is ended, so the bot's next
-// update asks the exit, which stands it up and steps it aside.
+// an item (a warlock's spellstone) holds it for the cast. HazardWakeHeld decides, on the guard's own view of the bot
+// (GuardViewOf, as HazardThreatenedFor); the hold is ended, so the bot's next update asks the exit, which stands it up
+// and steps it aside. Only a real hold counts (HazardWakeCounts): a free bot's AI waits between its updates too.
 void WakeHeldMembers(std::vector<Player*> const& aware)
 {
     std::shared_ptr<Snapshot const> current;
@@ -652,20 +687,21 @@ void WakeHeldMembers(std::vector<Player*> const& aware)
         PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
         if (!ai || !ai->IsActionDurationActive() || !bot->IsAlive())
             continue;
-        std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
-        if (zones.empty())
+        std::optional<GuardView> const view = GuardViewOf(current, bot);
+        if (!view || !HazardWakeHeld(view->at, view->heading, view->zones, bot->GetCombatReach(),
+                ExitStateAt(bot, view->at)))
             continue;
-        HazardPoint const at = PointOf(bot);
-        std::optional<HazardPoint> heading;
-        if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
-        {
-            G3D::Vector3 const end = bot->movespline->FinalDestination();
-            heading = HazardPoint{end.x, end.y, end.z};
-        }
-        if (!HazardWakeHeld(at, heading, zones, bot->GetCombatReach(), ExitStateAt(bot, at)))
-            continue;
+        HazardWakeFacts held;
+        held.seated = bot->IsSitState();
+        if (Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            spell && spell->getState() == SPELL_STATE_PREPARING)
+            held.castMs = spell->GetCastTime();
+        if (Spell* spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            held.channel = spell->IsChannelActive();
+        held.longHold = !ai->IsActive();
         ai->ResetActionDuration();
-        wakeMembers.insert(bot->GetGUID().GetCounter());
+        if (HazardWakeCounts(held))
+            wakeMembers.insert(bot->GetGUID().GetCounter());
     }
 }
 
@@ -739,12 +775,6 @@ float FollowStop(PlayerbotAI* ai)
 bool Close(HazardPoint a, HazardPoint b)
 {
     return std::hypot(a.x - b.x, a.y - b.y) < kMemoYards && std::fabs(a.z - b.z) < 2.0f;
-}
-
-std::uint64_t NowMs()
-{
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 // Map thread. The zones on the bot's map that concern it (its phases; an add's own aura not for a tank) when the
@@ -845,7 +875,7 @@ public:
         HazardPoint const spot{x, y, z};
         HazardPoint const at = PointOf(bot);
 
-        Memo goal{selection, spot, false, spot};
+        Memo goal{selection, spot, false, spot, 0};
         bool known = false;
         {
             std::lock_guard<std::mutex> lock(memoLock);
@@ -976,7 +1006,7 @@ public:
         }
         std::uint64_t const now = NowMs();
 
-        Memo memo{selection, at, false, at};
+        Memo memo{selection, at, false, at, 0};
         std::optional<HazardPoint> goal;
         bool known = false;
         bool yielded = false;
@@ -1018,9 +1048,15 @@ public:
             known = true;
         }
         else if (previous && !previous->moved && previous->version == selection && Close(previous->asked, at))
-            known = true;
+        {
+            known = true; // the same zones from the same spot: still no way out, as of now
+            std::lock_guard<std::mutex> lock(memoLock);
+            if (auto const found = exitMemo.find(guid); found != exitMemo.end() && !found->second.moved)
+                found->second.askedMs = now;
+        }
         if (!known)
         {
+            memo.askedMs = now;
             HazardPoint toward = goal.value_or(at);
             if (Player* master = ai->GetMaster(); !goal && master && master->IsInMap(bot))
                 toward = PointOf(master);
@@ -1083,7 +1119,7 @@ private:
         if (waypoints.empty() || !FirstReachable(bot, at, waypoints, zones, reach, true, reached, waypoint))
             return std::nullopt; // clear, standing in one (the exit's job), or no way round: straight as stock
         std::lock_guard<std::mutex> lock(memoLock);
-        detourMemo[guid] = Memo{zonesVersion, goal, true, waypoint};
+        detourMemo[guid] = Memo{zonesVersion, goal, true, waypoint, 0};
         detourMembers.insert(guid);
         return waypoint;
     }
@@ -1209,19 +1245,8 @@ bool HazardThreatenedFor(Player* bot)
         std::lock_guard<std::mutex> lock(snapshotLock);
         current = snapshot;
     }
-    if (MovingZonesFor(current, bot).empty())
-        return false;
-    auto const member = current->aware.find(bot->GetGUID().GetCounter());
-    auto const zones = current->zones.find(member->second);
-    std::vector<HazardZone> const mine = HazardZonesFor(zones->second, bot->GetPhaseMask(),
-        current->tanks.contains(member->first));
-    std::optional<HazardPoint> heading;
-    if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
-    {
-        G3D::Vector3 const end = bot->movespline->FinalDestination();
-        heading = HazardPoint{end.x, end.y, end.z};
-    }
-    return HazardMovingThreat(PointOf(bot), heading, mine, bot->GetCombatReach());
+    std::optional<GuardView> const view = GuardViewOf(current, bot);
+    return view && HazardMovingThreat(view->at, view->heading, view->zones, bot->GetCombatReach());
 }
 
 void AddHazardScripts() { new HazardDamage(); }

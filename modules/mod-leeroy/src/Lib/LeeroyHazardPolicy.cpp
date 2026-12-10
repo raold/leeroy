@@ -668,10 +668,24 @@ bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, f
     return false;
 }
 
+HazardExitState HazardExitStateAt(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now)
+{
+    if (!answer || Distance2d(at, answer->asked.x, answer->asked.y) >= 0.5f)
+        return HazardExitState::Unknown;
+    if (answer->moved)
+        return HazardExitState::Moves;
+    return now <= answer->askedMs + kHazardNoWayOutMs ? HazardExitState::None : HazardExitState::Unknown;
+}
+
 bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
     float reach, HazardExitState exit)
 {
     return exit != HazardExitState::None && HazardMovingThreat(at, heading, zones, reach);
+}
+
+bool HazardWakeCounts(HazardWakeFacts const& facts)
+{
+    return facts.seated || facts.castMs > 0 || facts.channel || facts.longHold;
 }
 
 bool HazardExitYielded(HazardExitGuard const& guard, std::vector<std::uint64_t> const& zones, std::uint64_t now)
