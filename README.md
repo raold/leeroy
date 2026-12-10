@@ -536,6 +536,17 @@ output in `patches/`:
   Razorscale is started at the Expedition Commander. Both raids are advertised
   in a header mod-leeroy probes, so the guild's offline raids run them only on a
   build that has them.
+- **Raid wipes with a player in the raid** (mod-dungeon-clear patch 0012,
+  adapted from quadseven/mod-dungeon-clear#4): a raid of bots that wipes is
+  still revived at the entrance and goes on, but a raid a player is in is left
+  where it fell and dungeon-clear turns off ("release, run back and type 'dc
+  on'"); nobody is revived or moved. `DungeonClear.RaidWipeRegroupWithPlayer =
+  1` gives such a raid the old regroup back.
+- **Boss contact snapshot** (mod-dungeon-clear patch 0013, adapted from
+  quadseven/mod-dungeon-clear#131): when the run's objective boss first touches
+  the group, one `dc_boss_contact` line records the tank's target, the trash
+  left in the room, the pull phase and every member's health, mana, combat flag
+  and distance, once per boss engagement.
 
 Apply them to a checkout of each module with
 `git am /path/to/leeroy/patches/<module>/*.patch`.
