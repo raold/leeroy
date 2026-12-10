@@ -980,12 +980,18 @@ training state or pending bot command leaves the body to its owner (nothing adde
   exit never ran; in a crossing a warlock parked in a lane applied its spellstone, held for the cast, and the slime it
   set off caught three members that had stepped aside (`Hazard_ADungeonClearSmartRestInALaneSetsNoSlimeOff`, the ring
   latched on its slots in each lane, 120 runs: nothing waking a held member 347 slimes set off, 2012 members caught;
-  woken, 0, the party within 12 yards of its park 99.9% of the time). Group rez does not begin a rez where
-  a moving npc comes first: that rezzer walks on toward the body, to a spot it may cast from (`group_rez_blocked
-  reason=hazard`), on no approach clock, so a passing slime never benches it as unreachable (with no path, it waits
-  and casts once its spot is clear), and a walker whose AI the walk-in holds is let go, every world tick, the moment a
-  moving npc threatens it (`HazardThreatenedFor`), for the exit to step it aside; left free near a lane regardless
-  (round 1), follow took the walk back each tick and the rezzer never came into range. A replay of the dungeon-clear
+  woken, 0, the party within 12 yards of its park 99.9% of the time). Group rez does not begin a rez where a walking
+  npc's blast reaches the caster before the cast and 1 s after it end (`HazardBlastComes`: the caster stands still all
+  that time, and anyone setting a slime off near it catches it): Living Poison's Explode, 5 yards (`burst` 28433), plus
+  the caster's reach, not the 1.5-yard trigger the step aside keeps (dojo 065000 began a 10 s rez 4.5 yards off a
+  slime's walk); a walker with no burst spell counts its zone plus the margin. It is judged on a scan round the caster
+  at that moment (`HazardBlastComesFor`), not the last pass: dojo 072354 began a 10 s Redemption 2.5 yards off the
+  middle lane on a pass that missed the slime spawned 0.08 s before the cast. That rezzer walks on toward the body, to a
+  spot it may cast from (`group_rez_blocked reason=hazard`), on no approach clock, so a passing slime never benches it
+  as unreachable (with no path, it waits and casts once its spot is clear), and a walker whose AI the walk-in holds is
+  let go, every world tick, the moment a moving npc threatens it (`HazardThreatenedFor`), for the exit to step it aside;
+  left free near a lane regardless (round 1), follow took the walk back each tick and the rezzer never came into range.
+  A replay of the dungeon-clear
   rest (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a
   rezzer and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught;
   the guard alone 759; 0069 alone 0 (with its own wait cleared, the exit as released also clears this open floor; the
@@ -1045,7 +1051,7 @@ core's `SpellInfoCorrections` and the world database (`creature_template`, its a
 
 | Npc | Where | Script: what sets it off | Then | Zone |
 |---|---|---|---|---|
-| 16027 Living Poison | Naxx, Construct Quarter hall | `npc_living_poison`: `SelectNearestTarget(1.5)`, a player's centre within 1.5 yards; it walks one of three lanes (`LivingPoisonDataList`, one every 5 s each, 2.5 yards a second, gone after ~15 s) | Explode 28433, 5 yards (radius index 8), ~30k nature, and it dies | **1.5**: the trigger, not the blast: 5 yards round slimes 12.5 yards apart would shut every lane, and a bot that sets none off is caught in none of its own |
+| 16027 Living Poison | Naxx, Construct Quarter hall | `npc_living_poison`: `SelectNearestTarget(1.5)`, a player's centre within 1.5 yards; it walks one of three lanes (`LivingPoisonDataList`, one every 5 s each, 2.5 yards a second, gone after ~15 s) | Explode 28433, 5 yards (radius index 8), ~30k nature, and it dies | **1.5**: the trigger, not the blast: 5 yards round slimes 12.5 yards apart would shut every lane, and a bot that sets none off is caught in none of its own; a rez caster, which cannot move, keeps out of the blast (`burst`) |
 | 34362 Proximity Mine | Ulduar, Mimiron phase 1 (ten from the Leviathan Mk II at a time) | `npc_ulduar_proximity_mine`: a player within 1.9 yards (`SelectTargetFromPlayerList`), checked every 500 ms; else it goes off after 35 s | Mine Explosion 66351 (63009 on 25-man), 3 yards (index 15) | **3**, the blast |
 | 33292 Ominous Cloud | Ulduar, Yogg-Saron phase 1 | `boss_yoggsaron_cloud`: drifts in circles round the room (`MoveCirclePath`); every 500 ms a player within 6 yards of its edge (`SelectNearbyTarget(6)`) | Summon Guardian of Yogg-Saron 63031 | **6 + its reach** |
 | 39137 Shadow Trap | ICC, the Lich King phase 1 | its periodic aura 73525 casts the searcher 74282 every 500 ms, 3 yards by the core's correction | 73529, 10 yards of damage (index 13) and a knockback (10 yards by correction) | **10**, the blast; playerbots' own Lich King strategy also keeps 12 yards |

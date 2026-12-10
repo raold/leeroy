@@ -1997,6 +1997,79 @@ LEEROY_TEST(Hazard_OnlyARealHoldCountsAsWoken)
     CHECK(HazardWakeCounts({.masterSeated = true, .longHold = true}));
 }
 
+// A rez caster stands still for its whole cast, and anyone setting a slime off near it catches it in the blast:
+// Living Poison's Explode reaches 5 yards (Spell.dbc 28433, radius index 8), not the 1.5-yard trigger the step aside
+// keeps out of (with the reach and the margin, 4.5). Dojo 065000 began a 10 s rez 4.5 yards off a slime's walk.
+LEEROY_TEST(Hazard_ARezCasterKeepsOutOfASlimesBlastNotJustItsTrigger)
+{
+    float const reach = 1.5f;
+    ProximityHazardRule const poison = *ProximityHazardFor(16027);
+    CHECK_EQ(poison.burst, 28433u);
+    CHECK_EQ(poison.blast, 0u); // its zone still leaves the blast out
+    float const burst = HazardBurstRadius(poison, 5.0f, 0.0f, 1.0f);
+    CHECK_EQ(burst, 5.0f);
+    // No burst spell: its zone plus the margin, as the step aside keeps (Ominous Cloud: 6 yards from its edge; a mine
+    // whose own blast is its zone).
+    CHECK_EQ(HazardBurstRadius(*ProximityHazardFor(33292), 0.0f, 0.0f, 1.0f), 6.0f + 1.0f + kHazardMarginYards);
+    CHECK_EQ(HazardBurstRadius(*ProximityHazardFor(34362), 0.0f, 3.0f, 1.0f), 3.0f + kHazardMarginYards);
+    CHECK_EQ(HazardBurstRadius(ProximityHazardRule{}, 0.0f, 0.0f, 1.0f), 0.0f);
+    // A slime walking down the y axis from (0, 20) at 2.5 yards a second, 16 s to its lane's end at (0, -20).
+    HazardBlaster const slime{{0, 20, 0}, 0.0f, -2.5f, 16.0f, burst};
+    float const cast = 10.0f + kHazardEscapeAfterCast;
+    HazardPoint const off{4.7f, 0, 0};
+    HazardZone const zone = HazardLeadZone({0, 20, 0, HazardProximityRadius(poison, 0.0f, 1.0f), 1},
+        HazardPoint{0, -20, 0}, 2.5f);
+    CHECK(!HazardMovingComes(off, {zone}, reach, cast)); // the trigger rule began a rez 4.7 yards off its walk
+    CHECK(HazardBlastComes(off, {slime}, reach, cast));
+    CHECK(HazardBlastComes({4.5f, 0, 0}, {slime}, reach, cast));
+    CHECK(HazardBlastComes({6.4f, 0, 0}, {slime}, reach, cast)); // within the blast and the caster's reach
+    CHECK(!HazardBlastComes({6.6f, 0, 0}, {slime}, reach, cast));
+    // Only what it walks within the cast: 11 s take it to (0, -7.5), so a caster at (0, -15) is clear of a 10 s rez
+    // and not of a 20 s one; one walking away, one on another floor, or nothing that blasts, never.
+    CHECK(!HazardBlastComes({0, -15, 0}, {slime}, reach, cast));
+    CHECK(HazardBlastComes({0, -15, 0}, {slime}, reach, 20.0f));
+    CHECK(HazardBlastComes({0, 26, 0}, {slime}, reach, cast)); // behind it, 6 yards off where it starts: within 6.5
+    CHECK(!HazardBlastComes({0, 27, 0}, {slime}, reach, cast));
+    CHECK(!HazardBlastComes({0, 0, 12.0f}, {slime}, reach, cast));
+    CHECK(!HazardBlastComes(off, {HazardBlaster{{0, 20, 0}, 0.0f, -2.5f, 16.0f, 0.0f}}, reach, cast));
+    // A slime at its lane's end stands there until it despawns: whoever walks into it sets it off.
+    HazardBlaster const halted{{0, -20, 0}, 0.0f, 0.0f, 0.0f, burst};
+    CHECK(HazardBlastComes({5.0f, -20, 0}, {halted}, reach, cast));
+    CHECK(!HazardBlastComes({7.0f, -20, 0}, {halted}, reach, cast));
+}
+
+// Dojo 072354: group rez began the tank's 10 s Redemption 20.2 yards down the middle lane, 2.5 yards off its line; the
+// slime that reached it spawned at the lane's head 0.08 s before the cast, after the last pass (one every 0.5 s), so
+// the snapshot the start was judged on did not hold it. The start is judged on a scan made at that moment.
+LEEROY_TEST(Hazard_ARezStartSeesASlimeThatSpawnedJustBefore)
+{
+    float const reach = 1.5f;
+    float const cast = 10.0f + kHazardEscapeAfterCast;
+    float const burst = HazardBurstRadius(*ProximityHazardFor(16027), 5.0f, 0.0f, 1.0f);
+    PoisonLane const& lane = kPoisonLanes[1];
+    float const length = Dist(lane.start, lane.end);
+    float const ux = (lane.end.x - lane.start.x) / length;
+    float const uy = (lane.end.y - lane.start.y) / length;
+    auto const down = [&](float yards, float aside)
+    {
+        return HazardPoint{lane.start.x + ux * yards - uy * aside, lane.start.y + uy * yards + ux * aside,
+            lane.start.z};
+    };
+    auto const walker = [&](float yards)
+    {
+        return HazardBlaster{down(yards, 0.0f), ux * kPoisonSpeed, uy * kPoisonSpeed,
+            (length - yards) / kPoisonSpeed, burst};
+    };
+    HazardPoint const caster = down(20.2f, 2.5f);
+    // The last pass, 0.42 s before the cast: the lane's previous slime had passed the caster and walks on, away.
+    HazardZone const passed = HazardLeadZone({down(27.0f, 0.0f).x, down(27.0f, 0.0f).y, lane.start.z,
+        HazardProximityRadius(*ProximityHazardFor(16027), 0.0f, 1.0f), 1}, lane.end, kPoisonSpeed);
+    CHECK(!HazardMovingComes(caster, {passed}, reach, cast)); // judged on it, round 2 began the rez
+    // A scan at the cast: that slime 1 yard on, and the new one at the lane's head, 8.1 s from the caster.
+    CHECK(!HazardBlastComes(caster, {walker(28.0f)}, reach, cast));
+    CHECK(HazardBlastComes(caster, {walker(28.0f), walker(0.2f)}, reach, cast));
+}
+
 // The dojo gate's rest case (#583, 2026-12-10): dungeon-clear's Smart Rest sits the party down in a lane and
 // playerbots' food cheat holds each member's AI for up to 20 s, so the exit never runs and slime after slime walks
 // into a seated party. Waking a held member the exit would move lets it step aside and sit down again off the lane.

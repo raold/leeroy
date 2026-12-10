@@ -88,11 +88,17 @@ struct ProximityHazardRule
     bool edges = false;      // its check counts its own reach on top (SelectNearbyTarget), not centre to centre
     std::uint32_t blast = 0; // the spell it then casts, whose radius counts when larger; 0: the trigger alone
     bool walks = false;      // it walks a path and stands at its end until it despawns (HazardHaltedZone)
+    std::uint32_t burst = 0; // the spell it casts when set off, where its zone leaves that out (`blast` 0): a body
+                             // that cannot move for a while (a rez cast) keeps out of its radius too
 };
 std::optional<ProximityHazardRule> ProximityHazardFor(std::uint32_t entry);
 // Its zone: the trigger distance (plus its own reach for an `edges` check), or the blast's radius when larger, up
 // to kHazardLargeCapYards; 0 for a rule with nothing to measure.
 float HazardProximityRadius(ProximityHazardRule const& rule, float blastRadius, float unitReach);
+// What a body that cannot move keeps out of round such an npc, beyond its own reach (HazardBlastComes): whoever sets
+// the npc off near it catches it, so the radius of the spell it casts when set off (`burstRadius`, its `burst`'s),
+// and never less than its zone plus kHazardMarginYards, as the step aside keeps; 0 when neither has a radius.
+float HazardBurstRadius(ProximityHazardRule const& rule, float burstRadius, float blastRadius, float unitReach);
 
 struct HazardPoint
 {
@@ -243,6 +249,19 @@ HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<
 // progress is interrupted.
 inline constexpr float kHazardEscapeAfterCast = 1.0f;
 bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds);
+// An npc on the proximity list that walks, as a scan sees it at the moment of asking (not a pass's snapshot, up to
+// half a second old, which misses one that spawned since): where it is, its velocity and how long it keeps it (then
+// it stands there: a slime at its lane's end), and what it catches when set off (HazardBurstRadius).
+struct HazardBlaster
+{
+    HazardPoint at;
+    float vx = 0, vy = 0, until = 0;
+    float burst = 0;
+};
+// A rez is not begun where such an npc comes within its burst plus the caster's reach of the caster, on its floor,
+// within `seconds` (the cast and kHazardEscapeAfterCast): the caster stands still all that time, and anyone setting
+// the npc off near it catches it, so the trigger distance the step aside keeps (HazardMovingComes) is not enough.
+bool HazardBlastComes(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
 // Whether to interrupt a member's cast for a moving npc.
 // - Preparing: a cast-time spell (playerbots waits it out before any action, so the exit cannot even ask): when a
 //   moving npc reaches the spot before `castLeft` seconds plus kHazardEscapeAfterCast, unless the exit found no way

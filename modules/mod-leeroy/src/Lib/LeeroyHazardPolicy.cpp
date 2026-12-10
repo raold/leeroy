@@ -40,10 +40,14 @@ constexpr std::array<std::uint32_t, 2> kHeldAuraHazards{{75886, 75887}};
 // database (2026-11-21): npcs that go off when a player comes near (see the README).
 constexpr std::array<ProximityHazardRule, 4> kProximityHazards{{
     // Naxxramas, Living Poison: walks across the Construct Quarter's hall in three lanes, one every 5 s in each,
-    // and casts Explode on itself (28433: 5 yards) at a player within 1.5 yards (SelectNearestTarget, centre to
-    // centre). Its blast does not count: 5 yards round slimes 12.5 yards apart would shut each lane, and a bot
-    // that never sets one off is never caught in its own.
-    {16027, 1.5f, false, 0, true},
+    // and casts Explode on itself (28433) at a player within 1.5 yards (instance_naxxramas.cpp npc_living_poison:
+    // SelectNearestTarget(LivingPoisonExplodeRadius 1.5), centre to centre). Explode, from Spell.dbc 3.3.5a:
+    // effect 0 school damage at TARGET_UNIT_SRC_AREA_ENEMY, EffectRadiusIndex 8 (SpellRadius.dbc 8: 5, 0 a level,
+    // 5), no spell_dbc, spellradius_dbc or SpellInfoCorrections override; the core measures it from the slime to a
+    // body's centre, with no reach added for an npc's spell (Spell.cpp WorldObjectSpellAreaTargetCheck). Its blast
+    // does not count for the zone: 5 yards round slimes 12.5 yards apart would shut each lane, and a bot that never
+    // sets one off is never caught in its own. A rez caster, which cannot move, keeps out of it (`burst`).
+    {16027, 1.5f, false, 0, true, 28433},
     // Ulduar, Mimiron's Proximity Mine: explodes (66351, 63009 on 25-man: 3 yards) at a player within 1.9 yards.
     {34362, 1.9f, false, 66351},
     // Ulduar, Yogg-Saron's Ominous Cloud: drifts round the room and wakes a Guardian of Yogg-Saron (63031) for a
@@ -304,6 +308,12 @@ float HazardProximityRadius(ProximityHazardRule const& rule, float blastRadius, 
     float const blast = rule.blast && blastRadius <= kHazardLargeCapYards ? blastRadius : 0.0f;
     float const radius = std::max(trigger, blast);
     return radius > 0.0f && radius <= kHazardLargeCapYards ? radius : 0.0f;
+}
+
+float HazardBurstRadius(ProximityHazardRule const& rule, float burstRadius, float blastRadius, float unitReach)
+{
+    float const zone = HazardProximityRadius(rule, blastRadius, unitReach);
+    return std::max(std::max(0.0f, burstRadius), zone > 0.0f ? zone + kHazardMarginYards : 0.0f);
 }
 
 HazardZone HazardLeadZone(HazardZone zone, std::optional<HazardPoint> next, float speed)
@@ -650,6 +660,26 @@ HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<
 bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds)
 {
     return MovingComes(p, zones, reach, seconds);
+}
+
+bool HazardBlastComes(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds)
+{
+    for (HazardBlaster const& npc : npcs)
+    {
+        if (!(npc.burst > 0.0f) || std::fabs(npc.at.z - at.z) > kHazardHeightYards)
+            continue;
+        // It walks straight on for as long as it keeps its velocity, then stands: the nearest it comes is the nearest
+        // point of that stretch.
+        float const moves = std::max(0.0f, std::min(seconds, npc.until));
+        float const dx = npc.vx * moves;
+        float const dy = npc.vy * moves;
+        float const length2 = dx * dx + dy * dy;
+        float const along = length2 > 0.0001f
+            ? std::clamp(((at.x - npc.at.x) * dx + (at.y - npc.at.y) * dy) / length2, 0.0f, 1.0f) : 0.0f;
+        if (std::hypot(npc.at.x + dx * along - at.x, npc.at.y + dy * along - at.y) <= npc.burst + reach)
+            return true;
+    }
+    return false;
 }
 
 bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,

@@ -481,6 +481,62 @@ struct HazardScanner
     }
 };
 
+// The npcs on the proximity list that walk (moving now, or a walker standing at its path's end) round one body, at the
+// moment of asking and in its phases, each with what it catches when set off (HazardBurstRadius). Read-only.
+struct BlastScanner
+{
+    Player* bot;
+    std::vector<HazardBlaster>& npcs;
+
+    static float RadiusOf(std::uint32_t spellId, Creature const* unit)
+    {
+        float radius = 0.0f;
+        if (SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr)
+        {
+            info = sSpellMgr->GetSpellForDifficultyFromSpell(info, unit);
+            for (std::uint8_t i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                radius = std::max(radius, info->Effects[i].CalcRadius());
+        }
+        return radius;
+    }
+
+    void Visit(CreatureMapType& m)
+    {
+        for (auto itr = m.begin(); itr != m.end(); ++itr)
+        {
+            Creature* unit = itr->GetSource();
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->GetExactDist2d(bot) > kScanYards
+                || !(unit->GetPhaseMask() & bot->GetPhaseMask()) || bot->IsFriendlyTo(unit))
+                continue;
+            auto const rule = ProximityHazardFor(unit->GetEntry());
+            if (!rule)
+                continue;
+            Movement::MoveSpline const* spline = unit->movespline;
+            bool const walking = spline && spline->Initialized() && !spline->Finalized();
+            if (!walking && !rule->walks)
+                continue;
+            float const burst = HazardBurstRadius(*rule, RadiusOf(rule->burst, unit), RadiusOf(rule->blast, unit),
+                unit->GetCombatReach());
+            std::optional<HazardPoint> next;
+            float speed = 0.0f;
+            if (walking)
+            {
+                G3D::Vector3 const point = spline->CurrentDestination();
+                next = HazardPoint{point.x, point.y, point.z};
+                speed = spline->Velocity();
+            }
+            HazardPoint const at = PointOf(unit);
+            HazardZone const led = HazardLeadZone({at.x, at.y, at.z, burst}, next, speed);
+            npcs.push_back({at, led.vx, led.vy, led.until, burst});
+        }
+    }
+
+    template <class NotInterested>
+    void Visit(GridRefMgr<NotInterested>&)
+    {
+    }
+};
+
 // One scan per map around him and around any member far from him, shared by every aware member there.
 void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
 {
@@ -1247,15 +1303,15 @@ void TickHazards(std::uint32_t diffMs)
     WakeHeldMembers(aware);
 }
 
-bool HazardMovingComesFor(Player* bot, float seconds)
+bool HazardBlastComesFor(Player* bot, float seconds)
 {
-    std::shared_ptr<Snapshot const> current;
-    {
-        std::lock_guard<std::mutex> lock(snapshotLock);
-        current = snapshot;
-    }
-    std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
-    return !zones.empty() && HazardMovingComes(PointOf(bot), zones, bot->GetCombatReach(), seconds);
+    Map* map = bot && bot->IsInWorld() ? bot->GetMap() : nullptr;
+    if (!map || !ContextEnabled())
+        return false;
+    std::vector<HazardBlaster> npcs;
+    BlastScanner scanner{bot, npcs};
+    Cell::VisitObjects(bot->GetPositionX(), bot->GetPositionY(), map, scanner, kScanYards);
+    return HazardBlastComes(PointOf(bot), npcs, bot->GetCombatReach(), seconds);
 }
 
 bool HazardThreatenedFor(Player* bot)

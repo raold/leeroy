@@ -400,9 +400,10 @@ void TickGroupRez(std::uint32_t diffMs)
                 candidate.busy = member->IsNonMeleeSpellCast(false) || member->GetVehicle() || member->IsInFlight()
                     || member->IsBeingTeleported() || used.contains(id)
                     || (other != claimed.end() && other->second != guid);
-                // It cannot move while it casts: no rez begins where a moving npc arrives first.
+                // It cannot move while it casts: no rez begins where a walking npc's blast reaches it before the cast
+                // and the escape after it end, judged on a scan made now.
                 candidate.hazard = candidate.distance <= kGroupRezReachYards
-                    && HazardMovingComesFor(member,
+                    && HazardBlastComesFor(member,
                         static_cast<float>(rezzer.info->CalcCastTime(member)) / 1000.0f + kHazardEscapeAfterCast);
                 auto const power = Powers(rezzer.info->PowerType);
                 if (power < MAX_POWERS)
