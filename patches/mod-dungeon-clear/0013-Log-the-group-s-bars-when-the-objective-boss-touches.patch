@@ -1,9 +1,8 @@
-From c6dc61da25492a931d73c2c34db0d68354bf3efe Mon Sep 17 00:00:00 2001
+From 9e5a687203cf7e694e3c8b480b82161f50edd1a5 Mon Sep 17 00:00:00 2001
 From: "agent-anthropic-claude-code[bot]"
  <agent-anthropic-claude-code[bot]@users.noreply.github.com>
-Date: Thu, 10 Dec 2026 06:15:17 -0500
-Subject: [PATCH 13/13] Log the group's bars once when the objective boss first
- touches it
+Date: Thu, 10 Dec 2026 06:50:24 -0500
+Subject: [PATCH 13/13] Log the group's bars when the objective boss touches it
 
 The first-contact line says which member a boss touched and from how
 far, but not the shape the group was in: a pull with the healers at
@@ -21,36 +20,38 @@ DcFirstContact now writes one more line on the pull logger:
 
 one token per same-instance group member (a corpse is "<name> dead").
 A raid boss's combat pulse flags every member at once, and each of
-them reaches the hook, so DcBossContactSnapshot::Due keeps it to one
-line per boss engagement: a new boss, or the same boss again after
-120 s (a re-pull after a wipe or a reset). The run state carries the
-last boss and time, Reset clears them, and so does the wipe regroup so
-the re-pull logs its own. Observability only: nothing about pulls,
+them reaches the hook, so DcBossContactSnapshot::Due keeps it to at
+most one line per 120 s per boss: a new boss logs at once, the same
+boss again only 120 s after its last line (a re-pull after a wipe or a
+reset, or a member re-entering combat late in a long fight, whose line
+is the group's shape at that moment, not a new pull). The run state
+carries the last boss and time, Reset clears them, and so does the
+wipe regroup so the re-pull logs its own. Observability only: nothing about pulls,
 rests or gates changes. Ids, counts and character and creature names,
 never chat text; about 30 characters a member.
 
 Pure formatter and gate in Util/DcBossContactSnapshot.h with gtest
 cases in t/TestBossContactSnapshot.cpp (every field, no mana bar, a
 corpse, no tank target, contact apart from the tank, 40 members, the
-per-engagement gate across the getMSTime() wrap).
+120 s per-boss gate across the getMSTime() wrap).
 
 Ported from quadseven/mod-dungeon-clear@7e1c3f75d38c59674d69b582c0694baa1d495ce6
 (quadseven/mod-dungeon-clear#131, with 0037e1f6045446753b3150a4cfabcdded605f80f,
 "a boss's first contact logs the target, room-clear state, last gate
-and every member's bars"), adapted: one compact key=value line per
-boss engagement, led by its code like this series' other log lines,
-instead of one prose line per contact, the tank's
-target and pull phase read from the run owner, and without the last
-at-boss gate verdict and the room-clear give-up, which this base does
-not track.
+and every member's bars"), adapted: one compact key=value line, at
+most one per 120 s per boss, led by its code like this series' other
+log lines, instead of one prose line per contact; the tank's target
+and pull phase read from the run owner; and without the last at-boss
+gate verdict and the room-clear give-up, which this base does not
+track.
 ---
  mod-dungeon-clear.cmake                       |   1 +
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
- .../DungeonClear/Util/DcBossContactSnapshot.h | 123 ++++++++++++++++++
+ .../DungeonClear/Util/DcBossContactSnapshot.h | 126 ++++++++++++++++++
  .../DungeonClear/Util/DcFirstContact.cpp      |  61 ++++++++-
  .../DungeonClear/Util/DcRezRecovery.cpp       |   3 +
- t/TestBossContactSnapshot.cpp                 | 103 +++++++++++++++
- 6 files changed, 297 insertions(+), 1 deletion(-)
+ t/TestBossContactSnapshot.cpp                 | 104 +++++++++++++++
+ 6 files changed, 301 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h
  create mode 100644 t/TestBossContactSnapshot.cpp
 
@@ -67,17 +68,17 @@ index 1b54cf5..41fd435 100644
              "${MOD_PATH}/t/TestMoltenCore.cpp"
              "${MOD_PATH}/t/TestKarazhan.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index 6413cb5..d00d874 100644
+index 4ce2ede..160458a 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-@@ -180,6 +180,13 @@ struct DcRunState
+@@ -186,6 +186,13 @@ struct DcRunState
      // lifts, so a boss mid-reset gets a fresh wait rather than a stale verdict.
      uint32 rezBlockedSinceMs    = 0;
  
 +    // === boss contact snapshot (written cross-bot by DcFirstContact) =============
 +    // The last objective boss a member's first contact logged a snapshot for (raw
-+    // GUID, 0 = none) and when: DcBossContactSnapshot::Due keeps it to one line per
-+    // boss engagement. The wipe regroup clears it so the re-pull logs again.
++    // GUID, 0 = none) and when: DcBossContactSnapshot::Due keeps it to at most one
++    // line per 120 s per boss. The wipe regroup clears it so the re-pull logs again.
 +    uint64 bossContactRaw = 0;
 +    uint32 bossContactMs  = 0;
 +
@@ -86,10 +87,10 @@ index 6413cb5..d00d874 100644
      // a raid encounter is live every DC combat behavior and recovery ladder goes
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h
 new file mode 100644
-index 0000000..697bcad
+index 0000000..5884188
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,126 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -114,9 +115,11 @@ index 0000000..697bcad
 +// and distance to the boss.
 +//
 +// Compact and bounded, because a raid boss's combat pulse flags every member at
-+// once and each of them reaches OnEnterCombat: one line per boss engagement (Due),
-+// one short token per member, ids and counts plus character and creature names,
-+// never chat text.
++// once and each of them reaches OnEnterCombat: at most one line per 120 s per boss
++// (Due), one short token per member, ids and counts plus character and creature
++// names, never chat text. A fight longer than that can log again when a member
++// re-enters combat (a Feign Death, a battle rez); that line is the group's shape
++// at that moment, not a new pull.
 +//
 +// Engine-free so the fields and the gate are pinned by t/TestBossContactSnapshot.
 +//
@@ -125,9 +128,10 @@ index 0000000..697bcad
 +// verdict and the room-clear give-up, which this base does not track.
 +namespace DcBossContactSnapshot
 +{
-+    // The same boss again counts as a new engagement after this long: a re-pull
-+    // after a wipe or a reset. Inside it, members flagged by the boss's combat
-+    // pulse, and members raised mid-fight, add no line.
++    // The same boss logs again only this long after its last line: a re-pull
++    // after a wipe or a reset, or a member re-entering combat late in a long
++    // fight. Inside it, members flagged by the boss's combat pulse, and members
++    // raised early, add no line.
 +    constexpr std::uint32_t REPEAT_GAP_MS = 120000;
 +
 +    // Is a snapshot due for a contact with `boss` (its raw GUID; 0 = unknown)?
@@ -214,7 +218,7 @@ index 0000000..697bcad
 +
 +#endif  // _PLAYERBOT_DCBOSSCONTACTSNAPSHOT_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
-index ecbc4d7..e73cfe4 100644
+index ecbc4d7..2d36e6d 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
 @@ -9,6 +9,7 @@
@@ -231,9 +235,9 @@ index ecbc4d7..e73cfe4 100644
      }
 +
 +    // One line with the tank's target, the trash left in the room, the pull phase
-+    // and every same-instance member's bars, the first time the objective boss
-+    // touches a member of this engagement. Rate-limited per run by
-+    // DcBossContactSnapshot::Due; the line itself is DcBossContactSnapshot::Format.
++    // and every same-instance member's bars, when the objective boss touches a
++    // member: at most once per 120 s per boss, per run (DcBossContactSnapshot::Due);
++    // the line itself is DcBossContactSnapshot::Format.
 +    void LogBossContactSnapshot(Player* bot, Unit* boss, Player* owner, PlayerbotAI* ownerAI,
 +                                DcRunState& run)
 +    {
@@ -298,8 +302,8 @@ index ecbc4d7..e73cfe4 100644
                   static_cast<uint32>(pull.phase), pull.HasCamp() ? "set" : "none",
                   pull.scriptedStage);
  
-+    // The objective boss touching a member: record the shape the group is in, once
-+    // per boss engagement (see DcBossContactSnapshot).
++    // The objective boss touching a member: record the shape the group is in, at
++    // most once per 120 s per boss (see DcBossContactSnapshot).
 +    if (isObjective)
 +        LogBossContactSnapshot(bot, enemy, owner, ownerAI, run);
 +
@@ -307,10 +311,10 @@ index ecbc4d7..e73cfe4 100644
      // no other record anywhere, so it gets its own greppable line at WARN. This is
      // the one that answers the Delrissa question: it fires, or it does not, and
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
-index 83e156c..c4df453 100644
+index 3d29543..9a5a7c3 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
-@@ -934,6 +934,9 @@ namespace DcRezRecovery
+@@ -1014,6 +1014,9 @@ namespace DcRezRecovery
          run.noRezzerSinceMs = 0;
          run.noRezzerQuietSinceMs = 0;
          run.progress.stampMs = 0;  // stranded clock re-arms on the next evaluation
@@ -322,10 +326,10 @@ index 83e156c..c4df453 100644
          run.ClearTocSurface();
 diff --git a/t/TestBossContactSnapshot.cpp b/t/TestBossContactSnapshot.cpp
 new file mode 100644
-index 0000000..e19a6e0
+index 0000000..a529901
 --- /dev/null
 +++ b/t/TestBossContactSnapshot.cpp
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,104 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -411,7 +415,7 @@ index 0000000..e19a6e0
 +    EXPECT_LT(Format(in).size(), 1400u);
 +}
 +
-+TEST(BossContactSnapshot, OneLinePerBossEngagement)
++TEST(BossContactSnapshot, AtMostOneLinePer120SecondsPerBoss)
 +{
 +    std::uint64_t const boss = 0xF150008FF7000123ull;
 +    // The first contact of the run, and a different boss, log.
@@ -421,7 +425,8 @@ index 0000000..e19a6e0
 +    // mid-fight, do not.
 +    EXPECT_FALSE(Due(boss, 1000, boss, 1000));
 +    EXPECT_FALSE(Due(boss, 1000, boss, 1000 + REPEAT_GAP_MS - 1));
-+    // The same boss after the gap (a re-pull after a wipe or a reset) logs again.
++    // The same boss after the gap (a re-pull after a wipe or a reset, or a late
++    // re-entry in a long fight) logs again.
 +    EXPECT_TRUE(Due(boss, 1000, boss, 1000 + REPEAT_GAP_MS));
 +    // Across the getMSTime() wrap.
 +    EXPECT_FALSE(Due(boss, 0xFFFFFF00u, boss, 0x00000100u));

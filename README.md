@@ -538,15 +538,19 @@ output in `patches/`:
   build that has them.
 - **Raid wipes with a player in the raid** (mod-dungeon-clear patch 0012,
   adapted from quadseven/mod-dungeon-clear#4): a raid of bots that wipes is
-  still revived at the entrance and goes on, but a raid a player is in is left
-  where it fell and dungeon-clear turns off ("release, run back and type 'dc
-  on'"); nobody is revived or moved. `DungeonClear.RaidWipeRegroupWithPlayer =
-  1` gives such a raid the old regroup back.
+  still revived at the entrance and goes on, but in a raid a player is in
+  dungeon-clear revives and moves nobody and turns off; what happens to the
+  bodies is his call (bots following him release when he does). `dc on` while
+  most of the raid is still down waits for it to get back up instead of
+  turning off again. The Oculus follows the same rule for its party wipe and
+  its drake driver's regroup. Each hand-back logs `dc_raid_wipe_handback`.
+  `DungeonClear.RaidWipeRegroupWithPlayer = 1` gives such a group the old
+  regroup back.
 - **Boss contact snapshot** (mod-dungeon-clear patch 0013, adapted from
-  quadseven/mod-dungeon-clear#131): when the run's objective boss first touches
-  the group, one `dc_boss_contact` line records the tank's target, the trash
-  left in the room, the pull phase and every member's health, mana, combat flag
-  and distance, once per boss engagement.
+  quadseven/mod-dungeon-clear#131): when the run's objective boss touches the
+  group, one `dc_boss_contact` line records the tank's target, the trash left
+  in the room, the pull phase and every member's health, mana, combat flag and
+  distance, at most once per 120 s per boss.
 
 Apply them to a checkout of each module with
 `git am /path/to/leeroy/patches/<module>/*.patch`.
