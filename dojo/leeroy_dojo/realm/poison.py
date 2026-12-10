@@ -97,7 +97,7 @@ def verdict(o, counts, *, token, case):
     if poison_deaths:
         behavior.append("a member died to the Living Poison")
     if case == "cross" and o.get("crossed") is not True:
-        behavior.append("the party never reached the hall's far end")
+        behavior.append("the party never walked the hall to its west end")
     if case == "rest":
         if o["park_samples"] < 100 or o["in_park_samples"] / o["park_samples"] < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of its park")

@@ -21,7 +21,9 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "AiObjectContext.h"
 #include "PlayerScript.h"
+#include "PlayerbotAIConfig.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "UnitScript.h"
@@ -38,9 +40,10 @@ using namespace Acore::ChatCommands;
 namespace
 {
 // The Naxxramas Construct Quarter hall: Living Poison (16027) walks its three lanes between these two ends.
-// The party starts at the west end with the Gothik..Razuvious prerequisites set as DONE, so the clear's next
-// boss is Patchwerk, whose route runs east through the hall exactly as in the owner's live run.
-constexpr float StartX = 3108.f, StartY = -3141.f, StartZ = 293.34f, EastX = 3196.f;
+// The party starts at the east end, at Patchwerk's door, with Patchwerk and the encounters before his wing set
+// DONE, so the clear's next boss lies beyond the hall: the walk back west along the lanes is the owner's live
+// crossing (a Grobbulus pull after the hall).
+constexpr float StartX = 3195.f, StartY = -3148.f, StartZ = 293.34f, WestX = 3112.f;
 constexpr float OwnerX = 3019.34f, OwnerY = -3434.36f, OwnerZ = 293.99f;
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",
     "Dojodpsa", "Dojodpsb", "Dojodpsd", "Dojodpse"};
@@ -77,7 +80,8 @@ struct Trial
     std::array<uint32, Names.size()> hitsBySlot{}, raisedBySlot{};
     std::vector<Death> deaths;
     std::vector<RezCast> rezCasts;
-    uint32 raised = 0, rezInLane = 0, raisedMs = 0;
+    uint32 raised = 0, rezInLane = 0, raisedMs = 0, nextTrailMs = 0, wipedMs = 0;
+    std::vector<std::array<float, 3>> trail;
 
     Player* Actor(std::size_t i) const
     {
@@ -113,7 +117,7 @@ struct Trial
         token = id; scenario = how; failure.clear(); group.Clear();
         elapsed = phaseMs = observeMs = samples = maxGap = instance = 0;
         poisonHits = exposure = slimeSeen = parkSamples = inParkSamples = crossMs = raised = rezInLane = raisedMs = 0;
-        poisonDamage = 0; maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
+        poisonDamage = 0; nextTrailMs = wipedMs = 0; trail.clear(); maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
         ready = cleanup = humanGone = acted = crossed = false;
         std::fill(std::begin(wasDead), std::end(wasDead), false);
         hitsBySlot = {}; raisedBySlot = {}; deaths.clear(); rezCasts.clear();
@@ -132,6 +136,22 @@ struct Trial
             if (!p || p->IsBeingTeleported() || p->GetMap() != human->GetMap()) return false;
         }
         return true;
+    }
+
+    // What mod-leeroy gives a bot it fills a raid with (OfflineRaidJob's ApplyRaidHabits), and the live install's raid cheat.
+    static void RaidHabits(Player* p)
+    {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+        ai->ResetStrategies();
+        ai->ChangeStrategy("-follow", BOT_STATE_NON_COMBAT);
+        ai->ChangeStrategy("-follow", BOT_STATE_COMBAT);
+        if (!PlayerbotAI::IsTank(p, true) && !PlayerbotAI::IsHeal(p, true))
+        {
+            ai->ChangeStrategy("+wait for attack", BOT_STATE_COMBAT);
+            ai->GetAiObjectContext()->GetValue<uint8>("wait for attack time")->Set(4);
+        }
+        if (sPlayerbotAIConfig.AutoAvoidAoe) ai->ChangeStrategy("+avoid aoe", BOT_STATE_COMBAT);
+        ai->SetCheat(BotCheatMask::raid);
     }
 
     // The same message party chat sends: every member hears it, the elected tank leads.
@@ -176,10 +196,13 @@ struct Trial
                 auto* p = Actor(i);
                 if (!party->AddMember(p)) { Fail("fixture_group_join"); return; }
                 GET_PLAYERBOT_AI(p)->SetMaster(human);
+                RaidHabits(p);
                 p->SetRaidDifficulty(RAID_DIFFICULTY_10MAN_NORMAL);
                 p->SetFullHealth();
                 if (p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
             }
+            // The raid's main tank is the leader the clear elects, as the offline job designates it.
+            party->SetGroupMemberFlag(actors[0], true, MEMBER_FLAG_MAINTANK);
             for (std::size_t i = 0; i < actors.size(); ++i)
                 if (!Actor(i)->TeleportTo(533, StartX + float(i % 3) * 2.5f, StartY - float(i / 3) * 2.5f, StartZ, 0.f))
                 { Fail("fixture_teleport_refused"); return; }
@@ -191,9 +214,9 @@ struct Trial
             if (!Arrived(human)) { if (phaseMs > 60000) Fail("poison_arrival_timeout"); return; }
             auto* instanceScript = human->GetInstanceScript();
             if (!instanceScript || instanceScript->GetEncounterCount() != 15) { Fail("naxx_instance_missing"); return; }
-            // Setup, never earned kills: every encounter before Patchwerk's wing is DONE, so the clear's next boss
-            // is Patchwerk and the hall is on its way.
-            for (uint32 boss : {3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) instanceScript->SetBossState(boss, DONE);
+            // Setup, never earned kills: Patchwerk and every encounter before the Construct Quarter's second half are
+            // DONE, so the clear's next boss is past the hall.
+            for (uint32 boss : {0u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) instanceScript->SetBossState(boss, DONE);
             instance = human->GetInstanceId();
             for (std::size_t i = 0; i < actors.size(); ++i)
             {
@@ -284,11 +307,18 @@ struct Trial
                 minSlime = std::min(minSlime, p->GetExactDist2d(seen));
             }
         }
+        if (living.empty() && !wipedMs) wipedMs = observeMs;
+        if (wipedMs && observeMs >= wipedMs + 20000) { Phase("cleanup"); return; }
         auto* leader = Leader();
         if (leader)
         {
             for (Player* p : living) maxSpread = std::max(maxSpread, p->GetExactDist2d(leader));
-            if (!crossed && leader->GetPositionX() >= EastX) { crossed = true; crossMs = observeMs; }
+            if (!crossed && leader->GetPositionX() <= WestX && leader->GetPositionY() > -3175.f) { crossed = true; crossMs = observeMs; }
+            if (observeMs >= nextTrailMs && trail.size() < 160)
+            {
+                nextTrailMs = observeMs + 5000;
+                trail.push_back({float(observeMs), leader->GetPositionX(), leader->GetPositionY()});
+            }
         }
         for (Player* p : living)
         {
@@ -324,7 +354,7 @@ struct Trial
             {"elapsed_ms", elapsed}, {"observe_ms", observeMs}, {"samples", samples}, {"max_gap_ms", maxGap},
             {"instance", instance}, {"poison_hit_events", poisonHits}, {"poison_damage", poisonDamage},
             {"exposure_samples", exposure}, {"slime_seen_samples", slimeSeen}, {"min_slime_yards", minSlime},
-            {"crossed", crossed}, {"cross_ms", crossMs}, {"max_spread", maxSpread},
+            {"crossed", crossed}, {"cross_ms", crossMs}, {"trail", trail}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
             {"park", {parkX, parkY}}, {"park_samples", parkSamples}, {"in_park_samples", inParkSamples},
             {"raised", raised}, {"rez_casts_in_lane", rezInLane}, {"rez_casts", rez}, {"deaths", killed},
             {"bodies", bodies}};

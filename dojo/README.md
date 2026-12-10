@@ -370,6 +370,31 @@ illusion. One successful wave does not certify the other two illusions, later
 waves, a complete kill, keeper variants or 25-player teams. Live enablement
 requires actual passing receipts for the required coverage.
 
+### Living Poison hall, dungeon-clear led
+
+`realm --layout <layout> poison-acceptance --case cross|rest|rez` runs the production path that the single-bot
+`poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
+geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
+group rez, Smart Rest is on as the live install runs it, and the elected tank leads with `dc on`, sent to every
+member as party chat sends it. The party starts at the east end of the Construct Quarter's hall (Living Poison, npc
+16027, walks its three lanes there), at Patchwerk's door. Patchwerk and the encounters before the quarter's second
+half are set DONE, never earned, so the clear's next boss lies past the hall and its route is the walk back west. The earlier gates used one bot behind a teleporting leader
+with no dungeon-clear and so never met the owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a
+minute with the hazard exit live).
+
+| Case | Stimulus, once `dc on` leads | Pass |
+|---|---|---|
+| `cross` | none: the clear walks west along the hall to its far end (x <= 3112) and 15 s beyond | no hit event, no death to the poison, the west end reached |
+| `rest` | one member wounded to 30% so Smart Rest latches the whole party where it stands, in the lane (120 s) | no hit, no death, at least 90% of member samples within 12 yards of the park |
+| `rez` | one member killed where the party stands | the body is raised, no rez cast with a slime within 6 yards of the body, `group_rez_blocked reason=hazard` logged |
+
+Every case also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
+instance with hazard samples from aware bots, at least 20 samples and a continuous world tick; anything missing is a
+plumbing failure, not a pass. The report keeps the native counts (poison hit events and damage by slot, deaths with
+the killer entry, raised bodies, rez casts with their slime distance, exposure samples, spread, park fraction) and
+the log counts side by side. A build without the fix is expected to fail: its numbers are the baseline. The whole
+Naxxramas clear is not claimed, and the cases are mechanic checks of the hall, not DPS or healing parity.
+
 ### Open-world leading
 
 `realm --layout <layout> lead-acceptance` uses the same synthetic guild checkpoint
