@@ -436,9 +436,8 @@ bool BotValueParamAllowed(std::string_view param)
         return !value.empty() && result.ec == std::errc{} && result.ptr == value.data() + value.size()
             && parsed >= low && parsed <= high;
     };
-    constexpr std::string_view mana = "mana save level ", wait = "wait for attack time ";
+    constexpr std::string_view wait = "wait for attack time ";
     constexpr std::string_view targets = "focus heal targets ", formation = "formation ";
-    if (param.starts_with(mana)) return number(param.substr(mana.size()), 1, 2);
     if (param.starts_with(wait)) return number(param.substr(wait.size()), 0, 10);
     if (param.starts_with(formation)) return Contains(kFormations, param.substr(formation.size()));
     if (!param.starts_with(targets))

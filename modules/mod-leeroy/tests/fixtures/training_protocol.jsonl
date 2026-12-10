@@ -31,6 +31,8 @@
 {"name":"bot_do_value","kind":"command","valid":true,"msg":{"v":1,"type":"bot_do","id":"g9","ts":0,"guids":[1103],"action":"value","param":"wait for attack time 6"}}
 {"name":"bot_do_value_range","kind":"command","valid":false,"error":"bad field: param","msg":{"v":1,"type":"bot_do","id":"g9","ts":0,"guids":[1103],"action":"value","param":"wait for attack time 30"}}
 {"name":"bot_do_mana_save_level_cap","kind":"command","valid":false,"error":"bad field: param","msg":{"v":1,"type":"bot_do","id":"g9","ts":0,"guids":[1104],"action":"value","param":"mana save level 3"}}
+{"name":"bot_do_mana_save_level_retired","kind":"command","valid":false,"error":"bad field: param","msg":{"v":1,"type":"bot_do","id":"g9","ts":0,"guids":[1104],"action":"value","param":"mana save level 2"}}
+{"name":"bot_do_restore_mana_save_level_retired","kind":"command","valid":false,"error":"bad field: param","msg":{"v":1,"type":"bot_do","id":"g9","ts":0,"guids":[1104],"action":"restore","param":"mana save level"}}
 {"name":"bot_do_value_focus","kind":"command","valid":true,"msg":{"v":1,"type":"bot_do","id":"g9","ts":0,"guids":[1104],"action":"value","param":"focus heal targets 1101,1102"}}
 {"name":"bot_do_value_formation","kind":"command","valid":true,"msg":{"v":1,"type":"bot_do","id":"g9","ts":0,"guids":[1105],"action":"value","param":"formation circle"}}
 {"name":"bot_do_restore","kind":"command","valid":true,"msg":{"v":1,"type":"bot_do","id":"g9","ts":0,"guids":[1103],"action":"restore","param":"dps aoe"}}
