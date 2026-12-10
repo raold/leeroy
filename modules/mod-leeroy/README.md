@@ -956,22 +956,26 @@ training state or pending bot command leaves the body to its owner (nothing adde
   while it casts: playerbots waits a cast-time spell out, and a channel without the action-allowed attribute holds the
   bot where it stands (the core's point move stalls until it ends). Each pass (`HazardInterruptCast`;
   `RequestSpellInterrupt`; `interrupt_members=`) interrupts a cast-time spell that would still run when a moving npc
-  arrives, less the escape it then needs, unless the exit found no way out from where the bot stands in the last 2 s;
-  and a channel only when the exit would move the bot now (a moving npc within the guard's 2 s and an exit spot for
-  it), so a long channel is not cut seconds early; a channel the bot may move in is left alone; the request ends any
-  hold on the bot's AI, so it is taken at once. The exit runs in the bot's own AI update, which an action can hold
-  for seconds: playerbots' food cheat sits a bot down to eat and drink for up to 20 s, dungeon-clear's Smart Rest
-  sits the whole party down where it stopped, and an item used on an item (a warlock's spellstone) holds it for the
-  cast. Each pass (`HazardWakeHeld`) ends the hold of a member the exit would move now (a moving npc comes onto its spot
-  within the guard's 2 s and its own walk, if any, does not take it off first, judged on every zone that concerns it,
-  moving or not, as the exit and group rez's walk-in release judge it: `HazardThreatenedFor`), unless the exit found no
-  way out from where it stands in the last 2 s (`HazardExitStateAt`: a held bot asks the exit nothing, so an older
-  answer would stand for its whole hold while a later slime may leave it a way); it then stands up, steps aside and sits
-  down again off the lane. Between two of its updates a free bot's AI waits too (playerbots' react delay, 0.1 s plus up
-  to 0.2 s per bot), so a pass brings nearly every threatened member's next update forward, which is harmless;
-  `wake_members=` counts only a member woken from a real hold (`HazardWakeCounts`): seated (the food cheat's sit or a
-  meal), casting a spell with a cast time or channelling, or held at least playerbots' MaxWaitForMove (5 s, the only
-  hold length playerbots shows; a shorter walk's wait is woken but not counted). The dojo gate (#583,
+  arrives, less the escape it then needs, unless the exit found no way out from where the bot stands, an answer that was
+  fresh (2 s) when the cast began (`HazardExitStateForCast`: a casting bot asks the exit nothing, so it stands for the
+  whole cast; lapsing mid-cast, it let a 10 s rez be cut every 2 s for nothing); and a channel only when the exit would
+  move the bot now (a moving npc within the guard's 2 s and an exit spot for it), so a long channel is not cut seconds
+  early; a channel the bot may move in is left alone; the request ends any hold on the bot's AI, so it is taken at once.
+  The exit runs in the bot's own AI update, which an action can hold for seconds: playerbots' food cheat sits a bot down
+  to eat and drink for up to 20 s, dungeon-clear's Smart Rest sits the whole party down where it stopped, and an item
+  used on an item (a warlock's spellstone) holds it for the cast. Each pass (`HazardWakeHeld`) ends the hold of a member
+  the exit would move now (a moving npc comes onto its spot within the guard's 2 s and its own walk, if any, does not
+  take it off first, judged on every zone that concerns it, moving or not, as the exit and group rez's walk-in release
+  judge it: `HazardThreatenedFor`), unless the exit found no way out from where it stands in the last 2 s
+  (`HazardExitStateAt`: a held bot asks the exit nothing, so an older answer would stand for its whole hold while a
+  later slime may leave it a way); it then stands up, steps aside and sits down again off the lane. Between two of its
+  updates a free bot's AI waits too (playerbots' react delay, 0.1 s plus up to 0.2 s per bot), so a pass brings nearly
+  every threatened member's next update forward, which is harmless; `wake_members=` counts only a member whose real hold
+  a pass ended (`HazardWakeCounts`): seated (the food cheat's sit or a meal; not a bot that sits only because its master
+  sits, which playerbots does each update with no hold), a cast-time spell whose interrupt the pass also requested (a
+  woken caster's next update just waits its cast out; such a member is in `interrupt_members=` too; a channel never
+  holds the AI), or held at least playerbots' MaxWaitForMove (5 s, the only hold length playerbots shows; a shorter
+  walk's wait is woken but not counted). The dojo gate (#583,
   2026-12-10) showed the hole: in the rest case every member sat in the lane, its AI held for the whole wait, and the
   exit never ran; in a crossing a warlock parked in a lane applied its spellstone, held for the cast, and the slime it
   set off caught three members that had stepped aside (`Hazard_ADungeonClearSmartRestInALaneSetsNoSlimeOff`, the ring
@@ -995,8 +999,8 @@ training state or pending bot command leaves the body to its owner (nothing adde
   off and stalls no crossing. Moving npcs elsewhere (Yogg-Saron's Ominous Clouds) now move bots out of their way
   before they arrive, too.
 - Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
-  escape_members= interrupt_members= wake_members=` (escapes from moving npcs; casts they would have outlasted;
-  members woken for the exit from a real hold: seated, casting or channelling, or held 5 s or more).
+  escape_members= interrupt_members= wake_members=` (escapes from moving npcs; casts they would have outlasted; members
+  whose real hold a pass ended: seated while its master is not, an interrupted cast, or held 5 s or more).
 - Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=`
   for the hazard-aware bots of the owner's group, including zero-hit windows with observed poison. Counts come
   from positive native damage events by creature 16027, before final health application; they are not damage

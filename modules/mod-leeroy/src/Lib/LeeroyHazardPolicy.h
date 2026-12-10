@@ -246,7 +246,7 @@ bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, floa
 // Whether to interrupt a member's cast for a moving npc.
 // - Preparing: a cast-time spell (playerbots waits it out before any action, so the exit cannot even ask): when a
 //   moving npc reaches the spot before `castLeft` seconds plus kHazardEscapeAfterCast, unless the exit found no way
-//   out from here (it would only loop).
+//   out from here (it would only loop; HazardExitStateForCast).
 // - Channel: a channel holds the bot where it stands (Unit::IsMovementPreventedByCasting), its AI still turning: only
 //   when the exit would move it now, a moving npc coming within the guard's kHazardStandSeconds and the exit having a
 //   spot for it, so a long channel (a cooldown, or mana paid up front) is not cut seconds early.
@@ -278,22 +278,34 @@ struct HazardExitAnswer
 // older one would stand for its whole hold while later slimes, on other ways, may leave it one.
 inline constexpr std::uint64_t kHazardNoWayOutMs = 2000;
 HazardExitState HazardExitStateAt(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now);
+// The same answer for a cast-time spell in progress (InterruptDoomedCasts' Preparing path). A casting bot asks the exit
+// nothing until its cast ends, so a None that was fresh when the cast began (asked no more than kHazardNoWayOutMs
+// before it, or since) stands for the whole cast: lapsing mid-cast, it would let each such cast be interrupted and
+// begun again, every 2 s, for nothing. The cast began `castMs - castLeftMs` ago (its cast time less what is left;
+// pushback puts the start that much later).
+HazardExitState HazardExitStateForCast(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now,
+    std::int32_t castMs, std::int32_t castLeftMs);
 // A bot whose AI an action holds (playerbots' food cheat sits it down to eat and drink for up to 20 s, SetActionDuration;
 // dungeon-clear's Smart Rest sits a whole party down) never asks the exit until the hold ends. Whether to wake it: the
 // exit would move it now (HazardMovingThreat over every zone that concerns it, moving or not, as the exit reads them;
 // `heading` the walk it is on, if any), unless the exit found no way out from here (it would only sit down again).
 bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
     float reach, HazardExitState exit);
-// What held a member's AI when a pass woke it, read before the hold is ended. Between two of its updates a free bot's
-// AI waits too (playerbots' react delay, 0.1 s plus a stagger of up to 0.2 s per bot), so the wake ends a hold on
-// nearly every threatened member; bringing that forward is harmless, but only a real hold counts (wake_members=).
+// What held a member's AI when a pass ended that hold (the wake, or a cast interrupt), read before the reset. Between
+// two of its updates a free bot's AI waits too (playerbots' react delay, 0.1 s plus a stagger of up to 0.2 s per bot),
+// so the wake ends a hold on nearly every threatened member; bringing that forward is harmless, but only a real hold
+// the pass ended counts (wake_members=):
+// - seated, unless its master sits too: playerbots sits a bot beside a seated master each update, with no hold;
+// - casting a spell with a cast time, only when the pass also requested its interrupt: a woken caster's next update
+//   just waits the cast out, so ending its hold frees it only with the interrupt (a channel never holds the AI);
+// - or held at least playerbots' MaxWaitForMove (5 s; PlayerbotAIBase::IsActive false), the only hold length it shows.
 struct HazardWakeFacts
 {
-    bool seated = false;     // sitting: the food cheat's sit or a real meal
-    std::int32_t castMs = 0; // the cast time of a spell it is casting (0: none, or an instant waiting on its update)
-    bool channel = false;    // channelling
-    bool longHold = false;   // held at least playerbots' MaxWaitForMove (5 s; PlayerbotAIBase::IsActive false), the
-                             // only hold length playerbots shows
+    bool seated = false;       // sitting: the food cheat's sit or a real meal
+    bool masterSeated = false; // its master sits
+    std::int32_t castMs = 0;   // the cast time of a spell it is casting (0: none, or an instant waiting on its update)
+    bool interrupted = false;  // this pass requested that cast's interrupt (InterruptDoomedCasts)
+    bool longHold = false;     // held at least MaxWaitForMove
 };
 bool HazardWakeCounts(HazardWakeFacts const& facts);
 

@@ -22,8 +22,8 @@ RULES = (
     ("mechanic_response", re.compile(rf"mechanic_response id=(?P<id>{CODE}) spell=(?P<spell>\d+) kind=(?P<kind>{CODE}) members=(?P<members>\d+) map=(?P<map>\d+) instance=(?P<instance>\d+) cancelled=(?P<cancelled>true|false|0|1)")),
     ("group_rez_blocked", re.compile(rf"group_rez_blocked reason=(?P<reason>{CODE}) dead=(?P<dead>\d+) casters=(?P<casters>\d+)(?: fence=(?P<fence>{CODE}(?:,{CODE}){{0,15}}))?")),
     ("hazard_exit_yield", re.compile(r"hazard_exit_yield guid=(?P<guid>\d+) zones=(?P<zones>\d+)")),
-    # wake_members: members woken for the exit from a real hold (seated, casting or channelling, or held at least
-    # MaxWaitForMove), not every threatened member whose next update a pass brought forward.
+    # wake_members: members whose real hold a pass ended (seated while the master is not, a cast whose interrupt was
+    # requested too, or held at least MaxWaitForMove), not every threatened member whose update it brought forward.
     ("hazards_minute", re.compile(r"hazards_minute aware=(?P<aware>\d+) zones=(?P<zones>\d+) spot_members=(?P<spot_members>\d+) detour_members=(?P<detour_members>\d+) exit_members=(?P<exit_members>\d+)(?: escape_members=(?P<escape_members>\d+))?(?: interrupt_members=(?P<interrupt_members>\d+))?(?: wake_members=(?P<wake_members>\d+))?")),
     ("hazard_avoid_on", re.compile(r"hazard_avoid_on guid=(?P<guid>\d+)")),
     ("hazard_avoid_readded", re.compile(r"hazard_avoid_readded guid=(?P<guid>\d+) readds=(?P<readds>\d+)")),

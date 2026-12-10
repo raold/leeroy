@@ -1949,17 +1949,52 @@ LEEROY_TEST(Hazard_ANoWayOutAnswerStandsOnlyBriefly)
     CHECK(cut(asked + 2500));
 }
 
+// A casting bot asks the exit nothing until its cast ends, so a "no way out" answer that was fresh when the cast
+// began stands for the whole cast: lapsing mid-cast, it let dungeon-clear's 10 s rez be cut every 2 s while a slime
+// passed within reach, and the body was never raised. One that had lapsed before the cast began does not.
+LEEROY_TEST(Hazard_ANoWayOutAnswerFreshAtACastsStartStandsForTheCast)
+{
+    float const reach = 1.5f;
+    HazardPoint const at{0, 0, 0};
+    HazardZone const coming = HazardLeadZone({0, 12, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // ~4 s away
+    std::uint64_t const asked = 100000;
+    HazardExitAnswer const none{at, false, asked};
+    // A 10 s cast, 6 s in (4 s left), begun 0.3 s after the answer: it stands, where the plain 2 s rule lapsed.
+    std::uint64_t const sixIn = asked + 300 + 6000;
+    CHECK(HazardExitStateForCast(none, at, sixIn, 10000, 4000) == HazardExitState::None);
+    CHECK(HazardExitStateAt(none, at, sixIn) == HazardExitState::Unknown);
+    CHECK(!HazardInterruptCast(at, {coming}, reach, HazardCast::Preparing, 4.0f,
+        HazardExitStateForCast(none, at, sixIn, 10000, 4000)));
+    // Asked within 2 s before the cast began (1.9 s), or after it began: it stands too.
+    CHECK(HazardExitStateForCast(none, at, asked + 1900 + 6000, 10000, 4000) == HazardExitState::None);
+    CHECK(HazardExitStateForCast(none, at, asked + 500, 10000, 9000) == HazardExitState::None);
+    // Begun 3 s after the answer: it had lapsed, so the cast is cut as for an exit that never answered.
+    std::uint64_t const lateSixIn = asked + 3000 + 6000;
+    CHECK(HazardExitStateForCast(none, at, lateSixIn, 10000, 4000) == HazardExitState::Unknown);
+    CHECK(HazardInterruptCast(at, {coming}, reach, HazardCast::Preparing, 4.0f,
+        HazardExitStateForCast(none, at, lateSixIn, 10000, 4000)));
+    // Moves, the spot it was asked from, and no answer: as HazardExitStateAt.
+    CHECK(HazardExitStateForCast(HazardExitAnswer{at, true, asked}, at, lateSixIn, 10000, 4000)
+        == HazardExitState::Moves);
+    CHECK(HazardExitStateForCast(none, HazardPoint{0.6f, 0, 0}, sixIn, 10000, 4000) == HazardExitState::Unknown);
+    CHECK(HazardExitStateForCast(std::nullopt, at, sixIn, 10000, 4000) == HazardExitState::Unknown);
+    // A cast time remaining beyond the cast time (never in the core), or a clock before the start: no underflow.
+    CHECK(HazardExitStateForCast(none, at, asked, 3000, 5000) == HazardExitState::None);
+    CHECK(HazardExitStateForCast(none, at, 100, 10000, 0) == HazardExitState::None);
+}
+
 // The wake ends the hold of every threatened member whose AI waits, a free bot's react delay between two updates
-// (0.1-0.3 s) included: harmless. Only a real hold counts as a woken one (wake_members=): seated (the food cheat's
-// sit or a meal), casting a spell with a cast time (an item used on an item), channelling, or held at least
-// MaxWaitForMove (a long walk's wait).
+// (0.1-0.3 s) included: harmless. Only a real hold the pass ended counts as a woken one (wake_members=).
 LEEROY_TEST(Hazard_OnlyARealHoldCountsAsWoken)
 {
     CHECK(!HazardWakeCounts({})); // a free bot between two updates, or casting an instant that waits on its update
-    CHECK(HazardWakeCounts({true, 0, false, false}));     // seated to eat and drink
-    CHECK(HazardWakeCounts({false, 3000, false, false})); // applying a spellstone
-    CHECK(HazardWakeCounts({false, 0, true, false}));     // channelling
-    CHECK(HazardWakeCounts({false, 0, false, true}));     // a 5 s walk's wait
+    CHECK(HazardWakeCounts({.seated = true}));                        // seated to eat and drink
+    CHECK(!HazardWakeCounts({.seated = true, .masterSeated = true})); // sat beside its seated master: no hold
+    CHECK(!HazardWakeCounts({.castMs = 3000}));                       // its next update waits the cast out
+    CHECK(HazardWakeCounts({.castMs = 3000, .interrupted = true}));   // a spellstone interrupted with its hold
+    CHECK(!HazardWakeCounts({.interrupted = true}));                  // a channel cut: it never held the AI
+    CHECK(HazardWakeCounts({.longHold = true}));                      // a 5 s walk's wait
+    CHECK(HazardWakeCounts({.masterSeated = true, .longHold = true}));
 }
 
 // The dojo gate's rest case (#583, 2026-12-10): dungeon-clear's Smart Rest sits the party down in a lane and

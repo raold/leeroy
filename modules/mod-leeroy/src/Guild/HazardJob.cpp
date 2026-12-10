@@ -620,21 +620,39 @@ std::optional<GuardView> GuardViewOf(std::shared_ptr<Snapshot const> const& curr
     return view;
 }
 
-// The exit's last answer for the bot from where it stands now: Moves, None (for HazardExitStateAt's 2 s), or Unknown.
+// The exit's last answer for the bot, if it has one (map threads write it, the world thread reads it between them).
+std::optional<HazardExitAnswer> ExitAnswerOf(Player* bot)
+{
+    std::lock_guard<std::mutex> lock(memoLock);
+    if (auto const memo = exitMemo.find(bot->GetGUID().GetCounter()); memo != exitMemo.end())
+        return HazardExitAnswer{memo->second.asked, memo->second.moved, memo->second.askedMs};
+    return std::nullopt;
+}
+
+// That answer from where the bot stands now: Moves, None (for HazardExitStateAt's 2 s), or Unknown.
 HazardExitState ExitStateAt(Player* bot, HazardPoint at)
 {
-    std::optional<HazardExitAnswer> answer;
-    {
-        std::lock_guard<std::mutex> lock(memoLock);
-        if (auto const memo = exitMemo.find(bot->GetGUID().GetCounter()); memo != exitMemo.end())
-            answer = HazardExitAnswer{memo->second.asked, memo->second.moved, memo->second.askedMs};
-    }
-    return HazardExitStateAt(answer, at, NowMs());
+    return HazardExitStateAt(ExitAnswerOf(bot), at, NowMs());
+}
+
+// What held the bot's AI as a pass ends that hold (HazardWakeCounts), read before the reset.
+HazardWakeFacts WakeFactsOf(Player* bot, PlayerbotAI* ai, bool interrupted)
+{
+    HazardWakeFacts held;
+    held.seated = bot->IsSitState();
+    Player* master = ai->GetMaster();
+    held.masterSeated = master && master->IsSitState();
+    if (Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); spell && spell->getState() == SPELL_STATE_PREPARING)
+        held.castMs = spell->GetCastTime();
+    held.interrupted = interrupted;
+    held.longHold = !ai->IsActive();
+    return held;
 }
 
 // World thread, after a pass: the exit cannot move a member while it casts (playerbots waits a cast-time spell out, and
-// a channel holds the bot where it stands). HazardInterruptCast decides; the cast is interrupted through playerbots,
-// on the bot's next update, which comes at once: a hold on its AI is ended with the request.
+// a channel holds the bot where it stands). HazardInterruptCast decides, a cast-time spell on the exit's answer as it
+// stood when the cast began (HazardExitStateForCast); the cast is interrupted through playerbots, on the bot's next
+// update, which comes at once: a hold on its AI is ended with the request, and counted as woken when it was a real one.
 void InterruptDoomedCasts(std::vector<Player*> const& aware)
 {
     std::shared_ptr<Snapshot const> current;
@@ -658,13 +676,21 @@ void InterruptDoomedCasts(std::vector<Player*> const& aware)
             continue;
         HazardPoint const at = PointOf(bot);
         float const left = static_cast<float>(std::max(0, spell->GetCastTimeRemaining())) / 1000.0f;
-        if (!HazardInterruptCast(at, zones, bot->GetCombatReach(), cast, left, ExitStateAt(bot, at)))
+        HazardExitState const exit = cast == HazardCast::Preparing
+            ? HazardExitStateForCast(ExitAnswerOf(bot), at, NowMs(), spell->GetCastTime(),
+                spell->GetCastTimeRemaining())
+            : ExitStateAt(bot, at);
+        if (!HazardInterruptCast(at, zones, bot->GetCombatReach(), cast, left, exit))
             continue;
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
         {
+            bool const held = ai->IsActionDurationActive();
+            HazardWakeFacts const facts = WakeFactsOf(bot, ai, true);
             ai->RequestSpellInterrupt();
             ai->ResetActionDuration();
             interruptMembers.insert(bot->GetGUID().GetCounter());
+            if (held && HazardWakeCounts(facts))
+                wakeMembers.insert(bot->GetGUID().GetCounter());
         }
     }
 }
@@ -674,7 +700,8 @@ void InterruptDoomedCasts(std::vector<Player*> const& aware)
 // Rest sits a whole party down where it stopped, in a slime's lane in the dojo gate's rest case), and an item used on
 // an item (a warlock's spellstone) holds it for the cast. HazardWakeHeld decides, on the guard's own view of the bot
 // (GuardViewOf, as HazardThreatenedFor); the hold is ended, so the bot's next update asks the exit, which stands it up
-// and steps it aside. Only a real hold counts (HazardWakeCounts): a free bot's AI waits between its updates too.
+// and steps it aside. Only a real hold counts (HazardWakeCounts): a free bot's AI waits between its updates too. A
+// caster whose interrupt this pass requested had its hold ended there (InterruptDoomedCasts).
 void WakeHeldMembers(std::vector<Player*> const& aware)
 {
     std::shared_ptr<Snapshot const> current;
@@ -691,14 +718,7 @@ void WakeHeldMembers(std::vector<Player*> const& aware)
         if (!view || !HazardWakeHeld(view->at, view->heading, view->zones, bot->GetCombatReach(),
                 ExitStateAt(bot, view->at)))
             continue;
-        HazardWakeFacts held;
-        held.seated = bot->IsSitState();
-        if (Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-            spell && spell->getState() == SPELL_STATE_PREPARING)
-            held.castMs = spell->GetCastTime();
-        if (Spell* spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
-            held.channel = spell->IsChannelActive();
-        held.longHold = !ai->IsActive();
+        HazardWakeFacts const held = WakeFactsOf(bot, ai, false);
         ai->ResetActionDuration();
         if (HazardWakeCounts(held))
             wakeMembers.insert(bot->GetGUID().GetCounter());

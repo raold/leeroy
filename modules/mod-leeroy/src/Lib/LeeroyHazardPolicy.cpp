@@ -677,6 +677,13 @@ HazardExitState HazardExitStateAt(std::optional<HazardExitAnswer> const& answer,
     return now <= answer->askedMs + kHazardNoWayOutMs ? HazardExitState::None : HazardExitState::Unknown;
 }
 
+HazardExitState HazardExitStateForCast(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now,
+    std::int32_t castMs, std::int32_t castLeftMs)
+{
+    auto const elapsed = static_cast<std::uint64_t>(std::max(0, castMs - std::max(0, castLeftMs)));
+    return HazardExitStateAt(answer, at, now > elapsed ? now - elapsed : 0);
+}
+
 bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
     float reach, HazardExitState exit)
 {
@@ -685,7 +692,7 @@ bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vec
 
 bool HazardWakeCounts(HazardWakeFacts const& facts)
 {
-    return facts.seated || facts.castMs > 0 || facts.channel || facts.longHold;
+    return (facts.seated && !facts.masterSeated) || (facts.castMs > 0 && facts.interrupted) || facts.longHold;
 }
 
 bool HazardExitYielded(HazardExitGuard const& guard, std::vector<std::uint64_t> const& zones, std::uint64_t now)
