@@ -3,10 +3,13 @@
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
 #include "DojoHuman.h"
+#include "DojoPoisonGeometry.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AccountMgr.h"
+#include "AllSpellScript.h"
+#include "MotionMaster.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
@@ -56,19 +59,24 @@ constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala",
 // Case actions: the rest case wounds this member so Smart Rest latches the party where it stands; the rez case
 // kills this one, so its body lies in the lane with the group's rezzers alive.
 constexpr std::size_t Wounded = 5, Victim = 7;
-constexpr uint32 LivingPoison = 16027;
-constexpr uint32 ActionDelayMs = 1500, SetupDeadlineMs = 240000;
+constexpr uint32 LivingPoison = Dojo::Poison::LivingPoison;
+constexpr uint32 ActionDelayMs = 1500, SetupDeadlineMs = 240000, LoginDeadlineMs = 120000;
+constexpr float SlimeSpeed = 2.5f, BlastYards = 5.f;  // npc_living_poison: walks at 2.5 yd/s; Explode is 5 yd
+constexpr uint32 CastGraceMs = 2000;
 
 struct Death
 {
     std::size_t slot;
     uint32 killer, atMs;
 };
-struct RezCast
+// A rez as it STARTS: how near the nearest slime's walk comes to the body and to the caster, and when it gets there.
+struct RezStart
 {
     std::size_t caster, target;
-    uint32 atMs;
-    float slimeYards;
+    uint32 atMs, castMs;
+    float bodyYards, casterYards;
+    uint32 bodyArrivalMs, casterArrivalMs;
+    bool unsafe;
 };
 
 struct Trial
@@ -82,11 +90,13 @@ struct Trial
     uint64 poisonDamage = 0;
     float maxSpread = 0.f, parkX = 0.f, parkY = 0.f, minSlime = 1000.f;
     bool active = false, ready = false, cleanup = false, humanGone = false, acted = false, crossed = false;
-    bool wasDead[Names.size()]{};
+    bool wasDead[Names.size()]{}, memberCrossed[Names.size()]{}, latched = false;
+    std::array<int, 15> setupBossStates{};
+    uint32 setupMask = 0, latchMs = 0;
     std::array<uint32, Names.size()> hitsBySlot{}, raisedBySlot{};
     std::vector<Death> deaths;
-    std::vector<RezCast> rezCasts;
-    uint32 raised = 0, rezInLane = 0, raisedMs = 0, nextTrailMs = 0, wipedMs = 0, corridorCleared = 0;
+    std::vector<RezStart> rezStarts;
+    uint32 raised = 0, rezUnsafe = 0, raisedMs = 0, latchedSamples = 0, nextTrailMs = 0, wipedMs = 0, corridorCleared = 0;
     std::vector<std::array<float, 3>> trail;
     std::map<uint32, std::pair<uint32, uint64>> damageBy;  // attacker entry (0: not a creature) -> hits, damage
 
@@ -123,11 +133,13 @@ struct Trial
         if (!why.empty()) return why;
         token = id; scenario = how; failure.clear(); group.Clear();
         elapsed = phaseMs = observeMs = samples = maxGap = instance = 0;
-        poisonHits = exposure = slimeSeen = parkSamples = inParkSamples = crossMs = raised = rezInLane = raisedMs = 0;
+        poisonHits = exposure = slimeSeen = parkSamples = inParkSamples = crossMs = raised = rezUnsafe = raisedMs = latchedSamples = 0;
         poisonDamage = 0; corridorCleared = 0; damageBy.clear(); nextTrailMs = wipedMs = 0; trail.clear(); maxSpread = parkX = parkY = 0.f; minSlime = 1000.f;
         ready = cleanup = humanGone = acted = crossed = false;
         std::fill(std::begin(wasDead), std::end(wasDead), false);
-        hitsBySlot = {}; raisedBySlot = {}; deaths.clear(); rezCasts.clear();
+        std::fill(std::begin(memberCrossed), std::end(memberCrossed), false);
+        latched = false; latchMs = 0; setupBossStates.fill(-1); setupMask = 0;
+        hitsBySlot = {}; raisedBySlot = {}; deaths.clear(); rezStarts.clear();
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
         Phase("login");
@@ -174,7 +186,7 @@ struct Trial
     Player* Leader() const
     {
         for (std::size_t i = 0; i < actors.size(); ++i)
-            if (auto* p = Actor(i); p && DcRun::Of(GET_PLAYERBOT_AI(p)).enabled) return p;
+            if (auto* p = Actor(i); p && p->IsAlive() && DcRun::Of(GET_PLAYERBOT_AI(p)).enabled) return p;
         return nullptr;
     }
 
@@ -189,6 +201,7 @@ struct Trial
         {
             auto why = Dojo::HumanFixtureError(token);
             if (!why.empty()) { Fail(why); return; }
+            if (phaseMs > LoginDeadlineMs) { Fail("poison_login_timeout"); return; }
             if (!human) return;
             for (std::size_t i = 0; i < actors.size(); ++i) if (!Actor(i)) return;
             if (human->GetGroup() || human->GetLevel() != 80 || !human->IsAlive()) { Fail("unclean_human_fixture"); return; }
@@ -229,13 +242,18 @@ struct Trial
             if (!Arrived(human)) { if (phaseMs > 60000) Fail("poison_arrival_timeout"); return; }
             auto* instanceScript = human->GetInstanceScript();
             if (!instanceScript || instanceScript->GetEncounterCount() != 15) { Fail("naxx_instance_missing"); return; }
-            // Setup, never earned kills: Patchwerk and every encounter before the Construct Quarter's second half are
-            // DONE, so the clear's next boss is past the hall.
-            for (uint32 boss : {3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) instanceScript->SetBossState(boss, DONE);
+            // Setup, never earned kills: the encounters before Patchwerk's wing, as DojoNaxxPass sets them (script
+            // indices Noth, Heigan, Loatheb, Anub'Rekhan, Faerlina, Maexxna, Razuvious) plus Gothik (11), so dc does
+            // not detour to him; his mask bit (7) is set below. Patchwerk stays alive: the next boss is his.
+            for (uint32 boss : {3u, 4u, 5u, 6u, 7u, 8u, 10u, 11u}) instanceScript->SetBossState(boss, DONE);
             // The clear reads the completed-encounter mask, in DBC order: Anub'Rekhan..Razuvious and Gothik.
             instanceScript->SetCompletedEncountersMask(0xff, false);
             ClearCorridor(human->GetMap());
             instance = human->GetInstanceId();
+            // What the setup left: the verdict requires exactly the intended encounters DONE, so a boss killed as
+            // "trash" shows here.
+            for (uint32 boss = 0; boss < 15; ++boss) setupBossStates[boss] = int(instanceScript->GetBossState(boss));
+            setupMask = instanceScript->GetCompletedEncounterMask();
             for (std::size_t i = 0; i < actors.size(); ++i)
             {
                 auto* p = Actor(i);
@@ -316,17 +334,20 @@ struct Trial
     // reaches the door; the party stands in it unarmed by nothing else here. Setup deaths, never credit.
     void ClearCorridor(Map* map)
     {
-        for (float x = 3090.f; x <= 3220.f; x += 40.f)
-            for (float y = -3320.f; y <= -3080.f; y += 40.f) map->LoadGrid(x, y);
+        using namespace Dojo::Poison;
+        for (float x = CorridorMinX + 5.f; x <= CorridorMaxX; x += 40.f)
+            for (float y = CorridorMinY + 10.f; y <= CorridorMaxY; y += 40.f) map->LoadGrid(x, y);
         for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
-            if (creature && creature->IsAlive() && creature->GetEntry() != LivingPoison && creature->GetEntry() != 16028
-                && !creature->IsPet() && !creature->IsTotem() && !creature->IsTrigger()
-                && !creature->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)  // the hall's spawner of the slimes is one && creature->GetPositionX() >= 3085.f && creature->GetPositionX() <= 3225.f
-                && creature->GetPositionY() >= -3330.f && creature->GetPositionY() <= -3080.f && creature->IsHostileToPlayers())
-            {
-                Unit::Kill(creature, creature, false);
-                ++corridorCleared;
-            }
+        {
+            if (!creature || !creature->IsAlive() || creature->IsPet() || creature->IsTotem() || creature->IsTrigger()
+                || creature->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)  // the hall's spawner of the slimes is one
+                || !creature->IsHostileToPlayers()
+                || !KillableAsTrash(creature->GetEntry(), creature->IsDungeonBoss(), creature->GetPositionX(),
+                    creature->GetPositionY()))
+                continue;
+            Unit::Kill(creature, creature, false);
+            ++corridorCleared;
+        }
     }
 
     // The owner walks with his party; the fixture's player has no client, so he is set down beside the leader.
@@ -354,6 +375,7 @@ struct Trial
             wasDead[i] = dead;
             if (!dead) living.push_back(p);
             if (p->GetMapId() != 533 || p->GetInstanceId() != instance) { if (!dead) { Fail("fixture_left_instance"); return; } }
+            if (!dead && p->GetPositionY() <= LaneEndY && p->GetPositionX() > 3100.f) memberCrossed[i] = true;
             if (!dead && p->FindNearestCreature(LivingPoison, 5.f)) ++exposure;
             if (!dead) if (Creature* seen = p->FindNearestCreature(LivingPoison, 70.f))
             {
@@ -374,6 +396,19 @@ struct Trial
                 trail.push_back({float(observeMs), leader->GetPositionX(), leader->GetPositionY()});
             }
         }
+        // The rest case's park is where the party latched Smart Rest (dc walks a little before it latches), and only
+        // the time after the latch is judged; the other cases are judged against their start.
+        if (scenario == "rest" && leader && DcRun::Of(GET_PLAYERBOT_AI(leader)).smartRestLatched)
+        {
+            ++latchedSamples;
+            if (!latched)
+            {
+                latched = true; latchMs = observeMs;
+                parkX = leader->GetPositionX(); parkY = leader->GetPositionY();
+                parkSamples = inParkSamples = 0;
+            }
+        }
+        if (scenario == "rest" && !latched) living.clear();
         for (Player* p : living)
         {
             ++parkSamples;
@@ -397,7 +432,7 @@ struct Trial
                     {"alive", p->IsAlive()}, {"x", p->GetPositionX()}, {"y", p->GetPositionY()}, {"z", p->GetPositionZ()},
                     {"health_pct", p->GetHealthPct()}, {"mana_pct", p->getPowerType() == POWER_MANA ? p->GetPowerPct(POWER_MANA) : -1.f},
                     {"combat", p->IsInCombat()},
-                    {"poison_hits", hitsBySlot[i]}, {"raised", raisedBySlot[i]}});
+                    {"poison_hits", hitsBySlot[i]}, {"raised", raisedBySlot[i]}, {"crossed", memberCrossed[i]}});
                 if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p); ai && p->IsInWorld())
                 {
                     json& row = bodies.back();
@@ -412,8 +447,10 @@ struct Trial
         for (auto const& d : deaths)
             killed.push_back({{"slot", d.slot}, {"killer_entry", d.killer}, {"at_ms", d.atMs},
                 {"by_living_poison", d.killer == LivingPoison}});
-        for (auto const& c : rezCasts)
-            rez.push_back({{"caster", c.caster}, {"target", c.target}, {"at_ms", c.atMs}, {"slime_yards", c.slimeYards}});
+        for (auto const& c : rezStarts)
+            rez.push_back({{"caster", c.caster}, {"target", c.target}, {"at_ms", c.atMs}, {"cast_ms", c.castMs},
+                {"body_slime_yards", c.bodyYards}, {"caster_slime_yards", c.casterYards},
+                {"body_slime_arrival_ms", c.bodyArrivalMs}, {"caster_slime_arrival_ms", c.casterArrivalMs}, {"unsafe", c.unsafe}});
         json damageJson = json::array();
         for (auto const& [entry, hit] : damageBy) damageJson.push_back({{"entry", entry}, {"hits", hit.first}, {"damage", hit.second}});
         return {{"kind", "dojo-poison-observation"}, {"format", 1}, {"token", token}, {"state", state},
@@ -421,9 +458,10 @@ struct Trial
             {"elapsed_ms", elapsed}, {"observe_ms", observeMs}, {"samples", samples}, {"max_gap_ms", maxGap},
             {"instance", instance}, {"poison_hit_events", poisonHits}, {"poison_damage", poisonDamage},
             {"exposure_samples", exposure}, {"slime_seen_samples", slimeSeen}, {"min_slime_yards", minSlime},
-            {"crossed", crossed}, {"cross_ms", crossMs}, {"corridor_cleared", corridorCleared}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
+            {"crossed", crossed}, {"cross_ms", crossMs}, {"corridor_cleared", corridorCleared}, {"setup_boss_states", setupBossStates}, {"setup_completed_mask", setupMask},
+            {"rest_latched", latched}, {"rest_latch_ms", latchMs}, {"latched_samples", latchedSamples}, {"trail", trail}, {"damage_by_entry", damageJson}, {"wiped_ms", wipedMs}, {"max_spread", maxSpread},
             {"park", {parkX, parkY}}, {"park_samples", parkSamples}, {"in_park_samples", inParkSamples},
-            {"raised", raised}, {"rez_casts_in_lane", rezInLane}, {"rez_casts", rez}, {"deaths", killed},
+            {"raised", raised}, {"rez_starts_unsafe", rezUnsafe}, {"rez_starts", rez}, {"deaths", killed},
             {"bodies", bodies}};
     }
 };
@@ -486,26 +524,46 @@ public:
         trial.deaths.push_back({std::size_t(slot), killer && killer->IsCreature() ? killer->GetEntry() : 0u, trial.observeMs});
     }
 };
-class Casts : public PlayerScript
+// A rez is judged when it STARTS (the prepare hook): by completion the slime that made the cast unsafe has walked on.
+class Casts : public AllSpellScript
 {
 public:
-    Casts() : PlayerScript("DojoPoisonCasts", {PLAYERHOOK_ON_SPELL_CAST}) { }
-    void OnPlayerSpellCast(Player* player, Spell* spell, bool) override
+    Casts() : AllSpellScript("DojoPoisonCasts", {ALLSPELLHOOK_CAN_PREPARE}) { }
+    bool CanPrepare(Spell* spell, SpellCastTargets const* targets, AuraEffect const*) override
     {
         std::lock_guard<std::recursive_mutex> lock(trial.mutex);
-        if (trial.state != "observe" || !player || !spell || !(spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_RESURRECT) || spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_RESURRECT_NEW))) return;
-        int const caster = trial.Slot(player->GetGUID());
-        if (caster < 0) return;
+        if (trial.state != "observe" || !spell || !targets || !spell->GetCaster()) return true;
+        SpellInfo const* info = spell->GetSpellInfo();
+        if (!info || !(info->HasEffect(SPELL_EFFECT_RESURRECT) || info->HasEffect(SPELL_EFFECT_RESURRECT_NEW))) return true;
+        Player* player = spell->GetCaster()->ToPlayer();
+        int const caster = player ? trial.Slot(player->GetGUID()) : -1;
+        if (caster < 0) return true;
         ObjectGuid targetGuid;
-        if (Unit* unit = spell->m_targets.GetUnitTarget()) targetGuid = unit->GetGUID();
-        else if (Corpse* corpse = spell->m_targets.GetCorpseTarget()) targetGuid = corpse->GetOwnerGUID();
+        if (Unit* unit = targets->GetUnitTarget()) targetGuid = unit->GetGUID();
+        else if (Corpse* corpse = targets->GetCorpseTarget()) targetGuid = corpse->GetOwnerGUID();
         int const target = trial.Slot(targetGuid);
-        if (target < 0) return;
-        float yards = 1000.f;
-        if (Player* body = trial.Actor(std::size_t(target)))
-            if (Creature* slime = body->FindNearestCreature(LivingPoison, 8.f)) yards = body->GetExactDist2d(slime);
-        trial.rezCasts.push_back({std::size_t(caster), std::size_t(target), trial.observeMs, yards});
-        if (yards <= 6.f) ++trial.rezInLane;
+        Player* body = target < 0 ? nullptr : trial.Actor(std::size_t(target));
+        if (!body) return true;
+        uint32 const castMs = uint32(std::max(0, spell->GetCastTime()));
+        RezStart start{std::size_t(caster), std::size_t(target), trial.observeMs, castMs, 1000.f, 1000.f, 0, 0, false};
+        std::list<Creature*> slimes;
+        body->GetCreatureListWithEntryInGrid(slimes, LivingPoison, 60.f);
+        for (Creature* slime : slimes)
+        {
+            if (!slime->IsAlive()) continue;
+            float dx = slime->GetPositionX(), dy = slime->GetPositionY(), dz = 0.f;
+            if (!slime->GetMotionMaster()->GetDestination(dx, dy, dz)) { dx = slime->GetPositionX(); dy = slime->GetPositionY(); }
+            auto const atBody = Dojo::Poison::Threat(body->GetPositionX(), body->GetPositionY(), slime->GetPositionX(),
+                slime->GetPositionY(), dx, dy, SlimeSpeed, castMs, BlastYards, CastGraceMs);
+            auto const atCaster = Dojo::Poison::Threat(player->GetPositionX(), player->GetPositionY(), slime->GetPositionX(),
+                slime->GetPositionY(), dx, dy, SlimeSpeed, castMs, BlastYards, CastGraceMs);
+            if (atBody.yards < start.bodyYards) { start.bodyYards = atBody.yards; start.bodyArrivalMs = atBody.arrivalMs; }
+            if (atCaster.yards < start.casterYards) { start.casterYards = atCaster.yards; start.casterArrivalMs = atCaster.arrivalMs; }
+            start.unsafe = start.unsafe || atBody.reaches || atCaster.reaches;
+        }
+        trial.rezStarts.push_back(start);
+        if (start.unsafe) ++trial.rezUnsafe;
+        return true;
     }
 };
 }

@@ -21,42 +21,63 @@ from .ra import RaError
 
 CASES = ("cross", "rest", "rez")
 PARK_FRACTION = 0.90
-POISON_MINUTE = re.compile(r"living_poison_minute map=533 instance=(\d+) window_ms=(\d+) hit_events=(\d+) "
-                           r"bot_samples=(\d+) hazard_samples=(\d+)")
-REZ_BLOCKED = re.compile(r"group_rez_blocked reason=(\w+) ")
+MIN_RUNS = 3
+# Script indices of the encounters the setup sets DONE: the DojoNaxxPass prerequisites plus Gothik (11).
+SETUP_DONE = (3, 4, 5, 6, 7, 8, 10, 11)
+SETUP_MASK = 0xFF
+LATCH_SAMPLES = 20
+KEY_VALUE = re.compile(r"(\w+)=(\S+)")
+
+
+def _fields(line):
+    return {key: value for key, value in KEY_VALUE.findall(line)}
 
 
 def log_counts(text, instance):
     """What mod-leeroy's own log says about the measured instance: only counts and codes are read."""
     windows, blocked = [], {}
     for line in text.splitlines():
-        found = POISON_MINUTE.search(line)
-        if found and int(found.group(1)) == instance:
-            windows.append(dict(window_ms=int(found.group(2)), hit_events=int(found.group(3)),
-                                bot_samples=int(found.group(4)), hazard_samples=int(found.group(5))))
-            continue
-        found = REZ_BLOCKED.search(line)
-        if found:
-            blocked[found.group(1)] = blocked.get(found.group(1), 0) + 1
+        if "living_poison_minute" in line:
+            f = _fields(line)
+            try:
+                if f.get("map") == "533" and int(f["instance"]) == instance:
+                    windows.append(dict(window_ms=int(f["window_ms"]), hit_events=int(f["hit_events"]),
+                                        bot_samples=int(f["bot_samples"]), hazard_samples=int(f["hazard_samples"])))
+            except (KeyError, ValueError):
+                continue
+        elif "group_rez_blocked" in line:
+            reason = _fields(line).get("reason")
+            if reason:
+                blocked[reason] = blocked.get(reason, 0) + 1
     return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
                 bot_samples=sum(w["bot_samples"] for w in windows),
                 hazard_samples=sum(w["hazard_samples"] for w in windows),
                 group_rez_blocked=blocked)
 
 
+def _count(o, key):
+    value = o.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
 def verdict(o, counts, *, token, case):
     """Plumbing problems mean the run measured nothing; behaviour problems are the candidate's failures."""
     plumbing, behavior = [], []
+    o = o if isinstance(o, dict) else {}
+    deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
+    park_samples, in_park = _count(o, "park_samples"), _count(o, "in_park_samples")
 
     def result():
-        measured = dict(case=case, poison_hit_events=o.get("poison_hit_events"), log_hit_events=(counts or {}).get("hit_events"),
-                        member_deaths=len(o.get("deaths", [])) if isinstance(o.get("deaths"), list) else None,
-                        poison_deaths=sum(1 for d in o.get("deaths", []) if d.get("by_living_poison")) if isinstance(o.get("deaths"), list) else None,
+        measured = dict(case=case, poison_hit_events=o.get("poison_hit_events"),
+                        log_hit_events=(counts or {}).get("hit_events"),
+                        member_deaths=len(deaths) if deaths is not None else None,
+                        poison_deaths=sum(1 for d in deaths if isinstance(d, dict) and d.get("by_living_poison")) if deaths is not None else None,
                         crossed=o.get("crossed"), max_spread=o.get("max_spread"),
-                        park_fraction=(o["in_park_samples"] / o["park_samples"]) if o.get("park_samples") else None,
-                        raised=o.get("raised"), rez_casts_in_lane=o.get("rez_casts_in_lane"),
+                        park_fraction=(in_park / park_samples) if park_samples and in_park is not None else None,
+                        raised=o.get("raised"), rez_starts_unsafe=o.get("rez_starts_unsafe"),
                         group_rez_blocked=(counts or {}).get("group_rez_blocked"),
-                        exposure_samples=o.get("exposure_samples"), slime_seen_samples=o.get("slime_seen_samples"))
+                        exposure_samples=o.get("exposure_samples"), slime_seen_samples=o.get("slime_seen_samples"),
+                        corridor_cleared=o.get("corridor_cleared"), rest_latched=o.get("rest_latched"))
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
                     behavior_problems=behavior, measured=measured)
 
@@ -68,12 +89,18 @@ def verdict(o, counts, *, token, case):
     if o.get("case") != case:
         plumbing.append("invalid case")
     for key in ("samples", "max_gap_ms", "instance", "poison_hit_events", "exposure_samples", "slime_seen_samples",
-                "park_samples", "in_park_samples", "raised", "rez_casts_in_lane", "observe_ms"):
-        if type(o.get(key)) is not int or o[key] < 0:
+                "park_samples", "in_park_samples", "raised", "rez_starts_unsafe", "observe_ms", "corridor_cleared",
+                "latched_samples", "setup_completed_mask"):
+        if _count(o, key) is None:
             plumbing.append(f"invalid {key}")
-    for key in ("deaths", "rez_casts", "bodies"):
+    for key in ("deaths", "rez_starts", "bodies"):
         if not isinstance(o.get(key), list):
             plumbing.append(f"invalid {key}")
+    states = o.get("setup_boss_states")
+    if (not isinstance(states, list) or len(states) != 15 or any(type(v) is not int for v in states)):
+        plumbing.append("invalid setup_boss_states")
+    if type(o.get("rest_latched")) is not bool:
+        plumbing.append("invalid rest_latched")
     if not isinstance(o.get("failure"), str):
         plumbing.append("invalid failure")
     if plumbing:
@@ -81,31 +108,42 @@ def verdict(o, counts, *, token, case):
     if o["failure"]:
         plumbing.append(f"native fixture failure: {o['failure']}")
         return result()
+    # The setup killed corridor trash and nothing else: exactly the intended encounters are DONE, so no boss died as
+    # "trash" and dc's next boss is Patchwerk's.
+    if states != [3 if i in SETUP_DONE else 0 for i in range(15)] or o["setup_completed_mask"] != SETUP_MASK:
+        plumbing.append("the setup left a different set of encounters done than intended")
+    if o["corridor_cleared"] < 1:
+        plumbing.append("the corridor setup killed no trash")
     if o["samples"] < 20 or o["max_gap_ms"] > 1000:
         plumbing.append("continuous observation missing")
     if o["slime_seen_samples"] < 1:
         plumbing.append("no Living Poison slime was ever present near the party")
-    if counts is None or not counts["windows"]:
+    if counts is None or not counts.get("windows"):
         plumbing.append("mod-leeroy never logged living_poison_minute for the measured instance")
-    elif not counts["hazard_samples"] or not counts["bot_samples"]:
+    elif not counts.get("hazard_samples") or not counts.get("bot_samples"):
         plumbing.append("hazard-aware bots never sampled a Living Poison: the owner's group was not aware")
+    if case == "rest" and (not o["rest_latched"] or o["latched_samples"] < LATCH_SAMPLES):
+        plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
     if plumbing:
         return result()
     if o["poison_hit_events"] or counts["hit_events"]:
         behavior.append("a member took Living Poison damage")
-    poison_deaths = [d for d in o["deaths"] if d.get("by_living_poison")]
-    if poison_deaths:
+    if any(isinstance(d, dict) and d.get("by_living_poison") for d in o["deaths"]):
         behavior.append("a member died to the Living Poison")
-    if case == "cross" and o.get("crossed") is not True:
-        behavior.append("the party never walked the lane to its end")
+    if case == "cross":
+        bodies = [b for b in o["bodies"] if isinstance(b, dict)]
+        if o.get("crossed") is not True:
+            behavior.append("the party never walked the lane to its end")
+        elif any(b.get("alive") is True and b.get("crossed") is not True for b in bodies) or len(bodies) != 9:
+            behavior.append("a living member never walked the lane to its end")
     if case == "rest":
-        if o["park_samples"] < 100 or o["in_park_samples"] / o["park_samples"] < PARK_FRACTION:
-            behavior.append("the party did not stay within 12 yards of its park")
+        if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
+            behavior.append("the party did not stay within 12 yards of the point where it latched its rest")
     if case == "rez":
         if o["raised"] < 1:
             behavior.append("the dead member's body was never raised")
-        if o["rez_casts_in_lane"]:
-            behavior.append("a rez was cast where a slime stood")
+        if o["rez_starts_unsafe"]:
+            behavior.append("a rez started where a slime's walk reached the body or the caster before the cast ended")
         if not counts["group_rez_blocked"].get("hazard"):
             behavior.append("group rez never held a cast for the hazard")
     return result()
@@ -141,6 +179,9 @@ def run(layout, *, case, log=print):
                   case=case, out=str(out), stopped=False, scope="one dungeon-clear-led party through the Living Poison hall")
     feed = None
     started_at = None
+    # What these files held before: the run puts them back, not a guess at the defaults.
+    priors = {name: read_conf(layout.configs / name) for name in ("modules/mod_leeroy.conf", "modules/mod_dungeon_clear.conf")}
+    leeroy_keys = ("Leeroy.Enable", "Leeroy.GuildId", "Leeroy.HumanGuid", "Leeroy.Mechanics.Enable", "Leeroy.Hazards.Enable")
     try:
         prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log)
         report["fixture"] = prepared
@@ -196,8 +237,13 @@ def run(layout, *, case, log=print):
         except (world.WorldError, RaError, OSError) as error:
             report["shutdown_error"] = str(error)
         if report["stopped"]:
-            offline._set(layout, "modules/mod_leeroy.conf", {"Leeroy.Enable": "0", "Leeroy.GuildId": "0", "Leeroy.HumanGuid": "0"})
-            offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "0"})
+            try:
+                offline._set(layout, "modules/mod_leeroy.conf",
+                             {k: priors["modules/mod_leeroy.conf"].get(k, "0") for k in leeroy_keys})
+                offline._set(layout, "modules/mod_dungeon_clear.conf",
+                             {"DungeonClear.SmartRest": priors["modules/mod_dungeon_clear.conf"].get("DungeonClear.SmartRest", "0")})
+            except (OSError, ValueError) as error:
+                report["restore_error"] = str(error)
             report["native_logs"] = offline.retain_runtime_logs(layout, out, started_at)
         counts = None
         observed = report.get("observation")
@@ -206,7 +252,37 @@ def run(layout, *, case, log=print):
             counts = log_counts(server_log.read_text(encoding="utf-8", errors="replace"), observed["instance"])
         report["log_counts"] = counts
         if observed:
-            report.update(verdict(observed, counts, token=token, case=case))
-        report["ok"] = bool(report.get("ok")) and report["stopped"] and "error" not in report
+            try:
+                report.update(verdict(observed, counts, token=token, case=case))
+            except Exception as error:  # a malformed observation must never cost the receipt
+                report["verdict_error"] = f"{type(error).__name__}: {error}"
+            report["cases"] = [dict(name=case, observation=observed, source=report.get("run_source"),
+                                    **{k: report[k] for k in ("ok", "problems", "plumbing_problems", "behavior_problems", "measured") if k in report})]
+        report["ok"] = (bool(report.get("ok")) and report["stopped"] and "error" not in report
+                        and "verdict_error" not in report and "restore_error" not in report)
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def gate(layout, *, case, runs=MIN_RUNS, log=print):
+    """A case passes only if every one of its runs passes, and at least MIN_RUNS ran: one crossing can pass by luck."""
+    if case not in CASES or type(runs) is not int or not 1 <= runs <= 100:
+        raise LayoutError("choose a Living Poison case and 1-100 runs")
+    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-poisongate-{case}-" + uuid.uuid4().hex[:8])
+    out.mkdir(parents=True, exist_ok=False)
+    report = dict(kind="dojo-poison-gate", format=1, case=case, requested_runs=runs, ok=False, out=str(out), runs=[])
+    try:
+        for index in range(1, runs + 1):
+            log(f"poison {case}: run {index}/{runs}")
+            child = run(layout, case=case, log=log)
+            report["runs"].append(dict(index=index, out=child["out"], ok=child["ok"], stopped=child["stopped"],
+                                       problems=child.get("problems", []), measured=child.get("measured"),
+                                       error=child.get("error")))
+            if not child["stopped"] or child.get("error"):
+                break  # infrastructure failure: the realm is not known to be clean
+    finally:
+        report["sample_only"] = runs < MIN_RUNS
+        report["ok"] = (len(report["runs"]) == runs and runs >= MIN_RUNS and all(r["ok"] for r in report["runs"]))
+        report["passed_runs"] = sum(1 for r in report["runs"] if r["ok"])
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

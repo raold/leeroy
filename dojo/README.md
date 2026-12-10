@@ -384,9 +384,13 @@ owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute
 
 | Case | Stimulus, once `dc on` leads | Pass |
 |---|---|---|
-| `cross` | none: the party starts between the first two lane heads, the corridor's trash already dead, and the clear walks it to the lanes' ends (y <= -3162) and 20 s beyond | no hit event, no death to the poison, the lanes' ends reached |
-| `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down the lane (120 s) | no hit, no death, at least 90% of member samples within 12 yards of the park |
-| `rez` | one member killed where the party stands in the lane | the body is raised, no rez cast with a slime within 6 yards of the body, `group_rez_blocked reason=hazard` logged |
+| `cross` | none: the party starts between the first two lane heads, the corridor's trash already dead, and the clear walks the lanes | no hit event, no death to the poison, every living member walked to the lanes' ends (y <= -3162) |
+| `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down a lane (120 s) | Smart Rest latched; no hit, no death, at least 90% of member samples within 12 yd of the point where it latched |
+| `rez` | one member killed where the party stands in the lane | the body is raised, no rez STARTED with a slime's walk reaching the body or the caster before the cast ends, `group_rez_blocked reason=hazard` logged |
+
+The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, with the completed-encounter mask 0xff; Thaddius (9) is not touched.
+
+`poison-acceptance --case <case>` runs the case 3 times by default (`--runs N`) and the case passes only if every run passes; fewer than 3 runs is a sample, never a pass. `gate-campaign --gate poison-cross|poison-rest|poison-rez` runs consecutive passes on one immutable candidate like the other gates.
 
 Every case also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
 instance with hazard samples from aware bots, at least 20 samples and a continuous world tick; anything missing is a
