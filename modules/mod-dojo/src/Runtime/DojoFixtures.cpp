@@ -11,6 +11,7 @@
 
 #if DOJO_TRAINING_BUILD
 
+#include "DojoCooldowns.h"
 #include "AccountMgr.h"
 #include "Arena.h"
 #include "Battleground.h"
@@ -489,7 +490,7 @@ bool Director::ApplyLoadout(Player* player, std::string& error)
         }
     }
 
-    player->RemoveAllSpellCooldown();
+    Dojo::Cooldowns::ClearAll(player);
 
     // Spells: the kit at its frozen ranks and nothing else learned. What the core teaches every character on load
     // (its class skill lines' first ranks, general abilities, racials) and what the talents grant stays, as ordinary

@@ -10,6 +10,7 @@
 
 #if DOJO_TRAINING_BUILD
 
+#include "DojoCooldowns.h"
 #include "DBCStores.h"
 #include "Log.h"
 #include "MoveSpline.h"
@@ -210,8 +211,8 @@ ActorTruth Observer::Read(Player* self, std::size_t slot) const
         k.known = info && self->HasActiveSpell(spellId);
         if (info)
         {
-            k.cooldownMs = self->GetSpellCooldownDelay(spellId);
-            k.gcdMs = self->GetGlobalCooldownMgr().GetGlobalCooldown(info);
+            k.cooldownMs = Dojo::Cooldowns::RemainingMs(self, info);
+            k.gcdMs = Dojo::Cooldowns::GcdMs(self, info);
             if (modsFree)
             {
                 k.costKnown = info->PowerType == POWER_MANA;

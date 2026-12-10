@@ -14,8 +14,9 @@ into patches/mod-playerbots/, which scripts/ac-snapshot.sh owns.
 
 Verification compares the series with the layout's roots.playerbots: the
 checkout's tracked files must be clean, and its commits since the playerbots
-baseline in the provenance manifest must be exactly the uninstalled production
-patches followed by the dojo series, in order, by
+baseline in the provenance manifest (or the candidate's recorded upstream base,
+for a core move) must be exactly the uninstalled production patches followed by
+the dojo series, in order, by
 stable patch id (git patch-id --stable, which ignores line numbers and
 whitespace). -Apply first applies the missing tail of the series with
 git am --3way when the checkout's commits are a prefix of it, so a fresh
@@ -130,7 +131,14 @@ try {
     $playerbots = Get-DojoFull $DojoLayout.roots.playerbots
     $provenancePath = if ($DojoLayout.Contains('provenance')) { [string] $DojoLayout.provenance } else { "$($DojoLayout.roots.data)/manifests/provenance.json" }
     $provenance = Get-Content -LiteralPath $provenancePath -Raw | ConvertFrom-Json -AsHashtable
-    $baseline = [string] $provenance.baseline.playerbots.head
+    # A core-move candidate records the upstream playerbots commit it is built on (preflight's layout "bases");
+    # its series then counts from there, not from the live head it no longer descends from.
+    $candidateBases = if ($provenance.Contains('candidate_bases')) { $provenance.candidate_bases } else { $null }
+    $baseline = if ($candidateBases -is [System.Collections.IDictionary] -and $candidateBases.Contains('playerbots')) {
+        [string] $candidateBases.playerbots.head
+    } else {
+        [string] $provenance.baseline.playerbots.head
+    }
 } catch {
     $result.problems.Add("cannot read the layout or its provenance manifest: $($_.Exception.Message)")
     Stop-DojoPatches 2

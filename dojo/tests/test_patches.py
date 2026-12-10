@@ -241,6 +241,51 @@ class PatchesTest(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertIn("not an ordered prefix", " ".join(report["problems"]))
 
+    def core_move_candidate(self):
+        """Live carries a local commit on the old upstream; the candidate is the series rebased onto upstream."""
+        self.production_candidate()
+        candidate_head = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "-b", "live", self.baseline)
+        (self.pb / "live.txt").write_text("installed on the old upstream\n", encoding="utf-8")
+        self.git("add", "live.txt")
+        self.git("commit", "-q", "-m", "live local commit")
+        live = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "master")
+        self.git("reset", "-q", "--hard", candidate_head)
+        self.set_provenance_baseline(live)
+        return live
+
+    def set_candidate_base(self, commit):
+        path = Path(json.loads(self.layout.read_text())["provenance"])
+        data = json.loads(path.read_text())
+        data["candidate_bases"] = {"playerbots": {"head": commit, "live_head": data["baseline"]["playerbots"]["head"]}}
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_a_core_move_candidate_is_refused_against_the_live_head(self):
+        self.core_move_candidate()
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        self.assertIn("does not descend from the baseline", " ".join(report["problems"]))
+
+    def test_a_core_move_candidate_counts_from_its_recorded_upstream_base(self):
+        self.core_move_candidate()
+        self.set_candidate_base(self.baseline)
+        code, report = self.run_script()
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["baseline"], self.baseline)
+        self.assertFalse(report["production"][0]["installed"])
+        self.assertEqual(len(report["series"]), 2)
+
+    def test_a_core_move_candidate_still_needs_exactly_the_series(self):
+        self.core_move_candidate()
+        self.set_candidate_base(self.baseline)
+        (self.pb / "extra.txt").write_text("unreviewed\n", encoding="utf-8")
+        self.git("add", "extra.txt")
+        self.git("commit", "-q", "-m", "extra")
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        self.assertIn("are not the 2 patches", " ".join(report["problems"]))
+
     def test_merge_commits_are_refused(self):
         self.git("checkout", "-q", "-b", "side", self.baseline)
         (self.pb / "side.txt").write_text("unreviewed side branch\n", encoding="utf-8")

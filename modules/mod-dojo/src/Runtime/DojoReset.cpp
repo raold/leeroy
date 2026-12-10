@@ -14,6 +14,7 @@
 
 #if DOJO_TRAINING_BUILD
 
+#include "DojoCooldowns.h"
 #include "Arena.h"
 #include "Battleground.h"
 #include "BattlegroundScore.h"
@@ -453,13 +454,12 @@ json Episode::CleanState(std::size_t slot, Player* p, std::vector<std::string>& 
     auras.erase(std::unique(auras.begin(), auras.end()), auras.end());
     need(transient.empty(), std::to_string(transient.size()) + " transient auras");
     json cooldowns = json::array();
-    for (auto const& [spellId, cooldown] : p->GetSpellCooldownMap())
-        cooldowns.push_back(spellId);
+    Dojo::Cooldowns::ForEach(p, [&cooldowns](std::uint32_t spellId, std::uint64_t, std::uint32_t) { cooldowns.push_back(spellId); });
     need(cooldowns.empty(), "spells on cooldown");
     bool gcd = false;
     for (KitAbility const& k : control.Catalog().kit)
         if (SpellInfo const* info = sSpellMgr->GetSpellInfo(k.spellId))
-            gcd = gcd || p->GetGlobalCooldownMgr().HasGlobalCooldown(info);
+            gcd = gcd || Dojo::Cooldowns::HasGcd(p, info);
     need(!gcd, "on the global cooldown");
     json dr = json::array();
     for (int g = DIMINISHING_BANISH; g <= DIMINISHING_DRAGONS_BREATH; ++g)
