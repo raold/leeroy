@@ -210,6 +210,7 @@ std::set<std::uint32_t> exitMembers;
 std::set<std::uint32_t> detourMembers;
 std::set<std::uint32_t> escapeMembers; // members an exit took off a moving npc's way
 std::set<std::uint32_t> interruptMembers; // world thread: members whose cast a moving npc would have ended
+std::set<std::uint32_t> wakeMembers; // world thread: members whose held AI a moving npc woke
 
 MapKey KeyOf(Player* player) { return {player->GetMapId(), player->GetInstanceId()}; }
 
@@ -587,9 +588,19 @@ std::vector<HazardZone> MovingZonesFor(std::shared_ptr<Snapshot const> const& cu
     return out;
 }
 
+// The exit's last answer for the bot from where it stands now: Moves, None, or Unknown when it has not answered here.
+HazardExitState ExitStateAt(Player* bot, HazardPoint at)
+{
+    std::lock_guard<std::mutex> lock(memoLock);
+    if (auto const memo = exitMemo.find(bot->GetGUID().GetCounter()); memo != exitMemo.end()
+        && std::hypot(memo->second.asked.x - at.x, memo->second.asked.y - at.y) < 0.5f)
+        return memo->second.moved ? HazardExitState::Moves : HazardExitState::None;
+    return HazardExitState::Unknown;
+}
+
 // World thread, after a pass: the exit cannot move a member while it casts (playerbots waits a cast-time spell out, and
 // a channel holds the bot where it stands). HazardInterruptCast decides; the cast is interrupted through playerbots,
-// on the bot's next update.
+// on the bot's next update, which comes at once: a hold on its AI is ended with the request.
 void InterruptDoomedCasts(std::vector<Player*> const& aware)
 {
     std::shared_ptr<Snapshot const> current;
@@ -612,21 +623,49 @@ void InterruptDoomedCasts(std::vector<Player*> const& aware)
         if (zones.empty())
             continue;
         HazardPoint const at = PointOf(bot);
-        HazardExitState exit = HazardExitState::Unknown;
-        {
-            std::lock_guard<std::mutex> lock(memoLock);
-            if (auto const memo = exitMemo.find(bot->GetGUID().GetCounter()); memo != exitMemo.end()
-                && std::hypot(memo->second.asked.x - at.x, memo->second.asked.y - at.y) < 0.5f)
-                exit = memo->second.moved ? HazardExitState::Moves : HazardExitState::None;
-        }
         float const left = static_cast<float>(std::max(0, spell->GetCastTimeRemaining())) / 1000.0f;
-        if (!HazardInterruptCast(at, zones, bot->GetCombatReach(), cast, left, exit))
+        if (!HazardInterruptCast(at, zones, bot->GetCombatReach(), cast, left, ExitStateAt(bot, at)))
             continue;
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
         {
             ai->RequestSpellInterrupt();
+            ai->ResetActionDuration();
             interruptMembers.insert(bot->GetGUID().GetCounter());
         }
+    }
+}
+
+// World thread, after a pass: the exit runs in the bot's own AI update, which an action can hold for seconds:
+// playerbots' food cheat sits a bot down to eat and drink for up to 20 s (SetActionDuration; dungeon-clear's Smart
+// Rest sits a whole party down where it stopped, in a slime's lane in the dojo gate's rest case), and an item used on
+// an item (a warlock's spellstone) holds it for the cast. HazardWakeHeld decides; the hold is ended, so the bot's next
+// update asks the exit, which stands it up and steps it aside.
+void WakeHeldMembers(std::vector<Player*> const& aware)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    for (Player* bot : aware)
+    {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+        if (!ai || !ai->IsActionDurationActive() || !bot->IsAlive())
+            continue;
+        std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
+        if (zones.empty())
+            continue;
+        HazardPoint const at = PointOf(bot);
+        std::optional<HazardPoint> heading;
+        if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
+        {
+            G3D::Vector3 const end = bot->movespline->FinalDestination();
+            heading = HazardPoint{end.x, end.y, end.z};
+        }
+        if (!HazardWakeHeld(at, heading, zones, bot->GetCombatReach(), ExitStateAt(bot, at)))
+            continue;
+        ai->ResetActionDuration();
+        wakeMembers.insert(bot->GetGUID().GetCounter());
     }
 }
 
@@ -656,7 +695,9 @@ void Summarise(std::uint64_t windowMs)
     std::size_t detours = 0;
     std::size_t escapes = 0;
     std::size_t const interrupts = interruptMembers.size();
+    std::size_t const wakes = wakeMembers.size();
     interruptMembers.clear();
+    wakeMembers.clear();
     {
         std::lock_guard<std::mutex> lock(memoLock);
         spots = spotMembers.size();
@@ -673,12 +714,12 @@ void Summarise(std::uint64_t windowMs)
         std::lock_guard<std::mutex> lock(snapshotLock);
         current = snapshot;
     }
-    if (spots || exits || detours || escapes || interrupts)
+    if (spots || exits || detours || escapes || interrupts || wakes)
         LOG_INFO("module.leeroy",
             "hazards_minute aware={} zones={} spot_members={} detour_members={} exit_members={} escape_members={} "
-            "interrupt_members={}",
+            "interrupt_members={} wake_members={}",
             current ? current->aware.size() : std::size_t(0), current ? current->zoneCount : std::size_t(0), spots,
-            detours, exits, escapes, interrupts);
+            detours, exits, escapes, interrupts, wakes);
 }
 
 #if LEEROY_HAS_HAZARD_FILTER
@@ -1147,6 +1188,7 @@ void TickHazards(std::uint32_t diffMs)
     }
     Publish(owner, aware, on);
     InterruptDoomedCasts(aware);
+    WakeHeldMembers(aware);
 }
 
 bool HazardMovingComesFor(Player* bot, float seconds)

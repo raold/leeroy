@@ -958,7 +958,18 @@ training state or pending bot command leaves the body to its owner (nothing adde
   `RequestSpellInterrupt`; `interrupt_members=`) interrupts a cast-time spell that would still run when a moving npc
   arrives, less the escape it then needs, unless the exit found no way out from where the bot stands; and a channel
   only when the exit would move the bot now (a moving npc within the guard's 2 s and an exit spot for it), so a long
-  channel is not cut seconds early; a channel the bot may move in is left alone. Group rez does not begin a rez where
+  channel is not cut seconds early; a channel the bot may move in is left alone; the request ends any hold on the bot's
+  AI, so it is taken at once. The exit runs in the bot's own AI update, which an action can hold for seconds:
+  playerbots' food cheat sits a bot down to eat and drink for up to 20 s, dungeon-clear's Smart Rest sits the whole
+  party down where it stopped, and an item used on an item (a warlock's spellstone) holds it for the cast. Each pass
+  (`HazardWakeHeld`; `wake_members=`) ends the hold of a member the exit would move now (a moving npc comes onto its
+  spot within the guard's 2 s and its own walk, if any, does not take it off first), unless the exit found no way out
+  from where it stands; it then stands up, steps aside and sits down again off the lane. The dojo gate (#583,
+  2026-12-10) showed the hole: in the rest case every member sat in the lane, its AI held for the whole wait, and the
+  exit never ran; in a crossing a warlock parked in a lane applied its spellstone, held for the cast, and the slime it
+  set off caught three members that had stepped aside (`Hazard_ADungeonClearSmartRestInALaneSetsNoSlimeOff`, the ring
+  latched on its slots in each lane, 120 runs: nothing waking a held member 347 slimes set off, 2012 members caught;
+  woken, 0, the party within 12 yards of its park 99.9% of the time). Group rez does not begin a rez where
   a moving npc comes first: that rezzer walks on toward the body, to a spot it may cast from (`group_rez_blocked
   reason=hazard`), on no approach clock, so a passing slime never benches it as unreachable (with no path, it waits
   and casts once its spot is clear), and a walker whose AI the walk-in holds is let go, every world tick, the moment a
@@ -977,7 +988,8 @@ training state or pending bot command leaves the body to its owner (nothing adde
   off and stalls no crossing. Moving npcs elsewhere (Yogg-Saron's Ominous Clouds) now move bots out of their way
   before they arrive, too.
 - Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
-  escape_members= interrupt_members=` (escapes from moving npcs; casts they would have outlasted).
+  escape_members= interrupt_members= wake_members=` (escapes from moving npcs; casts they would have outlasted; held
+  AIs woken for the exit).
 - Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=`
   for the hazard-aware bots of the owner's group, including zero-hit windows with observed poison. Counts come
   from positive native damage events by creature 16027, before final health application; they are not damage
