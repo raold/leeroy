@@ -25,7 +25,7 @@ def add_parser(sub) -> None:
     raids.add_argument("--scenario", action="append", choices=("valithria", "twins", "poison", "lk-terenas", "lk-defile"),
                        help="repeat to select gates; defaults to Valithria, Twins and Living Poison")
     offline = cmds.add_parser("offline-acceptance", help="prepare a synthetic guild and observe a real offline raid job")
-    offline.add_argument("--target", required=True, choices=("toc-beasts", "toc-full", "ulduar-full", "ulduar-route", "toc-slime-pools", "toc-slime-pools-control",
+    offline.add_argument("--target", required=True, choices=("toc-beasts", "toc-full", "toc-full-anub-wipe", "ulduar-full", "ulduar-route", "toc-slime-pools", "toc-slime-pools-control",
         "ulduar-xt", "ulduar-restart", "ulduar-tank-restart", "ulduar-forced-tank-restart",
         "icc-deathwhisper", "icc-gunship", "icc-valithria", "icc-valithria-frontier", "offline-reserves",
         "naxx-gothik-pass", "naxx-gothik-pass-control", "toc-anub-intro", "toc-anub-pass", "offline-native-stall",

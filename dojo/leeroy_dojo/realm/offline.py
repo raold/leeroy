@@ -13,6 +13,7 @@ from .layout import LayoutError, read_conf
 from .ra import RaError
 from .mechanics import MechanicConnection
 from .offline_fixture import FixtureCheckpoint
+from .offline_toc import ANUB_WIPE, ANUB_WIPE_AFTER_S, anub_engaged, surface_agrees, surface_lines, track_latch
 
 TARGETS = {"toc-beasts": ("toc", 649, 0), "ulduar-xt": ("ulduar", 603, 3),
            "offline-native-stall": ("offline-native-stall", 649, None),
@@ -21,6 +22,7 @@ TARGETS = {"toc-beasts": ("toc", 649, 0), "ulduar-xt": ("ulduar", 603, 3),
            "naxx-gothik-pass": ("naxx-gothik-pass", 533, None),
            "naxx-gothik-pass-control": ("naxx-gothik-pass-control", 533, None),
            "toc-full": ("toc-full", 649, None), "ulduar-full": ("ulduar-full", 603, None),
+           "toc-full-anub-wipe": ("toc-full", 649, None),
            "ulduar-route": ("ulduar-full", 603, None),
            "toc-slime-pools": ("toc", 649, None), "toc-slime-pools-control": ("toc", 649, None),
            "icc-deathwhisper": ("icc", 631, 1), "icc-gunship": ("icc", 631, 2),
@@ -34,7 +36,8 @@ SAURFANG = {"icc-saurfang-intro", "icc-saurfang-intro-control"}
 
 # Ulduar's production offline route currently supports five encounters.
 # The omitted nine remain explicitly unverified, never counted as kills.
-FULL_ROUTES = {"toc-full": (5, tuple(range(5))), "ulduar-full": (14, tuple(range(14))),
+FULL_ROUTES = {"toc-full": (5, tuple(range(5))), "toc-full-anub-wipe": (5, tuple(range(5))),
+               "ulduar-full": (14, tuple(range(14))),
                "ulduar-route": (14, (1, 2, 3, 5, 6))}
 
 
@@ -77,7 +80,7 @@ def reached(observation, *, target, token):
         count, required = FULL_ROUTES[target]
         states = native.get("boss_states")
         reason = "cleared_reachable" if target == "ulduar-route" else "cleared"
-        if target == "toc-full":
+        if TARGETS[target][0] == "toc-full":
             twins = observation.get("toc_twins", {})
             if (twins.get("enabled") is not True or type(twins.get("active_samples")) is not int
                     or twins["active_samples"] < 10 or twins.get("essence_seen") != [True] * 10
@@ -90,7 +93,10 @@ def reached(observation, *, target, token):
                 and all(type(s) is int and s in range(6) for s in states)
                 and all(states[i] == 3 for i in required)
                 and all(states[i] in (0, 3, 5) for i in range(count) if i not in required)
-                and observation.get("scripted_wipe") is False)
+                and (observation.get("scripted_wipe") is False if target != ANUB_WIPE else
+                     # The forced wipe at Anub'arak, then the ordinary job's own clear.
+                     observation.get("scripted_wipe") is True and observation.get("wipe_boss") == 4
+                     and type(event.get("wipes")) is int and event["wipes"] >= 1))
     if native.get("stage") != "running":
         return False
     bodies = observation.get("bodies", [])
@@ -190,7 +196,8 @@ def _set(layout, name, values):
 
 def configure_full_raid_features(layout, target):
     """An offline full clear must exercise the candidate, even from an older config snapshot."""
-    features = {"Playerbots.TwinValkyrInteractions": "1", "Playerbots.TocWormSupport": "1"} if target == "toc-full" else {}
+    features = ({"Playerbots.TwinValkyrInteractions": "1", "Playerbots.TocWormSupport": "1"}
+                if TARGETS.get(target, ("",))[0] == "toc-full" else {})
     if features:
         _set(layout, "modules/playerbots.conf", features)
     return features
@@ -224,6 +231,21 @@ def saurfang_lines(report, out, target, started_at):
     counts = intro_lines(path.read_text(encoding="utf-8", errors="replace"), instance, since)
     report["saurfang_lines"] = counts
     return lines_agree(counts, control=target.endswith("-control"), candidate_intro=gate.get("candidate_intro"))
+
+
+def anub_wipe_lines(report, out, started_at):
+    """dc 0011's lines for the measured instance: surface pull before the forced wipe, ordinary path after."""
+    instance = ((report.get("milestone") or report.get("terminal") or {}).get("native", {})
+                .get("event", {}).get("instance_id"))
+    path = out / "DungeonClear.log"
+    wiped = report.get("anub_wipe_at")
+    if type(instance) is not int or instance <= 0 or not path.is_file() or started_at is None or wiped is None:
+        report["surface_lines"] = None
+        return False
+    stamp = lambda at: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(at)))
+    counts = surface_lines(path.read_text(encoding="utf-8", errors="replace"), instance, stamp(started_at), stamp(wiped))
+    report["surface_lines"] = counts
+    return surface_agrees(counts, report.get("surface_latch", {}))
 
 
 def _fixture_accounts(layout, log):
@@ -327,7 +349,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                 client.command("playerbots pmon reset")
             scenario = TARGETS[target][0]
             if toc_worm_support:
-                scenario = "toc-full-worms" if target == "toc-full" else "toc-worms"
+                scenario = "toc-full-worms" if scenario == "toc-full" else "toc-worms"
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
                 reply = client.command(f"dojo offline start {scenario} {token}")
@@ -341,6 +363,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
             log(f"offline {target}: observing {token}")
             deadline = time.monotonic() + (11100 if target in FULL_ROUTES else 3000)
             last_stage = None
+            engaged_at = None
             with (out / "observations.jsonl").open("w", encoding="utf-8") as trace:
                 while time.monotonic() < deadline:
                     observed = parse_status(client.command("dojo offline status"))
@@ -398,6 +421,18 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                             reply = client.command(f"dojo offline {command} {token}")
                             if "dojo offline: wiped" in reply:
                                 log(f"offline {target}: applied scripted full-wipe stimulus")
+                    if target == ANUB_WIPE:
+                        track_latch(report.setdefault("surface_latch", {}), observed)
+                        if anub_engaged(observed):
+                            engaged_at = engaged_at or observed["observed_at"]
+                            if observed["observed_at"] - engaged_at >= ANUB_WIPE_AFTER_S:
+                                # Admission rechecks the engaged boss and every owned actor.
+                                reply = client.command(f"dojo offline wipe-anub {token}")
+                                if "dojo offline: wiped" in reply:
+                                    report["anub_wipe_at"] = time.time()
+                                    log(f"offline {target}: applied scripted full-wipe stimulus at Anub'arak")
+                        else:
+                            engaged_at = None
                     if not report.get("gate_failure") and reached(observed, target=target, token=token) and not report["reached"]:
                         feature = observed.get("toc_worm_support", {})
                         if toc_worm_support and (feature.get("requested") is not True
@@ -461,6 +496,8 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
             report["native_logs"] = retain_runtime_logs(layout, out, runtime_started_at)
             if target in SAURFANG:
                 report["ok"] = report["ok"] and saurfang_lines(report, out, target, runtime_started_at)
+            if target == ANUB_WIPE:
+                report["ok"] = report["ok"] and anub_wipe_lines(report, out, runtime_started_at)
         report["ok"] = report["ok"] and report["stopped"]
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

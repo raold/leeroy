@@ -1,5 +1,7 @@
 """The real offline raid must descend, surface Anub'arak and engage him."""
 
+import re
+
 
 def reached_intro(observation):
     gate = observation.get("toc_intro", {})
@@ -44,3 +46,65 @@ def reached_anub(observation):
             and type(event.get("kills")) is int and event["kills"] == 1
             and type(event.get("wipes")) is int and event["wipes"] == 0
             and observation.get("scripted_wipe") is False)
+
+
+# toc-full-anub-wipe: dc 0011's surface pull on his intro, then a forced wipe, then the ordinary path.
+ANUB_WIPE = "toc-full-anub-wipe"
+ANUB_WIPE_AFTER_S = 10.0                  # seconds of his real encounter before the stimulus
+SURFACE_CODES = ("dc_toc_anub_trigger", "dc_toc_anub_surface_pull", "dc_toc_anub_surface_gave_up",
+                 "dc_toc_recovery")
+MUSTER = "raid muster: staging at Anub'arak"
+
+
+def anub_engaged(observation):
+    """His actual encounter is under way in the leader's instance, before any stimulus."""
+    leader = next((b for b in observation.get("bodies", []) if b.get("slot") == 1), {})
+    states = leader.get("bosses")
+    return (observation.get("scripted_wipe") is False and observation.get("native", {}).get("stage") == "running"
+            and isinstance(states, list) and len(states) == 5 and states[4] == 1)
+
+
+def track_latch(trace, observation):
+    """Fold one observation's read-only dc 0011 latch fields into the run's latch trace."""
+    latches = [b.get("toc_surface_latch") for b in observation.get("bodies", []) if b.get("slot") in range(1, 11)]
+    if any(isinstance(latch, dict) for latch in latches):
+        trace["supported"] = True
+    held = any(isinstance(latch, dict) and latch.get("instance") for latch in latches)
+    spent = any(isinstance(latch, dict) and latch.get("spent") for latch in latches)
+    phase = "after_wipe" if observation.get("scripted_wipe") is True else "before_wipe"
+    trace[phase + "_samples"] = trace.get(phase + "_samples", 0) + 1
+    trace[phase + "_held"] = trace.get(phase + "_held", 0) + held
+    trace[phase + "_spent"] = trace.get(phase + "_spent", 0) + spent
+    return trace
+
+
+def surface_lines(text, instance, since, wipe_at):
+    """dungeon-clear's surface pull lines for one instance, split at the forced wipe's second.
+
+    Stamps are local "YYYY-MM-DD HH:MM:SS"; only this boot's lines (`since`) count. A line in the wipe's own
+    second counts as before it: the stimulus waits ANUB_WIPE_AFTER_S after the encounter starts.
+    """
+    from .offline_icc import STAMP
+    counts = {}
+    for line in text.splitlines():
+        m = STAMP.match(line)
+        if not m or m.group(1) < since:
+            continue
+        phase = "after" if m.group(1) > wipe_at else "before"
+        for code in SURFACE_CODES:
+            if re.search(rf"{code} instance={instance}(?![0-9])", line):
+                counts[f"{code}_{phase}"] = counts.get(f"{code}_{phase}", 0) + 1
+        if MUSTER in line:
+            counts[f"muster_{phase}"] = counts.get(f"muster_{phase}", 0) + 1
+    return counts
+
+
+def surface_agrees(counts, latch):
+    """One trigger and one surface pull before the wipe; afterwards no latch, no pull, no give-up, a muster."""
+    c = lambda key: counts.get(key, 0)
+    return (c("dc_toc_anub_trigger_before") == 1 and c("dc_toc_anub_surface_pull_before") == 1
+            and c("dc_toc_anub_trigger_after") == 0 and c("dc_toc_anub_surface_pull_after") == 0
+            and c("dc_toc_anub_surface_gave_up_before") == 0 and c("dc_toc_anub_surface_gave_up_after") == 0
+            and c("muster_after") >= 1
+            and latch.get("supported") is True and latch.get("after_wipe_samples", 0) > 0
+            and latch.get("after_wipe_held", 0) == 0)

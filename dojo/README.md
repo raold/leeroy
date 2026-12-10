@@ -126,6 +126,21 @@ damage and movement. Prepared encounter states never count as earned kills.
 The 200 ms map-update bound, strategy restoration, cleanup and shutdown are
 required. This focused gate does not substitute for a full offline ToC run.
 
+`--target toc-full-anub-wipe` checks dungeon-clear 0011's surface pull across a
+wipe. It runs the full ToC job; ten seconds into the real Anub'arak encounter it
+applies the token-scoped full-wipe stimulus the Ulduar restart targets use
+(`dojo offline wipe-anub`): it kills the owned members still alive (a member the
+fight already killed counts as wiped), declines Ankh and Soulstone offers and
+supplies nothing else. Recovery, the regroup and the retry belong to the job and
+dungeon-clear. It passes only on the ordinary `cleared` terminal after that wipe,
+with every encounter DONE, and with dungeon-clear's own lines for the instance
+agreeing: one `dc_toc_anub_trigger` and one `dc_toc_anub_surface_pull` before the
+wipe, no `dc_toc_anub_surface_gave_up`, no trigger or surface pull after it, and
+a raid muster at Anub'arak after it. Every raid body in an observation carries
+its dc 0011 surface latch read only (`toc_surface_latch`: instance, boss and spent
+instance; null on a candidate without dc 0011), and no sample after the wipe may
+hold one. The plain `toc-full` still refuses the stimulus.
+
 `--target offline-native-stall` requests the ordinary ten-minute native stall
 limit and records a plateau by holding the ten owned synthetic bots through the
 external-control fence. It changes no clock or deadline. The actual job must
