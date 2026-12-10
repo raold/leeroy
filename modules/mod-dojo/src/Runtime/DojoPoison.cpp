@@ -46,9 +46,9 @@ namespace
 // (3175.4,-3134.9), and walks each south at 2.5 yards a second to (3130.3,-3156.5), (3144.8,-3158.4) and
 // (3158.8,-3164.2), gone after about 15 s: the strip in front of Patchwerk's door that a clear walks through and
 // parks in before it pulls him, the owner's live failure. The prerequisites before Patchwerk are set DONE, never
-// earned, so the next boss is his. `cross` starts at the middle lane's head, so the clear walks the whole lane;
+// earned, so the next boss is his. `cross` starts between the first two lane heads, so the clear walks the lanes' whole length;
 // `rest` and `rez` start halfway down it, where the party parks.
-constexpr float CrossX = 3150.f, CrossY = -3122.f, CrossZ = 293.4f;
+constexpr float CrossX = 3141.f, CrossY = -3121.f, CrossZ = 293.4f;  // between the first two lane heads, 8+ yards from both
 constexpr float DoorX = 3149.f, DoorY = -3142.f, DoorZ = 293.4f;
 constexpr float LaneEndY = -3162.f;
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",

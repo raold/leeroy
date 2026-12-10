@@ -384,7 +384,7 @@ owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute
 
 | Case | Stimulus, once `dc on` leads | Pass |
 |---|---|---|
-| `cross` | none: the party starts at the middle lane's head, the corridor's trash already dead, and the clear walks it to the lanes' ends (y <= -3162) and 20 s beyond | no hit event, no death to the poison, the lanes' ends reached |
+| `cross` | none: the party starts between the first two lane heads, the corridor's trash already dead, and the clear walks it to the lanes' ends (y <= -3162) and 20 s beyond | no hit event, no death to the poison, the lanes' ends reached |
 | `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down the lane (120 s) | no hit, no death, at least 90% of member samples within 12 yards of the park |
 | `rez` | one member killed where the party stands in the lane | the body is raised, no rez cast with a slime within 6 yards of the body, `group_rez_blocked reason=hazard` logged |
 
