@@ -44,6 +44,7 @@ namespace
 // DONE, so the clear's next boss lies beyond the hall: the walk back west along the lanes is the owner's live
 // crossing (a Grobbulus pull after the hall).
 constexpr float StartX = 3195.f, StartY = -3148.f, StartZ = 293.34f, WestX = 3112.f;
+constexpr float PatchwerkX = 3196.f, PatchwerkY = -3175.4f;
 constexpr float OwnerX = 3019.34f, OwnerY = -3434.36f, OwnerZ = 293.99f;
 constexpr std::array<char const*, 9> Names{"Dojotank", "Dojoguard", "Dojoheala", "Dojohealb", "Dojohealc",
     "Dojodpsa", "Dojodpsb", "Dojodpsd", "Dojodpse"};
@@ -216,7 +217,14 @@ struct Trial
             if (!instanceScript || instanceScript->GetEncounterCount() != 15) { Fail("naxx_instance_missing"); return; }
             // Setup, never earned kills: Patchwerk and every encounter before the Construct Quarter's second half are
             // DONE, so the clear's next boss is past the hall.
+            human->GetMap()->LoadGrid(PatchwerkX, PatchwerkY);
+            Creature* patchwerk = instanceScript->GetCreature(100); // Naxx DATA_PATCHWERK_BOSS
+            if (!patchwerk || patchwerk->GetEntry() != 16028) { Fail("patchwerk_missing"); return; }
+            // Setup, never a kill credit: a boss set DONE must not stay alive at the party's door.
+            if (patchwerk->IsAlive()) Unit::Kill(patchwerk, patchwerk, false);
             for (uint32 boss : {0u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) instanceScript->SetBossState(boss, DONE);
+            // The clear reads the completed-encounter mask, in DBC order: Anub'Rekhan..Razuvious, Gothik, Patchwerk.
+            instanceScript->SetCompletedEncountersMask(0x2ff, false);
             instance = human->GetInstanceId();
             for (std::size_t i = 0; i < actors.size(); ++i)
             {
