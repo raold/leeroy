@@ -375,7 +375,7 @@ requires actual passing receipts for the required coverage.
 `realm --layout <layout> poison-acceptance --case cross|rest|rez` runs the production path that the single-bot
 `poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
 geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
-group rez, Smart Rest is on as the live install runs it, and the elected tank leads with `dc on`, sent to every
+group rez, Smart Rest is on (as the live install runs it) in the `rest` case only, and the elected tank leads with `dc on`, sent to every
 member as party chat sends it. The party starts at the east end of the Construct Quarter's hall (Living Poison, npc
 16027, walks its three lanes there), at Patchwerk's door. Patchwerk and the encounters before the quarter's second
 half are set DONE, never earned, so the clear's next boss lies past the hall and its route is the walk back west. The earlier gates used one bot behind a teleporting leader

@@ -144,12 +144,13 @@ def run(layout, *, case, log=print):
     try:
         prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log)
         report["fixture"] = prepared
-        # As the live install runs: mod-leeroy on for the synthetic guild with its owner online, hazards on, and
-        # Smart Rest latching the whole party where it stands when one member runs low.
+        # As the live install runs: mod-leeroy on for the synthetic guild with its owner online and hazards on.
+        # Smart Rest (on live) only in the rest case, where one wounded member latches the whole party where it
+        # stands; the other cases measure the walk and the rez without a rest in the way.
         offline._set(layout, "modules/mod_leeroy.conf", {"Leeroy.Enable": "1", "Leeroy.GuildId": str(prepared["guild"]),
                                                        "Leeroy.HumanGuid": str(prepared["owner"]),
                                                        "Leeroy.Mechanics.Enable": "1", "Leeroy.Hazards.Enable": "1"})
-        offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "1"})
+        offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "1" if case == "rest" else "0"})
         report["run_source"] = raids.provenance(layout)
         feed = MechanicConnection(layout, guild=prepared["guild"], map_id=533)
         feed.__enter__()
