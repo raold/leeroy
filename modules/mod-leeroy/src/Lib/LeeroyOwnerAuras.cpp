@@ -179,4 +179,9 @@ bool OwnerAuraPass::Due(std::uint32_t diffMs, bool woken)
     _woken = false;
     return true;
 }
+
+bool OwnerAuraMakePermanent(std::int32_t maxDurationMs)
+{
+    return maxDurationMs > 0;
+}
 }

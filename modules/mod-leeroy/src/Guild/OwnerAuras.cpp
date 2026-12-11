@@ -228,10 +228,16 @@ std::vector<ObjectGuid> PetsOf(Player* player)
     return found;
 }
 
-// Cast by the unit on itself, as a GM aura is; true when it stayed on.
+// Cast by the unit on itself, as a GM aura is; true when it stayed on. A finite aura is made permanent (and the
+// client told), so a short proc is not re-added and re-announced on a timer.
 bool Put(Unit* unit, std::uint32_t spell)
 {
     Aura* aura = unit->AddAura(spell, unit);
+    if (aura && !aura->IsRemoved() && OwnerAuraMakePermanent(aura->GetMaxDuration()))
+    {
+        aura->SetMaxDuration(-1);
+        aura->SetDuration(-1);   // also flags the client update
+    }
     return aura && !aura->IsRemoved() && unit->HasAura(spell);
 }
 
