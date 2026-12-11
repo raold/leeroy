@@ -47,6 +47,7 @@ void TestNextGate();
 void TestGeometry();
 void TestBoxes();
 void TestProgress();
+void TestRoles();
 int main()
 {
     TestReaders();
@@ -54,6 +55,7 @@ int main()
     TestGeometry();
     TestBoxes();
     TestProgress();
+    TestRoles();
     // later tasks add their Test* calls here
     if (failures)
         return 1;
@@ -381,4 +383,207 @@ void TestProgress()
     Check(!Stuck(p, 97.0f, 10001), "a 2 yd gain did not reset");
     Check(!Stuck(p, 97.0f, 19000), "stuck 9 s after the reset");
     Check(Stuck(p, 97.0f, 20002), "not stuck 10 s after the reset");
+}
+
+namespace {
+Member Bot(std::uint64_t guid, Side side, Kind kind, Vec3 pos) {
+  Member m;
+  m.guid = guid;
+  m.side = side;
+  m.kind = kind;
+  m.pos = pos;
+  m.bot = true;
+  m.alive = true;
+  return m;
+}
+struct Counts {
+  int drivers = 0, cappers = 0, escorts = 0, crew = 0, hunters = 0, healers = 0,
+      none = 0;
+};
+Counts Count(std::vector<Role> const &roles) {
+  Counts c;
+  for (Role r : roles) {
+    switch (r) {
+    case Role::Driver:
+      ++c.drivers;
+      break;
+    case Role::Capper:
+      ++c.cappers;
+      break;
+    case Role::Escort:
+      ++c.escorts;
+      break;
+    case Role::Crew:
+      ++c.crew;
+      break;
+    case Role::Hunter:
+      ++c.hunters;
+      break;
+    case Role::Healer:
+      ++c.healers;
+      break;
+    default:
+      ++c.none;
+      break;
+    }
+  }
+  return c;
+}
+std::vector<Kind> Kinds(int melee, int healers) {
+  std::vector<Kind> k(static_cast<std::size_t>(melee), Kind::Melee);
+  k.insert(k.end(), static_cast<std::size_t>(healers), Kind::Healer);
+  return k;
+}
+bool Att(int n, int w, int d, int c, int e, char const *what) {
+  std::vector<Role> const r = DealRoles(
+      Kinds(n, 0), std::vector<bool>(static_cast<std::size_t>(n), false), true,
+      w, 0);
+  Counts const k = Count(r);
+  bool const ok =
+      k.drivers == d && k.cappers == c && k.escorts == e && k.none == 0;
+  Check(ok, what);
+  return ok;
+}
+} // namespace
+
+void TestRoles() {
+  Vec3 const at{0.0f, 0.0f, 0.0f};
+  Snapshot s;
+  s.members.push_back(Bot(9, Side::Alliance, Kind::Healer, at));
+  s.members.push_back(Bot(7, Side::Alliance, Kind::Ranged, at));
+  s.members.push_back(Bot(5, Side::Alliance, Kind::Melee, at));
+  s.members.push_back(Bot(3, Side::Alliance, Kind::Tank, at));
+  s.members.push_back(Bot(2, Side::Alliance, Kind::Melee, at));
+  Member owner = Bot(1, Side::Alliance, Kind::Tank, at);
+  owner.bot = false;
+  s.members.push_back(owner);
+  Member dead = Bot(4, Side::Alliance, Kind::Tank, at);
+  dead.alive = false;
+  s.members.push_back(dead);
+  Member stay = Bot(6, Side::Alliance, Kind::Tank, at);
+  stay.commanded = true;
+  s.members.push_back(stay);
+  s.members.push_back(Bot(8, Side::Horde, Kind::Tank, at));
+
+  // RanksSkipRealPlayers
+  std::vector<std::uint64_t> const att = Rank(s, Side::Alliance, true);
+  Check(att == std::vector<std::uint64_t>({3, 2, 5, 7, 9}),
+        "RanksSkipRealPlayers: attacker order, no player, dead or commanded");
+  std::vector<std::uint64_t> const def = Rank(s, Side::Alliance, false);
+  Check(def == std::vector<std::uint64_t>({7, 2, 5, 3, 9}),
+        "RanksSkipRealPlayers: defender order");
+  Check(Rank(s, Side::Horde, true) == std::vector<std::uint64_t>({8}),
+        "RanksSkipRealPlayers: only own side");
+  Check(Rank(Snapshot(), Side::Alliance, true).empty(),
+        "RanksSkipRealPlayers: empty snapshot");
+
+  // attacker counts {drivers, cappers, escorts}
+  Att(1, 0, 1, 0, 0, "attackers n=1");
+  Att(2, 0, 1, 1, 0, "attackers n=2");
+  Att(5, 0, 1, 1, 3, "attackers n=5");
+  Att(6, 0, 1, 2, 3, "attackers n=6");
+  Att(7, 0, 1, 2, 4, "attackers n=7");
+  Att(8, 0, 2, 2, 4, "attackers n=8");
+  Att(11, 0, 2, 2, 7, "attackers n=11");
+  Att(12, 0, 4, 2, 6, "attackers n=12");
+  Att(15, 0, 4, 2, 9, "attackers n=15");
+  Att(15, 1, 6, 2, 7, "attackers 1 workshop");
+  Att(15, 2, 8, 2, 5, "attackers 2 workshops");
+  Att(15, 3, 8, 2, 5, "attackers 3 workshops capped at 8");
+
+  // TinyAndHealerSides
+  {
+    std::vector<Kind> k = Kinds(12, 3);
+    std::vector<Role> const r =
+        DealRoles(k, std::vector<bool>(15, false), true, 0, 0);
+    bool healersEscort = true, firstFour = true;
+    for (std::size_t i = 12; i < 15; ++i)
+      healersEscort = healersEscort && r[i] == Role::Escort;
+    for (std::size_t i = 0; i < 4; ++i)
+      firstFour = firstFour && r[i] == Role::Driver;
+    Check(healersEscort, "TinyAndHealerSides: attacking healers escort");
+    Check(firstFour && Count(r).drivers == 4,
+          "TinyAndHealerSides: drivers are the first 4 ranks");
+    Counts const c =
+        Count(DealRoles(Kinds(0, 5), std::vector<bool>(5, false), true, 2, 0));
+    Check(c.drivers == 0 && c.cappers == 0 && c.escorts == 5,
+          "TinyAndHealerSides: 5 attacking healers {0,0,5}");
+    Counts const d =
+        Count(DealRoles(Kinds(0, 5), std::vector<bool>(5, false), false, 0, 4));
+    Check(d.crew == 0 && d.hunters == 0 && d.healers == 5,
+          "TinyAndHealerSides: 5 defending healers");
+    Counts const one = Count(DealRoles(Kinds(0, 1), {false}, true, 0, 0));
+    Check(one.escorts == 1 && one.drivers == 0,
+          "TinyAndHealerSides: lone healer attacker escorts");
+    Check(DealRoles({}, {}, true, 0, 0).empty() &&
+              DealRoles({}, {}, false, 0, 4).empty(),
+          "TinyAndHealerSides: empty side deals nothing");
+    Counts const lone = Count(DealRoles(Kinds(1, 0), {false}, false, 0, 4));
+    Check(lone.crew == 1, "TinyAndHealerSides: one defender takes a cannon");
+    Counts const noSeats = Count(DealRoles(Kinds(1, 0), {false}, false, 0, 0));
+    Check(noSeats.crew == 0 && noSeats.hunters == 1,
+          "TinyAndHealerSides: one defender, no cannons, hunts");
+  }
+
+  // defenders
+  {
+    std::vector<Kind> const k = Kinds(12, 3);
+    std::vector<bool> const none(15, false);
+    Counts c = Count(DealRoles(k, none, false, 0, 4));
+    Check(c.crew == 4 && c.hunters == 8 && c.healers == 3,
+          "defenders n=15 crew 4");
+    Check(Count(DealRoles(k, none, false, 0, 2)).crew == 2,
+          "defenders crewSeats 2");
+    Check(Count(DealRoles(k, none, false, 0, 0)).crew == 0,
+          "defenders crewSeats 0");
+    Check(
+        Count(DealRoles(Kinds(7, 0), std::vector<bool>(7, false), false, 0, 4))
+                .crew == 2,
+        "defenders n=7 crew 2");
+  }
+
+  // seated bots keep their role (R6)
+  {
+    std::vector<bool> seated(15, false);
+    seated[6] = true;
+    std::vector<Role> const r = DealRoles(Kinds(15, 0), seated, true, 0, 0);
+    Check(r[6] == Role::Driver && r[0] == Role::Driver &&
+              r[1] == Role::Driver && r[2] == Role::Driver &&
+              r[3] != Role::Driver,
+          "seated rank 6 drives, ranks 0-2 drive, rank 3 does not");
+    std::vector<Kind> k = Kinds(4, 1);
+    std::vector<bool> sh(5, false);
+    sh[4] = true;
+    Check(DealRoles(k, sh, true, 0, 0)[4] != Role::Driver,
+          "a seated healer never drives");
+    std::vector<bool> sc(15, false);
+    sc[10] = true;
+    std::vector<Role> const c = DealRoles(Kinds(15, 0), sc, false, 0, 4);
+    Check(c[10] == Role::Crew && c[0] == Role::Crew && c[2] == Role::Crew &&
+              c[3] != Role::Crew,
+          "seated defender keeps its cannon");
+    Check(Count(c).crew == 4, "seated defender fills the crew quota");
+  }
+
+  // stability (R4)
+  for (int n = 13; n <= 15; ++n)
+    for (int k = 0; k < n; ++k) {
+      std::vector<Role> const full = DealRoles(
+          Kinds(n, 0), std::vector<bool>(static_cast<std::size_t>(n), false),
+          true, 1, 0);
+      std::vector<Role> const less =
+          DealRoles(Kinds(n - 1, 0),
+                    std::vector<bool>(static_cast<std::size_t>(n - 1), false),
+                    true, 1, 0);
+      bool same = true;
+      for (int i = 0; i < k; ++i)
+        same = same && full[static_cast<std::size_t>(i)] ==
+                           less[static_cast<std::size_t>(i)];
+      Check(same, "stability: removing rank k leaves ranks below k unchanged");
+    }
+
+  Check(LaneOfRank(0) == Lane::West && LaneOfRank(1) == Lane::East,
+        "lane of rank 0 and 1");
+  Check(LaneOfRank(3) == Lane::East && LaneOfRank(4) == Lane::West,
+        "lane of rank 3 and 4");
 }
