@@ -92,43 +92,69 @@ endif()
 set(ai_factory "${PLAYERBOTS_SOURCE}/src/Bot/Factory/AiFactory.cpp")
 extract_method("${ai_factory}" "void AiFactory::AddDefaultCombatStrategies(" SotaCombatEngine)
 extract_method("${ai_factory}" "void AiFactory::AddDefaultNonCombatStrategies(" SotaNonCombatEngine)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaCombatEngine.inc" combat_engine)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaNonCombatEngine.inc" non_combat_engine)
 set(sota_switch "bgType == BATTLEGROUND_SA && sPlayerbotAIConfig\\.SotaTactics")
-foreach(engine SotaCombatEngine SotaNonCombatEngine)
-    file(READ "${CMAKE_CURRENT_BINARY_DIR}/${engine}.inc" engine_body)
-    # One if binds the switch to strand: neither can be dropped or moved without the other.
-    if(NOT engine_body MATCHES "if \\(${sota_switch}\\)[^;]*addStrategy\\(\"strand\", false\\);")
-        message(FATAL_ERROR "sota_switch_gates_both_engines: ${engine} must add strand under "
-                            "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)")
+foreach(engine combat non_combat)
+    set(body "${${engine}_engine}")
+    # Only whitespace between the switch's if and the one statement that adds strand, and nothing else names SotA or
+    # strand: a second, ungated wiring beside the gated one cannot pass.
+    string(REGEX MATCHALL "strand" strands "${body}")
+    string(REGEX MATCHALL "BATTLEGROUND_SA" sa_tests "${body}")
+    string(REGEX MATCHALL "${sota_switch}" gated_tests "${body}")
+    list(LENGTH strands strand_count)
+    list(LENGTH sa_tests sa_count)
+    list(LENGTH gated_tests gated_count)
+    if(NOT body MATCHES "\n *if \\(${sota_switch}\\)[ \n]*[A-Za-z]+->addStrateg[A-Za-z]*\\([^;]*\"strand\"[^;]*\\);"
+       OR NOT strand_count EQUAL 1 OR NOT sa_count EQUAL gated_count)
+        message(FATAL_ERROR "sota_switch_gates_both_engines: the ${engine} engine must add strand once, directly under "
+                            "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics), and test SotA nowhere "
+                            "else (strand ${strand_count}, BATTLEGROUND_SA ${sa_count}, gated ${gated_count})")
     endif()
     # A Random BG that rolled SotA reads BATTLEGROUND_RB until GetBgTypeID(true) resolves it.
-    string(FIND "${engine_body}" "GetBgTypeID(true)" resolved)
-    string(FIND "${engine_body}" "bgType == BATTLEGROUND_SA" sota_test)
-    if(resolved LESS 0 OR NOT resolved LESS sota_test
-       OR NOT engine_body MATCHES "if \\(bgType == BATTLEGROUND_RB\\)[^;]*bgType = [^;]*GetBgTypeID\\(true\\);")
-        message(FATAL_ERROR "sota_rb_resolved_first: ${engine} must set bgType from GetBgTypeID(true) for "
+    string(REGEX MATCH "if \\(bgType == BATTLEGROUND_RB\\)[^;]*bgType = [^;]*GetBgTypeID\\(true\\);" rb_block "${body}")
+    string(FIND "${body}" "BATTLEGROUND_SA" first_sa)
+    set(rb_at -1)
+    if(NOT rb_block STREQUAL "")
+        string(FIND "${body}" "${rb_block}" rb_at)
+    endif()
+    if(rb_at LESS 0 OR first_sa LESS 0 OR NOT rb_at LESS first_sa)
+        message(FATAL_ERROR "sota_rb_resolved_first: the ${engine} engine must set bgType from GetBgTypeID(true) for "
                             "BATTLEGROUND_RB before testing BATTLEGROUND_SA")
     endif()
 endforeach()
-if(NOT engine_body MATCHES "if \\([^;]*\\(${sota_switch}\\)[^;]*addStrategy\\(\"battleground\", false\\);")
-    message(FATAL_ERROR "sota_switch_gates_battleground: the non-combat battleground gate must contain "
-                        "(bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)")
+# SotA's battleground strategy comes only with strand, under the switch; the upstream gate stays untouched.
+if(NOT non_combat_engine MATCHES
+   "\n *if \\(${sota_switch}\\)[ \n]*nonCombatEngine->addStrategiesNoInit\\(\"battleground\", \"strand\", nullptr\\);")
+    message(FATAL_ERROR "sota_switch_gates_battleground: the non-combat engine must add battleground with strand under "
+                        "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)")
 endif()
-function(sota_registered header)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PLAYERBOTS_SOURCE}/src/Ai/Base/${header}")
-    file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Base/${header}" context_text)
+# SotA registers in its own contexts, each added to the shared lists; a commented-out line does not count.
+function(sota_creators header)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sota}/${header}")
+    file(READ "${sota}/${header}" context_text)
     foreach(name IN LISTS ARGN)
-        string(FIND "${context_text}" "creators[\"${name}\"]" at)
-        if(at LESS 0)
+        if(NOT context_text MATCHES "\n[^\n/]*creators\\[\"${name}\"\\] = &")
             message(FATAL_ERROR "sota_names_registered: ${header} must register creators[\"${name}\"]")
         endif()
     endforeach()
 endfunction()
-sota_registered(StrategyContext.h "strand")
-sota_registered(ValueContext.h "sota order" "sota state")
-sota_registered(TriggerContext.h "sota urgent" "sota order land" "sota order use" "sota order leave" "sota order board"
-                "sota order hunt" "sota order crew")
+sota_creators(SotaStrategyContext.h "strand")
+sota_creators(SotaValueContext.h "sota order" "sota state")
+sota_creators(SotaTriggerContext.h "sota urgent" "sota order land" "sota order use" "sota order leave"
+              "sota order board" "sota order hunt" "sota order crew")
+foreach(kind Strategy Trigger Value)
+    set(build "${PLAYERBOTS_SOURCE}/src/Bot/Engine/BuildShared${kind}Contexts.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${build}")
+    file(READ "${build}" build_text)
+    string(TOLOWER "${kind}" list_name)
+    if(NOT build_text MATCHES "\n *${list_name}Contexts\\.Add\\(new Sota${kind}Context\\(\\)\\);")
+        message(FATAL_ERROR "sota_names_registered: BuildShared${kind}Contexts.cpp must add Sota${kind}Context")
+    endif()
+endforeach()
 # The order value: off with the switch (a reload leaves strand on bots in a match), built only on the bg's own map
-# (GetBattleground() is set before the far teleport), and attackersSeen recorded for every role after a non-swap Plan.
+# (GetBattleground() is set before the far teleport), its state cleared for each new match, and attackersSeen
+# recorded for every role after a non-swap Plan.
 extract_method("${sota}/SotaValues.cpp" "Sota::Order SotaOrderValue::Calculate()" SotaOrderCalculate)
 file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaOrderCalculate.inc" order_value)
 string(FIND "${order_value}" "SotaWorld::Get(" world_get)
@@ -141,6 +167,15 @@ endif()
 string(FIND "${order_value}" "bot->FindMap() != bg->FindBgMap()" bg_map)
 if(bg_map LESS 0 OR NOT bg_map LESS world_get)
     message(FATAL_ERROR "sota_order_on_bg_map: SotaOrderValue::Calculate must call SotaWorld::Get only on the bg's map")
+endif()
+set(per_match "SotaBotState& state = context->GetValue<SotaBotState>\\(\"sota state\"\\)->RefGet\\(\\);[ \n]*")
+string(APPEND per_match "if \\(bg->GetInstanceID\\(\\) != _instanceId\\)[ \n]*{[ \n]*state = SotaBotState{};[ \n]*")
+string(APPEND per_match "_instanceId = bg->GetInstanceID\\(\\);[ \n]*}")
+string(FIND "${order_value}" "state = SotaBotState{};" state_reset)
+string(FIND "${order_value}" "Sota::Plan(" plan)
+if(NOT order_value MATCHES "${per_match}" OR state_reset LESS 0 OR NOT state_reset LESS plan)
+    message(FATAL_ERROR "sota_state_per_match: SotaOrderValue::Calculate must clear sota state when the bot's "
+                        "battleground instance changes, before Sota::Plan")
 endif()
 set(record "Sota::Plan\\([^;]*state\\.attackersSeen\\);[^;]*if \\(!order\\.swap\\)[^;]*")
 if(NOT order_value MATCHES "${record}state\\.attackersSeen = order\\.attackers;")
