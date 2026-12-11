@@ -142,7 +142,7 @@ endfunction()
 sota_creators(SotaStrategyContext.h "strand")
 sota_creators(SotaValueContext.h "sota order" "sota state")
 sota_creators(SotaTriggerContext.h "sota urgent" "sota order land" "sota order use" "sota order leave"
-              "sota order board" "sota order hunt" "sota order crew")
+              "sota order board" "sota order hunt" "sota order crew" "sota reset")
 foreach(kind Strategy Trigger Value)
     set(build "${PLAYERBOTS_SOURCE}/src/Bot/Engine/BuildShared${kind}Contexts.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${build}")
@@ -181,6 +181,48 @@ set(record "Sota::Plan\\([^;]*state\\.attackersSeen\\);[^;]*if \\(!order\\.swap\
 if(NOT order_value MATCHES "${record}state\\.attackersSeen = order\\.attackers;")
     message(FATAL_ERROR "sota_order_records_attackers: SotaOrderValue::Calculate must plan with state.attackersSeen "
                         "and then record order.attackers unless the order is a swap")
+endif()
+# R1: BGTactics yields SotA to the strand actions. Its bgType switch returns false for SotA before the default branch,
+# which would call ResetStrategies() every tick and strip battleground and strand.
+set(tactics_cpp "${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/BattleGroundTactics.cpp")
+extract_method("${tactics_cpp}" "bool BGTactics::Execute(" SotaTactics)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaTactics.inc" tactics_execute)
+string(FIND "${tactics_execute}" "switch (bgType)" tactics_switch)
+string(REGEX MATCH "\n *case BATTLEGROUND_SA:[^\n]*\n *return false;" tactics_case "${tactics_execute}")
+set(tactics_case_at -1)
+if(NOT tactics_case STREQUAL "")
+    string(FIND "${tactics_execute}" "${tactics_case}" tactics_case_at)
+endif()
+string(FIND "${tactics_execute}" "default:" tactics_default)
+string(REGEX MATCHALL "BATTLEGROUND_SA" tactics_sa "${tactics_execute}")
+list(LENGTH tactics_sa tactics_sa_count)
+if(tactics_switch LESS 0 OR tactics_case_at LESS tactics_switch OR NOT tactics_case_at LESS tactics_default
+   OR NOT tactics_sa_count EQUAL 1)
+    message(FATAL_ERROR "sota_tactics_case: BGTactics::Execute's switch (bgType) must have case BATTLEGROUND_SA: "
+                        "return false; before its default:, and name SotA nowhere else")
+endif()
+# Task 9 carries. A bot still fighting at the round swap clears its state at once: the swap (and a reload of the
+# switch to 0) runs sota move above combat. Actions read the battleground only through SotaWorld::BattlegroundOf,
+# which holds it to the bot's own map (the order is cached for a second; GetBattleground() precedes the far teleport).
+foreach(file SotaStrategy.cpp SotaTriggers.cpp SotaActions.cpp SotaWorld.cpp)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sota}/${file}")
+endforeach()
+file(READ "${sota}/SotaStrategy.cpp" strand_text)
+file(READ "${sota}/SotaTriggers.cpp" sota_triggers_text)
+set(reset_node "\n *triggers\\.push_back\\(new TriggerNode\\(\"sota reset\", {NextAction\\(\"sota move\", ")
+set(reset_test "bool IsReset\\(Sota::Order const& order\\) { return order\\.swap \\|\\| ")
+if(NOT strand_text MATCHES "${reset_node}ACTION_EMERGENCY \\+"
+   OR NOT sota_triggers_text MATCHES "${reset_test}!sPlayerbotAIConfig\\.SotaTactics; }")
+    message(FATAL_ERROR "sota_swap_above_combat: strand must run sota move at ACTION_EMERGENCY on sota reset, which "
+                        "fires on order.swap or the switch at 0")
+endif()
+file(READ "${sota}/SotaActions.cpp" sota_actions_text)
+extract_method("${sota}/SotaWorld.cpp" "Battleground* BattlegroundOf(Player* bot)" SotaBattlegroundOf)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaBattlegroundOf.inc" battleground_of)
+string(FIND "${sota_actions_text}" "GetBattleground()" actions_raw_bg)
+if(NOT actions_raw_bg EQUAL -1 OR NOT battleground_of MATCHES "bot->FindMap\\(\\) == bg->FindBgMap\\(\\)")
+    message(FATAL_ERROR "sota_actions_on_bg_map: SotaActions.cpp must take the battleground only from "
+                        "SotaWorld::BattlegroundOf, which checks bot->FindMap() == bg->FindBgMap()")
 endif()
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)

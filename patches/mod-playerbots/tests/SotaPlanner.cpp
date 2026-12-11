@@ -55,6 +55,7 @@ void TestRegions();
 void TestDefenders();
 void TestMinute();
 void TestTracker();
+void TestExecutor();
 int main()
 {
     TestReaders();
@@ -69,6 +70,7 @@ int main()
     TestDefenders();
     TestMinute();
     TestTracker();
+    TestExecutor();
     // later tasks add their Test* calls here
     if (failures)
         return 1;
@@ -3209,5 +3211,432 @@ void TestTracker()
         Check(Def(s, crew).via == -1, "tracker: untracked, the guess would send it at gun 1 directly");
         Find(s, crew).guess = Region::Courtyard;
         Check(Def(s, crew).via == 0, "tracker: an Unknown defender plans by the guess the tracker stored (M7)");
+    }
+}
+
+namespace
+{
+bool SameOrder(Order const& a, Order const& b)
+{
+    return a.act == b.act && a.role == b.role && a.lane == b.lane && a.attackers == b.attackers &&
+           Exact(a.dest, b.dest) && a.urgent == b.urgent && a.slot == b.slot && a.via == b.via &&
+           a.siege == b.siege && Exact(a.siegeAt, b.siegeAt) && a.target == b.target && a.swap == b.swap;
+}
+Order Walking(Role role, Vec3 dest)
+{
+    Order o;
+    o.act = Act::Move;
+    o.role = role;
+    o.attackers = Side::Alliance;
+    o.dest = dest;
+    return o;
+}
+GateMask EveryGate() { return GateMask((1u << GateCount) - 1u); }
+Berth At(float bearing, float radius)
+{
+    Berth p;
+    p.bearing = bearing;
+    p.radius = radius;
+    return p;
+}
+}  // namespace
+
+void TestExecutor()
+{
+    // Reach: Opening within 4 yd of the banner in 3D, the relic within 5 yd of the floor in 2D, a spread Move within
+    // the bot's berth radius plus 3 yd, anything else within 3 yd.
+    {
+        Berth const berth = At(0.0f, 4.0f);
+        Order capture;
+        capture.act = Act::Capture;
+        capture.dest = BannerPos(Banner::West);
+        Check(Arrived(capture, Off(capture.dest, 0.0f, 0.0f, 3.9f), berth),
+              "executor: 3.9 yd under the banner is in Opening reach");
+        Check(!Arrived(capture, Off(capture.dest, 3.0f, 0.0f, 3.0f), berth),
+              "executor: Opening reach is 3D: 3 yd off and 3 yd up is out of it");
+        Order relic;
+        relic.act = Act::UseRelic;
+        relic.dest = RelicFloor;
+        Check(Arrived(relic, Off(RelicFloor, 4.9f, 0.0f, 9.0f), berth) &&
+                  !Arrived(relic, Off(RelicFloor, 5.1f, 0.0f, 0.0f), berth),
+              "executor: the relic is in reach within 5 yd of the floor, in 2D");
+        Order const post = Walking(Role::Hunter, Post(Gate::Purple));
+        Check(Arrived(post, Off(post.dest, 6.9f, 0.0f, 0.0f), berth) &&
+                  !Arrived(post, Off(post.dest, 7.1f, 0.0f, 0.0f), berth),
+              "executor: a spread Move is done within the berth's radius plus 3 yd");
+        Order const run = Walking(Role::None, RelicFloor);
+        Check(Arrived(run, Off(RelicFloor, 2.9f, 0.0f, 0.0f), berth) &&
+                  !Arrived(run, Off(RelicFloor, 3.1f, 0.0f, 0.0f), berth),
+              "executor: the run to the relic floor is not spread: it is done within 3 yd");
+        Order drive;
+        drive.act = Act::Drive;
+        drive.dest = RamSpot(Gate::Green);
+        Check(Arrived(drive, Off(drive.dest, 2.9f, 0.0f, 0.0f), berth) &&
+                  !Arrived(drive, Off(drive.dest, 3.1f, 0.0f, 0.0f), berth),
+              "executor: a Drive is done within 3 yd");
+        Check(Spreads(post) && !Spreads(run) && !Spreads(capture) && !Spreads(drive),
+              "executor: only a Move away from the relic floor spreads");
+    }
+
+    // Berths: each bot of a side its own bearing and a radius of 3, 4 or 5 yd, from its index by guid.
+    {
+        Snapshot s = Match(15);
+        bool spread = true;
+        float closest = 100.0f;
+        std::vector<Vec3> spots;
+        for (Member const& m : s.members)
+        {
+            if (m.side != Side::Alliance)
+                continue;
+            Berth const p = BerthOf(s, m.guid);
+            Vec3 const spot = Spread(Yard, p, 0);
+            spread = spread && p.radius >= SpreadMin && p.radius <= SpreadMax &&
+                     std::fabs(Dist2d(spot, Yard) - p.radius) < 0.01f && spot.z == Yard.z;
+            for (Vec3 const& other : spots)
+                if (Dist2d(spot, other) < closest)
+                    closest = Dist2d(spot, other);
+            spots.push_back(spot);
+        }
+        Check(spread && spots.size() == 15, "executor: each bot stands 3-5 yd from a shared dest");
+        Check(closest >= 1.5f, "executor: a whole side sent to one spot stands 1.5 yd apart or more (nobody stacked)");
+        Berth const first = BerthOf(s, 1);
+        Check(first.bearing == 0.0f && first.radius == SpreadMin && BerthOf(s, 2).radius == SpreadMin + 1.0f &&
+                  BerthOf(s, 3).radius == SpreadMax && BerthOf(s, 4).radius == SpreadMin,
+              "executor: the radius steps 3, 4, 5 yd with the index");
+        Find(s, 2).alive = false;
+        s.members.push_back(RealPlayer(900, Side::Alliance, WestDock));
+        Check(BerthOf(s, 3).radius == SpreadMax &&
+                  std::fabs(BerthOf(s, 3).bearing - 6.28318531f * 2.0f / 16.0f) < 0.0001f,
+              "executor: the dead and real players hold their berths, a joiner widens the ring");
+        Berth const none = BerthOf(s, 4242);
+        Check(none.bearing == 0.0f && none.radius == SpreadMin,
+              "executor: a bot not in the snapshot has the first berth");
+    }
+
+    // Never into an intact gate: a step from a gate's approach or post toward the gate is taken the other way.
+    {
+        constexpr Gate gates[GateCount] = {Gate::Green, Gate::Yellow, Gate::Blue, Gate::Red, Gate::Purple,
+                                           Gate::Chamber};
+        bool clear = true;
+        bool mirrored = false;
+        for (Gate g : gates)
+            for (Vec3 dest : {Approach(g), Post(g)})
+                for (int k = 0; k < 32; ++k)
+                    for (float radius : {SpreadMin, SpreadMax})
+                    {
+                        Berth const p = At(6.28318531f * float(k) / 32.0f, radius);
+                        Vec3 const spot = Spread(dest, p, 0);
+                        clear = clear && FirstCrossedGate({dest, spot}, 0, 1.0f) < 0;
+                        Vec3 const open = Spread(dest, p, EveryGate());
+                        if (!Exact(spot, open) && FirstCrossedGate({dest, open}, 0, 1.0f) >= 0 &&
+                            Near(spot, Vec3{2.0f * dest.x - open.x, 2.0f * dest.y - open.y, dest.z}, 0.01f))
+                            mirrored = true;
+                    }
+        Check(clear, "executor: no bot is spread into an intact gate's box");
+        Check(mirrored, "executor: a step into an intact gate's box is taken the opposite way");
+    }
+
+    // The path check runs again when it never ran, the spot moved 3 yd, the region changed or 2 s passed.
+    {
+        PathCheck c;
+        Check(CheckDue(c, Yard, Region::Courtyard, 1000), "executor: a path check that never ran is due");
+        c.done = true;
+        c.spot = Yard;
+        c.region = Region::Courtyard;
+        c.atMs = 1000;
+        Check(!CheckDue(c, Off(Yard, 2.9f, 0.0f, 0.0f), Region::Courtyard, 2999),
+              "executor: a fresh check holds for 2 s while the spot stays");
+        Check(CheckDue(c, Off(Yard, 3.1f, 0.0f, 0.0f), Region::Courtyard, 1500),
+              "executor: a spot moved 3 yd is checked again");
+        Check(CheckDue(c, Yard, Region::WestOuter, 1500), "executor: a bot in a new region checks again");
+        Check(CheckDue(c, Yard, Region::Courtyard, 3000), "executor: after 2 s the check runs again");
+        c.atMs = 0xFFFFFF00u;
+        Check(!CheckDue(c, Yard, Region::Courtyard, 0x00000100u),
+              "executor: the 2 s survive the millisecond clock wrapping");
+        c.atMs = 0xFFFFFC00u;
+        Check(CheckDue(c, Yard, Region::Courtyard, 0x00000400u), "executor: and end 2 s later across the wrap");
+    }
+
+    // The way between regions goes through destroyed gates only.
+    {
+        Gate first = Gate::Chamber;
+        GateMask const west = Mask({Gate::Green, Gate::Purple});
+        Check(FirstGateOn(Region::Beach, Region::Courtyard, west, first) && first == Gate::Green,
+              "executor: from the beach to the courtyard by the West breach starts at Green");
+        Check(FirstGateOn(Region::Beach, Region::Courtyard, Mask({Gate::Blue, Gate::Red}), first) &&
+                  first == Gate::Blue,
+              "executor: by the East breach it starts at Blue");
+        Check(!FirstGateOn(Region::Beach, Region::Courtyard, Mask({Gate::Green}), first),
+              "executor: no way into the courtyard while both middle gates stand");
+        Check(FirstGateOn(Region::Courtyard, Region::Beach, west, first) && first == Gate::Purple,
+              "executor: from the courtyard out to the beach it starts at Purple");
+        Check(FirstGateOn(Region::EastOuter, Region::WestOuter, Mask({Gate::Green, Gate::Blue}), first) &&
+                  first == Gate::Blue,
+              "executor: from the East outer ground to the West it goes out by Blue first");
+        Check(FirstGateOn(Region::Courtyard, Region::Chamber, Mask({Gate::Yellow, Gate::Chamber}), first) &&
+                  first == Gate::Yellow,
+              "executor: to the chamber through Yellow first");
+        Check(!FirstGateOn(Region::Beach, Region::Beach, EveryGate(), first) &&
+                  !FirstGateOn(Region::Unknown, Region::Beach, EveryGate(), first) &&
+                  !FirstGateOn(Region::Beach, Region::Unknown, EveryGate(), first),
+              "executor: no first gate within one region, or to or from an unknown one");
+    }
+
+    // Through a gate: the point on the bot's own side until it is level with it, then the other side's.
+    {
+        Check(Exact(Through(Gate::Green, Region::Beach, LateJoinBeach), Approach(Gate::Green)),
+              "executor: from the beach the way through Green starts at its approach");
+        Check(Exact(Through(Gate::Green, Region::Beach, Approach(Gate::Green)), Inside(Gate::Green)) &&
+                  Exact(Through(Gate::Green, Region::Beach, GatePos(Gate::Green)), Inside(Gate::Green)),
+              "executor: level with the approach, and in the opening, it goes on to the inside point");
+        Check(Exact(Through(Gate::Green, Region::WestOuter, WestGraveyard), Inside(Gate::Green)) &&
+                  Exact(Through(Gate::Green, Region::WestOuter, Inside(Gate::Green)), Approach(Gate::Green)),
+              "executor: outward it goes from the inside point to the approach");
+    }
+
+    // The closed-gate rule's next leg.
+    {
+        GateMask const west = Mask({Gate::Green, Gate::Purple});
+        Vec3 const banner = BannerPos(Banner::Central);
+        int const blue = int(Gate::Blue);
+        Leg leg = NextLeg(BeachGraveyard, Region::Beach, Region::Courtyard, banner, -1, -1, -1, west);
+        Check(Exact(leg.to, banner) && !leg.jump, "executor: with no gate on the path the leg is the spot itself");
+        // Task 5 N3: a Central capper whose navmesh path crosses intact Blue goes round by the open West breach.
+        leg = NextLeg(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, -1, -1, west);
+        Check(Exact(leg.to, Approach(Gate::Green)) && !leg.jump,
+              "executor: a Central capper blocked by Blue heads for Green's approach");
+        leg = NextLeg(Approach(Gate::Green), Region::Beach, Region::Courtyard, banner, blue, -1, -1, west);
+        Check(Exact(leg.to, Inside(Gate::Green)), "executor: then through the Green breach");
+        leg = NextLeg(Inside(Gate::Green), Region::WestOuter, Region::Courtyard, banner, blue, -1, -1, west);
+        Check(Exact(leg.to, Approach(Gate::Purple)), "executor: then on to the Purple breach");
+        // A cross-lane escort on the East beach following a West demolisher at Purple goes in by Green, not Blue.
+        Vec3 const escortSpot = StandOff(Gate::Purple);
+        leg = NextLeg(EastShore, Region::Beach, RegionOf(escortSpot), escortSpot, blue, -1, -1, Mask({Gate::Green}));
+        Check(RegionOf(escortSpot) == Region::WestOuter && Exact(leg.to, Approach(Gate::Green)),
+              "executor: a cross-lane escort blocked by Blue goes round by the Green breach");
+        leg = NextLeg(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, -1, -1, 0);
+        Check(Exact(leg.to, HoldPoint(Gate::Blue, BeachGraveyard)) && !leg.jump,
+              "executor: with no way round it holds at the crossed gate");
+        // A defender sent down the West middle-wall drop: the top, the jump from within 3 yd of it, then onward.
+        Drop const drop = MiddleDrop(Lane::West);
+        Vec3 const post = Post(Gate::Green);
+        std::int8_t const via = std::int8_t(Lane::West);
+        int const purple = int(Gate::Purple);
+        leg = NextLeg(DefenderSpawn, Region::Courtyard, Region::WestOuter, post, purple, via, -1, 0);
+        Check(Exact(leg.to, drop.top) && !leg.jump, "executor: a defender going down the West drop walks to its top");
+        leg = NextLeg(Off(drop.top, 2.0f, 1.0f, 0.5f), Region::Courtyard, Region::WestOuter, post, purple, via, -1, 0);
+        Check(Exact(leg.to, drop.bottom) && leg.jump, "executor: within 3 yd of the top it jumps to the bottom");
+        leg = NextLeg(Off(drop.top, 2.0f, 1.0f, -8.0f), Region::Courtyard, Region::WestOuter, post, purple, via, -1, 0);
+        Check(Exact(leg.to, drop.top) && !leg.jump, "executor: below the wall walk it does not jump");
+        leg = NextLeg(drop.bottom, Region::Courtyard, Region::WestOuter, post, purple, via, -1, 0);
+        Check(Exact(leg.to, post) && !leg.jump, "executor: landed at the bottom, it goes on to its spot");
+        leg = NextLeg(DefenderSpawn, Region::Courtyard, Region::WestOuter, post, purple, via, int(Gate::Yellow), 0);
+        Check(Exact(leg.to, HoldPoint(Gate::Yellow, DefenderSpawn)) && !leg.jump,
+              "executor: when the way to the top crosses an intact gate it holds there");
+        leg = NextLeg(DefenderSpawn, Region::Courtyard, Region::WestOuter, post, -1, via, -1, 0);
+        Check(Exact(leg.to, post) && !leg.jump, "executor: a clear path needs no drop");
+    }
+
+    // A stuck driver detours to its gate's approach for 20 s; at its dest, or after a new dest, it is not stuck.
+    {
+        Order o;
+        o.act = Act::Drive;
+        o.lane = Lane::East;
+        o.dest = StandOff(Gate::Blue);
+        Vec3 const gate = Approach(Gate::Blue);
+        Vec3 const dest = o.dest;
+        auto from = [dest](float dist) { return Vec3{dest.x + dist, dest.y, dest.z}; };
+        Headway h;
+        Check(Exact(DriveSpot(o, from(60.0f), 0, h, 1000), dest), "executor: a driver drives to its dest");
+        Check(Exact(DriveSpot(o, from(57.0f), 0, h, 6000), dest), "executor: making headway it keeps on");
+        Check(Exact(DriveSpot(o, from(56.5f), 0, h, 15000), dest),
+              "executor: 9 s without 2 yd gained is not stuck yet");
+        Check(Exact(DriveSpot(o, from(56.5f), 0, h, 16000), gate) && h.detourUntilMs == 36000,
+              "executor: after 10 s without 2 yd gained it drives to the gate's approach");
+        Check(Exact(DriveSpot(o, from(50.0f), 0, h, 35999), gate), "executor: for 20 s");
+        Check(Exact(DriveSpot(o, from(50.0f), 0, h, 36000), dest) && h.detourUntilMs == 0,
+              "executor: then back to its dest");
+        Check(Exact(DriveSpot(o, from(50.0f), 0, h, 45000), dest), "executor: its headway starts again after a detour");
+        Headway still;
+        bool stayed = true;
+        for (std::uint32_t t = 1000; t <= 40000; t += 1000)
+            stayed = stayed && Exact(DriveSpot(o, from(2.0f), 0, still, t), dest);
+        Check(stayed && still.detourUntilMs == 0, "executor: a driver standing at its dest is never stuck");
+        Headway moved;
+        DriveSpot(o, from(60.0f), 0, moved, 1000);
+        Order next = o;
+        next.dest = RamSpot(Gate::Blue);
+        DriveSpot(next, from(59.0f), 0, moved, 9000);
+        Check(Exact(DriveSpot(next, from(59.0f), 0, moved, 12000), next.dest),
+              "executor: a new dest starts its headway again");
+        // The detour starts 10 s before the millisecond clock wraps and ends 10 s after.
+        Headway wrap;
+        std::uint32_t const t0 = 0xFFFFB000u;
+        DriveSpot(o, from(60.0f), 0, wrap, t0);
+        Check(Exact(DriveSpot(o, from(60.0f), 0, wrap, t0 + 10000u), gate) &&
+                  Exact(DriveSpot(o, from(60.0f), 0, wrap, t0 + 15000u), gate) &&
+                  Exact(DriveSpot(o, from(60.0f), 0, wrap, t0 + 29000u), gate) &&
+                  Exact(DriveSpot(o, from(60.0f), 0, wrap, t0 + 30000u), dest),
+              "executor: the detour survives the millisecond clock wrapping");
+        Order relic = o;
+        relic.lane = Lane::West;
+        Check(DriveGate(relic, Mask({Gate::Green, Gate::Purple, Gate::Yellow, Gate::Chamber})) == Gate::Chamber &&
+                  DriveGate(o, 0) == Gate::Blue,
+              "executor: a driver's gate is its lane's next one, the chamber's at the relic");
+    }
+
+    // Steady: with nothing kept the planner's order passes through; a swap or no order forgets what was kept.
+    {
+        Snapshot s = Match(15);
+        bool same = true;
+        for (Member const& m : s.members)
+        {
+            Keep keep;
+            Order const fresh = Plan(s, m.guid, Side::Alliance);
+            same = same && SameOrder(Steady(s, m.guid, fresh, keep, 1000), fresh);
+        }
+        Check(same, "executor: with nothing kept, every order passes through unchanged");
+        std::uint64_t const lead = Ranked(s, 0);
+        Keep keep;
+        Steady(s, lead, Of(s, lead), keep, 1000);
+        Check(keep.act != Act::None && keep.berth.radius >= SpreadMin && keep.atMs == 1000,
+              "executor: fixture: the order and the bot's berth are kept");
+        Order swap;
+        swap.swap = true;
+        swap.attackers = Side::Horde;
+        Check(SameOrder(Steady(s, lead, swap, keep, 2000), swap) && keep.act == Act::None && keep.atMs == 0,
+              "executor: a swap passes through and forgets what was kept");
+        Steady(s, lead, Of(s, lead), keep, 3000);
+        Check(SameOrder(Steady(s, lead, Order(), keep, 4000), Order()) && keep.act == Act::None,
+              "executor: no order keeps nothing");
+        Order const fresh = Of(s, lead);
+        Check(SameOrder(Steady(s, 4242, fresh, keep, 5000), fresh) && keep.act == Act::None,
+              "executor: a bot not in the snapshot passes through");
+    }
+
+    // Task 5 N1: a driver on foot keeps its demolisher while it stays free, wherever the planner's pick wanders.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const d = Ranked(s, 0);
+        Keep keep;
+        Order const first = Steady(s, d, Of(s, d), keep, 1000);
+        int const slot = Heading(s, first);
+        Find(s, d).pos = EastDock;
+        Order const fresh = Of(s, d);
+        Check(slot == 2 && Heading(s, fresh) >= 0 && Heading(s, fresh) != slot,
+              "executor: fixture: across y = 0 the planner hands the driver another demolisher");
+        Order const kept = Steady(s, d, fresh, keep, 2000);
+        Check(Heading(s, kept) == slot && kept.role == Role::Driver && kept.act == Act::Move &&
+                  Exact(kept.dest, s.demolishers[2].pos) && keep.slot == 2,
+              "executor: out of boarding range it keeps walking to its own demolisher");
+        Find(s, d).pos = Vec3{1618.0f, -1.0f, 8.0f};
+        Order const between = Of(s, d);
+        Order const boards = Steady(s, d, between, keep, 3000);
+        Check(Heading(s, between) != slot && boards.act == Act::Board && boards.slot == slot &&
+                  boards.role == Role::Driver && Exact(boards.dest, s.demolishers[2].pos),
+              "executor: within boarding range of its own demolisher it boards that one");
+        s.phase = Phase::Warmup;
+        s.demolishers[2].selectable = false;
+        Order const waits = Steady(s, d, Of(s, d), keep, 4000);
+        Check(waits.act == Act::Move && Heading(s, waits) == slot,
+              "executor: in the warmup it walks to it until it can be boarded (F17)");
+        s.phase = Phase::Live;
+        s.demolishers[2].selectable = true;
+        s.demolishers[2].occupant = 999;
+        Order const lost = Of(s, d);
+        Check(SameOrder(Steady(s, d, lost, keep, 5000), lost) && keep.slot != 2,
+              "executor: once another sits in it the planner's pick stands");
+    }
+
+    // Task 5 M3: an escort's dest that jumps waits one plan; M1: a threat it was given is kept; M2: urgency lingers.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const e = Ranked(s, 8);
+        Vec3 const a = StandOff(Gate::Green);
+        Vec3 const b = Off(a, 0.0f, -30.0f, 0.0f);
+        Find(s, e).pos = Off(a, 2.0f, 0.0f, 0.0f);
+        Keep keep;
+        Check(Exact(Steady(s, e, Walking(Role::Escort, a), keep, 1000).dest, a),
+              "executor: an escort's first dest stands");
+        Check(Exact(Steady(s, e, Walking(Role::Escort, b), keep, 2000).dest, a) && keep.held,
+              "executor: an escort's dest jumping 30 yd waits a plan (M3)");
+        Check(Exact(Steady(s, e, Walking(Role::Escort, b), keep, 3000).dest, b) && !keep.held,
+              "executor: confirmed by the next plan, it is taken");
+        Steady(s, e, Walking(Role::Escort, Off(b, 0.0f, -30.0f, 0.0f)), keep, 4000);
+        Check(Exact(Steady(s, e, Walking(Role::Escort, Off(b, 5.0f, 0.0f, 0.0f)), keep, 5000).dest,
+                    Off(b, 5.0f, 0.0f, 0.0f)),
+              "executor: a one-plan flicker is ignored, and the dest back by the old one is taken");
+        Check(Exact(Steady(s, e, Walking(Role::Escort, Off(b, 15.0f, 0.0f, 0.0f)), keep, 6000).dest,
+                    Off(b, 15.0f, 0.0f, 0.0f)),
+              "executor: an escort's dest moving under 20 yd a plan is never held");
+        Keep capper;
+        Steady(s, e, Walking(Role::Capper, a), capper, 1000);
+        Check(Exact(Steady(s, e, Walking(Role::Driver, b), capper, 2000).dest, a),
+              "executor: an escorting driver's or capper's jump waits a plan too");
+        std::uint64_t const h = Defender(s, 6);
+        Keep hunter;
+        Steady(s, h, Walking(Role::Hunter, Post(Gate::Purple)), hunter, 1000);
+        Check(Exact(Steady(s, h, Walking(Role::Hunter, Post(Gate::Yellow)), hunter, 2000).dest, Post(Gate::Yellow)),
+              "executor: a defender's new post is never held");
+        Keep late;
+        Steady(s, e, Walking(Role::Escort, a), late, 1000);
+        Check(Exact(Steady(s, e, Walking(Role::Escort, b), late, 4500).dest, b),
+              "executor: an order kept longer ago than 3 s is forgotten");
+    }
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const e = Ranked(s, 8);
+        Vec3 const a = StandOff(Gate::Green);
+        std::uint64_t const first = Defender(s, 4);
+        std::uint64_t const second = Defender(s, 5);
+        Find(s, first).pos = Off(a, 5.0f, 0.0f, 0.0f);
+        Find(s, second).pos = Off(a, 8.0f, 0.0f, 0.0f);
+        Find(s, e).pos = Off(a, 3.0f, 0.0f, 0.0f);
+        Order o = Walking(Role::Escort, a);
+        Keep keep;
+        o.target = first;
+        Steady(s, e, o, keep, 1000);
+        o.target = second;
+        Check(Steady(s, e, o, keep, 2000).target == first, "executor: an escort keeps the threat it was fighting (M1)");
+        Find(s, first).pos = Off(a, 45.0f, 0.0f, 0.0f);
+        Check(Steady(s, e, o, keep, 3000).target == second, "executor: one gone 40 yd off is dropped for the new pick");
+        Find(s, first).pos = Off(a, 5.0f, 0.0f, 0.0f);
+        o.target = first;
+        Steady(s, e, o, keep, 4000);
+        Find(s, first).alive = false;
+        o.target = second;
+        Check(Steady(s, e, o, keep, 5000).target == second, "executor: a dead one is dropped for the new pick");
+        Find(s, first).alive = true;
+        o.target = first;
+        Steady(s, e, o, keep, 6000);
+        o.target = 0;
+        Check(Steady(s, e, o, keep, 7000).target == 0, "executor: with no threat named none is kept");
+    }
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const e = Ranked(s, 8);
+        Vec3 const a = StandOff(Gate::Green);
+        Order o = Walking(Role::Escort, a);
+        Keep keep;
+        o.urgent = true;
+        Find(s, e).pos = Off(a, 30.0f, 0.0f, 0.0f);
+        Steady(s, e, o, keep, 1000);
+        o.urgent = false;
+        Find(s, e).pos = Off(a, 20.0f, 0.0f, 0.0f);
+        Check(Steady(s, e, o, keep, 2000).urgent,
+              "executor: an escort catching up stays urgent inside the 25 yd edge (M2)");
+        Find(s, e).pos = Off(a, 7.5f, 0.0f, 0.0f);
+        Check(!Steady(s, e, o, keep, 3000).urgent, "executor: within 8 yd of its dest it may fight again");
+        Find(s, e).pos = Off(a, 20.0f, 0.0f, 0.0f);
+        Check(!Steady(s, e, o, keep, 4000).urgent, "executor: once calm it waits for the planner's urgency");
+        std::uint64_t const r = Ranked(s, 9);
+        Order run = Walking(Role::None, RelicFloor);
+        Keep runner;
+        run.urgent = true;
+        Find(s, r).pos = Off(RelicFloor, 50.0f, 0.0f, 0.0f);
+        Steady(s, r, run, runner, 1000);
+        run.urgent = false;
+        Find(s, r).pos = Off(RelicFloor, 70.0f, 0.0f, 0.0f);
+        Check(!Steady(s, r, run, runner, 2000).urgent, "executor: only an escort keeps an urgency the planner dropped");
     }
 }
