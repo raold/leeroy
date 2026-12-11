@@ -9,12 +9,14 @@ and keeps test_results.json, the exit code and the logs as a receipt in <data>/r
 
 Upstream's run_test.py is not used: it starts the worldserver beside it without the dojo's configs and refuses while
 any worldserver.exe runs, which on this machine is always the live one. Every check the dojo's other jobs make applies
-instead: the preflight (which also checks test_env), a committed candidate matching its build receipts, the MySQL
-instance's identity, free dojo ports and a stopped dojo world.
+instead: the preflight (which also checks test_env), a committed candidate matching its build receipts, mod-leeroy
+provably off (its compiled defaults would open the guild bridge on the live port), the MySQL instance's identity, free
+dojo ports and a stopped dojo world. On Windows the worldserver runs in a job object that kills it if this tool dies.
 """
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -25,7 +27,7 @@ import uuid
 from pathlib import Path
 
 from . import conf, mysql, world
-from .layout import Layout, LayoutError, db_endpoint, is_loopback, norm
+from .layout import Layout, LayoutError, db_endpoint, is_loopback, norm, read_conf
 from .raids import fingerprint
 
 DEFAULT_SCENARIOS = ("self_test", "bot_smoke", "ready_check")
@@ -36,6 +38,11 @@ UPDATES_KEY = "AC_UPDATES_ENABLE_DATABASES"
 POOL_KEY = "AC_PLAYERBOTS_ADD_CLASS_ACCOUNT_POOL_SIZE"
 RUN_KEY = "AC_PLAYERBOTS_INTEGRATION_TEST_RUN"
 CONSOLE_KEY = "AC_CONSOLE_ENABLE"
+# mod-leeroy's compiled defaults are Leeroy.Enable on and the guild bridge on 127.0.0.1:7878, the live bridge's port.
+# A build with -RaidAcceptance or -OfflineAcceptance carries it; the harness never needs it.
+LEEROY_KEY = "AC_LEEROY_ENABLE"
+LEEROY_OFF = ("Leeroy.Enable", "Leeroy.HumanGuid", "Leeroy.GuildId")
+ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 REVIEWED_KEYS = frozenset((*DB_KEYS.values(), UPDATES_KEY, POOL_KEY))
 # Login and characters; the world bit (4) stays off, so the shared dojo world schema is never written.
 UPDATES_MASK = 3
@@ -90,21 +97,34 @@ def render_test_env(layout: Layout, password: str, pool_size: int) -> str:
 
 
 def parse_test_env(text: str) -> dict[str, str]:
-    """KEY=VALUE lines, blank lines and #-comments skipped, later keys winning: run_test.py's load_env."""
+    """KEY=VALUE lines, blank lines and #-comments skipped, later keys winning: run_test.py's load_env. A line
+    without '=' is recorded under the empty key, so check_test_env refuses it without ever echoing it."""
     env: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        key, _, value = line.partition("=")
+        key, sep, value = line.partition("=")
+        if not sep:
+            env[""] = ""
+            continue
         env[key.strip()] = value.strip()
     return env
+
+
+def _unreviewed(key: str) -> str:
+    """A refusal that names a key only when it is shaped like one: never a whole line, which could be a password."""
+    if key == "":
+        return "a line without '=' (not KEY=VALUE)"
+    if not ENV_NAME_RE.match(key):
+        return "a key that is not an environment variable name"
+    return f"{key} is not a reviewed harness setting"
 
 
 def check_test_env(layout: Layout, env: dict[str, str]) -> list[str]:
     """Why env could reach anything but the dojo instance's harness schemas (empty when it cannot). No values echoed
     for the database keys beyond host, port and schema."""
-    problems = [f"{key} is not a reviewed harness setting" for key in sorted(set(env) - REVIEWED_KEYS)]
+    problems = [_unreviewed(key) for key in sorted(set(env) - REVIEWED_KEYS)]
     harness = layout.harness_schemas
     for kind, key in DB_KEYS.items():
         value = env.get(key)
@@ -151,7 +171,8 @@ def describe_env(env: dict[str, str]) -> dict[str, str]:
 
 
 def harness_env(layout: Layout, env: dict[str, str], scenarios: list[str]) -> dict[str, str]:
-    """The worldserver's environment: no inherited AC_* override, then test_env and the harness's own two keys."""
+    """The worldserver's environment: no inherited AC_* override, then test_env, the harness's own two keys and
+    mod-leeroy off whatever its configuration says (an environment override beats the .conf)."""
     problems = check_test_env(layout, env)
     if problems:
         raise HarnessError("test_env: " + "; ".join(problems))
@@ -159,7 +180,26 @@ def harness_env(layout: Layout, env: dict[str, str], scenarios: list[str]) -> di
     child.update(env)
     child[RUN_KEY] = ",".join(scenarios)
     child[CONSOLE_KEY] = "0"
+    child[LEEROY_KEY] = "0"
     return child
+
+
+def check_side_modules(layout: Layout) -> None:
+    """As raid acceptance requires: no arena manifest for mod-dojo, and mod-leeroy provably off. Off means the build
+    registers no mod-leeroy, or the runtime's mod_leeroy.conf says Leeroy.Enable, HumanGuid and GuildId = 0; a build
+    that carries it with no mod_leeroy.conf would run its defaults, the bridge on the live port."""
+    configured = _receipt(Path(layout.roots["build"]) / "dojo-configure.json")
+    registered = configured.get("registered")
+    built = (configured.get("raid_acceptance") or configured.get("offline_acceptance")
+             or not isinstance(registered, list) or "mod_leeroy" in registered)
+    path = layout.configs / "modules" / "mod_leeroy.conf"
+    settings = read_conf(path)
+    if (built or path.is_file()) and any(settings.get(key) != "0" for key in LEEROY_OFF):
+        raise LayoutError(f"{norm(path)} must say Leeroy.Enable, Leeroy.HumanGuid and Leeroy.GuildId = 0 for this "
+                          "build (without it mod-leeroy runs its defaults, the guild bridge on 127.0.0.1:7878); "
+                          "run realm provision")
+    if read_conf(layout.configs / "modules" / "mod_dojo.conf").get("Dojo.Scenario.Manifest"):
+        raise LayoutError("mod_dojo.conf pins an arena scenario; provision without --scenario for the harness")
 
 
 def prepare_sql(layout: Layout, fresh: bool = False) -> str:
@@ -173,6 +213,30 @@ def prepare_sql(layout: Layout, fresh: bool = False) -> str:
                      "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;")
         lines.append(f"GRANT ALL PRIVILEGES ON {mysql.grant_db_pattern(name)}.* TO {user}@'127.0.0.1';")
     return "\n".join(lines) + "\n"
+
+
+def checked_preflight(layout: Layout, log=print) -> tuple[dict, bool]:
+    """The preflight, except that a stale test_env alone (from an older layout) does not stop the job that rewrites it:
+    (report, True) then, and the caller re-runs the strict preflight once prepare() has written a fresh one."""
+    code, report = world.preflight_report(layout)
+    if code == 0 and report.get("ok"):
+        return report, False
+    fails = [c for c in report.get("checks", []) if c.get("status") == "FAIL"]
+    if fails and all(c.get("check") == "harness test_env" for c in fails) and test_env_path(layout).is_file():
+        log(f"{norm(test_env_path(layout))} is stale ({fails[0].get('detail')}); every other preflight check "
+            "passed, so it is rewritten")
+        return report, True
+    raise world.WorldError(world.preflight_failure(report))
+
+
+def prepare_checked(layout: Layout, *, fresh: bool = False, log=print) -> dict:
+    """--prepare-only: the preflight (a stale test_env allowed), the schemas and a fresh test_env, then the strict
+    preflight again when the old file was stale."""
+    _, stale = checked_preflight(layout, log)
+    prepared = prepare(layout, fresh=fresh, log=log)
+    if stale:
+        world.preflight(layout)
+    return prepared
 
 
 def prepare(layout: Layout, *, fresh: bool = False, log=print) -> dict:
@@ -295,6 +359,77 @@ def _spawn(args: list[str], *, cwd: Path, env: dict[str, str], stdout) -> subpro
                             stderr=subprocess.STDOUT, creationflags=flags)
 
 
+class _BasicLimits(ctypes.Structure):
+    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", ctypes.c_uint32), ("SchedulingClass", ctypes.c_uint32)]
+
+
+class _ExtendedLimits(ctypes.Structure):
+    _fields_ = [("BasicLimitInformation", _BasicLimits), ("IoInfo", ctypes.c_uint64 * 6),
+                ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+
+
+class KillOnClose:
+    """A Windows job object that kills the worldserver when its last handle closes: if this tool dies (a closed
+    terminal, a stopped background task) the harness world dies with it instead of running on unattended, which
+    realm world-stop could not end (its RA account lives in the dojo's auth schema, not the harness's). Elsewhere,
+    or when Windows refuses the assignment, it does nothing and the receipt says so."""
+
+    def __init__(self):
+        self.handle = None
+        self._kernel32 = None
+
+    def assign(self, proc) -> bool:
+        process = getattr(proc, "_handle", None)
+        if os.name != "nt" or process is None:
+            return False
+        try:
+            return self._assign(int(process))
+        except (OSError, AttributeError, ValueError):
+            return False
+
+    def _assign(self, process: int) -> bool:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
+        kernel32.SetInformationJobObject.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
+        kernel32.AssignProcessToJobObject.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return False
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not (kernel32.SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits),
+                                                 ctypes.sizeof(limits))
+                and kernel32.AssignProcessToJobObject(job, process)):
+            kernel32.CloseHandle(job)
+            return False
+        self.handle, self._kernel32 = job, kernel32
+        return True
+
+    def close(self) -> None:
+        if self.handle:
+            self._kernel32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def _stop(proc, report: dict, why: str) -> None:
+    """Kills the worldserver and waits for it, recording rather than raising when it outlives the wait."""
+    proc.kill()
+    try:
+        report["exit_code"] = proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        report["still_running"] = f"worldserver pid {proc.pid} was still running 60 s after it was killed ({why})"
+
+
 def run(layout: Layout, *, scenarios=DEFAULT_SCENARIOS, timeout: int = DEFAULT_TIMEOUT_S, fresh_db: bool = False,
         log=print, spawn=_spawn) -> dict:
     tokens = parse_scenarios(scenarios)
@@ -302,11 +437,14 @@ def run(layout: Layout, *, scenarios=DEFAULT_SCENARIOS, timeout: int = DEFAULT_T
         raise HarnessError("--timeout must be 60-21600 seconds")
     if world.running(layout):
         raise world.WorldError("the playerbots harness needs a stopped dojo world")
-    preflight = world.preflight(layout)
+    preflight, stale = checked_preflight(layout, log)
     source = candidate(layout)
+    check_side_modules(layout)
     world._require_mysql(layout)
     world._ports_free(layout)
     prepared = prepare(layout, fresh=fresh_db, log=log)
+    if stale:
+        preflight = world.preflight(layout)
     test_env = parse_test_env(test_env_path(layout).read_text(encoding="utf-8"))
     env = harness_env(layout, test_env, tokens)
     args = world.worldserver_args(layout)
@@ -322,48 +460,60 @@ def run(layout: Layout, *, scenarios=DEFAULT_SCENARIOS, timeout: int = DEFAULT_T
         shutil.move(results, out / f"stale-{RESULTS}")
         report["stale_results_moved"] = True
     proc = None
+    job = KillOnClose()
     started = time.monotonic()
     try:
         with open(out / "worldserver.out", "wb") as stdout:
             proc = spawn(args, cwd=layout.runtime, env=env, stdout=stdout)
             report["pid"] = proc.pid
+            report["kill_on_close"] = job.assign(proc)
             log(f"playerbots harness: worldserver pid {proc.pid} running {', '.join(tokens)} (timeout {timeout} s)")
             try:
                 report["exit_code"] = proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 report["timed_out"] = True
-                proc.kill()
-                report["exit_code"] = proc.wait(timeout=60)
+                _stop(proc, report, "timeout")
     except (OSError, subprocess.SubprocessError) as e:
         report["error"] = f"{type(e).__name__}: {e}"
     finally:
-        if proc is not None and proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=60)
+        if proc is not None and "still_running" not in report and proc.poll() is None:
             report["killed"] = True
+            _stop(proc, report, "the job ended early")
+        job.close()
         report["elapsed_s"] = round(time.monotonic() - started, 1)
-        try:
-            world._clean_stopped(layout, proc.pid if proc is not None else 0)
-        except world.WorldError as e:
-            report["pid_record_error"] = str(e)
-        world.clean_tmp(layout)
+        problems = []
+        if "still_running" in report:
+            problems.append(report["still_running"] + "; its PID record is kept")
+        else:
+            try:
+                world._clean_stopped(layout, proc.pid if proc is not None else 0)
+            except world.WorldError as e:
+                report["pid_record_error"] = str(e)
+                problems.append(f"PID record: {e}")
         data, problem = None, "the worldserver did not start"
-        if results.exists():
-            shutil.move(results, out / RESULTS)
-            report["results_sha256"] = fingerprint(out / RESULTS)
-            data, problem = read_results(out / RESULTS)
-        elif proc is not None:
-            problem = f"the harness wrote no {RESULTS}"
+        try:
+            world.clean_tmp(layout)
+            if results.exists():
+                shutil.move(results, out / RESULTS)
+                report["results_sha256"] = fingerprint(out / RESULTS)
+                data, problem = read_results(out / RESULTS)
+            elif proc is not None:
+                problem = f"the harness wrote no {RESULTS}"
+            report["logs"] = {}
+            for name in LOGS:
+                if (layout.logs / name).is_file():
+                    shutil.copyfile(layout.logs / name, out / name)
+                    report["logs"][name] = fingerprint(out / name)
+        except OSError as e:
+            report["collect_error"] = f"{type(e).__name__}: {e}"
+            problems.append(f"collecting the run's files failed: {report['collect_error']}")
         report["results"] = (data or {}).get("results")
-        report["logs"] = {}
-        for name in LOGS:
-            if (layout.logs / name).is_file():
-                shutil.copyfile(layout.logs / name, out / name)
-                report["logs"][name] = fingerprint(out / name)
         report.update(verdict(exit_code=report["exit_code"], timed_out=report["timed_out"], results=data,
                               results_problem=problem, tokens=tokens))
         if "error" in report:
-            report["problems"].append(report["error"])
+            problems.append(report["error"])
+        if problems:
+            report["problems"] += problems
             report["ok"] = False
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

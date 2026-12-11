@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,20 @@ class Base(unittest.TestCase):
         dist = self.lay.build_bin / "configs" / "modules" / "playerbots.conf.dist"
         dist.parent.mkdir(parents=True)
         dist.write_text("[worldserver]\nPlayerbots.AddClassAccountPoolSize = 50\n", encoding="utf-8")
+        self.configure({"registered": ["mod_dojo", "mod_playerbots"]})
+
+    def configure(self, receipt: dict) -> None:
+        build = Path(self.lay.roots["build"])
+        build.mkdir(parents=True, exist_ok=True)
+        (build / "dojo-configure.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+    def conf(self, name: str, text: str | None) -> None:
+        path = self.lay.configs / "modules" / name
+        if text is None:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
     def tearDown(self):
         self.s.close()
@@ -68,6 +83,38 @@ class SchemaTest(Base):
         self.assertEqual(checks.expected_schemas(self.lay, harness=True),
                          set(self.lay.schemas.values()) | set(self.lay.harness_schemas.values()))
 
+    def test_db_check_still_runs_where_harness_names_cannot_exist(self):
+        """A 42-48 character dojo schema leaves no room for _pbtest: db-check judges the dojo schemas alone."""
+        lay = self.s.load(database__schemas__auth="dojo_auth_" + "x" * 35)
+        with self.assertRaises(layout.LayoutError):
+            lay.harness_schemas
+        self.assertEqual(checks.harness_names(lay), set())
+        lay.server.my_ini.parent.mkdir(parents=True, exist_ok=True)
+        lay.server.my_ini.write_text(mysql.render_my_ini(lay.server), encoding="utf-8")
+
+        class FakeDb:
+            def __init__(self, root):
+                self.root = root
+
+            def query(self, sql, database=None, timeout=120):
+                if sql.startswith("SHOW DATABASES"):
+                    system = ["mysql", "sys"] if self.root else ["information_schema"]
+                    return [[s] for s in [*lay.schemas.values(), *system]]
+                if sql.startswith("SELECT user, host"):
+                    return [["root", "localhost"], ["root", "127.0.0.1"], ["dojo", "127.0.0.1"]]
+                if sql.startswith("SHOW GRANTS"):
+                    return [[g] for g in checks.expected_grants(lay)]
+                if self.root:
+                    return []
+                raise mysql.MysqlError("mysql exited 1: ERROR 1044: Access denied")
+        ident = {"port": "13306", "datadir": "x", "server_uuid": "u", "bind_address": "127.0.0.1", "version": "8.4",
+                 "log_bin": "0", "performance_schema": "0", "named_pipe": "0", "shared_memory": "0"}
+        clients = iter([FakeDb(True), FakeDb(False)])
+        with mock.patch.object(mysql, "Client", side_effect=lambda *a: next(clients)), \
+                mock.patch.object(mysql, "verify_identity", return_value=ident):
+            report = checks.db_check(lay)
+        self.assertTrue(report["ok"], [c for c in report["checks"] if c["status"] == "FAIL"])
+
 
 class TestEnvTest(Base):
     def test_rendered_test_env_is_upstreams_format_and_passes(self):
@@ -96,6 +143,7 @@ class TestEnvTest(Base):
             ({"AC_WORLD_SERVER_PORT": "8085"}, ("not a reviewed harness setting",)),
             ({"AC_PLAYERBOTS_INTEGRATION_TEST_RUN": "all"}, ("not a reviewed harness setting",)),
             ({"AC_PLAYERBOTS_ADD_CLASS_ACCOUNT_POOL_SIZE": "0"}, ("1-1000",)),
+            ({"AC_LEEROY_ENABLE": "1"}, ("not a reviewed harness setting",)),
         ]
         for edits, expected in cases:
             env = self.env()
@@ -110,6 +158,15 @@ class TestEnvTest(Base):
                     self.assertIn(text, problems)
                 self.assertNotIn(PW, problems)
 
+    def test_a_malformed_line_is_refused_without_echoing_it(self):
+        text = pbharness.render_test_env(self.lay, PW, 50)
+        for line, expected in ((f"127.0.0.1;13306;dojo;{PW};dojo_auth_pbtest", "a line without '='"),
+                               (f"dojo{PW}=1", "not an environment variable name")):
+            with self.subTest(expected=expected):
+                problems = " | ".join(pbharness.check_test_env(self.lay, pbharness.parse_test_env(text + line + "\n")))
+                self.assertIn(expected, problems)
+                self.assertNotIn(PW, problems)
+
     def test_the_child_environment_is_test_env_and_the_run_only(self):
         inherited = {"AC_WORLD_SERVER_PORT": "8085", "AC_LOGIN_DATABASE_INFO": "127.0.0.1;3306;live;pw;acore_auth",
                      "PATH": os.environ.get("PATH", "")}
@@ -119,9 +176,10 @@ class TestEnvTest(Base):
         self.assertEqual(env["AC_LOGIN_DATABASE_INFO"], f"127.0.0.1;13306;dojo;{PW};dojo_auth_pbtest")
         self.assertEqual(env["AC_PLAYERBOTS_INTEGRATION_TEST_RUN"], "self_test,bot_smoke")
         self.assertEqual(env["AC_CONSOLE_ENABLE"], "0")
+        self.assertEqual(env["AC_LEEROY_ENABLE"], "0")   # mod-leeroy's defaults would bind the live bridge port
         self.assertEqual({k for k in env if k.startswith("AC_")},
                          pbharness.REVIEWED_KEYS | {"AC_PLAYERBOTS_INTEGRATION_TEST_RUN", "AC_CONSOLE_ENABLE",
-                                                    "AC_DISABLE_INTERACTIVE"})
+                                                    "AC_DISABLE_INTERACTIVE", "AC_LEEROY_ENABLE"})
         bad = self.env() | {"AC_LOGIN_DATABASE_INFO": f"127.0.0.1;3306;dojo;{PW};acore_auth"}
         with self.assertRaises(pbharness.HarnessError) as caught:
             pbharness.harness_env(self.lay, bad, ["self_test"])
@@ -145,6 +203,41 @@ class TestEnvTest(Base):
         (self.lay.build_bin / "configs" / "modules" / "playerbots.conf.dist").write_text("x = 1\n", encoding="utf-8")
         with self.assertRaises(pbharness.HarnessError):
             pbharness.stock_pool_size(self.lay)
+
+
+class SideModulesTest(Base):
+    OFF = "Leeroy.Enable = 0\nLeeroy.HumanGuid = 0\nLeeroy.GuildId = 0\n"
+
+    def test_mod_leeroy_must_be_provably_off(self):
+        refused = [
+            ({"registered": ["mod_dojo", "mod_leeroy", "mod_playerbots"]}, None, "build registers it, no conf"),
+            ({"registered": ["mod_dojo", "mod_playerbots"], "raid_acceptance": True}, None, "raid build, no conf"),
+            ({"registered": ["mod_dojo", "mod_playerbots"], "offline_acceptance": True}, None, "offline build, no conf"),
+            ({}, None, "an older receipt that lists no modules"),
+            ({"registered": ["mod_dojo", "mod_leeroy", "mod_playerbots"]}, self.OFF.replace("Enable = 0", "Enable = 1"),
+             "enabled"),
+            ({"registered": ["mod_dojo", "mod_leeroy", "mod_playerbots"]}, "Leeroy.HumanGuid = 0\nLeeroy.GuildId = 0\n",
+             "Enable left to its default"),
+            ({"registered": ["mod_dojo", "mod_playerbots"]}, "Leeroy.Enable = 1\n", "a stray enabling conf"),
+        ]
+        for receipt, text, why in refused:
+            self.configure(receipt)
+            self.conf("mod_leeroy.conf", text)
+            with self.subTest(why), self.assertRaises(layout.LayoutError):
+                pbharness.check_side_modules(self.lay)
+        for receipt, text in (({"registered": ["mod_dojo", "mod_playerbots"]}, None),
+                              ({"registered": ["mod_dojo", "mod_leeroy", "mod_playerbots"], "raid_acceptance": True},
+                               self.OFF)):
+            self.configure(receipt)
+            self.conf("mod_leeroy.conf", text)
+            pbharness.check_side_modules(self.lay)
+
+    def test_an_arena_manifest_is_refused(self):
+        self.conf("mod_dojo.conf", 'Dojo.Scenario.Manifest = "F:/dojo/scenarios/x.json"\n')
+        with self.assertRaises(layout.LayoutError):
+            pbharness.check_side_modules(self.lay)
+        self.conf("mod_dojo.conf", 'Dojo.Scenario.Manifest = ""\n')
+        pbharness.check_side_modules(self.lay)
 
 
 def results(*entries):
@@ -202,17 +295,17 @@ class FakeRoot:
 
 
 class FakeProc:
-    def __init__(self, code=0, hang=False):
+    def __init__(self, code=0, hang=False, immortal=False):
         self.pid = 4242
-        self.code, self.hang, self.killed = code, hang, False
+        self.code, self.hang, self.immortal, self.killed = code, hang, immortal, False
 
     def wait(self, timeout=None):
-        if self.hang and not self.killed:
+        if self.immortal or (self.hang and not self.killed):
             raise subprocess.TimeoutExpired("worldserver", timeout)
         return self.code
 
     def poll(self):
-        return None if self.hang and not self.killed else self.code
+        return None if self.immortal or (self.hang and not self.killed) else self.code
 
     def kill(self):
         self.killed = True
@@ -229,6 +322,7 @@ class RunTest(Base):
         self.spawned = []
         patches = [
             mock.patch.object(world, "running", return_value=False),
+            mock.patch.object(world, "preflight_report", return_value=(0, {"ok": True, "checks": []})),
             mock.patch.object(world, "preflight", return_value={"ok": True, "checks": []}),
             mock.patch.object(world, "_require_mysql", return_value=None),
             mock.patch.object(world, "_ports_free", return_value=None),
@@ -241,14 +335,14 @@ class RunTest(Base):
             p.start()
             self.addCleanup(p.stop)
 
-    def spawn(self, proc, data=None):
+    def spawn(self, proc, data=None, pid_record=None):
         lay = self.lay
 
         def fake(args, *, cwd, env, stdout):
             self.spawned.append((args, cwd, env))
             # What the worldserver does: its PID record, its logs, and the harness's results in the working directory.
             lay.run_dir.mkdir(parents=True, exist_ok=True)
-            (lay.run_dir / "worldserver.pid").write_text(str(proc.pid), encoding="ascii")
+            (lay.run_dir / "worldserver.pid").write_text(str(pid_record or proc.pid), encoding="ascii")
             lay.logs.mkdir(parents=True, exist_ok=True)
             (lay.logs / "Server.log").write_text("IntegrationTest: all scenarios finished\n", encoding="utf-8")
             if data is not None:
@@ -283,6 +377,8 @@ class RunTest(Base):
         self.assertEqual(args[1:], ["-c", str(self.lay.configs / "worldserver.conf")])
         self.assertTrue(args[0].endswith("worldserver.exe"))
         self.assertEqual(env["AC_PLAYERBOTS_INTEGRATION_TEST_RUN"], "self_test,bot_smoke,ready_check")
+        self.assertEqual(env["AC_LEEROY_ENABLE"], "0")
+        self.assertFalse(report["kill_on_close"])   # a fake process has no Windows handle
         self.assertEqual(pbharness.check_test_env(self.lay, pbharness.parse_test_env(
             pbharness.test_env_path(self.lay).read_text(encoding="utf-8"))), [])
         self.assertTrue(any("CREATE DATABASE IF NOT EXISTS `dojo_auth_pbtest`" in s for s in self.root.sql))
@@ -306,6 +402,49 @@ class RunTest(Base):
         self.assertIn("timeout", " ".join(report["problems"]))
         self.assertIn("the harness wrote no test_results.json", report["problems"])
 
+    def test_a_world_that_outlives_its_kill_still_leaves_a_receipt(self):
+        proc = FakeProc(1, immortal=True)
+        report = pbharness.run(self.lay, timeout=60, log=lambda *_: None, spawn=self.spawn(proc))
+        self.assertTrue(proc.killed)
+        self.assertFalse(report["ok"])
+        self.assertIn("still running 60 s after it was killed", " ".join(report["problems"]))
+        self.assertTrue((Path(report["out"]) / "report.json").is_file())
+        self.assertTrue((self.lay.run_dir / "worldserver.pid").is_file())   # kept while the process may live
+
+    def test_a_pid_record_another_world_changed_fails_the_run(self):
+        data = results(("self_test", True), ("bot_smoke", True), ("ready_check", True))
+        report = pbharness.run(self.lay, log=lambda *_: None, spawn=self.spawn(FakeProc(0), data, pid_record=777))
+        self.assertFalse(report["ok"])
+        self.assertIn("pid_record_error", report)
+        self.assertTrue(any(p.startswith("PID record:") for p in report["problems"]))
+
+    def test_refuses_mod_leeroy_left_on_before_anything_runs(self):
+        self.configure({"registered": ["mod_dojo", "mod_leeroy", "mod_playerbots"], "raid_acceptance": True})
+        with self.assertRaises(layout.LayoutError):
+            pbharness.run(self.lay, log=lambda *_: None, spawn=self.spawn(FakeProc(0)))
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(self.root.sql, [])
+
+    def test_a_stale_test_env_alone_is_rewritten_not_fatal(self):
+        stale = pbharness.test_env_path(self.lay)
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("AC_LOGIN_DATABASE_INFO=127.0.0.1;13307;dojo;old;dojo_auth_pbtest\n", encoding="utf-8")
+        failing = {"ok": False, "checks": [{"status": "FAIL", "check": "harness test_env", "detail": "old port"}]}
+        data = results(("self_test", True), ("bot_smoke", True), ("ready_check", True))
+        with mock.patch.object(world, "preflight_report", return_value=(1, failing)):
+            report = pbharness.run(self.lay, log=lambda *_: None, spawn=self.spawn(FakeProc(0), data))
+        self.assertTrue(report["ok"], report["problems"])
+        world.preflight.assert_called_once()   # the strict preflight, after the rewrite
+        self.assertEqual(pbharness.check_test_env(self.lay, pbharness.parse_test_env(stale.read_text())), [])
+        other = {"ok": False, "checks": [*failing["checks"], {"status": "FAIL", "check": "port world", "detail": "x"}]}
+        with mock.patch.object(world, "preflight_report", return_value=(1, other)), \
+                self.assertRaises(world.WorldError):
+            pbharness.run(self.lay, log=lambda *_: None, spawn=self.spawn(FakeProc(0), data))
+        stale.unlink()
+        with mock.patch.object(world, "preflight_report", return_value=(1, failing)), \
+                self.assertRaises(world.WorldError):
+            pbharness.prepare_checked(self.lay, log=lambda *_: None)
+
     def test_a_failed_scenario_fails_the_run(self):
         data = results(("self_test", True), ("bot_smoke", False), ("ready_check", True))
         report = pbharness.run(self.lay, log=lambda *_: None, spawn=self.spawn(FakeProc(1), data))
@@ -325,7 +464,28 @@ class RunTest(Base):
         for kwargs in (dict(scenarios=["a;b"]), dict(timeout=10)):
             with self.subTest(kwargs=kwargs), self.assertRaises(pbharness.HarnessError):
                 pbharness.run(self.lay, log=lambda *_: None, spawn=self.spawn(FakeProc(0)), **kwargs)
-        world.preflight.assert_not_called()
+        world.preflight_report.assert_not_called()
+
+
+@unittest.skipUnless(os.name == "nt", "Windows job objects")
+class KillOnCloseTest(unittest.TestCase):
+    def test_closing_the_job_kills_the_world(self):
+        """If the tool dies its job handle closes, and Windows ends the process with it."""
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        job = pbharness.KillOnClose()
+        try:
+            self.assertTrue(job.assign(child))
+            self.assertIsNone(child.poll())
+            job.close()
+            self.assertIsNotNone(child.wait(timeout=15))
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=15)
+
+    def test_nothing_to_assign_is_reported_not_raised(self):
+        self.assertFalse(pbharness.KillOnClose().assign(FakeProc()))
 
 
 class CandidateTest(unittest.TestCase):
@@ -381,8 +541,10 @@ class CliTest(Base):
     def test_prepare_only_runs_the_preflight_first(self):
         path = self.s.write()
         calls = []
-        with mock.patch.object(world, "preflight", side_effect=lambda lay: calls.append("preflight")), \
-                mock.patch.object(pbharness, "prepare", side_effect=lambda lay, fresh: calls.append(("prepare", fresh))):
+        report = (0, {"ok": True, "checks": []})
+        with mock.patch.object(world, "preflight_report", side_effect=lambda lay: calls.append("preflight") or report), \
+                mock.patch.object(pbharness, "prepare",
+                                  side_effect=lambda lay, fresh, log: calls.append(("prepare", fresh))):
             code = main(["realm", "--layout", str(path), "pb-acceptance", "--prepare-only", "--fresh-db"])
         self.assertEqual(code, 0)
         self.assertEqual(calls, ["preflight", ("prepare", True)])

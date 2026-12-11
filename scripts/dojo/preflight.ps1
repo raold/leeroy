@@ -1032,9 +1032,19 @@ if ($testEnv -and (Test-Path -LiteralPath $testEnv -PathType Leaf)) {
     foreach ($line in [System.IO.File]::ReadAllLines($testEnv)) {
         $l = $line.Trim()
         if (-not $l -or $l.StartsWith('#')) { continue }
+        # A line without '=' or a key not shaped like an environment variable is refused without echoing it: a
+        # hand-edited line can be a whole host;port;user;password;schema string.
         $key, $value = $l.Split('=', 2)
+        if ($null -eq $value) {
+            $harnessProblems.Add("a line without '=' (not KEY=VALUE)")
+            continue
+        }
         $key = $key.Trim()
-        $value = if ($null -eq $value) { '' } else { $value.Trim() }
+        $value = $value.Trim()
+        if ($key -cnotmatch '^[A-Z][A-Z0-9_]{0,63}$') {
+            $harnessProblems.Add('a key that is not an environment variable name')
+            continue
+        }
         $harnessSeen[$key] = $true
         $n = 0
         if ($harnessDb.Contains($key)) {
@@ -1103,6 +1113,11 @@ foreach ($conf in @($liveConf, (Read-DojoConf "$($prod.configs)/authserver.conf"
         if ($conf.ContainsKey($key) -and [int]::TryParse($conf[$key], [ref] $n)) { $livePorts[$n] = "live $key" }
     }
 }
+# The live guild bridge (mod-leeroy, compiled default 7878) is a production port too.
+$liveLeeroy = Read-DojoConf "$($prod.configs)/modules/mod_leeroy.conf"
+$liveBridge = 0
+if (-not ($liveLeeroy.ContainsKey('Leeroy.Bridge.Port') -and [int]::TryParse($liveLeeroy['Leeroy.Bridge.Port'], [ref] $liveBridge))) { $liveBridge = 7878 }
+if (-not $livePorts.ContainsKey($liveBridge)) { $livePorts[$liveBridge] = 'live Leeroy.Bridge.Port' }
 $listening = @{}
 try {
     foreach ($listener in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
@@ -1171,6 +1186,25 @@ foreach ($entry in $configPorts) {
         Add-DojoCheck 'ok' "config $key" $shown
     }
     $bound[$n] = $key
+}
+# mod-leeroy's compiled defaults are Leeroy.Enable on and its guild bridge on 127.0.0.1:7878, the live bridge's port.
+# A training mod_leeroy.conf that leaves the bridge on must put it on loopback, on no live port (the live install's
+# own mod_leeroy.conf included). A missing file is not judged here: whether the staged worldserver carries mod-leeroy
+# is in its build receipts, which the jobs that start it check.
+$trainingLeeroy = if ($configsUsable) { Read-DojoConf "$configs/modules/mod_leeroy.conf" } else { @{} }
+if ($trainingLeeroy.Count -gt 0 -and $trainingLeeroy['Leeroy.Enable'] -ne '0') {
+    $bridgeHost = if ($trainingLeeroy.ContainsKey('Leeroy.Bridge.Host')) { $trainingLeeroy['Leeroy.Bridge.Host'] } else { '127.0.0.1' }
+    $bridgeText = if ($trainingLeeroy.ContainsKey('Leeroy.Bridge.Port')) { $trainingLeeroy['Leeroy.Bridge.Port'] } else { '7878' }
+    $n = 0
+    if (-not (Test-DojoLoopback $bridgeHost)) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $bridgeHost, not loopback"
+    } elseif (-not [int]::TryParse($bridgeText, [ref] $n) -or $n -lt 1 -or $n -gt 65535) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on, and '$bridgeText' is not a port (mod-leeroy then uses 7878)"
+    } elseif ($livePorts.ContainsKey($n)) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $($bridgeHost):$n, a production port ($($livePorts[$n]))"
+    } else {
+        Add-DojoCheck 'ok' 'config Leeroy.Bridge' "mod_leeroy.conf bridge on at $($bridgeHost):$n"
+    }
 }
 
 # --- toolchains (reported, never required here) ---

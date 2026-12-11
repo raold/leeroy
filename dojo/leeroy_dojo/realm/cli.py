@@ -217,12 +217,11 @@ def run(args: argparse.Namespace) -> int:
                   + f" ({report['out']})")
             return 0 if report["ok"] else 1
         elif command == "pb-acceptance":
-            from .pbharness import DEFAULT_SCENARIOS, HarnessError, prepare
+            from .pbharness import DEFAULT_SCENARIOS, HarnessError, prepare_checked
             from .pbharness import run as run_harness
             try:
                 if args.prepare_only:
-                    world.preflight(layout)
-                    prepare(layout, fresh=args.fresh_db)
+                    prepare_checked(layout, fresh=args.fresh_db)
                     return 0
                 report = run_harness(layout, scenarios=args.scenarios or DEFAULT_SCENARIOS, timeout=args.timeout,
                                      fresh_db=args.fresh_db)

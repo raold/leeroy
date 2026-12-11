@@ -7,9 +7,18 @@ from __future__ import annotations
 import secrets
 
 from . import mysql
-from .layout import Layout
+from .layout import Layout, LayoutError
 
 SYSTEM_SCHEMAS = {"information_schema", "mysql", "performance_schema", "sys"}
+
+
+def harness_names(layout: Layout) -> set[str]:
+    """The harness schemas this layout can have; none when its names are unusable (a 42-48 character dojo schema
+    leaves no room for _pbtest), since pb-acceptance then refuses to create them."""
+    try:
+        return set(layout.harness_schemas.values())
+    except LayoutError:
+        return set()
 
 
 def expected_schemas(layout: Layout, harness: bool = False) -> set[str]:
@@ -43,7 +52,7 @@ def db_check(layout: Layout) -> dict:
     add(not problems, "my.ini", "; ".join(problems) or "loopback port, own datadir, X plugin and pipes off")
 
     schemas = {r[0] for r in root.query("SHOW DATABASES;")} - SYSTEM_SCHEMAS
-    harness = bool(schemas & set(layout.harness_schemas.values()))
+    harness = bool(schemas & harness_names(layout))
     want = expected_schemas(layout, harness)
     add(schemas == want, "schemas", f"{sorted(schemas)}" + ("" if schemas == want else f", expected {sorted(want)}"))
     live = sorted(s for s in schemas if s.lower() in layout.live_schemas or s.lower().startswith("acore_"))
