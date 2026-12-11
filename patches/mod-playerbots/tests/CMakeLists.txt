@@ -88,6 +88,65 @@ target_include_directories(sota_plan_test PRIVATE "${sota}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(sota_plan_test PRIVATE -Wall -Wextra -Werror)
 endif()
+# Patch 0073: SotA bots get battleground + strand (Random BG resolved first), behind Playerbots.SotaTactics.
+set(ai_factory "${PLAYERBOTS_SOURCE}/src/Bot/Factory/AiFactory.cpp")
+extract_method("${ai_factory}" "void AiFactory::AddDefaultCombatStrategies(" SotaCombatEngine)
+extract_method("${ai_factory}" "void AiFactory::AddDefaultNonCombatStrategies(" SotaNonCombatEngine)
+set(sota_switch "bgType == BATTLEGROUND_SA && sPlayerbotAIConfig\\.SotaTactics")
+foreach(engine SotaCombatEngine SotaNonCombatEngine)
+    file(READ "${CMAKE_CURRENT_BINARY_DIR}/${engine}.inc" engine_body)
+    # One if binds the switch to strand: neither can be dropped or moved without the other.
+    if(NOT engine_body MATCHES "if \\(${sota_switch}\\)[^;]*addStrategy\\(\"strand\", false\\);")
+        message(FATAL_ERROR "sota_switch_gates_both_engines: ${engine} must add strand under "
+                            "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)")
+    endif()
+    # A Random BG that rolled SotA reads BATTLEGROUND_RB until GetBgTypeID(true) resolves it.
+    string(FIND "${engine_body}" "GetBgTypeID(true)" resolved)
+    string(FIND "${engine_body}" "bgType == BATTLEGROUND_SA" sota_test)
+    if(resolved LESS 0 OR NOT resolved LESS sota_test
+       OR NOT engine_body MATCHES "if \\(bgType == BATTLEGROUND_RB\\)[^;]*bgType = [^;]*GetBgTypeID\\(true\\);")
+        message(FATAL_ERROR "sota_rb_resolved_first: ${engine} must set bgType from GetBgTypeID(true) for "
+                            "BATTLEGROUND_RB before testing BATTLEGROUND_SA")
+    endif()
+endforeach()
+if(NOT engine_body MATCHES "if \\([^;]*\\(${sota_switch}\\)[^;]*addStrategy\\(\"battleground\", false\\);")
+    message(FATAL_ERROR "sota_switch_gates_battleground: the non-combat battleground gate must contain "
+                        "(bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)")
+endif()
+function(sota_registered header)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PLAYERBOTS_SOURCE}/src/Ai/Base/${header}")
+    file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Base/${header}" context_text)
+    foreach(name IN LISTS ARGN)
+        string(FIND "${context_text}" "creators[\"${name}\"]" at)
+        if(at LESS 0)
+            message(FATAL_ERROR "sota_names_registered: ${header} must register creators[\"${name}\"]")
+        endif()
+    endforeach()
+endfunction()
+sota_registered(StrategyContext.h "strand")
+sota_registered(ValueContext.h "sota order" "sota state")
+sota_registered(TriggerContext.h "sota urgent" "sota order land" "sota order use" "sota order leave" "sota order board"
+                "sota order hunt" "sota order crew")
+# The order value: off with the switch (a reload leaves strand on bots in a match), built only on the bg's own map
+# (GetBattleground() is set before the far teleport), and attackersSeen recorded for every role after a non-swap Plan.
+extract_method("${sota}/SotaValues.cpp" "Sota::Order SotaOrderValue::Calculate()" SotaOrderCalculate)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaOrderCalculate.inc" order_value)
+string(FIND "${order_value}" "SotaWorld::Get(" world_get)
+string(FIND "${order_value}" "if (!sPlayerbotAIConfig.SotaTactics)" switch_off)
+if(switch_off LESS 0 OR NOT switch_off LESS world_get
+   OR NOT order_value MATCHES "if \\(!sPlayerbotAIConfig\\.SotaTactics\\)[^;]*return Sota::Order{};")
+    message(FATAL_ERROR "sota_order_off_with_switch: SotaOrderValue::Calculate must return Sota::Order{} while "
+                        "Playerbots.SotaTactics is 0, before SotaWorld::Get")
+endif()
+string(FIND "${order_value}" "bot->FindMap() != bg->FindBgMap()" bg_map)
+if(bg_map LESS 0 OR NOT bg_map LESS world_get)
+    message(FATAL_ERROR "sota_order_on_bg_map: SotaOrderValue::Calculate must call SotaWorld::Get only on the bg's map")
+endif()
+set(record "Sota::Plan\\([^;]*state\\.attackersSeen\\);[^;]*if \\(!order\\.swap\\)[^;]*")
+if(NOT order_value MATCHES "${record}state\\.attackersSeen = order\\.attackers;")
+    message(FATAL_ERROR "sota_order_records_attackers: SotaOrderValue::Calculate must plan with state.attackersSeen "
+                        "and then record order.attackers unless the order is a swap")
+endif()
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
