@@ -49,6 +49,7 @@ void TestBoxes();
 void TestProgress();
 void TestRoles();
 void TestAssignment();
+void TestAttackers();
 int main()
 {
     TestReaders();
@@ -58,6 +59,7 @@ int main()
     TestProgress();
     TestRoles();
     TestAssignment();
+    TestAttackers();
     // later tasks add their Test* calls here
     if (failures)
         return 1;
@@ -999,5 +1001,569 @@ void TestAssignment()
         s.cannons[2].alive = false;
         Check(CrewSeats(s, outer) == 3 && CrewSeats(s, std::vector<Gate>{Gate::Yellow}) == 1,
               "CrewSeats: absent and dead cannons do not count");
+    }
+}
+
+namespace
+{
+constexpr Vec3 EastDock{1602.90f, -82.11f, 8.0f};  // boat 0 docks here
+constexpr Vec3 WestDock{1619.88f, 31.45f, 8.0f};   // and boat 1 here
+constexpr Vec3 EastBoatSpawn{2679.697f, -826.891f, 3.713f};
+Member& Find(Snapshot& s, std::uint64_t guid)
+{
+    for (Member& m : s.members)
+        if (m.guid == guid)
+            return m;
+    return s.members.front();
+}
+// A live round, Alliance attacking. On both sides slots 1 and 5 heal, slot 10 tanks and the rest alternate melee and
+// ranged. Alliance bots (guid = slot) stand at the dock of their rank's lane, Horde bots (guid = 100 + slot) at
+// their spawn. Every gate stands, the defenders hold every banner, beach demolishers, cannons and boats are there.
+Snapshot Match(int perSide)
+{
+    Snapshot s;
+    s.phase = Phase::Live;
+    s.attackers = Side::Alliance;
+    s.liveMs = 30000;
+    std::uint32_t const health[GateCount] = {11000, 14000, 11000, 13000, 13000, 10000};
+    for (std::size_t i = 0; i < GateCount; ++i)
+    {
+        s.gates[i].health = health[i];
+        s.gates[i].maxHealth = health[i];
+    }
+    s.banners = {{Side::Horde, Side::Horde, Side::Horde}};
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        s.demolishers[i] = Vehicle(DemolisherSpawn(i));
+        s.demolishers[i].guid = 1000 + i;
+    }
+    for (std::size_t i = 0; i < 10; ++i)
+    {
+        s.cannons[i] = Vehicle(CannonPos(i));
+        s.cannons[i].guid = 2000 + i;
+    }
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+        s.boats[i].present = true;
+        s.boats[i].phase = BoatPhase::Docked;
+    }
+    s.boats[0].pos = EastDock;
+    s.boats[1].pos = WestDock;
+    int alternate = 0;
+    for (int slot = 1; slot <= perSide; ++slot)
+    {
+        Kind kind = Kind::Tank;
+        if (slot == 1 || slot == 5)
+            kind = Kind::Healer;
+        else if (slot != 10)
+            kind = alternate++ % 2 ? Kind::Ranged : Kind::Melee;
+        s.members.push_back(Bot(static_cast<std::uint64_t>(slot), Side::Alliance, kind, EastDock));
+        s.members.push_back(Bot(static_cast<std::uint64_t>(100 + slot), Side::Horde, kind, DefenderSpawn));
+    }
+    std::vector<std::uint64_t> const ranks = Rank(s, Side::Alliance, true);
+    for (std::size_t r = 0; r < ranks.size(); ++r)
+        Find(s, ranks[r]).pos = LaneOfRank(r) == Lane::West ? WestDock : EastDock;
+    return s;
+}
+std::uint64_t Ranked(Snapshot const& s, std::size_t rank) { return Rank(s, Side::Alliance, true)[rank]; }
+Order Of(Snapshot const& s, std::uint64_t guid) { return Plan(s, guid, Side::Alliance); }
+void SeatIn(Snapshot& s, std::uint64_t guid, std::size_t slot)
+{
+    s.demolishers[slot].occupant = guid;
+    Member& m = Find(s, guid);
+    m.seat = Seat::Demolisher;
+    m.slot = static_cast<std::int8_t>(slot);
+    m.pos = s.demolishers[slot].pos;
+}
+// Moves demolisher `slot` and whoever sits in it.
+void Place(Snapshot& s, std::size_t slot, Vec3 pos)
+{
+    s.demolishers[slot].pos = pos;
+    for (Member& m : s.members)
+        if (m.guid == s.demolishers[slot].occupant)
+            m.pos = pos;
+}
+void Destroy(Snapshot& s, std::initializer_list<Gate> gates)
+{
+    for (Gate g : gates)
+        s.gates[std::size_t(g)].destroyed = true;
+}
+bool Near2(Vec3 a, Vec3 b, float tol) { return Dist2d(a, b) <= tol; }
+std::int8_t SlotOf(Banner b) { return static_cast<std::int8_t>(b); }
+// The k-th Alliance bot in rank order whose order carries the role, or 0.
+std::uint64_t WithRole(Snapshot const& s, Role role, std::size_t k)
+{
+    for (std::uint64_t guid : Rank(s, Side::Alliance, true))
+        if (Of(s, guid).role == role && k-- == 0)
+            return guid;
+    return 0;
+}
+// The orders of the Alliance bots escorting in the West lane, in rank order.
+std::vector<Order> WestEscorts(Snapshot const& s)
+{
+    std::vector<Order> out;
+    for (std::uint64_t guid : Rank(s, Side::Alliance, true))
+    {
+        Order const o = Of(s, guid);
+        if (o.act == Act::Move && o.lane == Lane::West)
+            out.push_back(o);
+    }
+    return out;
+}
+bool Follows(Order const& o, VehicleState const& v) { return std::fabs(Dist2d(o.dest, v.pos) - 10.0f) <= 0.1f; }
+// EscortsIgnoreWhoDrives: slots 2 and 3 driven by (0) a bot and the real player, (1) the real player and a bot,
+// (2) two bots. The West escorts in rank order follow them in slot order.
+bool EscortsFollowSlots(int drivers)
+{
+    Snapshot s = Match(15);
+    s.members.push_back(RealPlayer(900, Side::Alliance, WestDock));
+    std::uint64_t const lead = Ranked(s, 0);
+    if (drivers == 0)
+    {
+        SeatIn(s, lead, 2);
+        SeatIn(s, 900, 3);
+        s.demolishers[3].occupantReal = true;
+    }
+    else if (drivers == 1)
+    {
+        SeatIn(s, 900, 2);
+        s.demolishers[2].occupantReal = true;
+        SeatIn(s, lead, 3);
+    }
+    else
+    {
+        SeatIn(s, lead, 2);
+        SeatIn(s, Ranked(s, 2), 3);
+    }
+    std::vector<Order> const west = WestEscorts(s);
+    return west.size() >= 2 && Follows(west[0], s.demolishers[2]) && Follows(west[1], s.demolishers[3]);
+}
+}  // namespace
+
+void TestAttackers()
+{
+    // SwapAndUnknownAttackers (Review Focus 4): no order until the attackers are known; a change of attackers tells
+    // every bot, dead or commanded too, to clear its state.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const bot = Ranked(s, 6);
+        Order const swap = Plan(s, bot, Side::Horde);
+        Check(swap.swap && swap.act == Act::None, "SwapAndUnknownAttackers: new attackers give a swap and no order");
+        Check(swap.attackers == Side::Alliance, "SwapAndUnknownAttackers: the swap names the new attackers");
+        Order const first = Plan(s, bot, Side::None);
+        Check(!first.swap && first.act == Act::Move && first.attackers == Side::Alliance,
+              "SwapAndUnknownAttackers: attackersSeen None gives no swap, an order and the attackers to remember");
+        Check(!Of(s, bot).swap, "SwapAndUnknownAttackers: the same attackers give no swap");
+        Find(s, bot).alive = false;
+        Check(Plan(s, bot, Side::Horde).swap, "SwapAndUnknownAttackers: a dead bot gets the swap too");
+        Find(s, bot).alive = true;
+        Find(s, bot).commanded = true;
+        Check(Plan(s, bot, Side::Horde).swap, "SwapAndUnknownAttackers: a commanded bot gets the swap too");
+        Find(s, bot).commanded = false;
+        s.attackers = Side::None;
+        Order const unknown = Plan(s, bot, Side::Horde);
+        Check(!unknown.swap && unknown.act == Act::None,
+              "SwapAndUnknownAttackers: unknown attackers give no order and no swap");
+        Check(unknown.attackers == Side::Horde, "SwapAndUnknownAttackers: while they are unknown attackersSeen stays");
+        Order const never = Plan(s, bot, Side::None);
+        Check(never.act == Act::None && !never.swap && never.attackers == Side::None,
+              "SwapAndUnknownAttackers: unknown and never seen gives no order");
+        s.attackers = Side::Alliance;
+        s.phase = Phase::Ended;
+        Order const ended = Of(s, bot);
+        Check(ended.act == Act::None && !ended.swap, "SwapAndUnknownAttackers: phase Ended gives no order");
+        Order const none{};
+        Check(none.act == Act::None && !none.swap && none.attackers == Side::None,
+              "SwapAndUnknownAttackers: Order{} is no order and names no attackers to remember");
+    }
+    // A vehicle deleted under its driver or passenger only changes the next plan.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const lead = Ranked(s, 0);
+        SeatIn(s, lead, 2);
+        Check(Of(s, lead).act == Act::Drive, "SwapAndUnknownAttackers: fixture: the seated driver drives");
+        s.demolishers[2].present = false;
+        Order const o = Of(s, lead);
+        Check(o.act == Act::Board && o.slot == 3,
+              "SwapAndUnknownAttackers: a driver whose demolisher vanished boards the nearest other one");
+        Find(s, lead).slot = 9;
+        Check(Of(s, lead).act == Act::Board, "SwapAndUnknownAttackers: a seat slot out of range is no seat");
+        std::uint64_t const rider = Ranked(s, 7);
+        Find(s, rider).boat = 0;
+        Find(s, rider).pos = Vec3{2000.0f, -100.0f, 0.0f};
+        s.boats[0].present = false;
+        Check(Of(s, rider).act == Act::TeleportAshore,
+              "SwapAndUnknownAttackers: a passenger of a vanished boat is landed like anyone at sea");
+    }
+
+    // CommandedGetsNoOrder (Review Focus 5).
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const bot = Ranked(s, 0);
+        Check(Of(s, bot).act == Act::Board, "CommandedGetsNoOrder: fixture: rank 0 boards its demolisher");
+        Find(s, bot).commanded = true;
+        Check(Of(s, bot).act == Act::None, "CommandedGetsNoOrder: a bot with stay or follow gets no order");
+        SeatIn(s, bot, 2);
+        Check(Of(s, bot).act == Act::None, "CommandedGetsNoOrder: a commanded driver gets no order either");
+        Find(s, bot).commanded = false;
+        Find(s, bot).alive = false;
+        Check(Of(s, bot).act == Act::None, "CommandedGetsNoOrder: a dead bot gets no order");
+        Check(Of(s, 999).act == Act::None, "CommandedGetsNoOrder: a bot absent from the snapshot gets no order");
+        // Aboard a docked boat the landing would come first: the preamble must stop it.
+        std::uint64_t const rider = Ranked(s, 7);
+        Find(s, rider).boat = 0;
+        Check(Of(s, rider).act == Act::JumpAshore, "CommandedGetsNoOrder: fixture: a docked passenger jumps");
+        Find(s, rider).commanded = true;
+        Check(Of(s, rider).act == Act::None, "CommandedGetsNoOrder: a commanded passenger gets no order");
+        Find(s, rider).commanded = false;
+        Find(s, rider).alive = false;
+        Check(Of(s, rider).act == Act::None, "CommandedGetsNoOrder: a dead passenger gets no order");
+        s.members.push_back(RealPlayer(900, Side::Alliance, EastDock));
+        s.members.back().boat = 0;
+        Check(Of(s, 900).act == Act::None, "CommandedGetsNoOrder: a real player gets no order, aboard or not");
+    }
+
+    // Warmup: only boat work at sea; a docked passenger jumps (R9).
+    {
+        Snapshot s = Match(15);
+        s.phase = Phase::Warmup;
+        s.liveMs = 0;
+        s.boats[0].pos = EastBoatSpawn;
+        s.boats[0].phase = BoatPhase::Sailing;
+        std::uint64_t const bot = Ranked(s, 6);
+        Member& m = Find(s, bot);
+        m.boat = 0;
+        m.pos = EastBoatSpawn;
+        Check(Of(s, bot).act == Act::Ride, "warmup: a passenger of a sailing boat rides");
+        s.boats[0].phase = BoatPhase::Idle;
+        Check(Of(s, bot).act == Act::Ride, "warmup: a passenger of an idle boat rides");
+        m.boat = -1;
+        m.pos.x += 5.0f;
+        Order const board = Of(s, bot);
+        Check(board.act == Act::BoardBoat && board.slot == 0, "warmup: a non-passenger 5 yd from boat 0 boards it");
+        s.boats[0].phase = BoatPhase::Sailing;
+        Check(Of(s, bot).act == Act::BoardBoat, "warmup: a sailing boat is boarded too");
+        m.pos.x = EastBoatSpawn.x + 59.5f;
+        Check(Of(s, bot).act == Act::BoardBoat, "warmup: a boat 59.5 yd off is boarded");
+        m.pos.x = EastBoatSpawn.x + 60.5f;
+        Check(Of(s, bot).act == Act::None, "warmup: a boat 60.5 yd off is not");
+        m.pos.x = EastBoatSpawn.x + 200.0f;
+        Check(Of(s, bot).act == Act::None, "warmup: 200 yd from any boat, at sea, gives no order");
+        s.boats[0].pos = EastDock;
+        s.boats[0].phase = BoatPhase::Docked;
+        m.boat = 0;
+        m.pos = EastDock;
+        Order const jump = Of(s, bot);
+        Check(jump.act == Act::JumpAshore && Exact(jump.dest, EastShore),
+              "warmup: a passenger of a docked boat jumps ashore (R9)");
+        m.boat = -1;
+        m.pos = EastShore;
+        Order const ashore = Of(s, bot);
+        Check(ashore.act == Act::Move && ashore.role == Role::Escort,
+              "warmup: ashore beside a docked boat it does not board again but plays its role");
+    }
+    // F17: in warmup a driver walks to its unselectable demolisher and boards it once it is selectable.
+    {
+        Snapshot s = Match(15);
+        s.phase = Phase::Warmup;
+        for (std::size_t i = 0; i < 4; ++i)
+            s.demolishers[i].selectable = false;
+        std::uint64_t const lead = Ranked(s, 0);
+        Order o = Of(s, lead);
+        Check(o.act == Act::Move && o.role == Role::Driver && Exact(o.dest, s.demolishers[2].pos),
+              "F17: in warmup a driver walks to its demolisher while it is unselectable");
+        s.demolishers[2].selectable = true;
+        o = Of(s, lead);
+        Check(o.act == Act::Board && o.slot == 2, "F17: and boards it once it is selectable");
+    }
+
+    // Live landing (R9).
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const bot = Ranked(s, 7);
+        Member& m = Find(s, bot);
+        m.boat = 0;
+        Order o = Of(s, bot);
+        Check(o.act == Act::JumpAshore && Exact(o.dest, EastShore),
+              "live: a docked passenger of the east boat jumps toward the east shore");
+        m.boat = 1;
+        m.pos = WestDock;
+        o = Of(s, bot);
+        Check(o.act == Act::JumpAshore && Exact(o.dest, WestShore),
+              "live: a docked passenger of the west boat jumps toward the west shore");
+        m.boat = -1;
+        m.pos = Vec3{2000.0f, -100.0f, 0.0f};
+        s.liveMs = 6000;
+        o = Of(s, bot);
+        Check(o.act == Act::TeleportAshore && Dist2d(o.dest, LateJoinBeach) <= 4.0f,
+              "live: at x 2000 after 6 s it is teleported to the late-joiner spot");
+        float const angle = static_cast<float>(bot % 8) * 0.785398163f;
+        Vec3 const spot{LateJoinBeach.x + 3.0f * std::cos(angle), LateJoinBeach.y + 3.0f * std::sin(angle),
+                        LateJoinBeach.z};
+        Check(Near(o.dest, spot, 0.01f), "live: the teleport spreads 3 yd out at (guid % 8) * 45 degrees");
+        std::uint64_t const other = Ranked(s, 8);
+        Find(s, other).pos = m.pos;
+        Check(Dist2d(Of(s, other).dest, o.dest) > 1.0f, "live: two bots teleported together land apart");
+        s.liveMs = 5000;
+        Check(Of(s, bot).act == Act::TeleportAshore, "live: the teleport fires at 5 s");
+        s.liveMs = 3000;
+        Check(Of(s, bot).act == Act::None, "live: at sea after 3 s gives no order yet");
+        s.boats[0].pos = m.pos;
+        s.boats[0].phase = BoatPhase::Sailing;
+        Check(Of(s, bot).act == Act::None, "live: a boat is not boarded once the round is live");
+        m.boat = 0;
+        Check(Of(s, bot).act == Act::Ride, "live: a passenger of a sailing boat at 3 s rides");
+        s.liveMs = 6000;
+        Check(Of(s, bot).act == Act::TeleportAshore, "live: a passenger still at sea after 6 s is teleported");
+        s.boats[0].phase = BoatPhase::Returning;
+        s.boats[0].pos = EastDock;
+        m.pos = EastDock;
+        Check(Of(s, bot).act == Act::JumpAshore, "live: a passenger of a boat pulling off the dock jumps");
+        m.boat = -1;
+        m.pos = Vec3{1590.0f, -100.0f, 8.0f};
+        o = Of(s, bot);
+        Check(o.act == Act::Move && o.role == Role::Escort, "live: a late joiner at x 1590 gets no landing order");
+    }
+
+    // Drivers: the seated rank 0 in slot 2 attacks Green, then Purple.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const lead = Ranked(s, 0);
+        SeatIn(s, lead, 2);
+        Order o = Of(s, lead);
+        Check(o.act == Act::Drive && o.role == Role::Driver && o.slot == 2 && o.lane == Lane::West,
+              "driver: rank 0 seated in slot 2 drives it in the West lane");
+        Check(Exact(o.dest, DriveWaypoint(Gate::Green, s.demolishers[2].pos)) && !o.siege && o.urgent,
+              "driver: from the beach it drives to Green's waypoint, urgent, siege off");
+        Place(s, 2, Along(Gate::Green, 55.0f, 27.0f));
+        Check(!Of(s, lead).siege, "driver: 55 yd from Green it has no siege yet");
+        Place(s, 2, Along(Gate::Green, 40.0f, 27.0f));
+        o = Of(s, lead);
+        Check(o.siege && Exact(o.siegeAt, GatePos(Gate::Green)) && Exact(o.dest, StandOff(Gate::Green)),
+              "driver: 40 yd from Green it sieges the gate centre and holds the stand-off");
+        Place(s, 2, Along(Gate::Green, 21.0f, 27.0f));
+        Check(Exact(Of(s, lead).dest, StandOff(Gate::Green)), "driver: 21 yd from Green it is still bound there");
+        Place(s, 2, Along(Gate::Green, 18.0f, 27.0f));
+        o = Of(s, lead);
+        Check(Exact(o.dest, RamSpot(Gate::Green)) && o.siege, "driver: 18 yd from Green it goes to the ram spot");
+        Destroy(s, {Gate::Green});
+        o = Of(s, lead);
+        Check(Exact(o.dest, DriveWaypoint(Gate::Purple, s.demolishers[2].pos)) && !o.siege,
+              "driver: with Green destroyed it targets Purple");
+        Place(s, 2, Along(Gate::Purple, 40.0f, 50.0f));
+        o = Of(s, lead);
+        Check(o.siege && Exact(o.siegeAt, GatePos(Gate::Purple)), "driver: and sieges Purple from 40 yd");
+        Snapshot t = Match(15);
+        std::uint64_t const second = Ranked(t, 1);
+        SeatIn(t, second, 0);
+        Vec3 cp;
+        Checkpoint(Gate::Blue, cp);
+        o = Of(t, second);
+        Check(o.act == Act::Drive && o.lane == Lane::East && Exact(o.dest, cp),
+              "driver: from the east beach it drives to Blue's checkpoint first");
+    }
+    // Unseated drivers board within 100 yd (R7), else escort.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const lead = Ranked(s, 0);
+        Vec3 at = s.demolishers[2].pos;
+        at.x += 60.0f;
+        Find(s, lead).pos = at;
+        Order o = Of(s, lead);
+        Check(o.act == Act::Board && o.slot == 2 && o.role == Role::Driver,
+              "driver: 60 yd from its selectable demolisher it boards it");
+        s.demolishers[3].present = false;
+        at.x = s.demolishers[2].pos.x - 99.5f;
+        Find(s, lead).pos = at;
+        Check(Of(s, lead).act == Act::Board, "driver: 99.5 yd from its demolisher it boards it");
+        at.x = s.demolishers[2].pos.x - 100.5f;
+        Find(s, lead).pos = at;
+        Check(Of(s, lead).act == Act::Move, "driver: 100.5 yd from its demolisher it does not");
+        at.x = s.demolishers[2].pos.x - 150.0f;
+        Find(s, lead).pos = at;
+        o = Of(s, lead);
+        Check(o.act == Act::Move && o.role == Role::Driver && Near2(o.dest, Along(Gate::Green, 20.0f, 0.0f), 0.01f),
+              "driver: 150 yd from its demolisher it escorts instead (R7)");
+    }
+    // ReservedNearRealPlayer at the order level: a demolisher he stands beside is left to him.
+    {
+        Snapshot s = Match(15);
+        Vec3 beside = s.demolishers[2].pos;
+        beside.x -= 6.0f;
+        s.members.push_back(RealPlayer(900, Side::Alliance, beside));
+        Order const o = Of(s, Ranked(s, 0));
+        Check(o.act == Act::Board && o.slot == 3, "driver: a demolisher a real player stands beside is left to him");
+    }
+    // A seated bot not dealt Driver leaves the demolisher, freeing the seat.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const healer = Ranked(s, 13);
+        SeatIn(s, healer, 0);
+        Order const o = Of(s, healer);
+        Check(o.act == Act::Leave && o.role == Role::Escort, "leave: a seated healer leaves its demolisher");
+        Snapshot t = Match(15);
+        t.demolishers[4] = Vehicle(DemolisherSpawn(4));
+        for (std::size_t r = 0; r < 5; ++r)
+            SeatIn(t, Ranked(t, r), r);
+        Order const fifth = Of(t, Ranked(t, 4));
+        Check(fifth.act == Act::Leave && fifth.role == Role::Capper,
+              "leave: a fifth seated bot, past the four driver places, is a capper and leaves");
+        Check(Of(t, Ranked(t, 3)).act == Act::Drive, "leave: the fourth seated bot keeps driving");
+    }
+
+    // NoDriverStillEscorts (Review Focus 3).
+    {
+        Snapshot s = Match(15);
+        for (std::size_t i = 0; i < 4; ++i)
+            s.demolishers[i].alive = false;
+        Order const west = Of(s, Ranked(s, 6));
+        Order const east = Of(s, Ranked(s, 7));
+        Check(west.act == Act::Move && Near2(west.dest, Along(Gate::Green, 20.0f, 0.0f), 0.01f),
+              "NoDriverStillEscorts: with every demolisher dead a West escort stands 20 yd outside Green");
+        Check(east.act == Act::Move && Near2(east.dest, Along(Gate::Blue, 20.0f, 0.0f), 0.01f),
+              "NoDriverStillEscorts: and an East escort 20 yd outside Blue");
+        bool all = true;
+        for (std::uint64_t guid : Rank(s, Side::Alliance, true))
+            all = all && Of(s, guid).act == Act::Move;
+        Check(all, "NoDriverStillEscorts: drivers and cappers with nothing to do post with the escorts");
+        Snapshot one = Match(1);
+        Check(Of(one, 1).act == Act::Move, "NoDriverStillEscorts: a lone healer posts at its gate");
+        Snapshot healers = Match(5);
+        for (Member& m : healers.members)
+            m.kind = Kind::Healer;
+        bool posted = true;
+        for (std::uint64_t guid : Rank(healers, Side::Alliance, true))
+            posted = posted && Of(healers, guid).act == Act::Move && Of(healers, guid).role == Role::Escort;
+        Check(posted, "NoDriverStillEscorts: an all-healer side escorts or posts");
+        Snapshot lone = Match(15);
+        std::uint64_t const last = Ranked(lone, 1);
+        for (Member& m : lone.members)
+            if (m.side == Side::Alliance && m.guid != last)
+                m.alive = false;
+        Order const solo = Of(lone, last);
+        Check(solo.act == Act::Board && solo.slot == 0, "NoDriverStillEscorts: a lone fighter drives from its dock");
+    }
+    // Escorts follow a driven demolisher of their lane, 10 yd behind it, and take on whoever hits it.
+    {
+        Snapshot s = Match(15);
+        SeatIn(s, Ranked(s, 0), 2);
+        VehicleState const& v = s.demolishers[2];
+        std::uint64_t const escort = Ranked(s, 6);
+        Order o = Of(s, escort);
+        Check(o.act == Act::Move && o.role == Role::Escort && o.lane == Lane::West,
+              "escort: rank 6 escorts in the West lane");
+        Check(Follows(o, v), "escort: it keeps 10 yd from the driven West demolisher");
+        Check(Dist2d(o.dest, GatePos(Gate::Green)) > Dist2d(v.pos, GatePos(Gate::Green)),
+              "escort: behind it, farther from Green than the demolisher");
+        Check(o.target == 0, "escort: with no enemy near there is no target");
+        Order const across = Of(s, Ranked(s, 7));
+        Check(across.act == Act::Move && across.lane == Lane::East && Follows(across, v),
+              "escort: with no driven East demolisher an East escort follows the West one");
+        Check(o.urgent, "escort: 30 yd from its demolisher it catches up, ignoring fights");
+        Find(s, escort).pos = o.dest;
+        Check(!Of(s, escort).urgent, "escort: in place it is not urgent");
+        Member& hitter = Find(s, 101);
+        hitter.pos = v.pos;
+        hitter.pos.x -= 30.0f;
+        hitter.victim = v.guid;
+        Check(Of(s, escort).target == 101, "escort: an enemy hitting the demolisher from 30 yd is the target");
+        Member& bystander = Find(s, 102);
+        bystander.pos = v.pos;
+        bystander.pos.x -= 8.0f;
+        Check(Of(s, escort).target == 101, "escort: the hitter comes before a nearer enemy");
+        hitter.victim = 0;
+        Check(Of(s, escort).target == 102, "escort: else the nearest enemy within 15 yd of the demolisher");
+        bystander.pos.x = v.pos.x - 16.0f;
+        Check(Of(s, escort).target == 0, "escort: an enemy 16 yd off that hits nothing is not a target");
+        hitter.victim = v.guid;
+        hitter.pos.x = v.pos.x - 41.0f;
+        Check(Of(s, escort).target == 0, "escort: a hitter 41 yd off is not a target");
+    }
+    // EscortsIgnoreWhoDrives (Review Focus 2, ruling 2): escort index 0 follows slot 2, index 1 slot 3.
+    Check(EscortsFollowSlots(0), "EscortsIgnoreWhoDrives: a bot in slot 2 and the real player in slot 3");
+    Check(EscortsFollowSlots(1), "EscortsIgnoreWhoDrives: the real player in slot 2 and a bot in slot 3");
+    Check(EscortsFollowSlots(2), "EscortsIgnoreWhoDrives: bots in both");
+
+    // Cappers (F13: a banner is a candidate when BannerOpen and not the attackers'; the one behind a breach first).
+    {
+        Snapshot s = Match(15);
+        Check(Of(s, WithRole(s, Role::Capper, 0)).act == Act::Move, "capper: with every gate standing it escorts");
+        Destroy(s, {Gate::Green});
+        Order o = Of(s, WithRole(s, Role::Capper, 0));
+        Check(o.act == Act::Capture && o.slot == SlotOf(Banner::West) && Exact(o.dest, BannerPos(Banner::West)) &&
+                  o.urgent,
+              "capper: with Green destroyed and West the Horde's, the first capper captures West");
+        o = Of(s, WithRole(s, Role::Capper, 1));
+        Check(o.act == Act::Capture && o.slot == SlotOf(Banner::East),
+              "capper: the second takes East, open once Green falls (F13)");
+        s.banners[std::size_t(Banner::West)] = Side::Alliance;
+        o = Of(s, WithRole(s, Role::Capper, 0));
+        Check(o.act == Act::Capture && o.slot == SlotOf(Banner::East),
+              "capper: with West the Alliance's and Blue intact East is still open (F13)");
+        s.banners[std::size_t(Banner::East)] = Side::Alliance;
+        o = Of(s, WithRole(s, Role::Capper, 0));
+        Check(o.act == Act::Move && o.role == Role::Capper, "capper: with both side banners held it escorts");
+        Destroy(s, {Gate::Purple});
+        o = Of(s, WithRole(s, Role::Capper, 0));
+        Check(o.act == Act::Capture && o.slot == SlotOf(Banner::Central) &&
+                  Exact(o.dest, BannerPos(Banner::Central)),
+              "capper: with Purple destroyed Central becomes a candidate");
+        Snapshot t = Match(15);
+        Destroy(t, {Gate::Blue});
+        Check(Of(t, WithRole(t, Role::Capper, 0)).slot == SlotOf(Banner::East) &&
+                  Of(t, WithRole(t, Role::Capper, 1)).slot == SlotOf(Banner::West),
+              "capper: with Blue destroyed East comes first");
+        // Three candidates, two cappers (ranks 4 and 5): capper index i takes candidates[i % 3].
+        Snapshot u = Match(15);
+        Destroy(u, {Gate::Green, Gate::Purple});
+        Check(Of(u, Ranked(u, 4)).slot == SlotOf(Banner::West) && Of(u, Ranked(u, 5)).slot == SlotOf(Banner::East),
+              "capper: with West, East and Central open the cappers take West and East");
+    }
+    // Workshops held by the attackers add two drivers each.
+    {
+        Snapshot s = Match(15);
+        Check(Of(s, Ranked(s, 4)).role == Role::Capper, "workshops: with none held rank 4 is a capper");
+        s.banners[std::size_t(Banner::West)] = Side::Alliance;
+        Check(Of(s, Ranked(s, 5)).role == Role::Driver && Of(s, Ranked(s, 6)).role == Role::Capper,
+              "workshops: the West one held makes six drivers");
+        s.banners[std::size_t(Banner::West)] = Side::Horde;
+        s.banners[std::size_t(Banner::East)] = Side::Alliance;
+        Check(Of(s, Ranked(s, 5)).role == Role::Driver, "workshops: the East one too");
+        s.banners[std::size_t(Banner::West)] = Side::Alliance;
+        Check(Of(s, Ranked(s, 7)).role == Role::Driver && Of(s, Ranked(s, 8)).role == Role::Capper,
+              "workshops: both held make eight drivers");
+    }
+
+    // The relic, once usable, overrides every role.
+    {
+        Snapshot s = Match(15);
+        Destroy(s, {Gate::Green, Gate::Purple, Gate::Yellow, Gate::Chamber});
+        std::uint64_t const runner = Ranked(s, 6);
+        Member& m = Find(s, runner);
+        m.pos = RelicFloor;
+        m.pos.x += 50.0f;
+        Order o = Of(s, runner);
+        Check(o.act == Act::Move && o.urgent && Exact(o.dest, RelicFloor),
+              "relic: on foot 50 yd off it runs to the floor, urgent");
+        m.pos.x = RelicFloor.x + 80.0f;
+        o = Of(s, runner);
+        Check(o.act == Act::Move && !o.urgent, "relic: 80 yd off it runs, not urgent");
+        m.pos.x = RelicFloor.x + 4.0f;
+        Check(Of(s, runner).act == Act::UseRelic, "relic: 4 yd off it uses the relic");
+        m.pos.x = RelicFloor.x + 4.2f;
+        Check(Of(s, runner).act == Act::Move, "relic: 4.2 yd off it closes in first");
+        std::uint64_t const lead = Ranked(s, 0);
+        SeatIn(s, lead, 2);
+        Place(s, 2, Along(Gate::Chamber, 25.0f, 110.0f));
+        Check(Of(s, lead).act == Act::Leave, "relic: seated 25 yd from the chamber it leaves the demolisher");
+        Place(s, 2, Along(Gate::Chamber, 60.0f, 110.0f));
+        o = Of(s, lead);
+        Check(o.act == Act::Drive && o.slot == 2 && Exact(o.dest, StandOff(Gate::Chamber)) && !o.siege,
+              "relic: seated 60 yd off it drives to the chamber's stand-off, siege off");
+        Order const healer = Of(s, Ranked(s, 13));
+        Order const capper = Of(s, Ranked(s, 4));
+        Check(healer.act == Act::Move && Exact(healer.dest, RelicFloor) && capper.act == Act::Move &&
+                  Exact(capper.dest, RelicFloor),
+              "relic: healers and cappers run for it too");
     }
 }
