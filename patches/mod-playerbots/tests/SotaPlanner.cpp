@@ -48,6 +48,7 @@ void TestGeometry();
 void TestBoxes();
 void TestProgress();
 void TestRoles();
+void TestAssignment();
 int main()
 {
     TestReaders();
@@ -56,6 +57,7 @@ int main()
     TestBoxes();
     TestProgress();
     TestRoles();
+    TestAssignment();
     // later tasks add their Test* calls here
     if (failures)
         return 1;
@@ -645,4 +647,312 @@ void TestRoles()
 
     Check(LaneOfRank(0) == Lane::West && LaneOfRank(1) == Lane::East, "lane of rank 0 and 1");
     Check(LaneOfRank(3) == Lane::East && LaneOfRank(4) == Lane::West, "lane of rank 3 and 4");
+}
+
+namespace
+{
+VehicleState Vehicle(Vec3 pos)
+{
+    VehicleState v;
+    v.present = true;
+    v.alive = true;
+    v.selectable = true;
+    v.pos = pos;
+    return v;
+}
+// Beach demolishers 0-3 standing on their spawns, alive and selectable, in the live phase.
+Snapshot Beach()
+{
+    Snapshot s;
+    s.phase = Phase::Live;
+    s.attackers = Side::Alliance;
+    for (std::size_t i = 0; i < 4; ++i)
+        s.demolishers[i] = Vehicle(DemolisherSpawn(i));
+    return s;
+}
+void WithWorkshops(Snapshot& s)
+{
+    for (std::size_t i = 4; i < 8; ++i)
+        s.demolishers[i] = Vehicle(DemolisherSpawn(i));
+}
+Member Driver(std::uint64_t guid, Vec3 pos) { return Bot(guid, Side::Alliance, Kind::Melee, pos); }
+Member RealPlayer(std::uint64_t guid, Side side, Vec3 pos)
+{
+    Member m = Bot(guid, side, Kind::Melee, pos);
+    m.bot = false;
+    return m;
+}
+Pick MakePick(std::uint64_t guid, Lane lane)
+{
+    Pick p;
+    p.guid = guid;
+    p.lane = lane;
+    return p;
+}
+bool Has(std::vector<Gate> const& gates, std::initializer_list<Gate> want)
+{
+    if (gates.size() != want.size())
+        return false;
+    std::size_t i = 0;
+    for (Gate g : want)
+        if (gates[i++] != g)
+            return false;
+    return true;
+}
+bool Distinct(std::vector<std::int8_t> const& slots)
+{
+    for (std::size_t i = 0; i < slots.size(); ++i)
+        for (std::size_t j = i + 1; j < slots.size(); ++j)
+            if (slots[i] >= 0 && slots[i] == slots[j])
+                return false;
+    return true;
+}
+Vec3 Dock() { return Vec3{1560.0f, -40.0f, 5.0f}; }
+// Defender crews at their spawn, alive, with every cannon standing and free.
+Snapshot Battery()
+{
+    Snapshot s;
+    s.phase = Phase::Live;
+    s.attackers = Side::Alliance;
+    for (std::size_t i = 0; i < 10; ++i)
+        s.cannons[i] = Vehicle(CannonPos(i));
+    return s;
+}
+Member Crew(std::uint64_t guid) { return Bot(guid, Side::Horde, Kind::Ranged, DefenderSpawn); }
+}  // namespace
+
+void TestAssignment()
+{
+    // Four drivers W, E, W, E: the West ones take {2, 3}, the East ones {0, 1}.
+    {
+        Snapshot s = Beach();
+        std::vector<Pick> picks;
+        for (std::uint64_t g = 1; g <= 4; ++g)
+        {
+            s.members.push_back(Driver(g, Dock()));
+            picks.push_back(MakePick(g, g % 2 ? Lane::West : Lane::East));
+        }
+        std::vector<std::int8_t> const a = AssignDemolishers(s, picks);
+        Check(a.size() == 4 && Distinct(a), "drivers: four distinct slots");
+        Check((a[0] == 2 || a[0] == 3) && (a[2] == 2 || a[2] == 3), "drivers: the West ones take slots 2 and 3");
+        Check((a[1] == 0 || a[1] == 1) && (a[3] == 0 || a[3] == 1), "drivers: the East ones take slots 0 and 1");
+    }
+    // A driver seated in slot 1 keeps it, whatever its lane or position.
+    {
+        Snapshot s = Beach();
+        s.demolishers[1].occupant = 5;
+        Member seated = Driver(5, Dock());
+        seated.seat = Seat::Demolisher;
+        seated.slot = 1;
+        s.members.push_back(seated);
+        s.members.push_back(Driver(6, Dock()));
+        std::vector<Pick> picks{MakePick(6, Lane::East), MakePick(5, Lane::West)};
+        std::vector<std::int8_t> const a = AssignDemolishers(s, picks);
+        Check(a[1] == 1, "drivers: a driver seated in slot 1 keeps it");
+        Check(a[0] == 0, "drivers: the other East driver takes slot 0, not the seated one's");
+    }
+    // RealSeatIsTaken: another occupant (a real player) holds slot 0; a lone East driver gets 1.
+    {
+        Snapshot s = Beach();
+        s.demolishers[0].occupant = 99;
+        s.demolishers[0].occupantReal = true;
+        s.members.push_back(Driver(1, Dock()));
+        std::vector<Pick> picks{MakePick(1, Lane::East)};
+        Check(AssignDemolishers(s, picks)[0] == 1, "RealSeatIsTaken: a slot held by someone else is skipped");
+        s.demolishers[1].occupant = 98;
+        std::vector<std::int8_t> const a = AssignDemolishers(s, picks);
+        Check(a[0] == 2 || a[0] == 3, "RealSeatIsTaken: with both East seats held the driver crosses lanes");
+    }
+    // ReservedNearRealPlayer: an attacker 6 yd from slot 0 reserves it.
+    {
+        Snapshot s = Beach();
+        Vec3 beside = DemolisherSpawn(0);
+        beside.x -= 6.0f;
+        s.members.push_back(RealPlayer(90, Side::Alliance, beside));
+        s.members.push_back(Driver(1, Dock()));
+        s.members.push_back(Driver(2, Dock()));
+        std::vector<Pick> picks{MakePick(1, Lane::East), MakePick(2, Lane::East)};
+        std::vector<std::int8_t> const a = AssignDemolishers(s, picks);
+        Check(a[0] == 1, "ReservedNearRealPlayer: the first East driver gets slot 1");
+        Check(a[1] == 2 || a[1] == 3, "ReservedNearRealPlayer: the second takes the nearest other-lane slot, not 0");
+        // 11 yd away does not reserve; a defender or a dead player never does.
+        s.members[0].pos.x -= 5.0f;
+        Check(AssignDemolishers(s, picks)[0] == 0 || AssignDemolishers(s, picks)[1] == 0,
+              "ReservedNearRealPlayer: 11 yd away reserves nothing");
+        s.members[0].pos = beside;
+        s.members[0].side = Side::Horde;
+        Check(AssignDemolishers(s, picks)[0] == 0 || AssignDemolishers(s, picks)[1] == 0,
+              "ReservedNearRealPlayer: a real defender does not reserve a demolisher");
+        s.members[0].side = Side::Alliance;
+        s.members[0].alive = false;
+        Check(AssignDemolishers(s, picks)[0] == 0 || AssignDemolishers(s, picks)[1] == 0,
+              "ReservedNearRealPlayer: a dead player reserves nothing");
+    }
+    // Dead or absent demolishers are skipped; unselectable ones only in Warmup.
+    {
+        Snapshot s = Beach();
+        s.demolishers[0].alive = false;
+        s.demolishers[1].present = false;
+        s.members.push_back(Driver(1, Dock()));
+        std::vector<Pick> picks{MakePick(1, Lane::East)};
+        std::int8_t const a = AssignDemolishers(s, picks)[0];
+        Check(a == 2 || a == 3, "demolishers: dead and absent ones are skipped");
+        s = Beach();
+        for (std::size_t i = 0; i < 4; ++i)
+            s.demolishers[i].selectable = false;
+        s.members.push_back(Driver(1, Dock()));
+        Check(AssignDemolishers(s, picks)[0] == -1, "demolishers: unselectable ones are not assignable when live");
+        s.phase = Phase::Warmup;
+        Check(AssignDemolishers(s, picks)[0] >= 0, "demolishers: unselectable ones are assignable in Warmup");
+    }
+    // Workshops: six drivers fill the four beach slots and take two workshop demolishers.
+    {
+        Snapshot s = Beach();
+        WithWorkshops(s);
+        std::vector<Pick> picks;
+        for (std::uint64_t g = 1; g <= 6; ++g)
+        {
+            s.members.push_back(Driver(g, Dock()));
+            picks.push_back(MakePick(g, g % 2 ? Lane::West : Lane::East));
+        }
+        std::vector<std::int8_t> const a = AssignDemolishers(s, picks);
+        int workshop = 0;
+        for (std::int8_t slot : a)
+            workshop += slot >= 4;
+        Check(Distinct(a) && workshop == 2 && a[4] >= 0 && a[5] >= 0, "workshops: drivers 5 and 6 get workshop slots");
+        std::vector<Pick> none;
+        Check(AssignDemolishers(s, none).empty(), "demolishers: no drivers, no slots");
+        Check(AssignDemolishers(Snapshot(), picks) == std::vector<std::int8_t>(6, -1),
+              "demolishers: an empty snapshot gives nobody a slot");
+    }
+    // EscortsIgnoreWhoDrives: the planner's escort path never asks the assignment, and a real driver only
+    // removes his own demolisher; the bots' choices are the same with or without him seated.
+    {
+        Snapshot s = Beach();
+        s.members.push_back(Driver(1, Dock()));
+        s.members.push_back(Driver(2, Dock()));
+        std::vector<Pick> picks{MakePick(1, Lane::East), MakePick(2, Lane::West)};
+        std::vector<std::int8_t> const without = AssignDemolishers(s, picks);
+        s.demolishers[3].occupant = 90;
+        s.demolishers[3].occupantReal = true;
+        s.members.push_back(RealPlayer(90, Side::Alliance, DemolisherSpawn(3)));
+        s.members.back().seat = Seat::Demolisher;
+        s.members.back().slot = 3;
+        std::vector<std::int8_t> const with = AssignDemolishers(s, picks);
+        Check(without[0] == with[0] && with[1] == 2, "EscortsIgnoreWhoDrives: a real driver costs only his own seat");
+        s.demolishers[2].occupant = 91;
+        s.demolishers[2].occupantReal = true;
+        std::vector<std::int8_t> const both = AssignDemolishers(s, picks);
+        Check(Distinct(both) && both[0] >= 0 && both[1] >= 0 && both[1] <= 1,
+              "EscortsIgnoreWhoDrives: with both West seats real, the West driver crosses to a free East seat");
+    }
+
+    // AttackedGates.
+    Check(Has(AttackedGates(0), {Gate::Green, Gate::Blue}), "attacked: round start is Green and Blue");
+    Check(Has(AttackedGates(Mask({Gate::Green})), {Gate::Purple}), "attacked: Green down leaves only Purple");
+    Check(Has(AttackedGates(Mask({Gate::Blue})), {Gate::Red}), "attacked: Blue down leaves only Red");
+    Check(Has(AttackedGates(Mask({Gate::Green, Gate::Blue})), {Gate::Purple, Gate::Red}),
+          "attacked: both outer gates down give Purple and Red");
+    Check(Has(AttackedGates(Mask({Gate::Green, Gate::Purple})), {Gate::Yellow}), "attacked: an open West lane gives Yellow");
+    Check(Has(AttackedGates(Mask({Gate::Green, Gate::Purple, Gate::Yellow})), {Gate::Chamber}),
+          "attacked: Yellow down gives the chamber");
+    Check(AttackedGates(Mask({Gate::Green, Gate::Purple, Gate::Yellow, Gate::Chamber})).empty(),
+          "attacked: with the relic usable no gate is attacked");
+    {
+        std::vector<Gate> const g = AttackedGates(Mask({Gate::Green, Gate::Purple}));
+        Check(g.size() == 1, "attacked: the gates are distinct");
+    }
+
+    // AssignCannons with Green and Blue attacked: slots 0, 1, 4, 5.
+    std::vector<Gate> const outer{Gate::Green, Gate::Blue};
+    {
+        Snapshot s = Battery();
+        std::vector<std::uint64_t> crews;
+        for (std::uint64_t g = 1; g <= 4; ++g)
+        {
+            s.members.push_back(Crew(g));
+            crews.push_back(g);
+        }
+        std::vector<std::int8_t> const a = AssignCannons(s, crews, outer);
+        bool set = Distinct(a);
+        for (std::int8_t slot : a)
+            set = set && (slot == 0 || slot == 1 || slot == 4 || slot == 5);
+        Check(set, "cannons: four crews take cannons 0, 1, 4 and 5, one each");
+        // crews standing at their cannons are dealt exactly those, in rank order
+        std::int8_t const want[4] = {0, 1, 4, 5};
+        for (std::size_t i = 0; i < 4; ++i)
+            s.members[i].pos = CannonPos(static_cast<std::size_t>(want[i]));
+        std::vector<std::int8_t> const b = AssignCannons(s, crews, outer);
+        Check(b[0] == 0 && b[1] == 1 && b[2] == 4 && b[3] == 5, "cannons: crews at their guns get 0, 1, 4, 5 in rank order");
+        // a fifth crew has no cannon
+        s.members.push_back(Crew(5));
+        crews.push_back(5);
+        Check(AssignCannons(s, crews, outer)[4] == -1, "cannons: a fifth crew gets none");
+        // cannons at gates not attacked are never dealt
+        std::vector<std::int8_t> const c = AssignCannons(s, crews, std::vector<Gate>{Gate::Yellow});
+        Check(c[0] == 2 || c[0] == 3, "cannons: only cannons of an attacked gate are dealt");
+    }
+    // A dead cannon, and one with a real defender within 10 yd, are skipped.
+    {
+        Snapshot s = Battery();
+        s.cannons[0].alive = false;
+        Vec3 beside = CannonPos(1);
+        beside.x += 9.0f;
+        s.members.push_back(RealPlayer(90, Side::Horde, beside));
+        for (std::uint64_t g = 1; g <= 4; ++g)
+            s.members.push_back(Crew(g));
+        std::vector<std::uint64_t> crews{1, 2, 3, 4};
+        std::vector<std::int8_t> const a = AssignCannons(s, crews, outer);
+        bool clean = Distinct(a);
+        int given = 0;
+        for (std::int8_t slot : a)
+        {
+            clean = clean && slot != 0 && slot != 1;
+            given += slot >= 0;
+        }
+        Check(clean && given == 2, "cannons: a dead cannon and one a real defender stands beside are skipped");
+        Check(CrewSeats(s, outer) == 2, "CrewSeats: a dead cannon and one beside a real defender do not count");
+        // a real defender who sits in a cannon holds it
+        s.members[0].pos = Vec3{0.0f, 0.0f, 0.0f};
+        s.cannons[1].occupant = 90;
+        s.cannons[1].occupantReal = true;
+        Check(AssignCannons(s, crews, outer)[0] != 1, "cannons: a cannon a real defender sits in is never dealt");
+        Check(CrewSeats(s, outer) == 2, "CrewSeats: a cannon a real defender sits in does not count");
+        // an attacker standing beside a cannon does not hold it
+        s.members[0] = RealPlayer(90, Side::Alliance, CannonPos(4));
+        s.cannons[1].occupant = 0;
+        s.cannons[1].occupantReal = false;
+        Check(CrewSeats(s, outer) == 3, "CrewSeats: a real attacker beside a cannon does not hold it");
+    }
+    // A crew seated at cannon 5 keeps it while Blue is attacked.
+    {
+        Snapshot s = Battery();
+        s.cannons[5].occupant = 1;
+        Member seated = Crew(1);
+        seated.seat = Seat::Cannon;
+        seated.slot = 5;
+        s.members.push_back(seated);
+        std::vector<std::uint64_t> crews{1};
+        Check(AssignCannons(s, crews, outer)[0] == 5, "cannons: a crew seated at cannon 5 keeps it while Blue is attacked");
+        // Only Purple attacked. Fixture: Purple cannons 8 and 9 stand, free. F8 (the algorithm wins over the prose):
+        // the seated crew is dealt a Purple cannon.
+        std::vector<Gate> const purple{Gate::Purple};
+        std::int8_t const dealt = AssignCannons(s, crews, purple)[0];
+        Check(dealt == 8 || dealt == 9, "cannons: with only Purple attacked the crew from cannon 5 is dealt cannon 8 or 9");
+        // Fixture: cannon 8 dead and cannon 9 held by another crew: nothing left.
+        s.cannons[8].alive = false;
+        s.cannons[9].occupant = 77;
+        Check(AssignCannons(s, crews, purple)[0] == -1, "cannons: with both Purple cannons dead or held the crew gets -1");
+    }
+    // CrewSeats.
+    {
+        Snapshot s = Battery();
+        Check(CrewSeats(s, outer) == 4, "CrewSeats: four live cannons at Green and Blue");
+        Check(CrewSeats(s, std::vector<Gate>{Gate::Chamber}) == 0, "CrewSeats: the chamber has no cannons");
+        Check(CrewSeats(s, std::vector<Gate>()) == 0, "CrewSeats: nothing attacked, no seats");
+        s.cannons[4].present = false;
+        s.cannons[2].alive = false;
+        Check(CrewSeats(s, outer) == 3 && CrewSeats(s, std::vector<Gate>{Gate::Yellow}) == 1,
+              "CrewSeats: absent and dead cannons do not count");
+    }
 }
