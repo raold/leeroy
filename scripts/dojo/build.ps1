@@ -25,9 +25,12 @@ After a successful build it verifies the link rather than trusting the exit
 code: worldserver.exe and authserver.exe exist; modules.lib defines
 Addmod_dojoScripts, AddSC_dojo_world and Addmod_playerbotsScripts;
 worldserver.pdb names all three; worldserver.exe carries the build-variant tag
-of the configured variant and not the other one; and the copied
-mod_dojo.conf.dist keeps Dojo.Enable = 0. The receipt goes to
-roots.build/dojo-build.json and roots.data/builds/. Nothing is started.
+of the configured variant and not the other one; the copied
+mod_dojo.conf.dist keeps Dojo.Enable = 0; and the playerbots integration-test
+harness is linked (modules.lib and worldserver.pdb name
+AddPlayerbotsIntegrationTestScripts, the helper folder sits beside the
+worldserver) exactly when configure.ps1 recorded -IntegrationTests. The receipt
+goes to roots.build/dojo-build.json and roots.data/builds/. Nothing is started.
 
 Exit status: 0 built and verified, 1 refused, failed or not verified.
 
@@ -51,6 +54,7 @@ $DojoSymbols = [ordered]@{
     AddSC_dojo_world         = '?AddSC_dojo_world@@YAXXZ'
     Addmod_playerbotsScripts = '?Addmod_playerbotsScripts@@YAXXZ'
 }
+$DojoHarnessSymbol = '?AddPlayerbotsIntegrationTestScripts@@YAXXZ'
 $DojoVariantTags = @{
     training = 'mod-dojo build variant: training (AC_ENABLE_DOJO=ON)'
     disabled = 'mod-dojo build variant: disabled (AC_ENABLE_DOJO=OFF)'
@@ -151,6 +155,11 @@ $variant = [string] $configured.variant
 $flag = Get-DojoCacheValue $cache 'AC_ENABLE_DOJO'
 if (-not $DojoVariantTags.ContainsKey($variant) -or $flag -ne $(if ($variant -eq 'training') { 'ON' } else { 'OFF' })) {
     Stop-DojoBuild "the cache says AC_ENABLE_DOJO=$flag but configure.ps1 recorded '$variant'; run configure.ps1 again"
+}
+$integration = $configured.Contains('integration_tests') -and [bool] $configured.integration_tests
+$testsFlag = Get-DojoCacheValue $cache 'PLAYERBOTS_INTEGRATION_TESTS'
+if ($testsFlag -ne $(if ($integration) { 'ON' } else { 'OFF' })) {
+    Stop-DojoBuild "the cache says PLAYERBOTS_INTEGRATION_TESTS=$testsFlag but configure.ps1 recorded integration_tests=$integration; run configure.ps1 again"
 }
 
 # --- the dojo's playerbots patch series must be exactly what the isolated checkout carries ---
@@ -270,13 +279,27 @@ if ($code -eq 0) {
             $symbols["modules.lib $key"] = $members.Contains($DojoSymbols[$key])
             if (-not $symbols["modules.lib $key"]) { $problems.Add("$modulesLib does not define $key") }
         }
+        $symbols['modules.lib AddPlayerbotsIntegrationTestScripts'] = $members.Contains($DojoHarnessSymbol)
+        if ($symbols['modules.lib AddPlayerbotsIntegrationTestScripts'] -ne $integration) {
+            $problems.Add("$modulesLib $(if ($integration) { 'does not define' } else { 'defines' }) AddPlayerbotsIntegrationTestScripts")
+        }
     }
     if (Test-Path -LiteralPath "$bin/worldserver.pdb" -PathType Leaf) {
-        $inPdb = [DojoScan]::Find("$bin/worldserver.pdb", [string[]] @($DojoSymbols.Values))
+        $inPdb = [DojoScan]::Find("$bin/worldserver.pdb", [string[]] @(@($DojoSymbols.Values) + $DojoHarnessSymbol))
         foreach ($key in $DojoSymbols.Keys) {
             $symbols["worldserver.pdb $key"] = $DojoSymbols[$key] -in $inPdb
             if (-not $symbols["worldserver.pdb $key"]) { $problems.Add("worldserver.pdb does not name $key") }
         }
+        if ($integration) {
+            $symbols['worldserver.pdb AddPlayerbotsIntegrationTestScripts'] = $DojoHarnessSymbol -in $inPdb
+            if (-not $symbols['worldserver.pdb AddPlayerbotsIntegrationTestScripts']) {
+                $problems.Add('worldserver.pdb does not name AddPlayerbotsIntegrationTestScripts')
+            }
+        }
+    }
+    if ($integration) {
+        $symbols['integration-tests helpers'] = Test-Path -LiteralPath "$bin/integration-tests/run_test.py" -PathType Leaf
+        if (-not $symbols['integration-tests helpers']) { $problems.Add("$bin/integration-tests/run_test.py is missing") }
     }
     if (Test-Path -LiteralPath "$bin/worldserver.exe" -PathType Leaf) {
         $tags = [DojoScan]::Find("$bin/worldserver.exe", [string[]] @($DojoVariantTags.Values))
@@ -302,6 +325,7 @@ $receipt = [ordered]@{
     seconds         = $seconds
     instance        = $DojoLayout.instance
     variant         = $variant
+    integration_tests = $integration
     jobs            = $Jobs
     exit_code       = $code
     compiler_errors = $errors
