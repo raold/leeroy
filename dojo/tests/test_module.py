@@ -355,11 +355,17 @@ class PlayerbotsSeriesTest(unittest.TestCase):
     def patches(self) -> list[Path]:
         return sorted(self.SERIES.glob("*.patch"))
 
+    # Upstream's integration-test harness, carried with its author for the dojo only (never patches/mod-playerbots).
+    UPSTREAM = {"0002-feat-test-integration-test-framework-and-generic-sce.patch": "#2595",
+                "0003-feat-test-raid-and-dps-benchmark-scenarios.patch": "#2596"}
+
     def test_the_series_is_ours_and_narrow(self):
         patches = self.patches()
         self.assertTrue(patches)
         self.assertFalse((REPO / "patches" / "mod-playerbots").joinpath("dojo").exists())
         for patch in patches:
+            if patch.name in self.UPSTREAM:
+                continue
             text = patch.read_text(encoding="utf-8")
             with self.subTest(patch=patch.name):
                 self.assertIn("From: raold <868138+raold@users.noreply.github.com>", text)
@@ -367,6 +373,45 @@ class PlayerbotsSeriesTest(unittest.TestCase):
                 self.assertNotIn("Co-authored-by", text)
                 touched = set(re.findall(r"(?m)^diff --git a/(\S+) b/", text))
                 self.assertLessEqual(touched, {"src/Bot/PlayerbotAI.cpp", "src/Bot/PlayerbotAI.h"})
+
+    def test_the_upstream_harness_is_inert_unless_built_in(self):
+        """#2595/#2596 keep upstream's author and touch only the harness; every compiled file and the one shared
+        registration sit behind PLAYERBOTS_INTEGRATION_TESTS, so a dojo build without -IntegrationTests links none."""
+        names = {p.name for p in self.patches()}
+        self.assertLessEqual(set(self.UPSTREAM), names)
+        for name, pr in self.UPSTREAM.items():
+            text = (self.SERIES / name).read_text(encoding="utf-8")
+            with self.subTest(patch=name):
+                self.assertNotIn("From: raold", text)
+                self.assertRegex(text, r"(?m)^From: Yuof <6691056\+Yuof@users\.noreply\.github\.com>$")
+                self.assertIn(f"Upstream mod-playerbots/mod-playerbots{pr}", text)
+                files = re.split(r"(?m)^diff --git a/(\S+) b/\S+\n", text)[1:]
+                for path, diff in zip(files[0::2], files[1::2]):
+                    added = [line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
+                    removed = [line for line in diff.splitlines() if line.startswith("-") and not line.startswith("---")]
+                    self.assertEqual(removed, [], path)
+                    if path.startswith("apps/integration-tests/"):
+                        continue
+                    if path.startswith("src/Test/"):
+                        if not diff.startswith("new file mode"):
+                            continue  # an addition inside a file the harness already guards
+                        self.assertIn("#ifdef PLAYERBOTS_INTEGRATION_TESTS", added, path)
+                        self.assertEqual(added[-1], "#endif  // PLAYERBOTS_INTEGRATION_TESTS", path)
+                    elif path == "src/Script/Playerbots.cpp":
+                        self.assertEqual([a for a in added if a.strip()], [
+                            "#ifdef PLAYERBOTS_INTEGRATION_TESTS", "void AddPlayerbotsIntegrationTestScripts();",
+                            "#endif", "#ifdef PLAYERBOTS_INTEGRATION_TESTS",
+                            "    AddPlayerbotsIntegrationTestScripts();", "#endif"])
+                    elif path == "mod-playerbots.cmake":
+                        self.assertIn('option(PLAYERBOTS_INTEGRATION_TESTS "Compile mod-playerbots integration test '
+                                      'scenarios" OFF)', added)
+                        self.assertIn("if(PLAYERBOTS_INTEGRATION_TESTS)", added)
+                    else:
+                        self.fail(f"{name} touches {path}, outside the harness")
+        # The shared registration keeps ours (patch 0020 of the production series) beside it.
+        harness = (self.SERIES / "0002-feat-test-integration-test-framework-and-generic-sce.patch").read_text(
+            encoding="utf-8")
+        self.assertIn(" AddSC_RaidVehicleTraceScripts();\n+#ifdef PLAYERBOTS_INTEGRATION_TESTS\n", harness)
 
     def test_the_gate_skips_everything_after_the_fall_information(self):
         text = "".join(p.read_text(encoding="utf-8") for p in self.patches())
