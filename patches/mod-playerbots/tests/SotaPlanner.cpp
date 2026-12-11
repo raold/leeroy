@@ -3077,15 +3077,58 @@ void TestTracker()
         Check(f.To(Off(Yard, -18.93f, 0.0f, 5.08f), 1400) == Region::Courtyard,
               "tracker: mounted, 1.4 s up a 15 degree slope (5.1 yd) keeps the region (M5)");
         Check(f.To(Off(Yard, -18.93f - 17.0f, 0.0f, 5.08f + 6.8f), 1400) == Region::Unknown,
-              "tracker: mounted, 6.8 yd up in 1.4 s is steeper than a 20 degree ramp: Unknown (M5)");
+              "tracker: mounted, 6.8 yd up over 17 yd of ground is steeper than a 20 degree ramp: Unknown (M5)");
     }
     {
         Feed f = Courtyard(Yard);
         f.Defending().speed = 14.0f;
         Check(f.To(Off(Yard, -30.0f, 0.0f, 9.9f), 3000) == Region::Courtyard,
-              "tracker: mounted, 9.9 yd up in three seconds is a ride");
-        Check(f.To(Off(Yard, -40.0f, 0.0f, 9.9f - 10.7f), 3000) == Region::Unknown,
-              "tracker: mounted, a 10.7 yd wall fall within one three-second sample is still a fall (M5)");
+              "tracker: mounted, 9.9 yd up over 30 yd of ground in three seconds is a ride");
+        Check(f.To(Off(Yard, -60.0f, 0.0f, -0.1f), 3000) == Region::Unknown,
+              "tracker: a 10 yd drop is a fall even over 30 yd of ground (the lowest wall drop is 10.4 yd)");
+    }
+    {
+        Feed f = Courtyard(Yard);
+        f.Defending().speed = 14.0f;
+        Check(f.To(Off(Yard, -15.0f, 0.0f, 5.4f)) == Region::Courtyard,
+              "tracker: 5.4 yd up over 15 yd of ground is within a 20 degree ramp");
+        Feed g = Courtyard(Yard);
+        g.Defending().speed = 14.0f;
+        Check(g.To(Off(Yard, -15.0f, 0.0f, 5.6f)) == Region::Unknown,
+              "tracker: 5.6 yd up over 15 yd of ground is steeper: the ramp is measured on the ground covered");
+    }
+    {
+        Feed f = Courtyard(Yard);
+        f.Defending().speed = 14.0f;
+        Check(f.To(Off(Yard, 0.0f, 0.0f, -4.9f), 3000) == Region::Courtyard,
+              "tracker: mounted and still for three seconds, a 4.9 yd change keeps the region");
+        Check(f.To(Off(Yard, 0.0f, 0.0f, -9.9f), 3000) == Region::Unknown,
+              "tracker: mounted and still for three seconds, a bot keeps only the 5 yd allowance (N1)");
+    }
+    // iCore's Green outer-wall drop, from the bastion by gun 1 to the beach: 10.4 yd, the lowest wall here. Caught in
+    // two halves of a sample's length too, however long the sample or fast the bot (N1).
+    struct Split
+    {
+        float speed;
+        std::uint32_t ms;
+        char const* what;
+    };
+    Split const splits[] = {
+        {14.0f, 1500, "tracker: mounted, a 10.4 yd bastion fall split over two 1.5 s samples is Unknown (N1)"},
+        {7.0f, 2500, "tracker: on foot, a 10.4 yd bastion fall split over two 2.5 s samples is Unknown (N1)"},
+    };
+    for (Split const& split : splits)
+    {
+        Drop const bastion{{1397.498f, 84.883f, 41.183f}, {1401.493f, 80.406f, 30.779f}};
+        Feed f(Phase::Live, Yard);
+        f.Rez(WestGraveyard, WestGraveyard);
+        Check(f.Walk(bastion.top) == Region::WestOuter,
+              "tracker: fixture: walked from the West graveyard to the bastion");
+        f.Defending().speed = split.speed;
+        Vec3 const half{(bastion.top.x + bastion.bottom.x) / 2.0f, (bastion.top.y + bastion.bottom.y) / 2.0f,
+                        (bastion.top.z + bastion.bottom.z) / 2.0f};
+        f.To(half, split.ms);
+        Check(f.To(bastion.bottom, split.ms) == Region::Unknown, split.what);
     }
     {
         Feed f = Courtyard(Yard);
