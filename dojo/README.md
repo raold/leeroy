@@ -641,6 +641,91 @@ CI tests the verdict contract and the ordinary disabled build. A green unit test
 job is **not** a running-world acceptance receipt: the private extracted game
 assets and dedicated realm are required to run this gate before a raid release.
 
+## Playerbots integration tests
+
+Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
+still open upstream) is the dojo's bot-side acceptance suite. Inside a stock worldserver it spawns real add-class bots,
+levels, gears and groups them, teleports them into their own instance per scenario, runs the scenarios in parallel and
+writes `test_results.json`; when every scenario has finished it stops the world itself, with exit code 0 only if all
+passed. It complements the raid gates above: it measures generic bot behaviour and, with #2596, boss kills within a
+time limit and per-spec dps, not the mechanics those gates isolate.
+
+| Patch | Upstream | Scenarios |
+|---|---|---|
+| `patches/dojo/mod-playerbots/0002-*` | #2595, the framework | `self_test` (the harness alone, no bots), `bot_smoke` (one bot spawned, geared, teleported, torn down), `ready_check` (an all-specs level-60 raid's ready check: blessings, mana potions, weapon imbues, soulstones) |
+| `patches/dojo/mod-playerbots/0003-*` | #2596, stacked on it | `mc_<boss>` for the ten Molten Core bosses, each also `_bis66` and `_bis76`; `raid_boss` (a quick level-80 Lucifron); `patchwerk` (10-player) and `patchwerk_bis200`, `patchwerk_bis290` (25-player); `dps_dummy*` benches |
+
+Both follow 0001 in the dojo series and never enter `patches/mod-playerbots`. They keep upstream's author; 0002's one
+conflict with our series is the registration in `src/Script/Playerbots.cpp`, which now follows our
+`AddSC_RaidVehicleTraceScripts()` (production patch 0020). All harness code is in `src/Test` behind
+`PLAYERBOTS_INTEGRATION_TESTS`, so a dojo build without the switch below compiles none of it; but every dojo checkout
+must now carry 0002 and 0003 too (`configure.ps1 -ApplyPatches` adds them), as `patches.ps1` requires the whole series.
+
+### Build with the harness
+
+```powershell
+pwsh -NoProfile -File scripts/dojo/configure.ps1 -Layout <layout.json> -Variant training -ApplyPatches -IntegrationTests
+pwsh -NoProfile -File scripts/dojo/build.ps1 -Layout <layout.json> -Jobs 4
+```
+
+`-IntegrationTests` passes `-DPLAYERBOTS_INTEGRATION_TESTS=ON` (mod-playerbots.cmake's own option; without the switch
+configure passes `OFF`, so a reconfigured tree never keeps an old `ON`). Configure checks that the value reached the
+cache and the modules project and that the harness helpers were copied to `bin/RelWithDebInfo/integration-tests/`, and
+records `integration_tests` in `dojo-configure.json`. Build refuses a cache that disagrees with that receipt and checks
+the link both ways: with the switch, `modules.lib` and `worldserver.pdb` name `AddPlayerbotsIntegrationTestScripts`
+and the helpers are present; without it, `modules.lib` does not define it. Any variant and acceptance switch may be
+combined with it. Flipping it recompiles the modules target (its definition is on every module source); build only
+while the owner is offline. The live build (`scripts/ac-build.sh`) and the CI `build` workflow never set it.
+
+### Run it
+
+On a realm already set up (`db-init`, `db-start`, `schema-build`; see *Training realm*), with the dojo world stopped
+and the new build staged:
+
+```bash
+cd dojo
+python -m leeroy_dojo realm --layout <layout.json> provision
+python -m leeroy_dojo realm --layout <layout.json> pb-acceptance                       # self_test bot_smoke ready_check
+python -m leeroy_dojo realm --layout <layout.json> pb-acceptance --scenario raid_boss --scenario patchwerk
+python -m leeroy_dojo realm --layout <layout.json> pb-acceptance --prepare-only [--fresh-db]
+```
+
+`--scenario` takes what `run_test.py` takes: names, prefixes (`mc` is every Molten Core boss), `name*N` benches and
+`all`, repeated or space or comma separated. The job:
+
+1. refuses a running dojo world, runs the preflight and requires a committed candidate: clean checkouts matching the
+   configure and link receipts of an `-IntegrationTests` build, and a staged worldserver that is the linked one;
+2. checks the dojo MySQL instance's identity and the dojo's free world and RA ports;
+3. creates the three harness schemas in the dojo instance, `<auth>_pbtest`, `<characters>_pbtest` and
+   `<playerbots>_pbtest` (`dojo_auth_pbtest` with the example layout), and grants the dojo's restricted user on them;
+   `--fresh-db` drops and recreates those three first. The world schema is the dojo's own, shared and never updated;
+4. writes the harness's `test_env` (upstream's `KEY=VALUE` format) to `<runtime>/secrets/test_env`: the three
+   `AC_*_DATABASE_INFO` overrides on those schemas, `AC_UPDATES_ENABLE_DATABASES=3` (login and characters, never
+   world) and `AC_PLAYERBOTS_ADD_CLASS_ACCOUNT_POOL_SIZE` at the build's stock value, because the training rules keep
+   that pool at 0 and the harness draws its bots from it;
+5. starts the staged worldserver with the instance's configs (working directory the runtime), its environment cleared
+   of every inherited `AC_*` override and given exactly `test_env`, `AC_PLAYERBOTS_INTEGRATION_TEST_RUN` and
+   `AC_CONSOLE_ENABLE=0`; the harness enforces its own bot settings in code (random bots off, react delay, autogear);
+6. waits until the harness stops the world (default 3600 s, `--timeout` 60-21600), or kills it and fails the run.
+
+The first boot on empty harness schemas creates the add-class bot pool (50 accounts by default) and takes several
+minutes; later runs reuse it. The world's PID record and the updater's option file are cleared after the run.
+
+Passed means: the worldserver exited 0, `test_results.json` exists and parses, every result in it passed and every
+requested name, prefix or bench has a result. Anything else fails, a timeout included. The receipt is
+`<data>/runs/<stamp>-pb-acceptance-<id>/`: `report.json` (scenarios, candidate revisions and hashes, preflight, schemas,
+`test_env` without its password, exit code, timeout, the parsed results and every problem), `test_results.json`,
+`worldserver.out` and the run's `Server.log`, `Playerbots.log`, `Errors.log` and `DBErrors.log` where written. A
+`test_results.json` left in the runtime by an earlier run is moved into the new receipt as `stale-test_results.json`.
+
+Upstream's `run_test.py` is not used: it starts the worldserver beside it without the instance's configs, and refuses
+while any `worldserver.exe` runs, which here is always the live one. The dojo's own checks replace it. The preflight
+also reads `<runtime>/secrets/test_env` whenever it exists and refuses a database target that is not loopback, not the
+dojo instance's port or not the matching harness schema, a live schema, endpoint or user, a missing database or
+updates key, an updates mask with the world bit, and any other key (ports and paths stay in the training configs).
+`realm db-check` counts the three harness schemas and the user's grants on them once they exist.
+`test_env` holds the dojo password: it stays in the owner-only `secrets` folder and is never committed.
+
 ## Layout
 
 The dojo keeps everything apart from the installed server. A layout file
@@ -766,7 +851,7 @@ core into its own build root. Both run the preflight first and stop unless it
 passes; neither uses `ac-build.sh` or touches the live build.
 
 ```powershell
-pwsh -NoProfile -File scripts/dojo/configure.ps1 -Layout <layout.json> [-Variant disabled|training]
+pwsh -NoProfile -File scripts/dojo/configure.ps1 -Layout <layout.json> [-Variant disabled|training] [-IntegrationTests]
 pwsh -NoProfile -File scripts/dojo/build.ps1 -Layout <layout.json> [-Jobs 4]
 ```
 
@@ -902,11 +987,13 @@ all be the dojo instance. Its report goes to
 
 ### The playerbots hook
 
-The dojo's only change to mod-playerbots is an external-controller interface
+The dojo's own change to mod-playerbots is an external-controller interface
 in `PlayerbotAI` (`src/Bot/PlayerbotAI.{h,cpp}`), shipped as a reviewed patch
 series in [`patches/dojo/mod-playerbots/`](../patches/dojo/mod-playerbots)
-(never `patches/mod-playerbots/`, which `scripts/ac-snapshot.sh` owns). It is
-inert until a caller acquires a bot:
+(never `patches/mod-playerbots/`, which `scripts/ac-snapshot.sh` owns). The
+same series also carries upstream's integration-test harness (0002 and 0003,
+see *Playerbots integration tests*). The interface is inert until a caller
+acquires a bot:
 
 - `AcquireExternalControl(owner)` returns an epoch, unique for the process's
   lifetime, or 0 for a self-bot, a bot with a game-client master or one that

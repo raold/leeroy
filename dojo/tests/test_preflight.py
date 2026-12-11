@@ -687,6 +687,44 @@ class PreflightTest(unittest.TestCase):
                       self.failures(report)["database training worldserver.conf CharacterDatabaseInfo"])
         self.assert_no_secrets(output + output2)
 
+    def test_checks_the_harness_test_env(self):
+        """realm pb-acceptance's test_env overrides the training config for the harness run: it may name only the
+        dojo instance's three harness schemas and the reviewed run settings, and must name all of them."""
+        path = self.runtime / "secrets" / "test_env"
+
+        def info(schema, port=TRAIN_PORT, host="127.0.0.1", user=TRAIN_USER):
+            return f"{host};{port};{user};{TRAIN_PW};{schema}"
+        login = f"AC_LOGIN_DATABASE_INFO={info('dojo_auth_pbtest')}"
+        characters = f"AC_CHARACTER_DATABASE_INFO={info('dojo_characters_pbtest')}"
+        good = "\n".join(["# harness", login, characters,
+                          f"AC_PLAYERBOTS_DATABASE_INFO={info('dojo_playerbots_pbtest')}",
+                          "AC_UPDATES_ENABLE_DATABASES=3", "AC_PLAYERBOTS_ADD_CLASS_ACCOUNT_POOL_SIZE=50", ""])
+        with self.with_file(path, good):
+            code, report, output = self.run_preflight(self.layout)
+        self.assertEqual(self.failures(report), {}, output)
+        self.assertEqual(code, 0)
+        self.assertIn("harness test_env", {c["check"] for c in report["checks"] if c["status"] == "ok"})
+        cases = [
+            (login, f"AC_LOGIN_DATABASE_INFO={info('acore_auth', port=3306)}", "writable live database target"),
+            (login, f"AC_LOGIN_DATABASE_INFO={info('dojo_auth_pbtest', host='192.0.2.1')}", "not on loopback"),
+            (login, f"AC_LOGIN_DATABASE_INFO={info('dojo_auth')}", "not the harness schema dojo_auth_pbtest"),
+            (login, f"AC_LOGIN_DATABASE_INFO={info('dojo_auth_pbtest', port=3306, user=LIVE_USER)}",
+             "live server's database user"),
+            (characters, "", "AC_CHARACTER_DATABASE_INFO is missing"),
+            ("AC_UPDATES_ENABLE_DATABASES=3", "AC_UPDATES_ENABLE_DATABASES=7", "would update the shared world schema"),
+            ("# harness", "AC_WORLD_SERVER_PORT=8085", "not a reviewed harness setting"),
+        ]
+        outputs = [output]
+        for old, new, expected in cases:
+            with self.subTest(expected=expected), self.with_file(path, good.replace(old, new)):
+                code, report, output = self.run_preflight(self.layout)
+                outputs.append(output)
+                self.assertEqual(code, 1)
+                details = [c["detail"] for c in report["checks"] if c["check"] == "harness test_env"
+                           and c["status"] == "FAIL"]
+                self.assertTrue(any(expected in d for d in details), details)
+        self.assert_no_secrets("".join(outputs))
+
     def test_rejects_production_ports(self):
         code, report, _ = self.run_preflight(self.changed(ports__world=8085))
         self.assertEqual(code, 1)

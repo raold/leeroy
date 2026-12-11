@@ -45,6 +45,18 @@ def add_parser(sub) -> None:
     campaign = cmds.add_parser("gate-campaign", help="require consecutive complete gate pairs on one candidate")
     campaign.add_argument("--gate", required=True, choices=tuple(GATES))
     campaign.add_argument("--runs", type=int, default=3, help="3-100 consecutive pairs; any failure stops the campaign")
+    pb = cmds.add_parser("pb-acceptance",
+                         help="run upstream's playerbots integration-test harness headless on the stopped dojo world")
+    pb.add_argument("--scenario", action="append", dest="scenarios",
+                    help="a scenario, a prefix of several, name*N for a bench or all (repeatable, or space or comma "
+                         "separated); default self_test, bot_smoke and ready_check")
+    pb.add_argument("--timeout", type=int, default=3600,
+                    help="seconds before the worldserver is killed and the run fails (default 3600; the first boot "
+                         "builds the bot pool)")
+    pb.add_argument("--fresh-db", action="store_true",
+                    help="drop and recreate the three harness schemas first (the next boot rebuilds the bot pool)")
+    pb.add_argument("--prepare-only", action="store_true",
+                    help="create the harness schemas and write test_env, then stop")
     vt = cmds.add_parser("valithria-encounter",
                          help="full Valithria pulls of a fixed ten-player bot raid, healer focus off and on")
     vt.add_argument("--run", action="append", dest="runs",
@@ -203,6 +215,28 @@ def run(args: argparse.Namespace) -> int:
             report = run_campaign(layout, gate=args.gate, runs=args.runs)
             print(f"Gate campaign: {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report)
                   + f" ({report['out']})")
+            return 0 if report["ok"] else 1
+        elif command == "pb-acceptance":
+            from .pbharness import DEFAULT_SCENARIOS, HarnessError, prepare
+            from .pbharness import run as run_harness
+            try:
+                if args.prepare_only:
+                    world.preflight(layout)
+                    prepare(layout, fresh=args.fresh_db)
+                    return 0
+                report = run_harness(layout, scenarios=args.scenarios or DEFAULT_SCENARIOS, timeout=args.timeout,
+                                     fresh_db=args.fresh_db)
+            except HarnessError as e:
+                print(f"realm pb-acceptance: {e}", file=sys.stderr)
+                return 1
+            for result in report.get("results") or []:
+                if isinstance(result, dict):
+                    step = f" (failed step {result.get('failedStep')!r})" if result.get("passed") is not True else ""
+                    print(f"{'ok  ' if result.get('passed') is True else 'FAIL'} {result.get('name')}{step}")
+            for problem in report["problems"]:
+                print(f"     {problem}")
+            print(f"Playerbots harness: {'passed' if report['ok'] else 'NOT passed'} "
+                  f"(exit {report.get('exit_code')}; {report['out']})")
             return 0 if report["ok"] else 1
         elif command == "valithria-encounter":
             from .raids import ENCOUNTER_RUNS, encounter

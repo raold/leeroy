@@ -11,7 +11,8 @@ per check: the live install it must stay away from, source, core, playerbots,
 build, runtime and data roots, module linkage and folder-name rules (each
 module's .cmake and script loader follow its folder name; mod-dojo ships with
 Dojo.Enable = 0), the training marker, the
-provenance manifest, database targets, asset availability, requested and
+provenance manifest, database targets (including the playerbots harness's
+runtime/secrets/test_env when it exists), asset availability, requested and
 configured ports and toolchains. It refuses rather than passes whenever it
 cannot positively identify the live install and its database targets. It never
 connects to a database, starts a server or changes a file, except with
@@ -1017,6 +1018,59 @@ if ($server -isnot [System.Collections.IDictionary]) {
         }
     } else {
         Add-DojoCheck 'note' 'database my.ini' "not initialized yet (python -m leeroy_dojo realm db-init)"
+    }
+}
+
+# --- the playerbots integration-test harness: its test_env (AC_* overrides for the harness run) may name only the
+# dojo instance's three harness schemas (<layout schema>_pbtest) and the reviewed run settings ---
+
+$testEnv = if ($resolved.runtime) { "$($resolved.runtime)/secrets/test_env" } else { $null }
+if ($testEnv -and (Test-Path -LiteralPath $testEnv -PathType Leaf)) {
+    $harnessDb = [ordered]@{ AC_LOGIN_DATABASE_INFO = 'auth'; AC_CHARACTER_DATABASE_INFO = 'characters'; AC_PLAYERBOTS_DATABASE_INFO = 'playerbots' }
+    $harnessProblems = [System.Collections.Generic.List[string]]::new()
+    $harnessSeen = @{}
+    foreach ($line in [System.IO.File]::ReadAllLines($testEnv)) {
+        $l = $line.Trim()
+        if (-not $l -or $l.StartsWith('#')) { continue }
+        $key, $value = $l.Split('=', 2)
+        $key = $key.Trim()
+        $value = if ($null -eq $value) { '' } else { $value.Trim() }
+        $harnessSeen[$key] = $true
+        $n = 0
+        if ($harnessDb.Contains($key)) {
+            $kind = $harnessDb[$key]
+            $t = ConvertFrom-DojoDbInfo $value "harness $key"
+            $want = "$(Get-DojoValue $DojoLayout "database.schemas.$kind" '')_pbtest"
+            if ($null -eq $t) {
+                $harnessProblems.Add("$key cannot be read as host;port;user;password;schema over TCP loopback")
+                continue
+            }
+            $endpoint = '{0}:{1}' -f (Get-DojoHostKey $t.host), $t.port
+            $where = "$($t.host):$($t.port)/$($t.schema)"
+            if (-not (Test-DojoLoopback $t.host)) { $harnessProblems.Add("$key $where is not on loopback") }
+            if ($t.port -ne $dbPort) { $harnessProblems.Add("$key $where is not the dojo instance's port $dbPort") }
+            if ($liveSchemas.ContainsKey("$endpoint/$($t.schema)".ToLowerInvariant())) { $harnessProblems.Add("$key $where is a writable live database target") }
+            if ($liveSchemaNames.ContainsKey($t.schema.ToLowerInvariant()) -or $t.schema -like 'acore_*') { $harnessProblems.Add("$key $where reuses a live schema name") }
+            if ($t.user -and $liveUsers.ContainsKey("$endpoint/$($t.user)")) { $harnessProblems.Add("$key $where uses the live server's database user") }
+            if ($t.schema -cne $want) { $harnessProblems.Add("$key $where is not the harness schema $want") }
+        } elseif ($key -eq 'AC_UPDATES_ENABLE_DATABASES') {
+            if (-not [int]::TryParse($value, [ref] $n) -or $n -lt 0 -or ($n -band 4)) {
+                $harnessProblems.Add("$key '$value' would update the shared world schema (or is not a mask)")
+            }
+        } elseif ($key -eq 'AC_PLAYERBOTS_ADD_CLASS_ACCOUNT_POOL_SIZE') {
+            if (-not [int]::TryParse($value, [ref] $n) -or $n -lt 1 -or $n -gt 1000) { $harnessProblems.Add("$key '$value' is not 1-1000") }
+        } else {
+            $harnessProblems.Add("$key is not a reviewed harness setting (ports, paths and other overrides stay in the training configs)")
+        }
+    }
+    # A missing key falls back to the training config: the dojo's own schemas, and world updates.
+    foreach ($key in @($harnessDb.Keys) + 'AC_UPDATES_ENABLE_DATABASES') {
+        if (-not $harnessSeen.ContainsKey($key)) { $harnessProblems.Add("$key is missing, so the harness run would fall back to the training config") }
+    }
+    if ($harnessProblems.Count -gt 0) {
+        foreach ($p in $harnessProblems) { Add-DojoCheck 'FAIL' 'harness test_env' $p }
+    } else {
+        Add-DojoCheck 'ok' 'harness test_env' "$testEnv ($($harnessSeen.Count) settings; harness schemas on 127.0.0.1:$dbPort only)"
     }
 }
 
