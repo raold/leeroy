@@ -424,6 +424,13 @@ output in `patches/`:
   the stuck teleport in combat, bots bound for Ymirheim kept fighting and dying
   at Icecrown's Vrykul Central graveyard until a restart, and the pile grew the
   world tick by about 15 ms an hour.
+- **PvP fights don't pause the travel stuck clock** (playerbots patch 0071):
+  upstream #3032 paused a random bot's 90-second stuck clock in every fight,
+  so bots spawn-camping each other at a contested graveyard never reached the
+  stuck teleport, the one exit that also works for bots in a battleground
+  queue. About 200 piled up at the Storm Peaks' Foot Steppes graveyard. Now
+  only a fight with mobs pauses the clock; a trip caught in a PvP loop
+  teleports to its destination as it did before #3032.
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
   install so a bot's follow position, and its way out of a ground effect,
   avoid known hazards. mod-leeroy installs it for the player's group only.
