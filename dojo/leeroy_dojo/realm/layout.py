@@ -13,6 +13,10 @@ MARKER = "leeroy-dojo-training"
 INSTANCE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 SCHEMA_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 SCHEMA_KINDS = ("auth", "characters", "world", "playerbots")
+# The playerbots integration-test harness's own schemas in the dojo instance: <dojo schema>_pbtest. It shares the
+# world schema and never updates it.
+HARNESS_KINDS = ("auth", "characters", "playerbots")
+HARNESS_SUFFIX = "_pbtest"
 # AzerothCore's compiled-in ports, which a live server binds when its .conf leaves a key out.
 DEFAULT_LIVE_PORTS = {3306: "MySQL default", 33060: "MySQL X default", 3724: "authserver default",
                       8085: "worldserver default", 3443: "RA default", 7878: "SOAP default"}
@@ -191,6 +195,17 @@ class Layout:
     @property
     def build_bin(self) -> Path:
         return Path(self.roots["build"]) / "bin" / "RelWithDebInfo"
+
+    @property
+    def harness_schemas(self) -> dict[str, str]:
+        """The harness's auth, characters and playerbots schemas, refused when one could be a live or dojo schema."""
+        names = {kind: self.schemas[kind] + HARNESS_SUFFIX for kind in HARNESS_KINDS}
+        for kind, name in names.items():
+            if not SCHEMA_RE.match(name) or name.lower() in self.live_schemas or name.lower().startswith("acore_"):
+                raise LayoutError(f"harness schema {name} ({kind}) is not a plain schema name the live server lacks")
+            if name in self.schemas.values():
+                raise LayoutError(f"harness schema {name} ({kind}) is one of the dojo's own schemas")
+        return names
 
     def check_port(self, port: int, what: str) -> None:
         """Refuses a live or reserved port before anything connects to or binds it."""
