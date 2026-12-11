@@ -2653,6 +2653,8 @@ namespace
 {
 constexpr Vec3 Yard{1150.0f, -60.0f, 70.0f};  // courtyard ground, away from the spawn points, drops and gates
 constexpr Vec3 Strip{1203.0f, 50.0f, 57.0f};  // inside Purple, where RegionOf reads the West outer ground
+constexpr Vec3 EastBoatDrop{2682.936f, -830.368f, 15.0f};  // where the core drops attackers before the ships start
+constexpr Vec3 WestBoatDrop{2577.003f, 980.261f, 15.0f};
 Vec3 Off(Vec3 p, float dx, float dy, float dz) { return Vec3{p.x + dx, p.y + dy, p.z + dz}; }
 // One instance as SotaWorld feeds it, a snapshot a second: Horde defender 101 and Alliance attacker 1, first seen at
 // the late joiners' spot.
@@ -2684,6 +2686,18 @@ struct Feed
         Step(ms);
         return Defending().region;
     }
+    // The defender walks to pos in straight steps of at most 6 yd, one a second: its region on arrival.
+    Region Walk(Vec3 pos)
+    {
+        Vec3 const from = Defending().pos;
+        int const steps = int(Dist2d(from, pos) / 6.0f) + 1;
+        for (int i = 1; i <= steps; ++i)
+        {
+            float const k = float(i) / float(steps);
+            To(Vec3{from.x + k * (pos.x - from.x), from.y + k * (pos.y - from.y), from.z + k * (pos.z - from.z)});
+        }
+        return Defending().region;
+    }
     // The defender dies where it stands, its ghost is seen at `ghost`, and it is resurrected at `at`.
     Region Rez(Vec3 ghost, Vec3 at)
     {
@@ -2697,15 +2711,22 @@ struct Feed
         return Defending().region;
     }
 };
+// A defender seen at its spawn in a warmup, then walked to pos: tracked in the courtyard there, wherever pos is.
+Feed Courtyard(Vec3 pos)
+{
+    Feed f(Phase::Warmup, DefenderSpawn);
+    f.Walk(pos);
+    return f;
+}
 }  // namespace
 
 void TestTracker()
 {
-    // Rule 1: a new round. In the first warmup attackers are on the beach, defenders in the courtyard, wherever seen.
+    // Rule 1: a new round or a first sight places a bot by the entrance it stands at (M8), else it is Unknown.
     {
-        Feed f(Phase::Warmup, Off(DefenderSpawn, 30.0f, 0.0f, 0.0f));
+        Feed f(Phase::Warmup, Off(DefenderSpawn, 6.0f, 6.0f, 0.0f));
         Check(f.Defending().region == Region::Courtyard && f.Attacking().region == Region::Beach,
-              "tracker: first seen in the warmup, a defender is in the courtyard and an attacker on the beach");
+              "tracker: first seen at their entrances, a defender is in the courtyard and an attacker on the beach");
         Check(f.s.round == 1 && f.s.liveMs == 0, "tracker: the first warmup is round 1, not live yet");
         f.s.phase = Phase::Live;
         f.Step();
@@ -2714,12 +2735,12 @@ void TestTracker()
         Check(f.s.liveMs == 5000 && f.s.round == 1, "tracker: and counts from there");
         f.s.phase = Phase::Warmup;
         f.s.attackers = Side::Horde;
-        f.Defending().pos = Yard;
-        f.Attacking().pos = Yard;
+        f.Defending().pos = EastBoatDrop;
+        f.Attacking().pos = DefenderSpawn;
         f.Step();
         Check(f.s.round == 2 && f.s.liveMs == 0, "tracker: the swap starts round 2 in its warmup (M5)");
         Check(f.Defending().region == Region::Beach && f.Attacking().region == Region::Courtyard,
-              "tracker: at the swap the Horde is on the beach and the Alliance in the courtyard, wherever seen");
+              "tracker: at the swap the Horde is at sea and the Alliance at the defenders' spawn");
         f.s.phase = Phase::Live;
         f.Step();
         Check(f.s.liveMs == 0, "tracker: round 2's live time starts again at its first live snapshot (M5)");
@@ -2730,31 +2751,68 @@ void TestTracker()
         Check(f.s.liveMs == 3000 && f.s.round == 2, "tracker: the end keeps round 2 and its live time");
     }
     {
+        Feed f(Phase::Warmup, Yard);
+        Check(f.Defending().region == Region::Unknown,
+              "tracker: first seen in a warmup away from every entrance, a bot is Unknown (M8)");
+        Feed g(Phase::Warmup, MiddleDrop(Lane::West).bottom);
+        Check(g.Defending().region == Region::WestOuter,
+              "tracker: first seen in a warmup below the West drop, a defender is on the West outer ground (M8)");
+        g.s.members.push_back(Bot(102, Side::Horde, Kind::Melee, DefenderSpawn));
+        g.s.members.push_back(Bot(2, Side::Alliance, Kind::Melee, WestBoatDrop));
+        g.s.members.push_back(Bot(103, Side::Horde, Kind::Melee, Yard));
+        g.Step();
+        Check(g.s.members[2].region == Region::Courtyard && g.s.members[3].region == Region::Beach &&
+                  g.s.members[4].region == Region::Unknown,
+              "tracker: joining in the warmup, a bot at its entrance is placed there, one elsewhere is Unknown");
+    }
+    {
+        // No snapshot in the second warmup: the swap is first seen live (M3).
+        Feed f(Phase::Warmup, DefenderSpawn);
+        f.s.phase = Phase::Live;
+        f.Step();
+        f.Step(300000);
+        Check(f.s.liveMs == 300000, "tracker: fixture: five minutes into round 1");
+        f.s.attackers = Side::Horde;
+        f.Defending().pos = Vec3{2600.0f, -800.0f, 2.0f};
+        f.Attacking().pos = Yard;
+        f.Step(70000);
+        Check(f.s.round == 2 && f.s.liveMs == 0, "tracker: a swap first seen live restarts the live time (M3)");
+        Check(f.Defending().region == Region::Beach && f.Attacking().region == Region::Unknown,
+              "tracker: at that swap the Horde at sea is on the beach, an Alliance bot off every entrance Unknown");
+        Check(Plan(f.s, 101, Side::Horde).act == Act::None,
+              "tracker: so a Horde attacker still at sea is not teleported on round 2's first plan (R9)");
+        f.Step(5000);
+        Check(f.s.liveMs == 5000 && Plan(f.s, 101, Side::Horde).act == Act::TeleportAshore,
+              "tracker: round 2's live time counts from there, and R9 fires 5 s on");
+    }
+    {
         Feed f(Phase::Live, Yard);
         Check(f.Defending().region == Region::Unknown,
-              "tracker: first seen in a live round, a bot is Unknown (rule 8)");
+              "tracker: first seen in a live round away from every entrance, a bot is Unknown (rule 8)");
         Check(f.Attacking().region == Region::Beach,
               "tracker: first seen live at the late joiners' spot, it is ashore");
         f.s.phase = Phase::Warmup;
         f.s.attackers = Side::None;
+        f.Defending().pos = EastBoatDrop;
+        f.Attacking().pos = DefenderSpawn;
         f.Step();
-        Check(f.s.round == 1, "tracker: no new round while the relic names nobody");
+        Check(f.s.round == 1 && f.Defending().region == Region::Beach && f.Attacking().region == Region::Courtyard,
+              "tracker: back in a warmup while the relic names nobody, still round 1, everyone placed at once");
         f.s.attackers = Side::Horde;
         f.Step();
         Check(f.s.round == 2 && f.Defending().region == Region::Beach && f.Attacking().region == Region::Courtyard,
-              "tracker: the swap lands once the relic names the Horde");
+              "tracker: the relic naming the Horde makes it round 2; the entrances still place them");
     }
     {
         Feed f(Phase::Live, Yard);
         f.To(RelicFloor);
         f.s.phase = Phase::Warmup;
         f.s.attackers = Side::Horde;
-        f.Defending().pos = Yard;
+        f.Defending().pos = Off(DefenderSpawn, 8.0f, 0.0f, 0.0f);
         f.Defending().falling = true;
         f.Step();
         f.Defending().falling = false;
-        f.Step();
-        Check(f.Defending().region == Region::Beach,
+        Check(f.To(Off(DefenderSpawn, 12.0f, 0.0f, 0.0f)) == Region::Courtyard,
               "tracker: seen falling as the swap moves it, a bot measures that fall from where it was put");
     }
     {
@@ -2763,24 +2821,18 @@ void TestTracker()
               "tracker: fixture: respawned at the West graveyard");
         f.s.phase = Phase::Warmup;
         f.Step();
-        Check(f.s.round == 1 && f.Defending().region == Region::Courtyard,
-              "tracker: back in a warmup with the same attackers, regions reset by side");
+        Check(f.s.round == 1 && f.Defending().region == Region::Unknown,
+              "tracker: back in a warmup with the same attackers, regions reset: off every entrance, Unknown");
     }
     {
-        Feed f(Phase::Warmup, Yard, Side::None);
-        Check(f.Defending().region == Region::Unknown, "tracker: with the attackers unknown, a side cannot be placed");
+        Feed f(Phase::Warmup, DefenderSpawn, Side::None);
+        Check(f.Defending().region == Region::Courtyard,
+              "tracker: with the relic naming nobody, the defenders' spawn still places a bot");
+        Check(f.Walk(Yard) == Region::Courtyard, "tracker: fixture: walked off the spawn, still in the courtyard");
         f.s.attackers = Side::Alliance;
         f.Step();
         Check(f.s.round == 1 && f.Defending().region == Region::Courtyard,
-              "tracker: the attackers first named in the warmup place everyone by side, still round 1");
-    }
-    {
-        Feed f(Phase::Warmup, Yard);
-        f.s.members.push_back(Bot(102, Side::Horde, Kind::Melee, Off(Yard, -40.0f, 0.0f, 0.0f)));
-        f.s.members.push_back(Bot(2, Side::Alliance, Kind::Melee, Off(Yard, -40.0f, 0.0f, 0.0f)));
-        f.Step();
-        Check(f.s.members[2].region == Region::Courtyard && f.s.members[3].region == Region::Beach,
-              "tracker: joining in the warmup, a defender is in the courtyard and an attacker on the beach");
+              "tracker: the relic first naming the attackers is no new round");
     }
     {
         Feed f(Phase::Live, Off(DefenderSpawn, 6.0f, 6.0f, 0.0f));
@@ -2796,7 +2848,14 @@ void TestTracker()
               "tracker: a ghost first seen at the spawn point may be walking to a body anywhere: Unknown");
     }
     {
-        Feed f(Phase::Warmup, Yard);
+        Feed f(Phase::Live, Yard);
+        f.To(Off(DefenderSpawn, -12.0f, 0.0f, 0.0f));
+        Check(f.To(Off(DefenderSpawn, -6.0f, 0.0f, 0.0f)) == Region::Courtyard,
+              "tracker: an Unknown bot walking onto the defenders' spawn is in the courtyard (M10)");
+    }
+    {
+        Feed f = Courtyard(Yard);
+        Check(f.Defending().region == Region::Courtyard, "tracker: fixture: walked from the spawn to the yard");
         f.s.phase = Phase::Live;
         Member const gone = f.Defending();
         f.s.members.erase(f.s.members.begin());
@@ -2806,7 +2865,7 @@ void TestTracker()
         Check(f.Defending().region == Region::Unknown, "tracker: a bot that left and came back mid-round is Unknown");
     }
 
-    // Rule 2: resurrected within 30 yd of a graveyard, at that graveyard; elsewhere in the region it died in.
+    // Rule 2: resurrected within 30 yd of a graveyard, at that graveyard; at a known spot, there; else Unknown (M4).
     struct Grave
     {
         Vec3 pos;
@@ -2826,11 +2885,30 @@ void TestTracker()
         Check(f.Rez(grave.pos, Off(grave.pos, 20.0f, 20.5f, 0.0f)) == grave.region, grave.what);
     }
     {
-        Feed f(Phase::Warmup, Yard);
+        Feed f = Courtyard(Yard);
         f.s.phase = Phase::Live;
-        Check(f.Rez(Yard, Yard) == Region::Courtyard, "tracker: resurrected where it died, it keeps its region");
-        Check(f.Rez(WestGraveyard, Off(WestGraveyard, 22.0f, 22.0f, 0.0f)) == Region::Courtyard,
-              "tracker: resurrected 31 yd from any graveyard, it keeps the region it died in");
+        Check(f.Rez(Yard, Yard) == Region::Unknown,
+              "tracker: resurrected where it died, away from every graveyard and known spot, a bot is Unknown (M4)");
+    }
+    {
+        Feed f = Courtyard(Yard);
+        Check(f.Rez(WestGraveyard, Off(WestGraveyard, 22.0f, 22.0f, 0.0f)) == Region::Unknown,
+              "tracker: resurrected 31 yd from any graveyard, a bot is Unknown (M4)");
+    }
+    {
+        Feed f(Phase::Live, Along(Gate::Purple, -5.0f, Inside(Gate::Purple).z));
+        Check(f.To(Along(Gate::Purple, 5.0f, Approach(Gate::Purple).z)) == Region::WestOuter,
+              "tracker: fixture: out through Purple, on the West outer ground");
+        f.Defending().alive = false;
+        f.To(Approach(Gate::Purple));
+        Check(f.To(CentralGraveyard) == Region::WestOuter,
+              "tracker: a ghost's moves change nothing: its body lies outside Purple");
+        f.Defending().alive = true;
+        Check(f.To(Off(CentralGraveyard, 25.0f, 25.0f, 0.0f)) == Region::Unknown,
+              "tracker: died outside Purple, its ghost wandered 35 yd off the central graveyard: Unknown (M4)");
+    }
+    {
+        Feed f = Courtyard(Yard);
         f.Defending().alive = false;
         Check(f.To(WestGraveyard) == Region::Unknown,
               "tracker: a body first seen as a ghost at a graveyard moved too far: Unknown");
@@ -2845,12 +2923,12 @@ void TestTracker()
         Drop const d = MiddleDrop(lane);
         Region const outer = lane == Lane::West ? Region::WestOuter : Region::EastOuter;
         {
-            Feed f(Phase::Warmup, d.top);
+            Feed f = Courtyard(d.top);
             Check(f.Defending().region == Region::Courtyard, "tracker: fixture: a defender on a drop's top");
             Check(f.To(d.bottom) == outer, "tracker: a drop taken lands in its outer region");
         }
         {
-            Feed f(Phase::Warmup, d.top);
+            Feed f = Courtyard(d.top);
             f.Defending().falling = true;
             Vec3 const air{(d.top.x + d.bottom.x) / 2.0f, (d.top.y + d.bottom.y) / 2.0f, d.top.z - 3.7f};
             Check(f.To(air) == Region::Courtyard, "tracker: in the air off the top it is still in the courtyard");
@@ -2862,23 +2940,23 @@ void TestTracker()
             Check(f.Defending().region == outer, "tracker: first seen at a drop's landing, it is in the outer region");
         }
         {
-            Feed f(Phase::Warmup, d.top);
+            Feed f = Courtyard(d.top);
             Check(f.To(Vec3{d.bottom.x, d.bottom.y, d.top.z - 4.9f}) == Region::Courtyard,
                   "tracker: 4.9 yd below a drop's top, it has not dropped");
             Check(f.To(Vec3{d.bottom.x, d.bottom.y, d.top.z - 5.1f}) == outer, "tracker: 5.1 yd below it has");
         }
         {
-            Feed f(Phase::Warmup, d.top);
+            Feed f = Courtyard(d.top);
             Check(f.To(Off(d.bottom, 4.9f, 0.0f, 0.0f)) == outer, "tracker: landed 4.9 yd off the landing, it dropped");
         }
         {
-            Feed f(Phase::Warmup, d.top);
+            Feed f = Courtyard(d.top);
             Check(f.To(Off(d.bottom, 5.1f, 0.0f, 0.0f)) == Region::Unknown,
                   "tracker: landed 5.1 yd off the landing, the fall is unexplained");
         }
     }
     {
-        Feed f(Phase::Warmup, MiddleDrop(Lane::West).top);
+        Feed f = Courtyard(MiddleDrop(Lane::West).top);
         f.Defending().alive = false;
         Check(f.To(MiddleDrop(Lane::West).bottom) == Region::WestOuter,
               "tracker: killed falling onto a drop's landing, its body lies in the outer region");
@@ -2895,16 +2973,17 @@ void TestTracker()
 
     // N1: an unplanned fall of 5 yd or more is Unknown.
     {
-        Feed f(Phase::Warmup, Strip);
+        Feed f = Courtyard(Strip);
+        Check(f.Defending().region == Region::Courtyard, "tracker: fixture: walked to the strip inside Purple");
         Check(f.To(Off(Strip, 0.5f, 0.5f, -6.0f)) == Region::Unknown,
               "tracker: a 6 yd drop away from the drops (a knockback off a wall) is Unknown (N1)");
     }
     {
-        Feed f(Phase::Warmup, Strip);
+        Feed f = Courtyard(Strip);
         Check(f.To(Off(Strip, 0.5f, 0.5f, -4.9f)) == Region::Courtyard, "tracker: a 4.9 yd step down keeps the region");
     }
     {
-        Feed f(Phase::Warmup, Strip);
+        Feed f = Courtyard(Strip);
         f.Defending().falling = true;
         Check(f.To(Off(Strip, 0.5f, 0.0f, -3.0f)) == Region::Courtyard, "tracker: while it falls it keeps its region");
         Check(f.To(Off(Strip, 1.0f, 0.0f, -5.5f)) == Region::Courtyard, "tracker: still falling, still no verdict");
@@ -2913,7 +2992,7 @@ void TestTracker()
               "tracker: a fall seen over three samples that ends 6 yd lower is Unknown (N1)");
     }
     {
-        Feed f(Phase::Warmup, Strip);
+        Feed f = Courtyard(Strip);
         f.Defending().falling = true;
         f.To(Off(Strip, 0.5f, 0.0f, 1.0f));
         f.Defending().falling = false;
@@ -2930,48 +3009,49 @@ void TestTracker()
         Check(f.To(Along(g, 5.0f, Approach(g).z)) == OutsideRegion(g), "tracker: and walking out, its outside");
     }
     {
-        Feed f(Phase::Warmup, Along(Gate::Green, -5.0f, Inside(Gate::Green).z));
+        Feed f = Courtyard(Along(Gate::Green, -5.0f, Inside(Gate::Green).z));
+        Check(f.Defending().region == Region::Courtyard, "tracker: fixture: tracked in the courtyard by mistake");
         Check(f.To(Along(Gate::Green, 5.0f, Approach(Gate::Green).z)) == Region::Beach,
-              "tracker: tracked in the courtyard by mistake, walking out through Green it is on the beach (N3)");
+              "tracker: walking out through Green it is on the beach, whatever it was tracked as (N3)");
     }
-    {
-        Feed f(Phase::Warmup, Along(Gate::Purple, 5.0f, Approach(Gate::Purple).z));
-        Check(f.To(Along(Gate::Purple, 1.0f, Approach(Gate::Purple).z)) == Region::Courtyard,
-              "tracker: walking up to a gate without passing its plane, no gate is passed");
-    }
+    // These moves pass no gate: an untracked bot stays Unknown.
     {
         float const z = GatePos(Gate::Purple).z;
-        Feed f(Phase::Warmup, Along(Gate::Purple, -3.0f, z + 12.0f));
-        Check(f.To(Along(Gate::Purple, 3.0f, z + 12.0f)) == Region::Courtyard,
+        Feed f(Phase::Live, Along(Gate::Purple, 5.0f, Approach(Gate::Purple).z));
+        Check(f.To(Along(Gate::Purple, 1.0f, Approach(Gate::Purple).z)) == Region::Unknown,
+              "tracker: walking up to a gate without passing its plane, no gate is passed");
+        Feed w(Phase::Live, Along(Gate::Purple, -3.0f, z + 12.0f));
+        Check(w.To(Along(Gate::Purple, 3.0f, z + 12.0f)) == Region::Unknown,
               "tracker: across the gate's plane 12 yd up, on the wall walk, no gate is passed");
-        Feed g(Phase::Warmup, Across(Gate::Purple, -3.0f, 20.0f, z));
-        Check(g.To(Across(Gate::Purple, 3.0f, 20.0f, z)) == Region::Courtyard,
+        Feed u(Phase::Live, Along(Gate::Purple, -3.0f, z - 5.0f));
+        Check(u.To(Along(Gate::Purple, 3.0f, z - 5.0f)) == Region::Unknown,
+              "tracker: across the gate's plane 5 yd below it, under its box, no gate is passed (M10)");
+        Feed g(Phase::Live, Across(Gate::Purple, -3.0f, 20.0f, z));
+        Check(g.To(Across(Gate::Purple, 3.0f, 20.0f, z)) == Region::Unknown,
               "tracker: across the plane 20 yd from the gate's centre, past its width, no gate is passed");
-        Feed h(Phase::Warmup, Across(Gate::Purple, 3.0f, -10.0f, z));
-        Check(h.To(Across(Gate::Purple, 3.0f, 10.0f, z), 3000) == Region::Courtyard,
+        Feed h(Phase::Live, Across(Gate::Purple, 3.0f, -10.0f, z));
+        Check(h.To(Across(Gate::Purple, 3.0f, 10.0f, z), 3000) == Region::Unknown,
               "tracker: along the gate's face, never crossing its plane, no gate is passed");
         float const door = GatePos(Gate::Chamber).z;
-        Feed d(Phase::Warmup, Along(Gate::Chamber, -3.0f, door + 10.0f));
-        Check(d.To(Along(Gate::Chamber, 3.0f, door + 10.0f)) == Region::Courtyard,
+        Feed d(Phase::Live, Along(Gate::Chamber, -3.0f, door + 10.0f));
+        Check(d.To(Along(Gate::Chamber, 3.0f, door + 10.0f)) == Region::Unknown,
               "tracker: across the chamber's plane 10 yd above its door's centre, no gate is passed");
-        Feed c(Phase::Warmup, Across(Gate::Chamber, -3.0f, 25.0f, Approach(Gate::Chamber).z));
-        Check(c.To(Across(Gate::Chamber, 3.0f, 25.0f, Approach(Gate::Chamber).z)) == Region::Courtyard,
+        Feed c(Phase::Live, Across(Gate::Chamber, -3.0f, 25.0f, Approach(Gate::Chamber).z));
+        Check(c.To(Across(Gate::Chamber, 3.0f, 25.0f, Approach(Gate::Chamber).z)) == Region::Unknown,
               "tracker: across the chamber's plane 25 yd from its door, no gate is passed");
-    }
-    {
-        Feed f(Phase::Warmup, Along(Gate::Purple, -15.0f, Inside(Gate::Purple).z));
-        Check(f.To(Along(Gate::Purple, 15.0f, StandOff(Gate::Purple).z)) == Region::Unknown,
+        Feed t(Phase::Live, Along(Gate::Purple, -15.0f, Inside(Gate::Purple).z));
+        Check(t.To(Along(Gate::Purple, 15.0f, StandOff(Gate::Purple).z)) == Region::Unknown,
               "tracker: 30 yd through a gate in one second is a teleport, not a passage");
     }
 
-    // N4: a move longer than speed x time + 5 yd, or a height change of 5 yd or more, is Unknown.
+    // N4: a move longer than speed x time + 5 yd is Unknown; so is a height change steeper than a ramp (M5).
     {
-        Feed f(Phase::Warmup, Yard);
+        Feed f = Courtyard(Yard);
         Check(f.To(Off(Yard, -13.0f, 0.0f, 0.0f)) == Region::Unknown,
               "tracker: 13 yd in a second at run speed 7 is a teleport (N4)");
     }
     {
-        Feed f(Phase::Warmup, Yard);
+        Feed f = Courtyard(Yard);
         Check(f.To(Off(Yard, -11.9f, 0.0f, 0.0f)) == Region::Courtyard, "tracker: 11.9 yd in a second is a run");
         Check(f.To(Off(Yard, -29.9f, 0.0f, 0.0f), 2000) == Region::Courtyard, "tracker: 18 yd in two seconds is a run");
         Check(f.To(Off(Yard, -54.9f, 0.0f, 0.0f), 3000) == Region::Courtyard,
@@ -2983,16 +3063,32 @@ void TestTracker()
               "tracker: 19.5 yd in a second mounted is a teleport");
     }
     {
-        Feed f(Phase::Warmup, Yard);
+        Feed f = Courtyard(Yard);
         Check(f.To(Off(Yard, 1.0f, 0.0f, 5.0f)) == Region::Unknown,
-              "tracker: 5 yd up in a second (Demonic Circle onto a wall) is unexplained (N4)");
+              "tracker: 5 yd up in a second on foot (Demonic Circle onto a wall) is unexplained (N4)");
     }
     {
-        Feed f(Phase::Warmup, Yard);
+        Feed f = Courtyard(Yard);
         Check(f.To(Off(Yard, 1.0f, 0.0f, 4.9f)) == Region::Courtyard, "tracker: 4.9 yd up keeps the region");
     }
     {
-        Feed f(Phase::Warmup, Yard);
+        Feed f = Courtyard(Yard);
+        f.Defending().speed = 14.0f;
+        Check(f.To(Off(Yard, -18.93f, 0.0f, 5.08f), 1400) == Region::Courtyard,
+              "tracker: mounted, 1.4 s up a 15 degree slope (5.1 yd) keeps the region (M5)");
+        Check(f.To(Off(Yard, -18.93f - 17.0f, 0.0f, 5.08f + 6.8f), 1400) == Region::Unknown,
+              "tracker: mounted, 6.8 yd up in 1.4 s is steeper than a 20 degree ramp: Unknown (M5)");
+    }
+    {
+        Feed f = Courtyard(Yard);
+        f.Defending().speed = 14.0f;
+        Check(f.To(Off(Yard, -30.0f, 0.0f, 9.9f), 3000) == Region::Courtyard,
+              "tracker: mounted, 9.9 yd up in three seconds is a ride");
+        Check(f.To(Off(Yard, -40.0f, 0.0f, 9.9f - 10.7f), 3000) == Region::Unknown,
+              "tracker: mounted, a 10.7 yd wall fall within one three-second sample is still a fall (M5)");
+    }
+    {
+        Feed f = Courtyard(Yard);
         Check(f.To(Off(Yard, -5.0f, 0.0f, 0.0f), 4000) == Region::Courtyard,
               "tracker: across a 4 s gap between samples, a bot that moved 5 yd keeps its region");
         Check(f.To(Off(Yard, -11.0f, 0.0f, 0.0f), 4000) == Region::Unknown,
@@ -3035,6 +3131,14 @@ void TestTracker()
         Check(a.region == Region::Beach, "tracker: killed dropping off a docked boat, its body lies on the beach");
     }
 
+    // M7: the RegionOf guess for an Unknown member is made once per snapshot, by the tracker.
+    {
+        Feed f(Phase::Live, Strip);
+        Check(f.Defending().region == Region::Unknown && f.Defending().guess == RegionOf(Strip) &&
+                  f.Attacking().guess == Region::Unknown,
+              "tracker: an Unknown member carries RegionOf's guess, a tracked one none");
+    }
+
     // Regions feed the defender plan: a crew walking to the strip inside Purple boards gun 1 by the West drop.
     {
         Snapshot s = Match(15);
@@ -3060,5 +3164,7 @@ void TestTracker()
         Check(o.act == Act::Board && o.slot == 1 && o.via == 0, "tracker: so it boards gun 1 by the West drop");
         Find(s, crew).region = Region::Unknown;
         Check(Def(s, crew).via == -1, "tracker: untracked, the guess would send it at gun 1 directly");
+        Find(s, crew).guess = Region::Courtyard;
+        Check(Def(s, crew).via == 0, "tracker: an Unknown defender plans by the guess the tracker stored (M7)");
     }
 }
