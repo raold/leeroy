@@ -44,13 +44,12 @@ preflight_modules() {
         # A module may define many Add*Scripts(); the rule is only that the one
         # the loader calls is among them (no pick-one, so no sort-order or locale
         # dependence).
-        defined="$(grep -rhoE 'void Add[A-Za-z0-9_]+Scripts\(\)' "$d/src" 2>/dev/null                    | sed 's/void //; s/()//' | sort -u || true)"
+        defined="$(grep -rhoE 'void Add[A-Za-z0-9_]+Scripts\(\)' "$d/src" 2>/dev/null \
+                   | sed 's/void //; s/()//' | sort -u || true)"
         if [ -n "$defined" ]; then
             expected="Add$(printf '%s' "$name" | tr '-' '_')Scripts"
-            if ! printf '%s
-' "$defined" | grep -qxF "$expected"; then
-                sym="$(printf '%s
-' "$defined" | head -1)"
+            if ! printf '%s\n' "$defined" | grep -qxF "$expected"; then
+                sym="$(printf '%s\n' "$defined" | head -1)"
                 warn "$name: defines $sym but loader will call $expected -- link will fail (LNK2019)"
                 bad=1
             fi
