@@ -55,13 +55,14 @@ foreach(method NoteCombat NoteCombatEnd SetMoveFarTo)
 endforeach()
 extract_method("${rpg}/Action/NewRpgBaseAction.h" "class NewRpgBaseAction : public MovementAction" RpgBaseAction)
 extract_method("${rpg}/Action/NewRpgBaseAction.cpp" "bool NewRpgBaseAction::MoveFarTo(" RpgMoveFarTo)
-# UpdateAI's combat ticks and combat end go through those methods, never the old direct writes.
+# UpdateAI's combat ticks and its combat exit edge go through those methods, never the old direct writes.
+string(FIND "${update_ai}" "if (bot->IsInCombat())" combat_edge)
 string(FIND "${update_ai}" "rpgInfo.NoteCombat(bot->GetCombatManager().HasPvPCombat());" note_combat)
-string(FIND "${update_ai}" "rpgInfo.NoteCombatEnd();" note_combat_end)
+string(FIND "${update_ai}" "if (inCombat)\n            rpgInfo.NoteCombatEnd();" note_combat_end)
 string(FIND "${update_ai}" "rpgInfo.stuckTs" direct_stuck)
 string(FIND "${update_ai}" "rpgInfo.nearestMoveFarDis" direct_progress)
-if(note_combat LESS 0 OR NOT note_combat LESS note_combat_end OR NOT note_combat_end LESS reaction
-   OR NOT direct_stuck EQUAL -1 OR NOT direct_progress EQUAL -1)
+if(combat_edge LESS 0 OR NOT combat_edge LESS note_combat OR NOT note_combat LESS note_combat_end
+   OR NOT note_combat_end LESS reaction OR NOT direct_stuck EQUAL -1 OR NOT direct_progress EQUAL -1)
     message(FATAL_ERROR "PlayerbotAI::UpdateAI must pause the RPG stuck clock through rpgInfo.NoteCombat and NoteCombatEnd")
 endif()
 add_executable(rocket_pack_test RocketPack.cpp)

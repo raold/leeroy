@@ -84,6 +84,7 @@ struct ObjectGuid
     using LowType = uint32;
     uint32 raw = 0;
     void Clear() { raw = 0; }
+    uint32 GetCounter() const { return raw; }
     bool operator<(ObjectGuid const& other) const { return raw < other.raw; }
 };
 using GuidSet = std::set<ObjectGuid>;
@@ -109,9 +110,11 @@ struct CombatManager
 struct Player
 {
     WorldPosition at{571, 0.0f, 0.0f, 0.0f};
+    ObjectGuid guid{42};
     bool combat = false;
     CombatManager combatManager;
     int teleports = 0;
+    ObjectGuid GetGUID() const { return guid; }
     bool IsInFlight() const { return false; }
     bool IsInCombat() const { return combat; }
     CombatManager& GetCombatManager() { return combatManager; }
@@ -132,6 +135,12 @@ struct Player
         return true;
     }
 };
+// Another module's pins (mod-leeroy's guild cast).
+struct RandomPlayerbotMgr
+{
+    std::set<uint32> pinned;
+    bool IsPinned(ObjectGuid::LowType bot) const { return pinned.count(bot) != 0; }
+} sRandomPlayerbotMgr;
 struct AreaTableEntry
 {
 };
@@ -210,9 +219,10 @@ enum class Moves
     BetweenFights,
     DuringFights
 };
-int Loop(bool pvp, Moves moves, uint32 seconds)
+int Loop(bool pvp, Moves moves, uint32 seconds, bool pinned = false)
 {
     PlayerbotAI ai;
+    sRandomPlayerbotMgr.pinned = pinned ? std::set<uint32>{ai.player.GetGUID().GetCounter()} : std::set<uint32>{};
     Traveler action(&ai);
     Ticker ticker{ai};
     WorldPosition const dest{571, 1000.0f, 0.0f, 0.0f};
@@ -229,7 +239,24 @@ int Loop(bool pvp, Moves moves, uint32 seconds)
     return ai.player.teleports;
 }
 
-int main()
+// One MoveFarTo with a ripe stuck clock (5th attempt, 100 s without progress) on a trip it cannot finish.
+int RipeMove(bool pinned, bool combat, bool pvp)
+{
+    PlayerbotAI ai;
+    sRandomPlayerbotMgr.pinned = pinned ? std::set<uint32>{ai.player.GetGUID().GetCounter()} : std::set<uint32>{};
+    Traveler action(&ai);
+    WorldPosition const dest{571, 1000.0f, 0.0f, 0.0f};
+    now = 1000;
+    action.Move(dest);
+    now += 100 * IN_MILLISECONDS;
+    ai.rpgInfo.stuckAttempts = 4;
+    ai.player.combat = combat;
+    ai.player.combatManager.pvp = combat && pvp;
+    action.Move(dest);
+    return ai.player.teleports;
+}
+
+int Run()
 {
     PlayerbotAI ai;
     NewRpgInfo& info = ai.rpgInfo;
@@ -268,6 +295,26 @@ int main()
     check(Loop(false, Moves::BetweenFights, 10 * window) == 0, "fights with mobs reached the stuck teleport");
     check(Loop(false, Moves::DuringFights, 10 * window) == 0, "MoveFarTo in a fight with mobs teleported");
 
+    // A pinned bot never vanishes mid-PvP-fight; its clock still runs, so it teleports at its next move out of combat.
+    check(RipeMove(false, true, true) == 1, "an unpinned bot in PvP combat with a ripe clock did not teleport");
+    check(RipeMove(true, true, true) == 0, "a pinned bot teleported mid-PvP-fight");
+    check(RipeMove(true, false, false) == 1, "a pinned bot out of combat with a ripe clock did not teleport");
+    check(RipeMove(false, true, false) == 0, "a bot in a fight with mobs teleported");
+    check(Loop(true, Moves::DuringFights, window, true) == 0, "a pinned bot in a PvP loop teleported mid-fight");
+    check(Loop(true, Moves::BetweenFights, window, true) >= 1, "a pinned bot in a PvP loop never escaped");
+
     std::cout << "rpg pvp stuck: ok\n";
     return 0;
+}
+
+int main()
+{
+    try
+    {
+        return Run();
+    }
+    catch (std::exception const&)
+    {
+        return 1;  // check() printed the regression; returning avoids abort()'s dialog on Windows
+    }
 }
