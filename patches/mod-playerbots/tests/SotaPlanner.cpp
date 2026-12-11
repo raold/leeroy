@@ -1833,6 +1833,14 @@ std::uint64_t Defender(Snapshot const& s, std::size_t rank) { return Rank(s, Sid
 Order Def(Snapshot const& s, std::uint64_t guid) { return Plan(s, guid, Side::Alliance); }
 // The same plan with DefendOuterGates false: the defenders cannot reach the outer gates (ruling R10).
 Order Inner(Snapshot const& s, std::uint64_t guid) { return Plan(s, guid, Side::Alliance, false); }
+// A defender standing at pos in the region the executor's tracker gives it (Member::region).
+void Stand(Snapshot& s, std::uint64_t guid, Vec3 pos, Region region)
+{
+    Member& m = Find(s, guid);
+    m.pos = pos;
+    m.region = region;
+}
+// Seated at a gun: the tracker has it on the side the gun is reached from.
 void SeatGun(Snapshot& s, std::uint64_t guid, std::size_t slot)
 {
     s.cannons[slot].occupant = guid;
@@ -1840,6 +1848,7 @@ void SeatGun(Snapshot& s, std::uint64_t guid, std::size_t slot)
     m.seat = Seat::Cannon;
     m.slot = static_cast<std::int8_t>(slot);
     m.pos = s.cannons[slot].pos;
+    m.region = GunRegion(slot);
 }
 void Unseat(Snapshot& s, std::uint64_t guid, std::size_t slot)
 {
@@ -1861,6 +1870,12 @@ void DriveAt(Snapshot& s, std::size_t slot, std::size_t driver, Vec3 pos, float 
     s.demolishers[slot].healthPct = pct;
 }
 Vec3 East(Vec3 p, float dx) { return Vec3{p.x + dx, p.y, p.z}; }
+// A courtyard bot that has walked down its lane's drop to the outer post it was sent to.
+void AtPost(Snapshot& s, std::uint64_t guid)
+{
+    Order const o = Def(s, guid);
+    Stand(s, guid, o.dest, LaneOf(o.dest) == Lane::West ? Region::WestOuter : Region::EastOuter);
+}
 bool Posts(Order const& o, Vec3 dest, std::int8_t via)
 {
     return o.act == Act::Move && Exact(o.dest, dest) && o.via == via && !o.urgent && o.target == 0;
@@ -1996,11 +2011,11 @@ void TestDefenders()
               "healer: the East healer stands behind Blue's hunters, by the East drop");
         Destroy(s, {Gate::Green});
         std::uint64_t const medic = Defender(s, 14);
-        Find(s, medic).pos = Along(Gate::Green, -60.0f, 30.0f);
+        Stand(s, medic, Along(Gate::Green, -60.0f, 30.0f), Region::WestOuter);
         DriveAt(s, 2, 0, Along(Gate::Green, -50.0f, 30.0f), 50.0f);
         Check(Posts(Def(s, medic), Approach(Gate::Purple), -1),
               "healer: in the West outer ground with Green destroyed it holds Purple from outside, and hunts nothing");
-        Find(s, medic).pos = DefenderSpawn;
+        Stand(s, medic, DefenderSpawn, Region::Courtyard);
         Check(Posts(Def(s, medic), HealerPost(Gate::Purple), -1),
               "healer: from the courtyard it stands behind Purple's hunters");
     }
@@ -2011,7 +2026,7 @@ void TestDefenders()
         Snapshot s = Match(15);
         Destroy(s, {Gate::Green});
         std::uint64_t const hunter = Defender(s, 4);
-        Find(s, hunter).pos = Along(Gate::Green, -60.0f, 30.0f);
+        Stand(s, hunter, Along(Gate::Green, -60.0f, 30.0f), Region::WestOuter);
         DriveAt(s, 2, 0, Along(Gate::Green, -20.0f, 30.0f), 100.0f);
         Order o = Def(s, hunter);
         Check(o.act == Act::Hunt && o.role == Role::Hunter && o.slot == 2 && o.target == 1002 && o.urgent &&
@@ -2045,7 +2060,7 @@ void TestDefenders()
               "gunless: rank 3, with every gun it reaches taken, is a hunter and holds Blue");
         Check(Def(s, Defender(s, 4)).role == Role::Hunter,
               "gunless: and no lower rank gets a crew place without a gun");
-        Find(s, spare).pos = Post(Gate::Blue);
+        Stand(s, spare, Post(Gate::Blue), Region::EastOuter);
         DriveAt(s, 5, 0, DemolisherSpawn(5), 100.0f);
         o = Def(s, spare);
         Check(o.role == Role::Hunter && o.act == Act::Hunt && o.slot == 5 && o.target == 1005,
@@ -2058,7 +2073,7 @@ void TestDefenders()
         Snapshot s = Match(15);
         Destroy(s, {Gate::Green});
         std::uint64_t const hunter = Defender(s, 4);
-        Find(s, hunter).pos = Post(Gate::Purple);
+        Stand(s, hunter, Post(Gate::Purple), Region::Courtyard);
         DriveAt(s, 2, 0, StandOff(Gate::Purple), 100.0f);
         Check(Dist2d(Post(Gate::Purple), StandOff(Gate::Purple)) < HuntRange &&
                   Posts(Def(s, hunter), Post(Gate::Purple), -1),
@@ -2174,15 +2189,15 @@ void TestDefenders()
         o = Def(s, hunter);
         Check(o.urgent && o.target == 0,
               "relic: from afar it runs and fights nobody, the attacker at the floor too (M2)");
-        Find(s, hunter).pos = East(RelicFloor, 24.9f);
+        Stand(s, hunter, East(RelicFloor, 24.9f), Region::Chamber);
         o = Def(s, hunter);
         Check(o.act == Act::Move && Exact(o.dest, RelicFloor) && !o.urgent && o.target == distant,
               "relic: 24.9 yd from the floor it fights the attacker 20 yd from it");
-        Find(s, hunter).pos = East(RelicFloor, 25.1f);
+        Stand(s, hunter, East(RelicFloor, 25.1f), Region::Chamber);
         o = Def(s, hunter);
         Check(o.urgent && o.target == 0, "relic: 25.1 yd off it still runs");
         Find(s, closest).pos = East(RelicFloor, -10.0f);
-        Find(s, hunter).pos = East(RelicFloor, 22.0f);
+        Stand(s, hunter, East(RelicFloor, 22.0f), Region::Chamber);
         o = Def(s, hunter);
         Check(o.target == closest && !o.urgent && Exact(o.dest, RelicFloor),
               "relic: the attacker nearest the floor comes first, and 22 yd off the hunter fights");
@@ -2192,7 +2207,7 @@ void TestDefenders()
         Check(Def(s, hunter).target == 0, "relic: an attacker 25.1 yd off is not");
         Find(s, distant).pos = East(RelicFloor, 5.0f);
         std::uint64_t const medic = Defender(s, 13);
-        Find(s, medic).pos = East(RelicFloor, 10.0f);
+        Stand(s, medic, East(RelicFloor, 10.0f), Region::Chamber);
         Order const healer = Def(s, medic);
         Check(healer.act == Act::Move && Exact(healer.dest, RelicFloor) && !healer.urgent && healer.target == 0,
               "relic: a healer holds the floor too, and attacks nothing");
@@ -2203,7 +2218,7 @@ void TestDefenders()
         Snapshot s = Match(15);
         std::vector<std::uint64_t> const ranks = Rank(s, Side::Horde, false);
         for (std::size_t r = 4; r < 15; ++r)
-            Find(s, ranks[r]).pos = Def(s, ranks[r]).dest;
+            AtPost(s, ranks[r]);
         std::vector<Order> before;
         for (std::size_t r = 5; r < 15; ++r)
             before.push_back(Def(s, ranks[r]));
@@ -2231,8 +2246,8 @@ void TestDefenders()
         Snapshot s = Match(15);
         std::uint64_t const west = Defender(s, 4);
         std::uint64_t const east = Defender(s, 5);
-        Find(s, west).pos = Post(Gate::Green);
-        Find(s, east).pos = Post(Gate::Blue);
+        Stand(s, west, Post(Gate::Green), Region::WestOuter);
+        Stand(s, east, Post(Gate::Blue), Region::EastOuter);
         Destroy(s, {Gate::Green});
         Order o = Def(s, west);
         Check(Posts(o, Approach(Gate::Purple), -1) && o.role == Role::Hunter && o.lane == Lane::West,
@@ -2251,7 +2266,7 @@ void TestDefenders()
         Check(o.act == Act::Leave && o.role == Role::Hunter,
               "breach: a crew at Green's gun 1, reaching Purple's outside but no attacked gun, leaves it");
         std::uint64_t const beach = Defender(s, 5);
-        Find(s, beach).pos = WestShore;
+        Stand(s, beach, WestShore, Region::Beach);
         o = Def(s, beach);
         Check(Posts(o, Approach(Gate::Purple), -1) && o.lane == Lane::West,
               "breach: a defender on the beach takes the side it stands on, not its rank's");
@@ -2287,7 +2302,7 @@ void TestDefenders()
         std::vector<std::uint64_t> const r = Rank(s, Side::Horde, false);
         SeatGun(s, r[0], 1);
         SeatGun(s, r[1], 0);
-        Find(s, r[2]).pos = WestGraveyard;
+        Stand(s, r[2], WestGraveyard, Region::WestOuter);
         Order o = Def(s, r[2]);
         Check(o.role == Role::Hunter && Posts(o, Post(Gate::Green), -1),
               "reach: with Green's guns taken rank 2 in the West outer ground gets no Blue gun and hunts at Green");
@@ -2300,7 +2315,7 @@ void TestDefenders()
         std::vector<std::uint64_t> const u = Rank(t, Side::Horde, false);
         t.cannons[0].alive = false;
         t.cannons[1].alive = false;
-        Find(t, u[0]).pos = WestGraveyard;
+        Stand(t, u[0], WestGraveyard, Region::WestOuter);
         o = Def(t, u[0]);
         Check(o.role == Role::Hunter && Posts(o, Post(Gate::Green), -1),
               "reach: with Green's guns dead rank 0 in the West outer ground is no crew and hunts at Green");
@@ -2330,7 +2345,7 @@ void TestDefenders()
         Snapshot s = Match(15);
         std::vector<std::uint64_t> const r = Rank(s, Side::Horde, false);
         for (std::size_t i = 4; i < 15; ++i)
-            Find(s, r[i]).pos = Def(s, r[i]).dest;
+            AtPost(s, r[i]);
         std::size_t const guns[4] = {1, 4, 0, 5};
         for (std::size_t i = 0; i < 4; ++i)
             SeatGun(s, r[i], guns[i]);
@@ -2352,7 +2367,7 @@ void TestDefenders()
               "places: and rank 7 at Blue's post mans gun 4: no free gun stays empty");
         Check(Def(s, r[0]).act == Act::Crew && Def(s, r[2]).act == Act::Crew, "places: Green's crews keep their guns");
         // Two places freed at once: rank 5 stands at Green's post too, so ranks 4 and 5 both find no free gun.
-        Find(s, r[5]).pos = Post(Gate::Green);
+        Stand(s, r[5], Post(Gate::Green), Region::WestOuter);
         Check(Def(s, r[4]).role == Role::Hunter && Def(s, r[5]).role == Role::Hunter &&
                   Def(s, r[6]).role == Role::Hunter,
               "places: ranks 4, 5 and 6 at Green's post reach no free gun");
@@ -2366,19 +2381,19 @@ void TestDefenders()
     {
         Snapshot s = Match(15);
         std::vector<std::uint64_t> const r = Rank(s, Side::Horde, false);
-        Find(s, r[4]).pos = EastGraveyard;
+        Stand(s, r[4], EastGraveyard, Region::EastOuter);
         Order o = Def(s, r[4]);
         Check(Posts(o, Post(Gate::Blue), -1) && o.lane == Lane::East && o.role == Role::Hunter,
               "respawn: a West hunter back at the East graveyard holds Blue, with no drop");
-        Find(s, r[5]).pos = WestGraveyard;
+        Stand(s, r[5], WestGraveyard, Region::WestOuter);
         o = Def(s, r[5]);
         Check(Posts(o, Post(Gate::Green), -1) && o.lane == Lane::West,
               "respawn: an East hunter back at the West graveyard holds Green");
-        Find(s, r[14]).pos = EastGraveyard;
+        Stand(s, r[14], EastGraveyard, Region::EastOuter);
         o = Def(s, r[14]);
         Check(Posts(o, HealerPost(Gate::Blue), -1) && o.role == Role::Healer,
               "respawn: a West healer back at the East graveyard stands behind Blue");
-        Find(s, r[0]).pos = WestGraveyard;
+        Stand(s, r[0], WestGraveyard, Region::WestOuter);
         o = Def(s, r[0]);
         Check(o.act == Act::Board && o.role == Role::Crew && o.slot == 0 && o.via == -1 && o.lane == Lane::West,
               "respawn: a crew back at the West graveyard boards Green's gun 0, the nearest it reaches");
@@ -2397,7 +2412,7 @@ void TestDefenders()
         Check(Posts(Def(s, r[13]), Approach(Gate::Yellow), -1), "yellow: a healer holds the same outside spot");
         std::size_t const inner[3] = {0, 5, 6};
         for (std::size_t i : inner)
-            Find(s, r[i]).pos = LastGraveyard;
+            Stand(s, r[i], LastGraveyard, Region::Inner);
         o = Def(s, r[0]);
         Check(o.act == Act::Board && o.role == Role::Crew && o.slot == 3 && o.via == -1,
               "yellow: back at the defenders' last graveyard rank 0 boards Yellow's gun in slot 3, the nearest");
@@ -2415,14 +2430,14 @@ void TestDefenders()
         Snapshot s = Match(15);
         std::vector<std::uint64_t> const r = Rank(s, Side::Horde, false);
         Destroy(s, {Gate::Green, Gate::Purple, Gate::Yellow, Gate::Chamber});
-        Find(s, r[5]).pos = Post(Gate::Blue);
+        Stand(s, r[5], Post(Gate::Blue), Region::EastOuter);
         Order o = Def(s, r[5]);
         Check(Posts(o, Post(Gate::Blue), -1),
               "relic: a hunter sealed between Blue and Red holds Blue's post (ruling d)");
         SeatGun(s, r[1], 4);
         o = Def(s, r[1]);
         Check(o.act == Act::Crew && o.slot == 4, "relic: a crew sealed there keeps its gun");
-        Find(s, r[4]).pos = Approach(Gate::Purple);
+        Stand(s, r[4], Approach(Gate::Purple), Region::WestOuter);
         o = Def(s, r[4]);
         Check(o.act == Act::Move && Exact(o.dest, RelicFloor) && o.urgent,
               "relic: from the West outer ground, through the fallen Purple, it runs for the relic");
@@ -2431,10 +2446,10 @@ void TestDefenders()
     {
         Snapshot s = Match(15);
         std::vector<std::uint64_t> const r = Rank(s, Side::Horde, false);
-        Find(s, r[13]).pos = WestGraveyard;
+        Stand(s, r[13], WestGraveyard, Region::WestOuter);
         Check(Posts(Inner(s, r[13]), HealerPost(Gate::Green), -1),
               "inner: a healer back at the West graveyard still stands behind Green");
-        Find(s, r[0]).pos = WestGraveyard;
+        Stand(s, r[0], WestGraveyard, Region::WestOuter);
         Order const o = Inner(s, r[0]);
         Check(o.act == Act::Board && o.role == Role::Crew && o.slot == 0 && o.via == -1,
               "inner: and a crew there boards Green's gun 0, the only crew that reaches one");
@@ -2455,60 +2470,11 @@ void TestDefenders()
         Place(s, 2, Vec3{gun.x + 9.0f, gun.y, gun.z - 30.0f});
         Check(Def(s, crew).target == 1003, "crew: 9 yd off on the map below the wall is inside the minimum");
     }
-    // Review New 1: the courtyard strip at the inner foot of the Purple wall (x 1195-1206, y 0-64) and its mirror
-    // inside Red, in Red's frame. Each sample reads the courtyard, holds Inside by HoldPoint, and gets an order it can
-    // walk to.
+    // Member::region is an input (architecture ruling): the executor's tracker sets it from events with known geometry,
+    // and the defender planner trusts it over the position. RegionOf only guesses for a bot that is not tracked.
     {
-        Vec3 const purple = GatePos(Gate::Purple);
-        float const f = GateFacing(Gate::Purple);
-        float const rise = Inside(Gate::Red).z - Inside(Gate::Purple).z;
-        bool purpleOk = true;
-        bool redOk = true;
-        bool holdOk = true;
-        for (float x = 1195.0f; x <= 1206.0f; x += 1.0f)
-        {
-            for (float y = 0.0f; y <= 64.0f; y += 4.0f)
-            {
-                for (float z = 54.0f; z <= 58.0f; z += 2.0f)
-                {
-                    Vec3 const p{x, y, z};
-                    float const along = (x - purple.x) * std::cos(f) + (y - purple.y) * std::sin(f);
-                    float const across = -(x - purple.x) * std::sin(f) + (y - purple.y) * std::cos(f);
-                    Vec3 const q = Across(Gate::Red, along, across, z + rise);
-                    purpleOk = purpleOk && RegionOf(p) == Region::Courtyard;
-                    redOk = redOk && RegionOf(q) == Region::Courtyard;
-                    holdOk = holdOk && Exact(HoldPoint(Gate::Purple, p), Inside(Gate::Purple)) &&
-                             Exact(HoldPoint(Gate::Red, q), Inside(Gate::Red));
-                }
-            }
-        }
-        Check(purpleOk, "strip: the inner foot of the Purple wall reads the courtyard (New 1)");
-        Check(redOk, "strip: and so does its mirror at the inner foot of the Red wall");
-        Check(holdOk, "strip: HoldPoint keeps a bot there inside the gate, as RegionOf reads it");
-        Check(Exact(HoldPoint(Gate::Purple, MiddleDrop(Lane::West).bottom), Approach(Gate::Purple)) &&
-                  Exact(HoldPoint(Gate::Red, MiddleDrop(Lane::East).bottom), Approach(Gate::Red)),
-              "strip: across the wall, at the drops' landings, HoldPoint holds outside");
-        Check(Exact(HoldPoint(Gate::Green, DefenderSpawn), Inside(Gate::Green)) &&
-                  Exact(HoldPoint(Gate::Purple, EastGraveyard), Inside(Gate::Purple)),
-              "strip: a bot in neither of a gate's regions is never sent to its outside");
-        // Beyond the wall the outer ground still reads as outer ground: the courtyard anchors stop at the wall.
-        float const landingRise = MiddleDrop(Lane::East).bottom.z - MiddleDrop(Lane::West).bottom.z;
-        bool westOk = true;
-        bool eastOk = true;
-        for (float x = 1214.0f; x <= 1222.0f; x += 2.0f)
-        {
-            for (float y = 0.0f; y <= 44.0f; y += 4.0f)
-            {
-                Vec3 const p{x, y, 53.0f};
-                float const along = (x - purple.x) * std::cos(f) + (y - purple.y) * std::sin(f);
-                float const across = -(x - purple.x) * std::sin(f) + (y - purple.y) * std::cos(f);
-                westOk = westOk && RegionOf(p) == Region::WestOuter;
-                eastOk = eastOk && RegionOf(Across(Gate::Red, along, across, 53.0f + landingRise)) == Region::EastOuter;
-            }
-        }
-        Check(westOk, "strip: the West outer ground beyond the Purple wall, south of the drop, stays outer ground");
-        Check(eastOk, "strip: and its mirror beyond the Red wall stays East outer ground");
-        // The reviewer's three points (strip.cpp) and their orders.
+        // The courtyard strip inside the Purple wall (review New 1), which RegionOf can misread: as a tracked courtyard
+        // bot, a crew there boards gun 1 by the West drop, then Purple's gun 9; a hunter holds Green, then Purple.
         Vec3 const points[3] = {Vec3{1203.0f, 50.0f, 57.0f}, Vec3{1205.0f, 60.0f, 58.0f}, Vec3{1200.0f, 30.0f, 56.0f}};
         bool ordersOk = true;
         for (Vec3 const& p : points)
@@ -2516,8 +2482,8 @@ void TestDefenders()
             Snapshot s = Match(15);
             std::uint64_t const crew = Defender(s, 0);
             std::uint64_t const hunter = Defender(s, 4);
-            Find(s, crew).pos = p;
-            Find(s, hunter).pos = p;
+            Stand(s, crew, p, Region::Courtyard);
+            Stand(s, hunter, p, Region::Courtyard);
             Order const board = Def(s, crew);
             Order const post = Def(s, hunter);
             ordersOk = ordersOk && board.act == Act::Board && board.slot == 1 && board.via == 0 &&
@@ -2525,19 +2491,88 @@ void TestDefenders()
             Destroy(s, {Gate::Green});
             Order const gun = Def(s, crew);
             Order const held = Def(s, hunter);
-            ordersOk = ordersOk && gun.act == Act::Board && gun.via == -1 &&
-                       RegionOf(CannonPos(std::size_t(gun.slot))) == Region::Courtyard &&
+            ordersOk = ordersOk && gun.act == Act::Board && gun.slot == 9 && gun.via == -1 &&
                        Posts(held, Post(Gate::Purple), -1);
         }
-        Check(ordersOk, "strip: a crew there boards gun 1 by the West drop, then a Purple gun; a hunter holds Green, "
-                        "then Purple's post");
+        Check(ordersOk, "region: in the courtyard strip inside Purple a crew boards gun 1 by the West drop, then "
+                        "gun 9; a hunter holds Green, then Purple's post");
+    }
+    // Review r2 R-A: the courtyard plateau at spawn height on the way to the West drop.
+    {
+        Snapshot s = Match(15);
+        Vec3 const plateau{1209.5f, -25.0f, 68.0f};
+        std::uint64_t const crew = Defender(s, 0);
+        std::uint64_t const hunter = Defender(s, 4);
+        Stand(s, crew, plateau, Region::Courtyard);
+        Stand(s, hunter, plateau, Region::Courtyard);
+        Order o = Def(s, crew);
+        Check(o.act == Act::Board && o.slot == 1 && o.via == 0,
+              "region: on the plateau a crew boards gun 1 by the drop");
+        Check(Posts(Def(s, hunter), Post(Gate::Green), 0), "region: and a hunter holds Green by the drop");
+        Destroy(s, {Gate::Green});
+        o = Def(s, crew);
+        Check(o.act == Act::Board && o.slot == 9 && o.via == -1, "region: with Green down the crew boards gun 9");
+        Check(Posts(Def(s, hunter), Post(Gate::Purple), -1), "region: and the hunter holds Purple's post");
+    }
+    // Review r2 R-B: East outer ground past the East drop, outside Red.
+    {
+        Snapshot s = Match(15);
+        Vec3 const ground{1270.0f, -265.0f, 48.0f};
+        std::uint64_t const crew = Defender(s, 0);
+        std::uint64_t const hunter = Defender(s, 4);
+        Stand(s, crew, ground, Region::EastOuter);
+        Stand(s, hunter, ground, Region::EastOuter);
+        Order o = Def(s, crew);
+        Check(o.act == Act::Board && o.role == Role::Crew && o.slot == 4 && o.via == -1,
+              "region: on the East outer ground a crew boards Blue's gun 4 directly");
+        o = Def(s, hunter);
+        Check(Posts(o, Post(Gate::Blue), -1) && o.lane == Lane::East,
+              "region: and a hunter there holds Blue, East lane");
+        Destroy(s, {Gate::Blue});
+        o = Def(s, crew);
+        Check(o.role == Role::Hunter && Posts(o, Approach(Gate::Red), -1),
+              "region: with Blue down it reaches no Red gun and holds Red from outside");
+        Check(Posts(Def(s, hunter), Approach(Gate::Red), -1), "region: so does the hunter");
+        Check(Exact(HoldPoint(Gate::Red, ground), Approach(Gate::Red)),
+              "region: HoldPoint (by Red's plane) keeps it outside Red");
+        Check(Exact(HoldPoint(Gate::Purple, LateJoinBeach), Approach(Gate::Purple)),
+              "region: HoldPoint by the plane sends a bot on the beach to Purple's approach, never behind it (r2 M-2)");
+    }
+    // Review r2 M-1: the Yellow front, courtyard ground below Yellow's guns.
+    {
+        Snapshot s = Match(15);
+        Destroy(s, {Gate::Green, Gate::Purple});
+        Vec3 const front{1090.0f, -55.0f, 75.5f};
+        std::uint64_t const crew = Defender(s, 0);
+        Stand(s, crew, front, Region::Courtyard);
+        Order const o = Def(s, crew);
+        Check(o.role == Role::Hunter && Posts(o, Approach(Gate::Yellow), -1),
+              "region: at the Yellow front a courtyard bot crews no Yellow gun and holds Yellow from outside");
+    }
+    // The region wins over the position; Unknown falls back.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const bot = Defender(s, 5);
+        Stand(s, bot, EastGraveyard, Region::Unknown);
+        Check(Posts(Def(s, bot), Post(Gate::Blue), -1),
+              "region: untracked at the East graveyard, RegionOf places it East");
+        Stand(s, bot, EastGraveyard, Region::Courtyard);
+        Check(Posts(Def(s, bot), Post(Gate::Blue), 1),
+              "region: tracked in the courtyard, the same position plans as the courtyard: Blue by the East drop");
+        std::uint64_t const west = Defender(s, 4);
+        Stand(s, west, DefenderSpawn, Region::EastOuter);
+        Order const o = Def(s, west);
+        Check(Posts(o, Post(Gate::Blue), -1) && o.lane == Lane::East,
+              "region: tracked East at the spawn, a West-ranked hunter plans as the East outer ground");
+        // A seated bot with no tracked region is guessed from where it sits: its gun, a named point of its side.
         Snapshot t = Match(15);
-        std::uint64_t const east = Defender(t, 5);
-        Vec3 const mirror = Across(Gate::Red, 5.0f, -33.0f, Inside(Gate::Red).z + 1.0f);
-        Find(t, east).pos = mirror;
-        Destroy(t, {Gate::Blue});
-        Check(RegionOf(mirror) == Region::Courtyard && Posts(Def(t, east), Post(Gate::Red), -1),
-              "strip: a hunter at the inner foot of the Red wall holds Red's post once Blue falls");
+        std::uint64_t const gunner = Defender(t, 1);
+        SeatGun(t, gunner, 4);
+        Find(t, gunner).region = Region::Unknown;
+        Destroy(t, {Gate::Green});
+        Order const kept = Def(t, gunner);
+        Check(kept.act == Act::Crew && kept.slot == 4,
+              "region: untracked in Blue's gun 4 when Green falls, it is sealed by its gun's side and keeps the gun");
     }
 }
 
