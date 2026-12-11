@@ -261,3 +261,12 @@ LEEROY_TEST(OwnerPetAuras_ThePetComesFirstThenEachGuardianOnce)
     CHECK(OwnerPetTargets(7, {}) == Units({7}));
     CHECK(OwnerPetTargets(0, Units({0})).empty());
 }
+
+LEEROY_TEST(OwnerAuras_FiniteAurasAreMadePermanentAndInfiniteOnesAreLeftAlone)
+{
+    CHECK(OwnerAuraMakePermanent(4000));
+    CHECK(OwnerAuraMakePermanent(60000));
+    CHECK(OwnerAuraMakePermanent(1));
+    CHECK(!OwnerAuraMakePermanent(-1));
+    CHECK(!OwnerAuraMakePermanent(0));
+}

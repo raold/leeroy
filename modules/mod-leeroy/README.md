@@ -374,6 +374,11 @@ he dies like any aura. `Leeroy.OwnerAuras` (a comma list of spell ids, default e
 - **Logs.** `owner_aura_reapplied spell= why=`, and `owner_aura_refused spell= why=` when
   `AddAura` gave nothing (immunity, a spell that cannot apply to him), each at most once a minute
   per spell.
+- **Permanent.** An aura with a finite duration (a short proc) is made permanent the moment it is put on
+  (max and current duration -1, the client updated), so it never expires and is not re-added, with its
+  sound, on a timer; the same for his pet's and guardians' auras. A dispel, death or cancel still takes it off
+  and it is put back as above; an aura used up by its charges is simply re-added. An aura a zone or area
+  check strips (Hellscream's Warsong, Shadow Crash) is still stripped: keep those out of the list.
 - **Limits.** Nobody else is ever touched, and his bots still cleanse it: the aura is put back after
   each cleanse rather than shielded from it. `Leeroy.Enable = 0` stops it. Removing an id (then
   `.reload config`) is the only way to keep its aura off: `.unaura` or a cancel is undone.
