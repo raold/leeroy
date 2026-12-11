@@ -4,6 +4,7 @@
 # Usage: ac-build.sh [--no-configure | --preflight]
 #   AC_JOBS=N   override parallelism (default 16)
 
+export LC_ALL=C
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 DO_CONFIGURE=1
@@ -26,7 +27,7 @@ DO_PREFLIGHT_ONLY=0
 # extract) breaks both. This check catches it before a 40-minute build does.
 # ---------------------------------------------------------------------------
 preflight_modules() {
-    local bad=0 d name cmake_file sym expected
+    local bad=0 d name cmake_file defined sym expected
     if [ -d "$AC_ROOT/modules/mod-leeroy" ] && [ ! -e "$AC_MODULES/mod-leeroy" ]; then
         die "mod-leeroy is not linked into the core. Run (PowerShell): New-Item -ItemType Junction -Path $AC_MODULES\mod-leeroy -Target $AC_ROOT\modules\mod-leeroy"
     fi
@@ -40,11 +41,15 @@ preflight_modules() {
             bad=1
         fi
 
-        sym="$(grep -rhoE 'void Add[A-Za-z0-9_]+Scripts\(\)' "$d/src" 2>/dev/null \
-               | sed 's/void //; s/()//' | sort -u | tail -1 || true)"
-        if [ -n "$sym" ]; then
+        # A module may define many Add*Scripts(); the rule is only that the one
+        # the loader calls is among them (no pick-one, so no sort-order or locale
+        # dependence).
+        defined="$(grep -rhoE 'void Add[A-Za-z0-9_]+Scripts\(\)' "$d/src" 2>/dev/null \
+                   | sed 's/void //; s/()//' | sort -u || true)"
+        if [ -n "$defined" ]; then
             expected="Add$(printf '%s' "$name" | tr '-' '_')Scripts"
-            if [ "$sym" != "$expected" ]; then
+            if ! printf '%s\n' "$defined" | grep -qxF "$expected"; then
+                sym="$(printf '%s\n' "$defined" | head -1)"
                 warn "$name: defines $sym but loader will call $expected -- link will fail (LNK2019)"
                 bad=1
             fi
