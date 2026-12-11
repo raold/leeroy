@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 #include <initializer_list>
 using namespace Sota;
@@ -50,6 +51,8 @@ void TestProgress();
 void TestRoles();
 void TestAssignment();
 void TestAttackers();
+void TestDefenders();
+void TestMinute();
 int main()
 {
     TestReaders();
@@ -60,6 +63,8 @@ int main()
     TestRoles();
     TestAssignment();
     TestAttackers();
+    TestDefenders();
+    TestMinute();
     // later tasks add their Test* calls here
     if (failures)
         return 1;
@@ -1686,4 +1691,415 @@ void TestAttackers()
         SeatIn(s, medic, 3);
         Check(Of(s, medic).act == Act::Leave, "relic: a seated healer leaves its demolisher, however far off");
     }
+}
+
+namespace
+{
+// The fixture's Horde bots defend. In a full side ranks 0-3 are the ranged crews, 4-12 hunters, 13 and 14 healers.
+std::uint64_t Defender(Snapshot const& s, std::size_t rank) { return Rank(s, Side::Horde, false)[rank]; }
+Order Def(Snapshot const& s, std::uint64_t guid) { return Plan(s, guid, Side::Alliance); }
+// The same plan with DefendOuterGates false: the defenders cannot reach the outer gates (ruling R10).
+Order Inner(Snapshot const& s, std::uint64_t guid) { return Plan(s, guid, Side::Alliance, false); }
+void SeatGun(Snapshot& s, std::uint64_t guid, std::size_t slot)
+{
+    s.cannons[slot].occupant = guid;
+    Member& m = Find(s, guid);
+    m.seat = Seat::Cannon;
+    m.slot = static_cast<std::int8_t>(slot);
+    m.pos = s.cannons[slot].pos;
+}
+void Unseat(Snapshot& s, std::uint64_t guid, std::size_t slot)
+{
+    s.cannons[slot].occupant = 0;
+    Member& m = Find(s, guid);
+    m.seat = Seat::None;
+    m.slot = -1;
+}
+// Demolisher `slot` driven by the Alliance bot of rank `driver`, standing at pos with pct health.
+void DriveAt(Snapshot& s, std::size_t slot, std::size_t driver, Vec3 pos, float pct)
+{
+    if (!s.demolishers[slot].present)
+    {
+        s.demolishers[slot] = Vehicle(DemolisherSpawn(slot));
+        s.demolishers[slot].guid = 1000 + slot;
+    }
+    SeatIn(s, Ranked(s, driver), slot);
+    Place(s, slot, pos);
+    s.demolishers[slot].healthPct = pct;
+}
+Vec3 East(Vec3 p, float dx) { return Vec3{p.x + dx, p.y, p.z}; }
+bool Posts(Order const& o, Vec3 dest, std::int8_t via)
+{
+    return o.act == Act::Move && Exact(o.dest, dest) && o.via == via && !o.urgent && o.target == 0;
+}
+}  // namespace
+
+void TestDefenders()
+{
+    // The fixture: ranks 0-3 crew the four outer guns, 4-12 hunt, 13 and 14 heal.
+    {
+        Snapshot s = Match(15);
+        bool dealt = true;
+        for (std::size_t r = 0; r < 15; ++r)
+        {
+            Role const want = r < 4 ? Role::Crew : (r < 13 ? Role::Hunter : Role::Healer);
+            dealt = dealt && Def(s, Defender(s, r)).role == want;
+        }
+        Check(dealt, "defenders: fixture: ranks 0-3 crew, 4-12 hunt, 13 and 14 heal");
+        Check(Find(s, Defender(s, 0)).kind == Kind::Ranged, "defenders: fixture: rank 0 is ranged");
+    }
+    // The preamble holds for defenders: the swap, commands, death and real players.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const bot = Defender(s, 4);
+        Order const swap = Plan(s, bot, Side::Horde);
+        Check(swap.swap && swap.act == Act::None, "defenders: a change of attackers gives a defender the swap");
+        Find(s, bot).commanded = true;
+        Check(Def(s, bot).act == Act::None, "defenders: a commanded defender gets no order");
+        Find(s, bot).commanded = false;
+        Find(s, bot).alive = false;
+        Check(Def(s, bot).act == Act::None, "defenders: a dead defender gets no order");
+        s.members.push_back(RealPlayer(900, Side::Horde, DefenderSpawn));
+        Check(Def(s, 900).act == Act::None, "defenders: a real defender gets no order");
+    }
+
+    // Crews board the guns of the attacked gates at once, by their lane's middle-wall drop for the outer walls.
+    {
+        Snapshot s = Match(15);
+        s.phase = Phase::Warmup;
+        s.liveMs = 0;
+        std::uint64_t const crew = Defender(s, 0);
+        Order o = Def(s, crew);
+        Check(o.act == Act::Board && o.role == Role::Crew && o.slot == 1 && Exact(o.dest, CannonPos(1)) &&
+                  o.via == 0 && o.lane == Lane::West,
+              "crew: in warmup rank 0 boards Green's cannon 1, the nearest, by the West drop");
+        o = Def(s, Defender(s, 1));
+        Check(o.act == Act::Board && o.slot == 4 && o.via == 1 && o.lane == Lane::East,
+              "crew: rank 1 boards Blue's cannon 4 by the East drop");
+        Check(Def(s, Defender(s, 2)).slot == 0 && Def(s, Defender(s, 3)).slot == 5,
+              "crew: ranks 2 and 3 take cannons 0 and 5");
+        SeatGun(s, crew, 1);
+        o = Def(s, crew);
+        Check(o.act == Act::Crew && o.role == Role::Crew && o.slot == 1 && o.target == 0,
+              "crew: seated at cannon 1 it crews it, with no demolisher to aim at");
+        s.phase = Phase::Live;
+        s.liveMs = 30000;
+        Check(Def(s, crew).act == Act::Crew, "crew: and keeps crewing it once the round is live");
+    }
+    // ReservedNearRealPlayer for cannons: a gun a real defender stands beside is left to him.
+    {
+        Snapshot s = Match(15);
+        Vec3 beside = CannonPos(1);
+        beside.x -= 6.0f;
+        s.members.push_back(RealPlayer(900, Side::Horde, beside));
+        Order const o = Def(s, Defender(s, 0));
+        Check(o.act == Act::Board && o.slot == 4, "crew: rank 0 leaves the gun a real defender stands beside");
+        Check(o.lane == Lane::East && o.via == 1, "crew: a crew's lane and drop are its gun's, not its rank's");
+        Check(Def(s, Defender(s, 3)).role == Role::Hunter, "crew: three free guns make three crews");
+    }
+
+    // Hunters post 8 yd inside their lane's next gate; the outer posts are reached by the lane's middle-wall drop.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const west = Defender(s, 4);
+        std::uint64_t const east = Defender(s, 5);
+        Order o = Def(s, west);
+        Check(Posts(o, Post(Gate::Green), 0) && o.role == Role::Hunter && o.lane == Lane::West,
+              "hunter: a West hunter posts at Green by the West drop, not urgent");
+        o = Def(s, east);
+        Check(Posts(o, Post(Gate::Blue), 1) && o.role == Role::Hunter && o.lane == Lane::East,
+              "hunter: an East hunter posts at Blue by the East drop");
+        Destroy(s, {Gate::Green});
+        Check(Posts(Def(s, west), Post(Gate::Purple), -1) && Posts(Def(s, east), Post(Gate::Purple), -1),
+              "hunter: with Green destroyed both fall back to Purple, with no drop");
+        Destroy(s, {Gate::Blue});
+        Check(Posts(Def(s, west), Post(Gate::Purple), -1) && Posts(Def(s, east), Post(Gate::Red), -1),
+              "hunter: with both outer gates destroyed West holds Purple and East holds Red");
+        Destroy(s, {Gate::Purple});
+        Check(Posts(Def(s, west), Post(Gate::Yellow), -1) && Posts(Def(s, east), Post(Gate::Yellow), -1),
+              "hunter: with Purple destroyed too both hold Yellow");
+    }
+    // DefendOuterGates false (R10): the posts move to the middle gates, and the outer guns get no crew.
+    {
+        Snapshot s = Match(15);
+        Check(Posts(Inner(s, Defender(s, 4)), Post(Gate::Purple), -1) &&
+                  Posts(Inner(s, Defender(s, 5)), Post(Gate::Red), -1),
+              "inner: without the outer gates West posts at Purple and East at Red");
+        Order const o = Inner(s, Defender(s, 0));
+        Check(Posts(o, Post(Gate::Purple), -1) && o.role == Role::Hunter,
+              "inner: with the outer guns out of reach rank 0 hunts at Purple");
+        std::uint64_t const east = Defender(s, 5);
+        Order const a = Def(s, east);
+        Order const b = Plan(s, east, Side::Alliance, DefendOuterGates);
+        Order const c = Plan(s, east, Side::Alliance, !DefendOuterGates);
+        Check(a.act == b.act && Exact(a.dest, b.dest) && a.via == b.via && a.role == b.role && !Exact(a.dest, c.dest),
+              "inner: the three-argument Plan uses DefendOuterGates");
+        Destroy(s, {Gate::Green});
+        Order const crew = Inner(s, Defender(s, 0));
+        Check(crew.act == Act::Board && crew.slot == 9 && crew.via == -1 &&
+                  Posts(Inner(s, Defender(s, 5)), Post(Gate::Purple), -1),
+              "inner: with Green destroyed Purple's guns are crewed and both lanes hold Purple");
+    }
+    // Healers stand 18 yd inside their lane's gate, behind its hunters, and never hunt.
+    {
+        Snapshot s = Match(15);
+        Order o = Def(s, Defender(s, 14));
+        Check(Posts(o, HealerPost(Gate::Green), 0) && o.role == Role::Healer && o.lane == Lane::West,
+              "healer: the West healer stands behind Green's hunters, by the West drop");
+        o = Def(s, Defender(s, 13));
+        Check(Posts(o, HealerPost(Gate::Blue), 1) && o.role == Role::Healer,
+              "healer: the East healer stands behind Blue's hunters, by the East drop");
+        Destroy(s, {Gate::Green});
+        std::uint64_t const medic = Defender(s, 14);
+        Find(s, medic).pos = Along(Gate::Green, -60.0f, 30.0f);
+        DriveAt(s, 2, 0, Along(Gate::Green, -50.0f, 30.0f), 50.0f);
+        Check(Posts(Def(s, medic), HealerPost(Gate::Purple), -1),
+              "healer: with Green destroyed it falls back behind Purple and leaves a demolisher 10 yd off alone");
+    }
+
+    // Hunting: the nearest driven demolisher within 45 yd that no intact gate stands in front of.
+    {
+        Snapshot s = Match(15);
+        Destroy(s, {Gate::Green});
+        std::uint64_t const hunter = Defender(s, 4);
+        Find(s, hunter).pos = Along(Gate::Green, -60.0f, 30.0f);
+        DriveAt(s, 2, 0, Along(Gate::Green, -20.0f, 30.0f), 100.0f);
+        Order o = Def(s, hunter);
+        Check(o.act == Act::Hunt && o.role == Role::Hunter && o.slot == 2 && o.target == 1002 && o.urgent &&
+                  Exact(o.dest, s.demolishers[2].pos),
+              "hunt: a demolisher driven 40 yd from a hunter is hunted, urgent");
+        Place(s, 2, Along(Gate::Green, -15.1f, 30.0f));
+        Check(Def(s, hunter).act == Act::Hunt, "hunt: 44.9 yd off it is hunted");
+        Place(s, 2, Along(Gate::Green, -14.9f, 30.0f));
+        Check(Posts(Def(s, hunter), Post(Gate::Purple), -1), "hunt: 45.1 yd off it is not");
+        Place(s, 2, Along(Gate::Green, -10.0f, 30.0f));
+        Check(Posts(Def(s, hunter), Post(Gate::Purple), -1), "hunt: 50 yd off it is not: the hunter holds its post");
+        DriveAt(s, 3, 2, Along(Gate::Green, -30.0f, 30.0f), 100.0f);
+        Place(s, 2, Along(Gate::Green, -25.0f, 30.0f));
+        o = Def(s, hunter);
+        Check(o.act == Act::Hunt && o.slot == 3 && o.target == 1003, "hunt: of two in reach the nearer is hunted");
+        s.demolishers[3].occupant = 0;
+        Check(Def(s, hunter).slot == 2, "hunt: an empty demolisher is not hunted");
+        s.demolishers[2].alive = false;
+        Check(Posts(Def(s, hunter), Post(Gate::Purple), -1), "hunt: nor a dead one");
+        // A crew left with no gun to board hunts like a hunter: a healer sits in Purple's other gun.
+        s.demolishers[2].alive = true;
+        std::uint64_t const medic = Defender(s, 13);
+        SeatGun(s, medic, 9);
+        Check(Def(s, Defender(s, 0)).act == Act::Board && Def(s, Defender(s, 0)).slot == 8,
+              "hunt: fixture: rank 0 boards cannon 8");
+        std::uint64_t const spare = Defender(s, 1);
+        Find(s, spare).pos = Find(s, hunter).pos;
+        o = Def(s, spare);
+        Check(o.role == Role::Crew && o.act == Act::Hunt && o.slot == 2,
+              "hunt: rank 1, a crew left without a gun, hunts");
+        Find(s, spare).pos = DefenderSpawn;
+        Check(Posts(Def(s, spare), Post(Gate::Purple), -1), "hunt: with nothing in reach it holds its lane's post");
+        o = Def(s, medic);
+        Check(o.act == Act::Leave && o.role == Role::Healer, "leave: a healer in a gun leaves it");
+    }
+    // The closed-gate rule: a demolisher outside an intact gate is never hunted from inside it.
+    {
+        Snapshot s = Match(15);
+        Destroy(s, {Gate::Green});
+        std::uint64_t const hunter = Defender(s, 4);
+        Find(s, hunter).pos = Post(Gate::Purple);
+        DriveAt(s, 2, 0, StandOff(Gate::Purple), 100.0f);
+        Check(Dist2d(Post(Gate::Purple), StandOff(Gate::Purple)) < HuntRange &&
+                  Posts(Def(s, hunter), Post(Gate::Purple), -1),
+              "hunt: a demolisher 23 yd off but outside intact Purple is not hunted from Purple's post");
+        Destroy(s, {Gate::Purple});
+        Order const o = Def(s, hunter);
+        Check(o.act == Act::Hunt && o.slot == 2, "hunt: once Purple falls it is");
+    }
+
+    // A crew aims at the weakest driven demolisher 10-70 yd from its gun (Rocket Blast's band).
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const crew = Defender(s, 0);
+        SeatGun(s, crew, 1);
+        Vec3 const gun = CannonPos(1);
+        DriveAt(s, 2, 0, East(gun, 30.0f), 80.0f);
+        DriveAt(s, 3, 2, East(gun, 60.0f), 40.0f);
+        Order o = Def(s, crew);
+        Check(o.act == Act::Crew && o.slot == 1 && o.target == 1003,
+              "crew: of two driven demolishers 30 and 60 yd off, at 80% and 40%, it aims at the 40% one");
+        DriveAt(s, 0, 1, East(gun, 5.0f), 10.0f);
+        Check(Def(s, crew).target == 1003, "crew: one 5 yd off, inside Rocket Blast's 10 yd minimum, is never chosen");
+        Place(s, 0, East(gun, 9.95f));
+        Check(Def(s, crew).target == 1003, "crew: nor one 9.95 yd off");
+        Place(s, 0, East(gun, 10.05f));
+        Check(Def(s, crew).target == 1000, "crew: one 10.05 yd off is, and the weakest");
+        Place(s, 0, East(gun, 69.95f));
+        Check(Def(s, crew).target == 1000, "crew: and at 69.95 yd");
+        Place(s, 0, East(gun, 70.05f));
+        Check(Def(s, crew).target == 1003, "crew: not at 70.05 yd");
+        s.demolishers[3].occupant = 0;
+        Check(Def(s, crew).target == 1002, "crew: an empty demolisher is no target");
+        s.demolishers[2].alive = false;
+        Check(Def(s, crew).target == 0, "crew: nor a dead one");
+    }
+
+    // Leaving guns: a gate that falls frees its guns; a seat not dealt to its crew is given up.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const third = Defender(s, 2);
+        SeatGun(s, third, 0);
+        Check(Def(s, third).act == Act::Crew, "leave: fixture: rank 2 crews cannon 0");
+        Destroy(s, {Gate::Green});
+        Order o = Def(s, third);
+        Check(o.act == Act::Leave && o.role == Role::Hunter,
+              "leave: with Green destroyed Purple's two guns take two crews, and rank 2 leaves cannon 0 to hunt");
+        Snapshot t = Match(15);
+        std::uint64_t const lead = Defender(t, 0);
+        SeatGun(t, lead, 0);
+        Destroy(t, {Gate::Green});
+        o = Def(t, lead);
+        Check(o.act == Act::Leave && o.role == Role::Crew,
+              "leave: a crew seated at cannon 0 with Green destroyed leaves it for a Purple gun");
+        Unseat(t, lead, 0);
+        o = Def(t, lead);
+        Check(o.act == Act::Board && o.slot == 8 && o.via == -1, "leave: and boards Purple's cannon 8, the nearest");
+        // A crew at a working gun keeps it over a higher rank seated at a gun that no longer counts.
+        Snapshot u = Match(15);
+        Destroy(u, {Gate::Green});
+        SeatGun(u, Defender(u, 0), 0);
+        SeatGun(u, Defender(u, 2), 8);
+        u.cannons[9].alive = false;
+        o = Def(u, Defender(u, 2));
+        Check(o.act == Act::Crew && o.slot == 8, "leave: with one working gun its seated crew keeps it");
+        o = Def(u, Defender(u, 0));
+        Check(o.act == Act::Leave && o.role == Role::Hunter, "leave: and rank 0 leaves its stale gun to hunt");
+        // Defenders never drive.
+        Snapshot v = Match(15);
+        std::uint64_t const thief = Defender(v, 6);
+        SeatIn(v, thief, 0);
+        o = Def(v, thief);
+        Check(o.act == Act::Leave && o.role == Role::Hunter, "leave: a defender in a demolisher leaves it");
+    }
+    // A death does not shrink the crew quota: the size rule counts the side's dead bots (R8).
+    {
+        Snapshot s = Match(8);
+        std::size_t const guns[4] = {1, 4, 0, 5};
+        std::uint64_t crews[4] = {0, 0, 0, 0};
+        for (std::size_t r = 0; r < 4; ++r)
+        {
+            crews[r] = Defender(s, r);
+            SeatGun(s, crews[r], guns[r]);
+        }
+        Find(s, Defender(s, 4)).alive = false;
+        bool kept = Rank(s, Side::Horde, false).size() == 7;
+        for (std::uint64_t guid : crews)
+            kept = kept && Def(s, guid).act == Act::Crew;
+        Check(kept, "quota: a side of eight with a hunter dead keeps its four crews at their guns");
+        Snapshot seven = Match(7);
+        Check(Def(seven, Defender(seven, 1)).act == Act::Board && Def(seven, Defender(seven, 2)).role == Role::Hunter,
+              "quota: a side of seven deals two crews");
+        Check(Count(DealRoles(Kinds(7, 0), NoneSeated(7), false, 0, 4, 8)).crew == 4 &&
+                  Count(DealRoles(Kinds(7, 0), NoneSeated(7), false, 0, 4)).crew == 2,
+              "quota: DealRoles counts teamSize, not the living, for the size rule");
+    }
+
+    // The relic phase: the chamber is down. Crews leave their guns; everyone holds the relic floor.
+    {
+        Snapshot s = Match(15);
+        Destroy(s, {Gate::Green, Gate::Purple, Gate::Yellow, Gate::Chamber});
+        std::uint64_t const crew = Defender(s, 0);
+        SeatGun(s, crew, 8);
+        Order o = Def(s, crew);
+        Check(o.act == Act::Leave, "relic: a seated crew leaves its gun once the chamber falls");
+        std::uint64_t const hunter = Defender(s, 4);
+        o = Def(s, hunter);
+        Check(o.act == Act::Move && Exact(o.dest, RelicFloor) && o.target == 0 && o.urgent,
+              "relic: a hunter runs to the relic floor, urgent from afar, with no attacker there");
+        std::uint64_t const distant = Ranked(s, 6);
+        std::uint64_t const closest = Ranked(s, 7);
+        Find(s, distant).pos = East(RelicFloor, 20.0f);
+        o = Def(s, hunter);
+        Check(o.target == distant, "relic: an attacker 20 yd from the relic floor is the target");
+        Find(s, closest).pos = East(RelicFloor, -10.0f);
+        Find(s, hunter).pos = East(RelicFloor, 22.0f);
+        o = Def(s, hunter);
+        Check(o.target == closest && !o.urgent && Exact(o.dest, RelicFloor),
+              "relic: the attacker nearest the floor comes first, and 22 yd off the hunter fights");
+        Find(s, closest).alive = false;
+        Check(Def(s, hunter).target == distant, "relic: a dead attacker is no target");
+        Find(s, distant).pos = East(RelicFloor, 25.1f);
+        Check(Def(s, hunter).target == 0, "relic: an attacker 25.1 yd off is not");
+        Find(s, distant).pos = East(RelicFloor, 5.0f);
+        Order const healer = Def(s, Defender(s, 13));
+        Check(healer.act == Act::Move && Exact(healer.dest, RelicFloor) && healer.target == 0,
+              "relic: a healer holds the floor too, and attacks nothing");
+    }
+}
+
+void TestMinute()
+{
+    std::uint32_t const health[GateCount] = {11000, 14000, 11000, 13000, 13000, 10000};
+    Snapshot s;
+    s.phase = Phase::Live;
+    s.attackers = Side::Alliance;
+    s.round = 1;
+    s.liveMs = 75000;
+    for (std::size_t i = 0; i < GateCount; ++i)
+    {
+        s.gates[i].health = health[i];
+        s.gates[i].maxHealth = health[i];
+    }
+    s.gates[std::size_t(Gate::Green)].destroyed = true;
+    s.gates[std::size_t(Gate::Green)].health = 2000;  // a destroyed gate reads 0 whatever its health
+    s.gates[std::size_t(Gate::Blue)].health = 7099;   // 64.5%, rounded down
+    s.banners = {{Side::Horde, Side::Alliance, Side::Horde}};
+    for (std::size_t i = 0; i < 3; ++i)
+        s.demolishers[i] = Vehicle(DemolisherSpawn(i));
+    s.demolishers[0].occupant = 7;
+    s.demolishers[2].occupant = 8;
+    s.demolishers[2].alive = false;
+    for (std::size_t i = 0; i < 3; ++i)
+        s.cannons[i] = Vehicle(CannonPos(i));
+    s.cannons[0].occupant = 107;
+    s.cannons[2].occupant = 108;
+    Counters c;
+    c.values[std::size_t(Counter::LandedJump)] = 3;
+    c.values[std::size_t(Counter::LandedTeleport)] = 1;
+    c.values[std::size_t(Counter::BoardedDemolisher)] = 4;
+    c.values[std::size_t(Counter::BoardedCannon)] = 2;
+    c.values[std::size_t(Counter::OpeningCasts)] = 1;
+    c.values[std::size_t(Counter::HuntTargets)] = 2;
+    std::string const want =
+        "sota_minute instance=12 round=1 phase=live attackers=alliance live_s=75 landed_jump=3 landed_teleport=1 "
+        "boarded_demolisher=4 boarded_cannon=2 left_vehicle=0 opening_casts=1 relic_uses=0 hunt_targets=2 "
+        "gates=green:0,yellow:100,blue:64,red:100,purple:100,chamber:100 destroyed=green "
+        "banners=east:horde,west:alliance,central:horde driven=1 crewed=2";
+    std::string const line = FormatMinute(12, s, c);
+    Check(line == want, "minute: the brief's line, exactly");
+    if (line != want)
+        std::fprintf(stderr, "  got:  %s\n  want: %s\n", line.c_str(), want.c_str());
+
+    Snapshot t;
+    std::string const fresh =
+        "sota_minute instance=0 round=1 phase=warmup attackers=none live_s=0 landed_jump=0 landed_teleport=0 "
+        "boarded_demolisher=0 boarded_cannon=0 left_vehicle=0 opening_casts=0 relic_uses=0 hunt_targets=0 "
+        "gates=green:0,yellow:0,blue:0,red:0,purple:0,chamber:0 destroyed=none "
+        "banners=east:none,west:none,central:none driven=0 crewed=0";
+    Check(FormatMinute(0, t, Counters()) == fresh,
+          "minute: an empty snapshot: max health 0 reads 0, nothing destroyed");
+    t.phase = Phase::Ended;
+    t.attackers = Side::Horde;
+    t.round = 2;
+    t.liveMs = 1999;
+    t.gates[std::size_t(Gate::Purple)].destroyed = true;
+    t.gates[std::size_t(Gate::Green)].destroyed = true;
+    t.gates[std::size_t(Gate::Red)].health = 1;
+    t.gates[std::size_t(Gate::Red)].maxHealth = 13000;
+    Counters d;
+    d.values[std::size_t(Counter::LeftVehicle)] = 4294967295u;
+    d.values[std::size_t(Counter::RelicUses)] = 1;
+    std::string const late =
+        "sota_minute instance=4294967295 round=2 phase=ended attackers=horde live_s=1 landed_jump=0 landed_teleport=0 "
+        "boarded_demolisher=0 boarded_cannon=0 left_vehicle=4294967295 opening_casts=0 relic_uses=1 hunt_targets=0 "
+        "gates=green:0,yellow:0,blue:0,red:0,purple:0,chamber:0 destroyed=green+purple "
+        "banners=east:none,west:none,central:none driven=0 crewed=0";
+    Check(FormatMinute(4294967295u, t, d) == late,
+          "minute: ended, Horde attacking, two gates destroyed in gate order, counters at their maximum");
 }
