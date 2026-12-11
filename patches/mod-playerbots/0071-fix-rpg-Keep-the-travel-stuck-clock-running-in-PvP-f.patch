@@ -1,0 +1,140 @@
+From cd929ee24deca5db4d5decdedea7c666afed0bbe Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 06:31:41 -0500
+Subject: [PATCH 71/71] fix(rpg): Keep the travel stuck clock running in PvP
+ fights
+
+#3032 pauses MoveFarTo's stuck clock in every fight, and resets its
+progress mark when a fight ends. At a contested graveyard bots of both
+factions camp each other: a bot revives at half health, is attacked
+within seconds, dies, releases and comes back. Fights recur well
+inside 90 seconds, so the stuck teleport never fires, and it was the
+one exit that still worked for bots in a battleground queue. On a realm
+of about 1500 bots, 199 piled up at the Foot Steppes graveyard in the
+Storm Peaks and the world tick rose to about 190 ms; dispersing them
+brought it back to 35 ms.
+
+Now only a fight with mobs pauses the clock and resets the progress
+mark. A fight that involves PvP leaves both alone, and MoveFarTo may
+take its stuck teleport during PvP combat, as before #3032, unless the
+bot is pinned: a pinned bot's clock keeps running, but it teleports
+only at its next move out of combat, so it never vanishes mid-fight.
+Fights with mobs keep the #3032 behaviour.
+---
+ src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp | 11 +++++-----
+ src/Ai/World/Rpg/NewRpgInfo.cpp              | 21 ++++++++++++++++++++
+ src/Ai/World/Rpg/NewRpgInfo.h                |  3 +++
+ src/Bot/PlayerbotAI.cpp                      |  8 +++-----
+ 4 files changed, 33 insertions(+), 10 deletions(-)
+
+diff --git a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+index fb135eb8..c8aad351 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
++++ b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+@@ -59,12 +59,13 @@ bool NewRpgBaseAction::MoveFarTo(WorldPosition dest)
+         botAI->rpgInfo.SetMoveFarTo(dest);
+     }
+ 
++    // Only a fight with mobs pauses the stuck check; see NewRpgInfo::NoteCombat. A pinned bot never vanishes
++    // mid-fight: its clock keeps running and it teleports at its next move out of combat.
+     bool const inCombat = bot->IsInCombat();
++    bool const pvpCombat = inCombat && bot->GetCombatManager().HasPvPCombat();
+     if (inCombat)
+-    {
+-        botAI->rpgInfo.stuckTs = getMSTime();
+-        botAI->rpgInfo.stuckAttempts = 0;
+-    }
++        botAI->rpgInfo.NoteCombat(pvpCombat);
++    bool const pvpTeleport = pvpCombat && !sRandomPlayerbotMgr.IsPinned(bot->GetGUID().GetCounter());
+ 
+     // performance optimization
+     if (!newDest && IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
+@@ -118,7 +119,7 @@ bool NewRpgBaseAction::MoveFarTo(WorldPosition dest)
+         botAI->rpgInfo.stuckTs = getMSTime();
+         botAI->rpgInfo.stuckAttempts = 0;
+     }
+-    else if (!inCombat && ++botAI->rpgInfo.stuckAttempts >= 5 &&
++    else if ((!inCombat || pvpTeleport) && ++botAI->rpgInfo.stuckAttempts >= 5 &&
+              GetMSTimeDiffToNow(botAI->rpgInfo.stuckTs) >= stuckTime)
+     {
+         // No meaningful progress toward dest for `stuckTime`: fall
+diff --git a/src/Ai/World/Rpg/NewRpgInfo.cpp b/src/Ai/World/Rpg/NewRpgInfo.cpp
+index a9c33411..a5116c04 100644
+--- a/src/Ai/World/Rpg/NewRpgInfo.cpp
++++ b/src/Ai/World/Rpg/NewRpgInfo.cpp
+@@ -15,6 +15,27 @@ void NewRpgInfo::NoteLife(bool isAlive)
+     alive = isAlive;
+ }
+ 
++// A fight with mobs pauses the travel stuck clock (#3032). A PvP fight does not, so a trip caught in a PvP
++// loop at a contested graveyard still reaches MoveFarTo's stuck teleport.
++void NewRpgInfo::NoteCombat(bool pvp)
++{
++    if (pvp)
++    {
++        pvpFight = true;
++        return;
++    }
++    stuckTs = getMSTime();
++    stuckAttempts = 0;
++}
++
++void NewRpgInfo::NoteCombatEnd()
++{
++    // after a fight with mobs, measure travel progress from the current spot
++    if (!pvpFight)
++        nearestMoveFarDis = FLT_MAX;
++    pvpFight = false;
++}
++
+ void NewRpgInfo::ChangeToGoGrind(WorldPosition pos)
+ {
+     startT = getMSTime();
+diff --git a/src/Ai/World/Rpg/NewRpgInfo.h b/src/Ai/World/Rpg/NewRpgInfo.h
+index d3f135ee..669501ac 100644
+--- a/src/Ai/World/Rpg/NewRpgInfo.h
++++ b/src/Ai/World/Rpg/NewRpgInfo.h
+@@ -100,6 +100,7 @@ struct NewRpgInfo
+     uint32 stuckTs{0};
+     uint32 stuckAttempts{0};
+     WorldPosition moveFarPos;
++    bool pvpFight{false};  // the current fight has involved PvP; NoteCombatEnd clears it
+     // END MOVE_FAR
+ 
+     // QUEST GIVER
+@@ -127,6 +128,8 @@ struct NewRpgInfo
+     static NewRpgStatus StatusFromString(std::string const& name);
+     bool HasStatusPersisted(uint32 maxDuration) { return GetMSTimeDiffToNow(startT) > maxDuration; }
+     void NoteLife(bool isAlive);
++    void NoteCombat(bool pvp);
++    void NoteCombatEnd();
+     void ChangeToGoGrind(WorldPosition pos);
+     void ChangeToGoCamp(WorldPosition pos);
+     void ChangeToWanderNpc();
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index 5e7fa100..5db55a3c 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -293,9 +293,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+     bool isCasting = bot->IsNonMeleeSpellCast(true);
+     if (bot->IsInCombat())
+     {
+-        // RPG move action may not run in combat, so reset its stuck timer here
+-        rpgInfo.stuckTs = getMSTime();
+-        rpgInfo.stuckAttempts = 0;
++        // RPG move action may not run in combat, so its stuck timer is paused here (fights with mobs only)
++        rpgInfo.NoteCombat(bot->GetCombatManager().HasPvPCombat());
+ 
+         if (!inCombat)
+         {
+@@ -313,9 +312,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+         if (inCombat && !isCasting)
+             ResetActionDuration();
+ 
+-        // after combat, measure travel progress from the current spot
+         if (inCombat)
+-            rpgInfo.nearestMoveFarDis = FLT_MAX;
++            rpgInfo.NoteCombatEnd();
+ 
+         inCombat = false;
+     }

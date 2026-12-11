@@ -143,7 +143,7 @@ void TravelUntilCap(PlayerbotAI& ai, Probe& action, uint32 cap, NewRpgStatus sta
     check(action.Execute(Event{}) && info.GetStatus() == RPG_IDLE, what);
 }
 
-int main()
+int Run()
 {
     PlayerbotAI ai;
     Probe action(&ai);
@@ -207,4 +207,16 @@ int main()
 
     std::cout << "rpg travel give-up: ok\n";
     return 0;
+}
+
+int main()
+{
+    try
+    {
+        return Run();
+    }
+    catch (std::exception const&)
+    {
+        return 1;  // check() printed the regression; returning avoids abort()'s dialog on Windows
+    }
 }
