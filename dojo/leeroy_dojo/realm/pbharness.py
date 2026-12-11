@@ -230,9 +230,10 @@ def checked_preflight(layout: Layout, log=print) -> tuple[dict, bool]:
 
 
 def prepare_checked(layout: Layout, *, fresh: bool = False, log=print) -> dict:
-    """--prepare-only: the preflight (a stale test_env allowed), the schemas and a fresh test_env, then the strict
-    preflight again when the old file was stale."""
+    """--prepare-only: the preflight (a stale test_env allowed), the same mod-leeroy and arena refusal as a run, the
+    schemas and a fresh test_env, then the strict preflight again when the old file was stale."""
     _, stale = checked_preflight(layout, log)
+    check_side_modules(layout)
     prepared = prepare(layout, fresh=fresh, log=log)
     if stale:
         world.preflight(layout)

@@ -701,7 +701,8 @@ python -m leeroy_dojo realm --layout <layout.json> pb-acceptance --prepare-only 
 ```
 
 `--scenario` takes what `run_test.py` takes: names, prefixes (`mc` is every Molten Core boss), `name*N` benches and
-`all`, repeated or space or comma separated. The job:
+`all`, repeated or space or comma separated. `--prepare-only` runs the preflight and step 2's mod-leeroy and arena
+refusals, then steps 3 and 4, and stops; it needs no committed candidate. The job:
 
 1. refuses a running dojo world, runs the preflight and requires a committed candidate: clean checkouts matching the
    configure and link receipts of an `-IntegrationTests` build, and a staged worldserver that is the linked one;

@@ -425,6 +425,17 @@ class RunTest(Base):
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.root.sql, [])
 
+    def test_prepare_only_refuses_mod_leeroy_left_on_too(self):
+        """--prepare-only refuses what a run refuses, before any SQL or test_env write."""
+        self.configure({"registered": ["mod_dojo", "mod_leeroy", "mod_playerbots"], "raid_acceptance": True})
+        with self.assertRaises(layout.LayoutError):
+            pbharness.prepare_checked(self.lay, log=lambda *_: None)
+        self.assertEqual(self.root.sql, [])
+        self.assertFalse(pbharness.test_env_path(self.lay).exists())
+        self.conf("mod_leeroy.conf", SideModulesTest.OFF)
+        pbharness.prepare_checked(self.lay, log=lambda *_: None)
+        self.assertTrue(pbharness.test_env_path(self.lay).is_file())
+
     def test_a_stale_test_env_alone_is_rewritten_not_fatal(self):
         stale = pbharness.test_env_path(self.lay)
         stale.parent.mkdir(parents=True, exist_ok=True)
