@@ -18,7 +18,10 @@ void Check(bool pass, char const* what)
         std::fprintf(stderr, "sota plan regression: %s\n", what);
     }
 }
-bool Near(Vec3 a, Vec3 b, float tol) { return std::fabs(a.x - b.x) <= tol && std::fabs(a.y - b.y) <= tol && std::fabs(a.z - b.z) <= tol; }
+bool Near(Vec3 a, Vec3 b, float tol)
+{
+    return std::fabs(a.x - b.x) <= tol && std::fabs(a.y - b.y) <= tol && std::fabs(a.z - b.z) <= tol;
+}
 GateMask Mask(std::initializer_list<Gate> gates) { GateMask m = 0; for (Gate g : gates) m |= Bit(g); return m; }
 // One check of the exhaustive sweep, naming the mask when it fails.
 void CheckMask(bool pass, unsigned mask, char const* what)
@@ -186,8 +189,8 @@ Vec3 Across(Gate g, float distance, float across, float z)
 {
     Vec3 const pos = GatePos(g);
     float const f = GateFacing(g);
-    return {pos.x + distance * std::cos(f) - across * std::sin(f), pos.y + distance * std::sin(f) + across * std::cos(f),
-            z};
+    return {pos.x + distance * std::cos(f) - across * std::sin(f),
+            pos.y + distance * std::sin(f) + across * std::cos(f), z};
 }
 bool Exact(Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 }
@@ -249,7 +252,8 @@ void TestGeometry()
     Checkpoint(Gate::Yellow, yellowCp);
     Vec3 blueCp;
     Checkpoint(Gate::Blue, blueCp);
-    Check(Exact(DriveWaypoint(Gate::Yellow, Inside(Gate::Purple)), yellowCp), "from purple inside, yellow's first stop");
+    Check(Exact(DriveWaypoint(Gate::Yellow, Inside(Gate::Purple)), yellowCp),
+          "from purple inside, yellow's first stop");
     Check(Exact(DriveWaypoint(Gate::Yellow, Inside(Gate::Red)), StandOff(Gate::Yellow)),
           "from red inside, yellow's stand-off");
     Check(Exact(DriveWaypoint(Gate::Blue, DemolisherSpawn(0)), blueCp), "from beach demolisher 1, blue's checkpoint");
@@ -332,9 +336,9 @@ void TestBoxes()
               "a segment just past the width crosses at radius 0");
         Check(SegmentCrossesGate(Across(g, 20.0f, side, z + 5.0f), Across(g, -20.0f, side, z + 5.0f), g, 1.0f),
               "a segment just past the width does not cross at radius 1");
-        Check(SegmentCrossesGate(Across(g, 20.0f, -side + 0.74f, z + 5.0f), Across(g, -20.0f, -side + 0.74f, z + 5.0f), g,
-                                 0.0f) == true,
-              "a segment inside the far edge does not cross");
+        float const inner = -side + 0.74f;
+        Check(SegmentCrossesGate(Across(g, 20.0f, inner, z + 5.0f), Across(g, -20.0f, inner, z + 5.0f), g, 0.0f),
+              "a segment just inside the far edge does not cross");
         Check(SegmentCrossesGate(Across(g, 20.0f, 20.0f, z + 5.0f), Across(g, -20.0f, 20.0f, z + 5.0f), g, 0.0f) ==
                   chamber,
               "20 yd to the side: only the chamber door is that wide");
@@ -346,7 +350,18 @@ void TestBoxes()
             continue;
         float const z = GatePos(g).z + 5.0f;
         Check(SegmentCrossesGate(Across(g, 20.0f, 15.6f, z), Across(g, -20.0f, 15.6f, z), g, 1.0f), "15.6 at radius 1");
-        Check(!SegmentCrossesGate(Across(g, 20.0f, 15.6f, z), Across(g, -20.0f, 15.6f, z), g, 0.0f), "15.6 at radius 0");
+        Check(!SegmentCrossesGate(Across(g, 20.0f, 15.6f, z), Across(g, -20.0f, 15.6f, z), g, 0.0f),
+              "15.6 at radius 0");
+        // The mirror side, past minY: the box is asymmetric (-15.15..15.23).
+        Check(SegmentCrossesGate(Across(g, 20.0f, -15.6f, z), Across(g, -20.0f, -15.6f, z), g, 1.0f),
+              "-15.6 at radius 1");
+        Check(!SegmentCrossesGate(Across(g, 20.0f, -15.6f, z), Across(g, -20.0f, -15.6f, z), g, 0.0f),
+              "-15.6 at radius 0");
+        // Between the two limits (-15.15 and 15.23) the sides differ, so swapped minY and maxY would fail here.
+        Check(SegmentCrossesGate(Across(g, 20.0f, 15.2f, z), Across(g, -20.0f, 15.2f, z), g, 0.0f),
+              "+15.2 at radius 0");
+        Check(!SegmentCrossesGate(Across(g, 20.0f, -15.2f, z), Across(g, -20.0f, -15.2f, z), g, 0.0f),
+              "-15.2 at radius 0");
     }
 
     std::vector<Vec3> const path = {LateJoinBeach, StandOff(Gate::Green), StandOff(Gate::Purple)};
