@@ -558,17 +558,17 @@ void TestRoles()
         Check(Count(c).crew == 4, "seated defender fills the crew quota");
     }
 
-    // seated beyond the quota: the extra ones get rank-order roles
+    // seated beyond the quota: attackers all keep driving, defenders past it get rank-order roles
     {
         std::vector<bool> seated = NoneSeated(15);
         for (std::size_t i : {5u, 7u, 9u, 11u, 13u, 14u})
             seated[i] = true;  // six seated, four driver places
         std::vector<Role> const r = DealRoles(Kinds(15, 0), seated, true, 0, 0);
-        Check(Count(r).drivers == 4, "seated beyond the quota: still 4 drivers");
-        Check(r[5] == Role::Driver && r[7] == Role::Driver && r[9] == Role::Driver && r[11] == Role::Driver,
-              "seated beyond the quota: the first four seated drive");
-        Check(r[13] != Role::Driver && r[14] != Role::Driver && r[0] != Role::Driver,
-              "seated beyond the quota: the rest are not drivers and rank 0 gives way");
+        Check(Count(r).drivers == 6, "seated beyond the quota: all six seated attackers drive");
+        Check(r[5] == Role::Driver && r[7] == Role::Driver && r[9] == Role::Driver && r[11] == Role::Driver &&
+                  r[13] == Role::Driver && r[14] == Role::Driver,
+              "seated beyond the quota: every seated attacker keeps Driver");
+        Check(r[0] != Role::Driver, "seated beyond the quota: no unseated rank drives, rank 0 gives way");
         Check(r[0] == Role::Capper && r[1] == Role::Capper && r[2] == Role::Escort,
               "seated beyond the quota: unseated ranks deal cappers then escorts in order");
         // a short crew quota: crewSeats 2 with three seated defenders
@@ -1014,7 +1014,10 @@ Member& Find(Snapshot& s, std::uint64_t guid)
     for (Member& m : s.members)
         if (m.guid == guid)
             return m;
-    return s.members.front();
+    Check(false, "test helper Find: unknown guid");
+    static Member none;
+    none = Member();
+    return none;
 }
 // A live round, Alliance attacking. On both sides slots 1 and 5 heal, slot 10 tanks and the rest alternate melee and
 // ranged. Alliance bots (guid = slot) stand at the dock of their rank's lane, Horde bots (guid = 100 + slot) at
@@ -1090,6 +1093,31 @@ void Destroy(Snapshot& s, std::initializer_list<Gate> gates)
 }
 bool Near2(Vec3 a, Vec3 b, float tol) { return Dist2d(a, b) <= tol; }
 std::int8_t SlotOf(Banner b) { return static_cast<std::int8_t>(b); }
+// The demolisher an order sends its driver to: Board's slot, or the one a driver's Move walks to; else -1.
+int Heading(Snapshot const& s, Order const& o)
+{
+    if (o.act == Act::Board)
+        return o.slot;
+    if (o.act == Act::Move && o.role == Role::Driver)
+        for (std::size_t i = 0; i < s.demolishers.size(); ++i)
+            if (s.demolishers[i].present && Exact(o.dest, s.demolishers[i].pos))
+                return int(i);
+    return -1;
+}
+// Ranks 0-3, the four drivers, head for the four beach demolishers, one each: none is left idle.
+bool DriversCoverBeach(Snapshot const& s)
+{
+    bool seen[4] = {false, false, false, false};
+    for (std::size_t r = 0; r < 4; ++r)
+    {
+        Order const o = Of(s, Ranked(s, r));
+        int const slot = Heading(s, o);
+        if (o.role != Role::Driver || slot < 0 || slot > 3 || seen[slot])
+            return false;
+        seen[slot] = true;
+    }
+    return true;
+}
 // The k-th Alliance bot in rank order whose order carries the role, or 0.
 std::uint64_t WithRole(Snapshot const& s, Role role, std::size_t k)
 {
@@ -1098,14 +1126,14 @@ std::uint64_t WithRole(Snapshot const& s, Role role, std::size_t k)
             return guid;
     return 0;
 }
-// The orders of the Alliance bots escorting in the West lane, in rank order.
+// The orders of the Alliance bots escorting in the West lane, in rank order (not drivers walking to a demolisher).
 std::vector<Order> WestEscorts(Snapshot const& s)
 {
     std::vector<Order> out;
     for (std::uint64_t guid : Rank(s, Side::Alliance, true))
     {
         Order const o = Of(s, guid);
-        if (o.act == Act::Move && o.lane == Lane::West)
+        if (o.act == Act::Move && o.lane == Lane::West && Heading(s, o) < 0)
             out.push_back(o);
     }
     return out;
@@ -1362,7 +1390,7 @@ void TestAttackers()
         Check(o.act == Act::Drive && o.lane == Lane::East && Exact(o.dest, cp),
               "driver: from the east beach it drives to Blue's checkpoint first");
     }
-    // Unseated drivers board within 100 yd (R7), else escort.
+    // Unseated drivers board within 100 yd and walk to their demolisher from farther (R7 as amended).
     {
         Snapshot s = Match(15);
         std::uint64_t const lead = Ranked(s, 0);
@@ -1378,12 +1406,42 @@ void TestAttackers()
         Check(Of(s, lead).act == Act::Board, "driver: 99.5 yd from its demolisher it boards it");
         at.x = s.demolishers[2].pos.x - 100.5f;
         Find(s, lead).pos = at;
-        Check(Of(s, lead).act == Act::Move, "driver: 100.5 yd from its demolisher it does not");
+        o = Of(s, lead);
+        Check(o.act == Act::Move && Exact(o.dest, s.demolishers[2].pos),
+              "driver: 100.5 yd from its demolisher it walks to it");
         at.x = s.demolishers[2].pos.x - 150.0f;
         Find(s, lead).pos = at;
         o = Of(s, lead);
-        Check(o.act == Act::Move && o.role == Role::Driver && Near2(o.dest, Along(Gate::Green, 20.0f, 0.0f), 0.01f),
-              "driver: 150 yd from its demolisher it escorts instead (R7)");
+        Check(o.act == Act::Move && o.role == Role::Driver && o.lane == Lane::West &&
+                  Exact(o.dest, s.demolishers[2].pos),
+              "driver: 150 yd from its demolisher it walks to it, not to the escorts (R7 amended)");
+        for (std::size_t i = 0; i < 3; ++i)
+            s.demolishers[i].alive = false;
+        o = Of(s, lead);
+        Check(o.act == Act::Move && Heading(s, o) == -1 && Near2(o.dest, Along(Gate::Green, 20.0f, 0.0f), 0.01f),
+              "driver: with no demolisher dealt to it, it escorts");
+    }
+    // After a wave dies the drivers respawn at the beach graveyard, 158-198 yd from every beach demolisher.
+    {
+        Snapshot s = Match(15);
+        Vec3 const graveyard{1457.19f, -53.71f, 5.18f};
+        for (std::size_t r = 0; r < 4; ++r)
+            Find(s, Ranked(s, r)).pos = graveyard;
+        Check(DriversCoverBeach(s), "driver: from the beach graveyard the four drivers go for the four demolishers");
+        Check(Of(s, Ranked(s, 0)).act == Act::Move, "driver: from the beach graveyard it walks, not boards");
+    }
+    // Uneven landings: the core alternates boats by join order, not by rank.
+    {
+        Snapshot s = Match(15);
+        for (std::size_t r = 0; r < 4; ++r)
+            Find(s, Ranked(s, r)).pos = r < 3 ? EastDock : WestDock;
+        Check(DriversCoverBeach(s), "driver: three drivers east and one west leave no demolisher idle");
+        for (std::size_t r = 0; r < 4; ++r)
+            Find(s, Ranked(s, r)).pos = EastDock;
+        Check(DriversCoverBeach(s), "driver: all four drivers east leave no demolisher idle");
+        for (std::size_t r = 0; r < 4; ++r)
+            Find(s, Ranked(s, r)).pos = WestDock;
+        Check(DriversCoverBeach(s), "driver: all four drivers west leave no demolisher idle");
     }
     // ReservedNearRealPlayer at the order level: a demolisher he stands beside is left to him.
     {
@@ -1394,7 +1452,7 @@ void TestAttackers()
         Order const o = Of(s, Ranked(s, 0));
         Check(o.act == Act::Board && o.slot == 3, "driver: a demolisher a real player stands beside is left to him");
     }
-    // A seated bot not dealt Driver leaves the demolisher, freeing the seat.
+    // A seated healer leaves the demolisher; a seated non-healer keeps Driver whatever the quota (R6).
     {
         Snapshot s = Match(15);
         std::uint64_t const healer = Ranked(s, 13);
@@ -1406,9 +1464,28 @@ void TestAttackers()
         for (std::size_t r = 0; r < 5; ++r)
             SeatIn(t, Ranked(t, r), r);
         Order const fifth = Of(t, Ranked(t, 4));
-        Check(fifth.act == Act::Leave && fifth.role == Role::Capper,
-              "leave: a fifth seated bot, past the four driver places, is a capper and leaves");
-        Check(Of(t, Ranked(t, 3)).act == Act::Drive, "leave: the fourth seated bot keeps driving");
+        Check(fifth.act == Act::Drive && fifth.role == Role::Driver,
+              "seated: a fifth seated bot, past the four driver places, keeps driving");
+        Check(Of(t, Ranked(t, 3)).act == Act::Drive, "seated: the fourth seated bot keeps driving");
+        Check(Of(t, Ranked(t, 5)).role == Role::Capper, "seated: the cappers come from the unseated ranks");
+        // Four seated, four other attackers dead: 11 alive make a quota of two, and all four keep driving.
+        Snapshot d = Match(15);
+        std::uint64_t seated[4] = {0, 0, 0, 0};
+        for (std::size_t r = 0; r < 4; ++r)
+        {
+            seated[r] = Ranked(d, r);
+            SeatIn(d, seated[r], r);
+        }
+        std::vector<std::uint64_t> const full = Rank(d, Side::Alliance, true);
+        for (std::size_t r = 4; r < 8; ++r)
+            Find(d, full[r]).alive = false;
+        bool driving = Rank(d, Side::Alliance, true).size() == 11;
+        for (std::uint64_t guid : seated)
+        {
+            Order const keep = Of(d, guid);
+            driving = driving && keep.act == Act::Drive && keep.role == Role::Driver;
+        }
+        Check(driving, "seated: with four attackers dead the four seated drivers keep driving");
     }
 
     // NoDriverStillEscorts (Review Focus 3).
@@ -1483,41 +1560,81 @@ void TestAttackers()
     Check(EscortsFollowSlots(0), "EscortsIgnoreWhoDrives: a bot in slot 2 and the real player in slot 3");
     Check(EscortsFollowSlots(1), "EscortsIgnoreWhoDrives: the real player in slot 2 and a bot in slot 3");
     Check(EscortsFollowSlots(2), "EscortsIgnoreWhoDrives: bots in both");
-
-    // Cappers (F13: a banner is a candidate when BannerOpen and not the attackers'; the one behind a breach first).
+    // A capper on its way to a banner takes no escort place: the West escorts after it still follow slots 2, 3.
     {
         Snapshot s = Match(15);
-        Check(Of(s, WithRole(s, Role::Capper, 0)).act == Act::Move, "capper: with every gate standing it escorts");
         Destroy(s, {Gate::Green});
-        Order o = Of(s, WithRole(s, Role::Capper, 0));
+        SeatIn(s, Ranked(s, 0), 2);
+        SeatIn(s, Ranked(s, 2), 3);
+        std::vector<Order> const west = WestEscorts(s);
+        Check(Of(s, Ranked(s, 4)).act == Act::Capture && west.size() >= 2 && Follows(west[0], s.demolishers[2]) &&
+                  Follows(west[1], s.demolishers[3]),
+              "escort: a capper capturing a banner takes no escort place");
+    }
+
+    // BannerReachable over every mask: West behind Green, East behind Blue, Central once Yellow can be reached.
+    for (unsigned mask = 0; mask < 64; ++mask)
+    {
+        GateMask const d = GateMask(mask);
+        CheckMask(BannerReachable(Banner::West, d) == ((d & Bit(Gate::Green)) != 0) &&
+                      BannerReachable(Banner::East, d) == ((d & Bit(Gate::Blue)) != 0) &&
+                      BannerReachable(Banner::Central, d) == Reachable(Gate::Yellow, d),
+                  mask, "BannerReachable: West needs Green, East needs Blue, Central a reachable Yellow");
+    }
+    // Cappers (C1): its own lane's side banner if open and reachable on foot, else the other side's, else Central once
+    // Yellow can be reached, else escort. The fixture's cappers are rank 4 (West lane) and rank 5 (East lane).
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const west = Ranked(s, 4);
+        std::uint64_t const east = Ranked(s, 5);
+        Check(Of(s, west).role == Role::Capper && Of(s, west).lane == Lane::West && Of(s, east).role == Role::Capper &&
+                  Of(s, east).lane == Lane::East,
+              "capper: fixture: rank 4 caps in the West lane, rank 5 in the East lane");
+        Check(Of(s, west).act == Act::Move && Of(s, east).act == Act::Move,
+              "capper: with every gate standing they escort");
+        Destroy(s, {Gate::Green});
+        Order o = Of(s, west);
         Check(o.act == Act::Capture && o.slot == SlotOf(Banner::West) && Exact(o.dest, BannerPos(Banner::West)) &&
                   o.urgent,
-              "capper: with Green destroyed and West the Horde's, the first capper captures West");
-        o = Of(s, WithRole(s, Role::Capper, 1));
-        Check(o.act == Act::Capture && o.slot == SlotOf(Banner::East),
-              "capper: the second takes East, open once Green falls (F13)");
+              "capper: with Green destroyed and West the Horde's, the West capper captures West");
+        o = Of(s, east);
+        Check(o.act == Act::Capture && o.slot == SlotOf(Banner::West),
+              "capper: the East capper takes West too: its own banner is behind intact Blue (C1)");
         s.banners[std::size_t(Banner::West)] = Side::Alliance;
         o = Of(s, WithRole(s, Role::Capper, 0));
-        Check(o.act == Act::Capture && o.slot == SlotOf(Banner::East),
-              "capper: with West the Alliance's and Blue intact East is still open (F13)");
-        s.banners[std::size_t(Banner::East)] = Side::Alliance;
-        o = Of(s, WithRole(s, Role::Capper, 0));
-        Check(o.act == Act::Move && o.role == Role::Capper, "capper: with both side banners held it escorts");
+        Order p = Of(s, WithRole(s, Role::Capper, 1));
+        Check(o.act == Act::Move && o.role == Role::Capper && p.act == Act::Move && p.role == Role::Capper,
+              "capper: with West the Alliance's and Blue intact, both escort");
         Destroy(s, {Gate::Purple});
         o = Of(s, WithRole(s, Role::Capper, 0));
+        p = Of(s, WithRole(s, Role::Capper, 1));
         Check(o.act == Act::Capture && o.slot == SlotOf(Banner::Central) &&
-                  Exact(o.dest, BannerPos(Banner::Central)),
-              "capper: with Purple destroyed Central becomes a candidate");
+                  Exact(o.dest, BannerPos(Banner::Central)) && p.slot == SlotOf(Banner::Central),
+              "capper: with Purple destroyed behind Green, Central becomes the target");
+        // Green and Red down, Blue and Purple standing, side banners held: Central is open but no breach reaches it.
         Snapshot t = Match(15);
-        Destroy(t, {Gate::Blue});
-        Check(Of(t, WithRole(t, Role::Capper, 0)).slot == SlotOf(Banner::East) &&
-                  Of(t, WithRole(t, Role::Capper, 1)).slot == SlotOf(Banner::West),
-              "capper: with Blue destroyed East comes first");
-        // Three candidates, two cappers (ranks 4 and 5): capper index i takes candidates[i % 3].
+        Destroy(t, {Gate::Green, Gate::Red});
+        t.banners[std::size_t(Banner::West)] = Side::Alliance;
+        t.banners[std::size_t(Banner::East)] = Side::Alliance;
+        Check(BannerOpen(Banner::Central, Destroyed(t)) && Of(t, WithRole(t, Role::Capper, 0)).act == Act::Move &&
+                  Of(t, WithRole(t, Role::Capper, 1)).act == Act::Move,
+              "capper: with Central open but reached by no breach, both escort");
+        // Blue down: both take East. Both outer gates down: each takes its own lane's banner.
         Snapshot u = Match(15);
-        Destroy(u, {Gate::Green, Gate::Purple});
+        Destroy(u, {Gate::Blue});
+        Check(Of(u, Ranked(u, 4)).slot == SlotOf(Banner::East) && Of(u, Ranked(u, 5)).slot == SlotOf(Banner::East),
+              "capper: with Blue destroyed both cappers take East");
+        Destroy(u, {Gate::Green});
         Check(Of(u, Ranked(u, 4)).slot == SlotOf(Banner::West) && Of(u, Ranked(u, 5)).slot == SlotOf(Banner::East),
-              "capper: with West, East and Central open the cappers take West and East");
+              "capper: with both outer gates destroyed each takes its own lane's banner");
+        u.banners[std::size_t(Banner::East)] = Side::Alliance;
+        Check(Of(u, WithRole(u, Role::Capper, 1)).slot == SlotOf(Banner::West),
+              "capper: with its own banner held the East capper crosses to West");
+        // Central comes only after the side banners.
+        Snapshot v = Match(15);
+        Destroy(v, {Gate::Green, Gate::Purple});
+        Check(Of(v, Ranked(v, 4)).slot == SlotOf(Banner::West) && Of(v, Ranked(v, 5)).slot == SlotOf(Banner::West),
+              "capper: with West and Central open and East out of reach, both take West first");
     }
     // Workshops held by the attackers add two drivers each.
     {
@@ -1565,5 +1682,8 @@ void TestAttackers()
         Check(healer.act == Act::Move && Exact(healer.dest, RelicFloor) && capper.act == Act::Move &&
                   Exact(capper.dest, RelicFloor),
               "relic: healers and cappers run for it too");
+        std::uint64_t const medic = Ranked(s, 13);
+        SeatIn(s, medic, 3);
+        Check(Of(s, medic).act == Act::Leave, "relic: a seated healer leaves its demolisher, however far off");
     }
 }
