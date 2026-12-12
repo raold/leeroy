@@ -607,16 +607,30 @@ struct Trial
     void Running()
     {
         auto* bg = Bg();
-        if (!bg) { Fail("battleground_lost"); return; }
+        if (!bg)
+        {
+            // At the end the bots leave by themselves (BGStatusAction and BGTactics call LeaveBG), and the core then
+            // deletes the empty battleground within a second or two, inside the grace: everyone left, a clean end.
+            // Only a battleground lost before the end is a failure.
+            if (ended || endSeen)
+            {
+                endInVehicle = endAboard = endOnMap = 0;
+                BeginCleanup("ended");
+            }
+            else Fail("battleground_lost");
+            return;
+        }
         if (mode == "negative") Strip(bg);
         if (bg->GetStatus() == STATUS_WAIT_LEAVE)
         {
             if (!ended) Ended(bg, bg->GetWinner() == PVP_TEAM_ALLIANCE ? TEAM_ALLIANCE
                 : bg->GetWinner() == PVP_TEAM_HORDE ? TEAM_HORDE : TEAM_NEUTRAL);
             if (!endSeen) { endSeen = true; endSeenAt = elapsed; }
-            // The bots get EndGraceMs to leave their vehicles and boats (and the battleground). Only then is `end`
-            // counted, just before the dojo forces everyone out.
-            if (elapsed - endSeenAt < EndGraceMs) return;
+            // The bots get EndGraceMs to leave their vehicles and boats (and the battleground); the grace ends early
+            // once no fixture is left on the map. Only then is `end` counted, just before the dojo forces everyone out.
+            int32 inVehicle = 0, aboard = 0;
+            int32 const onMap = Seated(bg, inVehicle, aboard);
+            if (onMap > 0 && elapsed - endSeenAt < EndGraceMs) return;
             SampleEnd(bg);
             BeginCleanup("ended");
         }

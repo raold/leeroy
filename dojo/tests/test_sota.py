@@ -86,12 +86,35 @@ class EndTest(unittest.TestCase):
         sota = read("DojoSota.cpp")
         self.assertIn("constexpr uint32 EndGraceMs = 10000;", sota)
         running = function_body(sota, "void Running()")
-        grace = running.index("if (elapsed - endSeenAt < EndGraceMs) return;")
-        self.assertLess(grace, running.index("SampleEnd(bg);"))
-        self.assertLess(running.index("SampleEnd(bg);"), running.index('BeginCleanup("ended");'))
+        wait = running[running.index("if (bg->GetStatus() == STATUS_WAIT_LEAVE)"):]
+        grace = wait.index("if (onMap > 0 && elapsed - endSeenAt < EndGraceMs) return;")
+        self.assertLess(wait.index("int32 const onMap = Seated(bg, inVehicle, aboard);"), grace)
+        self.assertLess(grace, wait.index("SampleEnd(bg);"))
+        self.assertLess(wait.index("SampleEnd(bg);"), wait.index('BeginCleanup("ended");'))
         self.assertIn("Seated(bg, endInVehicle, endAboard)", function_body(sota, "void SampleEnd("))
         self.assertEqual(sota.count("Seated(bg, endInVehicle, endAboard)"), 1)
         self.assertNotIn("endInVehicle", function_body(sota, "void Ended("))
+
+    @staticmethod
+    def gone() -> str:
+        """Running()'s branch for a battleground that no longer exists."""
+        running = function_body(read("DojoSota.cpp"), "void Running()")
+        return running[running.index("if (!bg)"):running.index('if (mode == "negative") Strip(bg);')]
+
+    def test_a_battleground_deleted_during_the_grace_is_a_clean_end(self):
+        """Review r1 N1: the bots leave by themselves at WAIT_LEAVE and the core deletes the empty battleground inside
+        the grace. After the end that is everyone having left: `end` is 0/0/0 and the cleanup is an ordinary end."""
+        gone = self.gone()
+        ended = gone.index("if (ended || endSeen)")
+        self.assertLess(ended, gone.index("endInVehicle = endAboard = endOnMap = 0;"))
+        self.assertLess(gone.index("endInVehicle = endAboard = endOnMap = 0;"), gone.index('BeginCleanup("ended");'))
+        self.assertLess(gone.index('BeginCleanup("ended");'), gone.index('else Fail("battleground_lost");'))
+
+    def test_a_battleground_lost_before_the_end_is_a_failure(self):
+        gone = self.gone()
+        self.assertRegex(gone, r'if \(ended \|\| endSeen\)\s*\{[^}]*\}\s*else Fail\("battleground_lost"\);\s*return;')
+        running = function_body(read("DojoSota.cpp"), "void Running()")
+        self.assertEqual(running.count('Fail("battleground_lost")'), 1)
 
 
 class ProbeTest(unittest.TestCase):
