@@ -117,6 +117,21 @@ class Variants(unittest.TestCase):
                 m = variant.make_variant(c, s, seed=seed).members[0]
                 self.assertLessEqual(max_speed(m), 8.0, (s, seed))  # no freeze at the end of a move and jump later
 
+    def test_lag_recovery_never_exceeds_run_speed_in_the_codex_case_and_a_sweep(self):
+        # stand 2 s, run 7 yd/s 3 s, drift 0.5 yd/s 4 s, run again
+        pts = [(0, 0.0, 0.0), (1, 0.0, 0.0), (2, 0.0, 0.0), (3, 7.0, 0.0), (4, 14.0, 0.0), (5, 21.0, 0.0)]
+        pts += [(5 + i, 21.0 + 0.5 * i, 0.0) for i in range(1, 5)]
+        pts += [(9 + i, 23.0 + 7.0 * i, 0.0) for i in range(1, 6)]
+        c = traces.Clip("p", "c", 14.0, [track(2, "ranged", pts)], None, [], [])
+        self.assertLessEqual(max_speed(variant.make_variant(c, None).members[0]), 7.01)
+        exact = dict(knobs.DEFAULTS, normal_mu=3.0, space_r=0.0)
+        self.assertLessEqual(max_speed(variant.make_variant(c, exact, seed=0).members[0]), 8.0)
+        for mu in (0.15, 0.5, 1.0, 2.0, 3.0):
+            for off in (0.0, 0.3):
+                for seed in range(30):
+                    m = variant.make_variant(c, dict(exact, normal_mu=mu, offset_sd=off), seed=seed).members[0]
+                    self.assertLessEqual(max_speed(m), 8.0, (mu, off, seed))
+
     def test_h1_acts_only_on_an_urgent_answer_spot(self):
         base = variant.make_variant(blocked_clip(), dict(knobs.DEFAULTS, space_r=0.0), seed=4)
         spaced = variant.make_variant(blocked_clip(), dict(knobs.DEFAULTS, space_r=3.25), seed=4)

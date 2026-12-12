@@ -40,6 +40,7 @@ FPS = 10
 MOVE_THRESH = 0.7  # yd/s: faster is moving
 URGENT_WINDOW_S = 3.0  # a move starting this soon after a boss cast answers it
 URGENT_MIN_YD = 4.0
+LAG_CATCHUP = 2.0  # recovering a lag plays the recording at most this much faster than real time, extra
 FOLLOW_REST_S = 2.0  # a normal delay needs this long standing before the move
 URGENT_CLAMP = (0.15, 1.0)  # LeeroyHumanizer.h:72
 NORMAL_CLAMP = (0.15, 4.0)  # LeeroyHumanizer.h:74
@@ -133,8 +134,15 @@ def _delays(tr: Track, legs: list[dict], setting: Setting, clip: Clip, seed) -> 
             d = draw_delay(setting["normal_mu"], NORMAL_RATIOS, NORMAL_CLAMP, normal_off, rng)
         else:
             d = 0.0
-        gap = (legs[i + 1]["s"] if i + 1 < len(legs) else clip.seconds + 5) - leg["e"] - 0.1
-        out.append(max(0.0, min(d, gap)))
+        if i + 1 < len(legs):
+            # The delay is SHORTENED to what the gap before the next move can absorb at a bounded catch-up: the lag
+            # runs out over the rest of the gap by playing the recording at most (1 + LAG_CATCHUP) times faster, so
+            # d <= gap * K / (K + 1). Recorded idle drift is under 0.7 yd/s, so no frame moves faster than
+            # 0.7 * (1 + K) yd/s there; the lag is not carried into the next move.
+            cap = (legs[i + 1]["s"] - leg["e"]) * LAG_CATCHUP / (LAG_CATCHUP + 1)
+        else:
+            cap = clip.seconds + 5 - leg["e"] - 0.1
+        out.append(max(0.0, min(d, cap)))
     return out
 
 
