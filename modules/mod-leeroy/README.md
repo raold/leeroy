@@ -908,7 +908,11 @@ Pure policy is `Lib/LeeroyEtiquette.*` (unit tests `TestEtiquette.cpp`); the wor
 `mod-leeroy: ready check hook installed|unavailable` and `mod-leeroy: pull gate installed|unavailable`):
 playerbots' `PlayerbotReadyCheckHook` (patch 0083; a bot's ready check confirm and readiness whisper are left to the
 module) and dungeon-clear's `DcPullGate` (patch 0014; the last hold before a boss engage). A build without them
-leaves his ready checks and every dungeon-clear boss pull to stock, and sends no bot ready check.
+leaves his ready checks and every dungeon-clear boss pull to stock, and sends no bot ready check. Threads: the
+packet and chat hooks only capture his ready checks, answers, marks and pull timers as small events in a bounded
+inbox (`Lib/LeeroyEtiquetteInbox.*`, 64 events, `etiquette_inbox_dropped count=` when full), which the world tick
+applies first; the playerbots hook and the gate run on map threads and read only atomics, GUIDs and what the world
+tick publishes under one mutex (his group, its members, the pending answers and his bar).
 
 - **Marks.** Every 500 ms, inside dungeons and raids only (never in the open world), in his group and in raids a
   cast bot leads (offline raids), when the group's main tank

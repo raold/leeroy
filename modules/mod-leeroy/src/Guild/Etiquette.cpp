@@ -2,6 +2,7 @@
 #include "Etiquette.h"
 #include "GuildPorts.h"
 #include "LeeroyEtiquette.h"
+#include "LeeroyEtiquetteInbox.h"
 #include "LeeroySwitch.h"
 #include "CellImpl.h"
 #include "Chat.h"
@@ -134,6 +135,23 @@ LogGate markLog;
 LogGate pullLog;
 LogGate readyLog;
 
+// Threads. Every entry point here and the thread it runs on:
+// - TickEtiquette: WorldScript::OnUpdate, called by World::Update after sMapMgr->Update (World.cpp: MapMgr::Update
+//   waits for its map threads, then sScriptMgr->OnWorldUpdate). The world thread owns everything below marked as
+//   world-thread state, and nothing else touches it.
+// - ReloadEtiquette (OnAfterConfigLoad: start and .reload config), InstallEtiquetteHooks and AddEtiquetteScripts
+//   (OnStartup): world thread.
+// - The packet hook (ServerScript::CanPacketReceive) runs wherever WorldSession::Update dispatches the packet. The
+//   opcodes it keeps (MSG_RAID_READY_CHECK, MSG_RAID_READY_CHECK_FINISHED, MSG_RAID_TARGET_UPDATE) and
+//   CMSG_MESSAGECHAT, behind the chat hook, are PROCESS_THREADUNSAFE (Opcodes.cpp), which MapSessionFilter
+//   refuses and WorldSessionFilter takes in World::UpdateSessions, so today that is the world thread; the hook is
+//   still called for every other opcode on map threads. Either way both hooks only push an immutable Event to
+//   `inbox` (its own mutex) and return: they read no player, group, check or mark state. The world tick drains it.
+// - The playerbots ready check hook (AnswersFor) and the dungeon-clear pull gate (GateHolds) run inside a bot's AI
+//   update: PlayerbotsPlayerScript::OnPlayerAfterUpdate (Playerbots.cpp) from Player::Update, which Map::Update runs
+//   on the map threads (MapUpdater). They read only atomics, the bot's or boss's own GUID (fixed for the object's
+//   life), the inbox (its mutex) and the state below under `shared`, which the world tick publishes.
+
 // ---- Shared with map threads (the hook, the gate), under `shared`. ----
 std::mutex shared;
 std::unordered_map<std::uint32_t, std::uint64_t> answering;   // bot -> until: stock sends none of its confirms
@@ -148,6 +166,13 @@ std::unordered_map<std::uint32_t, GateRequest> gates;   // group -> the boss pul
 std::uint32_t hisBarGroup = 0;
 Et::HisTimer hisBar;
 std::uint32_t humanGroupLow = 0;   // his group, as the last world tick saw it: no ritual runs for any other
+bool humanGroupRaid = false;
+std::unordered_set<std::uint32_t> humanMembers;   // that group's members (every slot), same tick
+std::atomic<std::uintptr_t> humanSession{0};      // his session, as the last world tick saw it (identity only)
+
+// His client's packets and chat lines, captured by the hooks; drained by the world tick. Small: he is one player.
+constexpr std::size_t kInboxCapacity = 64;
+Et::Inbox inbox{kInboxCapacity};
 
 // ---- World thread only. ----
 struct Answer
@@ -365,7 +390,7 @@ void LogCheck(std::uint32_t groupLow, Check& check)
             !check.humanReady ? "none" : *check.humanReady ? "ready" : "not_ready", check.lineSaid ? 1 : 0, *dropped);
 }
 
-void HisReadyCheck(Player* human)
+void HisReadyCheck(Player* human, std::uint64_t atMs)
 {
     Group* group = human->GetGroup();
     if (!Current().ReadyCheck() || !readyHookInstalled.load(std::memory_order_relaxed) || !OrdinaryGroup(group)
@@ -376,7 +401,7 @@ void HisReadyCheck(Player* human)
         LogCheck(groupLow, old->second);
     Check check;
     check.initiator = human->GetGUID();
-    check.startMs = NowMs();
+    check.startMs = atMs;
     Schedule(check, group, check.startMs);
     checks[groupLow] = std::move(check);
 }
@@ -498,7 +523,7 @@ void LogPull(std::uint32_t groupLow, char const* source, std::uint32_t seconds, 
             groupLow, source, seconds, event, entry, how, *dropped);
 }
 
-void HisSignal(Player* human, Et::PullSignal signal, char const* source)
+void HisSignal(Player* human, Et::PullSignal signal, char const* source, std::uint64_t atMs)
 {
     Group* group = human->GetGroup();
     if (!OrdinaryGroup(group))
@@ -510,7 +535,7 @@ void HisSignal(Player* human, Et::PullSignal signal, char const* source)
         if (hisBarGroup != groupLow)
             hisBar = {};
         hisBarGroup = groupLow;
-        change = Et::ApplyPullSignal(hisBar, signal, NowMs());
+        change = Et::ApplyPullSignal(hisBar, signal, atMs);
     }
     if (change != Et::TimerChange::None)
         LogPull(groupLow, source, signal.seconds, change == Et::TimerChange::Started ? "start" : "cancel");
@@ -645,30 +670,32 @@ void TickHisBar(std::uint64_t now)
 // ---------------------------------------------------------------------------------------------------------------
 // A bot leader's boss pull, through dungeon-clear's pull gate.
 
-// Asked by dungeon-clear's pull gate, on the leader's map thread.
+// Asked by dungeon-clear's pull gate, on the leader's map thread: atomics, the leader's and boss's GUIDs and the
+// state under `shared` only (his group as the world tick last published it), never the leader's group.
 [[maybe_unused]] bool GateHolds(Player* leader, Creature* boss)
 {
     Et::Switches const sw = Current();
     if (!sw.PullTimer() && !sw.ReadyCheck())
         return false;
-    Group* group = leader ? leader->GetGroup() : nullptr;
-    if (!boss || !group || group->isBGGroup() || group->isBFGroup())
+    if (!leader || !boss)
         return false;
-    std::uint32_t const groupLow = Low(group->GetGUID());
+    std::uint32_t const leaderLow = Low(leader);
+    std::uint64_t const bossRaw = boss->GetGUID().GetRawValue();
     std::uint64_t const now = NowMs();
     std::lock_guard guard(shared);
-    if (groupLow != humanGroupLow)
-        return false;   // he is not in the group (an offline raid): nobody to see a ritual
+    if (!humanGroupLow || !humanMembers.count(leaderLow))
+        return false;   // the leader is not in his group (an offline raid): nobody to see a ritual
+    std::uint32_t const groupLow = humanGroupLow;
     bool const hisRunning = sw.PullTimer() && hisBarGroup == groupLow && Et::HisBarHolds(hisBar, now);
-    if (!group->isRaidGroup() && !hisRunning)
+    if (!humanGroupRaid && !hisRunning)
         return false;   // a party's pull waits only for his bar or his cancel
     GateRequest& request = gates[groupLow];
-    if (request.boss != boss->GetGUID().GetRawValue())
+    if (request.boss != bossRaw)
     {
-        request = {boss->GetGUID().GetRawValue(), Low(leader), now, true};
+        request = {bossRaw, leaderLow, now, true};
         return true;
     }
-    request.leader = Low(leader);
+    request.leader = leaderLow;
     request.lastAskMs = now;
     return request.hold || hisRunning;
 }
@@ -958,13 +985,22 @@ void TickMarks(std::uint64_t now)
 class ReadyHook final : public PlayerbotReadyCheckHook
 {
 public:
+    // On the bot's map thread: atomics, the bot's GUID, `shared` and the inbox only.
     bool AnswersFor(Player* bot) override
     {
         if (!bot || !Current().ReadyCheck())
             return false;   // switched off: stock answers again at once
-        std::lock_guard guard(shared);
-        auto const it = answering.find(Low(bot));
-        return it != answering.end() && it->second > NowMs();
+        std::uint32_t const botLow = Low(bot);
+        bool member = false;
+        {
+            std::lock_guard guard(shared);
+            if (auto const it = answering.find(botLow); it != answering.end() && it->second > NowMs())
+                return true;
+            member = humanMembers.count(botLow) != 0;
+        }
+        // His ready check started but the world tick has not taken it yet (the core broadcast it in this very
+        // world update): his group's bots wait for the paced answer all the same.
+        return member && inbox.Pending(Et::EventKind::ReadyStart);
     }
 };
 ReadyHook readyHook;
@@ -979,7 +1015,8 @@ public:
 PullGate pullGate;
 #endif
 
-// His DBM bar (the addon message) and his own "pull in 10" line, in party or raid chat.
+// His DBM bar (the addon message) and his own "pull in 10" line, in party or raid chat. Captures an Event and
+// returns; the world tick applies it (see Threads above). Reads only his GUID (fixed) and the line itself.
 class EtiquettePlayerScript final : public PlayerScript
 {
 public:
@@ -995,25 +1032,21 @@ public:
         {
             if (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID)
                 if (auto const signal = Et::ParseDbmPullTimer(msg))
-                    HisSignal(player, *signal, "his_dbm");
+                    inbox.Push({Et::EventKind::DbmPull, signal->seconds, 0, NowMs()});
             return true;
         }
         if (type != CHAT_MSG_PARTY && type != CHAT_MSG_PARTY_LEADER && type != CHAT_MSG_RAID
             && type != CHAT_MSG_RAID_LEADER && type != CHAT_MSG_RAID_WARNING)
             return true;
-        bool running = false;
-        {
-            std::lock_guard guard(shared);
-            running = Et::TimerRunning(hisBar, NowMs());
-        }
-        if (!running)   // DBM's own countdown lines follow its bar
-            if (auto const seconds = Et::ParsePullText(msg))
-                HisSignal(player, {*seconds}, "his_text");
+        if (auto const seconds = Et::ParsePullText(msg))   // taken only while no bar of his runs (world tick)
+            inbox.Push({Et::EventKind::TextPull, *seconds, 0, NowMs()});
         return true;
     }
 };
 
-// His ready checks, his answers to a bot's, and his marks: opcodes the world thread handles.
+// His ready checks, his answers to a bot's, his client's end of a check, and his marks. Captures an Event and
+// returns; the world tick applies it (see Threads above). Recognises his session by identity only (the pointer the
+// world tick published) and reads nothing but the packet's bytes.
 class EtiquetteServerScript final : public ServerScript
 {
 public:
@@ -1025,33 +1058,91 @@ public:
         if (opcode != MSG_RAID_READY_CHECK && opcode != MSG_RAID_READY_CHECK_FINISHED
             && opcode != MSG_RAID_TARGET_UPDATE)
             return true;
-        Player* human = session ? session->GetPlayer() : nullptr;
-        if (!human || Low(human) != HumanGuid() || !Current().Any())
+        std::uintptr_t const his = humanSession.load(std::memory_order_relaxed);
+        if (!session || !his || reinterpret_cast<std::uintptr_t>(session) != his || !Current().Any())
             return true;
-        Group* group = human->GetGroup();
-        if (!OrdinaryGroup(group))
-            return true;
-        std::uint32_t const groupLow = Low(group->GetGUID());
+        std::uint64_t const now = NowMs();
         if (opcode == MSG_RAID_TARGET_UPDATE)
         {
-            if (!packet.empty() && packet.read<uint8>(0) != 0xFF)
-            {
-                hisMarkMs = NowMs();
-                hisMarkGroup = groupLow;
-            }
+            if (!packet.empty() && packet.read<uint8>(0) != 0xFF)   // 0xFF asks for the icon list
+                inbox.Push({Et::EventKind::Mark, 0, packet.read<uint8>(0), now});
         }
         else if (opcode == MSG_RAID_READY_CHECK_FINISHED)
-        {
-            if (auto it = checks.find(groupLow); it != checks.end())
-                it->second.finishedSeen = true;
-        }
+            inbox.Push({Et::EventKind::ReadyFinished, 0, 0, now});
         else if (packet.empty())
-            HisReadyCheck(human);
-        else if (auto it = checks.find(groupLow); it != checks.end() && it->second.botLed)
-            it->second.humanReady = packet.read<uint8>(0) != 0;
+            inbox.Push({Et::EventKind::ReadyStart, 0, 0, now});
+        else
+            inbox.Push({Et::EventKind::ReadyAnswer, 0, static_cast<std::uint8_t>(packet.read<uint8>(0) != 0), now});
         return true;
     }
 };
+
+// World tick: his group as it is now, for the map-thread hook and gate (under `shared`), and his session's
+// identity for the packet hook.
+void PublishHisGroup()
+{
+    Player* human = FindOnline(HumanGuid());
+    Group* group = human ? human->GetGroup() : nullptr;
+    bool const ordinary = OrdinaryGroup(group);
+    std::unordered_set<std::uint32_t> members;
+    if (ordinary)
+        for (auto const& slot : group->GetMemberSlots())
+            members.insert(slot.guid.GetCounter());
+    humanSession.store(human ? reinterpret_cast<std::uintptr_t>(human->GetSession()) : 0, std::memory_order_relaxed);
+    std::lock_guard guard(shared);
+    humanGroupLow = ordinary ? Low(group->GetGUID()) : 0;
+    humanGroupRaid = ordinary && group->isRaidGroup();
+    humanMembers.swap(members);
+}
+
+// World tick: applies what the hooks captured, in the order he did it.
+void DrainInbox(Et::Switches const& sw)
+{
+    Et::Inbox::Drained drained = inbox.Drain();
+    if (drained.dropped)
+        LOG_WARN("module.leeroy", "etiquette_inbox_dropped count={}", drained.dropped);
+    if (drained.events.empty())
+        return;
+    Player* human = FindOnline(HumanGuid());
+    Group* group = human ? human->GetGroup() : nullptr;
+    if (!human || !OrdinaryGroup(group))
+        return;   // he left the world or the group since: nothing of it applies any more
+    std::uint32_t const groupLow = Low(group->GetGUID());
+    for (Et::Event const& event : drained.events)
+        switch (event.kind)
+        {
+            case Et::EventKind::DbmPull:
+                if (sw.PullTimer())
+                    HisSignal(human, {event.seconds}, "his_dbm", event.atMs);
+                break;
+            case Et::EventKind::TextPull:
+            {
+                bool running = false;
+                {
+                    std::lock_guard guard(shared);
+                    running = Et::TimerRunning(hisBar, event.atMs);
+                }
+                if (sw.PullTimer() && !running)   // DBM's own countdown lines follow its bar
+                    HisSignal(human, {event.seconds}, "his_text", event.atMs);
+                break;
+            }
+            case Et::EventKind::ReadyStart:
+                HisReadyCheck(human, event.atMs);
+                break;
+            case Et::EventKind::ReadyAnswer:
+                if (auto it = checks.find(groupLow); it != checks.end() && it->second.botLed)
+                    it->second.humanReady = event.value != 0;
+                break;
+            case Et::EventKind::ReadyFinished:
+                if (auto it = checks.find(groupLow); it != checks.end())
+                    it->second.finishedSeen = true;
+                break;
+            case Et::EventKind::Mark:
+                hisMarkMs = event.atMs;
+                hisMarkGroup = groupLow;
+                break;
+        }
+}
 
 // Gives the stock behaviour back for every ritual switched off since the last call: by a reload, or by
 // Leeroy.Enable (read by Current() as it changes). World thread.
@@ -1136,14 +1227,9 @@ void TickEtiquette(std::uint32_t /*diffMs*/)
 {
     Et::Switches const sw = Current();
     ApplySwitches(sw);
+    PublishHisGroup();
+    DrainInbox(sw);
     std::uint64_t const now = NowMs();
-    {
-        Player* human = FindOnline(HumanGuid());
-        Group* group = human ? human->GetGroup() : nullptr;
-        std::uint32_t const groupLow = OrdinaryGroup(group) ? Low(group->GetGUID()) : 0;
-        std::lock_guard guard(shared);
-        humanGroupLow = groupLow;
-    }
     if (sw.PullTimer())
         TickHisBar(now);
     TickRituals(now, sw);
