@@ -10,8 +10,7 @@ from pathlib import Path
 
 from .knobs import DEFAULTS, Setting
 from .render import render_svg, view_of
-from .traces import (HUMAN_GUID, Clip, Track, connect_ro, list_pulls, load_clip, load_tap, moving_seconds, pick_clip,
-                     resample)
+from .traces import HUMAN_GUID, Clip, Track, connect_ro, list_pulls, load_clip, pick_clip
 from .variant import Frames, make_variant
 
 CLIP_SECONDS = 18
@@ -22,7 +21,7 @@ def main_clip(tg_db: Path, seconds: float = CLIP_SECONDS) -> Clip:
     db = connect_ro(tg_db)
     try:
         pull, start = pick_clip(db, seconds=seconds, min_members=10, need_pose=False, kind=None)
-        return load_clip(db, pull, start, seconds)
+        return load_clip(db, pull, start, seconds, drop_guids=frozenset({HUMAN_GUID}))
     finally:
         db.close()
 
@@ -43,84 +42,102 @@ def render_setting(clip: Clip, setting: Setting, view=None, seed=VARIANT_SEED) -
 
 def clip_view(clip: Clip):
     """One view for every variant of a clip: the raw recording's, widened by the spacing push."""
-    return view_of([make_variant(clip, None)], margin=10.0)
+    return view_of([make_variant(clip, None)])
 
 
 @dataclass
 class ControlPair:
     pull: str
-    his_side: str  # "a" or "b"
+    his_side: str  # "a" or "b": the answer key, never shown on a page
     svg_a: str
     svg_b: str
     note: str
 
 
-def _movement(t, x, y) -> float:
-    return sum(e - s for s, e in moving_seconds(t, x, y))
+@dataclass
+class ControlSearch:
+    pairs: list[ControlPair]
+    his_pulls: int  # pulls that hold his track
+    clean_pulls: int  # of those, pulls with a clean window for him and for a bot of his role
+    requested: int
 
 
-def _subject_from_tap(tap_points, seconds: float, guid: int, role: str, cls: int) -> Track | None:
-    grid = [p for p in resample(tap_points, 1.0, seconds) if p is not None]
-    if len(grid) < seconds * 0.8:
+NORMAL_RUN_YDS = 7.5  # a normal run is 7 yd/s; faster is his speed aura or a jump
+MAX_STEP_YD = 10.0  # no teleport-like step in one second
+MIN_MOVING_S = 5
+
+
+def clean_window(track: Track, s0: float, seconds: float, cap: float = NORMAL_RUN_YDS, jump: float = MAX_STEP_YD):
+    """Moving seconds of the track in [s0, s0 + seconds] when it is a normal-movement segment: a sample on every
+    second, alive, no 1 s step above cap yd/s or jump yd; otherwise None."""
+    by_t = {int(round(t)): i for i, t in enumerate(track.t) if abs(t - round(t)) < 1e-6}
+    need = range(int(s0), int(s0 + seconds) + 1)
+    if any(t not in by_t for t in need):
         return None
-    return Track(guid, role, cls, [p[0] for p in grid], [p[1] for p in grid], [p[2] for p in grid], [100] * len(grid))
+    moving = 0
+    for t in need:
+        i = by_t[t]
+        if track.hp[i] <= 0:
+            return None
+        if t > need[0]:
+            j = by_t[t - 1]
+            step = math.hypot(track.x[i] - track.x[j], track.y[i] - track.y[j])
+            if step > cap or step > jump:
+                return None
+            moving += step > 0.7
+    return moving
 
 
-def control_pairs(tg_db: Path, move_db: Path, n: int = 5, seconds: float = CLIP_SECONDS, seed: int = 11):
-    """n pairs of the same pull window: the subject is his own movement (the 10 Hz tap sampled onto the same 1 s grid
-    as every recorded track) in one clip and a bot of his role in the other. Same view, same others, no facing for
-    the subject (his recorded heading would give him away)."""
+def control_pairs(tg_db: Path, n: int = 5, seconds: float = CLIP_SECONDS, seed: int = 11) -> ControlSearch:
+    """Pairs of the same pull window in which one ordinary member is his own 1 Hz track in one clip and a bot of his
+    role (his class if there is one) in the other: same others, same view, no marker, random side. Only normal-movement
+    windows count (see clean_window) for him and for the bot, so neither speed nor jumps give him away. When fewer than
+    n pulls qualify, fewer pairs come back: the search says how many; nothing is padded."""
     rng = random.Random(seed)
     db = connect_ro(tg_db)
-    mv = connect_ro(move_db)
-    out: list[ControlPair] = []
+    found: list[tuple[int, str, int, int]] = []
+    his_pulls = 0
     try:
-        pulls = [p for p in list_pulls(db, kind="his", min_members=10, min_seconds=int(seconds) + 10)]
-        scored = []
-        for pid, ctx, _size, _mem, _o, a, b, _k in pulls:
-            clip = load_clip(db, pid, 0, (b - a) / 1000)
-            me = next((m for m in clip.members if m.guid == HUMAN_GUID), None)
-            if not me or me.role == "tank":
+        for pid, _ctx, _size, _mem, _o, a, b, _k in list_pulls(db, kind="his", min_members=10,
+                                                               min_seconds=int(seconds) + 10):
+            whole = load_clip(db, pid, 0, (b - a) / 1000)
+            me = next((m for m in whole.members if m.guid == HUMAN_GUID), None)
+            if me is None:
                 continue
-            for s0 in range(2, int((b - a) / 1000 - seconds) - 1, 4):
-                tap = load_tap(mv, a + int(s0 * 1000), a + int((s0 + seconds) * 1000))
-                if len(tap) < seconds * 3:
-                    continue
-                mine = _subject_from_tap(tap, seconds, me.guid, me.role, me.cls)
-                if not mine:
-                    continue
-                scored.append((_movement(mine.t, mine.x, mine.y), pid, s0, a, b))
-        scored.sort(reverse=True)
-        used = set()
-        for _score, pid, s0, a, b in scored:
-            if pid in used:
+            his_pulls += 1
+            if me.role == "tank":
                 continue
+            bots = [m for m in whole.members if m.guid != HUMAN_GUID and m.role == me.role]
+            best = None
+            for s0 in range(0, int((b - a) / 1000 - seconds) - 1, 2):
+                mine = clean_window(me, s0, seconds)
+                if mine is None or mine < MIN_MOVING_S:
+                    continue
+                if any((clean_window(m, s0, seconds) or 0) >= MIN_MOVING_S for m in bots):
+                    if best is None or mine > best[0]:
+                        best = (mine, s0)
+            if best:
+                found.append((best[0], pid, best[1], 0))
+        found.sort(reverse=True)
+        out: list[ControlPair] = []
+        for _mv, pid, s0, _ in found[:n]:
             clip = load_clip(db, pid, s0, seconds)
             me = next(m for m in clip.members if m.guid == HUMAN_GUID)
-            tap = load_tap(mv, a + int(s0 * 1000), a + int((s0 + seconds) * 1000))
-            mine = _subject_from_tap(tap, seconds, me.guid, me.role, me.cls)
-            bots = [m for m in clip.members if m.guid != HUMAN_GUID and m.role == me.role and m.t[0] <= 1
-                    and m.t[-1] >= seconds - 1 and all(h > 0 for h in m.hp)]
-            if not mine or not bots:
-                continue
-            bot = max(bots, key=lambda m: _movement(m.t, m.x, m.y))
-            if _movement(bot.t, bot.x, bot.y) < 3:
-                continue
+            cands = [m for m in clip.members if m.guid != HUMAN_GUID and m.role == me.role
+                     and (clean_window(m, 0, seconds) or 0) >= MIN_MOVING_S]
+            same_class = [m for m in cands if m.cls == me.cls]
+            bot = max(same_class or cands, key=lambda m: clean_window(m, 0, seconds))
             others = [m for m in clip.members if m.guid not in (HUMAN_GUID, bot.guid)]
-            bot_s = Track(bot.guid, bot.role, bot.cls, bot.t, bot.x, bot.y, bot.hp, None)
-            clip_his = Clip(pid, clip.context, seconds, others + [mine], clip.boss, clip.casts, clip.deaths)
-            clip_bot = Clip(pid, clip.context, seconds, others + [bot_s], clip.boss, clip.casts, clip.deaths)
-            f_his, f_bot = make_variant(clip_his, None), make_variant(clip_bot, None)
-            view = view_of([f_his, f_bot], margin=10.0)
-            svg_his = render_svg(f_his, view, highlight={me.guid})
-            svg_bot = render_svg(f_bot, view, highlight={bot.guid})
+            plain = lambda m: Track(m.guid, m.role, m.cls, m.t, m.x, m.y, m.hp, None)  # noqa: E731
+            f_his = make_variant(Clip(pid, clip.context, seconds, others + [plain(me)], clip.boss, clip.casts,
+                                      clip.deaths), None)
+            f_bot = make_variant(Clip(pid, clip.context, seconds, others + [plain(bot)], clip.boss, clip.casts,
+                                      clip.deaths), None)
+            view = view_of([f_his, f_bot])
+            svg_his, svg_bot = render_svg(f_his, view), render_svg(f_bot, view)
             side = rng.choice("ab")
             out.append(ControlPair(pid, side, svg_his if side == "a" else svg_bot,
                                    svg_bot if side == "a" else svg_his, f"{me.role} window at {s0}s"))
-            used.add(pid)
-            if len(out) >= n:
-                break
     finally:
         db.close()
-        mv.close()
-    return out
+    return ControlSearch(out, his_pulls, len(found), n)

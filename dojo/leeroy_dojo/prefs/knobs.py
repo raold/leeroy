@@ -21,15 +21,16 @@ class Knob:
 
 
 KNOBS: tuple[Knob, ...] = (
-    Knob("space_r", 0.0, 6.0, 3.25, "yd", "H1 personal space: ranged and healers keep this far from each other "
-                                           "(melee 0.4x, tanks exempt)"),
-    Knob("urgent_mu", 0.0, 1.5, 0.35, "s", "H2 reaction delay mean when a boss cast is answered by moving "
-                                            "(sigma 0.17x, tau 0.43x of it)"),
-    Knob("normal_mu", 0.0, 2.5, 0.5, "s", "H2 reaction delay mean for every other move (sigma 0.2x, tau 2x of it)"),
-    Knob("offset_sd", 0.0, 0.5, 0.10, "s", "H2 member offset: each member is a little faster or slower than the "
-                                           "others (normal moves 1.5x)"),
-    Knob("face_rate", 0.0, 0.5, 0.14, "/s", "H3 how often a standing member turns a little"),
-    Knob("face_median", 5.0, 90.0, 29.0, "deg", "H3 median size of such a turn (capped at +-60 deg in total)"),
+    Knob("space_r", 0.0, 6.0, 3.25, "yd", "H1 personal space scale: 3.25 is native (ranged and healers U(2.5, 4.0) yd, "
+                                           "melee U(1, 2), tanks none); applied where a move answers a boss cast"),
+    Knob("urgent_mu", 0.05, 1.0, 0.35, "s", "H2 urgent delay mean (answer to a boss cast); native clamps every draw "
+                                            "to 0.15-1.0 s, sigma and tau scale with it"),
+    Knob("normal_mu", 0.15, 3.0, 0.5, "s", "H2 follow-start delay mean (a move after 2 s standing); native clamps "
+                                           "every draw to 0.15-4.0 s"),
+    Knob("offset_sd", 0.0, 0.3, 0.10, "s", "H2 member offset sd (urgent; follow 1.5x), within 2 sd: members differ"),
+    Knob("face_rate", 0.0, 0.5, 0.14, "/s", "H3 how often a standing member that may turn turns a little"),
+    Knob("face_median", 5.0, 90.0, 29.0, "deg", "H3 median size of such a turn (log sd 1.15, 3-150 deg, within "
+                                                "45 deg of its target)"),
 )
 BY_NAME = {k.name: k for k in KNOBS}
 NAMES = tuple(k.name for k in KNOBS)
@@ -37,9 +38,9 @@ NAMES = tuple(k.name for k in KNOBS)
 Setting = dict  # knob name -> value
 
 DEFAULTS: Setting = {k.name: k.default for k in KNOBS}
-# The recorded bots as they are: no spacing rule, no added delay, no facing nudge.
-RAW: Setting = {"space_r": 0.0, "urgent_mu": 0.0, "normal_mu": 0.0, "offset_sd": 0.0, "face_rate": 0.0,
-                "face_median": 29.0}
+# The low corner of every knob: no spacing, the shortest delays native allows, no facing nudges. The study's first
+# pair is the defaults against this (native has no setting below its clamps, so the raw recording is not a knob value).
+LOW: Setting = {k.name: k.low for k in KNOBS}
 
 
 def clamp(setting: Setting) -> Setting:

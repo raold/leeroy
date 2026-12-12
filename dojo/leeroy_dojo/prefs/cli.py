@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import analysis, pairs
-from .knobs import DEFAULTS, KNOBS, RAW, describe
+from .knobs import DEFAULTS, KNOBS, LOW, describe
 
 DATA = Path("F:/azerothcore/dojo-data/prefs")
 PAGE = """<!doctype html><meta charset="utf-8"><title>replay pair</title>
@@ -28,10 +28,10 @@ def cmd_sample(a) -> int:
     clip = pairs.main_clip(a.tg_db, a.seconds)
     pairs.save_clip(clip, out / "main_clip.json")
     view = pairs.clip_view(clip)
-    far = dict(DEFAULTS, space_r=5.5, urgent_mu=1.0, normal_mu=2.0, offset_sd=0.4, face_rate=0.4, face_median=60)
+    far = dict(DEFAULTS, space_r=6.0, urgent_mu=1.0, normal_mu=3.0, offset_sd=0.3, face_rate=0.5, face_median=60)
     a_svg, fa = pairs.render_setting(clip, DEFAULTS, view)
     b_svg, fb = pairs.render_setting(clip, far, view)
-    r_svg, fr = pairs.render_setting(clip, RAW, view)
+    r_svg, fr = pairs.render_setting(clip, None, view)
     (out / "pair_defaults.svg").write_text(a_svg, encoding="utf-8")
     (out / "pair_extreme.svg").write_text(b_svg, encoding="utf-8")
     (out / "pair_raw.svg").write_text(r_svg, encoding="utf-8")
@@ -39,14 +39,15 @@ def cmd_sample(a) -> int:
           [("pair_defaults.svg", "A: " + describe(DEFAULTS)), ("pair_extreme.svg", "B: " + describe(far))])
     print(json.dumps({"clip": {"pull": clip.pull, "context": clip.context, "members": len(clip.members)},
                       "metrics": {"defaults": fa.metrics, "extreme": fb.metrics, "raw": fr.metrics}}))
-    if a.move_db:
-        ctl = pairs.control_pairs(a.tg_db_controls or a.tg_db, a.move_db, n=1)
-        for p in ctl:
-            (out / "control_a.svg").write_text(p.svg_a, encoding="utf-8")
-            (out / "control_b.svg").write_text(p.svg_b, encoding="utf-8")
-            _page(out / "control.html", f"His own movement against a bot's ({p.note}). Gold ring is the subject. "
-                  f"His is side {p.his_side.upper()}.", [("control_a.svg", "A"), ("control_b.svg", "B")])
-            print(f"control pair: {out / 'control.html'}")
+    found = pairs.control_pairs(a.tg_db_controls or a.tg_db, n=1)
+    print(f"control candidates: {found.clean_pulls} of {found.his_pulls} pulls with him have a clean window")
+    for p in found.pairs:
+        (out / "control_a.svg").write_text(p.svg_a, encoding="utf-8")
+        (out / "control_b.svg").write_text(p.svg_b, encoding="utf-8")
+        (out / "control_key.json").write_text(json.dumps({"his_side": p.his_side, "pull": p.pull}), encoding="utf-8")
+        _page(out / "control.html", "Same pull, same window: in one clip one member is a person's recorded path, in "
+              "the other a bot's. Nothing marks which.", [("control_a.svg", "A"), ("control_b.svg", "B")])
+        print(f"control pair: {out / 'control.html'} (the answer key is control_key.json)")
     print(f"pair: {out / 'pair.html'}")
     return 0
 
@@ -54,22 +55,18 @@ def cmd_sample(a) -> int:
 def cmd_session(a) -> int:
     from .study import HOST, Session
 
-    s = Session(a.data, a.tg_db, a.move_db, seed=a.seed, comparisons=a.comparisons, repeats=a.repeats,
-                controls=a.controls, log=lambda m: print(m, flush=True), clip_db=a.clip_db)
+    s = Session(a.data, a.tg_db, seed=a.seed, comparisons=a.comparisons, repeats=a.repeats, controls=a.controls,
+                log=lambda m: print(m, flush=True), clip_db=a.clip_db)
     s.setup()
     if a.validate:
-        from .posterior import Posterior
-
-        trials, prefs, _sk, _re = s.read(s.studies["main"])
-        params = {t["number"]: t["params"] for t in trials if t["params"]}
-        post = Posterior(params, prefs)
-        best, mean_best, mean_def = post.best()
-        print(f"validating best setting: {describe(best)} (mean {mean_best:.2f} against defaults {mean_def:.2f})")
-        s.add_validation(best)
+        outcome = s.prepare_validation()
+        if outcome == "defaults_confirmed":
+            print("validation: the posterior's best setting is the defaults; nothing to compare, defaults confirmed",
+                  flush=True)
     print(f"dashboard on http://{HOST}:{a.port}/dashboard/  (127.0.0.1 only)", flush=True)
     for name in ("controls", "main", "validate"):
         if name in s.studies:
-            print(f"  {name}: http://{HOST}:{a.port}/dashboard/studies/{s.study_id(name)}")
+            print(f"  {name}: http://{HOST}:{a.port}/dashboard/studies/{s.study_id(name)}", flush=True)
     print("Ctrl+C stops it; everything is saved in", a.data, flush=True)
     s.run(a.port)
     return 0
@@ -78,21 +75,23 @@ def cmd_session(a) -> int:
 def cmd_report(a) -> int:
     from .study import Session
 
-    s = Session(a.data, a.tg_db, a.move_db, seed=a.seed, clip_db=a.clip_db)
+    s = Session(a.data, a.tg_db, seed=a.seed, clip_db=a.clip_db, controls=0)
     s.setup()
-    main_trials, main_prefs, main_skip, main_ret = s.read(s.studies["main"])
-    comps = analysis.comparisons(main_trials, main_prefs, main_skip, main_ret)
-    ctl_trials, ctl_prefs, ctl_skip, ctl_ret = s.read(s.studies["controls"])
-    ctl = analysis.comparisons(ctl_trials, ctl_prefs, ctl_skip, ctl_ret)
+    main_trials, main_prefs, main_ties = s.read(s.studies["main"])
+    comps = analysis.comparisons(main_trials, main_prefs, main_ties)
+    ctl_trials, ctl_prefs, ctl_ties = s.read(s.studies["controls"])
+    ctl = analysis.comparisons(ctl_trials, ctl_prefs, ctl_ties)
     report = {"self_agreement": analysis.self_agreement(main_trials, comps),
               "cant_tell_main": analysis.tie_rate(comps), "controls": analysis.control_stats(ctl_trials, ctl),
               "cant_tell_controls": analysis.tie_rate(ctl)}
-    val = {"pairs": 0, "rate": None}
+    outcome = s.studies["main"].user_attrs.get("validation_outcome")
+    val = analysis.validate_stats([], [])
     if "validate" in {st.study_name for st in s.optuna.get_all_study_summaries(s.paths.storage_url)}:
         s.studies["validate"] = s._study("validate", fixed=True)
-        vt, vp, vs, vr = s.read(s.studies["validate"])
-        val = analysis.validate_stats(vt, analysis.comparisons(vt, vp, vs, vr))
+        vt, vp, vt_ties = s.read(s.studies["validate"])
+        val = analysis.validate_stats(vt, analysis.comparisons(vt, vp, vt_ties))
     report["validation"] = val
+    report["validation_outcome"] = outcome
     params = {t["number"]: t["params"] for t in main_trials if t["params"]}
     decided = [p for p in main_prefs if p[0] in params and p[1] in params]
     cv = None
@@ -105,7 +104,9 @@ def cmd_report(a) -> int:
         report["best_mean_vs_default_mean"] = [round(mb, 3), round(md, 3)]
         cv = cv_accuracy(params, decided)
         report["cv_held_out_pairs"] = cv
-    report["verdict"] = analysis.verdict(report["self_agreement"], analysis.tie_rate(comps + ctl), val, cv)
+    report["verdict"] = analysis.verdict(report["self_agreement"], analysis.tie_rate(comps + ctl), val, cv, outcome)
+    report["note"] = ("controls are descriptive: with 5 pairs the smallest two-sided p is 0.0625; validation passes at "
+                      "8 of 10 (a coin flip does that 5.5% of the time)")
     text = json.dumps(report, indent=2)
     (a.data / "report.json").write_text(text, encoding="utf-8")
     print(text)
@@ -118,21 +119,19 @@ def main(argv: list[str] | None = None) -> int:
 
     def common(sp):
         sp.add_argument("--data", type=Path, default=DATA / "session")
-        sp.add_argument("--tg-db", type=Path, help="a tg.db copy (read-only) matching --move-db: his pulls for the controls")
+        sp.add_argument("--tg-db", type=Path, help="a tg.db copy (read-only) with his pulls: the controls come from it")
         sp.add_argument("--clip-db", type=Path, help="a tg.db copy to cut the main clip from (default: --tg-db)")
-        sp.add_argument("--move-db", type=Path, help="a move.db copy (read-only) for his movement tap")
         sp.add_argument("--seed", type=int, default=5)
 
     sm = sub.add_parser("sample", help="render one sample pair (and a control pair) as SVG files")
     sm.add_argument("--tg-db", type=Path, required=True)
-    sm.add_argument("--tg-db-controls", type=Path, help="tg.db that matches --move-db (default: --tg-db)")
-    sm.add_argument("--move-db", type=Path)
+    sm.add_argument("--tg-db-controls", type=Path, help="tg.db with his pulls for the control (default: --tg-db)")
     sm.add_argument("--out", type=Path, default=DATA / "sample")
     sm.add_argument("--seconds", type=float, default=pairs.CLIP_SECONDS)
     se = sub.add_parser("session", help="start the preference session (dashboard on 127.0.0.1)")
     common(se)
     se.add_argument("--port", type=int, default=8088)
-    se.add_argument("--comparisons", type=int, default=30)
+    se.add_argument("--comparisons", type=int, default=24)
     se.add_argument("--repeats", type=int, default=5)
     se.add_argument("--controls", type=int, default=5)
     se.add_argument("--validate", action="store_true", help="add the best-against-defaults pairs (after the main run)")

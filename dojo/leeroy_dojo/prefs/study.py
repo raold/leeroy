@@ -20,15 +20,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import analysis, pairs
-from .knobs import DEFAULTS, KNOBS, RAW, Setting, clamp
+from .knobs import DEFAULTS, KNOBS, LOW, Setting, clamp
 from .traces import Clip
 
 HOST = "127.0.0.1"
 ARTIFACT_KEY = "replay"
-MAIN_COMPARISONS = 30
+MAIN_COMPARISONS = 24
 MAIN_REPEATS = 5
 CONTROL_PAIRS = 5
-VALIDATE_PAIRS = 4
+VALIDATE_PAIRS = analysis.VALIDATE_PAIRS
+SAME_SETTING_UNIT = 0.05  # a best setting this close to the defaults (every knob, 0-1 scale) is the defaults
 MIN_REPEAT_GAP = 4  # a repeat shows a comparison made at least this many comparisons ago
 
 
@@ -62,11 +63,11 @@ class Paths:
 
 
 class Session:
-    def __init__(self, root: Path, tg_db: Path | None = None, move_db: Path | None = None, seed: int = 5,
+    def __init__(self, root: Path, tg_db: Path | None = None, seed: int = 5,
                  comparisons: int = MAIN_COMPARISONS, repeats: int = MAIN_REPEATS, controls: int = CONTROL_PAIRS,
                  log=print, clip_db: Path | None = None):
         self.paths = Paths(Path(root))
-        self.tg_db, self.move_db, self.clip_db = tg_db, move_db, clip_db
+        self.tg_db, self.clip_db = tg_db, clip_db
         self.seed, self.target, self.repeats, self.n_controls = seed, comparisons, repeats, controls
         self.log = log
         self.paths.root.mkdir(parents=True, exist_ok=True)
@@ -116,11 +117,14 @@ class Session:
         return study
 
     def _control_pairs(self):
-        if self.tg_db is None or self.move_db is None:
+        if self.tg_db is None or self.n_controls <= 0:
             return []
-        made = pairs.control_pairs(self.tg_db, self.move_db, n=self.n_controls)
+        found = pairs.control_pairs(self.tg_db, n=self.n_controls)
+        self.log(f"[controls] {len(found.pairs)} of {found.requested} requested pairs: {found.clean_pulls} of "
+                 f"{found.his_pulls} pulls with him hold a clean normal-movement window"
+                 + ("" if len(found.pairs) == found.requested else " (fewer pairs, nothing padded)"))
         return [(p.svg_a, p.svg_b, {"kind": "his" if p.his_side == "a" else "bot", "pull": p.pull},
-                 {"kind": "bot" if p.his_side == "a" else "his", "pull": p.pull}) for p in made]
+                 {"kind": "bot" if p.his_side == "a" else "his", "pull": p.pull}) for p in found.pairs]
 
     def study_id(self, name: str) -> int:
         return self.studies[name]._study._study_id
@@ -151,10 +155,39 @@ class Session:
     # ---- the generator ----
     def tick(self) -> None:
         with self._lock:
+            for name in ("controls", "main", "validate"):
+                if name in self.studies:
+                    self._resolve_skips(self.studies[name])
             self._tick_fixed("controls")
             if "validate" in self.studies:
                 self._tick_fixed("validate")
             self._tick_main()
+
+    def _resolve_skips(self, study) -> None:
+        """He skipped a card: that comparison is a can't-tell. Record it, and take the other card off the page now, so
+        a challenger is never attached to a card he is about to skip (a second click would be a second, false tie)."""
+        from optuna.trial import TrialState
+        from optuna_dashboard.preferential._system_attrs import get_preferences, get_skipped_trial_ids
+
+        attrs = study._study._storage.get_study_system_attrs(study._study._study_id)
+        worse = {w for _b, w in get_preferences(attrs)}
+        skipped = set(get_skipped_trial_ids(attrs))
+        retired = set(study.user_attrs.get("retired", []))
+        live = [t for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE, TrialState.RUNNING))
+                if t.number not in worse and t.number not in retired]
+        if not any(t._trial_id in skipped for t in live):
+            return
+        live.sort(key=lambda t: t.number)
+        challenger = live[-1]
+        ties = {tuple(p) for p in study.user_attrs.get("ties", [])}
+        for o in challenger.user_attrs.get("vs", []):
+            if o in {t.number for t in live}:
+                ties.add((challenger.number, o))
+        study.set_user_attr("ties", sorted(ties))
+        for t in live:
+            if t._trial_id not in skipped:
+                self._report_skip(study._study._study_id, t._trial_id, study._study._storage)
+        study.set_user_attr("retired", sorted(retired | {t.number for t in live}))
 
     def _tick_fixed(self, name: str) -> None:
         study = self.studies[name]
@@ -194,8 +227,8 @@ class Session:
             study.set_user_attr("made", made + 1)
 
     def _decided_main(self, study) -> list[analysis.Comparison]:
-        trials, prefs, skipped, retired = self.read(study)
-        return [c for c in analysis.comparisons(trials, prefs, skipped, retired) if c.tag in ("main", "repeat")]
+        trials, prefs, ties = self.read(study)
+        return [c for c in analysis.comparisons(trials, prefs, ties) if c.tag in ("main", "repeat")]
 
     def _tick_main(self) -> None:
         study = self.studies["main"]
@@ -243,7 +276,7 @@ class Session:
         if n == 0:
             setting = DEFAULTS
         elif n == 1 and len(active) == 1:
-            setting = RAW
+            setting = LOW
         else:
             setting = None
         trial = self._enqueued(study, setting) if setting is not None else self._asked(study)
@@ -279,16 +312,41 @@ class Session:
 
     # ---- reading ----
     def read(self, study):
-        from optuna_dashboard.preferential._system_attrs import get_preferences, get_skipped_trial_ids
+        from optuna_dashboard.preferential._system_attrs import get_preferences
 
         attrs = study._study._storage.get_study_system_attrs(study._study._study_id)
         prefs = [tuple(p) for p in get_preferences(attrs)]
-        by_id = {t._trial_id: t.number for t in study.get_trials(deepcopy=False)}
-        skipped = {by_id[i] for i in get_skipped_trial_ids(attrs) if i in by_id}
-        retired = set(study.user_attrs.get("retired", []))
+        ties = {tuple(p) for p in study.user_attrs.get("ties", [])}
         trials = [{"number": t.number, "params": dict(t.params), "attrs": dict(t.user_attrs)}
                   for t in study.get_trials(deepcopy=False)]
-        return trials, prefs, skipped, retired
+        return trials, prefs, ties
+
+    def prepare_validation(self) -> str:
+        """Freeze the posterior's best setting the first time and build its validation pairs against the defaults.
+        Returns "validating", or "defaults_confirmed" when the best setting is the defaults (no identical pairs)."""
+        from .knobs import to_unit
+
+        main = self.studies["main"]
+        if main.user_attrs.get("validation_outcome") == "defaults_confirmed":
+            return "defaults_confirmed"
+        frozen = main.user_attrs.get("validated_setting")
+        if frozen is None:
+            from .posterior import Posterior
+
+            trials, prefs, _ties = self.read(main)
+            params = {t["number"]: t["params"] for t in trials if t["params"]}
+            post = Posterior(params, [p for p in prefs if p[0] in params and p[1] in params])
+            best, mean_best, mean_def = post.best()
+            gap = max(abs(a - b) for a, b in zip(to_unit(best), to_unit(DEFAULTS)))
+            self.log(f"[validate] posterior best {gap:.2f} from the defaults on the 0-1 scale "
+                     f"(mean {mean_best:.2f} against {mean_def:.2f})")
+            if gap < SAME_SETTING_UNIT:
+                main.set_user_attr("validation_outcome", "defaults_confirmed")
+                return "defaults_confirmed"
+            main.set_user_attr("validated_setting", best)
+            frozen = best
+        self.add_validation(clamp(frozen))
+        return "validating"
 
     def add_validation(self, best: Setting, n: int = VALIDATE_PAIRS) -> None:
         """Fresh pairs of the posterior's best setting against the defaults (different noise seeds, sides shuffled)."""

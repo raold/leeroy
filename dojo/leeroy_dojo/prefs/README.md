@@ -1,59 +1,82 @@
 # Owner preference tuning (A7)
 
 He is the only ground truth for "looks like people". He watches pairs of 18 s top-down replays of the same recorded pull
-under two humanizer settings and picks the one that looks less human or skips both ("can't tell"). A preferential
-Gaussian process (optuna-dashboard's `PreferentialGPSampler`) proposes the next pair. Offline, no dojo, no server, CPU only.
+under two humanizer settings and picks the one that looks less human, or says he can't tell. A preferential Gaussian
+process (optuna-dashboard's `PreferentialGPSampler`) proposes the next pair. Offline, no dojo, no server, CPU only.
+The replays show bots only: the owner's own track never appears in the main clip.
 
 ## What is here
 
-- `traces.py` recorded tracks (tg_track about 1 Hz, boss, deaths) and his 10 Hz tap, always opened `mode=ro`.
-- `knobs.py` the six knobs and their ranges (H1 `space_r` 0-6 yd, H2 `urgent_mu` 0-1.5 s, `normal_mu` 0-2.5 s,
-  `offset_sd` 0-0.5 s, H3 `face_rate` 0-0.5 /s, `face_median` 5-90 deg). Defaults are the humanizer's fitted values.
-  The raid brain's reaction windows (retarget 300-900 ms, interrupt 300-800 ms) are left out: a position replay cannot show them.
-- `variant.py` applies a setting to the recorded bot paths (delays per move, spacing pass, facing nudges), seeded so two
-  settings differ only by the knobs. `render.py` makes a looping SMIL SVG (class colours, square = tank, tick = facing,
-  ring = boss melee range, cross = a death, no names). `pairs.py` cuts the clip and builds the control pairs.
+- `traces.py` recorded tracks (tg_track about 1 Hz, boss, deaths), always opened `mode=ro`.
+- `knobs.py` six knobs, each following the native humanizer (origin/claude/humanizer, `LeeroyHumanizer.*`,
+  `HumanizerJob.*`; file:line citations are in `variant.py`):
+  - `space_r` 0-6 yd (3.25 is native: ranged and healers U(2.5, 4.0) yd, melee U(1, 2), tanks none). Native acts only on
+    a hazard-exit, follow-off-hazard or mechanic answer spot, never on idle bots. The replay has no hazards, so it
+    treats the end spot of an URGENT move as the answer spot (below). A crowded spot is turned 30-90 degrees about the
+    start. The spot change is a persistent offset ramped over the move, never faster than 1.5 yd/s extra.
+  - `urgent_mu` 0.05-1.0 s and `normal_mu` 0.15-3.0 s: ex-Gaussian delays, every draw clamped to native's 0.15-1.0 s and
+    0.15-4.0 s; `offset_sd` 0-0.3 s: per-member offset, separate per class, within 2 sd.
+  - `face_rate` 0-0.5 /s and `face_median` 5-90 deg: standing turns, log sd 1.15, 3-150 deg, within 45 deg of the
+    target; never a tank in combat or the owner.
+- Approximations, all in the replay only:
+  - URGENT = a move of at least 4 yd that starts within 3 s after a boss cast. Hazard and mechanic spots are not recorded.
+  - A normal (follow) delay applies to a non-tank move that starts after at least 2 s standing.
+  - Cast state is not recorded, so a ranged or healer turn is undone after 1.5-2.5 s (playerbots turns it back at its
+    next cast); a melee turn stays until it moves. The turn itself runs at 360 deg/s (the core decides native's).
+  - The raid brain's reaction windows (retarget, interrupt) are not shown by a position replay and are not tunable here.
+- `variant.py` applies a setting to the recorded bot paths with common random numbers. `render.py` makes a looping SMIL
+  SVG (class colours, square = tank, tick = facing, ring = boss melee range, cross = a death, no names; the view is the
+  5th-95th percentile box of positions plus the boss). `pairs.py` cuts the clip and builds the control pairs.
 - `study.py`, `posterior.py`, `analysis.py`, `cli.py` the session, the readout and the commands.
 
 ## Install (once)
 
 ```bash
-PY=C:/Users/dro/AppData/Roaming/uv/python/cpython-3.12.12-windows-x86_64-none/python.exe
+# PY: any Python 3.12 interpreter
 $PY -m venv F:/azerothcore/dojo-runtime/prefs-venv
 export CUDA_VISIBLE_DEVICES="" PIP_CACHE_DIR=F:/azerothcore/dojo-runtime/prefs-pip-cache
 F:/azerothcore/dojo-runtime/prefs-venv/Scripts/python.exe -m pip install --extra-index-url https://download.pytorch.org/whl/cpu \
   "optuna==5.1.0" "optuna-dashboard[preferential]==0.21.0"
 ```
 
+The `--extra-index-url` matters: without it pip installs the CUDA build of torch.
+
 ## Runbook (about 15 minutes of his time)
 
-Use copies of the data (SQLite backup API, never the live files): `tg.db` from mind-data and `move.db` with his tap, for
-example in `F:/azerothcore/dojo-data/prefs/source/`. Run from `dojo/` of the checkout, with `PY` the venv's python.
+Use a copy of `tg.db` made with the SQLite backup API (never the live file), for example
+`F:/azerothcore/dojo-data/prefs/source/tg.db`. Run from `dojo/`, with `PY` the venv's python.
 
-1. Look first: `PY -m leeroy_dojo.prefs sample --tg-db <tg.db> --tg-db-controls <tg.db matching move.db> --move-db <move.db>`
-   writes `dojo-data/prefs/sample/pair.html` and `control.html` (open them over a local file server or directly).
-2. Start: `PY -m leeroy_dojo.prefs session --clip-db <tg.db with many pulls> --tg-db <tg.db that matches move.db> --move-db <move.db>`.
-   The main clip is cut once from `--clip-db` (bunched bot raid, 18 s, most movement) and saved in the session folder;
-   the controls use his pulls that the tap covers. It prints two links on 127.0.0.1: `controls` and `main`. Nothing
-   else listens. Everything is saved in `dojo-data/prefs/session/`.
-3. He opens `controls` first (5 pairs, about 2 minutes: his own movement against a bot's; the gold ring is the subject,
-   everyone else is grey). Then `main` (30 pairs, 5 of them are earlier pairs coming back swapped).
-4. On each page: watch both loops, click **Worst** on the one that looks LESS human (the other wins). If he cannot tell,
-   click **skip trial** on both cards. Undo works. The next pair appears by itself within a second or two.
-5. The console prints `[main] ... complete` when the last pair is on screen. Then (optional, 2 minutes) stop with Ctrl+C and
-   run `session --validate`: it adds 4 fresh pairs of the posterior's best setting against the defaults to a `validate` study.
-6. Stop with Ctrl+C (the session resumes from the same folder if restarted). Read: `PY -m leeroy_dojo.prefs report`
-   prints the best setting, self-agreement on the repeats, can't-tell rate, the his-against-bot control, the held-out
-   accuracy of the posterior and a keep/kill line; it also writes `session/report.json`.
+Comparison budget (about 20 s each, 39 in all): controls 5 + main 24 (5 of them earlier pairs coming back) + validation
+10 = 39. Fewer controls if the data has fewer clean windows (the console says how many).
 
-Keep: at least 70% self-agreement on the repeats, and the best setting beats the defaults in at least 75% of the
-validation pairs. Kill: under 70% self-agreement, or over 50% can't-tell. The cross-validated held-out accuracy of the
-posterior is reported as a second view, not as the criterion.
+1. Look first: `PY -m leeroy_dojo.prefs sample --tg-db <tg.db>` writes `dojo-data/prefs/sample/pair.html`,
+   `control.html` and the control's answer key `control_key.json`.
+2. Start: `PY -m leeroy_dojo.prefs session --tg-db <tg.db>`. It cuts the main clip once and saves it in the session
+   folder, prints how many control pairs the data supports, and prints two links on 127.0.0.1: `controls` and `main`.
+   Everything is saved in `dojo-data/prefs/session/`; restarting resumes it.
+3. He opens `controls` first (about 2 minutes): the same pull window twice; in one clip a member moves like a person
+   (his own recorded path, at normal run speed), in the other like a bot. Nothing marks which. He picks the clip that
+   looks less like bots.
+4. Then `main` (24 pairs). On each page: click **Worst** on the clip that looks LESS human; the other wins. If he cannot
+   tell, click **skip trial** on EITHER card, once: the session records the can't-tell, takes the other card off the
+   page and brings the next pair within about a second. Do not click both. Undo is not supported.
+5. The console prints `[main] ... complete` when the last pair is on screen. Stop with Ctrl+C, then
+   `PY -m leeroy_dojo.prefs session --tg-db <tg.db> --validate`: it freezes the posterior's best setting and shows 10
+   fresh pairs of it against the defaults (a `validate` link). If the best setting is the defaults, it prints
+   "defaults confirmed" and builds no pairs.
+6. Stop with Ctrl+C. Read: `PY -m leeroy_dojo.prefs report --tg-db <tg.db>` prints the best setting, self-agreement,
+   can't-tell rate, the his-against-bot control (descriptive only: 5 pairs cannot reach p < 0.06), validation and a
+   verdict line; it also writes `session/report.json`.
+
+Keep: at least 70% self-agreement on the repeats, and the best setting wins at least 8 of the 10 validation pairs (a
+coin flip does that 5.5% of the time; ties do not count as wins). Kill: under 70% self-agreement, or over 50%
+can't-tell. "Defaults confirmed" is its own outcome. The cross-validated accuracy of the posterior is a second view.
 
 ## Notes
 
-- The dashboard shows each pair as "Trial N"; the filename carries no setting. Winner stays on screen as the next
-  comparison's incumbent (that is how optuna-dashboard works), so a long run of wins means a good incumbent.
-- Moves are classed urgent when a boss cast came within 3 s before and the move is 4 yd or longer; all other moves are normal.
-- The CPU cost is a pure-Python render (about 0.1 s per variant) and a small GP fit per new pair. No GPU: set
-  `CUDA_VISIBLE_DEVICES=""` (the session does it by default).
+- The dashboard shows each pair as "Trial N"; the filename carries no setting. The winner stays on screen as the next
+  comparison's incumbent (how optuna-dashboard works). Repeat order is random, not swapped.
+- The dashboard's trial list shows attributes (kind, tag): keep him on the feedback page.
+- The control uses only normal-movement windows (each 1 s step at most 7.5 yd, none above 10, every second present,
+  alive) for him and for the bot, from his 1 Hz tracks; his speed aura, map jumps and presence give nothing away.
+- CPU only: a pure-Python render (about 0.1 s per variant) and a small GP fit per new pair.

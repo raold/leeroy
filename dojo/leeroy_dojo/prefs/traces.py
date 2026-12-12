@@ -1,4 +1,4 @@
-"""Recorded traces: a pull's member and boss tracks (tg_track, about 1 Hz) and his movement tap (move.db, 10 Hz).
+"""Recorded traces: a pull's member and boss tracks (tg_track, about 1 Hz).
 
 Positions are yards after loading. Databases are opened read-only (``mode=ro``); nothing here writes to them.
 A Clip is a plain-data window of one pull that can be saved as JSON, so a session does not depend on the source copy.
@@ -13,11 +13,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 TRACK_UNIT = 0.1  # tg_track xs/ys are tenths of a yard
-TAP_UNIT = 0.01  # move.db x/y are centi-yards
 HEADING_UNIT = 0.01  # tg_track o is centiradians
 MAX_GAP_S = 3  # a hole longer than this hides the member instead of interpolating across it
 TELEPORT_YD = 30.0  # a step longer than this in one second is a jump, never interpolated
-MAX_NN_YD = 4.0  # a clip worth tuning spacing on starts bunched like bots, not already spread like him
+MIN_URGENT_LEGS = 6  # a clip worth tuning needs moves that answer a boss cast (what H1 and urgent H2 act on)
 HUMAN_GUID = 1  # Leeroy.HumanGuid
 
 
@@ -104,8 +103,9 @@ def _slice(d: dict, t0: float, t1: float) -> tuple[list, list, list, list, list 
             [hp[i] for i in keep], [o[i] * HEADING_UNIT for i in keep] if has_o else None)
 
 
-def load_clip(db: sqlite3.Connection, pull: str, start_s: float, seconds: float) -> Clip:
-    """The window [start_s, start_s + seconds] of a pull, times rebased to the clip start."""
+def load_clip(db: sqlite3.Connection, pull: str, start_s: float, seconds: float,
+              drop_guids: frozenset = frozenset()) -> Clip:
+    """The window [start_s, start_s + seconds] of a pull, times rebased to the clip start; drop_guids are left out."""
     row = db.execute("SELECT context, start_ms FROM tg_pull WHERE id = ?", (pull,)).fetchone()
     if row is None:
         raise KeyError(f"no pull {pull}")
@@ -113,6 +113,8 @@ def load_clip(db: sqlite3.Connection, pull: str, start_s: float, seconds: float)
     t1 = start_s + seconds
     tracks = []
     for guid, d in sorted(members.items()):
+        if guid in drop_guids:
+            continue
         t, x, y, hp, o = _slice(d, start_s, t1)
         if len(t) >= 2:
             role, cls = roles[guid]
@@ -160,9 +162,6 @@ def _compact(mem: dict, roles: dict, t: float, radius: float = 45.0, share: floa
                 rng.append(pts[-1])
     if len(pts) < 5:
         return False
-    nn = sorted(min(math.hypot(a[0] - b[0], a[1] - b[1]) for b in pts if b is not a) for a in rng)
-    if not nn or nn[len(nn) // 2] > MAX_NN_YD:
-        return False
     mx = sorted(p[0] for p in pts)[len(pts) // 2]
     my = sorted(p[1] for p in pts)[len(pts) // 2]
     return sum(math.hypot(x - mx, y - my) <= radius for x, y in pts) >= share * len(pts)
@@ -176,55 +175,43 @@ def pick_clip(db: sqlite3.Connection, seconds: float = 18, min_members: int = 20
         roles, mem, boss = _load_pull_tracks(db, pid)
         if boss is None:
             continue
+        mem = {g: d for g, d in mem.items() if g != HUMAN_GUID}
+        casts = [c["at_s"] for c in boss.get("casts", [])]
         if need_pose and not any(len(d.get("o") or []) == len(d["at_s"]) for d in mem.values()):
             continue
         dur = (b - a) / 1000
-        legs = []  # (start, length)
-        for d in mem.values():
+        legs = []  # (start, length, end second, end x, end y)
+        at_xy = {g: {int(round(t)): (x * TRACK_UNIT, y * TRACK_UNIT) for t, x, y in zip(d["at_s"], d["xs"], d["ys"])}
+                 for g, d in mem.items()}
+        jumps = []  # seconds in which a member steps more than 10 yd (teleports, vehicles): not a clip to tune on
+        for g, d in mem.items():
             t = d["at_s"]
             x = [v * TRACK_UNIT for v in d["xs"]]
             y = [v * TRACK_UNIT for v in d["ys"]]
+            jumps += [t[i + 1] for i in range(len(t) - 1)
+                      if t[i + 1] - t[i] == 1 and math.hypot(x[i + 1] - x[i], y[i + 1] - y[i]) > 10.0]
             for s, e in moving_seconds(t, x, y):
-                legs.append(s)
+                legs.append((s, math.hypot(x[t.index(e)] - x[t.index(s)], y[t.index(e)] - y[t.index(s)])
+                             if s in t and e in t else 0.0, g, int(round(e))))
         s0 = 5
         while s0 + seconds <= dur - 2:
-            n = sum(1 for s in legs if s0 <= s < s0 + seconds - 4)
+            inside = [leg for leg in legs if s0 <= leg[0] < s0 + seconds - 4]
+            answers = [leg for leg in inside if leg[1] >= 4.0 and any(0 <= leg[0] - c <= 3.0 for c in casts)]
+            urgent = len(answers)
+            tight = sum(1 for _s, _ln, g, e in answers if g in at_xy and e in at_xy[g] and any(
+                h != g and e in p and math.hypot(p[e][0] - at_xy[g][e][0], p[e][1] - at_xy[g][e][1]) < 2.5
+                for h, p in at_xy.items()))  # an answer that ends crowded: what H1 acts on
+            n = len(inside) + 3 * urgent + 10 * tight
             alive = len([1 for d in mem.values() if any(s0 <= v <= s0 + seconds for v in d["at_s"])])
-            score = n if alive >= min_members and _compact(mem, roles, s0 + seconds / 2) else 0
+            calm = sum(1 for j in jumps if s0 <= j <= s0 + seconds) <= 1
+            ok = calm and alive >= min_members and urgent >= MIN_URGENT_LEGS and _compact(mem, roles, s0 + seconds / 2)
+            score = n if ok else 0
             if score > best_score:
                 best, best_score = (pid, float(s0)), score
             s0 += 2
     if best is None:
         raise LookupError("no pull qualifies")
     return best
-
-
-def load_tap(move_db: sqlite3.Connection, t0_ms: int, t1_ms: int, guid: int = HUMAN_GUID):
-    """His movement packets and ticks in [t0, t1] ms (server time): [(t_s, x, y, heading rad)] from t0, yards."""
-    rows = move_db.execute("SELECT t, x, y, o FROM sample WHERE guid = ? AND t BETWEEN ? AND ? ORDER BY t, rowid",
-                           (guid, t0_ms, t1_ms)).fetchall()
-    return [((t - t0_ms) / 1000, x * TAP_UNIT, y * TAP_UNIT, o / 1000) for t, x, y, o in rows]
-
-
-def resample(points, step: float, seconds: float):
-    """Linear resample of [(t, x, y, ...)] onto a regular grid (t = 0, step, ...); None where no data is near."""
-    out, j = [], 0
-    n = int(seconds / step) + 1
-    for k in range(n):
-        tk = k * step
-        while j + 1 < len(points) and points[j + 1][0] < tk:
-            j += 1
-        if j + 1 >= len(points) or points[j][0] > tk:
-            out.append(None)
-            continue
-        a, b = points[j], points[j + 1]
-        span = b[0] - a[0]
-        f = 0.0 if span <= 0 else (tk - a[0]) / span
-        if span > MAX_GAP_S:
-            out.append(None)
-            continue
-        out.append((tk, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f))
-    return out
 
 
 def sample_track(tr: Track, t: float):

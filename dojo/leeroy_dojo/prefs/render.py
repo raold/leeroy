@@ -17,24 +17,30 @@ BAR = 6
 BG = "#14171d"
 
 
-def view_of(frames_list: list[Frames], margin: float = 6.0, pad_pct: float = 0.01):
-    """(xmin, ymin, side) in yards covering nearly every position of all the frames, square."""
+def view_of(frames_list: list[Frames], margin: float = 12.0, lo_pct: float = 0.05, min_side: float = 30.0):
+    """(xmin, ymin, side) in yards: square, around the 5th to 95th percentile of every alive member's position over
+    the clip (so one outlier does not stretch it), widened to hold the boss's path, plus a margin."""
     xs, ys = [], []
+    bx0 = by0 = bx1 = by1 = None
     for f in frames_list:
         for m in f.members:
-            for k, st in enumerate(m.state):
-                if st:
+            for k in range(0, len(m.state), 2):
+                if m.state[k]:
                     xs.append(m.x[k])
                     ys.append(m.y[k])
         if f.boss:
-            xs += f.boss[0][::5]
-            ys += f.boss[1][::5]
+            for v in f.boss[0]:
+                bx0, bx1 = (v if bx0 is None else min(bx0, v)), (v if bx1 is None else max(bx1, v))
+            for v in f.boss[1]:
+                by0, by1 = (v if by0 is None else min(by0, v)), (v if by1 is None else max(by1, v))
     xs.sort()
     ys.sort()
-    lo = int(len(xs) * pad_pct)
-    x0, x1 = xs[lo], xs[-1 - lo]
-    y0, y1 = ys[lo], ys[-1 - lo]
-    side = max(x1 - x0, y1 - y0, 20.0) + 2 * margin
+    lo = int(len(xs) * lo_pct)
+    x0, x1 = xs[lo], xs[len(xs) - 1 - lo]
+    y0, y1 = ys[lo], ys[len(ys) - 1 - lo]
+    if bx0 is not None:
+        x0, x1, y0, y1 = min(x0, bx0), max(x1, bx1), min(y0, by0), max(y1, by1)
+    side = max(x1 - x0, y1 - y0, min_side - 2 * margin) + 2 * margin
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     return cx - side / 2, cy - side / 2, side
 
@@ -57,7 +63,7 @@ def _unwrap(a: list[float]) -> list[float]:
     return out
 
 
-def render_svg(frames: Frames, view, highlight: set[int] | None = None, seconds_label: bool = False) -> str:
+def render_svg(frames: Frames, view, highlight: set[int] | None = None) -> str:
     x0, y0, side = view
     k = SIZE / side
 

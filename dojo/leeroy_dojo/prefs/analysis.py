@@ -19,7 +19,8 @@ class Comparison:
     tag: str  # "main", "repeat", "control", "validate"
 
 
-def comparisons(trials: list[dict], prefs: list[tuple[int, int]], skipped: set[int], retired: set[int] = frozenset()):
+def comparisons(trials: list[dict], prefs: list[tuple[int, int]], ties: set[tuple[int, int]] = frozenset()):
+    """ties: (challenger, opponent) pairs the owner called can't-tell, recorded by the session when he skipped a card."""
     prefset = set(prefs)
     out = []
     for t in trials:
@@ -30,7 +31,7 @@ def comparisons(trials: list[dict], prefs: list[tuple[int, int]], skipped: set[i
                 w: int | str | None = c
             elif (o, c) in prefset:
                 w = o
-            elif c in skipped or (o in skipped and o not in retired):
+            elif (c, o) in ties:
                 w = "tie"
             else:
                 w = None
@@ -96,7 +97,11 @@ def control_stats(trials: list[dict], comps: list[Comparison]) -> dict:
             "p_two_sided": binom_two_sided(his, decided) if decided else None}
 
 
-def validate_stats(trials: list[dict], comps: list[Comparison]) -> dict:
+VALIDATE_PAIRS = 10
+VALIDATE_PASS = 8  # 8 of 10: a coin flip passes with probability 56/1024 = 0.055
+
+
+def validate_stats(trials: list[dict], comps: list[Comparison], planned: int = VALIDATE_PAIRS) -> dict:
     """The posterior's best setting against the defaults, shown as fresh pairs after the session."""
     by_no = {t["number"]: t for t in trials}
     best = default = tie = 0
@@ -110,18 +115,27 @@ def validate_stats(trials: list[dict], comps: list[Comparison]) -> dict:
         else:
             default += 1
     n = best + default + tie
-    return {"pairs": n, "best_won": best, "default_won": default, "cant_tell": tie,
-            "rate": best / n if n else None}
+    # one-sided chance of at least `best` wins out of the planned pairs by flipping a coin
+    p = sum(math.comb(planned, i) for i in range(best, planned + 1)) / 2**planned
+    return {"pairs": n, "planned": planned, "best_won": best, "default_won": default, "cant_tell": tie,
+            "rate": best / n if n else None, "coin_flip_p": p}
 
 
-def verdict(agreement: dict, ties: dict, validation: dict, cv: dict | None = None) -> dict:
-    """Keep needs at least 70% self-agreement and the best setting beating the defaults in at least 75% of the
-    validation pairs; kill is under 70% self-agreement or over 50% can't-tell. Missing data gives 'open'."""
-    a, t, v = agreement["rate"], ties["rate"], validation["rate"]
+def verdict(agreement: dict, ties: dict, validation: dict, cv: dict | None = None, outcome: str | None = None) -> dict:
+    """Keep needs at least 70% self-agreement and the best setting winning 8 of the 10 validation pairs (a coin flip
+    does that 5.5% of the time); kill is under 70% self-agreement or over 50% can't-tell. `defaults_confirmed`: the
+    study found nothing to beat the defaults (no validation pairs were built). Missing data gives 'open'."""
+    a, t = agreement["rate"], ties["rate"]
     if (a is not None and a < 0.70) or (t is not None and t > 0.50):
         return {"verdict": "kill", "why": f"self-agreement {a}, can't-tell {t}"}
-    if a is None or v is None:
-        return {"verdict": "open", "why": "no repeats answered yet" if a is None else "no validation block yet"}
-    if a >= 0.70 and v >= 0.75:
-        return {"verdict": "keep", "why": f"self-agreement {a:.2f}, best beat defaults in {v:.2f}"}
-    return {"verdict": "neither", "why": f"self-agreement {a:.2f}, best beat defaults in {v:.2f} (needs 0.75)"}
+    if a is None:
+        return {"verdict": "open", "why": "no repeats answered yet"}
+    if outcome == "defaults_confirmed":
+        return {"verdict": "defaults_confirmed", "why": f"self-agreement {a:.2f}; the posterior's best is the defaults"}
+    if validation["pairs"] < validation.get("planned", VALIDATE_PAIRS):
+        return {"verdict": "open", "why": f"validation {validation['pairs']} of {VALIDATE_PAIRS} pairs answered"}
+    if validation["best_won"] >= VALIDATE_PASS:
+        return {"verdict": "keep", "why": f"self-agreement {a:.2f}, best won {validation['best_won']} of "
+                                          f"{validation['pairs']}"}
+    return {"verdict": "neither", "why": f"self-agreement {a:.2f}, best won {validation['best_won']} of "
+                                         f"{validation['pairs']} (needs {VALIDATE_PASS})"}
