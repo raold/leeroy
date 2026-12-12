@@ -100,6 +100,11 @@ def _spell_book(root):
     return load_spellbook(folder) if folder is not None else None
 
 
+def _book_in(folder):
+    from .spells import load_spellbook
+    return load_spellbook(folder)
+
+
 def _last(value):
     number = int(value)
     if not 1 <= number <= 1000:
@@ -159,6 +164,8 @@ def training_main(argv=None):
             sub.add_argument("--proposals-dir", type=Path, help="default: <data dir>/raidplay/proposals")
             sub.add_argument("--min-episodes", type=int, default=10, help="members caught before a lever may change")
             sub.add_argument("--min-members", type=int, default=5, help="distinct members among them")
+            sub.add_argument("--min-casts", type=int, default=3, help="casts of the mechanic, across at least 2 pulls")
+            sub.add_argument("--dbc-dir", type=Path, help="client DBC folder (spell radii); default from mind.toml")
     args = parser.parse_args(argv)
     root = _root(args)
     write = args.command in {"rescore", "rollback", "stock", "lab-clear"} or args.command == "gate" and args.reset
@@ -220,7 +227,8 @@ def training_main(argv=None):
                             raid_id=args.raid, combat_log=args.combat_log, deadline=deadline,
                             out_dir=args.proposals_dir or root / "raidplay" / "proposals",
                             tz=ZoneInfo(args.log_timezone) if args.log_timezone else None,
-                            min_episodes=args.min_episodes, min_members=args.min_members)
+                            min_episodes=args.min_episodes, min_members=args.min_members, min_casts=args.min_casts,
+                            book=_book_in(args.dbc_dir) if args.dbc_dir else _spell_book(root))
                     else:
                         result = raid_debrief(conn, data=root,
                             native_dir=args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo",

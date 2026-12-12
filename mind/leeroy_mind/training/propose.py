@@ -34,8 +34,10 @@ MIN_EPISODES = 10      # members caught by one mechanic, summed over the raid, b
 MIN_MEMBERS = 5        # distinct members among them
 MIN_ROLE_N = 4         # episodes a role needs before its own number is a finding (else only listed)
 STAY_S = 1.0           # median seconds inside: more than one tick after the first means they stayed
-RADIUS_STEP = 1.0      # one proposal widens a radius by at most this many yards ...
-RADIUS_CAP = 1.25      # ... and never above this multiple of the stored value
+RADIUS_STEP = 1.0      # one proposal widens a radius by at most this many yards, never past the spell's effect radius
+MIN_CASTS = 3          # independent casts of the mechanic, across at least MIN_PULLS pulls
+MIN_PULLS = 2
+RADIUS_AREAS = frozenset({"dest", "caster", "nearest", "line", "ring"})  # native reads rule.radius for these
 PILE_MIN = 3           # distinct kickers on one enemy cast
 RUNOUT_WINDOW_S = 12   # seconds after the cast a run-out is followed
 DEATH_LOOKBACK_S = 3.0
@@ -47,13 +49,15 @@ EVENTS = frozenset({"SPELL_DAMAGE", "SPELL_PERIODIC_DAMAGE", "RANGE_DAMAGE", "SW
                     "SPELL_CAST_SUCCESS", "SPELL_INTERRUPT"})
 DAMAGE = frozenset({"SPELL_DAMAGE", "SPELL_PERIODIC_DAMAGE", "RANGE_DAMAGE"})
 BASIS = {
-    "episode": "an episode is one member's aura on a mechanic's hit spell, applied to removed (else its first to last damage tick)",
+    "episode": "one member inside a hazard: an area aura applied to removed, else first to last damage tick; debuff auras never count",
     "role": "roles are the stored pull's roles; a role under the minimum n is listed, never used",
     "killing_blow": "the last damage on a dying member within 3 s before the death",
     "pile_on": "3 or more members kicking one enemy within 1.5 s; whether the cast was uninterruptible is not provable from a log",
     "run_out": "tg_track is 1 Hz: seconds to leave the radius are whole seconds from the cast second",
     "thresholds": f"a lever changes only with at least {MIN_EPISODES} episodes by {MIN_MEMBERS} members and a median "
-                  f"of {STAY_S} s inside; a role needs {MIN_ROLE_N}",
+                  f"of {STAY_S} s inside, from at least {MIN_CASTS} casts across {MIN_PULLS} or more pulls; a radius is widened only "
+                  f"below the spell's effect radius and never past it; a role needs {MIN_ROLE_N} episodes by "
+                  f"{MIN_MEMBERS} members with its own median of {STAY_S} s",
 }
 
 
@@ -101,7 +105,7 @@ def spell_maps(pulls):
     return out
 
 
-def read_log(path: Path, pulls, maps, year, tz=None):
+def read_log(path: Path, pulls, maps, year, tz=None, area=None):
     """One streaming pass: per pull the player damage, mechanic auras, deaths, mechanic casts and kick attempts."""
     spans = sorted(((p["start_ms"] / 1000 - 1.0, p["end_ms"] / 1000 + DEATH_LOOKBACK_S, p) for p in pulls),
                    key=lambda s: s[0])
@@ -145,7 +149,7 @@ def read_log(path: Path, pulls, maps, year, tz=None):
                 e["deaths"].append((at, dest))
             elif kind in ("SPELL_AURA_APPLIED", "SPELL_AURA_REMOVED") and dest and len(f) > 7:
                 spell = int(f[7])
-                if spell in table:
+                if spell in table and area is not None and area(spell):
                     key = (dest, spell)
                     if kind == "SPELL_AURA_APPLIED":
                         e["open"].setdefault(key, at)
@@ -203,65 +207,109 @@ def pile_ons(e):
     return out
 
 
-def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=None):
-    """Mechanic clusters over the raid's complete pulls: {mechanics, deaths, pile_ons, run_outs, coverage}."""
+def _roles_of(pulls_rows, conn):
     roles = defaultdict(dict)
-    marks = ",".join("?" * len(pulls)) or "NULL"
-    for row in conn.execute(f"SELECT pull,guid,role FROM tg_member WHERE pull IN ({marks})", [p["id"] for p in pulls]):
+    marks = ",".join("?" * len(pulls_rows)) or "NULL"
+    for row in conn.execute(f"SELECT pull,guid,role FROM tg_member WHERE pull IN ({marks})", [p["id"] for p in pulls_rows]):
         roles[row["pull"]][row["guid"]] = row["role"] if row["role"] in ROLES else "unknown"
+    return roles
+
+
+def _table(map_id, boss_id, difficulty):
+    return spell_maps([dict(id=0, map=map_id, boss_id=boss_id, difficulty=difficulty)])[0]
+
+
+def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=None, book=None, tg=None):
+    """Mechanic clusters over the raid's complete pulls from the stored tg_ evidence (`tg`: the debrief's per-boss
+    hits, deaths and failures) and, when a combat log matches, from the log, which adds time inside and a cross-check."""
+    roles = _roles_of(pulls, conn)
+    area = (lambda spell: bool((book.geometry(spell) or (0, False))[1])) if book is not None else (lambda spell: False)
     ev, seen = ({}, 0)
     if log is not None:
-        ev, seen = read_log(log, pulls, maps, year or datetime.fromtimestamp(raid["started"]).year, tz)
+        ev, seen = read_log(log, pulls, maps, year or datetime.fromtimestamp(raid["started"]).year, tz, area)
     clusters = {}
-    deaths, piles, coverage = Counter(), [], {"log_events": seen, "pulls": len(pulls),
-                                                            "pulls_with_log": 0, "tg_deaths": 0}
+    deaths, tg_deaths, piles, coverage = Counter(), Counter(), [], {
+        "log_events": seen, "pulls": len(pulls), "pulls_with_log": 0, "tg_deaths": 0, "tg_hits": 0}
 
-    def cluster(pull, mech):
-        key = (pull["boss_id"], pull["difficulty"], mech.id)
+    def cluster(map_id, boss_id, difficulty, mech):
+        key = (boss_id, difficulty, mech.id)
         if key not in clusters:
             clusters[key] = dict(id=mech.id, name=mech.name, kind=mech.kind, handled_by=mech.handled_by,
-                                 boss=boss_name(pull["map"], pull["boss_id"]), boss_id=pull["boss_id"], map=pull["map"],
-                                 difficulty=pull["difficulty"], casts=0, hits=0, damage=0, episodes=[], members=set(),
-                                 by_role=defaultdict(list), deaths=0, basis="none")
+                                 boss=boss_name(map_id, boss_id), boss_id=boss_id, map=map_id, difficulty=difficulty,
+                                 casts=set(), cast_pulls=set(), hits=0, damage=0, eps=[], ep_basis=Counter(),
+                                 re_entries=0, deaths=0, tg_hits=0, tg_damage=0, tg_members=set(), tg_deaths=0,
+                                 failed=0)
         return clusters[key]
 
+    for b in tg or ():
+        if not b["pulls"]:
+            continue
+        table = _table(b["map"], b["boss_id"], b["difficulty"])
+        who = {g: r for p in pulls if (p["map"], p["boss_id"], p["difficulty"]) == (b["map"], b["boss_id"], b["difficulty"])
+               for g, r in roles[p["id"]].items()}
+        for h in b["hits"]:
+            mech = table.get(h["spell"])
+            if mech:
+                c = cluster(b["map"], b["boss_id"], b["difficulty"], mech)
+                c["tg_hits"] += h["hits"]
+                c["tg_damage"] += h["requested"]
+                c["tg_members"].add(h["guid"])
+                coverage["tg_hits"] += h["hits"]
+        for d in b["deaths"]:
+            mech = table.get(d["spell"])
+            tg_deaths[(b["boss_id"], mech.id if mech else ("melee_or_unmapped" if not d["spell"] else f"spell:{d['spell']}"),
+                       who.get(d["guid"], "unknown"))] += d["count"]
+            if mech:
+                cluster(b["map"], b["boss_id"], b["difficulty"], mech)["tg_deaths"] += d["count"]
+        for f in b["failures"]:
+            for mech in table.values():
+                chk = raidplay.load().check(mech.check) if mech.check else None
+                if chk and f["key"] in chk.names:
+                    cluster(b["map"], b["boss_id"], b["difficulty"], mech)["failed"] += f["count"]
+
     for pull in pulls:
+        coverage["tg_deaths"] += conn.execute("SELECT count(*) FROM tg_death WHERE pull=?", (pull["id"],)).fetchone()[0]
         table, who = maps[pull["id"]], roles[pull["id"]]
         e = ev.get(pull["id"])
-        if e and e["lines"]:
-            coverage["pulls_with_log"] += 1
         if not e:
             continue
-        for _, spell, _ in e["casts"]:
+        if e["lines"]:
+            coverage["pulls_with_log"] += 1
+        head = (pull["map"], pull["boss_id"], pull["difficulty"])
+        for src, spell, at in e["casts"]:
             if spell in table:
-                cluster(pull, table[spell])["casts"] += 1
+                c = cluster(*head, table[spell])
+                c["casts"].add((pull["id"], src, spell, at))
+                c["cast_pulls"].add(pull["id"])
         for at, guid, spell, amount in e["damage"]:
             if guid != owner and spell in table and at <= pull["end_ms"] / 1000 + 1.0:
-                c = cluster(pull, table[spell])
+                c = cluster(*head, table[spell])
                 c["hits"] += 1
                 c["damage"] += amount
-        episodes = [x for x in e["episodes"] if x[0] != owner]
-        used = {(g, s) for g, s, *_ in episodes}
+        episodes = [(g, s, a, z, "aura") for g, s, a, z, _ in e["episodes"] if g != owner]
+        again = Counter((g, s) for g, s, *_ in episodes)
+        for (g, s), n in again.items():
+            if n > 1:
+                cluster(*head, table[s])["re_entries"] += n - 1
+        used = set(again)
         by_key = defaultdict(list)
         for at, guid, spell, amount in e["damage"]:
             if guid != owner and spell in table and (guid, spell) not in used:
                 by_key[guid, spell].append(at)
-        for (guid, spell), times in by_key.items():       # no aura logged: first to last tick, ticks 3 s apart start a new one
+        for (guid, spell), times in by_key.items():       # no area aura: first to last tick; ticks 3 s apart start a new one
+            times.sort()
             begin = last = times[0]
-            for t in sorted(times[1:]) + [None]:
+            for t in times[1:] + [None]:
                 if t is None or t - last > 3.0:
-                    episodes.append((guid, spell, begin, last, False, "damage_span"))
+                    episodes.append((guid, spell, begin, last, "damage_span"))
                     begin = t
                 if t is not None:
                     last = t
-        for item in episodes:
-            guid, spell, began, ended = item[:4]
-            c = cluster(pull, table[spell])
-            c["basis"] = "aura" if len(item) == 5 else "damage_span"
+        for guid, spell, began, ended, basis in episodes:
+            c = cluster(*head, table[spell])
             seconds = max(0.0, ended - began)
-            c["episodes"].append(seconds)
-            c["members"].add(guid)
-            c["by_role"][who.get(guid, "unknown")].append(seconds)
+            c["eps"].append((guid, who.get(guid, "unknown"), seconds, basis))
+            c["ep_basis"][basis] += 1
         for at, guid in e["deaths"]:
             if guid == owner or not pull["start_ms"] / 1000 - 1 <= at <= pull["end_ms"] / 1000 + 1:
                 continue
@@ -271,11 +319,10 @@ def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=No
             deaths[(pull["boss_id"], mech.id if mech else ("environment" if spell == -1 else
                     "melee_or_unmapped" if spell in (0, None) else f"spell:{spell}"), who.get(guid, "unknown"))] += 1
             if mech:
-                cluster(pull, mech)["deaths"] += 1
+                cluster(*head, mech)["deaths"] += 1
         piles += [dict(boss=boss_name(pull["map"], pull["boss_id"]), **p) for p in pile_ons(e)]
-    for pull in pulls:                                    # stored deaths count when the log is absent
-        coverage["tg_deaths"] += conn.execute("SELECT count(*) FROM tg_death WHERE pull=?", (pull["id"],)).fetchone()[0]
-    return dict(clusters=list(clusters.values()), deaths=deaths, pile_ons=piles, coverage=coverage, roles=roles, ev=ev)
+    return dict(clusters=list(clusters.values()), deaths=deaths, tg_deaths=tg_deaths, pile_ons=piles,
+                coverage=coverage, roles=roles, ev=ev)
 
 
 def run_outs(conn, pulls, maps, ev_casts, roles, owner):
@@ -320,37 +367,75 @@ def run_outs(conn, pulls, maps, ev_casts, roles, owner):
     return out
 
 
-def decide(cluster, *, min_episodes=MIN_EPISODES, min_members=MIN_MEMBERS):
-    """One cluster to a lever change, or the reason it is not one. Deterministic."""
+def _effect_radius(book, mech, key):
+    """The largest effect radius of the mechanic's spells at a difficulty (yards), None when the book cannot say."""
+    if book is None:
+        return None
+    radii = [g[0] for s in (*mech.hit_ids(key), *mech.spell_ids(key)) if (g := book.geometry(s)) and g[0] > 0]
+    return max(radii) if radii else None
+
+
+def decide(cluster, *, book=None, min_episodes=MIN_EPISODES, min_members=MIN_MEMBERS, min_casts=MIN_CASTS):
+    """One cluster to a lever change, or the reason it is not one. Deterministic.
+
+    A radius is widened only when the stored radius is below the spell's own effect radius, and never past it: a
+    playbook radius that already covers the spell leaves the time inside to the responder's latency and the walk.
+    """
     m = raidplay.mechanic(cluster["id"])
     key = DIFFICULTY_KEYS[cluster["difficulty"]]
-    n, members = len(cluster["episodes"]), len(cluster["members"])
-    roles = {r: _bucket(v) for r, v in sorted(cluster["by_role"].items())}
+    eps = cluster["eps"]
+    n, members = len(eps), len({e[0] for e in eps})
+    casts, cast_pulls = len(cluster["casts"]), len(cluster["cast_pulls"])
+    by_role = defaultdict(list)
+    for e in eps:
+        by_role[e[1]].append(e)
+    roles = {r: _bucket([e[2] for e in v]) | dict(members=len({e[0] for e in v})) for r, v in sorted(by_role.items())}
+    median = _median([e[2] for e in eps])
     base = dict(id=cluster["id"], name=cluster["name"], boss=cluster["boss"], difficulty=key, kind=cluster["kind"],
-                handled_by=cluster["handled_by"], casts=cluster["casts"], hits=cluster["hits"],
-                episodes=n, members=members, median_s=_median(cluster["episodes"]), roles=roles,
-                deaths=cluster["deaths"], basis=cluster["basis"])
+                handled_by=cluster["handled_by"], casts=casts, cast_pulls=cast_pulls, hits=cluster["hits"],
+                tg_hits=cluster["tg_hits"], tg_members=len(cluster["tg_members"]), tg_deaths=cluster["tg_deaths"],
+                failed=cluster["failed"], episodes=n, members=members, median_s=median, roles=roles,
+                deaths=cluster["deaths"], basis=dict(cluster["ep_basis"]), re_entries=cluster["re_entries"],
+                evidence_needed=[])
     if cluster["handled_by"] == "playerbots":
         return dict(base, lever=None, reason="stock_playerbots: the playerbots raid code moves the bodies; no playbook key does")
     if cluster["kind"] not in LEVER_KINDS or not m.responder_roles():
         return dict(base, lever=None, reason="no_responder_lever: the responder does not act on this mechanic")
+    need = []
+    if casts < min_casts or cast_pulls < MIN_PULLS:
+        need.append(f"at least {min_casts} casts across {MIN_PULLS} or more pulls (have {casts} across {cast_pulls})")
     if n < min_episodes or members < min_members:
-        return dict(base, lever=None, reason=f"below_min_n: {n} episodes by {members} members, minimum "
-                                             f"{min_episodes} by {min_members}")
-    for role, b in roles.items():
-        if b["n"] >= MIN_ROLE_N and role in m.roles and role not in m.responder_roles() and m.handled_by == "partial":
-            return dict(base, lever=dict(key="respond_roles", add=role))
-    if cluster["basis"] == "none":
-        return dict(base, lever=None, reason="no_time_inside")
-    if base["median_s"] is None or base["median_s"] < STAY_S:
-        return dict(base, lever=None, reason=f"left_in_time: median {base['median_s']} s inside, under {STAY_S} s")
-    old = m.number("radius", key)
-    if not old:
+        need.append(f"at least {min_episodes} episodes by {min_members} members (have {n} by {members})")
+    gated = not need
+    if m.handled_by == "partial" and gated:
+        for role in m.roles:
+            rows = by_role.get(role, [])
+            if (role not in m.responder_roles() and len(rows) >= MIN_ROLE_N and len({e[0] for e in rows}) >= min_members
+                    and _median([e[2] for e in rows]) >= STAY_S):
+                return dict(base, lever=dict(key="respond_roles", add=role))
+    if not eps:
+        return dict(base, lever=None, reason="no_time_inside: no episode from a log", evidence_needed=need + ["a combat log of the raid"])
+    if median < STAY_S:
+        return dict(base, lever=None, reason=f"left_in_time: median {median} s inside, under {STAY_S} s")
+    if m.area not in RADIUS_AREAS:
+        return dict(base, lever=None, reason=f"no_lever_for_area: native does not read a radius for area {m.area or 'none'}")
+    stored, spell_radius = m.number("radius", key), _effect_radius(book, m, key)
+    if not stored:
         return dict(base, lever=None, reason="no_radius")
-    new = int(min(old + RADIUS_STEP, math.floor(old * RADIUS_CAP)))
-    if new <= old:
-        return dict(base, lever=None, reason="radius_at_cap")
-    return dict(base, lever=dict(key="radius", old=old, new=new))
+    if spell_radius is None:
+        return dict(base, lever=None, reason="spell_radius_unknown: no spell book (pass --dbc-dir)",
+                    evidence_needed=need + ["Spell.dbc and SpellRadius.dbc"])
+    if stored >= spell_radius:
+        return dict(base, lever=None, reason=f"exit_latency: the stored radius {stored:g} yd already covers the spell's "
+                    f"effect radius {spell_radius:g} yd, so the time inside is responder latency and the walk (native "
+                    "timing or the humanizer), not a playbook key",
+                    evidence_needed=need + ["each member's distance from the zone centre when the aura ends (tg_track "
+                                            "or a higher-rate track), to show exits that end inside radius + reach"])
+    if not gated:
+        return dict(base, lever=None, reason="below_min_n: " + "; ".join(need), evidence_needed=need)
+    new = min(stored + RADIUS_STEP, spell_radius)
+    return dict(base, lever=dict(key="radius", old=stored, new=int(new) if float(new).is_integer() else new,
+                                 spell_radius=spell_radius))
 
 
 def edit_playbook(text, mechanic_id, change, difficulties, key):
@@ -421,28 +506,31 @@ def render(raid, report):
              "Never applied automatically. A reviewer turns the diff into a PR (or discards it).", "",
              "## Evidence", "",
              f"- Pulls read: {r['coverage']['pulls']}, with a combat log: {r['coverage']['pulls_with_log']}; "
-             f"log events read: {r['coverage']['log_events']}; stored deaths: {r['coverage']['tg_deaths']}.",
+             f"log events read: {r['coverage']['log_events']}; stored hits mapped to mechanics: {r['coverage']['tg_hits']}; "
+             f"stored deaths: {r['coverage']['tg_deaths']}.",
              f"- Thresholds: {BASIS['thresholds']}.", ""]
     changes = [f for f in r["findings"] if f["lever"]]
     lines += ["## Proposed changes", ""] if changes else ["## Proposed changes", "", "None: no cluster met the thresholds.", ""]
     for f in changes:
         lv = f["lever"]
-        what = f"`radius` {lv['old']:g} -> {lv['new']:g} yards" if lv["key"] == "radius" else f"`respond_roles` adds `{lv['add']}`"
+        what = (f"`radius` {lv['old']:g} -> {lv['new']:g} yards (the spell's effect radius is {lv['spell_radius']:g})"
+                if lv["key"] == "radius" else f"`respond_roles` adds `{lv['add']}`")
         lines += [f"### {f['boss']}: {f['name']} (`{f['id']}`, {f['difficulty']})", "",
-                  f"- Lever: {what}, bounded (+{RADIUS_STEP:g} yd at most, never above {RADIUS_CAP}x the stored value).",
+                  f"- Lever: {what}, bounded (+{RADIUS_STEP:g} yd at most, never past the spell's effect radius).",
                   f"- Evidence: {f['episodes']} episodes by {f['members']} members from {f['casts']} cast(s), "
-                  f"median {f['median_s']} s inside ({f['basis']}), {f['hits']} hits, {f['deaths']} deaths.",
+                  f"in {f['cast_pulls']} pull(s), median {f['median_s']} s inside ({f['basis']}), {f['hits']} logged hits, "
+                  f"{f['tg_hits']} stored hits, {f['deaths']} deaths.",
                   "- By role: " + ", ".join(f"{k} n={v['n']} median={v['median_s']}" for k, v in f["roles"].items()) +
                   f" (a role under n={MIN_ROLE_N} is not a finding).",
                   f"- Responder: {f['responses']['activations']} activation(s) logged, {f['responses']['moved']} bots issued movement.",
-                  "- Caveat: a radius change moves where the responder sends bots; it does not make them walk faster. "
-                  + ("Few casts: " + str(f["casts"]) + " independent cast(s) behind these episodes." if f["casts"] < 3 else ""),
+                  "- Caveat: a radius change moves where the responder sends bots; it does not make them walk faster.",
                   ""]
     lines += ["## Not a playbook lever", ""]
-    other = [f for f in r["findings"] if not f["lever"] and max(f["hits"], f["episodes"]) >= MIN_ROLE_N]
+    other = [f for f in r["findings"] if not f["lever"] and max(f["hits"], f["tg_hits"], f["episodes"]) >= MIN_ROLE_N]
     for f in other:
-        lines.append(f"- {f['boss']}: {f['name']} (`{f['id']}`): {f['hits']} hits, {f['episodes']} episodes, "
-                     f"{f['deaths']} deaths. {f['reason']}.")
+        lines.append(f"- {f['boss']}: {f['name']} (`{f['id']}`): {f['hits']} logged and {f['tg_hits']} stored hits, "
+                     f"{f['episodes']} episodes from {f['casts']} cast(s), {f['deaths']} logged and {f['tg_deaths']} "
+                     f"stored deaths. {f['reason']}.")
     for p in r["run_outs"]:
         roles = ", ".join(f"{k} median {v['median_s']} s (n={v['n']}, not left {v['not_left']})" for k, v in p["roles"].items())
         lines.append(f"- {p['boss']}: {p['name']} run-out to {p['radius']:g} yd after {p['casts']} cast(s): {roles}. "
@@ -452,21 +540,27 @@ def render(raid, report):
         lines.append(f"- Interrupt pile-ons: {len(r['pile_ons'])} enemy casts drew {PILE_MIN} or more kickers "
                      f"({landed} interrupted), most {max(p['kickers'] for p in r['pile_ons'])}. This is the raid brain's "
                      "interrupt assignment (#599), not a playbook lever.")
-    if r["deaths"]:
-        lines += ["", "## Deaths by killing blow", ""]
-        lines += [f"- boss {b}, {s}, {role}: {n}" for (b, s, role), n in sorted(r["deaths"].items())]
+    needed = [f for f in r["findings"] if not f["lever"] and f["evidence_needed"] and max(f["hits"], f["tg_hits"], f["episodes"]) >= MIN_ROLE_N]
+    if needed:
+        lines += ["", "## Evidence needed before a lever could change", ""]
+        lines += [f"- {f['boss']}: {f['name']}: " + "; ".join(f["evidence_needed"]) for f in needed]
+    for title, table in (("Deaths by killing blow (log)", r["deaths"]), ("Deaths by stored killing blow", r["tg_deaths"])):
+        if table:
+            lines += ["", f"## {title}", ""]
+            lines += [f"- boss {b}, {s}, {role}: {n}" for (b, s, role), n in sorted(table.items())]
     return "\n".join(lines) + "\n"
 
 
 def propose(conn, raid, pulls, *, root: Path, log=None, owner=None, responses=None, tz=None,
-            min_episodes=MIN_EPISODES, min_members=MIN_MEMBERS, out_dir=None, now=None):
+            min_episodes=MIN_EPISODES, min_members=MIN_MEMBERS, min_casts=MIN_CASTS, out_dir=None, now=None,
+            book=None, tg=None):
     """Attribute, decide, and (with out_dir) write `<date>-raid-<id>.diff` and `.md`. Returns the summary."""
     pulls = [p for p in pulls if p["complete"] and p["outcome"] in ("killed", "wiped")]
     maps = spell_maps(pulls)
-    attr = attribute(conn, raid, pulls, maps=maps, log=log, owner=owner, tz=tz)
+    attr = attribute(conn, raid, pulls, maps=maps, log=log, owner=owner, tz=tz, book=book, tg=tg)
     findings = []
     for c in sorted(attr["clusters"], key=lambda c: (c["boss_id"], c["id"])):
-        f = decide(c, min_episodes=min_episodes, min_members=min_members)
+        f = decide(c, book=book, min_episodes=min_episodes, min_members=min_members, min_casts=min_casts)
         f["responses"] = (responses or {}).get(f["id"], dict(activations=0, moved=0))
         findings.append(f)
     merged = {}
@@ -476,12 +570,12 @@ def propose(conn, raid, pulls, *, root: Path, log=None, owner=None, responses=No
     outs = []
     if log is not None:
         outs = run_outs(conn, pulls, maps, {pid: v["casts"] for pid, v in attr["ev"].items()}, attr["roles"], owner)
-    report = dict(findings=findings, deaths=attr["deaths"], pile_ons=attr["pile_ons"], run_outs=outs,
+    report = dict(findings=findings, deaths=attr["deaths"], tg_deaths=attr["tg_deaths"], pile_ons=attr["pile_ons"], run_outs=outs,
                   coverage=attr["coverage"])
     texts = playbook_texts()
     diff, edits, notes = build_proposal(raid, findings, texts)
     summary = dict(raid=raid["raid_id"], proposals=len(edits), edits=edits, skipped=notes,
-                   findings=[{k: v for k, v in f.items() if k != "roles"} | {"roles": f["roles"]} for f in findings],
+                   findings=findings,
                    not_levers=sum(1 for f in findings if not f["lever"]), pile_ons=len(attr["pile_ons"]),
                    run_outs=outs, coverage=attr["coverage"], evidence=BASIS)
     if out_dir is not None:
@@ -489,13 +583,17 @@ def propose(conn, raid, pulls, *, root: Path, log=None, owner=None, responses=No
         stamp = datetime.fromtimestamp(raid["started"]).strftime("%Y-%m-%d")
         stem = out_dir / f"{stamp}-raid-{raid['raid_id']}"
         stem.with_suffix(".md").write_bytes(render(raid, report).encode())
-        stem.with_suffix(".diff").write_bytes(diff.encode())
-        summary["files"] = [stem.with_suffix(".md").name, stem.with_suffix(".diff").name]
+        summary["files"] = [stem.with_suffix(".md").name]
+        if edits:
+            stem.with_suffix(".diff").write_bytes(diff.encode())
+            summary["files"].append(stem.with_suffix(".diff").name)
+        else:                                             # an earlier run's diff for this raid no longer stands
+            stem.with_suffix(".diff").unlink(missing_ok=True)
     return summary
 
 
 def debrief_proposals(conn, *, root: Path, native_dir: Path, raid_id=None, combat_log=None, out_dir=None, tz=None,
-                      deadline=None, min_episodes=MIN_EPISODES, min_members=MIN_MEMBERS):
+                      deadline=None, min_episodes=MIN_EPISODES, min_members=MIN_MEMBERS, min_casts=MIN_CASTS, book=None):
     """`training debrief --propose`: the stored raid (latest completed by default), its combat log if one matches."""
     from .debrief import raid_debrief
     base = raid_debrief(conn, data=root, native_dir=native_dir, raid_id=raid_id, deadline=deadline, tz=tz)
@@ -511,6 +609,7 @@ def debrief_proposals(conn, *, root: Path, native_dir: Path, raid_id=None, comba
     responses = {m["id"]: dict(activations=m["activations"], moved=m["moved_total"])
                  for b in base["bosses"] for m in b["mechanics"] if m["activations"]}
     out = propose(conn, raid, pulls, root=root, log=log, owner=owner, responses=responses, tz=tz,
-                  min_episodes=min_episodes, min_members=min_members, out_dir=out_dir)
+                  min_episodes=min_episodes, min_members=min_members, min_casts=min_casts, out_dir=out_dir,
+                  book=book, tg=base["bosses"])
     out["combat_log"] = log.name if log else None
     return out

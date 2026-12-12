@@ -61,61 +61,128 @@ def write_log(path, episodes, *, spell=DND):
     path.write_text("".join(sorted(rows)), encoding="utf-8")
 
 
-def cluster(conn, tmp_path, episodes, **kw):
+class Book:
+    """The spell book's geometry only: (effect radius, area aura)."""
+    def __init__(self, table):
+        self.table = table
+
+    def geometry(self, spell):
+        return self.table.get(spell)
+
+
+BOOK = Book({DND: (8.0, True), 72108: (8.0, True)})
+YEAR = datetime.fromtimestamp(START).year
+
+
+def cluster(conn, tmp_path, episodes, book=BOOK, **kw):
     log = tmp_path / "log.txt"
     write_log(log, episodes)
     p = pull()
-    maps = P.spell_maps([p])
-    return P.attribute(conn, dict(started=START, raid_key="icc"), [p], maps=maps, log=log, year=datetime.fromtimestamp(START).year), p
+    return P.attribute(conn, dict(started=START, raid_key="icc"), [p], maps=P.spell_maps([p]), log=log, year=YEAR,
+                       book=book, **kw), p
 
 
 ROLES = {n: ("melee" if n % 2 else "healer") for n in range(101, 113)}
 
 
-def test_episodes_by_role_and_the_stayed_rule_propose_a_bounded_radius(tmp_path):
-    conn = db(ROLES)
-    attr, _ = cluster(conn, tmp_path, [(101 + i, 5, 1.6 if i % 2 == 0 else 1.2) for i in range(12)])
+def mk(mech=MECH, *, n=12, members=12, casts=3, pulls=2, secs=1.4, role="melee", difficulty=0, **kw):
+    """A cluster as attribute builds it, for decide."""
+    m = raidplay.mechanic(mech)
+    return dict(id=mech, name=m.name, kind=m.kind, handled_by=m.handled_by, boss="b", boss_id=1, map=631,
+                difficulty=difficulty, casts={(f"p{i % pulls}", i) for i in range(casts)},
+                cast_pulls={f"p{i}" for i in range(min(pulls, casts))}, hits=n, damage=1, tg_hits=0, tg_members=set(),
+                tg_deaths=0, failed=0, deaths=0, re_entries=0, ep_basis={"aura": n},
+                eps=[(100 + i % members, role, secs, "aura") for i in range(n)]) | kw
+
+
+def test_episodes_by_role_come_from_area_auras(tmp_path):
+    attr, _ = cluster(db(ROLES), tmp_path, [(101 + i, 5, 1.6 if i % 2 == 0 else 1.2) for i in range(12)])
     [c] = attr["clusters"]
-    f = P.decide(c)
-    assert (f["episodes"], f["members"], f["median_s"], f["basis"]) == (12, 12, 1.4, "aura")
-    assert f["roles"]["melee"]["n"] == 6 and f["roles"]["healer"]["n"] == 6
-    assert f["lever"] == dict(key="radius", old=8, new=9)
+    f = P.decide(c, book=BOOK)
+    assert (f["episodes"], f["members"], f["median_s"], f["basis"]) == (12, 12, 1.4, {"aura": 12})
+    assert f["roles"]["melee"]["n"] == 6 and f["roles"]["healer"]["n"] == 6 and f["casts"] == 0
+    assert f["lever"] is None      # no casts in the synthetic log: the cast gate holds
 
 
-def test_a_small_cluster_or_quick_exits_change_nothing(tmp_path):
+def test_a_radius_is_widened_only_below_the_spell_radius_and_never_past_it():
+    book = Book({DND: (10.0, True)})
+    f = P.decide(mk(), book=book)
+    assert f["lever"] == dict(key="radius", old=8, new=9, spell_radius=10.0)
+    f = P.decide(mk(), book=Book({DND: (8.5, True)}))
+    assert f["lever"]["new"] == 8.5          # the cap is the spell's radius, not a multiple of the stored one
+
+
+def test_a_stored_radius_that_covers_the_spell_is_exit_latency_with_the_evidence_needed():
+    f = P.decide(mk(), book=BOOK)
+    assert f["lever"] is None and f["reason"].startswith("exit_latency")
+    assert any("distance from the zone centre" in x for x in f["evidence_needed"])
+    assert P.decide(mk(), book=None)["reason"].startswith("spell_radius_unknown")
+    assert P.decide(mk(), book=Book({DND: (9.0, True)}))["lever"]["new"] == 9
+
+
+def test_min_casts_and_pulls_gate_a_lever():
+    book = Book({DND: (10.0, True)})
+    f = P.decide(mk(casts=2), book=book)
+    assert f["lever"] is None and f["reason"].startswith("below_min_n") and "at least 3 casts" in f["evidence_needed"][0]
+    assert P.decide(mk(casts=3, pulls=1), book=book)["lever"] is None
+    assert P.decide(mk(casts=2), book=book, min_casts=2)["lever"]["new"] == 9
+    assert P.decide(mk(n=6, members=6), book=book)["reason"].startswith("below_min_n")
+
+
+def test_a_cast_radius_or_cone_mechanic_gets_no_radius_diff():
+    slime = "toc.beasts.slime_pool"
+    c = mk(slime, difficulty=1)
+    f = P.decide(c, book=BOOK)
+    assert f["lever"] is None and f["reason"].startswith("no_lever_for_area") and "cast_radius" in f["reason"]
+
+
+def test_a_debuff_aura_is_not_time_inside(tmp_path):
+    attr, _ = cluster(db(ROLES), tmp_path, [(101, 5, 15.0)], book=Book({DND: (8.0, False)}))
+    [c] = attr["clusters"]
+    assert dict(c["ep_basis"]) == {"damage_span": 1} and c["eps"][0][2] == 0.0
+    attr, _ = cluster(db(ROLES), tmp_path, [(101, 5, 15.0)], book=None)
+    assert dict(attr["clusters"][0]["ep_basis"]) == {"damage_span": 1}
+
+
+def test_respond_roles_needs_the_roles_own_time_inside_and_members():
+    overload = "uld.iron_council.overload"
+    f = P.decide(mk(overload, role="melee", secs=0.5, difficulty=1), book=None)
+    assert f["lever"] is None
+    f = P.decide(mk(overload, role="melee", secs=1.5, difficulty=1), book=None)
+    assert f["lever"] == dict(key="respond_roles", add="melee")
+    assert P.decide(mk(overload, role="melee", secs=1.5, members=3, n=12, difficulty=1), book=None)["lever"] is None
+    assert P.decide(mk(overload, role="melee", secs=1.5, casts=1, difficulty=1), book=None)["lever"] is None
+
+
+def test_attribution_works_from_stored_evidence_without_a_combat_log():
     conn = db(ROLES)
-    attr, _ = cluster(conn, tmp_path, [(101 + i, 5, 1.6) for i in range(6)])
-    assert P.decide(attr["clusters"][0])["reason"].startswith("below_min_n")
-    attr, _ = cluster(conn, tmp_path, [(101 + i, 5, 0.4) for i in range(12)])
-    assert P.decide(attr["clusters"][0])["reason"].startswith("left_in_time")
+    tg = [dict(map=631, boss_id=1, difficulty=0, pulls=1,
+               hits=[dict(guid=101, spell=DND, hits=3, requested=900), dict(guid=102, spell=DND, hits=2, requested=600)],
+               deaths=[dict(guid=101, spell=DND, count=1)], failures=[dict(guid=101, kind="avoid", key="Death and Decay", count=2)])]
+    attr = P.attribute(conn, dict(started=START), [pull()], maps=P.spell_maps([pull()]), tg=tg)
+    [c] = attr["clusters"]
+    assert (c["tg_hits"], c["tg_damage"], len(c["tg_members"]), c["tg_deaths"], c["failed"]) == (5, 1500, 2, 1, 2)
+    assert attr["tg_deaths"] == {(1, MECH, "melee"): 1} and attr["coverage"]["tg_hits"] == 5
+    f = P.decide(c, book=BOOK)
+    assert f["tg_hits"] == 5 and f["lever"] is None and f["reason"].startswith("no_time_inside")
 
 
 def test_the_owner_is_never_counted(tmp_path):
     conn = db(ROLES)
-    attr, _ = cluster(conn, tmp_path, [(101 + i, 5, 2.0) for i in range(11)])
-    attr2 = P.attribute(conn, dict(started=START), [pull()], maps=P.spell_maps([pull()]), log=tmp_path / "log.txt",
-                        owner=101, year=datetime.fromtimestamp(START).year)
-    assert len(attr["clusters"][0]["episodes"]) == 11 and len(attr2["clusters"][0]["episodes"]) == 10
+    log = tmp_path / "log.txt"
+    write_log(log, [(101 + i, 5, 2.0) for i in range(11)])
+    kw = dict(maps=P.spell_maps([pull()]), log=log, year=YEAR, book=BOOK)
+    both = P.attribute(conn, dict(started=START), [pull()], **kw)["clusters"][0]["eps"]
+    none = P.attribute(conn, dict(started=START), [pull()], owner=101, **kw)["clusters"][0]["eps"]
+    assert (len(both), len(none)) == (11, 10)
 
 
 def test_damage_ticks_stand_in_when_no_aura_is_logged(tmp_path):
-    conn = db(ROLES)
     log = tmp_path / "log.txt"
     log.write_text("".join(tick(START + 15 + s, 101, DND) for s in (0, 1, 2)), encoding="utf-8")
-    attr = P.attribute(conn, dict(started=START), [pull()], maps=P.spell_maps([pull()]), log=log,
-                       year=datetime.fromtimestamp(START).year)
+    attr = P.attribute(db(ROLES), dict(started=START), [pull()], maps=P.spell_maps([pull()]), log=log, year=YEAR, book=BOOK)
     [c] = attr["clusters"]
-    assert c["basis"] == "damage_span" and c["episodes"] == [2.0] and c["hits"] == 3
-
-
-def test_stock_handled_and_unactionable_mechanics_are_not_levers():
-    run_out = raidplay.mechanic("icc.sindragosa.blistering_cold")
-    c = dict(id=run_out.id, name="x", kind=run_out.kind, handled_by=run_out.handled_by, boss="b", boss_id=11, map=631,
-             difficulty=1, casts=1, hits=50, damage=1, episodes=[3.0] * 30, members=set(range(30)),
-             by_role={"healer": [3.0] * 30}, deaths=0, basis="aura")
-    assert P.decide(c)["reason"].startswith("stock_playerbots")
-    c |= dict(id="icc.lichking.infest", kind="raid_cooldowns", handled_by="none")
-    assert P.decide(c)["reason"].startswith("no_responder_lever")
+    assert dict(c["ep_basis"]) == {"damage_span": 1} and c["eps"][0][2] == 2.0 and c["hits"] == 3
 
 
 def test_killing_blow_and_unmapped_deaths(tmp_path):
@@ -126,7 +193,7 @@ def test_killing_blow_and_unmapped_deaths(tmp_path):
                    + line(t + 1, f'SWING_DAMAGE,{BOSS},"B",0x1,{pguid(102)},"A",0x514,500,0,1,0,0,0,nil,nil,nil')
                    + line(t + 1.2, f"UNIT_DIED,0x0000000000000000,nil,0x80000000,{pguid(102)},\"A\",0x514"), encoding="utf-8")
     attr = P.attribute(conn, dict(started=START), [pull()], maps=P.spell_maps([pull()]), log=log,
-                       year=datetime.fromtimestamp(START).year)
+                       year=YEAR, book=BOOK)
     assert attr["deaths"] == {(1, MECH, "melee"): 1, (1, "melee_or_unmapped", "healer"): 1}
 
 
@@ -181,27 +248,26 @@ def test_find_combat_log_matches_the_raid_date(tmp_path):
     assert P.find_combat_log(tmp_path, dict(started=START - 90 * 86400, raid_key="icc", size=10)) is None
 
 
-def test_cli_propose_writes_files_and_leaves_the_database_alone(fake, tmp_path, capsys, monkeypatch):
+def test_cli_propose_uses_stored_evidence_and_removes_a_stale_diff(fake, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "_spell_book", lambda root: BOOK)
     raid(fake.conn, 1, START, START + 600, offline=0)
-    save(fake, "p1", boss=1, start=int((START + 10) * 1000), members=tuple((100 + i, "melee" if i % 2 else "healer", ()) for i in range(1, 13)))
+    save(fake, "p1", boss=1, start=int((START + 10) * 1000),
+         members=tuple((100 + i, "melee" if i % 2 else "healer", ((DND, 900, 3),)) for i in range(1, 13)))
     fake.conn.execute("UPDATE tg_pull SET raid_id=1")
     fake.conn.commit()
-    folder = tmp_path / "telemetry" / "combatlogs"
-    folder.mkdir(parents=True)
-    write_log(folder / f"{datetime.fromtimestamp(START).strftime('%Y-%m-%d')}-icc10.txt",
-              [(101 + i, 5, 1.5) for i in range(12)])
     (tmp_path / "native").mkdir()
-    before = hashlib.sha256((tmp_path / "mind.db").read_bytes()).digest()
-    assert cli.training_main(["debrief", "--propose", "--raid", "1", "--data-dir", str(tmp_path),
-                              "--native-log-dir", str(tmp_path / "native")]) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["proposals"] == 1 and result["edits"][0]["id"] == MECH and result["combat_log"].endswith("icc10.txt")
-    folder = tmp_path / "raidplay" / "proposals"
     day = datetime.fromtimestamp(START).strftime("%Y-%m-%d")
-    assert "+radius = " in (folder / f"{day}-raid-1.diff").read_text()
+    folder = tmp_path / "raidplay" / "proposals"
+    folder.mkdir(parents=True)
+    (folder / f"{day}-raid-1.diff").write_text("stale")
+    before = hashlib.sha256((tmp_path / "mind.db").read_bytes()).digest()
+    args = ["debrief", "--propose", "--raid", "1", "--data-dir", str(tmp_path), "--native-log-dir", str(tmp_path / "native")]
+    assert cli.training_main(args + ["--min-casts", "1"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    [f] = [f for f in result["findings"] if f["id"] == MECH]
+    assert result["proposals"] == 0 and f["tg_hits"] == 36 and f["tg_members"] == 12 and result["combat_log"] is None
+    assert "at least 1 casts" in f["evidence_needed"][0]
+    assert not (folder / f"{day}-raid-1.diff").exists()
     md = (folder / f"{day}-raid-1.md").read_text()
-    assert "Never applied automatically" in md and "12 episodes" in md
+    assert "Never applied automatically" in md and "36 stored hits" in md
     assert hashlib.sha256((tmp_path / "mind.db").read_bytes()).digest() == before
-    assert cli.training_main(["debrief", "--propose", "--raid", "1", "--min-episodes", "50",
-                              "--data-dir", str(tmp_path), "--native-log-dir", str(tmp_path / "native")]) == 0
-    assert json.loads(capsys.readouterr().out)["proposals"] == 0

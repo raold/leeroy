@@ -293,25 +293,27 @@ lower bounds. A read-only report requires no migration or native rebuild.
 
 ### Debrief proposals (`--propose`)
 
-`training debrief --propose [--raid ID] [--combat-log PATH] [--proposals-dir DIR] [--min-episodes N]
-[--min-members N]` turns one raid's evidence into a reviewable change to the playbook TOML and **never applies it**.
-It reads `mind.db` read-only, plus the raid day's file in `telemetry/combatlogs/` (`YYYY-MM-DD-<key><size>.txt`, or
-`--combat-log`; without a log only stored tg_ hits remain and no lever changes). It writes
-`<data>/raidplay/proposals/<date>-raid-<id>.diff` (a unified diff against `raidplay/data/*.toml`) and `.md` (the
-rationale: ids and counts only), prints a JSON summary, and leaves both for the PM to turn into a PR. Local data, never
-committed.
+`training debrief --propose [--raid ID] [--combat-log PATH] [--proposals-dir DIR] [--min-episodes N] [--min-members N]
+[--min-casts N] [--dbc-dir DIR]` turns one raid's evidence into a reviewable change to the playbook TOML and **never
+applies it**. It reads `mind.db` read-only. The stored evidence (the debrief's per-boss spell hits, deaths by killing
+blow and failed checks, mapped to mechanics by spell id) is always used; a combat log (the raid day's file in
+`telemetry/combatlogs/`, or `--combat-log`) adds time inside hazards, casts, killing blows and a cross-check, and the
+spell book (`--dbc-dir`, else from `mind.toml`) gives each spell's effect radius. It writes
+`<data>/raidplay/proposals/<date>-raid-<id>.md` (the rationale: ids and counts only, with the evidence still needed)
+and, only when a change stands, `.diff` (a unified diff against `raidplay/data/*.toml`; a stale diff of an earlier
+run is removed), and prints a JSON summary. Local data, never committed.
 
-- **Attribute** (`propose.py`): per boss, mechanic and role, the hits and damage by mechanic spell, each member's
-  episodes inside a hazard (aura applied to removed, else first to last tick), killing blows (the last damage within
-  3 s before a death), the responder's logged activations, run-out seconds from the stored 1 Hz tracks, and interrupt
-  pile-ons (3 or more members kicking one enemy within 1.5 s).
-- **Levers** (deterministic, no model): only keys the responder reads. A responder mechanic of kind `avoid_ground` or
-  `move_out_cone` with at least 10 episodes by 5 members and a median of at least 1.0 s inside gets its `radius`
-  widened by 1 yard for that difficulty (never above 1.25x; written as a per-difficulty table so other difficulties are
-  untouched). A role with 4 or more episodes that a `partial` mechanic leaves out of `respond_roles` is added. Anything
-  else is listed as **not a playbook lever** with its reason: stock playerbots handles it (`handled_by =
-  "playerbots"`: Icy Grip run-outs, Blood Nova, ...), the responder does not act on it, too little evidence, or the raid
-  brain's interrupts (#599). A role under 4 episodes is listed, never used.
-- A radius change moves where the responder sends bots; it does not make them walk faster. The rationale says how many
-  independent casts stand behind the episodes.
+- **Episodes** are one member inside a hazard: an area aura (a persistent or area-aura spell effect) applied to
+  removed, else first to last damage tick. A debuff aura never counts as time inside.
+- **Levers** (deterministic, no model), only keys native reads:
+  - `radius` of an `avoid_ground` responder mechanic whose area is dest, caster, nearest, line or ring (not
+    `cast_radius`, not a cone). It is widened by 1 yard at most, never past the spell's effect radius, and only when
+    the stored radius is below that effect radius. A radius that already covers the spell leaves the time inside to the
+    responder's latency and the walk: the cluster is classed `exit_latency` (native timing or the humanizer, not a
+    playbook key) and lists the evidence that would be needed.
+  - `respond_roles` of a `partial` mechanic: a role it leaves out is added when that role alone has 4 or more episodes
+    by 5 or more members and its own median of at least 1.0 s inside.
+  - Both need at least 10 episodes by 5 members from at least 3 casts across 2 or more pulls (`--min-*`).
+- Anything else is **not a playbook lever**, with its reason: stock playerbots handles it (`handled_by = "playerbots"`),
+  the responder does not act on it, left in time, too little evidence, or the raid brain's interrupts (#599).
 - No post-raid hook: it is a CLI the PM runs after a raid, because a proposal needs a human to read it.
