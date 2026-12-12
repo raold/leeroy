@@ -627,6 +627,12 @@ bool MechanicKept(HazardPoint at, std::vector<MechanicDuty> const& duties, std::
     return true;
 }
 
+bool MechanicSpotKeeps(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardPoint> const& others,
+    std::vector<HazardZone> const& hazards, float reach)
+{
+    return SpotKeeps(at, duties, others, reach) && HazardClear(at, hazards, reach);
+}
+
 bool MechanicIceCover(HazardPoint boss, HazardPoint block, HazardPoint at, float width, float range)
 {
     float const dx = at.x - boss.x, dy = at.y - boss.y;

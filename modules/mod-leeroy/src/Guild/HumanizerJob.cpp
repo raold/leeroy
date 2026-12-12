@@ -400,7 +400,7 @@ bool HumanizerSpaceOn() { return spaceKnob.load(std::memory_order_relaxed); }
 bool HumanizerDelayOn() { return delayKnob.load(std::memory_order_relaxed); }
 
 void HumanizerSpace(std::uint32_t guid, Role role, HazardPoint from, std::optional<HazardPoint> toward,
-    std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others)
+    std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others, Humanizer::SpotCheck const& keeps)
 {
     if (!HumanizerSpaceOn() || candidates.empty())
         return;
@@ -409,7 +409,7 @@ void HumanizerSpace(std::uint32_t guid, Role role, HazardPoint from, std::option
         std::lock_guard<std::mutex> lock(stateLock);
         Member& member = MemberOf(guid, NowMs());
         float const r = Humanizer::SpaceRadius(role, member.traits.spaceU);
-        result = Humanizer::SpaceOrder(candidates, from, toward, others, r, member.rng);
+        result = Humanizer::SpaceOrder(candidates, from, toward, others, r, member.rng, keeps);
     }
     switch (result)
     {

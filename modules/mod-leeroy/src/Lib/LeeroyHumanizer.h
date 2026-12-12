@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -132,14 +133,19 @@ enum class SpaceResult : std::uint8_t
     Kept,      // the first was not crowded, or r is 0, or nothing to choose from
     Reordered, // an uncrowded candidate was put first
     Rotated,   // every candidate was crowded: the first, turned round `from` by 30-90 degrees, was put in front
-    Crowded,   // every candidate and the turned one were crowded: order unchanged
+    Crowded,   // every candidate and the turned one were crowded (or the turned one lost a margin): order unchanged
 };
+// The margins a job made its spots with, for a spot the humanizer makes from one of them: a mechanic spot's
+// MechanicSpotKeeps (the hazard job's own check already carries its margin).
+using SpotCheck = std::function<bool(HazardPoint const&)>;
 // Reorders `candidates` (ranked best first by the job) so those outside every other member's personal space come
 // first, each group in its own order. A candidate more than kSpaceSlackYards farther from `from` than the first (or,
 // given `toward`, from it) is never promoted. When all are crowded, a copy of the first turned round `from` by a
-// random 30-90 degrees either way is put in front if it is not crowded. Every candidate stays: the job's checks decide.
+// random 30-90 degrees either way is put in front if it is not crowded and passes `keeps`: a turn can carry a spot
+// into the margin round an area, which the job's own later check may not hold. Every candidate stays: the job's
+// checks decide.
 SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, std::optional<HazardPoint> toward,
-    std::span<HazardPoint const> others, float r, Rng& rng);
+    std::span<HazardPoint const> others, float r, Rng& rng, SpotCheck const& keeps = {});
 HazardPoint TurnAround(HazardPoint anchor, HazardPoint spot, double radians);
 
 // H3. His standing turns (13.7% of standing seconds turn 5 degrees or more): a Poisson clock at kFacingRatePerS over

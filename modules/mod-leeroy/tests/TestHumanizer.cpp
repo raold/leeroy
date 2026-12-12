@@ -1,5 +1,6 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "LeeroyHumanizer.h"
+#include "LeeroyMechanicPolicy.h"
 #include "TestHarness.h"
 
 #include <algorithm>
@@ -513,4 +514,54 @@ LEEROY_TEST(Humanizer_TheMinuteKeepsInstancesApart)
     SampleSecond(poses, tracks, minute, scratch);
     CHECK_EQ(minute.exact, 0u);
     CHECK_EQ(minute.within1, 0u);
+}
+
+LEEROY_TEST(Humanizer_ARotatedMechanicSpotKeepsTheWholeMargin)
+{
+    using namespace Leeroy::Guild;
+    // A bot inside a leave circle near its edge: the offered spot lies straight out, kMechanicMarginYards beyond the
+    // circle and the bot's reach. Another member stands on it, so every candidate is crowded and SpaceOrder turns the
+    // first 30-90 degrees round the bot, which always carries it back into the margin (here 7.9-10.7 yards from the
+    // centre against the 11 the spot was offered with; past about 62 degrees into the circle itself).
+    float const reach = 1.5f;
+    MechanicShape circle;
+    circle.origin = {0, 0, 0};
+    circle.radius = 8.0f;
+    MechanicDuty leave;
+    leave.leave = circle;
+    std::vector<MechanicDuty> const duties{leave};
+    std::vector<HazardPoint> const unbound;
+    std::vector<HazardZone> const hazards;
+    HazardPoint const at{6.0f, 0, 0};
+    std::vector<HazardPoint> const spots = MechanicSpots(at, duties, unbound, hazards, reach, 1, nullptr);
+    CHECK_EQ(spots.size(), std::size_t(1));
+    if (spots.empty())
+        return;
+    auto const keeps = [&](HazardPoint const& p) { return MechanicSpotKeeps(p, duties, unbound, hazards, reach); };
+    CHECK(keeps(spots.front()));
+    std::vector<HazardPoint> const crowd{spots.front()};
+    float const clear = circle.radius + reach + kMechanicMarginYards;
+    int unguardedShort = 0;
+    for (std::uint64_t seed = 0; seed < 200; ++seed)
+    {
+        // With the job's margin check: the turned copy never comes first, the spot as offered does.
+        std::vector<HazardPoint> guarded = spots;
+        Rng a(seed);
+        SpaceResult const result = SpaceOrder(guarded, at, std::nullopt, crowd, 2.5f, a, keeps);
+        CHECK(result == SpaceResult::Crowded);
+        CHECK(keeps(guarded.front()));
+        CHECK(std::hypot(guarded.front().x, guarded.front().y) >= clear);
+        CHECK_EQ(guarded.size(), spots.size());
+        // The draws are the same with or without the check: a member's stream does not move with it.
+        std::vector<HazardPoint> bare = spots;
+        Rng b(seed);
+        SpaceResult const unchecked = SpaceOrder(bare, at, std::nullopt, crowd, 2.5f, b);
+        CHECK_EQ(a.State(), b.State());
+        // Without it (#597 as first written) the turned copy goes first: inside the margin, yet clear of the bare
+        // shape the responder's own test checks, so nothing after it would have caught it.
+        if (unchecked == SpaceResult::Rotated && !keeps(bare.front())
+            && MechanicKept(bare.front(), duties, unbound, hazards, reach, nullptr))
+            ++unguardedShort;
+    }
+    CHECK(unguardedShort > 50); // turns under about 62 degrees: about half
 }
