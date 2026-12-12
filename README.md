@@ -4,9 +4,11 @@
 
 <h1 align="center">leeroy</h1>
 
-[![ci](https://github.com/raold/leeroy/actions/workflows/ci.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/ci.yml)
-[![patches](https://github.com/raold/leeroy/actions/workflows/patches.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/patches.yml)
-[![build](https://github.com/raold/leeroy/actions/workflows/build.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/build.yml)
+<p align="center">
+  <a href="https://github.com/raold/leeroy/actions/workflows/ci.yml"><img src="https://github.com/raold/leeroy/actions/workflows/ci.yml/badge.svg" alt="ci" /></a>
+  <a href="https://github.com/raold/leeroy/actions/workflows/patches.yml"><img src="https://github.com/raold/leeroy/actions/workflows/patches.yml/badge.svg" alt="patches" /></a>
+  <a href="https://github.com/raold/leeroy/actions/workflows/build.yml"><img src="https://github.com/raold/leeroy/actions/workflows/build.yml/badge.svg" alt="build" /></a>
+</p>
 
 A single-player World of Warcraft 3.3.5a (Wrath of the Lich King) server: one
 human, a world full of [playerbots](https://github.com/mod-playerbots/mod-playerbots),
