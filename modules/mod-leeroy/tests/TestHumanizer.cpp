@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 using namespace Leeroy::Humanizer;
@@ -466,6 +467,39 @@ LEEROY_TEST(Humanizer_TheMinuteCountsSpacingStartsHerdAndTurns)
     std::uint64_t const defined = minute.defined;
     SampleSecond(poses, tracks, minute, scratch);
     CHECK_EQ(minute.defined, defined + 3); // bot 4 has a step again, not yet the one before
+}
+
+LEEROY_TEST(Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime)
+{
+    MinuteLine line;
+    line.on = true;
+    line.space = true;
+    line.delay = false;
+    line.facing = true;
+    line.members = 9;
+    line.minute = Minute{500, 120, 40, 200, 300, 480, 40, 6000, 6, 10};
+    line.nudges = 11;
+    line.urgentDelays = 12;
+    line.urgentSkipped = 13;
+    line.urgentMs = 14;
+    line.castInterrupts = 15;
+    line.followDelays = 16;
+    line.followMs = 17;
+    line.spaced = 18;
+    line.rotated = 19;
+    line.crowded = 20;
+    line.worldNs = 1234567;
+    line.windowMs = 60000;
+    CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 members=9 samples=500 "
+        "within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 nudges=11 "
+        "in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 follow_delays=16 "
+        "follow_ms=17 spaced=18 rotated=19 crowded=20 world_us=1235 window_ms=60000"));
+    // world_us rounds to the nearest microsecond; an idle minute's is 0.
+    line.worldNs = 1499;
+    CHECK(FormatMinute(line).find(" world_us=1 ") != std::string::npos);
+    line.worldNs = 1500;
+    CHECK(FormatMinute(line).find(" world_us=2 ") != std::string::npos);
+    CHECK(FormatMinute(MinuteLine{}).find(" world_us=0 window_ms=0") != std::string::npos);
 }
 
 LEEROY_TEST(Humanizer_TheMinuteKeepsInstancesApart)

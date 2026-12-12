@@ -246,6 +246,47 @@ bool FacingAllowed(FacingFacts const& facts)
         && !facts.hazard && !(facts.combat && facts.tank);
 }
 
+std::string FormatMinute(MinuteLine const& line)
+{
+    std::string out = "humanizer_minute";
+    auto field = [&out](char const* key, std::uint64_t value)
+    {
+        out += ' ';
+        out += key;
+        out += '=';
+        out += std::to_string(value);
+    };
+    Minute const& m = line.minute;
+    field("on", line.on);
+    field("space", line.space);
+    field("delay", line.delay);
+    field("facing", line.facing);
+    field("members", line.members);
+    field("samples", m.samples);
+    field("within1", m.within1);
+    field("exact", m.exact);
+    field("moving", m.moving);
+    field("standing", m.standing);
+    field("defined", m.defined);
+    field("starts", m.starts);
+    field("herd_milli", m.herdMilli);
+    field("facing_turns", m.facingTurns);
+    field("nudges", line.nudges);
+    field("in_hazard", m.inHazard);
+    field("urgent_delays", line.urgentDelays);
+    field("urgent_skipped", line.urgentSkipped);
+    field("urgent_ms", line.urgentMs);
+    field("cast_interrupts", line.castInterrupts);
+    field("follow_delays", line.followDelays);
+    field("follow_ms", line.followMs);
+    field("spaced", line.spaced);
+    field("rotated", line.rotated);
+    field("crowded", line.crowded);
+    field("world_us", (line.worldNs + 500) / 1000);
+    field("window_ms", line.windowMs);
+    return out;
+}
+
 void SampleSecond(std::span<Pose const> poses, std::span<Track> tracks, Minute& minute,
     std::vector<std::uint8_t>& scratch)
 {

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 // The humanizer (Leeroy.Humanizer.*): small departures from the bots' machine precision, fitted to the owner's own
@@ -210,6 +211,21 @@ struct Minute
 // (defined - 1) * 1000: divided by starts it is the observed herd share, and chance is starts / defined.
 void SampleSecond(std::span<Pose const> poses, std::span<Track> tracks, Minute& minute,
     std::vector<std::uint8_t>& scratch);
+
+// The minute's line (humanizer_minute): the switches, the sample's counters, what each knob did, and `worldNs`, the
+// humanizer's own world-thread time in the minute (its pass and the hazard and mechanic jobs' held-cast scans), which
+// playerbots' pmon never times. The dojo's A/B amortises it over the bots' AI updates.
+struct MinuteLine
+{
+    bool on = false, space = false, delay = false, facing = false;
+    std::uint64_t members = 0;
+    Minute minute;
+    std::uint64_t nudges = 0, urgentDelays = 0, urgentSkipped = 0, urgentMs = 0, castInterrupts = 0, followDelays = 0,
+                  followMs = 0, spaced = 0, rotated = 0, crowded = 0, worldNs = 0, windowMs = 0;
+};
+// "humanizer_minute on= ... window_ms=": every field, always in this order; world_us is worldNs to the nearest
+// microsecond.
+std::string FormatMinute(MinuteLine const& line);
 }
 
 #endif

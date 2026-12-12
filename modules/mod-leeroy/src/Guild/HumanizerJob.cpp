@@ -76,6 +76,7 @@ struct Counters
 Counters counters;
 
 // World thread.
+std::uint64_t worldNs = 0; // the humanizer's world-thread time this minute (HumanizerWorldTimer)
 std::uint32_t sincePass = 0;
 std::uint32_t sinceSample = 0;
 std::uint64_t summaryMs = 0;
@@ -207,18 +208,31 @@ void Summarise(std::uint64_t windowMs)
                         turned = take(counters.nudges), interrupts = take(counters.castInterrupts);
     Humanizer::Minute const m = std::exchange(minute, Humanizer::Minute{});
     std::size_t const most = std::exchange(mostMembers, 0);
+    std::uint64_t const world = std::exchange(worldNs, 0);
+    // A minute with nothing else to say is not logged: its world time is then a pass that found no members.
     if (!m.samples && !urgentDelays && !urgentSkipped && !followDelays && !spaced && !rotated && !crowded && !turned
         && !interrupts)
         return;
-    LOG_INFO("module.leeroy",
-        "humanizer_minute on={} space={} delay={} facing={} members={} samples={} within1={} exact={} moving={} "
-        "standing={} defined={} starts={} herd_milli={} facing_turns={} nudges={} in_hazard={} urgent_delays={} "
-        "urgent_skipped={} urgent_ms={} cast_interrupts={} follow_delays={} follow_ms={} spaced={} rotated={} "
-        "crowded={} window_ms={}",
-        act.load() ? 1 : 0, spaceKnob.load() ? 1 : 0, delayKnob.load() ? 1 : 0, facingKnob.load() ? 1 : 0, most,
-        m.samples, m.within1, m.exact, m.moving, m.standing, m.defined, m.starts, m.herdMilli, m.facingTurns, turned,
-        m.inHazard, urgentDelays, urgentSkipped, urgentMs, interrupts, followDelays, followMs, spaced, rotated, crowded,
-        windowMs);
+    Humanizer::MinuteLine line;
+    line.on = act.load();
+    line.space = spaceKnob.load();
+    line.delay = delayKnob.load();
+    line.facing = facingKnob.load();
+    line.members = most;
+    line.minute = m;
+    line.nudges = turned;
+    line.urgentDelays = urgentDelays;
+    line.urgentSkipped = urgentSkipped;
+    line.urgentMs = urgentMs;
+    line.castInterrupts = interrupts;
+    line.followDelays = followDelays;
+    line.followMs = followMs;
+    line.spaced = spaced;
+    line.rotated = rotated;
+    line.crowded = crowded;
+    line.worldNs = world;
+    line.windowMs = windowMs;
+    LOG_INFO("module.leeroy", "{}", Humanizer::FormatMinute(line));
 }
 
 // World thread: his group's cast bots with him as master, as the hazard job takes them (the dojo's synthetic leader's
@@ -365,6 +379,7 @@ void TickHumanizer(std::uint32_t diffMs)
     bool const sample = sinceSample >= kSampleMs;
     if (sample)
         sinceSample = 0;
+    HumanizerWorldTimer const timed;
     Pass(dt, sample);
 }
 
@@ -373,6 +388,12 @@ void FlushHumanizerSummary()
     if (summaryMs)
         Summarise(summaryMs);
     summaryMs = 0;
+}
+
+HumanizerWorldTimer::~HumanizerWorldTimer()
+{
+    worldNs += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _start).count());
 }
 
 bool HumanizerSpaceOn() { return spaceKnob.load(std::memory_order_relaxed); }

@@ -1281,14 +1281,19 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
 - **Log**, once a minute while his group has members or a knob acted:
   `humanizer_minute on= space= delay= facing= members= samples= within1= exact= moving= standing= defined= starts=
   herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= cast_interrupts=
-  follow_delays= follow_ms= spaced= rotated= crowded= window_ms=`. One sample a second of the members (his position counts as another body):
+  follow_delays= follow_ms= spaced= rotated= crowded= world_us= window_ms=` (`FormatMinute`, every field in this
+  order). One sample a second of the members (his position counts as another body):
   `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
   most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
   before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
   (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
   known zone. Then what the knobs did: urgent delays drawn and their total ms, `urgent_skipped` the ones a deadline
   cut to 0, `cast_interrupts` the casts begun during a wait that were interrupted, follow delays, and per answer
-  `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). Counts only.
+  `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). `world_us` is the humanizer's own
+  world-thread time in the minute (its pass and the two jobs' held-cast scans, `HumanizerWorldTimer`, two steady
+  clock reads each), which playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
+  minute with nothing else to log is not logged, and its world time (a pass that found no members) goes with it.
+  Counts only.
 - **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
   hook's lock, lookup and gate 13-17 ns a call (two a follow tick), a mechanic or exit hold 15-19 ns, a draw 25 ns,
   a spacing order 0.5-0.6 us an answer (6 candidates, 80 bodies), the minute's sample 9 us a second for 41 bodies:

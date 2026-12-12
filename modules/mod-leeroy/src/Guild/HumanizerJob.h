@@ -2,6 +2,7 @@
 #ifndef MOD_LEEROY_HUMANIZER_JOB_H
 #define MOD_LEEROY_HUMANIZER_JOB_H
 #include "LeeroyHumanizer.h"
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -41,5 +42,19 @@ std::optional<Humanizer::Role> HumanizerRoleOf(std::uint32_t guid);
 // on its next update) a cast it began during the wait that would outlast it (Humanizer::InterruptForHold). True when
 // it did.
 bool HumanizerInterruptHeldCast(Player* bot, Humanizer::Hold const& hold);
+
+// World thread: times the humanizer's own work there (its pass, the hazard and mechanic jobs' held-cast scans) into the
+// minute's world_us, which playerbots' pmon does not see. Two steady clock reads; nothing allocated.
+class HumanizerWorldTimer
+{
+public:
+    HumanizerWorldTimer() : _start(std::chrono::steady_clock::now()) { }
+    ~HumanizerWorldTimer();
+    HumanizerWorldTimer(HumanizerWorldTimer const&) = delete;
+    HumanizerWorldTimer& operator=(HumanizerWorldTimer const&) = delete;
+
+private:
+    std::chrono::steady_clock::time_point _start;
+};
 }
 #endif

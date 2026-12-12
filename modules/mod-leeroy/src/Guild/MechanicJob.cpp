@@ -1030,6 +1030,7 @@ void TickMechanics(std::uint32_t diffMs)
     // is interrupted, so it sets out on time (playerbots moves nobody while a cast is prepared).
     if (HumanizerDelayOn())
     {
+        HumanizerWorldTimer const timed; // the humanizer's world-thread time (world_us)
         std::vector<std::pair<Player*, Humanizer::Hold>> holding;
         {
             std::lock_guard<std::mutex> lock(memoLock);

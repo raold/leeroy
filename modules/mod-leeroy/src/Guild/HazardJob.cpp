@@ -791,6 +791,7 @@ void InterruptHeldCasts(std::vector<Player*> const& aware)
 {
     if (!HumanizerDelayOn())
         return;
+    HumanizerWorldTimer const timed; // the humanizer's world-thread time (world_us)
     std::vector<std::pair<Player*, Humanizer::Hold>> holding;
     {
         std::lock_guard<std::mutex> lock(memoLock);
