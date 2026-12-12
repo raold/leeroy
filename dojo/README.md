@@ -312,6 +312,73 @@ Boarding waits for the map to finish removing the vehicle set retired by setup;
 the scripted human clicks the replacement on a subsequent map update. Measured
 boarding and combat retain the same cadence and effect requirements.
 
+### Strand of the Ancients
+
+`realm --layout <layout> sota-acceptance [--size 7|15] [--matches N] [--no-negative] [--no-ab-baseline] [--probe]`
+judges the Strand of the Ancients tactics (playerbots patches 0072-0073) in a real battleground on the
+OfflineAcceptance build. mod-dojo's `dojo sota` trial (`DojoSota.cpp`) owns 30 synthetic characters on
+`RNDBOTDOJO`, `Sotala`..`Sotalo` and `Sotaha`..`Sotaho`, a fixed class and spec per slot rolled at item level 245
+by the dojo's own factory. `dojo sota prepare` makes them once. The stopped realm is then checkpointed under
+`secrets/sota-fixture`, beside the offline guild's `offline-fixture`, with a receipt of the 30 level-80 fixtures,
+and every case restores it before a fresh world start.
+
+The cases run in this order: the path probe (`--probe`), the positive matches, the stock-AI control (unless
+`--no-negative`), then one 15v15 Arathi Basin match as the cost baseline (unless `--no-ab-baseline`). Each case
+restores the checkpoint and starts the world. It switches `playerbots pmon` on (the monitor's state is read first,
+because `toggle` flips it) and resets it, then sends `dojo sota start <token> <size> <mode> <sa|ab>`. It polls the
+status every 0.5 s into `<case>.jsonl` until `done` or `cleanup_failed`, runs `pmon stack` and stops the world. It
+keeps that world's `Server.log`, `Playerbots.log` and `pmon_total.json`. `report.json` goes to
+`data/runs/<stamp>-sota-<hex>/`.
+
+`realm/sota.py` judges each observation. A plumbing problem means the observation breaks the contract or cannot be
+judged: the token, a type, the fixtures, a native failure, or a gap above 400 ms between the observer's 200 ms
+samples. A behavior problem means the bots did not play.
+
+- **15v15, every round:**
+  - nobody is at sea 15 s after the start, and at least 80% of the attackers are 100 yd from the docks at 90 s;
+  - no non-healer defender is at the spawn at the start;
+  - at least 3 beach demolishers are driven by 30 s, and an outer gate takes damage within 60 s;
+  - an outer gate falls, and the graveyard behind the first one to fall is taken within 90 s (West for Green,
+    East for Blue);
+  - a workshop demolisher is driven;
+  - while a gate is under attack, 2 cannons are manned and a defender is posted.
+- **15v15, every match:** the defenders destroy a demolisher, round 2 swaps the sides, the match ends with a
+  winner, nobody is in a vehicle or aboard a boat after the 10 s end grace, and the cleanup is proved.
+- **7v7 (the smoke):** nobody at sea, no stacking, one beach demolisher, outer damage within 90 s, both rounds
+  and a clean end. The gate, graveyard, relic and defence receipts are 15v15 only.
+- **The control** strips `strand` from every fixture and must show the bug in round 1: attackers at sea or
+  stacked, and no beach demolisher driven. A control that plays fails with "stock control did not show the bug".
+- **The AB baseline** needs a live match and a cleanup. Its 14 min cap may stop it before a side wins.
+- **The probe:** every planner route is a `PATHFIND_NORMAL` path that reaches its target and crosses no standing
+  gate, and both relic-floor routes end within 4 yd of the floor.
+- **The series** is enforced only for `--size 15` with at least 3 matches and the AB baseline; otherwise it is
+  `skipped`. It needs at least 6 rounds, the yellow gate and the chamber destroyed in at least half of them, and
+  one proved relic capture. A capture is proved by the attackers' capture message (10063/10064) or criterion
+  65246, with no End of Round cast (52459, the timeout's) in that round. The round's `relic_uses` in the
+  `sota_minute` lines corroborate it as a note, not in the verdict.
+- **The cost** has the same condition. Each positive match's pmon `Total` per bot-second of live match must be at
+  most 1.25 x the AB baseline's, and no `sota*` name may be among pmon's five most expensive. That ranking covers
+  every metric type, with each name's stacks summed from `pmon_total.json`.
+
+`ok` needs every planned case, the series and the cost where they are enforced, and a stopped realm. A probe-only
+run is its probe. Each case also keeps diagnostics:
+
+- its `sota_minute` lines, with landing jumps against teleports;
+- per round, the Unknown-region time and the RegionOf mismatches;
+- the core's `pvpstats_players` counters (`attr_1` demolishers destroyed, `attr_2` gates destroyed), which the
+  training rules switch on with `Battleground.StoreStatistics.Enable = 1`.
+
+Run notes:
+
+- Run it only while the owner is offline. A full 15v15 run takes about 2 h.
+- Random bots never queue for a battleground in the dojo: `Playerbots.RandomBotJoinBG = 0` (a training rule) and
+  the stock `RandomBotAutoJoinBG = 0`. The run refuses any other setting. A live leave (the cap, an abort, the
+  probe) puts the battleground in the core's free-slot queue, and only an empty queue keeps it shut.
+- An instance provisioned before the statistics rule fails its preflight until `realm provision --configs-only`.
+- To stop a case early: `realm --layout <layout> ra "dojo sota abort"`, then `world-stop`.
+- The plan's commands: the probe is `--probe --size 7 --matches 0 --no-negative --no-ab-baseline`, the smoke
+  `--size 7 --matches 1 --no-ab-baseline`, and the receipts `--size 15 --matches 3`.
+
 ### Yogg brain teams
 
 `realm --layout <layout> gate-campaign --gate yogg --runs 3` requires consecutive

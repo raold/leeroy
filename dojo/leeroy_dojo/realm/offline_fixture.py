@@ -31,9 +31,10 @@ def validate_training(fixture):
 class FixtureCheckpoint:
     KINDS = ("auth", "characters", "playerbots")
 
-    def __init__(self, layout):
+    def __init__(self, layout, name="offline-fixture", validate=validate_training):
         self.layout = layout
-        self.root = layout.secrets / "offline-fixture"
+        self.validate = validate
+        self.root = layout.secrets / name
         self.receipt = self.root / "receipt.json"
 
     def _client(self):
@@ -49,7 +50,7 @@ class FixtureCheckpoint:
             return hashlib.file_digest(file, "sha256").hexdigest()
 
     def save(self, fixture):
-        validate_training(fixture)
+        self.validate(fixture)
         client = self._client()
         if self.receipt.exists():
             raise world.WorldError("refusing to replace an existing fixture checkpoint")
@@ -81,7 +82,7 @@ class FixtureCheckpoint:
         schemas = {kind: self.layout.schemas[kind] for kind in self.KINDS}
         if data.get("format") != 1 or data.get("instance") != self.layout.instance or data.get("schemas") != schemas:
             raise world.WorldError("fixture checkpoint belongs to a different isolated realm")
-        validate_training(data.get("fixture"))
+        self.validate(data.get("fixture"))
         # Validate every file before importing any schema. SQL dumps contain the
         # synthetic account credentials and remain under the private secrets root.
         for kind in self.KINDS:
