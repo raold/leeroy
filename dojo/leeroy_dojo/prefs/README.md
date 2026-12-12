@@ -76,8 +76,11 @@ can't-tell. "Defaults confirmed" is its own outcome. The cross-validated accurac
 
 - The dashboard shows each pair as "Trial N"; the filename carries no setting. The winner stays on screen as the next
   comparison's incumbent (how optuna-dashboard works). Repeats come back as fresh trials with the same settings, in random order (they are not deliberately swapped).
-- The dashboard's trial list shows only an opaque artifact id and unit-scale parameters k0-k5; kind, tag, pairings and
-  settings are in `session/labels.json` (do not show it to him).
+- Stay on the preference page. Do not open the trial table, the plots, the preference history or Analytics during the
+  session: repeats and the defaults are the same trial settings under new numbers (the GP needs equal inputs to treat
+  them as equal), so those views would show which pairs are repeats.
+- The dashboard's trial list shows only an opaque artifact id and unit-scale parameters k0-k5; kind, tag, pairings,
+  study state and settings are in `session/labels.json` (do not show it to him).
 - The control uses only normal-movement windows (each 1 s step at most 7.5 yd, none above 10, every second present,
   alive) for him and for the bot, from his 1 Hz tracks; his speed aura, map jumps and presence give nothing away.
 - CPU only: a pure-Python render (about 0.1 s per variant) and a small GP fit per new pair.

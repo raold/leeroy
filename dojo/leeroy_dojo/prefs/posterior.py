@@ -61,11 +61,9 @@ class Posterior:
         return cand[i], vals[i], vals[0]
 
 
-def cv_accuracy(params: dict[int, Setting], prefs: list[tuple[int, int]], orig: dict[int, int] | None = None,
-                folds: int = 5, seed: int = 3) -> dict:
-    """Held-out pair order, the held-out trials never seen in training. `orig` maps a trial to the trial it copies (a
-    repeat has the settings of its original): a held-out pair's settings are removed from the training comparisons
-    whatever trial number carried them, so a repeat cannot be predicted from its own original. 0.5 is chance."""
+def cv_splits(prefs: list[tuple[int, int]], orig: dict[int, int] | None = None, folds: int = 5, seed: int = 3):
+    """[(train, test)] comparison lists. A held-out pair's settings (a repeat counts as its original) appear in no
+    training comparison, so nothing is predicted from a copy of itself."""
     orig = orig or {}
 
     def root(t):
@@ -74,19 +72,27 @@ def cv_accuracy(params: dict[int, Setting], prefs: list[tuple[int, int]], orig: 
     rng = random.Random(seed)
     idx = list(range(len(prefs)))
     rng.shuffle(idx)
-    right = total = 0
+    out = []
     for f in range(folds):
         test = [i for k, i in enumerate(idx) if k % folds == f]
         held = {root(t) for i in test for t in prefs[i]}
         train = [prefs[i] for i in range(len(prefs)) if root(prefs[i][0]) not in held and root(prefs[i][1]) not in held]
+        out.append((train, [prefs[i] for i in test]))
+    return out
+
+
+def cv_accuracy(params: dict[int, Setting], prefs: list[tuple[int, int]], orig: dict[int, int] | None = None,
+                folds: int = 5, seed: int = 3) -> dict:
+    """Held-out pair order from `cv_splits`. 0.5 is chance."""
+    right = total = 0
+    for f, (train, test) in enumerate(cv_splits(prefs, orig, folds, seed)):
         if len(train) < 3:
             continue
         try:
             post = Posterior(params, train, draws=4, seed=f)
         except ValueError:
             continue
-        for i in test:
-            b, w = prefs[i]
+        for b, w in test:
             mb, mw = post.mean([params[b], params[w]])
             total += 1
             right += mb > mw

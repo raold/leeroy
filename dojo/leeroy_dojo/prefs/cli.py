@@ -84,7 +84,7 @@ def cmd_report(a) -> int:
     report = {"self_agreement": analysis.self_agreement(main_trials, comps),
               "cant_tell_main": analysis.tie_rate(comps), "controls": analysis.control_stats(ctl_trials, ctl),
               "cant_tell_controls": analysis.tie_rate(ctl)}
-    outcome = s.studies["main"].user_attrs.get("validation_outcome")
+    outcome = s._st(s.studies["main"], "validation_outcome")
     val = analysis.validate_stats([], [])
     if "validate" in {st.study_name for st in s.optuna.get_all_study_summaries(s.paths.storage_url)}:
         s.studies["validate"] = s._study("validate", fixed=True)

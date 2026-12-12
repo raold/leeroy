@@ -502,37 +502,62 @@ class StudySmoke(unittest.TestCase):
             self.assertIn(outcome, ("validating", "defaults_confirmed"))
             if outcome == "validating":
                 self.assertEqual(len(s._fixed["validate"]), analysis.VALIDATE_PAIRS)
-                frozen = dict(s.studies["main"].user_attrs["validated_setting"])
+                frozen = dict(s._st(s.studies["main"], "validated_setting"))
                 drive(s, rng, ("validate",), steps=120)
                 vt, vp, vties = s.read(s.studies["validate"])
                 v = analysis.validate_stats(vt, analysis.comparisons(vt, vp, vties))
                 self.assertEqual(v["pairs"], analysis.VALIDATE_PAIRS)
                 again = self.session(root, comparisons=12, repeats=2, controls=0)
                 again.prepare_validation()
-                self.assertEqual(again.studies["main"].user_attrs["validated_setting"], frozen)  # frozen once
+                self.assertEqual(again._st(again.studies["main"], "validated_setting"), frozen)  # frozen once
 
     def assert_blind(self, s, root):
-        """Nothing the dashboard shows on a trial (parameters, user attributes) says kind, tag, pairing or a setting."""
+        """Nothing the dashboard shows (trial parameters and attributes, study attributes, system attributes) says
+        kind, tag, pairing, a setting or a knob name."""
+        banned = ("kind", "tag", "his", "bot", "best", "default", "repeat", "vs", "orig", "space_r", "urgent_mu",
+                  "normal_mu", "offset_sd", "face_rate", "face_median", "ties", "retired", "validated", "pending",
+                  "made", "open_first")
+        shown = []
         for name, study in s.studies.items():
+            self.assertEqual(study.user_attrs, {}, name)  # study-level state lives in the sidecar
+            for key in study._study._storage.get_study_system_attrs(study._study._study_id):
+                self.assertTrue(key.startswith(("preference:", "study:", "optuna")), key)
+                shown.append(key)
+            shown.append(json.dumps(study._study._storage.get_study_system_attrs(study._study._study_id)))
             for tr in study.get_trials():
                 self.assertEqual(set(tr.user_attrs), {"replay"}, name)
                 self.assertTrue(all(k.startswith("k") and k[1:].isdigit() for k in tr.params), name)
                 self.assertTrue(all(0.0 <= v <= 1.0 for v in tr.params.values()))
+                shown.append(json.dumps([tr.params, tr.user_attrs, tr.system_attrs]))
         labels = json.loads((root / "labels.json").read_text(encoding="utf-8"))
         self.assertTrue(any(v.get("kind") for v in labels.values()))  # the key is in the sidecar
-        shown = json.dumps([[tr.params, tr.user_attrs] for st in s.studies.values() for tr in st.get_trials()])
-        for word in ("kind", "tag", "his", "bot", "best", "default", "repeat", "vs", "orig", "space_r", "urgent_mu"):
-            self.assertNotIn(f'"{word}"', shown)
+        self.assertTrue(any("repeat_at" in v for v in labels.values()))  # and so is the study-level state
+        text = " ".join(shown)
+        for word in banned:
+            self.assertNotIn(f'"{word}"', text)
+            self.assertNotIn(f'{word}:', text.replace("preference:", ""))
 
     def test_cv_never_trains_on_the_held_out_settings(self):
-        from leeroy_dojo.prefs.posterior import cv_accuracy
+        from leeroy_dojo.prefs.posterior import cv_accuracy, cv_splits
 
-        rng = random.Random(4)
-        params = {i: knobs.from_unit([rng.random() for _ in knobs.KNOBS]) for i in range(8)}
-        for dup, base in ((8, 0), (9, 1)):  # repeats carry the settings of their originals
-            params[dup] = dict(params[base])
+        # trials 8 and 9 are repeats of 0 and 1: the same settings under new numbers
         prefs = [(0, 1), (2, 3), (4, 5), (6, 7), (1, 2), (3, 4), (5, 6), (8, 9), (0, 7), (2, 5)]
         orig = {8: 0, 9: 1}
+
+        def root(t):
+            return orig.get(t, t)
+
+        for folds in (2, 3, 5):
+            for train, test in cv_splits(prefs, orig, folds=folds):
+                held = {root(t) for pair in test for t in pair}
+                for pair in train:
+                    self.assertFalse({root(t) for t in pair} & held, (pair, test))  # no shared setting
+                # the old rule (train on every comparison outside the held-out ones) would fail the line above
+                old_train = [p for p in prefs if p not in test]
+                self.assertTrue(any({root(t) for t in p} & held for p in old_train) or not test)
+        rng = random.Random(4)
+        params = {i: knobs.from_unit([rng.random() for _ in knobs.KNOBS]) for i in range(8)}
+        params[8], params[9] = dict(params[0]), dict(params[1])
         out = cv_accuracy(params, prefs, orig, folds=3)
         self.assertIn("note", out)
         self.assertLessEqual(out["held_out"], len(prefs))
@@ -552,7 +577,7 @@ class StudySmoke(unittest.TestCase):
             finally:
                 posterior.Posterior.best = original
             self.assertNotIn("validate", s.studies)
-            self.assertEqual(s.studies["main"].user_attrs["validation_outcome"], "defaults_confirmed")
+            self.assertEqual(s._st(s.studies["main"], "validation_outcome"), "defaults_confirmed")
 
 
 if __name__ == "__main__":

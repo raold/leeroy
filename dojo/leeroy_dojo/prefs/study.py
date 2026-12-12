@@ -58,7 +58,10 @@ class _Labels:
     def get(self, study: str, number: int) -> dict:
         return self._data.get(f"{study}:{number}", {})
 
-    def update(self, study: str, number: int, **attrs) -> None:
+    def state(self, study: str) -> dict:
+        return self._data.get(f"{study}:state", {})
+
+    def update(self, study: str, number: int | str, **attrs) -> None:
         self._data.setdefault(f"{study}:{number}", {}).update(attrs)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._data), encoding="utf-8")
@@ -127,7 +130,7 @@ class Session:
         self.studies["main"] = self._study("main", fixed=False)
         self._fixed["controls"] = self._control_pairs()
         study = self.studies["main"]
-        if not study.user_attrs.get("repeat_at"):
+        if not self._st(study, "repeat_at"):
             rng = random.Random(self.seed)
             slots = list(range(MIN_REPEAT_GAP + 2, self.target))
             chosen: list[int] = []
@@ -135,7 +138,7 @@ class Session:
                 s = rng.choice(slots)
                 chosen.append(s)
                 slots = [v for v in slots if abs(v - s) >= 3]
-            study.set_user_attr("repeat_at", sorted(chosen))
+            self._set_st(study, "repeat_at", sorted(chosen))
 
     def _study(self, name: str, fixed: bool):
         sampler = self.optuna.samplers.RandomSampler(seed=self.seed) if fixed else self._gp_sampler(
@@ -166,6 +169,13 @@ class Session:
     def _set_lab(self, study, number: int, **attrs) -> None:
         self._labels.update(study.study_name, number, **attrs)
 
+    def _st(self, study, key: str, default=None):
+        """Study-level state (the dashboard would show study attributes, so none is kept there)."""
+        return self._labels.state(study.study_name).get(key, default)
+
+    def _set_st(self, study, key: str, value) -> None:
+        self._labels.update(study.study_name, "state", **{key: value})
+
     def _upload(self, trial, svg: str, label: str) -> None:
         path = self.paths.artifacts / f"{label}-{trial.number}.svg"
         path.write_text(svg, encoding="utf-8")
@@ -186,7 +196,7 @@ class Session:
 
     def _retire(self, study, trial) -> None:
         self._report_skip(study._study._study_id, trial._trial_id, study._study._storage)
-        study.set_user_attr("retired", sorted(set(study.user_attrs.get("retired", [])) | {trial.number}))
+        self._set_st(study, "retired", sorted(set(self._st(study, "retired", [])) | {trial.number}))
 
     # ---- the generator ----
     def tick(self) -> None:
@@ -208,31 +218,31 @@ class Session:
         attrs = study._study._storage.get_study_system_attrs(study._study._study_id)
         worse = {w for _b, w in get_preferences(attrs)}
         skipped = set(get_skipped_trial_ids(attrs))
-        retired = set(study.user_attrs.get("retired", []))
+        retired = set(self._st(study, "retired", []))
         live = [t for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE, TrialState.RUNNING))
                 if t.number not in worse and t.number not in retired]
         if not any(t._trial_id in skipped for t in live):
             return
         live.sort(key=lambda t: t.number)
         challenger = live[-1]
-        ties = {tuple(p) for p in study.user_attrs.get("ties", [])}
+        ties = {tuple(p) for p in self._st(study, "ties", [])}
         for o in self._lab(study, challenger.number).get("vs", []):
             if o in {t.number for t in live}:
                 ties.add((challenger.number, o))
-        study.set_user_attr("ties", sorted(ties))
+        self._set_st(study, "ties", sorted(ties))
         for t in live:
             if t._trial_id not in skipped:
                 self._report_skip(study._study._study_id, t._trial_id, study._study._storage)
-        study.set_user_attr("retired", sorted(retired | {t.number for t in live}))
+        self._set_st(study, "retired", sorted(retired | {t.number for t in live}))
 
     def _tick_fixed(self, name: str) -> None:
         study = self.studies[name]
         queue = self._fixed.get(name, [])
         if not study.should_generate():
             return
-        made = study.user_attrs.get("made", 0)
+        made = self._st(study, "made", 0)
         active = self._active(study)
-        open_first = study.user_attrs.get("open_first")
+        open_first = self._st(study, "open_first")
         if len(active) == 1 and active[0].number != open_first:
             self._retire(study, active[0])
             active = []
@@ -247,14 +257,14 @@ class Session:
             trial = study.ask()
             self._upload(trial, svg_a, name)
             self._set_lab(study, trial.number, tag=tag, vs=[], **attrs_a)
-            study.set_user_attr("open_first", trial.number)
+            self._set_st(study, "open_first", trial.number)
         else:
             first = active[0]
             trial = study.ask()
             self._upload(trial, svg_b, name)
             self._set_lab(study, trial.number, tag=tag, vs=[first.number], **attrs_b)
-            study.set_user_attr("open_first", -1)
-            study.set_user_attr("made", made + 1)
+            self._set_st(study, "open_first", -1)
+            self._set_st(study, "made", made + 1)
 
     def _decided_main(self, study) -> list[analysis.Comparison]:
         trials, prefs, ties = self.read(study)
@@ -267,7 +277,7 @@ class Session:
         all_trials = study.get_trials(deepcopy=False)
         active = self._active(study)
         comps_made = sum(1 for t in all_trials if self._lab(study, t.number).get("vs"))
-        pending = study.user_attrs.get("pending_repeat")
+        pending = self._st(study, "pending_repeat")
         if comps_made >= self.target and not pending:
             if "main" not in self._announced:
                 self._announced.add("main")
@@ -275,7 +285,7 @@ class Session:
                          f"last one is answered")
             return
         if pending and not any(t.number == pending["first"] for t in active):
-            study.set_user_attr("pending_repeat", None)
+            self._set_st(study, "pending_repeat", None)
             pending = None
         if pending and len(active) == 1 and active[0].number == pending["first"]:
             second_orig = pending["second_orig"]
@@ -283,9 +293,9 @@ class Session:
             trial = self._enqueued(study, setting)
             self._upload(trial, pairs.render_setting(self.clip, setting, self.view)[0], "main")
             self._set_lab(study, trial.number, tag="repeat", orig=second_orig, vs=[pending["first"]])
-            study.set_user_attr("pending_repeat", None)
+            self._set_st(study, "pending_repeat", None)
             return
-        if comps_made in study.user_attrs.get("repeat_at", []) and not pending and len(active) <= 1:
+        if comps_made in self._st(study, "repeat_at", []) and not pending and len(active) <= 1:
             pick = self._pick_repeat(study)
             if pick is not None:
                 for t in active:
@@ -296,7 +306,7 @@ class Session:
                 trial = self._enqueued(study, setting)
                 self._upload(trial, pairs.render_setting(self.clip, setting, self.view)[0], "main")
                 self._set_lab(study, trial.number, tag="repeat", orig=first, vs=[])
-                study.set_user_attr("pending_repeat", {"first": trial.number, "second_orig": second})
+                self._set_st(study, "pending_repeat", {"first": trial.number, "second_orig": second})
                 return
         n = len(all_trials)
         if n == 0:
@@ -326,13 +336,13 @@ class Session:
     def _pick_repeat(self, study):
         """(opponent, challenger) of an earlier decided main comparison that has not come back yet."""
         comps = [c for c in self._decided_main(study) if c.tag == "main" and c.winner is not None]
-        repeated = {tuple(p) for p in study.user_attrs.get("repeated", [])}
+        repeated = {tuple(p) for p in self._st(study, "repeated", [])}
         eligible = comps[:max(0, len(comps) - (MIN_REPEAT_GAP - 1))]
         eligible = [c for c in eligible if (c.opponent, c.challenger) not in repeated]
         if not eligible:
             return None
         c = random.Random(f"{self.seed}:{len(comps)}:pick").choice(eligible)
-        study.set_user_attr("repeated", sorted(repeated | {(c.opponent, c.challenger)}))
+        self._set_st(study, "repeated", sorted(repeated | {(c.opponent, c.challenger)}))
         return c.opponent, c.challenger
 
     # ---- reading ----
@@ -341,7 +351,7 @@ class Session:
 
         attrs = study._study._storage.get_study_system_attrs(study._study._study_id)
         prefs = [tuple(p) for p in get_preferences(attrs)]
-        ties = {tuple(p) for p in study.user_attrs.get("ties", [])}
+        ties = {tuple(p) for p in self._st(study, "ties", [])}
         trials = [{"number": t.number, "params": dict(t.params), "attrs": self._lab(study, t.number),
                    "setting": clamp(setting_of(t.params)) if t.params else {}}
                   for t in study.get_trials(deepcopy=False)]
@@ -353,9 +363,9 @@ class Session:
         from .knobs import to_unit
 
         main = self.studies["main"]
-        if main.user_attrs.get("validation_outcome") == "defaults_confirmed":
+        if self._st(main, "validation_outcome") == "defaults_confirmed":
             return "defaults_confirmed"
-        frozen = main.user_attrs.get("validated_setting")
+        frozen = self._st(main, "validated_setting")
         if frozen is None:
             from .posterior import Posterior
 
@@ -367,9 +377,9 @@ class Session:
             self.log(f"[validate] posterior best {gap:.2f} from the defaults on the 0-1 scale "
                      f"(mean {mean_best:.2f} against {mean_def:.2f})")
             if gap < SAME_SETTING_UNIT:
-                main.set_user_attr("validation_outcome", "defaults_confirmed")
+                self._set_st(main, "validation_outcome", "defaults_confirmed")
                 return "defaults_confirmed"
-            main.set_user_attr("validated_setting", best)
+            self._set_st(main, "validated_setting", best)
             frozen = best
         self.add_validation(clamp(frozen))
         return "validating"
