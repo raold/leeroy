@@ -1,0 +1,66 @@
+<svg width="200" height="200" viewBox="0 0 200 200" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Leeroy logo: guild crest">
+  <defs>
+    <linearGradient id="frost" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8fd3ff"/>
+      <stop offset="0.5" stop-color="#3a86e8"/>
+      <stop offset="1" stop-color="#16397d"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe08a"/>
+      <stop offset="1" stop-color="#d39b1e"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+    <clipPath id="shield-clip">
+      <path d="M100 30 L156 50 V100 C156 136 132 160 100 172 C68 160 44 136 44 100 V50 Z"/>
+    </clipPath>
+    <style>
+      @keyframes float   { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-5px) } }
+      @keyframes orbit   { to { transform: rotate(360deg) } }
+      @keyframes twinkle { 0%,100% { opacity: .25 } 50% { opacity: 1 } }
+      @keyframes ember   { 0%,100% { opacity: .35 } 50% { opacity: .9 } }
+      @keyframes sweep   { 0% { transform: translateX(-130px) } 55%,100% { transform: translateX(130px) } }
+      .crest  { transform-origin: 100px 100px; animation: float 5s ease-in-out infinite }
+      .orbit  { transform-origin: 100px 100px; animation: orbit 24s linear infinite }
+      .s1 { animation: twinkle 2.6s ease-in-out infinite }
+      .s2 { animation: twinkle 2.6s ease-in-out .5s infinite }
+      .s3 { animation: twinkle 2.6s ease-in-out 1s infinite }
+      .s4 { animation: twinkle 2.6s ease-in-out 1.5s infinite }
+      .s5 { animation: twinkle 2.6s ease-in-out 2s infinite }
+      .halo  { animation: ember 3.2s ease-in-out infinite }
+      .glint { animation: sweep 5s ease-in-out infinite }
+      @media (prefers-reduced-motion: reduce) { * { animation: none !important } }
+    </style>
+  </defs>
+
+  <!-- the guild: five members circling the crest -->
+  <g class="orbit">
+    <circle class="s1" cx="100" cy="14" r="4" fill="url(#gold)"/>
+    <circle class="s2" cx="182" cy="74" r="3.5" fill="#8fd3ff"/>
+    <circle class="s3" cx="151" cy="170" r="4" fill="url(#gold)"/>
+    <circle class="s4" cx="49" cy="170" r="3.5" fill="#8fd3ff"/>
+    <circle class="s5" cx="18" cy="74" r="4" fill="url(#gold)"/>
+  </g>
+
+  <g class="crest">
+    <!-- shield -->
+    <path d="M100 30 L156 50 V100 C156 136 132 160 100 172 C68 160 44 136 44 100 V50 Z" fill="url(#frost)" stroke="url(#gold)" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M100 41 L146 57 V100 C146 129 127 149 100 160 C73 149 54 129 54 100 V57 Z" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.5"/>
+    <g clip-path="url(#shield-clip)">
+      <rect class="glint" x="60" y="20" width="44" height="170" fill="url(#shine)" transform="skewX(-12)"/>
+    </g>
+    <!-- the rune: an L forged from a sword -->
+    <g class="halo" filter="url(#glow)">
+      <path d="M77 72 H97 M87 72 V130 H124" stroke="#ffd36b" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <path d="M77 72 H97 M87 72 V130 H124" stroke="url(#gold)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M87 62 V72" stroke="url(#gold)" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="87" cy="58" r="4.5" fill="url(#gold)"/>
+  </g>
+</svg>

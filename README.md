@@ -1,4 +1,8 @@
-# leeroy
+<p align="center">
+  <img src=".github/assets/logo.svg" width="96" alt="Leeroy" />
+</p>
+
+<h1 align="center">leeroy</h1>
 
 [![ci](https://github.com/raold/leeroy/actions/workflows/ci.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/ci.yml)
 [![patches](https://github.com/raold/leeroy/actions/workflows/patches.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/patches.yml)
