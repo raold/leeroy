@@ -84,7 +84,11 @@ float SpaceRadius(Role role, double spaceU)
 
 std::uint32_t DrawDelayMs(DelayClass const& delay, double memberOffsetS, Rng& rng)
 {
-    double const s = delay.mu + memberOffsetS + delay.sigma * rng.Normal() + rng.Exponential(delay.tau);
+    // The normal part, then the tail: two statements, since the order of two draws within one expression is
+    // unspecified and a compiler may pick either per inlined copy, which would break a seed's stream.
+    double const normal = rng.Normal();
+    double const tail = rng.Exponential(delay.tau);
+    double const s = delay.mu + memberOffsetS + delay.sigma * normal + tail;
     return static_cast<std::uint32_t>(std::lround(std::clamp(s, delay.minS, delay.maxS) * 1000.0));
 }
 
@@ -191,7 +195,8 @@ SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, s
     }
     if (front)
         return SpaceResult::Reordered;
-    double const turn = Radians(rng.Uniform(kSpaceTurnMinDeg, kSpaceTurnMaxDeg)) * (rng.Uniform() < 0.5 ? -1.0 : 1.0);
+    double const size = Radians(rng.Uniform(kSpaceTurnMinDeg, kSpaceTurnMaxDeg)); // then its side: one draw each
+    double const turn = size * (rng.Uniform() < 0.5 ? -1.0 : 1.0);
     for (double const way : {turn, -turn})
     {
         HazardPoint const turned = TurnAround(from, first, way);
