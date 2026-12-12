@@ -60,28 +60,30 @@ Leeroy.Decisions.BankRestock.Enable = 1
 Leeroy.RaidLead.Enable = 1
 
 # Raid etiquette, each ritual with its own switch (all need Enable):
-# - Marks: in his group and in raids a cast bot leads, a bot main tank in a fight with a trash pack of two or more
-#   puts skull on its kill target and cross on the next, and moves them as they die; a boss fought alone gets the
-#   skull, which comes back off once adds join. Anyone else's mark (his, or a raid strategy's, or one on a unit the
-#   tank cannot see) and any mark he set in the last 2 minutes stand them down for the fight; his are never moved
-#   or cleared.
+# - Marks: inside dungeons and raids only, in his group and in raids a cast bot leads, a bot main tank in a fight
+#   with a trash pack of two or more puts skull on its kill target and cross on the next, and moves them as they
+#   die; a boss fought alone gets the skull, which comes back off once adds join. Anyone else's mark (his, a raid
+#   strategy's, or one on a unit the tank has not seen for less than 2 minutes) and any mark he set in the last 2
+#   minutes stand them down for the fight; his are never moved or cleared.
 # - PullTimer: his DBM pull timer (DBM's DBMv4-PT addon message) or his own "pull in 10" line holds a
-#   dungeon-clear boss pull until it ends, and his cancel (/dbm pull 0) holds it until he starts a new one, a fight
-#   starts, or 60 s pass; without dungeon-clear his group's bot main tank pulls at his zero (his skull, else his
-#   target, else the nearest boss). Before a dungeon-clear raid boss pull with him in the raid: in a raid a human
-#   leads, the tank says one short raid line and pulls 10 s later (no bot bar, no bot ready check, nobody promoted);
-#   in a raid a bot leads, the bot raid leader puts up a 10 s bar his DBM shows with one raid warning. No ritual
-#   without him in the group (offline raids). Encounters a dungeon-clear event driver starts itself (Trial of the
-#   Crusader's Barrett Ramsey stages, the ICC gunship, Blackwing Lair's driver, pull-back bosses) get none, and
-#   his bar does not hold them.
-# - ReadyCheck: bots answer his ready checks over a few seconds (most within 2 s, a tail to 6 s, never two on one
-#   tick), not ready when dead, drinking below 30% mana, or more than 80 yards from whoever started it, without
+#   dungeon-clear boss pull until it ends (any count; held 120 s at most), and his cancel (/dbm pull 0) holds it
+#   until he starts a new one, a fight starts, or 60 s pass; without dungeon-clear his group's bot main tank pulls
+#   at his zero (his skull, else his target, else the nearest boss). Before a dungeon-clear raid boss pull with him
+#   in the raid: in a raid a human leads, the tank says one short raid line and pulls 10 s later (no bot bar, no bot
+#   ready check, nobody promoted); in a raid a bot leads, the bot raid leader puts up a 10 s bar his DBM shows with
+#   one raid warning. No ritual without him in the group (offline raids). Encounters a dungeon-clear event driver
+#   starts itself (Trial of the Crusader's Barrett Ramsey stages, the ICC gunship, Blackwing Lair's driver,
+#   pull-back bosses) get none, and his bar does not hold them.
+# - ReadyCheck: bots answer his ready checks over a few seconds (most within 2 s, a tail to 6 s, at least 60 ms
+#   apart), not ready when dead, drinking below 30% mana, or more than 80 yards from whoever started it, without
 #   their readiness whispers and with at most one short line now and then; in a raid a bot leads, with him in it,
 #   the bot raid leader sends one ready check per boss attempt before the bar, and goes on after 35 s without his
 #   answer (his "not ready" waits 20 s). Needs the local playerbots patch (PlayerbotReadyCheckHook).
 # The pull timer and the bot leader's ready check need the local dungeon-clear patch (DcPullGate). Logs
-# etiquette_mark, etiquette_pull_timer and etiquette_ready (ids and counts). Reloadable with .reload config; 0
-# gives the stock behaviour back at once (marks already up stay up).
+# etiquette_mark, etiquette_pull_timer and etiquette_ready (ids and counts). Keyed to his character: a group with
+# another player but not him gets no ritual; his self-bot is still him. Reloadable with .reload config; 0 (or
+# Leeroy.Enable = 0) gives the stock behaviour back at once (marks already up stay up; an open bot ready check goes
+# out finished).
 Leeroy.Etiquette.Enable = 1
 Leeroy.Etiquette.Marks = 1
 Leeroy.Etiquette.PullTimer = 1

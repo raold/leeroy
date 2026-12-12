@@ -1,0 +1,101 @@
+From 9d375726539801a16eef8ce4b7e3403b8ea09331 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:37:50 -0500
+Subject: [PATCH 14/14] Let another module hold a boss pull for a moment before
+ it
+
+A raid boss pull goes ahead as soon as the raid muster and Wait at Boss
+pass: the tank walks in with no ready check and no pull timer anyone in
+the raid can see.
+
+A module may now install a DcPullGate. DungeonClearEngageBossAction asks
+it as its last hold, after the muster, Wait at Boss and the
+boss-specific holds (Vaelastrasz's rouse, Chromaggus's cage, a pull-back
+boss), right before EngageDirect, never while the leader is in combat.
+While it answers true the leader holds at the standoff as it does for
+the muster (soft stop, no stall, the status panel reads "pull countdown
+for <boss>"); the first tick it answers false the pull goes ahead at
+once, so a countdown the module shows ends on the pull. The gate runs on
+the leader's map thread and must never hold a pull indefinitely.
+Nothing changes until a gate is installed.
+---
+ .../DungeonClear/Action/DcEngageActions.cpp   | 11 +++++
+ src/Ai/Dungeon/DungeonClear/Util/DcPullGate.h | 40 +++++++++++++++++++
+ 2 files changed, 51 insertions(+)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcPullGate.h
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+index 3dcc018..4ba5a2f 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+@@ -57,6 +57,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPartyWideChain.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcPullGate.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPackLeashDecision.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcBreadcrumb.h"
+@@ -1150,6 +1151,16 @@ bool DungeonClearEngageBossAction::Execute(Event event)
+         return true;
+     }
+ 
++    // Pull gate: another module's moment before the pull (a ready check, a pull timer the raid can see). Last hold
++    // before the engage, so its countdown ends on a pull that goes ahead at once. Never in a fight.
++    if (DcPullGate* gate = DcPullGate::Get(); gate && !bot->IsInCombat() && gate->Holds(bot, boss))
++    {
++        DcMovement::StopBot(bot, DcMovement::Stop::Soft);
++        ClearStall(context);
++        SetPhase(context, "pull countdown for " + next->name);
++        return true;
++    }
++
+     DcApproachState& appr = context->GetValue<DcApproachState&>(DcKey::ApproachState)->Get();
+     if (!EngageDirect(static_cast<Unit*>(boss)))
+     {
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullGate.h b/src/Ai/Dungeon/DungeonClear/Util/DcPullGate.h
+new file mode 100644
+index 0000000..e20eb6b
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullGate.h
+@@ -0,0 +1,40 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCPULLGATE_H
++#define _PLAYERBOT_DCPULLGATE_H
++
++#include <atomic>
++
++class Creature;
++class Player;
++
++// Lets another module hold a boss pull for a moment of its own (a ready check, a pull timer the raid can see)
++// before the tank commits it. Nothing changes until a module installs a gate (once, before maps update).
++//
++// DungeonClearEngageBossAction asks it as its last hold, after the raid muster, Wait at Boss and the
++// boss-specific holds, right before the engage, on every tick the action runs, from the leader's map thread.
++// While it answers true the leader holds at the standoff exactly as it does for the muster; the first tick it
++// answers false the pull goes ahead.
++// A gate answers false at once for a pull it does not handle, and must never hold a pull indefinitely.
++class DcPullGate
++{
++public:
++    virtual ~DcPullGate() = default;
++
++    virtual bool Holds(Player* leader, Creature* boss) = 0;
++
++    static DcPullGate* Get() { return Slot().load(std::memory_order_acquire); }
++    static void Set(DcPullGate* gate) { Slot().store(gate, std::memory_order_release); }
++
++private:
++    static std::atomic<DcPullGate*>& Slot()
++    {
++        static std::atomic<DcPullGate*> slot{nullptr};
++        return slot;
++    }
++};
++
++#endif  // _PLAYERBOT_DCPULLGATE_H

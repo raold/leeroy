@@ -91,6 +91,10 @@ LEEROY_TEST(Etiquette_DbmPullTimerParses)
     CHECK_EQ(Dbm("DBMv4-PT\t15\t631").value_or(999), 15u);
     CHECK_EQ(Dbm("DBMv4-PT\t3").value_or(999), 3u);
     CHECK_EQ(Dbm("DBMv4-PT\t60").value_or(999), 60u);
+    CHECK_EQ(Dbm("DBMv4-PT\t61").value_or(999), 61u);         // any count of his is a bar
+    CHECK_EQ(Dbm("DBMv4-PT\t120").value_or(999), 120u);
+    CHECK_EQ(Dbm("DBMv4-PT\t300").value_or(999), kMaxPullSeconds);   // held 120 s at most
+    CHECK_EQ(Dbm("DBMv4-PT\t9999999").value_or(999), kMaxPullSeconds);
     CHECK_EQ(Dbm("DBMv4-PT\t10.5").value_or(999), 10u);
     CHECK_EQ(Dbm("DBMv4-PT\t0").value_or(999), 0u);     // a cancel
     CHECK_EQ(Dbm("DBMv4-PT\t0.0").value_or(999), 0u);
@@ -101,7 +105,7 @@ LEEROY_TEST(Etiquette_DbmPullTimerRefusesMalformedText)
 {
     for (std::string const text : {"", "DBMv4-PT", "DBMv4-PT\t", "DBMv4-PT\t\t604", "DBMv4-PT\tabc", "DBMv4-PT\t-5",
              "DBMv4-PT\t+5", "DBMv4-PT\t 10", "DBMv4-PT\t10 ", "DBMv4-PT\t10s", "DBMv4-PT\t10.", "DBMv4-PT\t.5",
-             "DBMv4-PT\t1", "DBMv4-PT\t2", "DBMv4-PT\t2.9", "DBMv4-PT\t0.5", "DBMv4-PT\t61", "DBMv4-PT\t9999999",
+             "DBMv4-PT\t1", "DBMv4-PT\t2", "DBMv4-PT\t2.9", "DBMv4-PT\t0.5", "DBMv4-PT\t9999999999",
              "DBMv4-PT\t1e3", "DBMv4-PTX\t10", "DBMv4-PT 10", "dbmv4-pt\t10", "DBMv4-Pizza\t10\tPull in\ttrue",
              "DBMv4-BT\t300", "BigWigs\tPull 10", "\tDBMv4-PT\t10"})
         CHECK(!ParseDbmPullTimer(text));
@@ -122,14 +126,17 @@ LEEROY_TEST(Etiquette_BotTimerTextIsWhatHisDbmReads)
 LEEROY_TEST(Etiquette_HisPullTextParses)
 {
     CHECK_EQ(ParsePullText("pull in 10").value_or(0), 10u);
-    CHECK_EQ(ParsePullText("Pull in 10 sec. (Sent by Leeroy)").value_or(0), 10u);
+    CHECK_EQ(ParsePullText("Pull in 10 sec. (from the boss mod)").value_or(0), 10u);   // a countdown line with a note
     CHECK_EQ(ParsePullText("PULL 8").value_or(0), 8u);
     CHECK_EQ(ParsePullText("pulling in 5s").value_or(0), 5u);
     CHECK_EQ(ParsePullText("  pull in 15 seconds!  ").value_or(0), 15u);
     CHECK_EQ(ParsePullText("pull 3").value_or(0), 3u);
-    for (char const* line : {"pull now", "Pull now!", "pull in 5 min", "pull in 2", "pull 61", "pull 100",
-             "pull in10", "pullin 10", "pull the boss in 10", "pull in 10 sec (sent by X", "pull in 10 and go",
-             "we pull in 10", "pull", "", "pulling", "pull in -5", "{rt8} Heroic mode pull {rt8}"})
+    CHECK_EQ(ParsePullText("pull 61").value_or(0), 61u);
+    CHECK_EQ(ParsePullText("pull in 100").value_or(0), 100u);
+    CHECK_EQ(ParsePullText("pull in 300 sec").value_or(0), kMaxPullSeconds);
+    for (char const* line : {"pull now", "pull now please", "pull in 5 min", "pull in 2", "pull in 1234567890",
+             "pull in10", "pullin 10", "pull the boss in 10", "pull in 10 sec (a note", "pull in 10 and go",
+             "we pull in 10", "pull", "", "pulling", "pull in -5", "{rt8} heroic pull soon {rt8}"})
         CHECK(!ParsePullText(line));
 }
 
@@ -261,9 +268,9 @@ LEEROY_TEST(Etiquette_NotReadyRules)
     ReadyFacts rage = drinking;
     rage.usesMana = false;
     CHECK(ReadyVerdict(rage) == NotReady::None);
-    ReadyFacts far;
-    far.nearInitiator = false;
-    CHECK(ReadyVerdict(far) == NotReady::Far);
+    ReadyFacts distant;
+    distant.nearInitiator = false;
+    CHECK(ReadyVerdict(distant) == NotReady::Far);
     CHECK_EQ(std::string(NotReadyCode(NotReady::Drinking)), std::string("drinking"));
     CHECK_EQ(std::string(NotReadyCode(NotReady::None)), std::string("ready"));
 }
@@ -758,16 +765,16 @@ LEEROY_TEST(Etiquette_OurOwnLeftoverMarkIsNotSomeoneElses)
 
 LEEROY_TEST(Etiquette_UnseenIconsAreSomeoneElses)
 {
-    CHECK_EQ(IconUnit(0, false, false), std::uint64_t{0});
-    CHECK_EQ(IconUnit(71, true, false), std::uint64_t{0});    // known dead: free
-    CHECK_EQ(IconUnit(71, true, true), std::uint64_t{71});
-    CHECK_EQ(IconUnit(71, false, false), std::uint64_t{71});  // unseen: still his
+    CHECK_EQ(IconUnit(0, false, false, 0), std::uint64_t{0});
+    CHECK_EQ(IconUnit(71, true, false, 0), std::uint64_t{0});    // known dead: free
+    CHECK_EQ(IconUnit(71, true, true, 0), std::uint64_t{71});
+    CHECK_EQ(IconUnit(71, false, false, 0), std::uint64_t{71});  // unseen: still his
 
     MarkMemory memory;
     MarkFacts facts;
     facts.enemies = {Enemy(72, 100.0f), Enemy(73, 90.0f)};
     facts.tankTarget = 72;
-    facts.icons[kSkull] = IconUnit(79, false, false);   // his skull on a mob the tank cannot see
+    facts.icons[kSkull] = IconUnit(79, false, false, 5000);   // his skull on a mob the tank cannot see
     MarkPlan plan = PlanMarks(facts, memory);
     CHECK(!plan.skull && !plan.cross && memory.standDown);
 
@@ -777,7 +784,7 @@ LEEROY_TEST(Etiquette_UnseenIconsAreSomeoneElses)
     MarkFacts seen;
     seen.enemies = {Enemy(72, 100.0f), Enemy(73, 90.0f)};
     seen.tankTarget = 72;
-    seen.icons[kSkull] = IconUnit(79, false, false);
+    seen.icons[kSkull] = IconUnit(79, false, false, 5000);
     plan = PlanMarks(seen, ours);
     CHECK(!ours.standDown && plan.skull && *plan.skull == 72);
 }
@@ -815,4 +822,72 @@ LEEROY_TEST(Etiquette_SkullAtHisZeroNeverOverHisMarks)
     CHECK(!SkullFree(lately));
     SkullFacts none;
     CHECK(!SkullFree(none));
+}
+
+LEEROY_TEST(Etiquette_UnseenIconsAreHisOnlyForAWhile)
+{
+    CHECK_EQ(IconUnit(71, false, false, kUnseenIconMs - 1), std::uint64_t{71});
+    CHECK_EQ(IconUnit(71, false, false, kUnseenIconMs), std::uint64_t{0});   // a corpse long gone: free again
+
+    // His stale skull out of sight for two minutes no longer stands the marks down.
+    MarkMemory memory;
+    MarkFacts facts;
+    facts.enemies = {Enemy(72, 100.0f), Enemy(73, 90.0f)};
+    facts.tankTarget = 72;
+    facts.icons[kSkull] = IconUnit(79, false, false, kUnseenIconMs);
+    MarkPlan const plan = PlanMarks(facts, memory);
+    CHECK(!memory.standDown && plan.skull && *plan.skull == 72);
+
+    // Nor does it refuse the skull at his zero.
+    SkullFacts stale;
+    stale.target = 81;
+    stale.skull = 85;
+    stale.skullUnseenMs = kUnseenIconMs - 1;
+    CHECK(!SkullFree(stale));
+    stale.skullUnseenMs = kUnseenIconMs;
+    CHECK(SkullFree(stale));
+}
+
+LEEROY_TEST(Etiquette_HisSelfBotIsNotABot)
+{
+    CHECK(CountsAsBot(true, 5, 1));
+    CHECK(!CountsAsBot(true, 1, 1));    // his own character with a self-bot AI is still him
+    CHECK(!CountsAsBot(false, 5, 1));
+}
+
+LEEROY_TEST(Etiquette_APatrolFightRearmsTheBossPull)
+{
+    // A patrol reaches the leader during the countdown: released, but the boss never fought.
+    Ritual ritual;
+    Step(ritual, At(0));
+    RitualInputs in = At(4000);
+    in.botsAnswered = true;
+    in.humanReady = true;
+    Step(ritual, in);
+    CHECK(ritual.stage == Stage::BotTimer);
+    in = At(6000);
+    in.fighting = true;
+    RitualActions a = Step(ritual, in);
+    CHECK(a.cancelTimer && !Holds(ritual) && ritual.doneByFight);
+    CHECK(!RearmAfterFight(ritual, false, true));   // still fighting
+    CHECK(RearmAfterFight(ritual, false, false));
+    CHECK(ritual.stage == Stage::Start && ritual.readyCheckSent);
+    a = Step(ritual, At(20000));
+    CHECK(!a.startReadyCheck && a.startTimer);       // the countdown again, no second check
+
+    // The boss joined the fight: that is an attempt, not a patrol.
+    Ritual boss;
+    Step(boss, At(0));
+    in = At(2000);
+    in.fighting = true;
+    Step(boss, in);
+    CHECK(!RearmAfterFight(boss, true, false));
+
+    // A countdown that ran out is a pull that went: nothing to rearm.
+    Ritual pulled;
+    in = At(0);
+    in.readyCheck = false;
+    Step(pulled, in);
+    Step(pulled, At(kBotPullSeconds * 1000));
+    CHECK(!Holds(pulled) && !RearmAfterFight(pulled, false, false));
 }

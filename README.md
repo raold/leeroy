@@ -437,6 +437,12 @@ output in `patches/`:
   queue. About 200 piled up at the Storm Peaks' Foot Steppes graveyard. Now
   only a fight with mobs pauses the clock; a trip caught in a PvP loop
   teleports to its destination as it did before #3032.
+- **Ready check answers** (playerbots patches 0082-0083): 0082 fixes a bot's
+  own ready check answer, which packed the bot's GUID before the state byte, so
+  the core read the GUID's low byte as the answer. 0083 is an inert hook
+  another module can install to answer chosen bots' ready checks itself, at a
+  human pace and without their readiness whispers to the player. mod-leeroy
+  installs it for raid etiquette (`Leeroy.Etiquette.ReadyCheck`).
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
   install so a bot's follow position, and its way out of a ground effect,
   avoid known hazards. mod-leeroy installs it for the player's group only.
@@ -556,6 +562,12 @@ output in `patches/`:
   Razorscale is started at the Expedition Commander. Both raids are advertised
   in a header mod-leeroy probes, so the guild's offline raids run them only on a
   build that has them.
+- **Pull gate** (mod-dungeon-clear patch 0014): an inert hook another module
+  can install to hold a boss pull for a moment, asked as the last hold before
+  the tank engages. mod-leeroy uses it in the player's raids for raid
+  etiquette: his DBM pull timer holds the pull, and before it the tank says a
+  countdown line (a raid he leads) or a bot raid leader runs a ready check and
+  a 10 s DBM bar.
 
 Apply them to a checkout of each module with
 `git am /path/to/leeroy/patches/<module>/*.patch`.

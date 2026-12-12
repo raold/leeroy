@@ -27,6 +27,7 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <iterator>
@@ -94,7 +95,8 @@ std::atomic<bool> readyHookInstalled{false};
 Et::Switches Current()
 {
     Et::Switches s;
-    s.enable = swEnable.load(std::memory_order_relaxed);
+    // Leeroy.Enable = 0 stops etiquette too, as it does the lead and the strings.
+    s.enable = swEnable.load(std::memory_order_relaxed) && LeeroyModule::Instance().Enabled();
     s.marks = swMarks.load(std::memory_order_relaxed);
     s.pullTimer = swPull.load(std::memory_order_relaxed);
     s.readyCheck = swReady.load(std::memory_order_relaxed);
@@ -167,6 +169,7 @@ struct Check
     bool logged = false;
     std::uint64_t firstSentMs = 0;
     std::uint64_t lastSentMs = 0;
+    std::uint64_t planSpreadMs = 0;   // first to last planned answer
 };
 std::unordered_map<std::uint32_t, Check> checks;            // group -> its ready check
 std::unordered_map<std::uint32_t, std::uint64_t> lastLine;  // group -> its last not-ready line
@@ -187,13 +190,40 @@ struct MarkRecord
     bool fighting = false;
 };
 std::unordered_map<std::uint32_t, MarkRecord> marks;   // group -> its marks
+struct Unseen
+{
+    std::uint64_t guid = 0;
+    std::uint64_t sinceMs = 0;
+};
+std::unordered_map<std::uint32_t, std::array<Unseen, Et::kIcons>> unseenIcons;   // group -> when each went unseen
+std::uint64_t othersStandDowns = 0;   // fights the marks stood down for someone else's mark, since start
+Et::Switches lastSwitches;            // as the last tick applied them
 std::uint64_t hisMarkMs = 0;
 std::uint32_t hisMarkGroup = 0;
 std::vector<std::uint32_t> leadGroups;   // raids a cast bot leads (offline raids)
 std::uint64_t untilMarksMs = 0;
 std::uint64_t untilLeadGroupsMs = 0;
 
-bool IsBot(Player* player) { return player && GET_PLAYERBOT_AI(player); }
+// A bot body that is not his: his self-bot is still him (Et::CountsAsBot).
+bool IsBot(Player* player)
+{
+    return player && Et::CountsAsBot(GET_PLAYERBOT_AI(player) != nullptr, Low(player), HumanGuid());
+}
+
+// How long the unit of a group's icon has been out of the tank's sight; 0 while it is seen or the icon is empty.
+std::uint64_t UnseenForMs(std::uint32_t groupLow, std::size_t icon, std::uint64_t guid, bool resolved,
+    std::uint64_t now)
+{
+    Unseen& slot = unseenIcons[groupLow][icon];
+    if (!guid || resolved)
+    {
+        slot = {};
+        return 0;
+    }
+    if (slot.guid != guid)
+        slot = {guid, now};
+    return now - slot.sinceMs;
+}
 
 bool OrdinaryGroup(Group const* group)
 {
@@ -305,6 +335,9 @@ void Schedule(Check& check, Group* group, std::uint64_t now)
             bots.push_back(member);
     std::vector<std::uint32_t> const delays =
         Et::AnswerDelaysMs(bots.size(), now ^ (static_cast<std::uint64_t>(Low(group->GetGUID())) << 32));
+    if (!delays.empty())
+        check.planSpreadMs = *std::max_element(delays.begin(), delays.end())
+            - *std::min_element(delays.begin(), delays.end());
     std::lock_guard guard(shared);
     for (std::size_t i = 0; i < bots.size(); ++i)
     {
@@ -327,8 +360,8 @@ void LogCheck(std::uint32_t groupLow, Check& check)
     }
     if (auto const dropped = readyLog.Allow(NowMs()))
         LOG_INFO("module.leeroy", "etiquette_ready group={} source={} bots={} answered={} not_ready={} spread_ms={} "
-            "his={} line={} dropped={}", groupLow, check.botLed ? "bot" : "his", check.answers.size(), sent, notReady,
-            check.lastSentMs - check.firstSentMs,
+            "plan_ms={} his={} line={} dropped={}", groupLow, check.botLed ? "bot" : "his", check.answers.size(), sent,
+            notReady, check.lastSentMs - check.firstSentMs, check.planSpreadMs,
             !check.humanReady ? "none" : *check.humanReady ? "ready" : "not_ready", check.lineSaid ? 1 : 0, *dropped);
 }
 
@@ -424,14 +457,18 @@ void TickChecks(std::uint64_t now)
     for (auto it = checks.begin(); it != checks.end();)
     {
         Check& check = it->second;
-        // One answer a tick at most: never two on one tick.
-        Answer* due = nullptr;
+        // Every answer due by now, in planned order: the plan keeps them at least kAnswerMinGapMs apart, so on a
+        // normal tick that is one, and a slow tick does not stretch the rest of the plan.
         if (!check.finishedSeen)
+        {
+            std::vector<Answer*> due;
             for (Answer& answer : check.answers)
-                if (!answer.sent && answer.dueMs <= now && (!due || answer.dueMs < due->dueMs))
-                    due = &answer;
-        if (due)
-            SendAnswer(it->first, check, *due, now);
+                if (!answer.sent && answer.dueMs <= now)
+                    due.push_back(&answer);
+            std::sort(due.begin(), due.end(), [](Answer const* a, Answer const* b) { return a->dueMs < b->dueMs; });
+            for (Answer* answer : due)
+                SendAnswer(it->first, check, *answer, now);
+        }
         bool const over = check.finishedSeen || AllAnswered(check);
         // A bot-led check ends with its ritual (FinishBotReadyCheck), which waits for his answer too; his own ends
         // once it is answered or his client ends it.
@@ -524,11 +561,12 @@ bool SkullFor(Group* group, Player* tank, Creature* target)
     facts.skull = skull.GetRawValue();
     facts.skullResolved = holder != nullptr;
     facts.skullAlive = holder && holder->IsAlive();
+    std::uint64_t const now = NowMs();
+    facts.skullUnseenMs = UnseenForMs(groupLow, Et::kSkull, facts.skull, facts.skullResolved, now);
     facts.ours = record.memory.skull;
     for (std::size_t i = 0; i < Et::kIcons; ++i)
         if (i != Et::kSkull && group->GetTargetIcon(static_cast<uint8>(i)) == target->GetGUID())
             facts.targetHasOtherIcon = true;
-    std::uint64_t const now = NowMs();
     facts.hisMarkRecent = hisMarkMs && hisMarkGroup == groupLow && now - hisMarkMs < Et::kHisMarkHoldMs;
     if (!Et::SkullFree(facts))
         return false;
@@ -557,7 +595,7 @@ void PullAtZero(std::uint32_t groupLow, std::uint32_t seconds)
         if (member->IsInCombat() && member->GetMap() == human->GetMap())
             return LogPull(groupLow, "his", seconds, "end", 0, "fighting");
     Player* tank = FindOnline(Low(PlayerbotAI::GetMainTankGuid(group)));
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(tank);
+    PlayerbotAI* ai = IsBot(tank) ? GET_PLAYERBOT_AI(tank) : nullptr;
     if (!ai || !tank->IsAlive() || tank->GetGroup() != group || tank->GetMap() != human->GetMap()
         || Realm::RealmOwns(Low(tank)))
         return LogPull(groupLow, "his", seconds, "end", 0, "no_tank");
@@ -759,12 +797,24 @@ void TickRituals(std::uint64_t now, Et::Switches const& sw)
             it = rituals.erase(it);
             continue;
         }
+        bool rearmed = false;
         if (boss->IsInCombat())
             record.engaged = true;
         else if (record.engaged)
         {
             Et::NewAttempt(record.ritual);
             record.engaged = false;
+            rearmed = true;
+        }
+        else
+        {
+            // Released by a fight the boss never joined (a patrol): once the leader is out of it, the pull is
+            // still to come and gets its countdown (no second ready check).
+            Player* leader = FindOnline(record.leader);
+            rearmed = Et::RearmAfterFight(record.ritual, false, leader && leader->IsInCombat());
+        }
+        if (rearmed)
+        {
             std::lock_guard guard(shared);
             if (auto gate = gates.find(it->first); gate != gates.end() && gate->second.boss == record.boss)
                 gate->second.hold = true;
@@ -821,7 +871,9 @@ void MarkGroup(Group* group, std::uint64_t now)
     Player* tank = FindOnline(Low(PlayerbotAI::GetMainTankGuid(group)));
     MarkRecord& record = marks[groupLow];
     std::vector<Et::MarkEnemy> enemies;
-    if (IsBot(tank) && tank->IsAlive() && tank->GetGroup() == group && tank->IsInCombat())
+    // Dungeons and raids only: questing in the open world gets no marks.
+    if (IsBot(tank) && tank->IsAlive() && tank->GetGroup() == group && tank->IsInCombat() && tank->GetMap()
+        && tank->GetMap()->IsDungeon())
         enemies = EnemiesNear(group, tank);
     if (enemies.empty())
     {
@@ -840,7 +892,8 @@ void MarkGroup(Group* group, std::uint64_t now)
     {
         ObjectGuid const guid = group->GetTargetIcon(static_cast<uint8>(i));
         Unit* unit = guid ? ObjectAccessor::GetUnit(*tank, guid) : nullptr;
-        facts.icons[i] = Et::IconUnit(guid.GetRawValue(), unit != nullptr, unit && unit->IsAlive());
+        std::uint64_t const unseen = UnseenForMs(groupLow, i, guid.GetRawValue(), unit != nullptr, now);
+        facts.icons[i] = Et::IconUnit(guid.GetRawValue(), unit != nullptr, unit && unit->IsAlive(), unseen);
     }
     facts.hisMark = hisMarkMs && hisMarkGroup == groupLow && now - hisMarkMs < Et::kHisMarkHoldMs;
     bool const wasDown = record.memory.standDown;
@@ -849,11 +902,14 @@ void MarkGroup(Group* group, std::uint64_t now)
         group->SetTargetIcon(Et::kSkull, tank->GetGUID(), ObjectGuid(*plan.skull));
     if (plan.cross)
         group->SetTargetIcon(Et::kCross, tank->GetGUID(), ObjectGuid(*plan.cross));
-    if (plan.skull || plan.cross || (record.memory.standDown && !wasDown))
+    bool const stoodDown = record.memory.standDown && !wasDown;
+    if (stoodDown && std::string_view(plan.reason) == "others")
+        ++othersStandDowns;
+    if (plan.skull || plan.cross || stoodDown)
         if (auto const dropped = markLog.Allow(now))
             LOG_INFO("module.leeroy", "etiquette_mark group={} tank={} skull={} cross={} enemies={} reason={} "
-                "dropped={}", groupLow, Low(tank), MarkText(plan.skull), MarkText(plan.cross), facts.enemies.size(),
-                plan.reason, *dropped);
+                "others_total={} dropped={}", groupLow, Low(tank), MarkText(plan.skull), MarkText(plan.cross),
+                facts.enemies.size(), plan.reason, othersStandDowns, *dropped);
 }
 
 void RefreshLeadGroups()
@@ -891,6 +947,8 @@ void TickMarks(std::uint64_t now)
                 MarkGroup(group, now);
     for (auto it = marks.begin(); it != marks.end();)
         it = done.count(it->first) ? std::next(it) : marks.erase(it);
+    for (auto it = unseenIcons.begin(); it != unseenIcons.end();)
+        it = done.count(it->first) ? std::next(it) : unseenIcons.erase(it);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -902,8 +960,8 @@ class ReadyHook final : public PlayerbotReadyCheckHook
 public:
     bool AnswersFor(Player* bot) override
     {
-        if (!bot)
-            return false;
+        if (!bot || !Current().ReadyCheck())
+            return false;   // switched off: stock answers again at once
         std::lock_guard guard(shared);
         auto const it = answering.find(Low(bot));
         return it != answering.end() && it->second > NowMs();
@@ -995,6 +1053,42 @@ public:
     }
 };
 
+// Gives the stock behaviour back for every ritual switched off since the last call: by a reload, or by
+// Leeroy.Enable (read by Current() as it changes). World thread.
+void ApplySwitches(Et::Switches const& sw)
+{
+    bool const readyOff = lastSwitches.ReadyCheck() && !sw.ReadyCheck();
+    bool const pullOff = lastSwitches.PullTimer() && !sw.PullTimer();
+    bool const marksOff = lastSwitches.Marks() && !sw.Marks();
+    lastSwitches = sw;
+    if (readyOff)
+    {
+        // An open bot-led check goes out finished first, so his client's ready check frame closes now.
+        for (auto& [groupLow, check] : checks)
+            if (check.botLed && !check.finishedSeen)
+                if (Group* group = sGroupMgr->GetGroupByGUID(groupLow))
+                {
+                    WorldPacket data(MSG_RAID_READY_CHECK_FINISHED);
+                    group->BroadcastPacket(&data, true, -1);
+                    check.finishedSeen = true;
+                }
+        checks.clear();
+    }
+    std::lock_guard guard(shared);
+    if (readyOff)
+        answering.clear();   // stock answers again at once
+    if (pullOff)
+        hisBar = {};
+    if ((readyOff || pullOff) && !sw.PullTimer() && !sw.ReadyCheck())
+        for (auto& gate : gates)
+            gate.second.hold = false;
+    if (marksOff)
+    {
+        marks.clear();   // the icons themselves are left as they are
+        unseenIcons.clear();
+    }
+}
+
 Leeroy::SwitchValue BoolSwitch(char const* key, bool def)
 {
     static std::string const unset = "\n";
@@ -1016,20 +1110,7 @@ void ReloadEtiquette()
     store("Leeroy.Etiquette.PullTimer", BoolSwitch("Leeroy.Etiquette.PullTimer", true), swPull);
     store("Leeroy.Etiquette.ReadyCheck", BoolSwitch("Leeroy.Etiquette.ReadyCheck", true), swReady);
     Et::Switches const sw = Current();
-    {
-        std::lock_guard guard(shared);
-        if (!sw.ReadyCheck())
-            answering.clear();   // stock answers again at once
-        if (!sw.PullTimer())
-            hisBar = {};
-        if (!sw.PullTimer() && !sw.ReadyCheck())
-            for (auto& gate : gates)
-                gate.second.hold = false;
-    }
-    if (!sw.ReadyCheck())
-        checks.clear();
-    if (!sw.Marks())
-        marks.clear();   // the icons themselves are left as they are
+    ApplySwitches(sw);
     LOG_INFO("module.leeroy", "mod-leeroy: etiquette enable={} marks={} pull_timer={} ready_check={}",
         sw.enable ? 1 : 0, sw.Marks() ? 1 : 0, sw.PullTimer() ? 1 : 0, sw.ReadyCheck() ? 1 : 0);
 }
@@ -1054,6 +1135,7 @@ void InstallEtiquetteHooks()
 void TickEtiquette(std::uint32_t /*diffMs*/)
 {
     Et::Switches const sw = Current();
+    ApplySwitches(sw);
     std::uint64_t const now = NowMs();
     {
         Player* human = FindOnline(HumanGuid());

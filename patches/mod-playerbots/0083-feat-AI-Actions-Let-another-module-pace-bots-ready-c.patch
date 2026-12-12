@@ -1,0 +1,108 @@
+From a34ebd0ce6390428e6b360235db2ba1bc1155956 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:37:43 -0500
+Subject: [PATCH 83/83] feat(AI/Actions): Let another module pace bots' ready
+ check answers
+
+A bot answers a ready check from its master on its next tick, or as soon
+as the force rebuff window that the check opened is done, so a raid of
+bots answers within a second or two, many on the same tick, and each bot
+whispers its master a readiness report when the check opens and again
+when it finishes.
+
+A module may now install a PlayerbotReadyCheckHook. Before a bot sends
+its ready check confirm (both the immediate answer and the one sent
+after a force rebuff) or whispers its readiness report (with the
+checkers' "Out of ammo"/"No pet" errors), the hook is asked whether the
+module answers for that bot itself; if it does, the bot sends neither
+and the module answers at its own pace. The force rebuff round is
+unchanged. Nothing changes until a hook is installed. The hook runs on
+the bot's map thread.
+---
+ src/Ai/Base/Actions/PlayerbotReadyCheckHook.h | 37 +++++++++++++++++++
+ src/Ai/Base/Actions/ReadyCheckAction.cpp      | 14 +++++++
+ 2 files changed, 51 insertions(+)
+ create mode 100644 src/Ai/Base/Actions/PlayerbotReadyCheckHook.h
+
+diff --git a/src/Ai/Base/Actions/PlayerbotReadyCheckHook.h b/src/Ai/Base/Actions/PlayerbotReadyCheckHook.h
+new file mode 100644
+index 00000000..93ed6e23
+--- /dev/null
++++ b/src/Ai/Base/Actions/PlayerbotReadyCheckHook.h
+@@ -0,0 +1,37 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_PLAYERBOTREADYCHECKHOOK_H
++#define PLAYERBOTS_PLAYERBOTREADYCHECKHOOK_H
++
++#include <atomic>
++
++class Player;
++
++// Lets another module answer ready checks for the bots it chooses, at its own pace and in its own words. Nothing
++// changes until a module installs a hook (once, before maps update). It is asked on the bot's map thread whenever a
++// bot is about to send its ready check confirm or whisper its master its readiness report, so it answers false at
++// once for a bot it does not handle.
++class PlayerbotReadyCheckHook
++{
++public:
++    virtual ~PlayerbotReadyCheckHook() = default;
++
++    // True when the module answers this bot's ready check itself; the bot then sends no confirm and no report.
++    virtual bool AnswersFor(Player* bot) = 0;
++
++    static PlayerbotReadyCheckHook* Get() { return Slot().load(std::memory_order_acquire); }
++    static void Set(PlayerbotReadyCheckHook* hook) { Slot().store(hook, std::memory_order_release); }
++
++private:
++    static std::atomic<PlayerbotReadyCheckHook*>& Slot()
++    {
++        static std::atomic<PlayerbotReadyCheckHook*> slot{nullptr};
++        return slot;
++    }
++};
++
++#endif
+diff --git a/src/Ai/Base/Actions/ReadyCheckAction.cpp b/src/Ai/Base/Actions/ReadyCheckAction.cpp
+index 50dab2a8..e72de473 100644
+--- a/src/Ai/Base/Actions/ReadyCheckAction.cpp
++++ b/src/Ai/Base/Actions/ReadyCheckAction.cpp
+@@ -6,13 +6,24 @@
+ 
+ #include "ReadyCheckAction.h"
+ #include "Event.h"
++#include "PlayerbotReadyCheckHook.h"
+ #include "Playerbots.h"
+ #include <memory>
+ #include <mutex>
+ #include <vector>
+ 
++// A module that answers this bot's ready checks itself (PlayerbotReadyCheckHook) speaks for it too.
++static bool ModuleAnswersFor(Player* bot)
++{
++    PlayerbotReadyCheckHook* hook = PlayerbotReadyCheckHook::Get();
++    return hook && hook->AnswersFor(bot);
++}
++
+ static void SendReadyConfirm(Player* bot)
+ {
++    if (ModuleAnswersFor(bot))
++        return;
++
+     // An answer is the state byte alone, as the client sends it: HandleRaidReadyCheckOpcode reads one uint8.
+     WorldPacket packet(MSG_RAID_READY_CHECK, 1);
+     packet << uint8(1);
+@@ -183,6 +194,9 @@ bool ReadyCheckAction::Execute(Event event)
+ 
+ void ReadyCheckAction::ReportReadinessToMaster()
+ {
++    if (ModuleAnswersFor(bot))
++        return;
++
+     std::call_once(
+         ReadyChecker::initFlag,
+         []()

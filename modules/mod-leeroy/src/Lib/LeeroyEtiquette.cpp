@@ -26,8 +26,8 @@ std::uint32_t Uniform(std::uint64_t& state, std::uint32_t low, std::uint32_t hig
     return low + static_cast<std::uint32_t>(SplitMix(state) % (static_cast<std::uint64_t>(high - low) + 1));
 }
 
-// A plain decimal count, at most six digits, with an optional fraction: the integer part, and whether the fraction
-// is above zero. Nothing else.
+// A plain decimal count, at most nine digits, with an optional fraction of at most six: the integer part, and
+// whether the fraction is above zero. Nothing else.
 struct Count
 {
     std::uint32_t whole = 0;
@@ -40,7 +40,7 @@ std::optional<Count> ReadCount(std::string_view text)
     Count count;
     while (i < text.size() && IsDigit(text[i]))
     {
-        if (i == 6)
+        if (i == 9)
             return std::nullopt;
         count.whole = count.whole * 10 + static_cast<std::uint32_t>(text[i] - '0');
         ++i;
@@ -110,9 +110,9 @@ std::optional<PullSignal> ParseDbmPullTimer(std::string_view addonText)
         return std::nullopt;
     if (count->whole == 0)
         return count->fraction ? std::nullopt : std::optional<PullSignal>(PullSignal{0});
-    if (count->whole < kMinPullSeconds || count->whole > kMaxPullSeconds)
+    if (count->whole < kMinPullSeconds)
         return std::nullopt;
-    return PullSignal{count->whole};
+    return PullSignal{std::min(count->whole, kMaxPullSeconds)};
 }
 
 std::string DbmPullTimerText(std::uint32_t seconds)
@@ -147,13 +147,13 @@ std::optional<std::uint32_t> ParsePullText(std::string_view line)
     }
     std::uint32_t seconds = 0;
     std::size_t digits = 0;
-    while (!cur.End() && IsDigit(lowered[cur.at]) && digits < 3)
+    while (!cur.End() && IsDigit(lowered[cur.at]) && digits < 10)
     {
         seconds = seconds * 10 + static_cast<std::uint32_t>(lowered[cur.at] - '0');
         ++cur.at;
         ++digits;
     }
-    if (digits == 0 || digits == 3)
+    if (digits == 0 || digits > 9)
         return std::nullopt;
     cur.Spaces();
     for (std::string_view unit : {"seconds", "second", "secs", "sec", "s"})
@@ -171,9 +171,9 @@ std::optional<std::uint32_t> ParsePullText(std::string_view line)
         cur.at = close + 1;
         cur.Spaces();
     }
-    if (!cur.End() || seconds < kMinPullSeconds || seconds > kMaxPullSeconds)
+    if (!cur.End() || seconds < kMinPullSeconds)
         return std::nullopt;
-    return seconds;
+    return std::min(seconds, kMaxPullSeconds);
 }
 
 std::string BotPullLine(std::uint32_t seconds)
@@ -391,6 +391,7 @@ RitualActions Step(Ritual& ritual, RitualInputs const& in)
     {
         Close(ritual, actions);
         ritual.stage = Stage::Done;
+        ritual.doneByFight = true;
         return actions;
     }
     if (hisBar && in.hisTimerRunning && ritual.stage != Stage::HisTimer)
@@ -492,6 +493,18 @@ RitualActions Abandon(Ritual& ritual)
 void NewAttempt(Ritual& ritual)
 {
     ritual = Ritual{};
+}
+
+bool RearmAfterFight(Ritual& ritual, bool bossEngaged, bool leaderFighting)
+{
+    if (ritual.stage != Stage::Done || !ritual.doneByFight || bossEngaged || leaderFighting)
+        return false;
+    ritual.stage = Stage::Start;
+    ritual.sinceMs = 0;
+    ritual.timerEndMs = 0;
+    ritual.timerSent = false;
+    ritual.doneByFight = false;
+    return true;
 }
 
 char const* StageCode(Stage stage)
@@ -605,9 +618,18 @@ void EndFight(MarkMemory& memory)
     memory.standDown = false;
 }
 
-std::uint64_t IconUnit(std::uint64_t guid, bool resolved, bool alive)
+std::uint64_t IconUnit(std::uint64_t guid, bool resolved, bool alive, std::uint64_t unseenMs)
 {
-    return guid && (!resolved || alive) ? guid : 0;
+    if (!guid)
+        return 0;
+    if (resolved)
+        return alive ? guid : 0;
+    return unseenMs < kUnseenIconMs ? guid : 0;
+}
+
+bool CountsAsBot(bool hasBotAi, std::uint32_t guid, std::uint32_t humanGuid)
+{
+    return hasBotAi && guid != humanGuid;
 }
 
 bool SkullFree(SkullFacts const& facts)
@@ -620,6 +642,8 @@ bool SkullFree(SkullFacts const& facts)
         return false;
     if (!facts.skull || facts.skull == facts.ours)
         return true;
-    return facts.skullResolved && !facts.skullAlive;
+    if (!facts.skullResolved)
+        return facts.skullUnseenMs >= kUnseenIconMs;   // unseen: his for a while, then spent
+    return !facts.skullAlive;
 }
 }

@@ -39,7 +39,7 @@ struct Switches
 // "<prefix>\t<body>".
 inline constexpr std::string_view kDbmPullPrefix = "DBMv4-PT";
 inline constexpr std::uint32_t kMinPullSeconds = 3;
-inline constexpr std::uint32_t kMaxPullSeconds = 60;     // a longer bar is not held for
+inline constexpr std::uint32_t kMaxPullSeconds = 120;    // a longer bar of his holds this long, no longer
 inline constexpr std::uint32_t kBotPullSeconds = 10;
 // After his bar runs out, a boss pull the bots reach within this long goes ahead at once: he has counted it down.
 inline constexpr std::uint64_t kHisTimerGraceMs = 30000;
@@ -49,15 +49,17 @@ struct PullSignal
     std::uint32_t seconds = 0;   // 0 cancels
 };
 
-// A DBM pull timer from the addon text, or nullopt for anything else: another prefix, a missing, signed, fractional
-// part beyond the integer, non-numeric or out-of-range count (1, 2, above kMaxPullSeconds), or trailing junk in it.
+// A DBM pull timer from the addon text, or nullopt for anything else: another prefix, a missing, signed or
+// non-numeric count, more than nine digits, a count DBM itself refuses (between 0 and 3), or trailing junk in it.
+// Any count from 3 up is his bar; the hold is capped at kMaxPullSeconds.
 std::optional<PullSignal> ParseDbmPullTimer(std::string_view addonText);
 
 // The addon text a bot leader sends: "DBMv4-PT\t<seconds>" (no map id, so every DBM shows it; no target name).
 std::string DbmPullTimerText(std::uint32_t seconds);
 
-// His own raid or party line "pull in 10", "pull 8", "pulling in 5 sec", "Pull in 10 sec. (Sent by X)": the seconds
-// (kMinPullSeconds..kMaxPullSeconds), or nullopt. Minutes, "pull now" and anything else are not a timer.
+// His own raid or party line "pull in 10", "pull 8", "pulling in 5 sec", and DBM's own raid-warning countdown line
+// (the same words with a parenthesised note after them): the seconds, from kMinPullSeconds up and capped at
+// kMaxPullSeconds, or nullopt. Minutes, "pull now" and anything else are not a timer.
 std::optional<std::uint32_t> ParsePullText(std::string_view line);
 
 // The one raid warning line a bot raid leader says with its bar.
@@ -180,6 +182,7 @@ struct Ritual
     std::uint64_t timerEndMs = 0;   // the bot's countdown
     bool readyCheckSent = false;    // this attempt; never a second
     bool timerSent = false;         // the bot's DBM bar is up (cancel it if the pull is called off)
+    bool doneByFight = false;       // released because a fight started (it may not have been the boss's)
 };
 
 struct RitualInputs
@@ -215,6 +218,9 @@ inline bool Holds(Ritual const& ritual) { return ritual.stage != Stage::Done; }
 RitualActions Abandon(Ritual& ritual);
 // The boss was engaged and is out of combat again, alive: a new attempt, which earns a new ready check.
 void NewAttempt(Ritual& ritual);
+// Released by a fight the boss never joined (a patrol, an add) and the leader is out of combat again: the pull is
+// still to come, so the ritual starts over, without a second ready check. True when it did.
+bool RearmAfterFight(Ritual& ritual, bool bossEngaged, bool leaderFighting);
 char const* StageCode(Stage stage);
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -262,9 +268,14 @@ MarkPlan PlanMarks(MarkFacts const& facts, MarkMemory& memory);
 // The fight is over: hands back on for the next one; the record of our last marks is kept.
 void EndFight(MarkMemory& memory);
 
-// An icon's unit for MarkFacts::icons: 0 only when the unit is known dead (or the icon empty). A unit the tank
-// cannot see (another map, out of range, unloaded) keeps its GUID, so it counts as whoever set it, never as free.
-std::uint64_t IconUnit(std::uint64_t guid, bool resolved, bool alive);
+// An icon's unit for MarkFacts::icons: 0 when the icon is empty or its unit known dead. A unit the tank cannot see
+// (another map, out of range, a despawned corpse) keeps its GUID for kUnseenIconMs from when it was first unseen, so
+// it counts as whoever set it; after that it is free, so a stale icon never stands the marks down for good.
+inline constexpr std::uint64_t kUnseenIconMs = 120000;
+std::uint64_t IconUnit(std::uint64_t guid, bool resolved, bool alive, std::uint64_t unseenMs);
+
+// A body counts as a bot when it has a playerbots AI and is not his character: his self-bot is still him.
+bool CountsAsBot(bool hasBotAi, std::uint32_t guid, std::uint32_t humanGuid);
 
 // Whether the tank may put the skull on its pull target when his bar runs out. Never over his marks: not when he
 // marked lately, not on a target that carries another icon (the core would clear it), and not over a skull on a
@@ -275,6 +286,7 @@ struct SkullFacts
     std::uint64_t skull = 0;           // the skull icon's GUID, 0 for none
     bool skullResolved = false;        // its unit was found
     bool skullAlive = false;
+    std::uint64_t skullUnseenMs = 0;   // how long its unit has been out of the tank's sight (kUnseenIconMs frees it)
     std::uint64_t ours = 0;            // the skull we set last
     bool targetHasOtherIcon = false;   // any icon but the skull is on the target
     bool hisMarkRecent = false;
