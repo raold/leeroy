@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .knobs import DEFAULTS, Setting
@@ -53,6 +53,7 @@ class ControlPair:
     svg_b: str
     note: str
     view_side: float = 0.0
+    key: dict = field(default_factory=dict)  # answer key and descriptive facts: never shown on a page
 
 
 @dataclass
@@ -91,16 +92,33 @@ def clean_window(track: Track, s0: float, seconds: float, cap: float = NORMAL_RU
     return moving
 
 
+def _path_length(t: Track) -> float:
+    return sum(math.hypot(t.x[i + 1] - t.x[i], t.y[i + 1] - t.y[i]) for i in range(len(t.x) - 1))
+
+
+def _start_gap(t: Track, others: list[Track]) -> float | None:
+    """Distance at the window start from the subject to the median position of the other members."""
+    pts = [(m.x[0], m.y[0]) for m in others if m.t[0] <= 1]
+    if not pts:
+        return None
+    cx = sorted(p[0] for p in pts)[len(pts) // 2]
+    cy = sorted(p[1] for p in pts)[len(pts) // 2]
+    return math.hypot(t.x[0] - cx, t.y[0] - cy)
+
+
 def control_pairs(tg_db: Path, n: int = 5, seconds: float = CLIP_SECONDS, seed: int = 11) -> ControlSearch:
     """Pairs of the same pull window in which one ordinary member is his own 1 Hz track in one clip and a bot of his
-    role (his class if there is one) in the other: same others, same view, no marker, random side. Only normal-movement
-    windows count (see clean_window) for him and for the bot, so neither speed nor jumps give him away. The shared view
-    holds both subjects' whole tracks in every frame (so neither is ever off screen and both sides show the same
-    dots); a window that would need a view wider than MAX_VIEW_YD is skipped for the next one. When fewer than n pulls
-    qualify, fewer pairs come back: the search says how many; nothing is padded."""
+    role (his class if there is one) in the other: same others, same view, no marker, random side, and the subject
+    drawn in his class colour on both sides. Only normal-movement windows count (see clean_window) and both subjects
+    must pass the same thresholds. The selection never looks at how much either one moves: the pulls are taken in a
+    seeded random order, the window is the earliest one that is eligible for him and for some bot and fits a view of
+    at most MAX_VIEW_YD, and the bot is a seeded random pick among the eligible ones. (How much a person moves, and
+    where he stands, are what the control measures; the path-length ratio and each start gap go in the answer key.)
+    The shared view holds both subjects' whole tracks in every frame. Fewer than n eligible pulls: fewer pairs, and the
+    search says how many; nothing is padded."""
     rng = random.Random(seed)
     db = connect_ro(tg_db)
-    wins: list[tuple[int, str, list[int]]] = []  # (best moving seconds, pull, windows best first)
+    eligible: list[tuple[str, list[int]]] = []
     his_pulls = 0
     too_wide = 0
     try:
@@ -114,33 +132,33 @@ def control_pairs(tg_db: Path, n: int = 5, seconds: float = CLIP_SECONDS, seed: 
             if me.role == "tank":
                 continue
             bots = [m for m in whole.members if m.guid != HUMAN_GUID and m.role == me.role]
-            good = []
+            starts = []
             for s0 in range(0, int((b - a) / 1000 - seconds) - 1, 2):
-                mine = clean_window(me, s0, seconds)
-                if mine is None or mine < MIN_MOVING_S:
-                    continue
-                if any((clean_window(m, s0, seconds) or 0) >= MIN_MOVING_S for m in bots):
-                    good.append((mine, s0))
-            if good:
-                good.sort(reverse=True)
-                wins.append((good[0][0], pid, [s0 for _m, s0 in good]))
-        wins.sort(reverse=True)
+                if (clean_window(me, s0, seconds) or 0) >= MIN_MOVING_S and any(
+                        (clean_window(m, s0, seconds) or 0) >= MIN_MOVING_S for m in bots):
+                    starts.append(s0)
+            if starts:
+                eligible.append((pid, starts))
+        order = list(range(len(eligible)))
+        rng.shuffle(order)
         out: list[ControlPair] = []
-        for _mv, pid, starts in wins:
+        for idx in order:
             if len(out) >= n:
                 break
-            for s0 in starts:
+            pid, starts = eligible[idx]
+            for s0 in starts:  # earliest first
                 clip = load_clip(db, pid, s0, seconds)
                 me = next(m for m in clip.members if m.guid == HUMAN_GUID)
                 cands = [m for m in clip.members if m.guid != HUMAN_GUID and m.role == me.role
                          and (clean_window(m, 0, seconds) or 0) >= MIN_MOVING_S]
-                same_class = [m for m in cands if m.cls == me.cls]
-                bot = max(same_class or cands, key=lambda m: clean_window(m, 0, seconds))
+                bot = rng.choice([m for m in cands if m.cls == me.cls] or cands)
                 others = [m for m in clip.members if m.guid not in (HUMAN_GUID, bot.guid)]
-                plain = lambda m: Track(m.guid, m.role, m.cls, m.t, m.x, m.y, m.hp, None)  # noqa: E731
-                f_his = make_variant(Clip(pid, clip.context, seconds, others + [plain(me)], clip.boss, clip.casts,
+                # both subjects wear his class colour; shape follows the role, which is the same
+                plain_me = Track(me.guid, me.role, me.cls, me.t, me.x, me.y, me.hp, None)
+                plain_bot = Track(bot.guid, bot.role, me.cls, bot.t, bot.x, bot.y, bot.hp, None)
+                f_his = make_variant(Clip(pid, clip.context, seconds, others + [plain_me], clip.boss, clip.casts,
                                           clip.deaths), None)
-                f_bot = make_variant(Clip(pid, clip.context, seconds, others + [plain(bot)], clip.boss, clip.casts,
+                f_bot = make_variant(Clip(pid, clip.context, seconds, others + [plain_bot], clip.boss, clip.casts,
                                           clip.deaths), None)
                 subjects = [(m.x[k], m.y[k]) for f in (f_his, f_bot) for m in f.members if m.guid in (me.guid, bot.guid)
                             for k in range(len(m.x))]
@@ -150,9 +168,19 @@ def control_pairs(tg_db: Path, n: int = 5, seconds: float = CLIP_SECONDS, seed: 
                     continue
                 svg_his, svg_bot = render_svg(f_his, view), render_svg(f_bot, view)
                 side = rng.choice("ab")
+                his_len, bot_len = _path_length(me), _path_length(bot)
+                key = {"his_side": side, "pull": pid, "start_s": s0,
+                       "path_length_ratio_his_over_bot": round(his_len / bot_len, 3) if bot_len else None,
+                       "start_gap_yd": {"his": _round(_start_gap(me, others)), "bot": _round(_start_gap(bot, others))},
+                       "same_class": bot.cls == me.cls}
                 out.append(ControlPair(pid, side, svg_his if side == "a" else svg_bot,
-                                       svg_bot if side == "a" else svg_his, f"{me.role} window at {s0}s", view[2]))
+                                       svg_bot if side == "a" else svg_his, f"{me.role} window at {s0}s", view[2],
+                                       key))
                 break
     finally:
         db.close()
-    return ControlSearch(out, his_pulls, len(wins), too_wide, n)
+    return ControlSearch(out, his_pulls, len(eligible), too_wide, n)
+
+
+def _round(v):
+    return None if v is None else round(v, 2)

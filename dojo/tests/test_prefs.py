@@ -4,6 +4,7 @@ The study smoke tests run only where the ``prefs`` extra is installed."""
 import importlib.util
 import json
 import math
+import os
 import random
 import sqlite3
 import tempfile
@@ -259,7 +260,20 @@ def visible_dots(svg):
     return [sum(c[k] for c in cols) for k in range(len(cols[0]))]
 
 
-def synthetic_control_db(path, his_speed, continuous=False):
+def member_colours(svg):
+    """The fill of every drawn member shape, as a sorted list (dots and tanks' squares)."""
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ET.fromstring(svg)
+    out = []
+    for g in root.iter(f"{ns}g"):
+        if not any(a.get("attributeName") == "opacity" for a in g.findall(f"{ns}animate")):
+            continue
+        body = next((e for e in g.iter() if e.tag in (f"{ns}circle", f"{ns}rect") and e.get("fill") not in (None, "none")), None)
+        out.append(body.get("fill"))
+    return sorted(out)
+
+
+def synthetic_control_db(path, his_speed, continuous=False, burst_from=None):
     """One 'his' pull of 60 s: him and three bots of his role (one his class), plus filler members."""
     db = sqlite3.connect(path)
     db.executescript("""
@@ -268,12 +282,13 @@ CREATE TABLE tg_member (pull TEXT, guid INT, class INT, role TEXT);
 CREATE TABLE tg_track (pull TEXT, who INT, entry INT, data TEXT);
 CREATE TABLE tg_death (pull TEXT, at_ms INT, x INT, y INT);""")
     db.execute("INSERT INTO tg_pull VALUES ('p','c',10,12,'killed',0,60000,'his')")
+    burst_from_for = burst_from
 
     def put(guid, cls, role, speed, jump=False):
         db.execute("INSERT INTO tg_member VALUES ('p',?,?,?)", (guid, cls, role))
         xs, x = [], 0.0
         for t in range(1, 41):
-            x += speed * 10 * (1 if continuous or (t // 4) % 2 == 0 else 0)  # tenths of a yard: runs 4 s, stands 4 s
+            x += speed * 10 * (1 if continuous or (guid == 1 and burst_from_for and t >= burst_from_for) or (t // 4) % 2 == 0 else 0)  # tenths of a yard: runs 4 s, stands 4 s
             xs.append(int(x) + (5000 if jump and t == 20 else 0))
         d = {"at_s": list(range(1, 41)), "xs": xs, "ys": [0] * 40, "hp": [100] * 40}
         db.execute("INSERT INTO tg_track VALUES ('p',?,0,?)", (guid, json.dumps(d)))
@@ -316,10 +331,21 @@ class Controls(unittest.TestCase):
             self.assertNotIn("<text", svg)
         self.assertEqual(pair.svg_a.count("<g opacity"), pair.svg_b.count("<g opacity"))
         a, b = visible_dots(pair.svg_a), visible_dots(pair.svg_b)
+        self.assertEqual(member_colours(pair.svg_a), member_colours(pair.svg_b))  # same colour multiset: no tell
         self.assertEqual(a, b)  # the same dots on screen in every frame: no presence tell
         self.assertEqual(min(a), max(a))
         self.assertLessEqual(pair.view_side, pairs.MAX_VIEW_YD)
         self.assertNotIn("his", pair.note.lower().replace("this", ""))  # the note is for the key, not the page
+
+    def test_selection_does_not_look_at_movement(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "tg.db"
+            synthetic_control_db(p, 3.0, burst_from=24)  # he moves far more after 24 s than in any early window
+            found = pairs.control_pairs(p, n=1, seconds=18)
+        self.assertEqual(len(found.pairs), 1)
+        self.assertEqual(found.pairs[0].key["start_s"], 2)  # the earliest eligible window, not his busiest
+        self.assertEqual(set(found.pairs[0].key), {"his_side", "pull", "start_s", "path_length_ratio_his_over_bot",
+                                                   "start_gap_yd", "same_class"})
 
     def test_a_subject_who_would_make_the_view_too_wide_is_skipped_not_cropped(self):
         with tempfile.TemporaryDirectory() as d:
@@ -343,12 +369,15 @@ class Controls(unittest.TestCase):
         self.assertLess(render.view_of([variant.make_variant(c, None)])[2], 80.0)
 
     def test_shipped_sample_has_no_presence_tell(self):
-        base = Path("F:/azerothcore/dojo-data/prefs/sample")
-        if not (base / "control_a.svg").exists():
-            self.skipTest("no sample rendered here")
+        base = Path(os.environ.get("PREFS_SAMPLE_DIR", "F:/azerothcore/dojo-data/prefs/sample"))
+        if not (base / "control_a.svg").exists() or not (base / "control_b.svg").exists():
+            self.skipTest("no sample rendered here (set PREFS_SAMPLE_DIR)")
         a = visible_dots((base / "control_a.svg").read_text(encoding="utf-8"))
         b = visible_dots((base / "control_b.svg").read_text(encoding="utf-8"))
         self.assertEqual(a, b)
+        ca = member_colours((base / "control_a.svg").read_text(encoding="utf-8"))
+        cb = member_colours((base / "control_b.svg").read_text(encoding="utf-8"))
+        self.assertEqual(ca, cb)
 
     def test_aura_speed_him_gives_fewer_pairs_honestly(self):
         with tempfile.TemporaryDirectory() as d:

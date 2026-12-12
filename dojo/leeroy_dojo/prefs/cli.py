@@ -44,7 +44,7 @@ def cmd_sample(a) -> int:
     for p in found.pairs:
         (out / "control_a.svg").write_text(p.svg_a, encoding="utf-8")
         (out / "control_b.svg").write_text(p.svg_b, encoding="utf-8")
-        (out / "control_key.json").write_text(json.dumps({"his_side": p.his_side, "pull": p.pull}), encoding="utf-8")
+        (out / "control_key.json").write_text(json.dumps(p.key), encoding="utf-8")
         _page(out / "control.html", "Same pull, same window: in one clip one member is a person's recorded path, in "
               "the other a bot's. Nothing marks which.", [("control_a.svg", "A"), ("control_b.svg", "B")])
         print(f"control pair: {out / 'control.html'} (the answer key is control_key.json)")
