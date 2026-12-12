@@ -121,7 +121,8 @@ class Session:
             return []
         found = pairs.control_pairs(self.tg_db, n=self.n_controls)
         self.log(f"[controls] {len(found.pairs)} of {found.requested} requested pairs: {found.clean_pulls} of "
-                 f"{found.his_pulls} pulls with him hold a clean normal-movement window"
+                 f"{found.his_pulls} pulls with him hold a clean normal-movement window, "
+                 f"{found.too_wide} windows skipped as too wide for one frame"
                  + ("" if len(found.pairs) == found.requested else " (fewer pairs, nothing padded)"))
         return [(p.svg_a, p.svg_b, {"kind": "his" if p.his_side == "a" else "bot", "pull": p.pull},
                  {"kind": "bot" if p.his_side == "a" else "his", "pull": p.pull}) for p in found.pairs]

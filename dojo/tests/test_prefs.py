@@ -243,7 +243,23 @@ CREATE TABLE tg_death (pull TEXT, at_ms INT, x INT, y INT);""")
         self.assertEqual(traces.moving_seconds(list(range(8)), [0, 0, 5, 10, 15, 15, 15, 15], [0] * 8), [(1, 4)])
 
 
-def synthetic_control_db(path, his_speed):
+def visible_dots(svg):
+    """Per frame, how many member dots are drawn and inside the 640 px frame, read from the SVG's animations."""
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ET.fromstring(svg)
+    cols = []
+    for g in root.iter(f"{ns}g"):
+        op = next((a for a in g.findall(f"{ns}animate") if a.get("attributeName") == "opacity"), None)
+        tr = next((a for a in g.findall(f"{ns}animateTransform") if a.get("type") == "translate"), None)
+        if op is None or tr is None:
+            continue
+        shown = [float(v) > 0 for v in op.get("values").split(";")]
+        pos = [tuple(map(float, v.split(","))) for v in tr.get("values").split(";")]
+        cols.append([sh and 0 <= x <= render.SIZE and 0 <= y <= render.SIZE for sh, (x, y) in zip(shown, pos)])
+    return [sum(c[k] for c in cols) for k in range(len(cols[0]))]
+
+
+def synthetic_control_db(path, his_speed, continuous=False):
     """One 'his' pull of 60 s: him and three bots of his role (one his class), plus filler members."""
     db = sqlite3.connect(path)
     db.executescript("""
@@ -257,14 +273,14 @@ CREATE TABLE tg_death (pull TEXT, at_ms INT, x INT, y INT);""")
         db.execute("INSERT INTO tg_member VALUES ('p',?,?,?)", (guid, cls, role))
         xs, x = [], 0.0
         for t in range(1, 41):
-            x += speed * 10 * (1 if (t // 4) % 2 == 0 else 0)  # tenths of a yard: runs 4 s, stands 4 s
+            x += speed * 10 * (1 if continuous or (t // 4) % 2 == 0 else 0)  # tenths of a yard: runs 4 s, stands 4 s
             xs.append(int(x) + (5000 if jump and t == 20 else 0))
         d = {"at_s": list(range(1, 41)), "xs": xs, "ys": [0] * 40, "hp": [100] * 40}
         db.execute("INSERT INTO tg_track VALUES ('p',?,0,?)", (guid, json.dumps(d)))
 
-    put(1, 8, "ranged", his_speed)
+    put(1, 8, "ranged", his_speed)  # him
     for g, cls in ((2, 8), (3, 9), (4, 5)):
-        put(g, cls, "ranged", 6.0)
+        put(g, cls, "ranged", 3.0)
     for g in range(5, 13):
         put(g, 1, "melee", 0.0)
     db.execute("INSERT INTO tg_track VALUES ('p',0,99,?)", (json.dumps({"at_s": [1, 2], "xs": [0, 0], "ys": [0, 0],
@@ -289,7 +305,7 @@ class Controls(unittest.TestCase):
     def test_pair_has_no_marker_and_a_key_and_same_others(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "tg.db"
-            synthetic_control_db(p, 6.0)
+            synthetic_control_db(p, 3.0)
             found = pairs.control_pairs(p, n=3, seconds=18)
         self.assertEqual((found.his_pulls, found.clean_pulls, len(found.pairs)), (1, 1, 1))
         pair = found.pairs[0]
@@ -299,7 +315,40 @@ class Controls(unittest.TestCase):
             self.assertNotIn("ffd34d", svg)  # no gold ring
             self.assertNotIn("<text", svg)
         self.assertEqual(pair.svg_a.count("<g opacity"), pair.svg_b.count("<g opacity"))
+        a, b = visible_dots(pair.svg_a), visible_dots(pair.svg_b)
+        self.assertEqual(a, b)  # the same dots on screen in every frame: no presence tell
+        self.assertEqual(min(a), max(a))
+        self.assertLessEqual(pair.view_side, pairs.MAX_VIEW_YD)
         self.assertNotIn("his", pair.note.lower().replace("this", ""))  # the note is for the key, not the page
+
+    def test_a_subject_who_would_make_the_view_too_wide_is_skipped_not_cropped(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "tg.db"
+            synthetic_control_db(p, 7.0, continuous=True)  # 126 yd in 18 s: no view holds him and the raid
+            found = pairs.control_pairs(p, n=5, seconds=18)
+        self.assertEqual(len(found.pairs), 0)
+        self.assertGreater(found.too_wide, 0)
+
+    def test_view_holds_every_included_point(self):
+        f = variant.make_variant(clip(), None)
+        x0, y0, side = render.view_of([f], include=[(-90.0, 40.0), (70.0, -60.0)])
+        self.assertLessEqual(x0, -90.0 - 1)
+        self.assertGreaterEqual(x0 + side, 70.0 + 1)
+        self.assertLessEqual(y0, -60.0 - 1)
+        self.assertGreaterEqual(y0 + side, 40.0 + 1)
+
+    def test_one_boss_jump_does_not_stretch_the_view(self):
+        c = clip(20)
+        c.boss = traces.Track(0, "boss", 0, list(range(21)), [8.0] * 20 + [400.0], [0.0] * 21, [100] * 21)
+        self.assertLess(render.view_of([variant.make_variant(c, None)])[2], 80.0)
+
+    def test_shipped_sample_has_no_presence_tell(self):
+        base = Path("F:/azerothcore/dojo-data/prefs/sample")
+        if not (base / "control_a.svg").exists():
+            self.skipTest("no sample rendered here")
+        a = visible_dots((base / "control_a.svg").read_text(encoding="utf-8"))
+        b = visible_dots((base / "control_b.svg").read_text(encoding="utf-8"))
+        self.assertEqual(a, b)
 
     def test_aura_speed_him_gives_fewer_pairs_honestly(self):
         with tempfile.TemporaryDirectory() as d:
