@@ -39,6 +39,7 @@ using Humanizer::Role;
 constexpr std::uint32_t kPassMs = 250;              // the facing clocks' step
 constexpr std::uint32_t kSampleMs = 1000;           // the minute's sample, as the fit measured him: once a second
 constexpr std::uint64_t kForgetMs = 10 * 60 * 1000; // a body nobody asked about this long is dropped
+constexpr std::uint32_t kMemberLineMs = 10 * 60 * 1000; // humanizer_member: each member's counts this often
 constexpr double kPi = 3.14159265358979323846;
 
 std::atomic<bool> act{false};
@@ -46,6 +47,7 @@ std::atomic<bool> spaceKnob{false};
 std::atomic<bool> delayKnob{false};
 std::atomic<bool> facingKnob{false};
 std::atomic<bool> measureKnob{false};
+std::atomic<bool> profilesKnob{false};
 // The master of the last pass's members (0: none), so map threads turn every other bot away at once.
 std::atomic<std::uint32_t> passMaster{0};
 
@@ -55,6 +57,9 @@ struct Member
 {
     Humanizer::Rng rng;
     Humanizer::Traits traits;
+    Humanizer::Hint hint = Humanizer::Hint::None;
+    Humanizer::Profile profile;   // its own (DrawProfile), whether or not the switch lets it act
+    Humanizer::MemberStats stats; // since the last humanizer_member line, while Measure is on
     std::optional<Role> role; // as the pass last read it
     bool inPass = false;
     MapKey key;
@@ -66,12 +71,14 @@ struct Member
 };
 std::mutex stateLock;
 std::unordered_map<std::uint32_t, Member> members;
+// Under stateLock: Leeroy.Humanizer.ProfileSpread.
+double spread = 1.0;
 
 // What the hooks did, for the minute (any thread).
 struct Counters
 {
     std::atomic<std::uint64_t> urgentDelays{0}, urgentSkipped{0}, urgentMs{0}, followDelays{0}, followMs{0}, spaced{0},
-        rotated{0}, crowded{0}, nudges{0}, castInterrupts{0};
+        rotated{0}, crowded{0}, nudges{0}, castInterrupts{0}, lapses{0}, jittered{0};
 };
 Counters counters;
 
@@ -80,6 +87,7 @@ std::uint64_t worldNs = 0; // the humanizer's world-thread time this minute (Hum
 std::uint32_t sincePass = 0;
 std::uint32_t sinceSample = 0;
 std::uint64_t summaryMs = 0;
+std::uint64_t memberLineMs = 0; // since the last humanizer_member lines
 std::uint64_t sampleSerial = 0;
 std::size_t mostMembers = 0;
 Humanizer::Minute minute;
@@ -105,6 +113,7 @@ std::vector<Nudge> nudges;
 std::vector<Humanizer::Pose> poses;
 std::vector<Humanizer::Track> tracks;
 std::vector<std::uint8_t> scratch;
+std::vector<std::string> forgotten;
 
 std::uint64_t NowMs()
 {
@@ -131,7 +140,7 @@ bool SwitchOn(SwitchValue const& value, std::string_view key)
     return value.on;
 }
 
-// stateLock held. A body's state, drawn at first sight from its own seed.
+// stateLock held. A body's state, drawn at first sight from its own seed; its profile from its guid.
 Member& MemberOf(std::uint32_t guid, std::uint64_t now)
 {
     auto [found, fresh] = members.try_emplace(guid);
@@ -140,9 +149,46 @@ Member& MemberOf(std::uint32_t guid, std::uint64_t now)
     {
         member.rng = Humanizer::Rng(Humanizer::MemberSeed(guid));
         member.traits = Humanizer::DrawTraits(member.rng);
+        member.profile = Humanizer::DrawProfile(guid, member.hint, spread);
     }
     member.seenMs = now;
     return member;
+}
+
+// The profile that acts: the member's own with Leeroy.Humanizer.Profiles on, else kNeutral (#597's draws exactly).
+Humanizer::Profile const& InEffect(Member const& member)
+{
+    return profilesKnob.load(std::memory_order_relaxed) ? member.profile : Humanizer::kNeutral;
+}
+
+bool Measuring() { return measureKnob.load(std::memory_order_relaxed); }
+
+// stateLock held. A member's counts as a humanizer_member line, and a fresh start for them.
+std::string MemberLineOf(std::uint32_t guid, Member& member, std::uint64_t windowMs)
+{
+    Humanizer::MemberLine line;
+    line.guid = guid;
+    line.profiles = profilesKnob.load(std::memory_order_relaxed);
+    line.hint = member.hint;
+    line.profile = member.profile;
+    line.stats = std::exchange(member.stats, Humanizer::MemberStats{});
+    line.windowMs = windowMs;
+    return Humanizer::FormatMember(line);
+}
+
+// World thread: every member with counts since the last lines gets one (ids, codes and counts only).
+void EmitMembers()
+{
+    std::uint64_t const window = std::exchange(memberLineMs, 0);
+    std::vector<std::string> lines;
+    {
+        std::lock_guard<std::mutex> lock(stateLock);
+        for (auto& [guid, member] : members)
+            if (!member.stats.Empty())
+                lines.push_back(MemberLineOf(guid, member, window));
+    }
+    for (std::string const& line : lines)
+        LOG_INFO("module.leeroy", "{}", line);
 }
 
 Role RoleOf(Player* bot)
@@ -205,19 +251,21 @@ void Summarise(std::uint64_t windowMs)
                         urgentMs = take(counters.urgentMs), followDelays = take(counters.followDelays),
                         followMs = take(counters.followMs), spaced = take(counters.spaced),
                         rotated = take(counters.rotated), crowded = take(counters.crowded),
-                        turned = take(counters.nudges), interrupts = take(counters.castInterrupts);
+                        turned = take(counters.nudges), interrupts = take(counters.castInterrupts),
+                        lapses = take(counters.lapses), jittered = take(counters.jittered);
     Humanizer::Minute const m = std::exchange(minute, Humanizer::Minute{});
     std::size_t const most = std::exchange(mostMembers, 0);
     std::uint64_t const world = std::exchange(worldNs, 0);
     // A minute with nothing else to say is not logged: its world time is then a pass that found no members.
     if (!m.samples && !urgentDelays && !urgentSkipped && !followDelays && !spaced && !rotated && !crowded && !turned
-        && !interrupts)
+        && !interrupts && !lapses && !jittered)
         return;
     Humanizer::MinuteLine line;
     line.on = act.load();
     line.space = spaceKnob.load();
     line.delay = delayKnob.load();
     line.facing = facingKnob.load();
+    line.profiles = profilesKnob.load();
     line.members = most;
     line.minute = m;
     line.nudges = turned;
@@ -227,9 +275,11 @@ void Summarise(std::uint64_t windowMs)
     line.castInterrupts = interrupts;
     line.followDelays = followDelays;
     line.followMs = followMs;
+    line.lapses = lapses;
     line.spaced = spaced;
     line.rotated = rotated;
     line.crowded = crowded;
+    line.jittered = jittered;
     line.worldNs = world;
     line.windowMs = windowMs;
     LOG_INFO("module.leeroy", "{}", Humanizer::FormatMinute(line));
@@ -307,9 +357,13 @@ void Pass(std::uint32_t dtMs, bool sample)
             entry.facts.tank = !member.role || *member.role == Role::Tank;
             if (acting && facing
                 && Humanizer::FacingDue(member.clock, Humanizer::FacingAllowed(entry.facts), dtMs,
-                    Humanizer::kFacingRatePerS, member.rng))
+                    Humanizer::FacingRate(InEffect(member)), member.rng))
+            {
                 nudges.push_back({entry.bot, Humanizer::NudgedFacing(entry.bot->GetOrientation(),
                     Humanizer::DrawFacingTurn(member.rng), entry.toward, Humanizer::kFacingCapDeg * kPi / 180.0)});
+                if (measuring)
+                    ++member.stats.nudges;
+            }
             if (measure)
             {
                 if (member.trackSerial + 1 != sampleSerial)
@@ -339,9 +393,16 @@ void Pass(std::uint32_t dtMs, bool sample)
                 ownerTracked = ownerGuid;
             }
         }
+        // A member dropped takes its counts with it in a line of its own.
+        for (auto& [guid, member] : members)
+            if (!member.inPass && now - member.seenMs > kForgetMs && !member.stats.Empty())
+                forgotten.push_back(MemberLineOf(guid, member, memberLineMs));
         std::erase_if(members, [&](auto const& item)
             { return !item.second.inPass && now - item.second.seenMs > kForgetMs; });
     }
+    for (std::string const& line : forgotten)
+        LOG_INFO("module.leeroy", "{}", line);
+    forgotten.clear();
     // A facing spline from where it stands, as playerbots turns a bot to face its target.
     for (Nudge const& nudge : nudges)
         nudge.bot->SetFacingTo(nudge.facing);
@@ -356,11 +417,27 @@ void ReloadHumanizer()
     bool const delay = SwitchOn(BoolSwitch("Leeroy.Humanizer.Delay", true), "Leeroy.Humanizer.Delay");
     bool const facing = SwitchOn(BoolSwitch("Leeroy.Humanizer.Facing", true), "Leeroy.Humanizer.Facing");
     bool const measure = SwitchOn(BoolSwitch("Leeroy.Humanizer.Measure", true), "Leeroy.Humanizer.Measure");
+    bool const profiles = SwitchOn(BoolSwitch("Leeroy.Humanizer.Profiles", true), "Leeroy.Humanizer.Profiles");
+    // The spread: unset is 1; anything but a decimal from 0 to 1 turns the profiles off, as an invalid switch does.
+    static std::string const unset = "\n";
+    std::string const raw = sConfigMgr->GetOption<std::string>("Leeroy.Humanizer.ProfileSpread", unset, false);
+    std::optional<double> const read =
+        Humanizer::ReadSpread(raw == unset ? std::nullopt : std::optional<std::string_view>(raw));
+    if (!read)
+        LOG_WARN("module.leeroy", "humanizer_invalid key=Leeroy.Humanizer.ProfileSpread reason=spread_not_0_to_1");
     act.store(on, std::memory_order_relaxed);
     spaceKnob.store(on && space, std::memory_order_relaxed);
     delayKnob.store(on && delay, std::memory_order_relaxed);
     facingKnob.store(on && facing, std::memory_order_relaxed);
     measureKnob.store(measure, std::memory_order_relaxed);
+    profilesKnob.store(on && profiles && read, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(stateLock);
+    if (read && *read != spread)
+    {
+        spread = *read;
+        for (auto& [guid, member] : members)
+            member.profile = Humanizer::DrawProfile(guid, member.hint, spread);
+    }
 }
 
 void TickHumanizer(std::uint32_t diffMs)
@@ -371,6 +448,9 @@ void TickHumanizer(std::uint32_t diffMs)
         Summarise(summaryMs);
         summaryMs = 0;
     }
+    memberLineMs += diffMs;
+    if (memberLineMs >= kMemberLineMs)
+        EmitMembers();
     sincePass += diffMs;
     if (sincePass < kPassMs)
         return;
@@ -388,6 +468,7 @@ void FlushHumanizerSummary()
     if (summaryMs)
         Summarise(summaryMs);
     summaryMs = 0;
+    EmitMembers();
 }
 
 HumanizerWorldTimer::~HumanizerWorldTimer()
@@ -405,12 +486,19 @@ void HumanizerSpace(std::uint32_t guid, Role role, HazardPoint from, std::option
     if (!HumanizerSpaceOn() || candidates.empty())
         return;
     Humanizer::SpaceResult result = Humanizer::SpaceResult::Kept;
+    bool jittered = false;
     {
         std::lock_guard<std::mutex> lock(stateLock);
         Member& member = MemberOf(guid, NowMs());
         float const r = Humanizer::SpaceRadius(role, member.traits.spaceU);
         result = Humanizer::SpaceOrder(candidates, from, toward, others, r, member.rng);
+        // Its precision: the spot it settles on, a little off where the order put it (kNeutral: none, no draw).
+        jittered = Humanizer::JitterFront(candidates, others, r, InEffect(member).jitterYards, member.rng);
+        if (jittered && Measuring())
+            ++member.stats.jittered;
     }
+    if (jittered)
+        counters.jittered.fetch_add(1, std::memory_order_relaxed);
     switch (result)
     {
         case Humanizer::SpaceResult::Reordered:
@@ -432,17 +520,27 @@ std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, st
 {
     if (!HumanizerDelayOn())
         return 0;
-    std::uint32_t sampled = 0;
+    std::uint32_t delay = 0;
+    bool lapsed = false;
     {
         std::lock_guard<std::mutex> lock(stateLock);
         Member& member = MemberOf(guid, nowMs);
-        sampled = Humanizer::DrawDelayMs(Humanizer::kUrgent, member.traits.urgentOffsetS, member.rng);
+        Humanizer::Draw const draw =
+            Humanizer::DrawDelay(Humanizer::kUrgent, member.traits.urgentOffsetS, InEffect(member), member.rng);
+        delay = Humanizer::DelayWithin(draw, nowMs, deadlineMs, travelMs);
+        lapsed = delay > draw.ms; // the lapse held at least part of its extra
+        if (delay && Measuring())
+        {
+            member.stats.AddUrgent(delay);
+            member.stats.lapses += lapsed;
+        }
     }
-    std::uint32_t const delay = Humanizer::DelayWithin(sampled, nowMs, deadlineMs, travelMs);
     if (delay)
     {
         counters.urgentDelays.fetch_add(1, std::memory_order_relaxed);
         counters.urgentMs.fetch_add(delay, std::memory_order_relaxed);
+        if (lapsed)
+            counters.lapses.fetch_add(1, std::memory_order_relaxed);
     }
     else
         counters.urgentSkipped.fetch_add(1, std::memory_order_relaxed);
@@ -462,7 +560,7 @@ bool HumanizerFollowHolds(Player* bot, PlayerbotAI* ai, bool walking, bool away)
 {
     if (!bot || !HumanizerFollowing(ai))
         return false; // every other bot, at once
-    std::uint32_t drawn = 0;
+    Humanizer::Draw drawn;
     bool hold = false;
     {
         std::lock_guard<std::mutex> lock(stateLock);
@@ -470,13 +568,20 @@ bool HumanizerFollowHolds(Player* bot, PlayerbotAI* ai, bool walking, bool away)
         if (found == members.end() || !found->second.inPass || found->second.key != KeyOf(bot))
             return false;
         Member& member = found->second;
-        hold = Humanizer::FollowHolds(member.follow, walking, away, NowMs(), member.traits.normalOffsetS, member.rng,
-            &drawn);
+        hold = Humanizer::FollowHolds(member.follow, walking, away, NowMs(), member.traits.normalOffsetS,
+            InEffect(member), member.rng, &drawn);
+        if (drawn.ms && Measuring())
+        {
+            member.stats.AddFollow(drawn.ms + drawn.lapseMs);
+            member.stats.lapses += drawn.lapseMs > 0;
+        }
     }
-    if (drawn)
+    if (drawn.ms)
     {
         counters.followDelays.fetch_add(1, std::memory_order_relaxed);
-        counters.followMs.fetch_add(drawn, std::memory_order_relaxed);
+        counters.followMs.fetch_add(drawn.ms + drawn.lapseMs, std::memory_order_relaxed);
+        if (drawn.lapseMs)
+            counters.lapses.fetch_add(1, std::memory_order_relaxed);
     }
     return hold;
 }

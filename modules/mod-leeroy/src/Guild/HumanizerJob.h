@@ -12,8 +12,9 @@ namespace Leeroy::Guild
 {
 // Leeroy.Humanizer.* (pure policy LeeroyHumanizer): the owner's group's cast bots, and the bodies the mechanic
 // responder moves, depart a little from machine precision the way he moves (H1 personal space, H2 reaction delays,
-// H3 standing facing nudges), and a minute's counters measure it (humanizer_minute). Leeroy.Humanizer.Enable = 0
-// changes nothing a bot does.
+// H3 standing facing nudges), each member by its own skill profile (Leeroy.Humanizer.Profiles), and a minute's
+// counters measure it (humanizer_minute, and humanizer_member every 10 minutes for the spread between members).
+// Leeroy.Humanizer.Enable = 0 changes nothing a bot does.
 void ReloadHumanizer();
 // World thread: every 250 ms the facing clocks of his group's cast bots, once a second the minute's sample.
 void TickHumanizer(std::uint32_t diffMs);

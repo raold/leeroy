@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The humanizer (Leeroy.Humanizer.*): small departures from the bots' machine precision, fitted to the owner's own
@@ -20,7 +21,8 @@
 //   normal (a follow start from rest). A mechanic's delay never outlasts its deadline.
 // - H3 standing facing nudges: a Poisson clock over the seconds a member stands free, turning it by a draw from his
 //   own standing turns, never away from a target it must face.
-// Pure: draws, clocks, the spacing order and the minute's counters. Guild/HumanizerJob.cpp and the hazard and
+// Skill profiles set how each member's draws sit within those knobs (Profile).
+// Pure: draws, clocks, the spacing order, the profiles and the counters. Guild/HumanizerJob.cpp and the hazard and
 // mechanic jobs apply them.
 namespace Leeroy::Humanizer
 {
@@ -63,23 +65,88 @@ struct Traits
 };
 
 // An ex-Gaussian delay class, in seconds: mu and sigma of the normal part, tau the exponential tail's mean, the member
-// offset's sd, and the clamp that bounds every draw.
+// offset's sd, and the clamp that bounds every draw. With skill profiles, a late answer (a lapse) adds
+// U(lapseMinS, lapseMaxS), still within maxS.
 struct DelayClass
 {
-    double mu, sigma, tau, memberSd, minS, maxS;
+    double mu, sigma, tau, memberSd, minS, maxS, lapseMinS, lapseMaxS;
 };
-// A hazard exit or a mechanic spot: the literature prior (WPI's 325-350 ms means), mean 0.50 s, at most 1 s.
-inline constexpr DelayClass kUrgent{0.35, 0.06, 0.15, 0.10, 0.15, 1.00};
+// A hazard exit or a mechanic spot: the literature prior (WPI's 325-350 ms means), mean 0.50 s, at most 1 s. The 1 s
+// ceiling holds for every profile: his genuine dodges in his ICC log (2026-12-12) took a median 1.02 s (0.45-1.69,
+// n 8), so the slowest bot never answers slower than he does half the time.
+inline constexpr DelayClass kUrgent{0.35, 0.06, 0.15, 0.10, 0.15, 1.00, 0.20, 0.40};
 // A follow start from rest: the herd simulation's class (herd 1.49x chance), mean 1.5 s, at most 4 s.
-inline constexpr DelayClass kNormal{0.50, 0.10, 1.00, 0.15, 0.15, 4.00};
+inline constexpr DelayClass kNormal{0.50, 0.10, 1.00, 0.15, 0.15, 4.00, 0.50, 1.50};
 
 Traits DrawTraits(Rng& rng);
+
+// Skill profiles (Leeroy.Humanizer.Profiles): each member's own stable competence on top of the knobs, so members
+// differ from each other the way people in a raid do, and not only from one answer to the next. Drawn once from the
+// guid on a stream of its own (kProfileSalt: the member's own draws above are untouched), so a random bot has one too
+// and a member keeps it across restarts. A latent skill g, N(0, 1) (a persona the mind calls clutch: -1 + 0.6 N, one
+// it calls sloppy: +1 + 0.6 N), loads kSkillLoading on reaction, awareness and precision, each with noise of its own;
+// restlessness is a trait apart. Each knob's z is clamped within kKnobLimitSd and scaled by the spread (0: everyone at
+// the centre, 1: the full population). Every knob is bounded: the class clamps, the deadline rule and the jobs' own
+// checks hold for the worst profile as for any.
+enum class Hint : std::uint8_t
+{
+    None,   // no persona, or one the mind calls solid: the population's own spread
+    Sharp,  // a clutch persona
+    Sloppy, // a sloppy persona
+};
+struct Profile
+{
+    double skill = 0;         // g, within kSkillLimitSd: below 0 sharper, above sloppier
+    double reactionScale = 1; // reaction: multiplies every H2 draw, before its class's clamp
+    double lapseChance = 0;   // awareness: the chance an H2 answer comes late (its class's lapse)
+    double jitterYards = 0;   // precision: a spot H1 settles on is placed up to this far off it
+    double facingScale = 1;   // restlessness: multiplies H3's rate
+};
+// Profiles off: #597's draws exactly (the same values from the same stream).
+inline constexpr Profile kNeutral{};
+inline constexpr std::uint64_t kProfileSalt = 0x7072'6f66'696c'6573ull;
+inline constexpr double kSkillLimitSd = 2.5;
+inline constexpr double kKnobLimitSd = 2.0;
+inline constexpr double kSkillLoading = 0.8;
+inline constexpr double kHintShiftSd = 1.0, kHintSd = 0.6;
+// Reaction: 0.2 a sd, clamped to 0.6-1.3: the sharp side reaches further than the sloppy one (some are sharp, a few
+// are sloppy), so the population's mean stays at 1 (0.995).
+inline constexpr double kReactionPerSd = 0.20, kReactionMin = 0.60, kReactionMax = 1.30;
+// Awareness: a lapse in 4% of answers at the centre, 0-8% across the population.
+inline constexpr double kLapseCentre = 0.04, kLapsePerSd = 0.02;
+// Precision: 0.6 yards at the centre, 0.1-1.1 across the population (a spot's own checks still decide).
+inline constexpr double kJitterCentreYards = 0.6, kJitterPerSd = 0.25;
+// Restlessness: H3's rate times 0.5-1.5.
+inline constexpr double kFacingPerSd = 0.25;
+Profile DrawProfile(std::uint32_t guid, Hint hint, double spread);
+// The profile's tier, for the logs: sharp at g -1 or below, sloppy at +1 or above (about 16% each without hints).
+enum class Tier : std::uint8_t
+{
+    Average,
+    Sharp,
+    Sloppy,
+};
+Tier TierOf(Profile const& profile);
+// Leeroy.Humanizer.ProfileSpread: unset is 1; a decimal from 0 to 1 ("0", "0.5", "1.0"); anything else is invalid
+// (nullopt), which turns the profiles off.
+std::optional<double> ReadSpread(std::optional<std::string_view> raw);
 
 // Personal space by role: ranged and healers U(2.5, 4.0) yards, melee U(1.0, 2.0), a tank none.
 float SpaceRadius(Role role, double spaceU);
 
 // One draw of a class for a member: mu + offset + sigma N(0, 1) + Exp(tau), clamped to [minS, maxS], in ms.
 std::uint32_t DrawDelayMs(DelayClass const& delay, double memberOffsetS, Rng& rng);
+// One draw with a profile: the draw above with mu, sigma, tau and the offset times its reaction scale (the whole draw
+// scaled), clamped to the class; then, with its lapse chance, a late answer's extra (`lapseMs`) cut so the sum never
+// passes maxS. kNeutral draws exactly DrawDelayMs's value from the same stream, and no lapse.
+struct Draw
+{
+    std::uint32_t ms = 0;
+    std::uint32_t lapseMs = 0;
+};
+Draw DrawDelay(DelayClass const& delay, double memberOffsetS, Profile const& profile, Rng& rng);
+// H3's rate for a profile (kFacingRatePerS for kNeutral).
+double FacingRate(Profile const& profile);
 
 // The deadline rule: a bot that waits must still set out kDeadlineMarginMs before it would arrive too late. Its AI
 // asks again only on its next update (0.1 s under him, 0.25 s in combat under a bot master), so the margin covers two.
@@ -87,6 +154,11 @@ inline constexpr std::uint32_t kDeadlineMarginMs = 500;
 // The delay to wait: `sampledMs`, or 0 when setting out after it the bot would not arrive by the deadline (less the
 // margin). No deadline: the whole delay.
 std::uint32_t DelayWithin(std::uint32_t sampledMs, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
+    std::uint32_t travelMs);
+// A profiled draw: DelayWithin of its delay, then its lapse only as far as the deadline leaves room (the bot still
+// sets out kDeadlineMarginMs before it would arrive late); 0 when the delay itself does not fit. A draw without a
+// lapse gives DelayWithin's value.
+std::uint32_t DelayWithin(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
     std::uint32_t travelMs);
 // Whether to keep waiting now: before `respondAtMs`, and setting out then would still arrive by the deadline with the
 // walk the bot needs now (its spot may have moved since the draw).
@@ -121,6 +193,9 @@ struct FollowGate
 // only when a start from rest begins. True while follow must wait.
 bool FollowHolds(FollowGate& gate, bool walking, bool away, std::uint64_t nowMs, double memberOffsetS, Rng& rng,
     std::uint32_t* drawnMs = nullptr);
+// The same with a profile (DrawDelay): *drawn gets the draw (its wait is ms + lapseMs). kNeutral is the call above.
+bool FollowHolds(FollowGate& gate, bool walking, bool away, std::uint64_t nowMs, double memberOffsetS,
+    Profile const& profile, Rng& rng, Draw* drawn);
 
 // H1. A spot is crowded when another member stands, or walks to, within r of it on its floor (kHazardHeightYards).
 bool Crowded(HazardPoint spot, std::span<HazardPoint const> others, float r);
@@ -141,6 +216,12 @@ enum class SpaceResult : std::uint8_t
 SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, std::optional<HazardPoint> toward,
     std::span<HazardPoint const> others, float r, Rng& rng);
 HazardPoint TurnAround(HazardPoint anchor, HazardPoint spot, double radians);
+// A profile's precision, after SpaceOrder: a copy of the first candidate moved to a uniform point within `yards` of
+// it (same height) is put in front, unless it falls in another member's space (r). Every candidate stays, so the job's
+// checks (navmesh, hazards, a mechanic's duties) still decide, and the spot as SpaceOrder left it comes next. No draw
+// and nothing changed for 0 yards. True when a copy was put in front.
+bool JitterFront(std::vector<HazardPoint>& candidates, std::span<HazardPoint const> others, float r, double yards,
+    Rng& rng);
 
 // H3. His standing turns (13.7% of standing seconds turn 5 degrees or more): a Poisson clock at kFacingRatePerS over
 // the seconds a member may turn, and a log-normal size (median 29 degrees, p10 6, p90 114), signed at random.
@@ -217,15 +298,42 @@ void SampleSecond(std::span<Pose const> poses, std::span<Track> tracks, Minute& 
 // playerbots' pmon never times. The dojo's A/B amortises it over the bots' AI updates.
 struct MinuteLine
 {
-    bool on = false, space = false, delay = false, facing = false;
+    bool on = false, space = false, delay = false, facing = false, profiles = false;
     std::uint64_t members = 0;
     Minute minute;
     std::uint64_t nudges = 0, urgentDelays = 0, urgentSkipped = 0, urgentMs = 0, castInterrupts = 0, followDelays = 0,
-                  followMs = 0, spaced = 0, rotated = 0, crowded = 0, worldNs = 0, windowMs = 0;
+                  followMs = 0, lapses = 0, spaced = 0, rotated = 0, crowded = 0, jittered = 0, worldNs = 0,
+                  windowMs = 0;
 };
 // "humanizer_minute on= ... window_ms=": every field, always in this order; world_us is worldNs to the nearest
 // microsecond.
 std::string FormatMinute(MinuteLine const& line);
+
+// A member's own counts between two humanizer_member lines, for the spread between members: the urgent delays it
+// waited (above 0) and the follow delays it drew (each with its sum and sum of squares, in ms), its lapses, the spots
+// its precision moved, and its facing nudges.
+struct MemberStats
+{
+    std::uint64_t urgent = 0, urgentMs = 0, urgentMs2 = 0, follow = 0, followMs = 0, followMs2 = 0, lapses = 0,
+                  jittered = 0, nudges = 0;
+    void AddUrgent(std::uint32_t ms);
+    void AddFollow(std::uint32_t ms);
+    bool Empty() const;
+};
+struct MemberLine
+{
+    std::uint32_t guid = 0;
+    bool profiles = false; // whether its profile acted (Leeroy.Humanizer.Profiles with Enable)
+    Hint hint = Hint::None;
+    Profile profile;       // its own, whether or not it acted
+    MemberStats stats;
+    std::uint64_t windowMs = 0;
+};
+// "humanizer_member guid= profiles= hint= tier= skill_milli= reaction_milli= lapse_milli= jitter_milli=
+// facing_milli= urgent= urgent_ms= urgent_ms2= follow= follow_ms= follow_ms2= lapses= jittered= nudges= window_ms=":
+// ids, codes and counts, every field in this order; hint 0 none, 1 sharp, 2 sloppy; tier 0 average, 1 sharp,
+// 2 sloppy; the profile's knobs in thousandths (skill signed).
+std::string FormatMember(MemberLine const& line);
 }
 
 #endif

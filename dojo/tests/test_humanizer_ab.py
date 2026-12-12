@@ -111,10 +111,11 @@ class MinuteSummaryTest(unittest.TestCase):
 
     def test_the_parser_reads_the_native_line_as_mod_leeroy_formats_it(self):
         # Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime's expected line, logged by LOG_INFO.
-        native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 members=9 samples=500 within1=120 "
-                  "exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 nudges=11 "
-                  "in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 follow_delays=16 "
-                  "follow_ms=17 spaced=18 rotated=19 crowded=20 world_us=1235 window_ms=60000")
+        native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 members=9 samples=500 "
+                  "within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 "
+                  "nudges=11 in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 "
+                  "follow_delays=16 follow_ms=17 lapses=21 spaced=18 rotated=19 crowded=20 jittered=22 world_us=1235 "
+                  "window_ms=60000")
         summary = humanizer.minute_summary(native)
         self.assertEqual((summary["lines"], summary["torn"]), (1, 0))
         self.assertEqual(summary["totals"]["world_us"], 1235)

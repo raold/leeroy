@@ -1270,37 +1270,81 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   role the pass has not read yet). When it falls due the member turns (`SetFacingTo`) by a log-normal draw (median
   29 degrees, log-sd 1.15: his standing turns' p10 6 and p90 114 sit either side), signed at random; in combat never
   more than 45 degrees off its victim or selection (a melee swing and playerbots' cast check need 60).
+- **Skill profiles** (`Leeroy.Humanizer.Profiles`). Without them every member draws from the same classes, so their
+  mistakes and reactions come in lockstep (his ICC log: 36% of bot cooldowns within 50 ms of another's, a median 67%
+  of the bots that answer a cue moving in the same second). Each member keeps a profile (`DrawProfile`), drawn once
+  from its guid on a stream of its own (the draws above are untouched), so a random bot has one too and a member
+  keeps it across restarts. A latent skill g, N(0, 1), loads 0.8 on three knobs, each with noise of its own and
+  clamped within 2 sd; a fourth is a trait apart:
+  - **reaction**: every H2 draw (urgent and follow) times 1 + 0.2 z, clamped to 0.6-1.3. The sharp side reaches
+    further than the sloppy one, so the population's mean stays at 1 (0.995);
+  - **awareness**: a late answer (a lapse) in 4% + 2% z of answers (0-8%), adding U(0.2, 0.4) s to an urgent delay
+    and U(0.5, 1.5) s to a follow start;
+  - **precision**: after H1's order, a copy of the spot it settles on, moved to a uniform point within 0.6 + 0.25 z
+    yards (0.1-1.1) of it, is tried first unless it falls in another member's space (`JitterFront`); the spot as H1
+    left it comes next, so every check the job runs still decides and no candidate is dropped;
+  - **restlessness**: H3's rate times 1 + 0.25 z (0.5-1.5), not tied to skill.
+
+  About 16% of members are sharp (g -1 or below), 68% average, 16% sloppy. **Bounds, the worst profile included:**
+  the urgent class's 1 s clamp holds for every draw, lapse and all, which is under his own median dodge in his ICC
+  log (1.02 s, n 8: the slowest bot never answers slower than he does half the time), and the worst member (every
+  knob at its sloppy bound, member offset +2 sd) still answers in 0.88 s or less half the time; a lapse never passes
+  the deadline rule (`DelayWithin(Draw)`: the bot still sets out 0.5 s before it would arrive late, and a delay that
+  does not fit is still 0); a follow start stays within 4 s; tanks are never moved by precision (H1 skips them) nor
+  turned in combat; the hazard and mechanic guards' own checks and margins are untouched. The population answers as
+  fast as without profiles (the median member's urgent median within 20 ms); what changes is the spread between
+  members: the between-member sd of the median follow start goes from 16% of the within-member sd to 31% (urgent: 65%
+  to 87%; 400 members of 3000 draws each, so sampling noise is negligible; `TestHumanizer.cpp` checks it).
+  `ProfileSpread` (default 1) scales every knob's z: 0 puts every member at the centre (scale 1, lapses 4%, precision
+  0.6 yards, rate 1x).
 - **Who.** The pass takes his group's cast bots with him as master, unfenced (Realm, training, pending bot job), as
   the hazard job does (its context owner: `Leeroy.HumanGuid`, or the dojo's synthetic leader in its binary). H1 and H2
   in the mechanic responder also reach a running offline raid's members, which it moves.
 - **Switches.** `Leeroy.Humanizer.Enable` (default 1, `.reload config`); with 0 no knob acts and every hook takes
-  today's path. `Space`, `Delay` and `Facing` (default 1) switch one knob each, on only with Enable. `Measure`
-  (default 1) keeps the minute's counters whatever Enable says, so a run with Enable 0 is the control. A value that
-  is not a boolean is off (`humanizer_invalid key= reason=switch_not_boolean`, once per load); unset is on. The
-  console's Ops tab lists all five.
+  today's path. `Space`, `Delay`, `Facing` and `Profiles` (default 1) switch one knob each, on only with Enable;
+  `Profiles = 0` gives every member the neutral profile, which draws exactly what the knobs draw without profiles
+  (the same values from the same stream). `Measure` (default 1) keeps the minute's counters whatever Enable says, so
+  a run with Enable 0 is the control. A value that is not a boolean is off (`humanizer_invalid key=
+  reason=switch_not_boolean`, once per load); unset is on. `ProfileSpread` is a decimal from 0 to 1 (unset 1); any
+  other value turns the profiles off (`humanizer_invalid key=Leeroy.Humanizer.ProfileSpread
+  reason=spread_not_0_to_1`); a new spread draws every known member's profile again. The console's Ops tab lists the
+  six switches.
 - **Log**, once a minute while his group has members or a knob acted:
-  `humanizer_minute on= space= delay= facing= members= samples= within1= exact= moving= standing= defined= starts=
-  herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= cast_interrupts=
-  follow_delays= follow_ms= spaced= rotated= crowded= world_us= window_ms=` (`FormatMinute`, every field in this
-  order). One sample a second of the members (his position counts as another body):
+  `humanizer_minute on= space= delay= facing= profiles= members= samples= within1= exact= moving= standing= defined=
+  starts= herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= cast_interrupts=
+  follow_delays= follow_ms= lapses= spaced= rotated= crowded= jittered= world_us= window_ms=` (`FormatMinute`, every
+  field in this order). One sample a second of the members (his position counts as another body):
   `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
   most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
   before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
   (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
   known zone. Then what the knobs did: urgent delays drawn and their total ms, `urgent_skipped` the ones a deadline
-  cut to 0, `cast_interrupts` the casts begun during a wait that were interrupted, follow delays, and per answer
-  `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). `world_us` is the humanizer's own
+  cut to 0, `cast_interrupts` the casts begun during a wait that were interrupted, follow delays (their ms include a
+  lapse), `lapses` the answers a lapse made later, and per answer `spaced` (reordered), `rotated` and `crowded` (no
+  uncrowded spot), and `jittered` the spots precision moved. `world_us` is the humanizer's own
   world-thread time in the minute (its pass and the two jobs' held-cast scans, `HumanizerWorldTimer`, two steady
   clock reads each), which playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
   minute with nothing else to log is not logged, and its world time (a pass that found no members) goes with it.
-  Counts only.
+  Counts only. For the spread between members, every 10 minutes (and at shutdown, and when a member is dropped after
+  10 minutes unseen) each member with counts gets `humanizer_member guid= profiles= hint= tier= skill_milli=
+  reaction_milli= lapse_milli= jitter_milli= facing_milli= urgent= urgent_ms= urgent_ms2= follow= follow_ms=
+  follow_ms2= lapses= jittered= nudges= window_ms=` (`FormatMember`): its own profile (whether or not it acted; hint
+  0 none, 1 sharp, 2 sloppy; tier 0 average, 1 sharp, 2 sloppy; knobs in thousandths), the urgent delays it waited
+  and the follow delays it drew with their sums and sums of squares in ms (a member's mean and sd, summed over a
+  run's lines), its lapses, moved spots and facing nudges. Kept while `Measure` is on.
 - **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
   hook's lock, lookup and gate 13-17 ns a call (two a follow tick), a mechanic or exit hold 15-19 ns, a draw 25 ns,
   a spacing order 0.5-0.6 us an answer (6 candidates, 80 bodies), the minute's sample 9 us a second for 41 bodies:
-  about 0.05 us per bot-update for the humanizer's own work, against a 2 us budget. pmon in the dojo is the receipt.
+  about 0.05 us per bot-update for the humanizer's own work, against a 2 us budget. The profiles add a profile 0.09 us
+  once a member, 1-2 ns to a draw (26 ns profiled), precision 0.2 us an answer (6 candidates, 80 bodies), a multiply
+  to the facing clock, and the member lines every 10 minutes. pmon in the dojo is the receipt.
 
 Limits: a prototype, dojo proof pending (an owner-offline window: `realm humanizer-ab --case toc-slime-pools`, primary,
-then `--case poison-cross`; `dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the mind sends. H1 does
+then `--case poison-cross`; `dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the mind sends.
+The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides: keep when the
+between-member sd of the median reaction is at least 25% of the within-member sd and deaths and hits are not worse
+than the humanizer alone; kill when deaths rise or the spread does not show (the first lever is
+`ProfileSpread = 0.5`). H1 does
 not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
 Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if
