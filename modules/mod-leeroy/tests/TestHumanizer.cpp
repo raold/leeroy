@@ -155,6 +155,25 @@ LEEROY_TEST(Humanizer_AHoldEndsAtItsTimeOrWhenTheDeadlineCloses)
     CHECK(!HoldUntil(1000, 1400, 900ull, 0));
 }
 
+LEEROY_TEST(Humanizer_ACastBegunDuringAWaitIsInterruptedWhenItWouldOutlastIt)
+{
+    Hold const hold{10000, 10500};
+    // Begun 100 ms into the wait, 2.5 s long: it would keep the bot standing until 12500.
+    CHECK(InterruptForHold(10200, hold, 2500, 2400));
+    // Ending before the wait does: let it finish.
+    CHECK(!InterruptForHold(10200, hold, 400, 300));
+    // Begun before the wait (beyond the slack): the bot's own, as without the humanizer.
+    CHECK(!InterruptForHold(10200, hold, 3000, 2000));
+    // Begun just before (a channel's time read from its spell): within the slack it counts.
+    CHECK(InterruptForHold(10200, hold, 3000, 2600));
+    // Begun after the wait ended: the bot reacted already; a stale wait never interrupts later casts.
+    CHECK(!InterruptForHold(12000, hold, 2500, 2400));
+    CHECK(!InterruptForHold(60000, hold, 2500, 2500));
+    // Nothing left, or nothing cast.
+    CHECK(!InterruptForHold(10200, hold, 2500, 0));
+    CHECK(!InterruptForHold(10200, hold, 0, 0));
+}
+
 LEEROY_TEST(Humanizer_TravelTimeAtRunSpeed)
 {
     CHECK_EQ(TravelMs(7.0f, 7.0f), 1000u);

@@ -94,6 +94,20 @@ bool HoldUntil(std::uint64_t nowMs, std::uint64_t respondAtMs, std::optional<std
 // A walk's time at run speed, in ms (0 for no walk or no speed).
 std::uint32_t TravelMs(float yards, float runSpeed);
 
+// An urgent wait under way: when it began and when the bot sets out.
+struct Hold
+{
+    std::uint64_t startMs = 0;
+    std::uint64_t respondAtMs = 0;
+};
+// A wait lets the bot's AI act meanwhile, and playerbots runs no action while a cast is prepared (nor in a channel
+// that stops movement): a cast begun during the wait and ending after it would keep the bot standing past its
+// reaction. True for such a cast (`castMs` its whole time, `remainingMs` what is left), so the job interrupts it. One
+// begun before the wait (kHoldCastSlackMs early still counts: a channel's whole time is read from its spell) or after
+// it ended is the bot's own.
+inline constexpr std::uint32_t kHoldCastSlackMs = 300;
+bool InterruptForHold(std::uint64_t nowMs, Hold const& hold, std::uint32_t castMs, std::uint32_t remainingMs);
+
 // H2's normal class on follow: a start from rest waits its draw; a walk under way, or a short stop while the goal is
 // still far, never does. Arriving (the goal within where follow stops) ends the episode.
 struct FollowGate

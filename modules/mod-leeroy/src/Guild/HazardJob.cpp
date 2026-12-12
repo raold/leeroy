@@ -208,7 +208,7 @@ std::unordered_map<std::uint32_t, Memo> exitMemo;
 std::unordered_map<std::uint32_t, Memo> detourMemo; // asked: the follow goal; answer: the waypoint
 std::unordered_map<std::uint32_t, HazardExitGuard> exitGuards;
 std::unordered_map<std::uint32_t, HazardDetourTrack> detourTracks;
-std::unordered_map<std::uint32_t, std::uint64_t> exitDelays; // the humanizer's: when a bot that stepped in sets out
+std::unordered_map<std::uint32_t, Humanizer::Hold> exitDelays; // the humanizer's: when a bot that stepped in sets out
 std::set<std::uint32_t> spotMembers; // members whose follow spot moved, for the minute's summary
 std::set<std::uint32_t> exitMembers;
 std::set<std::uint32_t> detourMembers;
@@ -785,6 +785,23 @@ void WakeHeldMembers(std::vector<Player*> const& aware)
     }
 }
 
+// World thread, after a pass: a member waiting out the humanizer's delay in a hazard acts meanwhile, and a cast it
+// began then that would outlast the wait is interrupted, so it steps out on time (HumanizerInterruptHeldCast).
+void InterruptHeldCasts(std::vector<Player*> const& aware)
+{
+    if (!HumanizerDelayOn())
+        return;
+    std::vector<std::pair<Player*, Humanizer::Hold>> holding;
+    {
+        std::lock_guard<std::mutex> lock(memoLock);
+        for (Player* bot : aware)
+            if (auto const found = exitDelays.find(bot->GetGUID().GetCounter()); found != exitDelays.end())
+                holding.emplace_back(bot, found->second);
+    }
+    for (auto const& [bot, hold] : holding)
+        HumanizerInterruptHeldCast(bot, hold);
+}
+
 void Summarise(std::uint64_t windowMs)
 {
     std::map<MapKey, PoisonWindow> poison;
@@ -958,25 +975,25 @@ bool ExitWaits(std::uint32_t guid, std::vector<HazardZone> const& standing, bool
 {
     bool const urgent = threat || std::any_of(standing.begin(), standing.end(),
         [](HazardZone const& zone) { return zone.moving; });
-    std::optional<std::uint64_t> respondAt;
+    std::optional<Humanizer::Hold> hold;
     {
         std::lock_guard<std::mutex> lock(memoLock);
         auto const found = exitDelays.find(guid);
         if (urgent)
         {
-            exitDelays[guid] = now;
+            exitDelays[guid] = Humanizer::Hold{now, now};
             return false;
         }
         if (found != exitDelays.end())
-            respondAt = found->second;
+            hold = found->second;
     }
-    if (!respondAt)
+    if (!hold)
     {
-        respondAt = now + HumanizerUrgentDelayMs(guid, now, std::nullopt, 0);
+        hold = Humanizer::Hold{now, now + HumanizerUrgentDelayMs(guid, now, std::nullopt, 0)};
         std::lock_guard<std::mutex> lock(memoLock);
-        exitDelays[guid] = *respondAt;
+        exitDelays[guid] = *hold;
     }
-    return Humanizer::HoldUntil(now, *respondAt, std::nullopt, 0);
+    return Humanizer::HoldUntil(now, hold->respondAtMs, std::nullopt, 0);
 }
 
 // The humanizer's personal space for a spot the filter picks (HumanizerSpace): against the other aware members of the
@@ -1400,6 +1417,7 @@ void TickHazards(std::uint32_t diffMs)
     Publish(owner, aware, on);
     InterruptDoomedCasts(aware);
     WakeHeldMembers(aware);
+    InterruptHeldCasts(aware);
 }
 
 std::vector<HazardBlaster> HazardBlastersNear(Player* bot)

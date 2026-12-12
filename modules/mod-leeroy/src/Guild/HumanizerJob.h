@@ -37,5 +37,9 @@ bool HumanizerFollowing(PlayerbotAI* ai);
 bool HumanizerFollowHolds(Player* bot, PlayerbotAI* ai, bool walking, bool away);
 // The member's role as the last pass read it (none for a body it has not seen).
 std::optional<Humanizer::Role> HumanizerRoleOf(std::uint32_t guid);
+// World thread, from the hazard and mechanic jobs' ticks, for a bot in an urgent wait: interrupts (through playerbots,
+// on its next update) a cast it began during the wait that would outlast it (Humanizer::InterruptForHold). True when
+// it did.
+bool HumanizerInterruptHeldCast(Player* bot, Humanizer::Hold const& hold);
 }
 #endif

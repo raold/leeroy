@@ -1255,7 +1255,10 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
     a zone that walks, sets it out at once. A bot a mechanic binds waits its draw before its forced move, unless
     setting out then would not reach its spot (at run speed) 0.5 s before the earliest landing of what binds it (cast
     start plus cast time; an instant, landed or aura-started mechanic has already landed, so it never waits); the
-    check is made again on every ask, so a spot that moves farther ends the wait.
+    check is made again on every ask, so a spot that moves farther ends the wait. A waiting bot's AI acts meanwhile,
+    and playerbots runs no action while a cast is prepared (nor in a channel that stops movement), so each job's
+    world tick interrupts a cast the bot began during its wait that would outlast it (`InterruptForHold`,
+    `RequestSpellInterrupt`); a cast begun before the wait, or after it ended, is left alone.
   - normal (`kNormal`): mu 0.5, sigma 0.1, tau 1.0 s, offset sd 0.15 s, clamped to 0.15-4.0 s, the herd simulation's
     class (1.49x chance). A member of his group following him that stands while its formation spot lies beyond where
     follow stops waits its draw where it stands (`SafeFollowSpot` names its own position, so follow is not useful);
@@ -1275,15 +1278,15 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   (default 1) keeps the minute's counters whatever Enable says, so a run with Enable 0 is the control.
 - **Log**, once a minute while his group has members or a knob acted:
   `humanizer_minute on= space= delay= facing= members= samples= within1= exact= moving= standing= defined= starts=
-  herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= follow_delays= follow_ms=
-  spaced= rotated= crowded= window_ms=`. One sample a second of the members (his position counts as another body):
+  herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= cast_interrupts=
+  follow_delays= follow_ms= spaced= rotated= crowded= window_ms=`. One sample a second of the members (his position counts as another body):
   `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
   most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
   before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
   (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
   known zone. Then what the knobs did: urgent delays drawn and their total ms, `urgent_skipped` the ones a deadline
-  cut to 0, follow delays, and per answer `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). Counts
-  only.
+  cut to 0, `cast_interrupts` the casts begun during a wait that were interrupted, follow delays, and per answer
+  `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). Counts only.
 - **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
   hook's lock, lookup and gate 13-17 ns a call (two a follow tick), a mechanic or exit hold 15-19 ns, a draw 25 ns,
   a spacing order 0.5-0.6 us an answer (6 candidates, 80 bodies), the minute's sample 9 us a second for 41 bodies:

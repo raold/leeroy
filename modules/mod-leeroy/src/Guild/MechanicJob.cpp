@@ -395,7 +395,7 @@ std::unordered_map<std::uint32_t, Memo> memos;
 std::unordered_map<std::uint32_t, std::uint32_t> issued;
 std::unordered_map<std::uint32_t, std::set<std::uint64_t>> yielded;
 // Under memoLock: the humanizer's urgent delay, when each bot that must move sets out (until it is kept or unbound).
-std::unordered_map<std::uint32_t, std::uint64_t> respondAts;
+std::unordered_map<std::uint32_t, Humanizer::Hold> respondAts;
 
 #if LEEROY_HAS_MECHANIC_GUARD
 constexpr float kOthersYards = 60.0f;  // members farther than this never crowd a spot
@@ -642,19 +642,19 @@ bool Waits(Player* bot, std::uint32_t guid, Plan const& plan, HazardPoint at, Ha
     std::uint64_t const now = NowMs();
     std::uint32_t const travel =
         Humanizer::TravelMs(std::hypot(spot.x - at.x, spot.y - at.y), bot->GetSpeed(MOVE_RUN));
-    std::optional<std::uint64_t> respondAt;
+    std::optional<Humanizer::Hold> hold;
     {
         std::lock_guard<std::mutex> lock(memoLock);
         if (auto const found = respondAts.find(guid); found != respondAts.end())
-            respondAt = found->second;
+            hold = found->second;
     }
-    if (!respondAt)
+    if (!hold)
     {
-        respondAt = now + HumanizerUrgentDelayMs(guid, now, plan.deadline, travel);
+        hold = Humanizer::Hold{now, now + HumanizerUrgentDelayMs(guid, now, plan.deadline, travel)};
         std::lock_guard<std::mutex> lock(memoLock);
-        respondAts[guid] = *respondAt;
+        respondAts[guid] = *hold;
     }
-    return Humanizer::HoldUntil(now, *respondAt, plan.deadline, travel);
+    return Humanizer::HoldUntil(now, hold->respondAtMs, plan.deadline, travel);
 }
 
 class Responder final : public PlayerbotMechanicGuard
@@ -1025,6 +1025,21 @@ void TickMechanics(std::uint32_t diffMs)
         std::erase_if(issued, [&](auto const& item) { return !next->members.contains(item.first); });
         std::erase_if(yielded, [&](auto const& item) { return !next->members.contains(item.first); });
         std::erase_if(respondAts, [&](auto const& item) { return !next->members.contains(item.first); });
+    }
+    // A responder waiting out the humanizer's delay acts meanwhile: a cast it began then that would outlast the wait
+    // is interrupted, so it sets out on time (playerbots moves nobody while a cast is prepared).
+    if (HumanizerDelayOn())
+    {
+        std::vector<std::pair<Player*, Humanizer::Hold>> holding;
+        {
+            std::lock_guard<std::mutex> lock(memoLock);
+            for (auto const& [key, bodies] : collected.responders)
+                for (Player* body : bodies)
+                    if (auto const found = respondAts.find(body->GetGUID().GetCounter()); found != respondAts.end())
+                        holding.emplace_back(body, found->second);
+        }
+        for (auto const& [body, hold] : holding)
+            HumanizerInterruptHeldCast(body, hold);
     }
     {
         std::lock_guard<std::mutex> lock(yieldLock);

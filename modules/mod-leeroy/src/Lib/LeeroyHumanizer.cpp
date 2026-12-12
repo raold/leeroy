@@ -111,6 +111,16 @@ std::uint32_t TravelMs(float yards, float runSpeed)
     return static_cast<std::uint32_t>(std::ceil(static_cast<double>(yards) / runSpeed * 1000.0));
 }
 
+bool InterruptForHold(std::uint64_t nowMs, Hold const& hold, std::uint32_t castMs, std::uint32_t remainingMs)
+{
+    if (!remainingMs)
+        return false;
+    std::uint64_t const elapsed = castMs > remainingMs ? castMs - remainingMs : 0;
+    std::uint64_t const began = nowMs > elapsed ? nowMs - elapsed : 0;
+    return began + kHoldCastSlackMs >= hold.startMs && began < hold.respondAtMs
+        && nowMs + remainingMs > hold.respondAtMs;
+}
+
 bool FollowHolds(FollowGate& gate, bool walking, bool away, std::uint64_t nowMs, double memberOffsetS, Rng& rng,
     std::uint32_t* drawnMs)
 {

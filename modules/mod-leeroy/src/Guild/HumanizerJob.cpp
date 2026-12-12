@@ -15,6 +15,8 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "Spell.h"
+#include "SpellInfo.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -66,7 +68,7 @@ std::unordered_map<std::uint32_t, Member> members;
 struct Counters
 {
     std::atomic<std::uint64_t> urgentDelays{0}, urgentSkipped{0}, urgentMs{0}, followDelays{0}, followMs{0}, spaced{0},
-        rotated{0}, crowded{0}, nudges{0};
+        rotated{0}, crowded{0}, nudges{0}, castInterrupts{0};
 };
 Counters counters;
 
@@ -182,18 +184,21 @@ void Summarise(std::uint64_t windowMs)
                         urgentMs = take(counters.urgentMs), followDelays = take(counters.followDelays),
                         followMs = take(counters.followMs), spaced = take(counters.spaced),
                         rotated = take(counters.rotated), crowded = take(counters.crowded),
-                        turned = take(counters.nudges);
+                        turned = take(counters.nudges), interrupts = take(counters.castInterrupts);
     Humanizer::Minute const m = std::exchange(minute, Humanizer::Minute{});
     std::size_t const most = std::exchange(mostMembers, 0);
-    if (!m.samples && !urgentDelays && !urgentSkipped && !followDelays && !spaced && !rotated && !crowded && !turned)
+    if (!m.samples && !urgentDelays && !urgentSkipped && !followDelays && !spaced && !rotated && !crowded && !turned
+        && !interrupts)
         return;
     LOG_INFO("module.leeroy",
         "humanizer_minute on={} space={} delay={} facing={} members={} samples={} within1={} exact={} moving={} "
         "standing={} defined={} starts={} herd_milli={} facing_turns={} nudges={} in_hazard={} urgent_delays={} "
-        "urgent_skipped={} urgent_ms={} follow_delays={} follow_ms={} spaced={} rotated={} crowded={} window_ms={}",
+        "urgent_skipped={} urgent_ms={} cast_interrupts={} follow_delays={} follow_ms={} spaced={} rotated={} "
+        "crowded={} window_ms={}",
         act.load() ? 1 : 0, spaceKnob.load() ? 1 : 0, delayKnob.load() ? 1 : 0, facingKnob.load() ? 1 : 0, most,
         m.samples, m.within1, m.exact, m.moving, m.standing, m.defined, m.starts, m.herdMilli, m.facingTurns, turned,
-        m.inHazard, urgentDelays, urgentSkipped, urgentMs, followDelays, followMs, spaced, rotated, crowded, windowMs);
+        m.inHazard, urgentDelays, urgentSkipped, urgentMs, interrupts, followDelays, followMs, spaced, rotated, crowded,
+        windowMs);
 }
 
 // World thread: his group's cast bots with him as master, as the hazard job takes them (the dojo's synthetic leader's
@@ -429,6 +434,32 @@ bool HumanizerFollowHolds(Player* bot, PlayerbotAI* ai, bool walking, bool away)
         counters.followMs.fetch_add(drawn, std::memory_order_relaxed);
     }
     return hold;
+}
+
+bool HumanizerInterruptHeldCast(Player* bot, Humanizer::Hold const& hold)
+{
+    PlayerbotAI* ai = bot && HumanizerDelayOn() ? GET_PLAYERBOT_AI(bot) : nullptr;
+    if (!ai)
+        return false;
+    std::uint32_t castMs = 0;
+    std::uint32_t remainingMs = 0;
+    if (Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); spell && spell->getState() == SPELL_STATE_PREPARING)
+    {
+        castMs = static_cast<std::uint32_t>(std::max(0, spell->GetCastTime()));
+        remainingMs = static_cast<std::uint32_t>(std::max(0, spell->GetCastTimeRemaining()));
+    }
+    else if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+             channel && channel->IsChannelActive() && !channel->GetSpellInfo()->IsActionAllowedChannel())
+    {
+        castMs = static_cast<std::uint32_t>(std::max(0, channel->GetSpellInfo()->GetDuration()));
+        remainingMs = static_cast<std::uint32_t>(std::max(0, channel->GetCastTimeRemaining()));
+    }
+    if (!Humanizer::InterruptForHold(NowMs(), hold, castMs, remainingMs))
+        return false;
+    ai->RequestSpellInterrupt();
+    ai->ResetActionDuration();
+    counters.castInterrupts.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 std::optional<Role> HumanizerRoleOf(std::uint32_t guid)
