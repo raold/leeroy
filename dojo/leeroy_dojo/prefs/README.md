@@ -32,9 +32,10 @@ example in `F:/azerothcore/dojo-data/prefs/source/`. Run from `dojo/` of the che
 
 1. Look first: `PY -m leeroy_dojo.prefs sample --tg-db <tg.db> --tg-db-controls <tg.db matching move.db> --move-db <move.db>`
    writes `dojo-data/prefs/sample/pair.html` and `control.html` (open them over a local file server or directly).
-2. Start: `PY -m leeroy_dojo.prefs session --tg-db <tg.db> --move-db <move.db>` (add `--tg-db` of the pulls that match
-   `--move-db` through `--tg-db`; the controls use his pulls that the tap covers). It prints two links on 127.0.0.1:
-   `controls` and `main`. Nothing else listens. Everything is saved in `dojo-data/prefs/session/`.
+2. Start: `PY -m leeroy_dojo.prefs session --clip-db <tg.db with many pulls> --tg-db <tg.db that matches move.db> --move-db <move.db>`.
+   The main clip is cut once from `--clip-db` (bunched bot raid, 18 s, most movement) and saved in the session folder;
+   the controls use his pulls that the tap covers. It prints two links on 127.0.0.1: `controls` and `main`. Nothing
+   else listens. Everything is saved in `dojo-data/prefs/session/`.
 3. He opens `controls` first (5 pairs, about 2 minutes: his own movement against a bot's; the gold ring is the subject,
    everyone else is grey). Then `main` (30 pairs, 5 of them are earlier pairs coming back swapped).
 4. On each page: watch both loops, click **Worst** on the one that looks LESS human (the other wins). If he cannot tell,

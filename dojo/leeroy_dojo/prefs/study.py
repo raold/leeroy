@@ -64,9 +64,9 @@ class Paths:
 class Session:
     def __init__(self, root: Path, tg_db: Path | None = None, move_db: Path | None = None, seed: int = 5,
                  comparisons: int = MAIN_COMPARISONS, repeats: int = MAIN_REPEATS, controls: int = CONTROL_PAIRS,
-                 log=print):
+                 log=print, clip_db: Path | None = None):
         self.paths = Paths(Path(root))
-        self.tg_db, self.move_db = tg_db, move_db
+        self.tg_db, self.move_db, self.clip_db = tg_db, move_db, clip_db
         self.seed, self.target, self.repeats, self.n_controls = seed, comparisons, repeats, controls
         self.log = log
         self.paths.root.mkdir(parents=True, exist_ok=True)
@@ -87,9 +87,10 @@ class Session:
         if self.paths.clip.exists():
             self.clip = pairs.load_saved_clip(self.paths.clip)
         else:
-            if self.tg_db is None:
-                raise SystemExit("no saved clip and no --tg-db to cut one from")
-            self.clip = pairs.main_clip(self.tg_db)
+            source = self.clip_db or self.tg_db
+            if source is None:
+                raise SystemExit("no saved clip and no --clip-db or --tg-db to cut one from")
+            self.clip = pairs.main_clip(source)
             pairs.save_clip(self.clip, self.paths.clip)
         self.view = pairs.clip_view(self.clip)
         self.studies["controls"] = self._study("controls", fixed=True)

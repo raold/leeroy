@@ -55,7 +55,7 @@ def cmd_session(a) -> int:
     from .study import HOST, Session
 
     s = Session(a.data, a.tg_db, a.move_db, seed=a.seed, comparisons=a.comparisons, repeats=a.repeats,
-                controls=a.controls, log=lambda m: print(m, flush=True))
+                controls=a.controls, log=lambda m: print(m, flush=True), clip_db=a.clip_db)
     s.setup()
     if a.validate:
         from .posterior import Posterior
@@ -78,7 +78,7 @@ def cmd_session(a) -> int:
 def cmd_report(a) -> int:
     from .study import Session
 
-    s = Session(a.data, a.tg_db, a.move_db, seed=a.seed)
+    s = Session(a.data, a.tg_db, a.move_db, seed=a.seed, clip_db=a.clip_db)
     s.setup()
     main_trials, main_prefs, main_skip, main_ret = s.read(s.studies["main"])
     comps = analysis.comparisons(main_trials, main_prefs, main_skip, main_ret)
@@ -118,7 +118,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def common(sp):
         sp.add_argument("--data", type=Path, default=DATA / "session")
-        sp.add_argument("--tg-db", type=Path, help="a tg.db copy (read-only) to cut the main clip from")
+        sp.add_argument("--tg-db", type=Path, help="a tg.db copy (read-only) matching --move-db: his pulls for the controls")
+        sp.add_argument("--clip-db", type=Path, help="a tg.db copy to cut the main clip from (default: --tg-db)")
         sp.add_argument("--move-db", type=Path, help="a move.db copy (read-only) for his movement tap")
         sp.add_argument("--seed", type=int, default=5)
 
