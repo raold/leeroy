@@ -2,6 +2,8 @@
 #include "MechanicJob.h"
 #include "GuildPorts.h"
 #include "HazardJob.h"
+#include "HumanizerJob.h"
+#include "LeeroyHumanizer.h"
 #include "LeeroyMechanicPolicy.h"
 #include "OfflineRaidJob.h"
 #include "Realm/RealmPorts.h"
@@ -392,6 +394,8 @@ std::unordered_map<std::uint32_t, Memo> memos;
 // yielded from because a stock raid strategy moved it with a forced move of its own.
 std::unordered_map<std::uint32_t, std::uint32_t> issued;
 std::unordered_map<std::uint32_t, std::set<std::uint64_t>> yielded;
+// Under memoLock: the humanizer's urgent delay, when each bot that must move sets out (until it is kept or unbound).
+std::unordered_map<std::uint32_t, std::uint64_t> respondAts;
 
 #if LEEROY_HAS_MECHANIC_GUARD
 constexpr float kOthersYards = 60.0f;  // members farther than this never crowd a spot
@@ -416,6 +420,12 @@ struct Plan
     std::vector<IceCover> covers;
     std::vector<HazardPoint> preferred;
     std::uint64_t version = 0;
+    // For the humanizer: the earliest landing of the mechanics bound (cast start plus cast time; past for an instant
+    // or a landed cast), the bot's role, and its instance's party (kept alive by `hold`).
+    std::optional<std::uint64_t> deadline;
+    std::uint8_t role = 0;
+    std::shared_ptr<Snapshot const> hold;
+    std::vector<std::uint32_t> const* party = nullptr;
 };
 
 bool Resolve(Player* bot, bool full, Plan& plan)
@@ -526,9 +536,14 @@ bool Resolve(Player* bot, bool full, Plan& plan)
         spacing = spacing || duty->spacing > 0;
         plan.duties.push_back(*duty);
         plan.serials.push_back(event.serial);
+        std::uint64_t const lands = event.start + event.cast.castMs;
+        plan.deadline = plan.deadline ? std::min(*plan.deadline, lands) : lands;
     }
     if (plan.duties.empty())
         return false;
+    plan.role = member->second.role;
+    plan.hold = hold;
+    plan.party = &instance->second.party;
     if (spacing)
         for (std::uint32_t other : instance->second.party)
         {
@@ -575,6 +590,71 @@ void Forget(std::uint32_t guid)
 {
     std::lock_guard<std::mutex> lock(memoLock);
     memos.erase(guid);
+    respondAts.erase(guid);
+}
+
+Humanizer::Role HumanizerRoleFor(std::uint8_t role)
+{
+    switch (role)
+    {
+        case kMechanicTank:
+            return Humanizer::Role::Tank;
+        case kMechanicHealer:
+            return Humanizer::Role::Healer;
+        case kMechanicMelee:
+            return Humanizer::Role::Melee;
+        default:
+            return Humanizer::Role::Ranged;
+    }
+}
+
+// The humanizer's personal space for a mechanic spot (HumanizerSpace): against the party there, where each stands and
+// the spot its own answer chose. memoLock not held.
+void SpaceFor(Player* bot, Plan const& plan, std::uint32_t guid, HazardPoint at, std::vector<HazardPoint>& candidates)
+{
+    Humanizer::Role const role = HumanizerRoleFor(plan.role);
+    if (role == Humanizer::Role::Tank || !plan.party)
+        return;
+    std::vector<HazardPoint> others = plan.others;
+    if (others.empty())
+        for (std::uint32_t other : *plan.party)
+        {
+            if (other == guid)
+                continue;
+            Player* player = ObjectAccessor::GetPlayer(bot->GetMap(), ObjectGuid::Create<HighGuid::Player>(other));
+            if (player && player->IsInWorld() && player->IsAlive() && player->GetInstanceId() == bot->GetInstanceId()
+                && bot->GetExactDist2d(player) <= kOthersYards)
+                others.push_back(PointOf(player));
+        }
+    {
+        std::lock_guard<std::mutex> lock(memoLock);
+        for (std::uint32_t other : *plan.party)
+            if (auto const found = memos.find(other); other != guid && found != memos.end() && found->second.found)
+                others.push_back(found->second.spot);
+    }
+    HumanizerSpace(guid, role, at, std::nullopt, candidates, others);
+}
+
+// The humanizer's urgent delay (memoLock not held): drawn when the bot first must move, cut to the earliest landing of
+// what binds it, and held only while setting out then still arrives in time with the walk it needs now.
+bool Waits(Player* bot, std::uint32_t guid, Plan const& plan, HazardPoint at, HazardPoint spot)
+{
+    std::uint64_t const now = NowMs();
+    std::uint32_t const travel =
+        Humanizer::TravelMs(std::hypot(spot.x - at.x, spot.y - at.y), bot->GetSpeed(MOVE_RUN));
+    std::optional<std::uint64_t> respondAt;
+    {
+        std::lock_guard<std::mutex> lock(memoLock);
+        if (auto const found = respondAts.find(guid); found != respondAts.end())
+            respondAt = found->second;
+    }
+    if (!respondAt)
+    {
+        respondAt = now + HumanizerUrgentDelayMs(guid, now, plan.deadline, travel);
+        std::lock_guard<std::mutex> lock(memoLock);
+        respondAts[guid] = *respondAt;
+    }
+    return Humanizer::HoldUntil(now, *respondAt, plan.deadline, travel);
 }
 
 class Responder final : public PlayerbotMechanicGuard
@@ -605,6 +685,7 @@ public:
             Forget(guid);
             return false;
         }
+        std::optional<HazardPoint> kept;
         {
             std::lock_guard<std::mutex> lock(memoLock);
             auto const found = memos.find(guid);
@@ -617,17 +698,24 @@ public:
                 if (memo.found && std::hypot(memo.spot.x - at.x, memo.spot.y - at.y) <= kMechanicMaxShiftYards
                     && MechanicKept(memo.spot, plan.duties, plan.others, plan.hazards, reach, hidden)
                     && HazardClear(memo.spot, plan.hazards, reach))
-                {
-                    x = memo.spot.x; // keep walking to the spot already chosen: no new path every tick
-                    y = memo.spot.y;
-                    z = memo.spot.z;
-                    return true;
-                }
+                    kept = memo.spot; // keep walking to the spot already chosen: no new path every tick
             }
         }
+        if (kept)
+        {
+            if (HumanizerDelayOn() && Waits(bot, guid, plan, at, *kept))
+                return false;
+            x = kept->x;
+            y = kept->y;
+            z = kept->z;
+            return true;
+        }
         Memo memo{plan.version, NowMs(), at, false, at};
-        for (HazardPoint const& candidate :
-             MechanicSpots(at, plan.duties, plan.others, plan.hazards, reach, kCandidates, hidden, plan.preferred))
+        std::vector<HazardPoint> candidates =
+            MechanicSpots(at, plan.duties, plan.others, plan.hazards, reach, kCandidates, hidden, plan.preferred);
+        if (!candidates.empty() && HumanizerSpaceOn())
+            SpaceFor(bot, plan, guid, at, candidates);
+        for (HazardPoint const& candidate : candidates)
         {
             float cx = candidate.x;
             float cy = candidate.y;
@@ -648,6 +736,8 @@ public:
             memos[guid] = memo;
         }
         if (!memo.found)
+            return false;
+        if (HumanizerDelayOn() && Waits(bot, guid, plan, at, memo.spot))
             return false;
         x = memo.spot.x;
         y = memo.spot.y;
@@ -934,6 +1024,7 @@ void TickMechanics(std::uint32_t diffMs)
         std::erase_if(memos, [&](auto const& item) { return !next->members.contains(item.first); });
         std::erase_if(issued, [&](auto const& item) { return !next->members.contains(item.first); });
         std::erase_if(yielded, [&](auto const& item) { return !next->members.contains(item.first); });
+        std::erase_if(respondAts, [&](auto const& item) { return !next->members.contains(item.first); });
     }
     {
         std::lock_guard<std::mutex> lock(yieldLock);

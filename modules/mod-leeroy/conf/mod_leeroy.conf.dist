@@ -170,6 +170,24 @@ Leeroy.Hazards.Enable = 1
 # Reloadable with .reload config; 0 moves nobody.
 Leeroy.Mechanics.Enable = 1
 
+# The humanizer: the cast bots of the owner's group (and the bodies the mechanic responder moves) depart a little from
+# machine precision the way he moves, from a fit of his own movement. Personal space (Space): where the hazard exit, a
+# follow spot moved off a hazard or the mechanic responder picks a spot, one outside every other member's space comes
+# first (ranged and healers 2.5-4 yards, melee 1-2, tanks none); every spot still passes the same hazard, mechanic and
+# navmesh checks. Reaction delays (Delay), drawn once per answer: stepping out of a ground hazard or moving for a
+# mechanic waits about 0.5 s (at most 1 s; never while a walking npc comes, never past the mechanic's landing), and a
+# follow start from rest about 1.5 s (at most 4 s; never with a hazard near). Facing (Facing): a member standing free
+# and out of a hazard turns now and then (0.14 a second, about 29 degrees), never a tank in combat or a caster
+# mid-cast, and in combat never more than 45 degrees off its target. Space, Delay and Facing act only with Enable.
+# Measure logs humanizer_minute (spacing, starts, turns, seconds in a hazard, what each knob did) once a minute while
+# his group has members, whatever Enable says, so a run with Enable = 0 is the control.
+# Reloadable with .reload config; Enable = 0 changes nothing a bot does.
+Leeroy.Humanizer.Enable = 1
+Leeroy.Humanizer.Space = 1
+Leeroy.Humanizer.Delay = 1
+Leeroy.Humanizer.Facing = 1
+Leeroy.Humanizer.Measure = 1
+
 # The owner's strings in game, sent from the guild console by the mind (string_do): one pinned cast member comes
 # to him (only while he is in a city or a rest area; one outside his group then stays there 10 minutes), joins the
 # party he leads (never a raid; under his add command's own fences), follows him or stops (in his party), challenges

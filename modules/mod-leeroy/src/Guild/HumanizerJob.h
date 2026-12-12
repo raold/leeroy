@@ -1,0 +1,41 @@
+// This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+#ifndef MOD_LEEROY_HUMANIZER_JOB_H
+#define MOD_LEEROY_HUMANIZER_JOB_H
+#include "LeeroyHumanizer.h"
+#include <cstdint>
+#include <optional>
+#include <vector>
+class Player;
+class PlayerbotAI;
+namespace Leeroy::Guild
+{
+// Leeroy.Humanizer.* (pure policy LeeroyHumanizer): the owner's group's cast bots, and the bodies the mechanic
+// responder moves, depart a little from machine precision the way he moves (H1 personal space, H2 reaction delays,
+// H3 standing facing nudges), and a minute's counters measure it (humanizer_minute). Leeroy.Humanizer.Enable = 0
+// changes nothing a bot does.
+void ReloadHumanizer();
+// World thread: every 250 ms the facing clocks of his group's cast bots, once a second the minute's sample.
+void TickHumanizer(std::uint32_t diffMs);
+void FlushHumanizerSummary();
+
+// Any thread: whether a knob acts now (Leeroy.Humanizer.Enable and its own switch).
+bool HumanizerSpaceOn();
+bool HumanizerDelayOn();
+
+// Map threads, from the hazard and mechanic jobs, for one member.
+// H1: `candidates` (best first) reordered for the member's personal space against `others` (other members' positions
+// and the spots they walk to); nothing while the knob is off or for a tank.
+void HumanizerSpace(std::uint32_t guid, Humanizer::Role role, HazardPoint from, std::optional<HazardPoint> toward,
+    std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others);
+// H2 urgent: a fresh draw of the member's delay, 0 when setting out after it would miss the deadline.
+std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
+    std::uint32_t travelMs);
+// H2 normal, on follow. HumanizerFollowing: the knob is on and the bot follows the last pass's master (a cheap first
+// question for every bot that follows). HumanizerFollowHolds: true while a member of the last pass waits out its start
+// from rest; `walking`: its own movement runs; `away`: its follow goal lies beyond where follow stops.
+bool HumanizerFollowing(PlayerbotAI* ai);
+bool HumanizerFollowHolds(Player* bot, PlayerbotAI* ai, bool walking, bool away);
+// The member's role as the last pass read it (none for a body it has not seen).
+std::optional<Humanizer::Role> HumanizerRoleOf(std::uint32_t guid);
+}
+#endif

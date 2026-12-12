@@ -1227,6 +1227,77 @@ against current positions, so neighbours may step twice; a bot with no clear rea
 stays. Encounter multipliers that zero movement actions zero this one too.
 **Native rebuild required, with the playerbots patch applied first.**
 
+# The humanizer (`Leeroy.Humanizer.*`)
+
+The bots move with machine precision: in his raids their nearest member is a median 1.2 yards away (ranged) against
+his 8.1, 12-31% of their seconds share another member's exact 0.1-yard spot against his 0.05%, a bot that starts
+moving is joined in the same second 2.5 times as often as chance, and standing they turn 5 degrees or more in 1.5-2.3%
+of seconds against his 14.5%. The humanizer moves the cast bots a little toward how he moves, from a fit of his own
+movement tap and the training ground's 1 Hz tracks (2026-12-12). World
+side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy `Lib/LeeroyHumanizer.*` (unit tests
+`TestHumanizer.cpp`). No new playerbots patch: it acts only where mod-leeroy already chooses or holds a destination.
+
+- **H1, personal space.** Each member draws its space once, from its own seeded stream: ranged and healers
+  U(2.5, 4.0) yards, melee U(1.0, 2.0), tanks none. Where the hazard exit (`HazardExitSpots`), a follow spot moved off
+  a hazard (`HazardSafeSpots`) or the mechanic responder (`MechanicSpots`) ranks its candidates, those outside every
+  other member's space (where it stands, and the spot its own answer sent it to; for the filter his position too) come
+  first, each group in its own order (`SpaceOrder`). A candidate more than 3 yards farther from the bot, or from its
+  goal, than the first is never promoted; when every candidate is crowded, a copy of the first turned 30-90 degrees
+  round the bot is tried first. Every candidate still passes the job's own checks (navmesh, clear of every known
+  hazard, every mechanic duty kept with its margin, at most 40 yards), so a spot is never in a hazard the filter knows
+  or off a mechanic's tolerance, and no candidate the job tried before is dropped (at most one more navmesh check an
+  answer).
+- **H2, reaction delays**, drawn once per answer from the member's stream, each with a member offset drawn once:
+  - urgent (`kUrgent`): ex-Gaussian mu 0.35, sigma 0.06, tau 0.15 s, offset sd 0.10 s (within 2 sd), clamped to
+    0.15-1.0 s: WPI's 325-350 ms player means, since his data cannot fit a reaction lag (casts are stored to the
+    floored second). A bot that steps into a ground hazard that stays waits its draw before the exit moves it
+    (`hazard exit`'s fourth case; stock's three cases keep stock timing); a moving npc coming onto it, or standing in
+    a zone that walks, sets it out at once. A bot a mechanic binds waits its draw before its forced move, unless
+    setting out then would not reach its spot (at run speed) 0.5 s before the earliest landing of what binds it (cast
+    start plus cast time; an instant, landed or aura-started mechanic has already landed, so it never waits); the
+    check is made again on every ask, so a spot that moves farther ends the wait.
+  - normal (`kNormal`): mu 0.5, sigma 0.1, tau 1.0 s, offset sd 0.15 s, clamped to 0.15-4.0 s, the herd simulation's
+    class (1.49x chance). A member of his group following him that stands while its formation spot lies beyond where
+    follow stops waits its draw where it stands (`SafeFollowSpot` names its own position, so follow is not useful);
+    a walk under way, or a short stop with the spot still far, never waits; arriving ends the episode. Never while it
+    stands in a known hazard or a zone of its own walks (the zones' legs, waits and step-asides come first).
+- **H3, standing facing nudges.** Every 250 ms the world tick runs a Poisson clock at 0.14 a second over the time
+  each member may turn: alive, standing still with its motion idle, no cast or channel, not seated, stunned, rooted
+  or carried (vehicle, transport, flight, teleport), out of a known hazard, and never a tank in combat (or one whose
+  role the pass has not read yet). When it falls due the member turns (`SetFacingTo`) by a log-normal draw (median
+  29 degrees, log-sd 1.15: his standing turns' p10 6 and p90 114 sit either side), signed at random; in combat never
+  more than 45 degrees off its victim or selection (a melee swing and playerbots' cast check need 60).
+- **Who.** The pass takes his group's cast bots with him as master, unfenced (Realm, training, pending bot job), as
+  the hazard job does (its context owner: `Leeroy.HumanGuid`, or the dojo's synthetic leader in its binary). H1 and H2
+  in the mechanic responder also reach a running offline raid's members, which it moves.
+- **Switches.** `Leeroy.Humanizer.Enable` (default 1, `.reload config`); with 0 no knob acts and every hook takes
+  today's path. `Space`, `Delay` and `Facing` (default 1) switch one knob each, on only with Enable. `Measure`
+  (default 1) keeps the minute's counters whatever Enable says, so a run with Enable 0 is the control.
+- **Log**, once a minute while his group has members or a knob acted:
+  `humanizer_minute on= space= delay= facing= members= samples= within1= exact= moving= standing= defined= starts=
+  herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= follow_delays= follow_ms=
+  spaced= rotated= crowded= window_ms=`. One sample a second of the members (his position counts as another body):
+  `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
+  most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
+  before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
+  (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
+  known zone. Then what the knobs did: urgent delays drawn and their total ms, `urgent_skipped` the ones a deadline
+  cut to 0, follow delays, and per answer `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). Counts
+  only.
+- **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
+  hook's lock, lookup and gate 13-17 ns a call (two a follow tick), a mechanic or exit hold 15-19 ns, a draw 25 ns,
+  a spacing order 0.5-0.6 us an answer (6 candidates, 80 bodies), the minute's sample 9 us a second for 41 bodies:
+  about 0.05 us per bot-update for the humanizer's own work, against a 2 us budget. pmon in the dojo is the receipt.
+
+Limits: a prototype, dojo proof pending (an owner-offline window; `toc-slime-pools` primary, `poison-acceptance --case
+cross` second). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the mind sends. H1 does
+not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
+non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
+Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if
+hazard hits per member-minute rise more than 50% over control, if any death is counted, or if pmon shows more than
+about 20 us per bot per update; the first lever is a smaller urgent class (tau 0.08, mu 0.25).
+**Native rebuild required.**
+
 # The owner's strings in game
 
 His strings (D6 godmode, `mind/leeroy_mind/godmode/README.md`): from a member's detail in the guild console the
