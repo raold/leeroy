@@ -68,6 +68,17 @@ class _Labels:
         tmp.replace(self.path)
 
 
+def repeat_schedule(target: int, repeats: int, seed) -> list[int]:
+    """`repeats` comparison indices in [MIN_REPEAT_GAP + 2, target), at least 3 apart; exactly `repeats` of them for
+    every seed (a random choice among all feasible schedules), or ValueError when the budget cannot hold them."""
+    first = MIN_REPEAT_GAP + 2
+    room = target - first - 2 * (repeats - 1)  # positions left once each repeat reserves its 2 spacer slots
+    if repeats < 0 or room < repeats:
+        raise ValueError(f"{repeats} repeats do not fit {target} comparisons at 3 apart from index {first}")
+    picks = sorted(random.Random(seed).sample(range(room), repeats))
+    return [first + p + 2 * i for i, p in enumerate(picks)]
+
+
 def unit_params(setting: Setting) -> dict:
     return {f"k{i}": u for i, u in enumerate(to_unit(setting))}
 
@@ -131,13 +142,7 @@ class Session:
         self._fixed["controls"] = self._control_pairs()
         study = self.studies["main"]
         if not self._st(study, "repeat_at"):
-            rng = random.Random(self.seed)
-            slots = list(range(MIN_REPEAT_GAP + 2, self.target))
-            chosen: list[int] = []
-            while len(chosen) < self.repeats and slots:
-                s = rng.choice(slots)
-                chosen.append(s)
-                slots = [v for v in slots if abs(v - s) >= 3]
+            chosen = repeat_schedule(self.target, self.repeats, self.seed)
             self._set_st(study, "repeat_at", sorted(chosen))
 
     def _study(self, name: str, fixed: bool):

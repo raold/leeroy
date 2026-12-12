@@ -206,7 +206,7 @@ def pick_clip(db: sqlite3.Connection, seconds: float = 18, min_members: int = 20
             calm = sum(1 for j in jumps if s0 <= j <= s0 + seconds) <= 1
             ok = calm and alive >= min_members and urgent >= MIN_URGENT_LEGS and _compact(mem, roles, s0 + seconds / 2)
             score = n if ok else 0
-            if score > best_score:
+            if ok and score > best_score:
                 best, best_score = (pid, float(s0)), score
             s0 += 2
     if best is None:

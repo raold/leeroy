@@ -138,8 +138,13 @@ def _delays(tr: Track, legs: list[dict], setting: Setting, clip: Clip, seed) -> 
     return out
 
 
+LAG_RECOVER_S = 3.0  # after the last delayed move the lag runs out over this long
+
+
 def _warp_position(tr: Track, legs: list[dict], delays: list[float], t: float):
-    """The member's position at t with every move delayed: hold, play the move late, hold at its end."""
+    """The member's position at t with every move delayed: hold, play the move late, then play the rest of the
+    recording a little faster until the lag has run out at the next move's start. Sub-threshold drift between moves
+    therefore follows the recording (no freeze at the end of a move and jump at the next)."""
     k = -1
     for i, leg in enumerate(legs):
         if leg["s"] <= t:
@@ -153,7 +158,14 @@ def _warp_position(tr: Track, legs: list[dict], delays: list[float], t: float):
         return sample_track(tr, leg["s"])
     if t <= leg["e"] + d:
         return sample_track(tr, t - d)
-    return sample_track(tr, leg["e"])
+    if d <= 0:
+        return sample_track(tr, t)
+    start = leg["e"] + d
+    end = legs[k + 1]["s"] if k + 1 < len(legs) else start + LAG_RECOVER_S
+    if t >= end:
+        return sample_track(tr, t)
+    lag = d * (end - t) / (end - start)
+    return sample_track(tr, t - lag)
 
 
 def space_radius(role: str, u: float, space_r: float) -> float:

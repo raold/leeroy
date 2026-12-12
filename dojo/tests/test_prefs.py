@@ -106,6 +106,17 @@ class Variants(unittest.TestCase):
         c = variant.make_variant(clip(), dict(s, urgent_mu=s["urgent_mu"] + 0.01), seed=9)
         self.assertLess(max(abs(x - y) for x, y in zip(at(a, 4).x, at(c, 4).x)), 1.0)
 
+    def test_drift_between_moves_follows_the_recording(self):
+        pts = [(tt, min(21.0, 7.0 * tt), 0.0) for tt in range(4)]  # run to 21 yd
+        pts += [(4 + i, 21.0 + 0.5 * (i + 1), 0.0) for i in range(10)]  # drift at 0.5 yd/s for 10 s
+        pts += [(14 + i, 26.0 + 7.0 * (i + 1), 0.0) for i in range(5)]  # run again
+        c = traces.Clip("p", "c", 18.0, [track(2, "ranged", pts)], None, [], [])
+        self.assertLessEqual(max_speed(variant.make_variant(c, None).members[0]), 7.01)
+        for s in (knobs.LOW, knobs.DEFAULTS, EXTREME):
+            for seed in (1, 2, 3):
+                m = variant.make_variant(c, s, seed=seed).members[0]
+                self.assertLessEqual(max_speed(m), 8.0, (s, seed))  # no freeze at the end of a move and jump later
+
     def test_h1_acts_only_on_an_urgent_answer_spot(self):
         base = variant.make_variant(blocked_clip(), dict(knobs.DEFAULTS, space_r=0.0), seed=4)
         spaced = variant.make_variant(blocked_clip(), dict(knobs.DEFAULTS, space_r=3.25), seed=4)
@@ -239,6 +250,27 @@ CREATE TABLE tg_death (pull TEXT, at_ms INT, x INT, y INT);""")
         self.assertEqual(c.casts, [])
         self.assertAlmostEqual(c.deaths[0][0], 2.0)
         self.assertEqual([m.guid for m in owner_free.members], [2])
+
+    def test_a_pull_without_eligible_windows_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "tg.db"
+            db = sqlite3.connect(p)
+            db.executescript("""
+CREATE TABLE tg_pull (id TEXT, context TEXT, size INT, members INT, outcome TEXT, start_ms INT, end_ms INT, kind TEXT);
+CREATE TABLE tg_member (pull TEXT, guid INT, class INT, role TEXT);
+CREATE TABLE tg_track (pull TEXT, who INT, entry INT, data TEXT);
+CREATE TABLE tg_death (pull TEXT, at_ms INT, x INT, y INT);""")
+            db.execute("INSERT INTO tg_pull VALUES ('p','c',10,12,'killed',0,60000,'other')")
+            for g in range(2, 14):  # twelve stationary members, a boss that never casts
+                db.execute("INSERT INTO tg_member VALUES ('p',?,8,'ranged')", (g,))
+                d_ = {"at_s": list(range(1, 41)), "xs": [100 * g] * 40, "ys": [0] * 40, "hp": [100] * 40}
+                db.execute("INSERT INTO tg_track VALUES ('p',?,0,?)", (g, json.dumps(d_)))
+            boss = {"at_s": list(range(1, 41)), "xs": [0] * 40, "ys": [0] * 40, "hp": [100] * 40, "casts": []}
+            db.execute("INSERT INTO tg_track VALUES ('p',0,99,?)", (json.dumps(boss),))
+            db.commit()
+            db.close()
+            with self.assertRaises(LookupError):
+                pairs.main_clip(p)
 
     def test_moving_seconds(self):
         self.assertEqual(traces.moving_seconds(list(range(8)), [0, 0, 5, 10, 15, 15, 15, 15], [0] * 8), [(1, 4)])
@@ -396,6 +428,21 @@ class Controls(unittest.TestCase):
             synthetic_control_db(p, 21.0)
             found = pairs.control_pairs(p, n=5, seconds=18)
         self.assertEqual((found.his_pulls, found.clean_pulls, len(found.pairs), found.requested), (1, 0, 0, 5))
+
+
+class Schedule(unittest.TestCase):
+    def test_repeat_schedule_is_exact_for_every_seed(self):
+        from leeroy_dojo.prefs.study import MIN_REPEAT_GAP, repeat_schedule
+
+        for seed in range(300):
+            for target, repeats in ((24, 5), (30, 5), (12, 2), (19, 5)):
+                got = repeat_schedule(target, repeats, seed)
+                self.assertEqual(len(got), repeats, (seed, target))
+                self.assertTrue(all(MIN_REPEAT_GAP + 2 <= g < target for g in got))
+                self.assertTrue(all(b - a >= 3 for a, b in zip(got, got[1:])))
+        self.assertEqual(len(repeat_schedule(24, 5, 16)), 5)  # the seed that gave four with the greedy rule
+        with self.assertRaises(ValueError):
+            repeat_schedule(10, 5, 1)
 
 
 class Readout(unittest.TestCase):
