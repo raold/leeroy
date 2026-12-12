@@ -196,6 +196,29 @@ def _set(layout, name, values):
     path.write_text(conf.render(path.read_text(encoding="utf-8"), values), encoding="utf-8")
 
 
+def pmon_begin(client, layout):
+    """Switch playerbots' performance monitor on (`pmon toggle` flips it, so only from the conf's off) and zero it.
+    Returns the time the sample starts from."""
+    started = time.time()
+    if read_conf(layout.configs / "modules/playerbots.conf").get("Playerbots.PerfMonEnabled", "0") == "0":
+        client.command("playerbots pmon toggle")
+    client.command("playerbots pmon reset")
+    return started
+
+
+def pmon_capture(client, layout, out, started, name="pmon_total.json"):
+    """Write the monitor's totals (`pmon stack`) and keep a copy in the run's folder; a stale or empty one is refused."""
+    client.command("playerbots pmon stack")
+    stats_path = layout.logs / "pmon_total.json"
+    stats = json.loads(stats_path.read_text(encoding="utf-8"))
+    if (stats.get("enabled") is not True or type(stats.get("generatedAt")) is not int
+            or stats["generatedAt"] < int(started)
+            or type(stats.get("fullTickCount")) is not int or stats["fullTickCount"] <= 0):
+        raise world.WorldError("native performance sample missing or stale")
+    shutil.copyfile(stats_path, out / name)
+    return name
+
+
 def configure_full_raid_features(layout, target):
     """An offline full clear must exercise the candidate, even from an older config snapshot."""
     features = ({"Playerbots.TwinValkyrInteractions": "1", "Playerbots.TocWormSupport": "1"}
@@ -344,11 +367,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
             raise world.WorldError(feed.error or "candidate mechanic feed timed out")
         report["mechanic_feed"] = dict(features=feed.features, rules=feed.rules)
         with world.ra(layout) as client:
-            profile_start = time.time()
-            if profile:
-                if read_conf(layout.configs / "modules/playerbots.conf").get("Playerbots.PerfMonEnabled", "0") == "0":
-                    client.command("playerbots pmon toggle")
-                client.command("playerbots pmon reset")
+            profile_start = pmon_begin(client, layout) if profile else None
             scenario = TARGETS[target][0]
             if toc_worm_support:
                 scenario = "toc-full-worms" if scenario == "toc-full" else "toc-worms"
@@ -480,15 +499,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                     client.command("dojo offline stop")
                     raise world.WorldError("offline runtime deadline exceeded")
             if profile:
-                client.command("playerbots pmon stack")
-                stats_path = layout.logs / "pmon_total.json"
-                stats = json.loads(stats_path.read_text(encoding="utf-8"))
-                if (stats.get("enabled") is not True or type(stats.get("generatedAt")) is not int
-                        or stats["generatedAt"] < int(profile_start)
-                        or type(stats.get("fullTickCount")) is not int or stats["fullTickCount"] <= 0):
-                    raise world.WorldError("native performance sample missing or stale")
-                report["performance_file"] = "pmon_total.json"
-                shutil.copyfile(stats_path, out / report["performance_file"])
+                report["performance_file"] = pmon_capture(client, layout, out, profile_start)
         report["ok"] = report["reached"] and report["cleanup"]
     except (world.WorldError, RaError, OSError, ValueError) as error:
         report["error"] = str(error)

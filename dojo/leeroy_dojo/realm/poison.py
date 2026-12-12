@@ -306,7 +306,9 @@ def parse_status(reply):
     return json.loads(rows[0])
 
 
-def run(layout, *, case, log=print):
+def run(layout, *, case, profile=False, log=print):
+    """One run of the case. `profile` samples playerbots' performance monitor from the start command to the end of
+    cleanup (`pmon_total.json` in the run's folder); it changes no verdict."""
     if case not in CASES:
         raise LayoutError("unsupported Living Poison case")
     if world.running(layout):
@@ -353,6 +355,7 @@ def run(layout, *, case, log=print):
         if not feed.ready:
             raise world.WorldError(feed.error or "candidate mechanic feed timed out")
         with world.ra(layout) as client:
+            profile_start = offline.pmon_begin(client, layout) if profile else None
             reply = client.command(f"dojo poison start {token} {case}")
             if "dojo poison: started" not in reply:
                 raise world.WorldError(f"Living Poison fixture admission refused: {reply}")
@@ -374,7 +377,9 @@ def run(layout, *, case, log=print):
                 else:
                     client.command("dojo poison abort")
                     raise world.WorldError("Living Poison fixture deadline exceeded")
-        report["observation"] = observed
+            report["observation"] = observed
+            if profile:
+                report["performance_file"] = offline.pmon_capture(client, layout, out, profile_start)
     except (world.WorldError, RaError, OSError, ValueError) as error:
         report["error"] = str(error)
     finally:

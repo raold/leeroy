@@ -377,6 +377,28 @@ class RunTest(unittest.TestCase):
         self.assertIn("SmartRest = 1", (self.root / "configs/modules/mod_dungeon_clear.conf").read_text(encoding="utf-8"))
         self.assertTrue(any(c.startswith("dojo poison start") for c in self.client.sent))
 
+    def test_profile_samples_pmon_from_the_start_command_through_cleanup(self):
+        self.go()
+        self.assertFalse(any("pmon" in c for c in self.client.sent))
+        logs = self.layout.logs
+        stats = dict(enabled=True, generatedAt=4_000_000_000, fullTickCount=5, timeUnit="microseconds", metrics=[])
+
+        class Client(FakeClient):
+            def command(inner, text):
+                if text == "playerbots pmon stack":
+                    (logs / "pmon_total.json").write_text(json.dumps(stats), encoding="utf-8")
+                return super().command(text)
+        self.client = Client([observation("cross", token="dojo-y")])
+        with patch.object(poison.uuid, "uuid4", return_value=SimpleNamespace(hex="y")):
+            report = poison.run(self.layout, case="cross", profile=True, log=lambda _: None)
+        sent = self.client.sent
+        start = next(i for i, c in enumerate(sent) if c.startswith("dojo poison start"))
+        self.assertLess(sent.index("playerbots pmon reset"), start)
+        self.assertEqual(sent[-1], "playerbots pmon stack")
+        self.assertEqual(report["performance_file"], "pmon_total.json")
+        self.assertTrue(Path(report["out"], "pmon_total.json").is_file())
+        self.assertTrue(report["ok"], report.get("problems"))
+
     def test_smart_rest_is_on_only_in_the_rest_case(self):
         seen = {}
 

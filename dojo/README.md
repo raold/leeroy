@@ -427,6 +427,71 @@ the log counts side by side. A build without the fix is expected to fail: its nu
 judge a candidate over several runs of each case. The whole
 Naxxramas clear is not claimed, and the cases are mechanic checks of the hall, not DPS or healing parity.
 
+### Humanizer A/B
+
+`realm --layout <layout> humanizer-ab --case toc-slime-pools|poison-cross [--pairs N]` is the acceptance receipt for
+mod-leeroy's humanizer (`Leeroy.Humanizer.*`). It runs the case in pairs on one candidate build and one fixture
+checkpoint, with a fresh world for every run:
+
+| Side | `Leeroy.Humanizer.*` in the dojo's runtime `mod_leeroy.conf` |
+|---|---|
+| control | `Enable = 0`, `Measure = 1` (the minute's counters still run), `Space`/`Delay`/`Facing` = 1 |
+| treatment | `Enable = 1`, the rest as the control |
+
+- **The flip.** The switches are written while the realm is stopped, before the run boots its world; `.reload config`
+  has nothing to flip, since no world outlives a run. Every `humanizer_minute` line reports the switch it ran with
+  (`on=`), and the judge requires it to be the side's. The previous values come back when the A/B ends.
+- **Same fixtures and seeds.** Every run restores the same checkpoint, so the same characters (the judge requires one
+  checkpoint hash and one candidate across all runs). Each member's humanizer stream is seeded from its guid, so both
+  sides start from the same seeds.
+- **Order.** Pair 1 runs the control first, pair 2 the treatment first, and so on, so drift over the window does not
+  land on one side. Three pairs is the minimum; fewer is a sample, never a receipt. A run the realm did not stop from
+  ends the A/B.
+- **The runs.** `toc-slime-pools` is `offline-acceptance --target toc-slime-pools` (the mechanic responder on, both
+  sides); `poison-cross` is one `poison-acceptance --case cross` run. Each also samples pmon from the start command to
+  the end of the run (`pmon_total.json` in the run's folder).
+
+The judge reads each run's own receipts:
+- **Hits:** for slime, `slime.hits` over the member-minutes with a live pool (a cast within 1.5 s) while the job ran,
+  from the run's trace. For poison, the larger of the native and `living_poison_minute` hit counts, over 9 members ×
+  `observe_ms`.
+- **Deaths:** slime falls (alive to dead) of slots 1-10 while the job was active; the poison fixture's `deaths`.
+- **pmon:** the `PlayerbotAI::UpdateAIInternal` rows' time over their count: microseconds per bot AI update.
+- **`humanizer_minute`:** from the run's `Server.log`, summed.
+
+| Kill (any) | Line |
+|---|---|
+| hits | treatment hits per member-minute above `max(1.5 × control, control + 0.1)`: +50%, with a floor for a zero baseline |
+| deaths | any death on the treatment side (a control death is a note: its baseline is not clean) |
+| cost | treatment minus control above 20 µs per bot AI update on average, and dearer in every pair (a mean over 20 µs that the pairs disagree on is a miss: a whole update costs hundreds of µs and moves by more than 20 between runs) |
+
+| Keep (all measured) | Target |
+|---|---|
+| hits | within +20% of control |
+| `within1`, `exact` | both shares fall; `exact` under 2% |
+| herd | `(herd_milli / 1000 / starts) / (starts / defined)` at most 1.5 |
+| facing | `facing_turns / standing` rises, to 10-18% (his 14.5%) |
+
+The decision is `invalid` (plumbing: incomplete pairs, a run error, a different candidate or checkpoint, a line with
+the wrong switch, a knob off, an invalid switch, a torn line, missing receipts or pmon), else `kill`, else `keep` when
+every measured target is met, else `hold`. Only `keep` exits 0. The report (`runs/<stamp>-humanizer-ab-<case>-<id>/
+report.json`) keeps plumbing and behaviour problems apart, with each side's pooled and per-run numbers. Its notes name
+each knob that never acted in the treatment (from the line's own counters), so a receipt says which knobs it covers;
+pmon sees only the work inside the bots' AI updates, not the humanizer's world-tick pass.
+
+What each case can show:
+- **`toc-slime-pools`** is the primary hit test: its control takes real pool hits. An offline raid's members are fenced
+  from the humanizer's world pass (`busy:training_owner`), as they are live, so only H1 spacing and the H2 urgent delay
+  on mechanic moves act. Its control logs no `humanizer_minute` at all, and the stacking, herd and facing targets are
+  not measured. A treatment that logs no line never answered a mechanic move: plumbing.
+- **`poison-cross`** has the owner online (`Leeroy.HumanGuid`), so the world pass samples his party on both sides and
+  the stacking targets are measured. Its control has no hits (Living Poison), so the floor sets its line. Living
+  Poison walks, so an exit from it sets out at once, without the urgent delay; H1 on hazard exits and H3 facing act,
+  and the H2 follow delay acts only on members whose master is the owner when they follow (the counters say).
+
+Neither case uses `DojoHazardOwner`: the poison hall's party is the real owner's group, and offline members are fenced.
+Only `raid-acceptance --scenario poison` (one bot) sets it, on its candidate side only.
+
 ### Open-world leading
 
 `realm --layout <layout> lead-acceptance` uses the same synthetic guild checkpoint

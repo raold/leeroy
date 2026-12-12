@@ -1,0 +1,445 @@
+"""Paired A/B runs of mod-leeroy's humanizer (`Leeroy.Humanizer.*`, #597) on the dojo's own cases, and their judge.
+
+Each pair runs one case twice on one candidate build, one fixture checkpoint and a fresh world each time:
+- control: `Leeroy.Humanizer.Enable = 0` with `.Measure = 1`, so the minute's counters still run;
+- treatment: `Enable = 1`.
+The knobs (`.Space`, `.Delay`, `.Facing`) are written 1 on both sides; the only difference is the master switch. The
+members' humanizer streams are seeded from their guids (`Humanizer::MemberSeed`), and the checkpoint restores the same
+characters, so both sides draw from the same seeds. Pairs alternate their order (control first, then treatment
+first), so drift across the window does not land on one side.
+
+The switch is written into the dojo realm's own runtime `mod_leeroy.conf` while the realm is stopped: every run boots
+its own world from the restored checkpoint, so `.reload config` has nothing to flip. Every `humanizer_minute` line
+then states the switch the world ran with (`on=`), and the judge checks it.
+
+The judge applies the prototype's kill criteria (PR #597, humanizer-fit.md 3.4) and its success measures. Plumbing
+(nothing comparable was measured) is kept apart from behaviour (what the humanizer did).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+import uuid
+
+from . import conf, mysql, offline, poison, world
+from .layout import LayoutError, read_conf
+from .ra import RaError
+
+LEEROY_CONF = "modules/mod_leeroy.conf"
+KEYS = ("Leeroy.Humanizer.Enable", "Leeroy.Humanizer.Space", "Leeroy.Humanizer.Delay", "Leeroy.Humanizer.Facing",
+        "Leeroy.Humanizer.Measure")
+SIDES = {"control": dict(zip(KEYS, ("0", "1", "1", "1", "1"))),
+         "treatment": dict(zip(KEYS, ("1", "1", "1", "1", "1")))}
+# toc-slime-pools is primary (the pools tick, so a slow exit costs hits); Living Poison's control had none in 14 runs.
+# Either can have a zero baseline, which the floor below covers.
+CASES = ("toc-slime-pools", "poison-cross")
+MIN_PAIRS = 3
+MAX_PAIRS = 20
+SLIME_MEMBERS = 10
+# Kill: hits per member-minute above max(1.5 x control, control + 0.1), the PR's rule, which is "+50%" whenever the
+# control has 0.2 or more and keeps a zero baseline from turning one hit into a kill.
+HIT_RISE, HIT_FLOOR = 1.5, 0.1
+# Kill: the humanizer's added AI time, treatment minus control, in pmon microseconds per bot AI update.
+PMON_KILL_US = 20.0
+# Keep (humanizer-fit.md 3.4): hits within +20% of control, exact-spot share under 2%, herd within 1.5x chance and
+# standing facing turns in 10-18% of standing seconds (his own 14.5%).
+HIT_KEEP = 1.2
+EXACT_KEEP = 0.02
+HERD_KEEP = 1.5
+FACING_BAND = (0.10, 0.18)
+HIS_FACING = 0.145
+MINUTE_FIELDS = ("on", "space", "delay", "facing", "members", "samples", "within1", "exact", "moving", "standing",
+                 "defined", "starts", "herd_milli", "facing_turns", "nudges", "in_hazard", "urgent_delays",
+                 "urgent_skipped", "urgent_ms", "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
+                 "crowded", "window_ms")
+SUMMED = MINUTE_FIELDS[5:]
+KEY_VALUE = re.compile(r"(\w+)=(\S+)")
+OFFLINE_ENDED = {"tearing_down"}
+
+
+def _int(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _ratio(a, b):
+    return a / b if b else None
+
+
+def order(pair):
+    """Odd pairs run the control first, even pairs the treatment first."""
+    return ("control", "treatment") if pair % 2 else ("treatment", "control")
+
+
+def minute_summary(text):
+    """mod-leeroy's own `humanizer_minute` lines in one run's Server.log: the switches each line reports and its
+    counters summed. A line cut short is counted as torn, never read; `humanizer_invalid` warnings are counted."""
+    summary = dict(lines=0, torn=0, invalid_switches=0, on=[], knobs=[], members_max=0, totals={k: 0 for k in SUMMED})
+    on, knobs = set(), set()
+    for raw in text.splitlines():
+        if "humanizer_invalid" in raw:
+            summary["invalid_switches"] += 1
+            continue
+        at = raw.find("humanizer_minute ")
+        if at < 0:
+            continue
+        fields = dict(KEY_VALUE.findall(raw[at:]))
+        try:
+            line = {key: int(fields[key]) for key in MINUTE_FIELDS}
+        except (KeyError, ValueError):
+            summary["torn"] += 1
+            continue
+        if any(value < 0 for value in line.values()):
+            summary["torn"] += 1
+            continue
+        summary["lines"] += 1
+        on.add(line["on"])
+        knobs.add((line["space"], line["delay"], line["facing"]))
+        summary["members_max"] = max(summary["members_max"], line["members"])
+        for key in SUMMED:
+            summary["totals"][key] += line[key]
+    summary["on"], summary["knobs"] = sorted(on), [list(k) for k in sorted(knobs)]
+    return summary
+
+
+def pmon_per_update(stats):
+    """Microseconds per bot AI update in a `pmon_total.json`: the "Total" metric's `PlayerbotAI::UpdateAIInternal <map>`
+    rows, their time over their count. None when the sample is not an enabled monitor's or holds no update."""
+    if not isinstance(stats, dict) or stats.get("enabled") is not True or stats.get("timeUnit") != "microseconds":
+        return None
+    total = count = 0
+    for metric in stats.get("metrics") or []:
+        if not isinstance(metric, dict) or metric.get("type") != "Total":
+            continue
+        for row in metric.get("rows") or []:
+            if (isinstance(row, dict) and isinstance(row.get("name"), str)
+                    and row["name"].startswith("PlayerbotAI::UpdateAIInternal")
+                    and _int(row.get("totalTime")) is not None and _int(row.get("count")) is not None):
+                total += row["totalTime"]
+                count += row["count"]
+    return total / count if count else None
+
+
+def slime_measures(rows):
+    """One toc-slime-pools run from its trace (`observations.jsonl`, about one row a second): the final slime counters,
+    the time with a live pool (one cast within 1.5 s, the fixture's own rule) while the job ran, and the members who
+    died (alive -> dead while the job was active, slots 1-10)."""
+    plumbing = []
+    rows = [r for r in rows if isinstance(r, dict)]
+    last = next((r["slime"] for r in reversed(rows) if isinstance(r.get("slime"), dict)), None)
+    if last is None:
+        return dict(plumbing=["the run kept no slime observation"], hits=None, late_hits=None, member_minutes=None,
+                    deaths=None, wipes=None)
+    counts = {k: _int(last.get(k)) for k in ("hits", "late_hits", "unknown_hits", "max_gap_ms")}
+    if any(v is None for v in counts.values()):
+        plumbing.append("invalid slime counters")
+    else:
+        if counts["unknown_hits"]:
+            plumbing.append("a slime hit came from a pool whose cast was never seen")
+        if not 0 < counts["max_gap_ms"] <= 200:
+            plumbing.append("the slime sampling had a gap over 200 ms or never ran")
+    if last.get("mechanics_enabled") is not True:
+        plumbing.append("the mechanic responder was off")
+    if not any(isinstance(p, dict) and _int(p.get("casts")) for p in last.get("pools") or []):
+        plumbing.append("no Slime Pool was ever cast")
+    exposure_ms, alive, deaths, wipes = 0.0, {}, 0, 0
+    for a, b in zip(rows, rows[1:]):
+        native = a.get("native") if isinstance(a.get("native"), dict) else {}
+        pools = (a.get("slime") or {}).get("pools") if isinstance(a.get("slime"), dict) else None
+        live = any(isinstance(p, dict) and _int(p.get("casts")) and _int(p.get("last_ms")) is not None
+                   and p["last_ms"] <= 1500 for p in pools or [])
+        if (native.get("stage") == "running" and live and isinstance(a.get("observed_at"), (int, float))
+                and isinstance(b.get("observed_at"), (int, float)) and b["observed_at"] > a["observed_at"]):
+            exposure_ms += (b["observed_at"] - a["observed_at"]) * 1000
+    for r in rows:
+        native = r.get("native") if isinstance(r.get("native"), dict) else {}
+        if native.get("active") is not True or native.get("stage") in OFFLINE_ENDED:
+            continue
+        wipes = max(wipes, _int((native.get("event") or {}).get("wipes")) or 0)
+        for body in r.get("bodies") or []:
+            if isinstance(body, dict) and body.get("slot") in range(1, 11) and type(body.get("alive")) is bool:
+                if alive.get(body["slot"], True) and not body["alive"]:
+                    deaths += 1
+                alive[body["slot"]] = body["alive"]
+    if exposure_ms <= 0:
+        plumbing.append("no live Slime Pool was observed while the job ran")
+    return dict(plumbing=plumbing, hits=counts["hits"], late_hits=counts["late_hits"],
+                member_minutes=SLIME_MEMBERS * exposure_ms / 60000 if exposure_ms > 0 else None,
+                deaths=deaths, wipes=wipes)
+
+
+def poison_measures(child):
+    """One Living Poison crossing from its own receipt: the hits either count saw (the native fixture's and
+    mod-leeroy's `living_poison_minute`), the members' observed minutes and every death during observation."""
+    o = child.get("observation") if isinstance(child.get("observation"), dict) else {}
+    counts = child.get("log_counts") if isinstance(child.get("log_counts"), dict) else {}
+    plumbing = list(child.get("plumbing_problems") or [])
+    for key in ("verdict_error", "restore_error"):
+        if child.get(key):
+            plumbing.append(f"{key}: {child[key]}")
+    native, logged = _int(o.get("poison_hit_events")), _int(counts.get("hit_events"))
+    observe = _int(o.get("observe_ms"))
+    members = o.get("members") if isinstance(o.get("members"), list) else None
+    deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
+    if native is None or logged is None or not observe or not members or deaths is None:
+        plumbing.append("no hit, time or death receipt")
+        return dict(plumbing=plumbing, hits=None, member_minutes=None, deaths=None)
+    return dict(plumbing=plumbing, hits=max(native, logged), member_minutes=len(members) * observe / 60000,
+                deaths=len(deaths))
+
+
+def _read(path):
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+
+
+def summarise(case, side, pair, child):
+    """One child run as the judge reads it: its infrastructure, its receipts and its humanizer and pmon evidence."""
+    out = Path(child["out"]) if isinstance(child.get("out"), str) else None
+    record = dict(pair=pair, side=side, out=child.get("out"), child_ok=child.get("ok") is True,
+                  stopped=child.get("stopped") is True, error=child.get("error"),
+                  checkpoint=child.get("fixture_checkpoint_sha256"),
+                  source={k: (child.get("source") or {}).get(k) for k in ("revisions", "worldserver_sha256")}
+                  if isinstance(child.get("source"), dict) else None,
+                  plumbing=[], humanizer=None, pmon_us=None)
+    if child.get("error"):
+        record["plumbing"].append(f"run error: {child['error']}")
+    if child.get("shutdown_error"):
+        record["plumbing"].append(f"shutdown error: {child['shutdown_error']}")
+    if not record["stopped"]:
+        record["plumbing"].append("the realm did not stop")
+    try:
+        if case == "poison-cross":
+            measures = poison_measures(child)
+        else:
+            if child.get("cleanup") is not True:
+                record["plumbing"].append("the offline job's cleanup was not proved")
+            text = _read(out / "observations.jsonl") if out else None
+            rows = [json.loads(line) for line in text.splitlines() if line.strip()] if text else []
+            measures = slime_measures(rows)
+            record["gate_failure"] = child.get("gate_failure")
+            record["reached"] = child.get("reached") is True
+        record["plumbing"] += measures.pop("plumbing")
+        record.update(measures)
+        log = _read(out / "Server.log") if out else None
+        if log is None:
+            record["plumbing"].append("the run kept no Server.log")
+        else:
+            record["humanizer"] = minute_summary(log)
+        stats = _read(out / child.get("performance_file", "pmon_total.json")) if out else None
+        record["pmon_us"] = pmon_per_update(json.loads(stats)) if stats else None
+    except (OSError, ValueError) as error:
+        record["plumbing"].append(f"unreadable run evidence: {error}")
+    if record["pmon_us"] is None:
+        record["plumbing"].append("no pmon sample of the bots' AI updates")
+    return record
+
+
+def _pooled(runs, key):
+    values = [r.get(key) for r in runs]
+    return sum(values) if values and all(isinstance(v, (int, float)) for v in values) else None
+
+
+def _stacking(runs):
+    """The pooled minute counters of one side, as shares (the play panel's definitions)."""
+    totals = {k: sum(((r.get("humanizer") or {}).get("totals") or {}).get(k, 0) for r in runs) for k in SUMMED}
+    observed = _ratio(totals["herd_milli"] / 1000, totals["starts"])
+    chance = _ratio(totals["starts"], totals["defined"])
+    return dict(samples=totals["samples"], within1=_ratio(totals["within1"], totals["samples"]),
+                exact=_ratio(totals["exact"], totals["samples"]),
+                herd_ratio=observed / chance if observed is not None and chance else None,
+                facing=_ratio(totals["facing_turns"], totals["standing"]),
+                in_hazard=_ratio(totals["in_hazard"], totals["samples"]),
+                acted={k: totals[k] for k in ("nudges", "urgent_delays", "urgent_skipped", "urgent_ms",
+                                              "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
+                                              "crowded")})
+
+
+def verdict(case, runs, *, pairs, error=None):
+    """The A/B's verdict. Plumbing: the pairs are incomplete, not comparable or their evidence is missing, so nothing
+    is judged. Behaviour: a kill criterion tripped (`kill`), or a success target was missed (`hold`); `keep` only
+    when neither."""
+    plumbing, kill, misses, notes = [], [], [], []
+    runs = [r for r in runs if isinstance(r, dict)]
+    sides = {side: [r for r in runs if r.get("side") == side] for side in SIDES}
+    measured = dict(case=case, pairs=pairs, runs=len(runs))
+
+    def result(decision):
+        behavior = [f"kill: {k}" for k in kill] + [f"miss: {m}" for m in misses]
+        return dict(ok=decision == "keep", decision=decision, kill=bool(kill) and not plumbing,
+                    problems=plumbing + behavior, plumbing_problems=plumbing, behavior_problems=behavior,
+                    kill_reasons=list(kill), misses=list(misses), notes=notes, measured=measured)
+
+    if error:
+        plumbing.append(f"A/B error: {error}")
+    if pairs < MIN_PAIRS:
+        plumbing.append(f"{pairs} pairs is a sample, never a receipt: {MIN_PAIRS} or more are needed")
+    complete = sum(1 for p in range(1, pairs + 1) if all(any(r.get("pair") == p for r in sides[s]) for s in SIDES))
+    measured["complete_pairs"] = complete
+    if complete < pairs:
+        plumbing.append(f"only {complete} of {pairs} pairs completed")
+    for r in runs:
+        plumbing += [f"pair {r.get('pair')} {r.get('side')}: {p}" for p in r.get("plumbing") or []]
+    if len({json.dumps(r.get("source"), sort_keys=True) for r in runs}) > 1 or any(not r.get("source") for r in runs):
+        plumbing.append("the runs did not all measure the same candidate build")
+    if len({r.get("checkpoint") for r in runs}) > 1 or any(not r.get("checkpoint") for r in runs):
+        plumbing.append("the runs did not all restore the same fixture checkpoint")
+    for side, want in (("control", 0), ("treatment", 1)):
+        for r in sides[side]:
+            h = r.get("humanizer")
+            if not isinstance(h, dict):
+                continue
+            where = f"pair {r.get('pair')} {side}"
+            if h["invalid_switches"]:
+                plumbing.append(f"{where}: mod-leeroy read a humanizer switch as invalid")
+            if h["torn"]:
+                plumbing.append(f"{where}: {h['torn']} humanizer_minute lines were cut short")
+            if h["on"] and h["on"] != [want]:
+                plumbing.append(f"{where}: a humanizer_minute line says on={1 - want}, not the side's {want}")
+            if side == "treatment" and h["knobs"] and h["knobs"] != [[1, 1, 1]]:
+                plumbing.append(f"{where}: a knob was off in a treatment line")
+            if case == "poison-cross" and not h["totals"]["samples"]:
+                plumbing.append(f"{where}: the humanizer's pass never sampled the party (Measure off, or the party "
+                                "was not the owner's)")
+            if case == "toc-slime-pools" and side == "treatment" and not h["lines"]:
+                plumbing.append(f"{where}: no humanizer_minute: the humanizer never answered a mechanic move")
+    if plumbing:
+        return result("invalid")
+
+    rate = {}
+    for side in SIDES:
+        hits, minutes = _pooled(sides[side], "hits"), _pooled(sides[side], "member_minutes")
+        rate[side] = hits / minutes if hits is not None and minutes else None
+        pmon = [r["pmon_us"] for r in sides[side]]
+        per_run = [dict(pair=r["pair"], out=r["out"], child_ok=r["child_ok"], pmon_us=r["pmon_us"],
+                        **{k: r.get(k) for k in ("hits", "member_minutes", "deaths", "late_hits", "wipes")})
+                   for r in sides[side]]
+        measured[side] = dict(hits=hits, member_minutes=minutes, hits_per_member_minute=rate[side],
+                              deaths=_pooled(sides[side], "deaths"), pmon_us_per_update=sum(pmon) / len(pmon),
+                              stacking=_stacking(sides[side]), runs=per_run)
+    if rate["control"] is None or rate["treatment"] is None:
+        plumbing.append("no exposure to compare hits over")
+        return result("invalid")
+    control, treatment = measured["control"], measured["treatment"]
+    line = max(HIT_RISE * rate["control"], rate["control"] + HIT_FLOOR)
+    measured["hit_line"] = line
+    if rate["treatment"] > line:
+        kill.append(f"hits rose to {rate['treatment']:.3f} per member-minute against the control's "
+                    f"{rate['control']:.3f}, over the line {line:.3f}")
+    if treatment["deaths"]:
+        kill.append(f"the treatment lost {treatment['deaths']} members")
+    if control["deaths"]:
+        notes.append(f"the control lost {control['deaths']} members: its own baseline is not clean")
+    # A whole bot AI update costs hundreds of microseconds and moves from run to run by more than the line, so the cost
+    # kills only when the treatment is dearer in every pair as well; a mean over the line that the pairs disagree on is
+    # a miss to look at, never a pass.
+    deltas = [next(r["pmon_us"] for r in sides["treatment"] if r["pair"] == p)
+              - next(r["pmon_us"] for r in sides["control"] if r["pair"] == p) for p in range(1, pairs + 1)]
+    delta = sum(deltas) / len(deltas)
+    measured["pmon_delta_us"], measured["pmon_pair_deltas_us"] = delta, deltas
+    if delta > PMON_KILL_US and all(d > 0 for d in deltas):
+        kill.append(f"the bots' AI updates cost {delta:.1f} us more with the humanizer on, over {PMON_KILL_US:.0f} us, "
+                    "and more in every pair")
+    elif delta > PMON_KILL_US:
+        misses.append(f"cost: {delta:.1f} us more per AI update on average, over {PMON_KILL_US:.0f} us, but the pairs "
+                      f"disagree ({', '.join(f'{d:+.1f}' for d in deltas)}): run more pairs")
+    acted = treatment["stacking"]["acted"]
+    quiet = [what for what, done in (
+        ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
+        (f"H2's urgent delay never held a bot ({acted['urgent_skipped']} answers skipped it): this receipt does not "
+         "cover its hit cost", acted["urgent_delays"]),
+        ("H2's follow delay never held a bot", acted["follow_delays"] if case == "poison-cross" else 1),
+        ("H3 never turned a member", acted["nudges"] if case == "poison-cross" else 1)) if not done]
+    notes += [f"in the treatment, {what}" for what in quiet]
+
+    keep_line = HIT_KEEP * rate["control"]
+    success = dict(hits=dict(value=rate["treatment"], target=f"<= {HIT_KEEP} x control ({keep_line:.3f})",
+                             met=rate["treatment"] <= keep_line))
+    a, b = control["stacking"], treatment["stacking"]
+    if a["samples"] and b["samples"]:
+        success["within1_falls"] = dict(value=b["within1"], control=a["within1"], target="below control",
+                                        met=b["within1"] < a["within1"])
+        success["exact_falls"] = dict(value=b["exact"], control=a["exact"], target="below control",
+                                      met=b["exact"] < a["exact"])
+        success["exact_under_2pct"] = dict(value=b["exact"], target=f"< {EXACT_KEEP}", met=b["exact"] < EXACT_KEEP)
+        success["herd_near_chance"] = dict(value=b["herd_ratio"], control=a["herd_ratio"],
+                                           target=f"<= {HERD_KEEP} x chance",
+                                           met=b["herd_ratio"] is not None and b["herd_ratio"] <= HERD_KEEP)
+        rises = b["facing"] is not None and a["facing"] is not None and b["facing"] > a["facing"]
+        success["facing_rises"] = dict(value=b["facing"], control=a["facing"], his=HIS_FACING,
+                                       target=f"above control and within {FACING_BAND[0]}-{FACING_BAND[1]}",
+                                       met=rises and FACING_BAND[0] <= b["facing"] <= FACING_BAND[1])
+    else:
+        notes.append("stacking, herd and facing were not measured: the humanizer's pass sampled no members on one "
+                     "side (an offline raid's members are fenced from it, busy:training_owner, as on live)")
+    measured["success"] = success
+    misses[:0] = [f"{name}: {item['value']:.4f} against {item['target']}" if isinstance(item["value"], float)
+                  else f"{name}: {item['value']} against {item['target']}"
+                  for name, item in success.items() if not item["met"]]
+    return result("kill" if kill else "hold" if misses else "keep")
+
+
+def _child(case, layout, log):
+    if case == "poison-cross":
+        return poison.run(layout, case="cross", profile=True, log=log)
+    return offline.run(layout, target="toc-slime-pools", profile=True, log=log)
+
+
+def run(layout, *, case, pairs=MIN_PAIRS, log=print):
+    """Run the pairs on a stopped dojo realm, then judge them. A run the realm did not stop from ends the A/B."""
+    if case not in CASES or type(pairs) is not int or not 1 <= pairs <= MAX_PAIRS:
+        raise LayoutError(f"choose a humanizer A/B case and 1-{MAX_PAIRS} pairs")
+    if world.running(layout):
+        raise world.WorldError("the humanizer A/B requires a stopped dedicated dojo realm")
+    # The children run it too; this one comes before the first write into the realm's configs.
+    world.preflight(layout)
+    path = layout.configs / LEEROY_CONF
+    priors = read_conf(path)
+    missing = [key for key in KEYS if key not in priors]
+    if missing:
+        raise LayoutError(f"the dojo's {LEEROY_CONF} has no {', '.join(missing)}: "
+                          "provision a humanizer candidate first")
+    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-humanizer-ab-{case}-" + uuid.uuid4().hex[:8])
+    out.mkdir(parents=True, exist_ok=False)
+    report = dict(kind="dojo-humanizer-ab", format=1, case=case, requested_pairs=pairs, ok=False, out=str(out),
+                  sides=SIDES, runs=[])
+    try:
+        for pair, side in [(p, s) for p in range(1, pairs + 1) for s in order(p)]:
+            offline._set(layout, LEEROY_CONF, SIDES[side])
+            if any(read_conf(path).get(k) != v for k, v in SIDES[side].items()):
+                raise LayoutError("the humanizer switches did not take in the dojo's mod_leeroy.conf")
+            log(f"humanizer A/B {case}: pair {pair}/{pairs}, {side}")
+            child = _child(case, layout, log)
+            report["runs"].append(summarise(case, side, pair, child))
+            if child.get("stopped") is not True or child.get("error"):
+                break  # the realm is not known to be clean
+    except (world.WorldError, RaError, mysql.MysqlError, subprocess.SubprocessError, OSError, ValueError, LayoutError,
+            conf.ConfError) as error:
+        report["error"] = str(error)
+    finally:
+        try:
+            if world.running(layout):
+                report["restore_error"] = ("the realm is still running: the humanizer switches were left as the "
+                                           "last run's")
+            else:
+                offline._set(layout, LEEROY_CONF, {key: priors[key] for key in KEYS})
+        except (world.WorldError, OSError, ValueError, conf.ConfError) as error:
+            report["restore_error"] = str(error)
+        failure = "; ".join(report[k] for k in ("error", "restore_error") if k in report) or None
+        report.update(verdict(case, report["runs"], pairs=pairs, error=failure))
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def summary_line(report):
+    """The CLI's one line: the decision, the hit rates against the line, deaths and the pmon delta."""
+    m = report.get("measured") or {}
+    c, t = m.get("control") or {}, m.get("treatment") or {}
+
+    def num(value, fmt="{:.3f}"):
+        return fmt.format(value) if isinstance(value, (int, float)) else "n/a"
+    return (f"Humanizer A/B {report.get('case')}: {report.get('decision')}; hits/member-min control "
+            f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
+            f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
+            f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update ({report.get('out')})")

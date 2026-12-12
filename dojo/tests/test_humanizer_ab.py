@@ -1,0 +1,413 @@
+import copy
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from leeroy_dojo.realm import humanizer, offline
+from leeroy_dojo.realm.layout import LayoutError
+
+FIELDS = dict(on=0, space=1, delay=1, facing=1, members=9, samples=500, within1=120, exact=40, moving=200,
+              standing=300, defined=480, starts=40, herd_milli=6000, facing_turns=6, nudges=0, in_hazard=10,
+              urgent_delays=0, urgent_skipped=0, urgent_ms=0, cast_interrupts=0, follow_delays=0, follow_ms=0,
+              spaced=0, rotated=0, crowded=0, window_ms=60000)
+
+
+def minute(**changes):
+    fields = dict(FIELDS, **changes)
+    return "mod-leeroy: humanizer_minute " + " ".join(f"{k}={v}" for k, v in fields.items())
+
+
+def pmon(us_per_update=200.0, count=1000, enabled=True):
+    rows = [dict(name="PlayerbotAI::UpdateAIInternal I", totalTime=int(us_per_update * count * 0.75), count=int(count * 0.75)),
+            dict(name="PlayerbotAI::UpdateAIInternal 0", totalTime=int(us_per_update * count * 0.25), count=int(count * 0.25)),
+            dict(name="PlayerbotAIBase::FullTick", totalTime=999999, count=10)]
+    return dict(enabled=enabled, timeUnit="microseconds", generatedAt=10, fullTickCount=10,
+                metrics=[dict(type="Total", rows=rows),
+                         dict(type="Action", totalTime=5, rows=[dict(name="PlayerbotAI::UpdateAIInternal x", totalTime=5, count=1)])])
+
+
+def slime_row(at, *, stage="running", live=True, hits=0, late=0, unknown=0, gap=120, alive=None, wipes=0, casts=20):
+    alive = alive or {}
+    pools = [dict(guid=5, casts=casts, age_ms=25000, last_ms=500 if live else 3000, minimum_radius=3.0,
+                  maximum_radius=9.0)] if casts else []
+    return dict(observed_at=at, native=dict(active=stage != "done", stage=stage, event=dict(wipes=wipes)),
+                bodies=[dict(slot=i, alive=alive.get(i, True), x=0.0, y=0.0) for i in range(1, 11)],
+                slime=dict(pools=pools, max_gap_ms=gap, inside_samples=3, escapes=2, outside_ms=4000, hits=hits,
+                           late_hits=late, unknown_hits=unknown, mechanics_enabled=True))
+
+
+def record(side, pair, *, hits=0, minutes=10.0, deaths=0, pmon_us=200.0, lines=None, case="poison-cross",
+           plumbing=None, source="a", checkpoint="c"):
+    if lines is None:
+        on = 1 if side == "treatment" else 0
+        lines = [minute(on=on)] if case == "poison-cross" or side == "treatment" else []
+    return dict(pair=pair, side=side, out=f"{side}{pair}", child_ok=True, stopped=True, error=None,
+                checkpoint=checkpoint, source=dict(revisions=dict(source=source), worldserver_sha256="w"),
+                plumbing=list(plumbing or []), humanizer=humanizer.minute_summary("\n".join(lines)), pmon_us=pmon_us,
+                hits=hits, member_minutes=minutes, deaths=deaths)
+
+
+def runs(case="poison-cross", pairs=3, control=None, treatment=None):
+    out = []
+    for pair in range(1, pairs + 1):
+        for side in humanizer.order(pair):
+            out.append(record(side, pair, case=case, **((treatment if side == "treatment" else control) or {})))
+    return out
+
+
+class OrderTest(unittest.TestCase):
+    def test_pairs_alternate_which_side_runs_first(self):
+        schedule = [side for pair in range(1, 4) for side in humanizer.order(pair)]
+        self.assertEqual(schedule, ["control", "treatment", "treatment", "control", "control", "treatment"])
+
+    def test_the_sides_differ_only_in_the_master_switch_and_both_measure(self):
+        c, t = humanizer.SIDES["control"], humanizer.SIDES["treatment"]
+        self.assertEqual(set(c), set(humanizer.KEYS))
+        self.assertEqual({k for k in c if c[k] != t[k]}, {"Leeroy.Humanizer.Enable"})
+        self.assertEqual((c["Leeroy.Humanizer.Enable"], t["Leeroy.Humanizer.Enable"]), ("0", "1"))
+        self.assertEqual(c["Leeroy.Humanizer.Measure"], "1")
+
+    def test_the_keys_are_the_candidate_conf_dist_keys(self):
+        dist = Path(__file__).resolve().parents[2] / "modules/mod-leeroy/conf/mod_leeroy.conf.dist"
+        text = dist.read_text(encoding="utf-8")
+        for key in humanizer.KEYS:
+            self.assertIn(f"\n{key} = 1", text)
+
+
+class MinuteSummaryTest(unittest.TestCase):
+    def test_lines_are_summed_whatever_the_prefix_and_field_order(self):
+        reordered = "humanizer_minute " + " ".join(f"{k}={v}" for k, v in reversed(list(FIELDS.items())))
+        found = humanizer.minute_summary("\n".join([minute(), "noise line", reordered]))
+        self.assertEqual(found["lines"], 2)
+        self.assertEqual(found["totals"]["samples"], 1000)
+        self.assertEqual(found["totals"]["herd_milli"], 12000)
+        self.assertEqual((found["on"], found["knobs"], found["members_max"]), ([0], [[1, 1, 1]], 9))
+
+    def test_a_torn_line_and_an_invalid_switch_are_counted_never_read(self):
+        torn = minute()[:60]
+        text = "\n".join([torn, "humanizer_invalid key=Leeroy.Humanizer.Enable reason=switch_not_boolean", minute(on=1)])
+        found = humanizer.minute_summary(text)
+        self.assertEqual((found["lines"], found["torn"], found["invalid_switches"]), (1, 1, 1))
+        self.assertEqual(found["on"], [1])
+
+    def test_an_empty_log_counts_nothing(self):
+        found = humanizer.minute_summary("")
+        self.assertEqual((found["lines"], found["on"], found["totals"]["samples"]), (0, [], 0))
+
+
+class PmonTest(unittest.TestCase):
+    def test_microseconds_per_bot_update_come_from_the_update_rows_alone(self):
+        self.assertAlmostEqual(humanizer.pmon_per_update(pmon(250.0)), 250.0)
+
+    def test_a_disabled_monitor_or_an_empty_sample_gives_nothing(self):
+        self.assertIsNone(humanizer.pmon_per_update(pmon(enabled=False)))
+        self.assertIsNone(humanizer.pmon_per_update(dict(enabled=True, timeUnit="microseconds", metrics=[])))
+        self.assertIsNone(humanizer.pmon_per_update(None))
+
+
+class SlimeMeasuresTest(unittest.TestCase):
+    def test_exposure_counts_only_running_seconds_with_a_live_pool(self):
+        rows = [slime_row(0.0, live=False), slime_row(1.0), slime_row(2.0), slime_row(3.0, hits=2),
+                slime_row(4.0, stage="tearing_down", hits=2)]
+        found = humanizer.slime_measures(rows)
+        self.assertEqual(found["plumbing"], [])
+        self.assertEqual(found["hits"], 2)
+        # Live and running from 1.0 to 4.0: three seconds, ten members.
+        self.assertAlmostEqual(found["member_minutes"], 10 * 3 / 60)
+        self.assertEqual(found["deaths"], 0)
+
+    def test_deaths_are_falls_while_the_job_runs_and_teardown_is_ignored(self):
+        rows = [slime_row(0.0), slime_row(1.0, alive={3: False}), slime_row(2.0, alive={3: False}),
+                slime_row(3.0), slime_row(4.0, alive={3: False, 4: False}),
+                slime_row(5.0, stage="tearing_down", alive={i: False for i in range(1, 11)})]
+        self.assertEqual(humanizer.slime_measures(rows)["deaths"], 3)
+
+    def test_missing_or_broken_slime_evidence_is_plumbing(self):
+        self.assertTrue(humanizer.slime_measures([])["plumbing"])
+        for changes, why in ((dict(unknown=1), "never seen"), (dict(gap=400), "200 ms"), (dict(casts=0), "no Slime Pool was ever cast")):
+            with self.subTest(why=why):
+                rows = [slime_row(0.0, **changes), slime_row(1.0, **changes)]
+                self.assertTrue(any(why in p for p in humanizer.slime_measures(rows)["plumbing"]))
+        off = [slime_row(0.0), slime_row(1.0)]
+        off[-1]["slime"]["mechanics_enabled"] = False
+        self.assertTrue(any("responder was off" in p for p in humanizer.slime_measures(off)["plumbing"]))
+        idle = [slime_row(0.0, live=False), slime_row(1.0, live=False)]
+        self.assertTrue(any("no live Slime Pool" in p for p in humanizer.slime_measures(idle)["plumbing"]))
+
+
+class PoisonMeasuresTest(unittest.TestCase):
+    def child(self, native=0, logged=0, observe=60000, deaths=(), plumbing=()):
+        return dict(observation=dict(poison_hit_events=native, observe_ms=observe, members=[{}] * 9, deaths=list(deaths)),
+                    log_counts=dict(hit_events=logged), plumbing_problems=list(plumbing))
+
+    def test_hits_take_the_larger_count_over_the_members_minutes(self):
+        found = humanizer.poison_measures(self.child(native=1, logged=3, deaths=[{}]))
+        self.assertEqual((found["hits"], found["member_minutes"], found["deaths"]), (3, 9.0, 1))
+        self.assertEqual(found["plumbing"], [])
+
+    def test_the_case_plumbing_carries_and_a_missing_receipt_is_plumbing(self):
+        self.assertEqual(humanizer.poison_measures(self.child(plumbing=["x"]))["plumbing"], ["x"])
+        found = humanizer.poison_measures(dict(observation={}, log_counts={}))
+        self.assertIsNone(found["hits"])
+        self.assertTrue(found["plumbing"])
+
+
+class VerdictTest(unittest.TestCase):
+    def judge(self, case="poison-cross", pairs=3, **kw):
+        return humanizer.verdict(case, runs(case, pairs, **kw), pairs=pairs)
+
+    def better(self):
+        # Fewer stacked and exact seconds, herd at chance and facing turns at his rate.
+        return dict(lines=[minute(on=1, within1=60, exact=5, herd_milli=3600, facing_turns=42, nudges=40)])
+
+    def test_a_safe_treatment_that_meets_every_target_is_kept(self):
+        result = self.judge(treatment=self.better())
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        self.assertTrue(result["ok"])
+        success = result["measured"]["success"]
+        self.assertTrue(all(item["met"] for item in success.values()))
+        self.assertAlmostEqual(success["herd_near_chance"]["value"], (3600 / 1000 / 40) / (40 / 480))
+
+    def test_unchanged_stacking_is_a_hold_not_a_kill(self):
+        result = self.judge()
+        self.assertEqual(result["decision"], "hold")
+        self.assertFalse(result["kill"])
+        self.assertFalse(result["plumbing_problems"])
+        self.assertTrue(any(p.startswith("miss: within1_falls") for p in result["behavior_problems"]))
+
+    def test_hits_over_half_again_the_control_kill(self):
+        result = self.judge("toc-slime-pools", control=dict(hits=10), treatment=dict(hits=16))
+        self.assertEqual(result["decision"], "kill")
+        self.assertTrue(any("hits rose" in k for k in result["kill_reasons"]))
+        held = self.judge("toc-slime-pools", control=dict(hits=10), treatment=dict(hits=14))
+        self.assertEqual(held["decision"], "hold")
+        self.assertTrue(any(m.startswith("hits") for m in held["misses"]))
+        kept = self.judge("toc-slime-pools", control=dict(hits=10), treatment=dict(hits=12))
+        self.assertEqual(kept["decision"], "keep", kept["problems"])
+
+    def test_a_zero_baseline_uses_the_floor(self):
+        # 30 member-minutes a side: 0.1 a member-minute is 3 hits.
+        under = self.judge(control=dict(hits=0), treatment=dict(self.better(), hits=1))
+        self.assertFalse(under["kill"])
+        self.assertEqual(under["decision"], "hold")
+        over = self.judge(control=dict(hits=0), treatment=dict(self.better(), hits=2))
+        self.assertEqual(over["decision"], "kill")
+        self.assertAlmostEqual(over["measured"]["hit_line"], 0.1)
+
+    def test_any_treatment_death_kills_and_a_control_death_is_only_a_note(self):
+        self.assertEqual(self.judge(treatment=dict(self.better(), deaths=1))["decision"], "kill")
+        result = self.judge(control=dict(deaths=1), treatment=self.better())
+        self.assertEqual(result["decision"], "keep")
+        self.assertTrue(any("control lost" in n for n in result["notes"]))
+
+    def test_the_humanizer_s_added_ai_time_kills_over_twenty_microseconds(self):
+        self.assertEqual(self.judge(treatment=dict(self.better(), pmon_us=221.0))["decision"], "kill")
+        result = self.judge(treatment=dict(self.better(), pmon_us=219.0))
+        self.assertEqual(result["decision"], "keep")
+        self.assertAlmostEqual(result["measured"]["pmon_delta_us"], 19.0)
+
+    def test_a_cost_over_the_line_that_the_pairs_disagree_on_is_a_miss_not_a_kill(self):
+        found = runs(treatment=self.better())
+        for r, us in zip([r for r in found if r["side"] == "treatment"], (260.0, 260.0, 160.0)):
+            r["pmon_us"] = us
+        result = humanizer.verdict("poison-cross", found, pairs=3)
+        self.assertEqual(result["decision"], "hold")
+        self.assertFalse(result["kill"])
+        self.assertEqual(result["measured"]["pmon_pair_deltas_us"], [60.0, 60.0, -40.0])
+        self.assertTrue(any(m.startswith("cost:") and "disagree" in m for m in result["misses"]))
+
+    def test_the_offline_case_is_judged_on_hits_and_deaths_and_says_stacking_was_not_measured(self):
+        result = self.judge("toc-slime-pools", control=dict(hits=10), treatment=dict(
+            hits=10, lines=[minute(on=1, members=0, samples=0, spaced=3, urgent_skipped=7)]))
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        self.assertEqual(set(result["measured"]["success"]), {"hits"})
+        self.assertTrue(any("not measured" in n for n in result["notes"]))
+        self.assertEqual(result["measured"]["treatment"]["stacking"]["acted"]["spaced"], 9)
+        # The urgent delay was skipped every time: the receipt says it does not cover that knob's hit cost.
+        self.assertTrue(any("urgent delay never held a bot (21 answers skipped it)" in n for n in result["notes"]))
+        self.assertFalse(any("H1" in n or "H3" in n or "follow" in n for n in result["notes"]))
+
+    def test_plumbing_is_never_judged_even_when_the_hits_would_kill(self):
+        cases = {
+            "sample": dict(pairs=2),
+            "incomplete": dict(drop=1),
+            "candidate": dict(treatment=dict(source="b")),
+            "checkpoint": dict(control=dict(checkpoint="d")),
+            "switch": dict(control=dict(lines=[minute(on=1)])),
+            "knob": dict(treatment=dict(lines=[minute(on=1, facing=0)])),
+            "invalid": dict(control=dict(lines=[minute(), "humanizer_invalid key=Leeroy.Humanizer.Measure"])),
+            "unsampled": dict(control=dict(lines=[minute(samples=0)])),
+            "child": dict(treatment=dict(plumbing=["no hit, time or death receipt"])),
+        }
+        for name, kw in cases.items():
+            with self.subTest(name):
+                pairs, drop = kw.pop("pairs", 3), kw.pop("drop", 0)
+                treatment = dict(kw.pop("treatment", {}))
+                treatment.setdefault("hits", 50)
+                found = runs("poison-cross", pairs, treatment=treatment, **kw)
+                result = humanizer.verdict("poison-cross", found[:len(found) - drop], pairs=pairs)
+                self.assertEqual(result["decision"], "invalid")
+                self.assertFalse(result["kill"])
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["plumbing_problems"])
+                self.assertFalse(result["behavior_problems"])
+
+    def test_a_silent_offline_treatment_is_plumbing(self):
+        result = self.judge("toc-slime-pools", treatment=dict(lines=[]))
+        self.assertEqual(result["decision"], "invalid")
+        self.assertTrue(any("never answered a mechanic move" in p for p in result["plumbing_problems"]))
+
+    def test_an_a_b_error_is_plumbing(self):
+        result = humanizer.verdict("poison-cross", runs(), pairs=3, error="boom")
+        self.assertEqual(result["decision"], "invalid")
+
+
+class RunTest(unittest.TestCase):
+    """run() against fake child runs: the schedule, the switches each run boots with, what it restores and its receipt."""
+
+    PRIOR = ("Leeroy.Enable = 0\nLeeroy.Humanizer.Enable = 1\nLeeroy.Humanizer.Space = 0\nLeeroy.Humanizer.Delay = 1\n"
+             "Leeroy.Humanizer.Facing = 1\nLeeroy.Humanizer.Measure = 0\n")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        (root / "configs/modules").mkdir(parents=True)
+        (root / "data").mkdir()
+        self.conf = root / "configs/modules/mod_leeroy.conf"
+        self.conf.write_text(self.PRIOR, encoding="utf-8")
+        self.layout = SimpleNamespace(configs=root / "configs", data=root / "data")
+        self.root = root
+        self.running = False
+        self.seen = []
+        self.children = []
+        patches = dict(
+            running=patch.object(humanizer.world, "running", side_effect=lambda _: self.running),
+            preflight=patch.object(humanizer.world, "preflight", return_value={}),
+            child=patch.object(humanizer, "_child", side_effect=self.child))
+        self.mocks = {k: v.start() for k, v in patches.items()}
+        self.addCleanup(patch.stopall)
+
+    def child(self, case, layout, log):
+        values = offline.read_conf(self.conf)
+        self.seen.append({k: values[k] for k in humanizer.KEYS})
+        on = int(values["Leeroy.Humanizer.Enable"])
+        out = self.root / f"run{len(self.seen)}"
+        out.mkdir()
+        (out / "Server.log").write_text(minute(on=on) + "\n", encoding="utf-8")
+        (out / "pmon_total.json").write_text(json.dumps(pmon()), encoding="utf-8")
+        child = dict(out=str(out), ok=True, stopped=True, fixture_checkpoint_sha256="c",
+                     source=dict(revisions=dict(source="a"), worldserver_sha256="w"), performance_file="pmon_total.json",
+                     observation=dict(poison_hit_events=0, observe_ms=60000, members=[{}] * 9, deaths=[]),
+                     log_counts=dict(hit_events=0), plumbing_problems=[])
+        if self.children:
+            child.update(self.children.pop(0))
+        return child
+
+    def go(self, case="poison-cross", pairs=3):
+        return humanizer.run(self.layout, case=case, pairs=pairs, log=lambda _: None)
+
+    def test_the_pairs_boot_with_their_side_s_switches_and_the_conf_is_restored(self):
+        report = self.go()
+        enables = [s["Leeroy.Humanizer.Enable"] for s in self.seen]
+        self.assertEqual(enables, ["0", "1", "1", "0", "0", "1"])
+        self.assertTrue(all(s["Leeroy.Humanizer.Measure"] == "1" and s["Leeroy.Humanizer.Space"] == "1" for s in self.seen))
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
+        self.assertEqual([(r["pair"], r["side"]) for r in report["runs"]],
+                         [(1, "control"), (1, "treatment"), (2, "treatment"), (2, "control"), (3, "control"), (3, "treatment")])
+        saved = json.loads(Path(report["out"], "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["decision"], report["decision"])
+        self.assertEqual(report["decision"], "hold")  # identical sides: safe, but nothing humanized
+        self.assertFalse(report["plumbing_problems"], report["plumbing_problems"])
+
+    def test_an_infrastructure_failure_ends_the_a_b_as_plumbing(self):
+        self.children = [{}, dict(stopped=False)]
+        report = self.go()
+        self.assertEqual(len(self.seen), 2)
+        self.assertEqual(report["decision"], "invalid")
+        self.assertTrue(any("did not stop" in p for p in report["plumbing_problems"]))
+
+    def test_a_child_that_raises_still_leaves_a_receipt_and_the_conf_restored(self):
+        self.mocks["child"].side_effect = humanizer.world.WorldError("preflight did not pass")
+        report = self.go()
+        self.assertEqual(report["decision"], "invalid")
+        self.assertIn("preflight did not pass", report["error"])
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
+        self.assertTrue(Path(report["out"], "report.json").is_file())
+
+    def test_refusals_come_before_anything_runs(self):
+        with self.assertRaises(LayoutError):
+            humanizer.run(self.layout, case="toc-beasts")
+        with self.assertRaises(LayoutError):
+            self.go(pairs=0)
+        self.conf.write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+        with self.assertRaises(LayoutError):
+            self.go()
+        self.conf.write_text(self.PRIOR, encoding="utf-8")
+        self.running = True
+        with self.assertRaises(humanizer.world.WorldError):
+            self.go()
+        self.mocks["child"].assert_not_called()
+
+    def test_the_slime_case_reads_its_trace(self):
+        rows = [slime_row(0.0), slime_row(30.0, hits=1), slime_row(60.0, hits=2, stage="tearing_down")]
+
+        def child(case, layout, log):
+            made = self.child(case, layout, log)
+            made.update(cleanup=True, reached=True)
+            Path(made["out"], "observations.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n",
+                                                                encoding="utf-8")
+            if made["out"].endswith(("1", "4", "5")):  # the control runs log no line in an offline raid
+                Path(made["out"], "Server.log").write_text("", encoding="utf-8")
+            return made
+        self.mocks["child"].side_effect = child
+        report = self.go("toc-slime-pools")
+        self.assertEqual(report["decision"], "keep", report["problems"])
+        self.assertAlmostEqual(report["measured"]["control"]["member_minutes"], 3 * 10 * 60 / 60)
+
+
+class PmonHelpersTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        for name in ("logs", "out", "configs/modules"):
+            (root / name).mkdir(parents=True)
+        self.layout = SimpleNamespace(configs=root / "configs", logs=root / "logs")
+        self.out = root / "out"
+        self.sent = []
+
+    def client(self, stats):
+        outer = self
+
+        class Client:
+            def command(self, text):
+                outer.sent.append(text)
+                if text == "playerbots pmon stack" and stats is not None:
+                    (outer.layout.logs / "pmon_total.json").write_text(json.dumps(stats), encoding="utf-8")
+                return ""
+        return Client()
+
+    def test_the_monitor_is_switched_on_only_from_off_then_zeroed(self):
+        offline.pmon_begin(self.client(None), self.layout)
+        self.assertEqual(self.sent, ["playerbots pmon toggle", "playerbots pmon reset"])
+        self.sent.clear()
+        (self.layout.configs / "modules/playerbots.conf").write_text("Playerbots.PerfMonEnabled = 1\n", encoding="utf-8")
+        offline.pmon_begin(self.client(None), self.layout)
+        self.assertEqual(self.sent, ["playerbots pmon reset"])
+
+    def test_a_fresh_sample_is_kept_in_the_run_and_a_stale_one_refused(self):
+        fresh = dict(pmon(), generatedAt=2_000_000_000)
+        self.assertEqual(offline.pmon_capture(self.client(fresh), self.layout, self.out, 1_000_000_000), "pmon_total.json")
+        self.assertTrue((self.out / "pmon_total.json").is_file())
+        stale = copy.deepcopy(fresh)
+        stale["generatedAt"] = 5
+        with self.assertRaises(offline.world.WorldError):
+            offline.pmon_capture(self.client(stale), self.layout, self.out, 1_000_000_000)
+
+
+if __name__ == "__main__":
+    unittest.main()
