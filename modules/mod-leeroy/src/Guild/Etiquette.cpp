@@ -678,16 +678,27 @@ void TickRituals(std::uint64_t now, Et::Switches const& sw)
             record.bossEntry = boss ? boss->GetEntry() : 0;
         }
         record.leader = ask.leader;
-        bool const stale = off || now - ask.lastAskMs > kGateStaleMs || !group || !leader
-            || leader->GetGroup() != group || !boss || !boss->IsAlive();
-        if (stale)
+        if (off || now - ask.lastAskMs > kGateStaleMs)
         {
+            // Nobody asks any more: close what is open and forget the ask (a new one starts over).
             if (group && leader && Et::Holds(record.ritual))
                 Perform(Et::Abandon(record.ritual), group, leader, record, groupLow);
             std::lock_guard guard(shared);
             if (auto it = gates.find(groupLow); it != gates.end() && it->second.boss == ask.boss
                 && (off || it->second.lastAskMs == ask.lastAskMs))
                 gates.erase(it);
+            continue;
+        }
+        if (!group || !leader || leader->GetGroup() != group || !boss || !boss->IsAlive() || !OrdinaryGroup(group))
+        {
+            // Still asked, but not a pull we run (a Realm group, a leader between groups, a boss we cannot see):
+            // let it go, and keep the ask so the gate answers false until it moves on.
+            if (group && leader && Et::Holds(record.ritual))
+                Perform(Et::Abandon(record.ritual), group, leader, record, groupLow);
+            record.ritual.stage = Et::Stage::Done;
+            std::lock_guard guard(shared);
+            if (auto it = gates.find(groupLow); it != gates.end() && it->second.boss == ask.boss)
+                it->second.hold = false;
             continue;
         }
         record.mapId = leader->GetMapId();
