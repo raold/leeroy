@@ -20,6 +20,8 @@ import json
 import math
 import re
 import statistics
+import os
+import time
 import tomllib
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -27,8 +29,11 @@ from importlib import resources
 from pathlib import Path
 
 from leeroy_mind import raidplay
+from leeroy_mind.console.mindlog import _open_shared
 from leeroy_mind.raidplay import DIFFICULTY_KEYS, ROLES
 from leeroy_mind.wow import boss_name
+
+from .debrief_logs import MAX_LINE, _linked
 
 MIN_EPISODES = 10      # members caught by one mechanic, summed over the raid, before it may change a lever
 MIN_MEMBERS = 5        # distinct members among them
@@ -41,6 +46,9 @@ RADIUS_AREAS = frozenset({"dest", "caster", "nearest", "line", "ring"})  # nativ
 PILE_MIN = 3           # distinct kickers on one enemy cast
 RUNOUT_WINDOW_S = 12   # seconds after the cast a run-out is followed
 DEATH_LOOKBACK_S = 3.0
+LOG_MAX_BYTES = 128 * 1024 * 1024   # a combat log read stops here (the debrief's native reader stops at 32 MiB)
+LOG_MAX_EVENTS = 2_000_000
+CAST_MERGE_S = 1.0                   # casts of one mechanic by one source this close are one cast (a trigger and its cast)
 LEVER_KINDS = frozenset({"avoid_ground", "move_out_cone"})
 KICKS = frozenset({72, 1671, 1672, 29704, 6552, 6554, 1766, 1767, 1768, 1769, 38768, 2139, 47528, 57994, 19647,
                    15487, 34490, 19675, 16979, 24259})
@@ -105,16 +113,53 @@ def spell_maps(pulls):
     return out
 
 
-def read_log(path: Path, pulls, maps, year, tz=None, area=None):
-    """One streaming pass: per pull the player damage, mechanic auras, deaths, mechanic casts and kick attempts."""
+def check_log_path(path):
+    """A combat log must be a plain file: no link or junction anywhere on its path, within the byte cap."""
+    path = Path(path)
+    if _linked(path):
+        raise ValueError("combat log path is a link or junction")
+    if not path.is_file():
+        raise ValueError("combat log is not a file")
+    if path.stat().st_size > LOG_MAX_BYTES:
+        raise ValueError(f"combat log is over {LOG_MAX_BYTES >> 20} MiB")
+    return path
+
+
+def read_log(path: Path, pulls, maps, year, tz=None, area=None, *, deadline=None, issues=None,
+             byte_limit=LOG_MAX_BYTES, event_limit=LOG_MAX_EVENTS):
+    """One bounded streaming pass: per pull the player damage, mechanic auras, deaths, mechanic casts and kick attempts.
+
+    The file is opened with shared handles and its identity checked against the path; the read stops at the byte,
+    event or deadline cap (noted in `issues`, so the counts are lower bounds); an oversized line is skipped."""
+    issues = issues if issues is not None else Counter()
+    before = Path(path).stat(follow_symlinks=False)
     spans = sorted(((p["start_ms"] / 1000 - 1.0, p["end_ms"] / 1000 + DEATH_LOOKBACK_S, p) for p in pulls),
                    key=lambda s: s[0])
     starts = [s[0] for s in spans]
     ev = {p["id"]: dict(damage=[], episodes=[], open={}, deaths=[], casts=set(), enemy=[], kicks=[], lines=0)
           for p in pulls}
-    seen = 0
-    with open(path, encoding="utf-8", errors="replace") as stream:
-        for line in stream:
+    seen = read = lines = 0
+    with _open_shared(Path(path)) as stream:
+        opened = os.fstat(stream.fileno())
+        if _linked(Path(path)) or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            issues["changed_file"] += 1
+            raise ValueError("combat log changed while opening")
+        while True:
+            raw = stream.readline(MAX_LINE + 1)
+            if not raw:
+                break
+            read += len(raw)
+            lines += 1
+            if read > byte_limit or seen >= event_limit or (lines % 4096 == 0 and deadline is not None
+                                                            and time.monotonic() >= deadline):
+                issues["read_budget"] += 1
+                break
+            if len(raw) > MAX_LINE:
+                issues["oversized_line"] += 1
+                while raw and not raw.endswith(b"\n"):
+                    raw = stream.readline(MAX_LINE + 1)
+                continue
+            line = raw.decode("utf-8", "replace")
             head, sep, rest = line.partition("  ")
             if not sep:
                 continue
@@ -140,11 +185,11 @@ def read_log(path: Path, pulls, maps, year, tz=None, area=None):
             e["lines"] += 1
             src, dest = _player(f[1]), _player(f[4])
             if kind in DAMAGE and dest and len(f) > 10:
-                e["damage"].append((at, dest, int(f[7]), int(f[10])))
+                e["damage"].append((at, dest, int(f[7]), int(f[10]), kind == "SPELL_PERIODIC_DAMAGE"))
             elif kind == "SWING_DAMAGE" and dest and len(f) > 7:
-                e["damage"].append((at, dest, 0, int(f[7])))
+                e["damage"].append((at, dest, 0, int(f[7]), False))
             elif kind == "ENVIRONMENTAL_DAMAGE" and dest and len(f) > 8:
-                e["damage"].append((at, dest, -1, int(f[8])))
+                e["damage"].append((at, dest, -1, int(f[8]), False))
             elif kind == "UNIT_DIED" and dest:
                 e["deaths"].append((at, dest))
             elif kind in ("SPELL_AURA_APPLIED", "SPELL_AURA_REMOVED") and dest and len(f) > 7:
@@ -159,7 +204,7 @@ def read_log(path: Path, pulls, maps, year, tz=None, area=None):
                 spell = int(f[7])
                 if not src and f[1].startswith("0xF13"):
                     if spell in table and kind == "SPELL_CAST_SUCCESS":
-                        e["casts"].add((f[1], spell, round(at, 1)))
+                        e["casts"].add((f[1], spell, round(at, 1), bool(_player(f[4]))))
                     if kind == "SPELL_CAST_START":
                         e["enemy"].append((at, f[1], spell))
                 elif src and kind == "SPELL_CAST_SUCCESS" and spell in KICKS and f[4].startswith("0xF13"):
@@ -207,6 +252,16 @@ def pile_ons(e):
     return out
 
 
+def _merge_casts(casts):
+    """One cast per pull and source: casts of a mechanic within CAST_MERGE_S are a trigger and its cast, not two."""
+    out, last = set(), {}
+    for pull_id, src, spell, at in sorted(casts, key=lambda c: (c[0], c[1], c[3])):
+        if (pull_id, src) not in last or at - last[pull_id, src] > CAST_MERGE_S:
+            out.add((pull_id, src, spell, at))
+        last[pull_id, src] = at
+    return out
+
+
 def _roles_of(pulls_rows, conn):
     roles = defaultdict(dict)
     marks = ",".join("?" * len(pulls_rows)) or "NULL"
@@ -219,17 +274,19 @@ def _table(map_id, boss_id, difficulty):
     return spell_maps([dict(id=0, map=map_id, boss_id=boss_id, difficulty=difficulty)])[0]
 
 
-def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=None, book=None, tg=None):
+def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=None, book=None, tg=None,
+              deadline=None):
     """Mechanic clusters over the raid's complete pulls from the stored tg_ evidence (`tg`: the debrief's per-boss
     hits, deaths and failures) and, when a combat log matches, from the log, which adds time inside and a cross-check."""
     roles = _roles_of(pulls, conn)
     area = (lambda spell: bool((book.geometry(spell) or (0, False))[1])) if book is not None else (lambda spell: False)
-    ev, seen = ({}, 0)
+    ev, seen, log_issues = ({}, 0, Counter())
     if log is not None:
-        ev, seen = read_log(log, pulls, maps, year or datetime.fromtimestamp(raid["started"]).year, tz, area)
+        ev, seen = read_log(log, pulls, maps, year or datetime.fromtimestamp(raid["started"]).year, tz, area,
+                            deadline=deadline, issues=log_issues)
     clusters = {}
     deaths, tg_deaths, piles, coverage = Counter(), Counter(), [], {
-        "log_events": seen, "pulls": len(pulls), "pulls_with_log": 0, "tg_deaths": 0, "tg_hits": 0}
+        "log_events": seen, "log_issues": log_issues, "pulls": len(pulls), "pulls_with_log": 0, "tg_deaths": 0, "tg_hits": 0}
 
     def cluster(map_id, boss_id, difficulty, mech):
         key = (boss_id, difficulty, mech.id)
@@ -276,12 +333,12 @@ def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=No
         if e["lines"]:
             coverage["pulls_with_log"] += 1
         head = (pull["map"], pull["boss_id"], pull["difficulty"])
-        for src, spell, at in e["casts"]:
+        for src, spell, at, _ in e["casts"]:
             if spell in table:
                 c = cluster(*head, table[spell])
                 c["casts"].add((pull["id"], src, spell, at))
                 c["cast_pulls"].add(pull["id"])
-        for at, guid, spell, amount in e["damage"]:
+        for at, guid, spell, amount, _ in e["damage"]:
             if guid != owner and spell in table and at <= pull["end_ms"] / 1000 + 1.0:
                 c = cluster(*head, table[spell])
                 c["hits"] += 1
@@ -293,8 +350,9 @@ def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=No
                 cluster(*head, table[s])["re_entries"] += n - 1
         used = set(again)
         by_key = defaultdict(list)
-        for at, guid, spell, amount in e["damage"]:
-            if guid != owner and spell in table and (guid, spell) not in used:
+        for at, guid, spell, amount, periodic in e["damage"]:
+            # A debuff's periodic ticks span the debuff, not the time inside: only an area aura's ticks may.
+            if guid != owner and spell in table and (guid, spell) not in used and (not periodic or area(spell)):
                 by_key[guid, spell].append(at)
         for (guid, spell), times in by_key.items():       # no area aura: first to last tick; ticks 3 s apart start a new one
             times.sort()
@@ -321,6 +379,8 @@ def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=No
             if mech:
                 cluster(*head, mech)["deaths"] += 1
         piles += [dict(boss=boss_name(pull["map"], pull["boss_id"]), **p) for p in pile_ons(e)]
+    for c in clusters.values():
+        c["casts"] = _merge_casts(c["casts"])
     return dict(clusters=list(clusters.values()), deaths=deaths, tg_deaths=tg_deaths, pile_ons=piles,
                 coverage=coverage, roles=roles, ev=ev)
 
@@ -332,7 +392,9 @@ def run_outs(conn, pulls, maps, ev_casts, roles, owner):
         for mech in {m.id: m for m in maps[pull["id"]].values() if m.kind == "run_out_debuff"}.values():
             key = DIFFICULTY_KEYS[pull["difficulty"]]
             radius = mech.number("radius", key)
-            casts = sorted({at for (_, spell, at) in ev_casts.get(pull["id"], ()) if spell in mech.spell_ids(key)[:1]})
+            # Only a cast with no player target is centred on the caster; a debuff on a player is centred on that player.
+            casts = sorted({at for (_, spell, at, targeted) in ev_casts.get(pull["id"], ())
+                            if spell in mech.spell_ids(key)[:1] and not targeted})
             if not radius or not casts:
                 continue
             tracks = {}
@@ -399,8 +461,10 @@ def decide(cluster, *, book=None, min_episodes=MIN_EPISODES, min_members=MIN_MEM
                 evidence_needed=[])
     if cluster["handled_by"] == "playerbots":
         return dict(base, lever=None, reason="stock_playerbots: the playerbots raid code moves the bodies; no playbook key does")
-    if cluster["kind"] not in LEVER_KINDS or not m.responder_roles():
+    if not m.responder_roles():
         return dict(base, lever=None, reason="no_responder_lever: the responder does not act on this mechanic")
+    if cluster["kind"] not in LEVER_KINDS:
+        return dict(base, lever=None, reason=f"no_radius_lever_for_kind: no radius lever for a {cluster['kind']} mechanic")
     need = []
     if casts < min_casts or cast_pulls < MIN_PULLS:
         need.append(f"at least {min_casts} casts across {MIN_PULLS} or more pulls (have {casts} across {cast_pulls})")
@@ -499,6 +563,13 @@ def playbook_texts():
     return {f.name: f.read_bytes().decode().replace("\r\n", "\n") for f in folder.iterdir() if f.name.endswith(".toml")}
 
 
+RUNOUT_WORDS = {
+    "playerbots": "Stock playerbots handles it: the fix is in the playerbots code, not a playbook key.",
+    "partial": "Stock playerbots covers only part of it; the playbook's responder acts on the rest, so read its rows.",
+    "none": "Stock playerbots does nothing here; the playbook's responder acts on it where its area allows.",
+}
+
+
 def render(raid, report):
     """The Markdown rationale: counts and ids only."""
     r = report
@@ -534,7 +605,7 @@ def render(raid, report):
     for p in r["run_outs"]:
         roles = ", ".join(f"{k} median {v['median_s']} s (n={v['n']}, not left {v['not_left']})" for k, v in p["roles"].items())
         lines.append(f"- {p['boss']}: {p['name']} run-out to {p['radius']:g} yd after {p['casts']} cast(s): {roles}. "
-                     f"Handled by {p['handled_by']}: the playerbots code, not a playbook key ({BASIS['run_out']}).")
+                     f"{RUNOUT_WORDS[p['handled_by']]} ({BASIS['run_out']}).")
     if r["pile_ons"]:
         landed = sum(p["landed"] for p in r["pile_ons"])
         lines.append(f"- Interrupt pile-ons: {len(r['pile_ons'])} enemy casts drew {PILE_MIN} or more kickers "
@@ -551,13 +622,13 @@ def render(raid, report):
     return "\n".join(lines) + "\n"
 
 
-def propose(conn, raid, pulls, *, root: Path, log=None, owner=None, responses=None, tz=None,
+def propose(conn, raid, pulls, *, root: Path, log=None, owner=None, responses=None, tz=None, deadline=None,
             min_episodes=MIN_EPISODES, min_members=MIN_MEMBERS, min_casts=MIN_CASTS, out_dir=None, now=None,
             book=None, tg=None):
     """Attribute, decide, and (with out_dir) write `<date>-raid-<id>.diff` and `.md`. Returns the summary."""
     pulls = [p for p in pulls if p["complete"] and p["outcome"] in ("killed", "wiped")]
     maps = spell_maps(pulls)
-    attr = attribute(conn, raid, pulls, maps=maps, log=log, owner=owner, tz=tz, book=book, tg=tg)
+    attr = attribute(conn, raid, pulls, maps=maps, log=log, owner=owner, tz=tz, book=book, tg=tg, deadline=deadline)
     findings = []
     for c in sorted(attr["clusters"], key=lambda c: (c["boss_id"], c["id"])):
         f = decide(c, book=book, min_episodes=min_episodes, min_members=min_members, min_casts=min_casts)
@@ -577,11 +648,13 @@ def propose(conn, raid, pulls, *, root: Path, log=None, owner=None, responses=No
     summary = dict(raid=raid["raid_id"], proposals=len(edits), edits=edits, skipped=notes,
                    findings=findings,
                    not_levers=sum(1 for f in findings if not f["lever"]), pile_ons=len(attr["pile_ons"]),
-                   run_outs=outs, coverage=attr["coverage"], evidence=BASIS)
+                   run_outs=outs, coverage=dict(attr["coverage"], log_issues=dict(attr["coverage"]["log_issues"])),
+                   evidence=BASIS)
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.fromtimestamp(raid["started"]).strftime("%Y-%m-%d")
         stem = out_dir / f"{stamp}-raid-{raid['raid_id']}"
+        summary["overwrote"] = [s.name for s in (stem.with_suffix(".md"), stem.with_suffix(".diff")) if s.exists()]
         stem.with_suffix(".md").write_bytes(render(raid, report).encode())
         summary["files"] = [stem.with_suffix(".md").name]
         if edits:
@@ -605,10 +678,12 @@ def debrief_proposals(conn, *, root: Path, native_dir: Path, raid_id=None, comba
         "ORDER BY start_ms,id", (raid["raid_id"],))]
     row = conn.execute("SELECT value FROM meta WHERE key='human_guid'").fetchone()
     owner = int(row[0]) if row and str(row[0]).isdigit() else None
-    log = Path(combat_log) if combat_log else find_combat_log(root, raid)
+    log = check_log_path(combat_log) if combat_log else find_combat_log(root, raid)
+    if log is not None and not combat_log:
+        log = check_log_path(log)
     responses = {m["id"]: dict(activations=m["activations"], moved=m["moved_total"])
                  for b in base["bosses"] for m in b["mechanics"] if m["activations"]}
-    out = propose(conn, raid, pulls, root=root, log=log, owner=owner, responses=responses, tz=tz,
+    out = propose(conn, raid, pulls, root=root, log=log, owner=owner, responses=responses, tz=tz, deadline=deadline,
                   min_episodes=min_episodes, min_members=min_members, min_casts=min_casts, out_dir=out_dir,
                   book=book, tg=base["bosses"])
     out["combat_log"] = log.name if log else None

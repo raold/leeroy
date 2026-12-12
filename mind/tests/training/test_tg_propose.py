@@ -139,9 +139,38 @@ def test_a_cast_radius_or_cone_mechanic_gets_no_radius_diff():
 def test_a_debuff_aura_is_not_time_inside(tmp_path):
     attr, _ = cluster(db(ROLES), tmp_path, [(101, 5, 15.0)], book=Book({DND: (8.0, False)}))
     [c] = attr["clusters"]
-    assert dict(c["ep_basis"]) == {"damage_span": 1} and c["eps"][0][2] == 0.0
-    attr, _ = cluster(db(ROLES), tmp_path, [(101, 5, 15.0)], book=None)
-    assert dict(attr["clusters"][0]["ep_basis"]) == {"damage_span": 1}
+    assert c["eps"] == [] and c["hits"] == 1       # counted as a hit, never as time inside
+
+
+def test_a_dots_periodic_ticks_never_span_time_inside_but_direct_hits_do(tmp_path):
+    log = tmp_path / "log.txt"
+    direct = lambda at: line(at, f'SPELL_DAMAGE,{BOSS},"B",0x1,{pguid(101)},"A",0x514,{DND},"Death and Decay",0x20,500,0,32,0,0,0,nil,nil,nil')
+    log.write_text("".join(tick(START + 15 + s, 101, DND) for s in range(6)), encoding="utf-8")
+    kw = dict(maps=P.spell_maps([pull()]), log=log, year=YEAR)
+    off = P.attribute(db(ROLES), dict(started=START), [pull()], book=Book({DND: (8.0, False)}), **kw)
+    assert off["clusters"][0]["eps"] == [] and off["clusters"][0]["hits"] == 6
+    on = P.attribute(db(ROLES), dict(started=START), [pull()], book=BOOK, **kw)    # an area aura's ticks may span
+    assert on["clusters"][0]["eps"][0][2] == 5.0
+    log.write_text("".join(direct(START + 15 + s) for s in (0, 1, 2)), encoding="utf-8")
+    hit = P.attribute(db(ROLES), dict(started=START), [pull()], book=Book({DND: (8.0, False)}), **kw)
+    assert hit["clusters"][0]["eps"][0][2] == 2.0
+
+
+def test_several_cast_ids_of_one_mechanic_are_one_cast():
+    p = lambda at, spell: ("p1", BOSS, spell, at)
+    assert len(P._merge_casts({p(10.0, 1), p(10.3, 2), p(10.6, 1)})) == 1
+    assert len(P._merge_casts({p(10.0, 1), p(10.3, 2), p(30.0, 1)})) == 2
+    assert len(P._merge_casts({p(10.0, 1), ("p2", BOSS, 1, 10.1)})) == 2
+
+
+def test_a_radius_lever_kind_reason_is_separate_from_no_responder():
+    spread = next(m for m in raidplay.load().mechanics() if m.kind in ("spread", "stack") and m.responder_roles()
+                  and m.handled_by != "playerbots")
+    d = next(i for i, k in enumerate(raidplay.DIFFICULTY_KEYS) if k in spread.only)
+    f = P.decide(mk(spread.id, difficulty=d), book=BOOK)
+    assert f["lever"] is None and f["reason"].startswith("no_radius_lever_for_kind")
+    f = P.decide(mk("icc.lichking.infest", difficulty=1), book=BOOK)
+    assert f["reason"].startswith("no_responder_lever")
 
 
 def test_respond_roles_needs_the_roles_own_time_inside_and_members():
@@ -211,11 +240,20 @@ def test_run_out_seconds_by_role_from_tracks(tmp_path):
     near = lambda *x: dict(at_s=[1, 2, 3, 4, 5], xs=list(x), ys=[0] * 5)
     for who, track in ((0, boss), (101, near(100, 100, 100, 300, 300)), (102, near(100, 300, 300, 300, 300))):
         conn.execute("INSERT INTO tg_track VALUES('p1',?,0,?)", (who, json.dumps(track)))
-    casts = {"p1": {("0xF1300001", 70117, START + 10 + 1.0)}}
+    casts = {"p1": {("0xF1300001", 70117, START + 10 + 1.0, False)}}
     mech = raidplay.mechanic("icc.sindragosa.blistering_cold")
     p = pull(boss_id=11, difficulty=1)
     [out] = P.run_outs(conn, [p], {"p1": {70117: mech}}, casts, {"p1": {101: "healer", 102: "melee"}}, None)
     assert out["radius"] == 25 and out["roles"]["healer"]["median_s"] == 3.0 and out["roles"]["melee"]["median_s"] == 1.0
+    targeted = {"p1": {("0xF1300001", 70117, START + 10 + 1.0, True)}}      # a debuff on a player is not boss-centred
+    assert P.run_outs(conn, [p], {"p1": {70117: mech}}, targeted, {"p1": {101: "healer", 102: "melee"}}, None) == []
+
+
+def test_run_out_wording_follows_handled_by_and_never_claims_playerbots_falsely():
+    rep = dict(findings=[], deaths={}, tg_deaths={}, pile_ons=[], coverage=dict(pulls=1, pulls_with_log=1, log_events=1, tg_hits=0, tg_deaths=0),
+               run_outs=[dict(id="x", name="N", boss="B", radius=25.0, handled_by=h, casts=1, roles={}) for h in ("playerbots", "partial", "none")])
+    md = P.render(dict(raid_id=1, raid_key="icc", size=25), rep)
+    assert md.count("Stock playerbots handles it") == 1 and "covers only part" in md and "does nothing here" in md
 
 
 def test_edit_playbook_makes_a_per_difficulty_table_and_validates():
@@ -271,3 +309,60 @@ def test_cli_propose_uses_stored_evidence_and_removes_a_stale_diff(fake, tmp_pat
     md = (folder / f"{day}-raid-1.md").read_text()
     assert "Never applied automatically" in md and "36 stored hits" in md
     assert hashlib.sha256((tmp_path / "mind.db").read_bytes()).digest() == before
+
+
+def test_combat_log_reader_is_bounded_and_noted(tmp_path):
+    log = tmp_path / "log.txt"
+    write_log(log, [(101 + i, 5, 1.0) for i in range(6)])
+    for kw, key in ((dict(byte_limit=200), "read_budget"), (dict(event_limit=3), "read_budget")):
+        issues = P.Counter()
+        P.read_log(log, [pull()], P.spell_maps([pull()]), YEAR, area=BOOK.geometry and (lambda s: True), issues=issues, **kw)
+        assert issues[key] == 1
+    issues = P.Counter()
+    P.read_log(log, [pull()], P.spell_maps([pull()]), YEAR, deadline=0.0, issues=issues)
+    assert issues["read_budget"] in (0, 1)       # the deadline is checked every 4096 lines
+    huge = tmp_path / "huge.txt"
+    huge.write_text("x" * (P.MAX_LINE + 50) + "\n" + aura(START + 12, 101, DND), encoding="utf-8")
+    issues = P.Counter()
+    ev, seen = P.read_log(huge, [pull()], P.spell_maps([pull()]), YEAR, issues=issues)
+    assert issues["oversized_line"] == 1 and seen == 1
+
+
+def test_combat_log_path_must_be_a_plain_bounded_file(tmp_path, monkeypatch):
+    f = tmp_path / "a.txt"
+    f.write_text("x")
+    assert P.check_log_path(f) == f
+    with pytest.raises(ValueError, match="not a file"):
+        P.check_log_path(tmp_path)
+    monkeypatch.setattr(P, "_linked", lambda path: True)
+    with pytest.raises(ValueError, match="link or junction"):
+        P.check_log_path(f)
+    monkeypatch.undo()
+    monkeypatch.setattr(P, "LOG_MAX_BYTES", 0)
+    with pytest.raises(ValueError, match="MiB"):
+        P.check_log_path(f)
+
+
+def test_cli_validates_propose_flags(fake, tmp_path, capsys):
+    base = ["debrief", "--data-dir", str(tmp_path)]
+    for bad in (base + ["--propose", "--min-casts", "0"], base + ["--min-members", "3"],
+                base + ["--propose", "--combat-log", str(tmp_path / "missing.txt")]):
+        with pytest.raises(SystemExit) as exit_:
+            cli.training_main(bad)
+        assert exit_.value.code == 2
+    err = capsys.readouterr().err
+    assert "must be 1 or more" in err and "only work with --propose" in err and "--combat-log: combat log is not a file" in err
+
+
+def test_a_rerun_says_which_proposal_files_it_overwrote(fake, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "_spell_book", lambda root: BOOK)
+    raid(fake.conn, 1, START, START + 600, offline=0)
+    save(fake, "p1", boss=1, start=int((START + 10) * 1000), members=((101, "melee", ((DND, 900, 3),)),))
+    fake.conn.execute("UPDATE tg_pull SET raid_id=1")
+    fake.conn.commit()
+    (tmp_path / "native").mkdir()
+    args = ["debrief", "--propose", "--raid", "1", "--data-dir", str(tmp_path), "--native-log-dir", str(tmp_path / "native")]
+    assert cli.training_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["overwrote"] == []
+    assert cli.training_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["overwrote"][0].endswith("-raid-1.md")

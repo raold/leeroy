@@ -105,6 +105,13 @@ def _book_in(folder):
     return load_spellbook(folder)
 
 
+def _positive(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
 def _last(value):
     number = int(value)
     if not 1 <= number <= 1000:
@@ -162,11 +169,23 @@ def training_main(argv=None):
                              help="write a reviewable playbook diff and rationale for the raid (never applied)")
             sub.add_argument("--combat-log", type=Path, help="combat log of the raid; default: telemetry/combatlogs by date")
             sub.add_argument("--proposals-dir", type=Path, help="default: <data dir>/raidplay/proposals")
-            sub.add_argument("--min-episodes", type=int, default=10, help="members caught before a lever may change")
-            sub.add_argument("--min-members", type=int, default=5, help="distinct members among them")
-            sub.add_argument("--min-casts", type=int, default=3, help="casts of the mechanic, across at least 2 pulls")
+            sub.add_argument("--min-episodes", type=_positive, help="members caught before a lever may change (default 10)")
+            sub.add_argument("--min-members", type=_positive, help="distinct members among them (default 5)")
+            sub.add_argument("--min-casts", type=_positive, help="casts of the mechanic, across at least 2 pulls (default 3)")
             sub.add_argument("--dbc-dir", type=Path, help="client DBC folder (spell radii); default from mind.toml")
     args = parser.parse_args(argv)
+    if args.command == "debrief" and not args.propose:
+        given = [flag for flag, value in (("--combat-log", args.combat_log), ("--proposals-dir", args.proposals_dir),
+                 ("--min-episodes", args.min_episodes), ("--min-members", args.min_members),
+                 ("--min-casts", args.min_casts), ("--dbc-dir", args.dbc_dir)) if value is not None]
+        if given:
+            parser.error(f"{', '.join(given)} only work with --propose")
+    if args.command == "debrief" and args.combat_log is not None:
+        from .propose import check_log_path
+        try:
+            check_log_path(args.combat_log)
+        except (OSError, ValueError) as error:
+            parser.error(f"--combat-log: {error}")
     root = _root(args)
     write = args.command in {"rescore", "rollback", "stock", "lab-clear"} or args.command == "gate" and args.reset
     try:
@@ -227,7 +246,7 @@ def training_main(argv=None):
                             raid_id=args.raid, combat_log=args.combat_log, deadline=deadline,
                             out_dir=args.proposals_dir or root / "raidplay" / "proposals",
                             tz=ZoneInfo(args.log_timezone) if args.log_timezone else None,
-                            min_episodes=args.min_episodes, min_members=args.min_members, min_casts=args.min_casts,
+                            min_episodes=args.min_episodes or 10, min_members=args.min_members or 5, min_casts=args.min_casts or 3,
                             book=_book_in(args.dbc_dir) if args.dbc_dir else _spell_book(root))
                     else:
                         result = raid_debrief(conn, data=root,

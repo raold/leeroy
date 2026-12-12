@@ -294,6 +294,7 @@ def load_spellbook(dbc_dir: Path, *, world: dict[int, tuple[int, int]] | None = 
     d = _small_table(dbc_dir, "SpellRadius.dbc", 4)
     if d is not None:
         loaded.add("SpellRadius.dbc")
+        # SpellRadiusEntry is {ID, RadiusMin, RadiusPerLevel, RadiusMax}; the core's base radius is RadiusMin (r[1]).
         radii = {r[0]: struct.unpack("<f", struct.pack("<I", r[1] & _U32))[0] for r in d.records}
     return SpellBook(MappingProxyType(columns), MappingProxyType(rows), names, ranks,
                      MappingProxyType(named_ids), MappingProxyType(casts), MappingProxyType(runes),

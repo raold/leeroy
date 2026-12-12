@@ -314,6 +314,14 @@ run is removed), and prints a JSON summary. Local data, never committed.
   - `respond_roles` of a `partial` mechanic: a role it leaves out is added when that role alone has 4 or more episodes
     by 5 or more members and its own median of at least 1.0 s inside.
   - Both need at least 10 episodes by 5 members from at least 3 casts across 2 or more pulls (`--min-*`).
+- **Reader and flags.** The combat log is opened like the debrief's logs: no link or junction on its path (also checked
+  for `--combat-log`, which must be a plain file), shared handles, an identity check after opening, a 128 MiB and
+  2,000,000-event cap, an 8 KiB line cap and the command's deadline; a stop is noted under `coverage.log_issues`
+  (counts are then lower bounds). `--min-*` must be 1 or more, and the propose-only flags without `--propose` are
+  refused. A rerun overwrites the earlier files of that raid and says so in `overwrote` (no `--force`).
+- A debuff's periodic ticks never make an episode (only an area aura's do); casts of one mechanic by one source within
+  1 s are one cast; run-outs are measured only for casts with no player target (centred on the caster), worded by
+  `handled_by`.
 - Anything else is **not a playbook lever**, with its reason: stock playerbots handles it (`handled_by = "playerbots"`),
   the responder does not act on it, left in time, too little evidence, or the raid brain's interrupts (#599).
 - No post-raid hook: it is a CLI the PM runs after a raid, because a proposal needs a human to read it.
