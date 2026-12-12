@@ -241,6 +241,11 @@ std::vector<HazardPoint> MechanicIceSpots(HazardPoint boss, std::vector<HazardPo
 // other members on its map.
 bool MechanicKept(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardPoint> const& others,
     std::vector<HazardZone> const& hazards, float reach, MechanicSightFn const& hidden);
+// The spot keeps every duty with kMechanicMarginYards to spare and lies clear of the known ground hazards: the test
+// every spot MechanicSpots offers passes (the sight test apart). A spot moved after it was offered (the humanizer's
+// precision) is kept only if it passes this again, so it keeps the whole margin.
+bool MechanicSpotKeeps(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardPoint> const& others,
+    std::vector<HazardZone> const& hazards, float reach);
 // Spots that keep every duty with kMechanicMarginYards to spare and lie clear of the known ground hazards, nearest
 // the bot first (spreading: away from the others' middle between equals); at most `limit`, none farther than
 // kMechanicMaxShiftYards. Empty when the bot keeps them already or nothing near does.

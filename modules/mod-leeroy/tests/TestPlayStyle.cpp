@@ -176,14 +176,34 @@ LEEROY_TEST(PlayStyle_ATableEntryMayCarryItsPersonasSkill)
         CHECK(parsed->styles[2].skill == Skill::Sloppy);
         CHECK(parsed->styles[3].skill == Skill::Solid);
     }
-    // Present, it must be one of the persona's words; the style a skill rides with never changes for it.
-    for (auto bad : {json::array({{{"guid", 1101u}, {"param", "4:1"}, {"skill", "veteran"}}}),
-             json::array({{{"guid", 1101u}, {"param", "4:1"}, {"skill", 1}}}),
-             json::array({{{"guid", 1101u}, {"param", "4:1"}, {"skill", nullptr}}})})
-        CHECK(!TableParses(bad));
+    CHECK_EQ(parsed ? parsed->unknownSkills : std::size_t{99}, std::size_t{0});
+    // The style a skill rides with never changes for it.
     Table const held = ReplaceTable({}, {{1101, Request{4, true}, Skill::Unknown}}, 0);
     Table const next = ReplaceTable(held, {{1101, Request{4, true}, Skill::Sloppy}}, 9000);
     CHECK_EQ(next.at(1101).dueMs, std::int64_t{0});
+}
+
+LEEROY_TEST(PlayStyle_AnUnknownSkillIsNoneAndNeverRefusesTheTable)
+{
+    // A word native does not know (a newer mind's), or a value that is no word: that member has no skill, the count
+    // says so (logged as skill_ignored reason=skill_unknown), and every style in the table still holds.
+    std::string error = "stale";
+    auto parsed = Leeroy::Guild::ParsePlayStyleTable(TableMessage(json::array({
+        {{"guid", 1101u}, {"param", "4:1"}, {"skill", "veteran"}}, {{"guid", 1102u}, {"param", "2:0"}, {"skill", 1}},
+        {{"guid", 1103u}, {"param", "6:0"}, {"skill", nullptr}},
+        {{"guid", 1104u}, {"param", "3:1"}, {"skill", "clutch"}}})), error);
+    CHECK(parsed && error.empty());
+    if (parsed)
+    {
+        CHECK_EQ(parsed->styles.size(), std::size_t{4});
+        CHECK_EQ(parsed->unknownSkills, std::size_t{3});
+        CHECK(parsed->styles[0].skill == Skill::Unknown && parsed->styles[0].request == (Request{4, true}));
+        CHECK(parsed->styles[1].skill == Skill::Unknown && parsed->styles[1].request == (Request{2, false}));
+        CHECK(parsed->styles[2].skill == Skill::Unknown);
+        CHECK(parsed->styles[3].skill == Skill::Clutch);
+    }
+    // The style's own fields stay strict.
+    CHECK(!TableParses(json::array({{{"guid", 1101u}, {"param", "7:1"}, {"skill", "clutch"}}})));
 }
 
 LEEROY_TEST(PlayStyle_TableReplacementKeepsUnchangedEntriesAndDropsTheRest)

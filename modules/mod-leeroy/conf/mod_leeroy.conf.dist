@@ -195,7 +195,8 @@ Leeroy.Humanizer.Measure = 1
 # people in a raid do: most average, some sharp, a few sloppy. Its knobs, all bounded: reaction (the delays above
 # times 0.6-1.3), awareness (0-8% of answers come 0.2-0.4 s late, 0.5-1.5 s on follow), precision (a chosen spot is
 # placed up to 0.1-1.1 yards off it) and restlessness (the facing rate times 0.5-1.5). A mechanic or hazard answer
-# still never passes 1 s nor the mechanic's landing, every spot still passes the same checks, and tanks keep theirs.
+# still never adds more than 1 s nor passes the mechanic's landing, every spot still passes the same checks and keeps
+# their margins, and tanks keep theirs. A solid persona never plays as the population's sloppiest tail.
 # Acts only with Enable. 0 gives the humanizer's draws exactly as without profiles. ProfileSpread scales how far
 # members sit from the centre: 0 puts everyone there, 1 is the full population; a value that is not a decimal from 0
 # to 1 turns the profiles off (humanizer_invalid key=Leeroy.Humanizer.ProfileSpread reason=spread_not_0_to_1).

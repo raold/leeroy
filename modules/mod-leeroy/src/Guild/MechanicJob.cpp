@@ -609,8 +609,10 @@ Humanizer::Role HumanizerRoleFor(std::uint8_t role)
 }
 
 // The humanizer's personal space for a mechanic spot (HumanizerSpace): against the party there, where each stands and
-// the spot its own answer chose. memoLock not held.
-void SpaceFor(Player* bot, Plan const& plan, std::uint32_t guid, HazardPoint at, std::vector<HazardPoint>& candidates)
+// the spot its own answer chose. A spot its precision moves must still keep every duty with the margins the spots were
+// offered with (MechanicSpotKeeps), else the spot as offered comes first. memoLock not held.
+void SpaceFor(Player* bot, Plan const& plan, std::uint32_t guid, HazardPoint at, float reach,
+    std::vector<HazardPoint>& candidates)
 {
     Humanizer::Role const role = HumanizerRoleFor(plan.role);
     if (role == Humanizer::Role::Tank || !plan.party)
@@ -632,7 +634,8 @@ void SpaceFor(Player* bot, Plan const& plan, std::uint32_t guid, HazardPoint at,
             if (auto const found = memos.find(other); other != guid && found != memos.end() && found->second.found)
                 others.push_back(found->second.spot);
     }
-    HumanizerSpace(guid, role, at, std::nullopt, candidates, others);
+    HumanizerSpace(guid, role, at, std::nullopt, candidates, others, [&](HazardPoint const& spot)
+        { return MechanicSpotKeeps(spot, plan.duties, plan.others, plan.hazards, reach); });
 }
 
 // The humanizer's urgent delay (memoLock not held): drawn when the bot first must move, cut to the earliest landing of
@@ -714,7 +717,7 @@ public:
         std::vector<HazardPoint> candidates =
             MechanicSpots(at, plan.duties, plan.others, plan.hazards, reach, kCandidates, hidden, plan.preferred);
         if (!candidates.empty() && HumanizerSpaceOn())
-            SpaceFor(bot, plan, guid, at, candidates);
+            SpaceFor(bot, plan, guid, at, reach, candidates);
         for (HazardPoint const& candidate : candidates)
         {
             float cx = candidate.x;

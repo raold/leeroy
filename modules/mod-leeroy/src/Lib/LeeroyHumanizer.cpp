@@ -25,6 +25,36 @@ double AngleBetween(double a, double b)
 }
 
 double Offset(double sd, Rng& rng) { return std::clamp(sd * rng.Normal(), -2.0 * sd, 2.0 * sd); }
+
+// One draw of a class in seconds, unbounded. The normal part, then the tail: two statements, since the order of two
+// draws within one expression is unspecified and a compiler may pick either per inlined copy, which would break a
+// seed's stream.
+double DrawSeconds(DelayClass const& delay, double memberOffsetS, Rng& rng)
+{
+    double const normal = rng.Normal();
+    double const tail = rng.Exponential(delay.tau);
+    return delay.mu + memberOffsetS + delay.sigma * normal + tail;
+}
+
+std::uint32_t Ms(double seconds) { return static_cast<std::uint32_t>(std::lround(seconds * 1000.0)); }
+
+// The band at a class's bounds a draw that never fell inside them, or a lapse past maxS, lands in.
+double BoundBand(DelayClass const& delay) { return kBoundBandFraction * (delay.maxS - delay.minS); }
+
+// A draw within the class's bounds: drawn again while outside them (a truncated distribution), so no single value at
+// a bound holds a share of the answers.
+std::uint32_t DrawTruncatedMs(DelayClass const& delay, double memberOffsetS, Rng& rng)
+{
+    double s = 0;
+    for (int i = 0; i < kTruncateTries; ++i)
+    {
+        s = DrawSeconds(delay, memberOffsetS, rng);
+        if (s >= delay.minS && s <= delay.maxS)
+            return Ms(s);
+    }
+    double const band = BoundBand(delay);
+    return Ms(s > delay.maxS ? rng.Uniform(delay.maxS - band, delay.maxS) : rng.Uniform(delay.minS, delay.minS + band));
+}
 }
 
 std::uint64_t Rng::Next()
@@ -74,25 +104,29 @@ Profile DrawProfile(std::uint32_t guid, Hint hint, double spread)
         g = -kHintShiftSd + kHintSd * g;
     else if (hint == Hint::Sloppy)
         g = kHintShiftSd + kHintSd * g;
-    g = std::clamp(g, -kSkillLimitSd, kSkillLimitSd);
+    // A solid persona keeps the population's spread but never its sloppiest tail, in g and in each competence knob.
+    double const sloppiest = hint == Hint::Solid ? kSolidCapSd : kSkillLimitSd;
+    double const knobCap = hint == Hint::Solid ? kSolidCapSd : kKnobLimitSd;
+    g = std::clamp(g, -kSkillLimitSd, sloppiest);
     double const s = std::clamp(spread, 0.0, 1.0);
-    // One knob's z: its loading on g and noise of its own, within kKnobLimitSd, times the spread. One draw a call,
-    // in a fixed order below.
-    auto knob = [&](double loading)
+    // One knob's z: its loading on g and noise of its own, within its bounds, times the spread. One draw a call, in
+    // a fixed order below.
+    auto knob = [&](double loading, double cap)
     {
         double const z = loading * g + std::sqrt(1.0 - loading * loading) * rng.Normal();
-        return s * std::clamp(z, -kKnobLimitSd, kKnobLimitSd);
+        return s * std::clamp(z, -kKnobLimitSd, cap);
     };
-    double const reaction = knob(kSkillLoading);
-    double const awareness = knob(kSkillLoading);
-    double const precision = knob(kSkillLoading);
-    double const restless = knob(0.0);
+    double const reaction = knob(kSkillLoading, knobCap);
+    double const awareness = knob(kSkillLoading, knobCap);
+    double const precision = knob(kSkillLoading, knobCap);
+    double const restless = knob(0.0, kKnobLimitSd); // not competence: a solid persona may be as restless as any
     Profile profile;
     profile.skill = s * g;
     profile.reactionScale = std::clamp(1.0 + kReactionPerSd * reaction, kReactionMin, kReactionMax);
     profile.lapseChance = std::max(0.0, kLapseCentre + kLapsePerSd * awareness);
     profile.jitterYards = std::max(0.0, kJitterCentreYards + kJitterPerSd * precision);
     profile.facingScale = 1.0 + kFacingPerSd * restless;
+    profile.truncate = true;
     return profile;
 }
 
@@ -145,11 +179,7 @@ float SpaceRadius(Role role, double spaceU)
 
 std::uint32_t DrawDelayMs(DelayClass const& delay, double memberOffsetS, Rng& rng)
 {
-    // The normal part, then the tail: two statements, since the order of two draws within one expression is
-    // unspecified and a compiler may pick either per inlined copy, which would break a seed's stream.
-    double const normal = rng.Normal();
-    double const tail = rng.Exponential(delay.tau);
-    double const s = delay.mu + memberOffsetS + delay.sigma * normal + tail;
+    double const s = DrawSeconds(delay, memberOffsetS, rng);
     return static_cast<std::uint32_t>(std::lround(std::clamp(s, delay.minS, delay.maxS) * 1000.0));
 }
 
@@ -162,12 +192,16 @@ Draw DrawDelay(DelayClass const& delay, double memberOffsetS, Profile const& pro
     scaled.mu *= k;
     scaled.sigma *= k;
     scaled.tau *= k;
-    Draw out{DrawDelayMs(scaled, memberOffsetS * k, rng), 0};
+    Draw out{profile.truncate ? DrawTruncatedMs(scaled, memberOffsetS * k, rng)
+                              : DrawDelayMs(scaled, memberOffsetS * k, rng), 0};
     if (profile.lapseChance > 0.0 && rng.Uniform() < profile.lapseChance)
     {
-        long const roomMs = std::lround(delay.maxS * 1000.0) - static_cast<long>(out.ms);
-        long const extraMs = std::lround(rng.Uniform(delay.lapseMinS, delay.lapseMaxS) * 1000.0);
-        out.lapseMs = static_cast<std::uint32_t>(std::clamp(extraMs, 0L, std::max(roomMs, 0L)));
+        double const base = out.ms / 1000.0;
+        double total = base + rng.Uniform(delay.lapseMinS, delay.lapseMaxS);
+        if (total > delay.maxS) // spread over the band below the ceiling, never piled onto it
+            total = rng.Uniform(std::max(base, delay.maxS - BoundBand(delay)), delay.maxS);
+        long const totalMs = std::min(std::lround(total * 1000.0), std::lround(delay.maxS * 1000.0));
+        out.lapseMs = static_cast<std::uint32_t>(std::max(totalMs - static_cast<long>(out.ms), 0L));
     }
     return out;
 }
@@ -315,7 +349,7 @@ SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, s
 }
 
 bool JitterFront(std::vector<HazardPoint>& candidates, std::span<HazardPoint const> others, float r, double yards,
-    Rng& rng)
+    Rng& rng, SpotCheck const& keeps)
 {
     if (!(yards > 0.0) || candidates.empty())
         return false;
@@ -324,7 +358,7 @@ bool JitterFront(std::vector<HazardPoint>& candidates, std::span<HazardPoint con
     HazardPoint const first = candidates.front();
     HazardPoint const moved{static_cast<float>(first.x + radius * std::cos(angle)),
         static_cast<float>(first.y + radius * std::sin(angle)), first.z};
-    if (Crowded(moved, others, r))
+    if (Crowded(moved, others, r) || (keeps && !keeps(moved)))
         return false;
     candidates.insert(candidates.begin(), moved);
     return true;

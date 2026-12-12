@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -65,15 +66,17 @@ struct Traits
 };
 
 // An ex-Gaussian delay class, in seconds: mu and sigma of the normal part, tau the exponential tail's mean, the member
-// offset's sd, and the clamp that bounds every draw. With skill profiles, a late answer (a lapse) adds
-// U(lapseMinS, lapseMaxS), still within maxS.
+// offset's sd, and the bounds of every draw (#597 clamps to them; a skill profile draws again instead). With skill
+// profiles, a late answer (a lapse) adds U(lapseMinS, lapseMaxS), still within maxS.
 struct DelayClass
 {
     double mu, sigma, tau, memberSd, minS, maxS, lapseMinS, lapseMaxS;
 };
 // A hazard exit or a mechanic spot: the literature prior (WPI's 325-350 ms means), mean 0.50 s, at most 1 s. The 1 s
-// ceiling holds for every profile: his genuine dodges in his ICC log (2026-12-12) took a median 1.02 s (0.45-1.69,
-// n 8), so the slowest bot never answers slower than he does half the time.
+// ceiling holds for every profile: the delay a bot adds never exceeds 1 s, under his median cue-to-start in his ICC log
+// (2026-12-12: 1.02 s, 0.45-1.69, n 8, from the cue to his first key-driven start). A bot's own detection lag comes
+// before its delay (inside Death and Decay the bots already took a median 1.15 s), so a bot's whole answer is later
+// than its delay; the ceiling bounds only what the humanizer adds.
 inline constexpr DelayClass kUrgent{0.35, 0.06, 0.15, 0.10, 0.15, 1.00, 0.20, 0.40};
 // A follow start from rest: the herd simulation's class (herd 1.49x chance), mean 1.5 s, at most 4 s.
 inline constexpr DelayClass kNormal{0.50, 0.10, 1.00, 0.15, 0.15, 4.00, 0.50, 1.50};
@@ -84,26 +87,37 @@ Traits DrawTraits(Rng& rng);
 // differ from each other the way people in a raid do, and not only from one answer to the next. Drawn once from the
 // guid on a stream of its own (kProfileSalt: the member's own draws above are untouched), so a random bot has one too
 // and a member keeps it across restarts. A latent skill g, N(0, 1) (a persona the mind calls clutch: -1 + 0.6 N, one
-// it calls sloppy: +1 + 0.6 N), loads kSkillLoading on reaction, awareness and precision, each with noise of its own;
-// restlessness is a trait apart. Each knob's z is clamped within kKnobLimitSd and scaled by the spread (0: everyone at
-// the centre, 1: the full population). Every knob is bounded: the class clamps, the deadline rule and the jobs' own
-// checks hold for the worst profile as for any.
+// it calls sloppy: +1 + 0.6 N; one it calls solid: N(0, 1) capped at kSolidCapSd on the sloppy side), loads
+// kSkillLoading on reaction, awareness and precision, each with noise of its own; restlessness is a trait apart. Each
+// knob's z is clamped within kKnobLimitSd (a solid persona's competence knobs within kSolidCapSd on the sloppy side)
+// and scaled by the spread (0: everyone at the centre, 1: the full population). Every knob is bounded: the class
+// bounds, the deadline rule and the jobs' own checks hold for the worst profile as for any.
 enum class Hint : std::uint8_t
 {
-    None,   // no persona, or one the mind calls solid: the population's own spread
+    None,   // no persona (a random bot): the population's own spread
     Sharp,  // a clutch persona
     Sloppy, // a sloppy persona
+    Solid,  // a solid persona: the population's spread, never its sloppiest
 };
 struct Profile
 {
     double skill = 0;         // g, within kSkillLimitSd: below 0 sharper, above sloppier
-    double reactionScale = 1; // reaction: multiplies every H2 draw, before its class's clamp
+    double reactionScale = 1; // reaction: multiplies every H2 draw, within its class's bounds
     double lapseChance = 0;   // awareness: the chance an H2 answer comes late (its class's lapse)
     double jitterYards = 0;   // precision: a spot H1 settles on is placed up to this far off it
     double facingScale = 1;   // restlessness: multiplies H3's rate
+    // A draw outside its class's bounds is drawn again (a truncated distribution, so answers near a bound stay
+    // spread) where #597 clamps it (a share of its answers lands on exactly the bound). Every drawn profile truncates.
+    bool truncate = false;
 };
-// Profiles off: #597's draws exactly (the same values from the same stream).
+// Profiles off: #597's draws exactly (the same values from the same stream, clamped as #597 clamps).
 inline constexpr Profile kNeutral{};
+// A truncated draw tries this often; should every try fall outside (a chance under 1e-7 for any profile), it takes a
+// uniform point within kBoundBandFraction of the class's range at the bound it passed.
+inline constexpr int kTruncateTries = 16;
+inline constexpr double kBoundBandFraction = 0.1;
+// A solid persona plays anywhere in the population but its sloppiest tail.
+inline constexpr double kSolidCapSd = 1.5;
 inline constexpr std::uint64_t kProfileSalt = 0x7072'6f66'696c'6573ull;
 inline constexpr double kSkillLimitSd = 2.5;
 inline constexpr double kKnobLimitSd = 2.0;
@@ -137,8 +151,10 @@ float SpaceRadius(Role role, double spaceU);
 // One draw of a class for a member: mu + offset + sigma N(0, 1) + Exp(tau), clamped to [minS, maxS], in ms.
 std::uint32_t DrawDelayMs(DelayClass const& delay, double memberOffsetS, Rng& rng);
 // One draw with a profile: the draw above with mu, sigma, tau and the offset times its reaction scale (the whole draw
-// scaled), clamped to the class; then, with its lapse chance, a late answer's extra (`lapseMs`) cut so the sum never
-// passes maxS. kNeutral draws exactly DrawDelayMs's value from the same stream, and no lapse.
+// scaled), within the class's bounds (drawn again with `truncate`, clamped without); then, with its lapse chance, a
+// late answer's extra (`lapseMs`): U(lapseMinS, lapseMaxS), or, where that would pass maxS, a uniform point between
+// the delay (at least maxS less the bound band) and maxS, so lapses never pile onto the ceiling. kNeutral draws
+// exactly DrawDelayMs's value from the same stream, and no lapse.
 struct Draw
 {
     std::uint32_t ms = 0;
@@ -217,11 +233,13 @@ SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, s
     std::span<HazardPoint const> others, float r, Rng& rng);
 HazardPoint TurnAround(HazardPoint anchor, HazardPoint spot, double radians);
 // A profile's precision, after SpaceOrder: a copy of the first candidate moved to a uniform point within `yards` of
-// it (same height) is put in front, unless it falls in another member's space (r). Every candidate stays, so the job's
-// checks (navmesh, hazards, a mechanic's duties) still decide, and the spot as SpaceOrder left it comes next. No draw
-// and nothing changed for 0 yards. True when a copy was put in front.
+// it (same height) is put in front, unless it falls in another member's space (r) or fails `keeps` (the margins the
+// job generated its spots with: a mechanic spot's MechanicSpotKeeps; the hazard job's own check already carries its
+// margin). Every candidate stays, so the job's checks (navmesh, hazards, a mechanic's duties) still decide, and the
+// spot as SpaceOrder left it comes next. No draw and nothing changed for 0 yards. True when a copy was put in front.
+using SpotCheck = std::function<bool(HazardPoint const&)>;
 bool JitterFront(std::vector<HazardPoint>& candidates, std::span<HazardPoint const> others, float r, double yards,
-    Rng& rng);
+    Rng& rng, SpotCheck const& keeps = {});
 
 // H3. His standing turns (13.7% of standing seconds turn 5 degrees or more): a Poisson clock at kFacingRatePerS over
 // the seconds a member may turn, and a log-normal size (median 29 degrees, p10 6, p90 114), signed at random.
@@ -331,8 +349,9 @@ struct MemberLine
 };
 // "humanizer_member guid= profiles= hint= tier= skill_milli= reaction_milli= lapse_milli= jitter_milli=
 // facing_milli= urgent= urgent_ms= urgent_ms2= follow= follow_ms= follow_ms2= lapses= jittered= nudges= window_ms=":
-// ids, codes and counts, every field in this order; hint 0 none, 1 sharp, 2 sloppy; tier 0 average, 1 sharp,
-// 2 sloppy; the profile's knobs in thousandths (skill signed).
+// ids, codes and counts, every field in this order; hint 0 none, 1 sharp, 2 sloppy, 3 solid; tier 0 average, 1 sharp,
+// 2 sloppy; the profile's knobs in thousandths (skill signed). The profile is the member's at the line: a line that
+// spans a hint or spread change carries counts drawn under both.
 std::string FormatMember(MemberLine const& line);
 }
 

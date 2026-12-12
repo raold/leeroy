@@ -1277,35 +1277,48 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   keeps it across restarts. A latent skill g, N(0, 1), loads 0.8 on three knobs, each with noise of its own and
   clamped within 2 sd; a fourth is a trait apart:
   - **reaction**: every H2 draw (urgent and follow) times 1 + 0.2 z, clamped to 0.6-1.3. The sharp side reaches
-    further than the sloppy one, so the population's mean stays at 1 (0.995);
+    further than the sloppy one, so the population's mean stays at 1 (0.995). A profiled draw that falls outside its
+    class's bounds is drawn again (a truncated distribution) where #597 clamps it, so no single value at a bound holds
+    a share of a member's answers: #597's clamp puts 5.5% of a slow (+2 sd) member's urgent answers on exactly 1000 ms
+    and 45% of the quickest member's on exactly 150 ms once scaled by 0.6; truncated, 0.2% and 0.5%;
   - **awareness**: a late answer (a lapse) in 4% + 2% z of answers (0-8%), adding U(0.2, 0.4) s to an urgent delay
-    and U(0.5, 1.5) s to a follow start;
+    and U(0.5, 1.5) s to a follow start; one that would pass the ceiling lands uniformly in the band just under it
+    (the class's range / 10), never on it;
   - **precision**: after H1's order, a copy of the spot it settles on, moved to a uniform point within 0.6 + 0.25 z
-    yards (0.1-1.1) of it, is tried first unless it falls in another member's space (`JitterFront`); the spot as H1
-    left it comes next, so every check the job runs still decides and no candidate is dropped;
+    yards (0.1-1.1) of it, is tried first unless it falls in another member's space or loses a margin the job made
+    its spots with (`JitterFront`'s check): a mechanic spot's copy must still keep every duty with the 1.5-yard
+    `kMechanicMarginYards` (`MechanicSpotKeeps`, the test `MechanicSpots` offers spots by; the responder's own
+    `MechanicKept` has no margin), and a hazard exit's must clear the zones with `kHazardMarginYards` (the job's own
+    `HazardClear` carries it). The spot as H1 left it comes next, so a copy that would eat a margin is never tried,
+    every check the job runs still decides and no candidate is dropped;
   - **restlessness**: H3's rate times 1 + 0.25 z (0.5-1.5), not tied to skill.
 
   About 16% of members are sharp (g -1 or below), 68% average, 16% sloppy. **Bounds, the worst profile included:**
-  the urgent class's 1 s clamp holds for every draw, lapse and all, which is under his own median dodge in his ICC
-  log (1.02 s, n 8: the slowest bot never answers slower than he does half the time), and the worst member (every
-  knob at its sloppy bound, member offset +2 sd) still answers in 0.88 s or less half the time; a lapse never passes
-  the deadline rule (`DelayWithin(Draw)`: the bot still sets out 0.5 s before it would arrive late, and a delay that
-  does not fit is still 0); a follow start stays within 4 s; tanks are never moved by precision (H1 skips them) nor
-  turned in combat; the hazard and mechanic guards' own checks and margins are untouched. The population answers as
-  fast as without profiles (the median member's urgent median within 20 ms); what changes is the spread between
-  members: the between-member sd of the median follow start goes from 16% of the within-member sd to 31% (urgent: 65%
-  to 87%; 400 members of 3000 draws each, so sampling noise is negligible; `TestHumanizer.cpp` checks it).
+  the urgent delay a bot adds never exceeds 1 s, lapse and all, under his median cue-to-start in his ICC log (1.02 s,
+  n 8: from the cue to his first key-driven start). That bounds the humanizer's addition only: a bot's own detection
+  lag comes before its delay (inside Death and Decay the bots already took a median 1.15 s), so its whole answer is
+  later. The worst member (every knob at its sloppy bound, member offset +2 sd) adds 0.83 s or less half the time
+  (p90 0.96 s); a lapse never passes the deadline rule (`DelayWithin(Draw)`: the bot still sets out 0.5 s before it
+  would arrive late, and a delay that does not fit is still 0); a follow start stays within 4 s; tanks are never
+  moved by precision (H1 skips them) nor turned in combat; the hazard and mechanic guards' own checks are untouched,
+  and precision keeps their margins (above). The population answers as fast as without profiles (the median member's
+  urgent median within 20 ms; 8 ms measured); what changes is the spread between members: the between-member sd of
+  the median follow start goes from 16% of the within-member sd to 31% (urgent: 65% to 87%; 400 members of 3000
+  draws each, so sampling noise is negligible; `TestHumanizer.cpp` checks it).
   `ProfileSpread` (default 1) scales every knob's z: 0 puts every member at the centre (scale 1, lapses 4%, precision
   0.6 yards, rate 1x).
 
   **Persona tie-in.** The mind sends each cast member's persona skill (`play.skill`, the owner's godmode skill edit
   winning: star clutch, middle solid, fire sloppy) with her play-style table entry (`skill`, see "The play-style
   table"), and native hands the hints to the profiles (`HumanizerHints`): a clutch member's g is -1 + 0.6 N (about
-  half sharp, the sloppy tier only beyond 3.3 sd), a sloppy one's +1 + 0.6 N (about half sloppy), a solid one keeps
-  the population's N(0, 1). On 2026-12-12 the cast held 17 clutch and 77 solid personas, so the sloppy members come
-  from the population's own tail unless he sets one to fire. The hints outlast the table's connection and are
-  replaced by the next table; before the first (a worldserver start, or play styles off) every member's profile comes
-  from its guid alone. A member whose hint changes draws its profile again. With spread 0 the hint changes nothing.
+  half sharp, the sloppy tier only beyond 3.3 sd), a sloppy one's +1 + 0.6 N (about half sloppy), and a solid one
+  keeps the population's N(0, 1) but never its sloppiest tail: its g and each competence knob's z stop at +1.5 sd
+  (`kSolidCapSd`), so a member the mind calls solid never plays as the very worst (about 7% are capped). A random
+  bot, with no persona, keeps the whole population. When no persona is sloppy, the sloppy-tier members are solid
+  ones from the population's own tail, short of its worst, unless he sets one to fire. The hints outlast the table's
+  connection and are replaced by the next accepted table: play styles turned off at runtime keep the last hints until
+  a worldserver restart, and before the first table after a start every member's profile comes from its guid alone.
+  A member whose hint changes draws its profile again. With spread 0 the hint changes nothing.
 - **Who.** The pass takes his group's cast bots with him as master, unfenced (Realm, training, pending bot job), as
   the hazard job does (its context owner: `Leeroy.HumanGuid`, or the dojo's synthetic leader in its binary). H1 and H2
   in the mechanic responder also reach a running offline raid's members, which it moves.
@@ -1338,9 +1351,11 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   10 minutes unseen) each member with counts gets `humanizer_member guid= profiles= hint= tier= skill_milli=
   reaction_milli= lapse_milli= jitter_milli= facing_milli= urgent= urgent_ms= urgent_ms2= follow= follow_ms=
   follow_ms2= lapses= jittered= nudges= window_ms=` (`FormatMember`): its own profile (whether or not it acted; hint
-  0 none, 1 sharp, 2 sloppy; tier 0 average, 1 sharp, 2 sloppy; knobs in thousandths), the urgent delays it waited
-  and the follow delays it drew with their sums and sums of squares in ms (a member's mean and sd, summed over a
-  run's lines), its lapses, moved spots and facing nudges. Kept while `Measure` is on.
+  0 none, 1 sharp, 2 sloppy, 3 solid; tier 0 average, 1 sharp, 2 sloppy; knobs in thousandths), the urgent delays it
+  waited and the follow delays it drew with their sums and sums of squares in ms (a member's mean and sd, summed over
+  a run's lines), its lapses, moved spots and facing nudges. Kept while `Measure` is on. The profile is the member's
+  at the line: a line spanning a hint or spread change carries counts drawn under both. The dojo's profiles A/B
+  (`realm humanizer-ab --flip profiles`) reads these lines.
 - **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
   hook's lock, lookup and gate 13-17 ns a call (two a follow tick), a mechanic or exit hold 15-19 ns, a draw 25 ns,
   a spacing order 0.5-0.6 us an answer (6 candidates, 80 bodies), the minute's sample 9 us a second for 41 bodies:
@@ -1350,10 +1365,11 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
 
 Limits: a prototype, dojo proof pending (an owner-offline window: `realm humanizer-ab --case toc-slime-pools`, primary,
 then `--case poison-cross`; `dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the mind sends.
-The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides: keep when the
-between-member sd of the median reaction is at least 25% of the within-member sd and deaths and hits are not worse
-than the humanizer alone; kill when deaths rise or the spread does not show (the first lever is
-`ProfileSpread = 0.5`). H1 does
+The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides (`realm humanizer-ab
+--flip profiles`, `dojo/README.md`): keep when the between-member sd of the members' reaction, corrected for sampling
+noise, is at least 25% of the within-member sd and deaths and hits are not worse than the humanizer alone; kill when
+deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). Its keep covers follow and
+precision only until a case makes the urgent delay act (neither dojo case does); the report says so. H1 does
 not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
 Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if
@@ -1703,9 +1719,10 @@ true once a fill of that group added at least one of the roster's members or ben
 `playstyle_table {styles: [{guid, param, skill?}, ...]}` (pure policy `Lib/LeeroyPlayStyle.h`, parser
 `ParsePlayStyleTable`, adapter `Guild/PlayStyle.cpp`; hello feature `playstyle_table`) is the mind's
 whole persona play-style table, at most 512 members, none twice, each `param` a `bot_do playstyle`
-param. An entry may carry its persona's `skill` (`clutch`, `solid` or `sloppy`; any other value refuses the table):
-the style never reads it; the humanizer's skill profiles do (`HumanizerHints`, "The humanizer"), for every accepted
-table, and keep the last hints when the table is dropped. A native that predates the field ignores it.
+param. An entry may carry its persona's `skill` (`clutch`, `solid` or `sloppy`). The style never reads it; the
+humanizer's skill profiles do (`HumanizerHints`, "The humanizer"), for every accepted table, and keep the last hints
+when the table is dropped. A value native does not know (a newer mind's word, or no word) counts as no skill, is
+counted, and never refuses the table. A native that predates the field ignores it.
 It replaces the last table whole and belongs to the bridge connection that sent it; a member
 it repeats unchanged keeps its retry time. With `Leeroy.PlayStyle.Enable` and `Leeroy.PlayStyle.Table`
 (default 1, `.reload config`) on, he online and his group no raid group, the play-style tick (once a
@@ -1725,8 +1742,9 @@ styles her anew.
 The handler refuses `disabled`, `playstyle_off` and `playstyle_table_off` (the mind then keeps one
 `bot_do` a member), and `not_connected` for a table its mind queued before that connection closed (a
 table is bound to the command's own connection serial, never to the one that replaced it). Server.log:
-`mod-leeroy: playstyle_table held styles=N skills=M` (M: the clutch and sloppy members, the hints the profiles
-take), `mod-leeroy:
+`mod-leeroy: playstyle_table held styles=N skills=M` (M: the members with a skill native knows, the hints
+the profiles take), `mod-leeroy: playstyle_table skill_ignored reason=skill_unknown count=N` (when an entry's
+skill was not one native knows), `mod-leeroy:
 playstyle_table dropped styles=N why=mind|off`, and at most once a minute, when a style was added or
 the styled count moved, `mod-leeroy: playstyle_table styles= styled= tried= applied=
 refused=<code=n,...>`; counts and codes only. **Native rebuild required.**

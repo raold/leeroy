@@ -124,7 +124,7 @@ inline constexpr std::size_t kTableTriesPerPass = 16; // bodies tried a pass (th
 // entry: the humanizer's skill profiles read it (HumanizerHints); the style itself never does.
 enum class Skill : std::uint8_t
 {
-    Unknown, // not sent
+    Unknown, // not sent, or a value native does not know (ParsePlayStyleTable counts those, and keeps the style)
     Clutch,
     Solid,
     Sloppy,

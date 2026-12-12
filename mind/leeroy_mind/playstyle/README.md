@@ -77,9 +77,10 @@ A native whose hello lists `playstyle_table` gets the whole table in one command
 not, at most 512), each `param` the `bot_do` form above and `skill` her persona's `play.skill` with the
 owner's godmode skill edit winning (`skill()`: star clutch, middle solid, fire sloppy). The style never
 reads `skill`; native's humanizer gives a clutch member a sharper skill profile and a sloppy one a
-sloppier one (`Leeroy.Humanizer.Profiles`, mod-leeroy README "The humanizer"). A native that predates
-the field ignores it. Native holds it for this connection only
-and styles each member itself, once a second at most 16 tries, whenever she is free and he is in
+sloppier one, and a solid one the population's spread short of its sloppiest tail
+(`Leeroy.Humanizer.Profiles`, mod-leeroy README "The humanizer"). A native that predates the field
+ignores it, and a native that does not know a word counts it as no skill without refusing the table.
+Native holds it for this connection only and styles each member itself, once a second at most 16 tries, whenever she is free and he is in
 game outside a raid group (the same admission as a single request: alive, out of combat, no
 instance, raid group, PvP, foreign controller or other owner). A refused, offline or already-styled
 member is checked again 15 seconds later, so a member in a battleground, dead or held by the Realm

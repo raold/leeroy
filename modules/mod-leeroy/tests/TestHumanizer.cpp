@@ -1,5 +1,6 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "LeeroyHumanizer.h"
+#include "LeeroyMechanicPolicy.h"
 #include "TestHarness.h"
 
 #include <algorithm>
@@ -569,7 +570,35 @@ Profile Worst()
     worst.lapseChance = kLapseCentre + kKnobLimitSd * kLapsePerSd;
     worst.jitterYards = kJitterCentreYards + kKnobLimitSd * kJitterPerSd;
     worst.facingScale = 1.0 + kKnobLimitSd * kFacingPerSd;
+    worst.truncate = true; // as every drawn profile
     return worst;
+}
+
+// The sharpest profile the population can hold.
+Profile Sharpest()
+{
+    Profile sharpest;
+    sharpest.skill = -kSkillLimitSd;
+    sharpest.reactionScale = kReactionMin;
+    sharpest.jitterYards = kJitterCentreYards - kKnobLimitSd * kJitterPerSd;
+    sharpest.facingScale = 1.0 - kKnobLimitSd * kFacingPerSd;
+    sharpest.truncate = true;
+    return sharpest;
+}
+
+// The largest share any single ms value holds among `n` draws of a class, and the share at `value`.
+std::pair<double, double> Shares(DelayClass const& delay, double offset, Profile const& profile, int n,
+    std::uint32_t value, std::uint64_t seed)
+{
+    Rng rng(seed);
+    std::vector<int> counts(static_cast<std::size_t>(delay.maxS * 1000.0) + 2, 0);
+    for (int i = 0; i < n; ++i)
+    {
+        Draw const d = DrawDelay(delay, offset, profile, rng);
+        ++counts[std::min<std::size_t>(d.ms + d.lapseMs, counts.size() - 1)];
+    }
+    int const most = *std::max_element(counts.begin(), counts.end());
+    return {most / static_cast<double>(n), counts[value] / static_cast<double>(n)};
 }
 }
 
@@ -824,7 +853,7 @@ LEEROY_TEST(Humanizer_ALapseComesLateButNeverPastTheDeadline)
         Draw const d = DrawDelay(kUrgent, 0.0, always, rng);
         CHECK(d.ms + d.lapseMs <= 1000u);
         CHECK(d.lapseMs <= 400u);
-        CHECK(d.lapseMs >= 200u || d.ms + d.lapseMs == 1000u);
+        CHECK(d.lapseMs >= 200u || d.ms + d.lapseMs >= 914u); // past the ceiling: within its band, never on it
         std::uint64_t const deadline = 1000 + static_cast<std::uint64_t>(rng.Uniform(0.0, 3000.0));
         std::uint32_t const travel = static_cast<std::uint32_t>(rng.Uniform(0.0, 1500.0));
         std::uint32_t const wait = DelayWithin(d, 1000, deadline, travel);
@@ -915,4 +944,120 @@ LEEROY_TEST(Humanizer_TheMemberLineCarriesItsProfileAndCounts)
         "window_ms=600000"));
     CHECK(FormatMember(MemberLine{}).find(" hint=0 tier=0 skill_milli=0 reaction_milli=1000 lapse_milli=0 ")
         != std::string::npos);
+}
+
+LEEROY_TEST(Humanizer_AProfiledDrawNeverPilesOntoABound)
+{
+    // #597's clamp (kNeutral, kept bit-exact) puts a share of a slow member's urgent answers on exactly 1000 ms.
+    auto const clamped = Shares(kUrgent, 2 * kUrgent.memberSd, kNeutral, 200000, 1000, 71);
+    CHECK(clamped.second > 0.03);
+    // A profile draws again instead. The worst one with the slowest offset, lapses included: every answer within the
+    // ceiling, none piled on it or on any other single value, and answers just under it still spread.
+    Profile const worst = Worst();
+    auto const ceiling = Shares(kUrgent, 2 * kUrgent.memberSd, worst, 200000, 1000, 72);
+    CHECK(ceiling.second < 0.002);
+    CHECK(ceiling.first < 0.006);
+    Rng rng(73);
+    int nearCeiling = 0;
+    std::vector<int> top(16, 0);
+    for (int i = 0; i < 200000; ++i)
+    {
+        Draw const d = DrawDelay(kUrgent, 2 * kUrgent.memberSd, worst, rng);
+        std::uint32_t const answer = d.ms + d.lapseMs;
+        CHECK(answer <= 1000u);
+        if (answer >= 985u)
+        {
+            ++nearCeiling;
+            ++top[answer - 985u];
+        }
+    }
+    CHECK(nearCeiling > 1000);
+    CHECK(*std::max_element(top.begin(), top.end()) < nearCeiling / 4); // spread over the last 15 ms, not one value
+    // The sharpest profile with the quickest offset, at the floor.
+    auto const floor = Shares(kUrgent, -2 * kUrgent.memberSd, Sharpest(), 200000, 150, 74);
+    CHECK(floor.second < 0.02);
+    CHECK(Shares(kUrgent, -2 * kUrgent.memberSd, kNeutral, 200000, 150, 75).second > floor.second);
+    // The follow class: within its 4 s, nothing piled on it.
+    auto const follow = Shares(kNormal, 2 * kNormal.memberSd, worst, 100000, 4000, 76);
+    CHECK(follow.second < 0.002);
+    CHECK(follow.first < 0.01);
+}
+
+LEEROY_TEST(Humanizer_ASolidPersonaNeverPlaysTheVeryWorst)
+{
+    int capped = 0, solidSharp = 0, solidSloppy = 0, randomWorst = 0;
+    for (std::uint32_t guid = 1; guid <= 4000; ++guid)
+    {
+        Profile const solid = DrawProfile(guid, Hint::Solid, 1.0);
+        Profile const random = DrawProfile(guid, Hint::None, 1.0);
+        CHECK(solid.skill <= kSolidCapSd);
+        CHECK(solid.lapseChance <= kLapseCentre + kSolidCapSd * kLapsePerSd + 1e-12);
+        CHECK(solid.jitterYards <= kJitterCentreYards + kSolidCapSd * kJitterPerSd + 1e-12);
+        // The same member as a random bot wherever the cap does not bite.
+        if (random.skill <= kSolidCapSd)
+            CHECK_EQ(solid.skill, random.skill);
+        else
+            ++capped;
+        CHECK_EQ(solid.facingScale, random.facingScale); // restlessness is not competence
+        solidSharp += TierOf(solid) == Tier::Sharp;
+        solidSloppy += TierOf(solid) == Tier::Sloppy;
+        randomWorst += random.lapseChance > kLapseCentre + kSolidCapSd * kLapsePerSd + 1e-12;
+    }
+    // A random bot keeps the whole population, its sloppiest tail included; a solid persona keeps its spread short of
+    // that tail (still some sharp and some sloppy-tier members).
+    CHECK(capped > 150 && capped < 400);
+    CHECK(randomWorst > 0);
+    CHECK(solidSharp > 500);
+    CHECK(solidSloppy > 300);
+    // Clutch and sloppy personas are as they were.
+    CHECK(DrawProfile(101, Hint::Sharp, 1.0).skill != DrawProfile(101, Hint::Solid, 1.0).skill);
+}
+
+LEEROY_TEST(Humanizer_PrecisionKeepsAMechanicSpotsWholeMargin)
+{
+    using namespace Leeroy::Guild;
+    float const reach = 1.5f;
+    MechanicShape circle;
+    circle.origin = {0, 0, 0};
+    circle.radius = 8.0f;
+    MechanicDuty leave;
+    leave.leave = circle;
+    MechanicDuty spacing;
+    spacing.spacing = 5.0f;
+    spacing.bodies = 1;
+    std::vector<MechanicDuty> const duties{leave, spacing};
+    std::vector<HazardPoint> const others{{15.0f, 6.0f, 0}};
+    std::vector<HazardZone> const hazards;
+    HazardPoint const at{2.0f, 0, 0}; // inside the circle
+    std::vector<HazardPoint> const spots = MechanicSpots(at, duties, others, hazards, reach, 6, nullptr);
+    CHECK(!spots.empty());
+    auto const keeps = [&](HazardPoint const& p) { return MechanicSpotKeeps(p, duties, others, hazards, reach); };
+    float const clear = circle.radius + reach + kMechanicMarginYards;
+    Rng rng(81);
+    int kept = 0, refused = 0, unguardedShort = 0;
+    for (int i = 0; i < 5000 && !spots.empty(); ++i)
+    {
+        std::vector<HazardPoint> candidates = spots;
+        if (JitterFront(candidates, std::vector<HazardPoint>{}, 1.0f, 1.1, rng, keeps))
+        {
+            ++kept;
+            // The whole margin: out of the circle by the reach and the margin, and the spacing with its margin.
+            CHECK(std::hypot(candidates[0].x, candidates[0].y) >= clear - 1e-4f);
+            CHECK(keeps(candidates[0]));
+            CHECK_EQ(candidates[1].x, spots[0].x);
+            CHECK_EQ(candidates.size(), spots.size() + 1);
+        }
+        else
+        {
+            ++refused;
+            CHECK_EQ(candidates.size(), spots.size()); // the spot as offered comes first
+        }
+        // Without the check a copy may eat the margin and still pass the responder's own test, which has none.
+        std::vector<HazardPoint> bare = spots;
+        if (JitterFront(bare, std::vector<HazardPoint>{}, 1.0f, 1.1, rng) && !keeps(bare[0])
+            && MechanicKept(bare[0], duties, others, hazards, reach, nullptr))
+            ++unguardedShort;
+    }
+    CHECK(kept > 500 && refused > 500);
+    CHECK(unguardedShort > 500);
 }
