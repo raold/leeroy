@@ -14,6 +14,13 @@ then states the switch the world ran with (`on=`), and the judge checks it.
 
 The judge applies the prototype's kill criteria (PR #597, humanizer-fit.md 3.4) and its success measures. Plumbing
 (nothing comparable was measured) is kept apart from behaviour (what the humanizer did).
+
+`flip="profiles"` judges the skill profiles (`Leeroy.Humanizer.Profiles`, X3) instead: both sides humanized
+(`Enable = 1`), the control with `Profiles = 0`, the treatment with `Profiles = 1`. The kill lines are the same; the
+keep line is the spread between members, from mod-leeroy's own `humanizer_member` lines: the between-member sd of the
+members' mean follow delay over the within-member sd, corrected for sampling noise (one-way random-effects ANOVA), at
+least SPREAD_KEEP and above the control's. A keep covers what acted: the follow delay, precision (the spots it moved)
+and, only when the treatment waited enough urgent delays, the urgent path; the report's `scope` says which.
 """
 from __future__ import annotations
 
@@ -33,6 +40,13 @@ KEYS = ("Leeroy.Humanizer.Enable", "Leeroy.Humanizer.Space", "Leeroy.Humanizer.D
         "Leeroy.Humanizer.Measure")
 SIDES = {"control": dict(zip(KEYS, ("0", "1", "1", "1", "1"))),
          "treatment": dict(zip(KEYS, ("1", "1", "1", "1", "1")))}
+# The profiles A/B: the humanizer on both sides, the skill profiles off in the control and on in the treatment, at
+# their full spread.
+PROFILE_KEYS = ("Leeroy.Humanizer.Profiles", "Leeroy.Humanizer.ProfileSpread")
+FLIPS = ("enable", "profiles")
+FLIP_SIDES = {"enable": SIDES,
+              "profiles": {"control": dict(SIDES["treatment"], **dict(zip(PROFILE_KEYS, ("0", "1")))),
+                           "treatment": dict(SIDES["treatment"], **dict(zip(PROFILE_KEYS, ("1", "1"))))}}
 # toc-slime-pools is primary (the pools tick, so a slow exit costs hits); Living Poison's control had none in 14 runs.
 # Either can have a zero baseline, which the floor below covers.
 CASES = ("toc-slime-pools", "poison-cross")
@@ -60,6 +74,21 @@ MINUTE_FIELDS = ("on", "space", "delay", "facing", "members", "samples", "within
                  "urgent_skipped", "urgent_ms", "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
                  "crowded", "world_us", "window_ms")
 SUMMED = MINUTE_FIELDS[5:]
+# Fields a profiles candidate adds to the minute line; a #597 candidate's lines lack them.
+OPTIONAL_SUMMED = ("lapses", "jittered")
+MEMBER_FIELDS = ("guid", "profiles", "hint", "tier", "skill_milli", "reaction_milli", "lapse_milli", "jitter_milli",
+                 "facing_milli", "urgent", "urgent_ms", "urgent_ms2", "follow", "follow_ms", "follow_ms2", "lapses",
+                 "jittered", "nudges", "window_ms")
+MEMBER_SUMMED = ("urgent", "urgent_ms", "urgent_ms2", "follow", "follow_ms", "follow_ms2", "lapses", "jittered",
+                 "nudges")
+MEMBER_PROFILE = ("hint", "tier", "skill_milli", "reaction_milli", "lapse_milli", "jitter_milli", "facing_milli")
+# The spread keep line (X3 brief): between-member sd of the members' reaction at least 25% of the within-member sd.
+# A member counts with MIN_MEMBER_DRAWS delays of a kind, a spread needs MIN_SPREAD_MEMBERS such members, and the
+# urgent path is judged only when the treatment waited MIN_URGENT_WAITS urgent delays.
+SPREAD_KEEP = 0.25
+MIN_MEMBER_DRAWS = 5
+MIN_SPREAD_MEMBERS = 8
+MIN_URGENT_WAITS = 30
 KEY_VALUE = re.compile(r"(\w+)=(\S+)")
 OFFLINE_ENDED = {"tearing_down"}
 
@@ -72,6 +101,11 @@ def _ratio(a, b):
     return a / b if b else None
 
 
+def keys_for(flip):
+    """The switches a flip writes."""
+    return KEYS + PROFILE_KEYS if flip == "profiles" else KEYS
+
+
 def order(pair):
     """Odd pairs run the control first, even pairs the treatment first."""
     return ("control", "treatment") if pair % 2 else ("treatment", "control")
@@ -80,8 +114,9 @@ def order(pair):
 def minute_summary(text):
     """mod-leeroy's own `humanizer_minute` lines in one run's Server.log: the switches each line reports and its
     counters summed. A line cut short is counted as torn, never read; `humanizer_invalid` warnings are counted."""
-    summary = dict(lines=0, torn=0, invalid_switches=0, on=[], knobs=[], members_max=0, totals={k: 0 for k in SUMMED})
-    on, knobs = set(), set()
+    summary = dict(lines=0, torn=0, invalid_switches=0, on=[], knobs=[], profiles=[], without_profiles=0,
+                   members_max=0, totals={k: 0 for k in SUMMED + OPTIONAL_SUMMED})
+    on, knobs, profiles = set(), set(), set()
     for raw in text.splitlines():
         if "humanizer_invalid" in raw:
             summary["invalid_switches"] += 1
@@ -104,8 +139,86 @@ def minute_summary(text):
         summary["members_max"] = max(summary["members_max"], line["members"])
         for key in SUMMED:
             summary["totals"][key] += line[key]
+        for key in OPTIONAL_SUMMED:
+            value = fields.get(key, "0")
+            summary["totals"][key] += int(value) if value.isdigit() else 0
+        if fields.get("profiles", "").isdigit():
+            profiles.add(int(fields["profiles"]))
+        else:
+            summary["without_profiles"] += 1
     summary["on"], summary["knobs"] = sorted(on), [list(k) for k in sorted(knobs)]
+    summary["profiles"] = sorted(profiles)
     return summary
+
+
+def member_summary(text):
+    """mod-leeroy's own `humanizer_member` lines in one run's Server.log, summed per member: each member's profile as
+    its last line gave it and its counts. A line cut short is counted as torn, never read."""
+    summary = dict(lines=0, torn=0, profiles=[], members={})
+    profiles = set()
+    for raw in text.splitlines():
+        at = raw.find("humanizer_member ")
+        if at < 0:
+            continue
+        fields = dict(KEY_VALUE.findall(raw[at:]))
+        try:
+            line = {key: int(fields[key]) for key in MEMBER_FIELDS}
+        except (KeyError, ValueError):
+            summary["torn"] += 1
+            continue
+        if any(line[key] < 0 for key in MEMBER_FIELDS if key != "skill_milli") or not line["guid"]:
+            summary["torn"] += 1
+            continue
+        summary["lines"] += 1
+        profiles.add(line["profiles"])
+        member = summary["members"].setdefault(line["guid"], {key: 0 for key in MEMBER_SUMMED})
+        member.update({key: line[key] for key in MEMBER_PROFILE})
+        for key in MEMBER_SUMMED:
+            member[key] += line[key]
+    summary["profiles"] = sorted(profiles)
+    return summary
+
+
+def pooled_members(runs):
+    """One side's members over its runs, by guid: the checkpoint restores the same characters in every run, so a
+    member's counts add up across them."""
+    pooled = {}
+    for r in runs:
+        for guid, member in ((r.get("members") or {}).get("members") or {}).items():
+            into = pooled.setdefault(guid, {key: 0 for key in MEMBER_SUMMED})
+            into.update({key: member[key] for key in MEMBER_PROFILE if key in member})
+            for key in MEMBER_SUMMED:
+                into[key] += member.get(key, 0)
+    return pooled
+
+
+def spread(members, kind):
+    """The spread between members of one delay kind ("follow" or "urgent"), from their counts, sums and sums of
+    squares (ms). Members with MIN_MEMBER_DRAWS delays or more count. `ratio` is the between-member sd over the
+    within-member sd with the sampling noise taken out (one-way random-effects ANOVA, unbalanced): the members' means
+    differ by chance alone by about the within sd over the root of their draws, which at a raid's 20 draws a member
+    is a quarter of the within sd, the whole keep line. `raw_ratio` is the uncorrected sd of the means over the root
+    of the mean within variance, for the record only. None when fewer than MIN_SPREAD_MEMBERS members count."""
+    rows = [(m[kind], m[f"{kind}_ms"], m[f"{kind}_ms2"]) for m in members.values()
+            if m.get(kind, 0) >= MIN_MEMBER_DRAWS]
+    k, total = len(rows), sum(n for n, _, _ in rows)
+    out = dict(members=k, draws=total, ratio=None, raw_ratio=None, between_ms=None, within_ms=None)
+    if k < MIN_SPREAD_MEMBERS:
+        return out
+    means = [s / n for n, s, _ in rows]
+    variances = [max(0.0, (s2 - s * s / n) / (n - 1)) for n, s, s2 in rows]
+    grand = sum(s for _, s, _ in rows) / total
+    msb = sum(n * (m - grand) ** 2 for (n, _, _), m in zip(rows, means)) / (k - 1)
+    msw = sum((n - 1) * v for (n, _, _), v in zip(rows, variances)) / (total - k)
+    n0 = (total - sum(n * n for n, _, _ in rows) / total) / (k - 1)
+    if msw <= 0:
+        return out
+    between = max(0.0, (msb - msw) / n0)
+    mean_of_means = sum(means) / k
+    raw_sd = (sum((m - mean_of_means) ** 2 for m in means) / (k - 1)) ** 0.5
+    out.update(ratio=between ** 0.5 / msw ** 0.5, raw_ratio=raw_sd / (sum(variances) / k) ** 0.5,
+               between_ms=between ** 0.5, within_ms=msw ** 0.5)
+    return out
 
 
 def _pmon_updates(stats):
@@ -226,7 +339,7 @@ def summarise(case, side, pair, child):
                   checkpoint=child.get("fixture_checkpoint_sha256"),
                   source={k: (child.get("source") or {}).get(k) for k in ("revisions", "worldserver_sha256")}
                   if isinstance(child.get("source"), dict) else None,
-                  plumbing=[], humanizer=None, pmon_us=None, pmon_updates=None, world_us=None)
+                  plumbing=[], humanizer=None, members=None, pmon_us=None, pmon_updates=None, world_us=None)
     if child.get("error"):
         record["plumbing"].append(f"run error: {child['error']}")
     if child.get("shutdown_error"):
@@ -255,6 +368,7 @@ def summarise(case, side, pair, child):
             record["plumbing"].append("the run kept no Server.log")
         else:
             record["humanizer"] = minute_summary(log)
+            record["members"] = member_summary(log)
             record["world_us"] = record["humanizer"]["totals"]["world_us"]
         stats = json.loads(_read(out / child.get("performance_file", "pmon_total.json")) or "null") if out else None
         record["pmon_us"] = pmon_per_update(stats)
@@ -278,7 +392,8 @@ def _world_per_update(world_us, updates):
 
 def _stacking(runs):
     """The pooled minute counters of one side, as shares (the play panel's definitions)."""
-    totals = {k: sum(((r.get("humanizer") or {}).get("totals") or {}).get(k, 0) for r in runs) for k in SUMMED}
+    totals = {k: sum(((r.get("humanizer") or {}).get("totals") or {}).get(k, 0) for r in runs)
+              for k in SUMMED + OPTIONAL_SUMMED}
     observed = _ratio(totals["herd_milli"] / 1000, totals["starts"])
     chance = _ratio(totals["starts"], totals["defined"])
     return dict(samples=totals["samples"], within1=_ratio(totals["within1"], totals["samples"]),
@@ -288,17 +403,64 @@ def _stacking(runs):
                 in_hazard=_ratio(totals["in_hazard"], totals["samples"]),
                 acted={k: totals[k] for k in ("nudges", "urgent_delays", "urgent_skipped", "urgent_ms",
                                               "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
-                                              "crowded")})
+                                              "crowded", "lapses", "jittered")})
 
 
-def verdict(case, runs, *, pairs, error=None):
+def _profiles_success(sides, measured, rate, misses, notes):
+    """The profiles flip's keep targets: hits within +20% of control and the spread between members, scoped to what
+    acted in the treatment (`measured["scope"]`)."""
+    keep_line = HIT_KEEP * rate["control"]
+    success = dict(hits=dict(value=rate["treatment"], target=f"<= {HIT_KEEP} x control ({keep_line:.3f})",
+                             met=rate["treatment"] <= keep_line))
+    spreads = {side: {kind: spread(pooled_members(sides[side]), kind) for kind in ("follow", "urgent")}
+               for side in SIDES}
+    measured["spread"] = spreads
+    treated, control = spreads["treatment"], spreads["control"]
+    acted = measured["treatment"]["stacking"]["acted"]
+    scope = []
+    follow = treated["follow"]
+    if follow["ratio"] is None:
+        misses.append(f"follow spread: only {follow['members']} members drew {MIN_MEMBER_DRAWS} or more follow delays "
+                      f"(the spread needs {MIN_SPREAD_MEMBERS}): run more pairs")
+    else:
+        scope.append("follow")
+        base = control["follow"]["ratio"]
+        success["follow_spread"] = dict(value=follow["ratio"], control=base, raw=follow["raw_ratio"],
+                                        target=f">= {SPREAD_KEEP} and above control",
+                                        met=follow["ratio"] >= SPREAD_KEEP and (base is None or follow["ratio"] > base))
+    if acted["jittered"]:
+        scope.append("precision")
+    else:
+        notes.append("in the treatment, precision never moved a spot: this receipt does not cover it")
+    urgent = treated["urgent"]
+    if acted["urgent_delays"] >= MIN_URGENT_WAITS and urgent["ratio"] is not None:
+        scope.append("urgent")
+        success["urgent_spread"] = dict(value=urgent["ratio"], control=control["urgent"]["ratio"],
+                                        target=f">= {SPREAD_KEEP}", met=urgent["ratio"] >= SPREAD_KEEP)
+    else:
+        notes.append(f"scope: the treatment waited {acted['urgent_delays']} urgent delays ({acted['urgent_skipped']} "
+                     f"skipped by a deadline; {MIN_URGENT_WAITS} and a spread over {MIN_SPREAD_MEMBERS} members are "
+                     "needed): the reaction scale and lapses on urgent answers (hazard exits, mechanic moves) are not "
+                     f"judged here, so a keep covers {' and '.join(scope) or 'nothing'} only")
+    if not scope:
+        misses.append("nothing the profiles change acted in the treatment")
+    measured["scope"] = scope
+    measured["success"] = success
+    misses[:0] = [f"{name}: {item['value']:.4f} against {item['target']}" if isinstance(item["value"], float)
+                  else f"{name}: {item['value']} against {item['target']}"
+                  for name, item in success.items() if not item["met"]]
+
+
+def verdict(case, runs, *, pairs, error=None, flip="enable"):
     """The A/B's verdict. Plumbing: the pairs are incomplete, not comparable or their evidence is missing, so nothing
     is judged. Behaviour: a kill criterion tripped (`kill`), or a success target was missed (`hold`); `keep` only
-    when neither."""
+    when neither. `flip="profiles"` judges the skill profiles: both sides humanized, the spread between members as
+    the keep line, scoped to what acted (`measured["scope"]`)."""
     plumbing, kill, misses, notes = [], [], [], []
     runs = [r for r in runs if isinstance(r, dict)]
     sides = {side: [r for r in runs if r.get("side") == side] for side in SIDES}
-    measured = dict(case=case, pairs=pairs, runs=len(runs))
+    profiles = flip == "profiles"
+    measured = dict(case=case, pairs=pairs, runs=len(runs), flip=flip)
 
     def result(decision):
         behavior = [f"kill: {k}" for k in kill] + [f"miss: {m}" for m in misses]
@@ -326,18 +488,30 @@ def verdict(case, runs, *, pairs, error=None):
             if not isinstance(h, dict):
                 continue
             where = f"pair {r.get('pair')} {side}"
+            on = 1 if profiles else want
             if h["invalid_switches"]:
                 plumbing.append(f"{where}: mod-leeroy read a humanizer switch as invalid")
             if h["torn"]:
                 plumbing.append(f"{where}: {h['torn']} humanizer_minute lines were cut short")
-            if h["on"] and h["on"] != [want]:
-                plumbing.append(f"{where}: a humanizer_minute line says on={1 - want}, not the side's {want}")
-            if side == "treatment" and h["knobs"] and h["knobs"] != [[1, 1, 1]]:
-                plumbing.append(f"{where}: a knob was off in a treatment line")
+            if h["on"] and h["on"] != [on]:
+                plumbing.append(f"{where}: a humanizer_minute line says on={1 - on}, not the side's {on}")
+            if (side == "treatment" or profiles) and h["knobs"] and h["knobs"] != [[1, 1, 1]]:
+                plumbing.append(f"{where}: a knob was off in a {side} line")
+            if profiles:
+                m = r.get("members") if isinstance(r.get("members"), dict) else {}
+                if h["without_profiles"]:
+                    plumbing.append(f"{where}: {h['without_profiles']} humanizer_minute lines carry no profiles=: a "
+                                    "candidate without skill profiles")
+                elif h["profiles"] and h["profiles"] != [want]:
+                    plumbing.append(f"{where}: a humanizer_minute line says profiles={1 - want}, not the side's {want}")
+                if m.get("torn"):
+                    plumbing.append(f"{where}: {m['torn']} humanizer_member lines were cut short")
+                if m.get("profiles") and m["profiles"] != [want]:
+                    plumbing.append(f"{where}: a humanizer_member line says profiles={1 - want}, not the side's {want}")
             if case == "poison-cross" and not h["totals"]["samples"]:
                 plumbing.append(f"{where}: the humanizer's pass never sampled the party (Measure off, or the party "
                                 "was not the owner's)")
-            if case == "toc-slime-pools" and side == "treatment" and not h["lines"]:
+            if case == "toc-slime-pools" and (side == "treatment" or profiles) and not h["lines"]:
                 plumbing.append(f"{where}: no humanizer_minute: the humanizer never answered a mechanic move")
             if (side == "treatment" and r.get("pmon_us") is not None
                     and _world_per_update(r.get("world_us"), r.get("pmon_updates")) is None):
@@ -413,6 +587,9 @@ def verdict(case, runs, *, pairs, error=None):
     notes.append("the cost lines: pmon times the bots' AI updates; the humanizer's world-thread pass and held-cast "
                  "scans are its own world_us, spread over the same updates (whole-run minutes over the job's updates, "
                  "so it errs high)")
+    if profiles:
+        _profiles_success(sides, measured, rate, misses, notes)
+        return result("kill" if kill else "hold" if misses else "keep")
     acted = treatment["stacking"]["acted"]
     quiet = [what for what, done in (
         ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
@@ -455,28 +632,30 @@ def _child(case, layout, log):
     return offline.run(layout, target="toc-slime-pools", profile=True, log=log)
 
 
-def run(layout, *, case, pairs=MIN_PAIRS, log=print):
+def run(layout, *, case, pairs=MIN_PAIRS, flip="enable", log=print):
     """Run the pairs on a stopped dojo realm, then judge them. A run the realm did not stop from ends the A/B."""
-    if case not in CASES or type(pairs) is not int or not 1 <= pairs <= MAX_PAIRS:
-        raise LayoutError(f"choose a humanizer A/B case and 1-{MAX_PAIRS} pairs")
+    if case not in CASES or type(pairs) is not int or not 1 <= pairs <= MAX_PAIRS or flip not in FLIPS:
+        raise LayoutError(f"choose a humanizer A/B case, a flip ({', '.join(FLIPS)}) and 1-{MAX_PAIRS} pairs")
+    keys, sides = keys_for(flip), FLIP_SIDES[flip]
     if world.running(layout):
         raise world.WorldError("the humanizer A/B requires a stopped dedicated dojo realm")
     # The children run it too; this one comes before the first write into the realm's configs.
     world.preflight(layout)
     path = layout.configs / LEEROY_CONF
     priors = read_conf(path)
-    missing = [key for key in KEYS if key not in priors]
+    missing = [key for key in keys if key not in priors]
     if missing:
         raise LayoutError(f"the dojo's {LEEROY_CONF} has no {', '.join(missing)}: "
-                          "provision a humanizer candidate first")
-    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-humanizer-ab-{case}-" + uuid.uuid4().hex[:8])
+                          f"provision a {'skill-profiles' if flip == 'profiles' else 'humanizer'} candidate first")
+    label = "humanizer-ab-profiles" if flip == "profiles" else "humanizer-ab"
+    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{label}-{case}-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(kind="dojo-humanizer-ab", format=1, case=case, requested_pairs=pairs, ok=False, out=str(out),
-                  sides=SIDES, runs=[])
+    report = dict(kind="dojo-humanizer-ab", format=1, case=case, flip=flip, requested_pairs=pairs, ok=False,
+                  out=str(out), sides=sides, runs=[])
     try:
         for pair, side in [(p, s) for p in range(1, pairs + 1) for s in order(p)]:
-            offline._set(layout, LEEROY_CONF, SIDES[side])
-            if any(read_conf(path).get(k) != v for k, v in SIDES[side].items()):
+            offline._set(layout, LEEROY_CONF, sides[side])
+            if any(read_conf(path).get(k) != v for k, v in sides[side].items()):
                 raise LayoutError("the humanizer switches did not take in the dojo's mod_leeroy.conf")
             log(f"humanizer A/B {case}: pair {pair}/{pairs}, {side}")
             child = _child(case, layout, log)
@@ -492,11 +671,11 @@ def run(layout, *, case, pairs=MIN_PAIRS, log=print):
                 report["restore_error"] = ("the realm is still running: the humanizer switches were left as the "
                                            "last run's")
             else:
-                offline._set(layout, LEEROY_CONF, {key: priors[key] for key in KEYS})
+                offline._set(layout, LEEROY_CONF, {key: priors[key] for key in keys})
         except (world.WorldError, OSError, ValueError, conf.ConfError) as error:
             report["restore_error"] = str(error)
         failure = "; ".join(report[k] for k in ("error", "restore_error") if k in report) or None
-        report.update(verdict(case, report["runs"], pairs=pairs, error=failure))
+        report.update(verdict(case, report["runs"], pairs=pairs, error=failure, flip=flip))
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
@@ -508,6 +687,15 @@ def summary_line(report):
 
     def num(value, fmt="{:.3f}"):
         return fmt.format(value) if isinstance(value, (int, float)) else "n/a"
+    if report.get("flip") == "profiles":
+        follow = ((m.get("spread") or {}).get("treatment") or {}).get("follow") or {}
+        base = ((m.get("spread") or {}).get("control") or {}).get("follow") or {}
+        return (f"Skill profiles A/B {report.get('case')}: {report.get('decision')} (covers "
+                f"{', '.join(m.get('scope') or []) or 'nothing'}); follow spread {num(follow.get('ratio'))} against "
+                f"control {num(base.get('ratio'))} (keep at {SPREAD_KEEP}); hits/member-min control "
+                f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
+                f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
+                f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update ({report.get('out')})")
     return (f"Humanizer A/B {report.get('case')}: {report.get('decision')}; hits/member-min control "
             f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
             f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "

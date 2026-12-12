@@ -82,7 +82,7 @@ class OrderTest(unittest.TestCase):
     def test_the_keys_are_the_candidate_conf_dist_keys(self):
         dist = Path(__file__).resolve().parents[2] / "modules/mod-leeroy/conf/mod_leeroy.conf.dist"
         text = dist.read_text(encoding="utf-8")
-        for key in humanizer.KEYS:
+        for key in humanizer.keys_for("profiles"):
             self.assertIn(f"\n{key} = 1", text)
 
 
@@ -522,3 +522,223 @@ class PmonHelpersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The skill profiles' A/B (flip="profiles"): mod-leeroy's humanizer_member lines, the noise-corrected spread between
+# members, and the judge scoped to what acted.
+MEMBER_FIELDS = ("guid", "profiles", "hint", "tier", "skill_milli", "reaction_milli", "lapse_milli", "jitter_milli",
+                 "facing_milli", "urgent", "urgent_ms", "urgent_ms2", "follow", "follow_ms", "follow_ms2", "lapses",
+                 "jittered", "nudges", "window_ms")
+
+
+def member(guid, *, profiles=1, follow=(), urgent=(), **changes):
+    fields = dict(guid=guid, profiles=profiles, hint=0, tier=0, skill_milli=-250, reaction_milli=950, lapse_milli=40,
+                  jitter_milli=600, facing_milli=1000, urgent=len(urgent), urgent_ms=sum(urgent),
+                  urgent_ms2=sum(x * x for x in urgent), follow=len(follow), follow_ms=sum(follow),
+                  follow_ms2=sum(x * x for x in follow), lapses=0, jittered=2, nudges=5, window_ms=600000)
+    fields.update(changes)
+    return "mod-leeroy: humanizer_member " + " ".join(f"{k}={fields[k]}" for k in MEMBER_FIELDS)
+
+
+def draws(rng, mean, n, sd=1000.0):
+    return [max(0, int(rng.gauss(mean, sd))) for _ in range(n)]
+
+
+def profile_lines(side, pair, *, spread_sd=0.0, members=24, follows=20, urgents=0, seed=0, jittered=12,
+                  urgent_delays=None, profiles=None, member_profiles=None, minute_changes=None):
+    """One run's Server.log lines for the profiles A/B: one minute line, and one member line a member. Member i's
+    follow delays are N(3000 + its offset, 1000) ms, the offsets N(0, spread_sd) fixed per member (by guid, across
+    runs), so the true between-member sd over the within sd is spread_sd / 1000."""
+    import random
+    want = 1 if side == "treatment" else 0
+    offsets = random.Random(99)
+    rng = random.Random(seed * 1000 + pair * 10 + want)
+    fields = dict(on=1, profiles=want if profiles is None else profiles, lapses=3, jittered=jittered,
+                  urgent_delays=urgent_delays if urgent_delays is not None else urgents * members)
+    fields.update(minute_changes or {})
+    lines = [minute(**fields)]
+    for i in range(members):
+        offset = offsets.gauss(0, spread_sd)
+        lines.append(member(5000 + i, profiles=want if member_profiles is None else member_profiles,
+                            follow=draws(rng, 3000 + offset, follows),
+                            urgent=draws(rng, 600 + offset * 0.3, urgents, sd=160.0) if urgents else ()))
+    return lines
+
+
+class MemberSummaryTest(unittest.TestCase):
+    def test_the_parser_reads_the_native_member_line_and_sums_a_member_over_its_lines(self):
+        # Humanizer_TheMemberLineCarriesItsProfileAndCounts's expected line, logged by LOG_INFO.
+        native = ("mod-leeroy humanizer_member guid=1101 profiles=1 hint=1 tier=1 skill_milli=-1235 "
+                  "reaction_milli=750 lapse_milli=21 jitter_milli=350 facing_milli=1125 urgent=2 urgent_ms=1000 "
+                  "urgent_ms2=520000 follow=1 follow_ms=1500 follow_ms2=2250000 lapses=1 jittered=2 nudges=3 "
+                  "window_ms=600000")
+        found = humanizer.member_summary("\n".join([native, "noise", native]))
+        self.assertEqual((found["lines"], found["torn"], found["profiles"]), (2, 0, [1]))
+        m = found["members"][1101]
+        self.assertEqual((m["urgent"], m["urgent_ms"], m["urgent_ms2"], m["follow"], m["nudges"]),
+                         (4, 2000, 1040000, 2, 6))
+        self.assertEqual((m["skill_milli"], m["tier"], m["reaction_milli"]), (-1235, 1, 750))
+
+    def test_a_torn_or_negative_count_line_is_counted_never_read(self):
+        good = member(7, follow=(1000, 1200))
+        torn = good[:70]
+        negative = member(8, follow=(1000,), nudges=-1)
+        found = humanizer.member_summary("\n".join([good, torn, negative]))
+        self.assertEqual((found["lines"], found["torn"]), (1, 2))
+        self.assertEqual(list(found["members"]), [7])
+
+    def test_the_minute_line_s_profiles_field_and_new_counters_are_read_when_present(self):
+        found = humanizer.minute_summary("\n".join([minute(profiles=1, lapses=4, jittered=9), minute()]))
+        self.assertEqual((found["lines"], found["profiles"], found["without_profiles"]), (2, [1], 1))
+        self.assertEqual((found["totals"]["lapses"], found["totals"]["jittered"]), (4, 9))
+
+
+class SpreadTest(unittest.TestCase):
+    def members(self, spread_sd, *, k=24, n=60, seed=1):
+        found = humanizer.member_summary("\n".join(profile_lines("treatment", 1, spread_sd=spread_sd, members=k,
+                                                                 follows=n, seed=seed)))
+        return found["members"]
+
+    def test_noise_alone_passes_the_raw_ratio_but_not_the_corrected_one(self):
+        # Every member draws from one distribution: their means differ by chance only.
+        ratios = [humanizer.spread(self.members(0.0, n=20, seed=s), "follow") for s in range(1, 11)]
+        self.assertGreater(sum(r["raw_ratio"] for r in ratios) / 10, 0.18)
+        self.assertLess(sum(r["ratio"] for r in ratios) / 10, 0.1)
+
+    def test_a_real_spread_is_recovered(self):
+        found = humanizer.spread(self.members(400.0, k=40, n=200, seed=3), "follow")
+        self.assertEqual((found["members"], found["draws"]), (40, 8000))
+        self.assertAlmostEqual(found["ratio"], 0.4, delta=0.1)
+        self.assertAlmostEqual(found["within_ms"], 1000.0, delta=60.0)
+
+    def test_too_few_members_or_draws_give_no_spread(self):
+        self.assertIsNone(humanizer.spread(self.members(400.0, k=7), "follow")["ratio"])
+        few = humanizer.spread(self.members(400.0, k=24, n=4), "follow")
+        self.assertEqual((few["members"], few["ratio"]), (0, None))
+        self.assertIsNone(humanizer.spread(self.members(400.0), "urgent")["ratio"])
+
+    def test_a_side_s_members_pool_by_guid_across_its_runs(self):
+        runs_ = [dict(members=humanizer.member_summary("\n".join(profile_lines("treatment", p, spread_sd=400.0))))
+                 for p in (1, 2, 3)]
+        pooled = humanizer.pooled_members(runs_)
+        self.assertEqual(len(pooled), 24)
+        self.assertTrue(all(m["follow"] == 60 for m in pooled.values()))
+
+
+def profile_record(side, pair, *, hits=0, deaths=0, lines=None, case="poison-cross", **kw):
+    lines = profile_lines(side, pair, **kw) if lines is None else lines
+    out = record(side, pair, hits=hits, deaths=deaths, lines=[line for line in lines if "humanizer_minute" in line],
+                 case=case)
+    out["members"] = humanizer.member_summary("\n".join(lines))
+    return out
+
+
+def profile_runs(pairs=3, *, control=None, treatment=None, case="poison-cross"):
+    out = []
+    for pair in range(1, pairs + 1):
+        for side in humanizer.order(pair):
+            given = dict(spread_sd=0.0) if side == "control" else dict(spread_sd=400.0)
+            given.update((treatment if side == "treatment" else control) or {})
+            out.append(profile_record(side, pair, case=case, **given))
+    return out
+
+
+class ProfilesVerdictTest(unittest.TestCase):
+    def judge(self, pairs=3, case="poison-cross", **kw):
+        return humanizer.verdict(case, profile_runs(pairs, case=case, **kw), pairs=pairs, flip="profiles")
+
+    def test_a_visible_spread_with_safe_hits_is_kept_for_follow_and_precision_only(self):
+        result = self.judge()
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        measured = result["measured"]
+        self.assertEqual(measured["scope"], ["follow", "precision"])
+        self.assertGreater(measured["spread"]["treatment"]["follow"]["ratio"], humanizer.SPREAD_KEEP)
+        self.assertLess(measured["spread"]["control"]["follow"]["ratio"], 0.15)
+        self.assertTrue(any(n.startswith("scope: the treatment waited 0 urgent delays") and "follow and precision only"
+                            in n for n in result["notes"]))
+
+    def test_the_urgent_path_is_judged_only_once_it_acted(self):
+        result = self.judge(treatment=dict(spread_sd=400.0, urgents=10), control=dict(spread_sd=0.0, urgents=10))
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        self.assertEqual(result["measured"]["scope"], ["follow", "precision", "urgent"])
+        self.assertIn("urgent_spread", result["measured"]["success"])
+        self.assertFalse(any(n.startswith("scope:") for n in result["notes"]))
+        # Waited too seldom: the urgent path stays out of the scope however its few draws spread.
+        few = self.judge(treatment=dict(spread_sd=400.0, urgents=10, urgent_delays=5))  # 15 over the three runs
+        self.assertEqual(few["measured"]["scope"], ["follow", "precision"])
+
+    def test_no_spread_is_a_hold(self):
+        result = self.judge(treatment=dict(spread_sd=0.0))
+        self.assertEqual(result["decision"], "hold")
+        self.assertTrue(any(m.startswith("follow_spread:") for m in result["misses"]))
+
+    def test_too_few_follow_delays_is_a_miss_not_a_keep(self):
+        result = self.judge(treatment=dict(spread_sd=400.0, follows=1))
+        self.assertEqual(result["decision"], "hold")
+        self.assertTrue(any("run more pairs" in m for m in result["misses"]))
+
+    def test_precision_that_never_acted_leaves_the_scope(self):
+        result = self.judge(treatment=dict(spread_sd=400.0, jittered=0))
+        self.assertEqual(result["measured"]["scope"], ["follow"])
+        self.assertTrue(any("precision never moved a spot" in n for n in result["notes"]))
+
+    def test_the_kill_lines_are_the_humanizer_s(self):
+        deaths = self.judge(treatment=dict(spread_sd=400.0, deaths=1))
+        self.assertEqual(deaths["decision"], "kill")
+        hits = self.judge(control=dict(spread_sd=0.0, hits=2), treatment=dict(spread_sd=400.0, hits=9))
+        self.assertEqual(hits["decision"], "kill")
+
+    def test_a_candidate_without_profiles_or_a_wrong_side_is_plumbing(self):
+        old = [line.replace(" profiles=0", "").replace(" profiles=1", "")
+               for line in profile_lines("control", 1) if "humanizer_minute" in line]
+        runs_ = profile_runs()
+        runs_[0] = profile_record("control", 1, lines=old)
+        result = humanizer.verdict("poison-cross", runs_, pairs=3, flip="profiles")
+        self.assertEqual(result["decision"], "invalid")
+        self.assertTrue(any("carry no profiles=" in p for p in result["plumbing_problems"]))
+        wrong = self.judge(control=dict(spread_sd=0.0, profiles=1))
+        self.assertTrue(any("says profiles=1, not the side's 0" in p for p in wrong["plumbing_problems"]))
+        members = self.judge(treatment=dict(spread_sd=400.0, member_profiles=0))
+        self.assertTrue(any("humanizer_member line says profiles=0" in p for p in members["plumbing_problems"]))
+        # Both sides are humanized: a control line with on=0 is the wrong candidate setup.
+        off = self.judge(control=dict(spread_sd=0.0, minute_changes=dict(on=0)))
+        self.assertTrue(any("says on=0, not the side's 1" in p for p in off["plumbing_problems"]))
+
+    def test_the_enable_flip_is_unchanged_by_member_lines(self):
+        result = humanizer.verdict("poison-cross", runs(treatment=VerdictTest.better(None)), pairs=3)
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        self.assertNotIn("scope", result["measured"])
+
+
+class ProfilesRunTest(unittest.TestCase):
+    """run(flip="profiles") against fake child runs, on RunTest's rig."""
+    PRIOR = RunTest.PRIOR + "Leeroy.Humanizer.Profiles = 1\nLeeroy.Humanizer.ProfileSpread = 0.5\n"
+    setUp = RunTest.setUp
+
+    def child(self, case, layout, log):
+        values = offline.read_conf(self.conf)
+        made = RunTest.child(self, case, layout, log)
+        self.seen[-1] = {k: values[k] for k in humanizer.keys_for("profiles")}
+        side = "treatment" if values["Leeroy.Humanizer.Profiles"] == "1" else "control"
+        lines = profile_lines(side, len(self.seen), spread_sd=400.0 if side == "treatment" else 0.0)
+        Path(made["out"], "Server.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return made
+
+    def test_the_pairs_boot_with_the_humanizer_on_and_the_profiles_flipped(self):
+        report = humanizer.run(self.layout, case="poison-cross", pairs=3, flip="profiles", log=lambda _: None)
+        self.assertEqual([s["Leeroy.Humanizer.Profiles"] for s in self.seen], ["0", "1", "1", "0", "0", "1"])
+        self.assertTrue(all(s["Leeroy.Humanizer.Enable"] == "1" and s["Leeroy.Humanizer.ProfileSpread"] == "1"
+                            for s in self.seen))
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
+        self.assertEqual((report["flip"], report["decision"]), ("profiles", "keep"), report["problems"])
+        self.assertIn("-humanizer-ab-profiles-poison-cross-", report["out"])
+        self.assertIn("Skill profiles A/B poison-cross: keep (covers follow, precision)",
+                      humanizer.summary_line(report))
+
+    def test_a_candidate_without_the_profile_switches_is_refused(self):
+        self.conf.write_text(RunTest.PRIOR, encoding="utf-8")
+        with self.assertRaises(LayoutError):
+            humanizer.run(self.layout, case="poison-cross", flip="profiles", log=lambda _: None)
+        with self.assertRaises(LayoutError):
+            humanizer.run(self.layout, case="poison-cross", flip="sideways", log=lambda _: None)
+        self.mocks["child"].assert_not_called()

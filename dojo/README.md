@@ -498,6 +498,34 @@ What each case can show:
 Neither case uses `DojoHazardOwner`: the poison hall's party is the real owner's group, and offline members are fenced.
 Only `raid-acceptance --scenario poison` (one bot) sets it, on its candidate side only.
 
+#### Skill profiles (`--flip profiles`)
+
+`realm --layout <layout> humanizer-ab --flip profiles --case poison-cross|toc-slime-pools [--pairs 5]` judges
+mod-leeroy's skill profiles (`Leeroy.Humanizer.Profiles`) instead of the humanizer itself. Both sides run the
+humanizer (`Enable`, `Space`, `Delay`, `Facing`, `Measure` = 1, `ProfileSpread = 1`); the control has `Profiles = 0`,
+the treatment `Profiles = 1`. The candidate's runtime conf must carry both profile keys (re-provision from its
+`.dist`), and every `humanizer_minute` line must say `on=1` and the side's `profiles=` (a line without `profiles=` is
+a candidate without profiles: plumbing), as must every `humanizer_member` line.
+
+- **The spread.** Each run's `humanizer_member` lines are summed per guid and pooled per side over its runs (the
+  checkpoint restores the same characters). Members with 5 or more follow delays count, and the spread needs 8 of
+  them. Its ratio is the between-member sd of their mean delay over the within-member sd, with the sampling noise
+  taken out (one-way random-effects ANOVA, `spread`): at a raid's 20 draws a member the members' means differ by
+  chance by about a quarter of the within sd, the whole keep line, so the uncorrected ratio (reported as `raw_ratio`)
+  passes on noise alone. Means stand in for medians: a profile scales a member's whole draw.
+- **Kill:** the humanizer A/B's lines (hits, deaths, pmon, world cost), the control now being the humanizer alone.
+- **Keep:** hits within +20% of control, every treatment run meets its case's outcome, and the follow spread at least
+  0.25 and above the control's.
+- **Scope.** A keep covers what acted in the treatment, and the report's `measured.scope` says which: `follow` (the
+  spread was measured), `precision` (precision moved spots: `jittered`) and `urgent` only when the treatment waited
+  30 urgent delays or more and 8 members had 5 or more (then the urgent spread is a target too). Otherwise a note says
+  the reaction scale and lapses on urgent answers (hazard exits, mechanic moves) are not judged by this receipt.
+  Neither case reaches them today: Living Poison walks, so its exits never wait, and a Slime Pool has landed when the
+  responder answers it, so its delay is skipped (`urgent_skipped`); an offline raid's members are fenced from the
+  hazard exit. A static ground zone the owner's group stands in (1 s ticks, no landing deadline) would; that case
+  needs a native fixture.
+- Use 5 pairs for `poison-cross`: at about 20 follow delays a member, 3 pairs can miss the line by chance.
+
 ### Open-world leading
 
 `realm --layout <layout> lead-acceptance` uses the same synthetic guild checkpoint
