@@ -490,12 +490,13 @@ LEEROY_TEST(Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime)
     line.rotated = 19;
     line.crowded = 20;
     line.profiles = true;
+    line.seed = 7;
     line.lapses = 21;
     line.jittered = 22;
     line.worldNs = 1234567;
     line.windowMs = 60000;
-    CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 members=9 "
-        "samples=500 within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 "
+    CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 seed=7 "
+        "members=9 samples=500 within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 "
         "facing_turns=6 nudges=11 in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 "
         "follow_delays=16 follow_ms=17 lapses=21 spaced=18 rotated=19 crowded=20 jittered=22 world_us=1235 "
         "window_ms=60000"));
@@ -1060,4 +1061,26 @@ LEEROY_TEST(Humanizer_PrecisionKeepsAMechanicSpotsWholeMargin)
     }
     CHECK(kept > 500 && refused > 500);
     CHECK(unguardedShort > 500);
+}
+
+LEEROY_TEST(Humanizer_TheStreamSeedGivesAnotherStreamAndZeroIsTheHumanizersOwn)
+{
+    // Seed 0 (live) is #597's salt: every member draws exactly the stream it drew before.
+    CHECK_EQ(StreamSalt(0), kSalt);
+    CHECK_EQ(MemberSeed(1101, StreamSalt(0)), MemberSeed(1101));
+    // Any other seed: another stream for the same guid, a different one per seed (the dojo's pairs).
+    std::vector<std::uint64_t> salts;
+    for (std::uint32_t seed = 0; seed < 64; ++seed)
+        salts.push_back(StreamSalt(seed));
+    std::sort(salts.begin(), salts.end());
+    CHECK(std::adjacent_find(salts.begin(), salts.end()) == salts.end());
+    Rng a(MemberSeed(1101, StreamSalt(1))), b(MemberSeed(1101, StreamSalt(2))), c(MemberSeed(1101));
+    CHECK(a.Next() != b.Next());
+    CHECK(Rng(MemberSeed(1101, StreamSalt(1))).Next() != c.Next());
+    CHECK(ReadSeed(std::nullopt) == std::optional<std::uint32_t>(0u));
+    CHECK(ReadSeed("0") == std::optional<std::uint32_t>(0u));
+    CHECK(ReadSeed("3") == std::optional<std::uint32_t>(3u));
+    CHECK(ReadSeed("4294967295") == std::optional<std::uint32_t>(4294967295u));
+    for (char const* bad : {"", "-1", "4294967296", "1.5", "0x10", " 2", "seven", "12345678901"})
+        CHECK(!ReadSeed(bad));
 }

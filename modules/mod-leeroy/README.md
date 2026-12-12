@@ -1329,13 +1329,17 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   a run with Enable 0 is the control. A value that is not a boolean is off (`humanizer_invalid key=
   reason=switch_not_boolean`, once per load); unset is on. `ProfileSpread` is a decimal from 0 to 1 (unset 1); any
   other value turns the profiles off (`humanizer_invalid key=Leeroy.Humanizer.ProfileSpread
-  reason=spread_not_0_to_1`); a new spread draws every known member's profile again. The console's Ops tab lists the
-  six switches.
+  reason=spread_not_0_to_1`); a new spread draws every known member's profile again. `Seed` (default 0, a decimal
+  number; any other value reads as 0 with `humanizer_invalid key=Leeroy.Humanizer.Seed reason=seed_not_number`) salts
+  every member's stream: 0 is the stream its guid always gave (`StreamSalt(0)` is #597's salt, so live draws exactly
+  as before), another seed another stream from the same guid, for a member met after the change; the dojo's profiles
+  A/B gives each pair its own so its pairs are independent samples. A profile never depends on it. The minute line
+  logs it (`seed=`). The console's Ops tab lists the six switches.
 - **Log**, once a minute while his group has members or a knob acted:
-  `humanizer_minute on= space= delay= facing= profiles= members= samples= within1= exact= moving= standing= defined=
-  starts= herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= cast_interrupts=
-  follow_delays= follow_ms= lapses= spaced= rotated= crowded= jittered= world_us= window_ms=` (`FormatMinute`, every
-  field in this order). One sample a second of the members (his position counts as another body):
+  `humanizer_minute on= space= delay= facing= profiles= seed= members= samples= within1= exact= moving= standing=
+  defined= starts= herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms=
+  cast_interrupts= follow_delays= follow_ms= lapses= spaced= rotated= crowded= jittered= world_us= window_ms=`
+  (`FormatMinute`, every field in this order). One sample a second of the members (his position counts as another body):
   `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
   most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
   before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
@@ -1366,9 +1370,10 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
 Limits: a prototype, dojo proof pending (an owner-offline window: `realm humanizer-ab --case toc-slime-pools`, primary,
 then `--case poison-cross`; `dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the mind sends.
 The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides (`realm humanizer-ab
---flip profiles`, `dojo/README.md`): keep when the between-member sd of the members' reaction, corrected for sampling
-noise, is at least 25% of the within-member sd and deaths and hits are not worse than the humanizer alone; kill when
-deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). Its keep covers follow and
+--flip profiles`, `dojo/README.md`, each pair on its own `Leeroy.Humanizer.Seed`): keep when the between-member sd
+of the members' reaction, corrected for sampling noise, is at least 25% of the within-member sd, beyond chance (an F
+test, and each member against itself in the control), and deaths and hits are not worse than the humanizer alone;
+kill when deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). Its keep covers follow and
 precision only until a case makes the urgent delay act (neither dojo case does); the report says so. H1 does
 not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.

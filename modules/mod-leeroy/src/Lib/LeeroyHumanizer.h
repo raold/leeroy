@@ -48,6 +48,13 @@ private:
 // A member's seed: its guid mixed with a fixed salt, so a member keeps its traits across restarts.
 inline constexpr std::uint64_t kSalt = 0x6875'6d61'6e69'7a65ull;
 std::uint64_t MemberSeed(std::uint32_t guid, std::uint64_t salt = kSalt);
+// Leeroy.Humanizer.Seed: the salt of every member's stream. Seed 0 (unset, as live runs) is kSalt itself, so every
+// member draws the stream above; any other seed gives every member another stream from the same guid. The dojo's
+// profiles A/B gives each pair its own seed, so its pairs are independent samples rather than repeats of one stream.
+// A member's skill profile never depends on it (kProfileSalt).
+std::uint64_t StreamSalt(std::uint32_t seed);
+// Unset is 0; a decimal from 0 to 4294967295; anything else is invalid (nullopt), read as 0.
+std::optional<std::uint32_t> ReadSeed(std::optional<std::string_view> raw);
 
 enum class Role : std::uint8_t
 {
@@ -112,8 +119,9 @@ struct Profile
 };
 // Profiles off: #597's draws exactly (the same values from the same stream, clamped as #597 clamps).
 inline constexpr Profile kNeutral{};
-// A truncated draw tries this often; should every try fall outside (a chance under 1e-7 for any profile), it takes a
-// uniform point within kBoundBandFraction of the class's range at the bound it passed.
+// A truncated draw tries this often; should every try fall outside (about 3e-6 for the quickest profile at the
+// quickest offset, where 45% of draws fall below the floor: 0.454^16; far less for any other), it takes a uniform
+// point within kBoundBandFraction of the class's range at the bound it passed.
 inline constexpr int kTruncateTries = 16;
 inline constexpr double kBoundBandFraction = 0.1;
 // A solid persona plays anywhere in the population but its sloppiest tail.
@@ -317,6 +325,7 @@ void SampleSecond(std::span<Pose const> poses, std::span<Track> tracks, Minute& 
 struct MinuteLine
 {
     bool on = false, space = false, delay = false, facing = false, profiles = false;
+    std::uint64_t seed = 0; // Leeroy.Humanizer.Seed
     std::uint64_t members = 0;
     Minute minute;
     std::uint64_t nudges = 0, urgentDelays = 0, urgentSkipped = 0, urgentMs = 0, castInterrupts = 0, followDelays = 0,
