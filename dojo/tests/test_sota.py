@@ -70,7 +70,72 @@ class RegistrationTest(unittest.TestCase):
                 self.assertEqual(condition, '#if __has_include("SotaPlan.h")')
 
 
+class CommandsTest(unittest.TestCase):
+    def test_commands_are_console_only(self):
+        """test_module.py's console-only check reads DojoCommands.cpp only."""
+        entries = re.findall(r'\{"(\w+)", (\w+), (\w+), Console::(\w+)\}', read("DojoSota.cpp"))
+        self.assertEqual(sorted(name for name, *_ in entries), ["abort", "prepare", "start", "status"])
+        for name, _, security, console in entries:
+            self.assertEqual((security, console), ("SEC_CONSOLE", "Yes"), name)
+
+
+class EndTest(unittest.TestCase):
+    def test_end_is_counted_after_the_grace_just_before_the_forced_leave(self):
+        """Drivers and crews are seated at the instant of the end by design; `end` counts who is still seated or aboard
+        once the bots have had EndGraceMs to leave, and the dojo's own leave comes only after it."""
+        sota = read("DojoSota.cpp")
+        self.assertIn("constexpr uint32 EndGraceMs = 10000;", sota)
+        running = function_body(sota, "void Running()")
+        grace = running.index("if (elapsed - endSeenAt < EndGraceMs) return;")
+        self.assertLess(grace, running.index("SampleEnd(bg);"))
+        self.assertLess(running.index("SampleEnd(bg);"), running.index('BeginCleanup("ended");'))
+        self.assertIn("Seated(bg, endInVehicle, endAboard)", function_body(sota, "void SampleEnd("))
+        self.assertEqual(sota.count("Seated(bg, endInVehicle, endAboard)"), 1)
+        self.assertNotIn("endInVehicle", function_body(sota, "void Ended("))
+
+
+class ProbeTest(unittest.TestCase):
+    def test_reached_needs_one_exact_normal_path_that_ends_at_the_target(self):
+        """The core answers an untiled or off-mesh end and the point limit with a straight two-point line ending at
+        `to`: such a route is not reached, and nothing continues from a shortcut's end."""
+        body = function_body(read("DojoSota.cpp"), "json RouteReceipt(")
+        self.assertEqual(body.count("CalculatePath("), 1)
+        self.assertNotIn("PATHFIND_SHORT", body)
+        self.assertIn("bool const normal = type == uint32(PATHFIND_NORMAL);", body)
+        self.assertIn("bool const close = points.size() >= 2 && std::hypot(end2d, endDz) <= ReachedRange;", body)
+        self.assertIn("bool const reached = normal && close;", body)
+        self.assertIn('{"reached", reached}', body)
+        failure = function_body(read("DojoSota.cpp"), "std::string PathFailure(")
+        for word in ('"nopath"', '"not_using_path"', '"short"', '"incomplete"', '"ends_off_target"'):
+            self.assertIn(word, failure)
+
+
 class FactoryTest(unittest.TestCase):
+    def test_deserter_is_cleared_before_the_battleground_opens(self):
+        """PM ruling (1): a live leave (cap, abort, probe) gives the fixtures Deserter."""
+        sota = read("DojoSota.cpp")
+        self.assertIn("constexpr uint32 DeserterSpell = 26013;", sota)
+        starting = function_body(sota, "void Starting()")
+        self.assertLess(starting.index("RemoveAurasDueToSpell(DeserterSpell)"), starting.index("OpenBattleground()"))
+
+    def test_an_invite_that_never_entered_is_released(self):
+        """The factory fills no queue slot, so only the no-argument overload sees its invite (as the worldport ack)."""
+        cleaning = function_body(read("DojoSota.cpp"), "void Cleaning()")
+        self.assertIn("p->IsInvitedForBattlegroundInstance() && p->GetBattlegroundId() == in->GetInstanceID()", cleaning)
+        self.assertNotIn("IsInvitedForBattlegroundInstance(in", cleaning)
+
+    def test_ab_runs_only_at_15_and_each_match_starts_clean(self):
+        sota = read("DojoSota.cpp")
+        start = function_body(sota, "std::string Start(")
+        self.assertIn('if (where == "ab" && teamSize < 8) return "ab_needs_15";', start)
+        clear = function_body(sota, "void ClearMatch()")
+        for reset in ("rounds.clear()", "probe = json::array()", "fixtures = json::array()", "mode.clear()",
+                      "bgName.clear()", "instance = 0"):
+            self.assertIn(reset, clear)
+        self.assertIn("ClearMatch();", function_body(sota, "std::string Prepare()"))
+        self.assertIn("ClearMatch();", start)
+
+
     def test_the_stock_win_flow_stays_on_and_no_queue_can_join(self):
         sota = read("DojoSota.cpp")
         for forbidden in ("AddPlayerBot", "LogoutPlayerBot", "StartBattleground", "AddToBGFreeSlotQueue",

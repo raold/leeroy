@@ -98,6 +98,9 @@ constexpr uint32 RelicMessageAlliance = 10063, RelicMessageHorde = 10064;  // LA
 constexpr std::array<uint32, 3> DamageSpells{52339, 60206, 52408};       // boulder, ram, seaforium; then "other"
 constexpr std::array<uint32, 4> CastSpells{52338, 60206, 49872, 21651};  // boulder, ram, rocket blast, opening
 constexpr uint32 SampleMs = 200, AttackedMs = 10000;                    // R18: health dropped within 10 s
+constexpr uint32 DeserterSpell = 26013;  // a live leave (cap, abort, probe) gives it; cleared at each match start
+// At the end the bots get this long to leave their vehicles and boats before `end` is counted and the dojo leaves.
+constexpr uint32 EndGraceMs = 10000;
 constexpr uint32 PrepareMs = 600000, LoginMs = 120000, ArriveMs = 120000, ProbeMs = 90000;
 constexpr uint32 LeaveMs = 30000, LeaveRetryMs = 5000, LogoutMs = 60000;
 constexpr uint32 SotaCapMs = 35u * 60000u, AbCapMs = 14u * 60000u;
@@ -155,7 +158,6 @@ Unit* DriverOf(Creature* vehicle)
 
 #if DOJO_HAS_SOTA_PLAN
 constexpr std::size_t ProbePerSample = 4;
-constexpr uint32 ProbeLegs = 3;  // a path cut short at the point limit is continued from its end
 constexpr float ReachedRange = 3.f;
 bool PlannerPresent() { return true; }
 uint32 CannonGateOf(uint32 slot) { return uint32(Sota::CannonGate(slot)); }
@@ -192,28 +194,33 @@ void Regions(Battleground* bg, std::vector<ObjectGuid> const& guids, std::vector
                 else if (member.region != Sota::RegionOf(member.pos)) mismatchMs[i] += gap;
             }
 }
-// One probe route's receipt: the navmesh path the mover would get from `from` to `to` (ruling R3, spec 4.7), its
-// length and steepest step, the first gate standing in its way under the route's mask, whether it ends within 3 yd of
-// `to`, and the RegionOf sequence along it (the carried Task 6 receipt).
+// Why a probe path is not a navmesh path to its target, in so many words; "" when it is (ruling F20: `reached` is the
+// independent receipt). The core answers an untiled or off-mesh end with NOT_USING_PATH (players) or NOPATH (vehicles),
+// and the 148-point limit with SHORTCUT|SHORT, each as a straight two-point line that ends at `to`.
+std::string PathFailure(uint32 type, bool close)
+{
+    if (type & PATHFIND_NOPATH) return "nopath";
+    if (type & PATHFIND_NOT_USING_PATH) return "not_using_path";
+    if (type & PATHFIND_SHORT) return "short";
+    if (type & PATHFIND_INCOMPLETE) return "incomplete";
+    if (type & PATHFIND_FARFROMPOLY) return "far_from_poly";
+    if (type & PATHFIND_SHORTCUT) return "shortcut";
+    if (type != uint32(PATHFIND_NORMAL)) return "no_path_built";
+    return close ? "" : "ends_off_target";
+}
+// One probe route's receipt: the navmesh path the mover would get from `from` to `to` in one query (ruling R3, spec
+// 4.7), its length and steepest step, the first gate standing in its way under the route's mask, and the RegionOf
+// sequence along it (the carried Task 6 receipt). `reached` only for an exact PATHFIND_NORMAL path ending within 3 yd
+// of `to`. The longest straight run is about 400 yd (east-gy-to-post-green) against the 148-point (~590 yd) limit, so
+// nothing is split here; a route that comes back "short" or "incomplete" is to be split at a real intermediate point
+// in ProbeRoutes, never continued from a shortcut's end.
 json RouteReceipt(Sota::ProbeRoute const& route, Unit* mover)
 {
+    PathGenerator path(mover);
+    path.CalculatePath(route.from.x, route.from.y, route.from.z, route.to.x, route.to.y, route.to.z, false);
+    uint32 const type = uint32(path.GetPathType());
     std::vector<Sota::Vec3> points;
-    uint32 type = 0, legs = 0;
-    Sota::Vec3 from = route.from;
-    while (legs < ProbeLegs)
-    {
-        ++legs;
-        PathGenerator path(mover);
-        path.CalculatePath(from.x, from.y, from.z, route.to.x, route.to.y, route.to.z, false);
-        uint32 const leg = uint32(path.GetPathType());
-        type |= leg;
-        auto const& got = path.GetPath();
-        for (std::size_t k = points.empty() ? 0 : 1; k < got.size(); ++k) points.push_back({got[k].x, got[k].y, got[k].z});
-        if (!(leg & PATHFIND_SHORT) || got.size() < 2) break;
-        Sota::Vec3 const next{got.back().x, got.back().y, got.back().z};
-        if (std::hypot(Sota::Dist2d(next, from), next.z - from.z) < 1.f) break;
-        from = next;
-    }
+    for (auto const& point : path.GetPath()) points.push_back({point.x, point.y, point.z});
     std::vector<Sota::Vec3> const tested = points.size() >= 2 ? points : std::vector<Sota::Vec3>{route.from, route.to};
     int const crosses = Sota::FirstCrossedGate(tested, route.destroyed, mover->GetObjectSize());
     float length = 0.f, slope = 0.f;
@@ -226,6 +233,9 @@ json RouteReceipt(Sota::ProbeRoute const& route, Unit* mover)
     }
     Sota::Vec3 const end = points.empty() ? route.from : points.back();
     float const end2d = Sota::Dist2d(end, route.to), endDz = end.z - route.to.z;
+    bool const close = points.size() >= 2 && std::hypot(end2d, endDz) <= ReachedRange;
+    bool const normal = type == uint32(PATHFIND_NORMAL);
+    bool const reached = normal && close;
     json regions = json::array();
     std::string last;
     for (auto const& point : points)
@@ -235,9 +245,8 @@ json RouteReceipt(Sota::ProbeRoute const& route, Unit* mover)
         last = name;
     }
     return {{"name", route.name}, {"vehicle", route.vehicle}, {"type", type}, {"length", length},
-        {"max_slope_deg", slope}, {"crosses", crosses},
-        {"reached", !points.empty() && std::hypot(end2d, endDz) <= ReachedRange},
-        {"legs", legs}, {"points", points.size()}, {"end_2d", end2d}, {"end_dz", endDz},
+        {"max_slope_deg", slope}, {"crosses", crosses}, {"reached", reached}, {"failure", PathFailure(type, close)},
+        {"points", points.size()}, {"end_2d", end2d}, {"end_dz", endDz},
         {"destroyed", route.destroyed}, {"regions", regions}};
 }
 // Up to ProbePerSample routes from `next`; true once every route has a receipt.
@@ -315,12 +324,26 @@ struct Trial
     std::vector<bool> arrived;
     std::size_t rolled = 0, probeNext = 0;
     uint32 elapsed = 0, phaseMs = 0, sinceSample = 0, samples = 0, maxGap = 0, nextLeaveMs = 0;
-    int32 endInVehicle = -1, endAboard = -1;
-    bool active = false, ended = false, cleanup = false, inRound = false, probeDone = false, gridsLoaded = false;
+    // `end`: fixtures still seated or aboard on the battleground map EndGraceMs after the end (I1); the instant
+    // counts, taken inside EndBattleground, are kept as extras.
+    int32 endInVehicle = -1, endAboard = -1, endOnMap = -1, instantInVehicle = -1, instantAboard = -1;
+    uint32 endSeenAt = 0;
+    bool active = false, ended = false, endSeen = false, cleanup = false, inRound = false, probeDone = false;
+    bool gridsLoaded = false;
     std::vector<Round> rounds;
     std::array<uint32, GateCount> gateHealth{};
     std::array<int32, GateCount> gateDropMs{};
-    json fixtures = json::array(), probe = json::array(), bodies = json::array();
+    // The last sample's bodies, as plain values: the JSON is built only when status asks (m4).
+    struct BodyState
+    {
+        std::size_t i = 0;
+        float x = 0.f, y = 0.f, z = 0.f;
+        bool alive = false;
+        uint32 vehicle = 0, transport = 0, charges = 0;
+        int32 seat = -1;
+    };
+    std::vector<BodyState> bodies;
+    json fixtures = json::array(), probe = json::array();
 
     bool IsSota() const { return type == BATTLEGROUND_SA; }
     static Player* Actor(ObjectGuid guid)
@@ -373,6 +396,16 @@ struct Trial
         return "";
     }
     static bool Armed() { return Dojo::State().plan.state == Dojo::RuntimeState::Armed && !Dojo::State().manifest; }
+    void ClearMatch()
+    {
+        token.clear(); failure.clear(); mode.clear(); bgName.clear(); stopped.clear(); winner.clear();
+        size = mapId = instance = 0; type = BATTLEGROUND_TYPE_NONE;
+        rows.clear(); guids.clear(); arrived.clear();
+        probeNext = 0; elapsed = sinceSample = samples = maxGap = nextLeaveMs = endSeenAt = 0;
+        endInVehicle = endAboard = endOnMap = instantInVehicle = instantAboard = -1;
+        ended = endSeen = cleanup = inRound = probeDone = gridsLoaded = false;
+        rounds.clear(); bodies.clear(); fixtures = json::array(); probe = json::array();
+    }
 
     std::string Prepare()
     {
@@ -387,7 +420,8 @@ struct Trial
         auto why = Identify(every, true);
         if (!why.empty()) return why;
         for (auto guid : all) if (ObjectAccessor::FindConnectedPlayer(guid)) return "fixture_already_online";
-        token.clear(); failure.clear(); stopped.clear(); rolled = 0; elapsed = 0; active = true;
+        ClearMatch();
+        rolled = 0; active = true;
         for (auto guid : all) Dojo::LoginRaidFixture(guid);
         Phase("preparing", "roll");
         return "started";
@@ -455,28 +489,25 @@ struct Trial
             || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
             return "invalid_token";
         if (how == "probe" && where != "sa") return "probe_needs_sa";
+        // AB's MinPlayersPerTeam is 8: 7v7 would end on the stock premature-finish timer. Its baseline is 15v15.
+        if (where == "ab" && teamSize < 8) return "ab_needs_15";
         std::vector<std::size_t> wanted;
         for (std::size_t side = 0; side < 2; ++side)
             for (std::size_t slot = 0; slot < teamSize; ++slot) wanted.push_back(side * SideSlots + slot);
         auto why = Identify(wanted, false);
         if (!why.empty()) return why;
         for (auto row : wanted) if (ObjectAccessor::FindConnectedPlayer(all[row])) return "fixture_already_online";
+        ClearMatch();
         token = id; size = teamSize; mode = how; bgName = where;
         type = where == "sa" ? BATTLEGROUND_SA : BATTLEGROUND_AB;
         mapId = where == "sa" ? SotaMap : AbMap;
-        rows = wanted; guids.clear(); arrived.assign(rows.size(), false);
-        fixtures = json::array();
+        rows = wanted; arrived.assign(rows.size(), false);
         for (auto row : rows)
         {
             guids.push_back(all[row]);
             fixtures.push_back({{"slot", row % SideSlots}, {"side", SideName(SideOf(row))},
                 {"guid", all[row].GetCounter()}, {"cls", Fixtures[row].cls}});
         }
-        instance = 0; failure.clear(); stopped.clear(); winner.clear();
-        elapsed = sinceSample = samples = maxGap = nextLeaveMs = 0; probeNext = 0;
-        endInVehicle = endAboard = -1;
-        ended = cleanup = inRound = probeDone = gridsLoaded = false;
-        rounds.clear(); probe = json::array(); bodies = json::array();
         active = true;
         for (auto guid : guids) Dojo::LoginRaidFixture(guid);
         Phase("starting", "login");
@@ -531,6 +562,8 @@ struct Trial
                 if (p->GetGroup() || p->InBattleground() || p->InBattlegroundQueue()) { Fail("unclean_fixture"); return; }
                 if (!p->IsAlive()) { Fail("fixture_dead"); return; }
             }
+            // PM ruling (1): a live leave in an earlier match (cap, abort, probe) gave Deserter; clear it per match.
+            for (auto guid : guids) Actor(guid)->RemoveAurasDueToSpell(DeserterSpell);
             auto why = OpenBattleground();
             if (!why.empty()) { Fail(why); return; }
             Phase("starting", "arrive");
@@ -580,6 +613,11 @@ struct Trial
         {
             if (!ended) Ended(bg, bg->GetWinner() == PVP_TEAM_ALLIANCE ? TEAM_ALLIANCE
                 : bg->GetWinner() == PVP_TEAM_HORDE ? TEAM_HORDE : TEAM_NEUTRAL);
+            if (!endSeen) { endSeen = true; endSeenAt = elapsed; }
+            // The bots get EndGraceMs to leave their vehicles and boats (and the battleground). Only then is `end`
+            // counted, just before the dojo forces everyone out.
+            if (elapsed - endSeenAt < EndGraceMs) return;
+            SampleEnd(bg);
             BeginCleanup("ended");
         }
         else if (mode == "probe" && probeDone) BeginCleanup("probe");
@@ -614,7 +652,9 @@ struct Trial
                 if (!in->GetPlayers().count(p->GetGUID()))
                 {
                     // Invited but never entered: release the invite, or the battleground is never deleted.
-                    if (p->IsInvitedForBattlegroundInstance(in->GetInstanceID())) in->DecreaseInvitedCount(p->GetBgTeamId());
+                    // The factory's invite fills no queue slot: test it as the worldport ack does.
+                    if (p->IsInvitedForBattlegroundInstance() && p->GetBattlegroundId() == in->GetInstanceID())
+                        in->DecreaseInvitedCount(p->GetBgTeamId());
                     p->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false,
                         TEAM_NEUTRAL);
                 }
@@ -707,7 +747,7 @@ struct Trial
         else if (!live && inRound) EndRound();
         struct Body { Player* p; std::size_t i; uint32 vehicle; };
         std::vector<Body> present;
-        bodies = json::array();
+        bodies.clear();
         for (std::size_t i = 0; i < guids.size(); ++i)
         {
             auto* p = Actor(guids[i]);
@@ -718,9 +758,11 @@ struct Trial
             if (!p->GetVehicle() && !p->GetTransGUID().IsEmpty())
                 if (auto* hull = ObjectAccessor::GetGameObject(*p, p->GetTransGUID())) aboard = hull->GetEntry();
             present.push_back({p, i, vehicle});
-            bodies.push_back({{"i", i}, {"x", p->GetPositionX()}, {"y", p->GetPositionY()}, {"z", p->GetPositionZ()},
-                {"alive", p->IsAlive()}, {"vehicle", vehicle}, {"seat", base ? int32(p->GetTransSeat()) : -1},
-                {"transport", aboard}, {"charges", p->GetItemCount(ChargeItem)}});
+            BodyState body;
+            body.i = i; body.x = p->GetPositionX(); body.y = p->GetPositionY(); body.z = p->GetPositionZ();
+            body.alive = p->IsAlive(); body.vehicle = vehicle; body.seat = base ? int32(p->GetTransSeat()) : -1;
+            body.transport = aboard; body.charges = p->GetItemCount(ChargeItem);
+            bodies.push_back(body);
         }
         if (!inRound || !IsSota()) return;
         Round& r = rounds.back();
@@ -814,33 +856,49 @@ struct Trial
         }
         if (mode == "normal") Regions(bg, guids, r.unknownMs, r.mismatchMs, gap);
     }
-    // The battleground's own end (Battleground::EndBattleground): the winner and who is still seated or aboard, read
-    // before any bot can leave.
+    // The battleground's own end (Battleground::EndBattleground): the winner, the round's end, and the instant seating
+    // (`end_instant`, an extra; the receipt is SampleEnd's, after the grace).
     void Ended(Battleground* bg, TeamId won)
     {
         ended = true;
         winner = won == TEAM_ALLIANCE ? "alliance" : won == TEAM_HORDE ? "horde" : "draw";
-        endInVehicle = endAboard = 0;
+        Seated(bg, instantInVehicle, instantAboard);
+        if (inRound) EndRound();
+    }
+    // The fixtures on the battleground map now: in a vehicle, aboard (on a hull, not seated) and in all.
+    int32 Seated(Battleground* bg, int32& inVehicle, int32& aboard) const
+    {
+        int32 onMap = 0;
+        inVehicle = aboard = 0;
         for (auto guid : guids)
             if (auto* p = Actor(guid); p && p->GetMap() == bg->FindBgMap())
             {
-                if (p->GetVehicle()) ++endInVehicle;
-                else if (!p->GetTransGUID().IsEmpty()) ++endAboard;
+                ++onMap;
+                if (p->GetVehicle()) ++inVehicle;
+                else if (!p->GetTransGUID().IsEmpty()) ++aboard;
             }
-        if (inRound) EndRound();
+        return onMap;
     }
+    // The clean-end receipt (spec 5.3): who is still seated or aboard EndGraceMs after the end. Normal seating at the
+    // instant of the end (drivers, crews) is not a fault; a bot the end did not release is.
+    void SampleEnd(Battleground* bg) { endOnMap = Seated(bg, endInVehicle, endAboard); }
     json Status()
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        json roundsJson = json::array();
+        json roundsJson = json::array(), bodiesJson = json::array();
         for (auto const& r : rounds) roundsJson.push_back(r.Json());
+        for (auto const& b : bodies)
+            bodiesJson.push_back({{"i", b.i}, {"x", b.x}, {"y", b.y}, {"z", b.z}, {"alive", b.alive},
+                {"vehicle", b.vehicle}, {"seat", b.seat}, {"transport", b.transport}, {"charges", b.charges}});
         return {{"kind", "dojo-sota-observation"}, {"format", 1}, {"token", token}, {"state", state},
             {"failure", failure}, {"mode", mode}, {"bg", bgName}, {"size", size}, {"fixtures", fixtures},
             {"samples", samples}, {"max_gap_ms", maxGap}, {"elapsed_ms", elapsed}, {"ended", ended}, {"winner", winner},
             {"cleanup", cleanup}, {"rounds", roundsJson},
-            {"end", {{"in_vehicle", endInVehicle}, {"on_transport", endAboard}}}, {"probe", probe},
+            {"end", {{"in_vehicle", endInVehicle}, {"on_transport", endAboard}, {"on_map", endOnMap},
+                {"grace_ms", EndGraceMs}}},
+            {"end_instant", {{"in_vehicle", instantInVehicle}, {"on_transport", instantAboard}}}, {"probe", probe},
             {"stopped", stopped}, {"step", step}, {"instance", instance}, {"planner", PlannerPresent()},
-            {"gate_order", {"green", "yellow", "blue", "red", "purple", "chamber"}}, {"bodies", bodies}};
+            {"gate_order", {"green", "yellow", "blue", "red", "purple", "chamber"}}, {"bodies", bodiesJson}};
     }
 };
 Trial trial;
