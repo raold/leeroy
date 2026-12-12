@@ -416,6 +416,16 @@ output in `patches/`:
   are named, leave his group and are replaced from the guild.
 - **Raid habits**: those bots follow in arrow formation, and damage dealers
   hold a few seconds into a pull so the tank gets threat.
+- **Raid brain** (playerbots patches 0078-0081, each on by default under its
+  own `Playerbots.RaidBrain*` switch; `0` restores stock): that hold now runs
+  once per fight, so after a kill a damage dealer takes its next target after
+  a 0.3-0.9 s reaction instead of waiting the whole hold again (4.3 s in his
+  ICC 25 log of 2026-12-12). Bots interrupt only casts their spell can stop,
+  one bot per cast after a 0.3-0.8 s reaction. A group's major cooldowns go
+  one member at a time instead of all in one tick, and a shaman never casts
+  Bloodlust or Heroism into a Sated raid, one shaman per raid. The claim and
+  cooldown-channel ideas come from BINNAH's RaidCoordinator design (credited
+  in each patch).
 - **Bots past level 80**: bots that take the level of a master above 80 get the
   level-80 premade talents instead of none.
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen

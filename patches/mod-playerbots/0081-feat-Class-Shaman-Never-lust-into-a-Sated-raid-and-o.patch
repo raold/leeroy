@@ -1,0 +1,327 @@
+From f7527491d64fabafc870fe41f16191e89388e377 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 12:12:22 -0500
+Subject: [PATCH 81/81] feat(Class/Shaman): Never lust into a Sated raid, and
+ one shaman per raid
+
+Heroism and Bloodlust are boost triggers: a shaman cast them whenever its
+own buff was missing and the fight was hard, with no look at Sated or
+Exhaustion and no word with the other shamans. In an ICC 25 combat log of
+2026-12-12, 3 of 7 lusts went into a raid still Sated (1, 6 and 6 members
+got them), 43 s and 113 s after the one before.
+
+Now, once its boost conditions hold, a shaman casts only while fewer than
+half of its group's members in the spell's reach (100 yd; itself included)
+are Sated or Exhausted. It reads that at most once a second, so the trigger
+walks the group once a second at most, not every tick. Of the shamans that
+can cast it, one takes the raid's lust in a small table keyed by the group's
+GUID under one lock, and the others hold theirs: that covers a reading taken
+just before another shaman's lust. A claimer that has not cast within 15 s
+lets another take it. A shaman outside a group lusts when it is not Sated
+itself.
+
+Playerbots.RaidBrainBloodlust (default 1) switches it; 0 is stock.
+
+The idea of one claimer per raid-wide cooldown comes from BINNAH's
+RaidCoordinator design (BINNAH/mod-playerbots, branch solo-raid); this is
+our own code, written for this series, with nothing taken from that branch.
+---
+ conf/playerbots.conf.dist              |  7 ++++
+ src/Ai/Base/Util/RaidBrain.cpp         | 48 ++++++++++++++++++++++++++
+ src/Ai/Base/Util/RaidBrain.h           |  5 +++
+ src/Ai/Base/Util/RaidBrainClaims.cpp   | 22 ++++++++++++
+ src/Ai/Base/Util/RaidBrainClaims.h     |  3 ++
+ src/Ai/Base/Util/RaidBrainPolicy.h     | 35 +++++++++++++++++++
+ src/Ai/Class/Shaman/ShamanTriggers.cpp | 15 ++++++++
+ src/Ai/Class/Shaman/ShamanTriggers.h   | 11 ++++++
+ src/PlayerbotAIConfig.cpp              |  1 +
+ src/PlayerbotAIConfig.h                |  1 +
+ 10 files changed, 148 insertions(+)
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index 9cdb64bf..3f8d48ed 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -572,6 +572,13 @@ Playerbots.RaidBrainKickMaxMs = 800
+ # Boosts against players are unchanged. 0 restores stock. Default: 1.
+ Playerbots.RaidBrainCooldowns = 1
+ 
++# Raid brain: Bloodlust and Heroism. A shaman casts neither while half or more of its group's members in the spell's
++# reach (itself included) are Sated or Exhausted, which it reads at most once a second; stock cast whenever its own
++# buff was missing, so 3 of 7 lusts in an ICC 25 log went into a raid still Sated. Of the shamans that can cast it,
++# one takes the raid's lust and the others hold theirs; one that has not cast within 15 s lets another take it.
++# 0 restores stock. Default: 1.
++Playerbots.RaidBrainBloodlust = 1
++
+ # Enable auto avoid aoe strategy
+ # Default: 1 (enabled)
+ Playerbots.AutoAvoidAoe = 1
+diff --git a/src/Ai/Base/Util/RaidBrain.cpp b/src/Ai/Base/Util/RaidBrain.cpp
+index fa66eda2..b01aa151 100644
+--- a/src/Ai/Base/Util/RaidBrain.cpp
++++ b/src/Ai/Base/Util/RaidBrain.cpp
+@@ -23,6 +23,11 @@
+ 
+ namespace
+ {
++constexpr uint32 SPELL_SATED = 57724;
++constexpr uint32 SPELL_EXHAUSTION = 57723;
++// Bloodlust and Heroism reach 100 yd (radius index 12); this is only a fallback for a spell without a radius.
++constexpr float LUST_FALLBACK_REACH = 40.0f;
++
+ std::uint64_t Scope(Unit const* unit)
+ {
+     return (static_cast<std::uint64_t>(unit->GetMapId()) << 32) | unit->GetInstanceId();
+@@ -139,6 +144,49 @@ bool KickStillWanted(PlayerbotAI* botAI, Unit* target, uint32 spellId)
+                     botAI->GetBot()->GetGUID().GetRawValue(), now) != Holder::Other;
+ }
+ 
++bool LustNow(PlayerbotAI* botAI, std::string const& spell, LustMemo& memo)
++{
++    Player* bot = botAI->GetBot();
++    Group* group = bot->GetGroup();
++    uint32 const now = getMSTime();
++    if (!memo.checkedMs || Elapsed(memo.checkedMs, now) >= LUST_CHECK_MS)
++    {
++        uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
++        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
++        float reach = info ? info->Effects[EFFECT_0].CalcRadius(bot) : 0.0f;
++        if (reach <= 0.0f)
++            reach = LUST_FALLBACK_REACH;
++
++        uint32 members = 0;
++        uint32 sated = 0;
++        auto const count = [&](Player* member)
++        {
++            if (!member || !member->IsInWorld() || !member->IsAlive() || member->GetMap() != bot->GetMap() ||
++                !bot->IsWithinDistInMap(member, reach))
++                return;
++
++            ++members;
++            if (member->HasAura(SPELL_SATED) || member->HasAura(SPELL_EXHAUSTION))
++                ++sated;
++        };
++
++        if (group)
++        {
++            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++                count(ref->GetSource());
++        }
++        else
++            count(bot);
++
++        memo = LustMemo{Stamp(now), LustPays(members, sated)};
++    }
++
++    if (!memo.pays || !botAI->CanCastSpell(spell, bot))
++        return false;
++
++    return !group || ClaimLust(group->GetGUID().GetRawValue(), bot->GetGUID().GetRawValue(), now);
++}
++
+ bool BoostReady(PlayerbotAI* botAI)
+ {
+     Group* group = botAI->GetBot()->GetGroup();
+diff --git a/src/Ai/Base/Util/RaidBrain.h b/src/Ai/Base/Util/RaidBrain.h
+index e1413efc..fc4a95cf 100644
+--- a/src/Ai/Base/Util/RaidBrain.h
++++ b/src/Ai/Base/Util/RaidBrain.h
+@@ -40,6 +40,11 @@ bool KickStillWanted(PlayerbotAI* botAI, Unit* target, uint32 spellId);
+ // come. Its episode begins when it first wants a boost after wait for attack let it go; the slot is up to 0.4 s later,
+ // and at least 0.15 s after the previous member's.
+ bool BoostReady(PlayerbotAI* botAI);
++
++// Heroism and Bloodlust, once their boost trigger holds: true when this shaman casts it now. Fewer than half of the
++// group members in the spell's reach are Sated or Exhausted (read at most once a second), it can cast the spell, and
++// it holds its group's lust claim.
++bool LustNow(PlayerbotAI* botAI, std::string const& spell, LustMemo& memo);
+ }  // namespace RaidBrain
+ 
+ #endif
+diff --git a/src/Ai/Base/Util/RaidBrainClaims.cpp b/src/Ai/Base/Util/RaidBrainClaims.cpp
+index 13dc947f..91f06802 100644
+--- a/src/Ai/Base/Util/RaidBrainClaims.cpp
++++ b/src/Ai/Base/Util/RaidBrainClaims.cpp
+@@ -40,6 +40,11 @@ constexpr std::size_t BOOST_PRUNE_AT = 256;
+ std::mutex boostLock;
+ std::unordered_map<std::uint64_t, RaidBrain::BoostChannel> boostChannels;
+ 
++constexpr std::size_t LUST_PRUNE_AT = 256;
++
++std::mutex lustLock;
++std::unordered_map<std::uint64_t, RaidBrain::LustClaim> lustClaims;
++
+ void PruneKicks(std::uint32_t now)
+ {
+     for (auto it = kickClaims.begin(); it != kickClaims.end();)
+@@ -101,4 +106,21 @@ std::uint32_t ReserveBoost(std::uint64_t group, std::uint32_t desired, std::uint
+ 
+     return TakeBoostSlot(boostChannels[group], desired, now);
+ }
++
++bool ClaimLust(std::uint64_t group, std::uint64_t bot, std::uint32_t now)
++{
++    std::lock_guard<std::mutex> guard(lustLock);
++    if (lustClaims.size() >= LUST_PRUNE_AT && lustClaims.find(group) == lustClaims.end())
++    {
++        for (auto it = lustClaims.begin(); it != lustClaims.end();)
++        {
++            if (Before(now, it->second.untilMs))
++                ++it;
++            else
++                it = lustClaims.erase(it);
++        }
++    }
++
++    return TakeLust(lustClaims[group], bot, now);
++}
+ }  // namespace RaidBrain
+diff --git a/src/Ai/Base/Util/RaidBrainClaims.h b/src/Ai/Base/Util/RaidBrainClaims.h
+index 4b3164ec..e3778a9e 100644
+--- a/src/Ai/Base/Util/RaidBrainClaims.h
++++ b/src/Ai/Base/Util/RaidBrainClaims.h
+@@ -30,6 +30,9 @@ std::size_t KickClaimsKept();
+ 
+ // The slot in the group's cooldown channel for a member that wants to boost at `desired` (TakeBoostSlot's rules).
+ std::uint32_t ReserveBoost(std::uint64_t group, std::uint32_t desired, std::uint32_t now);
++
++// Takes the group's Bloodlust or Heroism for the bot (TakeLust's rules); true when the bot holds it.
++bool ClaimLust(std::uint64_t group, std::uint64_t bot, std::uint32_t now);
+ }  // namespace RaidBrain
+ 
+ #endif
+diff --git a/src/Ai/Base/Util/RaidBrainPolicy.h b/src/Ai/Base/Util/RaidBrainPolicy.h
+index d5235efb..80b6207e 100644
+--- a/src/Ai/Base/Util/RaidBrainPolicy.h
++++ b/src/Ai/Base/Util/RaidBrainPolicy.h
+@@ -241,6 +241,41 @@ inline std::uint32_t TakeBoostSlot(BoostChannel& channel, std::uint32_t desired,
+     channel.lastMs = Stamp(slot);
+     return slot;
+ }
++
++// ---- Bloodlust and Heroism: never into a Sated raid, one shaman per raid
++
++// The share of Sated members is read at most this often.
++constexpr std::uint32_t LUST_CHECK_MS = 1000;
++// A shaman that took the raid's lust holds it this long; then, if it never cast, another may.
++constexpr std::uint32_t LUST_CLAIM_MS = 15000;
++
++// Worth casting while fewer than half of the members in its reach (the shaman counts) are Sated or Exhausted. In the
++// ICC log 3 of 7 lusts went into a raid still Sated: 1, 6 and 6 members got it.
++inline bool LustPays(std::uint32_t members, std::uint32_t sated) { return members && sated * 2 < members; }
++
++// A shaman's last reading of its reach.
++struct LustMemo
++{
++    std::uint32_t checkedMs = 0;
++    bool pays = false;
++};
++
++// The raid's lust: which shaman casts it, until when.
++struct LustClaim
++{
++    std::uint64_t claimer = 0;
++    std::uint32_t untilMs = 0;
++};
++
++// Takes the raid's lust for the bot unless another shaman holds it; its own claim keeps its deadline.
++inline bool TakeLust(LustClaim& claim, std::uint64_t bot, std::uint32_t now)
++{
++    if (claim.claimer && Before(now, claim.untilMs))
++        return claim.claimer == bot;
++
++    claim = LustClaim{bot, Stamp(now + LUST_CLAIM_MS)};
++    return true;
++}
+ }  // namespace RaidBrain
+ 
+ #endif
+diff --git a/src/Ai/Class/Shaman/ShamanTriggers.cpp b/src/Ai/Class/Shaman/ShamanTriggers.cpp
+index fe34e626..ff242169 100644
+--- a/src/Ai/Class/Shaman/ShamanTriggers.cpp
++++ b/src/Ai/Class/Shaman/ShamanTriggers.cpp
+@@ -11,6 +11,7 @@
+ #include "Player.h"
+ #include "PlayerbotAI.h"
+ #include "Playerbots.h"
++#include "RaidBrain.h"
+ #include "TotemsShamanStrategy.h"
+ #include "Unit.h"
+ #include <ctime>
+@@ -471,3 +472,17 @@ bool SetTotemTrigger::IsActive()
+ 
+    return false;
+ }
++
++// Never into a raid that is mostly Sated or Exhausted, and one shaman per raid (stock lusted whenever its own buff was
++// missing).
++bool HeroismTrigger::IsActive()
++{
++    return BoostTrigger::IsActive() &&
++           (!sPlayerbotAIConfig.RaidBrainBloodlust || RaidBrain::LustNow(botAI, spell, lustMemo));
++}
++
++bool BloodlustTrigger::IsActive()
++{
++    return BoostTrigger::IsActive() &&
++           (!sPlayerbotAIConfig.RaidBrainBloodlust || RaidBrain::LustNow(botAI, spell, lustMemo));
++}
+diff --git a/src/Ai/Class/Shaman/ShamanTriggers.h b/src/Ai/Class/Shaman/ShamanTriggers.h
+index 1871bf47..08bf45cc 100644
+--- a/src/Ai/Class/Shaman/ShamanTriggers.h
++++ b/src/Ai/Class/Shaman/ShamanTriggers.h
+@@ -10,6 +10,7 @@
+ #include "CureTriggers.h"
+ #include "GenericTriggers.h"
+ #include "PlayerbotAI.h"
++#include "RaidBrainPolicy.h"
+ #include "SharedDefines.h"
+ #include "TotemsShamanStrategy.h"
+ #include "Trigger.h"
+@@ -105,12 +106,22 @@ class HeroismTrigger : public BoostTrigger
+ {
+ public:
+     HeroismTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "heroism") {}
++
++    bool IsActive() override;
++
++private:
++    RaidBrain::LustMemo lustMemo;  // its last reading of Sated members (Playerbots.RaidBrainBloodlust)
+ };
+ 
+ class BloodlustTrigger : public BoostTrigger
+ {
+ public:
+     BloodlustTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "bloodlust") {}
++
++    bool IsActive() override;
++
++private:
++    RaidBrain::LustMemo lustMemo;  // its last reading of Sated members (Playerbots.RaidBrainBloodlust)
+ };
+ 
+ class ElementalMasteryTrigger : public BuffTrigger
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 124b3e5f..7994ebfa 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -330,6 +330,7 @@ bool PlayerbotAIConfig::Initialize()
+     RaidBrainKickMaxMs =
+         std::max(RaidBrainKickMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainKickMaxMs", 800));
+     RaidBrainCooldowns = sConfigMgr->GetOption<bool>("Playerbots.RaidBrainCooldowns", true);
++    RaidBrainBloodlust = sConfigMgr->GetOption<bool>("Playerbots.RaidBrainBloodlust", true);
+ 
+     //////////////////////////// Professions
+     ClassMatchingProfessionChance =
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 38fa2d44..3184e0bc 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -120,6 +120,7 @@ public:
+     bool RaidBrainInterrupts;
+     uint32 RaidBrainKickMinMs, RaidBrainKickMaxMs;
+     bool RaidBrainCooldowns;
++    bool RaidBrainBloodlust;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
+     bool RandomBotGuildNearby, RandomBotInvitePlayer, InviteChat;
+     uint32 GlobalCoolDown, ReactDelay, MaxWaitForMove, DisableMoveSplinePath, MaxMovementSearchTime, ExpireActionTime,
