@@ -40,14 +40,21 @@ def slime_row(at, *, stage="running", live=True, hits=0, late=0, unknown=0, gap=
 
 
 def record(side, pair, *, hits=0, minutes=10.0, deaths=0, pmon_us=200.0, lines=None, case="poison-cross",
-           plumbing=None, source="a", checkpoint="c"):
+           plumbing=None, source="a", checkpoint="c", outcome=()):
     if lines is None:
         on = 1 if side == "treatment" else 0
         lines = [minute(on=on)] if case == "poison-cross" or side == "treatment" else []
     return dict(pair=pair, side=side, out=f"{side}{pair}", child_ok=True, stopped=True, error=None,
                 checkpoint=checkpoint, source=dict(revisions=dict(source=source), worldserver_sha256="w"),
                 plumbing=list(plumbing or []), humanizer=humanizer.minute_summary("\n".join(lines)), pmon_us=pmon_us,
-                hits=hits, member_minutes=minutes, deaths=deaths)
+                hits=hits, member_minutes=minutes, deaths=deaths, outcome=list(outcome))
+
+
+def crossing(**changes):
+    """A clean Living Poison crossing as the native fixture reports it: the leader at 40 s, everyone within 45 s."""
+    members = [dict(slot=i, crossed=True, crossed_ms=40000 + 500 * i, dead_at_end=False) for i in range(9)]
+    return dict(dict(poison_hit_events=0, observe_ms=60000, members=members, deaths=[], crossed=True, cross_ms=40000),
+                **changes)
 
 
 def runs(case="poison-cross", pairs=3, control=None, treatment=None):
@@ -139,8 +146,8 @@ class SlimeMeasuresTest(unittest.TestCase):
 
 
 class PoisonMeasuresTest(unittest.TestCase):
-    def child(self, native=0, logged=0, observe=60000, deaths=(), plumbing=()):
-        return dict(observation=dict(poison_hit_events=native, observe_ms=observe, members=[{}] * 9, deaths=list(deaths)),
+    def child(self, native=0, logged=0, observe=60000, deaths=(), plumbing=(), **changes):
+        return dict(observation=crossing(poison_hit_events=native, observe_ms=observe, deaths=list(deaths), **changes),
                     log_counts=dict(hit_events=logged), plumbing_problems=list(plumbing))
 
     def test_hits_take_the_larger_count_over_the_members_minutes(self):
@@ -153,6 +160,21 @@ class PoisonMeasuresTest(unittest.TestCase):
         found = humanizer.poison_measures(dict(observation={}, log_counts={}))
         self.assertIsNone(found["hits"])
         self.assertTrue(found["plumbing"])
+
+    def test_the_case_s_own_crossing_rules_are_kept_apart_from_hits_and_deaths(self):
+        self.assertEqual(humanizer.poison_measures(self.child())["outcome"], [])
+        self.assertEqual(humanizer.poison_measures(self.child(crossed=False))["outcome"],
+                         ["the party never walked the lane to its end"])
+        late = crossing()["members"]
+        late[4] = dict(late[4], crossed_ms=86000)
+        self.assertIn("within 45 s of the leader", humanizer.poison_measures(self.child(members=late))["outcome"][0])
+        never = crossing()["members"]
+        never[2] = dict(never[2], crossed=False, crossed_ms=-1)
+        self.assertTrue(humanizer.poison_measures(self.child(members=never))["outcome"])
+        # A member dead at the end is a death, judged as one: not also a crossing failure.
+        dead = crossing()["members"]
+        dead[3] = dict(dead[3], crossed=False, crossed_ms=-1, dead_at_end=True)
+        self.assertEqual(humanizer.poison_measures(self.child(members=dead, deaths=[{}]))["outcome"], [])
 
 
 class VerdictTest(unittest.TestCase):
@@ -196,6 +218,17 @@ class VerdictTest(unittest.TestCase):
         over = self.judge(control=dict(hits=0), treatment=dict(self.better(), hits=2))
         self.assertEqual(over["decision"], "kill")
         self.assertAlmostEqual(over["measured"]["hit_line"], 0.1)
+
+    def test_a_treatment_that_fails_the_case_s_own_outcome_is_never_kept(self):
+        late = ["a member did not reach the lanes' end within 45 s of the leader"]
+        result = self.judge(treatment=dict(self.better(), outcome=late))
+        self.assertEqual(result["decision"], "hold")
+        self.assertFalse(result["kill"])
+        self.assertIn(f"pair 1 treatment: {late[0]}", result["misses"])
+        self.assertEqual(len(result["measured"]["treatment"]["outcome_failures"]), 3)
+        baseline = self.judge(control=dict(outcome=late), treatment=self.better())
+        self.assertEqual(baseline["decision"], "keep", baseline["problems"])
+        self.assertTrue(any("the control failed its own case" in n for n in baseline["notes"]))
 
     def test_any_treatment_death_kills_and_a_control_death_is_only_a_note(self):
         self.assertEqual(self.judge(treatment=dict(self.better(), deaths=1))["decision"], "kill")
@@ -301,7 +334,7 @@ class RunTest(unittest.TestCase):
         (out / "pmon_total.json").write_text(json.dumps(pmon()), encoding="utf-8")
         child = dict(out=str(out), ok=True, stopped=True, fixture_checkpoint_sha256="c",
                      source=dict(revisions=dict(source="a"), worldserver_sha256="w"), performance_file="pmon_total.json",
-                     observation=dict(poison_hit_events=0, observe_ms=60000, members=[{}] * 9, deaths=[]),
+                     observation=crossing(),
                      log_counts=dict(hit_events=0), plumbing_problems=[])
         if self.children:
             child.update(self.children.pop(0))
@@ -360,13 +393,24 @@ class RunTest(unittest.TestCase):
             made.update(cleanup=True, reached=True)
             Path(made["out"], "observations.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n",
                                                                 encoding="utf-8")
-            if made["out"].endswith(("1", "4", "5")):  # the control runs log no line in an offline raid
+            if self.seen[-1]["Leeroy.Humanizer.Enable"] == "0":  # a control logs no line in an offline raid
                 Path(made["out"], "Server.log").write_text("", encoding="utf-8")
             return made
         self.mocks["child"].side_effect = child
         report = self.go("toc-slime-pools")
         self.assertEqual(report["decision"], "keep", report["problems"])
         self.assertAlmostEqual(report["measured"]["control"]["member_minutes"], 3 * 10 * 60 / 60)
+
+        def unreached(case, layout, log):
+            made = child(case, layout, log)
+            if self.seen[-1]["Leeroy.Humanizer.Enable"] == "1":
+                made["reached"] = False
+            return made
+        self.mocks["child"].side_effect = unreached
+        report = self.go("toc-slime-pools")
+        self.assertEqual(report["decision"], "hold")
+        self.assertTrue(all("never met the Slime Pool gate" in m for m in report["misses"]))
+        self.assertEqual(len(report["misses"]), 3)
 
 
 class PmonHelpersTest(unittest.TestCase):

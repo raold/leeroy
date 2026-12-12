@@ -471,18 +471,20 @@ The judge reads each run's own receipts:
 | `within1`, `exact` | both shares fall; `exact` under 2% |
 | herd | `(herd_milli / 1000 / starts) / (starts / defined)` at most 1.5 |
 | facing | `facing_turns / standing` rises, to 10-18% (his 14.5%) |
+| the case's own outcome | every treatment run meets it: poison, the party walked the lanes to their end and every living member got there within 45 s of the leader; slime, the gate was reached (an entry, an escape, 3 s all outside), unless a late or unknown hit stopped the run. A control that misses it is a note |
 
 The decision is `invalid` (plumbing: incomplete pairs, a run error, a different candidate or checkpoint, a line with
 the wrong switch, a knob off, an invalid switch, a torn line, missing receipts or pmon), else `kill`, else `keep` when
 every measured target is met, else `hold`. Only `keep` exits 0. The report (`runs/<stamp>-humanizer-ab-<case>-<id>/
 report.json`) keeps plumbing and behaviour problems apart, with each side's pooled and per-run numbers. Its notes name
-each knob that never acted in the treatment (from the line's own counters), so a receipt says which knobs it covers;
-pmon sees only the work inside the bots' AI updates, not the humanizer's world-tick pass.
+each knob that never acted in the treatment (from the line's own counters), so a receipt says which knobs it covers.
+pmon sees only the work inside the bots' AI updates: the humanizer's world-tick pass and the hazard and mechanic jobs'
+held-cast scans are not in the cost line, and every verdict says so (timing them needs a native counter).
 
 What each case can show:
-- **`toc-slime-pools`** is the primary hit test: its control takes real pool hits. An offline raid's members are fenced
-  from the humanizer's world pass (`busy:training_owner`), as they are live, so only H1 spacing and the H2 urgent delay
-  on mechanic moves act. Its control logs no `humanizer_minute` at all, and the stacking, herd and facing targets are
+- **`toc-slime-pools`** is the primary hit test (the pools tick, so a slow exit costs hits). An offline raid's members
+  are fenced from the humanizer's world pass (`busy:training_owner`), as they are live, so only H1 spacing and the H2
+  urgent delay on mechanic moves act. Its control logs no `humanizer_minute` at all, and the stacking, herd and facing targets are
   not measured. A treatment that logs no line never answered a mechanic move: plumbing.
 - **`poison-cross`** has the owner online (`Leeroy.HumanGuid`), so the world pass samples his party on both sides and
   the stacking targets are measured. Its control has no hits (Living Poison), so the floor sets its line. Living

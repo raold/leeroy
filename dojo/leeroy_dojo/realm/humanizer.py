@@ -172,7 +172,9 @@ def slime_measures(rows):
 
 def poison_measures(child):
     """One Living Poison crossing from its own receipt: the hits either count saw (the native fixture's and
-    mod-leeroy's `living_poison_minute`), the members' observed minutes and every death during observation."""
+    mod-leeroy's `living_poison_minute`), the members' observed minutes, every death during observation, and the
+    case's own crossing rules (`outcome`): the party walked the lanes to their end and every living member got there
+    within the window after the leader (poison.verdict's cross rules; hits and deaths are judged by the A/B itself)."""
     o = child.get("observation") if isinstance(child.get("observation"), dict) else {}
     counts = child.get("log_counts") if isinstance(child.get("log_counts"), dict) else {}
     plumbing = list(child.get("plumbing_problems") or [])
@@ -185,9 +187,15 @@ def poison_measures(child):
     deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
     if native is None or logged is None or not observe or not members or deaths is None:
         plumbing.append("no hit, time or death receipt")
-        return dict(plumbing=plumbing, hits=None, member_minutes=None, deaths=None)
+        return dict(plumbing=plumbing, hits=None, member_minutes=None, deaths=None, outcome=[])
+    outcome = []
+    if o.get("crossed") is not True:
+        outcome.append("the party never walked the lane to its end")
+    elif any(not isinstance(m, dict) or (m.get("dead_at_end") is not True
+             and not poison.finished_in_window(m.get("crossed_ms"), o.get("cross_ms"))) for m in members):
+        outcome.append(f"a member did not reach the lanes' end within {poison.CROSS_WINDOW_MS // 1000} s of the leader")
     return dict(plumbing=plumbing, hits=max(native, logged), member_minutes=len(members) * observe / 60000,
-                deaths=len(deaths))
+                deaths=len(deaths), outcome=outcome)
 
 
 def _read(path):
@@ -220,6 +228,10 @@ def summarise(case, side, pair, child):
             measures = slime_measures(rows)
             record["gate_failure"] = child.get("gate_failure")
             record["reached"] = child.get("reached") is True
+            # The case's own gate (an entry, an escape, a pool grown and 3 s all outside). A run stopped for a late
+            # or unknown hit is judged by the hits and the plumbing instead.
+            measures["outcome"] = [] if record["reached"] or record["gate_failure"] or child.get("error") else [
+                "the raid never met the Slime Pool gate (an entry, an escape and 3 s all outside)"]
         record["plumbing"] += measures.pop("plumbing")
         record.update(measures)
         log = _read(out / "Server.log") if out else None
@@ -331,6 +343,15 @@ def verdict(case, runs, *, pairs, error=None):
         kill.append(f"the treatment lost {treatment['deaths']} members")
     if control["deaths"]:
         notes.append(f"the control lost {control['deaths']} members: its own baseline is not clean")
+    # The case's own outcome rules: a treatment that fails them is never kept (a follow delay that leaves a member
+    # behind must not pass); a control that fails them is a baseline that is not clean.
+    for side in SIDES:
+        failed = [f"pair {r['pair']} {side}: {o}" for r in sides[side] for o in r.get("outcome") or []]
+        measured[side]["outcome_failures"] = failed
+        if side == "treatment":
+            misses += failed
+        else:
+            notes += [f"{f}: the control failed its own case" for f in failed]
     # A whole bot AI update costs hundreds of microseconds and moves from run to run by more than the line, so the cost
     # kills only when the treatment is dearer in every pair as well; a mean over the line that the pairs disagree on is
     # a miss to look at, never a pass.
@@ -344,6 +365,8 @@ def verdict(case, runs, *, pairs, error=None):
     elif delta > PMON_KILL_US:
         misses.append(f"cost: {delta:.1f} us more per AI update on average, over {PMON_KILL_US:.0f} us, but the pairs "
                       f"disagree ({', '.join(f'{d:+.1f}' for d in deltas)}): run more pairs")
+    notes.append("the cost line is pmon's, inside the bots' AI updates: the humanizer's world-tick pass and the "
+                 "hazard and mechanic jobs' held-cast scans are not timed by it")
     acted = treatment["stacking"]["acted"]
     quiet = [what for what, done in (
         ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
