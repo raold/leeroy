@@ -1275,7 +1275,9 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   in the mechanic responder also reach a running offline raid's members, which it moves.
 - **Switches.** `Leeroy.Humanizer.Enable` (default 1, `.reload config`); with 0 no knob acts and every hook takes
   today's path. `Space`, `Delay` and `Facing` (default 1) switch one knob each, on only with Enable. `Measure`
-  (default 1) keeps the minute's counters whatever Enable says, so a run with Enable 0 is the control.
+  (default 1) keeps the minute's counters whatever Enable says, so a run with Enable 0 is the control. A value that
+  is not a boolean is off (`humanizer_invalid key= reason=switch_not_boolean`, once per load); unset is on. The
+  console's Ops tab lists all five.
 - **Log**, once a minute while his group has members or a knob acted:
   `humanizer_minute on= space= delay= facing= members= samples= within1= exact= moving= standing= defined= starts=
   herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= cast_interrupts=

@@ -4,6 +4,7 @@
 #include "HazardJob.h"
 #include "LeeroyHazardPolicy.h"
 #include "LeeroyHumanizer.h"
+#include "LeeroySwitch.h"
 #include "Realm/RealmPorts.h"
 #include "Config.h"
 #include "Group.h"
@@ -22,6 +23,8 @@
 #include <chrono>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -109,6 +112,23 @@ std::uint64_t NowMs()
 }
 
 MapKey KeyOf(Player const* player) { return {player->GetMapId(), player->GetInstanceId()}; }
+
+// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
+// take `def` for it. A config value never holds a line break, so one stands for an unset key.
+SwitchValue BoolSwitch(char const* key, bool def)
+{
+    static std::string const unset = "\n";
+    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
+    return ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
+}
+
+// The switch's state; an invalid value is off and says so once per config load.
+bool SwitchOn(SwitchValue const& value, std::string_view key)
+{
+    if (value.invalid)
+        LOG_WARN("module.leeroy", "humanizer_invalid key={} reason=switch_not_boolean", key);
+    return value.on;
+}
 
 // stateLock held. A body's state, drawn at first sight from its own seed.
 Member& MemberOf(std::uint32_t guid, std::uint64_t now)
@@ -317,12 +337,16 @@ void Pass(std::uint32_t dtMs, bool sample)
 
 void ReloadHumanizer()
 {
-    bool const on = sConfigMgr->GetOption<bool>("Leeroy.Humanizer.Enable", true);
+    bool const on = SwitchOn(BoolSwitch("Leeroy.Humanizer.Enable", true), "Leeroy.Humanizer.Enable");
+    bool const space = SwitchOn(BoolSwitch("Leeroy.Humanizer.Space", true), "Leeroy.Humanizer.Space");
+    bool const delay = SwitchOn(BoolSwitch("Leeroy.Humanizer.Delay", true), "Leeroy.Humanizer.Delay");
+    bool const facing = SwitchOn(BoolSwitch("Leeroy.Humanizer.Facing", true), "Leeroy.Humanizer.Facing");
+    bool const measure = SwitchOn(BoolSwitch("Leeroy.Humanizer.Measure", true), "Leeroy.Humanizer.Measure");
     act.store(on, std::memory_order_relaxed);
-    spaceKnob.store(on && sConfigMgr->GetOption<bool>("Leeroy.Humanizer.Space", true), std::memory_order_relaxed);
-    delayKnob.store(on && sConfigMgr->GetOption<bool>("Leeroy.Humanizer.Delay", true), std::memory_order_relaxed);
-    facingKnob.store(on && sConfigMgr->GetOption<bool>("Leeroy.Humanizer.Facing", true), std::memory_order_relaxed);
-    measureKnob.store(sConfigMgr->GetOption<bool>("Leeroy.Humanizer.Measure", true), std::memory_order_relaxed);
+    spaceKnob.store(on && space, std::memory_order_relaxed);
+    delayKnob.store(on && delay, std::memory_order_relaxed);
+    facingKnob.store(on && facing, std::memory_order_relaxed);
+    measureKnob.store(measure, std::memory_order_relaxed);
 }
 
 void TickHumanizer(std::uint32_t diffMs)
