@@ -503,19 +503,33 @@ Only `raid-acceptance --scenario poison` (one bot) sets it, on its candidate sid
 `realm --layout <layout> humanizer-ab --flip profiles --case poison-cross|toc-slime-pools [--pairs 5]` judges
 mod-leeroy's skill profiles (`Leeroy.Humanizer.Profiles`) instead of the humanizer itself. Both sides run the
 humanizer (`Enable`, `Space`, `Delay`, `Facing`, `Measure` = 1, `ProfileSpread = 1`); the control has `Profiles = 0`,
-the treatment `Profiles = 1`. The candidate's runtime conf must carry both profile keys (re-provision from its
-`.dist`), and every `humanizer_minute` line must say `on=1` and the side's `profiles=` (a line without `profiles=` is
-a candidate without profiles: plumbing), as must every `humanizer_member` line.
+the treatment `Profiles = 1`, and each pair its own stream seed (`Leeroy.Humanizer.Seed` = the pair's number, on both
+of its sides). The candidate's runtime conf must carry the three keys (re-provision from its `.dist`), and every
+`humanizer_minute` line must say `on=1` and the side's `profiles=` (a line without `profiles=` is a candidate without
+profiles: plumbing), as must every `humanizer_member` line.
 
-- **The spread.** Each run's `humanizer_member` lines are summed per guid and pooled per side over its runs (the
-  checkpoint restores the same characters). Members with 5 or more follow delays count, and the spread needs 8 of
-  them. Its ratio is the between-member sd of their mean delay over the within-member sd, with the sampling noise
-  taken out (one-way random-effects ANOVA, `spread`): at a raid's 20 draws a member the members' means differ by
-  chance by about a quarter of the within sd, the whole keep line, so the uncorrected ratio (reported as `raw_ratio`)
-  passes on noise alone. Means stand in for medians: a profile scales a member's whole draw.
+- **The spread.** Each run's `humanizer_member` lines are summed per guid. Members with 5 or more follow delays count,
+  and the spread needs 8 of them. Its ratio is the between-member sd of their mean delay over the within-member sd,
+  with the sampling noise taken out (one-way random-effects ANOVA, `spread`): at a raid's 20 draws a member the
+  members' means differ by chance by about a quarter of the within sd, the whole keep line, so the uncorrected ratio
+  (reported as `raw_ratio`) passes on noise alone. Means stand in for medians: a profile scales a member's whole draw.
+- **Beyond chance** (`spread_decision`). A ratio at the line is not enough: at 8 members of 5 draws noise alone
+  reaches 0.25 a quarter of the time. The members' means must also lie apart beyond chance (the one-way ANOVA F test,
+  p < 0.05), and further apart than in the control beyond chance (`paired_spread`: the sides run the same guids, so
+  each member's treatment mean is set against its own control mean; without a profile effect the differences are
+  noise alone, whatever spread #597's member offsets give both sides). A seeded simulation (`SpreadDecisionTest`)
+  keeps noise-only members in at most 2% of trials at 8x5, 10x10, 10x20 and 24x20, and members that differ only by
+  #597's offsets in at most 2.2%; a real profile spread keeps in 87% at 24 members x 3 pairs of 20 draws.
+- **Independent pairs** (`spread_basis`). Every run restores the same guids, so without a seed of its own each pair
+  would repeat the same streams, and summing the pairs would count the same draws again. With every run logging
+  one non-zero `seed=`, its pair's, and no member drawing exactly the same delays in every run of a side, the basis
+  is `pooled`: a side's members are summed over its runs and tested once. Otherwise (a candidate that logs no seed,
+  one seed for all pairs, or identical draws) it is `per pair`: each pair is tested alone and a majority of the
+  pairs that can be tested must pass, so a repeated sample passes or fails as one; a note says so, with the count of
+  members whose draws repeated (`identical_repeats`).
 - **Kill:** the humanizer A/B's lines (hits, deaths, pmon, world cost), the control now being the humanizer alone.
 - **Keep:** hits within +20% of control, every treatment run meets its case's outcome, and the follow spread at least
-  0.25 and above the control's.
+  0.25, its members apart and apart more than in the control beyond chance.
 - **Scope.** A keep covers what acted in the treatment, and the report's `measured.scope` says which: `follow` (the
   spread was measured), `precision` (precision moved spots: `jittered`) and `urgent` only when the treatment waited
   30 urgent delays or more and 8 members had 5 or more (then the urgent spread is a target too). Otherwise a note says

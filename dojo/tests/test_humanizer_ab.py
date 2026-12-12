@@ -83,7 +83,7 @@ class OrderTest(unittest.TestCase):
         dist = Path(__file__).resolve().parents[2] / "modules/mod-leeroy/conf/mod_leeroy.conf.dist"
         text = dist.read_text(encoding="utf-8")
         for key in humanizer.keys_for("profiles"):
-            self.assertIn(f"\n{key} = 1", text)
+            self.assertIn(f"\n{key} = {'0' if key == humanizer.SEED_KEY else '1'}", text)
 
 
 class MinuteSummaryTest(unittest.TestCase):
@@ -111,7 +111,7 @@ class MinuteSummaryTest(unittest.TestCase):
 
     def test_the_parser_reads_the_native_line_as_mod_leeroy_formats_it(self):
         # Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime's expected line, logged by LOG_INFO.
-        native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 members=9 samples=500 "
+        native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 seed=7 members=9 samples=500 "
                   "within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 "
                   "nudges=11 in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 "
                   "follow_delays=16 follow_ms=17 lapses=21 spaced=18 rotated=19 crowded=20 jittered=22 world_us=1235 "
@@ -120,6 +120,7 @@ class MinuteSummaryTest(unittest.TestCase):
         self.assertEqual((summary["lines"], summary["torn"]), (1, 0))
         self.assertEqual(summary["totals"]["world_us"], 1235)
         self.assertEqual(summary["knobs"], [[1, 0, 1]])
+        self.assertEqual((summary["profiles"], summary["seeds"]), ([1], [7]))
 
     def test_an_empty_log_counts_nothing(self):
         found = humanizer.minute_summary("")
@@ -545,16 +546,19 @@ def draws(rng, mean, n, sd=1000.0):
 
 
 def profile_lines(side, pair, *, spread_sd=0.0, members=24, follows=20, urgents=0, seed=0, jittered=12,
-                  urgent_delays=None, profiles=None, member_profiles=None, minute_changes=None):
+                  urgent_delays=None, profiles=None, member_profiles=None, minute_changes=None, stream_seed="pair"):
     """One run's Server.log lines for the profiles A/B: one minute line, and one member line a member. Member i's
     follow delays are N(3000 + its offset, 1000) ms, the offsets N(0, spread_sd) fixed per member (by guid, across
-    runs), so the true between-member sd over the within sd is spread_sd / 1000."""
+    runs), so the true between-member sd over the within sd is spread_sd / 1000. The minute line logs the pair's
+    stream seed (`stream_seed`: "pair", a number, or None for a candidate that logs none)."""
     import random
     want = 1 if side == "treatment" else 0
     offsets = random.Random(99)
     rng = random.Random(seed * 1000 + pair * 10 + want)
     fields = dict(on=1, profiles=want if profiles is None else profiles, lapses=3, jittered=jittered,
                   urgent_delays=urgent_delays if urgent_delays is not None else urgents * members)
+    if stream_seed is not None:
+        fields["seed"] = pair if stream_seed == "pair" else stream_seed
     fields.update(minute_changes or {})
     lines = [minute(**fields)]
     for i in range(members):
@@ -652,8 +656,12 @@ class ProfilesVerdictTest(unittest.TestCase):
         self.assertEqual(result["decision"], "keep", result["problems"])
         measured = result["measured"]
         self.assertEqual(measured["scope"], ["follow", "precision"])
-        self.assertGreater(measured["spread"]["treatment"]["follow"]["ratio"], humanizer.SPREAD_KEEP)
-        self.assertLess(measured["spread"]["control"]["follow"]["ratio"], 0.15)
+        decision = measured["spread"]["follow"]["decisions"][0]
+        self.assertEqual(measured["spread"]["basis"], "pooled")
+        self.assertGreater(decision["treatment"]["ratio"], humanizer.SPREAD_KEEP)
+        self.assertLess(decision["treatment"]["p"], humanizer.SPREAD_ALPHA)
+        self.assertLess(decision["paired"]["p"], humanizer.SPREAD_ALPHA)
+        self.assertLess(decision["control"]["ratio"], 0.15)
         self.assertTrue(any(n.startswith("scope: the treatment waited 0 urgent delays") and "follow and precision only"
                             in n for n in result["notes"]))
 
@@ -712,7 +720,8 @@ class ProfilesVerdictTest(unittest.TestCase):
 
 class ProfilesRunTest(unittest.TestCase):
     """run(flip="profiles") against fake child runs, on RunTest's rig."""
-    PRIOR = RunTest.PRIOR + "Leeroy.Humanizer.Profiles = 1\nLeeroy.Humanizer.ProfileSpread = 0.5\n"
+    PRIOR = (RunTest.PRIOR + "Leeroy.Humanizer.Profiles = 1\nLeeroy.Humanizer.ProfileSpread = 0.5\n"
+             "Leeroy.Humanizer.Seed = 0\n")
     setUp = RunTest.setUp
 
     def child(self, case, layout, log):
@@ -720,13 +729,16 @@ class ProfilesRunTest(unittest.TestCase):
         made = RunTest.child(self, case, layout, log)
         self.seen[-1] = {k: values[k] for k in humanizer.keys_for("profiles")}
         side = "treatment" if values["Leeroy.Humanizer.Profiles"] == "1" else "control"
-        lines = profile_lines(side, len(self.seen), spread_sd=400.0 if side == "treatment" else 0.0)
+        pair = int(values[humanizer.SEED_KEY])
+        lines = profile_lines(side, pair, spread_sd=400.0 if side == "treatment" else 0.0)
         Path(made["out"], "Server.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
         return made
 
     def test_the_pairs_boot_with_the_humanizer_on_and_the_profiles_flipped(self):
         report = humanizer.run(self.layout, case="poison-cross", pairs=3, flip="profiles", log=lambda _: None)
         self.assertEqual([s["Leeroy.Humanizer.Profiles"] for s in self.seen], ["0", "1", "1", "0", "0", "1"])
+        self.assertEqual([s[humanizer.SEED_KEY] for s in self.seen], ["1", "1", "2", "2", "3", "3"])
+        self.assertEqual(report["measured"]["spread"]["basis"], "pooled")
         self.assertTrue(all(s["Leeroy.Humanizer.Enable"] == "1" and s["Leeroy.Humanizer.ProfileSpread"] == "1"
                             for s in self.seen))
         self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
@@ -739,6 +751,122 @@ class ProfilesRunTest(unittest.TestCase):
         self.conf.write_text(RunTest.PRIOR, encoding="utf-8")
         with self.assertRaises(LayoutError):
             humanizer.run(self.layout, case="poison-cross", flip="profiles", log=lambda _: None)
+        # A candidate from before the stream seed: refused as well.
+        self.conf.write_text(RunTest.PRIOR + "Leeroy.Humanizer.Profiles = 1\nLeeroy.Humanizer.ProfileSpread = 1\n",
+                             encoding="utf-8")
+        with self.assertRaises(LayoutError):
+            humanizer.run(self.layout, case="poison-cross", flip="profiles", log=lambda _: None)
         with self.assertRaises(LayoutError):
             humanizer.run(self.layout, case="poison-cross", flip="sideways", log=lambda _: None)
         self.mocks["child"].assert_not_called()
+
+
+def exgauss_members(rng, traits, n):
+    """`traits` (offset s, scale, lapse chance) a member: n follow delays each, drawn as mod-leeroy draws them (the
+    normal class, truncated to its bounds, scaled by the profile, with lapses), as a side's member dicts."""
+    out = {}
+    for guid, (offset, scale, lapse) in traits.items():
+        delays = []
+        for _ in range(n):
+            while True:
+                s = (0.5 + offset + 0.1 * rng.gauss(0, 1) + rng.expovariate(1.0)) * scale
+                if 0.15 <= s <= 4.0:
+                    break
+            if lapse and rng.random() < lapse:
+                s = min(4.0, s + rng.uniform(0.5, 1.5))
+            delays.append(int(s * 1000))
+        out[guid] = dict(follow=n, follow_ms=sum(delays), follow_ms2=sum(d * d for d in delays), urgent=0,
+                         urgent_ms=0, urgent_ms2=0)
+    return out
+
+
+def member_traits(rng, k, kind):
+    """`kind`: "noise" (every member alike), "offsets" (#597's member offsets only: the control, or profiles that did
+    nothing) or "profiles" (offsets and a skill profile each, as DrawProfile shapes them)."""
+    traits = {}
+    for i in range(k):
+        offset = max(-0.3, min(0.3, rng.gauss(0, 0.15)))
+        g = rng.gauss(0, 1)
+        z_reaction = max(-2.0, min(2.0, 0.8 * g + 0.6 * rng.gauss(0, 1)))
+        z_lapse = max(-2.0, min(2.0, 0.8 * g + 0.6 * rng.gauss(0, 1)))
+        if kind == "noise":
+            traits[5000 + i] = (0.0, 1.0, 0.0)
+        elif kind == "offsets":
+            traits[5000 + i] = (offset, 1.0, 0.0)
+        else:
+            traits[5000 + i] = (offset, max(0.6, min(1.3, 1 + 0.2 * z_reaction)), max(0.0, 0.04 + 0.02 * z_lapse))
+    return traits
+
+
+class SpreadDecisionTest(unittest.TestCase):
+    """The keep test on simulated members: noise never keeps more than about SPREAD_ALPHA, whatever the size the
+    judge accepts and whether the pairs repeat one stream; a real profile spread does keep."""
+    SIZES = ((8, 5), (10, 10), (10, 20), (24, 20))
+
+    def keeps(self, k, n, treated, control, *, basis, trials, seed, pairs=3):
+        import random
+        rng = random.Random(seed)
+        kept = 0
+        for _ in range(trials):
+            t_traits, c_traits = member_traits(rng, k, treated), member_traits(rng, k, control)
+            if treated == control == "offsets":
+                c_traits = t_traits  # the same guids: the same #597 offsets on both sides
+            if treated == "profiles":
+                c_traits = {g: (offset, 1.0, 0.0) for g, (offset, _, _) in t_traits.items()}
+            if basis == "per pair":  # the pairs repeat one stream: the very same draws in every pair
+                t_seed, c_seed = rng.random(), rng.random()
+                t = [exgauss_members(random.Random(t_seed), t_traits, n)] * pairs
+                c = [exgauss_members(random.Random(c_seed), c_traits, n)] * pairs
+            else:
+                t = [exgauss_members(rng, t_traits, n) for _ in range(pairs)]
+                c = [exgauss_members(rng, c_traits, n) for _ in range(pairs)]
+            kept += humanizer.judge_spread(t, c, "follow", basis)["ok"]
+        return kept / trials
+
+    def test_noise_alone_keeps_at_most_about_the_test_level(self):
+        for k, n in self.SIZES:
+            for basis in ("per pair", "pooled"):
+                rate = self.keeps(k, n, "noise", "noise", basis=basis, trials=300, seed=k * 100 + n)
+                self.assertLessEqual(rate, 0.05, (k, n, basis, rate))
+
+    def test_profiles_that_change_nothing_keep_at_most_about_the_test_level(self):
+        # #597's member offsets spread the members on both sides alike (the same guids); a profile that did nothing
+        # must not pass for one.
+        for k, n in self.SIZES:
+            rate = self.keeps(k, n, "offsets", "offsets", basis="per pair", trials=300, seed=7 + k * 100 + n)
+            self.assertLessEqual(rate, 0.05, (k, n, rate))
+
+    def test_a_real_profile_spread_keeps(self):
+        # 24 members over 3 independent pairs of 20 follow delays each.
+        rate = self.keeps(24, 20, "profiles", "offsets", basis="pooled", trials=60, seed=11)
+        self.assertGreaterEqual(rate, 0.7)
+
+    def test_the_f_survival_matches_known_quantiles(self):
+        self.assertAlmostEqual(humanizer.f_survival(3.0, 2, 10), 0.0954, places=4)
+        self.assertAlmostEqual(humanizer.f_survival(2.0, 23, 456), 0.00398, delta=0.0003)
+        self.assertAlmostEqual(humanizer.f_survival(1.0, 7, 32), 0.4498, delta=0.001)
+        self.assertEqual(humanizer.f_survival(0.0, 3, 30), 1.0)
+
+
+class SpreadBasisTest(unittest.TestCase):
+    def sides(self, *, seeds=lambda pair, side: pair, repeat=False):
+        sides = {"control": [], "treatment": []}
+        for pair in (1, 2, 3):
+            for side in ("control", "treatment"):
+                lines = profile_lines(side, 1 if repeat else pair, stream_seed=seeds(pair, side))
+                sides[side].append(dict(pair=pair, humanizer=humanizer.minute_summary("\n".join(lines)),
+                                        members=humanizer.member_summary("\n".join(lines))))
+        return sides
+
+    def test_pairs_with_their_own_seeds_pool(self):
+        self.assertEqual(humanizer.spread_basis(self.sides(), 3), ("pooled", 0))
+
+    def test_no_seed_one_seed_or_repeated_draws_are_judged_pair_by_pair(self):
+        self.assertEqual(humanizer.spread_basis(self.sides(seeds=lambda pair, side: None), 3)[0], "per pair")
+        self.assertEqual(humanizer.spread_basis(self.sides(seeds=lambda pair, side: 0), 3)[0], "per pair")
+        self.assertEqual(humanizer.spread_basis(self.sides(seeds=lambda pair, side: 4), 3)[0], "per pair")
+        self.assertEqual(humanizer.spread_basis(self.sides(seeds=lambda pair, side: pair + (side == "control")), 3)[0],
+                         "per pair")
+        # Seeds logged as distinct, yet every member drew exactly the same delays in every run: repeats all the same.
+        basis, repeats = humanizer.spread_basis(self.sides(repeat=True), 3)
+        self.assertEqual((basis, repeats), ("per pair", 48))

@@ -16,15 +16,19 @@ The judge applies the prototype's kill criteria (PR #597, humanizer-fit.md 3.4) 
 (nothing comparable was measured) is kept apart from behaviour (what the humanizer did).
 
 `flip="profiles"` judges the skill profiles (`Leeroy.Humanizer.Profiles`, X3) instead: both sides humanized
-(`Enable = 1`), the control with `Profiles = 0`, the treatment with `Profiles = 1`. The kill lines are the same; the
-keep line is the spread between members, from mod-leeroy's own `humanizer_member` lines: the between-member sd of the
-members' mean follow delay over the within-member sd, corrected for sampling noise (one-way random-effects ANOVA), at
-least SPREAD_KEEP and above the control's. A keep covers what acted: the follow delay, precision (the spots it moved)
-and, only when the treatment waited enough urgent delays, the urgent path; the report's `scope` says which.
+(`Enable = 1`), the control with `Profiles = 0`, the treatment with `Profiles = 1`, and each pair with its own stream
+seed (`Leeroy.Humanizer.Seed` = the pair's number, on both of its sides). The kill lines are the same; the keep line is
+the spread between members, from mod-leeroy's own `humanizer_member` lines (`spread_decision`): the between-member sd
+of the members' mean follow delay over the within-member sd, corrected for sampling noise (one-way random-effects
+ANOVA), at least SPREAD_KEEP, the members' means apart beyond chance (an F test at SPREAD_ALPHA) and the spread above
+the control's beyond chance (each member's treatment mean against its own control mean, the same guids). A keep covers
+what acted: the follow delay, precision (the spots it moved) and, only when the treatment waited enough urgent delays,
+the urgent path; the report's `scope` says which.
 """
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -43,6 +47,8 @@ SIDES = {"control": dict(zip(KEYS, ("0", "1", "1", "1", "1"))),
 # The profiles A/B: the humanizer on both sides, the skill profiles off in the control and on in the treatment, at
 # their full spread.
 PROFILE_KEYS = ("Leeroy.Humanizer.Profiles", "Leeroy.Humanizer.ProfileSpread")
+# Each pair of the profiles A/B runs its own stream seed, so its pairs are independent samples (run() writes it).
+SEED_KEY = "Leeroy.Humanizer.Seed"
 FLIPS = ("enable", "profiles")
 FLIP_SIDES = {"enable": SIDES,
               "profiles": {"control": dict(SIDES["treatment"], **dict(zip(PROFILE_KEYS, ("0", "1")))),
@@ -86,6 +92,9 @@ MEMBER_PROFILE = ("hint", "tier", "skill_milli", "reaction_milli", "lapse_milli"
 # A member counts with MIN_MEMBER_DRAWS delays of a kind, a spread needs MIN_SPREAD_MEMBERS such members, and the
 # urgent path is judged only when the treatment waited MIN_URGENT_WAITS urgent delays.
 SPREAD_KEEP = 0.25
+# Both chance tests (members apart, and apart more than in the control) at this level: noise alone keeps at most
+# about this often (TestSpreadDecision simulates it).
+SPREAD_ALPHA = 0.05
 MIN_MEMBER_DRAWS = 5
 MIN_SPREAD_MEMBERS = 8
 MIN_URGENT_WAITS = 30
@@ -103,7 +112,7 @@ def _ratio(a, b):
 
 def keys_for(flip):
     """The switches a flip writes."""
-    return KEYS + PROFILE_KEYS if flip == "profiles" else KEYS
+    return KEYS + PROFILE_KEYS + (SEED_KEY,) if flip == "profiles" else KEYS
 
 
 def order(pair):
@@ -114,9 +123,9 @@ def order(pair):
 def minute_summary(text):
     """mod-leeroy's own `humanizer_minute` lines in one run's Server.log: the switches each line reports and its
     counters summed. A line cut short is counted as torn, never read; `humanizer_invalid` warnings are counted."""
-    summary = dict(lines=0, torn=0, invalid_switches=0, on=[], knobs=[], profiles=[], without_profiles=0,
+    summary = dict(lines=0, torn=0, invalid_switches=0, on=[], knobs=[], profiles=[], without_profiles=0, seeds=[],
                    members_max=0, totals={k: 0 for k in SUMMED + OPTIONAL_SUMMED})
-    on, knobs, profiles = set(), set(), set()
+    on, knobs, profiles, seeds = set(), set(), set(), set()
     for raw in text.splitlines():
         if "humanizer_invalid" in raw:
             summary["invalid_switches"] += 1
@@ -146,8 +155,10 @@ def minute_summary(text):
             profiles.add(int(fields["profiles"]))
         else:
             summary["without_profiles"] += 1
+        if fields.get("seed", "").isdigit():
+            seeds.add(int(fields["seed"]))
     summary["on"], summary["knobs"] = sorted(on), [list(k) for k in sorted(knobs)]
-    summary["profiles"] = sorted(profiles)
+    summary["profiles"], summary["seeds"] = sorted(profiles), sorted(seeds)
     return summary
 
 
@@ -192,17 +203,57 @@ def pooled_members(runs):
     return pooled
 
 
+def _beta_fraction(a, b, x):
+    """The continued fraction of the regularized incomplete beta function (modified Lentz)."""
+    tiny = 1e-300
+    c, d = 1.0, 1.0 - (a + b) * x / (a + 1.0)
+    d = 1.0 / (d if abs(d) > tiny else tiny)
+    h = d
+    for m in range(1, 400):
+        for numerator in (m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)),
+                          -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))):
+            d = 1.0 + numerator * d
+            d = 1.0 / (d if abs(d) > tiny else tiny)
+            c = 1.0 + numerator / c
+            c = c if abs(c) > tiny else tiny
+            h *= d * c
+        if abs(d * c - 1.0) < 1e-13:
+            break
+    return h
+
+
+def _beta_regularized(a, b, x):
+    """I_x(a, b), the regularized incomplete beta function."""
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x))
+    if x < (a + 1) / (a + b + 2):
+        return front * _beta_fraction(a, b, x) / a
+    return 1.0 - front * _beta_fraction(b, a, 1 - x) / b
+
+
+def f_survival(f, df1, df2):
+    """P(F > f) for an F distribution with (df1, df2) degrees of freedom: a test's chance of so large a ratio by
+    chance alone."""
+    if not f > 0:
+        return 1.0
+    return _beta_regularized(df2 / 2.0, df1 / 2.0, df2 / (df2 + df1 * f))
+
+
 def spread(members, kind):
     """The spread between members of one delay kind ("follow" or "urgent"), from their counts, sums and sums of
     squares (ms). Members with MIN_MEMBER_DRAWS delays or more count. `ratio` is the between-member sd over the
     within-member sd with the sampling noise taken out (one-way random-effects ANOVA, unbalanced): the members' means
     differ by chance alone by about the within sd over the root of their draws, which at a raid's 20 draws a member
     is a quarter of the within sd, the whole keep line. `raw_ratio` is the uncorrected sd of the means over the root
-    of the mean within variance, for the record only. None when fewer than MIN_SPREAD_MEMBERS members count."""
+    of the mean within variance, for the record only. `p` is the one-way ANOVA F test's chance that members this far
+    apart come from one distribution. None when fewer than MIN_SPREAD_MEMBERS members count."""
     rows = [(m[kind], m[f"{kind}_ms"], m[f"{kind}_ms2"]) for m in members.values()
             if m.get(kind, 0) >= MIN_MEMBER_DRAWS]
     k, total = len(rows), sum(n for n, _, _ in rows)
-    out = dict(members=k, draws=total, ratio=None, raw_ratio=None, between_ms=None, within_ms=None)
+    out = dict(members=k, draws=total, ratio=None, raw_ratio=None, between_ms=None, within_ms=None, p=None)
     if k < MIN_SPREAD_MEMBERS:
         return out
     means = [s / n for n, s, _ in rows]
@@ -217,8 +268,108 @@ def spread(members, kind):
     mean_of_means = sum(means) / k
     raw_sd = (sum((m - mean_of_means) ** 2 for m in means) / (k - 1)) ** 0.5
     out.update(ratio=between ** 0.5 / msw ** 0.5, raw_ratio=raw_sd / (sum(variances) / k) ** 0.5,
-               between_ms=between ** 0.5, within_ms=msw ** 0.5)
+               between_ms=between ** 0.5, within_ms=msw ** 0.5, p=f_survival(msb / msw, k - 1, total - k))
     return out
+
+
+def paired_spread(treated, control, kind):
+    """Whether the treatment spreads the members more than the control does, beyond chance. The sides run the same
+    guids, so each member's mean delay can be set against its own: without a profile effect a member's treatment mean
+    differs from its control mean only by sampling noise, whatever spread the control has of its own (#597's member
+    offsets); with one, the differences spread more. F = the variance of the differences over their expected noise
+    (each member's within variances over its draws, both sides), at (members - 1, draws - 2 x members) degrees of
+    freedom; `p` its chance. Members with MIN_MEMBER_DRAWS delays on both sides count; None below MIN_SPREAD_MEMBERS.
+    The sides' streams start alike, which only lowers the true noise: the test errs towards no keep."""
+    rows = [(treated[guid], control[guid]) for guid in treated if guid in control
+            and treated[guid].get(kind, 0) >= MIN_MEMBER_DRAWS and control[guid].get(kind, 0) >= MIN_MEMBER_DRAWS]
+    k = len(rows)
+    out = dict(members=k, f=None, p=None)
+    if k < MIN_SPREAD_MEMBERS:
+        return out
+
+    def stats(m):
+        n, s, s2 = m[kind], m[f"{kind}_ms"], m[f"{kind}_ms2"]
+        return n, s / n, max(0.0, (s2 - s * s / n) / (n - 1))
+    diffs, noise, df2 = [], [], 0
+    for t, c in rows:
+        (nt, mt, vt), (nc, mc, vc) = stats(t), stats(c)
+        diffs.append(mt - mc)
+        noise.append(vt / nt + vc / nc)
+        df2 += nt + nc - 2
+    expected = sum(noise) / k
+    if expected <= 0:
+        return out
+    mean = sum(diffs) / k
+    f = sum((d - mean) ** 2 for d in diffs) / (k - 1) / expected
+    out.update(f=f, p=f_survival(f, k - 1, df2))
+    return out
+
+
+def spread_decision(treated, control, kind="follow"):
+    """One sample's keep test (both sides' members by guid): the treatment's corrected spread at least SPREAD_KEEP,
+    its members apart beyond chance (`spread`'s F test) and apart more than in the control (above its spread, and
+    `paired_spread`'s test), both at SPREAD_ALPHA. `measurable` when both tests could be made."""
+    t, c, pair = spread(treated, kind), spread(control, kind), paired_spread(treated, control, kind)
+    measurable = t["ratio"] is not None and pair["p"] is not None
+    ok = (measurable and t["ratio"] >= SPREAD_KEEP and t["p"] < SPREAD_ALPHA and pair["p"] < SPREAD_ALPHA
+          and (c["ratio"] is None or t["ratio"] > c["ratio"]))
+    return dict(ok=bool(ok), measurable=measurable, treatment=t, control=c, paired=pair)
+
+
+def judge_spread(treated, control, kind, basis):
+    """The keep test over the pairs: `treated` and `control` hold each pair's members (one dict a pair, in order).
+    "pooled": the pairs ran their own stream seeds, so they are independent samples: the sides' members are summed by
+    guid and tested once. "per pair": they repeat one stream, so pooling would count the same draws again: each pair is
+    tested alone and a majority of the pairs that can be tested must pass (a repeated sample passes or fails together,
+    so this keeps noise at a single test's rate)."""
+    if basis == "pooled":
+        decision = spread_decision(_pool(treated), _pool(control), kind)
+        return dict(basis=basis, ok=decision["ok"], measurable=decision["measurable"], decisions=[decision],
+                    ratio=decision["treatment"]["ratio"])
+    decisions = [spread_decision(t, c, kind) for t, c in zip(treated, control)]
+    tested = [d for d in decisions if d["measurable"]]
+    ratios = sorted(d["treatment"]["ratio"] for d in tested)
+    return dict(basis=basis, ok=bool(tested) and 2 * sum(d["ok"] for d in tested) > len(tested),
+                measurable=bool(tested), decisions=decisions, ratio=ratios[len(ratios) // 2] if ratios else None)
+
+
+def _pool(samples):
+    pooled = {}
+    for members in samples:
+        for guid, member in members.items():
+            into = pooled.setdefault(guid, {key: 0 for key in MEMBER_SUMMED})
+            for key in MEMBER_SUMMED:
+                into[key] += member.get(key, 0)
+    return pooled
+
+
+def spread_basis(sides, pairs):
+    """Whether the pairs are independent samples ("pooled": every run logged one non-zero seed, its pair's, the same on
+    both sides and another in every pair) or repeats of one stream ("per pair"), and how many members drew exactly the
+    same delays in every run of a side (identical sums: a repeated stream seen directly)."""
+    seeds = {}
+    independent = True
+    for side in SIDES:
+        for r in sides[side]:
+            logged = ((r.get("humanizer") or {}).get("seeds")) or []
+            if len(logged) != 1 or not logged[0]:
+                independent = False
+            else:
+                seeds.setdefault(r.get("pair"), set()).add(logged[0])
+    if independent and (len(seeds) != pairs or any(len(v) != 1 for v in seeds.values())
+                        or len({next(iter(v)) for v in seeds.values()}) != len(seeds)):
+        independent = False
+    repeats = 0
+    for side in SIDES:
+        samples = [((r.get("members") or {}).get("members") or {}) for r in sides[side]]
+        if len(samples) > 1:
+            for guid, member in samples[0].items():
+                key = tuple(member.get(k, 0) for k in ("follow", "follow_ms", "follow_ms2", "urgent", "urgent_ms"))
+                if key[0] and all(tuple(s.get(guid, {}).get(k, 0) for k in ("follow", "follow_ms", "follow_ms2",
+                                                                            "urgent", "urgent_ms")) == key
+                                  for s in samples[1:]):
+                    repeats += 1
+    return ("pooled" if independent and not repeats else "per pair"), repeats
 
 
 def _pmon_updates(stats):
@@ -412,31 +563,42 @@ def _profiles_success(sides, measured, rate, misses, notes):
     keep_line = HIT_KEEP * rate["control"]
     success = dict(hits=dict(value=rate["treatment"], target=f"<= {HIT_KEEP} x control ({keep_line:.3f})",
                              met=rate["treatment"] <= keep_line))
-    spreads = {side: {kind: spread(pooled_members(sides[side]), kind) for kind in ("follow", "urgent")}
-               for side in SIDES}
-    measured["spread"] = spreads
-    treated, control = spreads["treatment"], spreads["control"]
+    pairs = sorted({r.get("pair") for side in SIDES for r in sides[side]})
+    basis, repeats = spread_basis(sides, len(pairs))
+    by_pair = {side: [next((((r.get("members") or {}).get("members") or {}) for r in sides[side]
+                            if r.get("pair") == p), {}) for p in pairs] for side in SIDES}
+    spreads = {kind: judge_spread(by_pair["treatment"], by_pair["control"], kind, basis)
+               for kind in ("follow", "urgent")}
+    measured["spread"] = dict(spreads, basis=basis, identical_repeats=repeats)
+    if basis == "per pair":
+        notes.append(f"spread basis: per pair ({repeats} members drew identical delays in every run of a side, or the "
+                     "runs logged no distinct seed=): the pairs repeat one stream, so each pair is judged alone and a "
+                     "majority must pass; pooling them would count the same draws again")
     acted = measured["treatment"]["stacking"]["acted"]
     scope = []
-    follow = treated["follow"]
-    if follow["ratio"] is None:
-        misses.append(f"follow spread: only {follow['members']} members drew {MIN_MEMBER_DRAWS} or more follow delays "
-                      f"(the spread needs {MIN_SPREAD_MEMBERS}): run more pairs")
+    follow = spreads["follow"]
+    if not follow["measurable"]:
+        misses.append(f"follow spread: fewer than {MIN_SPREAD_MEMBERS} members drew {MIN_MEMBER_DRAWS} or more follow "
+                      "delays on both sides of a sample: run more pairs")
     else:
         scope.append("follow")
-        base = control["follow"]["ratio"]
-        success["follow_spread"] = dict(value=follow["ratio"], control=base, raw=follow["raw_ratio"],
-                                        target=f">= {SPREAD_KEEP} and above control",
-                                        met=follow["ratio"] >= SPREAD_KEEP and (base is None or follow["ratio"] > base))
+        first = follow["decisions"][0]
+        success["follow_spread"] = dict(value=follow["ratio"], basis=basis,
+                                        p=[d["treatment"]["p"] for d in follow["decisions"]],
+                                        paired_p=[d["paired"]["p"] for d in follow["decisions"]],
+                                        control=first["control"]["ratio"],
+                                        target=f">= {SPREAD_KEEP}, members apart and above control beyond chance "
+                                               f"(p < {SPREAD_ALPHA})", met=follow["ok"])
     if acted["jittered"]:
         scope.append("precision")
     else:
         notes.append("in the treatment, precision never moved a spot: this receipt does not cover it")
-    urgent = treated["urgent"]
-    if acted["urgent_delays"] >= MIN_URGENT_WAITS and urgent["ratio"] is not None:
+    urgent = spreads["urgent"]
+    if acted["urgent_delays"] >= MIN_URGENT_WAITS and urgent["measurable"]:
         scope.append("urgent")
-        success["urgent_spread"] = dict(value=urgent["ratio"], control=control["urgent"]["ratio"],
-                                        target=f">= {SPREAD_KEEP}", met=urgent["ratio"] >= SPREAD_KEEP)
+        success["urgent_spread"] = dict(value=urgent["ratio"], basis=basis,
+                                        target=f">= {SPREAD_KEEP}, members apart and above control beyond chance "
+                                               f"(p < {SPREAD_ALPHA})", met=urgent["ok"])
     else:
         notes.append(f"scope: the treatment waited {acted['urgent_delays']} urgent delays ({acted['urgent_skipped']} "
                      f"skipped by a deadline; {MIN_URGENT_WAITS} and a spread over {MIN_SPREAD_MEMBERS} members are "
@@ -654,8 +816,9 @@ def run(layout, *, case, pairs=MIN_PAIRS, flip="enable", log=print):
                   out=str(out), sides=sides, runs=[])
     try:
         for pair, side in [(p, s) for p in range(1, pairs + 1) for s in order(p)]:
-            offline._set(layout, LEEROY_CONF, sides[side])
-            if any(read_conf(path).get(k) != v for k, v in sides[side].items()):
+            wanted = dict(sides[side], **({SEED_KEY: str(pair)} if flip == "profiles" else {}))
+            offline._set(layout, LEEROY_CONF, wanted)
+            if any(read_conf(path).get(k) != v for k, v in wanted.items()):
                 raise LayoutError("the humanizer switches did not take in the dojo's mod_leeroy.conf")
             log(f"humanizer A/B {case}: pair {pair}/{pairs}, {side}")
             child = _child(case, layout, log)
@@ -688,11 +851,14 @@ def summary_line(report):
     def num(value, fmt="{:.3f}"):
         return fmt.format(value) if isinstance(value, (int, float)) else "n/a"
     if report.get("flip") == "profiles":
-        follow = ((m.get("spread") or {}).get("treatment") or {}).get("follow") or {}
-        base = ((m.get("spread") or {}).get("control") or {}).get("follow") or {}
+        spread_ = m.get("spread") or {}
+        follow = spread_.get("follow") or {}
+        first = (follow.get("decisions") or [{}])[0]
+        base = (first.get("control") or {}).get("ratio")
         return (f"Skill profiles A/B {report.get('case')}: {report.get('decision')} (covers "
                 f"{', '.join(m.get('scope') or []) or 'nothing'}); follow spread {num(follow.get('ratio'))} against "
-                f"control {num(base.get('ratio'))} (keep at {SPREAD_KEEP}); hits/member-min control "
+                f"control {num(base)} (keep at {SPREAD_KEEP}, beyond chance at p < {SPREAD_ALPHA}; "
+                f"{spread_.get('basis', 'n/a')}); hits/member-min control "
                 f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
                 f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
                 f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update ({report.get('out')})")
