@@ -60,22 +60,30 @@ std::string DbmPullTimerText(std::uint32_t seconds);
 // (kMinPullSeconds..kMaxPullSeconds), or nullopt. Minutes, "pull now" and anything else are not a timer.
 std::optional<std::uint32_t> ParsePullText(std::string_view line);
 
-// The one raid warning line a bot leader says with its bar.
+// The one raid warning line a bot raid leader says with its bar.
 std::string BotPullLine(std::uint32_t seconds);
 
-// His running bar for his group.
+// The one raid chat line the dungeon-clear tank says before a boss pull in a raid a human leads, where no bot puts
+// up a bar: short, and one of a few wordings picked by `roll`.
+std::string CountdownLine(std::uint32_t seconds, std::uint32_t roll);
+
+// His cancel (/dbm pull 0) holds a pending pull this long, unless he starts a new bar or a fight starts first.
+inline constexpr std::uint64_t kHisCancelHoldMs = 60000;
+
+// His bar for his group.
 struct HisTimer
 {
-    std::uint64_t endMs = 0;     // 0: none running
-    std::uint64_t endedMs = 0;   // when the last one ran out (a cancel is not an end)
+    std::uint64_t endMs = 0;         // 0: none running
+    std::uint64_t endedMs = 0;       // when the bar ran out (a cancel is not an end); cleared by a new bar or a cancel
+    std::uint64_t cancelledMs = 0;   // when he last cancelled; cleared by a new bar
     std::uint32_t seconds = 0;
 };
 
 enum class TimerChange : std::uint8_t
 {
-    None,        // nothing changed (a cancel with nothing running)
+    None,
     Started,     // a new bar, or a restart
-    Cancelled,
+    Cancelled,   // his cancel, whether or not a bar of his was running (it also stops a bot's)
 };
 
 TimerChange ApplyPullSignal(HisTimer& timer, PullSignal signal, std::uint64_t nowMs);
@@ -83,6 +91,10 @@ bool TimerRunning(HisTimer const& timer, std::uint64_t nowMs);
 // True once, on the first call at or after the bar's end; the bar is then over.
 bool TimerRanOut(HisTimer& timer, std::uint64_t nowMs);
 bool TimerEndedRecently(HisTimer const& timer, std::uint64_t nowMs);
+// His cancel still holds pulls (kHisCancelHoldMs, no bar of his running).
+bool HisCancelHolds(HisTimer const& timer, std::uint64_t nowMs);
+// Either holds a pull: his bar running, or his recent cancel.
+bool HisBarHolds(HisTimer const& timer, std::uint64_t nowMs);
 
 // Who the tank pulls when his bar runs out (outside dungeon-clear, which pulls by itself): his skull, else his
 // hostile selection, else the nearest boss. Each candidate must be alive, attackable and out of combat.
@@ -142,49 +154,58 @@ bool SayReadyLine(NotReady verdict, bool saidThisCheck, std::uint64_t nowMs, std
 std::string_view ReadyLineText(NotReady verdict);
 
 // ---------------------------------------------------------------------------------------------------------------
-// A bot leader's boss pull (dungeon-clear's engage, through its pull gate): a ready check at most once per boss
-// attempt, then a kBotPullSeconds bar, then the pull. His own bar replaces the bot's; his "not ready" waits
-// kNotReadyGraceMs; nobody waits for him beyond the check's window.
+// A dungeon-clear boss pull (its engage, through its pull gate), only with him in the group to see it:
+// - a raid a bot leads: a ready check at most once per boss attempt (his "not ready" waits kNotReadyGraceMs, and
+//   nobody waits for him beyond the check's window), then a kBotPullSeconds DBM bar with one raid warning;
+// - a raid a human leads: no ready check and no bar, never waiting on him: the tank says one countdown line and
+//   holds kBotPullSeconds;
+// - a party: only his own bar holds;
+// - no human in the group (an offline raid): nothing.
+// Then the pull. His bar replaces the bot's countdown; his cancel holds the pull (kHisCancelHoldMs).
 enum class Stage : std::uint8_t
 {
     Start,
     ReadyCheck,
     Grace,
-    BotTimer,
+    BotTimer,    // the bot's countdown: its DBM bar, or the tank's line
     HisTimer,
-    Done,       // the pull goes ahead
+    HisCancel,
+    Done,        // the pull goes ahead
 };
 
 struct Ritual
 {
     Stage stage = Stage::Start;
     std::uint64_t sinceMs = 0;      // this stage's start
-    std::uint64_t timerEndMs = 0;   // the bot's bar
+    std::uint64_t timerEndMs = 0;   // the bot's countdown
     bool readyCheckSent = false;    // this attempt; never a second
-    bool timerSent = false;         // the bot's bar is up (cancel it if the pull is called off)
+    bool timerSent = false;         // the bot's DBM bar is up (cancel it if the pull is called off)
 };
 
 struct RitualInputs
 {
     std::uint64_t nowMs = 0;
-    bool readyCheck = true;            // switches
+    bool readyCheck = true;            // switches (the ready check also needs the playerbots hook)
     bool pullTimer = true;
     bool boss = true;                  // the pull is a boss's
     bool raid = true;                  // a raid group: a party's pull only waits for his bar
+    bool humanPresent = true;          // he is online in the group: without him there is nobody to see a ritual
+    bool humanLeads = false;           // a human leads the raid: no bot ready check, no bot bar
     bool fighting = false;             // the leader or the boss is in combat
     bool botsAnswered = false;         // every bot of the check has answered
-    bool humanPresent = false;         // he is online in the group
     std::optional<bool> humanReady;    // his answer, once given
     bool hisTimerRunning = false;
     bool hisTimerEndedRecently = false;
+    bool hisCancelHolding = false;
 };
 
 struct RitualActions
 {
     bool startReadyCheck = false;
     bool finishReadyCheck = false;
-    bool startTimer = false;
-    bool cancelTimer = false;
+    bool startTimer = false;    // the bot raid leader's DBM bar and raid warning
+    bool cancelTimer = false;   // take that bar down
+    bool sayLine = false;       // the tank's countdown line (a raid a human leads)
 };
 
 RitualActions Step(Ritual& ritual, RitualInputs const& in);
@@ -240,6 +261,25 @@ struct MarkPlan
 MarkPlan PlanMarks(MarkFacts const& facts, MarkMemory& memory);
 // The fight is over: hands back on for the next one; the record of our last marks is kept.
 void EndFight(MarkMemory& memory);
+
+// An icon's unit for MarkFacts::icons: 0 only when the unit is known dead (or the icon empty). A unit the tank
+// cannot see (another map, out of range, unloaded) keeps its GUID, so it counts as whoever set it, never as free.
+std::uint64_t IconUnit(std::uint64_t guid, bool resolved, bool alive);
+
+// Whether the tank may put the skull on its pull target when his bar runs out. Never over his marks: not when he
+// marked lately, not on a target that carries another icon (the core would clear it), and not over a skull on a
+// living or unseen unit that is not ours.
+struct SkullFacts
+{
+    std::uint64_t target = 0;
+    std::uint64_t skull = 0;           // the skull icon's GUID, 0 for none
+    bool skullResolved = false;        // its unit was found
+    bool skullAlive = false;
+    std::uint64_t ours = 0;            // the skull we set last
+    bool targetHasOtherIcon = false;   // any icon but the skull is on the target
+    bool hisMarkRecent = false;
+};
+bool SkullFree(SkullFacts const& facts);
 }
 
 #endif

@@ -903,9 +903,9 @@ a value that is not a boolean is off (`etiquette_switch_invalid`). With a ritual
 once. Pure policy is `Lib/LeeroyEtiquette.*` (unit tests `TestEtiquette.cpp`); the world-thread side is
 `Guild/Etiquette.cpp`. It needs two local patches, each an inert slot until mod-leeroy installs it (start lines
 `mod-leeroy: ready check hook installed|unavailable` and `mod-leeroy: pull gate installed|unavailable`):
-playerbots' `PlayerbotReadyCheckHook` (a bot's ready check confirm is left to the module) and dungeon-clear's
-`DcPullGate` (the last hold before a boss engage). A build without them leaves his ready checks and every
-dungeon-clear boss pull to stock.
+playerbots' `PlayerbotReadyCheckHook` (a bot's ready check confirm and readiness whisper are left to the module)
+and dungeon-clear's `DcPullGate` (the last hold before a boss engage). A build without them leaves his ready
+checks and every dungeon-clear boss pull to stock, and sends no bot ready check.
 
 - **Marks.** Every 500 ms, in his group and in raids a cast bot leads (offline raids), when the group's main tank
   (`PlayerbotAI::GetMainTankGuid`: the main tank flag, else the first tank) is a bot in a fight: the enemies are the
@@ -915,46 +915,60 @@ dungeon-clear boss pull to stock.
   cross becomes the skull and the next one the cross, until the fight ends. A single trash mob gets nothing. A boss
   fought alone gets the skull; once adds or another boss join, our skull comes back off and the marks stand down for
   the fight, so a raid strategy's own targeting is never steered to the boss. Any icon on a living unit we did not
-  set (his, the raid lead's `mark` on his say, a playerbots raid strategy's), one of ours that someone cleared or
-  moved, or any mark he set in the last 2 minutes (`MSG_RAID_TARGET_UPDATE` from his client) stands the marks down
-  for the fight: nothing of anyone else's is ever moved or cleared. Bots already follow the skull: playerbots'
+  set (his, the raid lead's `mark` on his say, a playerbots raid strategy's), an icon on a unit the tank cannot see
+  (another map, out of range: counted as whoever set it, never as free), one of ours that someone cleared or moved,
+  or any mark he set in the last 2 minutes (`MSG_RAID_TARGET_UPDATE` from his client) stands the marks down for the
+  fight: nothing of anyone else's is ever moved or cleared. Bots already follow the skull: playerbots'
   `rti` value is `skull` by default, and its DPS and tank target values take the rti target first.
 - **His pull timer.** His DBM-Warmane `/dbm pull N` reaches the server as an addon message in raid or party chat
   from his client, prefix `DBMv4-PT`, body `<seconds>[\t<map id>[\t<target name>]]`, 0 cancelling (read from his
   installed `Interface/AddOns/DBM-Core`, an interop fact; no DBM code or text is copied). His own raid or party line
   "pull in 10" ("pull 8", "pulling in 5 sec", DBM's "Pull in 10 sec. (Sent by ...)") starts one too while no bar
-  runs; 3 to 60 seconds. While it runs a dungeon-clear boss pull in his group holds at the standoff and goes at
-  zero (and within 30 s after zero, a pull dungeon-clear reaches goes at once). Without dungeon-clear running in his
-  group the bot main tank pulls at zero: his skull, else his hostile selection (`attack my target`), else the nearest
-  boss out of combat within 60 yards (skulled first, when the skull is free and marks are on, then `attack rti
-  target`); nothing when his group is already fighting.
-- **A bot's pull timer and ready check.** When dungeon-clear leads a raid group's boss pull (his `.dc on`, an
-  offline raid) its pull gate holds the pull for: one ready check per boss attempt (a wipe and a reset boss earn a
-  new one), broadcast from the group's leader if a bot, else an assistant bot (the dungeon-clear leader first), else
-  the dungeon-clear leader; the check ends once every bot has answered and he has (or is not in the group), or
-  after the client's 35 s window, and goes out finished; his "not ready" waits 20 s more. Then a 10 s bar: the same
-  speaker sends `DBMv4-PT\t10` to the raid (no map id, so every DBM shows it; DBM shows a bar only from the raid
-  leader or an assistant, so in a raid he leads the bar shows only when the speaker is an assistant) and says one raid
-  warning, "Pulling in 10". The pull goes at zero. His own bar replaces the bot's; his cancel lets the bot count
-  down instead. A fight starting first calls it all off (`DBMv4-PT\t0` takes a bot bar down). A party's pull waits
-  only for his bar. A pull the gate stops being asked about for 10 s (the run paused or moved on) is closed and
-  starts over without a second ready check.
+  runs; 3 to 60 seconds. While it runs a dungeon-clear boss pull in his group (party or raid) holds at the
+  standoff and goes at zero (and within 30 s after zero, a pull dungeon-clear reaches goes at once). His cancel
+  (`/dbm pull 0`) holds the pull, and takes down a bot bar or stops the tank's countdown, until he starts a new bar, a
+  fight starts or 60 s pass; then the ordinary ritual resumes. Without dungeon-clear running in his group the bot
+  main tank pulls at zero: his skull, else his hostile selection (`attack my target`), else the nearest boss out of
+  combat within 60 yards (skulled first only when the skull is empty, ours or on a dead unit, the target carries no
+  other icon and he marked nothing in the last 2 minutes; then `attack rti target`); nothing when his group is
+  already fighting.
+- **Before a dungeon-clear raid boss pull, only with him in the group** (nobody would see it otherwise: offline
+  raids get no ready check and no countdown, only marks):
+  - *A raid a human leads* (him, a self-bot of his, another player): the dungeon-clear tank says one short raid line
+    (one of a few wordings, "pulling in 10", "ok, pulling in 10", ...) and pulls 10 s later. No bot ready check,
+    no bot bar, no assistant or leader flag ever set, nothing waits on his answer.
+  - *A raid a bot leads*: one ready check per boss attempt (a wipe and a reset boss earn a new one) from the bot
+    raid leader; it ends once every bot has answered and he has, or after the client's 35 s window, and goes out
+    finished; his "not ready" waits 20 s more. Then that leader sends `DBMv4-PT\t10` to the raid (no map id, so
+    every DBM shows it, and the raid leader's bar passes DBM's rank filter) and says one raid warning, "Pulling in
+    10". The pull goes at zero. Without the playerbots hook there is no bot ready check.
+  - His own bar replaces the bot's countdown; his cancel holds it (above). A fight starting first calls it all off
+    (`DBMv4-PT\t0` takes a bot bar down). A party's pull waits only for his bar or his cancel. A pull the gate stops
+    being asked about for 10 s (the run paused or moved on) is closed and starts over without a second ready
+    check; a pull it cannot run (a Realm group, a leader between groups, a boss it cannot see) goes ahead.
+  - **No ritual** for encounters a dungeon-clear event driver or the pull pipeline starts itself, since they never
+    reach the boss engage: Trial of the Crusader (Barrett Ramsey starts every stage: Northrend Beasts, Jaraxxus,
+    the Champions, the Twins, the Lich King's stage), the ICC gunship (the captain's gossip), Blackwing Lair's
+    driver, and the pull-back bosses (`BossPullbackRegistry`); his bar does not hold them either.
 - **Ready checks.** His ready check (as leader or assistant, not in a battleground): every bot of his group answers
   at a human pace, seeded per check: 80% within 0.35-2 s, a tail to 6 s, at least 60 ms apart and spread over at
   least 1.5 s, at most one answer a world tick. Not ready: dead, drinking below 30% mana, or more than 80 yards from
-  whoever started the check (or on another map). Stock's own confirm is held off those bots for 125 s (its force
-  rebuff round still runs). At most one short line a check, from a not-ready bot, half the time and at most once
-  in 10 minutes per group: "drinking", "need a rez" or "omw". The lines, the raid warning and the bar are sent to
-  the group as packets, past the chat hooks, so neither the mind nor mod-ollama-chat takes them for a member's words.
+  whoever started the check (or on another map). Stock's own confirm and its readiness whisper to him ("Hp, Food,
+  Mp, Water", sent when a check opens and again when it finishes) are held off those bots for 125 s (its force
+  rebuff round still runs); with the switch off both are back. At most one short line a check, from a not-ready
+  bot, half the time and at most once in 10 minutes per group: "drinking", "need a rez" or "omw". The lines, the
+  tank's countdown line, the raid warning and the bar are sent to the group as packets, past the chat hooks, so
+  neither the mind nor mod-ollama-chat takes them for a member's words.
 - **Logs** (ids, counts and codes, at most 30 a minute each):
   `etiquette_mark group= tank= skull=<entry>:<guid>|keep|clear cross= enemies= reason=pack|boss|adds|others|his`,
   `etiquette_pull_timer group= source=his_dbm|his_text|his|bot secs= event=start|cancel|release|pull|end entry=
   how=`, `etiquette_ready group= source=his|bot bots= answered= not_ready= spread_ms= his=ready|not_ready|none line=`.
 
-Stock playerbots' own confirm packs the bot's GUID before the state byte, so the core reads the GUID's low byte as
-the state; the hook's answers send the state alone. **Native rebuild required**, with both local patches.
-Unverified in game: his DBM showing a bot's bar and a bot-started ready check in his client, the drinking test, and
-the tank's pull at his zero outside dungeon-clear.
+A local playerbots fix (with the hook) makes stock's own confirm send the state byte alone: it used to pack the
+bot's GUID first, so the core read the GUID's low byte as the state. **Native rebuild required**, with both local
+patches.
+Unverified in game: his DBM showing a bot raid leader's bar and a bot-started ready check in his client, the tank's
+countdown line, the drinking test, and the tank's pull at his zero outside dungeon-clear.
 
 # Ground hazards in the owner's group
 

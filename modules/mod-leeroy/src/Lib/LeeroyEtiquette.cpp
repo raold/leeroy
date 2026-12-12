@@ -181,16 +181,35 @@ std::string BotPullLine(std::uint32_t seconds)
     return "Pulling in " + std::to_string(seconds);
 }
 
+std::string CountdownLine(std::uint32_t seconds, std::uint32_t roll)
+{
+    std::string const n = std::to_string(seconds);
+    switch (roll % 5)
+    {
+        case 0:
+            return "pulling in " + n;
+        case 1:
+            return "Pulling in " + n;
+        case 2:
+            return "ok, pulling in " + n;
+        case 3:
+            return n + "s then I pull";
+        default:
+            return "pull in " + n + ", get ready";
+    }
+}
+
 TimerChange ApplyPullSignal(HisTimer& timer, PullSignal signal, std::uint64_t nowMs)
 {
+    timer.endedMs = 0;   // whatever ended before belongs to an older bar
     if (signal.seconds == 0)
     {
-        if (!TimerRunning(timer, nowMs))
-            return TimerChange::None;
         timer.endMs = 0;
+        timer.cancelledMs = nowMs ? nowMs : 1;
         return TimerChange::Cancelled;
     }
     timer.endMs = nowMs + static_cast<std::uint64_t>(signal.seconds) * 1000;
+    timer.cancelledMs = 0;
     timer.seconds = signal.seconds;
     return TimerChange::Started;
 }
@@ -213,6 +232,17 @@ bool TimerEndedRecently(HisTimer const& timer, std::uint64_t nowMs)
 {
     std::uint64_t const ended = timer.endMs != 0 && nowMs >= timer.endMs ? timer.endMs : timer.endedMs;
     return ended != 0 && nowMs >= ended && nowMs - ended < kHisTimerGraceMs;
+}
+
+bool HisCancelHolds(HisTimer const& timer, std::uint64_t nowMs)
+{
+    return timer.cancelledMs != 0 && !TimerRunning(timer, nowMs) && nowMs >= timer.cancelledMs
+        && nowMs - timer.cancelledMs < kHisCancelHoldMs;
+}
+
+bool HisBarHolds(HisTimer const& timer, std::uint64_t nowMs)
+{
+    return TimerRunning(timer, nowMs) || HisCancelHolds(timer, nowMs);
 }
 
 PullPick PickPullTarget(bool skullOk, bool selectionOk, bool bossOk)
@@ -315,16 +345,22 @@ std::string_view ReadyLineText(NotReady verdict)
 
 namespace
 {
-void StartBotTimer(Ritual& ritual, RitualInputs const& in, bool botBar, RitualActions& actions)
+// The bot's countdown: a bot raid leader's DBM bar, or (a raid a human leads) the tank's line.
+void StartCountdown(Ritual& ritual, RitualInputs const& in, bool countdown, bool botLeads, RitualActions& actions)
 {
     ritual.sinceMs = in.nowMs;
-    if (!botBar)
+    if (!countdown)
     {
         ritual.stage = Stage::Done;
         return;
     }
-    actions.startTimer = true;
-    ritual.timerSent = true;
+    if (botLeads)
+    {
+        actions.startTimer = true;
+        ritual.timerSent = true;
+    }
+    else
+        actions.sayLine = true;
     ritual.timerEndMs = in.nowMs + static_cast<std::uint64_t>(kBotPullSeconds) * 1000;
     ritual.stage = Stage::BotTimer;
 }
@@ -344,10 +380,12 @@ RitualActions Step(Ritual& ritual, RitualInputs const& in)
     RitualActions actions;
     if (ritual.stage == Stage::Done)
         return actions;
-    bool const botRituals = in.boss && in.raid;
-    bool const readyCheck = botRituals && in.readyCheck;
-    bool const botBar = botRituals && in.pullTimer;
-    bool const hisBar = in.pullTimer;
+    // Without him in the group nobody sees a ritual: it only costs time.
+    bool const botRituals = in.boss && in.raid && in.humanPresent;
+    bool const botLeads = botRituals && !in.humanLeads;
+    bool const readyCheck = botLeads && in.readyCheck;
+    bool const countdown = botRituals && in.pullTimer;
+    bool const hisBar = in.pullTimer && in.humanPresent;
 
     if (in.fighting)
     {
@@ -365,6 +403,14 @@ RitualActions Step(Ritual& ritual, RitualInputs const& in)
         ritual.sinceMs = in.nowMs;
         return actions;
     }
+    if (hisBar && in.hisCancelHolding && ritual.stage != Stage::HisCancel)
+    {
+        // His cancel means wait: whatever was counting down stops, and the pull holds.
+        Close(ritual, actions);
+        ritual.stage = Stage::HisCancel;
+        ritual.sinceMs = in.nowMs;
+        return actions;
+    }
 
     switch (ritual.stage)
     {
@@ -379,7 +425,7 @@ RitualActions Step(Ritual& ritual, RitualInputs const& in)
                 ritual.sinceMs = in.nowMs;
             }
             else
-                StartBotTimer(ritual, in, botBar, actions);
+                StartCountdown(ritual, in, countdown, botLeads, actions);
             break;
         case Stage::ReadyCheck:
         {
@@ -393,13 +439,13 @@ RitualActions Step(Ritual& ritual, RitualInputs const& in)
                     ritual.sinceMs = in.nowMs;
                 }
                 else
-                    StartBotTimer(ritual, in, botBar, actions);
+                    StartCountdown(ritual, in, countdown, botLeads, actions);
             }
             break;
         }
         case Stage::Grace:
             if (in.nowMs - ritual.sinceMs >= kNotReadyGraceMs)
-                StartBotTimer(ritual, in, botBar, actions);
+                StartCountdown(ritual, in, countdown, botLeads, actions);
             break;
         case Stage::BotTimer:
             if (in.nowMs >= ritual.timerEndMs)
@@ -413,8 +459,17 @@ RitualActions Step(Ritual& ritual, RitualInputs const& in)
             {
                 if (in.hisTimerEndedRecently)
                     ritual.stage = Stage::Done;
-                else   // he called it off: the bot counts down instead, or the pull goes ahead
-                    StartBotTimer(ritual, in, botBar, actions);
+                else   // gone without running out or a cancel (his switch went off): the bot counts down
+                    StartCountdown(ritual, in, countdown, botLeads, actions);
+            }
+            break;
+        case Stage::HisCancel:
+            if (!in.hisCancelHolding)
+            {
+                // He started nothing new in time: the ordinary ritual resumes from its start (the ready check,
+                // if this attempt has not had one, then the countdown).
+                ritual.stage = Stage::Start;
+                return Step(ritual, in);
             }
             break;
         case Stage::Done:
@@ -453,6 +508,8 @@ char const* StageCode(Stage stage)
             return "bot_timer";
         case Stage::HisTimer:
             return "his_timer";
+        case Stage::HisCancel:
+            return "his_cancel";
         default:
             return "done";
     }
@@ -546,5 +603,23 @@ void EndFight(MarkMemory& memory)
 {
     memory.marking = false;
     memory.standDown = false;
+}
+
+std::uint64_t IconUnit(std::uint64_t guid, bool resolved, bool alive)
+{
+    return guid && (!resolved || alive) ? guid : 0;
+}
+
+bool SkullFree(SkullFacts const& facts)
+{
+    if (!facts.target)
+        return false;
+    if (facts.skull == facts.target)
+        return true;   // already its skull: nothing to change
+    if (facts.hisMarkRecent || facts.targetHasOtherIcon)
+        return false;
+    if (!facts.skull || facts.skull == facts.ours)
+        return true;
+    return facts.skullResolved && !facts.skullAlive;
 }
 }

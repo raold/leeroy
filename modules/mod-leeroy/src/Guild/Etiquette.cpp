@@ -145,6 +145,7 @@ struct GateRequest
 std::unordered_map<std::uint32_t, GateRequest> gates;   // group -> the boss pull its leader holds
 std::uint32_t hisBarGroup = 0;
 Et::HisTimer hisBar;
+std::uint32_t humanGroupLow = 0;   // his group, as the last world tick saw it: no ritual runs for any other
 
 // ---- World thread only. ----
 struct Answer
@@ -245,17 +246,20 @@ bool DcLeads(Group* group)
     return false;
 }
 
-// Who speaks for a bot-led pull: the group's leader if a bot, else an assistant bot (the dungeon-clear leader
-// first), else the dungeon-clear leader. Only the leader's and an assistant's bar show in DBM.
+// A human leads the group: him (a self-bot of his included), another player, or a leader not online. Then no bot
+// starts a ready check or puts up a bar, and none is ever promoted to do it.
+bool HumanLeads(Group* group)
+{
+    std::uint32_t const head = Low(group->GetLeaderGUID());
+    return head == HumanGuid() || !IsBot(FindOnline(head));
+}
+
+// Who speaks for a pull a bot raid leader leads: that leader (DBM shows a bar from the raid leader); else, in a raid
+// a human leads, the dungeon-clear tank, who only says its line.
 Player* Speaker(Group* group, Player* leader)
 {
     if (Player* head = FindOnline(Low(group->GetLeaderGUID())); IsBot(head) && head->GetGroup() == group)
         return head;
-    if (leader && group->IsAssistant(leader->GetGUID()))
-        return leader;
-    for (Player* member : Members(group))
-        if (IsBot(member) && group->IsAssistant(member->GetGUID()))
-            return member;
     return leader;
 }
 
@@ -291,21 +295,13 @@ bool Drinking(Player* bot)
     return false;
 }
 
-// Stock playerbots answers this bot's ready checks itself (its master is a player) unless the hook takes it.
-bool StockAnswers(Player* bot)
-{
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
-    Player* master = ai ? ai->GetMaster() : nullptr;
-    return master && GET_PLAYERBOT_MGR(master);
-}
-
-// Schedules the bots' answers (everyone but the initiator) and keeps stock's own confirm off them.
+// Schedules the bots' answers (everyone but the initiator) and, through the playerbots hook, keeps stock's own
+// confirm and readiness whisper off them. Only ever called with the hook installed.
 void Schedule(Check& check, Group* group, std::uint64_t now)
 {
     std::vector<Player*> bots;
     for (Player* member : Members(group))
-        if (IsBot(member) && member->GetGUID() != check.initiator
-            && (readyHookInstalled.load(std::memory_order_relaxed) || !StockAnswers(member)))
+        if (IsBot(member) && member->GetGUID() != check.initiator)
             bots.push_back(member);
     std::vector<std::uint32_t> const delays =
         Et::AnswerDelaysMs(bots.size(), now ^ (static_cast<std::uint64_t>(Low(group->GetGUID())) << 32));
@@ -513,20 +509,32 @@ struct BossScanner
     }
 };
 
-// Skull a pull target for the tank, when the skull is free (empty, on a dead unit, or ours).
+// Skull a pull target for the tank, never over his marks (Et::SkullFree): the skull empty, ours or on a dead unit,
+// no other icon on the target, and no mark of his lately.
 bool SkullFor(Group* group, Player* tank, Creature* target)
 {
     if (!Current().Marks())
         return false;
+    std::uint32_t const groupLow = Low(group->GetGUID());
+    MarkRecord& record = marks[groupLow];
+    Et::SkullFacts facts;
+    facts.target = target->GetGUID().GetRawValue();
     ObjectGuid const skull = group->GetTargetIcon(Et::kSkull);
-    if (skull == target->GetGUID())
-        return true;
     Unit* holder = skull ? ObjectAccessor::GetUnit(*tank, skull) : nullptr;
-    MarkRecord& record = marks[Low(group->GetGUID())];
-    if (holder && holder->IsAlive() && skull.GetRawValue() != record.memory.skull)
+    facts.skull = skull.GetRawValue();
+    facts.skullResolved = holder != nullptr;
+    facts.skullAlive = holder && holder->IsAlive();
+    facts.ours = record.memory.skull;
+    for (std::size_t i = 0; i < Et::kIcons; ++i)
+        if (i != Et::kSkull && group->GetTargetIcon(static_cast<uint8>(i)) == target->GetGUID())
+            facts.targetHasOtherIcon = true;
+    std::uint64_t const now = NowMs();
+    facts.hisMarkRecent = hisMarkMs && hisMarkGroup == groupLow && now - hisMarkMs < Et::kHisMarkHoldMs;
+    if (!Et::SkullFree(facts))
         return false;
-    group->SetTargetIcon(Et::kSkull, tank->GetGUID(), target->GetGUID());
-    record.memory.skull = target->GetGUID().GetRawValue();
+    if (skull != target->GetGUID())
+        group->SetTargetIcon(Et::kSkull, tank->GetGUID(), target->GetGUID());
+    record.memory.skull = facts.target;
     return true;
 }
 
@@ -611,9 +619,11 @@ void TickHisBar(std::uint64_t now)
     std::uint32_t const groupLow = Low(group->GetGUID());
     std::uint64_t const now = NowMs();
     std::lock_guard guard(shared);
-    bool const hisRunning = sw.PullTimer() && hisBarGroup == groupLow && Et::TimerRunning(hisBar, now);
+    if (groupLow != humanGroupLow)
+        return false;   // he is not in the group (an offline raid): nobody to see a ritual
+    bool const hisRunning = sw.PullTimer() && hisBarGroup == groupLow && Et::HisBarHolds(hisBar, now);
     if (!group->isRaidGroup() && !hisRunning)
-        return false;   // a party's pull waits only for his bar
+        return false;   // a party's pull waits only for his bar or his cancel
     GateRequest& request = gates[groupLow];
     if (request.boss != boss->GetGUID().GetRawValue())
     {
@@ -640,6 +650,13 @@ void Perform(Et::RitualActions const& actions, Group* group, Player* leader, Rit
     }
     if (actions.startReadyCheck)
         StartBotReadyCheck(group, speaker);
+    if (actions.sayLine && leader)
+    {
+        // A raid a human leads: the tank says one line, no bar and no warning.
+        SayToGroup(group, leader, GroupChat(group), LANG_UNIVERSAL, Et::CountdownLine(Et::kBotPullSeconds,
+            urand(0, 99)));
+        LogPull(groupLow, "bot", Et::kBotPullSeconds, "start", record.bossEntry, "line");
+    }
     if (actions.startTimer)
     {
         SendBar(group, speaker, Et::kBotPullSeconds);
@@ -705,7 +722,8 @@ void TickRituals(std::uint64_t now, Et::Switches const& sw)
         record.instanceId = leader->GetInstanceId();
         Et::RitualInputs in;
         in.nowMs = now;
-        in.readyCheck = sw.ReadyCheck();
+        // A bot's ready check needs the hook: without it his bots would answer at once and whisper him.
+        in.readyCheck = sw.ReadyCheck() && readyHookInstalled.load(std::memory_order_relaxed);
         in.pullTimer = sw.PullTimer();
         in.boss = true;   // the gate is asked for dungeon-clear's boss anchors only
         in.raid = group->isRaidGroup();
@@ -713,15 +731,18 @@ void TickRituals(std::uint64_t now, Et::Switches const& sw)
         auto const check = checks.find(groupLow);
         in.botsAnswered = check == checks.end() || AllAnswered(check->second);
         in.humanPresent = human && human->GetGroup() == group;
+        in.humanLeads = HumanLeads(group);
         in.humanReady = check != checks.end() ? check->second.humanReady : std::nullopt;
         in.hisTimerRunning = barGroup == groupLow && Et::TimerRunning(bar, now);
         in.hisTimerEndedRecently = barGroup == groupLow && Et::TimerEndedRecently(bar, now);
+        in.hisCancelHolding = barGroup == groupLow && Et::HisCancelHolds(bar, now);
         Et::Stage const before = record.ritual.stage;
         Perform(Et::Step(record.ritual, in), group, leader, record, groupLow);
         if (record.ritual.stage == Et::Stage::Done && before != Et::Stage::Done)
             LogPull(groupLow, in.hisTimerEndedRecently ? "his" : "bot", 0, "release", record.bossEntry,
                 Et::StageCode(before));
-        bool const hold = Et::Holds(record.ritual) || (sw.PullTimer() && in.hisTimerRunning);
+        bool const hold = Et::Holds(record.ritual)
+            || (sw.PullTimer() && in.humanPresent && (in.hisTimerRunning || in.hisCancelHolding));
         std::lock_guard guard(shared);
         if (auto it = gates.find(groupLow); it != gates.end() && it->second.boss == ask.boss)
             it->second.hold = hold;
@@ -819,7 +840,7 @@ void MarkGroup(Group* group, std::uint64_t now)
     {
         ObjectGuid const guid = group->GetTargetIcon(static_cast<uint8>(i));
         Unit* unit = guid ? ObjectAccessor::GetUnit(*tank, guid) : nullptr;
-        facts.icons[i] = unit && unit->IsAlive() ? guid.GetRawValue() : 0;
+        facts.icons[i] = Et::IconUnit(guid.GetRawValue(), unit != nullptr, unit && unit->IsAlive());
     }
     facts.hisMark = hisMarkMs && hisMarkGroup == groupLow && now - hisMarkMs < Et::kHisMarkHoldMs;
     bool const wasDown = record.memory.standDown;
@@ -1034,6 +1055,13 @@ void TickEtiquette(std::uint32_t /*diffMs*/)
 {
     Et::Switches const sw = Current();
     std::uint64_t const now = NowMs();
+    {
+        Player* human = FindOnline(HumanGuid());
+        Group* group = human ? human->GetGroup() : nullptr;
+        std::uint32_t const groupLow = OrdinaryGroup(group) ? Low(group->GetGUID()) : 0;
+        std::lock_guard guard(shared);
+        humanGroupLow = groupLow;
+    }
     if (sw.PullTimer())
         TickHisBar(now);
     TickRituals(now, sw);

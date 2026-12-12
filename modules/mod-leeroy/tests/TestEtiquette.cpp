@@ -136,7 +136,6 @@ LEEROY_TEST(Etiquette_HisPullTextParses)
 LEEROY_TEST(Etiquette_HisTimerRunsOutOnce)
 {
     HisTimer timer;
-    CHECK(ApplyPullSignal(timer, {0}, 1000) == TimerChange::None);
     CHECK(ApplyPullSignal(timer, {10}, 1000) == TimerChange::Started);
     CHECK(TimerRunning(timer, 10999));
     CHECK(!TimerRanOut(timer, 10999));
@@ -147,6 +146,23 @@ LEEROY_TEST(Etiquette_HisTimerRunsOutOnce)
     CHECK(!TimerRanOut(timer, 11050));
     CHECK(TimerEndedRecently(timer, 11000 + kHisTimerGraceMs - 1));
     CHECK(!TimerEndedRecently(timer, 11000 + kHisTimerGraceMs));
+    CHECK(!HisBarHolds(timer, 11000));
+
+    HisTimer restarted;
+    ApplyPullSignal(restarted, {10}, 0);
+    CHECK(ApplyPullSignal(restarted, {5}, 8000) == TimerChange::Started);
+    CHECK(TimerRunning(restarted, 12999));
+    CHECK(!TimerRunning(restarted, 13000));
+}
+
+LEEROY_TEST(Etiquette_HisCancelHoldsAndClearsAnEarlierEnd)
+{
+    // A cancel with nothing of his running still counts: it stops a bot's countdown.
+    HisTimer idle;
+    CHECK(ApplyPullSignal(idle, {0}, 1000) == TimerChange::Cancelled);
+    CHECK(HisCancelHolds(idle, 1000) && HisBarHolds(idle, 1000));
+    CHECK(HisCancelHolds(idle, 1000 + kHisCancelHoldMs - 1));
+    CHECK(!HisCancelHolds(idle, 1000 + kHisCancelHoldMs) && !HisBarHolds(idle, 1000 + kHisCancelHoldMs));
 
     HisTimer cancelled;
     ApplyPullSignal(cancelled, {10}, 0);
@@ -154,12 +170,21 @@ LEEROY_TEST(Etiquette_HisTimerRunsOutOnce)
     CHECK(!TimerRunning(cancelled, 4001));
     CHECK(!TimerEndedRecently(cancelled, 10000));   // a cancel is not an end
     CHECK(!TimerRanOut(cancelled, 20000));
+    CHECK(HisCancelHolds(cancelled, 20000));
 
-    HisTimer restarted;
-    ApplyPullSignal(restarted, {10}, 0);
-    CHECK(ApplyPullSignal(restarted, {5}, 8000) == TimerChange::Started);
-    CHECK(TimerRunning(restarted, 12999));
-    CHECK(!TimerRunning(restarted, 13000));
+    // A bar that ran out, then his cancel: the old end no longer counts.
+    HisTimer ended;
+    ApplyPullSignal(ended, {10}, 0);
+    CHECK(TimerRanOut(ended, 10000));
+    CHECK(TimerEndedRecently(ended, 12000));
+    ApplyPullSignal(ended, {0}, 12000);
+    CHECK(!TimerEndedRecently(ended, 13000));
+    CHECK(HisCancelHolds(ended, 13000));
+
+    // A new bar ends the cancel's hold and any older end.
+    ApplyPullSignal(ended, {8}, 20000);
+    CHECK(!HisCancelHolds(ended, 20000) && TimerRunning(ended, 20000) && HisBarHolds(ended, 20000));
+    CHECK(!TimerEndedRecently(ended, 20000));
 }
 
 LEEROY_TEST(Etiquette_PullTargetPrefersHisSkullThenHisTarget)
@@ -261,8 +286,10 @@ LEEROY_TEST(Etiquette_AllSwitchesOffHoldNothing)
     RitualInputs in = At(1000);
     in.readyCheck = false;
     in.pullTimer = false;
+    in.hisTimerRunning = true;
+    in.hisCancelHolding = true;
     RitualActions const a = Step(ritual, in);
-    CHECK(!a.startReadyCheck && !a.startTimer && !a.finishReadyCheck && !a.cancelTimer);
+    CHECK(!a.startReadyCheck && !a.startTimer && !a.sayLine && !a.finishReadyCheck && !a.cancelTimer);
     CHECK(!Holds(ritual));
 }
 
@@ -272,13 +299,13 @@ LEEROY_TEST(Etiquette_BotRitualsAreForRaidBossesOnly)
     RitualInputs in = At(1000);
     in.boss = false;
     RitualActions a = Step(trash, in);
-    CHECK(!a.startReadyCheck && !a.startTimer && !Holds(trash));
+    CHECK(!a.startReadyCheck && !a.startTimer && !a.sayLine && !Holds(trash));
 
     Ritual party;
     in = At(1000);
     in.raid = false;
     a = Step(party, in);
-    CHECK(!a.startReadyCheck && !a.startTimer && !Holds(party));
+    CHECK(!a.startReadyCheck && !a.startTimer && !a.sayLine && !Holds(party));
 
     // A party's boss pull still waits for his own bar.
     Ritual partyHis;
@@ -291,7 +318,54 @@ LEEROY_TEST(Etiquette_BotRitualsAreForRaidBossesOnly)
     in.raid = false;
     in.hisTimerEndedRecently = true;
     a = Step(partyHis, in);
-    CHECK(!a.startTimer && !Holds(partyHis));
+    CHECK(!a.startTimer && !a.sayLine && !Holds(partyHis));
+}
+
+LEEROY_TEST(Etiquette_OfflineRaidsGetNoRitual)
+{
+    // Nobody to see a check or a bar: they would only cost time.
+    Ritual ritual;
+    RitualInputs in = At(1000);
+    in.humanPresent = false;
+    RitualActions const a = Step(ritual, in);
+    CHECK(!a.startReadyCheck && !a.startTimer && !a.sayLine && !Holds(ritual));
+}
+
+LEEROY_TEST(Etiquette_RaidHeLeadsGetsOneLineAndTenSeconds)
+{
+    Ritual ritual;
+    RitualInputs in = At(1000);
+    in.humanLeads = true;
+    RitualActions a = Step(ritual, in);
+    CHECK(!a.startReadyCheck && !a.startTimer && a.sayLine);   // no bot check, no bot bar
+    CHECK(ritual.stage == Stage::BotTimer && !ritual.timerSent);
+    in.nowMs = 1000 + kBotPullSeconds * 1000 - 1;
+    a = Step(ritual, in);
+    CHECK(Holds(ritual) && !a.sayLine);
+    in.nowMs = 1000 + kBotPullSeconds * 1000;
+    a = Step(ritual, in);
+    CHECK(!Holds(ritual) && !a.cancelTimer);
+
+    // A fight first: nothing to take down, the line was only words.
+    Ritual fought;
+    in = At(0);
+    in.humanLeads = true;
+    Step(fought, in);
+    in.nowMs = 3000;
+    in.fighting = true;
+    a = Step(fought, in);
+    CHECK(!a.cancelTimer && !Holds(fought));
+
+    // Each line is short and names the count; the wording varies.
+    std::vector<std::string> lines;
+    for (std::uint32_t roll = 0; roll < 10; ++roll)
+    {
+        std::string const line = CountdownLine(10, roll);
+        CHECK(line.find("10") != std::string::npos && line.size() <= 30);
+        if (std::find(lines.begin(), lines.end(), line) == lines.end())
+            lines.push_back(line);
+    }
+    CHECK(lines.size() >= 4);
 }
 
 LEEROY_TEST(Etiquette_BotLeadsReadyCheckThenTenSecondBar)
@@ -302,9 +376,10 @@ LEEROY_TEST(Etiquette_BotLeadsReadyCheckThenTenSecondBar)
     a = Step(ritual, At(3000));
     CHECK(!a.finishReadyCheck && Holds(ritual));
     RitualInputs in = At(6500);
-    in.botsAnswered = true;   // he is not in the raid: nobody waits for him
+    in.botsAnswered = true;
+    in.humanReady = true;
     a = Step(ritual, in);
-    CHECK(a.finishReadyCheck && a.startTimer && ritual.stage == Stage::BotTimer);
+    CHECK(a.finishReadyCheck && a.startTimer && !a.sayLine && ritual.stage == Stage::BotTimer);
     CHECK_EQ(ritual.timerEndMs, std::uint64_t{6500 + kBotPullSeconds * 1000});
     a = Step(ritual, At(6500 + kBotPullSeconds * 1000 - 1));
     CHECK(Holds(ritual) && !a.startTimer);
@@ -318,7 +393,6 @@ LEEROY_TEST(Etiquette_ReadyCheckWaitsForHimOnlyItsWindow)
     Step(ritual, At(0));
     RitualInputs in = At(kReadyWindowMs - 1);
     in.botsAnswered = true;
-    in.humanPresent = true;
     RitualActions a = Step(ritual, in);
     CHECK(!a.finishReadyCheck && ritual.stage == Stage::ReadyCheck);
     in.nowMs = kReadyWindowMs;
@@ -329,7 +403,6 @@ LEEROY_TEST(Etiquette_ReadyCheckWaitsForHimOnlyItsWindow)
     Step(answered, At(0));
     in = At(4000);
     in.botsAnswered = true;
-    in.humanPresent = true;
     in.humanReady = true;
     a = Step(answered, in);
     CHECK(a.finishReadyCheck && a.startTimer);
@@ -341,7 +414,6 @@ LEEROY_TEST(Etiquette_HisNotReadyHoldsTheBotPull)
     Step(ritual, At(0));
     RitualInputs in = At(5000);
     in.botsAnswered = true;
-    in.humanPresent = true;
     in.humanReady = false;
     RitualActions a = Step(ritual, in);
     CHECK(a.finishReadyCheck && !a.startTimer && ritual.stage == Stage::Grace);
@@ -406,17 +478,6 @@ LEEROY_TEST(Etiquette_HisBarReplacesTheBots)
     a = Step(ritual, in);
     CHECK(!a.startTimer && !Holds(ritual));   // the tank pulls at his zero
 
-    // He calls his bar off: the bot counts down instead.
-    Ritual cancelled;
-    in = At(0);
-    in.readyCheck = false;
-    in.hisTimerRunning = true;
-    Step(cancelled, in);
-    in = At(3000);
-    in.readyCheck = false;
-    a = Step(cancelled, in);
-    CHECK(a.startTimer && cancelled.stage == Stage::BotTimer);
-
     // He counted it down before the bots got there: no check, no bar.
     Ritual counted;
     in = At(0);
@@ -431,6 +492,98 @@ LEEROY_TEST(Etiquette_HisBarReplacesTheBots)
     in.hisTimerRunning = true;
     a = Step(offBar, in);
     CHECK(a.startReadyCheck && offBar.stage == Stage::ReadyCheck);
+}
+
+LEEROY_TEST(Etiquette_HisCancelHoldsThePull)
+{
+    // In a raid a bot leads: mid-check his cancel closes the check and holds; once the hold runs out the attempt
+    // (whose check went out) goes on with the bar.
+    Ritual raid;
+    Step(raid, At(0));
+    RitualInputs in = At(3000);
+    in.hisCancelHolding = true;
+    RitualActions a = Step(raid, in);
+    CHECK(a.finishReadyCheck && raid.stage == Stage::HisCancel && Holds(raid));
+    in.nowMs = 50000;
+    a = Step(raid, in);
+    CHECK(!a.startTimer && Holds(raid));
+    a = Step(raid, At(63000));
+    CHECK(!a.startReadyCheck && a.startTimer && raid.stage == Stage::BotTimer);
+
+    // During the bot's bar: the bar comes down.
+    Ritual bar;
+    in = At(0);
+    in.readyCheck = false;
+    Step(bar, in);
+    CHECK(bar.stage == Stage::BotTimer && bar.timerSent);
+    in = At(4000);
+    in.readyCheck = false;
+    in.hisCancelHolding = true;
+    a = Step(bar, in);
+    CHECK(a.cancelTimer && bar.stage == Stage::HisCancel && Holds(bar));
+
+    // During the tank's line in a raid he leads: nothing to take down, the pull holds.
+    Ritual line;
+    in = At(0);
+    in.humanLeads = true;
+    Step(line, in);
+    in.nowMs = 4000;
+    in.hisCancelHolding = true;
+    a = Step(line, in);
+    CHECK(!a.cancelTimer && line.stage == Stage::HisCancel && Holds(line));
+    in.nowMs = 70000;
+    in.hisCancelHolding = false;
+    a = Step(line, in);
+    CHECK(a.sayLine && line.stage == Stage::BotTimer);
+
+    // In a party: his bar, then his cancel, holds; after the hold the pull goes (a party has no bot countdown).
+    Ritual party;
+    in = At(0);
+    in.raid = false;
+    in.hisTimerRunning = true;
+    Step(party, in);
+    in = At(3000);
+    in.raid = false;
+    in.hisCancelHolding = true;
+    a = Step(party, in);
+    CHECK(party.stage == Stage::HisCancel && Holds(party));
+    in = At(63000);
+    in.raid = false;
+    a = Step(party, in);
+    CHECK(!a.startTimer && !a.sayLine && !Holds(party));
+
+    // A new bar of his during the hold: wait for it, and go at its zero.
+    Ritual again;
+    in = At(0);
+    in.hisCancelHolding = true;
+    a = Step(again, in);
+    CHECK(!a.startReadyCheck && again.stage == Stage::HisCancel);   // his cancel came before the pull
+    in = At(5000);
+    in.hisTimerRunning = true;
+    Step(again, in);
+    CHECK(again.stage == Stage::HisTimer);
+    in = At(15000);
+    in.hisTimerEndedRecently = true;
+    Step(again, in);
+    CHECK(!Holds(again));
+
+    // He engages: the hold ends with the fight.
+    Ritual engaged;
+    in = At(0);
+    in.hisCancelHolding = true;
+    Step(engaged, in);
+    in.nowMs = 2000;
+    in.fighting = true;
+    Step(engaged, in);
+    CHECK(!Holds(engaged));
+
+    // Before the pull, then the hold runs out: the attempt's ready check comes first.
+    Ritual early;
+    in = At(0);
+    in.hisCancelHolding = true;
+    Step(early, in);
+    a = Step(early, At(61000));
+    CHECK(a.startReadyCheck && early.stage == Stage::ReadyCheck);
 }
 
 LEEROY_TEST(Etiquette_EachRitualHasItsOwnSwitch)
@@ -449,8 +602,16 @@ LEEROY_TEST(Etiquette_EachRitualHasItsOwnSwitch)
     in = At(3000);
     in.pullTimer = false;
     in.botsAnswered = true;
+    in.humanReady = true;
     a = Step(checkOnly, in);
     CHECK(a.finishReadyCheck && !a.startTimer && !Holds(checkOnly));
+
+    Ritual lineOff;
+    in = At(0);
+    in.humanLeads = true;
+    in.pullTimer = false;
+    a = Step(lineOff, in);
+    CHECK(!a.sayLine && !a.startReadyCheck && !Holds(lineOff));
 }
 
 LEEROY_TEST(Etiquette_TankMarksAPackSkullAndCross)
@@ -593,4 +754,65 @@ LEEROY_TEST(Etiquette_OurOwnLeftoverMarkIsNotSomeoneElses)
     CHECK(!memory.standDown);
     CHECK(!plan.skull);                           // the skull stays on its mob
     CHECK(!plan.cross);                           // and so does the cross
+}
+
+LEEROY_TEST(Etiquette_UnseenIconsAreSomeoneElses)
+{
+    CHECK_EQ(IconUnit(0, false, false), std::uint64_t{0});
+    CHECK_EQ(IconUnit(71, true, false), std::uint64_t{0});    // known dead: free
+    CHECK_EQ(IconUnit(71, true, true), std::uint64_t{71});
+    CHECK_EQ(IconUnit(71, false, false), std::uint64_t{71});  // unseen: still his
+
+    MarkMemory memory;
+    MarkFacts facts;
+    facts.enemies = {Enemy(72, 100.0f), Enemy(73, 90.0f)};
+    facts.tankTarget = 72;
+    facts.icons[kSkull] = IconUnit(79, false, false);   // his skull on a mob the tank cannot see
+    MarkPlan plan = PlanMarks(facts, memory);
+    CHECK(!plan.skull && !plan.cross && memory.standDown);
+
+    // Our own skull on a mob gone out of sight is still ours.
+    MarkMemory ours;
+    ours.skull = 79;
+    MarkFacts seen;
+    seen.enemies = {Enemy(72, 100.0f), Enemy(73, 90.0f)};
+    seen.tankTarget = 72;
+    seen.icons[kSkull] = IconUnit(79, false, false);
+    plan = PlanMarks(seen, ours);
+    CHECK(!ours.standDown && plan.skull && *plan.skull == 72);
+}
+
+LEEROY_TEST(Etiquette_SkullAtHisZeroNeverOverHisMarks)
+{
+    SkullFacts bare;
+    bare.target = 81;
+    CHECK(SkullFree(bare));                       // no skull up
+    SkullFacts already = bare;
+    already.skull = 81;
+    already.hisMarkRecent = true;
+    CHECK(SkullFree(already));                    // his own skull on it: nothing to change
+    SkullFacts ours = bare;
+    ours.skull = 82;
+    ours.ours = 82;
+    ours.skullResolved = ours.skullAlive = true;
+    CHECK(SkullFree(ours));
+    SkullFacts dead = bare;
+    dead.skull = 83;
+    dead.skullResolved = true;
+    CHECK(SkullFree(dead));                       // his skull on a dead mob is spent
+    SkullFacts his = bare;
+    his.skull = 84;
+    his.skullResolved = his.skullAlive = true;
+    CHECK(!SkullFree(his));
+    SkullFacts unseen = bare;
+    unseen.skull = 85;
+    CHECK(!SkullFree(unseen));                    // a skull on a unit the tank cannot see is his
+    SkullFacts marked = bare;
+    marked.targetHasOtherIcon = true;             // his cross on the target: the core would clear it
+    CHECK(!SkullFree(marked));
+    SkullFacts lately = bare;
+    lately.hisMarkRecent = true;
+    CHECK(!SkullFree(lately));
+    SkullFacts none;
+    CHECK(!SkullFree(none));
 }
