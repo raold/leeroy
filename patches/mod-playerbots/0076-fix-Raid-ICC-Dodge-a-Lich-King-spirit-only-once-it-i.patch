@@ -1,0 +1,64 @@
+From 83d58bda9856e3f6c45d51b8a79461e1ff0edb8a Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:40:10 -0500
+Subject: [PATCH 76/77] fix(Raid/ICC): Dodge a Lich King spirit only once it is
+ armed
+
+With Playerbots.LichKingMechanics on, every Vile Spirit (and, in the heroic
+Frostmourne room, every Wicked Spirit) within 8 yards of the bot's height was
+a 10-yard hazard. A spirit is harmless until the script arms it: it spawns
+passive and drifts, and 15 seconds later (55 seconds after a Harvest Soul) the
+script turns it aggressive and starts its move and damage searches. Passive
+spirits that drifted low, and the ones frozen in place during Harvest Soul,
+were dodged and blocked escape routes and Defile runs for nothing.
+
+A spirit is now a hazard only while it is aggressive and within 8 yards of
+the bot's height (LichKingMechanics::SpiritThreatens). Ranged bots still
+shoot spirits, armed or not, as before.
+
+The rule that a Vile Spirit is armed exactly when its react state turns
+aggressive comes from lathcf's Lich King phase 3 patch
+(lathcf/azerothcore-playerbots-docker-automated,
+0007-playerbot-lichking-phase3; no licence, so only the idea is used). This
+implementation is our own.
+---
+ src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp | 5 +++--
+ src/Ai/Raid/LichKingMechanicsPolicy.h             | 9 +++++++++
+ 2 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
+index 42f8b5a5..f479d964 100644
+--- a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
++++ b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
+@@ -114,8 +114,9 @@ void IccLichKingMechanicsAction::Refresh(bool force)
+         {
+             if (!bot->IsValidAttackTarget(creature))
+                 continue;
+-            // Airborne spirits can be shot. Only approaching, low spirits threaten a collision.
+-            if (std::abs(creature->GetPositionZ() - bot->GetPositionZ()) < 8.0f)
++            // Passive and airborne spirits can be shot. Only armed, low spirits threaten a collision.
++            if (SpiritThreatens(creature->HasReactState(REACT_AGGRESSIVE),
++                                creature->GetPositionZ() - bot->GetPositionZ()))
+                 hazards.push_back({XY(creature), 10.0f});
+             float const distance = bot->GetExactDist(creature);
+             if (distance < spiritDistance && PlayerbotAI::IsRanged(bot) && !PlayerbotAI::IsHeal(bot) &&
+diff --git a/src/Ai/Raid/LichKingMechanicsPolicy.h b/src/Ai/Raid/LichKingMechanicsPolicy.h
+index fc2ae18c..9ef9dda1 100644
+--- a/src/Ai/Raid/LichKingMechanicsPolicy.h
++++ b/src/Ai/Raid/LichKingMechanicsPolicy.h
+@@ -152,6 +152,15 @@ std::optional<Point> Escape(Point start, Point center, float boundary, std::vect
+     return best;
+ }
+ 
++// A Vile Spirit (and a heroic Wicked Spirit) spawns passive and drifts; the script arms it later (15 s after it
++// spawns, 55 s after a Harvest Soul) by turning it aggressive and starting its move and damage searches. Until then it
++// cannot burst, and may only be shot. An armed one threatens a collision once it is low enough to reach the bot.
++inline constexpr float SpiritReachHeight = 8.0f;
++inline bool SpiritThreatens(bool aggressive, float heightAboveBot)
++{
++    return aggressive && std::abs(heightAboveBot) < SpiritReachHeight;
++}
++
+ inline bool RescueTarget(bool alive, bool passenger, bool attackable)
+ {
+     // The core ejects the passenger below 50% on heroic; do not infer the carry from rounded health.
