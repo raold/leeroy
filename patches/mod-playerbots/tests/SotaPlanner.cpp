@@ -3777,20 +3777,92 @@ bool Ahead(Vec3 from, Vec3 to, Vec3 step)
 // Task 10's executor rules: the boats, boarding, the hunters' path check and the crews' fallback targets.
 void TestCarried()
 {
-    // Ruling F4 and R11: the transport check skips only the bots strand holds aboard or jumping ashore.
+    // Ruling F4 and R11: the transport check skips only the bots strand holds for boat work, or jumping ashore.
     {
         bool boats = true;
         for (std::uint32_t entry = 193182; entry <= 193185; ++entry)
-            boats = boats && KeepsAboard(true, true, entry, false);
-        Check(boats, "boat guard: a bot aboard any of the four SotA boats is held");
-        Check(KeepsAboard(true, true, 0, true), "boat guard: a bot jumping ashore is held, or the check pulls it back");
-        Check(!KeepsAboard(false, true, 193182, false) && !KeepsAboard(false, true, 0, true),
+            for (Act act : {Act::Ride, Act::BoardBoat, Act::JumpAshore, Act::TeleportAshore})
+                boats = boats && KeepsAboard(true, true, act, entry, 5.0f, false);
+        Check(boats, "boat guard: a bot aboard any SotA boat is held while its order is boat work");
+        Check(KeepsAboard(true, true, Act::Move, 0, 0.0f, true) && KeepsAboard(true, true, Act::None, 0, 0.0f, true),
+              "boat guard: a bot jumping ashore is held, or the check pulls it back onto the hull");
+        Check(!KeepsAboard(false, true, Act::Ride, 193182, 5.0f, false) &&
+                  !KeepsAboard(false, true, Act::JumpAshore, 0, 0.0f, true),
               "boat guard: with Playerbots.SotaTactics 0 no bot is held (F4: stock)");
-        Check(!KeepsAboard(true, false, 193183, false) && !KeepsAboard(true, false, 0, true),
+        Check(!KeepsAboard(true, false, Act::Ride, 193183, 5.0f, false) &&
+                  !KeepsAboard(true, false, Act::JumpAshore, 0, 0.0f, true),
               "boat guard: a bot without strand is not held (F4, the R15 control)");
-        Check(!KeepsAboard(true, true, 0, false) && !KeepsAboard(true, true, 190722, false) &&
-                  !KeepsAboard(true, true, 193186, false),
+        bool others = true;
+        for (Act act : {Act::None, Act::Move, Act::Drive, Act::Board, Act::Leave, Act::Capture, Act::UseRelic,
+                        Act::Crew, Act::Hunt})
+            others = others && !KeepsAboard(true, true, act, 193182, 5.0f, false);
+        Check(others, "boat guard: no order, or any order but boat work, gets the stock check (I1)");
+        Check(!KeepsAboard(true, true, Act::Ride, 0, 5.0f, false) &&
+                  !KeepsAboard(true, true, Act::Ride, 190722, 5.0f, false) &&
+                  !KeepsAboard(true, true, Act::Ride, 193186, 5.0f, false),
               "boat guard: a bot on no transport, or on another one, is checked as stock");
+        Check(KeepsAboard(true, true, Act::Ride, 193184, BoatBoardRange, false) &&
+                  !KeepsAboard(true, true, Act::JumpAshore, 193184, BoatBoardRange + 0.5f, false),
+              "boat guard: only within 60 yd of the boat it rides");
+
+        // The review's probe cases (Review Focus #5): none of them is held.
+        Snapshot s = Match(15);
+        std::uint64_t const told = Ranked(s, 0);
+        std::uint64_t const freed = Ranked(s, 1);
+        std::uint64_t const guard = Defender(s, 0);
+        Find(s, told).commanded = true;
+        Find(s, told).boat = 0;
+        Find(s, told).pos = EastDock;
+        Order const stay = Of(s, told);
+        Check(stay.act == Act::None && !KeepsAboard(true, true, stay.act, 193182, 0.0f, false),
+              "boat guard: a bot told to stay or follow gets no order and is never held aboard");
+        Member& walker = Find(s, freed);
+        walker.boat = 0;
+        walker.pos = Vec3{1240.0f, -200.0f, 66.0f};
+        Order const freedOrder = Of(s, freed);
+        float const fromBoat = Dist2d(walker.pos, s.boats[0].pos);
+        Check(freedOrder.act == Act::JumpAshore && !KeepsAboard(true, true, freedOrder.act, 193182, fromBoat, false) &&
+                  NextLandMove(freedOrder.act, walker.pos, s.boats[0].pos) == LandMove::Detach,
+              "boat guard: one released at (1240, -200, 66), still flagged aboard, is not held and only leaves");
+        Find(s, guard).boat = 0;
+        Find(s, guard).pos = Off(EastDock, 3.0f, 0.0f, 0.0f);
+        Order const caught = Def(s, guard);
+        Find(s, guard).pos = DefenderSpawn;
+        Order const caughtFar = Def(s, guard);
+        Check(!KeepsAboard(true, true, caught.act, 193183, 3.0f, false) &&
+                  !KeepsAboard(true, true, caughtFar.act, 193183, Dist2d(DefenderSpawn, s.boats[0].pos), false),
+              "boat guard: a defender a hull ray attached is never held, on the hull or off it");
+        s.boats[0].phase = BoatPhase::Sailing;
+        Find(s, freed).pos = Off(EastDock, 4.0f, 0.0f, 0.0f);
+        Order const ride = Of(s, freed);
+        Check(ride.act == Act::Ride && KeepsAboard(true, true, ride.act, 193182, 4.0f, false),
+              "boat guard: an attacker riding a sailing boat is held");
+    }
+
+    // What sota land does: board by the hull, else swim closer; jump within 60 yd, else only leave; teleport.
+    {
+        Vec3 const boat = EastBoatSpawn;
+        Check(NextLandMove(Act::BoardBoat, Off(boat, 14.9f, 0.0f, 9.0f), boat) == LandMove::Board &&
+                  NextLandMove(Act::BoardBoat, Off(boat, 0.0f, 15.1f, 0.0f), boat) == LandMove::Approach,
+              "land: a bot is set aboard only within 15 yd of its boat; farther off it comes closer (m1)");
+        Check(NextLandMove(Act::JumpAshore, Off(EastDock, 59.9f, 0.0f, 0.0f), EastDock) == LandMove::Jump &&
+                  NextLandMove(Act::JumpAshore, Off(EastDock, 0.0f, 60.1f, 0.0f), EastDock) == LandMove::Detach,
+              "land: a passenger jumps within 60 yd of its boat; farther off it only leaves the boat (I1)");
+        Check(NextLandMove(Act::TeleportAshore, Off(EastDock, 900.0f, 0.0f, 0.0f), EastDock) == LandMove::Teleport &&
+                  NextLandMove(Act::Ride, EastDock, EastDock) == LandMove::None &&
+                  NextLandMove(Act::Move, EastDock, EastDock) == LandMove::None,
+              "land: the teleport goes from anywhere; riding and other acts do nothing");
+        bool spot = true;
+        for (std::uint64_t guid = 0; guid < 16; ++guid)
+        {
+            Vec3 const v = LateJoinSpot(guid);
+            spot = spot && std::fabs(Dist2d(v, LateJoinBeach) - 3.0f) < 0.01f && v.z == LateJoinBeach.z &&
+                   Exact(v, LateJoinSpot(guid + 8));
+        }
+        for (std::uint64_t g = 0; g < 8; ++g)
+            for (std::uint64_t h = g + 1; h < 8; ++h)
+                spot = spot && Dist2d(LateJoinSpot(g), LateJoinSpot(h)) > 2.0f;
+        Check(spot, "land: every teleport lands 3 yd round the core's late-joiner spot, eight places by guid (R9, m6)");
     }
 
     // Land acts end when the bot leaves the boat: detached and ashore, nothing repeats (Task 5 M5).
@@ -3803,8 +3875,9 @@ void TestCarried()
         s.boats[0].phase = BoatPhase::Sailing;
         s.liveMs = TeleportAfterMs + 1000;
         Order const late = Of(s, a);
-        Check(late.act == Act::TeleportAshore && LandDue(late.act, 0, late.slot, m.pos),
-              "land: a passenger still at sea 5 s into the round is teleported");
+        Check(late.act == Act::TeleportAshore && LandDue(late.act, 0, late.slot, m.pos) &&
+                  Exact(late.dest, LateJoinSpot(a)),
+              "land: a passenger still at sea 5 s into the round is teleported to its late-joiner place");
         Check(LandDue(Act::TeleportAshore, -1, -1, m.pos),
               "land: one already off the boat but at sea is teleported too");
         m.boat = -1;

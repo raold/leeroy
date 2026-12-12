@@ -253,19 +253,32 @@ if(NOT actions_raw_bg EQUAL -1 OR NOT battleground_of MATCHES "bot->FindMap\\(\\
                         "SotaWorld::BattlegroundOf, which checks bot->FindMap() == bg->FindBgMap()")
 endif()
 # Task 10, ruling R11: UpdateAI's 1 s transport check re-attaches a bot to whatever hull a ray finds under it, so it
-# would drop a boat passenger the executor holds into the sea, or pull a bot jumping ashore back onto the deck. It
-# skips the bots SotaWorld::HoldsBoatPassenger holds, and that holds none unless the switch is on and the bot has strand
-# (ruling F4: at 0 the check is stock).
-string(FIND "${update_ai}" "if (!nextTransportCheck && !SotaWorld::HoldsBoatPassenger(bot))" boat_guard)
+# would drop a boat passenger the executor holds into the sea, or pull a bot jumping ashore back onto the deck. Two
+# added lines, directly over the untouched stock check, holds the bots SotaWorld::HoldsBoatPassenger names for another
+# second; nothing else tests the transport timer. HoldsBoatPassenger returns false, or Sota::KeepsAboard of the switch,
+# strand and the bot's cached order: no early return holds a bot the switch (F4), the missing strand or an order that
+# is not boat work (Review Focus #5: commanded bots, defenders) would release.
+set(boat_hold "\n    if (!nextTransportCheck && SotaWorld::HoldsBoatPassenger(bot))")
+string(APPEND boat_hold "\n        nextTransportCheck = 1000;")
+string(APPEND boat_hold "\n    if (!nextTransportCheck)\n    {\n        nextTransportCheck = 1000;\n")
+string(FIND "${update_ai}" "${boat_hold}" boat_guard)
 string(REGEX MATCHALL "if \\(!nextTransportCheck" transport_tests "${update_ai}")
 list(LENGTH transport_tests transport_test_count)
 extract_method("${sota}/SotaWorld.cpp" "bool HoldsBoatPassenger(Player* bot)" SotaHoldsBoatPassenger)
 file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaHoldsBoatPassenger.inc" holds_boat)
-set(keeps_aboard "return [^;]*Sota::KeepsAboard\\(sPlayerbotAIConfig\\.SotaTactics,[^;]*HasStrategy\\(\"strand\"")
-if(boat_guard LESS 0 OR NOT transport_test_count EQUAL 1 OR NOT holds_boat MATCHES "${keeps_aboard}")
-    message(FATAL_ERROR "sota_boat_guard: PlayerbotAI::UpdateAI's transport check must read "
-                        "if (!nextTransportCheck && !SotaWorld::HoldsBoatPassenger(bot)), and HoldsBoatPassenger must "
-                        "return Sota::KeepsAboard(sPlayerbotAIConfig.SotaTactics, ...HasStrategy(\"strand\"...)")
+string(REPLACE "return false;" "" holds_held "${holds_boat}")
+string(REGEX MATCHALL "return" holds_returns "${holds_held}")
+list(LENGTH holds_returns holds_return_count)
+set(keeps_aboard "\n    return Sota::KeepsAboard\\(sPlayerbotAIConfig\\.SotaTactics,")
+string(APPEND keeps_aboard "[ \n]*botAI->HasStrategy\\(\"strand\"")
+string(APPEND keeps_aboard "[^;]*order\\.act,[^;]*\\);")
+if(boat_guard LESS 0 OR NOT transport_test_count EQUAL 2 OR NOT holds_return_count EQUAL 1
+   OR NOT holds_boat MATCHES "${keeps_aboard}" OR NOT holds_boat MATCHES "GetValue<Sota::Order>\\(\"sota order\"\\)")
+    message(FATAL_ERROR "sota_boat_guard: PlayerbotAI::UpdateAI must hold with if (!nextTransportCheck && "
+                        "SotaWorld::HoldsBoatPassenger(bot)) nextTransportCheck = 1000; directly over the untouched "
+                        "if (!nextTransportCheck), and HoldsBoatPassenger may return only false or "
+                        "Sota::KeepsAboard(sPlayerbotAIConfig.SotaTactics, botAI->HasStrategy(\"strand\"...), "
+                        "order.act, ...)")
 endif()
 # Every sota action registers in SotaActionContext, which the shared action list adds, and strand names no other.
 set(sota_actions "sota move" "sota use" "sota land" "sota board" "sota leave" "sota hunt" "sota crew")
