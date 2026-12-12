@@ -1,0 +1,1015 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+#include "DojoSota.h"
+#if DOJO_TRAINING_BUILD
+#if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
+#include "DojoRaid.h"
+#include "DojoRuntime.h"
+#include "AccountMgr.h"
+#include "AllBattlegroundScript.h"
+#include "AllGameObjectScript.h"
+#include "AllMapScript.h"
+#include "AllSpellScript.h"
+#include "Battleground.h"
+#include "BattlegroundMgr.h"
+#include "BattlegroundSA.h"
+#include "CharacterCache.h"
+#include "Chat.h"
+#include "CommandScript.h"
+#include "Creature.h"
+#include "DBCStores.h"
+#include "GameObject.h"
+#include "Map.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Opcodes.h"
+#include "PathGenerator.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotFactory.h"
+#include "Playerbots.h"
+#include "PlayerScript.h"
+#include "ServerScript.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "UnitScript.h"
+#include "Vehicle.h"
+#include "World.h"
+#include "WorldPacket.h"
+#include "WorldScript.h"
+#include "WorldSession.h"
+#include "Util/DcBotProvisioning.h"
+#include "Util/DcProvisionBudget.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// The SotA planner (playerbots 0072-0073) is not in every dojo instance's playerbots tree (ruling F3). Without it the
+// trial refuses to start; the probe and the region receipt read it, the observer's own fields do not.
+#if __has_include("SotaPlan.h")
+#include "SotaPlan.h"
+#include "SotaWorld.h"
+#define DOJO_HAS_SOTA_PLAN 1
+#else
+#define DOJO_HAS_SOTA_PLAN 0
+#endif
+
+using nlohmann::json;
+using namespace Acore::ChatCommands;
+namespace
+{
+// Fixed synthetic identities (ruling R14); the command never accepts a caller-supplied GUID. Slot = row % 15; rows
+// 0-14 are Alliance, 15-29 Horde. Spec names follow DojoOffline's table; the DK and Druid slots name theirs (F16).
+struct Fixture { char const* name; uint8 race; uint8 cls; char const* spec; bool healer; };
+constexpr std::size_t SideSlots = 15;
+constexpr std::size_t FixtureCount = 2 * SideSlots;
+constexpr std::array<Fixture, FixtureCount> Fixtures{{
+    {"Sotala", RACE_HUMAN, CLASS_WARRIOR, "arms pve", false}, {"Sotalb", RACE_DWARF, CLASS_PALADIN, "holy pve", true},
+    {"Sotalc", RACE_HUMAN, CLASS_ROGUE, "combat pve", false}, {"Sotald", RACE_DRAENEI, CLASS_MAGE, "fire pve", false},
+    {"Sotale", RACE_DWARF, CLASS_HUNTER, "mm pve", false}, {"Sotalf", RACE_DRAENEI, CLASS_SHAMAN, "resto pve", true},
+    {"Sotalg", RACE_HUMAN, CLASS_DEATH_KNIGHT, "unholy pve", false},
+    {"Sotalh", RACE_HUMAN, CLASS_WARLOCK, "affli pve", false}, {"Sotali", RACE_DWARF, CLASS_PRIEST, "holy pve", true},
+    {"Sotalj", RACE_HUMAN, CLASS_PALADIN, "ret pve", false}, {"Sotalk", RACE_DRAENEI, CLASS_WARRIOR, "prot pve", false},
+    {"Sotall", RACE_DWARF, CLASS_ROGUE, "combat pve", false}, {"Sotalm", RACE_HUMAN, CLASS_MAGE, "fire pve", false},
+    {"Sotaln", RACE_DRAENEI, CLASS_HUNTER, "mm pve", false},
+    {"Sotalo", RACE_DWARF, CLASS_DEATH_KNIGHT, "unholy pve", false},
+    {"Sotaha", RACE_ORC, CLASS_WARRIOR, "arms pve", false}, {"Sotahb", RACE_TAUREN, CLASS_DRUID, "resto pve", true},
+    {"Sotahc", RACE_BLOODELF, CLASS_ROGUE, "combat pve", false},
+    {"Sotahd", RACE_BLOODELF, CLASS_MAGE, "fire pve", false}, {"Sotahe", RACE_ORC, CLASS_HUNTER, "mm pve", false},
+    {"Sotahf", RACE_ORC, CLASS_SHAMAN, "resto pve", true},
+    {"Sotahg", RACE_TAUREN, CLASS_DEATH_KNIGHT, "unholy pve", false},
+    {"Sotahh", RACE_ORC, CLASS_WARLOCK, "affli pve", false}, {"Sotahi", RACE_BLOODELF, CLASS_PRIEST, "holy pve", true},
+    {"Sotahj", RACE_BLOODELF, CLASS_PALADIN, "ret pve", false},
+    {"Sotahk", RACE_TAUREN, CLASS_WARRIOR, "prot pve", false}, {"Sotahl", RACE_ORC, CLASS_ROGUE, "combat pve", false},
+    {"Sotahm", RACE_BLOODELF, CLASS_MAGE, "fire pve", false}, {"Sotahn", RACE_TAUREN, CLASS_HUNTER, "mm pve", false},
+    {"Sotaho", RACE_ORC, CLASS_DEATH_KNIGHT, "unholy pve", false}}};
+
+constexpr uint32 SotaMap = 607, AbMap = 529;
+constexpr uint32 GateCount = 6;  // core order: green, yellow, blue, red, purple, chamber (BG_SA_ANCIENT_GATE)
+constexpr std::array<uint32, 3> BannerSlots{BG_SA_RIGHT_FLAG, BG_SA_LEFT_FLAG, BG_SA_CENTRAL_FLAG};  // east, west, central
+constexpr uint32 CannonEntry = 27894, DemolisherEntry = 28781, ChargeItem = 39213;
+constexpr uint32 OpenRelicSpell = 6247, RelicCriterionSpell = 65246, EndOfRoundSpell = 52459;
+constexpr uint32 RelicMessageAlliance = 10063, RelicMessageHorde = 10064;  // LANG_BG_SA_*_CAPTURED_RELIC
+constexpr std::array<uint32, 3> DamageSpells{52339, 60206, 52408};       // boulder, ram, seaforium; then "other"
+constexpr std::array<uint32, 4> CastSpells{52338, 60206, 49872, 21651};  // boulder, ram, rocket blast, opening
+constexpr uint32 SampleMs = 200, AttackedMs = 10000;                    // R18: health dropped within 10 s
+constexpr uint32 PrepareMs = 600000, LoginMs = 120000, ArriveMs = 120000, ProbeMs = 90000;
+constexpr uint32 LeaveMs = 30000, LeaveRetryMs = 5000, LogoutMs = 60000;
+constexpr uint32 SotaCapMs = 35u * 60000u, AbCapMs = 14u * 60000u;
+constexpr float AtSeaX = 1700.f, SpreadRange = 100.f, SpawnRange = 15.f, PostRange = 25.f;
+constexpr float DefenderSpawnX = 1209.7f, DefenderSpawnY = -65.16f;
+// The docks (spec Appendix A, computed from the boats' animation data) and the core's late-joiner spot.
+constexpr std::array<std::array<float, 2>, 3> Landings{{{1602.90f, -82.11f}, {1619.88f, 31.45f}, {1600.381f, -106.263f}}};
+
+TeamId SideOf(std::size_t row) { return row < SideSlots ? TEAM_ALLIANCE : TEAM_HORDE; }
+char const* SideName(TeamId team) { return team == TEAM_ALLIANCE ? "alliance" : team == TEAM_HORDE ? "horde" : ""; }
+uint32 Bits(uint8 mask) { uint32 n = 0; for (; mask; mask = uint8(mask & (mask - 1))) ++n; return n; }
+float Flat(float ax, float ay, float bx, float by) { return std::hypot(ax - bx, ay - by); }
+
+// BG slots the core has not filled are not looked up: GetBGObject/GetBGCreature log every miss (as SotaWorld).
+GameObject* SlotObject(Battleground* bg, uint32 type)
+{
+    return bg && type < bg->BgObjects.size() && bg->BgObjects[type] ? bg->GetBGObject(type) : nullptr;
+}
+Creature* SlotCreature(Battleground* bg, uint32 type)
+{
+    return bg && type < bg->BgCreatures.size() && bg->BgCreatures[type] ? bg->GetBGCreature(type) : nullptr;
+}
+// The relic carries the attackers' faction: 1732 Alliance, 1735 Horde.
+TeamId RelicAttackers(Battleground* bg)
+{
+    auto* relic = SlotObject(bg, BG_SA_TITAN_RELIC);
+    uint32 const faction = relic ? relic->GetFaction() : 0;
+    return faction == 1732 ? TEAM_ALLIANCE : faction == 1735 ? TEAM_HORDE : TEAM_NEUTRAL;
+}
+// Banner entries: Alliance 191306 (east), 191308 (west), 191310 (central); Horde one less.
+TeamId BannerOwner(uint32 entry)
+{
+    if (entry == 191306 || entry == 191308 || entry == 191310) return TEAM_ALLIANCE;
+    if (entry == 191305 || entry == 191307 || entry == 191309) return TEAM_HORDE;
+    return TEAM_NEUTRAL;
+}
+int GateOfEntry(uint32 entry)
+{
+    switch (entry)
+    {
+        case 190722: return BG_SA_GREEN_GATE;
+        case 190727: return BG_SA_YELLOW_GATE;
+        case 190724: return BG_SA_BLUE_GATE;
+        case 190726: return BG_SA_RED_GATE;
+        case 190723: return BG_SA_PURPLE_GATE;
+        case 192549: return BG_SA_ANCIENT_GATE;
+        default: return -1;
+    }
+}
+Unit* DriverOf(Creature* vehicle)
+{
+    auto* kit = vehicle && vehicle->IsAlive() ? vehicle->GetVehicleKit() : nullptr;
+    return kit ? kit->GetPassenger(0) : nullptr;
+}
+
+#if DOJO_HAS_SOTA_PLAN
+constexpr std::size_t ProbePerSample = 4;
+constexpr uint32 ProbeLegs = 3;  // a path cut short at the point limit is continued from its end
+constexpr float ReachedRange = 3.f;
+bool PlannerPresent() { return true; }
+uint32 CannonGateOf(uint32 slot) { return uint32(Sota::CannonGate(slot)); }
+std::array<float, 2> InsidePost(uint32 gate)
+{
+    Sota::Vec3 const post = Sota::Post(Sota::Gate(gate));
+    return {post.x, post.y};
+}
+char const* RegionName(Sota::Region region)
+{
+    switch (region)
+    {
+        case Sota::Region::Beach: return "beach";
+        case Sota::Region::WestOuter: return "west_outer";
+        case Sota::Region::EastOuter: return "east_outer";
+        case Sota::Region::Courtyard: return "courtyard";
+        case Sota::Region::Inner: return "inner";
+        case Sota::Region::Chamber: return "chamber";
+        default: return "unknown";
+    }
+}
+// The carried region receipt (Tasks 6-7): how long each fixture's tracked region is Unknown, and how long a known one
+// differs from RegionOf where it stands. It reads the planner's own instance snapshot, so it runs only in normal mode.
+void Regions(Battleground* bg, std::vector<ObjectGuid> const& guids, std::vector<uint32>& unknownMs,
+    std::vector<uint32>& mismatchMs, uint32 gap)
+{
+    auto const snapshot = SotaWorld::Get(bg);
+    if (!snapshot) return;
+    for (auto const& member : snapshot->members)
+        for (std::size_t i = 0; i < guids.size(); ++i)
+            if (guids[i].GetRawValue() == member.guid)
+            {
+                if (member.region == Sota::Region::Unknown) unknownMs[i] += gap;
+                else if (member.region != Sota::RegionOf(member.pos)) mismatchMs[i] += gap;
+            }
+}
+// One probe route's receipt: the navmesh path the mover would get from `from` to `to` (ruling R3, spec 4.7), its
+// length and steepest step, the first gate standing in its way under the route's mask, whether it ends within 3 yd of
+// `to`, and the RegionOf sequence along it (the carried Task 6 receipt).
+json RouteReceipt(Sota::ProbeRoute const& route, Unit* mover)
+{
+    std::vector<Sota::Vec3> points;
+    uint32 type = 0, legs = 0;
+    Sota::Vec3 from = route.from;
+    while (legs < ProbeLegs)
+    {
+        ++legs;
+        PathGenerator path(mover);
+        path.CalculatePath(from.x, from.y, from.z, route.to.x, route.to.y, route.to.z, false);
+        uint32 const leg = uint32(path.GetPathType());
+        type |= leg;
+        auto const& got = path.GetPath();
+        for (std::size_t k = points.empty() ? 0 : 1; k < got.size(); ++k) points.push_back({got[k].x, got[k].y, got[k].z});
+        if (!(leg & PATHFIND_SHORT) || got.size() < 2) break;
+        Sota::Vec3 const next{got.back().x, got.back().y, got.back().z};
+        if (std::hypot(Sota::Dist2d(next, from), next.z - from.z) < 1.f) break;
+        from = next;
+    }
+    std::vector<Sota::Vec3> const tested = points.size() >= 2 ? points : std::vector<Sota::Vec3>{route.from, route.to};
+    int const crosses = Sota::FirstCrossedGate(tested, route.destroyed, mover->GetObjectSize());
+    float length = 0.f, slope = 0.f;
+    for (std::size_t k = 0; k + 1 < points.size(); ++k)
+    {
+        float const flat = Sota::Dist2d(points[k], points[k + 1]);
+        float const rise = std::fabs(points[k + 1].z - points[k].z);
+        length += std::hypot(flat, rise);
+        if (flat > 0.5f) slope = std::max(slope, std::atan2(rise, flat) * 57.29578f);
+    }
+    Sota::Vec3 const end = points.empty() ? route.from : points.back();
+    float const end2d = Sota::Dist2d(end, route.to), endDz = end.z - route.to.z;
+    json regions = json::array();
+    std::string last;
+    for (auto const& point : points)
+    {
+        std::string const name = RegionName(Sota::RegionOf(point));
+        if (name != last) regions.push_back(name);
+        last = name;
+    }
+    return {{"name", route.name}, {"vehicle", route.vehicle}, {"type", type}, {"length", length},
+        {"max_slope_deg", slope}, {"crosses", crosses},
+        {"reached", !points.empty() && std::hypot(end2d, endDz) <= ReachedRange},
+        {"legs", legs}, {"points", points.size()}, {"end_2d", end2d}, {"end_dz", endDz},
+        {"destroyed", route.destroyed}, {"regions", regions}};
+}
+// Up to ProbePerSample routes from `next`; true once every route has a receipt.
+bool ProbeStep(Battleground* bg, Map* map, std::vector<ObjectGuid> const& guids, std::size_t& next, json& out)
+{
+    Unit* walker = nullptr;
+    for (auto guid : guids)
+        if (auto* p = ObjectAccessor::FindConnectedPlayer(guid); !walker && p && p->IsInWorld() && p->GetMap() == map
+            && p->IsAlive() && !p->GetVehicle() && p->GetTransGUID().IsEmpty() && !p->IsBeingTeleported())
+            walker = p;
+    Unit* vehicle = SlotCreature(bg, BG_SA_DEMOLISHER_1);
+    if (!walker || !vehicle || vehicle->GetMap() != map) return false;
+    auto const routes = Sota::ProbeRoutes();
+    for (std::size_t n = 0; n < ProbePerSample && next < routes.size(); ++n, ++next)
+        out.push_back(RouteReceipt(routes[next], routes[next].vehicle ? vehicle : walker));
+    return next >= routes.size();
+}
+#else
+bool PlannerPresent() { return false; }
+uint32 CannonGateOf(uint32 slot) { return slot / 2; }
+std::array<float, 2> InsidePost(uint32) { return {0.f, 0.f}; }
+void Regions(Battleground*, std::vector<ObjectGuid> const&, std::vector<uint32>&, std::vector<uint32>&, uint32) { }
+bool ProbeStep(Battleground*, Map*, std::vector<ObjectGuid> const&, std::size_t&, json&) { return true; }
+#endif
+
+// One round (SotA has two; AB's match is one). Every *_ms is relative to the round's start, -1 = never; start_ms is
+// the trial's elapsed time when the battleground went STATUS_IN_PROGRESS.
+struct Round
+{
+    uint32 number = 0, startMs = 0;
+    TeamId attackers = TEAM_NEUTRAL;
+    bool counted = false;
+    int32 endMs = -1, relicMs = -1, atSea15s = -1, defendersAtSpawn = -1, firstOuterDamageMs = -1;
+    double spread90s = -1.0;
+    uint8 beachBoarded = 0, workshopBoarded = 0;  // demolisher slots 0-3 and 4-7 a fixture drove
+    std::array<int32, GateCount> gateDestroyedMs{-1, -1, -1, -1, -1, -1};
+    std::array<int32, 3> bannerCapturedMs{-1, -1, -1};
+    uint32 cannonsMannedMax = 0, defendersPostedMax = 0, demolishersDestroyed = 0;
+    uint32 attackersCount = 0, defendersCount = 0;
+    std::array<uint64, 4> damage{};
+    std::array<uint32, 4> casts{};
+    // The relic capture proof (Task 9 review r1, N2): the attackers' system message 10063/10064, criterion 65246, no
+    // 52459 at the round's end, and the accepted relic casts.
+    bool relicMessage = false, relicCriterion = false, endOfRound = false;
+    uint32 relicOpens = 0;
+    std::vector<uint32> unknownMs, mismatchMs;  // by fixture, as listed in "fixtures"
+
+    json Json() const
+    {
+        return {{"round", number}, {"attackers", SideName(attackers)}, {"start_ms", startMs}, {"end_ms", endMs},
+            {"relic_ms", relicMs}, {"at_sea_15s", atSea15s}, {"spread_90s", spread90s},
+            {"defenders_at_spawn", defendersAtSpawn}, {"beach_boarded_30s", Bits(beachBoarded)},
+            {"first_outer_damage_ms", firstOuterDamageMs}, {"gate_destroyed_ms", gateDestroyedMs},
+            {"banner_captured_ms", bannerCapturedMs}, {"workshop_boarded", Bits(workshopBoarded)},
+            {"cannons_manned_max", cannonsMannedMax}, {"defenders_posted_max", defendersPostedMax},
+            {"demolishers_destroyed", demolishersDestroyed}, {"attackers_count", attackersCount},
+            {"defenders_count", defendersCount},
+            {"damage_by_spell", {{"52339", damage[0]}, {"60206", damage[1]}, {"52408", damage[2]}, {"other", damage[3]}}},
+            {"casts", {{"52338", casts[0]}, {"60206", casts[1]}, {"49872", casts[2]}, {"21651", casts[3]}}},
+            {"relic_proof", {{"message", relicMessage}, {"criterion", relicCriterion}, {"end_of_round", endOfRound},
+                {"opens", relicOpens}}},
+            {"regions", {{"unknown_ms", unknownMs}, {"mismatch_ms", mismatchMs}}}};
+    }
+};
+
+struct Trial
+{
+    std::recursive_mutex mutex;
+    std::string token, state = "idle", failure, mode, bgName, step, stopped, winner;
+    uint32 size = 0, mapId = 0, instance = 0;
+    BattlegroundTypeId type = BATTLEGROUND_TYPE_NONE;
+    std::array<ObjectGuid, FixtureCount> all{};
+    std::vector<std::size_t> rows;   // the fixture rows in this match
+    std::vector<ObjectGuid> guids;   // their characters, in the same order
+    std::vector<bool> arrived;
+    std::size_t rolled = 0, probeNext = 0;
+    uint32 elapsed = 0, phaseMs = 0, sinceSample = 0, samples = 0, maxGap = 0, nextLeaveMs = 0;
+    int32 endInVehicle = -1, endAboard = -1;
+    bool active = false, ended = false, cleanup = false, inRound = false, probeDone = false, gridsLoaded = false;
+    std::vector<Round> rounds;
+    std::array<uint32, GateCount> gateHealth{};
+    std::array<int32, GateCount> gateDropMs{};
+    json fixtures = json::array(), probe = json::array(), bodies = json::array();
+
+    bool IsSota() const { return type == BATTLEGROUND_SA; }
+    static Player* Actor(ObjectGuid guid)
+    {
+        auto* p = ObjectAccessor::FindConnectedPlayer(guid);
+        return p && p->IsInWorld() && GET_PLAYERBOT_AI(p) ? p : nullptr;
+    }
+    int Index(ObjectGuid guid) const
+    {
+        auto found = std::find(guids.begin(), guids.end(), guid);
+        return found == guids.end() ? -1 : int(found - guids.begin());
+    }
+    Battleground* Bg() const { return instance ? sBattlegroundMgr->GetBattleground(instance, type) : nullptr; }
+    bool Here(WorldObject const* object) const
+    {
+        return active && state == "running" && object && object->GetMapId() == mapId && object->GetInstanceId() == instance;
+    }
+    void Phase(std::string const& next, std::string const& nextStep = "") { state = next; step = nextStep; phaseMs = 0; }
+
+    // Creates a missing fixture as DojoOffline does: a direct Player::Create on the synthetic account.
+    static ObjectGuid Create(std::size_t row, uint32 account)
+    {
+        auto* session = new WorldSession(account, std::string(), 0, nullptr, SEC_PLAYER,
+            EXPANSION_WRATH_OF_THE_LICH_KING, time_t(0), sWorld->GetDefaultDbcLocale(), 0, false, false, 0);
+        CharacterCreateInfo info(Fixtures[row].name, Fixtures[row].race, Fixtures[row].cls, GENDER_MALE, 0, 0, 0, 0, 0);
+        auto* p = new Player(session);
+        p->GetMotionMaster()->Initialize();
+        ObjectGuid guid;
+        if (p->Create(sObjectMgr->GetGenerator<HighGuid::Player>().Generate(), &info))
+        {
+            p->setCinematic(2); p->SetAtLoginFlag(AT_LOGIN_NONE); p->SaveToDB(true, false);
+            guid = p->GetGUID();
+            sCharacterCache->AddCharacterCacheEntry(guid, account, p->GetName(), p->getGender(),
+                p->getRace(), p->getClass(), p->GetLevel());
+        }
+        p->CleanupsBeforeDelete(); delete p; delete session;
+        return guid;
+    }
+    std::string Identify(std::vector<std::size_t> const& wanted, bool create)
+    {
+        uint32 const account = AccountMgr::GetId("RNDBOTDOJO");
+        if (!account) return "fixture_account_missing";
+        for (auto row : wanted)
+        {
+            ObjectGuid guid = sCharacterCache->GetCharacterGuidByName(Fixtures[row].name);
+            if (!guid && create) guid = Create(row, account);
+            if (!guid || sCharacterCache->GetCharacterAccountIdByGuid(guid) != account) return "fixture_account_mismatch";
+            all[row] = guid;
+        }
+        return "";
+    }
+    static bool Armed() { return Dojo::State().plan.state == Dojo::RuntimeState::Armed && !Dojo::State().manifest; }
+
+    std::string Prepare()
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if (!Armed()) return "fixture_not_armed";
+        if (active || state == "cleanup_failed") return "fixture_busy";
+        for (std::size_t row = 0; row < FixtureCount; ++row)
+            if (DcBotProvisioning::ResolveSpecNo(Fixtures[row].cls, Fixtures[row].spec, Fixtures[row].spec, nullptr) < 0)
+                return "missing_premade_spec_" + std::to_string(row);
+        std::vector<std::size_t> every(FixtureCount);
+        for (std::size_t row = 0; row < FixtureCount; ++row) every[row] = row;
+        auto why = Identify(every, true);
+        if (!why.empty()) return why;
+        for (auto guid : all) if (ObjectAccessor::FindConnectedPlayer(guid)) return "fixture_already_online";
+        token.clear(); failure.clear(); stopped.clear(); rolled = 0; elapsed = 0; active = true;
+        for (auto guid : all) Dojo::LoginRaidFixture(guid);
+        Phase("preparing", "roll");
+        return "started";
+    }
+    void PrepareFail(std::string const& why)
+    {
+        failure = why;
+        for (auto guid : all) Dojo::LogoutRaidFixture(guid);
+        active = false; Phase("failed");
+    }
+    void Preparing()
+    {
+        if (step == "roll")
+        {
+            if (phaseMs > PrepareMs) { PrepareFail("fixture_preparation_timeout"); return; }
+            if (rolled < FixtureCount)
+            {
+                auto* p = Actor(all[rolled]);
+                if (!p || p->IsBeingTeleported()) return;
+                Fixture const& f = Fixtures[rolled];
+                if (p->getClass() != f.cls || p->getRace() != f.race) { PrepareFail("fixture_class_mismatch"); return; }
+                if (p->GetGroup()) { PrepareFail("fixture_has_group"); return; }
+                int const spec = DcBotProvisioning::ResolveSpecNo(f.cls, f.spec, f.spec, nullptr);
+                if (spec < 0) { PrepareFail("missing_premade_spec_" + std::to_string(rolled)); return; }
+                if (!DcProvisionBudget::Take()) return;
+                DcBotProvisioning::Roll(p, 80, ITEM_QUALITY_EPIC,
+                    PlayerbotFactory::CalcMixedGearScore(245, ITEM_QUALITY_EPIC), spec);
+                if (p->GetLevel() != 80) { PrepareFail("fixture_not_level_80"); return; }
+                p->CombatStop(true);
+                // A capital staging point: Stormwind or Orgrimmar, five abreast.
+                float const across = float(rolled % SideSlots % 5) * 1.5f, back = float(rolled % SideSlots / 5) * 1.5f;
+                bool const sent = SideOf(rolled) == TEAM_ALLIANCE
+                    ? p->TeleportTo(0, -8833.38f + across, 628.628f + back, 94.0066f, 1.065f)
+                    : p->TeleportTo(1, 1629.85f + across, -4373.64f + back, 31.5573f, 3.698f);
+                if (!sent) { PrepareFail("fixture_teleport_refused"); return; }
+                p->SaveToDB(false, false);
+                ++rolled;
+                return;
+            }
+            for (auto guid : all) if (!Actor(guid) || Actor(guid)->IsBeingTeleported()) return;
+            for (auto guid : all) Actor(guid)->SaveToDB(false, false);
+            for (auto guid : all) Dojo::LogoutRaidFixture(guid);
+            Phase("preparing", "logout");
+        }
+        else if (step == "logout")
+        {
+            for (auto guid : all)
+                if (ObjectAccessor::FindConnectedPlayer(guid))
+                {
+                    if (phaseMs > LogoutMs) { failure = "fixture_logout_timeout"; active = false; Phase("failed"); }
+                    return;
+                }
+            active = false; Phase("prepared");
+        }
+    }
+
+    std::string Start(std::string const& id, uint32 teamSize, std::string const& how, std::string const& where)
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if (active || state == "cleanup_failed") return "fixture_busy";
+        if (state == "failed") return "fixture_not_prepared";
+        if (!Armed()) return "fixture_not_armed";
+        if (!PlannerPresent()) return "sota_planner_missing_from_candidate";
+        if (id.empty() || id.size() > 64
+            || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
+            return "invalid_token";
+        if (how == "probe" && where != "sa") return "probe_needs_sa";
+        std::vector<std::size_t> wanted;
+        for (std::size_t side = 0; side < 2; ++side)
+            for (std::size_t slot = 0; slot < teamSize; ++slot) wanted.push_back(side * SideSlots + slot);
+        auto why = Identify(wanted, false);
+        if (!why.empty()) return why;
+        for (auto row : wanted) if (ObjectAccessor::FindConnectedPlayer(all[row])) return "fixture_already_online";
+        token = id; size = teamSize; mode = how; bgName = where;
+        type = where == "sa" ? BATTLEGROUND_SA : BATTLEGROUND_AB;
+        mapId = where == "sa" ? SotaMap : AbMap;
+        rows = wanted; guids.clear(); arrived.assign(rows.size(), false);
+        fixtures = json::array();
+        for (auto row : rows)
+        {
+            guids.push_back(all[row]);
+            fixtures.push_back({{"slot", row % SideSlots}, {"side", SideName(SideOf(row))},
+                {"guid", all[row].GetCounter()}, {"cls", Fixtures[row].cls}});
+        }
+        instance = 0; failure.clear(); stopped.clear(); winner.clear();
+        elapsed = sinceSample = samples = maxGap = nextLeaveMs = 0; probeNext = 0;
+        endInVehicle = endAboard = -1;
+        ended = cleanup = inRound = probeDone = gridsLoaded = false;
+        rounds.clear(); probe = json::array(); bodies = json::array();
+        active = true;
+        for (auto guid : guids) Dojo::LoginRaidFixture(guid);
+        Phase("starting", "login");
+        return "started";
+    }
+    // The training factory (as DojoFixtures' arena): an unrated battleground with no queue behind it. It is never put
+    // in the free-slot queue and keeps the stock start delay and win flow; each fixture is invited to its own side.
+    std::string OpenBattleground()
+    {
+        PvPDifficultyEntry const* bracket = GetBattlegroundBracketByLevel(mapId, 80);
+        if (!bracket) return "no_battleground_bracket";
+        Battleground* bg = sBattlegroundMgr->CreateNewBattleground(type, bracket, 0, false);
+        if (!bg) return "battleground_not_created";
+        if (bg->GetMapId() != mapId || bg->isArena() || bg->isRated())
+        {
+            delete bg;
+            return "battleground_not_the_requested_type";
+        }
+        sBattlegroundMgr->AddBattleground(bg);
+        instance = bg->GetInstanceID();
+        for (std::size_t i = 0; i < guids.size(); ++i)
+        {
+            auto* p = Actor(guids[i]);
+            TeamId const team = SideOf(rows[i]);
+            bg->IncreaseInvitedCount(team);
+            p->SetEntryPoint();
+            p->SetBattlegroundId(bg->GetInstanceID(), bg->GetBgTypeID(), PLAYER_MAX_BATTLEGROUND_QUEUES, true, false, team);
+            if (!sBattlegroundMgr->SendToBattleground(p, bg->GetInstanceID(), type))
+            {
+                bg->DecreaseInvitedCount(team);
+                p->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false, TEAM_NEUTRAL);
+                return "battleground_send_refused";
+            }
+        }
+        return "";
+    }
+    void Starting()
+    {
+        if (step == "login")
+        {
+            for (auto guid : guids)
+                if (!Actor(guid) || Actor(guid)->IsBeingTeleported())
+                {
+                    if (phaseMs > LoginMs) Fail("fixture_login_timeout");
+                    return;
+                }
+            for (std::size_t i = 0; i < guids.size(); ++i)
+            {
+                auto* p = Actor(guids[i]);
+                if (p->GetLevel() != 80 || p->getClass() != Fixtures[rows[i]].cls) { Fail("fixture_not_prepared"); return; }
+                if (p->GetTeamId() != SideOf(rows[i])) { Fail("fixture_on_wrong_side"); return; }
+                if (p->GetGroup() || p->InBattleground() || p->InBattlegroundQueue()) { Fail("unclean_fixture"); return; }
+                if (!p->IsAlive()) { Fail("fixture_dead"); return; }
+            }
+            auto why = OpenBattleground();
+            if (!why.empty()) { Fail(why); return; }
+            Phase("starting", "arrive");
+        }
+        else if (step == "arrive")
+        {
+            auto* bg = Bg();
+            if (!bg) { Fail("battleground_lost"); return; }
+            bool everyone = true;
+            for (std::size_t i = 0; i < guids.size(); ++i)
+            {
+                if (arrived[i]) continue;
+                auto* p = Actor(guids[i]);
+                if (!p) { Fail("fixture_lost"); return; }
+                if (p->IsBeingTeleported() || p->GetBattleground() != bg || p->GetMap() != bg->FindBgMap())
+                { everyone = false; continue; }
+                if (p->GetBgTeamId() != SideOf(rows[i])) { Fail("fixture_on_wrong_side"); return; }
+                // As the stock invitation path: the battleground strategies (strand for SotA while the switch is on)
+                // and a bg role, here fixed by slot instead of rolled.
+                auto* ai = GET_PLAYERBOT_AI(p);
+                ai->ResetStrategies(false);
+                ai->GetAiObjectContext()->GetValue<uint32>("bg role")->Set(uint32(rows[i] % SideSlots % 10));
+                arrived[i] = true;
+            }
+            if (mode == "negative") Strip(bg);
+            if (!everyone) { if (phaseMs > ArriveMs) Fail("fixture_arrival_timeout"); return; }
+            Phase("running");
+        }
+    }
+    // R15: the negative control strips strand from both engines every world tick and leaves battleground in place.
+    void Strip(Battleground* bg)
+    {
+        for (auto guid : guids)
+            if (auto* p = Actor(guid); p && p->GetMap() == bg->FindBgMap())
+            {
+                auto* ai = GET_PLAYERBOT_AI(p);
+                for (auto engine : {BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT})
+                    if (ai->HasStrategy("strand", engine)) ai->ChangeStrategy("-strand", engine);
+            }
+    }
+    void Running()
+    {
+        auto* bg = Bg();
+        if (!bg) { Fail("battleground_lost"); return; }
+        if (mode == "negative") Strip(bg);
+        if (bg->GetStatus() == STATUS_WAIT_LEAVE)
+        {
+            if (!ended) Ended(bg, bg->GetWinner() == PVP_TEAM_ALLIANCE ? TEAM_ALLIANCE
+                : bg->GetWinner() == PVP_TEAM_HORDE ? TEAM_HORDE : TEAM_NEUTRAL);
+            BeginCleanup("ended");
+        }
+        else if (mode == "probe" && probeDone) BeginCleanup("probe");
+        else if (mode == "probe" && phaseMs > ProbeMs) Fail("probe_incomplete");
+        else if (elapsed >= (IsSota() ? SotaCapMs : AbCapMs)) BeginCleanup("cap");
+    }
+    void Fail(std::string const& why)
+    {
+        if (failure.empty()) failure = why;
+        BeginCleanup("failure");
+    }
+    void BeginCleanup(std::string const& why)
+    {
+        if (inRound) EndRound();
+        if (stopped.empty()) stopped = why;
+        nextLeaveMs = 0;
+        Phase("cleanup", "leave");
+    }
+    void Cleaning()
+    {
+        if (step == "leave")
+        {
+            bool left = true, sent = false;
+            for (auto guid : guids)
+            {
+                auto* p = Actor(guid);
+                if (!p) continue;
+                if (p->IsBeingTeleported()) { left = false; continue; }
+                Battleground* in = p->GetBattleground(true);
+                if (!in) continue;
+                left = false;
+                if (!in->GetPlayers().count(p->GetGUID()))
+                {
+                    // Invited but never entered: release the invite, or the battleground is never deleted.
+                    if (p->IsInvitedForBattlegroundInstance(in->GetInstanceID())) in->DecreaseInvitedCount(p->GetBgTeamId());
+                    p->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false,
+                        TEAM_NEUTRAL);
+                }
+                else if (phaseMs >= nextLeaveMs) { p->LeaveBattleground(in); sent = true; }
+            }
+            if (sent) nextLeaveMs = phaseMs + LeaveRetryMs;
+            if (left || phaseMs >= LeaveMs)
+            {
+                for (auto guid : guids) Dojo::LogoutRaidFixture(guid);
+                Phase("cleanup", "logout");
+            }
+        }
+        else if (step == "logout")
+        {
+            bool online = false;
+            for (auto guid : guids) online = online || ObjectAccessor::FindConnectedPlayer(guid) != nullptr;
+            bool const open = Bg() != nullptr;
+            if (!online && !open) { cleanup = true; active = false; Phase("done"); }
+            else if (phaseMs >= LogoutMs)
+            {
+                failure += std::string(failure.empty() ? "" : "; ")
+                    + (online ? "fixture_cleanup_failed" : "battleground_not_closed");
+                active = false; Phase("cleanup_failed");
+            }
+        }
+    }
+    void WorldUpdate(uint32 diff)
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if (!active) return;
+        elapsed += diff; phaseMs += diff;
+        if (state == "preparing") Preparing();
+        else if (state == "starting") Starting();
+        else if (state == "running") Running();
+        else if (state == "cleanup") Cleaning();
+    }
+
+    // The observer, every SampleMs of the battleground map's own updates. It reads the core directly (GO state and
+    // health, banner entries, the relic's faction, the battleground's status, the fixtures' bodies), not SotaWorld,
+    // so it is independent of the code under test.
+    void MapUpdate(Map* map, uint32 diff)
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if (!active || state != "running" || !diff || map->GetId() != mapId || map->GetInstanceId() != instance) return;
+        sinceSample += diff;
+        if (sinceSample < SampleMs) return;
+        auto* bg = Bg();
+        if (!bg || bg->FindBgMap() != map) return;
+        uint32 const gap = sinceSample;
+        sinceSample = 0; ++samples; maxGap = std::max(maxGap, gap);
+        Observe(bg, map, gap);
+        if (mode == "probe" && !probeDone && IsSota())
+        {
+            if (!gridsLoaded)
+            {
+                // The routes cross the whole map: load its grids (and their navmesh tiles) once.
+                for (float x = 800.f; x <= 1800.f; x += 200.f)
+                    for (float y = -400.f; y <= 400.f; y += 200.f) map->LoadGrid(x, y);
+                gridsLoaded = true;
+            }
+            else probeDone = ProbeStep(bg, map, guids, probeNext, probe);
+        }
+    }
+    void BeginRound(Battleground* bg)
+    {
+        Round r;
+        r.number = uint32(rounds.size() + 1);
+        r.startMs = elapsed;
+        r.unknownMs.assign(guids.size(), 0);
+        r.mismatchMs.assign(guids.size(), 0);
+        for (uint32 g = 0; g < GateCount && IsSota(); ++g)
+        {
+            auto* go = SlotObject(bg, BG_SA_GREEN_GATE + g);
+            bool const building = go && go->GetGoType() == GAMEOBJECT_TYPE_DESTRUCTIBLE_BUILDING;
+            gateHealth[g] = building ? go->GetGOValue()->Building.Health : 0;
+        }
+        gateDropMs.fill(-1);
+        rounds.push_back(std::move(r));
+        inRound = true;
+    }
+    void EndRound()
+    {
+        if (!rounds.empty() && rounds.back().endMs < 0) rounds.back().endMs = int32(elapsed - rounds.back().startMs);
+        inRound = false;
+    }
+    void Observe(Battleground* bg, Map* map, uint32 gap)
+    {
+        bool const live = bg->GetStatus() == STATUS_IN_PROGRESS;
+        if (live && !inRound) BeginRound(bg);
+        else if (!live && inRound) EndRound();
+        struct Body { Player* p; std::size_t i; uint32 vehicle; };
+        std::vector<Body> present;
+        bodies = json::array();
+        for (std::size_t i = 0; i < guids.size(); ++i)
+        {
+            auto* p = Actor(guids[i]);
+            if (!p || p->GetMap() != map) continue;
+            auto* base = p->GetVehicleBase();
+            uint32 const vehicle = base ? base->GetEntry() : 0;
+            uint32 aboard = 0;
+            if (!p->GetVehicle() && !p->GetTransGUID().IsEmpty())
+                if (auto* hull = ObjectAccessor::GetGameObject(*p, p->GetTransGUID())) aboard = hull->GetEntry();
+            present.push_back({p, i, vehicle});
+            bodies.push_back({{"i", i}, {"x", p->GetPositionX()}, {"y", p->GetPositionY()}, {"z", p->GetPositionZ()},
+                {"alive", p->IsAlive()}, {"vehicle", vehicle}, {"seat", base ? int32(p->GetTransSeat()) : -1},
+                {"transport", aboard}, {"charges", p->GetItemCount(ChargeItem)}});
+        }
+        if (!inRound || !IsSota()) return;
+        Round& r = rounds.back();
+        uint32 const t = elapsed - r.startMs;
+        if (r.attackers == TEAM_NEUTRAL) r.attackers = RelicAttackers(bg);
+        if (r.attackers == TEAM_NEUTRAL) return;
+        auto attacking = [&](Body const& b) { return b.p->GetBgTeamId() == r.attackers; };
+        if (!r.counted)
+        {
+            for (auto const& b : present) ++(attacking(b) ? r.attackersCount : r.defendersCount);
+            r.counted = true;
+        }
+        // Gates: destroyed, damaged (the outer two) and attacked (R18).
+        std::array<bool, GateCount> attacked{};
+        bool anyAttacked = false;
+        for (uint32 g = 0; g < GateCount; ++g)
+        {
+            auto* go = SlotObject(bg, BG_SA_GREEN_GATE + g);
+            if (!go || go->GetGoType() != GAMEOBJECT_TYPE_DESTRUCTIBLE_BUILDING) continue;
+            uint32 const health = go->GetGOValue()->Building.Health;
+            bool const destroyed = go->GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED;
+            if (destroyed && r.gateDestroyedMs[g] < 0) r.gateDestroyedMs[g] = int32(t);
+            if (health < gateHealth[g]) gateDropMs[g] = int32(t);
+            gateHealth[g] = health;
+            if ((g == BG_SA_GREEN_GATE || g == BG_SA_BLUE_GATE) && r.firstOuterDamageMs < 0
+                && (destroyed || health < go->GetGOValue()->Building.MaxHealth)) r.firstOuterDamageMs = int32(t);
+            attacked[g] = !destroyed && gateDropMs[g] >= 0 && t - uint32(gateDropMs[g]) <= AttackedMs;
+            anyAttacked = anyAttacked || attacked[g];
+        }
+        for (std::size_t b = 0; b < BannerSlots.size(); ++b)
+            if (auto* banner = SlotObject(bg, BannerSlots[b]))
+                if (BannerOwner(banner->GetEntry()) == r.attackers && r.bannerCapturedMs[b] < 0)
+                    r.bannerCapturedMs[b] = int32(t);
+        // Demolishers a fixture drives: the beach four by 30 s, the workshop four at any time.
+        for (uint32 s = 0; s < 8; ++s)
+            if (auto* driver = DriverOf(SlotCreature(bg, BG_SA_DEMOLISHER_1 + s)); driver && Index(driver->GetGUID()) >= 0)
+            {
+                if (s < 4 && t <= 30000) r.beachBoarded |= uint8(1u << s);
+                if (s >= 4) r.workshopBoarded |= uint8(1u << (s - 4));
+            }
+        // Bodies: the round start, 15 s and 90 s.
+        if (r.defendersAtSpawn < 0)
+        {
+            r.defendersAtSpawn = 0;
+            for (auto const& b : present)
+                if (!attacking(b) && !Fixtures[rows[b.i]].healer
+                    && Flat(b.p->GetPositionX(), b.p->GetPositionY(), DefenderSpawnX, DefenderSpawnY) <= SpawnRange)
+                    ++r.defendersAtSpawn;
+        }
+        if (r.atSea15s < 0 && t >= 15000)
+        {
+            r.atSea15s = 0;
+            for (auto const& b : present) if (attacking(b) && b.p->GetPositionX() > AtSeaX) ++r.atSea15s;
+        }
+        if (r.spread90s < 0.0 && t >= 90000)
+        {
+            uint32 landed = 0, spread = 0;
+            for (auto const& b : present)
+                if (attacking(b))
+                {
+                    ++landed;
+                    if (std::all_of(Landings.begin(), Landings.end(), [&](std::array<float, 2> const& at)
+                        { return Flat(b.p->GetPositionX(), b.p->GetPositionY(), at[0], at[1]) >= SpreadRange; })) ++spread;
+                }
+            r.spread90s = landed ? double(spread) / double(landed) : 0.0;
+        }
+        // While a gate is attacked: crewed guns at attacked gates, and the other defenders at their inside posts.
+        if (anyAttacked)
+        {
+            uint32 manned = 0, posted = 0;
+            for (uint32 s = 0; s < 10; ++s)
+                if (attacked[CannonGateOf(s)])
+                    if (auto* crew = DriverOf(SlotCreature(bg, BG_SA_GUN_1 + s)); crew && Index(crew->GetGUID()) >= 0)
+                        ++manned;
+            for (auto const& b : present)
+            {
+                if (attacking(b) || !b.p->IsAlive() || b.vehicle == CannonEntry) continue;
+                for (uint32 g = 0; g < GateCount; ++g)
+                    if (attacked[g])
+                    {
+                        auto const post = InsidePost(g);
+                        if (Flat(b.p->GetPositionX(), b.p->GetPositionY(), post[0], post[1]) <= PostRange)
+                        {
+                            ++posted;
+                            break;
+                        }
+                    }
+            }
+            r.cannonsMannedMax = std::max(r.cannonsMannedMax, manned);
+            r.defendersPostedMax = std::max(r.defendersPostedMax, posted);
+        }
+        if (mode == "normal") Regions(bg, guids, r.unknownMs, r.mismatchMs, gap);
+    }
+    // The battleground's own end (Battleground::EndBattleground): the winner and who is still seated or aboard, read
+    // before any bot can leave.
+    void Ended(Battleground* bg, TeamId won)
+    {
+        ended = true;
+        winner = won == TEAM_ALLIANCE ? "alliance" : won == TEAM_HORDE ? "horde" : "draw";
+        endInVehicle = endAboard = 0;
+        for (auto guid : guids)
+            if (auto* p = Actor(guid); p && p->GetMap() == bg->FindBgMap())
+            {
+                if (p->GetVehicle()) ++endInVehicle;
+                else if (!p->GetTransGUID().IsEmpty()) ++endAboard;
+            }
+        if (inRound) EndRound();
+    }
+    json Status()
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        json roundsJson = json::array();
+        for (auto const& r : rounds) roundsJson.push_back(r.Json());
+        return {{"kind", "dojo-sota-observation"}, {"format", 1}, {"token", token}, {"state", state},
+            {"failure", failure}, {"mode", mode}, {"bg", bgName}, {"size", size}, {"fixtures", fixtures},
+            {"samples", samples}, {"max_gap_ms", maxGap}, {"elapsed_ms", elapsed}, {"ended", ended}, {"winner", winner},
+            {"cleanup", cleanup}, {"rounds", roundsJson},
+            {"end", {{"in_vehicle", endInVehicle}, {"on_transport", endAboard}}}, {"probe", probe},
+            {"stopped", stopped}, {"step", step}, {"instance", instance}, {"planner", PlannerPresent()},
+            {"gate_order", {"green", "yellow", "blue", "red", "purple", "chamber"}}, {"bodies", bodies}};
+    }
+};
+Trial trial;
+
+class Commands : public CommandScript
+{
+public:
+    Commands() : CommandScript("DojoSotaCommands") { }
+    ChatCommandTable GetCommands() const override
+    {
+        static ChatCommandTable commands{{"prepare", Prepare, SEC_CONSOLE, Console::Yes},
+            {"start", Start, SEC_CONSOLE, Console::Yes}, {"status", Status, SEC_CONSOLE, Console::Yes},
+            {"abort", Abort, SEC_CONSOLE, Console::Yes}};
+        static ChatCommandTable dojo{{"sota", commands}};
+        return {{"dojo", dojo}};
+    }
+    static bool Prepare(ChatHandler* h) { h->SendSysMessage("dojo sota: " + trial.Prepare()); return true; }
+    static bool Start(ChatHandler* h, Tail args)
+    {
+        std::istringstream in{std::string(args)};
+        std::string token, size, mode, bg, extra; in >> token >> size >> mode >> bg >> extra;
+        if (!extra.empty() || (size != "7" && size != "15") || (mode != "normal" && mode != "negative" && mode != "probe")
+            || (bg != "sa" && bg != "ab"))
+            h->SendSysMessage("dojo sota: expected token 7|15 normal|negative|probe sa|ab");
+        else h->SendSysMessage("dojo sota: " + trial.Start(token, uint32(std::stoul(size)), mode, bg));
+        return true;
+    }
+    static bool Status(ChatHandler* h) { h->SendSysMessage("dojo-sota " + trial.Status().dump()); return true; }
+    static bool Abort(ChatHandler* h)
+    {
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        if (trial.state == "preparing")
+        { trial.PrepareFail("aborted"); h->SendSysMessage("dojo sota: preparation aborted"); }
+        else if (trial.state == "starting" || trial.state == "running")
+        { trial.Fail("aborted"); h->SendSysMessage("dojo sota: cleanup requested"); }
+        else h->SendSysMessage("dojo sota: nothing to abort");
+        return true;
+    }
+};
+class Ticks : public WorldScript
+{
+public:
+    Ticks() : WorldScript("DojoSotaTicks", {WORLDHOOK_ON_UPDATE}) { }
+    void OnUpdate(uint32 diff) override { trial.WorldUpdate(diff); }
+};
+class MapTicks : public AllMapScript
+{
+public:
+    MapTicks() : AllMapScript("DojoSotaMapTicks", {ALLMAPHOOK_ON_MAP_UPDATE}) { }
+    void OnMapUpdate(Map* map, uint32 diff) override
+    {
+        if (map && (map->GetId() == SotaMap || map->GetId() == AbMap)) trial.MapUpdate(map, diff);
+    }
+};
+// demolishers_destroyed: a demolisher's death whose killer (or the player behind it: a gun's crew, a pet's owner) is
+// a defender.
+class Deaths : public UnitScript
+{
+public:
+    Deaths() : UnitScript("DojoSotaDeaths", true, {UNITHOOK_ON_UNIT_DEATH}) { }
+    void OnUnitDeath(Unit* unit, Unit* killer) override
+    {
+        if (!unit || !killer || unit->GetEntry() != DemolisherEntry || unit->GetMapId() != SotaMap) return;
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        if (!trial.Here(unit) || !trial.inRound || trial.rounds.back().attackers == TEAM_NEUTRAL) return;
+        auto* player = killer->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (player && player->GetBgTeamId() != trial.rounds.back().attackers) ++trial.rounds.back().demolishersDestroyed;
+    }
+};
+// casts: the fixtures' (and their vehicles') boulder, ram, rocket blast and Opening casts, and the relic casts; the
+// end-of-round spell (52459) from anyone, the round's timeout mark.
+class Casts : public AllSpellScript
+{
+public:
+    Casts() : AllSpellScript("DojoSotaCasts", {ALLSPELLHOOK_ON_CAST}) { }
+    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* info, bool) override
+    {
+        if (!spell || !caster || !info || caster->GetMapId() != SotaMap) return;
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        if (!trial.Here(caster) || !trial.inRound) return;
+        Round& r = trial.rounds.back();
+        if (info->Id == EndOfRoundSpell) { r.endOfRound = true; return; }
+        if (spell->IsTriggered()) return;
+        auto* player = caster->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!player || trial.Index(player->GetGUID()) < 0) return;
+        if (info->Id == OpenRelicSpell) ++r.relicOpens;
+        for (std::size_t k = 0; k < CastSpells.size(); ++k)
+            if (info->Id == CastSpells[k]) ++r.casts[k];
+    }
+};
+// damage_by_spell: every hit on the six gates, by spell (R13, ruling F11).
+class Gates : public AllGameObjectScript
+{
+public:
+    Gates() : AllGameObjectScript("DojoSotaGates") { }
+    void OnGameObjectModifyHealth(GameObject* go, Unit*, int32& change, SpellInfo const* info) override
+    {
+        if (!go || change >= 0 || go->GetMapId() != SotaMap || GateOfEntry(go->GetEntry()) < 0) return;
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        uint32 const health = go->GetGOValue()->Building.Health;
+        if (!trial.Here(go) || !trial.inRound || !health) return;
+        std::size_t k = 0;
+        while (k < DamageSpells.size() && (!info || info->Id != DamageSpells[k])) ++k;
+        trial.rounds.back().damage[k] += std::min<uint64>(uint64(-int64(change)), health);
+    }
+};
+class MatchEnd : public AllBattlegroundScript
+{
+public:
+    MatchEnd() : AllBattlegroundScript("DojoSotaEnd", {ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_END}) { }
+    void OnBattlegroundEnd(Battleground* bg, TeamId won) override
+    {
+        if (!bg) return;
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        if (trial.active && trial.state == "running" && trial.instance && bg->GetInstanceID() == trial.instance
+            && bg->GetBgTypeID() == trial.type) trial.Ended(bg, won);
+    }
+};
+// relic_proof.message: the attackers' "captured the titan portal" system message, which only
+// BattlegroundSA::EventPlayerUsedGO sends. Bot sessions have no socket; this hook still sees what they are sent.
+class RelicMessage : public ServerScript
+{
+public:
+    RelicMessage() : ServerScript("DojoSotaRelicMessage", {SERVERHOOK_ON_PACKET_SENT}) { }
+    void OnPacketSent(WorldSession* session, WorldPacket const& packet) override
+    {
+        if (packet.GetOpcode() != SMSG_MESSAGECHAT || !session || packet.empty()) return;
+        auto* player = session->GetPlayer();
+        if (!player || player->GetMapId() != SotaMap) return;
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        if (!trial.Here(player) || !trial.inRound || trial.rounds.back().relicMessage || trial.Index(player->GetGUID()) < 0)
+            return;
+        std::string_view const raw(reinterpret_cast<char const*>(packet.contents()), packet.size());
+        for (uint32 entry : {RelicMessageAlliance, RelicMessageHorde})
+        {
+            std::string const text = session->GetAcoreString(entry);
+            if (text.empty() || raw.find(text) == std::string_view::npos) continue;
+            Round& r = trial.rounds.back();
+            r.relicMessage = true;
+            if (r.relicMs < 0) r.relicMs = int32(trial.elapsed - r.startMs);
+        }
+    }
+};
+// relic_proof.criterion: Storm the Beach's criterion (spell 65246), set on the attackers at a capture. A fixture that
+// already holds the achievement is not updated again, so the message is the primary proof.
+class RelicCriterion : public PlayerScript
+{
+public:
+    RelicCriterion() : PlayerScript("DojoSotaRelicCriterion", {PLAYERHOOK_ON_CRITERIA_PROGRESS}) { }
+    void OnPlayerCriteriaProgress(Player* player, AchievementCriteriaEntry const* criteria) override
+    {
+        if (!player || !criteria || criteria->requiredType != ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET
+            || criteria->be_spell_target.spellID != RelicCriterionSpell || player->GetMapId() != SotaMap) return;
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        if (!trial.Here(player) || !trial.inRound || trial.Index(player->GetGUID()) < 0) return;
+        Round& r = trial.rounds.back();
+        r.relicCriterion = true;
+        if (r.relicMs < 0) r.relicMs = int32(trial.elapsed - r.startMs);
+    }
+};
+}
+void AddSC_dojo_sota()
+{
+    new Commands(); new Ticks(); new MapTicks(); new Deaths(); new Casts(); new Gates(); new MatchEnd(); new RelicMessage();
+    new RelicCriterion();
+}
+#else
+void AddSC_dojo_sota() { }
+#endif
+#else
+void AddSC_dojo_sota() { }
+#endif
