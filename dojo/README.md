@@ -331,24 +331,26 @@ keeps that world's `Server.log`, `Playerbots.log` and `pmon_total.json`. `report
 `data/runs/<stamp>-sota-<hex>/`.
 
 `realm/sota.py` judges each observation. A plumbing problem means the observation breaks the contract or cannot be
-judged: the token, a type, the fixtures, a native failure, or a gap above 400 ms between the observer's 200 ms
-samples. A behavior problem means the bots did not play.
+judged: the token, a type, the fixtures, a native failure, a single gap above 1000 ms between the observer's
+200 ms samples, or fewer samples than one per 400 ms of live match. A behavior problem means the bots did not play.
 
 - **15v15, every round:**
   - nobody is at sea 15 s after the start, and at least 80% of the attackers are 100 yd from the docks at 90 s;
   - no non-healer defender is at the spawn at the start;
   - at least 3 beach demolishers are driven by 30 s, and an outer gate takes damage within 60 s;
-  - an outer gate falls, and the graveyard behind the first one to fall is taken within 90 s (West for Green,
-    East for Blue);
+  - an outer gate falls, and the graveyard behind the first one to fall is taken by 90 s after the fall (West
+    for Green, East for Blue); taking it before the fall counts too;
   - a workshop demolisher is driven;
   - while a gate is under attack, 2 cannons are manned and a defender is posted.
 - **15v15, every match:** the defenders destroy a demolisher, round 2 swaps the sides, the match ends with a
   winner, nobody is in a vehicle or aboard a boat after the 10 s end grace, and the cleanup is proved.
-- **7v7 (the smoke):** nobody at sea, no stacking, one beach demolisher, outer damage within 90 s, both rounds
-  and a clean end. The gate, graveyard, relic and defence receipts are 15v15 only.
+- **7v7 (the smoke):** nobody at sea, no stacking at the docks, one beach demolisher, outer damage within 90 s,
+  both rounds and a clean end. The gate, graveyard, relic and defence receipts, defenders at the spawn included,
+  are 15v15 only.
 - **The control** strips `strand` from every fixture and must show the bug in round 1: attackers at sea or
   stacked, and no beach demolisher driven. A control that plays fails with "stock control did not show the bug".
-- **The AB baseline** needs a live match and a cleanup. Its 14 min cap may stop it before a side wins.
+- **The AB baseline** needs at least 2 minutes of live match and a cleanup. Its 14 min cap may stop it before a
+  side wins.
 - **The probe:** every planner route is a `PATHFIND_NORMAL` path that reaches its target and crosses no standing
   gate, and both relic-floor routes end within 4 yd of the floor.
 - **The series** is enforced only for `--size 15` with at least 3 matches and the AB baseline; otherwise it is
@@ -356,9 +358,11 @@ samples. A behavior problem means the bots did not play.
   one proved relic capture. A capture is proved by the attackers' capture message (10063/10064) or criterion
   65246, with no End of Round cast (52459, the timeout's) in that round. The round's `relic_uses` in the
   `sota_minute` lines corroborate it as a note, not in the verdict.
-- **The cost** has the same condition. Each positive match's pmon `Total` per bot-second of live match must be at
-  most 1.25 x the AB baseline's, and no `sota*` name may be among pmon's five most expensive. That ranking covers
-  every metric type, with each name's stacks summed from `pmon_total.json`.
+- **The cost** has the same condition. pmon runs from its reset just before `dojo sota start` to the `stack`
+  after the cleanup, so its `Total` is divided by fixtures x the trial's `elapsed_ms`, the same window for SotA
+  and AB. The worst positive match must be at most 1.25 x the AB baseline, and no `sota*` name may be among
+  pmon's five most expensive. That ranking covers every metric type, with each name's stacks summed from
+  `pmon_total.json`.
 
 `ok` needs every planned case, the series and the cost where they are enforced, and a stopped realm. A probe-only
 run is its probe. Each case also keeps diagnostics:

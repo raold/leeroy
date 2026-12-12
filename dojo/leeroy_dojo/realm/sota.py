@@ -27,12 +27,14 @@ CLASSES = {"alliance": (1, 2, 4, 8, 3, 7, 6, 9, 5, 2, 1, 4, 8, 3, 6),
 NAMES = {"alliance": "Sotal", "horde": "Sotah"}
 SLOTS = 15
 MODES = ("normal", "negative", "probe")
-# R16: the 7v7 smoke keeps nobody at sea, no stacking, a beach demolisher, outer damage within 90 s, both rounds and a
-# clean end; the gate, graveyard, relic and defence receipts are 15v15 only.
+# R16: the 7v7 smoke keeps nobody at sea, no stacking at the docks, a beach demolisher, outer damage within 90 s, both
+# rounds and a clean end; the gate, graveyard, relic and defence receipts (defenders at the spawn too) are 15v15 only.
 THRESHOLDS = {15: dict(beach=3, damage_ms=60000, full=True), 7: dict(beach=1, damage_ms=90000, full=False)}
 SPREAD = 0.8            # spec 5.3: >= 80% of the attackers 100 yd from the docks by 90 s
 GRAVEYARD_MS = 90000    # the side banner behind the first fallen outer gate, within 90 s of the fall
-MAX_GAP_MS = 400        # samples every 200 ms of the battleground map's updates, plus one map update
+NOMINAL_GAP_MS = 400    # samples every 200 ms of the battleground map's updates, plus one map update: coverage
+MAX_GAP_MS = 1000       # the longest single gap a case survives (one slow map update), as poison.py and offline_icc.py
+AB_LIVE_MS = 120000     # an AB baseline shorter than this is no cost baseline
 PATHFIND_NORMAL = 1
 RELIC_FLOOR_ROUTES = ("standoff-chamber-to-relic-floor", "defender-spawn-to-relic-floor")
 RELIC_REACH = 4.0       # attackers reach within ~4 yd of the relic floor (carried from Tasks 9 and 12)
@@ -113,7 +115,8 @@ def _full_round(r, n):
         fell, gate = min(fallen)
         banner = WEST if gate == GREEN else EAST
         taken = r["banner_captured_ms"][banner]
-        if taken < 0 or taken - fell > GRAVEYARD_MS:
+        # Taken before its gate fell (from another lane) is good play too: only "not by fall + 90 s" fails.
+        if taken < 0 or taken > fell + GRAVEYARD_MS:
             problems.append(f"{n}: the {BANNERS[banner]} graveyard behind the fallen {GATES[gate]} gate was not taken "
                             f"within {GRAVEYARD_MS // 1000} s")
     if r["workshop_boarded"] < 1:
@@ -197,22 +200,24 @@ def verdict(o, *, token, mode, size, bg="sa"):
         behavior += probe["behavior_problems"]
         return result()
     live_ms = sum(r["end_ms"] for r in rounds if r["end_ms"] > 0)
-    if o["samples"] < 20 or o["max_gap_ms"] > MAX_GAP_MS or o["samples"] * MAX_GAP_MS < live_ms:
+    if o["samples"] < 20 or o["max_gap_ms"] > MAX_GAP_MS or o["samples"] * NOMINAL_GAP_MS < live_ms:
         plumbing.append("continuous fixture observation missing")
     if o["ended"] and (end["in_vehicle"] < 0 or end["on_transport"] < 0):
         plumbing.append("the end was not sampled")
     if bg == "ab":
-        # A cost baseline: a live match and a cleanup; the 14 min cap may stop it before a side wins.
-        if live_ms <= 0:
-            plumbing.append("no live AB match observed")
+        # A cost baseline: 2 minutes of live match and a cleanup; the 14 min cap may stop it before a side wins.
+        if live_ms < AB_LIVE_MS:
+            plumbing.append(f"the AB baseline was live {live_ms // 1000} s, under {AB_LIVE_MS // 1000} s")
         if o["ended"]:
             _end(o, behavior)
         return result()
     if not rounds:
         plumbing.append("no live round observed")
         return result()
+    need = THRESHOLDS[size]
+    sampled = ("at_sea_15s", "spread_90s") + (("defenders_at_spawn",) if mode == "normal" and need["full"] else ())
     for r in rounds if mode == "normal" else rounds[:1]:
-        missing = [key for key in ("at_sea_15s", "spread_90s", "defenders_at_spawn") if r[key] < 0]
+        missing = [key for key in sampled if r[key] < 0]
         if missing:
             plumbing.append(f"round {r['round']}: {', '.join(missing)} not sampled")
     if plumbing:
@@ -224,14 +229,13 @@ def verdict(o, *, token, mode, size, bg="sa"):
         if not ((r["at_sea_15s"] > 0 or r["spread_90s"] < SPREAD) and r["beach_boarded_30s"] == 0):
             behavior.append("stock control did not show the bug")
         return result()
-    need = THRESHOLDS[size]
     for r in rounds:
         n = f"round {r['round']}"
         if r["at_sea_15s"] > 0:
             behavior.append(f"{n}: {r['at_sea_15s']} attackers still at sea 15 s after the start")
         if r["spread_90s"] < SPREAD:
             behavior.append(f"{n}: {r['spread_90s']:.0%} of the attackers away from the docks at 90 s, under 80%")
-        if r["defenders_at_spawn"] > 0:
+        if need["full"] and r["defenders_at_spawn"] > 0:
             behavior.append(f"{n}: {r['defenders_at_spawn']} non-healer defenders at the spawn at the start")
         if r["beach_boarded_30s"] < need["beach"]:
             behavior.append(f"{n}: {r['beach_boarded_30s']} beach demolishers driven by 30 s, fewer than {need['beach']}")
@@ -368,10 +372,10 @@ def pmon_top(stats, n=5):
 
 
 def bot_seconds(o):
-    """Fixtures x seconds of live match (ruling F7: the cost is compared per bot-second, not per match)."""
+    """Fixtures x the trial's elapsed seconds (ruling F7, review fix 1): the window pmon covers, from the reset just
+    before `dojo sota start` to the `stack` after the cleanup, the same kind of window for SotA and the AB baseline."""
     try:
-        live = sum(r["end_ms"] for r in o["rounds"] if _count(r["end_ms"], 1))
-        return len(o["fixtures"]) * live / 1000.0
+        return len(o["fixtures"]) * o["elapsed_ms"] / 1000.0 if _count(o["elapsed_ms"]) else 0.0
     except (KeyError, TypeError):
         return 0.0
 
@@ -382,7 +386,7 @@ def pmon_rate(total, o):
 
 
 def pmon_verdict(sa_total, ab_total, top_names):
-    """R17: SotA's pmon cost (per bot-second of live match) within 1.25 x the same fixtures' AB match, and no sota*
+    """R17: SotA's pmon cost (per bot-second of the case) within 1.25 x the same fixtures' AB match, and no sota*
     work among pmon's most expensive names."""
     problems, ratio = [], None
     if not (_number(sa_total) and _number(ab_total)) or sa_total < 0 or ab_total <= 0:

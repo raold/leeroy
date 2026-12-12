@@ -345,6 +345,22 @@ class SotaVerdictTest(unittest.TestCase):
         first(o).update(demolishers_destroyed=0)
         self.assertTrue(self.judge(o)["ok"])
 
+    def test_one_slow_map_update_is_survived_but_not_a_stalled_observer(self):
+        """Review fix 2: a single gap up to 1000 ms passes (as poison.py and offline_icc.py); the 400 ms nominal
+        spacing only bounds the coverage, samples x 400 >= live ms (960 s here)."""
+        self.assertTrue(self.judge(dict(observation(), max_gap_ms=1000))["ok"])
+        self.assertTrue(self.judge(dict(observation(), max_gap_ms=1001))["plumbing_problems"])
+        self.assertTrue(self.judge(dict(observation(), samples=2400))["ok"])
+        self.assertTrue(self.judge(dict(observation(), samples=2399))["plumbing_problems"])
+
+    def test_a_graveyard_taken_before_its_gate_fell_passes(self):
+        """Review fix 4: taking the banner early (another lane) is good play; only "not by fall + 90 s" fails."""
+        for taken in (120000, 240000):
+            with self.subTest(taken=taken):
+                o = observation()
+                first(o).update(banner_captured_ms=[-1, taken, 300000])
+                self.assertTrue(self.judge(o)["ok"], self.judge(o)["problems"])
+
     def test_the_banner_behind_blue_is_east(self):
         o = observation()
         first(o).update(gate_destroyed_ms=[200000, -1, 100000, -1, -1, -1], banner_captured_ms=[150000, -1, -1])
@@ -354,6 +370,11 @@ class SotaVerdictTest(unittest.TestCase):
         o = smoke(observation(size=7))
         self.assertTrue(self.judge(o)["ok"], self.judge(o)["problems"])
         self.assertFalse(self.judge(smoke(observation()))["ok"], "15v15 keeps the full receipts")
+        for at_spawn in (2, -1):  # review fix 3: defenders at the spawn are a 15v15 receipt only (R16)
+            with self.subTest(defenders_at_spawn=at_spawn):
+                o = smoke(observation(size=7))
+                first(o).update(defenders_at_spawn=at_spawn)
+                self.assertTrue(self.judge(o)["ok"], self.judge(o)["problems"])
         for name, change in {"no beach demolisher": lambda o: first(o).update(beach_boarded_30s=0),
                              "outer damage after 90 s": lambda o: first(o).update(first_outer_damage_ms=90001),
                              "at sea": lambda o: first(o).update(at_sea_15s=1),
@@ -390,7 +411,7 @@ class SotaVerdictTest(unittest.TestCase):
             "fixture of the wrong class": lambda o: o["fixtures"][1].update(cls=1),
             "a fixture missing": lambda o: o["fixtures"].pop(),
             "a native failure": lambda o: o.update(failure="battleground_lost", stopped="failure"),
-            "an observation gap": lambda o: o.update(max_gap_ms=401),
+            "an observation gap": lambda o: o.update(max_gap_ms=1001),
             "too few samples": lambda o: o.update(samples=100),
             "a receipt never sampled": lambda o: first(o).update(spread_90s=-1.0),
             "still running": lambda o: o.update(state="running"),
@@ -416,6 +437,9 @@ class SotaVerdictTest(unittest.TestCase):
         self.assertBehaviorOnly(self.judge(dict(o, cleanup=False)))
         self.assertTrue(self.judge(dict(o, rounds=[]))["plumbing_problems"])
         self.assertTrue(self.judge(o, size=7)["plumbing_problems"], "the AB baseline is 15v15")
+        # Review fix 5: under 2 minutes of live match is no cost baseline.
+        self.assertTrue(self.judge(dict(o, rounds=[quiet(1, end_ms=120000)]))["ok"])
+        self.assertTrue(self.judge(dict(o, rounds=[quiet(1, end_ms=119999)]))["plumbing_problems"])
 
 
 class ProbeVerdictTest(unittest.TestCase):
@@ -525,13 +549,19 @@ class CostTest(unittest.TestCase):
         self.assertFalse(sota.pmon_verdict(None, 1.0, [])["ok"])
         self.assertFalse(sota.pmon_verdict(1.0, 0.0, [])["ok"])
 
-    def test_cost_is_per_bot_second_of_live_match(self):
-        """Ruling F7: a ~23 min SotA match and a shorter AB match compare per bot-second of live play."""
+    def test_cost_is_per_bot_second_of_the_window_pmon_covers(self):
+        """Ruling F7 and review fix 1: pmon runs from the reset before `dojo sota start` to the `stack` after the
+        cleanup, so a ~23 min SotA match and a shorter AB match compare per fixture x elapsed second of the trial,
+        the same kind of window for both, whatever their live time."""
         o = observation()
-        self.assertAlmostEqual(sota.bot_seconds(o), 30 * 960.0)
-        self.assertAlmostEqual(sota.pmon_rate(28.8, o), 0.001)
+        self.assertAlmostEqual(sota.bot_seconds(o), 30 * 1400.0)
+        self.assertAlmostEqual(sota.pmon_rate(42.0, o), 0.001)
+        baseline = dict(observation(bg="ab"), rounds=[quiet(1, end_ms=300000)], elapsed_ms=1400000)
+        self.assertAlmostEqual(sota.pmon_rate(42.0, baseline), sota.pmon_rate(42.0, o))
+        self.assertAlmostEqual(sota.pmon_rate(21.0, dict(baseline, elapsed_ms=700000)), 0.001)
         self.assertIsNone(sota.pmon_rate(None, o))
-        self.assertIsNone(sota.pmon_rate(1.0, dict(o, rounds=[])))
+        self.assertIsNone(sota.pmon_rate(1.0, dict(o, elapsed_ms=0)))
+        self.assertIsNone(sota.pmon_rate(1.0, dict(o, elapsed_ms="1400000")))
 
     def test_the_top_five_sums_every_stack_of_a_name(self):
         def rows(*pairs):
@@ -760,7 +790,7 @@ class RunCaseTest(unittest.TestCase):
         self.assertEqual((case["name"], case["token"], case["fixture_checkpoint_sha256"]),
                          ("sa-normal-1", client.token, "digest"))
         self.assertAlmostEqual(case["pmon"]["total_s"], 12.269)
-        self.assertAlmostEqual(case["pmon"]["rate"], 12.269 / (30 * 960))
+        self.assertAlmostEqual(case["pmon"]["rate"], 12.269 / (30 * 1400))
         self.assertEqual(case["pmon"]["top"], ["sota order"])
         self.assertEqual(case["landings"], dict(jump=3, teleport=1))
         self.assertEqual(len(case["minutes"]), 1)
