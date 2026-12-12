@@ -366,3 +366,65 @@ def test_a_rerun_says_which_proposal_files_it_overwrote(fake, tmp_path, capsys, 
     assert json.loads(capsys.readouterr().out)["overwrote"] == []
     assert cli.training_main(args) == 0
     assert json.loads(capsys.readouterr().out)["overwrote"][0].endswith("-raid-1.md")
+
+
+def test_unpadded_months_and_days_parse():
+    assert P._stamp("1/2", "20:00:00.000", 2027, None) == datetime(2027, 1, 2, 20, 0, 0).timestamp()
+    assert P._stamp("12/12", "9:05:07.250", 2026, None) == datetime(2026, 12, 12, 9, 5, 7, 250000).timestamp()
+    p = pull()
+    assert P._stamp("12/12", "10:18:44.622", 2026, None) == datetime(2026, 12, 12, 10, 18, 44, 622000).timestamp()
+    assert p["map"] == 631
+
+
+def test_open_auras_stop_at_the_last_time_read_when_a_budget_ends_the_read(tmp_path):
+    log = tmp_path / "log.txt"
+    t = START + 20
+    log.write_text(aura(t, 101, DND) + tick(t + 0.5, 101, DND) + tick(t + 0.6, 102, DND)
+                   + aura(t + 90, 101, DND, False), encoding="utf-8")
+    issues = P.Counter()
+    ev, _ = P.read_log(log, [pull()], P.spell_maps([pull()]), YEAR, area=lambda s: True, issues=issues, event_limit=3)
+    [(guid, spell, began, ended, cut)] = ev["p1"]["episodes"]
+    assert issues["read_budget"] == 1 and cut and ended - began < 1.0     # not the 120 s to the pull's end
+    ev, _ = P.read_log(log, [pull()], P.spell_maps([pull()]), YEAR, area=lambda s: True, issues=P.Counter())
+    assert ev["p1"]["episodes"][0][3] - ev["p1"]["episodes"][0][2] == 90.0
+    attr = P.attribute(db(ROLES), dict(started=START), [pull()], maps=P.spell_maps([pull()]), log=log, year=YEAR,
+                       book=BOOK, deadline=0.0)
+    assert all(e[3] in ("aura", "aura_censored", "damage_span") for c in attr["clusters"] for e in c["eps"])
+
+
+def test_a_stored_failure_goes_to_one_mechanic_once():
+    conn = db({101: "tank"})
+    p = dict(id="p1", map=603, boss_id=4, difficulty=1, outcome="wiped", start_ms=0, end_ms=1000, complete=1)
+    tg = [dict(map=603, boss_id=4, difficulty=1, pulls=1, hits=[], deaths=[],
+               failures=[dict(guid=101, kind="avoid", key="Overload", count=1)])]
+    attr = P.attribute(conn, dict(started=START), [p], maps=P.spell_maps([p]), tg=tg)
+    assert {c["id"]: c["failed"] for c in attr["clusters"]} == {"uld.iron_council.overload": 1}
+
+
+def test_a_pile_on_window_is_bounded_by_its_first_kick():
+    unit = "0xF1300001"
+    chain = dict(enemy=[], kicks=[(0.5, 1, unit, False), (1.9, 2, unit, False), (3.3, 3, unit, False)])
+    assert P.pile_ons(chain) == []                      # each gap is under 1.5 s, but no window holds all three
+    split = dict(enemy=[(0.0, unit, 7), (1.0, unit, 8)],
+                 kicks=[(0.5, 1, unit, False), (0.7, 2, unit, False), (1.1, 3, unit, False)])
+    assert P.pile_ons(split) == []                      # the third kick belongs to the next cast
+    inside = dict(enemy=[(0.0, unit, 7)], kicks=[(0.5, 1, unit, False), (1.0, 2, unit, False), (1.9, 3, unit, True)])
+    assert P.pile_ons(inside) == [dict(spell=7, kickers=3, landed=True)]
+
+
+def test_a_role_that_never_leaves_the_run_out_radius_is_reported():
+    conn = db({101: "healer", 102: "melee"})
+    boss = dict(at_s=[1, 2, 3, 4, 5], xs=[0] * 5, ys=[0] * 5)
+    track = lambda *x: dict(at_s=[1, 2, 3, 4, 5], xs=list(x), ys=[0] * 5)
+    for who, t in ((0, boss), (101, track(100, 100, 100, 100, 100)), (102, track(100, 300, 300, 300, 300))):
+        conn.execute("INSERT INTO tg_track VALUES('p1',?,0,?)", (who, json.dumps(t)))
+    mech = raidplay.mechanic("icc.sindragosa.blistering_cold")
+    p = pull(boss_id=11, difficulty=1)
+    casts = {"p1": {("0xF1300001", 70117, START + 10 + 1.0, False)}}
+    [out] = P.run_outs(conn, [p], {"p1": {70117: mech}}, casts, {"p1": {101: "healer", 102: "melee"}}, None)
+    assert out["roles"]["healer"] == dict(n=0, median_s=None, not_left=1)
+    assert out["roles"]["melee"]["n"] == 1
+    md = P.render(dict(raid_id=1, raid_key="icc", size=25), dict(
+        findings=[], deaths={}, tg_deaths={}, pile_ons=[], run_outs=[dict(out, handled_by="playerbots")],
+        coverage=dict(pulls=1, pulls_with_log=1, log_events=1, tg_hits=0, tg_deaths=0)))
+    assert "healer never left" in md

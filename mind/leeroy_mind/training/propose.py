@@ -82,9 +82,11 @@ def _player(text):
 
 
 def _stamp(date, clock, year, tz):
-    month, day = int(date[:2]), int(date[3:5])
-    hour, minute, sec = int(clock[:2]), int(clock[3:5]), int(clock[6:8])
-    milli = int(clock[9:12]) if len(clock) >= 12 else 0
+    month, day = (int(x) for x in date.split("/"))
+    hour, minute, rest = clock.split(":")
+    hour, minute = int(hour), int(minute)
+    sec, _, frac = rest.partition(".")
+    sec, milli = int(sec), int((frac + "000")[:3]) if frac else 0
     return datetime(year, month, day, hour, minute, sec, milli * 1000, tzinfo=tz).timestamp()
 
 
@@ -139,6 +141,7 @@ def read_log(path: Path, pulls, maps, year, tz=None, area=None, *, deadline=None
     ev = {p["id"]: dict(damage=[], episodes=[], open={}, deaths=[], casts=set(), enemy=[], kicks=[], lines=0)
           for p in pulls}
     seen = read = lines = 0
+    last_at = 0.0
     with _open_shared(Path(path)) as stream:
         opened = os.fstat(stream.fileno())
         if _linked(Path(path)) or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
@@ -174,6 +177,7 @@ def read_log(path: Path, pulls, maps, year, tz=None, area=None, *, deadline=None
                 at = _stamp(parts[0], parts[1], year, tz)
             except (ValueError, OverflowError):
                 continue
+            last_at = max(last_at, at)
             i = bisect.bisect_right(starts, at) - 1
             if i < 0 or at > spans[i][1]:
                 continue
@@ -211,10 +215,13 @@ def read_log(path: Path, pulls, maps, year, tz=None, area=None, *, deadline=None
                     e["kicks"].append((at, src, f[4], False))
             elif kind == "SPELL_INTERRUPT" and src and f[4].startswith("0xF13"):
                 e["kicks"].append((at, src, f[4], True))
+    stopped = bool(issues["read_budget"])
     for p in pulls:
         e = ev[p["id"]]
+        # An aura still open is censored: at the pull's end, or at the last time read when a budget stopped the read.
+        close = p["end_ms"] / 1000
         for (guid, spell), began in e["open"].items():
-            e["episodes"].append((guid, spell, began, p["end_ms"] / 1000, True))
+            e["episodes"].append((guid, spell, began, max(began, min(close, last_at)) if stopped else close, True))
         e["open"] = {}
     return ev, seen
 
@@ -238,16 +245,19 @@ def pile_ons(e):
         by_unit[unit].append((at, src, landed))
     out = []
     for unit, rows in sorted(by_unit.items()):
-        group = [rows[0]]
-        for row in rows[1:] + [None]:
-            if row is None or row[0] - group[-1][0] > 1.5:
+        casts = [s[0] for s in starts.get(unit, ())]
+        group = []
+        for row in rows + [None]:
+            # A window runs from its first kick; a later cast of the same unit starts a new group.
+            if group and (row is None or row[0] - group[0][0] > 1.5
+                          or any(group[0][0] < c <= row[0] for c in casts)):
                 kickers = {r[1] for r in group}
                 if len(kickers) >= PILE_MIN:
                     prior = [s for s in starts.get(unit, ()) if 0 <= group[0][0] - s[0] <= 6.0]
                     out.append(dict(spell=prior[-1][1] if prior else 0, kickers=len(kickers),
                                     landed=any(r[2] for r in group)))
-                group = [row] if row else []
-            else:
+                group = []
+            if row is not None:
                 group.append(row)
     return out
 
@@ -318,11 +328,13 @@ def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=No
                        who.get(d["guid"], "unknown"))] += d["count"]
             if mech:
                 cluster(b["map"], b["boss_id"], b["difficulty"], mech)["tg_deaths"] += d["count"]
+        distinct = {m.id: m for m in table.values()}.values()      # a mechanic is in the table once per spell id
         for f in b["failures"]:
-            for mech in table.values():
-                chk = raidplay.load().check(mech.check) if mech.check else None
-                if chk and f["key"] in chk.names:
-                    cluster(b["map"], b["boss_id"], b["difficulty"], mech)["failed"] += f["count"]
+            named = [m for m in distinct if (c := raidplay.load().check(m.check)) and f["key"] in c.names]
+            exact = [m for m in named if m.name.casefold() == str(f["key"]).casefold()]
+            # Mechanics that share a checker: the one named like the failure, or the only one; else none.
+            for mech in exact or (named if len(named) == 1 else []):
+                cluster(b["map"], b["boss_id"], b["difficulty"], mech)["failed"] += f["count"]
 
     for pull in pulls:
         coverage["tg_deaths"] += conn.execute("SELECT count(*) FROM tg_death WHERE pull=?", (pull["id"],)).fetchone()[0]
@@ -343,7 +355,7 @@ def attribute(conn, raid, pulls, *, maps, log=None, owner=None, year=None, tz=No
                 c = cluster(*head, table[spell])
                 c["hits"] += 1
                 c["damage"] += amount
-        episodes = [(g, s, a, z, "aura") for g, s, a, z, _ in e["episodes"] if g != owner]
+        episodes = [(g, s, a, z, "aura_censored" if cut else "aura") for g, s, a, z, cut in e["episodes"] if g != owner]
         again = Counter((g, s) for g, s, *_ in episodes)
         for (g, s), n in again.items():
             if n > 1:
@@ -425,7 +437,8 @@ def run_outs(conn, pulls, maps, ev_casts, roles, owner):
                         seconds[role].append(left - second)
             out.append(dict(id=mech.id, name=mech.name, boss=boss_name(pull["map"], pull["boss_id"]), radius=radius,
                             handled_by=mech.handled_by, casts=len(casts),
-                            roles={r: dict(_bucket(v), not_left=censored[r]) for r, v in sorted(seconds.items())}))
+                            roles={r: dict(_bucket(seconds.get(r, [])), not_left=censored[r])
+                                   for r in sorted(set(seconds) | set(censored))}))
     return out
 
 
@@ -603,7 +616,8 @@ def render(raid, report):
                      f"{f['episodes']} episodes from {f['casts']} cast(s), {f['deaths']} logged and {f['tg_deaths']} "
                      f"stored deaths. {f['reason']}.")
     for p in r["run_outs"]:
-        roles = ", ".join(f"{k} median {v['median_s']} s (n={v['n']}, not left {v['not_left']})" for k, v in p["roles"].items())
+        roles = ", ".join((f"{k} median {v['median_s']} s (n={v['n']}, not left {v['not_left']})" if v["n"] else
+                           f"{k} never left in {RUNOUT_WINDOW_S} s ({v['not_left']} members)") for k, v in p["roles"].items())
         lines.append(f"- {p['boss']}: {p['name']} run-out to {p['radius']:g} yd after {p['casts']} cast(s): {roles}. "
                      f"{RUNOUT_WORDS[p['handled_by']]} ({BASIS['run_out']}).")
     if r["pile_ons"]:
