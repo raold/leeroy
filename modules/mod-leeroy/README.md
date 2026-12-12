@@ -658,12 +658,28 @@ prefix with `a<echo>`, `m<echo><text>` lines, then `o<echo>` or `f<echo>`. Nothi
 and the mind never sees it (commands are consumed before any chat hook).
 
 - **Tabs.** *Recommended* (`Picks.lua`, the mage list checked against this server's Spell.dbc on
-  2026-11-30, with a note each), *Autocast* (every kept aura and its state) and ten stat
-  categories from `AuraData.lua`: damage, spell power, crit, haste, stats, mana, hit and
-  penetration, survival, speed, ratings, strongest first. The search box searches all of them
-  (name, summary, note, or an exact spell id). Each row shows the duration and "arena" when
-  arena entry keeps the aura; its tooltip is the spell's own plus those facts. A name in green is
-  on the unit a click would reach right now.
+  2026-11-30, with a note each), *Autocast* (every kept aura and its state), *Class buffs* and
+  *Cooldowns* (below) and ten stat categories from `AuraData.lua`: damage, spell power, crit, haste,
+  stats, mana, hit and penetration, survival, speed, ratings, strongest first. The search box
+  searches all of them (name, summary, note, a class's name, or an exact spell id). Each row shows
+  the duration and its notes: "arena" when arena entry keeps the aura, "used up" when charges or an
+  absorb run out (casting, crits, the damage it soaks), "drawback" when one of its effects hurts
+  (the summary's last part, such as Arcane Power's "+20% mana cost"). Its tooltip is the spell's
+  own plus those facts. A name in green is on the unit a click would reach right now.
+- **Class buffs and cooldowns.** Every class's and race's own auras, all ranks, his class first (in
+  the class's colour; then the others by class): *Class buffs* has armors, shields and wards
+  (Ice, Molten and Mage Armor, Fire and Frost Ward, Mana Shield, Ice Barrier, Power Word: Shield,
+  Inner Fire, Fear Ward, Demon and Fel Armor, the shaman shields), blessings, seals, paladin auras,
+  aspects, presences, Arcane Intellect and the like; *Cooldowns* has those with a cooldown of 45 s
+  or more whose aura lasts at most 2 minutes or until used (Arcane Power, Icy Veins, Combustion,
+  Presence of Mind, Bloodlust and Heroism, Power Infusion, Avenging Wrath, Innervate, Barkskin,
+  Berserking, Blood Fury, ...). `.aura` applies only a spell's aura: no Sated, Forbearance or
+  Weakened Soul, no cooldown, no reagent. The generator's rule (docstring of
+  `tools/aura_catalog.py`): a non-passive spell a player casts from a class's or race's spell line
+  (`SkillLineAbility.dbc`, `SkillRaceClassInfo.dbc`), not triggered by another spell, not
+  channelled, whose effects are all auras on the caster or a friend, of no type that locks him out,
+  changes his form, model or action bar (so no forms, stances, stealth or Shadow Dance), heals over
+  time or hurts; summons (Mirror Image) are out.
 - **Clicks.** Click: `.aura <id>`; right-click: `.unaura <id>` (and stops that aura's autocast on
   that unit); shift-click links it in chat. *Cast on Target* puts it on the target, or on him
   with no target; *Cast on Me* always means him: with something else targeted the click waits
@@ -683,15 +699,37 @@ and the mind never sees it (commands are consumed before any chat hook).
   sends the aura never showed after; untick and tick it to retry. "Autocast on" stops all of them.
   Unlike `Leeroy.OwnerAuras` this also works in battlegrounds and arenas, and only while he is
   online with the addon.
+- **Used up.** An aura with charges or an absorb ("used up": Presence of Mind, Combustion, the wards
+  and shields) is put back each time it is spent, at most once every 4 s (the retry spacing after
+  every send), and never pauses as "never showed": the server accepting it counts as seen, because
+  an instant cast or a hard hit can spend it before the client looks.
+- **Only one of a kind.** Auras that cannot stay on one unit together (one mage armor, one shaman
+  shield, seal, paladin aura, aspect or presence, two ranks of a buff, Arcane Intellect and
+  Brilliance, one blessing from one caster, Dampen and Amplify Magic) would take each other off
+  for ever. `AuraData.lua` names them (`ex` and `groups`: the spell specific from the spell's family
+  flags, `spell_ranks` and the exclusive `spell_group` rules, as `Aura::CanStackWith` decides; `.aura`
+  makes the unit its aura's caster, so per-caster rules count). Ticking Auto on one stops the
+  older autocasts on that unit it clashes with (status line and chat say which and why; the row
+  and Auto tooltips warn first). At login, saved autocasts that clash keep the newest (by tick
+  time; older saves without one keep the higher spell id). Clashes the data does not know are
+  caught as they happen: an aura leaving the unit within 0.6 s of another arriving, 3 times in a
+  minute, stops the older of two autocasts, or his autocast when the other aura is kept on by
+  something else (`Leeroy.OwnerAuras`, a caster), with one chat line; untick and tick to retry.
 - **Saved.** `AuraBrowserDB` (window, mode, lead, minimap) per account, `AuraBrowserCharDB.auto`
   (the autocasts) per character.
 - **Install.** From the repository root:
   `python modules/mod-leeroy/tools/aura_catalog.py --install modules/mod-leeroy/addon/AuraBrowser --out "<WoW>/Interface/AddOns/AuraBrowser"`
-  copies the addon's files and writes `AuraData.lua` (about 3,500 auras from the server's
+  copies the addon's files and writes `AuraData.lua` (about 3,800 auras from the server's
   `Data/dbc/Spell.dbc`: every spell whose effects all apply helpful stat auras, without ones that
-  end on moving, casting or the like, deduplicated by name and summary; plus every pick). It
-  refuses `--out` set to the source folder: that file is game data and stays out of the repo. Then
-  restart WoW. Without `AuraData.lua` only *Recommended* and *Autocast* have rows.
+  end on moving, casting or the like, deduplicated by name and summary; the class buffs and
+  cooldowns (about 340 and 76, from the skill DBCs); every pick; and the exclusivity groups). It
+  reads `spell_ranks`, `spell_group` and `spell_group_stack_rules` from the world database (read
+  only, credentials from `--conf`, default the live `worldserver.conf`, handed to `mysql` only);
+  `--no-db`, or a failed query, groups a class spell's ranks by name and leaves the database's
+  groups out (the last output line says which). It refuses `--out` set to the source folder: that
+  file is game data and stays out of the repo. Then restart WoW on a first install, or `/reload`
+  after an update (no file was added). Without `AuraData.lua` only *Recommended* and *Autocast*
+  have rows.
 - **Rollback.** Untick "Autocast on", or delete the addon folder. An aura already on stays until it
   ends or `.unaura`.
 

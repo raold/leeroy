@@ -10,17 +10,25 @@ local Core = {}
 Core.PREFIX = "AzerothCore"
 Core.FLAG_ARENA = 1      -- arena entry keeps the aura
 Core.FLAG_HIDDEN = 2     -- passive: the client never sees it and logout drops it
+Core.FLAG_CONSUMED = 4   -- charges or an absorb: casting, crits or the damage it soaks use it up
+Core.FLAG_DRAWBACK = 8   -- one of its effects hurts (mana cost, damage taken)
 Core.DEFAULT_LEAD = 30   -- seconds before expiry a timed autocast aura is renewed (shorter auras renew sooner)
 Core.MIN_LEAD = 1.5
-Core.RETRY_SECONDS = 4   -- after a send, wait this long for the aura to show before sending again
+Core.RETRY_SECONDS = 4   -- after a send, wait this long for the aura to show before sending again; also the
+                         -- shortest gap between two sends of one autocast, so a used-up aura is not spammed
 Core.FAIL_RETRY_SECONDS = 15
 Core.MAX_FAILS = 3       -- server refusals in a row that pause an autocast
 Core.MAX_UNSEEN = 5      -- accepted sends in a row the aura never showed after, before an autocast pauses
 Core.WAIT_SECONDS = 60   -- a click that cannot reach its unit yet waits this long
+Core.SWAP_GAP = 0.6      -- seconds between one aura going and another coming that make them a swap
+Core.SWAP_WINDOW = 60    -- swaps of one pair counted over this many seconds
+Core.MAX_SWAPS = 3       -- swaps of one pair within SWAP_WINDOW that stop the older autocast
 
 Core.CATEGORIES = {
     { key = "picks", label = "Recommended" },
     { key = "auto", label = "Autocast" },
+    { key = "class", label = "Class buffs" },
+    { key = "cooldowns", label = "Cooldowns" },
     { key = "damage", label = "Damage" },
     { key = "power", label = "Spell power" },
     { key = "crit", label = "Crit" },
@@ -33,8 +41,25 @@ Core.CATEGORIES = {
     { key = "ratings", label = "Ratings" },
 }
 
+-- Categories listed by class (his own first): the class token is a spell's sixth field.
+Core.CLASS_CATEGORIES = { class = true, cooldowns = true }
+Core.CLASS_LABELS = {
+    WARRIOR = "Warrior", PALADIN = "Paladin", HUNTER = "Hunter", ROGUE = "Rogue", PRIEST = "Priest",
+    DEATHKNIGHT = "Death Knight", SHAMAN = "Shaman", MAGE = "Mage", WARLOCK = "Warlock", DRUID = "Druid",
+    RACIAL = "Racial",
+}
+
 function Core.hasFlag(flags, flag)
     return math.floor((flags or 0) / flag) % 2 == 1
+end
+
+-- The short notes a row shows after its name, in this order.
+function Core.tags(flags)
+    local out = {}
+    if Core.hasFlag(flags, Core.FLAG_ARENA) then out[#out + 1] = "arena" end
+    if Core.hasFlag(flags, Core.FLAG_CONSUMED) then out[#out + 1] = "used up" end
+    if Core.hasFlag(flags, Core.FLAG_DRAWBACK) then out[#out + 1] = "drawback" end
+    return out
 end
 
 function Core.formatDuration(secs)
@@ -91,6 +116,11 @@ function Core.autoKey(spellId, kind, guid)
     return spellId .. ":" .. kind
 end
 
+-- The recipient part of an autocast key ("player", "pet" or a GUID): autocasts sharing it share a unit.
+function Core.recipientOf(key)
+    return (string.match(tostring(key), "^%d+:(.*)$"))
+end
+
 -- Seconds before expiry a timed aura is renewed: the lead, a fifth of a short aura (at least MIN_LEAD), never more
 -- than half of it; nil for a permanent one (renewed only when it is gone).
 function Core.threshold(duration, lead)
@@ -105,7 +135,7 @@ function Core.needsRefresh(present, duration, expires, now, lead)
     return (expires or 0) - now <= t
 end
 
--- e: an autocast's runtime state { hidden, applied, paused, nextTry }.
+-- e: an autocast's runtime state { hidden, consumed, applied, paused, nextTry }.
 -- view: what the client sees now { found, dead, reachable, present, duration, expires }.
 -- Returns "send" or "idle", and a status: "paused", "away", "dead", "on", "sent", "waiting" or "sending".
 -- A unit out of sight may have logged out, which drops a hidden (passive) aura, so it is sent again on return.
@@ -140,10 +170,14 @@ function Core.onSeen(e)
     e.unseen, e.fails = 0, 0
 end
 
+-- A consumed aura (charges, an absorb) may be used up before the client ever sees it (Presence of Mind and the
+-- next instant cast, a shield in a hard hit): the server accepting it counts as seen, so it never pauses as
+-- "never showed". Its sends stay RETRY_SECONDS apart (onSent), so it is put back at most that often.
 function Core.onReply(e, ok, now, message)
     if ok then
         e.fails = 0
         if e.hidden then e.applied = true end
+        if e.consumed then e.unseen = 0 end
         return
     end
     e.fails = (e.fails or 0) + 1
@@ -151,6 +185,146 @@ function Core.onReply(e, ok, now, message)
     if e.fails >= Core.MAX_FAILS then
         e.paused, e.why = true, message or "refused"
     end
+end
+
+-- ------------------------------------------------------------------ auras that do not stack
+-- Two auras sharing an exclusivity group (AuraData.lua's ex: a rank chain, a spell specific such as one mage
+-- armor, or one of the server's exclusive spell groups) never stay on one unit together: each put on takes the
+-- other off. Two autocasts like that would swap them forever, so only the newest is kept.
+
+function Core.groupsOf(data, id)
+    local out, s = {}, data and data.ex and data.ex[id]
+    if s then
+        for g in string.gmatch(s, "%S+") do out[g] = true end
+    end
+    return out
+end
+
+-- The group two different spells share, or nil when they stack.
+function Core.sharedGroup(data, a, b)
+    if a == b then return nil end
+    local s = data and data.ex and data.ex[b]
+    if not s then return nil end
+    local ga = Core.groupsOf(data, a)
+    for g in string.gmatch(s, "%S+") do
+        if ga[g] then return g end
+    end
+    return nil
+end
+
+function Core.groupReason(data, group)
+    local label = data and data.groups and data.groups[group]
+    if label then return label end
+    if string.sub(group or "", 1, 1) == "r" then return "another rank of the same spell" end
+    return "they do not stack"
+end
+
+-- The other autocasts on key's unit that do not stack with spell: { { key = k, group = g }, ... } by key.
+function Core.conflicts(data, auto, key, spell)
+    local rid, out = Core.recipientOf(key), {}
+    for k, a in pairs(auto or {}) do
+        if k ~= key and Core.recipientOf(k) == rid then
+            local g = Core.sharedGroup(data, spell, a.spell)
+            if g then out[#out + 1] = { key = k, group = g } end
+        end
+    end
+    table.sort(out, function(x, y) return x.key < y.key end)
+    return out
+end
+
+-- Was autocast x ticked after y? A later tick time (a.added), then the higher spell id (a higher rank).
+local function newer(auto, x, y)
+    local ax, ay = auto[x], auto[y]
+    local tx, ty = ax.added or 0, ay.added or 0
+    if tx ~= ty then return tx > ty end
+    if ax.spell ~= ay.spell then return ax.spell > ay.spell end
+    return x > y
+end
+
+-- older, newer
+function Core.older(auto, k1, k2)
+    if newer(auto, k1, k2) then return k2, k1 end
+    return k1, k2
+end
+
+-- The autocasts to drop so that no two left on one unit clash, keeping the newest of each clash:
+-- { { loser = k, winner = k, group = g }, ... }.
+function Core.settle(data, auto)
+    local keys = {}
+    for k in pairs(auto or {}) do keys[#keys + 1] = k end
+    table.sort(keys, function(x, y) return newer(auto, x, y) end)
+    local kept, out = {}, {}
+    for _, k in ipairs(keys) do
+        local rid, lost = Core.recipientOf(k), false
+        for _, w in ipairs(kept) do
+            local g = Core.recipientOf(w) == rid and Core.sharedGroup(data, auto[k].spell, auto[w].spell)
+            if g then
+                out[#out + 1] = { loser = k, winner = w, group = g }
+                lost = true
+                break
+            end
+        end
+        if not lost then kept[#kept + 1] = k end
+    end
+    return out
+end
+
+-- Swaps the data does not know about (or with an aura someone else keeps on, such as the server's
+-- Leeroy.OwnerAuras): one aura leaving a unit within SWAP_GAP of another coming onto it.
+-- g: that unit's state; gone, came: spell ids whose aura left the unit or came onto it at `now`.
+-- ask.mine(id): one of his autocasts keeps id on this unit; ask.used(id): its aura is used up by design;
+-- ask.clash(a, b): the data says a and b do not stack.
+-- A swap counts when the two are known not to stack and one is his, or when both are his and neither is used up
+-- by design (a used-up shield leaving as a renewal lands is normal). Returns { { a, b }, ... } (a < b) for each
+-- pair that swapped MAX_SWAPS times within SWAP_WINDOW.
+function Core.watchSwaps(g, now, gone, came, ask)
+    g.events, g.swaps = g.events or {}, g.swaps or {}
+    local live, found = {}, {}
+    for _, ev in ipairs(g.events) do
+        if now - ev.at <= Core.SWAP_GAP then live[#live + 1] = ev end
+    end
+    local function score(went, arrived)
+        local mw, ma = ask.mine(went), ask.mine(arrived)
+        if not (mw or ma) then return nil end
+        if ask.clash(went, arrived) then return 2 end
+        if mw and ma and not ask.used(went) and not ask.used(arrived) then return 1 end
+        return nil
+    end
+    local function count(a, b)
+        local lo, hi = math.min(a, b), math.max(a, b)
+        local k, list = lo .. ":" .. hi, {}
+        for _, t in ipairs(g.swaps[k] or {}) do
+            if now - t <= Core.SWAP_WINDOW then list[#list + 1] = t end
+        end
+        list[#list + 1] = now
+        if #list >= Core.MAX_SWAPS then
+            g.swaps[k] = nil
+            found[#found + 1] = { lo, hi }
+        else
+            g.swaps[k] = list
+        end
+    end
+    local new = {}
+    for _, id in ipairs(gone or {}) do new[#new + 1] = { id = id, came = false, at = now } end
+    for _, id in ipairs(came or {}) do new[#new + 1] = { id = id, came = true, at = now } end
+    for _, ev in ipairs(new) do
+        local best, bestScore
+        for _, old in ipairs(live) do
+            if not old.paired and old.came ~= ev.came and old.id ~= ev.id then
+                local went, arrived = ev.id, old.id
+                if ev.came then went, arrived = old.id, ev.id end
+                local s = score(went, arrived)
+                if s and (not bestScore or s > bestScore) then best, bestScore = old, s end
+            end
+        end
+        if best then
+            best.paired, ev.paired = true, true
+            count(best.id, ev.id)
+        end
+        live[#live + 1] = ev
+    end
+    g.events = live
+    return found
 end
 
 -- ------------------------------------------------------------------ lists
@@ -167,9 +341,10 @@ function Core.matches(query, id, name, summary, note)
 end
 
 -- Rows for a category (or, with a query, every spell the catalog and the picks know that matches it).
--- data: AuraBrowserData; picks: AuraBrowserPicks; auto: saved autocasts by key; info(id) -> name, summary, note.
+-- data: AuraBrowserData; picks: AuraBrowserPicks; auto: saved autocasts by key; info(id) -> name, summary, note;
+-- myClass: his class token, whose spells lead the class categories (the catalog's order otherwise).
 -- A row is { id = spellId } or, in the Autocast tab, { id = spellId, auto = key }.
-function Core.buildList(data, picks, auto, category, query, info)
+function Core.buildList(data, picks, auto, category, query, info, myClass)
     local rows = {}
     local spells = (data and data.spells) or {}
     if query and query ~= "" then
@@ -197,6 +372,17 @@ function Core.buildList(data, picks, auto, category, query, info)
             rows[#rows + 1] = { id = a.spell, auto = key, sort = lower((info(a.spell))) .. "\1" .. lower(a.name) }
         end
         table.sort(rows, function(a, b) return a.sort < b.sort end)
+    elseif Core.CLASS_CATEGORIES[category] then
+        local others = {}
+        for _, id in ipairs((data and data.order and data.order[category]) or {}) do
+            local s = spells[id]
+            if myClass and s and s[6] == myClass then
+                rows[#rows + 1] = { id = id }
+            else
+                others[#others + 1] = { id = id }
+            end
+        end
+        for _, r in ipairs(others) do rows[#rows + 1] = r end
     else
         for _, id in ipairs((data and data.order and data.order[category]) or {}) do rows[#rows + 1] = { id = id } end
     end

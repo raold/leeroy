@@ -1,8 +1,9 @@
 -- This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
--- AuraBrowser: browse helpful auras (Picks.lua's recommendations and AuraData.lua's catalog). Click one to put it
--- on your target (or on you), right-click to take it off, tick Auto to keep it up: renewed shortly before it runs
--- out and put back when it goes. GM accounts only: it uses the core's .aura and .unaura over the addon command
--- channel (see Core.lua). /auras opens it.
+-- AuraBrowser: browse helpful auras (Picks.lua's recommendations and AuraData.lua's catalog, with every class's
+-- buffs, shields and cooldowns). Click one to put it on your target (or on you), right-click to take it off, tick
+-- Auto to keep it up: renewed shortly before it runs out and put back when it goes or is used up. Of autocasts that
+-- cannot stay on one unit together (one mage armor, two ranks of a buff), only the newest is kept. GM accounts
+-- only: it uses the core's .aura and .unaura over the addon command channel (see Core.lua). /auras opens it.
 local Core = AuraBrowserCore
 local ROWS, ROW_HEIGHT = 14, 26
 local LIST_LEFT, LIST_TOP, LIST_WIDTH = 150, -70, 476
@@ -13,9 +14,14 @@ local UNIT_TOKENS = { "target", "focus", "mouseover", "pet" }
 for i = 1, 4 do UNIT_TOKENS[#UNIT_TOKENS + 1] = "party" .. i; UNIT_TOKENS[#UNIT_TOKENS + 1] = "partypet" .. i end
 for i = 1, 40 do UNIT_TOKENS[#UNIT_TOKENS + 1] = "raid" .. i; UNIT_TOKENS[#UNIT_TOKENS + 1] = "raidpet" .. i end
 
+local TAG_COLORS = { arena = "66ccff", ["used up"] = "80ff80", drawback = "ff8040" }
+local WARN = "|cffff8040"
+
 local db = { mode = "target", lead = Core.DEFAULT_LEAD, autocast = true, minimap = { angle = 200 } }
 local cdb = { auto = {} }  -- AuraBrowserCharDB once ADDON_LOADED has run
 local runtime = {}         -- autocast key -> Core.decide state
+local swaps = {}           -- recipient -> Core.watchSwaps state
+local seenOn = {}          -- recipient -> { guid, set of spell ids on it at the last check }
 local requests = {}        -- echo -> { op, spell, who, key, lines, at }
 local waiting = {}         -- clicks that cannot reach their unit yet
 local counter = 0
@@ -41,20 +47,49 @@ local function noteFor(id)
     return pickNotes[id]
 end
 
--- name, summary, note, rank, seconds, flags, icon
+-- name, summary, note, rank, seconds, flags, icon, class token (class buffs and cooldowns)
 local function info(id)
     local d = data()
     local s = d and d.spells[id]
     local name, rank, icon = GetSpellInfo(id)
     name = name or (s and s[1]) or ("Spell " .. id)
-    return name, (s and s[3]) or "", noteFor(id), rank or (s and s[2]) or "", s and s[4], (s and s[5]) or 0, icon
+    return name, (s and s[3]) or "", noteFor(id), rank or (s and s[2]) or "", s and s[4], (s and s[5]) or 0, icon,
+        s and s[6]
 end
 
--- The catalog's own words only: searching 3,500 spells should not ask the client about each.
+-- The catalog's own words only: searching 3,800 spells should not ask the client about each. A class spell also
+-- matches its class's name.
 local function searchInfo(id)
     local d = data()
     local s = d and d.spells[id]
-    return (s and s[1]) or (GetSpellInfo(id)) or "", (s and s[3]) or "", noteFor(id)
+    local summary = (s and s[3]) or ""
+    if s and s[6] then summary = summary .. " " .. (Core.CLASS_LABELS[s[6]] or s[6]) end
+    return (s and s[1]) or (GetSpellInfo(id)) or "", summary, noteFor(id)
+end
+
+-- "Ice Armor (Rank 6)", for messages.
+local function spellLabel(id)
+    local name, _, _, rank = info(id)
+    if rank and rank ~= "" then return name .. " (" .. rank .. ")" end
+    return name
+end
+
+local function myClass()
+    return (select(2, UnitClass("player")))
+end
+
+local function classTag(token)
+    if not token then return "" end
+    local label = Core.CLASS_LABELS[token] or token
+    local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]
+    if c then return string.format("|cff%02x%02x%02x%s|r: ", c.r * 255, c.g * 255, c.b * 255, label) end
+    return label .. ": "
+end
+
+local function tagText(flags)
+    local parts = {}
+    for _, t in ipairs(Core.tags(flags)) do parts[#parts + 1] = "|cff" .. TAG_COLORS[t] .. t .. "|r" end
+    return table.concat(parts, " ")
 end
 
 local function say(text)
@@ -188,11 +223,53 @@ local function apply(op, id)
     refresh()
 end
 
+local function whoOf(a)
+    if a.kind == "pet" then return "your pet" end
+    if a.kind == "player" then return "you" end
+    return a.name or "?"
+end
+
+-- Ticking keeps only the newest of autocasts that cannot stay on one unit together: the older ones stop.
 local function autoOn(id)
     local key, kind, unit = clickKey(id)
-    cdb.auto[key] = { spell = id, kind = kind, guid = UnitGUID(unit), name = UnitName(unit) }
+    local stopped = {}
+    for _, c in ipairs(Core.conflicts(data(), cdb.auto, key, id)) do
+        stopped[#stopped + 1] = string.format("%s (%s)", spellLabel(cdb.auto[c.key].spell),
+            Core.groupReason(data(), c.group))
+        cdb.auto[c.key], runtime[c.key] = nil, nil
+    end
+    cdb.auto[key] = { spell = id, kind = kind, guid = UnitGUID(unit), name = UnitName(unit), added = time() }
     runtime[key] = nil
-    setStatus(string.format("Autocasting %s on %s.", (info(id)), kind == "pet" and "your pet" or UnitName(unit)))
+    local who = kind == "pet" and "your pet" or UnitName(unit)
+    if #stopped > 0 then
+        local text = string.format("Autocasting %s on %s; stopped %s.", spellLabel(id), who,
+            table.concat(stopped, ", "))
+        setStatus(WARN .. text .. "|r")
+        say(text)
+    else
+        setStatus(string.format("Autocasting %s on %s.", (info(id)), who))
+    end
+end
+
+-- Saved autocasts that cannot all stay on their unit (ticked before this check, or the catalog learnt more):
+-- keep the newest of each clash.
+local function settleSaved()
+    for _, d in ipairs(Core.settle(data(), cdb.auto)) do
+        local a, w = cdb.auto[d.loser], cdb.auto[d.winner]
+        if a and w then
+            say(string.format("stopped autocasting %s on %s: it does not stack with %s, which stays (%s).",
+                spellLabel(a.spell), whoOf(a), spellLabel(w.spell), Core.groupReason(data(), d.group)))
+            cdb.auto[d.loser], runtime[d.loser] = nil, nil
+        end
+    end
+end
+
+-- Tooltip lines: the autocasts on the unit a click reaches that ticking this one would stop.
+local function addConflictLines(id)
+    for _, c in ipairs(Core.conflicts(data(), cdb.auto, (clickKey(id)), id)) do
+        GameTooltip:AddLine(string.format("Does not stack with %s (%s): ticking Auto here stops that autocast.",
+            spellLabel(cdb.auto[c.key].spell), Core.groupReason(data(), c.group)), 1, 0.5, 0.25, true)
+    end
 end
 
 local function autoOff(id, key)
@@ -328,13 +405,22 @@ end)
 
 local function rowTooltip(self)
     if not self.id then return end
-    local _, summary, note, _, secs, flags = info(self.id)
+    local _, summary, note, _, secs, flags, _, cls = info(self.id)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetHyperlink("spell:" .. self.id)
-    if summary ~= "" then GameTooltip:AddLine(summary, 0.4, 1, 0.4) end
+    if summary ~= "" then GameTooltip:AddLine(summary, 0.4, 1, 0.4, true) end
     if note and note ~= summary then GameTooltip:AddLine(note, 1, 1, 1, true) end
     GameTooltip:AddLine(" ")
-    GameTooltip:AddDoubleLine("Spell " .. self.id, Core.formatDuration(secs), 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
+    GameTooltip:AddDoubleLine("Spell " .. self.id .. (cls and (", " .. (Core.CLASS_LABELS[cls] or cls)) or ""),
+        Core.formatDuration(secs), 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
+    if Core.hasFlag(flags, Core.FLAG_CONSUMED) then
+        GameTooltip:AddLine("Used up: casting, crits or the damage it absorbs spend it. Autocast puts it back each "
+            .. "time, at most every " .. Core.RETRY_SECONDS .. " s.", 0.5, 1, 0.5, true)
+    end
+    if Core.hasFlag(flags, Core.FLAG_DRAWBACK) then
+        GameTooltip:AddLine("Has a drawback (the summary's last part).", 1, 0.5, 0.25, true)
+    end
+    addConflictLines(self.id)
     if Core.hasFlag(flags, Core.FLAG_ARENA) then
         GameTooltip:AddLine("Arena entry keeps it.", 0.4, 0.8, 1)
     else
@@ -393,6 +479,8 @@ for i = 1, ROWS do
         GameTooltip:AddLine("Keep it on " .. (UnitName(clickUnit()) or "you") .. ": renewed shortly before it runs out, "
             .. "put back when it goes. The server applies it to your target (or you, with no target), so a unit "
             .. "only gets it while you target it.", 1, 1, 1, true)
+        local row = self:GetParent()
+        if row.id and not row.autoKey then addConflictLines(row.id) end
         GameTooltip:Show()
     end)
     b.auto:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -457,7 +545,7 @@ function setStatus(text)
 end
 
 local function fill(b, r, onUnit)
-    local name, summary, note, rank, secs, flags, icon = info(r.id)
+    local name, summary, note, rank, secs, flags, icon, cls = info(r.id)
     b.id, b.autoKey = r.id, r.auto
     b.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
     b.name:SetText(rank ~= "" and (name .. " |cff808080(" .. rank .. ")|r") or name)
@@ -475,11 +563,14 @@ local function fill(b, r, onUnit)
     else
         local text = summary
         if category == "picks" or text == "" then text = note or summary end
-        b.summary:SetText(text or "")
+        b.summary:SetText(classTag(cls) .. (text or ""))
         b.auto:SetChecked(cdb.auto[(clickKey(r.id))] and true or false)
     end
     b.dur:SetText(Core.formatDuration(secs))
-    b.arena:SetText(Core.hasFlag(flags, Core.FLAG_ARENA) and "arena" or "")
+    b.arena:SetText(tagText(flags))
+    -- The name gives way to the duration and the notes on its right.
+    local room = LIST_WIDTH - 60 - b.dur:GetStringWidth() - b.arena:GetStringWidth() - 16
+    b.name:SetWidth(math.max(120, math.min(300, room)))
 end
 
 function updateRows()
@@ -530,7 +621,7 @@ end
 function refresh()
     if not frame:IsShown() then return end
     local query = search:GetText() or ""
-    rows = Core.buildList(data(), picks(), cdb.auto, category, query, query ~= "" and searchInfo or info)
+    rows = Core.buildList(data(), picks(), cdb.auto, category, query, query ~= "" and searchInfo or info, myClass())
     redraw()
 end
 
@@ -592,6 +683,57 @@ mm:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 -- ------------------------------------------------------------------ autocast and events
 
+-- Stops an autocast that keeps swapping places with another aura on its unit (Core.watchSwaps): of two of his
+-- autocasts the older, else his against an aura something else keeps on (the server's Leeroy.OwnerAuras, a bot).
+local function stopSwapping(rid, pair)
+    local ka, kb = pair[1] .. ":" .. rid, pair[2] .. ":" .. rid
+    local loser, why, text
+    if cdb.auto[ka] and cdb.auto[kb] then
+        local winner
+        loser, winner = Core.older(cdb.auto, ka, kb)
+        why = "swaps places with " .. spellLabel(cdb.auto[winner].spell) .. ", kept the newer"
+    else
+        loser = cdb.auto[ka] and ka or kb
+        local other = loser == ka and pair[2] or pair[1]
+        why = spellLabel(other) .. " keeps replacing it"
+        text = " (something else keeps it on: the server's Leeroy.OwnerAuras, or a caster)"
+    end
+    local e, a = runtime[loser], cdb.auto[loser]
+    if not e or not a or e.paused then return end
+    e.paused, e.why = true, why
+    say(string.format("stopped autocasting %s on %s: %s%s; untick and tick it to try again.", spellLabel(a.spell),
+        whoOf(a), why, text or ""))
+end
+
+local function watchSwaps(units, now)
+    local d = data()
+    for rid, u in pairs(units) do
+        local set, prev = aurasOn(u.unit), seenOn[rid]
+        if prev and prev.guid == u.guid then
+            local gone, came = {}, {}
+            for id in pairs(prev.set) do
+                if not set[id] then gone[#gone + 1] = id end
+            end
+            for id in pairs(set) do
+                if not prev.set[id] then came[#came + 1] = id end
+            end
+            if #gone > 0 or #came > 0 then
+                swaps[rid] = swaps[rid] or {}
+                local ask = {
+                    mine = function(id) return cdb.auto[id .. ":" .. rid] ~= nil end,
+                    used = function(id) return Core.hasFlag((select(6, info(id))), Core.FLAG_CONSUMED) end,
+                    clash = function(x, y) return Core.sharedGroup(d, x, y) ~= nil end,
+                }
+                for _, pair in ipairs(Core.watchSwaps(swaps[rid], now, gone, came, ask)) do stopSwapping(rid, pair) end
+            end
+        end
+        seenOn[rid] = { guid = u.guid, set = set }
+    end
+    for rid in pairs(seenOn) do
+        if not units[rid] then seenOn[rid] = nil end
+    end
+end
+
 local ticker = CreateFrame("Frame")
 local acc = 0
 ticker:SetScript("OnUpdate", function(_, elapsed)
@@ -615,11 +757,12 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
     end
     if not db.autocast then return end
     local byGuid
+    local units = {}  -- recipient -> { unit, guid } for the swap watch
     for key, a in pairs(cdb.auto) do
         local e = runtime[key]
         if not e then
             local _, _, _, _, _, flags = info(a.spell)
-            e = { hidden = Core.hasFlag(flags, Core.FLAG_HIDDEN) }
+            e = { hidden = Core.hasFlag(flags, Core.FLAG_HIDDEN), consumed = Core.hasFlag(flags, Core.FLAG_CONSUMED) }
             runtime[key] = e
         end
         if a.kind == "unit" and not byGuid then byGuid = unitsByGuid() end
@@ -627,6 +770,7 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
         if guid and e.guid ~= guid then
             e.guid, e.applied, e.unseen = guid, false, 0
         end
+        if unit then units[Core.recipientOf(key)] = { unit = unit, guid = guid } end
         local view = { found = unit ~= nil }
         if unit then
             view.dead = UnitIsDeadOrGhost(unit) and true or false
@@ -646,6 +790,7 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
             end
         end
     end
+    watchSwaps(units, now)
     if category == "auto" and frame:IsShown() then updateRows() end
 end)
 
@@ -669,6 +814,7 @@ events:SetScript("OnEvent", function(_, event, a1, a2, _, a4)
         if type(AuraBrowserCharDB) ~= "table" then AuraBrowserCharDB = {} end
         if type(AuraBrowserCharDB.auto) ~= "table" then AuraBrowserCharDB.auto = {} end
         cdb = AuraBrowserCharDB
+        settleSaved()
         if db.point then
             frame:ClearAllPoints()
             frame:SetPoint(db.point[1], UIParent, db.point[2], db.point[3], db.point[4])
