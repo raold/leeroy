@@ -457,6 +457,8 @@ The judge reads each run's own receipts:
   `observe_ms`.
 - **Deaths:** slime falls (alive to dead) of slots 1-10 while the job was active; the poison fixture's `deaths`.
 - **pmon:** the `PlayerbotAI::UpdateAIInternal` rows' time over their count: microseconds per bot AI update.
+- **World-thread time:** `humanizer_minute`'s `world_us` (the humanizer's own 4 Hz pass and the hazard and mechanic
+  jobs' held-cast scans, timed natively), summed over the run and spread over pmon's count of bot AI updates.
 - **`humanizer_minute`:** from the run's `Server.log`, summed.
 
 | Kill (any) | Line |
@@ -464,6 +466,7 @@ The judge reads each run's own receipts:
 | hits | treatment hits per member-minute above `max(1.5 × control, control + 0.1)`: +50%, with a floor for a zero baseline |
 | deaths | any death on the treatment side (a control death is a note: its baseline is not clean) |
 | cost | treatment minus control above 20 µs per bot AI update on average, and dearer in every pair (a mean over 20 µs that the pairs disagree on is a miss: a whole update costs hundreds of µs and moves by more than 20 between runs) |
+| world cost | the treatment's `world_us` over its bots' AI updates above 20 µs, pooled over the pairs (one pair over with the pool under is a miss); a run with no `world_us` or update count is plumbing |
 
 | Keep (all measured) | Target |
 |---|---|
@@ -478,8 +481,9 @@ the wrong switch, a knob off, an invalid switch, a torn line, missing receipts o
 every measured target is met, else `hold`. Only `keep` exits 0. The report (`runs/<stamp>-humanizer-ab-<case>-<id>/
 report.json`) keeps plumbing and behaviour problems apart, with each side's pooled and per-run numbers. Its notes name
 each knob that never acted in the treatment (from the line's own counters), so a receipt says which knobs it covers.
-pmon sees only the work inside the bots' AI updates: the humanizer's world-tick pass and the hazard and mechanic jobs'
-held-cast scans are not in the cost line, and every verdict says so (timing them needs a native counter).
+pmon sees only the work inside the bots' AI updates; the humanizer's world-tick pass and the hazard and mechanic jobs'
+held-cast scans are timed natively instead (`world_us`) and judged by the world cost line. The minutes span the whole
+run while pmon's sample spans the job, so that figure errs high.
 
 What each case can show:
 - **`toc-slime-pools`** is the primary hit test (the pools tick, so a slow exit costs hits). An offline raid's members

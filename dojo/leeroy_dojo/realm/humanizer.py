@@ -44,6 +44,10 @@ SLIME_MEMBERS = 10
 HIT_RISE, HIT_FLOOR = 1.5, 0.1
 # Kill: the humanizer's added AI time, treatment minus control, in pmon microseconds per bot AI update.
 PMON_KILL_US = 20.0
+# Kill: the humanizer's own world-thread time (`world_us`: its 4 Hz pass and the hazard and mechanic jobs' held-cast
+# scans, which pmon never times), over the bots' AI updates pmon counted in the same run: the same 20 us per bot
+# per update. The minute lines span the whole run and pmon's sample only the job, so the figure errs high.
+WORLD_KILL_US = 20.0
 # Keep (humanizer-fit.md 3.4): hits within +20% of control, exact-spot share under 2%, herd within 1.5x chance and
 # standing facing turns in 10-18% of standing seconds (his own 14.5%).
 HIT_KEEP = 1.2
@@ -54,7 +58,7 @@ HIS_FACING = 0.145
 MINUTE_FIELDS = ("on", "space", "delay", "facing", "members", "samples", "within1", "exact", "moving", "standing",
                  "defined", "starts", "herd_milli", "facing_turns", "nudges", "in_hazard", "urgent_delays",
                  "urgent_skipped", "urgent_ms", "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
-                 "crowded", "window_ms")
+                 "crowded", "world_us", "window_ms")
 SUMMED = MINUTE_FIELDS[5:]
 KEY_VALUE = re.compile(r"(\w+)=(\S+)")
 OFFLINE_ENDED = {"tearing_down"}
@@ -104,9 +108,9 @@ def minute_summary(text):
     return summary
 
 
-def pmon_per_update(stats):
-    """Microseconds per bot AI update in a `pmon_total.json`: the "Total" metric's `PlayerbotAI::UpdateAIInternal <map>`
-    rows, their time over their count. None when the sample is not an enabled monitor's or holds no update."""
+def _pmon_updates(stats):
+    """(microseconds, count) of the "Total" metric's `PlayerbotAI::UpdateAIInternal <map>` rows in a
+    `pmon_total.json`; None when the sample is not an enabled monitor's or holds no update."""
     if not isinstance(stats, dict) or stats.get("enabled") is not True or stats.get("timeUnit") != "microseconds":
         return None
     total = count = 0
@@ -119,7 +123,19 @@ def pmon_per_update(stats):
                     and _int(row.get("totalTime")) is not None and _int(row.get("count")) is not None):
                 total += row["totalTime"]
                 count += row["count"]
-    return total / count if count else None
+    return (total, count) if count else None
+
+
+def pmon_per_update(stats):
+    """Microseconds per bot AI update in a `pmon_total.json`: the update rows' time over their count."""
+    updates = _pmon_updates(stats)
+    return updates[0] / updates[1] if updates else None
+
+
+def pmon_update_count(stats):
+    """How many bot AI updates the sample counted: what the humanizer's world-thread time is spread over."""
+    updates = _pmon_updates(stats)
+    return updates[1] if updates else None
 
 
 def slime_measures(rows):
@@ -210,7 +226,7 @@ def summarise(case, side, pair, child):
                   checkpoint=child.get("fixture_checkpoint_sha256"),
                   source={k: (child.get("source") or {}).get(k) for k in ("revisions", "worldserver_sha256")}
                   if isinstance(child.get("source"), dict) else None,
-                  plumbing=[], humanizer=None, pmon_us=None)
+                  plumbing=[], humanizer=None, pmon_us=None, pmon_updates=None, world_us=None)
     if child.get("error"):
         record["plumbing"].append(f"run error: {child['error']}")
     if child.get("shutdown_error"):
@@ -239,8 +255,10 @@ def summarise(case, side, pair, child):
             record["plumbing"].append("the run kept no Server.log")
         else:
             record["humanizer"] = minute_summary(log)
-        stats = _read(out / child.get("performance_file", "pmon_total.json")) if out else None
-        record["pmon_us"] = pmon_per_update(json.loads(stats)) if stats else None
+            record["world_us"] = record["humanizer"]["totals"]["world_us"]
+        stats = json.loads(_read(out / child.get("performance_file", "pmon_total.json")) or "null") if out else None
+        record["pmon_us"] = pmon_per_update(stats)
+        record["pmon_updates"] = pmon_update_count(stats)
     except (OSError, ValueError) as error:
         record["plumbing"].append(f"unreadable run evidence: {error}")
     if record["pmon_us"] is None:
@@ -251,6 +269,11 @@ def summarise(case, side, pair, child):
 def _pooled(runs, key):
     values = [r.get(key) for r in runs]
     return sum(values) if values and all(isinstance(v, (int, float)) for v in values) else None
+
+
+def _world_per_update(world_us, updates):
+    """The humanizer's world-thread microseconds spread over the bots' AI updates; None without both."""
+    return world_us / updates if isinstance(world_us, (int, float)) and isinstance(updates, int) and updates else None
 
 
 def _stacking(runs):
@@ -316,6 +339,10 @@ def verdict(case, runs, *, pairs, error=None):
                                 "was not the owner's)")
             if case == "toc-slime-pools" and side == "treatment" and not h["lines"]:
                 plumbing.append(f"{where}: no humanizer_minute: the humanizer never answered a mechanic move")
+            if (side == "treatment" and r.get("pmon_us") is not None
+                    and _world_per_update(r.get("world_us"), r.get("pmon_updates")) is None):
+                plumbing.append(f"{where}: no world-thread time to spread over the bots' AI updates (world_us or "
+                                "pmon's update count)")
     if plumbing:
         return result("invalid")
 
@@ -325,10 +352,15 @@ def verdict(case, runs, *, pairs, error=None):
         rate[side] = hits / minutes if hits is not None and minutes else None
         pmon = [r["pmon_us"] for r in sides[side]]
         per_run = [dict(pair=r["pair"], out=r["out"], child_ok=r["child_ok"], pmon_us=r["pmon_us"],
+                        world_us=r.get("world_us"), pmon_updates=r.get("pmon_updates"),
+                        world_us_per_update=_world_per_update(r.get("world_us"), r.get("pmon_updates")),
                         **{k: r.get(k) for k in ("hits", "member_minutes", "deaths", "late_hits", "wipes")})
                    for r in sides[side]]
+        world, updates = _pooled(sides[side], "world_us"), _pooled(sides[side], "pmon_updates")
         measured[side] = dict(hits=hits, member_minutes=minutes, hits_per_member_minute=rate[side],
                               deaths=_pooled(sides[side], "deaths"), pmon_us_per_update=sum(pmon) / len(pmon),
+                              world_us=world, pmon_updates=updates,
+                              world_us_per_update=_world_per_update(world, updates),
                               stacking=_stacking(sides[side]), runs=per_run)
     if rate["control"] is None or rate["treatment"] is None:
         plumbing.append("no exposure to compare hits over")
@@ -365,8 +397,22 @@ def verdict(case, runs, *, pairs, error=None):
     elif delta > PMON_KILL_US:
         misses.append(f"cost: {delta:.1f} us more per AI update on average, over {PMON_KILL_US:.0f} us, but the pairs "
                       f"disagree ({', '.join(f'{d:+.1f}' for d in deltas)}): run more pairs")
-    notes.append("the cost line is pmon's, inside the bots' AI updates: the humanizer's world-tick pass and the "
-                 "hazard and mechanic jobs' held-cast scans are not timed by it")
+    # The world-thread cost pmon never sees: the treatment's own `world_us`, spread over its bots' AI updates. A whole
+    # run's world time is measured directly (no noisy update to subtract), so the pooled figure judges; a pair over
+    # the line with the pool under it is a miss to look at.
+    world_pairs = [next(r["world_us_per_update"] for r in treatment["runs"] if r["pair"] == p)
+                   for p in range(1, pairs + 1)]
+    measured["world_pair_us"] = world_pairs
+    world = treatment["world_us_per_update"]
+    if world > WORLD_KILL_US:
+        kill.append(f"the humanizer's world-thread work cost {world:.1f} us per bot AI update, over "
+                    f"{WORLD_KILL_US:.0f} us")
+    elif any(v > WORLD_KILL_US for v in world_pairs):
+        misses.append(f"world cost: {world:.1f} us per bot AI update pooled, but a pair is over {WORLD_KILL_US:.0f} us "
+                      f"({', '.join(f'{v:.1f}' for v in world_pairs)}): run more pairs")
+    notes.append("the cost lines: pmon times the bots' AI updates; the humanizer's world-thread pass and held-cast "
+                 "scans are its own world_us, spread over the same updates (whole-run minutes over the job's updates, "
+                 "so it errs high)")
     acted = treatment["stacking"]["acted"]
     quiet = [what for what, done in (
         ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
@@ -465,4 +511,5 @@ def summary_line(report):
     return (f"Humanizer A/B {report.get('case')}: {report.get('decision')}; hits/member-min control "
             f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
             f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
-            f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update ({report.get('out')})")
+            f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update; world "
+            f"{num(t.get('world_us_per_update'), '{:.2f}')} us/update ({report.get('out')})")

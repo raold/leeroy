@@ -12,7 +12,7 @@ from leeroy_dojo.realm.layout import LayoutError
 FIELDS = dict(on=0, space=1, delay=1, facing=1, members=9, samples=500, within1=120, exact=40, moving=200,
               standing=300, defined=480, starts=40, herd_milli=6000, facing_turns=6, nudges=0, in_hazard=10,
               urgent_delays=0, urgent_skipped=0, urgent_ms=0, cast_interrupts=0, follow_delays=0, follow_ms=0,
-              spaced=0, rotated=0, crowded=0, window_ms=60000)
+              spaced=0, rotated=0, crowded=0, world_us=600, window_ms=60000)
 
 
 def minute(**changes):
@@ -39,15 +39,17 @@ def slime_row(at, *, stage="running", live=True, hits=0, late=0, unknown=0, gap=
                            late_hits=late, unknown_hits=unknown, mechanics_enabled=True))
 
 
-def record(side, pair, *, hits=0, minutes=10.0, deaths=0, pmon_us=200.0, lines=None, case="poison-cross",
-           plumbing=None, source="a", checkpoint="c", outcome=()):
+def record(side, pair, *, hits=0, minutes=10.0, deaths=0, pmon_us=200.0, pmon_updates=1000, lines=None,
+           case="poison-cross", plumbing=None, source="a", checkpoint="c", outcome=()):
     if lines is None:
         on = 1 if side == "treatment" else 0
         lines = [minute(on=on)] if case == "poison-cross" or side == "treatment" else []
+    summary = humanizer.minute_summary("\n".join(lines))
     return dict(pair=pair, side=side, out=f"{side}{pair}", child_ok=True, stopped=True, error=None,
                 checkpoint=checkpoint, source=dict(revisions=dict(source=source), worldserver_sha256="w"),
-                plumbing=list(plumbing or []), humanizer=humanizer.minute_summary("\n".join(lines)), pmon_us=pmon_us,
-                hits=hits, member_minutes=minutes, deaths=deaths, outcome=list(outcome))
+                plumbing=list(plumbing or []), humanizer=summary, pmon_us=pmon_us, pmon_updates=pmon_updates,
+                world_us=summary["totals"]["world_us"], hits=hits, member_minutes=minutes, deaths=deaths,
+                outcome=list(outcome))
 
 
 def crossing(**changes):
@@ -100,6 +102,24 @@ class MinuteSummaryTest(unittest.TestCase):
         self.assertEqual((found["lines"], found["torn"], found["invalid_switches"]), (1, 1, 1))
         self.assertEqual(found["on"], [1])
 
+    def test_world_time_is_summed_and_a_line_without_it_is_torn(self):
+        summary = humanizer.minute_summary("\n".join([minute(world_us=700), minute(world_us=1300)]))
+        self.assertEqual(summary["totals"]["world_us"], 2000)
+        old = " ".join(f"{k}={v}" for k, v in FIELDS.items() if k != "world_us")
+        summary = humanizer.minute_summary("humanizer_minute " + old)
+        self.assertEqual((summary["lines"], summary["torn"]), (0, 1))
+
+    def test_the_parser_reads_the_native_line_as_mod_leeroy_formats_it(self):
+        # Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime's expected line, logged by LOG_INFO.
+        native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 members=9 samples=500 within1=120 "
+                  "exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 nudges=11 "
+                  "in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 follow_delays=16 "
+                  "follow_ms=17 spaced=18 rotated=19 crowded=20 world_us=1235 window_ms=60000")
+        summary = humanizer.minute_summary(native)
+        self.assertEqual((summary["lines"], summary["torn"]), (1, 0))
+        self.assertEqual(summary["totals"]["world_us"], 1235)
+        self.assertEqual(summary["knobs"], [[1, 0, 1]])
+
     def test_an_empty_log_counts_nothing(self):
         found = humanizer.minute_summary("")
         self.assertEqual((found["lines"], found["on"], found["totals"]["samples"]), (0, [], 0))
@@ -108,6 +128,11 @@ class MinuteSummaryTest(unittest.TestCase):
 class PmonTest(unittest.TestCase):
     def test_microseconds_per_bot_update_come_from_the_update_rows_alone(self):
         self.assertAlmostEqual(humanizer.pmon_per_update(pmon(250.0)), 250.0)
+
+    def test_the_update_count_comes_from_the_same_rows(self):
+        self.assertEqual(humanizer.pmon_update_count(pmon(250.0, count=2000)), 2000)
+        self.assertIsNone(humanizer.pmon_update_count(pmon(enabled=False)))
+        self.assertIsNone(humanizer.pmon_update_count(None))
 
     def test_a_disabled_monitor_or_an_empty_sample_gives_nothing(self):
         self.assertIsNone(humanizer.pmon_per_update(pmon(enabled=False)))
@@ -252,6 +277,46 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(result["measured"]["pmon_pair_deltas_us"], [60.0, 60.0, -40.0])
         self.assertTrue(any(m.startswith("cost:") and "disagree" in m for m in result["misses"]))
 
+    def test_world_thread_time_is_spread_over_the_bots_updates_and_reported_per_pair(self):
+        result = self.judge(treatment=self.better())
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        treatment = result["measured"]["treatment"]
+        # 600 us a run over 1000 updates; pooled over three runs, the same.
+        self.assertAlmostEqual(treatment["world_us_per_update"], 0.6)
+        self.assertEqual(treatment["world_us"], 1800)
+        self.assertEqual(result["measured"]["world_pair_us"], [0.6, 0.6, 0.6])
+        self.assertEqual([r["world_us_per_update"] for r in treatment["runs"]], [0.6, 0.6, 0.6])
+        self.assertAlmostEqual(result["measured"]["control"]["world_us_per_update"], 0.6)
+        self.assertTrue(any("world_us" in n for n in result["notes"]))
+        self.assertIn("world 0.60 us/update", humanizer.summary_line(dict(result, case="poison-cross", out="o")))
+
+    def test_world_thread_time_over_twenty_microseconds_a_bot_update_kills(self):
+        heavy = [minute(on=1, within1=60, exact=5, herd_milli=3600, facing_turns=42, nudges=40, world_us=21000)]
+        result = self.judge(treatment=dict(lines=heavy))
+        self.assertEqual(result["decision"], "kill")
+        self.assertTrue(any("world-thread work cost 21.0 us" in k for k in result["kill_reasons"]))
+        under = [minute(on=1, within1=60, exact=5, herd_milli=3600, facing_turns=42, nudges=40, world_us=19000)]
+        self.assertEqual(self.judge(treatment=dict(lines=under))["decision"], "keep")
+        # Only the treatment is judged: a dear control (its measuring pass) is no kill.
+        self.assertEqual(self.judge(control=dict(lines=[minute(world_us=50000)]), treatment=self.better())["decision"],
+                         "keep")
+
+    def test_one_pair_over_the_world_line_with_the_pool_under_is_a_miss(self):
+        found = runs(treatment=self.better())
+        line = minute(on=1, within1=60, exact=5, herd_milli=3600, facing_turns=42, nudges=40, world_us=30000)
+        for r in found:
+            if r["side"] == "treatment" and r["pair"] == 2:
+                r["humanizer"] = humanizer.minute_summary(line)
+                r["world_us"] = 30000
+                r["pmon_updates"] = 1000
+            elif r["side"] == "treatment":
+                r["pmon_updates"] = 10000
+        result = humanizer.verdict("poison-cross", found, pairs=3)
+        self.assertEqual(result["decision"], "hold")
+        self.assertFalse(result["kill"])
+        self.assertEqual(result["measured"]["world_pair_us"], [0.06, 30.0, 0.06])
+        self.assertTrue(any(m.startswith("world cost:") and "run more pairs" in m for m in result["misses"]))
+
     def test_the_offline_case_is_judged_on_hits_and_deaths_and_says_stacking_was_not_measured(self):
         result = self.judge("toc-slime-pools", control=dict(hits=10), treatment=dict(
             hits=10, lines=[minute(on=1, members=0, samples=0, spaced=3, urgent_skipped=7)]))
@@ -274,6 +339,7 @@ class VerdictTest(unittest.TestCase):
             "invalid": dict(control=dict(lines=[minute(), "humanizer_invalid key=Leeroy.Humanizer.Measure"])),
             "unsampled": dict(control=dict(lines=[minute(samples=0)])),
             "child": dict(treatment=dict(plumbing=["no hit, time or death receipt"])),
+            "world": dict(treatment=dict(pmon_updates=None)),
         }
         for name, kw in cases.items():
             with self.subTest(name):
