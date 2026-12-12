@@ -1428,12 +1428,69 @@ episode is aborted and excluded, and that a deleted final chunk and a crash
 before the footer are both caught. It writes only under its output directory
 (a new temporary directory by default) and exits 0 when every check passes.
 
+## Micro-sim: Death and Decay
+
+`leeroy_dojo.microsim` is an offline simulator of one raid mechanic, Lady Deathwhisper's Death and Decay, used to
+optimise the bots' answer to it before anything is built natively. It needs no server: numpy (the `microsim`
+extra) for the simulator, its fidelity gate and the sweep, and Torch for the trainer only. Nothing else in the
+package imports it, and its package, CLI and `extract` need neither (`test_package.py` enforces both).
+
+- **Arena** (`arena.py`). Facts from the core script and Spell.dbc: cast on a random member of the threat list,
+  first at 10 s and then every 22-30 s; 8 yd radius plus the target's 1.5 yd reach (9.5 yd); 10 s; a tick on
+  landing (`SPELL_ATTR5_EXTRA_INITIAL_PERIOD`) and every second after, 11 in all; who holds the aura is re-read
+  every 500 ms of map time, rounded up to a map update. Clocks are drawn at reset, so a step is deterministic and
+  resolved exactly between its start and end.
+- **Current rule** (`rules.py`). The bots' answer as mod-leeroy's mechanic responder gives it: perceive on the next
+  AI update (`ReactDelay` 100 ms plus up to 200 ms, a floor every rule shares), a further delay and a caster's
+  cast lock, a straight walk to 11.1 yd from the centre, and the mechanic guard holding them out (with a leak).
+  `evaluate(rule)` is the shared evaluator and the hook for a program-search loop: any callable from a view to
+  velocities.
+- **Fidelity gate** (`fidelity.py`). The rule is calibrated on his combat log (its Death and Decay at the
+  millisecond) and his stored `tg_` Deathwhisper pulls; every check is labelled as a calibration target or held
+  out (offline raids, per-role time inside, stays, random targets, first tick to exit), and the gate passes only
+  when all are within 2x. Pulls whose recorded boss cast list is full (the recorder keeps 64) are left out: their
+  later casts are missing while the members' totals cover the whole pull.
+- **Optimisers.** `sweep.py`: CMA-ES over the rule's constants (X2). `ppo.py`: one small shared policy, PPO in the
+  batched Torch environment (`torch_env.py`; a test holds its float64 step to the numpy reference exactly, and its
+  float32 step in aggregate), rewarded for fewer ticks and less DPS lost, with a KL pull toward a behaviour-cloned
+  model of his movement (`style.py`, from his tap read on a bot's clock). `compare.py` runs everything on the same
+  layouts, targets and clocks, with a discriminator's AUC between his steps and each one's.
+
+Data and outputs live outside the repository, in the directory given by `--data` (or `$LEEROY_MICROSIM_DATA`);
+here that is `F:/azerothcore/dojo-data/microsim/`. `extract` reads the live databases read-only (a `mode=ro` URI,
+and SQLite's backup API for the tap).
+
+```bash
+uv venv --python 3.12 F:/azerothcore/dojo-runtime/microsim-venv
+py=F:/azerothcore/dojo-runtime/microsim-venv/Scripts/python.exe
+uv pip install --python $py -e "dojo[test,microsim]"
+uv pip install --python $py torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+export LEEROY_MICROSIM_DATA=F:/azerothcore/dojo-data/microsim
+$py -m leeroy_dojo.microsim extract --mind-db F:/azerothcore/mind-data/mind.db \
+    --log <combat log> --move-db F:/azerothcore/mind-data/telemetry/move.db
+$py -m leeroy_dojo.microsim calibrate && $py -m leeroy_dojo.microsim gate
+$py -m leeroy_dojo.microsim style && $py -m leeroy_dojo.microsim sweep
+$py -m leeroy_dojo.microsim train --lam 0.1 --seed 0 --iterations 200 --envs 256
+$py -m leeroy_dojo.microsim compare
+```
+
+Every command runs at below-normal priority with at most `--threads` (4) math threads. `train` writes
+`runs/<lam>-<seed>/` (`pid`, `log.jsonl`, `ckpt.pt`, `policy.npz`, `summary.json`), resumes from its checkpoint,
+and stops cleanly at the next iteration when `<data>/STOP` or the run's own `STOP` file appears.
+
+**GPU.** `train` runs on the CPU unless given `--device cuda`; it never picks the GPU on its own. The GPU is used
+only on the owner's explicit go: his go for this trainer is recorded in the PM log on 2026-12-12 ("go ahead and use
+the GPU for the RL training", a 2 GB cap, beside the live Ollama model). With `--device cuda` install the CUDA wheel
+instead (`--index-url https://download.pytorch.org/whl/cu126`) and keep `--vram-gb 2`: it caps Torch's caching
+allocator (`set_per_process_memory_fraction`), and the CUDA context (about 0.3-0.5 GB) comes on top of it. The run
+logs its VRAM peak in `summary.json`. Never touch Ollama to make room.
+
 ## Development
 
-The package is standard library only and targets Python 3.12, which current
-PyTorch wheels support and which is already installed here for the voice
-service; its environment is kept apart from the mind's and the voice
-service's.
+The package is standard library only (the optional micro-sim aside, see
+above) and targets Python 3.12, which current PyTorch wheels support and
+which is already installed here for the voice service; its environment is
+kept apart from the mind's and the voice service's.
 
 ```bash
 uv venv --python 3.12 dojo/.venv
