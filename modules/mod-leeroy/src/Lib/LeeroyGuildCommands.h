@@ -112,8 +112,9 @@ struct StockItemsCmd
     std::vector<std::uint32_t> items;
     std::uint32_t count = 5;
 };
-// playstyle_table {styles: [{guid, param}, ...]}: the mind's whole play-style table (LeeroyPlayStyle.h), at most
-// PlayStyle::kTableMax members, none twice, each param a bot_do "playstyle" param ("<delay>:<potions>"). Empty clears it.
+// playstyle_table {styles: [{guid, param, skill?}, ...]}: the mind's whole play-style table (LeeroyPlayStyle.h), at
+// most PlayStyle::kTableMax members, none twice, each param a bot_do "playstyle" param ("<delay>:<potions>"), and an
+// optional persona skill ("clutch", "solid" or "sloppy") for the humanizer's profiles. Empty clears it.
 struct PlayStyleTableCmd
 {
     std::vector<PlayStyle::TableEntry> styles;

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 class Player;
 class PlayerbotAI;
@@ -23,6 +24,12 @@ void FlushHumanizerSummary();
 // Any thread: whether a knob acts now (Leeroy.Humanizer.Enable and its own switch).
 bool HumanizerSpaceOn();
 bool HumanizerDelayOn();
+
+// World thread, from the play-style table (PlayStyle.cpp): each cast member's skill hint as the mind derived it from
+// her persona (Humanizer::Hint), replacing the last table's whole; a member left out has none. A member's profile is
+// drawn again when its hint changes. The hints outlast the table's connection: a persona's skill does not change
+// with the mind, and the next table replaces them.
+void HumanizerHints(std::vector<std::pair<std::uint32_t, Humanizer::Hint>> const& hints);
 
 // Map threads, from the hazard and mechanic jobs, for one member.
 // H1: `candidates` (best first) reordered for the member's personal space against `others` (other members' positions

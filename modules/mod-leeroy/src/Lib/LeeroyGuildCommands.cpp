@@ -362,14 +362,19 @@ std::optional<PlayStyleTableCmd> ParsePlayStyleTable(json const& j, std::string&
     {
         auto const guid = item.is_object() ? item.find("guid") : item.end();
         auto const param = item.is_object() ? item.find("param") : item.end();
+        auto const skill = item.is_object() ? item.find("skill") : item.end();
         std::optional<PlayStyle::Request> request;
         if (param != item.end() && param->is_string())
             request = PlayStyle::Parse(param->get_ref<std::string const&>());
-        f.Require(guid != item.end() && Unsigned(*guid, 1, kU32Max) && request
+        // An optional persona skill; when present, one of the persona's own words.
+        std::optional<PlayStyle::Skill> persona = PlayStyle::Skill::Unknown;
+        if (skill != item.end())
+            persona = skill->is_string() ? PlayStyle::ParseSkill(skill->get_ref<std::string const&>()) : std::nullopt;
+        f.Require(guid != item.end() && Unsigned(*guid, 1, kU32Max) && request && persona
             && seen.insert(guid->get<std::uint32_t>()).second, "styles");
         if (f.Failed())
             return std::nullopt;
-        out.styles.push_back({guid->get<std::uint32_t>(), *request});
+        out.styles.push_back({guid->get<std::uint32_t>(), *request, *persona});
     }
     return f.Result(std::move(out));
 }

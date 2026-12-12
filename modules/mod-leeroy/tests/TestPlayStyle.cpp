@@ -156,6 +156,36 @@ LEEROY_TEST(PlayStyle_TableWireIsStrictAndBounded)
     }
 }
 
+LEEROY_TEST(PlayStyle_ATableEntryMayCarryItsPersonasSkill)
+{
+    CHECK(ParseSkill("clutch") == std::optional<Skill>(Skill::Clutch));
+    CHECK(ParseSkill("solid") == std::optional<Skill>(Skill::Solid));
+    CHECK(ParseSkill("sloppy") == std::optional<Skill>(Skill::Sloppy));
+    for (char const* bad : {"", "Clutch", "veteran", "star", "fire", "sloppy "})
+        CHECK(!ParseSkill(bad));
+    std::string error;
+    auto parsed = Leeroy::Guild::ParsePlayStyleTable(TableMessage(json::array({
+        {{"guid", 1101u}, {"param", "4:1"}, {"skill", "clutch"}}, {{"guid", 1102u}, {"param", "0:0"}},
+        {{"guid", 1103u}, {"param", "6:0"}, {"skill", "sloppy"}},
+        {{"guid", 1104u}, {"param", "2:1"}, {"skill", "solid"}}})), error);
+    CHECK(parsed && error.empty() && parsed->styles.size() == 4);
+    if (parsed)
+    {
+        CHECK(parsed->styles[0].skill == Skill::Clutch && parsed->styles[0].request == (Request{4, true}));
+        CHECK(parsed->styles[1].skill == Skill::Unknown);
+        CHECK(parsed->styles[2].skill == Skill::Sloppy);
+        CHECK(parsed->styles[3].skill == Skill::Solid);
+    }
+    // Present, it must be one of the persona's words; the style a skill rides with never changes for it.
+    for (auto bad : {json::array({{{"guid", 1101u}, {"param", "4:1"}, {"skill", "veteran"}}}),
+             json::array({{{"guid", 1101u}, {"param", "4:1"}, {"skill", 1}}}),
+             json::array({{{"guid", 1101u}, {"param", "4:1"}, {"skill", nullptr}}})})
+        CHECK(!TableParses(bad));
+    Table const held = ReplaceTable({}, {{1101, Request{4, true}, Skill::Unknown}}, 0);
+    Table const next = ReplaceTable(held, {{1101, Request{4, true}, Skill::Sloppy}}, 9000);
+    CHECK_EQ(next.at(1101).dueMs, std::int64_t{0});
+}
+
 LEEROY_TEST(PlayStyle_TableReplacementKeepsUnchangedEntriesAndDropsTheRest)
 {
     Table held = ReplaceTable({}, {{1, {4, true}}, {2, {0, true}}, {3, {6, false}}}, 1000);

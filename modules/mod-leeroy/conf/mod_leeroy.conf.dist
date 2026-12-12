@@ -190,11 +190,11 @@ Leeroy.Humanizer.Delay = 1
 Leeroy.Humanizer.Facing = 1
 Leeroy.Humanizer.Measure = 1
 
-# Skill profiles: each member keeps a competence of its own, drawn from its guid (a random bot gets one too), so
-# members differ from each other the way people in a raid do: most average, some sharp, a few sloppy. Its knobs, all
-# bounded: reaction (the delays above times 0.6-1.3), awareness (0-8% of answers come 0.2-0.4 s late, 0.5-1.5 s on
-# follow), precision (a chosen spot is placed up to 0.1-1.1 yards off it) and restlessness (the facing rate times
-# 0.5-1.5). A mechanic or hazard answer
+# Skill profiles: each member keeps a competence of its own, drawn from its guid (a random bot gets one too) and the
+# persona's skill where the mind sends it (clutch sharper, sloppy sloppier), so members differ from each other the way
+# people in a raid do: most average, some sharp, a few sloppy. Its knobs, all bounded: reaction (the delays above
+# times 0.6-1.3), awareness (0-8% of answers come 0.2-0.4 s late, 0.5-1.5 s on follow), precision (a chosen spot is
+# placed up to 0.1-1.1 yards off it) and restlessness (the facing rate times 0.5-1.5). A mechanic or hazard answer
 # still never passes 1 s nor the mechanic's landing, every spot still passes the same checks, and tanks keep theirs.
 # Acts only with Enable. 0 gives the humanizer's draws exactly as without profiles. ProfileSpread scales how far
 # members sit from the centre: 0 puts everyone there, 1 is the full population; a value that is not a decimal from 0

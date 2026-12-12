@@ -120,10 +120,27 @@ private:
 inline constexpr std::size_t kTableMax = 512;         // the mind's own receipt cap (playstyle/service.py LIMIT)
 inline constexpr std::int64_t kTableRetryMs = 15000;  // a tried entry is checked again after this, whatever came of it
 inline constexpr std::size_t kTableTriesPerPass = 16; // bodies tried a pass (the cleanup tick, once a second)
+// A member's persona skill (the persona's play.skill after the owner's godmode edit), an optional field of her table
+// entry: the humanizer's skill profiles read it (HumanizerHints); the style itself never does.
+enum class Skill : std::uint8_t
+{
+    Unknown, // not sent
+    Clutch,
+    Solid,
+    Sloppy,
+};
+inline std::optional<Skill> ParseSkill(std::string_view text)
+{
+    if (text == "clutch") return Skill::Clutch;
+    if (text == "solid") return Skill::Solid;
+    if (text == "sloppy") return Skill::Sloppy;
+    return {};
+}
 struct TableEntry
 {
     std::uint32_t guid = 0;
     Request request{};
+    Skill skill = Skill::Unknown;
 };
 struct Slot
 {

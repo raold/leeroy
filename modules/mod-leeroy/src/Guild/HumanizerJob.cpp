@@ -71,7 +71,8 @@ struct Member
 };
 std::mutex stateLock;
 std::unordered_map<std::uint32_t, Member> members;
-// Under stateLock: Leeroy.Humanizer.ProfileSpread.
+// Under stateLock: the persona skill hints of the last play-style table, and Leeroy.Humanizer.ProfileSpread.
+std::unordered_map<std::uint32_t, Humanizer::Hint> hints;
 double spread = 1.0;
 
 // What the hooks did, for the minute (any thread).
@@ -140,7 +141,14 @@ bool SwitchOn(SwitchValue const& value, std::string_view key)
     return value.on;
 }
 
-// stateLock held. A body's state, drawn at first sight from its own seed; its profile from its guid.
+// stateLock held. The persona skill hint the last table gave a member.
+Humanizer::Hint HintOf(std::uint32_t guid)
+{
+    auto const found = hints.find(guid);
+    return found == hints.end() ? Humanizer::Hint::None : found->second;
+}
+
+// stateLock held. A body's state, drawn at first sight from its own seed; its profile from its guid and hint.
 Member& MemberOf(std::uint32_t guid, std::uint64_t now)
 {
     auto [found, fresh] = members.try_emplace(guid);
@@ -149,6 +157,7 @@ Member& MemberOf(std::uint32_t guid, std::uint64_t now)
     {
         member.rng = Humanizer::Rng(Humanizer::MemberSeed(guid));
         member.traits = Humanizer::DrawTraits(member.rng);
+        member.hint = HintOf(guid);
         member.profile = Humanizer::DrawProfile(guid, member.hint, spread);
     }
     member.seenMs = now;
@@ -438,6 +447,21 @@ void ReloadHumanizer()
         for (auto& [guid, member] : members)
             member.profile = Humanizer::DrawProfile(guid, member.hint, spread);
     }
+}
+
+void HumanizerHints(std::vector<std::pair<std::uint32_t, Humanizer::Hint>> const& next)
+{
+    std::lock_guard<std::mutex> lock(stateLock);
+    hints.clear();
+    for (auto const& [guid, hint] : next)
+        if (hint != Humanizer::Hint::None)
+            hints[guid] = hint;
+    for (auto& [guid, member] : members)
+        if (Humanizer::Hint const hint = HintOf(guid); hint != member.hint)
+        {
+            member.hint = hint;
+            member.profile = Humanizer::DrawProfile(guid, hint, spread);
+        }
 }
 
 void TickHumanizer(std::uint32_t diffMs)

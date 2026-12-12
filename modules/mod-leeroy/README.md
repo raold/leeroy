@@ -1297,6 +1297,15 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   to 87%; 400 members of 3000 draws each, so sampling noise is negligible; `TestHumanizer.cpp` checks it).
   `ProfileSpread` (default 1) scales every knob's z: 0 puts every member at the centre (scale 1, lapses 4%, precision
   0.6 yards, rate 1x).
+
+  **Persona tie-in.** The mind sends each cast member's persona skill (`play.skill`, the owner's godmode skill edit
+  winning: star clutch, middle solid, fire sloppy) with her play-style table entry (`skill`, see "The play-style
+  table"), and native hands the hints to the profiles (`HumanizerHints`): a clutch member's g is -1 + 0.6 N (about
+  half sharp, the sloppy tier only beyond 3.3 sd), a sloppy one's +1 + 0.6 N (about half sloppy), a solid one keeps
+  the population's N(0, 1). On 2026-12-12 the cast held 17 clutch and 77 solid personas, so the sloppy members come
+  from the population's own tail unless he sets one to fire. The hints outlast the table's connection and are
+  replaced by the next table; before the first (a worldserver start, or play styles off) every member's profile comes
+  from its guid alone. A member whose hint changes draws its profile again. With spread 0 the hint changes nothing.
 - **Who.** The pass takes his group's cast bots with him as master, unfenced (Realm, training, pending bot job), as
   the hazard job does (its context owner: `Leeroy.HumanGuid`, or the dojo's synthetic leader in its binary). H1 and H2
   in the mechanic responder also reach a running offline raid's members, which it moves.
@@ -1691,10 +1700,13 @@ true once a fill of that group added at least one of the roster's members or ben
 
 # The play-style table (`playstyle_table`)
 
-`playstyle_table {styles: [{guid, param}, ...]}` (pure policy `Lib/LeeroyPlayStyle.h`, parser
+`playstyle_table {styles: [{guid, param, skill?}, ...]}` (pure policy `Lib/LeeroyPlayStyle.h`, parser
 `ParsePlayStyleTable`, adapter `Guild/PlayStyle.cpp`; hello feature `playstyle_table`) is the mind's
 whole persona play-style table, at most 512 members, none twice, each `param` a `bot_do playstyle`
-param. It replaces the last table whole and belongs to the bridge connection that sent it; a member
+param. An entry may carry its persona's `skill` (`clutch`, `solid` or `sloppy`; any other value refuses the table):
+the style never reads it; the humanizer's skill profiles do (`HumanizerHints`, "The humanizer"), for every accepted
+table, and keep the last hints when the table is dropped. A native that predates the field ignores it.
+It replaces the last table whole and belongs to the bridge connection that sent it; a member
 it repeats unchanged keeps its retry time. With `Leeroy.PlayStyle.Enable` and `Leeroy.PlayStyle.Table`
 (default 1, `.reload config`) on, he online and his group no raid group, the play-style tick (once a
 second) tries at most 16 due members, those waiting longest first, through the same admission and
@@ -1712,7 +1724,9 @@ styles her anew.
 
 The handler refuses `disabled`, `playstyle_off` and `playstyle_table_off` (the mind then keeps one
 `bot_do` a member), and `not_connected` for a table its mind queued before that connection closed (a
-table is bound to the command's own connection serial, never to the one that replaced it). Server.log: `mod-leeroy: playstyle_table held styles=N`, `mod-leeroy:
+table is bound to the command's own connection serial, never to the one that replaced it). Server.log:
+`mod-leeroy: playstyle_table held styles=N skills=M` (M: the clutch and sloppy members, the hints the profiles
+take), `mod-leeroy:
 playstyle_table dropped styles=N why=mind|off`, and at most once a minute, when a style was added or
 the styled count moved, `mod-leeroy: playstyle_table styles= styled= tried= applied=
 refused=<code=n,...>`; counts and codes only. **Native rebuild required.**

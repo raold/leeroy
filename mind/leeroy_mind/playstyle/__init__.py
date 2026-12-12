@@ -28,9 +28,19 @@ def style(persona) -> Style:
     wait = min(6, 2 + careful + reliable + jitter) if damage else 0
     # The owner's godmode skill edit (tuning.edits): star is clutch, middle solid, fire sloppy,
     # within what this map can already say outdoors. Fire waits longest and drinks nothing.
-    skill = edits_of(persona).skill
-    if skill == 'fire':
+    if edits_of(persona).skill == 'fire':
         return Style(6 if damage else 0, False)
-    played = {'star': 'clutch', 'middle': 'solid'}.get(skill, persona.play.skill)
-    potions = persona.big_five.conscientiousness.score >= 6 or played == 'clutch'
+    potions = persona.big_five.conscientiousness.score >= 6 or skill(persona) == 'clutch'
     return Style(wait, potions)
+
+
+# The owner's godmode skill edit (tuning.edits) in the persona's own words.
+EDITED_SKILL = {'star': 'clutch', 'middle': 'solid', 'fire': 'sloppy'}
+
+
+def skill(persona) -> str:
+    """The persona's play.skill ('clutch', 'solid' or 'sloppy'), the owner's godmode edit winning. Sent
+    with her table entry: native's humanizer gives a clutch member a sharper skill profile and a sloppy
+    one a sloppier one (Leeroy.Humanizer.Profiles); solid keeps the population's own spread."""
+    from leeroy_mind.tuning.effective import edits_of
+    return EDITED_SKILL.get(edits_of(persona).skill, persona.play.skill)
