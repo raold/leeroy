@@ -56,6 +56,7 @@ void TestDefenders();
 void TestMinute();
 void TestTracker();
 void TestExecutor();
+void TestCarried();
 int main()
 {
     TestReaders();
@@ -71,6 +72,7 @@ int main()
     TestMinute();
     TestTracker();
     TestExecutor();
+    TestCarried();
     // later tasks add their Test* calls here
     if (failures)
         return 1;
@@ -3288,10 +3290,21 @@ void TestExecutor()
         Check(relicBerths, "executor: every berth at the relic floor is done within RelicOrderRange, where UseRelic "
                            "is ordered");
         Check(Walks(Act::Move) && Walks(Act::Drive) && Walks(Act::Capture) && Walks(Act::UseRelic) &&
-                  !Walks(Act::None) && !Walks(Act::Ride) && !Walks(Act::Board) && !Walks(Act::Leave) &&
+                  Walks(Act::Board) && !Walks(Act::None) && !Walks(Act::Ride) && !Walks(Act::Leave) &&
                   !Walks(Act::Crew) && !Walks(Act::Hunt) && !Walks(Act::BoardBoat) && !Walks(Act::JumpAshore) &&
                   !Walks(Act::TeleportAshore),
-              "executor: sota move walks Move, Drive, Capture and UseRelic, and the per-tick trigger with it (I2)");
+              "executor: sota move walks Move, Drive, Capture, UseRelic and Board, and the per-tick trigger with it");
+        Order board;
+        board.act = Act::Board;
+        board.role = Role::Crew;
+        board.dest = CannonPos(8);
+        Check(Arrived(board, Off(board.dest, 29.9f, 0.0f, 20.0f), berth) &&
+                  !Arrived(board, Off(board.dest, 30.1f, 0.0f, 0.0f), berth) && !Spreads(board),
+              "executor: a Board is walked (by the closed-gate rule) until 30 yd off in 2D, then sota board enters");
+        Order urgentRun = Walking(Role::None, RelicFloor);
+        urgentRun.urgent = true;
+        Check(Presses(board) && Presses(urgentRun) && !Presses(post) && !Presses(drive) && !Presses(capture),
+              "executor: the walk to a vehicle and urgent orders go on through a fight; nothing else does");
     }
 
     // Berths: each bot of a side its own bearing and a radius of 3, 4 or 5 yd, from its index by guid.
@@ -3737,5 +3750,250 @@ void TestExecutor()
         run.urgent = false;
         Find(s, r).pos = Off(RelicFloor, 70.0f, 0.0f, 0.0f);
         Check(!Steady(s, r, run, runner, 2000).urgent, "executor: only an escort keeps an urgency the planner dropped");
+    }
+}
+
+namespace
+{
+Order BoardOrder(Role role, std::int8_t slot)
+{
+    Order o;
+    o.act = Act::Board;
+    o.role = role;
+    o.attackers = Side::Alliance;
+    o.slot = slot;
+    return o;
+}
+bool Ahead(Vec3 from, Vec3 to, Vec3 step)
+{
+    float const d = Dist2d(from, to);
+    float const s = Dist2d(from, step);
+    return d > 0.0f && s > 0.0f &&
+           std::fabs((step.x - from.x) / s - (to.x - from.x) / d) < 0.001f &&
+           std::fabs((step.y - from.y) / s - (to.y - from.y) / d) < 0.001f;
+}
+}  // namespace
+
+// Task 10's executor rules: the boats, boarding, the hunters' path check and the crews' fallback targets.
+void TestCarried()
+{
+    // Ruling F4 and R11: the transport check skips only the bots strand holds aboard or jumping ashore.
+    {
+        bool boats = true;
+        for (std::uint32_t entry = 193182; entry <= 193185; ++entry)
+            boats = boats && KeepsAboard(true, true, entry, false);
+        Check(boats, "boat guard: a bot aboard any of the four SotA boats is held");
+        Check(KeepsAboard(true, true, 0, true), "boat guard: a bot jumping ashore is held, or the check pulls it back");
+        Check(!KeepsAboard(false, true, 193182, false) && !KeepsAboard(false, true, 0, true),
+              "boat guard: with Playerbots.SotaTactics 0 no bot is held (F4: stock)");
+        Check(!KeepsAboard(true, false, 193183, false) && !KeepsAboard(true, false, 0, true),
+              "boat guard: a bot without strand is not held (F4, the R15 control)");
+        Check(!KeepsAboard(true, true, 0, false) && !KeepsAboard(true, true, 190722, false) &&
+                  !KeepsAboard(true, true, 193186, false),
+              "boat guard: a bot on no transport, or on another one, is checked as stock");
+    }
+
+    // Land acts end when the bot leaves the boat: detached and ashore, nothing repeats (Task 5 M5).
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const a = Ranked(s, 0);
+        Member& m = Find(s, a);
+        m.boat = 0;
+        m.pos = Off(EastDock, 400.0f, 0.0f, 0.0f);
+        s.boats[0].phase = BoatPhase::Sailing;
+        s.liveMs = TeleportAfterMs + 1000;
+        Order const late = Of(s, a);
+        Check(late.act == Act::TeleportAshore && LandDue(late.act, 0, late.slot, m.pos),
+              "land: a passenger still at sea 5 s into the round is teleported");
+        Check(LandDue(Act::TeleportAshore, -1, -1, m.pos),
+              "land: one already off the boat but at sea is teleported too");
+        m.boat = -1;
+        m.pos = late.dest;
+        Order const ashore = Of(s, a);
+        Check(ashore.act != Act::TeleportAshore && !LandDue(Act::TeleportAshore, -1, -1, late.dest),
+              "land: detached and on the beach, the teleport is done and never repeats");
+        Check(LandDue(Act::TeleportAshore, 0, -1, LateJoinBeach),
+              "land: a bot still on the boat is not ashore, which is why the executor leaves the boat first");
+
+        m.boat = 0;
+        m.pos = EastDock;
+        Order const jump = Of(s, a);
+        s.boats[0].phase = BoatPhase::Docked;
+        Order const docked = Of(s, a);
+        Check(jump.act == Act::Ride && docked.act == Act::JumpAshore && LandDue(docked.act, 0, docked.slot, m.pos) &&
+                  !LandDue(Act::JumpAshore, -1, -1, m.pos),
+              "land: a docked passenger jumps once; off the boat the jump is not repeated");
+
+        Snapshot w = Match(15);
+        w.phase = Phase::Warmup;
+        w.liveMs = 0;
+        w.boats[0].phase = BoatPhase::Idle;
+        w.boats[0].pos = EastBoatSpawn;
+        std::uint64_t const b = Ranked(w, 1);
+        Find(w, b).pos = Off(EastBoatSpawn, 20.0f, 0.0f, 0.0f);
+        Order const board = Of(w, b);
+        Check(board.act == Act::BoardBoat && board.slot == 0 && LandDue(board.act, -1, 0, Find(w, b).pos) &&
+                  LandDue(board.act, 1, 0, Find(w, b).pos) && !LandDue(board.act, 0, 0, Find(w, b).pos),
+              "land: a bot boards its boat until it rides that boat");
+        Check(!LandDue(Act::Ride, 0, 0, EastBoatSpawn) && !LandDue(Act::Move, -1, -1, EastBoatSpawn) &&
+                  !LandDue(Act::BoardBoat, -1, -1, EastBoatSpawn),
+              "land: riding, any other act and a boat order with no boat are not land work");
+    }
+
+    // The jump ashore: every 5 yd from 15 to 45 yd toward the shore, the first dry one.
+    {
+        std::vector<Vec3> const steps = ShoreSteps(EastDock, EastShore);
+        bool spaced = steps.size() == 7;
+        for (std::size_t k = 0; spaced && k < steps.size(); ++k)
+            spaced = std::fabs(Dist2d(EastDock, steps[k]) - (ShoreJumpMin + ShoreJumpStep * float(k))) < 0.01f &&
+                     steps[k].z == EastDock.z && Ahead(EastDock, EastShore, steps[k]);
+        Check(spaced, "shore: seven steps, 15 to 45 yd by 5, straight toward the lane's shore, at the deck's height");
+        std::vector<Vec3> const onTop = ShoreSteps(EastShore, EastShore);
+        Check(onTop.size() == 7 && Near(onTop[0], Off(EastShore, -ShoreJumpMin, 0.0f, 0.0f), 0.01f) &&
+                  Near(onTop[6], Off(EastShore, -ShoreJumpMax, 0.0f, 0.0f), 0.01f),
+              "shore: standing on the shore point it steps toward lower x, where the land is");
+        Check(DryGround(6.0f, 0.0f) && DryGround(6.0f, UnknownHeight) && DryGround(-3.0f, -5.0f),
+              "shore: ground above the water, or with no water there, is dry");
+        Check(!DryGround(-2.0f, 0.0f) && !DryGround(0.0f, 0.0f) && !DryGround(UnknownHeight, UnknownHeight) &&
+                  !DryGround(UnknownHeight, -200000.0f) && !DryGround(-200000.0f, UnknownHeight),
+              "shore: the sea floor, ground level with the water and no ground at all are not");
+    }
+
+    // Boarding: a driver's demolisher, a crew's cannon, never one a real player of the bot's side holds or stands at.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const driver = Ranked(s, 0);
+        std::uint64_t const crew = Defender(s, 0);
+        Order const demolisher = BoardOrder(Role::Driver, 0);
+        Order const cannon = BoardOrder(Role::Crew, 8);
+        Check(BoardSeat(demolisher) == Seat::Demolisher && BoardSeat(cannon) == Seat::Cannon &&
+                  BoardSeat(BoardOrder(Role::Escort, 0)) == Seat::None &&
+                  BoardSeat(BoardOrder(Role::Hunter, 8)) == Seat::None,
+              "board: a driver enters a demolisher, a crew a cannon, nobody else anything");
+        Check(Boardable(s, driver, demolisher) && Boardable(s, crew, cannon), "board: free vehicles can be boarded");
+        s.demolishers[0].occupant = 77;
+        Check(!Boardable(s, driver, demolisher), "board: not a demolisher someone sits in");
+        s.demolishers[0].occupant = 0;
+        s.demolishers[0].selectable = false;
+        Check(!Boardable(s, driver, demolisher), "board: not an unselectable demolisher");
+        s.demolishers[0].selectable = true;
+        s.demolishers[0].alive = false;
+        Check(!Boardable(s, driver, demolisher), "board: not a dead one");
+        s.demolishers[0].alive = true;
+        s.demolishers[0].present = false;
+        Check(!Boardable(s, driver, demolisher), "board: not one that is gone");
+        s.demolishers[0].present = true;
+        s.members.push_back(RealPlayer(900, Side::Alliance, Off(DemolisherSpawn(0), 9.0f, 0.0f, 0.0f)));
+        Check(!Boardable(s, driver, demolisher), "board: not a demolisher a real attacker stands 9 yd from (RF 2)");
+        Find(s, 900).alive = false;
+        Check(Boardable(s, driver, demolisher), "board: a dead real player reserves nothing");
+        Find(s, 900).alive = true;
+        Find(s, 900).pos = Off(DemolisherSpawn(0), 11.0f, 0.0f, 0.0f);
+        s.members.push_back(RealPlayer(901, Side::Horde, Off(DemolisherSpawn(0), 2.0f, 0.0f, 0.0f)));
+        Check(Boardable(s, driver, demolisher), "board: 11 yd off, or a real player of the other side, reserves none");
+        s.members.push_back(RealPlayer(902, Side::Horde, Off(CannonPos(8), 0.0f, 9.5f, 0.0f)));
+        Check(!Boardable(s, crew, cannon), "board: not a cannon a real defender stands at");
+        Find(s, 902).pos = Off(CannonPos(8), 0.0f, 10.5f, 0.0f);
+        s.cannons[8].occupant = 902;
+        s.cannons[8].occupantReal = true;
+        Check(!Boardable(s, crew, cannon), "board: not a cannon a real player sits in");
+        s.cannons[8].occupant = 0;
+        s.cannons[8].occupantReal = false;
+        Check(Boardable(s, crew, cannon), "board: the cannon is free again once he leaves it and walks off");
+        Check(!Boardable(s, crew, BoardOrder(Role::Crew, 10)) && !Boardable(s, crew, BoardOrder(Role::Crew, -1)) &&
+                  !Boardable(s, driver, BoardOrder(Role::Driver, 8)) &&
+                  !Boardable(s, driver, BoardOrder(Role::Escort, 0)) && !Boardable(s, 4242, demolisher),
+              "board: no slot out of range, no other role and no bot missing from the snapshot");
+    }
+
+    // The hunters' path check: refused prey is left alone, and the check runs again as the prey moves.
+    {
+        HuntCheck c;
+        Vec3 const p = StandOff(Gate::Green);
+        Check(HuntCheckDue(c, 1004, p, 1000), "hunt: a path check that never ran is due");
+        c.done = true;
+        c.target = 1004;
+        c.spot = p;
+        c.atMs = 1000;
+        Check(!HuntCheckDue(c, 1004, p, 2999), "hunt: it holds 2 s while the prey stands");
+        Check(HuntCheckDue(c, 1004, p, 3000), "hunt: after 2 s it runs again");
+        Check(HuntCheckDue(c, 1005, p, 1100), "hunt: another prey is checked at once");
+        Check(!HuntCheckDue(c, 1004, Off(p, 4.0f, 0.0f, 0.0f), 1999),
+              "hunt: a moving prey is checked at most once a second");
+        Check(HuntCheckDue(c, 1004, Off(p, 4.0f, 0.0f, 0.0f), 2000) &&
+                  !HuntCheckDue(c, 1004, Off(p, 2.9f, 0.0f, 0.0f), 2000),
+              "hunt: once it moved 3 yd and a second passed it is checked again");
+        c.atMs = 0xFFFFFF00u;
+        Check(!HuntCheckDue(c, 1004, p, 0x00000100u) && HuntCheckDue(c, 1004, p, 0x00000800u),
+              "hunt: the clock may wrap");
+        c.atMs = 0xFFFFFC00u;
+        Check(!HuntCheckDue(c, 1004, p, 0xFFFFFE00u),
+              "hunt: half a second after a check made 1 s before the wrap, it is not due");
+
+        Order hunt;
+        hunt.act = Act::Hunt;
+        hunt.role = Role::Hunter;
+        hunt.target = 1004;
+        HuntCheck fresh;
+        Check(HuntHolds(hunt, fresh), "hunt: a hunt holds before its path is checked");
+        c.crossed = -1;
+        Check(HuntHolds(hunt, c), "hunt: and while its path is clear");
+        c.crossed = int(Gate::Green);
+        Check(!HuntHolds(hunt, c), "hunt: a prey behind an intact gate on the path is refused: other attacks run");
+        hunt.target = 1005;
+        Check(HuntHolds(hunt, c), "hunt: a refusal is for that prey only");
+        hunt.target = 0;
+        Order walk = Walking(Role::Hunter, p);
+        Check(!HuntHolds(hunt, fresh) && !HuntHolds(walk, fresh), "hunt: no prey or no Hunt, no hunt");
+
+        Check(NextHuntStep(int(Gate::Green), 5.0f, true) == HuntStep::Refuse &&
+                  NextHuntStep(int(Gate::Blue), 40.0f, false) == HuntStep::Refuse,
+              "hunt: a crossed path refuses near or far, in sight or not");
+        Check(NextHuntStep(-1, 25.1f, true) == HuntStep::Close && NextHuntStep(-1, 10.0f, false) == HuntStep::Close,
+              "hunt: beyond 25 yd or out of sight the hunter closes in");
+        Check(NextHuntStep(-1, 25.0f, true) == HuntStep::Strike && NextHuntStep(-1, 3.0f, true) == HuntStep::Strike,
+              "hunt: within 25 yd and in sight it attacks");
+    }
+
+    // The crews' fallback (spec 4.5): the densest group of attackers on foot in the band, then any attacker.
+    {
+        Snapshot s = Match(15);
+        Vec3 const gun = CannonPos(0);
+        auto place = [&](std::uint64_t guid, float dx, float dy)
+        {
+            Find(s, guid).pos = Off(gun, dx, dy, -13.0f);
+            return guid;
+        };
+        Check(CrewTargets(s, gun).empty(), "crew: nobody in the band, no target (the stock one stays)");
+        std::uint64_t const loner = place(2, 30.0f, 0.0f);
+        std::uint64_t const g1 = place(3, 50.0f, 0.0f);
+        std::uint64_t const g2 = place(4, 53.0f, 0.0f);
+        std::uint64_t const g3 = place(6, 50.0f, 4.0f);
+        place(7, 5.0f, 0.0f);   // inside the 10 yd minimum
+        place(8, 75.0f, 0.0f);  // beyond 70 yd
+        Find(s, place(9, 40.0f, 0.0f)).alive = false;
+        std::uint64_t const rider = place(11, 35.0f, 10.0f);
+        Find(s, rider).seat = Seat::Demolisher;
+        Find(s, rider).slot = 0;
+        s.members.push_back(RealPlayer(900, Side::Alliance, Off(gun, 60.0f, -20.0f, -13.0f)));
+        Find(s, 101).pos = Off(gun, 30.0f, 2.0f, -13.0f);  // a defender
+        std::vector<std::uint64_t> const t = CrewTargets(s, gun);
+        Check(t.size() == 6 && t[0] == g1 && t[1] == g3 && t[2] == g2,
+              "crew: the group of three first, nearest first within it");
+        Check(t.size() == 6 && t[3] == loner && t[4] == 900, "crew: then lone attackers on foot, real ones too");
+        Check(t.size() == 6 && t[5] == rider, "crew: then any attacker, here one aboard a demolisher");
+        // Only the living on foot make a group: a rider or a body beside the loner does not.
+        Find(s, rider).pos = Off(gun, 31.0f, 1.0f, -13.0f);
+        Find(s, 9).pos = Off(gun, 30.0f, 1.0f, -13.0f);
+        std::vector<std::uint64_t> const u = CrewTargets(s, gun);
+        Check(u.size() == 6 && u[3] == loner && u[5] == rider, "crew: riders and the dead make no group");
+        // Equal groups: the nearer first, then the lower guid.
+        place(12, 30.0f, 0.0f);
+        std::vector<std::uint64_t> const v = CrewTargets(s, gun);
+        Check(v.size() == 7 && v[3] == loner && v[4] == 12 && v[5] == 900,
+              "crew: two at one spot make a pair, after the three; between them the lower guid");
+        Find(s, loner).pos = Off(gun, 31.0f, 0.0f, -13.0f);
+        std::vector<std::uint64_t> const w = CrewTargets(s, gun);
+        Check(w.size() == 7 && w[3] == 12 && w[4] == loner, "crew: else the nearer one");
     }
 }

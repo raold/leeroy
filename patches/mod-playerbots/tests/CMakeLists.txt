@@ -111,8 +111,10 @@ foreach(engine combat non_combat)
                             "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics), and test SotA nowhere "
                             "else (strand ${strand_count}, BATTLEGROUND_SA ${sa_count}, gated ${gated_count})")
     endif()
-    # A Random BG that rolled SotA reads BATTLEGROUND_RB until GetBgTypeID(true) resolves it.
-    string(REGEX MATCH "if \\(bgType == BATTLEGROUND_RB\\)[^;]*bgType = [^;]*GetBgTypeID\\(true\\);" rb_block "${body}")
+    # A Random BG that rolled SotA reads BATTLEGROUND_RB until GetBgTypeID(true) resolves it. The test starts a line,
+    # so a comment or a string holding it does not count.
+    string(REGEX MATCH "\n *if \\(bgType == BATTLEGROUND_RB\\)[^;]*bgType = [^;]*GetBgTypeID\\(true\\);" rb_block
+           "${body}")
     string(FIND "${body}" "BATTLEGROUND_SA" first_sa)
     set(rb_at -1)
     if(NOT rb_block STREQUAL "")
@@ -250,6 +252,66 @@ if(NOT actions_raw_bg EQUAL -1 OR NOT battleground_of MATCHES "bot->FindMap\\(\\
     message(FATAL_ERROR "sota_actions_on_bg_map: SotaActions.cpp must take the battleground only from "
                         "SotaWorld::BattlegroundOf, which checks bot->FindMap() == bg->FindBgMap()")
 endif()
+# Task 10, ruling R11: UpdateAI's 1 s transport check re-attaches a bot to whatever hull a ray finds under it, so it
+# would drop a boat passenger the executor holds into the sea, or pull a bot jumping ashore back onto the deck. It
+# skips the bots SotaWorld::HoldsBoatPassenger holds, and that holds none unless the switch is on and the bot has strand
+# (ruling F4: at 0 the check is stock).
+string(FIND "${update_ai}" "if (!nextTransportCheck && !SotaWorld::HoldsBoatPassenger(bot))" boat_guard)
+string(REGEX MATCHALL "if \\(!nextTransportCheck" transport_tests "${update_ai}")
+list(LENGTH transport_tests transport_test_count)
+extract_method("${sota}/SotaWorld.cpp" "bool HoldsBoatPassenger(Player* bot)" SotaHoldsBoatPassenger)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaHoldsBoatPassenger.inc" holds_boat)
+set(keeps_aboard "return [^;]*Sota::KeepsAboard\\(sPlayerbotAIConfig\\.SotaTactics,[^;]*HasStrategy\\(\"strand\"")
+if(boat_guard LESS 0 OR NOT transport_test_count EQUAL 1 OR NOT holds_boat MATCHES "${keeps_aboard}")
+    message(FATAL_ERROR "sota_boat_guard: PlayerbotAI::UpdateAI's transport check must read "
+                        "if (!nextTransportCheck && !SotaWorld::HoldsBoatPassenger(bot)), and HoldsBoatPassenger must "
+                        "return Sota::KeepsAboard(sPlayerbotAIConfig.SotaTactics, ...HasStrategy(\"strand\"...)")
+endif()
+# Every sota action registers in SotaActionContext, which the shared action list adds, and strand names no other.
+set(sota_actions "sota move" "sota use" "sota land" "sota board" "sota leave" "sota hunt" "sota crew")
+set(action_context "${sota}/SotaActionContext.h")
+set(action_build "${PLAYERBOTS_SOURCE}/src/Bot/Engine/BuildSharedActionContexts.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${action_context}" "${action_build}")
+file(READ "${action_context}" action_context_text)
+file(READ "${action_build}" action_build_text)
+foreach(name IN LISTS sota_actions)
+    if(NOT action_context_text MATCHES "\n[^\n/]*creators\\[\"${name}\"\\] = &")
+        message(FATAL_ERROR "sota_actions_registered: SotaActionContext.h must register creators[\"${name}\"]")
+    endif()
+endforeach()
+if(NOT action_build_text MATCHES "\n *actionContexts\\.Add\\(new SotaActionContext\\(\\)\\);")
+    message(FATAL_ERROR "sota_actions_registered: BuildSharedActionContexts.cpp must add SotaActionContext")
+endif()
+string(REGEX MATCHALL "NextAction\\(\"sota [^\"]*\"" strand_actions "${strand_text}")
+foreach(call IN LISTS strand_actions)
+    string(REGEX REPLACE "^NextAction\\(\"(.*)\"$" "\\1" name "${call}")
+    if(NOT name IN_LIST sota_actions)
+        message(FATAL_ERROR "sota_actions_registered: SotaStrategy.cpp runs \"${name}\", which no sota action "
+                            "registers")
+    endif()
+endforeach()
+# And every sota trigger strand fires on is registered.
+file(READ "${sota}/SotaTriggerContext.h" trigger_context_text)
+string(REGEX MATCHALL "TriggerNode\\(\"sota [^\"]*\"" strand_triggers "${strand_text}")
+foreach(call IN LISTS strand_triggers)
+    string(REGEX REPLACE "^TriggerNode\\(\"(.*)\"$" "\\1" name "${call}")
+    if(NOT trigger_context_text MATCHES "\n[^\n/]*creators\\[\"${name}\"\\] = &")
+        message(FATAL_ERROR "sota_names_registered: SotaStrategy.cpp fires on \"${name}\", which SotaTriggerContext.h "
+                            "does not register")
+    endif()
+endforeach()
+# The shared context lists keep the last creator added under a name, so a strand or sota creator anywhere else could
+# replace SotA's without a word: only Sota/ may register those names.
+file(GLOB_RECURSE shadow_sources "${PLAYERBOTS_SOURCE}/src/*.h" "${PLAYERBOTS_SOURCE}/src/*.cpp")
+foreach(source IN LISTS shadow_sources)
+    if(source MATCHES "/src/Ai/Base/Sota/")
+        continue()
+    endif()
+    file(STRINGS "${source}" shadows REGEX "creators\\[\"(strand\"|sota)")
+    if(shadows)
+        message(FATAL_ERROR "sota_no_shadow: ${source} registers a strand or sota name outside Sota/: ${shadows}")
+    endif()
+endforeach()
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
