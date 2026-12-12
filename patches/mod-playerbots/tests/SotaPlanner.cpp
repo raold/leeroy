@@ -3417,7 +3417,7 @@ void TestExecutor()
         int const blue = int(Gate::Blue);
         Berth const exact = At(0.0f, 0.0f);
         auto attacker = [&](Vec3 at, Region from, Region to, Vec3 spot, int crossed, GateMask mask, Berth b)
-        { return NextLeg(at, from, to, spot, crossed, -1, -1, mask, b); };
+        { return NextLeg(at, from, to, spot, crossed, -1, -1, mask, b, false); };
         Leg leg = attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, -1, west, exact);
         Check(Exact(leg.to, banner) && !leg.jump, "executor: with no gate on the path the leg is the spot itself");
         // Task 5 N3: a Central capper whose navmesh path crosses intact Blue goes round by the open West breach.
@@ -3442,7 +3442,7 @@ void TestExecutor()
         std::int8_t const via = std::int8_t(Lane::West);
         int const purple = int(Gate::Purple);
         auto defender = [&](Vec3 at, int crossed, int dropBlocked, Berth b)
-        { return NextLeg(at, Region::Courtyard, Region::WestOuter, post, crossed, via, dropBlocked, 0, b); };
+        { return NextLeg(at, Region::Courtyard, Region::WestOuter, post, crossed, via, dropBlocked, 0, b, false); };
         leg = defender(DefenderSpawn, purple, -1, exact);
         Check(Exact(leg.to, drop.top) && !leg.jump, "executor: a defender going down the West drop walks to its top");
         leg = defender(Off(drop.top, 2.0f, 1.0f, 0.5f), purple, -1, exact);
@@ -3479,8 +3479,39 @@ void TestExecutor()
                   Exact(defender(Off(drop.top, 2.0f, 1.0f, 0.5f), purple, -1, berth).to, drop.bottom),
               "executor: a drop's top and bottom are never spread");
         Check(Exact(defender(DefenderSpawn, purple, int(Gate::Yellow), berth).to,
-                    Spread(HoldPoint(Gate::Yellow, DefenderSpawn), berth, 0)),
+                    Spread(HoldPoint(Gate::Yellow, DefenderSpawn), berth, 0)) &&
+                  defender(DefenderSpawn, purple, int(Gate::Yellow), berth).hold,
               "executor: a defender held off its drop stands at its berth too");
+        Check(!attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, west, berth).hold &&
+                  !defender(DefenderSpawn, purple, -1, berth).hold && !defender(drop.bottom, purple, -1, berth).hold &&
+                  !attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, -1, west, berth).hold,
+              "executor: only a HoldPoint leg is a hold");
+
+        // A walker that gave its berth up (WalkHeadway's Exact) takes Through points exactly, but keeps its berth at a
+        // HoldPoint, where waiting is by design (N1).
+        Leg const exactThrough = NextLeg(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, -1, -1, west,
+                                         berth, true);
+        Leg const exactHold =
+            NextLeg(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, -1, -1, 0, berth, true);
+        Check(Exact(exactThrough.to, Approach(Gate::Green)) && Exact(exactHold.to, Spread(hold, berth, 0)) &&
+                  exactHold.hold,
+              "executor: exact walkers pass a breach at its exact points and still wait at their berths");
+
+        // N1: a bot waiting at a HoldPoint makes no headway by design. 30 s on it keeps its berth and is never taken
+        // for stuck.
+        Headway waiting;
+        Vec3 const held = Spread(hold, berth, 0);
+        bool kept = true;
+        for (std::uint32_t now = 1000; now <= 31000; now += 1000)
+        {
+            Unstick const unstick = WalkHeadway(waiting, held, banner, now);
+            Leg const wait = NextLeg(held, Region::Beach, Region::Courtyard, banner, blue, -1, -1, 0, berth,
+                                     unstick == Unstick::Exact);
+            waiting.held = wait.hold;
+            kept = kept && unstick == Unstick::None && wait.hold && Exact(wait.to, held);
+        }
+        Check(kept && waiting.tries == 0,
+              "executor: a bot held at a gate for 30 s keeps its berth there and never repaths (N1)");
     }
 
     // m6: a walker that makes no headway for 10 s repaths, and stuck once more walks to the exact points.
