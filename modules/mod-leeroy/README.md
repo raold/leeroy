@@ -712,8 +712,9 @@ and the mind never sees it (commands are consumed before any chat hook).
   older autocasts on that unit it clashes with (status line and chat say which and why; the row
   and Auto tooltips warn first). At login, saved autocasts that clash keep the newest (by tick
   time; older saves without one keep the higher spell id). Clashes the data does not know are
-  caught as they happen: an aura leaving the unit within 0.6 s of another arriving, 3 times in a
-  minute, stops the older of two autocasts, or his autocast when the other aura is kept on by
+  caught as they happen: an aura leaving the unit early (more than 1 s before it would run out, so
+  not an ordinary expiry) within 0.6 s of another arriving, 3 times in a minute, stops the older of
+  two autocasts, or his autocast when the other aura is kept on by
   something else (`Leeroy.OwnerAuras`, a caster), with one chat line; untick and tick to retry.
 - **Saved.** `AuraBrowserDB` (window, mode, lead, minimap) per account, `AuraBrowserCharDB.auto`
   (the autocasts) per character.

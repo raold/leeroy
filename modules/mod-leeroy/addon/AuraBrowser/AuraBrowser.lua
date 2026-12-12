@@ -21,7 +21,7 @@ local db = { mode = "target", lead = Core.DEFAULT_LEAD, autocast = true, minimap
 local cdb = { auto = {} }  -- AuraBrowserCharDB once ADDON_LOADED has run
 local runtime = {}         -- autocast key -> Core.decide state
 local swaps = {}           -- recipient -> Core.watchSwaps state
-local seenOn = {}          -- recipient -> { guid, set of spell ids on it at the last check }
+local seenOn = {}          -- recipient -> { guid, set = aurasOn at the last check }
 local requests = {}        -- echo -> { op, spell, who, key, lines, at }
 local waiting = {}         -- clicks that cannot reach their unit yet
 local counter = 0
@@ -144,14 +144,15 @@ local function findAura(unit, spellId)
     return false
 end
 
+-- spell id -> expirationTime (0 without one) of every aura on the unit
 local function aurasOn(unit)
     local out = {}
     if not UnitExists(unit) then return out end
     for _, filter in ipairs({ "HELPFUL", "HARMFUL" }) do
         for i = 1, 64 do
-            local name, _, _, _, _, _, _, _, _, _, sid = UnitAura(unit, i, filter)
+            local name, _, _, _, _, _, expires, _, _, _, sid = UnitAura(unit, i, filter)
             if not name then break end
-            if sid then out[sid] = true end
+            if sid then out[sid] = math.max(out[sid] or 0, expires or 0) end
         end
     end
     return out
@@ -710,13 +711,7 @@ local function watchSwaps(units, now)
     for rid, u in pairs(units) do
         local set, prev = aurasOn(u.unit), seenOn[rid]
         if prev and prev.guid == u.guid then
-            local gone, came = {}, {}
-            for id in pairs(prev.set) do
-                if not set[id] then gone[#gone + 1] = id end
-            end
-            for id in pairs(set) do
-                if not prev.set[id] then came[#came + 1] = id end
-            end
+            local gone, came = Core.auraChanges(prev.set, set, now)
             if #gone > 0 or #came > 0 then
                 swaps[rid] = swaps[rid] or {}
                 local ask = {

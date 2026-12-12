@@ -382,6 +382,54 @@ test("watchSwaps: a clash is paired before a coincidence", function()
     eq(#found, 1, "found"); eq(found[1][2], 12, "the clashing rank, not the coincidence")
 end)
 
+test("auraChanges: an aura that ran out is not gone early; one that left early is", function()
+    local prev = { [1] = 115, [2] = 200, [3] = 0, [4] = 100.5 }
+    local gone, came = Core.auraChanges(prev, { [2] = 200, [5] = 130 }, 100)
+    eq(table.concat(gone, ","), "1,3", "1 left 15 s early, 3 had no expiry; 4 ran out")
+    eq(table.concat(came, ","), "5", "came")
+    gone = Core.auraChanges({ [6] = 101.5 }, {}, 100)
+    eq(#gone, 1, "a second and a half early is early")
+    gone = Core.auraChanges({ [6] = 101 }, {}, 100.1)
+    eq(#gone, 0, "within EXPIRY_SLACK it ran out")
+    gone, came = Core.auraChanges(nil, { [7] = 0 }, 1)
+    eq(#gone, 0, "nothing before"); eq(table.concat(came, ","), "7", "all came")
+end)
+
+test("watchSwaps: two compatible auras renewed only once they run out are not a swap", function()
+    -- Renew seconds early = 0; Arcane Power and Blood Fury, 15 s each, put back a quarter second after expiry.
+    local g, ask = {}, asker({ [11] = true, [12] = true }, {})
+    local prev = { [11] = 15, [12] = 15.5 }
+    local found = 0
+    for cycle = 0, 5 do
+        local t = cycle * 15
+        local steps = {
+            { t + 15, { [12] = t + 15.5 } },                     -- 11 ran out
+            { t + 15.25, { [11] = t + 30.25, [12] = t + 15.5 } }, -- 11 back
+            { t + 15.5, { [11] = t + 30.25 } },                   -- 12 ran out
+            { t + 15.75, { [11] = t + 30.25, [12] = t + 30.75 } }, -- 12 back
+        }
+        for _, s in ipairs(steps) do
+            local gone, came = Core.auraChanges(prev, s[2], s[1])
+            found = found + #Core.watchSwaps(g, s[1], gone, came, ask)
+            prev = s[2]
+        end
+    end
+    eq(found, 0, "never a swap")
+end)
+
+test("watchSwaps: auraChanges still sees a timed aura knocked off early", function()
+    local g, ask = {}, asker({ [11] = true, [12] = true }, {})
+    local prev, found = { [12] = 1800 }, {}
+    for i = 1, Core.MAX_SWAPS do
+        local t = i * 4
+        local cur = (i % 2 == 1) and { [11] = t + 1800 } or { [12] = t + 1800 }
+        local gone, came = Core.auraChanges(prev, cur, t)
+        found = Core.watchSwaps(g, t, gone, came, ask)
+        prev = cur
+    end
+    eq(#found, 1, "half-hour buffs swapping every 4 s")
+end)
+
 test("watchSwaps: swaps spread over more than SWAP_WINDOW do not add up", function()
     local g, ask = {}, asker({ [11] = true, [12] = true }, {})
     for i = 0, 5 do

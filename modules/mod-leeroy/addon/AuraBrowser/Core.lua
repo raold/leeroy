@@ -21,6 +21,7 @@ Core.MAX_FAILS = 3       -- server refusals in a row that pause an autocast
 Core.MAX_UNSEEN = 5      -- accepted sends in a row the aura never showed after, before an autocast pauses
 Core.WAIT_SECONDS = 60   -- a click that cannot reach its unit yet waits this long
 Core.SWAP_GAP = 0.6      -- seconds between one aura going and another coming that make them a swap
+Core.EXPIRY_SLACK = 1    -- an aura gone within this many seconds of its expiry ran out; nothing replaced it
 Core.SWAP_WINDOW = 60    -- swaps of one pair counted over this many seconds
 Core.MAX_SWAPS = 3       -- swaps of one pair within SWAP_WINDOW that stop the older autocast
 
@@ -269,8 +270,24 @@ function Core.settle(data, auto)
     return out
 end
 
+-- What changed on a unit between two checks: prev and cur map spell id -> expirationTime (0 for an aura without
+-- one). Returns gone, came (sorted spell ids). An aura that left within EXPIRY_SLACK of its expiry ran out on its
+-- own and is not in gone: only one that left early can have been replaced by another.
+function Core.auraChanges(prev, cur, now)
+    local gone, came = {}, {}
+    for id, expires in pairs(prev or {}) do
+        if not cur[id] and (expires <= 0 or expires - now > Core.EXPIRY_SLACK) then gone[#gone + 1] = id end
+    end
+    for id in pairs(cur or {}) do
+        if not (prev or {})[id] then came[#came + 1] = id end
+    end
+    table.sort(gone)
+    table.sort(came)
+    return gone, came
+end
+
 -- Swaps the data does not know about (or with an aura someone else keeps on, such as the server's
--- Leeroy.OwnerAuras): one aura leaving a unit within SWAP_GAP of another coming onto it.
+-- Leeroy.OwnerAuras): one aura leaving a unit early (auraChanges) within SWAP_GAP of another coming onto it.
 -- g: that unit's state; gone, came: spell ids whose aura left the unit or came onto it at `now`.
 -- ask.mine(id): one of his autocasts keeps id on this unit; ask.used(id): its aura is used up by design;
 -- ask.clash(a, b): the data says a and b do not stack.
