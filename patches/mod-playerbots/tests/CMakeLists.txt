@@ -142,7 +142,7 @@ endfunction()
 sota_creators(SotaStrategyContext.h "strand")
 sota_creators(SotaValueContext.h "sota order" "sota state")
 sota_creators(SotaTriggerContext.h "sota urgent" "sota order land" "sota order use" "sota order leave"
-              "sota order board" "sota order hunt" "sota order crew" "sota reset")
+              "sota order board" "sota order hunt" "sota order crew" "sota reset" "sota order move")
 foreach(kind Strategy Trigger Value)
     set(build "${PLAYERBOTS_SOURCE}/src/Bot/Engine/BuildShared${kind}Contexts.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${build}")
@@ -204,7 +204,7 @@ endif()
 # Task 9 carries. A bot still fighting at the round swap clears its state at once: the swap (and a reload of the
 # switch to 0) runs sota move above combat. Actions read the battleground only through SotaWorld::BattlegroundOf,
 # which holds it to the bot's own map (the order is cached for a second; GetBattleground() precedes the far teleport).
-foreach(file SotaStrategy.cpp SotaTriggers.cpp SotaActions.cpp SotaWorld.cpp)
+foreach(file SotaStrategy.cpp SotaTriggers.cpp SotaTriggers.h SotaActions.cpp SotaWorld.cpp)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sota}/${file}")
 endforeach()
 file(READ "${sota}/SotaStrategy.cpp" strand_text)
@@ -216,7 +216,33 @@ if(NOT strand_text MATCHES "${reset_node}ACTION_EMERGENCY \\+"
     message(FATAL_ERROR "sota_swap_above_combat: strand must run sota move at ACTION_EMERGENCY on sota reset, which "
                         "fires on order.swap or the switch at 0")
 endif()
+# Walks advance every tick, the warmups too ("bg waiting" is checked every 30 s): a trigger on the cached order for the
+# acts sota move carries out (Sota::Walks, tested by T), checked every tick (no interval given to Trigger).
+file(READ "${sota}/SotaTriggers.h" sota_triggers_h)
+set(walk_node "\n *triggers\\.push_back\\(new TriggerNode\\(\"sota order move\", {NextAction\\(\"sota move\", ")
+if(NOT strand_text MATCHES "${walk_node}ACTION_BG \\+ 1\\.0f\\)}\\)\\);"
+   OR NOT sota_triggers_text MATCHES "bool IsWalk\\(Sota::Order const& order\\) { return Sota::Walks\\(order\\.act"
+   OR NOT sota_triggers_h MATCHES ": Trigger\\(botAI, name\\), _predicate\\(predicate\\)")
+    message(FATAL_ERROR "sota_walks_every_tick: strand must run sota move at ACTION_BG + 1 on sota order move, a "
+                        "trigger checked every tick that fires on Sota::Walks(order.act)")
+endif()
+# The relic opens as a client opens it: Opening 6247, its quick-open lock's spell, cast at the GO once
+# GameObject::IsAtInteractDistance (Spell::CheckRange's model-box test) holds; a use counts only once the cast is
+# accepted. CMSG_GAMEOBJ_USE is measured from the relic's centre, 15 yd over the floor, and is refused.
+extract_method("${sota}/SotaActions.cpp" "bool SotaUseAction::Execute(" SotaUseExecute)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaUseExecute.inc" use_execute)
 file(READ "${sota}/SotaActions.cpp" sota_actions_text)
+string(FIND "${use_execute}" "IsAtInteractDistance(bot, spellInfo)" use_reach)
+string(FIND "${use_execute}" "->prepare(" use_prepare)
+string(FIND "${use_execute}" "SotaWorld::Count(" use_count)
+string(FIND "${sota_actions_text}" "CMSG_GAMEOBJ_USE" use_packet)
+if(NOT sota_actions_text MATCHES "constexpr std::uint32_t SPELL_OPEN_RELIC = 6247;" OR NOT use_packet EQUAL -1
+   OR use_reach LESS 0 OR NOT use_reach LESS use_prepare OR NOT use_prepare LESS use_count
+   OR NOT use_execute MATCHES "!= SPELL_CAST_OK\\)[^;]*_failedMs = [^;]*;[^;]*return false;")
+    message(FATAL_ERROR "sota_relic_opened_by_spell: SotaUseAction::Execute must cast SPELL_OPEN_RELIC (6247) after "
+                        "IsAtInteractDistance(bot, spellInfo), count only an accepted cast, and send no "
+                        "CMSG_GAMEOBJ_USE")
+endif()
 extract_method("${sota}/SotaWorld.cpp" "Battleground* BattlegroundOf(Player* bot)" SotaBattlegroundOf)
 file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaBattlegroundOf.inc" battleground_of)
 string(FIND "${sota_actions_text}" "GetBattleground()" actions_raw_bg)

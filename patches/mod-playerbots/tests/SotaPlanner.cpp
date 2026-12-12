@@ -3243,8 +3243,8 @@ Berth At(float bearing, float radius)
 
 void TestExecutor()
 {
-    // Reach: Opening within 4 yd of the banner in 3D, the relic within 5 yd of the floor in 2D, a spread Move within
-    // the bot's berth radius plus 3 yd, anything else within 3 yd.
+    // Reach: Opening within 4 yd of the banner in 3D, the relic within 5 yd of the floor in 2D, a Move within the
+    // bot's berth radius plus 1 yd, anything else within 3 yd.
     {
         Berth const berth = At(0.0f, 4.0f);
         Order capture;
@@ -3261,21 +3261,37 @@ void TestExecutor()
                   !Arrived(relic, Off(RelicFloor, 5.1f, 0.0f, 0.0f), berth),
               "executor: the relic is in reach within 5 yd of the floor, in 2D");
         Order const post = Walking(Role::Hunter, Post(Gate::Purple));
-        Check(Arrived(post, Off(post.dest, 6.9f, 0.0f, 0.0f), berth) &&
-                  !Arrived(post, Off(post.dest, 7.1f, 0.0f, 0.0f), berth),
-              "executor: a spread Move is done within the berth's radius plus 3 yd");
+        Check(Arrived(post, Off(post.dest, 4.9f, 0.0f, 0.0f), berth) &&
+                  !Arrived(post, Off(post.dest, 5.1f, 0.0f, 0.0f), berth),
+              "executor: a Move is done within its berth's radius plus 1 yd (m4)");
         Order const run = Walking(Role::None, RelicFloor);
-        Check(Arrived(run, Off(RelicFloor, 2.9f, 0.0f, 0.0f), berth) &&
-                  !Arrived(run, Off(RelicFloor, 3.1f, 0.0f, 0.0f), berth),
-              "executor: the run to the relic floor is not spread: it is done within 3 yd");
+        Check(Arrived(run, Off(RelicFloor, 3.4f, 0.0f, 0.0f), berth) &&
+                  !Arrived(run, Off(RelicFloor, 3.6f, 0.0f, 0.0f), berth),
+              "executor: at the relic floor a 4 yd berth is drawn in to 2.5 yd: done within 3.5 yd (m5)");
         Order drive;
         drive.act = Act::Drive;
         drive.dest = RamSpot(Gate::Green);
         Check(Arrived(drive, Off(drive.dest, 2.9f, 0.0f, 0.0f), berth) &&
                   !Arrived(drive, Off(drive.dest, 3.1f, 0.0f, 0.0f), berth),
               "executor: a Drive is done within 3 yd");
-        Check(Spreads(post) && !Spreads(run) && !Spreads(capture) && !Spreads(drive),
-              "executor: only a Move away from the relic floor spreads");
+        Check(Spreads(post) && Spreads(run) && !Spreads(capture) && !Spreads(drive),
+              "executor: every Move spreads, and nothing else");
+        bool relicBerths = true;
+        for (float radius : {SpreadMin, SpreadMin + 1.0f, SpreadMax})
+        {
+            float const drawnIn = SpreadRadius(RelicFloor, At(0.0f, radius));
+            relicBerths = relicBerths && drawnIn >= RelicSpreadMin && drawnIn + SpreadSlack <= RelicOrderRange &&
+                          SpreadRadius(Yard, At(0.0f, radius)) == radius &&
+                          std::fabs(Dist2d(Spread(RelicFloor, At(1.0f, radius), EveryGate()), RelicFloor) - drawnIn) <
+                              0.01f;
+        }
+        Check(relicBerths, "executor: every berth at the relic floor is done within RelicOrderRange, where UseRelic "
+                           "is ordered");
+        Check(Walks(Act::Move) && Walks(Act::Drive) && Walks(Act::Capture) && Walks(Act::UseRelic) &&
+                  !Walks(Act::None) && !Walks(Act::Ride) && !Walks(Act::Board) && !Walks(Act::Leave) &&
+                  !Walks(Act::Crew) && !Walks(Act::Hunt) && !Walks(Act::BoardBoat) && !Walks(Act::JumpAshore) &&
+                  !Walks(Act::TeleportAshore),
+              "executor: sota move walks Move, Drive, Capture and UseRelic, and the per-tick trigger with it (I2)");
     }
 
     // Berths: each bot of a side its own bearing and a radius of 3, 4 or 5 yd, from its index by guid.
@@ -3399,22 +3415,25 @@ void TestExecutor()
         GateMask const west = Mask({Gate::Green, Gate::Purple});
         Vec3 const banner = BannerPos(Banner::Central);
         int const blue = int(Gate::Blue);
-        Leg leg = NextLeg(BeachGraveyard, Region::Beach, Region::Courtyard, banner, -1, -1, -1, west);
+        Berth const exact = At(0.0f, 0.0f);
+        auto attacker = [&](Vec3 at, Region from, Region to, Vec3 spot, int crossed, GateMask mask, Berth b)
+        { return NextLeg(at, from, to, spot, crossed, -1, -1, mask, b); };
+        Leg leg = attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, -1, west, exact);
         Check(Exact(leg.to, banner) && !leg.jump, "executor: with no gate on the path the leg is the spot itself");
         // Task 5 N3: a Central capper whose navmesh path crosses intact Blue goes round by the open West breach.
-        leg = NextLeg(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, -1, -1, west);
+        leg = attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, west, exact);
         Check(Exact(leg.to, Approach(Gate::Green)) && !leg.jump,
               "executor: a Central capper blocked by Blue heads for Green's approach");
-        leg = NextLeg(Approach(Gate::Green), Region::Beach, Region::Courtyard, banner, blue, -1, -1, west);
+        leg = attacker(Approach(Gate::Green), Region::Beach, Region::Courtyard, banner, blue, west, exact);
         Check(Exact(leg.to, Inside(Gate::Green)), "executor: then through the Green breach");
-        leg = NextLeg(Inside(Gate::Green), Region::WestOuter, Region::Courtyard, banner, blue, -1, -1, west);
+        leg = attacker(Inside(Gate::Green), Region::WestOuter, Region::Courtyard, banner, blue, west, exact);
         Check(Exact(leg.to, Approach(Gate::Purple)), "executor: then on to the Purple breach");
         // A cross-lane escort on the East beach following a West demolisher at Purple goes in by Green, not Blue.
         Vec3 const escortSpot = StandOff(Gate::Purple);
-        leg = NextLeg(EastShore, Region::Beach, RegionOf(escortSpot), escortSpot, blue, -1, -1, Mask({Gate::Green}));
+        leg = attacker(EastShore, Region::Beach, RegionOf(escortSpot), escortSpot, blue, Mask({Gate::Green}), exact);
         Check(RegionOf(escortSpot) == Region::WestOuter && Exact(leg.to, Approach(Gate::Green)),
               "executor: a cross-lane escort blocked by Blue goes round by the Green breach");
-        leg = NextLeg(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, -1, -1, 0);
+        leg = attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, 0, exact);
         Check(Exact(leg.to, HoldPoint(Gate::Blue, BeachGraveyard)) && !leg.jump,
               "executor: with no way round it holds at the crossed gate");
         // A defender sent down the West middle-wall drop: the top, the jump from within 3 yd of it, then onward.
@@ -3422,19 +3441,68 @@ void TestExecutor()
         Vec3 const post = Post(Gate::Green);
         std::int8_t const via = std::int8_t(Lane::West);
         int const purple = int(Gate::Purple);
-        leg = NextLeg(DefenderSpawn, Region::Courtyard, Region::WestOuter, post, purple, via, -1, 0);
+        auto defender = [&](Vec3 at, int crossed, int dropBlocked, Berth b)
+        { return NextLeg(at, Region::Courtyard, Region::WestOuter, post, crossed, via, dropBlocked, 0, b); };
+        leg = defender(DefenderSpawn, purple, -1, exact);
         Check(Exact(leg.to, drop.top) && !leg.jump, "executor: a defender going down the West drop walks to its top");
-        leg = NextLeg(Off(drop.top, 2.0f, 1.0f, 0.5f), Region::Courtyard, Region::WestOuter, post, purple, via, -1, 0);
+        leg = defender(Off(drop.top, 2.0f, 1.0f, 0.5f), purple, -1, exact);
         Check(Exact(leg.to, drop.bottom) && leg.jump, "executor: within 3 yd of the top it jumps to the bottom");
-        leg = NextLeg(Off(drop.top, 2.0f, 1.0f, -8.0f), Region::Courtyard, Region::WestOuter, post, purple, via, -1, 0);
+        leg = defender(Off(drop.top, 2.0f, 1.0f, -8.0f), purple, -1, exact);
         Check(Exact(leg.to, drop.top) && !leg.jump, "executor: below the wall walk it does not jump");
-        leg = NextLeg(drop.bottom, Region::Courtyard, Region::WestOuter, post, purple, via, -1, 0);
+        leg = defender(drop.bottom, purple, -1, exact);
         Check(Exact(leg.to, post) && !leg.jump, "executor: landed at the bottom, it goes on to its spot");
-        leg = NextLeg(DefenderSpawn, Region::Courtyard, Region::WestOuter, post, purple, via, int(Gate::Yellow), 0);
+        leg = defender(DefenderSpawn, purple, int(Gate::Yellow), exact);
         Check(Exact(leg.to, HoldPoint(Gate::Yellow, DefenderSpawn)) && !leg.jump,
               "executor: when the way to the top crosses an intact gate it holds there");
-        leg = NextLeg(DefenderSpawn, Region::Courtyard, Region::WestOuter, post, -1, via, -1, 0);
+        leg = defender(DefenderSpawn, -1, -1, exact);
         Check(Exact(leg.to, post) && !leg.jump, "executor: a clear path needs no drop");
+
+        // m5: a HoldPoint is spread by the berth, a Through point moved abreast along its gate; drop spots stay exact.
+        Berth const berth = At(1.0f, 4.0f);
+        leg = attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, 0, berth);
+        Vec3 const hold = HoldPoint(Gate::Blue, BeachGraveyard);
+        Check(Exact(leg.to, Spread(hold, berth, 0)) && std::fabs(Dist2d(leg.to, hold) - 4.0f) < 0.01f,
+              "executor: bots holding at an intact gate stand at their berths round its hold point");
+        float const f = GateFacing(Gate::Green);
+        auto along = [f](Vec3 a, Vec3 b) { return (a.x - b.x) * std::cos(f) + (a.y - b.y) * std::sin(f); };
+        auto across = [f](Vec3 a, Vec3 b) { return -(a.x - b.x) * std::sin(f) + (a.y - b.y) * std::cos(f); };
+        leg = attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, west, berth);
+        Vec3 const abreast = leg.to;
+        Check(std::fabs(along(abreast, Approach(Gate::Green))) < 0.01f &&
+                  std::fabs(across(abreast, Approach(Gate::Green)) - 4.0f * std::cos(1.0f)) < 0.01f,
+              "executor: through a breach each bot goes abreast of the others, along the gate");
+        leg = attacker(abreast, Region::Beach, Region::Courtyard, banner, blue, west, berth);
+        Check(std::fabs(along(leg.to, Inside(Gate::Green))) < 0.01f &&
+                  std::fabs(across(leg.to, Inside(Gate::Green)) - 4.0f * std::cos(1.0f)) < 0.01f,
+              "executor: at its own approach point it is level and goes on to its own inside point");
+        Check(Exact(defender(DefenderSpawn, purple, -1, berth).to, drop.top) &&
+                  Exact(defender(Off(drop.top, 2.0f, 1.0f, 0.5f), purple, -1, berth).to, drop.bottom),
+              "executor: a drop's top and bottom are never spread");
+        Check(Exact(defender(DefenderSpawn, purple, int(Gate::Yellow), berth).to,
+                    Spread(HoldPoint(Gate::Yellow, DefenderSpawn), berth, 0)),
+              "executor: a defender held off its drop stands at its berth too");
+    }
+
+    // m6: a walker that makes no headway for 10 s repaths, and stuck once more walks to the exact points.
+    {
+        Headway h;
+        Vec3 const dest = Post(Gate::Purple);
+        auto from = [dest](float dist) { return Vec3{dest.x + dist, dest.y, dest.z}; };
+        Check(WalkHeadway(h, from(60.0f), dest, 1000) == Unstick::None &&
+                  WalkHeadway(h, from(57.0f), dest, 6000) == Unstick::None &&
+                  WalkHeadway(h, from(56.5f), dest, 15000) == Unstick::None,
+              "executor: a walker making headway, or stuck under 10 s, goes on");
+        Check(WalkHeadway(h, from(56.5f), dest, 16000) == Unstick::Repath && h.tries == 1,
+              "executor: after 10 s without 2 yd gained it repaths");
+        Check(WalkHeadway(h, from(56.5f), dest, 17000) == Unstick::None &&
+                  WalkHeadway(h, from(56.5f), dest, 26999) == Unstick::None,
+              "executor: a repath is due once, and has 10 s of its own");
+        Check(WalkHeadway(h, from(56.5f), dest, 27000) == Unstick::Exact && h.tries == 2,
+              "executor: stuck again, it walks to the exact points");
+        Check(WalkHeadway(h, from(40.0f), dest, 28000) == Unstick::Exact,
+              "executor: exact holds while the dest stays");
+        Check(WalkHeadway(h, from(40.0f), Off(dest, 4.0f, 0.0f, 0.0f), 29000) == Unstick::None && h.tries == 0,
+              "executor: a dest moved 3 yd or more starts afresh");
     }
 
     // A stuck driver detours to its gate's approach for 20 s; at its dest, or after a new dest, it is not stuck.
