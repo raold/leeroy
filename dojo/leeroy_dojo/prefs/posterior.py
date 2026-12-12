@@ -61,15 +61,24 @@ class Posterior:
         return cand[i], vals[i], vals[0]
 
 
-def cv_accuracy(params: dict[int, Setting], prefs: list[tuple[int, int]], folds: int = 5, seed: int = 3) -> dict:
-    """Leave-comparisons-out: fit on the other folds, then check the held-out pair's order. 0.5 is chance."""
+def cv_accuracy(params: dict[int, Setting], prefs: list[tuple[int, int]], orig: dict[int, int] | None = None,
+                folds: int = 5, seed: int = 3) -> dict:
+    """Held-out pair order, the held-out trials never seen in training. `orig` maps a trial to the trial it copies (a
+    repeat has the settings of its original): a held-out pair's settings are removed from the training comparisons
+    whatever trial number carried them, so a repeat cannot be predicted from its own original. 0.5 is chance."""
+    orig = orig or {}
+
+    def root(t):
+        return orig.get(t, t)
+
     rng = random.Random(seed)
     idx = list(range(len(prefs)))
     rng.shuffle(idx)
     right = total = 0
     for f in range(folds):
-        test = {i for k, i in enumerate(idx) if k % folds == f}
-        train = [prefs[i] for i in range(len(prefs)) if i not in test]
+        test = [i for k, i in enumerate(idx) if k % folds == f]
+        held = {root(t) for i in test for t in prefs[i]}
+        train = [prefs[i] for i in range(len(prefs)) if root(prefs[i][0]) not in held and root(prefs[i][1]) not in held]
         if len(train) < 3:
             continue
         try:
@@ -81,4 +90,5 @@ def cv_accuracy(params: dict[int, Setting], prefs: list[tuple[int, int]], folds:
             mb, mw = post.mean([params[b], params[w]])
             total += 1
             right += mb > mw
-    return {"held_out": total, "correct": right, "rate": right / total if total else None}
+    return {"held_out": total, "correct": right, "rate": right / total if total else None,
+            "note": "held-out trials, and their repeats, are never in the training comparisons"}

@@ -273,7 +273,7 @@ def member_colours(svg):
     return sorted(out)
 
 
-def synthetic_control_db(path, his_speed, continuous=False, burst_from=None):
+def synthetic_control_db(path, his_speed, continuous=False, burst_from=None, bot_classes=(8, 9, 5)):
     """One 'his' pull of 60 s: him and three bots of his role (one his class), plus filler members."""
     db = sqlite3.connect(path)
     db.executescript("""
@@ -294,7 +294,7 @@ CREATE TABLE tg_death (pull TEXT, at_ms INT, x INT, y INT);""")
         db.execute("INSERT INTO tg_track VALUES ('p',?,0,?)", (guid, json.dumps(d)))
 
     put(1, 8, "ranged", his_speed)  # him
-    for g, cls in ((2, 8), (3, 9), (4, 5)):
+    for g, cls in zip((2, 3, 4), bot_classes):
         put(g, cls, "ranged", 3.0)
     for g in range(5, 13):
         put(g, 1, "melee", 0.0)
@@ -336,6 +336,17 @@ class Controls(unittest.TestCase):
         self.assertEqual(min(a), max(a))
         self.assertLessEqual(pair.view_side, pairs.MAX_VIEW_YD)
         self.assertNotIn("his", pair.note.lower().replace("this", ""))  # the note is for the key, not the page
+
+    def test_no_same_class_bot_falls_back_and_both_sides_wear_his_colour(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "tg.db"
+            synthetic_control_db(p, 3.0, bot_classes=(9, 5, 4))  # he is class 8; none of the bots is
+            found = pairs.control_pairs(p, n=1, seconds=18)
+        self.assertEqual(len(found.pairs), 1)
+        pair = found.pairs[0]
+        self.assertFalse(pair.key["same_class"])
+        self.assertEqual(member_colours(pair.svg_a), member_colours(pair.svg_b))
+        self.assertEqual(visible_dots(pair.svg_a), visible_dots(pair.svg_b))
 
     def test_selection_does_not_look_at_movement(self):
         with tempfile.TemporaryDirectory() as d:
@@ -420,18 +431,24 @@ class Readout(unittest.TestCase):
         vs = analysis.validate_stats(trials, [analysis.Comparison(3, 2, 2, "validate")])
         self.assertEqual((vs["best_won"], vs["planned"]), (1, 10))
         self.assertAlmostEqual(analysis.binom_two_sided(5, 5), 0.0625)
+        five = analysis.control_stats(trials, [analysis.Comparison(1, 0, 0, "control")] * 5)
+        self.assertTrue(five["descriptive"])
+        self.assertAlmostEqual(five["smallest_possible_p"], 0.0625)
         eight = analysis.validate_stats(trials, [analysis.Comparison(3, 2, 2, "validate")] * 8)
         self.assertAlmostEqual(eight["coin_flip_p"], 56 / 1024)  # 8 of 10 by chance: 5.5%
 
     def test_verdict_rules(self):
-        ok = {"rate": 0.8}
+        ok = {"rate": 0.8, "repeats": 5}
         v10 = lambda won: {"pairs": 10, "planned": 10, "best_won": won, "rate": won / 10}  # noqa: E731
-        self.assertEqual(analysis.verdict({"rate": 0.6}, {"rate": 0.1}, v10(9))["verdict"], "kill")
-        self.assertEqual(analysis.verdict({"rate": 0.9}, {"rate": 0.6}, v10(9))["verdict"], "kill")
+        self.assertEqual(analysis.verdict({"rate": 0.6, "repeats": 5}, {"rate": 0.1}, v10(9))["verdict"], "kill")
+        self.assertEqual(analysis.verdict({"rate": 0.9, "repeats": 5}, {"rate": 0.6}, v10(9))["verdict"], "kill")
         self.assertEqual(analysis.verdict(ok, {"rate": 0.2}, v10(8))["verdict"], "keep")
         self.assertEqual(analysis.verdict(ok, {"rate": 0.2}, v10(7))["verdict"], "neither")
         partial = {"pairs": 4, "planned": 10, "best_won": 4, "rate": 1.0}
         self.assertEqual(analysis.verdict(ok, {"rate": 0.2}, partial)["verdict"], "open")
+        few = analysis.verdict({"rate": 0.5, "repeats": 3}, {"rate": 0.9}, v10(9))  # 3 of 5 repeats: no kill yet
+        self.assertEqual(few["verdict"], "open")
+        self.assertIn("3 of 5", few["why"])
         self.assertEqual(analysis.verdict(ok, {"rate": 0.2}, analysis.validate_stats([], []),
                                           outcome="defaults_confirmed")["verdict"], "defaults_confirmed")
 
@@ -467,7 +484,7 @@ class StudySmoke(unittest.TestCase):
             pairs.save_clip(clip(18), root / "main_clip.json")
             s = self.session(root, comparisons=12, repeats=2, controls=0)
             rng = random.Random(2)
-            drive(s, rng, ("controls", "main"), skip_one=0.2, util=lambda t: t.params.get("space_r", 0))
+            drive(s, rng, ("controls", "main"), skip_one=0.2, util=lambda t: t.params.get("k0", 0))
             trials, prefs, ties = s.read(s.studies["main"])
             comps = analysis.comparisons(trials, prefs, ties)
             self.assertEqual(len(comps), 12)
@@ -477,7 +494,8 @@ class StudySmoke(unittest.TestCase):
             # one skip is one tie: each challenger is in at most one tie, and a tied pair never also has a preference
             self.assertEqual(len({c for c, _o in ties}), len(ties))
             self.assertTrue(all((c, o) not in set(prefs) and (o, c) not in set(prefs) for c, o in ties))
-            self.assertTrue(all(t["attrs"].get("replay") for t in trials))
+            self.assertTrue(all(t.user_attrs.get("replay") for t in s.studies["main"].get_trials()))
+            self.assert_blind(s, root)
             ct, cp, cties = s.read(s.studies["controls"])
             self.assertEqual(len([c for c in analysis.comparisons(ct, cp, cties) if c.tag == "control"]), 2)
             outcome = s.prepare_validation()
@@ -492,6 +510,32 @@ class StudySmoke(unittest.TestCase):
                 again = self.session(root, comparisons=12, repeats=2, controls=0)
                 again.prepare_validation()
                 self.assertEqual(again.studies["main"].user_attrs["validated_setting"], frozen)  # frozen once
+
+    def assert_blind(self, s, root):
+        """Nothing the dashboard shows on a trial (parameters, user attributes) says kind, tag, pairing or a setting."""
+        for name, study in s.studies.items():
+            for tr in study.get_trials():
+                self.assertEqual(set(tr.user_attrs), {"replay"}, name)
+                self.assertTrue(all(k.startswith("k") and k[1:].isdigit() for k in tr.params), name)
+                self.assertTrue(all(0.0 <= v <= 1.0 for v in tr.params.values()))
+        labels = json.loads((root / "labels.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(v.get("kind") for v in labels.values()))  # the key is in the sidecar
+        shown = json.dumps([[tr.params, tr.user_attrs] for st in s.studies.values() for tr in st.get_trials()])
+        for word in ("kind", "tag", "his", "bot", "best", "default", "repeat", "vs", "orig", "space_r", "urgent_mu"):
+            self.assertNotIn(f'"{word}"', shown)
+
+    def test_cv_never_trains_on_the_held_out_settings(self):
+        from leeroy_dojo.prefs.posterior import cv_accuracy
+
+        rng = random.Random(4)
+        params = {i: knobs.from_unit([rng.random() for _ in knobs.KNOBS]) for i in range(8)}
+        for dup, base in ((8, 0), (9, 1)):  # repeats carry the settings of their originals
+            params[dup] = dict(params[base])
+        prefs = [(0, 1), (2, 3), (4, 5), (6, 7), (1, 2), (3, 4), (5, 6), (8, 9), (0, 7), (2, 5)]
+        orig = {8: 0, 9: 1}
+        out = cv_accuracy(params, prefs, orig, folds=3)
+        self.assertIn("note", out)
+        self.assertLessEqual(out["held_out"], len(prefs))
 
     def test_defaults_confirmed_builds_no_pairs(self):
         from leeroy_dojo.prefs import posterior

@@ -75,7 +75,7 @@ def cmd_session(a) -> int:
 def cmd_report(a) -> int:
     from .study import Session
 
-    s = Session(a.data, a.tg_db, seed=a.seed, clip_db=a.clip_db, controls=0)
+    s = Session(a.data, a.tg_db, seed=a.seed, clip_db=a.clip_db, controls=0, repeats=a.repeats)
     s.setup()
     main_trials, main_prefs, main_ties = s.read(s.studies["main"])
     comps = analysis.comparisons(main_trials, main_prefs, main_ties)
@@ -91,8 +91,11 @@ def cmd_report(a) -> int:
         vt, vp, vt_ties = s.read(s.studies["validate"])
         val = analysis.validate_stats(vt, analysis.comparisons(vt, vp, vt_ties))
     report["validation"] = val
+    open_now = {name: sum(1 for c in cs if c.winner is None)
+                for name, cs in (("main", comps), ("controls", ctl))}
+    report["open_comparisons"] = open_now  # one is normal while a pair is on screen; more means Undo or a lost click
     report["validation_outcome"] = outcome
-    params = {t["number"]: t["params"] for t in main_trials if t["params"]}
+    params = {t["number"]: t["setting"] for t in main_trials if t["setting"]}
     decided = [p for p in main_prefs if p[0] in params and p[1] in params]
     cv = None
     if len(decided) >= 6:
@@ -102,9 +105,11 @@ def cmd_report(a) -> int:
         best, mb, md = post.best()
         report["best_setting"] = {k.name: round(best[k.name], 3) for k in KNOBS}
         report["best_mean_vs_default_mean"] = [round(mb, 3), round(md, 3)]
-        cv = cv_accuracy(params, decided)
+        orig = {t["number"]: t["attrs"].get("orig", t["number"]) for t in main_trials}
+        cv = cv_accuracy(params, decided, orig)
         report["cv_held_out_pairs"] = cv
-    report["verdict"] = analysis.verdict(report["self_agreement"], analysis.tie_rate(comps + ctl), val, cv, outcome)
+    report["verdict"] = analysis.verdict(report["self_agreement"], analysis.tie_rate(comps + ctl), val, cv, outcome,
+                                         planned_repeats=s.repeats)
     report["note"] = ("controls are descriptive: with 5 pairs the smallest two-sided p is 0.0625; validation passes at "
                       "8 of 10 (a coin flip does that 5.5% of the time)")
     text = json.dumps(report, indent=2)
@@ -137,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--validate", action="store_true", help="add the best-against-defaults pairs (after the main run)")
     rp = sub.add_parser("report", help="print the posterior's best setting and the control statistics")
     common(rp)
+    rp.add_argument("--repeats", type=int, default=5, help="repeats planned in the session (no verdict before they are in)")
     a = p.parse_args(argv)
     return {"sample": cmd_sample, "session": cmd_session, "report": cmd_report}[a.command](a)
 

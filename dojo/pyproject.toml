@@ -12,6 +12,8 @@ dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest==9.2.0"]
+# install torch from the CPU index first: pip install --extra-index-url https://download.pytorch.org/whl/cpu ...
+# (the GP is tiny and stays on CPU; the default index would pull the CUDA build)
 prefs = ["optuna==5.1.0", "optuna-dashboard[preferential]==0.21.0"]
 
 [tool.setuptools.packages.find]

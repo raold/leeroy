@@ -3,7 +3,7 @@
 Three studies share one SQLite file and one dashboard on 127.0.0.1:
   controls  5 pairs: his own movement against a bot's (can he tell at all); fresh pairs, nothing is optimised.
   main      the tuning study: PreferentialGPSampler proposes settings; the first pair is defaults against the raw
-            recording; some earlier pairs come back (swapped, same settings) as the self-agreement repeats.
+            recording; some earlier pairs come back (same settings, order random) as the self-agreement repeats.
   validate  after main: the posterior's best setting against the defaults, a few fresh pairs.
 The dashboard keeps the winner of a comparison on screen and brings a new challenger; this module generates them.
 Skipping a card (the dashboard's skip button) is "can't tell"; skip both.
@@ -12,6 +12,7 @@ Needs the ``prefs`` extra (optuna, optuna-dashboard with torch) and CUDA_VISIBLE
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import threading
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import analysis, pairs
-from .knobs import DEFAULTS, KNOBS, LOW, Setting, clamp
+from .knobs import DEFAULTS, KNOBS, LOW, Setting, clamp, from_unit, to_unit
 from .traces import Clip
 
 HOST = "127.0.0.1"
@@ -39,10 +40,37 @@ def _imports():
     import optuna.artifacts
     from optuna_dashboard import preferential, register_preference_feedback_component
     from optuna_dashboard.preferential._system_attrs import report_skip
-    from optuna_dashboard.preferential.samplers.gp import PreferentialGPSampler as _GP
-    globals()["PreferentialGPSampler"] = _GP
+    from optuna_dashboard.preferential.samplers.gp import PreferentialGPSampler
 
-    return optuna, preferential, register_preference_feedback_component, report_skip
+    return optuna, preferential, register_preference_feedback_component, report_skip, PreferentialGPSampler
+
+
+class _Labels:
+    """What the dashboard must not show (kind, tag, who a card was shown with, the knob values' names) lives here, in
+    the session folder; the trials carry only an opaque artifact id and unit-scale parameters k0..k5."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._data: dict[str, dict] = {}
+        if path.exists():
+            self._data = json.loads(path.read_text(encoding="utf-8"))
+
+    def get(self, study: str, number: int) -> dict:
+        return self._data.get(f"{study}:{number}", {})
+
+    def update(self, study: str, number: int, **attrs) -> None:
+        self._data.setdefault(f"{study}:{number}", {}).update(attrs)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._data), encoding="utf-8")
+        tmp.replace(self.path)
+
+
+def unit_params(setting: Setting) -> dict:
+    return {f"k{i}": u for i, u in enumerate(to_unit(setting))}
+
+
+def setting_of(params: dict) -> Setting:
+    return from_unit([params[f"k{i}"] for i in range(len(KNOBS))])
 
 
 @dataclass
@@ -72,7 +100,8 @@ class Session:
         self.log = log
         self.paths.root.mkdir(parents=True, exist_ok=True)
         self.paths.artifacts.mkdir(parents=True, exist_ok=True)
-        self.optuna, self.pref, self._register, self._report_skip = _imports()
+        self.optuna, self.pref, self._register, self._report_skip, self._gp_sampler = _imports()
+        self._labels = _Labels(self.paths.root / "labels.json")
         self.storage = self.optuna.storages.RDBStorage(self.paths.storage_url,
                                                        engine_kwargs={"connect_args": {"timeout": 60}})
         self.store = self.optuna.artifacts.FileSystemArtifactStore(str(self.paths.artifacts))
@@ -109,7 +138,7 @@ class Session:
             study.set_user_attr("repeat_at", sorted(chosen))
 
     def _study(self, name: str, fixed: bool):
-        sampler = self.optuna.samplers.RandomSampler(seed=self.seed) if fixed else PreferentialGPSampler(
+        sampler = self.optuna.samplers.RandomSampler(seed=self.seed) if fixed else self._gp_sampler(
             seed=self.seed)
         study = self.pref.create_study(n_generate=2, storage=self.storage, sampler=sampler, study_name=name,
                                        load_if_exists=True)
@@ -131,6 +160,12 @@ class Session:
         return self.studies[name]._study._study_id
 
     # ---- trial plumbing ----
+    def _lab(self, study, number: int) -> dict:
+        return self._labels.get(study.study_name, number)
+
+    def _set_lab(self, study, number: int, **attrs) -> None:
+        self._labels.update(study.study_name, number, **attrs)
+
     def _upload(self, trial, svg: str, label: str) -> None:
         path = self.paths.artifacts / f"{label}-{trial.number}.svg"
         path.write_text(svg, encoding="utf-8")
@@ -181,7 +216,7 @@ class Session:
         live.sort(key=lambda t: t.number)
         challenger = live[-1]
         ties = {tuple(p) for p in study.user_attrs.get("ties", [])}
-        for o in challenger.user_attrs.get("vs", []):
+        for o in self._lab(study, challenger.number).get("vs", []):
             if o in {t.number for t in live}:
                 ties.add((challenger.number, o))
         study.set_user_attr("ties", sorted(ties))
@@ -211,19 +246,13 @@ class Session:
         if not active:
             trial = study.ask()
             self._upload(trial, svg_a, name)
-            trial.set_user_attr("tag", tag)
-            trial.set_user_attr("vs", [])
-            for k, v in attrs_a.items():
-                trial.set_user_attr(k, v)
+            self._set_lab(study, trial.number, tag=tag, vs=[], **attrs_a)
             study.set_user_attr("open_first", trial.number)
         else:
             first = active[0]
             trial = study.ask()
             self._upload(trial, svg_b, name)
-            trial.set_user_attr("tag", tag)
-            trial.set_user_attr("vs", [first.number])
-            for k, v in attrs_b.items():
-                trial.set_user_attr(k, v)
+            self._set_lab(study, trial.number, tag=tag, vs=[first.number], **attrs_b)
             study.set_user_attr("open_first", -1)
             study.set_user_attr("made", made + 1)
 
@@ -237,7 +266,7 @@ class Session:
             return
         all_trials = study.get_trials(deepcopy=False)
         active = self._active(study)
-        comps_made = sum(1 for t in all_trials if t.user_attrs.get("vs"))
+        comps_made = sum(1 for t in all_trials if self._lab(study, t.number).get("vs"))
         pending = study.user_attrs.get("pending_repeat")
         if comps_made >= self.target and not pending:
             if "main" not in self._announced:
@@ -253,9 +282,7 @@ class Session:
             setting = self._params_of(study, second_orig)
             trial = self._enqueued(study, setting)
             self._upload(trial, pairs.render_setting(self.clip, setting, self.view)[0], "main")
-            trial.set_user_attr("tag", "repeat")
-            trial.set_user_attr("orig", second_orig)
-            trial.set_user_attr("vs", [pending["first"]])
+            self._set_lab(study, trial.number, tag="repeat", orig=second_orig, vs=[pending["first"]])
             study.set_user_attr("pending_repeat", None)
             return
         if comps_made in study.user_attrs.get("repeat_at", []) and not pending and len(active) <= 1:
@@ -268,9 +295,7 @@ class Session:
                 setting = self._params_of(study, first)
                 trial = self._enqueued(study, setting)
                 self._upload(trial, pairs.render_setting(self.clip, setting, self.view)[0], "main")
-                trial.set_user_attr("tag", "repeat")
-                trial.set_user_attr("orig", first)
-                trial.set_user_attr("vs", [])
+                self._set_lab(study, trial.number, tag="repeat", orig=first, vs=[])
                 study.set_user_attr("pending_repeat", {"first": trial.number, "second_orig": second})
                 return
         n = len(all_trials)
@@ -281,23 +306,22 @@ class Session:
         else:
             setting = None
         trial = self._enqueued(study, setting) if setting is not None else self._asked(study)
-        s = clamp({k.name: trial.params[k.name] for k in KNOBS})
+        s = clamp(setting_of(trial.params))
         self._upload(trial, pairs.render_setting(self.clip, s, self.view)[0], "main")
-        trial.set_user_attr("tag", "main")
-        trial.set_user_attr("vs", [t.number for t in active])
+        self._set_lab(study, trial.number, tag="main", vs=[t.number for t in active])
 
     def _asked(self, study):
         trial = study.ask()
-        for k in KNOBS:
-            trial.suggest_float(k.name, k.low, k.high)
+        for i in range(len(KNOBS)):
+            trial.suggest_float(f"k{i}", 0.0, 1.0)  # opaque, unit scale: the dashboard shows no knob names or values
         return trial
 
     def _enqueued(self, study, setting: Setting):
-        study.enqueue_trial(setting)
+        study.enqueue_trial(unit_params(setting))
         return self._asked(study)
 
     def _params_of(self, study, number: int) -> Setting:
-        return clamp(study.get_trials(deepcopy=False)[number].params)
+        return clamp(setting_of(study.get_trials(deepcopy=False)[number].params))
 
     def _pick_repeat(self, study):
         """(opponent, challenger) of an earlier decided main comparison that has not come back yet."""
@@ -318,7 +342,8 @@ class Session:
         attrs = study._study._storage.get_study_system_attrs(study._study._study_id)
         prefs = [tuple(p) for p in get_preferences(attrs)]
         ties = {tuple(p) for p in study.user_attrs.get("ties", [])}
-        trials = [{"number": t.number, "params": dict(t.params), "attrs": dict(t.user_attrs)}
+        trials = [{"number": t.number, "params": dict(t.params), "attrs": self._lab(study, t.number),
+                   "setting": clamp(setting_of(t.params)) if t.params else {}}
                   for t in study.get_trials(deepcopy=False)]
         return trials, prefs, ties
 
@@ -335,7 +360,7 @@ class Session:
             from .posterior import Posterior
 
             trials, prefs, _ties = self.read(main)
-            params = {t["number"]: t["params"] for t in trials if t["params"]}
+            params = {t["number"]: t["setting"] for t in trials if t["setting"]}
             post = Posterior(params, [p for p in prefs if p[0] in params and p[1] in params])
             best, mean_best, mean_def = post.best()
             gap = max(abs(a - b) for a, b in zip(to_unit(best), to_unit(DEFAULTS)))

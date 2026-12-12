@@ -94,7 +94,9 @@ def control_stats(trials: list[dict], comps: list[Comparison]) -> dict:
             bot += 1
     decided = his + bot
     return {"pairs": his + bot + tie, "picked_his": his, "picked_bot": bot, "cant_tell": tie,
-            "p_two_sided": binom_two_sided(his, decided) if decided else None}
+            "p_two_sided": binom_two_sided(his, decided) if decided else None,
+            "descriptive": True,
+            "smallest_possible_p": binom_two_sided(decided, decided) if decided else None}
 
 
 VALIDATE_PAIRS = 10
@@ -121,13 +123,16 @@ def validate_stats(trials: list[dict], comps: list[Comparison], planned: int = V
             "rate": best / n if n else None, "coin_flip_p": p}
 
 
-def verdict(agreement: dict, ties: dict, validation: dict, cv: dict | None = None, outcome: str | None = None) -> dict:
+def verdict(agreement: dict, ties: dict, validation: dict, cv: dict | None = None, outcome: str | None = None,
+            planned_repeats: int = 5) -> dict:
     """Keep needs at least 70% self-agreement and the best setting winning 8 of the 10 validation pairs (a coin flip
     does that 5.5% of the time); kill is under 70% self-agreement or over 50% can't-tell. `defaults_confirmed`: the
     study found nothing to beat the defaults (no validation pairs were built). Missing data gives 'open'."""
     a, t = agreement["rate"], ties["rate"]
+    if agreement["repeats"] < planned_repeats:  # a rate of one or two repeats decides nothing
+        return {"verdict": "open", "why": f"{agreement['repeats']} of {planned_repeats} planned repeats answered"}
     if (a is not None and a < 0.70) or (t is not None and t > 0.50):
-        return {"verdict": "kill", "why": f"self-agreement {a}, can't-tell {t}"}
+        return {"verdict": "kill", "why": f"self-agreement {a} of {agreement['repeats']} repeats, can't-tell {t}"}
     if a is None:
         return {"verdict": "open", "why": "no repeats answered yet"}
     if outcome == "defaults_confirmed":

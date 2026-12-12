@@ -39,7 +39,7 @@ F:/azerothcore/dojo-runtime/prefs-venv/Scripts/python.exe -m pip install --extra
   "optuna==5.1.0" "optuna-dashboard[preferential]==0.21.0"
 ```
 
-The `--extra-index-url` matters: without it pip installs the CUDA build of torch.
+The `--extra-index-url` matters: without it pip installs the CUDA build of torch. The GP is tiny and stays on CPU.
 
 ## Runbook (about 15 minutes of his time)
 
@@ -59,13 +59,13 @@ Comparison budget (about 20 s each, 39 in all): controls 5 + main 24 (5 of them 
    looks less like bots.
 4. Then `main` (24 pairs). On each page: click **Worst** on the clip that looks LESS human; the other wins. If he cannot
    tell, click **skip trial** on EITHER card, once: the session records the can't-tell, takes the other card off the
-   page and brings the next pair within about a second. Do not click both. Undo is not supported.
+   page and brings the next pair within about a second. Do not click both. Do not use Undo (the session cannot follow it): `report` counts comparisons left open.
 5. The console prints `[main] ... complete` when the last pair is on screen. Stop with Ctrl+C, then
    `PY -m leeroy_dojo.prefs session --tg-db <tg.db> --validate`: it freezes the posterior's best setting and shows 10
    fresh pairs of it against the defaults (a `validate` link). If the best setting is the defaults, it prints
    "defaults confirmed" and builds no pairs.
 6. Stop with Ctrl+C. Read: `PY -m leeroy_dojo.prefs report --tg-db <tg.db>` prints the best setting, self-agreement,
-   can't-tell rate, the his-against-bot control (descriptive only: 5 pairs cannot reach p < 0.06), validation and a
+   can't-tell rate, the his-against-bot control (descriptive only: with 5 pairs the smallest two-sided p is 0.0625), validation and a
    verdict line; it also writes `session/report.json`.
 
 Keep: at least 70% self-agreement on the repeats, and the best setting wins at least 8 of the 10 validation pairs (a
@@ -75,8 +75,9 @@ can't-tell. "Defaults confirmed" is its own outcome. The cross-validated accurac
 ## Notes
 
 - The dashboard shows each pair as "Trial N"; the filename carries no setting. The winner stays on screen as the next
-  comparison's incumbent (how optuna-dashboard works). Repeat order is random, not swapped.
-- The dashboard's trial list shows attributes (kind, tag): keep him on the feedback page.
+  comparison's incumbent (how optuna-dashboard works). Repeats come back as fresh trials with the same settings, in random order (they are not deliberately swapped).
+- The dashboard's trial list shows only an opaque artifact id and unit-scale parameters k0-k5; kind, tag, pairings and
+  settings are in `session/labels.json` (do not show it to him).
 - The control uses only normal-movement windows (each 1 s step at most 7.5 yd, none above 10, every second present,
   alive) for him and for the bot, from his 1 Hz tracks; his speed aura, map jumps and presence give nothing away.
 - CPU only: a pure-Python render (about 0.1 s per variant) and a small GP fit per new pair.
