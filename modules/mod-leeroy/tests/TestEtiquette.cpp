@@ -1,0 +1,596 @@
+// This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+#include <algorithm>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+// The worldserver includes windows.h before this header; its macros must not break it.
+#define near
+#define far
+#define small char
+#define IN
+#define OUT
+#define OPTIONAL
+#define ERROR 0
+#define DELETE (0x00010000L)
+#define interface struct
+#include "LeeroyEtiquette.h"
+#undef near
+#undef far
+#undef small
+#undef IN
+#undef OUT
+#undef OPTIONAL
+#undef ERROR
+#undef DELETE
+#undef interface
+#include "TestHarness.h"
+
+using namespace Leeroy::Etiquette;
+
+namespace
+{
+std::optional<std::uint32_t> Dbm(std::string const& text)
+{
+    auto const signal = ParseDbmPullTimer(text);
+    return signal ? std::optional<std::uint32_t>(signal->seconds) : std::nullopt;
+}
+
+RitualInputs At(std::uint64_t nowMs)
+{
+    RitualInputs in;
+    in.nowMs = nowMs;
+    return in;
+}
+
+MarkEnemy Enemy(std::uint64_t guid, float healthPct, float distance = 5.0f, bool boss = false)
+{
+    MarkEnemy enemy;
+    enemy.guid = guid;
+    enemy.healthPct = healthPct;
+    enemy.distance = distance;
+    enemy.boss = boss;
+    return enemy;
+}
+
+// The icons after a plan is applied the way the core does it: an icon set on a unit clears that unit's other icon.
+void Apply(MarkPlan const& plan, MarkFacts& facts)
+{
+    auto set = [&](std::size_t icon, std::uint64_t unit)
+    {
+        if (unit)
+            for (auto& other : facts.icons)
+                if (other == unit)
+                    other = 0;
+        facts.icons[icon] = unit;
+    };
+    if (plan.skull)
+        set(kSkull, *plan.skull);
+    if (plan.cross)
+        set(kCross, *plan.cross);
+}
+}
+
+LEEROY_TEST(Etiquette_SwitchesNeedTheMasterSwitch)
+{
+    Switches on;
+    CHECK(on.Marks() && on.PullTimer() && on.ReadyCheck() && on.Any());
+    Switches off = on;
+    off.enable = false;
+    CHECK(!off.Marks() && !off.PullTimer() && !off.ReadyCheck() && !off.Any());
+    Switches some = on;
+    some.marks = false;
+    some.readyCheck = false;
+    CHECK(!some.Marks() && some.PullTimer() && !some.ReadyCheck() && some.Any());
+}
+
+LEEROY_TEST(Etiquette_DbmPullTimerParses)
+{
+    CHECK_EQ(Dbm("DBMv4-PT\t10\t604\tLord Marrowgar").value_or(999), 10u);
+    CHECK_EQ(Dbm("DBMv4-PT\t10").value_or(999), 10u);
+    CHECK_EQ(Dbm("DBMv4-PT\t15\t631").value_or(999), 15u);
+    CHECK_EQ(Dbm("DBMv4-PT\t3").value_or(999), 3u);
+    CHECK_EQ(Dbm("DBMv4-PT\t60").value_or(999), 60u);
+    CHECK_EQ(Dbm("DBMv4-PT\t10.5").value_or(999), 10u);
+    CHECK_EQ(Dbm("DBMv4-PT\t0").value_or(999), 0u);     // a cancel
+    CHECK_EQ(Dbm("DBMv4-PT\t0.0").value_or(999), 0u);
+    CHECK_EQ(Dbm("DBMv4-PT\t0\t604").value_or(999), 0u);
+}
+
+LEEROY_TEST(Etiquette_DbmPullTimerRefusesMalformedText)
+{
+    for (std::string const text : {"", "DBMv4-PT", "DBMv4-PT\t", "DBMv4-PT\t\t604", "DBMv4-PT\tabc", "DBMv4-PT\t-5",
+             "DBMv4-PT\t+5", "DBMv4-PT\t 10", "DBMv4-PT\t10 ", "DBMv4-PT\t10s", "DBMv4-PT\t10.", "DBMv4-PT\t.5",
+             "DBMv4-PT\t1", "DBMv4-PT\t2", "DBMv4-PT\t2.9", "DBMv4-PT\t0.5", "DBMv4-PT\t61", "DBMv4-PT\t9999999",
+             "DBMv4-PT\t1e3", "DBMv4-PTX\t10", "DBMv4-PT 10", "dbmv4-pt\t10", "DBMv4-Pizza\t10\tPull in\ttrue",
+             "DBMv4-BT\t300", "BigWigs\tPull 10", "\tDBMv4-PT\t10"})
+        CHECK(!ParseDbmPullTimer(text));
+    std::string withNul("DBMv4-PT\t1", 10);
+    withNul += '\0';
+    withNul += "0";
+    CHECK(!ParseDbmPullTimer(withNul));
+}
+
+LEEROY_TEST(Etiquette_BotTimerTextIsWhatHisDbmReads)
+{
+    CHECK_EQ(DbmPullTimerText(10), std::string("DBMv4-PT\t10"));
+    CHECK_EQ(Dbm(DbmPullTimerText(kBotPullSeconds)).value_or(999), kBotPullSeconds);
+    CHECK_EQ(Dbm(DbmPullTimerText(0)).value_or(999), 0u);
+    CHECK_EQ(BotPullLine(10), std::string("Pulling in 10"));
+}
+
+LEEROY_TEST(Etiquette_HisPullTextParses)
+{
+    CHECK_EQ(ParsePullText("pull in 10").value_or(0), 10u);
+    CHECK_EQ(ParsePullText("Pull in 10 sec. (Sent by Leeroy)").value_or(0), 10u);
+    CHECK_EQ(ParsePullText("PULL 8").value_or(0), 8u);
+    CHECK_EQ(ParsePullText("pulling in 5s").value_or(0), 5u);
+    CHECK_EQ(ParsePullText("  pull in 15 seconds!  ").value_or(0), 15u);
+    CHECK_EQ(ParsePullText("pull 3").value_or(0), 3u);
+    for (char const* line : {"pull now", "Pull now!", "pull in 5 min", "pull in 2", "pull 61", "pull 100",
+             "pull in10", "pullin 10", "pull the boss in 10", "pull in 10 sec (sent by X", "pull in 10 and go",
+             "we pull in 10", "pull", "", "pulling", "pull in -5", "{rt8} Heroic mode pull {rt8}"})
+        CHECK(!ParsePullText(line));
+}
+
+LEEROY_TEST(Etiquette_HisTimerRunsOutOnce)
+{
+    HisTimer timer;
+    CHECK(ApplyPullSignal(timer, {0}, 1000) == TimerChange::None);
+    CHECK(ApplyPullSignal(timer, {10}, 1000) == TimerChange::Started);
+    CHECK(TimerRunning(timer, 10999));
+    CHECK(!TimerRanOut(timer, 10999));
+    CHECK(!TimerEndedRecently(timer, 10999));
+    CHECK(!TimerRunning(timer, 11000));
+    CHECK(TimerEndedRecently(timer, 11000));   // before anyone asked whether it ran out
+    CHECK(TimerRanOut(timer, 11000));
+    CHECK(!TimerRanOut(timer, 11050));
+    CHECK(TimerEndedRecently(timer, 11000 + kHisTimerGraceMs - 1));
+    CHECK(!TimerEndedRecently(timer, 11000 + kHisTimerGraceMs));
+
+    HisTimer cancelled;
+    ApplyPullSignal(cancelled, {10}, 0);
+    CHECK(ApplyPullSignal(cancelled, {0}, 4000) == TimerChange::Cancelled);
+    CHECK(!TimerRunning(cancelled, 4001));
+    CHECK(!TimerEndedRecently(cancelled, 10000));   // a cancel is not an end
+    CHECK(!TimerRanOut(cancelled, 20000));
+
+    HisTimer restarted;
+    ApplyPullSignal(restarted, {10}, 0);
+    CHECK(ApplyPullSignal(restarted, {5}, 8000) == TimerChange::Started);
+    CHECK(TimerRunning(restarted, 12999));
+    CHECK(!TimerRunning(restarted, 13000));
+}
+
+LEEROY_TEST(Etiquette_PullTargetPrefersHisSkullThenHisTarget)
+{
+    CHECK(PickPullTarget(true, true, true) == PullPick::Skull);
+    CHECK(PickPullTarget(false, true, true) == PullPick::Selection);
+    CHECK(PickPullTarget(false, false, true) == PullPick::NearestBoss);
+    CHECK(PickPullTarget(false, false, false) == PullPick::None);
+}
+
+LEEROY_TEST(Etiquette_AnswersComeAtAHumanPace)
+{
+    std::size_t total = 0;
+    std::size_t quick = 0;
+    for (std::uint64_t seed = 1; seed <= 300; ++seed)
+    {
+        std::vector<std::uint32_t> delays = AnswerDelaysMs(24, seed);
+        CHECK_EQ(delays.size(), std::size_t{24});
+        std::sort(delays.begin(), delays.end());
+        CHECK(delays.front() >= kAnswerQuickMinMs);
+        CHECK(delays.back() <= kAnswerTailMaxMs);
+        CHECK(delays.back() - delays.front() >= kAnswerMinSpreadMs);
+        for (std::size_t i = 1; i < delays.size(); ++i)
+            CHECK(delays[i] - delays[i - 1] >= kAnswerMinGapMs);   // never two on one tick
+        total += delays.size();
+        quick += static_cast<std::size_t>(std::count_if(delays.begin(), delays.end(),
+            [](std::uint32_t d) { return d <= kAnswerQuickMaxMs; }));
+    }
+    // Most within two seconds, a tail beyond.
+    CHECK(quick * 100 >= total * 60);
+    CHECK(quick < total);
+}
+
+LEEROY_TEST(Etiquette_AnswerDelaysAreSeededAndSpreadForSmallGroups)
+{
+    CHECK(AnswerDelaysMs(24, 7) == AnswerDelaysMs(24, 7));
+    CHECK(AnswerDelaysMs(24, 7) != AnswerDelaysMs(24, 8));
+    CHECK(AnswerDelaysMs(0, 1).empty());
+    for (std::uint64_t seed = 1; seed <= 300; ++seed)
+    {
+        auto const one = AnswerDelaysMs(1, seed);
+        CHECK(one.size() == 1 && one[0] >= kAnswerQuickMinMs && one[0] <= kAnswerTailMaxMs);
+        for (std::size_t count : {std::size_t{2}, std::size_t{4}, std::size_t{39}})
+        {
+            std::vector<std::uint32_t> delays = AnswerDelaysMs(count, seed);
+            std::sort(delays.begin(), delays.end());
+            CHECK(delays.back() - delays.front() >= kAnswerMinSpreadMs);
+            CHECK(delays.back() <= kAnswerTailMaxMs);
+            for (std::size_t i = 1; i < delays.size(); ++i)
+                CHECK(delays[i] - delays[i - 1] >= kAnswerMinGapMs);
+        }
+    }
+}
+
+LEEROY_TEST(Etiquette_NotReadyRules)
+{
+    ReadyFacts ready;
+    CHECK(ReadyVerdict(ready) == NotReady::None);
+    ReadyFacts dead;
+    dead.alive = false;
+    dead.nearInitiator = false;
+    CHECK(ReadyVerdict(dead) == NotReady::Dead);
+    ReadyFacts drinking;
+    drinking.usesMana = true;
+    drinking.manaPct = 29.0f;
+    drinking.drinking = true;
+    CHECK(ReadyVerdict(drinking) == NotReady::Drinking);
+    ReadyFacts lowNotDrinking = drinking;
+    lowNotDrinking.drinking = false;
+    CHECK(ReadyVerdict(lowNotDrinking) == NotReady::None);
+    ReadyFacts drinkingTopped = drinking;
+    drinkingTopped.manaPct = 30.0f;
+    CHECK(ReadyVerdict(drinkingTopped) == NotReady::None);
+    ReadyFacts rage = drinking;
+    rage.usesMana = false;
+    CHECK(ReadyVerdict(rage) == NotReady::None);
+    ReadyFacts far;
+    far.nearInitiator = false;
+    CHECK(ReadyVerdict(far) == NotReady::Far);
+    CHECK_EQ(std::string(NotReadyCode(NotReady::Drinking)), std::string("drinking"));
+    CHECK_EQ(std::string(NotReadyCode(NotReady::None)), std::string("ready"));
+}
+
+LEEROY_TEST(Etiquette_ReadyLinesAreRare)
+{
+    CHECK(SayReadyLine(NotReady::Drinking, false, 1000, 0, 0));
+    CHECK(!SayReadyLine(NotReady::None, false, 1000, 0, 0));
+    CHECK(!SayReadyLine(NotReady::Drinking, true, 1000, 0, 0));
+    CHECK(!SayReadyLine(NotReady::Drinking, false, 1000, 0, kReadyLineChancePct));
+    CHECK(!SayReadyLine(NotReady::Dead, false, 1000 + kReadyLineGapMs - 1, 1000, 0));
+    CHECK(SayReadyLine(NotReady::Dead, false, 1000 + kReadyLineGapMs, 1000, 0));
+    CHECK_EQ(std::string(ReadyLineText(NotReady::Drinking)), std::string("drinking"));
+    CHECK(ReadyLineText(NotReady::None).empty());
+}
+
+LEEROY_TEST(Etiquette_AllSwitchesOffHoldNothing)
+{
+    Ritual ritual;
+    RitualInputs in = At(1000);
+    in.readyCheck = false;
+    in.pullTimer = false;
+    RitualActions const a = Step(ritual, in);
+    CHECK(!a.startReadyCheck && !a.startTimer && !a.finishReadyCheck && !a.cancelTimer);
+    CHECK(!Holds(ritual));
+}
+
+LEEROY_TEST(Etiquette_BotRitualsAreForRaidBossesOnly)
+{
+    Ritual trash;
+    RitualInputs in = At(1000);
+    in.boss = false;
+    RitualActions a = Step(trash, in);
+    CHECK(!a.startReadyCheck && !a.startTimer && !Holds(trash));
+
+    Ritual party;
+    in = At(1000);
+    in.raid = false;
+    a = Step(party, in);
+    CHECK(!a.startReadyCheck && !a.startTimer && !Holds(party));
+
+    // A party's boss pull still waits for his own bar.
+    Ritual partyHis;
+    in = At(1000);
+    in.raid = false;
+    in.hisTimerRunning = true;
+    Step(partyHis, in);
+    CHECK(Holds(partyHis) && partyHis.stage == Stage::HisTimer);
+    in = At(9000);
+    in.raid = false;
+    in.hisTimerEndedRecently = true;
+    a = Step(partyHis, in);
+    CHECK(!a.startTimer && !Holds(partyHis));
+}
+
+LEEROY_TEST(Etiquette_BotLeadsReadyCheckThenTenSecondBar)
+{
+    Ritual ritual;
+    RitualActions a = Step(ritual, At(1000));
+    CHECK(a.startReadyCheck && Holds(ritual) && ritual.stage == Stage::ReadyCheck);
+    a = Step(ritual, At(3000));
+    CHECK(!a.finishReadyCheck && Holds(ritual));
+    RitualInputs in = At(6500);
+    in.botsAnswered = true;   // he is not in the raid: nobody waits for him
+    a = Step(ritual, in);
+    CHECK(a.finishReadyCheck && a.startTimer && ritual.stage == Stage::BotTimer);
+    CHECK_EQ(ritual.timerEndMs, std::uint64_t{6500 + kBotPullSeconds * 1000});
+    a = Step(ritual, At(6500 + kBotPullSeconds * 1000 - 1));
+    CHECK(Holds(ritual) && !a.startTimer);
+    a = Step(ritual, At(6500 + kBotPullSeconds * 1000));
+    CHECK(!Holds(ritual) && !a.cancelTimer);
+}
+
+LEEROY_TEST(Etiquette_ReadyCheckWaitsForHimOnlyItsWindow)
+{
+    Ritual ritual;
+    Step(ritual, At(0));
+    RitualInputs in = At(kReadyWindowMs - 1);
+    in.botsAnswered = true;
+    in.humanPresent = true;
+    RitualActions a = Step(ritual, in);
+    CHECK(!a.finishReadyCheck && ritual.stage == Stage::ReadyCheck);
+    in.nowMs = kReadyWindowMs;
+    a = Step(ritual, in);
+    CHECK(a.finishReadyCheck && a.startTimer);   // he never answered: go on
+
+    Ritual answered;
+    Step(answered, At(0));
+    in = At(4000);
+    in.botsAnswered = true;
+    in.humanPresent = true;
+    in.humanReady = true;
+    a = Step(answered, in);
+    CHECK(a.finishReadyCheck && a.startTimer);
+}
+
+LEEROY_TEST(Etiquette_HisNotReadyHoldsTheBotPull)
+{
+    Ritual ritual;
+    Step(ritual, At(0));
+    RitualInputs in = At(5000);
+    in.botsAnswered = true;
+    in.humanPresent = true;
+    in.humanReady = false;
+    RitualActions a = Step(ritual, in);
+    CHECK(a.finishReadyCheck && !a.startTimer && ritual.stage == Stage::Grace);
+    a = Step(ritual, At(5000 + kNotReadyGraceMs - 1));
+    CHECK(!a.startTimer && Holds(ritual));
+    a = Step(ritual, At(5000 + kNotReadyGraceMs));
+    CHECK(a.startTimer && ritual.stage == Stage::BotTimer);
+}
+
+LEEROY_TEST(Etiquette_ReadyCheckOncePerBossAttempt)
+{
+    Ritual ritual;
+    RitualActions a = Step(ritual, At(0));
+    CHECK(a.startReadyCheck);
+    a = Abandon(ritual);   // the run paused mid-check
+    CHECK(a.finishReadyCheck && !a.cancelTimer && ritual.stage == Stage::Start);
+    a = Step(ritual, At(60000));
+    CHECK(!a.startReadyCheck && a.startTimer);   // the same attempt: only the bar again
+    a = Abandon(ritual);
+    CHECK(a.cancelTimer);
+    NewAttempt(ritual);   // a wipe and a new pull
+    a = Step(ritual, At(200000));
+    CHECK(a.startReadyCheck);
+}
+
+LEEROY_TEST(Etiquette_AFightCallsTheRitualOff)
+{
+    Ritual ritual;
+    RitualInputs in = At(0);
+    in.readyCheck = false;
+    RitualActions a = Step(ritual, in);
+    CHECK(a.startTimer && ritual.stage == Stage::BotTimer);
+    in = At(4000);
+    in.readyCheck = false;
+    in.fighting = true;
+    a = Step(ritual, in);
+    CHECK(a.cancelTimer && !Holds(ritual));
+
+    Ritual checking;
+    Step(checking, At(0));
+    in = At(2000);
+    in.fighting = true;
+    a = Step(checking, in);
+    CHECK(a.finishReadyCheck && !a.cancelTimer && !Holds(checking));
+}
+
+LEEROY_TEST(Etiquette_HisBarReplacesTheBots)
+{
+    Ritual ritual;
+    Step(ritual, At(0));
+    RitualInputs in = At(2000);
+    in.hisTimerRunning = true;
+    RitualActions a = Step(ritual, in);
+    CHECK(a.finishReadyCheck && ritual.stage == Stage::HisTimer && Holds(ritual));
+    in = At(5000);
+    in.hisTimerRunning = true;
+    in.botsAnswered = true;
+    a = Step(ritual, in);
+    CHECK(!a.startTimer && Holds(ritual));
+    in = At(12000);
+    in.hisTimerEndedRecently = true;
+    a = Step(ritual, in);
+    CHECK(!a.startTimer && !Holds(ritual));   // the tank pulls at his zero
+
+    // He calls his bar off: the bot counts down instead.
+    Ritual cancelled;
+    in = At(0);
+    in.readyCheck = false;
+    in.hisTimerRunning = true;
+    Step(cancelled, in);
+    in = At(3000);
+    in.readyCheck = false;
+    a = Step(cancelled, in);
+    CHECK(a.startTimer && cancelled.stage == Stage::BotTimer);
+
+    // He counted it down before the bots got there: no check, no bar.
+    Ritual counted;
+    in = At(0);
+    in.hisTimerEndedRecently = true;
+    a = Step(counted, in);
+    CHECK(!a.startReadyCheck && !a.startTimer && !Holds(counted));
+
+    // With the pull timer switched off his bar is not waited for.
+    Ritual offBar;
+    in = At(0);
+    in.pullTimer = false;
+    in.hisTimerRunning = true;
+    a = Step(offBar, in);
+    CHECK(a.startReadyCheck && offBar.stage == Stage::ReadyCheck);
+}
+
+LEEROY_TEST(Etiquette_EachRitualHasItsOwnSwitch)
+{
+    Ritual barOnly;
+    RitualInputs in = At(0);
+    in.readyCheck = false;
+    RitualActions a = Step(barOnly, in);
+    CHECK(!a.startReadyCheck && a.startTimer);
+
+    Ritual checkOnly;
+    in = At(0);
+    in.pullTimer = false;
+    a = Step(checkOnly, in);
+    CHECK(a.startReadyCheck && !a.startTimer);
+    in = At(3000);
+    in.pullTimer = false;
+    in.botsAnswered = true;
+    a = Step(checkOnly, in);
+    CHECK(a.finishReadyCheck && !a.startTimer && !Holds(checkOnly));
+}
+
+LEEROY_TEST(Etiquette_TankMarksAPackSkullAndCross)
+{
+    MarkMemory memory;
+    MarkFacts facts;
+    facts.enemies = {Enemy(11, 100.0f, 4.0f), Enemy(12, 80.0f, 9.0f), Enemy(13, 90.0f, 3.0f)};
+    facts.tankTarget = 13;
+    MarkPlan plan = PlanMarks(facts, memory);
+    CHECK(plan.skull && *plan.skull == 13);    // the tank's own target first
+    CHECK(plan.cross && *plan.cross == 12);    // then the next to die
+    CHECK_EQ(std::string(plan.reason), std::string("pack"));
+    Apply(plan, facts);
+
+    // Shown as planned: nothing to change.
+    plan = PlanMarks(facts, memory);
+    CHECK(!plan.skull && !plan.cross);
+
+    // The skull dies: the cross becomes the skull, the last one the cross.
+    facts.enemies = {Enemy(11, 100.0f), Enemy(12, 60.0f)};
+    facts.icons[kSkull] = 0;
+    facts.tankTarget = 11;
+    plan = PlanMarks(facts, memory);
+    CHECK(plan.skull && *plan.skull == 12);
+    CHECK(plan.cross && *plan.cross == 11);
+    Apply(plan, facts);
+    CHECK_EQ(facts.icons[kSkull], std::uint64_t{12});
+    CHECK_EQ(facts.icons[kCross], std::uint64_t{11});
+
+    // One left: it keeps the skull, no cross.
+    facts.enemies = {Enemy(11, 70.0f)};
+    facts.icons[kSkull] = 0;
+    plan = PlanMarks(facts, memory);
+    CHECK(plan.skull && *plan.skull == 11);
+    Apply(plan, facts);
+    CHECK_EQ(facts.icons[kCross], std::uint64_t{0});
+}
+
+LEEROY_TEST(Etiquette_SingleTrashAndCrowdControlGetNoMarks)
+{
+    MarkMemory memory;
+    MarkFacts facts;
+    facts.enemies = {Enemy(21, 100.0f)};
+    MarkPlan plan = PlanMarks(facts, memory);
+    CHECK(!plan.skull && !plan.cross);
+
+    MarkEnemy sheep = Enemy(22, 10.0f);
+    sheep.crowdControlled = true;
+    facts.enemies = {Enemy(21, 100.0f), sheep};
+    plan = PlanMarks(facts, memory);
+    CHECK(!plan.skull && !plan.cross);   // one free mob is no pack
+
+    facts.enemies = {Enemy(21, 100.0f), sheep, Enemy(23, 50.0f)};
+    plan = PlanMarks(facts, memory);
+    CHECK(plan.skull && *plan.skull == 23 && plan.cross && *plan.cross == 21);   // the sheep is never marked
+}
+
+LEEROY_TEST(Etiquette_HisMarksWin)
+{
+    MarkMemory memory;
+    MarkFacts facts;
+    facts.enemies = {Enemy(31, 100.0f), Enemy(32, 90.0f)};
+    facts.icons[0] = 31;   // his star
+    MarkPlan plan = PlanMarks(facts, memory);
+    CHECK(!plan.skull && !plan.cross && memory.standDown);
+    facts.icons[0] = 0;
+    plan = PlanMarks(facts, memory);
+    CHECK(!plan.skull && !plan.cross);   // hands off for the rest of the fight
+    EndFight(memory);
+
+    // His skull on a mob: never moved, never cleared.
+    MarkMemory fresh;
+    MarkFacts his;
+    his.enemies = {Enemy(31, 100.0f), Enemy(32, 20.0f)};
+    his.icons[kSkull] = 31;
+    plan = PlanMarks(his, fresh);
+    CHECK(!plan.skull && !plan.cross);
+
+    // He marked lately, even with every icon gone since.
+    MarkMemory lately;
+    MarkFacts hisLately;
+    hisLately.enemies = {Enemy(31, 100.0f), Enemy(32, 20.0f)};
+    hisLately.hisMark = true;
+    plan = PlanMarks(hisLately, lately);
+    CHECK(!plan.skull && !plan.cross);
+    CHECK_EQ(std::string(plan.reason), std::string("his"));
+
+    // He cleared our skull while its mob still fights: ours stays off.
+    MarkMemory ours;
+    MarkFacts cleared;
+    cleared.enemies = {Enemy(41, 100.0f), Enemy(42, 90.0f)};
+    cleared.tankTarget = 41;
+    plan = PlanMarks(cleared, ours);
+    Apply(plan, cleared);
+    cleared.icons[kSkull] = 0;
+    plan = PlanMarks(cleared, ours);
+    CHECK(!plan.skull && !plan.cross && ours.standDown);
+}
+
+LEEROY_TEST(Etiquette_BossAloneGetsTheSkullAddsTakeItOff)
+{
+    MarkMemory memory;
+    MarkFacts facts;
+    facts.enemies = {Enemy(51, 100.0f, 5.0f, true)};
+    MarkPlan plan = PlanMarks(facts, memory);
+    CHECK(plan.skull && *plan.skull == 51 && !plan.cross);
+    CHECK_EQ(std::string(plan.reason), std::string("boss"));
+    Apply(plan, facts);
+
+    facts.enemies.push_back(Enemy(52, 100.0f));
+    plan = PlanMarks(facts, memory);
+    CHECK(plan.skull && *plan.skull == 0);   // our skull comes off the boss: the raid's own targeting decides
+    CHECK(memory.standDown);
+    Apply(plan, facts);
+    facts.enemies.pop_back();
+    plan = PlanMarks(facts, memory);
+    CHECK(!plan.skull && !plan.cross);   // not again this fight
+
+    // A raid strategy's skull on an add: someone else's.
+    MarkMemory strategy;
+    MarkFacts council;
+    council.enemies = {Enemy(51, 100.0f, 5.0f, true), Enemy(53, 100.0f)};
+    council.icons[kSkull] = 53;
+    plan = PlanMarks(council, strategy);
+    CHECK(!plan.skull && !plan.cross && strategy.standDown);
+}
+
+LEEROY_TEST(Etiquette_OurOwnLeftoverMarkIsNotSomeoneElses)
+{
+    MarkMemory memory;
+    MarkFacts facts;
+    facts.enemies = {Enemy(61, 100.0f), Enemy(62, 90.0f)};
+    facts.tankTarget = 61;
+    MarkPlan plan = PlanMarks(facts, memory);
+    Apply(plan, facts);
+    EndFight(memory);   // the pack reset and walked home, marks still on
+
+    facts.enemies = {Enemy(61, 100.0f), Enemy(62, 90.0f), Enemy(63, 40.0f)};
+    plan = PlanMarks(facts, memory);
+    CHECK(!memory.standDown);
+    CHECK(!plan.skull);                           // the skull stays on its mob
+    CHECK(!plan.cross);                           // and so does the cross
+}

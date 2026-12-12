@@ -20,6 +20,7 @@
 #include "PlayStyle.h"
 #include "Strings.h"
 #include "Lead.h"
+#include "Etiquette.h"
 #include "ScriptMgr.h"
 #include "Player.h"
 #include "Map.h"
@@ -44,6 +45,7 @@ public:
         Leeroy::Guild::ReloadMemberDungeon();
         Leeroy::Guild::ReloadLead();
         Leeroy::Guild::ReloadGuildAdd();
+        Leeroy::Guild::ReloadEtiquette();
     }
 
     void OnStartup() override
@@ -61,6 +63,7 @@ public:
         Leeroy::Guild::RegisterRaidLeadHandler();
         Leeroy::Guild::InstallHazardFilter();
         Leeroy::Guild::InstallMechanicGuard();
+        Leeroy::Guild::InstallEtiquetteHooks();
         Leeroy::Guild::RegisterMechanicsHandler();
         Leeroy::Guild::RegisterStringsHandler();
         Leeroy::Guild::RegisterLeadHandler();
@@ -86,6 +89,7 @@ public:
         Leeroy::Guild::TickOfflineRaid(diff);
         Leeroy::Guild::TickStrings(diff);
         Leeroy::Guild::TickLead(diff);
+        Leeroy::Guild::TickEtiquette(diff);
         if (diff >= _styleCleanup)
         {
             _styleCleanup = 1000;
@@ -144,4 +148,5 @@ void AddSC_leeroy_guild_life()
     Leeroy::Guild::AddMechanicScripts();
     Leeroy::Guild::AddHazardScripts();
     Leeroy::Guild::AddOwnerAuraScripts();
+    Leeroy::Guild::AddEtiquetteScripts();
 }
