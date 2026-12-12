@@ -1331,8 +1331,8 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   cut to 0, `cast_interrupts` the casts begun during a wait that were interrupted, follow delays (their ms include a
   lapse), `lapses` the answers a lapse made later, and per answer `spaced` (reordered), `rotated` and `crowded` (no
   uncrowded spot), and `jittered` the spots precision moved. `world_us` is the humanizer's own
-  world-thread time in the minute (its pass and the two jobs' held-cast scans, `HumanizerWorldTimer`, two steady
-  clock reads each), which playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
+  world-thread time in the minute (its pass, the two jobs' held-cast scans, and the member lines and persona hints of
+  the profiles; `HumanizerWorldTimer`, two steady clock reads each), which playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
   minute with nothing else to log is not logged, and its world time (a pass that found no members) goes with it.
   Counts only. For the spread between members, every 10 minutes (and at shutdown, and when a member is dropped after
   10 minutes unseen) each member with counts gets `humanizer_member guid= profiles= hint= tier= skill_milli=

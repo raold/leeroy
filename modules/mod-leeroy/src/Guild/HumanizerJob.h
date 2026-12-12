@@ -51,8 +51,9 @@ std::optional<Humanizer::Role> HumanizerRoleOf(std::uint32_t guid);
 // it did.
 bool HumanizerInterruptHeldCast(Player* bot, Humanizer::Hold const& hold);
 
-// World thread: times the humanizer's own work there (its pass, the hazard and mechanic jobs' held-cast scans) into the
-// minute's world_us, which playerbots' pmon does not see. Two steady clock reads; nothing allocated.
+// World thread: times the humanizer's own work there (its pass, the hazard and mechanic jobs' held-cast scans, the
+// member lines and persona hints) into the minute's world_us, which playerbots' pmon does not see. Two steady clock
+// reads; nothing allocated.
 class HumanizerWorldTimer
 {
 public:

@@ -451,6 +451,7 @@ void ReloadHumanizer()
 
 void HumanizerHints(std::vector<std::pair<std::uint32_t, Humanizer::Hint>> const& next)
 {
+    HumanizerWorldTimer const timed; // the humanizer's world-thread time (world_us)
     std::lock_guard<std::mutex> lock(stateLock);
     hints.clear();
     for (auto const& [guid, hint] : next)
@@ -474,7 +475,10 @@ void TickHumanizer(std::uint32_t diffMs)
     }
     memberLineMs += diffMs;
     if (memberLineMs >= kMemberLineMs)
+    {
+        HumanizerWorldTimer const timed;
         EmitMembers();
+    }
     sincePass += diffMs;
     if (sincePass < kPassMs)
         return;
