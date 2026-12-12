@@ -290,3 +290,28 @@ playbook labels, never raw logs/chat/payloads. The CLI has an eight-second
 query/read budget and Ops four seconds with one worker at a time. Retention
 gaps and suppressed records cannot be disproved, so log counts are always
 lower bounds. A read-only report requires no migration or native rebuild.
+
+### Debrief proposals (`--propose`)
+
+`training debrief --propose [--raid ID] [--combat-log PATH] [--proposals-dir DIR] [--min-episodes N]
+[--min-members N]` turns one raid's evidence into a reviewable change to the playbook TOML and **never applies it**.
+It reads `mind.db` read-only, plus the raid day's file in `telemetry/combatlogs/` (`YYYY-MM-DD-<key><size>.txt`, or
+`--combat-log`; without a log only stored tg_ hits remain and no lever changes). It writes
+`<data>/raidplay/proposals/<date>-raid-<id>.diff` (a unified diff against `raidplay/data/*.toml`) and `.md` (the
+rationale: ids and counts only), prints a JSON summary, and leaves both for the PM to turn into a PR. Local data, never
+committed.
+
+- **Attribute** (`propose.py`): per boss, mechanic and role, the hits and damage by mechanic spell, each member's
+  episodes inside a hazard (aura applied to removed, else first to last tick), killing blows (the last damage within
+  3 s before a death), the responder's logged activations, run-out seconds from the stored 1 Hz tracks, and interrupt
+  pile-ons (3 or more members kicking one enemy within 1.5 s).
+- **Levers** (deterministic, no model): only keys the responder reads. A responder mechanic of kind `avoid_ground` or
+  `move_out_cone` with at least 10 episodes by 5 members and a median of at least 1.0 s inside gets its `radius`
+  widened by 1 yard for that difficulty (never above 1.25x; written as a per-difficulty table so other difficulties are
+  untouched). A role with 4 or more episodes that a `partial` mechanic leaves out of `respond_roles` is added. Anything
+  else is listed as **not a playbook lever** with its reason: stock playerbots handles it (`handled_by =
+  "playerbots"`: Icy Grip run-outs, Blood Nova, ...), the responder does not act on it, too little evidence, or the raid
+  brain's interrupts (#599). A role under 4 episodes is listed, never used.
+- A radius change moves where the responder sends bots; it does not make them walk faster. The rationale says how many
+  independent casts stand behind the episodes.
+- No post-raid hook: it is a CLI the PM runs after a raid, because a proposal needs a human to read it.

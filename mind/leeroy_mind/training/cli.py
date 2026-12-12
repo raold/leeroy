@@ -153,6 +153,12 @@ def training_main(argv=None):
             sub.add_argument("--raid", type=int, help="saved raid ID; defaults to latest completed raid")
             sub.add_argument("--native-log-dir", type=Path, help="directory containing Server.log and its rotations")
             sub.add_argument("--log-timezone", help="IANA zone for imported native logs; defaults to this host's local time")
+            sub.add_argument("--propose", action="store_true",
+                             help="write a reviewable playbook diff and rationale for the raid (never applied)")
+            sub.add_argument("--combat-log", type=Path, help="combat log of the raid; default: telemetry/combatlogs by date")
+            sub.add_argument("--proposals-dir", type=Path, help="default: <data dir>/raidplay/proposals")
+            sub.add_argument("--min-episodes", type=int, default=10, help="members caught before a lever may change")
+            sub.add_argument("--min-members", type=int, default=5, help="distinct members among them")
     args = parser.parse_args(argv)
     root = _root(args)
     write = args.command in {"rescore", "rollback", "stock", "lab-clear"} or args.command == "gate" and args.reset
@@ -205,12 +211,21 @@ def training_main(argv=None):
                               "pending_cleanup": conn.execute("SELECT count(*) FROM tg_applied WHERE undone IS NULL").fetchone()[0]}
                 elif args.command == "debrief":
                     from .debrief import raid_debrief
-                    deadline = time.monotonic() + 8
+                    deadline = time.monotonic() + (120 if args.propose else 8)
                     conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-                    result = raid_debrief(conn, data=root,
-                        native_dir=args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo",
-                        raid_id=args.raid, deadline=deadline,
-                        tz=ZoneInfo(args.log_timezone) if args.log_timezone else None)
+                    if args.propose:
+                        from .propose import debrief_proposals
+                        result = debrief_proposals(
+                            conn, root=root, native_dir=args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo",
+                            raid_id=args.raid, combat_log=args.combat_log, deadline=deadline,
+                            out_dir=args.proposals_dir or root / "raidplay" / "proposals",
+                            tz=ZoneInfo(args.log_timezone) if args.log_timezone else None,
+                            min_episodes=args.min_episodes, min_members=args.min_members)
+                    else:
+                        result = raid_debrief(conn, data=root,
+                            native_dir=args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo",
+                            raid_id=args.raid, deadline=deadline,
+                            tz=ZoneInfo(args.log_timezone) if args.log_timezone else None)
                 elif args.command == "hurt":
                     from leeroy_mind.console.views import names
                     from .hurt import KINDS, SpellNames, hurt_report, stored_names
