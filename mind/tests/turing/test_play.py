@@ -241,3 +241,85 @@ def test_heading_counts_up_to_the_running_ceiling(store):
     pull(store, {101: run(0, 0, 0, speed=70), 102: run(0, 0, 0, speed=90)})
     m = panel(store)["play.heading_bots"]
     assert m.n == 18  # 7 yd/s counts, 9 yd/s is out
+
+
+def his_tap(tmp_path, speeds, *, mounted=()):
+    """His movement tap beside the test's mind.db: one on-foot sample per (ms after the pull start, centi-yd/s), and
+    a mounted one per entry of `mounted`."""
+    from leeroy_mind.telemetry import movedb
+    from leeroy_mind.telemetry.protocol import MOUNTED
+    conn = movedb.open_db(movedb.path_for(tmp_path))
+    with conn:
+        batch = conn.execute("INSERT INTO batch(received,ts,guid,seq,hz,samples,dropped) VALUES (0,0,?,1,10,1,0)",
+                             (HUMAN,)).lastrowid
+        rows = [(offset, speed, 0) for offset, speed in speeds] + [(o, s, MOUNTED) for o, s in mounted]
+        conn.executemany("INSERT INTO sample(batch,t,guid,ct,map,x,y,z,o,f,speed,target,target_entry,spell) "
+                         "VALUES (?,?,?,0,603,0,0,0,0,?,?,0,0,0)",
+                         [(batch, PULL_MS + offset, HUMAN, flags, speed) for offset, speed, flags in rows])
+    conn.close()
+
+
+def his_dash(step):
+    """Him alone, `step` units a second for 4 seconds: one first second, then 3 steps."""
+    return {HUMAN: [(step * k, 0) for k in range(4)], 101: still(-900, -900, 4)}
+
+
+def test_his_aura_run_counts_at_the_speed_his_tap_recorded(store, tmp_path):
+    # 33.8 yd/s, as since 2026-12-11: the bots' 30 yd/s cut would make every second of his a teleport
+    his_tap(tmp_path, [(1000, 3381)])
+    pull(store, {HUMAN: run(0, 0, 10, speed=330), 101: run(5000, 5000, 10, speed=330)})
+    m = panel(store)
+    assert m["play.exact_spot_his"].n == 20 and m["play.heading_his"].n == 18
+    assert m["play.heading_his"].value == pytest.approx(10.0, abs=1.5)
+    # a bot at that speed is still teleporting: only its first second is a position
+    assert m["play.exact_spot_bots"].n == 1 and m["play.heading_bots"].n == 0
+
+
+def test_his_cut_follows_the_run_speed_his_tap_recorded(store, tmp_path):
+    # 40 yd steps: teleports at his 21 yd/s (cut 30), running at his 33.8 (cut 43.9)
+    his_tap(tmp_path, [(1000, 2100)])
+    pull(store, his_dash(400))
+    assert panel(store)["play.exact_spot_his"].n == 1
+    store.conn.execute("DELETE FROM tg_track")
+    store.conn.execute("DELETE FROM tg_pull")
+    his_tap(tmp_path, [(1500, 3381)])
+    pull(store, his_dash(400))
+    assert panel(store)["play.exact_spot_his"].n == 4
+
+
+def test_his_running_band_scales_with_his_run_speed(store, tmp_path):
+    # 20 yd/s turning 10 degrees a second: out of the bots' 3-8.5 band, in his at 21 yd/s (up to 25.5)
+    his_tap(tmp_path, [(1000, 735)])
+    pull(store, {HUMAN: run(0, 0, 10, speed=200)})
+    assert panel(store)["play.heading_his"].n == 0  # at his 7.35 yd/s a 20 yd/s step is no run
+    store.conn.execute("DELETE FROM tg_track")
+    store.conn.execute("DELETE FROM tg_pull")
+    his_tap(tmp_path, [(2000, 2100)])
+    pull(store, {HUMAN: run(0, 0, 10, speed=200)})
+    assert panel(store)["play.heading_his"].n == 18
+
+
+def test_without_his_tap_his_cut_is_the_higher_bound(store, tmp_path):
+    from leeroy_mind.telemetry import movedb
+    assert not movedb.path_for(tmp_path).exists()
+    pull(store, {**his_dash(400), 102: [(400 * k, 900) for k in range(4)]})
+    m = panel(store)
+    assert m["play.exact_spot_his"].n == 4  # 40 yd/s is under HIS_TELEPORT
+    assert m["play.exact_spot_bots"].n == 4 + 1  # 101 standing, 102 only its first second
+
+
+def test_mounted_samples_and_other_times_do_not_raise_his_cut(store, tmp_path):
+    # on foot at 21 yd/s during the pull; mounted at 84 and on foot at 33.8 only before it
+    his_tap(tmp_path, [(1000, 2100), (-60_000, 3381)], mounted=[(2000, 8400)])
+    pull(store, his_dash(400))
+    assert panel(store)["play.exact_spot_his"].n == 1
+
+
+def test_an_explicit_move_path_is_read(store, tmp_path):
+    from leeroy_mind.telemetry import movedb
+    elsewhere = tmp_path / "elsewhere"
+    his_tap(elsewhere, [(1000, 2100)])
+    pull(store, his_dash(400))
+    assert panel(store)["play.exact_spot_his"].n == 4  # the default path has no tap: the higher bound
+    m = play_panel(store.conn, human=HUMAN, start=START, end=END, seed="s", move_path=movedb.path_for(elsewhere))
+    assert m["play.exact_spot_his"].n == 1
