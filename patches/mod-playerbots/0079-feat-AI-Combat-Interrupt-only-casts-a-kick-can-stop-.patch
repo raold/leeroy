@@ -1,4 +1,4 @@
-From 9522e5fc5622f0dce8caa390611694b84ee41a7d Mon Sep 17 00:00:00 2001
+From 5662e1dd374edf3028a8cf67ce083aff67d14112 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 12:06:29 -0500
 Subject: [PATCH 79/81] feat(AI/Combat): Interrupt only casts a kick can stop,
@@ -60,7 +60,7 @@ our own code, written for this series, with nothing taken from that branch.
  create mode 100644 src/Ai/Base/Util/RaidBrainClaims.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index f54d3fe4..164edd62 100644
+index 51edf6d9..f70c09f9 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
 @@ -550,6 +550,19 @@ Playerbots.RaidBrainRetarget = 1
@@ -75,7 +75,7 @@ index f54d3fe4..164edd62 100644
 +# the first whose reaction (drawn between RaidBrainKickMinMs and RaidBrainKickMaxMs, shortened when the cast would end
 +# first) has passed and that can cast its interrupt now claims it, and the others hold theirs. When the claimer has
 +# not stopped the cast within 1.5 s, the next bot may. A queued interrupt runs only while its cast lasts and no other
-+# bot holds it. 0 restores stock. Default: 1.
++# bot holds it. 0, or a value that is not a boolean, restores stock. Default: 1.
 +Playerbots.RaidBrainInterrupts = 1
 +Playerbots.RaidBrainKickMinMs = 300
 +Playerbots.RaidBrainKickMaxMs = 800
@@ -642,14 +642,14 @@ index 6fc2f43d..3c05f494 100644
      {
          if ((spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT) &&
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index 16662852..d0918e2e 100644
+index 76debead..a69818d4 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
-@@ -325,6 +325,10 @@ bool PlayerbotAIConfig::Initialize()
+@@ -342,6 +342,10 @@ bool PlayerbotAIConfig::Initialize()
      RaidBrainRetargetMinMs = sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainRetargetMinMs", 300);
      RaidBrainRetargetMaxMs =
          std::max(RaidBrainRetargetMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainRetargetMaxMs", 900));
-+    RaidBrainInterrupts = sConfigMgr->GetOption<bool>("Playerbots.RaidBrainInterrupts", true);
++    RaidBrainInterrupts = RaidBrainSwitch("Playerbots.RaidBrainInterrupts", true);
 +    RaidBrainKickMinMs = sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainKickMinMs", 300);
 +    RaidBrainKickMaxMs =
 +        std::max(RaidBrainKickMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainKickMaxMs", 800));

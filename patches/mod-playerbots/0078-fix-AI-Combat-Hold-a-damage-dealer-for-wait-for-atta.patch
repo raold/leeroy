@@ -1,6 +1,6 @@
-From 085a909f5c2a6a70d03ac459db50f7b0658dc9cd Mon Sep 17 00:00:00 2001
+From 1d5a6198acc48c408e39e3ec02642bd1aea75952 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sat, 12 Dec 2026 11:59:52 -0500
+Date: Sat, 12 Dec 2026 12:38:07 -0500
 Subject: [PATCH 78/81] fix(AI/Combat): Hold a damage dealer for wait for
  attack once per fight
 
@@ -30,7 +30,10 @@ held only for a reaction drawn between RaidBrainRetargetMinMs and
 RaidBrainRetargetMaxMs (300-900 ms), then acts. Bots without wait for
 attack are unchanged.
 
-Playerbots.RaidBrainRetarget (default 1) switches it; 0 is stock.
+Playerbots.RaidBrainRetarget (default 1) switches it; 0 is stock. The raid
+brain's switches are read so that a value the core does not read as a
+boolean means off (GetOption<bool> would fall back to the default, on);
+an unset key takes the default.
 
 The problem was found in the owner's ICC 25 combat log; the fix is our own,
 part of this series' raid brain.
@@ -40,13 +43,13 @@ part of this series' raid brain.
  src/Ai/Base/Util/RaidBrainPolicy.h            | 92 +++++++++++++++++++
  src/Bot/PlayerbotAI.cpp                       | 24 +++++
  src/Bot/PlayerbotAI.h                         |  4 +
- src/PlayerbotAIConfig.cpp                     |  6 ++
+ src/PlayerbotAIConfig.cpp                     | 23 +++++
  src/PlayerbotAIConfig.h                       |  2 +
- 7 files changed, 142 insertions(+)
+ 7 files changed, 159 insertions(+)
  create mode 100644 src/Ai/Base/Util/RaidBrainPolicy.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index e76af3ea..f54d3fe4 100644
+index e76af3ea..51edf6d9 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
 @@ -539,6 +539,17 @@ Playerbots.RaidVehicleSupport = 0
@@ -58,8 +61,8 @@ index e76af3ea..f54d3fe4 100644
 +# target waited the whole hold (4 s in a raid that sets it). The fight lasts while the bot's group still has attackers
 +# when the bot drops a target. Each bot's opening hold ends at its own moment of the last second, not all on the same
 +# tick of the wall clock. After a kill the bot takes the next target at once and acts after a reaction drawn between
-+# RaidBrainRetargetMinMs and RaidBrainRetargetMaxMs. Bots without wait for attack are unchanged. 0 restores stock.
-+# Default: 1.
++# RaidBrainRetargetMinMs and RaidBrainRetargetMaxMs. Bots without wait for attack are unchanged. 0 restores stock,
++# and so does a value that is not a boolean (each RaidBrain switch reads one as off). Default: 1.
 +Playerbots.RaidBrainRetarget = 1
 +Playerbots.RaidBrainRetargetMinMs = 300
 +Playerbots.RaidBrainRetargetMaxMs = 900
@@ -264,15 +267,46 @@ index 48e98121..917af4ba 100644
      // Schedules a callback to run once after <delayMs> milliseconds.
      void AddTimedEvent(std::function<void()> callback, uint32 delayMs);
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index 04aab3e1..16662852 100644
+index 04aab3e1..76debead 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
-@@ -320,6 +320,12 @@ bool PlayerbotAIConfig::Initialize()
+@@ -15,6 +15,7 @@
+ #include "RandomItemMgr.h"
+ #include "RandomPlayerbotFactory.h"
+ #include "RandomPlayerbotMgr.h"
++#include "StringConvert.h"
+ #include "Talentspec.h"
+ #include "TravelMgr.h"
+ #include <algorithm>
+@@ -78,6 +79,22 @@ static void ParseLevelMgrExcludeNames(std::string const& csv, std::vector<std::s
+     }
+ }
+ 
++// A raid brain switch: an unset key takes its default, and a value the core does not read as a boolean means off.
++// GetOption<bool> would fall back to the default, on, for such a value.
++static bool RaidBrainSwitch(char const* key, bool def)
++{
++    static std::string const unset = "\n";
++    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
++    if (raw == unset)
++        return def;
++
++    Optional<bool> const value = Acore::StringTo<bool>(raw);
++    if (!value)
++        LOG_ERROR("playerbots", "{} is not a boolean, so the switch is off", key);
++
++    return value.value_or(false);
++}
++
+ bool PlayerbotAIConfig::Initialize()
+ {
+     LOG_INFO("server.loading", "Initializing mod-playerbots, based on AI Playerbots by ike3 and the original Playerbots by blueboy");
+@@ -320,6 +337,12 @@ bool PlayerbotAIConfig::Initialize()
      RaidVehicleSupport = sConfigMgr->GetOption<bool>("Playerbots.RaidVehicleSupport", false);
      LichKingMechanics = sConfigMgr->GetOption<bool>("Playerbots.LichKingMechanics", false);
  
 +    //////////////////////////// Raid brain
-+    RaidBrainRetarget = sConfigMgr->GetOption<bool>("Playerbots.RaidBrainRetarget", true);
++    RaidBrainRetarget = RaidBrainSwitch("Playerbots.RaidBrainRetarget", true);
 +    RaidBrainRetargetMinMs = sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainRetargetMinMs", 300);
 +    RaidBrainRetargetMaxMs =
 +        std::max(RaidBrainRetargetMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainRetargetMaxMs", 900));

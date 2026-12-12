@@ -3,7 +3,9 @@
 Leeroy keys come from GetOption<bool> and BoolSwitch (which reads an invalid value
 as off) in modules/mod-leeroy/src. Playerbots keys
 come from GetOption<bool> in the pinned mod-playerbots source and the reviewed
-raid additions queued with this console change (2026-11-22).
+raid additions queued with this console change (2026-11-22). The Playerbots.RaidBrain*
+switches (playerbots patches 0078-0081) are read through RaidBrainSwitch, which also takes
+an invalid value as off.
 Keep this allowlist when updating that pin; numeric modes, counts, identifiers,
 connection strings and arbitrary newly added keys are deliberately not exposed.
 This is a key catalogue, not evidence of the running binary or its defaults.
@@ -138,6 +140,10 @@ Playerbots.PetChatCommandDebug
 Playerbots.PreQuests
 Playerbots.PreferClassArmorType
 Playerbots.PreferredSpecWeapons
+Playerbots.RaidBrainBloodlust
+Playerbots.RaidBrainCooldowns
+Playerbots.RaidBrainInterrupts
+Playerbots.RaidBrainRetarget
 Playerbots.RaidVehicleSupport
 Playerbots.RaidVehicleDiagnostics
 Playerbots.LichKingMechanics

@@ -1,4 +1,4 @@
-From f7527491d64fabafc870fe41f16191e89388e377 Mon Sep 17 00:00:00 2001
+From f07c37c6e32bb62627b80984164c3ce194112da9 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 12:12:22 -0500
 Subject: [PATCH 81/81] feat(Class/Shaman): Never lust into a Sated raid, and
@@ -39,18 +39,18 @@ our own code, written for this series, with nothing taken from that branch.
  10 files changed, 148 insertions(+)
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index 9cdb64bf..3f8d48ed 100644
+index bd212894..236194b8 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
 @@ -572,6 +572,13 @@ Playerbots.RaidBrainKickMaxMs = 800
- # Boosts against players are unchanged. 0 restores stock. Default: 1.
+ # Boosts against players are unchanged. 0, or a value that is not a boolean, restores stock. Default: 1.
  Playerbots.RaidBrainCooldowns = 1
  
 +# Raid brain: Bloodlust and Heroism. A shaman casts neither while half or more of its group's members in the spell's
 +# reach (itself included) are Sated or Exhausted, which it reads at most once a second; stock cast whenever its own
 +# buff was missing, so 3 of 7 lusts in an ICC 25 log went into a raid still Sated. Of the shamans that can cast it,
 +# one takes the raid's lust and the others hold theirs; one that has not cast within 15 s lets another take it.
-+# 0 restores stock. Default: 1.
++# 0, or a value that is not a boolean, restores stock. Default: 1.
 +Playerbots.RaidBrainBloodlust = 1
 +
  # Enable auto avoid aoe strategy
@@ -302,14 +302,14 @@ index 1871bf47..08bf45cc 100644
  
  class ElementalMasteryTrigger : public BuffTrigger
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index 124b3e5f..7994ebfa 100644
+index 337db130..f5be04f3 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
-@@ -330,6 +330,7 @@ bool PlayerbotAIConfig::Initialize()
+@@ -347,6 +347,7 @@ bool PlayerbotAIConfig::Initialize()
      RaidBrainKickMaxMs =
          std::max(RaidBrainKickMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainKickMaxMs", 800));
-     RaidBrainCooldowns = sConfigMgr->GetOption<bool>("Playerbots.RaidBrainCooldowns", true);
-+    RaidBrainBloodlust = sConfigMgr->GetOption<bool>("Playerbots.RaidBrainBloodlust", true);
+     RaidBrainCooldowns = RaidBrainSwitch("Playerbots.RaidBrainCooldowns", true);
++    RaidBrainBloodlust = RaidBrainSwitch("Playerbots.RaidBrainBloodlust", true);
  
      //////////////////////////// Professions
      ClassMatchingProfessionChance =
