@@ -33,8 +33,9 @@ void HumanizerHints(std::vector<std::pair<std::uint32_t, Humanizer::Hint>> const
 
 // Map threads, from the hazard and mechanic jobs, for one member.
 // H1: `candidates` (best first) reordered for the member's personal space against `others` (other members' positions
-// and the spots they walk to); nothing while the knob is off or for a tank. With a profile, its precision puts a copy
-// of the first a little off it in front, only where `keeps` (the margins the job made its spots with) still holds.
+// and the spots they walk to); nothing while the knob is off or for a tank. A spot it makes from the first (turned
+// round the bot when every one is crowded, or, with a profile, its precision's copy a little off it) is put in front
+// only where `keeps` (the margins the job made its spots with) still holds.
 void HumanizerSpace(std::uint32_t guid, Humanizer::Role role, HazardPoint from, std::optional<HazardPoint> toward,
     std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others,
     Humanizer::SpotCheck const& keeps = {});

@@ -529,7 +529,7 @@ void HumanizerSpace(std::uint32_t guid, Role role, HazardPoint from, std::option
         std::lock_guard<std::mutex> lock(stateLock);
         Member& member = MemberOf(guid, NowMs());
         float const r = Humanizer::SpaceRadius(role, member.traits.spaceU);
-        result = Humanizer::SpaceOrder(candidates, from, toward, others, r, member.rng);
+        result = Humanizer::SpaceOrder(candidates, from, toward, others, r, member.rng, keeps);
         // Its precision: the spot it settles on, a little off where the order put it (kNeutral: none, no draw).
         jittered = Humanizer::JitterFront(candidates, others, r, InEffect(member).jitterYards, member.rng, keeps);
         if (jittered && Measuring())

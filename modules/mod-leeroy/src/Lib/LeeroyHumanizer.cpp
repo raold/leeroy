@@ -338,7 +338,7 @@ HazardPoint TurnAround(HazardPoint anchor, HazardPoint spot, double radians)
 }
 
 SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, std::optional<HazardPoint> toward,
-    std::span<HazardPoint const> others, float r, Rng& rng)
+    std::span<HazardPoint const> others, float r, Rng& rng, SpotCheck const& keeps)
 {
     if (!(r > 0.0f) || candidates.empty() || !Crowded(candidates.front(), others, r))
         return SpaceResult::Kept;
@@ -364,7 +364,7 @@ SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, s
     for (double const way : {turn, -turn})
     {
         HazardPoint const turned = TurnAround(from, first, way);
-        if (!Crowded(turned, others, r))
+        if (!Crowded(turned, others, r) && (!keeps || keeps(turned)))
         {
             candidates.insert(candidates.begin(), turned);
             return SpaceResult::Rotated;

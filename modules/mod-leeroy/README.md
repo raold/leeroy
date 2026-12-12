@@ -1243,10 +1243,14 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   other member's space (where it stands, and the spot its own answer sent it to; for the filter his position too) come
   first, each group in its own order (`SpaceOrder`). A candidate more than 3 yards farther from the bot, or from its
   goal, than the first is never promoted; when every candidate is crowded, a copy of the first turned 30-90 degrees
-  round the bot is tried first. Every candidate still passes the job's own checks (navmesh, clear of every known
-  hazard, every mechanic duty kept with its margin, at most 40 yards), so a spot is never in a hazard the filter knows
-  or off a mechanic's tolerance, and no candidate the job tried before is dropped (at most one more navmesh check an
-  answer).
+  round the bot is tried first, but only if it still keeps the margins the job made its spots with: a turn can carry
+  a spot back into the 1.5-yard margin round a mechanic's area, which the responder's own later test (`MechanicKept`)
+  does not hold, so a mechanic spot's copy must pass `MechanicSpotKeeps` (every duty with `kMechanicMarginYards` to
+  spare, the test `MechanicSpots` offers spots by), else the spot as offered stays first; a hazard spot's copy meets
+  the filter's own `HazardClear`, which carries its margin. Every candidate still passes the job's own checks
+  (navmesh, clear of every known hazard, every mechanic duty kept, at most 40 yards), so a spot is never in a hazard
+  the filter knows or off a mechanic's tolerance, and no candidate the job tried before is dropped (at most one more
+  navmesh check an answer).
 - **H2, reaction delays**, drawn once per answer from the member's stream, each with a member offset drawn once:
   - urgent (`kUrgent`): ex-Gaussian mu 0.35, sigma 0.06, tau 0.15 s, offset sd 0.10 s (within 2 sd), clamped to
     0.15-1.0 s: WPI's 325-350 ms player means, since his data cannot fit a reaction lag (casts are stored to the
