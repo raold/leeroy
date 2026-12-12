@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest==9.2.0"]
+prefs = ["optuna==5.1.0", "optuna-dashboard[preferential]==0.21.0"]
 
 [tool.setuptools.packages.find]
 include = ["leeroy_dojo*"]

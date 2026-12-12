@@ -1,0 +1,325 @@
+"""The preference session: optuna-dashboard's preferential feedback page, with our replays as artifacts.
+
+Three studies share one SQLite file and one dashboard on 127.0.0.1:
+  controls  5 pairs: his own movement against a bot's (can he tell at all); fresh pairs, nothing is optimised.
+  main      the tuning study: PreferentialGPSampler proposes settings; the first pair is defaults against the raw
+            recording; some earlier pairs come back (swapped, same settings) as the self-agreement repeats.
+  validate  after main: the posterior's best setting against the defaults, a few fresh pairs.
+The dashboard keeps the winner of a comparison on screen and brings a new challenger; this module generates them.
+Skipping a card (the dashboard's skip button) is "can't tell"; skip both.
+Needs the ``prefs`` extra (optuna, optuna-dashboard with torch) and CUDA_VISIBLE_DEVICES empty.
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import analysis, pairs
+from .knobs import DEFAULTS, KNOBS, RAW, Setting, clamp
+from .traces import Clip
+
+HOST = "127.0.0.1"
+ARTIFACT_KEY = "replay"
+MAIN_COMPARISONS = 30
+MAIN_REPEATS = 5
+CONTROL_PAIRS = 5
+VALIDATE_PAIRS = 4
+MIN_REPEAT_GAP = 4  # a repeat shows a comparison made at least this many comparisons ago
+
+
+def _imports():
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+    import optuna
+    import optuna.artifacts
+    from optuna_dashboard import preferential, register_preference_feedback_component
+    from optuna_dashboard.preferential._system_attrs import report_skip
+    from optuna_dashboard.preferential.samplers.gp import PreferentialGPSampler as _GP
+    globals()["PreferentialGPSampler"] = _GP
+
+    return optuna, preferential, register_preference_feedback_component, report_skip
+
+
+@dataclass
+class Paths:
+    root: Path
+
+    @property
+    def storage_url(self) -> str:
+        return "sqlite:///" + (self.root / "study.db").resolve().as_posix()
+
+    @property
+    def artifacts(self) -> Path:
+        return self.root / "artifacts"
+
+    @property
+    def clip(self) -> Path:
+        return self.root / "main_clip.json"
+
+
+class Session:
+    def __init__(self, root: Path, tg_db: Path | None = None, move_db: Path | None = None, seed: int = 5,
+                 comparisons: int = MAIN_COMPARISONS, repeats: int = MAIN_REPEATS, controls: int = CONTROL_PAIRS,
+                 log=print):
+        self.paths = Paths(Path(root))
+        self.tg_db, self.move_db = tg_db, move_db
+        self.seed, self.target, self.repeats, self.n_controls = seed, comparisons, repeats, controls
+        self.log = log
+        self.paths.root.mkdir(parents=True, exist_ok=True)
+        self.paths.artifacts.mkdir(parents=True, exist_ok=True)
+        self.optuna, self.pref, self._register, self._report_skip = _imports()
+        self.storage = self.optuna.storages.RDBStorage(self.paths.storage_url,
+                                                       engine_kwargs={"connect_args": {"timeout": 60}})
+        self.store = self.optuna.artifacts.FileSystemArtifactStore(str(self.paths.artifacts))
+        self.clip: Clip | None = None
+        self.view = None
+        self.studies: dict[str, object] = {}
+        self._fixed: dict[str, list[tuple[str, str, dict, dict]]] = {}
+        self._lock = threading.Lock()
+        self._announced: set[str] = set()
+
+    # ---- setup ----
+    def setup(self) -> None:
+        if self.paths.clip.exists():
+            self.clip = pairs.load_saved_clip(self.paths.clip)
+        else:
+            if self.tg_db is None:
+                raise SystemExit("no saved clip and no --tg-db to cut one from")
+            self.clip = pairs.main_clip(self.tg_db)
+            pairs.save_clip(self.clip, self.paths.clip)
+        self.view = pairs.clip_view(self.clip)
+        self.studies["controls"] = self._study("controls", fixed=True)
+        self.studies["main"] = self._study("main", fixed=False)
+        self._fixed["controls"] = self._control_pairs()
+        study = self.studies["main"]
+        if not study.user_attrs.get("repeat_at"):
+            rng = random.Random(self.seed)
+            slots = list(range(MIN_REPEAT_GAP + 2, self.target))
+            chosen: list[int] = []
+            while len(chosen) < self.repeats and slots:
+                s = rng.choice(slots)
+                chosen.append(s)
+                slots = [v for v in slots if abs(v - s) >= 3]
+            study.set_user_attr("repeat_at", sorted(chosen))
+
+    def _study(self, name: str, fixed: bool):
+        sampler = self.optuna.samplers.RandomSampler(seed=self.seed) if fixed else PreferentialGPSampler(
+            seed=self.seed)
+        study = self.pref.create_study(n_generate=2, storage=self.storage, sampler=sampler, study_name=name,
+                                       load_if_exists=True)
+        self._register(study, "artifact", artifact_key=ARTIFACT_KEY)
+        return study
+
+    def _control_pairs(self):
+        if self.tg_db is None or self.move_db is None:
+            return []
+        made = pairs.control_pairs(self.tg_db, self.move_db, n=self.n_controls)
+        return [(p.svg_a, p.svg_b, {"kind": "his" if p.his_side == "a" else "bot", "pull": p.pull},
+                 {"kind": "bot" if p.his_side == "a" else "his", "pull": p.pull}) for p in made]
+
+    def study_id(self, name: str) -> int:
+        return self.studies[name]._study._study_id
+
+    # ---- trial plumbing ----
+    def _upload(self, trial, svg: str, label: str) -> None:
+        path = self.paths.artifacts / f"{label}-{trial.number}.svg"
+        path.write_text(svg, encoding="utf-8")
+        art = self.optuna.artifacts.upload_artifact(artifact_store=self.store, file_path=str(path),
+                                                    study_or_trial=trial, mimetype="image/svg+xml")
+        trial.set_user_attr(ARTIFACT_KEY, art)
+
+    def _active(self, study) -> list:
+        storage, sid = study._study._storage, study._study._study_id
+        from optuna.trial import TrialState
+        from optuna_dashboard.preferential._system_attrs import get_preferences, get_skipped_trial_ids
+
+        attrs = storage.get_study_system_attrs(sid)
+        worse = {w for _b, w in get_preferences(attrs)}
+        skipped = set(get_skipped_trial_ids(attrs))
+        trials = study.get_trials(deepcopy=False, states=(TrialState.COMPLETE, TrialState.RUNNING))
+        return [t for t in trials if t.number not in worse and t._trial_id not in skipped]
+
+    def _retire(self, study, trial) -> None:
+        self._report_skip(study._study._study_id, trial._trial_id, study._study._storage)
+        study.set_user_attr("retired", sorted(set(study.user_attrs.get("retired", [])) | {trial.number}))
+
+    # ---- the generator ----
+    def tick(self) -> None:
+        with self._lock:
+            self._tick_fixed("controls")
+            if "validate" in self.studies:
+                self._tick_fixed("validate")
+            self._tick_main()
+
+    def _tick_fixed(self, name: str) -> None:
+        study = self.studies[name]
+        queue = self._fixed.get(name, [])
+        if not study.should_generate():
+            return
+        made = study.user_attrs.get("made", 0)
+        active = self._active(study)
+        open_first = study.user_attrs.get("open_first")
+        if len(active) == 1 and active[0].number != open_first:
+            self._retire(study, active[0])
+            active = []
+        if made >= len(queue):
+            if name not in self._announced:
+                self._announced.add(name)
+                self.log(f"[{name}] finished: {len(queue)} pairs answered or on screen")
+            return
+        svg_a, svg_b, attrs_a, attrs_b = queue[made]
+        tag = "control" if name == "controls" else "validate"
+        if not active:
+            trial = study.ask()
+            self._upload(trial, svg_a, name)
+            trial.set_user_attr("tag", tag)
+            trial.set_user_attr("vs", [])
+            for k, v in attrs_a.items():
+                trial.set_user_attr(k, v)
+            study.set_user_attr("open_first", trial.number)
+        else:
+            first = active[0]
+            trial = study.ask()
+            self._upload(trial, svg_b, name)
+            trial.set_user_attr("tag", tag)
+            trial.set_user_attr("vs", [first.number])
+            for k, v in attrs_b.items():
+                trial.set_user_attr(k, v)
+            study.set_user_attr("open_first", -1)
+            study.set_user_attr("made", made + 1)
+
+    def _decided_main(self, study) -> list[analysis.Comparison]:
+        trials, prefs, skipped, retired = self.read(study)
+        return [c for c in analysis.comparisons(trials, prefs, skipped, retired) if c.tag in ("main", "repeat")]
+
+    def _tick_main(self) -> None:
+        study = self.studies["main"]
+        if not study.should_generate():
+            return
+        all_trials = study.get_trials(deepcopy=False)
+        active = self._active(study)
+        comps_made = sum(1 for t in all_trials if t.user_attrs.get("vs"))
+        pending = study.user_attrs.get("pending_repeat")
+        if comps_made >= self.target and not pending:
+            if "main" not in self._announced:
+                self._announced.add("main")
+                self.log(f"[main] {comps_made} comparisons on screen or answered: the tuning is complete once the "
+                         f"last one is answered")
+            return
+        if pending and not any(t.number == pending["first"] for t in active):
+            study.set_user_attr("pending_repeat", None)
+            pending = None
+        if pending and len(active) == 1 and active[0].number == pending["first"]:
+            second_orig = pending["second_orig"]
+            setting = self._params_of(study, second_orig)
+            trial = self._enqueued(study, setting)
+            self._upload(trial, pairs.render_setting(self.clip, setting, self.view)[0], "main")
+            trial.set_user_attr("tag", "repeat")
+            trial.set_user_attr("orig", second_orig)
+            trial.set_user_attr("vs", [pending["first"]])
+            study.set_user_attr("pending_repeat", None)
+            return
+        if comps_made in study.user_attrs.get("repeat_at", []) and not pending and len(active) <= 1:
+            pick = self._pick_repeat(study)
+            if pick is not None:
+                for t in active:
+                    self._retire(study, t)
+                a, b = pick
+                first, second = (a, b) if random.Random(f"{self.seed}:{comps_made}").random() < 0.5 else (b, a)
+                setting = self._params_of(study, first)
+                trial = self._enqueued(study, setting)
+                self._upload(trial, pairs.render_setting(self.clip, setting, self.view)[0], "main")
+                trial.set_user_attr("tag", "repeat")
+                trial.set_user_attr("orig", first)
+                trial.set_user_attr("vs", [])
+                study.set_user_attr("pending_repeat", {"first": trial.number, "second_orig": second})
+                return
+        n = len(all_trials)
+        if n == 0:
+            setting = DEFAULTS
+        elif n == 1 and len(active) == 1:
+            setting = RAW
+        else:
+            setting = None
+        trial = self._enqueued(study, setting) if setting is not None else self._asked(study)
+        s = clamp({k.name: trial.params[k.name] for k in KNOBS})
+        self._upload(trial, pairs.render_setting(self.clip, s, self.view)[0], "main")
+        trial.set_user_attr("tag", "main")
+        trial.set_user_attr("vs", [t.number for t in active])
+
+    def _asked(self, study):
+        trial = study.ask()
+        for k in KNOBS:
+            trial.suggest_float(k.name, k.low, k.high)
+        return trial
+
+    def _enqueued(self, study, setting: Setting):
+        study.enqueue_trial(setting)
+        return self._asked(study)
+
+    def _params_of(self, study, number: int) -> Setting:
+        return clamp(study.get_trials(deepcopy=False)[number].params)
+
+    def _pick_repeat(self, study):
+        """(opponent, challenger) of an earlier decided main comparison that has not come back yet."""
+        comps = [c for c in self._decided_main(study) if c.tag == "main" and c.winner is not None]
+        repeated = {tuple(p) for p in study.user_attrs.get("repeated", [])}
+        eligible = comps[:max(0, len(comps) - (MIN_REPEAT_GAP - 1))]
+        eligible = [c for c in eligible if (c.opponent, c.challenger) not in repeated]
+        if not eligible:
+            return None
+        c = random.Random(f"{self.seed}:{len(comps)}:pick").choice(eligible)
+        study.set_user_attr("repeated", sorted(repeated | {(c.opponent, c.challenger)}))
+        return c.opponent, c.challenger
+
+    # ---- reading ----
+    def read(self, study):
+        from optuna_dashboard.preferential._system_attrs import get_preferences, get_skipped_trial_ids
+
+        attrs = study._study._storage.get_study_system_attrs(study._study._study_id)
+        prefs = [tuple(p) for p in get_preferences(attrs)]
+        by_id = {t._trial_id: t.number for t in study.get_trials(deepcopy=False)}
+        skipped = {by_id[i] for i in get_skipped_trial_ids(attrs) if i in by_id}
+        retired = set(study.user_attrs.get("retired", []))
+        trials = [{"number": t.number, "params": dict(t.params), "attrs": dict(t.user_attrs)}
+                  for t in study.get_trials(deepcopy=False)]
+        return trials, prefs, skipped, retired
+
+    def add_validation(self, best: Setting, n: int = VALIDATE_PAIRS) -> None:
+        """Fresh pairs of the posterior's best setting against the defaults (different noise seeds, sides shuffled)."""
+        rng = random.Random(self.seed + 99)
+        queue = []
+        for i in range(n):
+            seed = pairs.VARIANT_SEED + 1 + i
+            svg_best, _ = pairs.render_setting(self.clip, best, self.view, seed=seed)
+            svg_def, _ = pairs.render_setting(self.clip, DEFAULTS, self.view, seed=seed)
+            if rng.random() < 0.5:
+                queue.append((svg_best, svg_def, {"kind": "best"}, {"kind": "default"}))
+            else:
+                queue.append((svg_def, svg_best, {"kind": "default"}, {"kind": "best"}))
+        self.studies["validate"] = self._study("validate", fixed=True)
+        self._fixed["validate"] = queue
+
+    def run(self, port: int, interval: float = 1.0) -> None:
+        from optuna_dashboard import run_server
+
+        stop = threading.Event()
+
+        def loop():
+            while not stop.is_set():
+                try:
+                    self.tick()
+                except Exception as exc:  # keep the session alive; the cause goes to the log
+                    self.log(f"[generator] {type(exc).__name__}: {exc}")
+                stop.wait(interval)
+
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+        try:
+            run_server(self.paths.storage_url, host=HOST, port=port, artifact_store=self.store)
+        finally:
+            stop.set()

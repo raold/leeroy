@@ -17,7 +17,9 @@ class PackageTest(unittest.TestCase):
 
     def test_imports_only_the_standard_library(self):
         allowed = set(sys.stdlib_module_names) | {"leeroy_dojo"}
+        extra = {"optuna", "optuna_dashboard", "torch", "gpytorch", "botorch", "numpy"}  # the prefs extra, lazily
         for path in sorted(PACKAGE.rglob("*.py")):
+            ok = allowed | extra if path.parent.name == "prefs" and path.name in ("study.py", "posterior.py") else allowed
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -27,7 +29,7 @@ class PackageTest(unittest.TestCase):
                 else:
                     continue
                 for name in names:
-                    self.assertIn(name.split(".")[0], allowed, f"{path.name} imports {name}")
+                    self.assertIn(name.split(".")[0], ok, f"{path.name} imports {name}")
 
 
 if __name__ == "__main__":
