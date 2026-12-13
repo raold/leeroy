@@ -19,6 +19,23 @@ def test_train_runs_on_the_cpu_unless_cuda_is_asked_for():
         _parser().parse_args(["--data", "x", "train", "--device", "auto"])
 
 
+def test_deathwhisper_stays_the_default_arena():
+    assert _parser().parse_args(["--data", "x", "gate"]).arena == "deathwhisper"
+    assert _parser().parse_args(["--data", "x", "--arena", "halion", "gate"]).arena == "halion"
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["--data", "x", "--arena", "lich", "gate"])
+
+
+def test_the_halion_arena_runs_no_optimiser_before_its_gate(tmp_path):
+    code = ("import sys\nfrom leeroy_dojo.microsim.__main__ import main\n"
+            f"codes = [main(['--data', {str(tmp_path)!r}, '--arena', 'halion', c])"
+            " for c in ('calibrate', 'sweep', 'style', 'train')]\n"
+            "sys.exit(0 if codes == [2, 2, 2, 2] else 1)\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stderr.count("fidelity gate") == 4
+
+
 def test_the_data_directory_is_never_guessed(monkeypatch):
     monkeypatch.delenv(DATA_ENV, raising=False)
     with pytest.raises(SystemExit):
