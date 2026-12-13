@@ -294,7 +294,7 @@ def test_carries_are_read_from_the_log():
 
 
 def test_a_stale_fire_at_the_same_spot_cannot_steal_the_next_carry():
-    pull = synthetic_pull()
+    pull = synthetic_pull(apps=2)  # both carries logged: order links are allowed, ambiguity alone must refuse them
     t0 = pull["start_ms"]
     spot = [H.SPOT_A[0] + H.HOME[0], H.SPOT_A[1] + H.HOME[1]]
     for g in ("10", "11", "12"):  # both carriers drop at the same fixed spot; the victim stands there later
@@ -314,10 +314,33 @@ def test_a_stale_fire_at_the_same_spot_cannot_steal_the_next_carry():
 
 
 def test_fires_seen_only_by_their_ticks_link_in_summon_order():
-    pull = synthetic_pull()
+    pull = synthetic_pull(apps=2)  # the recorder's two applications, both in the log
     log = synthetic_log(pull, [("10", 16.0), ("11", 41.0)], birth=False)
     carries = G.carries_from_log(pull, G._pull_events(pull, log))
     assert [(c["fire_npc"], c["fire_link"]) for c in carries] == [(-100, "order"), (-101, "order")]
+
+
+def test_order_links_are_refused_when_a_carry_is_missing_or_the_logger_was_away():
+    # C1/F2: the recorder holds two Combustions, the log only C1 (C0 is missing). C0's fire F1 ticks after C1's drop;
+    # C1's own fire F2 never ticks and has no birth line. F1 must not be taken for C1's.
+    pull = synthetic_pull(apps=2)
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("11", 41.0)], birth=False, fire_ticks=0)
+    log["events"] = sorted(log["events"] + [[t0 + 44_600 + 1000 * j, "DAMAGE", 75882, -100, 0, 0] for j in range(3)])
+    carries = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert carries[0]["order_refused"] == "the log has 1 Combustion applications, the recorder 2"
+    assert carries[0]["fire_linked"] is False and carries[0]["fire_other"] is None
+    # the same log against a recorder that saw only C1: the order link is taken (the refusal is what unlinks it)
+    alone = synthetic_pull(apps=0)
+    alone["members"]["11"]["comb_apps"] = 1
+    carries = G.carries_from_log(alone, G._pull_events(alone, log))
+    assert carries[0]["order_refused"] == "" and carries[0]["fire_link"] == "order"
+    # and refused again when the logger (the owner) was in the twilight realm while it dropped
+    away = sorted(log["events"] + [[t0 + 30_000, "AURA_APPLIED", 74807, -1, 1, 0],
+                                   [t0 + 50_000, "AURA_REMOVED", 74807, -1, 1, 0]])
+    carries = G.carries_from_log(alone, G._pull_events(alone, {"events": away}))
+    assert carries[0]["order_refused"] == "the logger was in the twilight realm while carries dropped"
+    assert carries[0]["fire_linked"] is False
 
 
 def test_a_death_or_the_twilight_realm_ends_a_carry_the_bot_did_not_choose():

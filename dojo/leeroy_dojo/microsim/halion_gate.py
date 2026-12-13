@@ -362,7 +362,10 @@ def carries_from_log(pull: dict, events: list) -> list[dict]:
         c["blast_victims"] = sorted({str(e[4]) for e in events
                                      if e[2] == EXPLOSION and e[1] in ("DAMAGE", "MISSED") and e[3] == g
                                      and e[4] > 0 and e[4] != g and -0.05 <= e[0] - t <= BLAST_WINDOW_S})
-    link_fires(pull, events, carries)
+    refused = order_refusal(pull, events, carries)
+    for c in carries:
+        c["order_refused"] = refused
+    link_fires(pull, events, carries, allow_order=not refused)
     return carries
 
 
@@ -416,14 +419,32 @@ def _max_monotone(feasible: list[list[bool]]) -> int:
     return dp[k][m]
 
 
-def link_fires(pull: dict, events: list, carries: list[dict]) -> None:
+def order_refusal(pull: dict, events: list, carries: list[dict]) -> str:
+    """Why summon-order links cannot be trusted in this pull ('' when they can): the log holds fewer Combustion
+    applications than the recorder (a carry's lines are missing, and its fire's ticks would be taken for another's),
+    or the logger was in the twilight realm while carries dropped (heroic fire npcs burn in both realms, so their
+    ticks still reach the log while the drops do not)."""
+    why = []
+    cons = _consistency(pull, events)
+    if cons["log"]["applications"] < cons["tg"]["applications"]:
+        why.append(f"the log has {cons['log']['applications']} Combustion applications, the recorder "
+                   f"{cons['tg']['applications']}")
+    if carries:
+        lo, hi = min(c["applied_s"] for c in carries), max(c["removed_s"] for c in carries)
+        spans = realm_spans(events, _diff(pull).endswith("h"))
+        if any(a < hi and z > lo for a, z, *_ in spans.get(A.OWNER_GUID, [])):
+            why.append("the logger was in the twilight realm while carries dropped")
+    return "; ".join(why)
+
+
+def link_fires(pull: dict, events: list, carries: list[dict], allow_order: bool = True) -> None:
     """Link each carry to the fire npc it summoned, and count that fire's ticks (`fire_other`, `fire_self`).
 
     First by the npc's own birth auras (74629, 70507 on itself) on the drop's update, matched on time and, when the
-    log carries 70507's dose, on the mark's stack. Then, for fires seen only by their ticks, in summon order (spawn
-    counters rise with each summon): a monotone matching of carries in drop order to npcs in spawn order, over
-    feasible pairs, keeping only links every maximum matching shares. A carry left unlinked is unknown on both sides
-    of the fire checks (`fire_linked` False, its fire counts None)."""
+    log carries 70507's dose, on the mark's stack. Then, unless `allow_order` is off (order_refusal), for fires seen
+    only by their ticks, in summon order (spawn counters rise with each summon): a monotone matching of carries in
+    drop order to npcs in spawn order, over feasible pairs, keeping only links every maximum matching shares. A carry
+    left unlinked is unknown on both sides of the fire checks (`fire_linked` False, its fire counts None)."""
     npcs = _fire_npcs(events)
     for c in carries:
         c.update(fire_linked=False, fire_link=None, fire_npc=None, fire_other=None, fire_self=None)
@@ -448,7 +469,7 @@ def link_fires(pull: dict, events: list, carries: list[dict]) -> None:
         return all((carries[c]["removed_s"] < t) == (-npc < counter) for t, counter in fixed)
 
     feas = [[consistent(c, f) and _feasible(pull, carries[c], npcs[f]) for f in free_n] for c in free_c]
-    best = _max_monotone(feas) if free_c and free_n else 0
+    best = _max_monotone(feas) if allow_order and free_c and free_n else 0
     if best:
         # one maximum matching, then keep only the pairs every maximum matching needs
         k, m = len(free_c), len(free_n)
@@ -691,8 +712,9 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
     for p, carries, ev, judged in data:
         consistency[p["id"]] = _consistency(p, ev)
         inferred += sum(1 for v in realm_spans(ev, _diff(p).endswith("h")).values() for _, _, inf in v if inf)
+        refused = carries[0].get("order_refused", "") if carries else ""
         if not judged:
-            per_pull.append({"pull": p["id"], "carries": 0})
+            per_pull.append({"pull": p["id"], "carries": 0, "order_links_refused": refused})
             continue
         sim = replay_carries(rule, p, carries, ev, runs=runs, crowd="tracks", only=judged)
         full = replay_carries(rule, p, carries, ev, runs=runs, crowd="rule", only=judged)
@@ -702,7 +724,7 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
         own, _ = _checks(t, " (this pull)")
         per_pull.append({"pull": p["id"], "carries": t["carries"], "linked": t["linked"],
                          "totals": {k: round(float(t[k]), 3) for k in COUNTS},
-                         "checks": own})
+                         "checks": own, "order_links_refused": refused})
         sim_all += [r | {"pull": p["id"]} for r in sim]
         measured_all += [{k: c[k] for k in ("carrier", "applied_s", "removed_s", "stacks", "how", "fire_link",
                                             "fire_other", "fire_self")} | {"blast": len(c["blast_victims"]),
@@ -721,6 +743,9 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
         # more carries cannot help: the fire checks need the fires linked to their drops
         lines = ("the log has no fire-npc birth lines (74629, 70507)" if not births
                  else "the log's fire-npc birth lines (74629, 70507) cover too few fires")
+        refusals = sorted({r["order_links_refused"] for r in per_pull if r.get("order_links_refused")})
+        if refusals:
+            lines += "; order links refused: " + "; ".join(refusals)
         status = f"INCONCLUSIVE (data): the fire checks are unavailable, fires cannot be linked ({gap}; {lines})"
     informative = {
         "blast hits on others, linked carries": {"simulated": round(pooled["sim_blast"], 3),
