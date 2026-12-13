@@ -515,10 +515,11 @@ struct InsideCount
 // humanizer (#597) merged, its urgent delay holds a bot only before a landing (its deadline), which is never live, so
 // the two never meet. On the caster's map thread at the landing, on the world thread each pass; the bodies are on the
 // caster's map.
-InsideCount StopCastsInside(Event const& event, MechanicShape const& shape, Creature const* caster,
-    std::vector<Body> const& bodies)
+InsideCount StopCastsInside(Event const& event, MechanicCast const& now, Creature const* caster,
+    std::vector<Body> const& bodies, std::vector<MechanicAnchor> const& anchors)
 {
     MechanicRule const& rule = event.table->rules[event.rule];
+    HazardPoint const casterNow = caster ? PointOf(caster) : event.cast.caster;
     StopCastFacts facts;
     facts.on = enabled.load(std::memory_order_relaxed) && stopCastsEnabled.load(std::memory_order_relaxed);
     facts.kind = rule.kind;
@@ -529,8 +530,11 @@ InsideCount StopCastsInside(Event const& event, MechanicShape const& shape, Crea
         Player* player = body.player;
         std::uint32_t const guid = player->GetGUID().GetCounter();
         if (!player->IsInWorld() || !player->IsAlive() || !MechanicBinds(rule, body.role, guid, event.debuffed)
-            || (caster && !caster->InSamePhase(player) && !MechanicBindsAcrossPhases(rule))
-            || !InMechanicShape(PointOf(player), shape, player->GetCombatReach()))
+            || (caster && !caster->InSamePhase(player) && !MechanicBindsAcrossPhases(rule)))
+            continue;
+        // The body's own area, as its mechanic move resolves it (its nearest anchor for a `nearest` area).
+        auto const shape = MechanicLeaveAreaFor(rule, now, casterNow, anchors, PointOf(player));
+        if (!shape || !InMechanicShape(PointOf(player), *shape, player->GetCombatReach()))
             continue;
         ++out.inside;
         facts.inside = true;
@@ -556,8 +560,9 @@ InsideCount StopCastsInside(Event const& event, MechanicShape const& shape, Crea
     return out;
 }
 
-// The area an event makes its bound bodies leave, where its caster stands now; nullopt when it has none.
-std::optional<MechanicShape> LeaveAreaNow(Event const& event, Creature const* caster)
+// The cast as the mechanic move reads it now (Resolve): a growing cloud's current reach; nullopt for an area that
+// ends with its caster when the caster is gone. A `nearest` area's anchor is resolved per body (StopCastsInside).
+std::optional<MechanicCast> CastNow(Event const& event, Creature const* caster)
 {
     MechanicRule const& rule = event.table->rules[event.rule];
     if ((rule.area == MechanicArea::Caster || rule.area == MechanicArea::CasterReach
@@ -566,7 +571,7 @@ std::optional<MechanicShape> LeaveAreaNow(Event const& event, Creature const* ca
     MechanicCast cast = event.cast;
     if (rule.area == MechanicArea::CasterReach)
         cast.casterReach = caster->GetCombatReach();
-    return MechanicLeaveArea(rule, cast, caster ? PointOf(caster) : event.cast.caster);
+    return cast;
 }
 
 void AddStopped(std::uint64_t serial, std::optional<std::uint32_t> inside, std::uint32_t stopped)
@@ -606,10 +611,13 @@ void StopCastsAtLanding(Unit* caster, std::vector<std::uint64_t> const& serials)
                 bodies.push_back({player, member.role});
     if (bodies.empty())
         return;
+    static std::vector<MechanicAnchor> const none;
+    auto const instance = hold->instances.find(key);
+    std::vector<MechanicAnchor> const& anchors = instance == hold->instances.end() ? none : instance->second.anchors;
     for (Event const& event : landed)
-        if (auto const shape = LeaveAreaNow(event, caster->ToCreature()))
+        if (auto const now = CastNow(event, caster->ToCreature()))
         {
-            InsideCount const count = StopCastsInside(event, *shape, caster->ToCreature(), bodies);
+            InsideCount const count = StopCastsInside(event, *now, caster->ToCreature(), bodies, anchors);
             AddStopped(event.serial, count.inside, count.stopped);
         }
 }
@@ -642,8 +650,11 @@ void StopCastsPass(Snapshot const& next, std::map<MapKey, std::vector<Player*>> 
             : nullptr;
         if (caster && (!caster->IsInWorld() || !caster->IsAlive()))
             caster = nullptr;
-        if (auto const shape = LeaveAreaNow(event, caster))
-            if (std::uint32_t const stopped = StopCastsInside(event, *shape, caster, bodies).stopped)
+        static std::vector<MechanicAnchor> const none;
+        auto const instance = next.instances.find(event.key);
+        std::vector<MechanicAnchor> const& anchors = instance == next.instances.end() ? none : instance->second.anchors;
+        if (auto const now = CastNow(event, caster))
+            if (std::uint32_t const stopped = StopCastsInside(event, *now, caster, bodies, anchors).stopped)
                 AddStopped(event.serial, std::nullopt, stopped);
     }
 }

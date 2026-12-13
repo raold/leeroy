@@ -158,6 +158,13 @@ std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> c
 // A mechanic's area exists once the boss's cast completes: its start plus its cast time (an instant at once).
 bool MechanicAreaLive(std::uint64_t nowMs, std::uint64_t startMs, std::uint32_t castMs);
 
+// The area one bound body must leave, as the mechanic move resolves it for that body: a `nearest` area round the
+// anchor nearest the body (MechanicNearestAnchor over the instance's scanned anchors; none within reach: no area, as
+// the move does nothing then), every other area as the cast gives it (MechanicLeaveArea). Stop casts asks this per
+// body, so a bot in one black hole is judged by its own hole.
+std::optional<MechanicShape> MechanicLeaveAreaFor(MechanicRule const& rule, MechanicCast cast, HazardPoint casterNow,
+    std::vector<MechanicAnchor> const& anchors, HazardPoint body);
+
 // What decides whether to stop a bound member's cast.
 struct StopCastFacts
 {

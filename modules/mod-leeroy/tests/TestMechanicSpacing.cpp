@@ -501,6 +501,89 @@ LEEROY_TEST(StopCastsLetsACastFinishThatEndsBeforeTheWalkWould)
     CHECK(MechanicStopsCast(facts));
 }
 
+namespace
+{
+// Algalon's uld.algalon.leave_hole: avoid_ground round the nearest black hole, 6 yards.
+MechanicRule BlackHole()
+{
+    MechanicRule rule;
+    rule.id = "uld.algalon.leave_hole";
+    rule.kind = MechanicKind::AvoidGround;
+    rule.area = MechanicArea::Nearest;
+    rule.roles = kMechanicHealer | kMechanicMelee | kMechanicRanged;
+    rule.spells = {64445};
+    rule.radius = 6.0f;
+    rule.duration = 3.0f;
+    rule.entries = {32953, 34099};
+    return rule;
+}
+
+// What MechanicJob's StopCastsInside decides for one body, with its own area resolved as the mechanic move does.
+bool StopsFor(MechanicRule const& rule, MechanicCast const& cast, std::vector<MechanicAnchor> const& anchors,
+    HazardPoint body, std::uint32_t remainingMs, std::uint32_t walkMs)
+{
+    auto const shape = MechanicLeaveAreaFor(rule, cast, cast.caster, anchors, body);
+    StopCastFacts facts = MidCastInside();
+    facts.inside = shape && InMechanicShape(body, *shape, kReach);
+    facts.remainingMs = remainingMs;
+    facts.walkMs = walkMs;
+    return MechanicStopsCast(facts);
+}
+}
+
+LEEROY_TEST(StopCastsJudgesANearestAreaByTheBodysOwnAnchor)
+{
+    MechanicRule const rule = BlackHole();
+    MechanicCast cast; // 64445 names no place: the anchor is per body
+    cast.caster = {-50, 0, 0};
+    std::vector<MechanicAnchor> const holes{{32953, {0, 0, 0}}, {34099, {30, 0, 0}}};
+    // Without the anchor (the raw cast) there is no area at all: the bug this pins.
+    CHECK(!MechanicLeaveArea(rule, cast, cast.caster).has_value());
+    // A healer 2 yards inside the first hole, 1.5 s left of a heal, a 0.8 s walk out: stopped.
+    HazardPoint const inFirst{2, 0, 0};
+    auto const first = MechanicLeaveAreaFor(rule, cast, cast.caster, holes, inFirst);
+    CHECK(first.has_value());
+    CHECK(Near(first->origin.x, 0.0f));
+    CHECK(StopsFor(rule, cast, holes, inFirst, 1500, 800));
+    // The same healer with a cast that ends before it could be out: finished.
+    CHECK(!StopsFor(rule, cast, holes, inFirst, 600, 800));
+    // A body near the second hole is judged by that hole, not the first: 9 yards from it, outside, untouched.
+    HazardPoint const nearSecond{21, 0, 0};
+    auto const second = MechanicLeaveAreaFor(rule, cast, cast.caster, holes, nearSecond);
+    CHECK(second.has_value());
+    CHECK(Near(second->origin.x, 30.0f));
+    CHECK(!StopsFor(rule, cast, holes, nearSecond, 1500, 800));
+    // One inside the second hole is stopped by its own hole.
+    CHECK(StopsFor(rule, cast, holes, HazardPoint{27, 0, 0}, 1500, 800));
+    // No hole within reach of the body: no area, nothing stopped (the move does nothing either).
+    CHECK(!MechanicLeaveAreaFor(rule, cast, cast.caster, holes, HazardPoint{0, 80, 0}).has_value());
+    CHECK(!StopsFor(rule, cast, holes, HazardPoint{0, 80, 0}, 1500, 800));
+    // A hole of an entry the rule does not name is no anchor.
+    CHECK(!MechanicLeaveAreaFor(rule, cast, cast.caster, {{12345, {2, 0, 0}}}, inFirst).has_value());
+}
+
+LEEROY_TEST(StopCastsResolvesEveryOtherAreaAsTheCastGivesIt)
+{
+    // dest, ring, line and caster areas need nothing per body: the same shape whoever asks.
+    MechanicCast cast;
+    cast.caster = {0, 0, 0};
+    cast.dest = HazardPoint{10, 0, 0};
+    std::vector<MechanicAnchor> const holes{{32953, {50, 0, 0}}};
+    for (MechanicArea area : {MechanicArea::Dest, MechanicArea::Ring, MechanicArea::Line, MechanicArea::Caster})
+    {
+        MechanicRule rule = BlackHole();
+        rule.area = area;
+        rule.entries.clear();
+        rule.range = 10.0f;
+        auto const direct = MechanicLeaveArea(rule, cast, cast.caster);
+        auto const forA = MechanicLeaveAreaFor(rule, cast, cast.caster, holes, {11, 0, 0});
+        auto const forB = MechanicLeaveAreaFor(rule, cast, cast.caster, holes, {-30, 5, 0});
+        CHECK(direct.has_value() && forA.has_value() && forB.has_value());
+        CHECK(Near(forA->origin.x, direct->origin.x) && Near(forB->origin.x, direct->origin.x));
+        CHECK(Near(forA->radius, direct->radius) && Near(forA->length, direct->length));
+    }
+}
+
 LEEROY_TEST(StopCastsOnlyForABotMidCastInsideAnAreaItMustLeave)
 {
     CHECK(MechanicStopsCast(MidCastInside()));

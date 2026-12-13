@@ -182,6 +182,18 @@ bool MechanicAreaLive(std::uint64_t nowMs, std::uint64_t startMs, std::uint32_t 
     return nowMs >= startMs + castMs;
 }
 
+std::optional<MechanicShape> MechanicLeaveAreaFor(MechanicRule const& rule, MechanicCast cast, HazardPoint casterNow,
+    std::vector<MechanicAnchor> const& anchors, HazardPoint body)
+{
+    if (rule.area == MechanicArea::Nearest)
+    {
+        cast.nearest = MechanicNearestAnchor(anchors, rule.entries, body);
+        if (!cast.nearest)
+            return std::nullopt;
+    }
+    return MechanicLeaveArea(rule, cast, casterNow);
+}
+
 bool MechanicStopsCast(StopCastFacts const& facts)
 {
     return facts.on && facts.kind == MechanicKind::AvoidGround && facts.inside && facts.casting && facts.live

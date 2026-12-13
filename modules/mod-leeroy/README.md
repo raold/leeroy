@@ -1252,7 +1252,9 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
 - **Stop casts (`Leeroy.Mechanics.StopCasts`, default 1, `.reload config`).** Playerbots runs no action while a
   cast is being prepared, so a bot that a ground area landed on finished its cast inside before it walked out. When
   an `avoid_ground` cast lands (`OnSpellCast`, the boss's map thread), and again on every 250 ms pass while it is in
-  force, a bound responder standing in its area with a cast being prepared (or a channel that holds it still) gets
+  force, a bound responder standing in its area (its own area as its mechanic move resolves it: for a `nearest` area
+  such as Algalon's black holes, the hole nearest that body, from the same scanned anchors; `MechanicLeaveAreaFor`)
+  with a cast being prepared (or a channel that holds it still) gets
   playerbots' `RequestSpellInterrupt` and `ResetActionDuration`, but only when all of these hold
   (`MechanicStopsCast`): the area is live (the cast landed, or its start plus the boss's cast time has passed, so a
   Meteor Strike's or a Cosmic Smash's pre-landing window leaves casts alone); the bot can move (playerbots'
