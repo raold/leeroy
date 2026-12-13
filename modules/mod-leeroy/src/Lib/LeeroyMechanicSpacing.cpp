@@ -51,6 +51,19 @@ bool SpacingRole(std::uint8_t role)
     return role == kMechanicHealer || role == kMechanicRanged;
 }
 
+SpacingEngagement SpacingEngagementFor(bool responderOn, bool bossEngaged, bool spacingOn)
+{
+    SpacingEngagement out;
+    out.observe = responderOn && bossEngaged;
+    out.space = out.observe && spacingOn;
+    return out;
+}
+
+bool SpacingCountsBot(std::uint8_t role, bool alive, bool combat)
+{
+    return SpacingRole(role) && alive && combat;
+}
+
 bool SpacingApplies(SpacingFacts const& facts)
 {
     return facts.on && facts.engaged && SpacingRole(facts.role) && facts.combat && !facts.bound && !facts.yielded

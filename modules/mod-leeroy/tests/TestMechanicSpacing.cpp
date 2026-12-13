@@ -66,6 +66,39 @@ LEEROY_TEST(SpacingMovesHealersAndRangedOnlyMeleeAndTanksStayOnTheBoss)
     CHECK(!SpacingApplies(Idle(kMechanicTank)));
 }
 
+LEEROY_TEST(SpacingSwitchOffObservesTheEncounterButNeverSpaces)
+{
+    // Spacing off (a control arm): the run and phase lines are still logged, the spacing never runs (no keys, so
+    // SpacingBinds answers false, no owner read, no hazard scan) and no body may space.
+    SpacingEngagement off = SpacingEngagementFor(true, true, false);
+    CHECK(off.observe);
+    CHECK(!off.space);
+    SpacingFacts facts = Idle(kMechanicRanged);
+    facts.on = false;
+    CHECK(!SpacingApplies(facts));
+    // Spacing on: both.
+    SpacingEngagement const on = SpacingEngagementFor(true, true, true);
+    CHECK(on.observe && on.space);
+    // The responder off (no table, Leeroy.Mechanics.Enable 0) or no boss in the fight: nothing at all.
+    for (bool spacing : {false, true})
+    {
+        SpacingEngagement const none = SpacingEngagementFor(false, true, spacing);
+        CHECK(!none.observe && !none.space);
+        SpacingEngagement const idle = SpacingEngagementFor(true, false, spacing);
+        CHECK(!idle.observe && !idle.space);
+    }
+}
+
+LEEROY_TEST(SpacingChurnCountsLivingHealersAndRangedInTheFight)
+{
+    CHECK(SpacingCountsBot(kMechanicHealer, true, true));
+    CHECK(SpacingCountsBot(kMechanicRanged, true, true));
+    CHECK(!SpacingCountsBot(kMechanicRanged, false, true)); // dead
+    CHECK(!SpacingCountsBot(kMechanicHealer, true, false)); // waiting outside the fight
+    CHECK(!SpacingCountsBot(kMechanicMelee, true, true));
+    CHECK(!SpacingCountsBot(kMechanicTank, true, true));
+}
+
 LEEROY_TEST(SpacingSwitchOffLeavesEveryBodyAlone)
 {
     for (std::uint8_t role : {kMechanicTank, kMechanicHealer, kMechanicMelee, kMechanicRanged})

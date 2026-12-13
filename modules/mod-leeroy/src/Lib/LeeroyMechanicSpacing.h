@@ -65,6 +65,18 @@ inline constexpr float kSpacingHealerYards = 38.0f;
 // Who spaces: healers and ranged.
 bool SpacingRole(std::uint8_t role);
 
+// What an engaged listed encounter gets. `observe`: its run and phase lines (mechanic_spacing on/regroup/off), logged
+// whenever the responder is on, so both arms of an A/B split at their own boss timing. `space`: the spacing itself
+// (its lock-free keys, the owner's tanking read, the hazard scan), only with Leeroy.Mechanics.Spacing on.
+struct SpacingEngagement
+{
+    bool observe = false;
+    bool space = false;
+};
+SpacingEngagement SpacingEngagementFor(bool responderOn, bool bossEngaged, bool spacingOn);
+// Whom the churn rate counts (`bots=`): a healer or ranged responder, alive and in the fight.
+bool SpacingCountsBot(std::uint8_t role, bool alive, bool combat);
+
 // What decides whether one body spaces now.
 struct SpacingFacts
 {

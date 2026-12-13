@@ -1493,11 +1493,14 @@ void TickMechanics(std::uint32_t diffMs)
                     if (auto const boss = FindSpacingBoss(bodies->second.front()->GetMap(), ScanCentres(bodies->second),
                             encounter->boss))
                     {
+                        SpacingEngagement const engagement = SpacingEngagementFor(on, true, spacingOn);
+                        if (!engagement.observe)
+                            continue;
                         instance.spacingBoss = boss->at;
                         instance.spacingBossPct = boss->healthPct;
                         instance.spacingYards = encounter->yards;
                         engaged.insert(key);
-                        if (!spacingOn)
+                        if (!engagement.space)
                             continue;
                         if (std::uint32_t const human = HumanGuid())
                             if (Player* owner = FindOnline(human); owner && owner->IsInWorld() && owner->IsAlive()
@@ -1588,8 +1591,16 @@ void TickMechanics(std::uint32_t diffMs)
         std::uint64_t const now = NowMs();
         auto spacers = [&](MapKey const& key)
         {
-            return static_cast<std::uint32_t>(std::count_if(next->members.begin(), next->members.end(),
-                [&](auto const& item) { return item.second.key == key && SpacingRole(item.second.role); }));
+            auto const bodies = collected.responders.find(key);
+            if (bodies == collected.responders.end())
+                return std::uint32_t(0);
+            return static_cast<std::uint32_t>(std::count_if(bodies->second.begin(), bodies->second.end(),
+                [&](Player* body)
+                {
+                    auto const member = next->members.find(body->GetGUID().GetCounter());
+                    return member != next->members.end()
+                        && SpacingCountsBot(member->second.role, body->IsAlive(), body->IsInCombat());
+                }));
         };
         for (MapKey const& key : engaged)
         {
