@@ -39,6 +39,9 @@ CLOUD_MAX_UNSTARTED = 2
 # where it stands (a hazard exit never interrupts a cast for a zone that stays), so the case fails only above this
 # share of its exposures.
 CLOUD_STAYED_SHARE = 0.02
+# An exposure with no answer (a member that never moved, or never left) counts in the quantiles at the cloud's life
+# less its first second: it stood there at least that long.
+STAYED_MS = 7000
 REZ_CASES = ("rez", "rez-solo")
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
 # with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
@@ -152,24 +155,31 @@ def _count(o, key):
 CLOUD_COUNTS = ("rounds", "placed", "missing", "hits", "damage", "member_ticks", "combat_ticks", "dummy_ticks",
                 "round_ms", "life_ms")
 CLOUD_MEMBER_COUNTS = ("slot", "guid", "exposures", "answered", "stayed", "lost", "died", "clear", "unstarted",
-                       "started_inside", "entries", "answer_ms", "answer_ms2", "inside_ms", "hits")
+                       "started_inside", "entries", "answer_ms", "answer_ms2", "inside_ms", "hits", "moved", "still",
+                       "moving_at_start")
+CLOUD_MEMBER_LISTS = ("answers", "moves", "estimates")
 OUTCOMES = ("answered", "stayed", "lost", "died", "clear", "unstarted")
 BEGUN_INSIDE = ("answered", "stayed", "lost", "died")
 
 
 def clouds_valid(clouds):
     """The clouds block of the native observation, as DojoPoison.cpp's Status writes it, and consistent: each member's
-    outcomes add up to its exposures, those begun inside to its started_inside count, its kept answers to its answered
-    count (up to 64), and the exposures to the clouds placed."""
+    outcomes add up to its exposures, those begun inside to its started_inside count, its kept answers (exits) to its
+    answered count and its kept first movements to its moved count (up to 64), its exposures begun inside and not
+    lost to its movement counts, and the exposures to the clouds placed."""
     if not (isinstance(clouds, dict) and all(type(clouds.get(k)) is int and clouds[k] >= 0 for k in CLOUD_COUNTS)
             and type(clouds.get("aura_seen")) is bool and isinstance(clouds.get("members"), list)
             and len(clouds["members"]) == 9):
         return False
     for m in clouds["members"]:
         if not (isinstance(m, dict) and all(type(m.get(k)) is int and m[k] >= 0 for k in CLOUD_MEMBER_COUNTS)
-                and isinstance(m.get("answers"), list) and all(type(a) is int and a >= 0 for a in m["answers"])
+                and all(isinstance(m.get(k), list) and all(type(a) is int and a >= 0 for a in m[k])
+                        for k in CLOUD_MEMBER_LISTS)
                 and sum(m[k] for k in OUTCOMES) == m["exposures"] and len(m["answers"]) == min(m["answered"], 64)
-                and m["started_inside"] == sum(m[k] for k in BEGUN_INSIDE)):
+                and m["started_inside"] == sum(m[k] for k in BEGUN_INSIDE)
+                and m["moved"] + m["still"] + m["moving_at_start"] == m["started_inside"] - m["lost"]
+                and len(m["moves"]) == min(m["moved"], 64)
+                and len(m["estimates"]) <= min(m["answered"], m["moved"] + m["still"])):
             return False
     return (sorted(m["slot"] for m in clouds["members"]) == list(range(9))
             and sum(m["exposures"] for m in clouds["members"]) == clouds["placed"]
@@ -187,12 +197,14 @@ def _quantile(values, q):
 def clouds_summary(clouds):
     """The clouds block pooled over the members. Exposures are those with a verdict: begun inside and answered, stayed
     or died (a cloud that went early, one its member was already out of, or one whose poison never began has none).
-    Answers: count, mean, median and p90 ms; members exposed: those a cloud began with inside it; entries (walks back
-    in) per exposure; the fight's shares of member ticks."""
+    Answers (exits): count, mean, median and p90 ms; first movements (moves, each still exposure at its cloud's life):
+    median and p90; members exposed: those a cloud began with inside it; entries (walks back in) per exposure; the
+    fight's shares of member ticks."""
     members = clouds["members"]
     exposures = sum(m["answered"] + m["stayed"] + m["died"] for m in members)
     answered = sum(m["answered"] for m in members)
     answers = [a for m in members for a in m["answers"]]
+    moves = [a for m in members for a in m["moves"] + [STAYED_MS] * m["still"]]
     ticks = clouds["member_ticks"]
     return dict(rounds=clouds["rounds"], placed=clouds["placed"], hits=clouds["hits"], damage=clouds["damage"],
                 exposures=exposures, answered=answered, stayed=sum(m["stayed"] for m in members),
@@ -201,6 +213,8 @@ def clouds_summary(clouds):
                 exposed_members=sum(1 for m in members if m["started_inside"] > 0),
                 answer_ms=sum(m["answer_ms"] for m in members) / answered if answered else None,
                 answer_median_ms=_quantile(answers, 0.5), answer_p90_ms=_quantile(answers, 0.9),
+                move_median_ms=_quantile(moves, 0.5), move_p90_ms=_quantile(moves, 0.9),
+                moving_at_start=sum(m["moving_at_start"] for m in members),
                 entries_per_exposure=sum(m["entries"] for m in members) / exposures if exposures else None,
                 inside_ms_per_exposure=sum(m["inside_ms"] for m in members) / exposures if exposures else None,
                 combat_share=clouds["combat_ticks"] / ticks if ticks else None,

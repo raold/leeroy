@@ -683,14 +683,26 @@ class CampaignWiringTest(unittest.TestCase):
         self.assertTrue(missing[0])
 
 
-def cloud_member(i, answers=None, **changes):
-    """One member's native clouds counts: 8 exposures, each begun inside and answered (the given answers, ms)."""
+def with_moves(member, moves=None):
+    """A member's movement counts: unless given, every exposure it began inside and did not lose moved (at 500 ms),
+    and every exit of those has an estimate of 500 ms."""
+    member.setdefault("still", 0)
+    member.setdefault("moving_at_start", 0)
+    member.setdefault("moved", member["started_inside"] - member["lost"] - member["still"] - member["moving_at_start"])
+    member["moves"] = list(moves) if moves is not None else [500] * member["moved"]
+    member.setdefault("estimates", [500] * min(member["answered"], member["moved"] + member["still"]))
+    return member
+
+
+def cloud_member(i, answers=None, moves=None, **changes):
+    """One member's native clouds counts: 8 exposures, each begun inside and answered (the given exits, ms), each
+    moved (the given first movements, else 500 ms)."""
     answers = list(answers if answers is not None else [900] * 8)
     member = dict(slot=i, guid=100 + i, exposures=len(answers), answered=len(answers), stayed=0, lost=0, died=0,
                   clear=0, unstarted=0, started_inside=len(answers), entries=0, answer_ms=sum(answers),
                   answer_ms2=sum(a * a for a in answers), answers=answers, inside_ms=950 * len(answers), hits=2)
     member.update(changes)
-    return member
+    return with_moves(member, moves)
 
 
 def clouds(members=None, **changes):
@@ -723,6 +735,7 @@ class CloudsTest(unittest.TestCase):
         self.assertEqual((summary["exposures"], summary["answered"], summary["exposed_members"]), (72, 72, 9))
         self.assertAlmostEqual(summary["answer_ms"], 900.0)
         self.assertEqual((summary["answer_median_ms"], summary["answer_p90_ms"]), (900, 900))
+        self.assertEqual((summary["move_median_ms"], summary["move_p90_ms"], summary["moving_at_start"]), (500, 500, 0))
         self.assertAlmostEqual(summary["inside_ms_per_exposure"], 950.0)
         # The fight is a covariate in the receipt, never a gate (M2, R-C).
         self.assertAlmostEqual(summary["combat_share"], 6000 / 9000)
@@ -797,6 +810,16 @@ class CloudsTest(unittest.TestCase):
         clear = [cloud_member(i) for i in range(9)]
         clear[6] = cloud_member(6, [900] * 7, exposures=8, clear=1)
         self.assertTrue(poison.clouds_valid(clouds(clear)))
+        # Movement counts add up to the exposures begun inside and not lost, the kept moves to the moved count.
+        moving = [cloud_member(i) for i in range(9)]
+        moving[1] = cloud_member(1, moved=6, still=1, moving_at_start=1, moves=[500] * 6)
+        self.assertTrue(poison.clouds_valid(clouds(moving)))
+        short = [cloud_member(i) for i in range(9)]
+        short[1] = cloud_member(1, moved=6, still=1, moves=[500] * 6)
+        self.assertFalse(poison.clouds_valid(clouds(short)))
+        kept = [cloud_member(i) for i in range(9)]
+        kept[1]["moves"] = [500] * 7
+        self.assertFalse(poison.clouds_valid(clouds(kept)))
 
     def test_the_lanes_rules_still_hold_for_the_other_cases(self):
         o = observation("cross")
@@ -818,6 +841,9 @@ class CloudsTest(unittest.TestCase):
         self.assertNotIn("EngagedMembers", source)
         self.assertIn("dummyTicks += p->GetVictim() == target", source)
         self.assertIn("CloseCloud(track, Dojo::Poison::CloudClose::CloudGone)", source)
+        # The reaction is the first movement: a new movement spline, or more than MoveYards from where it stood.
+        self.assertIn("p->movespline->GetId() != track.startSpline", source)
+        self.assertIn("> Dojo::Poison::MoveYards", source)
         # Inside is the cloud's own hit test (its spell script's IsWithinDist3d with no extra distance).
         self.assertIn("cloud->IsWithinDist3d(p, 0.f)", source)
         self.assertIn('{"clouds", cloudsJson}', source)

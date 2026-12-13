@@ -1381,8 +1381,8 @@ test, and each member against itself in the control), and deaths and hits are no
 kill when deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). On `poison-cross` its
 keep covers follow and precision; `--case poison-clouds` is the case that makes the urgent delay act, and there the
 urgent spread, hits within 1.2x of the humanizer alone, time inside a cloud paired by member (250 ms), the slowest
-member's median first step out (1.5 s) and whether every run exercised the path are judged; the report's scope says
-which.
+member's median reaction, poison to first movement (1.5 s), and whether every run exercised the path are judged; the
+report's scope says which.
 H1 does
 not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
@@ -1390,7 +1390,8 @@ Hazard hits are not counted here: the training ground's `taken_by` and `living_p
 hazard hits per member-minute rise more than 50% over control, if any death is counted, or if pmon shows more than
 about 20 us per bot per update; the first lever is a smaller urgent class (tau 0.08, mu 0.25). On `poison-clouds` the
 delay is the point, so the hits line there is a 2.0x budget (the expected cost of the urgent draw against 1 s ticks is
-about 1.7x) beside an absolute band: median first step out at most 1.25 s, p90 at most 2.0 s, no death.
+about 1.7x) beside an absolute band on the reaction (poison to first movement, as his own dodge is timed): median
+at most 1.25 s, p90 at most 2.0 s, no death.
 **Native rebuild required.**
 
 # The owner's strings in game
