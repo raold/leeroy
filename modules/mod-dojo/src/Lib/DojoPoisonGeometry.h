@@ -82,16 +82,16 @@ struct CloudExposure
     bool left = false;           // the member was outside its reach with the poison on, at least once
     bool inside = false;         // inside at the last tick (for entries)
     bool ended = false;          // closed (CloudClose)
-    bool movingAtStart = false;  // the member was already moving when the poison began (no reaction to time)
-    bool moved = false;          // it has moved since the poison began
+    bool movingAtStart = false;  // the member was already moving out when the poison began (no reaction to time)
+    bool moved = false;          // it has moved out since the poison began (MovesOut)
     std::uint32_t insideMs = 0;  // time inside the reach while the poison was on, re-entries included
     std::uint32_t leaveMs = 0;   // from the poison's start to the first moment outside it (the exit)
-    std::uint32_t moveMs = 0;    // from the poison's start to its first movement (the reaction, as his dodge is timed)
+    std::uint32_t moveMs = 0;    // from the poison's start to its first move out (the reaction, as his dodge is timed)
     std::uint32_t entries = 0;   // walks back in after the poison began (an outside tick, then an inside one)
 };
 // One tick of `diffMs`: `poisonOn` the cloud carries its aura, `inside` the member stands within its reach (alive),
-// `moved` it has moved since the poison began (the runtime's test: a new movement spline, or more than MoveYards from
-// where it stood), `moving` it is moving now (read on the poison's first tick only). True on the tick it first leaves.
+// `moved` it moves out of the cloud now (MovesOut), `moving` it is moving out now (MovingOut, read on the poison's
+// first tick only). True on the tick it first leaves.
 inline bool CloudSample(CloudExposure& e, bool poisonOn, bool inside, bool moved, bool moving, std::uint32_t diffMs)
 {
     if (e.ended || !poisonOn)
@@ -154,10 +154,24 @@ enum class CloudOutcome : std::uint8_t
     Clear,
     Unstarted,
 };
-// A member has moved once it stands more than this from where it stood when the poison began.
+// A member moves out of a cloud once it stands this much farther from the cloud's centre than when the poison began.
 inline constexpr float MoveYards = 0.5f;
-// How an exposure's first movement counts, for one begun inside that did not close Lost: Moving, the member was
-// already moving when the poison began (no reaction to time); Moved, it moved (its moveMs); Still, it never did.
+// The reaction the urgent delay holds is the move out of the cloud, so only a movement directed out counts: a movement
+// spline begun since the poison began (`newSpline`) whose destination lies outside the cloud's current reach
+// (`destDist` > `reach`, both from the cloud's centre), or a displacement that leaves the member more than MoveYards
+// farther from the centre (`nowDist`) than it stood when the poison began (`startDist`). A melee chase or a caster's
+// step that stays inside, or closes in, is not one.
+inline bool MovesOut(float startDist, float nowDist, bool newSpline, float destDist, float reach)
+{
+    return (newSpline && destDist > reach) || nowDist - startDist > MoveYards;
+}
+// Already moving out when the poison began: an unfinished spline whose destination lies outside the reach.
+inline bool MovingOut(bool splineActive, float destDist, float reach)
+{
+    return splineActive && destDist > reach;
+}
+// How an exposure's reaction counts, for one begun inside that did not close Lost: Moving, the member was already
+// moving out when the poison began (no reaction to time); Moved, it moved out (its moveMs); Still, it never did.
 enum class CloudMove : std::uint8_t
 {
     Moving,
@@ -169,6 +183,12 @@ inline CloudMove CloudMoveOf(CloudExposure const& e)
     if (e.movingAtStart)
         return CloudMove::Moving;
     return e.moved ? CloudMove::Moved : CloudMove::Still;
+}
+// The exposures the judge reads, time inside included: begun with the member inside, and not lost to a cloud gone
+// early. (A Clear exposure's member may walk in later; that time is not one of them.)
+inline bool CloudJudged(CloudExposure const& e, CloudOutcome outcome)
+{
+    return e.startedInside && outcome != CloudOutcome::Lost && outcome != CloudOutcome::Unstarted;
 }
 inline CloudOutcome CloudEnd(CloudExposure& e, CloudClose why)
 {

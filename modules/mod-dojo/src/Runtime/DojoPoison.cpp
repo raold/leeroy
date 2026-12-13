@@ -127,9 +127,9 @@ struct CloudTrack
     std::size_t slot = 0;
     uint32 placedMs = 0;
     Dojo::Poison::CloudExposure exposure;
-    // Read when its poison begins: where the member stood, its movement spline then, and the walk to the reach's edge
-    // at its run speed (for the exit-based estimate of its reaction).
-    float startX = 0.f, startY = 0.f, startZ = 0.f;
+    // Read when its poison begins: the member's distance from the cloud's centre, its movement spline then, and the
+    // walk to the reach's edge at its run speed (for the exit-based estimate of its reaction).
+    float startDist = 0.f;
     uint32 startSpline = 0, walkMs = 0;
 };
 
@@ -567,22 +567,22 @@ struct Trial
         CloudOutcome const outcome = Dojo::Poison::CloudEnd(track.exposure, why);
         auto const& e = track.exposure;
         std::size_t const slot = track.slot;
-        if (outcome != CloudOutcome::Lost) // a cloud gone early leaves no verdict, so none of its time either
+        // Only the judged exposures (begun inside, not lost) give time inside, entries and reactions, so every count
+        // the judge divides covers the same exposures.
+        if (Dojo::Poison::CloudJudged(e, outcome))
         {
             insideMs[slot] += e.insideMs;
             entries[slot] += e.entries;
-            if (e.startedInside)
-                switch (Dojo::Poison::CloudMoveOf(e))
-                {
-                    case Dojo::Poison::CloudMove::Moving: ++movingAtStart[slot]; break;
-                    case Dojo::Poison::CloudMove::Moved:
-                        ++moved[slot];
-                        if (moves[slot].size() < MaxAnswersKept) moves[slot].push_back(e.moveMs);
-                        break;
-                    case Dojo::Poison::CloudMove::Still: ++still[slot]; break;
-                }
-            if (outcome == CloudOutcome::Answered && e.startedInside && !e.movingAtStart
-                && estimates[slot].size() < MaxAnswersKept)
+            switch (Dojo::Poison::CloudMoveOf(e))
+            {
+                case Dojo::Poison::CloudMove::Moving: ++movingAtStart[slot]; break;
+                case Dojo::Poison::CloudMove::Moved:
+                    ++moved[slot];
+                    if (moves[slot].size() < MaxAnswersKept) moves[slot].push_back(e.moveMs);
+                    break;
+                case Dojo::Poison::CloudMove::Still: ++still[slot]; break;
+            }
+            if (outcome == CloudOutcome::Answered && !e.movingAtStart && estimates[slot].size() < MaxAnswersKept)
                 estimates[slot].push_back(e.leaveMs > track.walkMs ? e.leaveMs - track.walkMs : 0);
         }
         startedInside[slot] += e.startedInside ? 1 : 0;
@@ -666,22 +666,26 @@ struct Trial
             }
             bool const poisonOn = cloud->HasAura(Dojo::Poison::CloudAura);
             cloudAuraSeen = cloudAuraSeen || poisonOn;
+            float const reach = cloud->GetObjectSize(), nowDist = cloud->GetExactDist(p);
             if (poisonOn && !track.exposure.started)
             {
-                // The poison begins: where the member stands, its spline, and its walk out (the reach less its distance
-                // from the cloud's centre, at its run speed).
-                track.startX = p->GetPositionX(); track.startY = p->GetPositionY(); track.startZ = p->GetPositionZ();
+                // The poison begins: the member's distance from the centre, its spline, and its walk out (the reach
+                // less that distance, at its run speed).
+                track.startDist = nowDist;
                 track.startSpline = p->movespline->GetId();
-                float const edge = std::max(0.f, cloud->GetObjectSize() - cloud->GetExactDist(p));
                 float const speed = p->GetSpeed(MOVE_RUN);
-                track.walkMs = speed > 0.f ? uint32(1000.f * edge / speed) : 0;
+                track.walkMs = speed > 0.f ? uint32(1000.f * std::max(0.f, reach - nowDist) / speed) : 0;
             }
-            // Moved: a movement spline begun since the poison began, or more than MoveYards from where it stood.
-            bool const moving = !p->movespline->Finalized();
+            // A move out of the cloud (Dojo::Poison::MovesOut): a spline begun since the poison began that ends outside
+            // the current reach, or MoveYards farther from the centre than at the start.
+            bool const splineActive = !p->movespline->Finalized();
+            Movement::Vector3 const dest = p->movespline->FinalDestination();
+            float const destDist = splineActive ? cloud->GetExactDist(dest.x, dest.y, dest.z) : 0.f;
             bool const movedNow = track.exposure.started
-                && ((moving && p->movespline->GetId() != track.startSpline)
-                    || p->GetExactDist(track.startX, track.startY, track.startZ) > Dojo::Poison::MoveYards);
-            Dojo::Poison::CloudSample(track.exposure, poisonOn, cloud->IsWithinDist3d(p, 0.f), movedNow, moving, diff);
+                && Dojo::Poison::MovesOut(track.startDist, nowDist,
+                    splineActive && p->movespline->GetId() != track.startSpline, destDist, reach);
+            Dojo::Poison::CloudSample(track.exposure, poisonOn, cloud->IsWithinDist3d(p, 0.f), movedNow,
+                Dojo::Poison::MovingOut(splineActive, destDist, reach), diff);
             open = true;
         }
         if (cloudRound >= CloudRounds && !open) Phase("cleanup");
