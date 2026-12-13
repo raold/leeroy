@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <vector>
 
 using namespace Leeroy::Guild;
@@ -50,8 +51,143 @@ LEEROY_TEST(SpacingListsDeathwhisperAtDeathAndDecaysReach)
     CHECK_EQ(encounter->boss, 36855u);
     // Death and Decay: an 8-yard circle, and the core counts the target's 1.5-yard combat reach.
     CHECK(Near(encounter->yards, 8.0f + 1.5f));
-    CHECK(!SpacingEncounterOn(649).has_value());
+    CHECK(!SpacingEncounterOn(616).has_value());
     CHECK(!SpacingEncounterOn(0).has_value());
+}
+
+LEEROY_TEST(SpacingListsFaerlinaAtRainOfFiresReach)
+{
+    auto const encounter = SpacingEncounterOn(533);
+    CHECK(encounter.has_value());
+    CHECK_EQ(encounter->boss, 15953u);
+    // Rain of Fire: a 10-yard circle round a random player, and the core counts the target's 1.5-yard reach.
+    CHECK(Near(encounter->yards, 10.0f + 1.5f));
+    // No phase: stock never regroups her raid, so no ring at any health.
+    CHECK(Near(encounter->regroupYards, 0.0f));
+    for (float pct : {100.0f, 50.0f, 1.0f, 0.0f})
+        CHECK(!SpacingRegroups(*encounter, pct));
+}
+
+LEEROY_TEST(SpacingListsJaraxxusAtFelLightningsJump)
+{
+    auto const encounter = SpacingEncounterOn(649);
+    CHECK(encounter.has_value());
+    CHECK_EQ(encounter->boss, 34780u);
+    // Fel Lightning jumps 10 yards, counted between both bodies' 1.5-yard reach.
+    CHECK(Near(encounter->yards, 10.0f + 2 * 1.5f));
+    CHECK(Near(encounter->regroupYards, 0.0f));
+    for (float pct : {100.0f, 50.0f, 1.0f, 0.0f})
+        CHECK(!SpacingRegroups(*encounter, pct));
+    // Two casters 12.9 yards apart: one jump reaches the other, so they space; 13.1 apart they do not.
+    HazardPoint const at{0, 0, 0};
+    CHECK(SpacingCrowded(at, {{12.9f, 0, 0}}, encounter->yards));
+    CHECK(!SpacingCrowded(at, {{13.1f, 0, 0}}, encounter->yards));
+}
+
+LEEROY_TEST(SpacingListsOneFightPerMapAndDeathwhisperAsBefore)
+{
+    // SpacingEncounterOn answers the first entry on a map, so no map may list two.
+    std::size_t const count = std::size(kSpacingEncounters);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        for (std::size_t j = i + 1; j < count; ++j)
+            CHECK(kSpacingEncounters[i].map != kSpacingEncounters[j].map);
+        auto const found = SpacingEncounterOn(kSpacingEncounters[i].map);
+        CHECK(found.has_value());
+        CHECK_EQ(found->boss, kSpacingEncounters[i].boss);
+    }
+    // Deathwhisper's entry is untouched by the new ones.
+    SpacingEncounter const dw = *SpacingEncounterOn(631);
+    CHECK(dw.yards == 9.5f && dw.regroupYards == 17.5f && dw.regroupAtPct == 95.0f);
+    CHECK(dw.regroup.x == -593.7436f && dw.regroup.y == 2211.298f && dw.regroup.z == 49.476673f);
+}
+
+LEEROY_TEST(SpacingFaerlinaAndJaraxxusSpaceIdleHealersAndRangedAndYieldToStock)
+{
+    for (std::uint32_t map : {533u, 649u})
+    {
+        SpacingEncounter const encounter = *SpacingEncounterOn(map);
+        // Who: healers and ranged; melee and tanks stay on the boss and have no ranges to keep.
+        CHECK(SpacingApplies(Idle(kMechanicHealer)) && SpacingApplies(Idle(kMechanicRanged)));
+        CHECK(!SpacingApplies(Idle(kMechanicMelee)) && !SpacingApplies(Idle(kMechanicTank)));
+        for (std::uint8_t role : {kMechanicMelee, kMechanicTank})
+        {
+            SpacingLeashFacts facts;
+            facts.role = role;
+            CHECK(SpacingLeashes(encounter, facts).empty());
+        }
+        // Waits as at Deathwhisper: a mechanic in force (Rain of Fire, the Fel Lightning spread, Infernal Eruption),
+        // the raid lead's order or a stock move, an add on it (Faerlina's followers, a Mistress of Pain), a cast.
+        for (bool SpacingFacts::*wait : {&SpacingFacts::bound, &SpacingFacts::yielded, &SpacingFacts::chased,
+                 &SpacingFacts::casting, &SpacingFacts::hazard})
+        {
+            SpacingFacts facts = Idle(kMechanicRanged);
+            facts.*wait = true;
+            CHECK(!SpacingApplies(facts));
+        }
+        CHECK(SpacingYieldsToStock(SpacingMove::Combat, false, kSpacingStockYieldMs - 1));
+        // Ranges: a ranged member the boss and its own target at 28 yards, at any health (no ring).
+        HazardPoint const boss{100, 100, 0};
+        SpacingLeashFacts ranged;
+        ranged.role = kMechanicRanged;
+        ranged.boss = boss;
+        ranged.target = HazardPoint{110, 100, 0};
+        for (float pct : {100.0f, 20.0f, 1.0f})
+        {
+            ranged.bossHealthPct = pct;
+            auto const leashes = SpacingLeashes(encounter, ranged);
+            CHECK_EQ(leashes.size(), std::size_t(2));
+            for (SpacingLeash const& leash : leashes)
+                CHECK(Near(leash.yards, kSpacingRangedYards));
+        }
+        // A healer every tank at 38 yards, else the boss; never a ring.
+        SpacingLeashFacts healer;
+        healer.role = kMechanicHealer;
+        healer.boss = boss;
+        healer.bossHealthPct = 1.0f;
+        healer.tanks = {HazardPoint{102, 100, 0}, HazardPoint{98, 100, 0}};
+        auto leashes = SpacingLeashes(encounter, healer);
+        CHECK_EQ(leashes.size(), std::size_t(2));
+        for (SpacingLeash const& leash : leashes)
+            CHECK(Near(leash.yards, kSpacingHealerYards));
+        healer.tanks.clear();
+        leashes = SpacingLeashes(encounter, healer);
+        CHECK_EQ(leashes.size(), std::size_t(1));
+        CHECK(Near(leashes[0].at.x, boss.x) && Near(leashes[0].yards, kSpacingHealerYards));
+    }
+}
+
+LEEROY_TEST(SpacingFaerlinaAndJaraxxusSettleARangedPackWithinRange)
+{
+    // Five casters bunched 15 yards behind the boss, stepping in turn at each fight's distance, inside the ranged
+    // leash: they end beyond the distance from each other and still within 28 yards of the boss.
+    for (std::uint32_t map : {533u, 649u})
+    {
+        SpacingEncounter const encounter = *SpacingEncounterOn(map);
+        HazardPoint const boss{0, 0, 0};
+        std::vector<SpacingLeash> const ranged{{boss, kSpacingRangedYards}};
+        std::vector<HazardPoint> pack{{-15, 0, 0}, {-13, 0, 0}, {-15, 2, 0}, {-17, 1, 0}, {-14, -2, 0}};
+        for (int round = 0; round < 60; ++round)
+            for (std::size_t i = 0; i < pack.size(); ++i)
+            {
+                std::vector<HazardPoint> others;
+                for (std::size_t j = 0; j < pack.size(); ++j)
+                    if (j != i)
+                        others.push_back(pack[j]);
+                auto const steps = SpacingSteps(pack[i], others, encounter.yards, ranged, {}, kReach, float(i));
+                if (!steps.empty())
+                    pack[i] = steps.front();
+            }
+        for (std::size_t i = 0; i < pack.size(); ++i)
+        {
+            std::vector<HazardPoint> others;
+            for (std::size_t j = 0; j < pack.size(); ++j)
+                if (j != i)
+                    others.push_back(pack[j]);
+            CHECK(NearestTo(pack[i], others) >= encounter.yards - 0.01f);
+            CHECK(Distance(pack[i], boss) <= kSpacingRangedYards + 0.001f);
+        }
+    }
 }
 
 LEEROY_TEST(SpacingMovesHealersAndRangedOnlyMeleeAndTanksStayOnTheBoss)
