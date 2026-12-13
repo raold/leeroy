@@ -470,9 +470,9 @@ def test_with_a_log_the_gate_replays_every_bot_carry_and_pools_the_pulls(tmp_pat
     assert out["status"].startswith("INCONCLUSIVE (data)") and out["passed"] is False
 
 
-def _pool_events(pull, offset, fires=True):
+def _pool_events(pull, offset, fires=True, self_ticks=(1, 1, 1, 1, 1)):
     """Five bot carries in a pull, each: one tick (2 stacks), its blast on one other member, and (with `fires`) its
-    fire, announced by its birth aura, ticking the carrier once."""
+    fire, announced by its birth aura, ticking the carrier `self_ticks[k]` times."""
     ev = []
     for k, (g, s) in enumerate(zip((10, 11, 12, 13, 14), (16.0, 41.0, 66.0, 91.0, 116.0))):
         ms = pull["start_ms"] + int(s * 1000)
@@ -482,7 +482,8 @@ def _pool_events(pull, offset, fires=True):
                [ms + 2000, "PERIODIC_DAMAGE", 74562, -1, g, 0], [ms + 2000, "AURA_APPLIED_DOSE", 74567, g, g, 2],
                [rem, "AURA_REMOVED", 74562, -1, g, 0], [rem + 10, "DAMAGE", 74607, g, 20, 0]]
         if fires:
-            ev += [[rem + 50, "AURA_APPLIED", 74629, npc, npc, 0], [rem + 1100, "DAMAGE", 75882, npc, g, 0]]
+            ev += [[rem + 50, "AURA_APPLIED", 74629, npc, npc, 0]]
+            ev += [[rem + 1100 + 1000 * j, "DAMAGE", 75882, npc, g, 0] for j in range(self_ticks[k])]
     return ev
 
 
@@ -546,3 +547,35 @@ def test_the_minimum_counts_the_pooled_carries_and_tg_only_pulls_add_none(tmp_pa
     assert [p["replayable_bot_carries"] for p in out["log_pulls"]] == [5, 0]
     assert out["status"] == "BLOCKED (data)" and "log_gate" not in out
     assert "5 replayable bot carries in all (6 needed)" in out["why"]
+
+
+def test_a_pull_outside_2x_on_its_own_informative_count_blocks_a_pooled_pass(tmp_path, monkeypatch):
+    def replay_self(value):
+        def fake(*a, **k):
+            return [r | {"fire_self": value} for r in _fixed_replay(*a, **k)]
+        return fake
+
+    pulls = [synthetic_pull("p1"), synthetic_pull("p2", start_ms=2_000_000)]
+    (tmp_path / "halion_pulls.json").write_text(json.dumps(pulls), encoding="utf-8")
+
+    def run(self_1, self_2, sim_self):
+        events = sorted(_pool_events(pulls[0], 0, self_ticks=self_1) + _pool_events(pulls[1], 50, self_ticks=self_2))
+        (tmp_path / "log_halion.json").write_text(json.dumps({"events": events}), encoding="utf-8")
+        monkeypatch.setattr(G, "replay_carries", replay_self(sim_self))
+        return G.gate(tmp_path, runs=4, log=lambda *_: None)
+
+    # fire on the carrier: 2 a carry simulated (10 a pull). p1 measures 21, p2 9: pooled 20 against 30 is
+    # informative and within 2x, so the pool alone would pass; but p1 on its own is 10 against 21, informative and
+    # outside 2x
+    out = run((5, 5, 5, 3, 3), (2, 2, 2, 2, 1), 2.0)
+    res = out["log_gate"]
+    assert res["checks"][G.SELF]["state"] == "informative" and res["checks"][G.HITS]["state"] == "informative"
+    assert [r["checks"][G.SELF]["state"] for r in res["per_pull"]] == ["failed", "informative"]
+    assert out["status"] == "INCONCLUSIVE (pulls disagree: p1)" and out["passed"] is False
+    assert res["pulls_disagree"] == ["p1"]
+    # a pull failing only its uninformative Poisson test (5 simulated against 0 measured) never blocks
+    out = run((0, 0, 0, 0, 0), (2, 2, 2, 2, 2), 1.0)
+    res = out["log_gate"]
+    alone = res["per_pull"][0]["checks"][G.SELF]
+    assert alone["state"] == "failed" and "poisson_p" in alone
+    assert out["status"] == "PASSED" and res["pulls_disagree"] == []

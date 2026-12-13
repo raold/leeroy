@@ -704,6 +704,14 @@ def _checks(t: dict, role_suffix: str = "") -> tuple[dict, str]:
         HITS_RULE: count_check(t["sim_hits_rule"], t["obs_hits"], held, n=k, why_unavailable=gap)}, gap
 
 
+def _disagrees(c: dict) -> bool:
+    """A pull's own count check that is informative (max(sim, obs) >= N_MIN) and outside 2x. An uninformative one
+    (judged by the Poisson test) never counts as disagreeing."""
+    if c.get("state") != "failed" or "poisson_p" in c or c.get("simulated") is None or c.get("measured") is None:
+        return False
+    return "ratio" in c and "carries" in c and max(c["simulated"], c["measured"]) >= N_MIN
+
+
 def log_gate(pull: dict, carries: list[dict], events: list, runs: int = 64, log=print) -> dict:
     """The log gate on one logged pull alone (pooled_log_gate over a single pull)."""
     return pooled_log_gate([(pull, carries, events)], runs=runs, log=log)
@@ -712,8 +720,9 @@ def log_gate(pull: dict, carries: list[dict], events: list, runs: int = 64, log=
 def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
     """Calibrate the carrier's delay on carry time, then judge every other logged quantity held out (see verdict),
     with every carry replayed on its own pull's layout and the counts pooled over all logged pulls before any check
-    or verdict. Each pull's own totals and checks are reported beside the pooled ones (not part of the verdict), so
-    a pull that disagrees shows. `sets` is [(pull, carries, events)]."""
+    or verdict. Each pull's own totals and checks are reported beside the pooled ones. They enter the verdict in one
+    way only: a pull with an informative count check (max(sim, obs) >= N_MIN) outside 2x turns a pooled PASSED into
+    "INCONCLUSIVE (pulls disagree: ...)"; its uninformative checks never block. `sets` is [(pull, carries, events)]."""
     data = [(p, c, ev, replayable(p, c)) for p, c, ev in sets]
     judged_all = [c for _, _, _, j in data for c in j]
     every = [c for _, cs, _ in sets for c in cs]
@@ -769,6 +778,9 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
         if refusals:
             lines += "; order links refused: " + "; ".join(refusals)
         status = f"INCONCLUSIVE (data): the fire checks are unavailable, fires cannot be linked ({gap}; {lines})"
+    disagree = [r["pull"] for r in per_pull if any(_disagrees(c) for c in r.get("checks", {}).values())]
+    if passed and disagree:  # a pull whose own informative count is outside 2x cannot be outvoted by the pool
+        status, passed = f"INCONCLUSIVE (pulls disagree: {', '.join(disagree)})", False
     informative = {
         "blast hits on others, linked carries": {"simulated": round(pooled["sim_blast"], 3),
                                                  "measured": int(pooled["obs_blast"])},
@@ -786,7 +798,8 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
         "fire-npc birth lines": births,
         "log vs tg totals": consistency}
     return {**base, "calibration": cal, "rule": rule.params(), "checks": checks, "informative": informative,
-            "status": status, "passed": passed, "per_pull": per_pull, "per_carry_measured": measured_all,
+            "status": status, "passed": passed, "per_pull": per_pull, "pulls_disagree": disagree,
+            "per_carry_measured": measured_all,
             "per_carry_simulated": sim_all}
 
 
