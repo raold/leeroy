@@ -533,7 +533,7 @@ example = "2026-11-22 17:02:58 mod-leeroy: mechanic guard unavailable: playerbot
 id = "deathwhisper_spacing"
 name = "Lady Deathwhisper: healers and ranged keep 9.5 yards apart"
 prs = []
-note = "Set `since` and the PR at the native release. The hits themselves are the Death and Decay check (training hurt); 25-man is unverified in the dojo, so watch reissues and deaths there."
+note = "Set `since` and the PR at the native release. The hits themselves are the Death and Decay check (training hurt); 25-man is unverified in the dojo, so watch its phase-two p2_per_bot_min, p2_cut and deaths."
 
 [[feature.switch]]
 source = "native"
@@ -565,7 +565,7 @@ what = "the spacing stepped bots apart during a Lady Deathwhisper pull (mechanic
 log = "server"
 token = "mechanic_spacing off"
 pattern = '^mechanic_spacing off map=631 instance=\d+ moves=[1-9]\d* reissues=\d+ members=\d+ seconds=\d+'
-example = "2026-12-13 21:40:12 mechanic_spacing off map=631 instance=77 moves=42 reissues=3 members=9 seconds=310"
+example = "2026-12-13 21:40:12 mechanic_spacing off map=631 instance=77 moves=42 reissues=0 members=9 seconds=310 cut=6 bots=12 per_bot_min=0.7 p2_seconds=95 p2_moves=17 p2_reissues=0 p2_cut=4 p2_bots=12 p2_per_bot_min=0.9"
 
 [[feature]]
 id = "mechanic_stop_casts"

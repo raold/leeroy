@@ -1291,20 +1291,31 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
   - Stock disables its own `disperse` (`combat formation move`) at Deathwhisper and keeps a 3-yard spacing between
     ranged, which this one contains; a Vengeful Shade on a bot zeroes every action but stock's kite, this one too.
     0 leaves them where stock puts them. Pure policy `Lib/LeeroyMechanicSpacing.*` (unit tests
-    `TestMechanicSpacing.cpp`); the micro-sim's Death and Decay check (X2b) put hits per member and cast 41.6% under
-    the current rule with the phase-two ring, on layouts that are almost all phase one, a margin of under 2 points
-    over its 40% target (in its 2 phase-two layouts the ring costs about 5 points and 50% more steps). **25-man is unverified**: the dojo's `icc-deathwhisper` fixture is 10-man, so the gate must hold for
-    10-man and live 25-man pulls are watched (`mechanic_spacing off ... reissues=`, deaths).
+    `TestMechanicSpacing.cpp`); the micro-sim's Death and Decay check (X2b) puts hits per member and cast **about 41%**
+    under the current rule with the phase-two ring: between −40.7% with no cast stopped and −41.6% with every cast
+    inside stopped, the scoped stop-casts sitting between the two. That is within about a point of its 40% target, on
+    layouts that are almost all phase one (in its 2 phase-two layouts the ring costs about 5 points and 50% more
+    steps). **25-man is unverified**: the dojo's `icc-deathwhisper` fixture is 10-man, so the gate must hold for
+    10-man and live 25-man pulls are watched (phase-two `per_bot_min=` and `cut=`, deaths).
 - Logs: `mechanic_response id=<playbook mechanic> spell= kind= members=<moved> map= instance= cancelled= inside=
   stopped=` when each ends, `members` counting the bots whose forced move was issued (the training ground's
   per-mechanic checks measure the effect), `inside` the bound responders standing in its area to leave when it
   landed, `stopped` the casts it stopped; one an aura's periodic tick started (Blazing Aura, every 2 s) only when it
-  moved someone or was cancelled (`MechanicEndLogged`). `mechanic_spacing on map= instance= boss= responders=` when
-  an encounter spacing engages and `mechanic_spacing off map= instance= moves= reissues= members= seconds=` when it
-  ends (new steps issued, the same step sent again after a move of someone else's came between, distinct bots
-  stepped); the run's steps are forgotten with it. `mechanic_spacing regroup map= instance= seconds=` once per run,
-  when the boss first reaches stock's phase-two line (95% health): the dojo gate and the debrief split their
-  readouts there, since the dojo's observation has no Deathwhisper health. Once a minute while there are responders,
+  moved someone or was cancelled (`MechanicEndLogged`). A listed encounter's lines are logged whatever
+  `Leeroy.Mechanics.Spacing` says, so both arms of an A/B split at their own boss timing:
+  - `mechanic_spacing on map= instance= boss= responders= spacing=0|1` when its boss is first seen alive and in
+    combat round the responders;
+  - `mechanic_spacing regroup map= instance= seconds= moves= reissues= cut= members= bots= per_bot_min=` once, when
+    the boss first reaches stock's phase-two line (95% health): `seconds` since engage, and the running counts, so
+    phase one is this line and phase two the end line's `p2_` fields (the dojo's observation has no Deathwhisper
+    health);
+  - `mechanic_spacing off map= instance= moves= reissues= members= seconds= cut= bots= per_bot_min= p2_seconds=
+    p2_moves= p2_reissues= p2_cut= p2_bots= p2_per_bot_min=` when it ends. `moves` are new steps; `reissues` the same
+    step sent again (about 0 by construction now that stock's moves end a step); `cut` sent steps cut short by a move
+    of someone else's (step, stock move, yield, new step: the churn the yields leave); `members` the bots that
+    stepped; `bots` the most healer and ranged responders seen; `per_bot_min` steps per such bot per minute; the
+    `p2_` fields the same from the regroup line on (0 without one). The run's steps are forgotten with it.
+  Once a minute while there are responders,
   `mechanics_minute responders= instances= held= fenced= dropped=`. An invalid switch logs
   `mechanic_switch_invalid key= reason=switch_not_boolean` and reads as off. Ids, counts and codes only.
 
