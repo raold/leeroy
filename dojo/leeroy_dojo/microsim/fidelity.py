@@ -74,6 +74,21 @@ def load_annotated(data_dir: Path) -> list[dict]:
     return pulls
 
 
+def full_ticks(observed: list[float]) -> list[float]:
+    """All TICKS ticks of a logged cast: those the log shows, and those it cannot (nobody was inside, so no damage
+    line), placed at the shown ticks' own phase. The effect lasts its full duration however early everyone leaves."""
+    if not observed:
+        raise ValueError("no tick in the log: the cast's clock cannot be established")
+    first, later = (observed[0], observed[1:]) if observed[0] < 0.5 else (0.2, observed)
+    offsets = [t - round(t) for t in later if t >= 0.5]
+    phase = float(np.median(offsets)) if offsets else 0.0
+    out = [first]
+    for k in range(1, A.TICKS):
+        near = [t for t in later if abs(t - (k + phase)) < 0.4]
+        out.append(near[0] if near else k + phase)
+    return out
+
+
 def log_cast(data_dir: Path) -> LogCast:
     """The logged Death and Decay, aligned with its pull's tracks (the log and tg_ share this machine's clock)."""
     log = json.loads((Path(data_dir) / "log_dnd.json").read_text(encoding="utf-8"))
@@ -96,11 +111,11 @@ def log_cast(data_dir: Path) -> LogCast:
             base = filled[-1]
             filled.extend([base + gap * k / parts for k in range(1, parts)])
         filled.append(u)
-    end_s = max(t for t, k, g in ev)
-    while filled[-1] + LOG_UPDATE_GAP_S < end_s - A.MAX_STEP_S:  # past the last change, the same timer runs on
+    ticks = full_ticks(_clusters([t for t, k, g in ev if k.startswith("PERIODIC")]))
+    # the effect lives its whole duration; the last logged line may be an early exit
+    end = max(A.DURATION, ticks[-1], max(t for t, k, g in ev)) + 0.005
+    while filled[-1] + LOG_UPDATE_GAP_S < end - A.MAX_STEP_S:  # past the last change, the same timer runs on
         filled.append(filled[-1] + LOG_UPDATE_GAP_S)
-    ticks = _clusters([t for t, k, g in ev if k.startswith("PERIODIC")])
-    end = max(t for t, k, g in ev)
     role = {g: int(r) for g, r in zip(layout.guids, layout.role)}
     hits, stays, stay_roles, h2e, opened, first = {}, [], [], [], {}, {}
     for t, k, g in ev:
@@ -199,15 +214,18 @@ def replay_log(rule: R.CurrentRule, lc: LogCast, runs: int = 256, seed: int = 1)
     centers = np.tile(lc.center, (runs, 1))
     st = R.run_batch(replace(rule), [lay] * runs, centers, clocks, rng)
     bots = lay.bot & lay.alive
-    stays = st.stays
+    # bots only, as the log's measured stays are: the owner's simulated stays never enter a statistic
+    is_bot = np.tile(bots, runs)
+    stays = [x for x, b in zip(st.stays, st.stay_bodies) if is_bot[b]]
+    roles = [r for r, b in zip(st.stay_roles, st.stay_bodies) if is_bot[b]]
+    h2e = [x for x, b in zip(st.hit_to_exit, st.hit_to_exit_bodies) if is_bot[b]]
     return {"hits": float((st.hits * bots).sum() / runs), "hit_members": float(((st.hits > 0) & bots).sum() / runs),
-            "stay_median": float(np.median(stays)) if stays else None,
+            "stays_per_run": len(stays) / runs, "stay_median": float(np.median(stays)) if stays else None,
             "stay_p10": float(np.quantile(stays, .1)) if stays else None,
             "stay_p90": float(np.quantile(stays, .9)) if stays else None,
-            "hit_to_exit_median": float(np.median(st.hit_to_exit)) if st.hit_to_exit else None,
-            "by_role_stay_median": {A.ROLES[i]: round(float(np.median([x for x, r in zip(st.stays, st.stay_roles)
-                                                                        if r == i])), 3)
-                                    for i in range(4) if any(r == i for r in st.stay_roles)}}
+            "hit_to_exit_median": float(np.median(h2e)) if h2e else None,
+            "by_role_stay_median": {A.ROLES[i]: round(float(np.median([x for x, r in zip(stays, roles) if r == i])), 3)
+                                    for i in range(4) if any(r == i for r in roles)}}
 
 
 def replay_pulls(rule: R.CurrentRule, pulls: list[dict], *, conditional: bool, runs: int = 128, seed: int = 2,

@@ -109,3 +109,37 @@ def test_calibrate_returns_a_best_point_from_its_grid(tmp_path):
     assert out["best"]["extra_s"] in (0.0, 0.3)
     assert out["offline_respond_p"] == 1.0  # fixed, never fitted
     assert len(out["table"]) == 2
+
+
+def test_a_cast_everyone_leaves_early_keeps_its_full_lifetime(tmp_path):
+    pts, inside = synthetic(tmp_path)
+    log = json.loads((tmp_path / "log_dnd.json").read_text())
+    cast = log["casts"][0]
+    cast["events"] = [e for e in cast["events"] if e[2] != 0]  # no creature lines: the last line is the early exit
+    (tmp_path / "log_dnd.json").write_text(json.dumps(log))
+    lc = F.log_cast(tmp_path)
+    assert len(lc.ticks) == A.TICKS and lc.ticks[:2] == [pytest.approx(0.25), pytest.approx(1.25)]
+    assert lc.end >= A.DURATION and lc.updates[-1] > A.DURATION - 1.0
+    # a body that never leaves takes every tick and stays the whole duration
+    out = F.replay_log(R.CurrentRule(respond_p=0.0), lc, runs=4)
+    assert out["hits"] == pytest.approx(A.TICKS * len(inside))
+    assert out["stay_median"] >= A.DURATION
+
+
+def test_full_ticks_fills_what_the_log_could_not_show():
+    assert F.full_ticks([0.25, 1.25]) == pytest.approx([0.25] + [k + 0.25 for k in range(1, A.TICKS)])
+    assert len(F.full_ticks([1.1, 3.1])) == A.TICKS  # the landing tick missed everyone
+    with pytest.raises(ValueError):
+        F.full_ticks([])
+
+
+def test_the_owner_never_enters_the_simulated_bot_statistics():
+    # one bot and the owner on the landing point; nobody moves, so each stays the whole duration
+    lay = A.Layout(np.array([[0.0, 0.0], [0.5, 0.0], [30.0, 0.0]]), np.array([3, 3, 1]), np.ones(3, dtype=bool),
+                   guids=["10", A.OWNER_GUID, "11"], bot=np.array([True, False, True]))
+    lc = F.LogCast(lay, np.zeros(2), [0.0, 0.6, 1.2], [0.25] + [float(k) for k in range(1, A.TICKS)], 10.03,
+                   {}, [], [], [], [])
+    out = F.replay_log(R.CurrentRule(respond_p=0.0), lc, runs=4)
+    assert out["stays_per_run"] == 1.0  # the bot's stay only, not the owner's
+    assert out["hits"] == A.TICKS and out["hit_members"] == 1.0
+    assert out["by_role_stay_median"] == {"ranged": pytest.approx(10.03)}

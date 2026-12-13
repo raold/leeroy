@@ -145,6 +145,8 @@ class State:
     stays: list = field(default_factory=list)       # durations of finished stays (aura applied -> removed)
     stay_roles: list = field(default_factory=list)  # their roles
     hit_to_exit: list = field(default_factory=list)  # first tick of a stay -> its removal
+    stay_bodies: list = field(default_factory=list)  # each stay's body, as a flat index b * N + n
+    hit_to_exit_bodies: list = field(default_factory=list)
 
 
 def new_state(layouts: list[Layout], centers: np.ndarray | None, clocks: Clocks, t0: float = 0.0,
@@ -225,8 +227,10 @@ def advance(state: State, vel: np.ndarray, dt: float, record: bool = True) -> np
         if record and removed.any():
             state.stays.extend((uu - state.applied_at)[removed].tolist())
             state.stay_roles.extend(state.role[removed].tolist())
+            state.stay_bodies.extend(np.flatnonzero(removed).tolist())
             hit = removed & ~np.isnan(state.first_hit_at)
             state.hit_to_exit.extend((uu - state.first_hit_at)[hit].tolist())
+            state.hit_to_exit_bodies.extend(np.flatnonzero(hit).tolist())
         state.applied_at = np.where(applied, uu, np.where(removed, np.nan, state.applied_at))
         state.entries = state.entries + applied
         state.first_hit_at = np.where(removed | applied, np.nan, state.first_hit_at)
@@ -256,6 +260,7 @@ def close_stays(state: State) -> None:
     if open_.any():
         state.stays.extend((state.t - state.applied_at)[open_].tolist())
         state.stay_roles.extend(state.role[open_].tolist())
+        state.stay_bodies.extend(np.flatnonzero(open_).tolist())
 
 
 # --- layouts from real pulls -------------------------------------------------------------------------------------
