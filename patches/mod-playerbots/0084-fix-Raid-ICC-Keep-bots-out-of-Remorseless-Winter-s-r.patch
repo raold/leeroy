@@ -1,6 +1,6 @@
-From 236776f0c8d0a739d69e2c488bac2ad11472804b Mon Sep 17 00:00:00 2001
+From 9785f32cf6ef8f3cde6e916b02319e3769957c79 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sun, 13 Dec 2026 03:07:33 -0500
+Date: Sun, 13 Dec 2026 03:11:17 -0500
 Subject: [PATCH 84/84] fix(Raid/ICC): Keep bots out of Remorseless Winter's
  reach
 
@@ -29,12 +29,12 @@ the walk around, the missing ring, and the Quake's walk in.
  src/Ai/Raid/ICC/Action/ICCActions_LK.cpp | 192 +++++++++++------------
  src/Ai/Raid/ICC/ICCMultipliers.cpp       |  19 ++-
  src/Ai/Raid/ICC/ICCScripts.h             |   9 +-
- src/Ai/Raid/ICC/ICCShared.cpp            |  35 +++++
+ src/Ai/Raid/ICC/ICCShared.cpp            |  38 +++++
  src/Ai/Raid/ICC/ICCShared.h              |   6 +
  src/Ai/Raid/ICC/ICCTriggers.cpp          |   3 +-
  src/Ai/Raid/LichKingMechanicsPolicy.h    | 113 +++++++++++++
  tests/lich_king_mechanics_test.cpp       | 149 ++++++++++++++++++
- 9 files changed, 416 insertions(+), 112 deletions(-)
+ 9 files changed, 419 insertions(+), 112 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
 index 05364674..de20a33e 100644
@@ -350,20 +350,21 @@ index fe89127b..fdbc92bf 100644
          std::map<ObjectGuid, bool> rangedInbound;
          std::map<ObjectGuid, StackChoice> mtStackChoice;
 diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
-index 392b347a..849a7b2e 100644
+index 392b347a..25b93b07 100644
 --- a/src/Ai/Raid/ICC/ICCShared.cpp
 +++ b/src/Ai/Raid/ICC/ICCShared.cpp
-@@ -227,6 +227,41 @@ bool IccBossHasRemorselessWinter(Unit* boss)
+@@ -227,6 +227,44 @@ bool IccBossHasRemorselessWinter(Unit* boss)
      return IccBossCastingRemorselessWinter(boss);
  }
  
 +bool IccBossWinterComing(Unit* boss)
 +{
 +    // boss_the_lich_king.cpp: below 70% (and again below 40%) he turns passive and point-moves to the center, then
-+    // casts the winter on arrival. The outro's walk comes below 10%.
++    // casts the winter on arrival. His only other passive walk is the outro's, where leaving the middle is harmless.
++    // No lower health bound: a burst can take him far below 40% before the first walk.
 +    Creature* lichKing = boss ? boss->ToCreature() : nullptr;
 +    return lichKing && lichKing->IsInCombat() && lichKing->HasReactState(REACT_PASSIVE) &&
-+           !lichKing->HealthAbovePct(70) && lichKing->HealthAbovePct(10) &&
++           !lichKing->HealthAbovePct(70) &&
 +           lichKing->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE &&
 +           !IccBossHasRemorselessWinter(lichKing);
 +}
@@ -389,6 +390,8 @@ index 392b347a..849a7b2e 100644
 +            return true;
 +    }
 +
++    // Walking to cast the second winter. A burst below 40% before the first walk reads as this too: then bots wait at
++    // the edge until the cast shows the first winter.
 +    return IccBossWinterComing(boss) && !boss->HealthAbovePct(40);
 +}
 +
