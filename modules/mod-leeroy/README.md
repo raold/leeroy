@@ -1312,8 +1312,8 @@ Hazard hits are not counted here: the training ground's `taken_by` and `living_p
 hazard hits per member-minute rise more than 50% over control, if any death is counted, or if pmon shows more than
 about 20 us per bot per update; the first lever is a smaller urgent class (tau 0.08, mu 0.25). On `poison-clouds` the
 delay is the point, so the hits line there is a 2.0x budget (the expected cost of the urgent draw against 1 s ticks is
-about 1.7x) beside an absolute band on the reaction (poison to first movement, as his own dodge is timed): median
-at most 1.25 s, p90 at most 2.0 s, no death.
+about 1.7x) beside an absolute band on the reaction (poison to the first move out of the cloud, as his own dodge is
+timed): median at most 1.25 s, p90 at most 2.0 s, no death; and the median exit within 1.25 s of the control's.
 **Native rebuild required.**
 
 # The owner's strings in game

@@ -841,9 +841,11 @@ class CloudsTest(unittest.TestCase):
         self.assertNotIn("EngagedMembers", source)
         self.assertIn("dummyTicks += p->GetVictim() == target", source)
         self.assertIn("CloseCloud(track, Dojo::Poison::CloudClose::CloudGone)", source)
-        # The reaction is the first movement: a new movement spline, or more than MoveYards from where it stood.
+        # The reaction is the first move out: a new spline that ends outside the reach, or farther from the centre.
         self.assertIn("p->movespline->GetId() != track.startSpline", source)
-        self.assertIn("> Dojo::Poison::MoveYards", source)
+        self.assertIn("Dojo::Poison::MovesOut(track.startDist, nowDist,", source)
+        self.assertIn("Dojo::Poison::MovingOut(splineActive, destDist, reach)", source)
+        self.assertIn("if (Dojo::Poison::CloudJudged(e, outcome))", source)
         # Inside is the cloud's own hit test (its spell script's IsWithinDist3d with no extra distance).
         self.assertIn("cloud->IsWithinDist3d(p, 0.f)", source)
         self.assertIn('{"clouds", cloudsJson}', source)

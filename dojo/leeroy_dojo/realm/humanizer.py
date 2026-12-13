@@ -19,11 +19,13 @@ The judge applies the prototype's kill criteria (PR #597, humanizer-fit.md 3.4) 
 round (poison.py `clouds`). It is a static ground zone with no landing deadline, where the hazard exit waits the urgent
 delay. The humanizer's purpose there is a human-paced reaction, so the treatment takes more hits than the superhuman
 control by design, and the enable flip is judged on an absolute human band instead of a hits ratio near 1: no death,
-the members' median reaction (poison to first movement, as his dodge is timed) within CLOUDS_MEDIAN_MS and their p90
-within CLOUDS_P90_MS (exits and time inside are readouts beside it), the hits within
+the members' median reaction (poison to their first move out of the cloud, as his dodge is timed) within
+CLOUDS_MEDIAN_MS and their p90 within CLOUDS_P90_MS, their median exit within CLOUDS_EXIT_TOLERANCE_MS of the
+control's, the hits within
 CLOUDS_HIT_BUDGET x the control's (the stated cost of reacting like a person), and the world-thread budget. Every
 treatment run must have exercised the path (URGENT_MIN_WAITS waited and URGENT_MIN_MEMBERS members a cloud began with
-inside it), else the decision is `not_exercised`; a control run that failed its own case makes it `control_failed`.
+inside it), else the decision is `not_exercised`; a control run that failed its own case makes it `control_failed`,
+ahead of the kills that compare against it (hits, exit) but after the absolute ones (a death, the band, the cost).
 """
 from __future__ import annotations
 
@@ -51,12 +53,19 @@ CASES = ("toc-slime-pools", "poison-cross", "poison-clouds")
 URGENT_MIN_WAITS = 30
 URGENT_MIN_MEMBERS = 8
 # poison-clouds, the enable flip's human band (PM ruling R-A, 2026-12-12). The members' reaction: from a cloud's poison
-# to the member's first movement, timed as his own dodge is (cue to first key or first displacement: median 1.02 s,
-# n 8, icc-combatlog.md), a median within that plus 0.25 s and a bounded tail. The exit (first step out of the reach)
-# includes the walk to the edge, so it is a readout beside the band, never the band.
+# to the member's first move out of it (the fixture's MovesOut: a new spline ending outside the reach, or half a yard
+# farther from the centre; a chase or a step that stays inside is not one), timed as his own dodge is (cue to first
+# key or first displacement: median 1.02 s, n 8, icc-combatlog.md), a median within that plus 0.25 s and a bounded
+# tail. The exit (first step out of the reach) includes the walk to the edge, so it is not the band.
 CLOUDS_MEDIAN_MS = 1250
 CLOUDS_P90_MS = 2000
 HIS_DODGE_MEDIAN_MS = 1020
+# The exit's safety line, so a delay that holds the exit itself cannot hide behind an early move: the treatment's
+# median exit within this of the control's, the tolerance for one human reaction (his dodge plus a quarter second).
+CLOUDS_EXIT_TOLERANCE_MS = 1250
+# The receipt flags sides whose shares of exposures begun already moving out differ by more than this (the reaction
+# is timed over the rest, so a large gap means the two sides' reactions are drawn from different exposures).
+MOVING_SHARE_GAP = 0.20
 # The fixture samples once a world tick, so the first movement is resolved to a tick. When any run's mean tick
 # (observe_ms / samples) is over this, the reaction is read instead as the exit less the walk to the edge at run speed
 # (the fixture's `estimates`), labelled an estimate in the receipt.
@@ -610,7 +619,7 @@ def _clouds_report(sides, measured):
     exposures begun already moving (no reaction to time), the treatment's realized urgent delay, and the fight's
     covariates (shares of member ticks in combat and fighting the dummy)."""
     key = _reaction_key(sides)
-    measured["reaction_basis"] = ("first movement (measured, one world tick)" if key == "moves" else
+    measured["reaction_basis"] = ("first move out (measured, one world tick)" if key == "moves" else
                                   "exit less the walk to the edge at run speed (estimate)")
     measured["reaction_key"] = key
     for side in SIDES:
@@ -619,7 +628,10 @@ def _clouds_report(sides, measured):
         measured[side]["reaction"] = _answer_stats(_clouds_list(runs, key))
         measured[side]["first_move"] = _answer_stats(_clouds_list(runs, "moves"))
         measured[side]["first_move_estimate"] = _answer_stats(_clouds_list(runs, "estimates"))
-        measured[side]["moving_at_start"] = _pooled(runs, "moving_at_start")
+        moving = _pooled(runs, "moving_at_start") or 0
+        timed = len(_clouds_list(runs, "moves"))
+        measured[side]["moving_at_start"] = moving
+        measured[side]["moving_at_start_share"] = moving / (moving + timed) if moving + timed else None
         measured[side]["tick_ms"] = [r.get("tick_ms") for r in runs]
         measured[side]["exit"] = _answer_stats(_clouds_answers(runs))
         measured[side]["entries_per_exposure"] = (_pooled(runs, "entries") / exposures
@@ -631,24 +643,67 @@ def _clouds_report(sides, measured):
     measured["treatment"]["realized_urgent_ms"] = (acted["urgent_ms"] / acted["urgent_delays"]
                                                    if acted["urgent_delays"] else None)
     measured["his_dodge_median_ms"] = HIS_DODGE_MEDIAN_MS
+    shares = [measured[side]["moving_at_start_share"] for side in ("control", "treatment")]
+    measured["moving_at_start_imbalance"] = (None not in shares and abs(shares[0] - shares[1]) > MOVING_SHARE_GAP)
+
+
+def _moving_note(measured):
+    """The receipt's flag when the two sides' shares of exposures begun moving out differ by over MOVING_SHARE_GAP."""
+    if not measured["moving_at_start_imbalance"]:
+        return []
+    a, b = (measured[side]["moving_at_start_share"] for side in ("control", "treatment"))
+    return [f"moving_at_start imbalance: {b:.0%} of the treatment's exposures began with the member already moving out "
+            f"against {a:.0%} of the control's (over {MOVING_SHARE_GAP:.0%} apart): the reactions are timed over "
+            "different exposures"]
+
+
+def _clouds_decision(kill, relative, control_failed, exercised, misses, notes, result):
+    """The clouds order: an absolute kill (a treatment death, the cost lines, the human band) first; then a control
+    that failed its own case, which voids every line that compares against it; then a relative kill (hits, exit);
+    then not_exercised; then hold or keep."""
+    if kill:
+        kill += relative
+        return result("kill")
+    if control_failed:
+        if relative:
+            notes.append("set aside against a failed control: " + "; ".join(relative))
+        return result("control_failed")
+    if relative:
+        kill += relative
+        return result("kill")
+    if not exercised:
+        return result("not_exercised")
+    return result("hold" if misses else "keep")
 
 
 def _clouds_verdict(sides, measured, rate, kill, misses, notes, result):
-    """poison-clouds, the enable flip (PM ruling R-A): the human band. Kill on a treatment death (the shared line),
-    hits over CLOUDS_HIT_BUDGET x the control's, a median reaction (poison to first movement) over CLOUDS_MEDIAN_MS or
-    a p90 over CLOUDS_P90_MS, and the cost lines. Then control_failed, then not_exercised (per run); a keep needs all
-    of it to hold."""
+    """poison-clouds, the enable flip (PM ruling R-A): the human band. Absolute kills: a treatment death and the cost
+    lines (shared), a median reaction (poison to first move out) over CLOUDS_MEDIAN_MS or a p90 over CLOUDS_P90_MS.
+    Relative kills: hits over CLOUDS_HIT_BUDGET x the control's, a median exit more than CLOUDS_EXIT_TOLERANCE_MS after
+    the control's. Then the order of _clouds_decision; a keep needs all of it to hold."""
     _clouds_report(sides, measured)
     control_failed, exercised = _clouds_gates(sides, measured, notes)
+    notes += _moving_note(measured)
+    relative = []
     budget = max(CLOUDS_HIT_BUDGET * rate["control"], rate["control"] + HIT_FLOOR)
     measured["clouds_hit_budget"] = budget
     if rate["treatment"] > budget:
-        kill.append(f"hits rose to {rate['treatment']:.3f} per member-minute against the control's "
-                    f"{rate['control']:.3f}, over the human-reaction budget {budget:.3f} ({CLOUDS_HIT_BUDGET}x)")
+        relative.append(f"hits rose to {rate['treatment']:.3f} per member-minute against the control's "
+                        f"{rate['control']:.3f}, over the human-reaction budget {budget:.3f} ({CLOUDS_HIT_BUDGET}x)")
+    exits = (measured["control"]["exit"], measured["treatment"]["exit"])
+    if exits[0]["n"] and exits[1]["n"]:
+        line = exits[0]["median_ms"] + CLOUDS_EXIT_TOLERANCE_MS
+        measured["exit_line_ms"] = line
+        if exits[1]["median_ms"] > line:
+            relative.append(f"the members' median exit from a cloud took {exits[1]['median_ms']} ms against the "
+                            f"control's {exits[0]['median_ms']} ms, over its {line} ms ({CLOUDS_EXIT_TOLERANCE_MS} ms, "
+                            "one human reaction)")
+    else:
+        misses.append("no exit from a cloud was measured on a side")
     reaction, basis = measured["treatment"]["reaction"], measured["reaction_basis"]
     if measured["reaction_key"] != "moves":
         notes.append(f"the reaction is an estimate: a run's world tick was over {FIRST_MOVE_RESOLUTION_MS} ms, too "
-                     "coarse for the first movement, so it is read as the exit less the walk to the edge")
+                     "coarse for the first move out, so it is read as the exit less the walk to the edge")
     if reaction["n"] < URGENT_MIN_WAITS:
         misses.append(f"only {reaction['n']} reactions were measured in the treatment (members standing still when "
                       f"the poison began; {URGENT_MIN_WAITS} are needed)")
@@ -660,13 +715,7 @@ def _clouds_verdict(sides, measured, rate, kill, misses, notes, result):
             kill.append(f"the members' p90 reaction to a cloud ({basis}) took {reaction['p90_ms']} ms, over "
                         f"{CLOUDS_P90_MS} ms")
     notes.append("stacking, herd and facing are reported, not judged: a fight under clouds is not his walk")
-    if kill:
-        return result("kill")
-    if control_failed:
-        return result("control_failed")
-    if not exercised:
-        return result("not_exercised")
-    return result("hold" if misses else "keep")
+    return _clouds_decision(kill, relative, control_failed, exercised, misses, notes, result)
 
 
 def _child(case, layout, log):

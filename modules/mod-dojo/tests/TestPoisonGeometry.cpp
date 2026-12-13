@@ -148,6 +148,48 @@ DOJO_TEST(the_first_movement_is_timed_apart_from_the_exit)
     CHECK(!early.started && early.moveMs == 0 && !early.moved);
 }
 
+DOJO_TEST(only_a_move_out_of_the_cloud_is_a_reaction)
+{
+    // Reach 2.5 yd, the member 0.4 yd from the centre. At 300 ms it chases the dummy: a new spline to a point inside
+    // the reach, closing in. At 1200 ms the hazard exit: a new spline to a point outside. Out of the reach at 1600 ms.
+    float const reach = 2.5f, start = 0.4f;
+    CHECK(!MovesOut(start, 0.3f, true, 1.0f, reach));    // the chase: inside, closer
+    CHECK(!MovesOut(start, 0.8f, false, 0.f, reach));    // drifting 0.4 yd farther: under MoveYards
+    CHECK(MovesOut(start, 0.4f, true, 4.0f, reach));     // a new spline that ends outside
+    CHECK(MovesOut(start, 1.0f, false, 0.f, reach));     // 0.6 yd farther from the centre
+    CHECK(MovingOut(true, 3.0f, reach) && !MovingOut(true, 1.0f, reach) && !MovingOut(false, 3.0f, reach));
+    CloudExposure e;
+    std::uint32_t ms = 0;
+    while (ms < 1600)
+    {
+        bool const chasing = ms >= 300 && ms < 1200;
+        bool const out = ms >= 1200;
+        bool const moved = out ? MovesOut(start, 0.4f, true, 4.0f, reach)
+                               : MovesOut(start, chasing ? 0.3f : start, chasing, 1.0f, reach);
+        CHECK(!CloudSample(e, true, true, moved, false, 100));
+        ms += 100;
+    }
+    CHECK(CloudSample(e, true, false, true, false, 100));
+    CHECK(e.moveMs == 1200 && e.leaveMs == 1600); // the reaction is the move out, not the chase at 300 ms
+}
+
+DOJO_TEST(time_inside_is_judged_over_the_exposures_begun_inside)
+{
+    CloudExposure clear;
+    CloudSample(clear, true, false, false, false, 100);
+    CloudSample(clear, true, true, false, false, 100); // it walks in later: time inside, but not a judged exposure
+    CHECK(clear.insideMs == 100);
+    CHECK(!CloudJudged(clear, CloudEnd(clear, CloudClose::Expired)));
+    CloudExposure lost;
+    CloudSample(lost, true, true, false, false, 100);
+    CHECK(!CloudJudged(lost, CloudEnd(lost, CloudClose::CloudGone)));
+    CloudExposure stayed;
+    CloudSample(stayed, true, true, false, false, 100);
+    CHECK(CloudJudged(stayed, CloudEnd(stayed, CloudClose::Expired)));
+    CloudExposure never;
+    CHECK(!CloudJudged(never, CloudEnd(never, CloudClose::Expired)));
+}
+
 DOJO_TEST(how_a_cloud_exposure_closes_sets_its_outcome)
 {
     auto inside = [] {

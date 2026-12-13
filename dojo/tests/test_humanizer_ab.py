@@ -593,7 +593,9 @@ class CloudsVerdictTest(unittest.TestCase):
         # The receipt surfaces the answers beside his own dodge (M8).
         measured = result["measured"]
         self.assertEqual(measured["treatment"]["reaction"], dict(n=216, mean_ms=1250.0, median_ms=1250, p90_ms=1250))
-        self.assertEqual(measured["reaction_basis"], "first movement (measured, one world tick)")
+        self.assertEqual(measured["reaction_basis"], "first move out (measured, one world tick)")
+        self.assertEqual((measured["treatment"]["moving_at_start_share"], measured["moving_at_start_imbalance"]),
+                         (0.0, False))
         self.assertEqual(measured["control"]["exit"]["median_ms"], 850)
         self.assertEqual(measured["treatment"]["tick_ms"], [20.0] * 3)
         self.assertEqual(measured["his_dodge_median_ms"], 1020)
@@ -684,17 +686,72 @@ class CloudsVerdictTest(unittest.TestCase):
         hits = self.judge(control=dict(hits=18), treatment=dict(HUMAN, hits=40), treatment_lines=lines)
         self.assertEqual(hits["decision"], "kill")
 
-    def test_the_band_times_the_first_movement_not_the_exit(self):
-        # His 1.02 s is cue to first movement; the exit adds the walk to the edge. A treatment that starts moving at a
-        # 1.2 s median but leaves the reach at 2.4 s is inside the band (hits and deaths permitting).
-        walk = self.judge(treatment=dict(HUMAN, moves=[1200] * 72, answers=[2400] * 72))
+    def test_the_band_times_the_first_move_out_not_the_exit(self):
+        # His 1.02 s is cue to first movement; the exit adds the walk to the edge. A treatment that starts moving out at
+        # a 1.2 s median but leaves the reach at 2.4 s is inside the band (hits, deaths and the exit line permitting:
+        # the control's members walk out too, here at 1.3 s).
+        walk = self.judge(control=dict(answers=[1300] * 72, moves=[500] * 72),
+                          treatment=dict(HUMAN, moves=[1200] * 72, answers=[2400] * 72))
         self.assertEqual(walk["decision"], "keep", walk["problems"])
         self.assertEqual(walk["measured"]["treatment"]["exit"]["median_ms"], 2400)
         self.assertEqual(walk["measured"]["treatment"]["first_move"]["median_ms"], 1200)
+        self.assertEqual(walk["measured"]["exit_line_ms"], 2550)
         slow = self.judge(treatment=dict(HUMAN, moves=[1400] * 72, answers=[1600] * 72))
         self.assertEqual(slow["decision"], "kill")
-        self.assertTrue(any("median reaction to a cloud (first movement" in k for k in slow["kill_reasons"]),
+        self.assertTrue(any("median reaction to a cloud (first move out" in k for k in slow["kill_reasons"]),
                         slow["kill_reasons"])
+
+    def test_an_exit_held_past_one_human_reaction_kills_whatever_the_moves_say(self):
+        # The re-review's N1: a move out at a fine median, but the exit far later than the control's.
+        late = self.judge(treatment=dict(HUMAN, moves=[1000] * 72, answers=[3000] * 72))
+        self.assertEqual(late["decision"], "kill")
+        self.assertTrue(any("median exit from a cloud took 3000 ms" in k for k in late["kill_reasons"]),
+                        late["kill_reasons"])
+        # Exactly the control's median plus 1250 ms keeps; a millisecond more kills.
+        edge = self.judge(treatment=dict(HUMAN, moves=[1000] * 72, answers=[850 + 1250] * 72))
+        self.assertEqual(edge["decision"], "keep", edge["problems"])
+        over = self.judge(treatment=dict(HUMAN, moves=[1000] * 72, answers=[850 + 1251] * 72))
+        self.assertEqual(over["decision"], "kill")
+
+    def test_a_failed_control_voids_the_relative_kills_but_not_the_absolute_ones(self):
+        # Hits and the exit compare against the control: a control that failed its own case sets them aside.
+        hits = self.judge(control=dict(hits=20, deaths=1), treatment=dict(HUMAN, hits=60))
+        self.assertEqual(hits["decision"], "control_failed")
+        self.assertTrue(any(n.startswith("set aside against a failed control: hits rose") for n in hits["notes"]),
+                        hits["notes"])
+        late = self.judge(control=dict(deaths=1), treatment=dict(HUMAN, answers=[3000] * 72, moves=[1000] * 72))
+        self.assertEqual(late["decision"], "control_failed")
+        # A treatment death, the band and the world-thread line still kill first.
+        self.assertEqual(self.judge(control=dict(deaths=1), treatment=dict(HUMAN, hits=60, deaths=1))["decision"],
+                         "kill")
+        band = self.judge(control=dict(deaths=1), treatment=dict(HUMAN, moves=[1300] * 72))
+        self.assertEqual(band["decision"], "kill")
+        world = self.judge(control=dict(deaths=1), treatment=HUMAN,
+                           treatment_lines=[minute(on=1, urgent_delays=36, urgent_ms=36 * 500, world_us=40000)])
+        self.assertEqual(world["decision"], "kill")
+        # With a clean control the same hits kill.
+        self.assertEqual(self.judge(control=dict(hits=20), treatment=dict(HUMAN, hits=60))["decision"], "kill")
+
+    def test_the_reaction_floor_is_exactly_30(self):
+        # 10 reactions a run, one run with 9: 29 pooled is a hold; 30 keeps.
+        short = self.judge(treatment=dict(HUMAN, moves=[1200] * 10, moving_at_start=62),
+                           by_pair={2: dict(moves=[1200] * 9, moving_at_start=63)})
+        self.assertEqual(short["measured"]["treatment"]["reaction"]["n"], 29)
+        self.assertEqual(short["decision"], "hold")
+        self.assertTrue(any("only 29 reactions" in m for m in short["misses"]), short["misses"])
+        enough = self.judge(control=dict(moving_at_start=62, moves=[500] * 10),
+                            treatment=dict(HUMAN, moves=[1200] * 10, moving_at_start=62))
+        self.assertEqual(enough["measured"]["treatment"]["reaction"]["n"], 30)
+        self.assertEqual(enough["decision"], "keep", enough["problems"])
+
+    def test_a_moving_at_start_imbalance_is_flagged(self):
+        # 62 of 72 exposures begun moving out in the treatment (86%) against none in the control.
+        result = self.judge(treatment=dict(HUMAN, moves=[1200] * 10, moving_at_start=62))
+        measured = result["measured"]
+        self.assertAlmostEqual(measured["treatment"]["moving_at_start_share"], 62 / 72)
+        self.assertEqual(measured["control"]["moving_at_start_share"], 0.0)
+        self.assertTrue(measured["moving_at_start_imbalance"])
+        self.assertTrue(any(n.startswith("moving_at_start imbalance:") for n in result["notes"]), result["notes"])
 
     def test_a_coarse_world_tick_falls_back_to_the_exit_estimate_and_says_so(self):
         # A run whose world tick is over 100 ms cannot time a first movement: the band reads the exit less the walk.

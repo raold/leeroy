@@ -432,22 +432,25 @@ every member is present, alive and within 20 yards of the spot (after 3 s); the 
 fighting the dummy are covariates in the receipt, never a gate. From 3 s and every 10 s, a cloud is set under every
 living member, 8 rounds; each goes after 8 s. The run loads no mechanic table: the responder would answer a landed
 cloud at once and never wait, and the case is about the hazard exit's own urgent path. Each exposure (one cloud under
-one member) times two things from the cloud's poison, sampled every world tick: the member's reaction, to its first
-movement (a movement spline begun since the poison began, or more than 0.5 yards from where it stood: cue to first
-movement, as his own dodge is timed), and its exit, to its first step out by the cloud's own hit test (`IsWithinDist3d`
-with no extra distance, as its spell script's target filter). The exit includes the walk to the edge; the fixture also
-keeps, for each exit, the exit less that walk at the member's run speed, an estimate of the reaction for runs whose
-world tick is too coarse. A member already moving when the poison began has no reaction to time (`moving_at_start`,
-reported apart). Pure accounting in `DojoPoisonGeometry.h` (`CloudSample`, `CloudEnd`, `CloudMoveOf`) with native tests.
-An exposure begun with the member inside ends answered (it stepped out), stayed (it never did and the cloud expired),
-lost (the cloud went early: raid AoE can kill it, no verdict) or died; one the member was already out of when the poison
-began is clear (no answer, so no 0 ms in the quantiles), and one whose poison never began is unstarted. The
-observation's `clouds` block gives each member's exposures by outcome, how many began with it inside, its exits (each
-one, and their sum and sum of squares), its first movements (moved, still, moving at the start, and each one), its exit
-estimates, its walks back in, its time inside and the poison's hits on it. The case fails when members stay in over 2%
-of the exposures (a channel such as Divine Hymn holds a member where it stands, and a hazard exit never interrupts a
-cast for a zone that stays); more than 2 clouds that never started their poison, a round short or a refused summon is
-plumbing.
+one member) times two things from the cloud's poison, sampled every world tick: the member's reaction, to its first move
+out of the cloud (a movement spline begun since the poison began whose destination lies outside the cloud's current
+reach, or a displacement that leaves it more than 0.5 yards farther from the cloud's centre: cue to first movement, as
+his own dodge is timed; a melee chasing the dummy or a caster's step that stays inside or closes in is not one, since
+the urgent delay holds only the move out), and its exit, to its first step out by the cloud's own hit test
+(`IsWithinDist3d` with no extra distance, as its spell script's target filter). The exit includes the walk to the edge;
+the fixture also keeps, for each exit, the exit less that walk at the member's run speed, an estimate of the reaction
+for runs whose world tick is too coarse. A member already moving out when the poison began has no reaction to time
+(`moving_at_start`, reported apart). Pure accounting in `DojoPoisonGeometry.h` (`CloudSample`, `CloudEnd`, `MovesOut`,
+`MovingOut`, `CloudMoveOf`, `CloudJudged`) with native tests. An exposure begun with the member inside ends answered (it
+stepped out), stayed (it never did and the cloud expired), lost (the cloud went early: raid AoE can kill it, no verdict)
+or died; one the member was already out of when the poison began is clear (no answer, so no 0 ms in the quantiles), and
+one whose poison never began is unstarted. Only the exposures begun inside and not lost count toward time inside, walks
+back in and reactions, so every ratio covers the same exposures. The observation's `clouds` block gives each member's
+exposures by outcome, how many began with it inside, its exits (each one, and their sum and sum of squares), its moves
+out (moved, still, moving out at the start, and each one), its exit estimates, its walks back in, its time inside and
+the poison's hits on it. The case fails when members stay in over 2% of the exposures (a channel such as Divine Hymn
+holds a member where it stands, and a hazard exit never interrupts a cast for a zone that stays); more than 2 clouds
+that never started their poison, a round short or a refused summon is plumbing.
 
 The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
 
@@ -521,14 +524,15 @@ run while pmon's sample spans the job, so that figure errs high.
 
 `--case poison-clouds` runs the clouds case above. The humanizer's purpose there is a human-paced reaction, so the
 treatment takes more hits than the superhuman control by design, and the enable flip is judged on an absolute human
-band instead of the A/B's hits lines (PM ruling, 2026-12-12). All four must hold for a keep:
+band instead of the A/B's hits lines (PM ruling, 2026-12-12). All five must hold for a keep:
 - **No death** in the treatment (the shared line; a control death makes the decision `control_failed`).
-- **Reaction.** The members' median reaction, from a cloud's poison to their first movement, at most 1250 ms (his
+- **Reaction.** The members' median reaction, from a cloud's poison to their first move out of it, at most 1250 ms (his
   own measured dodge, cue to first movement, median 1.02 s, plus 0.25 s), and their p90 at most 2000 ms; an exposure
-  begun still that never moved counts at 7000 ms, and one begun already moving is not timed. If any run's mean world
-  tick is over 100 ms, the first movement is too coarse to read, so the band reads the exit less the walk to the edge
-  and the receipt says it is an estimate. Fewer than 30 reactions in the treatment is a miss. The exit (first step
-  out) and time inside are readouts beside the band; they feed the hits budget and the safety lines.
+  begun still that never moved out counts at 7000 ms, and one begun already moving out is not timed. If any run's mean
+  world tick is over 100 ms, the move is too coarse to read, so the band reads the exit less the walk to the edge and
+  the receipt says it is an estimate. Fewer than 30 reactions in the treatment is a miss (29 holds, 30 can keep).
+- **Exit.** The treatment's median exit (first step out) at most the control's plus 1250 ms, the tolerance for one human
+  reaction, so a delay that holds the exit itself cannot hide behind an early move. Time inside stays a readout.
 - **Hits budget.** Poison 28241 hits per member-minute at most 2.0 x the control's (floor control + 0.1). The cloud
   ticks once a second from a second after its aura: the control steps out in about 0.85 s and takes the first tick
   perhaps a third of the time; the urgent delay (mean 0.50 s, at most 1 s) moves a free member to about 1.35 s, so it
@@ -536,15 +540,17 @@ band instead of the A/B's hits lines (PM ruling, 2026-12-12). All four must hold
   casts in both arms that is about 1.7x, so a hits kill under 2.0x would only restate the designed delay.
 - **World cost.** The world-thread line unchanged.
 
-Then two gates, after the kill lines (a kill stands either way): a control run that failed its own case (a death, or
-members staying in over 2% of its exposures) makes the decision `control_failed`, since nothing is judged against a
-dirty baseline; and EVERY treatment run must have waited at least 30 urgent delays (its own minute lines) with at least
-8 members a cloud began with inside it, else `not_exercised`. Neither is ever a keep. The receipt shows each side's
-reaction (n, mean, median, p90, and which reading) beside his 1.02 s, both readings apart, its exits, the exposures
-begun moving, each run's world tick, walks back in per exposure, time inside per exposure, the
-treatment's realized urgent delay and the fight's covariates; the stacking, herd and facing targets are reported, not
-judged (a fight under clouds is not his walk). If the band kills, the first lever is the smaller urgent class (tau 0.08,
-mu 0.25).
+Then the order. The absolute kills come first and stand whatever else holds: a treatment death, the cost lines and the
+reaction band. Next a control run that failed its own case (a death, or members staying in over 2% of its exposures)
+makes the decision `control_failed`, since nothing is judged against a dirty baseline: the relative kills (hits, exit)
+that compare against it are set aside, named in a note. Then the relative kills; then EVERY treatment run must have
+waited at least 30 urgent delays (its own minute lines) with at least 8 members a cloud began with inside it, else
+`not_exercised`. Neither gate is ever a keep. The receipt shows each side's reaction (n, mean, median, p90, and which
+reading) beside his 1.02 s, both readings apart, its exits and the exit line, the share of exposures begun moving out
+(flagged when the sides differ by over 20 points, since the reactions are then timed over different exposures), each
+run's world tick, walks back in per exposure, time inside per exposure, the treatment's realized urgent delay and the
+fight's covariates; the stacking, herd and facing targets are reported, not judged (a fight under clouds is not his
+walk). If the band kills, the first lever is the smaller urgent class (tau 0.08, mu 0.25).
 
 What each case can show:
 - **`toc-slime-pools`** is the primary hit test (the pools tick, so a slow exit costs hits). An offline raid's members
