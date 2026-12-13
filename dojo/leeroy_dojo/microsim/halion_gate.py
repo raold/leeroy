@@ -174,7 +174,8 @@ BIRTH_WINDOW_S = (-0.1, 0.6)  # the npc's own auras land on the drop's map updat
 ENDING_WINDOW_S = 0.3  # a death or a twilight entry this close to the removal ended the debuff
 SPATIAL_TOL = 12.0     # yards: 1 Hz tracks of a carrier on Nitro Boosts and of the bodies its fire burnt
 METEOR_GAP_S = 55.0    # longer between two logged meteors, past the recorder's window, may hide a missing line
-METEOR_FIRST_S = 25.0
+METEOR_FIRST_S = 25.0  # the first Meteor Strike comes 20-25 s into the pull
+METEOR_SLACK_S = 5.0   # ... or a little later while Halion finishes a breath
 DOT_EXPIRY_S = 29.5
 CALIBRATION_GRID = {"react_extra_s": (0.0, 0.3, 0.6, 1.0, 1.5), "hold_p": (0.0, 0.25, 0.5)}
 LOG_CALIBRATION = ("log: carry time, median s", "log: carry time, p90 s")
@@ -300,23 +301,27 @@ def in_twilight(spans: dict, guid: str, s: float) -> bool:
 
 def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]:
     """The RS meteor ping-pong's parity at `second` and how it is known. Each meteor whose target stood away from
-    both RS tank spots flips it. Unknown (None) when a meteor's target is not logged or not tracked, when the
-    recorder saw a different number of meteors than the log over the span it covers, when the log has no meteor at
-    all past the first one's time, or when a logged gap could hide one."""
+    both RS tank spots flips it. Unknown (None) when:
+    - the recorder and the log count different meteors over [0, min(second, the recorder's last cast)];
+    - past the first meteor's time (plus slack) the log's first meteor is later than that, or there is none;
+    - past the recorder's window, a gap between logged meteors (counted from the pull's start) could hide one;
+    - a meteor's target is not logged or not tracked."""
     logged = [(s, dst) for s, kind, spell, src, dst, extra in events
               if spell == METEOR_CAST and kind == "CAST_SUCCESS" and s < second]
-    if not logged and second > METEOR_FIRST_S:
-        return None, "no meteor in the log"
-    recorded = [s for s in pull.get("meteor_casts", []) if s < second]
     capped = pull.get("boss_casts", BOSS_CAST_CAP) >= BOSS_CAST_CAP
-    covered = not capped or second <= max((s for _, s in pull.get("casts", [])), default=-1)
-    if covered:
-        if len(recorded) != len(logged):
-            return None, f"recorder {len(recorded)} meteors, log {len(logged)}"
-    else:
-        times = [s for s, _ in logged] + [second]
-        if any(b - a > METEOR_GAP_S for a, b in zip(times, times[1:])):
-            return None, "a gap between logged meteors"
+    last = max((s for _, s in pull.get("casts", [])), default=0.0)
+    window = min(second, last) if capped else second
+    rec = sum(1 for s in pull.get("meteor_casts", []) if s < window)
+    log_n = sum(1 for s, _ in logged if s < window)
+    if rec != log_n:
+        return None, f"recorder {rec} meteors, log {log_n} over the first {window:g} s"
+    first_by = METEOR_FIRST_S + METEOR_SLACK_S
+    if second > first_by and (not logged or logged[0][0] > first_by):
+        return None, f"no meteor logged by {first_by:g} s"
+    if second > window:
+        times = [0.0] + [s for s, _ in logged] + [second]
+        if any(b > window and b - a > METEOR_GAP_S for a, b in zip(times, times[1:])):
+            return None, "a gap between logged meteors past the recorder's window"
     n = 0
     for s, dst in logged:
         track = pull["tracks"].get(str(dst)) if dst > 0 else None

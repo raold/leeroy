@@ -372,6 +372,18 @@ def test_meteor_parity_skips_both_tank_spots_and_refuses_to_guess():
     del t0
 
 
+def test_a_meteor_missing_from_the_log_past_the_recorders_window_makes_parity_unknown():
+    # the recorder's list filled up by 20 s; the log misses the 22 s meteor and shows only the 62 s one
+    pull = synthetic_pull(boss_casts=64, casts=(16,))
+    pull["casts"] = [[74562, 16], [74531, 20]]
+    missing = [[62.0, "CAST_SUCCESS", 74637, -1, 21, 0]]
+    assert G.parity_at(pull, missing, 70.0) == (None, "no meteor logged by 30 s")
+    both = [[22.0, "CAST_SUCCESS", 74637, -1, 21, 0]] + missing
+    assert G.parity_at(pull, both, 70.0) == (0, "log")  # two raid meteors: flipped twice
+    # past the recorder's window a 55 s silence could hide one too, counted from the pull's start
+    assert G.parity_at(pull, both, 130.0)[0] is None
+
+
 def test_a_missing_twilight_removed_closes_at_the_next_physical_event():
     ev = [[10.0, "AURA_APPLIED", 74807, -1, 7, 0], [30.0, "AURA_APPLIED", 74562, -1, 7, 0],
           [5.0, "DAMAGE", 74607, 9, 8, 0], [12.0, "AURA_REMOVED", 74807, -1, 8, 0]]
