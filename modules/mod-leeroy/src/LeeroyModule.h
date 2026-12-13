@@ -38,6 +38,7 @@ struct LeeroyConfig
     uint32 pvpStandingMinKills = 15;
     uint32 pvpStandingWindowDays = 7;
     uint32 pvpStandingResetHour = 6;
+    uint32 pvpStandingBotHonorPercent = 33;
     bool instanceMapEnable = true;
     uint32 instanceMapIntervalMs = 500;
     bool battlegroundEnable = true;
