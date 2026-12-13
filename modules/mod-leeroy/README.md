@@ -1249,11 +1249,43 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
   stamps its own forced moves through `MechanicMoved`. The raid lead's `spread`, `run_out` and `back_off` orders
   (#299) yield their bots for 10 seconds first (`MechanicYield`), so neither refuses nor undoes the other, and
   neither reports the other as a failure.
-- Logs: `mechanic_response id=<playbook mechanic> spell= kind= members=<moved> map= instance= cancelled=` when
-  each ends, `members` counting the bots whose forced move was issued (the training ground's per-mechanic checks
-  measure the effect); one an aura's periodic tick started (Blazing Aura, every 2 s) only when it moved someone
-  or was cancelled (`MechanicEndLogged`). Once a minute while there are responders,
-  `mechanics_minute responders= instances= held= fenced= dropped=`. Ids, counts and codes only.
+- **Stop casts (`Leeroy.Mechanics.StopCasts`, default 1, `.reload config`).** Playerbots runs no action while a
+  cast is being prepared (nor in a channel that holds the bot still), so a bot that a ground area landed on finished
+  its cast inside before it walked out. When an `avoid_ground` cast lands (`OnSpellCast`, the boss's map thread), and
+  again on every 250 ms pass while it is in force, each bound responder standing in its area with such a cast gets
+  playerbots' `RequestSpellInterrupt` and `ResetActionDuration`: its next update stops the cast and the mechanic move
+  follows after its usual react delay. A body the raid lead's order or a stock forced move owns is left alone. 0
+  lets it finish the cast first. Pure policy `MechanicStopsCast` in `Lib/LeeroyMechanicSpacing.*`.
+- **Encounter spacing (`Leeroy.Mechanics.Spacing`, default 1, `.reload config`).** A boss whose ground effect drops
+  on a random member hits everyone within its reach of that member, so the fewer bodies stand near each other, the
+  fewer it catches. While a listed boss is alive and in combat round the responders (Lady Deathwhisper, creature
+  36855 on map 631: Death and Decay's 8 yards plus a body's 1.5-yard reach, 9.5 yards), the responder's healers and
+  ranged keep that distance from every other member of the group or raid within 60 yards (the owner included), and
+  from the steps the others are walking to. Only while no mechanic binds them (a Death and Decay in force pauses it
+  for everyone there), never a tank or a melee member (they stay on the boss), never a body the raid lead's order
+  owns, nor one whose last move was a stock forced move less than 3 seconds ago (`SpacingYieldsToStock`), nor one
+  standing in a known ground hazard. A crowded bot steps through the same `mechanic move` (a forced move): away from
+  the members inside the spacing, each weighted by how far inside it stands, as far as clears the nearest by half a
+  yard, between 0.5 and 3 yards; straight, then turned 30, 60 and 90 degrees either way; the first step that keeps
+  its ranges, stands clear of the known ground hazards (scanned while the spacing is engaged) and passes the navmesh
+  check. Its ranges: a ranged bot no farther than 28 yards from the boss and from its own target, a healer no
+  farther than 38 yards from every tank responder (the boss when it has none), playerbots' `SpellDistance` 28.5 and
+  `HealDistance` 38.5 less half a yard, or no farther than it already stands. It keeps walking to a chosen step
+  until it gets there (2 seconds at most) and takes a new one at most every 250 ms (its own AI cadence may be
+  slower). Stock disables its own `disperse` (`combat formation move`) at Deathwhisper and keeps a 3-yard spacing
+  between ranged (`icc ranged position lady deathwhisper`), which this one contains; a Vengeful Shade on a bot zeroes
+  every action but stock's kite, this one too. 0 leaves them where stock puts them. Pure policy
+  `Lib/LeeroyMechanicSpacing.*` (unit tests `TestMechanicSpacing.cpp`); the micro-sim's Death and Decay check (X2b)
+  put hits per member and cast about 42% under the current rule.
+- Logs: `mechanic_response id=<playbook mechanic> spell= kind= members=<moved> map= instance= cancelled= inside=
+  stopped=` when each ends, `members` counting the bots whose forced move was issued (the training ground's
+  per-mechanic checks measure the effect), `inside` the bound responders standing in its area to leave when it
+  landed, `stopped` the casts it stopped; one an aura's periodic tick started (Blazing Aura, every 2 s) only when it
+  moved someone or was cancelled (`MechanicEndLogged`). `mechanic_spacing on map= instance= boss= responders=` when
+  an encounter spacing engages and `mechanic_spacing off map= instance= moves= members= seconds=` when it ends
+  (steps issued, distinct bots stepped). Once a minute while there are responders,
+  `mechanics_minute responders= instances= held= fenced= dropped=`. An invalid switch logs
+  `mechanic_switch_invalid key= reason=switch_not_boolean` and reads as off. Ids, counts and codes only.
 
 Limits: a spell whose place is chosen after cast start without a landing to read (Putricide's bombs, the Beasts'
 slime pools, Icehowl's charge, the twins' orbs), an instant cone (Grobbulus's Slime Spray, Arctic Breath, the

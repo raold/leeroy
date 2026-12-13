@@ -530,6 +530,53 @@ pattern = '^mod-leeroy: mechanic guard unavailable'
 example = "2026-11-22 17:02:58 mod-leeroy: mechanic guard unavailable: playerbots lacks PlayerbotMechanicGuard"
 
 [[feature]]
+id = "deathwhisper_spacing"
+name = "Lady Deathwhisper: healers and ranged keep 9.5 yards apart, casts stop in Death and Decay"
+prs = []
+note = "Set `since` and the PR at the native release. The hits themselves are the Death and Decay check (training hurt)."
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Mechanics.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Mechanics.Spacing"
+default = true
+
+[[feature.switch]]
+source = "mind"
+key = "raidplay.respond"
+
+[[feature.switch]]
+source = "mind"
+key = "training.playbooks"
+
+[[feature.evidence]]
+id = "spaced"
+kind = "working"
+what = "the spacing stepped bots apart during a Lady Deathwhisper pull (mechanic_spacing off, moves > 0)"
+log = "server"
+token = "mechanic_spacing off"
+pattern = '^mechanic_spacing off map=631 instance=\d+ moves=[1-9]\d* members=\d+ seconds=\d+'
+example = "2026-12-13 21:40:12 mechanic_spacing off map=631 instance=77 moves=42 members=9 seconds=310"
+
+[[feature.evidence]]
+id = "stopped"
+kind = "observed"
+what = "a bot standing in Death and Decay stopped its cast to walk out (mechanic_response stopped > 0)"
+log = "server"
+token = "icc.deathwhisper.death_and_decay"
+pattern = '^mechanic_response id=icc\.deathwhisper\.death_and_decay spell=\d+ kind=avoid_ground members=\d+ map=631 instance=\d+ cancelled=(?:0|false) inside=\d+ stopped=[1-9]'
+example = "2026-12-13 21:35:02 mechanic_response id=icc.deathwhisper.death_and_decay spell=72108 kind=avoid_ground members=4 map=631 instance=77 cancelled=0 inside=3 stopped=2"
+
+[[feature]]
 id = "hazard_filter"
 name = "Hazard filter: his group's bots keep out of ground hazards while following"
 prs = [296, 424]

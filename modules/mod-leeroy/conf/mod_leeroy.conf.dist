@@ -170,6 +170,19 @@ Leeroy.Hazards.Enable = 1
 # Reloadable with .reload config; 0 moves nobody.
 Leeroy.Mechanics.Enable = 1
 
+# Encounter spacing, part of the mechanic responder: while Lady Deathwhisper is in combat and no mechanic binds them,
+# its healers and ranged keep 9.5 yards (Death and Decay's 8 yards plus a body's reach) from every other member, so
+# one landing catches one body. A crowded bot steps up to 3 yards away from the members too near, at most every
+# quarter second, never farther than playerbots' own ranges from the boss and its target (ranged) or from every tank
+# (healers), and never into a known ground hazard. Melee and tanks stay on the boss. Reloadable with .reload config;
+# 0 leaves them where stock puts them.
+Leeroy.Mechanics.Spacing = 1
+
+# A cast member standing in a ground area the mechanic responder moves it out of stops its cast (or a channel that
+# holds it still) and walks out at once, instead of finishing the cast inside. Reloadable with .reload config; 0 lets
+# it finish the cast first.
+Leeroy.Mechanics.StopCasts = 1
+
 # The owner's strings in game, sent from the guild console by the mind (string_do): one pinned cast member comes
 # to him (only while he is in a city or a rest area; one outside his group then stays there 10 minutes), joins the
 # party he leads (never a raid; under his add command's own fences), follows him or stops (in his party), challenges

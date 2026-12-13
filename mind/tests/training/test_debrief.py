@@ -194,6 +194,15 @@ def test_parser_never_returns_chat_raw_payload_or_partial_match():
     assert native_record(native(START,"group_rez_blocked reason=fenced dead=2 casters=1 fence=raid,realm"),timezone.utc)["fence"] == "raid,realm"
 
 
+def test_mechanic_response_reads_with_and_without_inside_and_stopped():
+    line = "mechanic_response id=icc.deathwhisper.death_and_decay spell=72108 kind=avoid_ground members=3 map=631 instance=77 cancelled=0"
+    old = native_record(native(START, line), timezone.utc)
+    assert old["members"] == 3 and "inside" not in old and "stopped" not in old
+    new = native_record(native(START, line + " inside=4 stopped=2"), timezone.utc)
+    assert new["event"] == "mechanic_response" and new["inside"] == 4 and new["stopped"] == 2
+    assert native_record(native(START, line + " inside=4"), timezone.utc) is None
+
+
 def test_log_byte_event_deadline_and_line_limits_are_visible(sample):
     _,root = sample
     path = root/"native"/"Server.log"
