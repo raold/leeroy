@@ -519,77 +519,222 @@ class PmonHelpersTest(unittest.TestCase):
             offline.pmon_capture(self.client(stale), self.layout, self.out, 1_000_000_000)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def cloud_members(answers, stayed=0, inside=950):
+    """Per member by guid, as clouds_measures keeps it: the answers dealt round-robin over the 9 members, the stayed
+    exposures to the first member (at CLOUD_STAYED_MS)."""
+    members = {100 + i: dict(inside_ms=0, exposures=0, answers=[]) for i in range(9)}
+    for n, a in enumerate(answers):
+        members[100 + n % 9]["answers"].append(a)
+    members[100]["answers"] += [humanizer.CLOUD_STAYED_MS] * stayed
+    for m in members.values():
+        m["exposures"] = len(m["answers"])
+        m["inside_ms"] = inside * m["exposures"]
+    return members
 
 
+def clouds_child_summary(*, hits=18, inside=950, exposed=9, deaths=0, stayed=0, observe=90000, answers=None,
+                         entries=0, members=None):
+    """A clouds run's record as summarise() keeps it (clouds_measures' keys)."""
+    answers = list(answers if answers is not None else [850] * 72)
+    exposures = len(answers) + stayed
+    outcome = ([f"members stayed in a cloud until it went in {stayed} of {exposures} exposures (over 2%)"]
+               if exposures and stayed / exposures > 0.02 else [])
+    return dict(hits=hits, member_minutes=9 * observe / 60000, deaths=deaths, exposures=exposures,
+                inside_ms=exposures * inside, exposed_members=exposed, answers=answers, stayed=stayed,
+                entries=entries, answer_ms=sum(answers) / len(answers) if answers else None, combat_share=0.6,
+                dummy_share=0.4, cloud_members=members or cloud_members(answers, stayed, inside), outcome=outcome)
 
-def clouds_child_summary(*, hits=18, inside=950, exposed=9, deaths=0, unanswered=0, observe=90000):
-    """A clouds run's record as summarise() keeps it."""
-    return dict(hits=hits, member_minutes=9 * observe / 60000, deaths=deaths, exposures=72,
-                inside_ms=72 * inside, exposed_members=exposed,
-                outcome=["a member stayed in a cloud until it went (or died in it)"] if unanswered else [])
 
-
-def clouds_runs(pairs=3, *, control=None, treatment=None, control_lines=None, treatment_lines=None):
+def clouds_runs(pairs=3, *, control=None, treatment=None, control_lines=None, treatment_lines=None, by_pair=None):
+    """`by_pair` maps a pair to its treatment's own changes (summary keys, or `lines`)."""
     out = []
     for pair in range(1, pairs + 1):
         for side in humanizer.order(pair):
+            changes = dict((treatment if side == "treatment" else control) or {})
             lines = (treatment_lines if side == "treatment" else control_lines) or [
-                minute(on=1 if side == "treatment" else 0, urgent_delays=36 if side == "treatment" else 0)]
+                minute(on=1 if side == "treatment" else 0, urgent_delays=36 if side == "treatment" else 0,
+                       urgent_ms=36 * 500 if side == "treatment" else 0)]
+            if side == "treatment" and by_pair and pair in by_pair:
+                changes.update(by_pair[pair])
+                lines = changes.pop("lines", lines)
             r = record(side, pair, lines=lines, case="poison-cross")
-            r.update(clouds_child_summary(**((treatment if side == "treatment" else control) or {})))
+            r.update(clouds_child_summary(**changes))
             out.append(r)
     return out
 
 
+HUMAN = dict(hits=30, answers=[1200] * 72)  # a human-paced treatment: 1.67x the control's hits, answers at 1.2 s
+
+
 class CloudsVerdictTest(unittest.TestCase):
-    """poison-clouds: exercised or not, safe, unsafe, and the cost lines."""
+    """poison-clouds, the enable flip (PM ruling R-A): the absolute human band, then control_failed, then
+    not_exercised per run."""
 
     def judge(self, pairs=3, **kw):
         return humanizer.verdict("poison-clouds", clouds_runs(pairs, **kw), pairs=pairs)
 
-    def test_an_exercised_safe_treatment_is_kept(self):
-        result = self.judge(treatment=dict(hits=22, inside=1350))
+    def test_a_human_paced_treatment_inside_the_band_is_kept(self):
+        result = self.judge(treatment=dict(hits=30, answers=[1250] * 72))
         self.assertEqual(result["decision"], "keep", result["problems"])
         urgent = result["measured"]["urgent"]
         self.assertEqual((urgent["waited"], urgent["exercised"]), (108, True))
-        self.assertAlmostEqual(result["measured"]["inside_ms_per_exposure"]["treatment"], 1350.0)
+        self.assertTrue(all(run["exercised"] for run in urgent["runs"]))
+        # The receipt surfaces the answers beside his own dodge (M8).
+        measured = result["measured"]
+        self.assertEqual(measured["treatment"]["answers"], dict(n=216, mean_ms=1250.0, median_ms=1250, p90_ms=1250))
+        self.assertEqual(measured["control"]["answers"]["median_ms"], 850)
+        self.assertEqual(measured["his_dodge_median_ms"], 1020)
+        self.assertAlmostEqual(measured["treatment"]["realized_urgent_ms"], 500.0)
+        self.assertAlmostEqual(measured["treatment"]["entries_per_exposure"], 0.0)
+        self.assertAlmostEqual(measured["treatment"]["inside_ms_per_exposure"], 950.0)
+        self.assertEqual(measured["treatment"]["combat_share"], [0.6] * 3)
 
-    def test_too_few_urgent_waits_or_members_is_not_exercised_never_a_keep(self):
-        few = self.judge(treatment_lines=[minute(on=1, urgent_delays=5, urgent_skipped=40)])
-        self.assertEqual(few["decision"], "not_exercised")
-        self.assertFalse(few["ok"])
-        self.assertTrue(any(n.startswith("not exercised: the treatment waited 15 urgent delays (120 skipped)")
-                            for n in few["notes"]))
-        narrow = self.judge(treatment=dict(exposed=6))
-        self.assertEqual(narrow["decision"], "not_exercised")
+    def test_codex_probe_29_hits_against_20_is_decided_by_the_budget_and_the_band(self):
+        # Under 2321cc2a's rule hits were not judged at all, so 29 against 20 (1.45x) kept with nothing else said.
+        # Now the hits are within the 2.0x budget, so the latency band decides.
+        inside = self.judge(control=dict(hits=20), treatment=dict(hits=29, answers=[1200] * 72))
+        self.assertEqual(inside["decision"], "keep", inside["problems"])
+        slow = self.judge(control=dict(hits=20), treatment=dict(hits=29, answers=[1300] * 72))
+        self.assertEqual(slow["decision"], "kill")
+        self.assertTrue(any("median first step" in k for k in slow["kill_reasons"]), slow["kill_reasons"])
 
-    def test_time_inside_past_the_tolerance_kills(self):
-        result = self.judge(treatment=dict(inside=950 + 1001))
+    def test_the_hits_budget_is_two_times_the_control_and_replaces_the_shared_lines(self):
+        # 35 against 20 (1.75x) trips the A/B's shared 1.5x line elsewhere; here it is the stated cost of reacting.
+        self.assertEqual(self.judge(control=dict(hits=20), treatment=dict(hits=35, answers=[1200] * 72))["decision"],
+                         "keep")
+        self.assertEqual(self.judge(control=dict(hits=20), treatment=dict(hits=40, answers=[1200] * 72))["decision"],
+                         "keep")
+        over = self.judge(control=dict(hits=20), treatment=dict(hits=41, answers=[1200] * 72))
+        self.assertEqual(over["decision"], "kill")
+        self.assertTrue(any("human-reaction budget" in k for k in over["kill_reasons"]), over["kill_reasons"])
+        self.assertFalse(any("over the line" in k for k in over["kill_reasons"]))
+        # The floor: a control with no hits allows control + 0.1 per member-minute (4 hits over 40.5 member-minutes).
+        self.assertEqual(self.judge(control=dict(hits=0), treatment=dict(hits=1, answers=[1200] * 72))["decision"],
+                         "keep")
+
+    def test_the_median_and_the_p90_lines(self):
+        self.assertEqual(self.judge(treatment=dict(HUMAN, answers=[1250] * 72))["decision"], "keep")
+        median = self.judge(treatment=dict(HUMAN, answers=[1251] * 72))
+        self.assertEqual(median["decision"], "kill")
+        # p90 (nearest rank over the pooled 216): 8 slow answers of 72 put it at 2500 ms; 6 leave it at 1000.
+        tail = self.judge(treatment=dict(HUMAN, answers=[1000] * 64 + [2500] * 8))
+        self.assertEqual(tail["decision"], "kill")
+        self.assertTrue(any("p90 first step" in k for k in tail["kill_reasons"]), tail["kill_reasons"])
+        self.assertEqual(self.judge(treatment=dict(HUMAN, answers=[1000] * 66 + [2500] * 6))["decision"], "keep")
+
+    def test_stayed_exposures_count_in_the_tail_at_the_clouds_life(self):
+        result = self.judge(treatment=dict(HUMAN, answers=[900] * 64, stayed=8))
         self.assertEqual(result["decision"], "kill")
-        self.assertTrue(any("inside a cloud per exposure" in k for k in result["kill_reasons"]))
-        # Within the tolerance: the urgent delay's own second is allowed.
-        self.assertEqual(self.judge(treatment=dict(inside=950 + 999))["decision"], "keep")
+        self.assertEqual(result["measured"]["treatment"]["answers"]["p90_ms"], humanizer.CLOUD_STAYED_MS)
+        # One stayed exposure in 73 is under the case's 2% and leaves the tail alone.
+        one = self.judge(treatment=dict(HUMAN, answers=[1200] * 72, stayed=1))
+        self.assertEqual(one["decision"], "keep", one["problems"])
 
-    def test_hits_over_the_line_and_any_treatment_death_kill_even_when_not_exercised(self):
-        hits = self.judge(control=dict(hits=18), treatment=dict(hits=40))
-        self.assertEqual(hits["decision"], "kill")
-        death = self.judge(treatment=dict(deaths=1), treatment_lines=[minute(on=1, urgent_delays=2)])
-        self.assertEqual(death["decision"], "kill")
-
-    def test_a_member_left_in_a_cloud_is_a_miss(self):
-        result = self.judge(treatment=dict(unanswered=1))
+    def test_a_treatment_failing_its_own_case_is_a_hold(self):
+        result = self.judge(treatment=dict(HUMAN, answers=[1000] * 70, stayed=2))
         self.assertEqual(result["decision"], "hold")
         self.assertTrue(any("stayed in a cloud" in m for m in result["misses"]))
 
+    def test_every_treatment_run_must_be_exercised(self):
+        # The review's probe (I4): one run with no urgent draw among two with 36 is not exercised, pooled or not.
+        low = self.judge(treatment=HUMAN, by_pair={2: dict(lines=[minute(on=1, urgent_delays=0, urgent_skipped=40)])})
+        self.assertEqual(low["decision"], "not_exercised")
+        self.assertFalse(low["ok"])
+        self.assertEqual([run["exercised"] for run in low["measured"]["urgent"]["runs"]], [True, False, True])
+        self.assertTrue(any(n.startswith("not exercised: pair 2 waited 0 urgent delays") for n in low["notes"]),
+                        low["notes"])
+        narrow = self.judge(treatment=HUMAN, by_pair={3: dict(exposed=7)})
+        self.assertEqual(narrow["decision"], "not_exercised")
+        few = self.judge(treatment=HUMAN, treatment_lines=[minute(on=1, urgent_delays=29, urgent_ms=29 * 500)])
+        self.assertEqual(few["decision"], "not_exercised")
+
+    def test_a_control_that_failed_its_own_case_is_control_failed(self):
+        # The review's probe (I5): a control whose members never leave against a slow treatment kept before.
+        never = self.judge(control=dict(answers=[850] * 40, stayed=32, inside=7000),
+                           treatment=dict(HUMAN, inside=7900))
+        self.assertEqual(never["decision"], "control_failed")
+        self.assertFalse(never["ok"])
+        self.assertTrue(any(n.startswith("control_failed:") for n in never["notes"]), never["notes"])
+        died = self.judge(control=dict(deaths=1), treatment=HUMAN)
+        self.assertEqual(died["decision"], "control_failed")
+        self.assertEqual(len(died["measured"]["control_failures"]), 3)
+        # A kill still stands over a dirty baseline.
+        both = self.judge(control=dict(deaths=1), treatment=dict(HUMAN, deaths=1))
+        self.assertEqual(both["decision"], "kill")
+
+    def test_kill_lines_stand_when_not_exercised(self):
+        lines = [minute(on=1, urgent_delays=2, urgent_ms=1000)]
+        death = self.judge(treatment=dict(HUMAN, deaths=1), treatment_lines=lines)
+        self.assertEqual(death["decision"], "kill")
+        slow = self.judge(treatment=dict(HUMAN, answers=[1600] * 72), treatment_lines=lines)
+        self.assertEqual(slow["decision"], "kill")
+        hits = self.judge(control=dict(hits=18), treatment=dict(HUMAN, hits=40), treatment_lines=lines)
+        self.assertEqual(hits["decision"], "kill")
+
+    def test_no_measured_answer_is_a_hold_at_best(self):
+        result = self.judge(treatment=dict(HUMAN, answers=[], exposed=9))
+        self.assertNotEqual(result["decision"], "keep")
+
     def test_the_world_thread_budget_kills(self):
-        lines = [minute(on=1, urgent_delays=36, world_us=40000)]
-        result = self.judge(treatment_lines=lines)
+        lines = [minute(on=1, urgent_delays=36, urgent_ms=36 * 500, world_us=40000)]
+        result = self.judge(treatment=HUMAN, treatment_lines=lines)
         self.assertEqual(result["decision"], "kill")
         self.assertTrue(any("world-thread work" in k for k in result["kill_reasons"]))
 
     def test_the_party_must_have_been_sampled(self):
         lines = [minute(on=1, urgent_delays=36, samples=0)]
-        result = self.judge(treatment_lines=lines)
+        result = self.judge(treatment=HUMAN, treatment_lines=lines)
         self.assertEqual(result["decision"], "invalid")
+
+
+def native_member(i, answers=(900,) * 8, stayed=0, lost=0, entries=0, started_inside=None):
+    answers = list(answers)
+    exposures = len(answers) + stayed + lost
+    return dict(slot=i, guid=100 + i, exposures=exposures, answered=len(answers), stayed=stayed, lost=lost, died=0,
+                clear=0, unstarted=0, started_inside=exposures if started_inside is None else started_inside,
+                entries=entries,
+                answer_ms=sum(answers), answer_ms2=sum(a * a for a in answers), answers=answers,
+                inside_ms=950 * exposures, hits=2)
+
+
+class CloudsMeasuresTest(unittest.TestCase):
+    """clouds_measures, from a child's own native observation (M5)."""
+
+    def child(self, members=None, deaths=(), observe=90000):
+        members = members or [native_member(i) for i in range(9)]
+        block = dict(rounds=8, placed=sum(m["exposures"] for m in members), missing=0, aura_seen=True, hits=18,
+                     damage=36000, member_ticks=9000, combat_ticks=4500, dummy_ticks=3000, round_ms=10000,
+                     life_ms=8000, members=members)
+        return dict(observation=dict(clouds=block, observe_ms=observe, deaths=list(deaths)), plumbing_problems=[])
+
+    def test_a_clean_run_reads_hits_answers_and_members(self):
+        found = humanizer.clouds_measures(self.child())
+        self.assertEqual(found["plumbing"], [])
+        self.assertEqual((found["hits"], found["member_minutes"], found["deaths"]), (18, 13.5, 0))
+        self.assertEqual((found["exposures"], found["exposed_members"], found["stayed"]), (72, 9, 0))
+        self.assertEqual(len(found["answers"]), 72)
+        self.assertEqual((found["combat_share"], found["dummy_share"]), (0.5, 3000 / 9000))
+        self.assertEqual(found["cloud_members"][104], dict(inside_ms=950 * 8, exposures=8, answers=[900] * 8))
+        self.assertEqual(found["outcome"], [])
+
+    def test_stayed_members_enter_the_answers_at_the_clouds_life_and_the_outcome_over_the_share(self):
+        members = [native_member(i) for i in range(9)]
+        members[2] = native_member(2, (900,) * 6, stayed=2, entries=3)
+        found = humanizer.clouds_measures(self.child(members))
+        self.assertEqual(found["stayed"], 2)
+        self.assertEqual(found["entries"], 3)
+        self.assertEqual(found["cloud_members"][102]["answers"], [900] * 6 + [humanizer.CLOUD_STAYED_MS] * 2)
+        self.assertTrue(found["outcome"] and "2 of 72" in found["outcome"][0], found["outcome"])
+
+    def test_a_lost_cloud_is_no_exposure_and_a_broken_block_is_plumbing(self):
+        members = [native_member(i) for i in range(9)]
+        members[0] = native_member(0, (900,) * 7, lost=1)
+        found = humanizer.clouds_measures(self.child(members))
+        self.assertEqual((found["exposures"], found["cloud_members"][100]["exposures"]), (71, 7))
+        broken = self.child()
+        broken["observation"]["clouds"]["placed"] = 70
+        self.assertEqual(humanizer.clouds_measures(broken)["plumbing"], ["no cloud, time or death receipt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

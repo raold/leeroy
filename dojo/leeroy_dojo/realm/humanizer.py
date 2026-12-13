@@ -17,9 +17,12 @@ The judge applies the prototype's kill criteria (PR #597, humanizer-fit.md 3.4) 
 
 `poison-clouds` is the urgent case: Grobbulus's poison cloud set under every member of the owner's party, round after
 round (poison.py `clouds`). It is a static ground zone with no landing deadline, where the hazard exit waits the urgent
-delay. Its judge needs the urgent delay to have acted (URGENT_MIN_WAITS waited, URGENT_MIN_MEMBERS members put in a
-cloud), else the decision is `not_exercised`, and adds a kill on time inside a cloud: the treatment's mean time inside
-per exposure may exceed the control's by at most INSIDE_TOLERANCE_MS.
+delay. The humanizer's purpose there is a human-paced reaction, so the treatment takes more hits than the superhuman
+control by design, and the enable flip is judged on an absolute human band instead of a hits ratio near 1: no death,
+the members' median first step out within CLOUDS_MEDIAN_MS and their p90 within CLOUDS_P90_MS, the hits within
+CLOUDS_HIT_BUDGET x the control's (the stated cost of reacting like a person), and the world-thread budget. Every
+treatment run must have exercised the path (URGENT_MIN_WAITS waited and URGENT_MIN_MEMBERS members a cloud began with
+inside it), else the decision is `not_exercised`; a control run that failed its own case makes it `control_failed`.
 """
 from __future__ import annotations
 
@@ -42,14 +45,28 @@ SIDES = {"control": dict(zip(KEYS, ("0", "1", "1", "1", "1"))),
 # toc-slime-pools is primary (the pools tick, so a slow exit costs hits); Living Poison's control had none in 14 runs.
 # Either can have a zero baseline, which the floor below covers.
 CASES = ("toc-slime-pools", "poison-cross", "poison-clouds")
-# poison-clouds: the urgent path counts as exercised once the treatment waited this many urgent delays (the minute
-# lines' urgent_delays, pooled) and every treatment run put this many members in a cloud with its poison on.
+# poison-clouds: the urgent path counts as exercised only when EVERY treatment run waited this many urgent delays (its
+# own minute lines' urgent_delays; one run gives about 72) and had this many members a cloud began with inside it.
 URGENT_MIN_WAITS = 30
 URGENT_MIN_MEMBERS = 8
-# poison-clouds kill: the treatment's mean time inside a cloud per exposure over the control's by more than this. The
-# urgent delay is at most 1 s (kUrgent's ceiling), so a mean rising by more than the whole ceiling means members held
-# beyond the delay itself.
-INSIDE_TOLERANCE_MS = 1000.0
+# poison-clouds, the enable flip's human band (PM ruling R-A, 2026-12-12). The members' first step out of a cloud,
+# from its poison's start: a median within his own measured dodge (median 1.02 s, n 8, icc-combatlog.md) plus 0.25 s,
+# and a bounded tail.
+CLOUDS_MEDIAN_MS = 1250
+CLOUDS_P90_MS = 2000
+HIS_DODGE_MEDIAN_MS = 1020
+# The hits budget, the stated cost of reacting like a person. The cloud ticks once a second from a second after its
+# aura, so an exposure costs one Poison hit for every whole second inside. The control steps out in about 0.85 s (the
+# hazard pass's 0-0.5 s, an AI update, a 2-yard walk): a free member takes the first tick perhaps a third of the time,
+# and a casting one waits out its cast in both arms. The urgent delay adds its draw (ex-Gaussian mean 0.50 s, clamped
+# to 0.15-1.0 s), so a free member's step moves to about 1.35 s and takes the first tick about nine times in ten, and
+# never a second one from the delay alone (its ceiling is 1 s). Per round (4 free members, 5 casting) that is about 7
+# hits against 12, 1.7x; a treatment within 2.0x has paid that cost and no more. The floor keeps a near-zero control
+# from making one hit a kill.
+CLOUDS_HIT_BUDGET = 2.0
+# A stayed exposure (the member never stepped out) counts in the quantiles as the cloud's life less its first second:
+# it stood inside at least that long.
+CLOUD_STAYED_MS = 7000
 CLOUD_MEMBERS = 9
 MIN_PAIRS = 3
 MAX_PAIRS = 20
@@ -246,11 +263,21 @@ def clouds_measures(child):
         return dict(plumbing=plumbing, hits=None, member_minutes=None, deaths=None, outcome=[], exposures=None,
                     inside_ms=None, exposed_members=None)
     summary = poison.clouds_summary(clouds)
-    outcome = ["a member stayed in a cloud until it went (or died in it)"] if summary["unanswered"] else []
+    outcome = []
+    if summary["exposures"] and summary["stayed"] / summary["exposures"] > poison.CLOUD_STAYED_SHARE:
+        outcome.append(f"members stayed in a cloud until it went in {summary['stayed']} of {summary['exposures']} "
+                       f"exposures (over {poison.CLOUD_STAYED_SHARE:.0%})")
+    # Per member by guid: its time inside, its exposures and its answers (stayed ones at CLOUD_STAYED_MS), for the
+    # profiles flip's paired comparisons.
+    per_member = {m["guid"]: dict(inside_ms=m["inside_ms"], exposures=m["answered"] + m["stayed"] + m["died"],
+                                  answers=list(m["answers"]) + [CLOUD_STAYED_MS] * m["stayed"])
+                  for m in clouds["members"]}
     return dict(plumbing=plumbing, hits=clouds["hits"], member_minutes=CLOUD_MEMBERS * observe / 60000,
                 deaths=len(deaths), outcome=outcome, exposures=summary["exposures"],
                 inside_ms=sum(m["inside_ms"] for m in clouds["members"]), exposed_members=summary["exposed_members"],
-                answer_ms=summary["answer_ms"])
+                answers=[a for m in clouds["members"] for a in m["answers"]], stayed=summary["stayed"],
+                entries=sum(m["entries"] for m in clouds["members"]), answer_ms=summary["answer_ms"],
+                combat_share=summary["combat_share"], dummy_share=summary["dummy_share"], cloud_members=per_member)
 
 
 def _read(path):
@@ -409,7 +436,8 @@ def verdict(case, runs, *, pairs, error=None):
     control, treatment = measured["control"], measured["treatment"]
     line = max(HIT_RISE * rate["control"], rate["control"] + HIT_FLOOR)
     measured["hit_line"] = line
-    if rate["treatment"] > line:
+    # poison-clouds' enable flip pays a stated hits cost for reacting like a person (CLOUDS_HIT_BUDGET), its own line.
+    if rate["treatment"] > line and case != "poison-clouds":
         kill.append(f"hits rose to {rate['treatment']:.3f} per member-minute against the control's "
                     f"{rate['control']:.3f}, over the line {line:.3f}")
     if treatment["deaths"]:
@@ -498,31 +526,102 @@ def _inside_per_exposure(runs):
     return inside / exposures if inside is not None and exposures else None
 
 
-def _clouds_verdict(sides, measured, rate, kill, misses, notes, result):
-    """poison-clouds after the shared kill lines: time inside a cloud, then whether the urgent path was exercised at
-    all, then the case's own outcome. A kill stands whether or not the path was exercised."""
-    inside = {side: _inside_per_exposure(sides[side]) for side in SIDES}
-    measured["inside_ms_per_exposure"] = inside
-    if inside["control"] is None or inside["treatment"] is None:
-        misses.append("no cloud exposure to compare time inside over")
-    elif inside["treatment"] > inside["control"] + INSIDE_TOLERANCE_MS:
-        kill.append(f"members stayed {inside['treatment']:.0f} ms inside a cloud per exposure against the control's "
-                    f"{inside['control']:.0f} ms, over the {INSIDE_TOLERANCE_MS:.0f} ms tolerance")
+def _clouds_answers(runs):
+    """A side's first steps out, pooled over its runs: every answer, and each stayed exposure at CLOUD_STAYED_MS."""
+    out = []
+    for r in runs:
+        out += [a for a in r.get("answers") or [] if type(a) is int]
+        out += [CLOUD_STAYED_MS] * (r.get("stayed") or 0)
+    return out
+
+
+def _answer_stats(answers):
+    if not answers:
+        return dict(n=0, mean_ms=None, median_ms=None, p90_ms=None)
+    return dict(n=len(answers), mean_ms=sum(answers) / len(answers), median_ms=poison._quantile(answers, 0.5),
+                p90_ms=poison._quantile(answers, 0.9))
+
+
+def _clouds_gates(sides, measured, notes, members_waited=None):
+    """poison-clouds' two gates. `control_failed`: a control run failed its own case (deaths, or members staying in
+    clouds over poison.CLOUD_STAYED_SHARE): the baseline is not clean, so nothing is kept against it. `exercised`:
+    EVERY treatment run waited URGENT_MIN_WAITS urgent delays and had URGENT_MIN_MEMBERS members a cloud began with
+    inside it (and, given `members_waited` per pair, that many members whose own lines show a wait)."""
+    failed = [f"pair {r['pair']}: " + "; ".join((r.get("outcome") or []) + (
+        [f"{r['deaths']} deaths"] if r.get("deaths") else [])) for r in sides["control"]
+        if r.get("outcome") or r.get("deaths")]
+    per_run = []
+    for r in sides["treatment"]:
+        waits = ((r.get("humanizer") or {}).get("totals") or {}).get("urgent_delays", 0)
+        exposed = r.get("exposed_members")
+        waited = members_waited.get(r["pair"]) if members_waited is not None else None
+        per_run.append(dict(pair=r["pair"], waits=waits, exposed_members=exposed, members_waited=waited,
+                            exercised=waits >= URGENT_MIN_WAITS and type(exposed) is int
+                            and exposed >= URGENT_MIN_MEMBERS
+                            and (members_waited is None or (type(waited) is int and waited >= URGENT_MIN_MEMBERS))))
+    exercised = bool(per_run) and all(run["exercised"] for run in per_run)
+    measured["urgent"] = dict(runs=per_run, exercised=exercised,
+                              waited=sum(run["waits"] for run in per_run))
+    measured["control_failures"] = failed
+    if failed:
+        notes.append("control_failed: a control run failed its own case, so nothing is judged against it: "
+                     + " | ".join(failed))
+    if not exercised:
+        short = [run for run in per_run if not run["exercised"]]
+        notes.append("not exercised: " + "; ".join(
+            f"pair {run['pair']} waited {run['waits']} urgent delays with {run['exposed_members']} members a cloud "
+            f"began with inside" + (f" and {run['members_waited']} with a wait of their own"
+                                    if run["members_waited"] is not None else "") for run in short)
+            + f" (every treatment run needs {URGENT_MIN_WAITS} waits and {URGENT_MIN_MEMBERS} members)")
+    return bool(failed), exercised
+
+
+def _clouds_report(sides, measured):
+    """What the receipt shows beside the verdict: each side's first steps (n, mean, median, p90) against his own
+    dodge, entries per exposure, time inside per exposure, the treatment's realized urgent delay, and the fight's
+    covariates (shares of member ticks in combat and fighting the dummy)."""
+    for side in SIDES:
+        runs = sides[side]
+        exposures = _pooled(runs, "exposures")
+        measured[side]["answers"] = _answer_stats(_clouds_answers(runs))
+        measured[side]["entries_per_exposure"] = (_pooled(runs, "entries") / exposures
+                                                  if exposures and _pooled(runs, "entries") is not None else None)
+        measured[side]["inside_ms_per_exposure"] = _inside_per_exposure(runs)
+        measured[side]["combat_share"] = [r.get("combat_share") for r in runs]
+        measured[side]["dummy_share"] = [r.get("dummy_share") for r in runs]
     acted = measured["treatment"]["stacking"]["acted"]
-    exposed = [r.get("exposed_members") for r in sides["treatment"]]
-    waited = acted["urgent_delays"]
-    least = min((e for e in exposed if type(e) is int), default=0)
-    measured["urgent"] = dict(waited=waited, skipped=acted["urgent_skipped"], urgent_ms=acted["urgent_ms"],
-                              exposed_members=exposed, exercised=waited >= URGENT_MIN_WAITS
-                              and len(exposed) > 0 and all(type(e) is int for e in exposed)
-                              and least >= URGENT_MIN_MEMBERS)
+    measured["treatment"]["realized_urgent_ms"] = (acted["urgent_ms"] / acted["urgent_delays"]
+                                                   if acted["urgent_delays"] else None)
+    measured["his_dodge_median_ms"] = HIS_DODGE_MEDIAN_MS
+
+
+def _clouds_verdict(sides, measured, rate, kill, misses, notes, result):
+    """poison-clouds, the enable flip (PM ruling R-A): the human band. Kill on a treatment death (the shared line),
+    hits over CLOUDS_HIT_BUDGET x the control's, a median first step over CLOUDS_MEDIAN_MS or a p90 over CLOUDS_P90_MS,
+    and the cost lines. Then control_failed, then not_exercised (per run); a keep needs all of it to hold."""
+    _clouds_report(sides, measured)
+    control_failed, exercised = _clouds_gates(sides, measured, notes)
+    budget = max(CLOUDS_HIT_BUDGET * rate["control"], rate["control"] + HIT_FLOOR)
+    measured["clouds_hit_budget"] = budget
+    if rate["treatment"] > budget:
+        kill.append(f"hits rose to {rate['treatment']:.3f} per member-minute against the control's "
+                    f"{rate['control']:.3f}, over the human-reaction budget {budget:.3f} ({CLOUDS_HIT_BUDGET}x)")
+    answers = measured["treatment"]["answers"]
+    if not answers["n"]:
+        misses.append("no first step out was measured in the treatment")
+    else:
+        if answers["median_ms"] > CLOUDS_MEDIAN_MS:
+            kill.append(f"the members' median first step out of a cloud took {answers['median_ms']} ms, over "
+                        f"{CLOUDS_MEDIAN_MS} ms (his dodge median {HIS_DODGE_MEDIAN_MS} ms plus 250)")
+        if answers["p90_ms"] > CLOUDS_P90_MS:
+            kill.append(f"the members' p90 first step out of a cloud took {answers['p90_ms']} ms, over "
+                        f"{CLOUDS_P90_MS} ms")
     notes.append("stacking, herd and facing are reported, not judged: a fight under clouds is not his walk")
     if kill:
         return result("kill")
-    if not measured["urgent"]["exercised"]:
-        notes.append(f"not exercised: the treatment waited {waited} urgent delays ({acted['urgent_skipped']} skipped) "
-                     f"with as few as {least} members put in a cloud in a run; the urgent path needs "
-                     f"{URGENT_MIN_WAITS} waits and {URGENT_MIN_MEMBERS} members")
+    if control_failed:
+        return result("control_failed")
+    if not exercised:
         return result("not_exercised")
     return result("hold" if misses else "keep")
 

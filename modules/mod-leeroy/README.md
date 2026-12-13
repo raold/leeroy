@@ -1310,7 +1310,9 @@ not reach the bots' own formation slots, combat positioning or melee chase (play
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
 Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if
 hazard hits per member-minute rise more than 50% over control, if any death is counted, or if pmon shows more than
-about 20 us per bot per update; the first lever is a smaller urgent class (tau 0.08, mu 0.25).
+about 20 us per bot per update; the first lever is a smaller urgent class (tau 0.08, mu 0.25). On `poison-clouds` the
+delay is the point, so the hits line there is a 2.0x budget (the expected cost of the urgent draw against 1 s ticks is
+about 1.7x) beside an absolute band: median first step out at most 1.25 s, p90 at most 2.0 s, no death.
 **Native rebuild required.**
 
 # The owner's strings in game
