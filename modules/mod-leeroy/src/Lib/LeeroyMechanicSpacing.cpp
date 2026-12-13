@@ -41,6 +41,11 @@ std::optional<SpacingEncounter> SpacingEncounterOn(std::uint32_t map)
     return std::nullopt;
 }
 
+bool SpacingRegroups(SpacingEncounter const& encounter, float bossHealthPct)
+{
+    return encounter.regroupYards > 0 && bossHealthPct <= encounter.regroupAtPct;
+}
+
 bool SpacingRole(std::uint8_t role)
 {
     return role == kMechanicHealer || role == kMechanicRanged;
@@ -49,12 +54,26 @@ bool SpacingRole(std::uint8_t role)
 bool SpacingApplies(SpacingFacts const& facts)
 {
     return facts.on && facts.engaged && SpacingRole(facts.role) && facts.combat && !facts.bound && !facts.yielded
-        && !facts.hazard;
+        && !facts.hazard && !facts.chased && !facts.casting;
 }
 
-bool SpacingYieldsToStock(bool lastMoveForced, bool lastMoveOurs, std::uint32_t sinceMs)
+bool SpacingYieldsToStock(SpacingMove lastMove, bool lastMoveOurs, std::uint32_t sinceMs)
 {
-    return lastMoveForced && !lastMoveOurs && sinceMs < kSpacingStockYieldMs;
+    bool const counts = lastMove == SpacingMove::Normal || lastMove == SpacingMove::Combat
+        || lastMove == SpacingMove::Forced;
+    return counts && !lastMoveOurs && sinceMs < kSpacingStockYieldMs;
+}
+
+bool SpacingKeepsWalking(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
+    std::uint64_t ageMs, bool clear)
+{
+    return walking && clear && ageMs < kSpacingWalkMs && Distance2d(spot, at) > kSpacingArriveYards
+        && (!sent || Distance2d(spot, lastDestination) <= kSpacingSameSpotYards);
+}
+
+bool SpacingStepCounts(bool walking, std::uint64_t ageMs)
+{
+    return walking && ageMs < kSpacingWalkMs;
 }
 
 bool SpacingKeepsLeashes(HazardPoint from, HazardPoint to, std::vector<SpacingLeash> const& leashes)
@@ -63,6 +82,31 @@ bool SpacingKeepsLeashes(HazardPoint from, HazardPoint to, std::vector<SpacingLe
         if (Distance2d(to, leash.at) > std::max(leash.yards, Distance2d(from, leash.at)))
             return false;
     return true;
+}
+
+std::vector<SpacingLeash> SpacingLeashes(SpacingEncounter const& encounter, SpacingLeashFacts const& facts)
+{
+    std::vector<SpacingLeash> leashes;
+    if (facts.role == kMechanicRanged)
+    {
+        leashes.push_back({facts.boss, kSpacingRangedYards});
+        if (facts.target)
+            leashes.push_back({*facts.target, kSpacingRangedYards});
+    }
+    else if (facts.role == kMechanicHealer)
+    {
+        for (HazardPoint const& tank : facts.tanks)
+            leashes.push_back({tank, kSpacingHealerYards});
+        if (facts.ownerTank)
+            leashes.push_back({*facts.ownerTank, kSpacingHealerYards});
+        if (leashes.empty())
+            leashes.push_back({facts.boss, kSpacingHealerYards});
+    }
+    else
+        return leashes;
+    if (SpacingRegroups(encounter, facts.bossHealthPct))
+        leashes.push_back({encounter.regroup, encounter.regroupYards});
+    return leashes;
 }
 
 bool SpacingCrowded(HazardPoint at, std::vector<HazardPoint> const& others, float yards)
@@ -106,8 +150,14 @@ std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> c
     return steps;
 }
 
-bool MechanicStopsCast(bool on, MechanicKind kind, bool inside, bool casting)
+bool MechanicAreaLive(std::uint64_t nowMs, std::uint64_t startMs, std::uint32_t castMs)
 {
-    return on && kind == MechanicKind::AvoidGround && inside && casting;
+    return nowMs >= startMs + castMs;
+}
+
+bool MechanicStopsCast(StopCastFacts const& facts)
+{
+    return facts.on && facts.kind == MechanicKind::AvoidGround && facts.inside && facts.casting && facts.live
+        && facts.canMove && facts.exitFound && facts.remainingMs > facts.walkMs;
 }
 }

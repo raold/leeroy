@@ -163,8 +163,8 @@ LEEROY_TEST(SpacingKeepsRangedInRangeOfTheBossAndHealersInRangeOfTheTanks)
         CHECK(Distance(step, boss) <= kSpacingRangedYards + 0.001f);
     CHECK(std::fabs(steps.front().y) > 0.1f); // turned along the arc, not out
     // Already beyond its range (stock brings it back): a step never takes it farther still.
-    HazardPoint const far{30, 0, 0};
-    auto const back = SpacingSteps(far, {{30, 2, 0}}, kYards, ranged, {}, kReach, 0.0f);
+    HazardPoint const beyond{30, 0, 0};
+    auto const back = SpacingSteps(beyond, {{30, 2, 0}}, kYards, ranged, {}, kReach, 0.0f);
     CHECK(!back.empty());
     for (HazardPoint const& step : back)
         CHECK(Distance(step, boss) <= 30.0f + 0.001f);
@@ -228,22 +228,217 @@ LEEROY_TEST(SpacingStepsSettleARangedPackBeyondTheSpacing)
     }
 }
 
-LEEROY_TEST(SpacingYieldsToAStockForcedMoveForAWhile)
+LEEROY_TEST(SpacingYieldsToEveryMoveStockMadeForAWhile)
 {
-    CHECK(SpacingYieldsToStock(true, false, 0));
-    CHECK(SpacingYieldsToStock(true, false, kSpacingStockYieldMs - 1));
-    CHECK(!SpacingYieldsToStock(true, false, kSpacingStockYieldMs));
-    CHECK(!SpacingYieldsToStock(true, true, 0));   // the responder's own forced move
-    CHECK(!SpacingYieldsToStock(false, false, 0)); // an ordinary move: spacing's forced step comes first
+    for (SpacingMove move : {SpacingMove::Normal, SpacingMove::Combat, SpacingMove::Forced})
+    {
+        CHECK(SpacingYieldsToStock(move, false, 0));
+        CHECK(SpacingYieldsToStock(move, false, kSpacingStockYieldMs - 1));
+        CHECK(!SpacingYieldsToStock(move, false, kSpacingStockYieldMs));
+        CHECK(!SpacingYieldsToStock(move, true, 0)); // the responder's own move
+    }
+    // stock's Deathwhisper regroup (normal) and add evasion (combat) own the bot as its kite (forced) does
+    CHECK(SpacingYieldsToStock(SpacingMove::Normal, false, 1500));
+    CHECK(SpacingYieldsToStock(SpacingMove::Combat, false, 1500));
+    CHECK(!SpacingYieldsToStock(SpacingMove::Idle, false, 0));
+    CHECK(!SpacingYieldsToStock(SpacingMove::Wander, false, 0));
+}
+
+LEEROY_TEST(SpacingWaitsForAChasedOrCastingBot)
+{
+    SpacingFacts facts = Idle(kMechanicRanged);
+    facts.chased = true; // an add has it as its victim: stock's evasion moves it
+    CHECK(!SpacingApplies(facts));
+    facts = Idle(kMechanicHealer);
+    facts.casting = true; // preparing a cast or channelling (Penance, Divine Hymn, Blizzard): a step would end it
+    CHECK(!SpacingApplies(facts));
+    facts.casting = false;
+    CHECK(SpacingApplies(facts)); // idle again: it may step
+}
+
+LEEROY_TEST(SpacingDropsItsStepWhenSomeoneElseMovedTheBot)
+{
+    HazardPoint const spot{3, 0, 0};
+    HazardPoint const at{0, 0, 0};
+    HazardPoint const before{-5, 4, 0}; // where its last move went before this step
+    // Chosen on the trigger's question, asked again by the action in the same update: not sent yet, the same step.
+    CHECK(SpacingKeepsWalking(spot, at, before, true, false, 0, true));
+    // Sent: kept while its last move goes there.
+    CHECK(SpacingKeepsWalking(spot, at, spot, true, true, 100, true));
+    CHECK(SpacingKeepsWalking(spot, at, {3.3f, 0.2f, 0}, true, true, 100, true)); // as the navmesh landed it
+    // stock walked it toward its regroup spot meanwhile: the step is dropped, never walked back over
+    CHECK(!SpacingKeepsWalking(spot, at, {-20, 0, 0}, true, true, 100, true));
+    CHECK(!SpacingKeepsWalking(spot, {2.8f, 0, 0}, spot, true, true, 100, true)); // there
+    CHECK(!SpacingKeepsWalking(spot, at, spot, true, true, kSpacingWalkMs, true)); // too long
+    CHECK(!SpacingKeepsWalking(spot, at, spot, true, true, 100, false));           // a hazard there now
+    CHECK(!SpacingKeepsWalking(spot, at, spot, false, false, 100, true));          // nothing was found then
+}
+
+LEEROY_TEST(SpacingCountsOnlyFreshStepsOfOthers)
+{
+    CHECK(SpacingStepCounts(true, 0));
+    CHECK(SpacingStepCounts(true, kSpacingWalkMs - 1));
+    CHECK(!SpacingStepCounts(true, kSpacingWalkMs)); // a stale step is no body
+    CHECK(!SpacingStepCounts(false, 0));
+}
+
+LEEROY_TEST(SpacingLeashesByRoleAndPhase)
+{
+    SpacingEncounter const encounter = *SpacingEncounterOn(631);
+    HazardPoint const boss{-634.7f, 2211.4f, 50};
+    SpacingLeashFacts ranged;
+    ranged.role = kMechanicRanged;
+    ranged.boss = boss;
+    ranged.target = HazardPoint{-620, 2190, 50};
+    auto leashes = SpacingLeashes(encounter, ranged);
+    CHECK_EQ(leashes.size(), std::size_t(2)); // the boss and its own target
+    CHECK(Near(leashes[0].yards, kSpacingRangedYards));
+    // Phase two: stock's regroup ring joins them, 18 yards less half a yard.
+    ranged.bossHealthPct = 94.0f;
+    leashes = SpacingLeashes(encounter, ranged);
+    CHECK_EQ(leashes.size(), std::size_t(3));
+    CHECK(Near(leashes.back().yards, 17.5f));
+    CHECK(Near(leashes.back().at.x, encounter.regroup.x) && Near(leashes.back().at.y, encounter.regroup.y));
+    CHECK(SpacingRegroups(encounter, 95.0f)); // stock's !HealthAbovePct(95): the line counts
+    CHECK(!SpacingRegroups(encounter, 95.5f));
+    // Melee and tanks have none: they never space.
+    SpacingLeashFacts melee;
+    melee.role = kMechanicMelee;
+    melee.bossHealthPct = 50.0f;
+    CHECK(SpacingLeashes(encounter, melee).empty());
+}
+
+LEEROY_TEST(SpacingLeashesHealersToEveryTankTheOwnerIncluded)
+{
+    SpacingEncounter const encounter = *SpacingEncounterOn(631);
+    SpacingLeashFacts healer;
+    healer.role = kMechanicHealer;
+    healer.boss = HazardPoint{0, 0, 0};
+    // No tank at all: the boss.
+    auto leashes = SpacingLeashes(encounter, healer);
+    CHECK_EQ(leashes.size(), std::size_t(1));
+    CHECK(Near(leashes[0].at.x, 0) && Near(leashes[0].yards, kSpacingHealerYards));
+    // The owner tanking a side door's adds, with no tank bot: he is the leash, not the boss.
+    healer.ownerTank = HazardPoint{-40, 10, 0};
+    leashes = SpacingLeashes(encounter, healer);
+    CHECK_EQ(leashes.size(), std::size_t(1));
+    CHECK(Near(leashes[0].at.x, -40) && Near(leashes[0].yards, kSpacingHealerYards));
+    // With a bot tank too: both.
+    healer.tanks = {HazardPoint{10, 0, 0}};
+    leashes = SpacingLeashes(encounter, healer);
+    CHECK_EQ(leashes.size(), std::size_t(2));
+    // A healer 37 yards from him, crowded from his side, never steps out of its range of him.
+    HazardPoint const at{-40 + 37, 10, 0};
+    auto const steps = SpacingSteps(at, {{at.x - 2, at.y, 0}}, kYards, leashes, {}, kReach, 0.0f);
+    CHECK(!steps.empty());
+    for (HazardPoint const& step : steps)
+        CHECK(Distance(step, *healer.ownerTank) <= kSpacingHealerYards + 0.001f);
+    // A ranged member does not leash to him.
+    SpacingLeashFacts ranged = healer;
+    ranged.role = kMechanicRanged;
+    for (SpacingLeash const& leash : SpacingLeashes(encounter, ranged))
+        CHECK(!Near(leash.at.x, -40));
+}
+
+LEEROY_TEST(SpacingNeverPushesPastStocksPhaseTwoRegroup)
+{
+    SpacingEncounter const encounter = *SpacingEncounterOn(631);
+    SpacingLeashFacts ranged;
+    ranged.role = kMechanicRanged;
+    ranged.boss = encounter.regroup; // tanked at stock's spot
+    ranged.bossHealthPct = 60.0f;
+    auto const leashes = SpacingLeashes(encounter, ranged);
+    // 17 yards out from the tank spot, crowded from inside: no step leaves the 17.5-yard ring.
+    HazardPoint const at{encounter.regroup.x + 17.0f, encounter.regroup.y, encounter.regroup.z};
+    auto const steps = SpacingSteps(at, {{at.x - 2.0f, at.y, at.z}}, kYards, leashes, {}, kReach, 0.0f);
+    CHECK(!steps.empty());
+    for (HazardPoint const& step : steps)
+        CHECK(Distance(step, encounter.regroup) <= 17.5f + 0.001f);
+    // Already beyond it: never farther.
+    HazardPoint const out{encounter.regroup.x + 20.0f, encounter.regroup.y, encounter.regroup.z};
+    for (HazardPoint const& step : SpacingSteps(out, {{out.x - 2.0f, out.y, out.z}}, kYards, leashes, {}, kReach, 0.0f))
+        CHECK(Distance(step, encounter.regroup) <= 20.0f + 0.001f);
+}
+
+namespace
+{
+StopCastFacts MidCastInside()
+{
+    StopCastFacts facts;
+    facts.on = true;
+    facts.kind = MechanicKind::AvoidGround;
+    facts.inside = true;
+    facts.casting = true;
+    facts.live = true;
+    facts.canMove = true;
+    facts.exitFound = true;
+    facts.remainingMs = 1500;
+    facts.walkMs = 400;
+    return facts;
+}
+}
+
+LEEROY_TEST(StopCastsInterruptsDeathAndDecayAtOnce)
+{
+    // An instant: live from its start, so the landing pass stops the cast.
+    CHECK(MechanicAreaLive(1000, 1000, 0));
+    StopCastFacts facts = MidCastInside();
+    facts.live = MechanicAreaLive(1000, 1000, 0);
+    CHECK(MechanicStopsCast(facts));
+}
+
+LEEROY_TEST(StopCastsLeavesAPreLandingCastAlone)
+{
+    // Meteor Strike-style: a 3 s boss cast; the area exists only once it completes.
+    StopCastFacts facts = MidCastInside();
+    for (std::uint64_t now : {0ull, 1000ull, 2999ull})
+    {
+        facts.live = MechanicAreaLive(now, 0, 3000);
+        CHECK(!MechanicStopsCast(facts));
+    }
+    facts.live = MechanicAreaLive(3000, 0, 3000);
+    CHECK(MechanicStopsCast(facts));
+}
+
+LEEROY_TEST(StopCastsNeverInterruptsABotThatCannotLeave)
+{
+    StopCastFacts facts = MidCastInside();
+    facts.canMove = false; // rooted, charmed or cycloned
+    for (int pass = 0; pass < 40; ++pass) // every 250 ms pass of a 10 s area
+        CHECK(!MechanicStopsCast(facts));
+    facts = MidCastInside();
+    facts.exitFound = false; // the mechanic move found no reachable spot
+    CHECK(!MechanicStopsCast(facts));
+}
+
+LEEROY_TEST(StopCastsLetsACastFinishThatEndsBeforeTheWalkWould)
+{
+    StopCastFacts facts = MidCastInside();
+    facts.remainingMs = 300;
+    facts.walkMs = 400; // it would not be out sooner
+    CHECK(!MechanicStopsCast(facts));
+    facts.remainingMs = 400;
+    CHECK(!MechanicStopsCast(facts));
+    facts.remainingMs = 401;
+    CHECK(MechanicStopsCast(facts));
 }
 
 LEEROY_TEST(StopCastsOnlyForABotMidCastInsideAnAreaItMustLeave)
 {
-    CHECK(MechanicStopsCast(true, MechanicKind::AvoidGround, true, true));
-    CHECK(!MechanicStopsCast(false, MechanicKind::AvoidGround, true, true)); // switch off: the cast is finished first
-    CHECK(!MechanicStopsCast(true, MechanicKind::AvoidGround, false, true)); // outside: keep casting
-    CHECK(!MechanicStopsCast(true, MechanicKind::AvoidGround, true, false)); // nothing to stop
-    CHECK(!MechanicStopsCast(true, MechanicKind::Spread, true, true));
-    CHECK(!MechanicStopsCast(true, MechanicKind::Stack, true, true));
-    CHECK(!MechanicStopsCast(true, MechanicKind::MoveOutCone, true, true));
+    CHECK(MechanicStopsCast(MidCastInside()));
+    StopCastFacts facts = MidCastInside();
+    facts.on = false; // switch off: the cast is finished first
+    CHECK(!MechanicStopsCast(facts));
+    facts = MidCastInside();
+    facts.inside = false; // outside: keep casting
+    CHECK(!MechanicStopsCast(facts));
+    facts = MidCastInside();
+    facts.casting = false; // nothing to stop
+    CHECK(!MechanicStopsCast(facts));
+    for (MechanicKind kind : {MechanicKind::Spread, MechanicKind::Stack, MechanicKind::MoveOutCone})
+    {
+        facts = MidCastInside();
+        facts.kind = kind;
+        CHECK(!MechanicStopsCast(facts));
+    }
 }

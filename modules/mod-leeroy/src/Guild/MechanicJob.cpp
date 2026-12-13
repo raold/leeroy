@@ -98,7 +98,9 @@ struct Instance
     std::vector<HazardZone> hazards;  // the known ground hazards, while a mechanic is in force there
     std::vector<MechanicAnchor> anchors; // live creatures a `nearest` area in force names (every phase)
     std::optional<HazardPoint> spacingBoss; // the listed boss while it is alive and in combat (encounter spacing)
+    float spacingBossPct = 100;            // its health then
     float spacingYards = 0;
+    std::uint32_t ownerTank = 0;           // the owner, in this instance, alive and tanking: a healer's leash
 };
 struct Snapshot
 {
@@ -444,26 +446,54 @@ struct SpacingMemo
     HazardPoint spot;
     std::uint64_t at = 0;
     bool walking = false; // false: nothing reachable was found then
+    bool sent = false;    // its first move was issued: another one to the same step is a re-issue
 };
 std::unordered_map<std::uint32_t, SpacingMemo> spacingMemos;
-// The spacing steps issued in each engaged instance, and by whom (map threads add, the world thread logs and ends).
+// The spacing steps issued in each engaged instance, the same step sent again (a move of someone else's came between),
+// and who stepped (map threads add, the world thread logs and ends).
 struct SpacingCount
 {
     std::uint32_t moves = 0;
+    std::uint32_t reissues = 0;
     std::set<std::uint32_t> members;
 };
 std::mutex spacingCountLock;
 std::map<MapKey, SpacingCount> spacingCounts;
 
-// A cast being prepared, or a channel that holds the bot still: playerbots runs no action meanwhile, so a bot standing
-// in an area would finish it before it walked out.
-bool Casting(Player* bot)
+// What a bot is casting. While a cast is being prepared playerbots runs no action at all (its AI only waits for it),
+// so a bot standing in an area finishes it before it walks out. During a channel its AI still runs actions, and a
+// move ends the channel unless the spell allows action (SPELL_ATTR5_ALLOW_ACTION_DURING_CHANNEL).
+struct CastState
 {
+    bool preparing = false;  // a cast being prepared
+    bool channel = false;    // any channel
+    bool holdsStill = false; // a cast being prepared, or a channel that keeps the bot from moving
+    std::uint32_t remainingMs = 0;
+};
+
+CastState CastStateOf(Player* bot)
+{
+    CastState out;
     if (Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); spell && spell->getState() == SPELL_STATE_PREPARING)
-        return true;
-    Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-    return channel && channel->IsChannelActive() && !channel->GetSpellInfo()->IsActionAllowedChannel();
+    {
+        out.preparing = out.holdsStill = true;
+        out.remainingMs = static_cast<std::uint32_t>(std::max(0, spell->GetCastTimeRemaining()));
+    }
+    if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+    {
+        out.channel = true;
+        if (!out.holdsStill && channel->IsChannelActive() && !channel->GetSpellInfo()->IsActionAllowedChannel())
+        {
+            out.holdsStill = true;
+            out.remainingMs = static_cast<std::uint32_t>(std::max(0, channel->GetCastTimeRemaining()));
+        }
+    }
+    return out;
 }
+
+// The mechanic move's answer for the mechanics in force on this bot: true with the spot when it must move now and a
+// reachable spot was found (the same search and memo the bot's own AI uses). Defined with the guard.
+bool ExitSpotFor(Player* bot, HazardPoint& spot);
 
 struct Body
 {
@@ -477,15 +507,21 @@ struct InsideCount
     std::uint32_t stopped = 0;
 };
 
-// The bound bodies standing in an event's area to leave. With Leeroy.Mechanics.StopCasts on, those mid-cast stop it
-// now: playerbots interrupts on the bot's next update and sets out after its usual react delay. A body the raid lead's
-// order or a stock forced move owns is left alone. On the caster's map thread at the landing, on the world thread
-// each pass; the bodies are on the caster's map.
+// The bound bodies standing in an event's area to leave. With Leeroy.Mechanics.StopCasts on, one mid-cast stops it
+// now (MechanicStopsCast): the area is live, the bot can move, the mechanic move's own search found it a spot out (so
+// a bot the raid lead's order or stock owns, or one with nowhere to go, is left alone), and its cast would outlast the
+// walk there. playerbots interrupts on the bot's next update and it sets out after its usual react delay. With the
+// humanizer (#597) merged, its urgent delay holds a bot only before a landing (its deadline), which is never live, so
+// the two never meet. On the caster's map thread at the landing, on the world thread each pass; the bodies are on the
+// caster's map.
 InsideCount StopCastsInside(Event const& event, MechanicShape const& shape, Creature const* caster,
     std::vector<Body> const& bodies)
 {
     MechanicRule const& rule = event.table->rules[event.rule];
-    bool const stop = enabled.load(std::memory_order_relaxed) && stopCastsEnabled.load(std::memory_order_relaxed);
+    StopCastFacts facts;
+    facts.on = enabled.load(std::memory_order_relaxed) && stopCastsEnabled.load(std::memory_order_relaxed);
+    facts.kind = rule.kind;
+    facts.live = event.landed || MechanicAreaLive(NowMs(), event.start, event.cast.castMs); // landed: it exists
     InsideCount out;
     for (Body const& body : bodies)
     {
@@ -496,19 +532,25 @@ InsideCount StopCastsInside(Event const& event, MechanicShape const& shape, Crea
             || !InMechanicShape(PointOf(player), shape, player->GetCombatReach()))
             continue;
         ++out.inside;
-        if (!MechanicStopsCast(stop, rule.kind, true, Casting(player)) || OrderYielded(guid))
+        facts.inside = true;
+        CastState const cast = CastStateOf(player);
+        facts.casting = cast.holdsStill;
+        facts.remainingMs = cast.remainingMs;
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+        if (!ai || !facts.on || !facts.live || !facts.casting)
+            continue; // the cheap tests first: the spot search below is the dear one
+        facts.canMove = ai->CanMove() && !player->IsRooted();
+        HazardPoint spot;
+        facts.exitFound = facts.canMove && ExitSpotFor(player, spot);
+        HazardPoint const at = PointOf(player);
+        float const speed = player->GetSpeed(MOVE_RUN);
+        facts.walkMs = facts.exitFound && speed > 0.1f
+            ? static_cast<std::uint32_t>(std::ceil(std::hypot(spot.x - at.x, spot.y - at.y) / speed * 1000.0f)) : 0;
+        if (!MechanicStopsCast(facts))
             continue;
-        {
-            std::lock_guard<std::mutex> lock(memoLock);
-            if (auto const found = yielded.find(guid); found != yielded.end() && found->second.contains(event.serial))
-                continue;
-        }
-        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player))
-        {
-            ai->RequestSpellInterrupt();
-            ai->ResetActionDuration();
-            ++out.stopped;
-        }
+        ai->RequestSpellInterrupt();
+        ai->ResetActionDuration();
+        ++out.stopped;
     }
     return out;
 }
@@ -794,8 +836,34 @@ void ForgetSpacing(std::uint32_t guid)
     spacingMemos.erase(guid);
 }
 
-constexpr float kSpacingArriveYards = 0.5f;  // a step this near is reached
-constexpr std::uint64_t kSpacingWalkMs = 2000; // a step not reached by then is chosen again
+// A hostile creature other than the listed boss has the bot as its victim (an add chasing it): stock's add evasion
+// moves it. The boss itself is left out: it chases nobody, and whoever holds its threat would never space.
+bool Chased(Player* bot, std::uint32_t boss)
+{
+    for (Unit* attacker : bot->getAttackers())
+        if (attacker && attacker->IsAlive() && attacker->GetVictim() == bot && attacker->ToCreature()
+            && attacker->GetEntry() != boss)
+            return true;
+    return false;
+}
+
+SpacingMove SpacingMoveOf(MovementPriority priority)
+{
+    switch (priority)
+    {
+        case MovementPriority::MOVEMENT_IDLE:
+            return SpacingMove::Idle;
+        case MovementPriority::MOVEMENT_WANDER:
+            return SpacingMove::Wander;
+        case MovementPriority::MOVEMENT_NORMAL:
+            return SpacingMove::Normal;
+        case MovementPriority::MOVEMENT_COMBAT:
+            return SpacingMove::Combat;
+        case MovementPriority::MOVEMENT_FORCED:
+            return SpacingMove::Forced;
+    }
+    return SpacingMove::Forced;
+}
 
 // Map thread, the trigger's question: the encounter spacing may move this bot now (no mechanic binds it: the caller
 // asked that first). Geometry is left to SpacingSpot.
@@ -812,12 +880,16 @@ bool SpacingBinds(Player* bot)
     if (member == hold->members.end() || member->second.key != KeyOf(bot))
         return false;
     auto const instance = hold->instances.find(member->second.key);
+    auto const encounter = SpacingEncounterOn(member->second.key.first);
     SpacingFacts facts;
     facts.on = true;
-    facts.engaged = instance != hold->instances.end() && instance->second.spacingBoss.has_value();
+    facts.engaged = instance != hold->instances.end() && instance->second.spacingBoss.has_value() && encounter;
     facts.role = member->second.role;
     facts.combat = bot->IsInCombat();
     facts.yielded = OrderYielded(guid);
+    CastState const cast = CastStateOf(bot);
+    facts.casting = cast.preparing || cast.channel;
+    facts.chased = encounter && Chased(bot, encounter->boss);
     return SpacingApplies(facts);
 }
 
@@ -837,16 +909,17 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
     if (member == hold->members.end())
         return false;
     auto const instance = hold->instances.find(member->second.key);
+    auto const encounter = SpacingEncounterOn(member->second.key.first);
     PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
-    if (instance == hold->instances.end() || !instance->second.spacingBoss || !ai)
+    if (instance == hold->instances.end() || !instance->second.spacingBoss || !encounter || !ai)
         return false;
+    LastMovement const& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
     {
-        // Never fight stock: a forced move of its own a moment ago owns the bot for now.
-        LastMovement const& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
+        // Never fight stock: a move of its own a moment ago (its regroup, its add evasion, a kite) owns the bot.
         std::lock_guard<std::mutex> lock(memoLock);
         auto const ours = issued.find(guid);
-        if (SpacingYieldsToStock(last.priority == MovementPriority::MOVEMENT_FORCED,
-                ours != issued.end() && ours->second == last.msTime, getMSTime() - last.msTime))
+        if (SpacingYieldsToStock(SpacingMoveOf(last.priority), ours != issued.end() && ours->second == last.msTime,
+                getMSTime() - last.msTime))
         {
             spacingMemos.erase(guid);
             return false;
@@ -865,15 +938,17 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
         std::lock_guard<std::mutex> lock(memoLock);
         if (auto const found = spacingMemos.find(guid); found != spacingMemos.end())
         {
-            SpacingMemo const& memo = found->second;
-            if (memo.walking && std::hypot(memo.spot.x - at.x, memo.spot.y - at.y) > kSpacingArriveYards
-                && now < memo.at + kSpacingWalkMs && HazardClear(memo.spot, hazards, reach))
+            SpacingMemo& memo = found->second;
+            // Keep walking to the step already chosen, unless a move of someone else's took the bot elsewhere.
+            if (SpacingKeepsWalking(memo.spot, at, HazardPoint{last.lastMoveToX, last.lastMoveToY, last.lastMoveToZ},
+                    memo.walking, memo.sent, now - memo.at, HazardClear(memo.spot, hazards, reach)))
             {
-                x = memo.spot.x; // keep walking to the step already chosen
+                x = memo.spot.x;
                 y = memo.spot.y;
                 z = memo.spot.z;
                 return true;
             }
+            memo.walking = false;
             if (now < memo.at + kSpacingIntervalMs)
                 return false;
         }
@@ -893,7 +968,7 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
         std::lock_guard<std::mutex> lock(memoLock);
         for (std::uint32_t other : instance->second.party)
             if (auto const found = spacingMemos.find(other); other != guid && found != spacingMemos.end()
-                && found->second.walking)
+                && SpacingStepCounts(found->second.walking, now - found->second.at))
                 others.push_back(found->second.spot);
     }
     float const yards = instance->second.spacingYards;
@@ -902,17 +977,19 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
         ForgetSpacing(guid);
         return false;
     }
-    // Never out of range: a ranged bot of the boss and of its own target, a healer of every tank (else the boss).
-    HazardPoint const boss = *instance->second.spacingBoss;
-    std::vector<SpacingLeash> leashes;
-    if (member->second.role == kMechanicRanged)
+    // Never out of range: a ranged bot of the boss and of its own target, a healer of every tank (the owner when he
+    // tanks; else the boss), and both of stock's regroup spot once the boss is low.
+    SpacingLeashFacts range;
+    range.role = member->second.role;
+    range.boss = *instance->second.spacingBoss;
+    range.bossHealthPct = instance->second.spacingBossPct;
+    if (range.role == kMechanicRanged)
     {
-        leashes.push_back({boss, kSpacingRangedYards});
         Unit* target = bot->GetVictim();
         if (!target)
             target = ObjectAccessor::GetUnit(*bot, bot->GetTarget());
         if (target && target != bot && target->IsInWorld() && target->IsAlive() && target->GetMap() == bot->GetMap())
-            leashes.push_back({PointOf(target), kSpacingRangedYards});
+            range.target = PointOf(target);
     }
     else
     {
@@ -920,10 +997,13 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
             if (info.key == member->second.key && info.role == kMechanicTank)
                 if (Player* tank = ObjectAccessor::GetPlayer(bot->GetMap(), ObjectGuid::Create<HighGuid::Player>(other));
                     tank && tank->IsInWorld() && tank->IsAlive())
-                    leashes.push_back({PointOf(tank), kSpacingHealerYards});
-        if (leashes.empty())
-            leashes.push_back({boss, kSpacingHealerYards});
+                    range.tanks.push_back(PointOf(tank));
+        if (std::uint32_t const owner = instance->second.ownerTank)
+            if (Player* him = ObjectAccessor::GetPlayer(bot->GetMap(), ObjectGuid::Create<HighGuid::Player>(owner));
+                him && him->IsInWorld() && him->IsAlive() && him->GetInstanceId() == bot->GetInstanceId())
+                range.ownerTank = PointOf(him);
     }
+    std::vector<SpacingLeash> const leashes = SpacingLeashes(*encounter, range);
     float const fallback = static_cast<float>(guid % 16) * (2.0f * 3.14159265f / 16.0f);
     for (HazardPoint const& step : SpacingSteps(at, others, yards, leashes, hazards, reach, fallback))
     {
@@ -938,7 +1018,7 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
             continue;
         {
             std::lock_guard<std::mutex> lock(memoLock);
-            spacingMemos[guid] = {landed, now, true};
+            spacingMemos[guid] = {landed, now, true, false};
         }
         x = landed.x;
         y = landed.y;
@@ -946,23 +1026,26 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
         return true;
     }
     std::lock_guard<std::mutex> lock(memoLock);
-    spacingMemos[guid] = {at, now, false}; // nothing reachable: asked again after the interval
+    spacingMemos[guid] = {at, now, false, false}; // nothing reachable: asked again after the interval
     return false;
 }
 
-// Map thread: a spacing step was issued.
+// Map thread: a spacing move was issued, a new step or the same one sent again.
 void NoteSpacingMoved(Player* bot)
 {
     std::uint32_t const guid = bot->GetGUID().GetCounter();
+    bool reissue = false;
     {
         std::lock_guard<std::mutex> lock(memoLock);
         auto const found = spacingMemos.find(guid);
         if (found == spacingMemos.end() || !found->second.walking)
             return;
+        reissue = found->second.sent;
+        found->second.sent = true;
     }
     std::lock_guard<std::mutex> lock(spacingCountLock);
     SpacingCount& count = spacingCounts[KeyOf(bot)];
-    ++count.moves;
+    ++(reissue ? count.reissues : count.moves);
     count.members.insert(guid);
 }
 
@@ -980,14 +1063,18 @@ public:
         return Resolve(bot, false, plan) || SpacingBinds(bot);
     }
 
-    bool MechanicSpot(Player* bot, float& x, float& y, float& z) override
+    bool MechanicSpot(Player* bot, float& x, float& y, float& z) override { return Spot(bot, x, y, z, true); }
+
+    // The mechanic move's spot; with `spacing`, a bot no mechanic binds asks the encounter spacing instead. Stop casts
+    // asks without it (ExitSpotFor).
+    static bool Spot(Player* bot, float& x, float& y, float& z, bool spacing)
     {
         Plan plan;
         std::uint32_t const guid = bot ? bot->GetGUID().GetCounter() : 0;
         if (!Resolve(bot, true, plan))
         {
             Forget(guid);
-            return SpacingSpot(bot, x, y, z); // idle: no mechanic binds it
+            return spacing && SpacingSpot(bot, x, y, z); // idle: no mechanic binds it
         }
         ForgetSpacing(guid);
         float const reach = bot->GetCombatReach();
@@ -1071,6 +1158,22 @@ public:
             plan.hazards, bot->GetCombatReach(), SightOf(plan));
     }
 };
+
+bool ExitSpotFor(Player* bot, HazardPoint& spot)
+{
+    float x = 0;
+    float y = 0;
+    float z = 0;
+    if (!Responder::Spot(bot, x, y, z, false))
+        return false;
+    spot = {x, y, z};
+    return true;
+}
+#else
+bool ExitSpotFor(Player*, HazardPoint&)
+{
+    return false; // without the guard nobody moves, so no cast is stopped either
+}
 #endif
 
 // World thread. Whether a body holding an offline raid's lease is fenced by anything but that raid: its own
@@ -1197,14 +1300,19 @@ std::vector<MechanicAnchor> ScanAnchors(Map* map, std::vector<HazardPoint> const
     return out;
 }
 
-// The listed boss of an encounter spacing, alive and in combat, round the responders. World thread.
+// The listed boss of an encounter spacing, alive and in combat, round the responders, and its health. World thread.
 constexpr float kSpacingBossYards = 80.0f;
+struct SpacingBoss
+{
+    HazardPoint at;
+    float healthPct = 100;
+};
 struct SpacingBossScanner
 {
     float x;
     float y;
     std::uint32_t entry;
-    std::optional<HazardPoint>& out;
+    std::optional<SpacingBoss>& out;
 
     void Visit(CreatureMapType& m)
     {
@@ -1213,7 +1321,7 @@ struct SpacingBossScanner
             Creature* unit = itr->GetSource();
             if (unit && unit->IsInWorld() && unit->GetEntry() == entry && unit->IsAlive() && unit->IsInCombat()
                 && unit->GetExactDist2d(x, y) <= kSpacingBossYards)
-                out = PointOf(unit);
+                out = SpacingBoss{PointOf(unit), unit->GetHealthPct()};
         }
     }
 
@@ -1223,9 +1331,9 @@ struct SpacingBossScanner
     }
 };
 
-std::optional<HazardPoint> FindSpacingBoss(Map* map, std::vector<HazardPoint> const& centres, std::uint32_t entry)
+std::optional<SpacingBoss> FindSpacingBoss(Map* map, std::vector<HazardPoint> const& centres, std::uint32_t entry)
 {
-    std::optional<HazardPoint> out;
+    std::optional<SpacingBoss> out;
     if (!map)
         return out;
     for (HazardPoint const& centre : centres)
@@ -1336,18 +1444,25 @@ void TickMechanics(std::uint32_t diffMs)
     if (on)
         Collect(*next, collected);
 
-    // Encounter spacing: an instance whose listed boss is alive and in combat round its responders.
+    // Encounter spacing: an instance whose listed boss is alive and in combat round its responders (scanned only while
+    // one of them fights), and whether the owner tanks there (a healer's leash).
     std::set<MapKey> spacing;
     if (on && spacingEnabled.load(std::memory_order_relaxed))
         for (auto& [key, instance] : next->instances)
             if (auto const encounter = SpacingEncounterOn(key.first))
-                if (auto const bodies = collected.responders.find(key);
-                    bodies != collected.responders.end() && !bodies->second.empty())
+                if (auto const bodies = collected.responders.find(key); bodies != collected.responders.end()
+                    && std::any_of(bodies->second.begin(), bodies->second.end(), [](Player* body)
+                        { return body->IsInCombat(); }))
                     if (auto const boss = FindSpacingBoss(bodies->second.front()->GetMap(), ScanCentres(bodies->second),
                             encounter->boss))
                     {
-                        instance.spacingBoss = boss;
+                        instance.spacingBoss = boss->at;
+                        instance.spacingBossPct = boss->healthPct;
                         instance.spacingYards = encounter->yards;
+                        if (std::uint32_t const human = HumanGuid())
+                            if (Player* owner = FindOnline(human); owner && owner->IsInWorld() && owner->IsAlive()
+                                && KeyOf(owner) == key && PlayerbotAI::IsTank(owner, true))
+                                instance.ownerTank = human;
                         spacing.insert(key);
                     }
 
@@ -1426,6 +1541,7 @@ void TickMechanics(std::uint32_t diffMs)
     StopCastsPass(*next, collected.responders);
 
     // mechanic_spacing on/off: each engaged encounter spacing from its first pass to its last.
+    std::set<MapKey> runsEnded;
     {
         std::uint64_t const now = NowMs();
         for (MapKey const& key : spacing)
@@ -1448,12 +1564,23 @@ void TickMechanics(std::uint32_t diffMs)
             SpacingCount count;
             if (auto const found = spacingCounts.find(run->first); found != spacingCounts.end())
                 count = std::move(found->second);
-            LOG_INFO("module.leeroy", "mechanic_spacing off map={} instance={} moves={} members={} seconds={}",
-                run->first.first, run->first.second, count.moves, count.members.size(),
-                (now - run->second.start) / 1000);
+            LOG_INFO("module.leeroy",
+                "mechanic_spacing off map={} instance={} moves={} reissues={} members={} seconds={}", run->first.first,
+                run->first.second, count.moves, count.reissues, count.members.size(), (now - run->second.start) / 1000);
+            runsEnded.insert(run->first);
             run = spacingRuns.erase(run);
         }
         std::erase_if(spacingCounts, [&](auto const& item) { return !spacingRuns.contains(item.first); });
+    }
+    if (!runsEnded.empty())
+    {
+        // A run's steps end with it: none counts as a body in the next pull.
+        std::lock_guard<std::mutex> lock(memoLock);
+        std::erase_if(spacingMemos, [&](auto const& item)
+        {
+            auto const member = next->members.find(item.first);
+            return member == next->members.end() || runsEnded.contains(member->second.key);
+        });
     }
 
     std::size_t const members = next->members.size();

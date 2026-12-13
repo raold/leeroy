@@ -13,26 +13,35 @@
 // - Encounter spacing (Leeroy.Mechanics.Spacing): while a listed boss is in combat and no mechanic binds them, the
 //   responder's healers and ranged keep a boss's random-target ground effect's reach from every other member, so one
 //   landing catches one body. A crowded bot steps away from the members inside that distance, a few yards an answer.
-//   Melee and tanks stay on the boss.
-// - Stop casts (Leeroy.Mechanics.StopCasts): a bound member standing inside an area it must leave stops its cast
-//   (or a channel that holds it still) to walk out: playerbots moves nobody while a cast is being prepared.
+//   Melee and tanks stay on the boss, and stock's own positioning always comes first.
+// - Stop casts (Leeroy.Mechanics.StopCasts): a bound member standing inside a live area it must leave stops its cast
+//   (or a channel that holds it still) to walk out, when it can move, has somewhere to go and the cast would outlast
+//   the walk: playerbots runs no action while a cast is being prepared.
 // Pure decisions and geometry; Guild/MechanicJob.cpp applies them.
 namespace Leeroy::Guild
 {
-// A listed fight: its map, its boss's creature entry (the normal entry: every difficulty spawns under it) and the
-// distance its healers and ranged keep from every other member.
+// A listed fight: its map, its boss's creature entry (the normal entry: every difficulty spawns under it), the
+// distance its healers and ranged keep from every other member, and stock's own regroup once the boss is low: at or
+// under `regroupAtPct` health stock walks its ranged and healers back within 18 yards of `regroup`, so spacing keeps
+// them within `regroupYards` of it and never pushes them past that ring.
 struct SpacingEncounter
 {
     std::uint32_t map = 0;
     std::uint32_t boss = 0;
     float yards = 0;
+    HazardPoint regroup;
+    float regroupYards = 0;
+    float regroupAtPct = 0;
 };
-// Lady Deathwhisper: Death and Decay lands on a random member, 8 yards plus the target's 1.5-yard reach.
+// Lady Deathwhisper: Death and Decay lands on a random member, 8 yards plus the target's 1.5-yard reach. Phase two:
+// playerbots' ICC_LDW_TANK_POSTION and its 18-yard regroup (IccAddsLadyDeathwhisperAction), less half a yard.
 inline constexpr SpacingEncounter kSpacingEncounters[] = {
-    {631, 36855, 9.5f},
+    {631, 36855, 9.5f, {-593.7436f, 2211.298f, 49.476673f}, 17.5f, 95.0f},
 };
 // The listed fight on a map, if any.
 std::optional<SpacingEncounter> SpacingEncounterOn(std::uint32_t map);
+// The boss is low enough for stock's regroup (playerbots tests !HealthAbovePct, so the line itself counts).
+bool SpacingRegroups(SpacingEncounter const& encounter, float bossHealthPct);
 
 // The farthest one answer moves a bot, the least, and how far past the spacing it clears the nearest member (so a bot
 // that got there is not asked again at once).
@@ -42,6 +51,11 @@ inline constexpr float kSpacingSlackYards = 0.5f;
 // A bot takes a new step at most this often; its own AI cadence may make it rarer (0.1-0.3 s under the owner, 0.5-0.7 s
 // in an offline raid).
 inline constexpr std::uint32_t kSpacingIntervalMs = 250;
+// A chosen step is walked to until the bot is this near it, for at most kSpacingWalkMs, and only while the bot's last
+// move still goes there (within kSpacingSameSpotYards): a move anyone else made ends it.
+inline constexpr float kSpacingArriveYards = 0.5f;
+inline constexpr std::uint64_t kSpacingWalkMs = 2000;
+inline constexpr float kSpacingSameSpotYards = 0.5f;
 // Ranges a step never leaves: playerbots' own stand-offs (SpellDistance 28.5, HealDistance 38.5) less half a yard, so
 // stock never walks the bot back. A ranged member stays within this of the boss and of its own target, a healer
 // within this of every tank (of the boss when there is none).
@@ -59,15 +73,35 @@ struct SpacingFacts
     std::uint8_t role = 0;
     bool combat = false;  // the body is in combat
     bool bound = false;   // a mechanic in force binds it: it is answering that, not idle
-    bool yielded = false; // the raid lead's order or a stock forced move owns it for now
+    bool yielded = false; // the raid lead's order or a move stock made owns it for now
     bool hazard = false;  // it stands in a known ground hazard: the hazard exit comes first
+    bool chased = false;  // a hostile unit's victim: stock's add evasion moves it
+    bool casting = false; // preparing a cast or channelling: a step would end it, so it waits until it is idle
 };
 bool SpacingApplies(SpacingFacts const& facts);
 
-// Never fight stock: a forced move the responder did not issue, made less than this ago (a stock raid strategy's own
-// positioning, a shade's kite), owns the bot; spacing waits.
+// Never fight stock: a move the responder did not issue, made less than this ago at normal, combat or forced
+// priority (stock's Deathwhisper regroup, its add evasion, a shade's kite, its ranged spacing), owns the bot; spacing
+// waits. Idle and wander moves do not count.
 inline constexpr std::uint32_t kSpacingStockYieldMs = 3000;
-bool SpacingYieldsToStock(bool lastMoveForced, bool lastMoveOurs, std::uint32_t sinceMs);
+// playerbots' MovementPriority, in its order.
+enum class SpacingMove : std::uint8_t
+{
+    Idle,
+    Wander,
+    Normal,
+    Combat,
+    Forced,
+};
+bool SpacingYieldsToStock(SpacingMove lastMove, bool lastMoveOurs, std::uint32_t sinceMs);
+
+// Whether to keep walking to a chosen step: still walking, not there yet, chosen less than kSpacingWalkMs ago, still
+// clear of the known hazards, and, once its move was sent, the bot's last move still goes there (before that, the
+// trigger's question and the action's ask again within one update, and the step must be the same both times).
+bool SpacingKeepsWalking(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
+    std::uint64_t ageMs, bool clear);
+// Whether another bot's chosen step counts as a body: one it is walking to, chosen less than kSpacingWalkMs ago.
+bool SpacingStepCounts(bool walking, std::uint64_t ageMs);
 
 // A range a step keeps: within `yards` of `at`, or no farther than the bot already stands.
 struct SpacingLeash
@@ -76,6 +110,20 @@ struct SpacingLeash
     float yards = 0;
 };
 bool SpacingKeepsLeashes(HazardPoint from, HazardPoint to, std::vector<SpacingLeash> const& leashes);
+
+// What a bot's ranges are made of.
+struct SpacingLeashFacts
+{
+    std::uint8_t role = 0;
+    HazardPoint boss;
+    float bossHealthPct = 100;
+    std::optional<HazardPoint> target;    // a ranged member's own target
+    std::vector<HazardPoint> tanks;       // every living tank responder in the instance
+    std::optional<HazardPoint> ownerTank; // the owner, in the instance, alive and tanking
+};
+// A ranged member: the boss and its own target (kSpacingRangedYards). A healer: every tank, the owner included when
+// he tanks, else the boss (kSpacingHealerYards). Both, once the boss is low: stock's regroup spot (regroupYards).
+std::vector<SpacingLeash> SpacingLeashes(SpacingEncounter const& encounter, SpacingLeashFacts const& facts);
 
 // The nearest other member on the bot's floor (kHazardHeightYards) stands nearer than `yards`.
 bool SpacingCrowded(HazardPoint at, std::vector<HazardPoint> const& others, float yards);
@@ -88,9 +136,25 @@ bool SpacingCrowded(HazardPoint at, std::vector<HazardPoint> const& others, floa
 std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> const& others, float yards,
     std::vector<SpacingLeash> const& leashes, std::vector<HazardZone> const& hazards, float reach, float fallback);
 
-// Whether to stop a bound member's cast: Leeroy.Mechanics.StopCasts on, an area to leave (avoid_ground), the member
-// inside it, and a cast in progress or a channel that holds it still.
-bool MechanicStopsCast(bool on, MechanicKind kind, bool inside, bool casting);
+// A mechanic's area exists once the boss's cast completes: its start plus its cast time (an instant at once).
+bool MechanicAreaLive(std::uint64_t nowMs, std::uint64_t startMs, std::uint32_t castMs);
+
+// What decides whether to stop a bound member's cast.
+struct StopCastFacts
+{
+    bool on = false;               // Leeroy.Mechanics.StopCasts, with the responder on
+    MechanicKind kind = MechanicKind::AvoidGround;
+    bool inside = false;           // it stands in the area to leave
+    bool casting = false;          // a cast being prepared, or a channel that holds it still
+    bool live = false;             // the area exists now (MechanicAreaLive)
+    bool canMove = false;          // not rooted, charmed, cycloned or otherwise held (playerbots' CanMove)
+    bool exitFound = false;        // the mechanic move's own search found a reachable spot out
+    std::uint32_t remainingMs = 0; // what is left of the cast or channel
+    std::uint32_t walkMs = 0;      // the walk to that spot at the bot's run speed
+};
+// Stop it only for an area to leave (avoid_ground) that is live, a bot inside that can move and has a spot to go to,
+// and a cast that would still be running when the bot could have walked out: one that ends sooner is finished.
+bool MechanicStopsCast(StopCastFacts const& facts);
 }
 
 #endif
