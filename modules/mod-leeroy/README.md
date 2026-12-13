@@ -1250,40 +1250,59 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
   (#299) yield their bots for 10 seconds first (`MechanicYield`), so neither refuses nor undoes the other, and
   neither reports the other as a failure.
 - **Stop casts (`Leeroy.Mechanics.StopCasts`, default 1, `.reload config`).** Playerbots runs no action while a
-  cast is being prepared (nor in a channel that holds the bot still), so a bot that a ground area landed on finished
-  its cast inside before it walked out. When an `avoid_ground` cast lands (`OnSpellCast`, the boss's map thread), and
-  again on every 250 ms pass while it is in force, each bound responder standing in its area with such a cast gets
-  playerbots' `RequestSpellInterrupt` and `ResetActionDuration`: its next update stops the cast and the mechanic move
-  follows after its usual react delay. A body the raid lead's order or a stock forced move owns is left alone. 0
-  lets it finish the cast first. Pure policy `MechanicStopsCast` in `Lib/LeeroyMechanicSpacing.*`.
+  cast is being prepared, so a bot that a ground area landed on finished its cast inside before it walked out. When
+  an `avoid_ground` cast lands (`OnSpellCast`, the boss's map thread), and again on every 250 ms pass while it is in
+  force, a bound responder standing in its area with a cast being prepared (or a channel that holds it still) gets
+  playerbots' `RequestSpellInterrupt` and `ResetActionDuration`, but only when all of these hold
+  (`MechanicStopsCast`): the area is live (the cast landed, or its start plus the boss's cast time has passed, so a
+  Meteor Strike's or a Cosmic Smash's pre-landing window leaves casts alone); the bot can move (playerbots'
+  `CanMove`, not rooted, so a rooted, charmed or cycloned bot is never cut again and again); the mechanic move's own
+  search found it a reachable spot out (`ExitSpotFor`, the same search and memo its AI uses, which also leaves a bot
+  the raid lead's order or stock owns alone); and the cast's remaining time is longer than the walk to that spot at
+  its run speed (one that ends sooner is finished). Death and Decay, an instant, is live at once. With the humanizer
+  (#597), its urgent delay holds a bot only before a landing (its deadline), which is never live here, so the two
+  never meet. 0 lets every bot finish its cast first. Pure policy in `Lib/LeeroyMechanicSpacing.*`.
 - **Encounter spacing (`Leeroy.Mechanics.Spacing`, default 1, `.reload config`).** A boss whose ground effect drops
   on a random member hits everyone within its reach of that member, so the fewer bodies stand near each other, the
   fewer it catches. While a listed boss is alive and in combat round the responders (Lady Deathwhisper, creature
-  36855 on map 631: Death and Decay's 8 yards plus a body's 1.5-yard reach, 9.5 yards), the responder's healers and
-  ranged keep that distance from every other member of the group or raid within 60 yards (the owner included), and
-  from the steps the others are walking to. Only while no mechanic binds them (a Death and Decay in force pauses it
-  for everyone there), never a tank or a melee member (they stay on the boss), never a body the raid lead's order
-  owns, nor one whose last move was a stock forced move less than 3 seconds ago (`SpacingYieldsToStock`), nor one
-  standing in a known ground hazard. A crowded bot steps through the same `mechanic move` (a forced move): away from
-  the members inside the spacing, each weighted by how far inside it stands, as far as clears the nearest by half a
-  yard, between 0.5 and 3 yards; straight, then turned 30, 60 and 90 degrees either way; the first step that keeps
-  its ranges, stands clear of the known ground hazards (scanned while the spacing is engaged) and passes the navmesh
-  check. Its ranges: a ranged bot no farther than 28 yards from the boss and from its own target, a healer no
-  farther than 38 yards from every tank responder (the boss when it has none), playerbots' `SpellDistance` 28.5 and
-  `HealDistance` 38.5 less half a yard, or no farther than it already stands. It keeps walking to a chosen step
-  until it gets there (2 seconds at most) and takes a new one at most every 250 ms (its own AI cadence may be
-  slower). Stock disables its own `disperse` (`combat formation move`) at Deathwhisper and keeps a 3-yard spacing
-  between ranged (`icc ranged position lady deathwhisper`), which this one contains; a Vengeful Shade on a bot zeroes
-  every action but stock's kite, this one too. 0 leaves them where stock puts them. Pure policy
-  `Lib/LeeroyMechanicSpacing.*` (unit tests `TestMechanicSpacing.cpp`); the micro-sim's Death and Decay check (X2b)
-  put hits per member and cast about 42% under the current rule.
+  36855 on map 631: Death and Decay's 8 yards plus a body's 1.5-yard reach, 9.5 yards; the boss is looked for only
+  while one of them fights), the responder's healers and ranged keep that distance from every other member of the
+  group or raid within 60 yards (the owner included), and from the fresh steps (under 2 seconds old) the others are
+  walking to. It exists only where the mind sent the raid's table (`[raidplay] respond`), as the responder does.
+  - **When a bot spaces.** Only while no mechanic binds it (a Death and Decay in force pauses it for everyone there),
+    never a tank or a melee member (they stay on the boss), and only while it is idle: never while it prepares a cast
+    or channels (Penance, Divine Hymn, Blizzard), since a step would end it. Stock's own moves come first: a bot a
+    hostile creature other than the boss has as its victim (an add chasing it: stock's add evasion), one whose last
+    move was a normal, combat or forced move the responder did not issue less than 3 seconds ago (stock's phase-two
+    regroup, its add evasion, a shade's kite, its 3-yard ranged spacing: `SpacingYieldsToStock`), one the raid lead's
+    order owns, and one standing in a known ground hazard are left alone.
+  - **The step.** Through the same `mechanic move` (a forced move): away from the members inside the spacing, each
+    weighted by how far inside it stands, as far as clears the nearest by half a yard, between 0.5 and 3 yards;
+    straight, then turned 30, 60 and 90 degrees either way; the first step that keeps its ranges, stands clear of the
+    known ground hazards (scanned while the spacing is engaged) and passes the navmesh check. It keeps walking to a
+    chosen step for up to 2 seconds while its last move still goes there: a move of anyone else's ends it, so it never
+    walks a bot back over stock. A new step comes at most every 250 ms (its own AI cadence may be slower).
+  - **Its ranges (`SpacingLeashes`).** A ranged bot no farther than 28 yards from the boss and from its own target; a
+    healer no farther than 38 yards from every tank responder and from the owner when he is in the instance, alive
+    and tanking by spec (`PlayerbotAI::IsTank(owner, true)`), else from the boss (playerbots' `SpellDistance` 28.5 and
+    `HealDistance` 38.5 less half a yard); and both, once the boss is at or under 95% health (stock's phase-two test),
+    no farther than 17.5 yards from stock's `ICC_LDW_TANK_POSTION`, inside its 18-yard regroup. Each range holds as
+    "within it, or no farther than the bot already stands".
+  - Stock disables its own `disperse` (`combat formation move`) at Deathwhisper and keeps a 3-yard spacing between
+    ranged, which this one contains; a Vengeful Shade on a bot zeroes every action but stock's kite, this one too.
+    0 leaves them where stock puts them. Pure policy `Lib/LeeroyMechanicSpacing.*` (unit tests
+    `TestMechanicSpacing.cpp`); the micro-sim's Death and Decay check (X2b) put hits per member and cast about 42%
+    under the current rule, on layouts that are almost all phase one, with a margin of about 2 points over its 40%
+    target. **25-man is unverified**: the dojo's `icc-deathwhisper` fixture is 10-man, so the gate must hold for
+    10-man and live 25-man pulls are watched (`mechanic_spacing off ... reissues=`, deaths).
 - Logs: `mechanic_response id=<playbook mechanic> spell= kind= members=<moved> map= instance= cancelled= inside=
   stopped=` when each ends, `members` counting the bots whose forced move was issued (the training ground's
   per-mechanic checks measure the effect), `inside` the bound responders standing in its area to leave when it
   landed, `stopped` the casts it stopped; one an aura's periodic tick started (Blazing Aura, every 2 s) only when it
   moved someone or was cancelled (`MechanicEndLogged`). `mechanic_spacing on map= instance= boss= responders=` when
-  an encounter spacing engages and `mechanic_spacing off map= instance= moves= members= seconds=` when it ends
-  (steps issued, distinct bots stepped). Once a minute while there are responders,
+  an encounter spacing engages and `mechanic_spacing off map= instance= moves= reissues= members= seconds=` when it
+  ends (new steps issued, the same step sent again after a move of someone else's came between, distinct bots
+  stepped); the run's steps are forgotten with it. Once a minute while there are responders,
   `mechanics_minute responders= instances= held= fenced= dropped=`. An invalid switch logs
   `mechanic_switch_invalid key= reason=switch_not_boolean` and reads as off. Ids, counts and codes only.
 
