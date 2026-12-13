@@ -160,7 +160,8 @@ def test_formation_layout_is_the_rs_line():
 
 # --- the gate on synthetic pulls --------------------------------------------------------------------------------
 
-def synthetic_pull(pid="p1", boss_casts=30, owner_apps=0, apps=4, casts=(16, 41, 66, 91), seconds=200, meteors=()):
+def synthetic_pull(pid="p1", boss_casts=30, owner_apps=0, apps=4, casts=(16, 41, 66, 91), seconds=200, meteors=(),
+                   start_ms=1_000_000):
     lay = HR.formation_layout(25, 0, 7)
     members, tracks = {}, {}
     for i, (p, r) in enumerate(zip(lay.pos, lay.role)):
@@ -174,8 +175,8 @@ def synthetic_pull(pid="p1", boss_casts=30, owner_apps=0, apps=4, casts=(16, 41,
     if owner_apps:  # the owner takes the first ranged slot's place
         members["1"] = dict(members.pop("20"), comb_apps=owner_apps, comb_ticks=15 * owner_apps)
         tracks["1"] = tracks.pop("20")
-    return {"id": pid, "kind": "his", "difficulty": 1, "size": 25, "outcome": "killed", "start_ms": 1_000_000,
-            "end_ms": 1_000_000 + seconds * 1000, "upd_mean_ms": 30, "members": members, "boss": [],
+    return {"id": pid, "kind": "his", "difficulty": 1, "size": 25, "outcome": "killed", "start_ms": start_ms,
+            "end_ms": start_ms + seconds * 1000, "upd_mean_ms": 30, "members": members, "boss": [],
             "boss_target": [], "casts": [[74562, s] for s in casts] + [[74637, s] for s in meteors],
             "boss_casts": boss_casts, "comb_casts": list(casts), "meteor_casts": list(meteors), "breath_casts": [],
             "tracks": tracks, "deaths": []}
@@ -351,19 +352,88 @@ def test_no_replayable_carry_is_a_data_error():
         "BLOCKED (data): no replayable bot carry"
 
 
-def test_with_a_log_the_gate_replays_every_bot_carry(tmp_path):
-    pull = synthetic_pull(seconds=260)
-    (tmp_path / "halion_pulls.json").write_text(json.dumps([pull]), encoding="utf-8")
-    starts = [16.0, 41.0, 66.0, 91.0, 116.0, 141.0]
-    log = synthetic_log(pull, list(zip(("10", "11", "12", "13", "14", "15"), starts)), removed_after=2.4)
-    (tmp_path / "log_halion.json").write_text(json.dumps(log), encoding="utf-8")
+def test_with_a_log_the_gate_replays_every_bot_carry_and_pools_the_pulls(tmp_path):
+    # two logged pulls of 3 bot carries: neither reaches the minimum of 6 alone, the pool does
+    pulls = [synthetic_pull("p1", seconds=200), synthetic_pull("p2", seconds=200, start_ms=2_000_000)]
+    (tmp_path / "halion_pulls.json").write_text(json.dumps(pulls), encoding="utf-8")
+    starts = [16.0, 41.0, 66.0]
+    events = []
+    for pull, guids in zip(pulls, (("10", "11", "12"), ("13", "14", "15"))):
+        events += synthetic_log(pull, list(zip(guids, starts)), removed_after=2.4)["events"]
+    (tmp_path / "log_halion.json").write_text(json.dumps({"events": sorted(events)}), encoding="utf-8")
     out = G.gate(tmp_path, runs=4, log=lambda *_: None)
-    res = out["log_gate"][0]
+    res = out["log_gate"]
+    assert res["pulls"] == ["p1", "p2"] and [r["carries"] for r in res["per_pull"]] == [3, 3]
     assert res["carries"] == 6 and len(res["per_carry_simulated"]) == 6
+    assert {r["pull"] for r in res["per_carry_simulated"]} == {"p1", "p2"}
     assert [n for n, c in res["checks"].items() if c["role"] == "calibration"] == list(G.LOG_CALIBRATION)
+    assert res["calibration"]["observed"]["carries"] == 6  # calibrated on the same pooled carries
     assert res["checks"][G.TICKS]["measured"] == 6
     assert res["informative"]["fires linked"]["birth"] == 6
-    assert res["informative"]["log vs tg totals"]["log"]["applications"] == 6
+    assert [res["informative"]["log vs tg totals"][p["id"]]["log"]["applications"] for p in pulls] == [3, 3]
     # nothing the fires did reached anyone: no independent check can be informative
     assert all(res["checks"][k]["state"] != "informative" for k in G.INDEPENDENT)
     assert out["status"].startswith("INCONCLUSIVE (data)") and out["passed"] is False
+
+
+def _pool_events(pull, offset):
+    """Five bot carries in a pull, each: one tick (2 stacks), its blast on one other member, its fire (announced by
+    its birth aura) ticking the carrier once."""
+    ev = []
+    for k, (g, s) in enumerate(zip((10, 11, 12, 13, 14), (16.0, 41.0, 66.0, 91.0, 116.0))):
+        ms = pull["start_ms"] + int(s * 1000)
+        rem = ms + 2500
+        npc = -(100 + offset + k)
+        ev += [[ms, "AURA_APPLIED", 74562, -1, g, 0], [ms, "AURA_APPLIED", 74567, g, g, 0],
+               [ms + 2000, "PERIODIC_DAMAGE", 74562, -1, g, 0], [ms + 2000, "AURA_APPLIED_DOSE", 74567, g, g, 2],
+               [rem, "AURA_REMOVED", 74562, -1, g, 0], [rem + 10, "DAMAGE", 74607, g, 20, 0],
+               [rem + 50, "AURA_APPLIED", 74629, npc, npc, 0], [rem + 1100, "DAMAGE", 75882, npc, g, 0]]
+    return ev
+
+
+def _fixed_replay(rule, pull, carries, events, *, runs=32, seed=11, crowd="tracks", dt=0.1, until_drop=False,
+                  only=None):
+    """A stand-in for the replay: every carry simulated as 2.5 s, one tick, one blast hit, 0.1 fire ticks on others
+    and one on the carrier, whatever the rule (the pooling is what is under test)."""
+    return [{"carrier": c["carrier"], "applied_s": c["applied_s"], "carry_s": [2.5] * runs, "ticks": 1.0,
+             "blast": 1.0, "fire_other": 0.1, "fire_self": 1.0, "episode_casts": 1, "drop_dist": 2.0, "parity": 0,
+             "parity_how": "log"} for c in only]
+
+
+def test_two_pulls_inconclusive_apart_pass_pooled(tmp_path, monkeypatch):
+    monkeypatch.setattr(G, "replay_carries", _fixed_replay)
+    pulls = [synthetic_pull("p1"), synthetic_pull("p2", start_ms=2_000_000)]
+    logs = [{"events": sorted(_pool_events(p, 50 * i))} for i, p in enumerate(pulls)]
+    quiet = {"log": lambda *_: None}
+    # apart: 5 carries each, every independent count at 5-5.5, under the 10 that makes it informative
+    for pull, log in zip(pulls, logs):
+        ev = G._pull_events(pull, log)
+        alone = G.log_gate(pull, G.carries_from_log(pull, ev), ev, runs=4, **quiet)
+        assert alone["status"] == "INCONCLUSIVE (data): ~5 more bot carries"
+        assert alone["checks"][G.HITS]["state"] == "uninformative"
+    # pooled: 10 carries, hits on others 11 simulated against 10 measured, fire on the carrier 10 against 10
+    (tmp_path / "halion_pulls.json").write_text(json.dumps(pulls), encoding="utf-8")
+    (tmp_path / "log_halion.json").write_text(
+        json.dumps({"events": sorted(logs[0]["events"] + logs[1]["events"])}), encoding="utf-8")
+    out = G.gate(tmp_path, runs=4, **quiet)
+    assert out["status"] == "PASSED" and out["passed"] is True
+    res = out["log_gate"]
+    assert res["carries"] == 10 and res["calibration"]["observed"]["carries"] == 10
+    assert res["checks"][G.HITS]["state"] == "informative" and res["checks"][G.HITS]["measured"] == 10
+    assert res["checks"][G.SELF]["state"] == "informative" and res["checks"][G.SELF]["simulated"] == 10.0
+    # each pull's own counts sit beside the pooled ones, judged on their own but outside the verdict
+    assert [r["totals"]["obs_hits"] for r in res["per_pull"]] == [5.0, 5.0]
+    assert [r["checks"][G.HITS]["state"] for r in res["per_pull"]] == ["uninformative", "uninformative"]
+
+
+def test_the_minimum_counts_the_pooled_carries_and_tg_only_pulls_add_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(G, "replay_carries", _fixed_replay)
+    logged = synthetic_pull("p1", boss_casts=64, owner_apps=3)
+    unlogged = synthetic_pull("p2", apps=0, casts=(), start_ms=2_000_000)  # no log line falls in it
+    (tmp_path / "halion_pulls.json").write_text(json.dumps([logged, unlogged]), encoding="utf-8")
+    (tmp_path / "log_halion.json").write_text(json.dumps({"events": sorted(_pool_events(logged, 0))}),
+                                              encoding="utf-8")
+    out = G.gate(tmp_path, runs=4, log=lambda *_: None)
+    assert [p["replayable_bot_carries"] for p in out["log_pulls"]] == [5, 0]
+    assert out["status"] == "BLOCKED (data)" and "log_gate" not in out
+    assert "5 replayable bot carries in all (6 needed)" in out["why"]

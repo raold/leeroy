@@ -106,6 +106,11 @@ def _run_halion(args, data: Path) -> int:
                      else c.get("why", ""))
             print(f"{c['state']:>13} [{c['role']}] {name}: simulated {c['simulated']} measured {c['measured']} "
                   f"{extra}")
+        for row in out.get("log_gate", {}).get("per_pull", []):  # each pull's own counts beside the pooled checks
+            t = row.get("totals", {})
+            print(f"  pull {row['pull']}: {row['carries']} carries, {row.get('linked', 0)} fires linked; hits on "
+                  f"others sim {t.get('sim_hits')} obs {t.get('obs_hits')}, fire on carrier sim {t.get('sim_self')} "
+                  f"obs {t.get('obs_self')}, ticks sim {t.get('sim_ticks')} obs {t.get('obs_ticks')}")
         if out.get("informative"):
             print("informative:", json.dumps(out["informative"]))
         print(out["status"])

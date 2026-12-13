@@ -1,10 +1,12 @@
 """The Halion arena's fidelity gate, and the scout that decides first whether the stored pulls can support one.
 
-With a combat log (`extract --arena halion --log`) covering a pull with at least MIN_LOG_CARRIES replayable bot
-carries, the gate reads every carry from the log (carrier, start, end, the mark's stack, how it ended, the blast's
+With a combat log (`extract --arena halion --log`) whose pulls hold at least MIN_LOG_CARRIES replayable bot carries
+among them, the gate reads every carry from the log (carrier, start, end, the mark's stack, how it ended, the blast's
 victims) and links each to the fire npc it summoned (link_fires), then replays each one on the pull's real layout at
 its start, earlier fires still burning: the carrier under the current rule, everyone else following its recorded
-track (and, once more, under the rule too). The carrier's delay is calibrated on carry time (median, p90). Held out:
+track (and, once more, under the rule too). Every count is pooled over all the logged pulls before any check, and
+each pull's own totals are reported beside the pooled ones. The carrier's delay is calibrated on carry time
+(median, p90), pooled the same way over the same carries. Held out:
 debuff ticks during the carry (which follow from carry time), and three that do not: hits on others (the blast plus
 fire ticks, the brief's primary metric), fire ticks on the carrier, and hits on others with the whole raid under the
 rule. A count check is informative once its simulated or measured total reaches N_MIN and is then judged within 2x;
@@ -596,97 +598,144 @@ def _carry_stats(sim: list[dict]):
     return (float(np.median(times)) if times else None, float(np.quantile(times, 0.9)) if times else None)
 
 
-def calibrate_log(pull: dict, carries: list[dict], events: list, judged: list[dict], runs: int = 16,
-                  log=print) -> dict:
-    """Fit the carrier's delay (react_extra_s, hold_p) to the judged carries' carry times (median and p90): the same
-    carries the checks judge."""
-    times = [c["removed_s"] - c["applied_s"] for c in judged]
+def calibrate_log(sets: list, runs: int = 16, log=print) -> dict:
+    """Fit the carrier's delay (react_extra_s, hold_p) to the judged carries' carry times (median and p90), pooled
+    over every logged pull: `sets` is [(pull, carries, events, judged)], and the checks judge the same carries."""
+    times = [c["removed_s"] - c["applied_s"] for _, _, _, judged in sets for c in judged]
     obs_med, obs_p90 = float(np.median(times)), float(np.quantile(times, 0.9))
     table = []
     for extra in CALIBRATION_GRID["react_extra_s"]:
         for hold in CALIBRATION_GRID["hold_p"]:
             rule = HR.CurrentRule(react_extra_s=extra, hold_p=hold)
-            sim = replay_carries(rule, pull, carries, events, runs=runs, crowd="tracks", until_drop=True, only=judged)
+            sim = [r for pull, carries, events, judged in sets if judged
+                   for r in replay_carries(rule, pull, carries, events, runs=runs, crowd="tracks", until_drop=True,
+                                           only=judged)]
             med, p90 = _carry_stats(sim)
             loss = sum(np.log(max(a or 1e-3, 1e-3) / max(b, 1e-3)) ** 2 for a, b in ((med, obs_med), (p90, obs_p90)))
             table.append({"react_extra_s": extra, "hold_p": hold, "carry_median": med, "carry_p90": p90,
                           "loss": round(float(loss), 4)})
             log(f"calibrate halion extra={extra} hold={hold} loss={loss:.3f} median={med} p90={p90}")
     best = min(table, key=lambda r: r["loss"])
-    return {"best": best, "observed": {"carry_median": obs_med, "carry_p90": obs_p90, "carries": len(judged)},
+    return {"best": best, "observed": {"carry_median": obs_med, "carry_p90": obs_p90, "carries": len(times)},
             "table": table, "near_best": sum(1 for r in table if r["loss"] < 0.05)}
 
 
-def log_gate(pull: dict, carries: list[dict], events: list, runs: int = 64, log=print) -> dict:
-    """Calibrate the carrier's delay on carry time, then judge every other logged quantity held out (see verdict)."""
-    judged = replayable(pull, carries)
-    base = {"pull": pull["id"], "carries": len(judged), "carries_all": len(carries),
-            "carries_by_how": {h: sum(1 for c in carries if c["how"] == h)
-                               for h in ("removed", "dispel", "expiry", "death", "twilight")},
-            "owner_carries": sum(1 for c in carries if c["owner"])}
-    if not judged:
-        return {**base, "status": "BLOCKED (data): no replayable bot carry", "passed": False, "checks": {}}
-    cal = calibrate_log(pull, carries, events, judged, runs=max(runs // 4, 8), log=log)
-    rule = HR.CurrentRule(react_extra_s=cal["best"]["react_extra_s"], hold_p=cal["best"]["hold_p"])
-    sim = replay_carries(rule, pull, carries, events, runs=runs, crowd="tracks", only=judged)
-    full = replay_carries(rule, pull, carries, events, runs=runs, crowd="rule", only=judged)
+COUNTS = ("obs_ticks", "sim_ticks", "obs_hits", "sim_hits", "sim_hits_rule", "obs_self", "sim_self", "obs_blast",
+          "sim_blast", "sim_hits_all", "sim_self_all")
+
+
+def _pull_totals(judged: list[dict], sim: list[dict], full: list[dict]) -> dict:
+    """One pull's measured and simulated totals over its judged carries (fire counts over its linked ones only)."""
     by = {(r["carrier"], r["applied_s"]): (r, f) for r, f in zip(sim, full)}
-    times = [c["removed_s"] - c["applied_s"] for c in judged]
-    med, p90 = _carry_stats(sim)
     linked = [c for c in judged if c["fire_linked"]]
-    share = len(linked) / len(judged)
-    gap = "" if share >= MIN_LINKED else f"fire linked for {len(linked)} of {len(judged)} carries"
     lr = [by[(c["carrier"], c["applied_s"])] for c in linked]
-    obs_hits = sum(len(c["blast_victims"]) + c["fire_other"] for c in linked)
-    sim_hits = sum(r["blast"] + r["fire_other"] for r, _ in lr)
-    sim_hits_rule = sum(f["blast"] + f["fire_other"] for _, f in lr)
-    obs_self = sum(c["fire_self"] for c in linked)
-    sim_self = sum(r["fire_self"] for r, _ in lr)
-    sim_ticks = sum(r["ticks"] or 0.0 for r in sim)
-    obs_ticks = sum(c["stacks"] - 1 for c in judged)
-    checks = {
-        LOG_CALIBRATION[0]: ratio_check(med, float(np.median(times)), "calibration"),
-        LOG_CALIBRATION[1]: ratio_check(p90, float(np.quantile(times, 0.9)), "calibration"),
-        TICKS: count_check(sim_ticks, obs_ticks, "held-out (follows from carry time)", n=len(judged)),
-        HITS: count_check(sim_hits, obs_hits, "held-out", n=len(linked), why_unavailable=gap),
-        SELF: count_check(sim_self, obs_self, "held-out", n=len(linked), why_unavailable=gap),
-        HITS_RULE: count_check(sim_hits_rule, obs_hits, "held-out", n=len(linked), why_unavailable=gap)}
-    # carries still needed per independent check, at its present rate (the simulated rate where no fire is linked)
-    all_hits = sum(r["blast"] + r["fire_other"] for r in sim)
+    return {
+        "carries": len(judged), "linked": len(linked),
+        "obs_times": [c["removed_s"] - c["applied_s"] for c in judged],
+        "sim_times": [t for r in sim for t in r["carry_s"]],
+        "obs_ticks": sum(c["stacks"] - 1 for c in judged), "sim_ticks": sum(r["ticks"] or 0.0 for r in sim),
+        "obs_hits": sum(len(c["blast_victims"]) + c["fire_other"] for c in linked),
+        "sim_hits": sum(r["blast"] + r["fire_other"] for r, _ in lr),
+        "sim_hits_rule": sum(f["blast"] + f["fire_other"] for _, f in lr),
+        "obs_self": sum(c["fire_self"] for c in linked), "sim_self": sum(r["fire_self"] for r, _ in lr),
+        "obs_blast": sum(len(c["blast_victims"]) for c in linked), "sim_blast": sum(r["blast"] for r, _ in lr),
+        "sim_hits_all": sum(r["blast"] + r["fire_other"] for r in sim),
+        "sim_self_all": sum(r["fire_self"] for r in sim)}
+
+
+def _checks(t: dict, role_suffix: str = "") -> tuple[dict, str]:
+    """The gate's checks on totals `t` (one pull's, or every pull's pooled), and why the fire checks are unavailable
+    (empty when they count)."""
+    n, k = t["carries"], t["linked"]
+    gap = "" if n and k / n >= MIN_LINKED else f"fire linked for {k} of {n} carries"
+    held = "held-out" + role_suffix
+    return {
+        LOG_CALIBRATION[0]: ratio_check(float(np.median(t["sim_times"])) if t["sim_times"] else None,
+                                        float(np.median(t["obs_times"])), "calibration" + role_suffix),
+        LOG_CALIBRATION[1]: ratio_check(float(np.quantile(t["sim_times"], 0.9)) if t["sim_times"] else None,
+                                        float(np.quantile(t["obs_times"], 0.9)), "calibration" + role_suffix),
+        TICKS: count_check(t["sim_ticks"], t["obs_ticks"], "held-out (follows from carry time)" + role_suffix, n=n),
+        HITS: count_check(t["sim_hits"], t["obs_hits"], held, n=k, why_unavailable=gap),
+        SELF: count_check(t["sim_self"], t["obs_self"], held, n=k, why_unavailable=gap),
+        HITS_RULE: count_check(t["sim_hits_rule"], t["obs_hits"], held, n=k, why_unavailable=gap)}, gap
+
+
+def log_gate(pull: dict, carries: list[dict], events: list, runs: int = 64, log=print) -> dict:
+    """The log gate on one logged pull alone (pooled_log_gate over a single pull)."""
+    return pooled_log_gate([(pull, carries, events)], runs=runs, log=log)
+
+
+def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
+    """Calibrate the carrier's delay on carry time, then judge every other logged quantity held out (see verdict),
+    with every carry replayed on its own pull's layout and the counts pooled over all logged pulls before any check
+    or verdict. Each pull's own totals and checks are reported beside the pooled ones (not part of the verdict), so
+    a pull that disagrees shows. `sets` is [(pull, carries, events)]."""
+    data = [(p, c, ev, replayable(p, c)) for p, c, ev in sets]
+    judged_all = [c for _, _, _, j in data for c in j]
+    every = [c for _, cs, _ in sets for c in cs]
+    base = {"pulls": [p["id"] for p, *_ in data], "carries": len(judged_all), "carries_all": len(every),
+            "carries_by_how": {h: sum(1 for c in every if c["how"] == h)
+                               for h in ("removed", "dispel", "expiry", "death", "twilight")},
+            "owner_carries": sum(1 for c in every if c["owner"])}
+    if not judged_all:
+        return {**base, "status": "BLOCKED (data): no replayable bot carry", "passed": False, "checks": {},
+                "per_pull": []}
+    cal = calibrate_log(data, runs=max(runs // 4, 8), log=log)
+    rule = HR.CurrentRule(react_extra_s=cal["best"]["react_extra_s"], hold_p=cal["best"]["hold_p"])
+    pooled = {k: 0.0 for k in COUNTS} | {"carries": 0, "linked": 0, "obs_times": [], "sim_times": []}
+    per_pull, sim_all, measured_all, dists, sim_d, parity, inferred, consistency = [], [], [], [], [], {}, 0, {}
+    for p, carries, ev, judged in data:
+        consistency[p["id"]] = _consistency(p, ev)
+        inferred += sum(1 for v in realm_spans(ev, _diff(p).endswith("h")).values() for _, _, inf in v if inf)
+        if not judged:
+            per_pull.append({"pull": p["id"], "carries": 0})
+            continue
+        sim = replay_carries(rule, p, carries, ev, runs=runs, crowd="tracks", only=judged)
+        full = replay_carries(rule, p, carries, ev, runs=runs, crowd="rule", only=judged)
+        t = _pull_totals(judged, sim, full)
+        for key in pooled:
+            pooled[key] = pooled[key] + t[key]
+        own, _ = _checks(t, " (this pull)")
+        per_pull.append({"pull": p["id"], "carries": t["carries"], "linked": t["linked"],
+                         "totals": {k: round(float(t[k]), 3) for k in COUNTS},
+                         "checks": own})
+        sim_all += [r | {"pull": p["id"]} for r in sim]
+        measured_all += [{k: c[k] for k in ("carrier", "applied_s", "removed_s", "stacks", "how", "fire_link",
+                                            "fire_other", "fire_self")} | {"blast": len(c["blast_victims"]),
+                                                                           "pull": p["id"]} for c in judged]
+        dists += [d for d in (_measured_drop_dist(p, ev, c) for c in judged) if d is not None]
+        sim_d += [r["drop_dist"] for r in sim if r["drop_dist"] is not None and r["parity"] is not None]
+        for r in sim:
+            parity[r["parity_how"]] = parity.get(r["parity_how"], 0) + 1
+    checks, gap = _checks(pooled)
     more = {}
-    for name, s_tot, o_tot in ((HITS, sim_hits, obs_hits), (SELF, sim_self, obs_self),
-                               (HITS_RULE, sim_hits_rule, obs_hits)):
-        if gap:
-            s_all = all_hits if name != SELF else sum(r["fire_self"] for r in sim)
-            more[name] = more_carries(s_all, 0, len(judged))
-        else:
-            more[name] = more_carries(s_tot, o_tot, len(linked))
+    for name, s_tot, o_tot, s_all in ((HITS, pooled["sim_hits"], pooled["obs_hits"], pooled["sim_hits_all"]),
+                                      (SELF, pooled["sim_self"], pooled["obs_self"], pooled["sim_self_all"]),
+                                      (HITS_RULE, pooled["sim_hits_rule"], pooled["obs_hits"],
+                                       pooled["sim_hits_all"])):
+        more[name] = (more_carries(s_all, 0, pooled["carries"]) if gap
+                      else more_carries(s_tot, o_tot, pooled["linked"]))
     status, passed = verdict(checks, more=more)
     if gap and status.startswith("INCONCLUSIVE"):
         status += f"; {gap}"
-    dists = [d for d in (_measured_drop_dist(pull, events, c) for c in judged) if d is not None]
-    sim_d = [r["drop_dist"] for r in sim if r["drop_dist"] is not None and r["parity"] is not None]
     informative = {
-        "blast hits on others, linked carries": {"simulated": round(sum(r["blast"] for r, _ in lr), 3),
-                                                 "measured": sum(len(c["blast_victims"]) for c in linked)},
+        "blast hits on others, linked carries": {"simulated": round(pooled["sim_blast"], 3),
+                                                 "measured": int(pooled["obs_blast"])},
         "drop distance from the RS spot in use, median yd": {
             "simulated": float(np.median(sim_d)) if sim_d else None,
             "measured": float(np.median(dists)) if dists else None,
             "note": "the measured place is a 1 Hz track read at the removal second"},
-        "fires linked": {"birth": sum(1 for c in judged if c["fire_link"] == "birth"),
-                         "order": sum(1 for c in judged if c["fire_link"] == "order"),
-                         "unlinked": sum(1 for c in judged if not c["fire_linked"]), "share": round(share, 3)},
-        "parity": {h: sum(1 for r in sim if r["parity_how"] == h) for h in {r["parity_how"] for r in sim}},
-        "twilight spans inferred": sum(1 for v in realm_spans(events, _diff(pull).endswith("h")).values()
-                                       for _, _, inf in v if inf),
-        "dispels of Combustion": sum(1 for c in carries if c["dispelled"]),
+        "fires linked": {"birth": sum(1 for c in judged_all if c["fire_link"] == "birth"),
+                         "order": sum(1 for c in judged_all if c["fire_link"] == "order"),
+                         "unlinked": sum(1 for c in judged_all if not c["fire_linked"]),
+                         "share": round(pooled["linked"] / pooled["carries"], 3)},
+        "parity": parity, "twilight spans inferred": inferred,
+        "dispels of Combustion": sum(1 for c in every if c["dispelled"]),
         "carries still needed": {k: (None if math.isinf(v) else v) for k, v in more.items()},
-        "log vs tg totals": _consistency(pull, events)}
+        "log vs tg totals": consistency}
     return {**base, "calibration": cal, "rule": rule.params(), "checks": checks, "informative": informative,
-            "status": status, "passed": passed, "per_carry_measured": [
-                {k: c[k] for k in ("carrier", "applied_s", "removed_s", "stacks", "how", "fire_link", "fire_other",
-                                   "fire_self")} | {"blast": len(c["blast_victims"])} for c in judged],
-            "per_carry_simulated": sim}
+            "status": status, "passed": passed, "per_pull": per_pull, "per_carry_measured": measured_all,
+            "per_carry_simulated": sim_all}
 
 
 def _consistency(pull: dict, events: list) -> dict:
@@ -722,8 +771,9 @@ def load_log(data_dir: Path) -> dict | None:
 
 
 def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log=print) -> dict:
-    """Scout every stored pull; gate on a logged pull when the combat log covers one with enough bot carries, else on
-    tg-only pulls that can carry the random-target replay, else BLOCKED (data)."""
+    """Scout every stored pull; gate on the logged pulls pooled when the combat log covers MIN_LOG_CARRIES
+    replayable bot carries among them, else on tg-only pulls that can carry the random-target replay, else BLOCKED
+    (data). A pull the log does not cover adds nothing to the pool."""
     pulls = HR.load_pulls(data_dir)
     rule = rule or HR.CurrentRule()
     scouted = [scout_pull(p) for p in pulls]
@@ -738,27 +788,25 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
             carries = carries_from_log(p, ev)
             bots = len(replayable(p, carries))
             seen.append({"pull": p["id"], "carries": len(carries), "replayable_bot_carries": bots})
-            if bots >= MIN_LOG_CARRIES:
+            if bots:
                 logged.append((p, carries, ev))
         out["log_pulls"] = seen
-    if logged:
-        results = [log_gate(p, c, ev, runs=runs, log=log) for p, c, ev in logged]
-        out["log_gate"] = results
-        for res in results:
-            for name, chk in res["checks"].items():
-                out["checks"][f"{name} [{res['pull']}]"] = chk
-        out["usable_pulls"] = [r["pull"] for r in results]
-        out["passed"] = all(r["passed"] for r in results)
-        statuses = [r["status"] for r in results]
-        out["status"] = next((s for s in statuses if s.startswith("FAILED")), None) or \
-            ("PASSED" if out["passed"] else next(s for s in statuses if not s.startswith("PASSED")))
+    pooled_carries = sum(s["replayable_bot_carries"] for s in out.get("log_pulls", []))
+    if logged and pooled_carries >= MIN_LOG_CARRIES:
+        res = pooled_log_gate(logged, runs=runs, log=log)
+        out["log_gate"] = res
+        out["checks"] = dict(res["checks"])
+        out["usable_pulls"] = res["pulls"]
+        out["passed"] = res["passed"]
+        out["status"] = res["status"]
         return out
     usable = [p for p, s in zip(pulls, scouted) if not s["unusable"]]
     out["usable_pulls"] = [p["id"] for p in usable]
     if not usable:
         why = "no stored Halion pull can carry the primary check (hits on others per cast)"
         if clog:
-            why += f", and no logged pull has {MIN_LOG_CARRIES} replayable bot carries"
+            why += (f", and the logged pulls hold {pooled_carries} replayable bot carries in all"
+                    f" ({MIN_LOG_CARRIES} needed)")
         out.update({"status": "BLOCKED (data)", "passed": False, "why": why,
                     "informative": informative_ticks(pulls, rule, runs=runs), "missing": MISSING})
         return out
