@@ -79,6 +79,7 @@ HALION_LOG = """01/02 03:04:05.000  SPELL_AURA_APPLIED,0xF130000001000001,"Boss"
 01/02 03:04:09.000  SPELL_CAST_SUCCESS,0xF130000001000001,"Boss",0x10a48,0x0000000000000DEF,"Bob",0x512,74637,"Meteor Strike",0x4
 01/02 03:04:09.100  SPELL_AURA_APPLIED,0xF130000001000001,"Boss",0x10a48,0x0000000000000DEF,"Bob",0x512,74807,"Twilight Realm",0x1,BUFF
 01/02 03:04:09.200  SPELL_DAMAGE,0xF130000001000001,"Boss",0x10a48,0x0000000000000DEF,"Bob",0x512,74528,"Flame Breath",0x4,9000,0,4,0,0,0,nil,nil,nil
+01/02 03:04:09.250  SPELL_AURA_APPLIED,0xF130000001000001,"Boss",0x10a48,0xF130000001000001,"Boss",0x10a48,74808,"Twilight Phasing",0x20,BUFF
 01/02 03:04:09.300  UNIT_DIED,0x0000000000000000,nil,0x80000000,0x0000000000000DEF,"Bob",0x512
 01/02 03:04:09.400  UNIT_DIED,0x0000000000000000,nil,0x80000000,0xF130000003000003,"Add",0xa48
 """
@@ -100,6 +101,7 @@ def test_parse_log_halion_keeps_ids_times_stacks_and_fire_npcs(tmp_path):
                   [2550, "AURA_APPLIED_DOSE", 70507, -0x000123, -0x000123, 2],
                   [3600, "DAMAGE", 75882, -0x000123, 0xDEF, 0],
                   [4000, "CAST_SUCCESS", 74637, boss, 0xDEF, 0], [4100, "AURA_APPLIED", 74807, boss, 0xDEF, 0],
+                  [4250, "AURA_APPLIED", 74808, boss, boss, 0],  # phase 2: the physical Halion phases out
                   [4300, "UNIT_DIED", 0, 0, 0xDEF, 0]]  # a player's death; the add's is not kept
     assert "Alice" not in json.dumps(out) and "Bob" not in json.dumps(out)
 

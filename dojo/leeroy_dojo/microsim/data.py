@@ -212,7 +212,10 @@ def extract_halion_pulls(mind_db: Path) -> list[dict]:
 TWILIGHT_REALM = 74807  # in the twilight realm: no Combustion target, outside the blast (and normal fire)
 NPC_PERIODIC = 74629  # the Combustion npc's own burning aura, cast on itself at its summon
 SCALE_AURA = 70507  # its scale aura, one stack per mark (server-side spell_dbc: may not reach a client's log)
-HALION_LOG_SPELLS = {COMBUSTION, MARK, EXPLOSION, *FIRE, TWILIGHT_REALM, METEOR[0], NPC_PERIODIC, SCALE_AURA}
+TWILIGHT_PHASING = 74808  # phase 2 begins: the physical Halion phases out (on itself until Twilight Division)
+TWILIGHT_DIVISION = 75063  # phase 3 begins: its script removes Twilight Phasing from the physical Halion
+HALION_LOG_SPELLS = {COMBUSTION, MARK, EXPLOSION, *FIRE, TWILIGHT_REALM, METEOR[0], NPC_PERIODIC, SCALE_AURA,
+                     TWILIGHT_PHASING, TWILIGHT_DIVISION}
 
 
 def _source(guid: str) -> int:
