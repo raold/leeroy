@@ -335,12 +335,35 @@ def test_order_links_are_refused_when_a_carry_is_missing_or_the_logger_was_away(
     alone["members"]["11"]["comb_apps"] = 1
     carries = G.carries_from_log(alone, G._pull_events(alone, log))
     assert carries[0]["order_refused"] == "" and carries[0]["fire_link"] == "order"
-    # and refused again when the logger (the owner) was in the twilight realm while it dropped
+    # and refused again, for that carry only, when the logger (the owner) was in the twilight realm at its drop
     away = sorted(log["events"] + [[t0 + 30_000, "AURA_APPLIED", 74807, -1, 1, 0],
                                    [t0 + 50_000, "AURA_REMOVED", 74807, -1, 1, 0]])
     carries = G.carries_from_log(alone, G._pull_events(alone, {"events": away}))
-    assert carries[0]["order_refused"] == "the logger was in the twilight realm while carries dropped"
+    assert carries[0]["order_refused"] == "" and carries[0]["order_refused_carry"] is True
     assert carries[0]["fire_linked"] is False
+
+
+def test_phase_two_in_the_twilight_realm_leaves_physical_drops_their_order_links():
+    # the logger spends phase 2 (100-200 s) in the twilight realm; the drops come before and after it
+    pull = synthetic_pull(apps=4, seconds=300)
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0), ("12", 216.0), ("13", 241.0)], birth=False)
+    log["events"] = sorted(log["events"] + [[t0 + 100_000, "AURA_APPLIED", 74807, -1, 1, 0],
+                                            [t0 + 200_000, "AURA_REMOVED", 74807, -1, 1, 0]])
+    carries = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert [c["order_refused_carry"] for c in carries] == [False] * 4
+    assert [c["order_refused"] for c in carries] == [""] * 4
+    assert [c["fire_link"] for c in carries] == ["order"] * 4
+
+
+def test_an_orphan_application_refuses_order_links_for_its_pull():
+    pull = synthetic_pull(apps=3)  # the recorder's three, all applied in the log: the count check alone passes
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0)], birth=False)
+    log["events"] = sorted(log["events"] + [[t0 + 60_000, "AURA_APPLIED", 74562, -1, 12, 0]])  # never removed
+    carries = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert carries[0]["order_refused"] == "1 Combustion applied with no removal logged (a missed drop)"
+    assert [c["fire_linked"] for c in carries] == [False, False]
 
 
 def test_a_death_or_the_twilight_realm_ends_a_carry_the_bot_did_not_choose():
@@ -401,6 +424,8 @@ def test_a_removed_without_applied_starts_no_earlier_than_the_previous_removed()
     ev = [[1.0, "DAMAGE", 74607, 9, 8, 0], [2.0, "AURA_APPLIED", 74807, -1, 8, 0],
           [4.0, "AURA_REMOVED", 74807, -1, 8, 0], [12.0, "AURA_REMOVED", 74807, -1, 8, 0]]
     assert G.realm_spans(ev, heroic=True)["8"] == [(2.0, 4.0, False, False), (4.0, 12.0, True, False)]
+    # with no APPLIED, no earlier REMOVED and no evidence before it, its start is unbounded, like an unclosed end
+    assert G.realm_spans([[12.0, "AURA_REMOVED", 74807, -1, 9, 0]], heroic=True)["9"] == [(-2.0, 12.0, True, True)]
 
 
 def test_a_carry_resting_on_an_unbounded_twilight_span_is_not_judged():
@@ -470,9 +495,9 @@ def test_with_a_log_the_gate_replays_every_bot_carry_and_pools_the_pulls(tmp_pat
     assert out["status"].startswith("INCONCLUSIVE (data)") and out["passed"] is False
 
 
-def _pool_events(pull, offset, fires=True, self_ticks=(1, 1, 1, 1, 1)):
-    """Five bot carries in a pull, each: one tick (2 stacks), its blast on one other member, and (with `fires`) its
-    fire, announced by its birth aura, ticking the carrier `self_ticks[k]` times."""
+def _pool_events(pull, offset, fires=True, self_ticks=(1, 1, 1, 1, 1), blasts=1):
+    """Five bot carries in a pull, each: one tick (2 stacks), its blast on `blasts` other members, and (with `fires`,
+    a flag or one per carry) its fire, announced by its birth aura, ticking the carrier `self_ticks[k]` times."""
     ev = []
     for k, (g, s) in enumerate(zip((10, 11, 12, 13, 14), (16.0, 41.0, 66.0, 91.0, 116.0))):
         ms = pull["start_ms"] + int(s * 1000)
@@ -480,8 +505,9 @@ def _pool_events(pull, offset, fires=True, self_ticks=(1, 1, 1, 1, 1)):
         npc = -(100 + offset + k)
         ev += [[ms, "AURA_APPLIED", 74562, -1, g, 0], [ms, "AURA_APPLIED", 74567, g, g, 0],
                [ms + 2000, "PERIODIC_DAMAGE", 74562, -1, g, 0], [ms + 2000, "AURA_APPLIED_DOSE", 74567, g, g, 2],
-               [rem, "AURA_REMOVED", 74562, -1, g, 0], [rem + 10, "DAMAGE", 74607, g, 20, 0]]
-        if fires:
+               [rem, "AURA_REMOVED", 74562, -1, g, 0]]
+        ev += [[rem + 10, "DAMAGE", 74607, g, 20 + v, 0] for v in range(blasts)]
+        if fires if isinstance(fires, bool) else fires[k]:
             ev += [[rem + 50, "AURA_APPLIED", 74629, npc, npc, 0]]
             ev += [[rem + 1100 + 1000 * j, "DAMAGE", 75882, npc, g, 0] for j in range(self_ticks[k])]
     return ev
@@ -579,3 +605,79 @@ def test_a_pull_outside_2x_on_its_own_informative_count_blocks_a_pooled_pass(tmp
     alone = res["per_pull"][0]["checks"][G.SELF]
     assert alone["state"] == "failed" and "poisson_p" in alone
     assert out["status"] == "PASSED" and res["pulls_disagree"] == []
+
+
+def test_a_phase_three_twilight_group_left_open_at_the_kill_closes_after_the_pull():
+    pull = synthetic_pull(apps=2, seconds=200)  # the pull (a kill) ends at 200 s
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("10", 160.0), ("11", 170.0)])
+    # phase 3: two members go into the twilight realm at 150 s; the core does not remove 74807 at the kill, and they
+    # leave by the exit portal at 230 s, after the pull
+    log["events"] = sorted(log["events"] + [[t0 + 150_000, "AURA_APPLIED", 74807, -1, g, 0] for g in (20, 21)]
+                           + [[t0 + 230_000, "AURA_REMOVED", 74807, -1, g, 0] for g in (20, 21)])
+    inside = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert [c["realm_unbounded"] for c in inside] == [["20", "21"], ["20", "21"]]
+    assert G.replayable(pull, inside) == []
+    carries = G.carries_from_log(pull, G._pull_events(pull, log), realm_events=G._realm_events(pull, log))
+    assert [c["realm_unbounded"] for c in carries] == [[], []]
+    assert [c["carrier"] for c in G.replayable(pull, carries)] == ["10", "11"]
+    assert carries[0]["twilight_at_start"] == ["20", "21"]
+
+
+def test_a_member_dead_at_the_start_does_not_make_a_carry_unknown():
+    pull = synthetic_pull(apps=2)
+    t0 = pull["start_ms"]
+    pull["tracks"]["20"] = [[s, x, y, 0 if s >= 35 else 100] for s, x, y, _ in pull["tracks"]["20"]]
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0)])
+    log["events"] = sorted(log["events"] + [[t0 + 30_000, "AURA_APPLIED", 74807, -1, 20, 0]])  # never closed
+    carries = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert [c["realm_unbounded"] for c in carries] == [[], []]  # 16 s: before it; 41 s: member 20 is dead
+    assert [c["carrier"] for c in G.replayable(pull, carries)] == ["10", "11"]
+
+
+def test_a_blocked_gate_names_the_carries_left_unjudged_for_an_unknown_realm(tmp_path):
+    pull = synthetic_pull(boss_casts=64, owner_apps=3)  # no tg path either
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0), ("12", 66.0)])
+    log["events"] = sorted(log["events"] + [[t0 + 30_000, "AURA_APPLIED", 74807, -1, 21, 0]])  # never closed
+    (tmp_path / "halion_pulls.json").write_text(json.dumps([pull]), encoding="utf-8")
+    (tmp_path / "log_halion.json").write_text(json.dumps(log), encoding="utf-8")
+    out = G.gate(tmp_path, runs=4, log=lambda *_: None)
+    assert out["status"] == "BLOCKED (data)"
+    row = out["log_pulls"][0]
+    assert (row["replayable_bot_carries"], row["realm_unknown_carries"]) == (1, 2)
+    assert row["realm_unknown_reason"] == "1 members' twilight spans never close in the log"
+    assert "not judged, the realm unknown: 2 bot carries in pull p1" in out["why"]
+
+
+def test_a_low_link_pull_still_disagrees_over_its_linked_carries(tmp_path, monkeypatch):
+    def replay(*a, **k):
+        return [r | {"fire_self": 2.0, "blast": 2.0} for r in _fixed_replay(*a, **k)]
+
+    monkeypatch.setattr(G, "replay_carries", replay)
+    pulls = [synthetic_pull("p1"), synthetic_pull("p2", start_ms=2_000_000)]
+    # p1: 3 of its 5 fires link (60%, its own fire checks unavailable), and those burn their carriers 6 times each:
+    # 18 against 6 simulated. Pooled: 8 of 10 linked, fire on the carrier 16 against 23, hits 16.8 against 16
+    ev1 = _pool_events(pulls[0], 0, fires=(True, True, True, False, False), self_ticks=(6, 6, 6, 0, 0), blasts=2)
+    ev2 = _pool_events(pulls[1], 50, blasts=2)
+    (tmp_path / "halion_pulls.json").write_text(json.dumps(pulls), encoding="utf-8")
+    (tmp_path / "log_halion.json").write_text(json.dumps({"events": sorted(ev1 + ev2)}), encoding="utf-8")
+    out = G.gate(tmp_path, runs=4, log=lambda *_: None)
+    res = out["log_gate"]
+    assert res["checks"][G.SELF]["state"] == "informative" and res["checks"][G.HITS]["state"] == "informative"
+    assert res["per_pull"][0]["checks"][G.SELF]["state"] == "unavailable"
+    assert res["per_pull"][0]["checks_linked_only"][G.SELF]["state"] == "failed"
+    assert out["status"] == "INCONCLUSIVE (pulls disagree: p1)" and out["passed"] is False
+
+
+def test_phase_two_is_left_out_of_the_meteor_gap_in_a_capped_pull():
+    pull = synthetic_pull(boss_casts=64, casts=(16,), seconds=300)
+    pull["casts"] = [[74562, 16], [74531, 20]]  # the recorder's window ends at 20 s
+    meteors = [[s, "CAST_SUCCESS", 74637, -1, 21, 0] for s in (22.0, 62.0, 222.0)]
+    phasing = [[90.0, "AURA_APPLIED", 74808, -2, -2, 0]]
+    division = [[200.0, "AURA_REMOVED", 74808, -2, -2, 0]]
+    assert G.parity_at(pull, meteors, 230.0)[0] is None  # 62 -> 222 s: 160 s without a meteor
+    # less phase 2 (90-200 s) and its 10 s delay, the gap is 40 s: three raid meteors, flipped three times
+    assert G.parity_at(pull, sorted(meteors + phasing + division), 230.0) == (1, "log")
+    # its end not logged: phase 2 runs to the first meteor after it
+    assert G.parity_at(pull, sorted(meteors + phasing), 230.0) == (1, "log")

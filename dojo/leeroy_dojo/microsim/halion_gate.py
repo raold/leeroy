@@ -42,7 +42,7 @@ from . import arena as A
 from . import halion_arena as H
 from . import halion_rules as HR
 from .data import (BOSS_CAST_CAP, COMBUSTION, EXPLOSION, FIRE, MARK, METEOR, NPC_PERIODIC, SCALE_AURA,
-                   TWILIGHT_REALM)
+                   TWILIGHT_DIVISION, TWILIGHT_PHASING, TWILIGHT_REALM)
 
 METEOR_CAST = METEOR[0]
 
@@ -167,7 +167,7 @@ def _diff(pull: dict) -> str:
 N_MIN = 10            # a count check is informative once its simulated or measured total reaches this
 P_MIN = 0.05          # below N_MIN, an exact two-sided Poisson test of the measured count against the simulated mean
 MIN_INDEPENDENT = 2   # held-out checks that do not follow from carry time, informative and within 2x, for PASSED
-MIN_LOG_CARRIES = 6   # bot carries a logged pull needs before it is gated at all
+MIN_LOG_CARRIES = 6   # replayable bot carries, summed over every logged pull (the pooled total), before any gating
 MIN_LINKED = 0.8      # share of the replayed carries whose fire is linked for the fire checks to count
 BLAST_WINDOW_S = 1.0
 BIRTH_WINDOW_S = (-0.1, 0.6)  # the npc's own auras land on the drop's map update
@@ -176,6 +176,7 @@ SPATIAL_TOL = 12.0     # yards: 1 Hz tracks of a carrier on Nitro Boosts and of 
 METEOR_GAP_S = 55.0    # longer between two logged meteors, past the recorder's window, may hide a missing line
 METEOR_FIRST_S = 25.0  # the first Meteor Strike comes 20-25 s into the pull
 METEOR_SLACK_S = 5.0   # ... or a little later while Halion finishes a breath
+PHASE_TWO_DELAY_S = 10.0  # Twilight Phasing also delays every physical event 10 s (boss_halion.cpp DelayEvents)
 DOT_EXPIRY_S = 29.5
 CALIBRATION_GRID = {"react_extra_s": (0.0, 0.3, 0.6, 1.0, 1.5), "hold_p": (0.0, 0.25, 0.5)}
 LOG_CALIBRATION = ("log: carry time, median s", "log: carry time, p90 s")
@@ -259,8 +260,10 @@ def realm_spans(events: list, heroic: bool, start_s: float = -2.0, end_s: float 
     """guid -> [(from, to, inferred, unbounded)] in the twilight realm. An APPLIED without its REMOVED ends at that
     member's next physical-only event (Combustion on it, a blast or meteor on it, normal fire on it); a REMOVED
     without its APPLIED starts at the member's last such event, and never before its previous REMOVED. Spans so closed
-    are flagged inferred; an inferred span that finds no closing event runs to the end of the pull and is flagged
-    unbounded."""
+    are flagged inferred; an inferred span that finds no closing event runs to `end_s` and is flagged unbounded, and so
+    is one that finds no opening event (no earlier REMOVED, no evidence) at its start. Pass events that run past the
+    pull's end (realm_events) so a phase-3 span still open at a kill (the core removes 74807 only at the exit portal or
+    once the encounter is over) closes on the member's next REMOVED or physical-only event."""
     evidence: dict[int, list] = {}
     for s, kind, spell, src, dst, extra in events:
         if dst <= 0:
@@ -292,7 +295,9 @@ def realm_spans(events: list, heroic: bool, start_s: float = -2.0, end_s: float 
             else:
                 floor = last_removed.get(dst, start_s)
                 before = [e for e in evidence.get(dst, []) if floor <= e < s]
-                spans.setdefault(str(dst), []).append((max(before) if before else floor, s, True, False))
+                # with neither an earlier REMOVED nor any evidence, its start is as open as an unclosed end
+                open_start = not before and dst not in last_removed
+                spans.setdefault(str(dst), []).append((max(before) if before else floor, s, True, open_start))
             last_removed[dst] = s
     for dst, a in open_.items():
         z = after(dst, a, end_s)
@@ -306,7 +311,34 @@ def in_twilight(spans: dict, guid: str, s: float) -> bool:
 
 def unbounded_at(spans: dict, guids, s: float) -> list[str]:
     """The members among `guids` whose realm at `s` rests on an unbounded inferred span."""
-    return [g for g in guids if any(a <= s < z for a, z, _, open_end in spans.get(g, []) if open_end)]
+    return [g for g in guids if any(a <= s < z for a, z, _, unbounded in spans.get(g, []) if unbounded)]
+
+
+def _realm_events(pull: dict, log: dict) -> list:
+    """The log from the pull's start to the log's end, in pull seconds: realm spans are inferred over it and so close
+    on events after the pull (then only read inside it)."""
+    lo = pull["start_ms"] - 2000
+    return [[(e[0] - pull["start_ms"]) / 1000.0, *e[1:]] for e in log["events"] if e[0] >= lo]
+
+
+def _alive_at_s(pull: dict, guid: str, s: float) -> bool:
+    track = pull["tracks"].get(guid)
+    at = A._at(track, s) if track else None
+    return at is not None and (at[2] is None or at[2] > 0)
+
+
+def phase_two(pull: dict, events: list) -> tuple[float, float | None] | None:
+    """(start, end) of phase 2 in pull seconds, when the physical Halion is phased out and casts nothing: from its
+    Twilight Phasing (74808, in the log or the recorder's cast list) to the phasing's removal or Twilight Division
+    (75063) in the log; the end is None when the log does not show it. None when no phase 2 is seen."""
+    start = [s for s, kind, spell, src, dst, extra in events if spell == TWILIGHT_PHASING]
+    start += [s for spell, s in pull.get("casts", []) if spell == TWILIGHT_PHASING]
+    if not start:
+        return None
+    p0 = min(start)
+    end = [s for s, kind, spell, src, dst, extra in events if s > p0 and (
+        (spell == TWILIGHT_PHASING and kind == "AURA_REMOVED") or spell == TWILIGHT_DIVISION)]
+    return p0, (min(end) if end else None)
 
 
 def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]:
@@ -330,7 +362,17 @@ def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]
         return None, f"no meteor logged by {first_by:g} s"
     if second > window:
         times = [0.0] + [s for s, _ in logged] + [second]
-        if any(b > window and b - a > METEOR_GAP_S for a, b in zip(times, times[1:])):
+        phase2 = phase_two(pull, events)
+
+        def quiet(a, b):  # the time between two logged meteors less the phase-2 window, when no meteor can fall
+            if phase2 is None:
+                return b - a
+            p0, p1 = phase2
+            if p1 is None:  # its end not logged: it runs until the first meteor after it
+                p1 = next((s for s, _ in logged if s > p0), second)
+            return (b - a) - max(0.0, min(b, p1 + PHASE_TWO_DELAY_S) - max(a, p0))
+
+        if any(b > window and quiet(a, b) > METEOR_GAP_S for a, b in zip(times, times[1:])):
             return None, "a gap between logged meteors past the recorder's window"
     n = 0
     for s, dst in logged:
@@ -342,15 +384,17 @@ def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]
     return n % 2, "log"
 
 
-def carries_from_log(pull: dict, events: list) -> list[dict]:
+def carries_from_log(pull: dict, events: list, realm_events: list | None = None) -> list[dict]:
     """Every Fiery Combustion carry in a logged pull: its carrier, when it began and ended, the mark's stack at the
-    end, how it ended (the bots' removal, a dispel, expiry, death, the twilight realm), the blast's victims, and the
-    fire it left with its ticks on others and on the carrier (see link_fires)."""
-    carries, open_ = [], {}
+    end, how it ended (the bots' removal, a dispel, expiry, death, the twilight realm), the blast's victims, who stood
+    in the twilight realm at its start (from `realm_events`, the log past the pull's end, else `events`), and the fire
+    it left with its ticks on others and on the carrier (see link_fires)."""
+    carries, open_, orphans = [], {}, 0
     for s, kind, spell, src, dst, extra in events:
         if dst <= 0:
             continue
         if spell == COMBUSTION and kind == "AURA_APPLIED":
+            orphans += dst in open_  # applied again with no removal between: a drop the log missed
             open_[dst] = {"carrier": str(dst), "applied_s": s, "stacks": None, "ticks": 0}
         elif spell == COMBUSTION and kind == "PERIODIC_DAMAGE" and dst in open_:
             open_[dst]["ticks"] += 1
@@ -377,10 +421,18 @@ def carries_from_log(pull: dict, events: list) -> list[dict]:
         c["blast_victims"] = sorted({str(e[4]) for e in events
                                      if e[2] == EXPLOSION and e[1] in ("DAMAGE", "MISSED") and e[3] == g
                                      and e[4] > 0 and e[4] != g and -0.05 <= e[0] - t <= BLAST_WINDOW_S})
-    spans = realm_spans(events, _diff(pull).endswith("h"))
-    for c in carries:  # whose realm at the start is only a guess with no end: the carry is not judged
-        c["realm_unbounded"] = unbounded_at(spans, list(pull["tracks"]), c["applied_s"])
-    refused = order_refusal(pull, events, carries)
+    orphans += len(open_)  # applied and never removed in the pull
+    spans = realm_spans(realm_events if realm_events is not None else events, _diff(pull).endswith("h"))
+    tracked = list(pull["tracks"])
+    for c in carries:
+        s0 = c["applied_s"]
+        c["twilight_at_start"] = [g for g in tracked if in_twilight(spans, g, s0)]
+        # a living member whose realm at the start is only a guess with no bound: the carry is not judged
+        c["realm_unbounded"] = unbounded_at(spans, [g for g in tracked if _alive_at_s(pull, g, s0)], s0)
+        # the logger in the twilight realm at this drop (its birth window included): no order link for this carry
+        lo, hi = c["removed_s"] + BIRTH_WINDOW_S[0], c["removed_s"] + BIRTH_WINDOW_S[1]
+        c["order_refused_carry"] = any(a <= hi and z >= lo for a, z, *_ in spans.get(A.OWNER_GUID, []))
+    refused = order_refusal(pull, events, orphans)
     for c in carries:
         c["order_refused"] = refused
     link_fires(pull, events, carries, allow_order=not refused)
@@ -437,21 +489,18 @@ def _max_monotone(feasible: list[list[bool]]) -> int:
     return dp[k][m]
 
 
-def order_refusal(pull: dict, events: list, carries: list[dict]) -> str:
-    """Why summon-order links cannot be trusted in this pull ('' when they can): the log holds fewer Combustion
-    applications than the recorder (a carry's lines are missing, and its fire's ticks would be taken for another's),
-    or the logger was in the twilight realm while carries dropped (heroic fire npcs burn in both realms, so their
-    ticks still reach the log while the drops do not)."""
+def order_refusal(pull: dict, events: list, orphans: int = 0) -> str:
+    """Why summon-order links cannot be trusted anywhere in this pull ('' when they can): the log holds fewer
+    Combustion applications than the recorder, or a logged application has no removal; either way a drop is missing
+    from the log and its fire's ticks would be taken for another carry's. (A carry dropped while the logger was in
+    the twilight realm loses its own order link only: `order_refused_carry`.)"""
     why = []
     cons = _consistency(pull, events)
     if cons["log"]["applications"] < cons["tg"]["applications"]:
         why.append(f"the log has {cons['log']['applications']} Combustion applications, the recorder "
                    f"{cons['tg']['applications']}")
-    if carries:
-        lo, hi = min(c["applied_s"] for c in carries), max(c["removed_s"] for c in carries)
-        spans = realm_spans(events, _diff(pull).endswith("h"))
-        if any(a < hi and z > lo for a, z, *_ in spans.get(A.OWNER_GUID, [])):
-            why.append("the logger was in the twilight realm while carries dropped")
+    if orphans:
+        why.append(f"{orphans} Combustion applied with no removal logged (a missed drop)")
     return "; ".join(why)
 
 
@@ -508,7 +557,9 @@ def link_fires(pull: dict, events: list, carries: list[dict], allow_order: bool 
             feas[a][b] = False
             forced = _max_monotone(feas) < best
             feas[a][b] = True
-            if forced:
+            # a carry dropped while the logger was in the twilight realm takes part in the matching (its fire must
+            # not go to another) but never takes an order link itself
+            if forced and not carries[free_c[a]].get("order_refused_carry"):
                 links[free_c[a]] = (free_n[b], "order")
     for i, (npc_id, how) in links.items():
         c = carries[i]
@@ -579,7 +630,10 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
         ep.parity0 = np.full(b, par) if par is not None else np.arange(b) % 2
         st = H.new_state(pos, role, alive, bot, ep, diff, t0=0.0)
         twi = np.zeros(n, dtype=bool)
-        twi[:len(guids)] = [in_twilight(spans, g, c["applied_s"]) for g in guids]
+        if "twilight_at_start" in c:  # read by carries_from_log over the log past the pull's end
+            twi[:len(guids)] = [g in c["twilight_at_start"] for g in guids]
+        else:
+            twi[:len(guids)] = [in_twilight(spans, g, c["applied_s"]) for g in guids]
         st.twilight = np.repeat(twi[None], b, 0)
         for j, p in enumerate(prior, start=1):
             drop = _drop_point(pull, p)
@@ -687,21 +741,23 @@ def _pull_totals(judged: list[dict], sim: list[dict], full: list[dict]) -> dict:
         "sim_self_all": sum(r["fire_self"] for r in sim)}
 
 
-def _checks(t: dict, role_suffix: str = "") -> tuple[dict, str]:
+def _checks(t: dict, role_suffix: str = "", judge_unlinked: bool = False) -> tuple[dict, str]:
     """The gate's checks on totals `t` (one pull's, or every pull's pooled), and why the fire checks are unavailable
-    (empty when they count)."""
+    (empty when they count). With `judge_unlinked` the fire checks are judged over the linked carries even when too
+    few are linked (for the pulls-disagree rule only)."""
     n, k = t["carries"], t["linked"]
     gap = "" if n and k / n >= MIN_LINKED else f"fire linked for {k} of {n} carries"
     held = "held-out" + role_suffix
+    off = "" if judge_unlinked else gap
     return {
         LOG_CALIBRATION[0]: ratio_check(float(np.median(t["sim_times"])) if t["sim_times"] else None,
                                         float(np.median(t["obs_times"])), "calibration" + role_suffix),
         LOG_CALIBRATION[1]: ratio_check(float(np.quantile(t["sim_times"], 0.9)) if t["sim_times"] else None,
                                         float(np.quantile(t["obs_times"], 0.9)), "calibration" + role_suffix),
         TICKS: count_check(t["sim_ticks"], t["obs_ticks"], "held-out (follows from carry time)" + role_suffix, n=n),
-        HITS: count_check(t["sim_hits"], t["obs_hits"], held, n=k, why_unavailable=gap),
-        SELF: count_check(t["sim_self"], t["obs_self"], held, n=k, why_unavailable=gap),
-        HITS_RULE: count_check(t["sim_hits_rule"], t["obs_hits"], held, n=k, why_unavailable=gap)}, gap
+        HITS: count_check(t["sim_hits"], t["obs_hits"], held, n=k, why_unavailable=off),
+        SELF: count_check(t["sim_self"], t["obs_self"], held, n=k, why_unavailable=off),
+        HITS_RULE: count_check(t["sim_hits_rule"], t["obs_hits"], held, n=k, why_unavailable=off)}, gap
 
 
 def _disagrees(c: dict) -> bool:
@@ -744,18 +800,24 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
         consistency[p["id"]] = _consistency(p, ev)
         inferred += sum(1 for v in realm_spans(ev, _diff(p).endswith("h")).values() for span in v if span[2])
         refused = carries[0].get("order_refused", "") if carries else ""
+        away = sum(1 for c in carries if c.get("order_refused_carry"))
         if not judged:
-            per_pull.append({"pull": p["id"], "carries": 0, "order_links_refused": refused})
+            per_pull.append({"pull": p["id"], "carries": 0, "order_links_refused": refused,
+                             "order_refused_carries": away})
             continue
         sim = replay_carries(rule, p, carries, ev, runs=runs, crowd="tracks", only=judged)
         full = replay_carries(rule, p, carries, ev, runs=runs, crowd="rule", only=judged)
         t = _pull_totals(judged, sim, full)
         for key in pooled:
             pooled[key] = pooled[key] + t[key]
-        own, _ = _checks(t, " (this pull)")
-        per_pull.append({"pull": p["id"], "carries": t["carries"], "linked": t["linked"],
-                         "totals": {k: round(float(t[k]), 3) for k in COUNTS},
-                         "checks": own, "order_links_refused": refused})
+        own, gap_p = _checks(t, " (this pull)")
+        row = {"pull": p["id"], "carries": t["carries"], "linked": t["linked"],
+               "totals": {k: round(float(t[k]), 3) for k in COUNTS},
+               "checks": own, "order_links_refused": refused, "order_refused_carries": away}
+        if gap_p:  # its fire checks are unavailable on its own link share: still judged over its linked carries
+            linked_only, _ = _checks(t, " (this pull, linked carries only)", judge_unlinked=True)
+            row["checks_linked_only"] = {k: linked_only[k] for k in (HITS, SELF, HITS_RULE)}
+        per_pull.append(row)
         sim_all += [r | {"pull": p["id"]} for r in sim]
         measured_all += [{k: c[k] for k in ("carrier", "applied_s", "removed_s", "stacks", "how", "fire_link",
                                             "fire_other", "fire_self")} | {"blast": len(c["blast_victims"]),
@@ -776,9 +838,14 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
                  else "the log's fire-npc birth lines (74629, 70507) cover too few fires")
         refusals = sorted({r["order_links_refused"] for r in per_pull if r.get("order_links_refused")})
         if refusals:
-            lines += "; order links refused: " + "; ".join(refusals)
+            lines += "; order links refused for whole pulls: " + "; ".join(refusals)
+        away = sum(r.get("order_refused_carries", 0) for r in per_pull)
+        if away:
+            lines += f"; no order link for {away} carries dropped while the logger was in the twilight realm"
         status = f"INCONCLUSIVE (data): the fire checks are unavailable, fires cannot be linked ({gap}; {lines})"
-    disagree = [r["pull"] for r in per_pull if any(_disagrees(c) for c in r.get("checks", {}).values())]
+    disagree = [r["pull"] for r in per_pull
+                if any(_disagrees(c) for c in [*r.get("checks", {}).values(),
+                                               *r.get("checks_linked_only", {}).values()])]
     if passed and disagree:  # a pull whose own informative count is outside 2x cannot be outvoted by the pool
         status, passed = f"INCONCLUSIVE (pulls disagree: {', '.join(disagree)})", False
     informative = {
@@ -850,13 +917,19 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
         seen = []
         for p in pulls:
             ev = _pull_events(p, clog)
-            carries = carries_from_log(p, ev)
+            carries = carries_from_log(p, ev, realm_events=_realm_events(p, clog))
             bots = len(replayable(p, carries))
-            seen.append({"pull": p["id"], "carries": len(carries), "replayable_bot_carries": bots})
+            unknown = [c for c in carries if not c["owner"] and c.get("realm_unbounded")]
+            members = sorted({g for c in unknown for g in c["realm_unbounded"]})
+            seen.append({"pull": p["id"], "carries": len(carries), "replayable_bot_carries": bots,
+                         "realm_unknown_carries": len(unknown),
+                         "realm_unknown_reason": (f"{len(members)} members' twilight spans never close in the log"
+                                                  if unknown else "")})
             if bots:
                 logged.append((p, carries, ev))
         out["log_pulls"] = seen
     pooled_carries = sum(s["replayable_bot_carries"] for s in out.get("log_pulls", []))
+    realm_unknown = [s for s in out.get("log_pulls", []) if s["realm_unknown_carries"]]
     if logged and pooled_carries >= MIN_LOG_CARRIES:
         res = pooled_log_gate(logged, runs=runs, log=log)
         out["log_gate"] = res
@@ -872,6 +945,10 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
         if clog:
             why += (f", and the logged pulls hold {pooled_carries} replayable bot carries in all"
                     f" ({MIN_LOG_CARRIES} needed)")
+        if realm_unknown:
+            why += ("; not judged, the realm unknown: " + ", ".join(
+                f"{s['realm_unknown_carries']} bot carries in pull {s['pull']} ({s['realm_unknown_reason']})"
+                for s in realm_unknown))
         out.update({"status": "BLOCKED (data)", "passed": False, "why": why,
                     "informative": informative_ticks(pulls, rule, runs=runs), "missing": MISSING})
         return out
