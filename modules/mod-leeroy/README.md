@@ -1296,7 +1296,9 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
     inside stopped, the scoped stop-casts sitting between the two. That is within about a point of its 40% target, on
     layouts that are almost all phase one (in its 2 phase-two layouts the ring costs about 5 points and 50% more
     steps). **25-man is unverified**: the dojo's `icc-deathwhisper` fixture is 10-man, so the gate must hold for
-    10-man and live 25-man pulls are watched (phase-two `per_bot_min=` and `cut=`, deaths).
+    10-man and live 25-man pulls are watched (phase-two `p2_per_bot_min=` and `p2_cut=`, deaths). The gate's churn
+    lines (keep at 10 or fewer steps per bot per minute in phase two, kill above 20) skip any run whose `p2_seconds` is
+    under 20, where a few steps read high; its kill-time line counts only runs that end in a kill (DONE).
 - Logs: `mechanic_response id=<playbook mechanic> spell= kind= members=<moved> map= instance= cancelled= inside=
   stopped=` when each ends, `members` counting the bots whose forced move was issued (the training ground's
   per-mechanic checks measure the effect), `inside` the bound responders standing in its area to leave when it
@@ -1313,7 +1315,8 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
     p2_moves= p2_reissues= p2_cut= p2_bots= p2_per_bot_min=` when it ends. `moves` are new steps; `reissues` the same
     step sent again (about 0 by construction now that stock's moves end a step); `cut` sent steps cut short by a move
     of someone else's (step, stock move, yield, new step: the churn the yields leave); `members` the bots that
-    stepped; `bots` the most healer and ranged responders seen; `per_bot_min` steps per such bot per minute; the
+    stepped; `bots` the most healer and ranged responders alive and in combat there at once (`SpacingCountsBot`);
+    `per_bot_min` steps per such bot per minute; the
     `p2_` fields the same from the regroup line on (0 without one). The run's steps are forgotten with it.
   Once a minute while there are responders,
   `mechanics_minute responders= instances= held= fenced= dropped=`. An invalid switch logs
