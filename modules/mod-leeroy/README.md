@@ -1684,9 +1684,9 @@ honorable kills in the window, or no honor, means no rank. A character on a rand
   unranked= top14= bot_honor_pct=` is logged. The read carries a guid 0 row, so an empty result is a failed read: the
   old standings stay and it is tried again 5 minutes later. Until the first ranking is in, nothing is applied and the
   HK line is the core's.
-- **Random bots' honor.** Random bots play battlegrounds around the clock: on 2026-12-12 2,106 of the 2,107 ranked
-  characters were random bots, the top Horde bots took 650k-700k honor a week and the owner's 242k ranked 58th of
-  1,316. So a character on a random-bot account (`Realm::IsOnRandomBotAccount`: the core's character cache, which
+- **Random bots' honor.** Random bots play battlegrounds around the clock and held every rank above the only human;
+  counted at about a third, a human with a steady daily week competes with them. So a character on a random-bot
+  account (`Realm::IsOnRandomBotAccount`: the core's character cache, which
   holds every character whether online or not, and playerbots' random-bot account list) counts its window's honor
   times `Leeroy.PvpStanding.BotHonorPercent` / 100 (default 33, as if bots played 8 hours a day; clamped to 1-100)
   toward its standing; every other character, the owner's alt bots on his own account among them, counts it whole.

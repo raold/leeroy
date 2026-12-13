@@ -233,10 +233,10 @@ LEEROY_TEST(PvpStanding_BotHonorPercentIsClampedToOneThroughHundred)
 
 LEEROY_TEST(PvpStanding_CountedHonorScalesOnlyBotAccounts)
 {
-    CHECK(CountedHonor(698845.0, true, 33) == 698845 * 33 / 100.0);
-    CHECK(CountedHonor(698845.0, true, 33) < 242066.0);
-    CHECK(CountedHonor(698845.0, false, 33) == 698845.0);
-    CHECK(CountedHonor(242066.0, false, 33) == 242066.0);
+    CHECK(CountedHonor(700000.0, true, 33) == 231000.0);
+    CHECK(CountedHonor(700000.0, true, 33) < 240000.0);
+    CHECK(CountedHonor(700000.0, false, 33) == 700000.0);
+    CHECK(CountedHonor(240000.0, false, 33) == 240000.0);
     CHECK(CountedHonor(1000.0, true, 50) == 500.0);
     CHECK(CountedHonor(0.0, true, 33) == 0.0);
     CHECK(CountedHonor(1.0, true, 1) > 0.0); // a positive honor stays positive: eligibility never changes
@@ -249,7 +249,7 @@ LEEROY_TEST(PvpStanding_CountedHonorScalesOnlyBotAccounts)
 
 LEEROY_TEST(PvpStanding_CountedHonorAtHundredIsTheHonorBitForBit)
 {
-    double const values[] = {0.0, -0.0, 0.1, 1.0, 242066.0, 698845.0, 123456.789, 1e300,
+    double const values[] = {0.0, -0.0, 0.1, 1.0, 240000.0, 700000.0, 123456.789, 1e300,
         std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::max(),
         std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
     for (double honor : values)

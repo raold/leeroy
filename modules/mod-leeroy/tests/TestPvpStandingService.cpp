@@ -384,15 +384,15 @@ LEEROY_TEST(PvpStandingRecompute_AtHundredRanksExactlyAsBefore)
     CHECK_EQ(plain.top14, out.top14);
 }
 
-LEEROY_TEST(PvpStandingRecompute_OwnerAt242066OutranksBotsAt698845AtThirtyThreeNotAtHundred)
+LEEROY_TEST(PvpStandingRecompute_HumanOutranksBusierBotsAtThirtyThreeNotAtHundred)
 {
-    // 2026-12-12's Horde: the owner's 242066 under three bots at 650k-700k, over 996 bots below him.
+    // 1,000 Horde: a human's 240000 under three bots at 500000-700000, over 996 bots below him.
     auto horde = [](bool botAccount)
     {
-        std::vector<StandingRow> rows = {{1, 2, 242066, 400, 0, false}};
-        double const top[] = {698845, 690000, 650000};
+        std::vector<StandingRow> rows = {{1, 2, 240000, 400, 0, false}};
+        double const top[] = {700000, 600000, 500000};
         for (std::uint32_t i = 0; i < 3; ++i)
-            rows.push_back({2 + i, 8, top[i], 11000, 0, botAccount});
+            rows.push_back({2 + i, 8, top[i], 900, 0, botAccount});
         for (std::uint32_t i = 0; i < 996; ++i)
             rows.push_back({10 + i, 5, double(1000 + i * 200), 500, 0, botAccount});
         return rows;
@@ -401,16 +401,16 @@ LEEROY_TEST(PvpStandingRecompute_OwnerAt242066OutranksBotsAt698845AtThirtyThreeN
     CHECK_EQ(scaled.hordeRanked, 1000u);
     CHECK_EQ(scaled.standings.at(1).rank, R(14)); // first of 1,000: the top 0.3%
     CHECK(RowOf(scaled, 1).honor > RowOf(scaled, 2).honor);
-    CHECK(RowOf(scaled, 2).honor == 698845 * 33 / 100.0);
+    CHECK(RowOf(scaled, 2).honor == 231000.0);
     for (RankRow const& row : scaled.rows)
         if (row.guid != 1)
-            CHECK(row.honor < 242066.0);
+            CHECK(row.honor < 240000.0);
 
     Recomputed const whole = Recompute(horde(true), {}, 15, 100);
     CHECK_EQ(whole.standings.at(1).rank, R(13)); // fourth of 1,000: under the three bots' 14
     for (std::uint32_t guid : {2u, 3u, 4u})
         CHECK_EQ(whole.standings.at(guid).rank, R(14));
-    CHECK(RowOf(whole, 2).honor == 698845.0);
+    CHECK(RowOf(whole, 2).honor == 700000.0);
 
     // The same characters off bot accounts rank as at 100.
     Recomputed const humans = Recompute(horde(false), {}, 15, 33);

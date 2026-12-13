@@ -748,21 +748,21 @@ LEEROY_TEST(PvpStandingScript_StartupSeedsRanksThenAppliesToPlayersAndBots)
 
 LEEROY_TEST(PvpStandingScript_BotHonorCountsAtThePercentFromTheNextRanking)
 {
-    // 2026-12-12's shape: the owner's 242066 against a random bot's 698845 on the same faction.
+    // A human's 240000 against a random bot's 700000 on the same faction.
     Rig rig;
-    Player& owner = rig.Add(1, TEAM_HORDE);
+    Player& human = rig.Add(1, TEAM_HORDE);
     Player& bot = rig.Add(2, TEAM_HORDE);
     botAccounts = {2};
     rig.Start({});
     rig.Tick();
-    rig.AnswerStanding({{1, 2, 242066, 40, 0}, {2, 2, 698845, 900, 0}});
+    rig.AnswerStanding({{1, 2, 240000, 40, 0}, {2, 2, 700000, 900, 0}});
     CHECK(Logged("pvp_standing_recomputed alliance_ranked=0 horde_ranked=2 unranked=0 top14=0 bot_honor_pct=33"));
     auto ranks = rig.Write();
     std::vector<std::string> expected = Policy::RankStatements(
-        {{1, 1, 4, 4, 242066, 40}, {2, 1, 1, 1, 698845 * 33 / 100.0, 900}}, uint32(gameNow));
+        {{1, 1, 4, 4, 240000, 40}, {2, 1, 1, 1, 231000, 900}}, uint32(gameNow));
     expected.push_back(Policy::PruneStatement(Rig::Today(), 7));
     CHECK(ranks->statements == expected);
-    CHECK_EQ(rig.HkRank(&owner), 8); // the better of two: rank 4
+    CHECK_EQ(rig.HkRank(&human), 8); // the better of two: rank 4
     CHECK_EQ(rig.HkRank(&bot), 5);
     rig.Commit(ranks);
     rig.Tick();
@@ -778,16 +778,16 @@ LEEROY_TEST(PvpStandingScript_BotHonorCountsAtThePercentFromTheNextRanking)
     LeeroyModule::Instance().cfg.pvpStandingBotHonorPercent = 100;
     rig.Tick();
     CHECK(CharacterDatabase.reads.empty());
-    CHECK_EQ(rig.HkRank(&owner), 8);
+    CHECK_EQ(rig.HkRank(&human), 8);
     gameNow += 86400;
     rig.Tick();
-    rig.AnswerStanding({{1, 2, 242066, 40, 4}, {2, 2, 698857, 901, 1}});
+    rig.AnswerStanding({{1, 2, 240000, 40, 4}, {2, 2, 700012, 901, 1}});
     CHECK(Logged("pvp_standing_recomputed alliance_ranked=0 horde_ranked=2 unranked=0 top14=0 bot_honor_pct=100"));
     ranks = rig.Write();
-    expected = Policy::RankStatements({{1, 1, 1, 4, 242066, 40}, {2, 1, 4, 4, 698857, 901}}, uint32(gameNow));
+    expected = Policy::RankStatements({{1, 1, 1, 4, 240000, 40}, {2, 1, 4, 4, 700012, 901}}, uint32(gameNow));
     expected.push_back(Policy::PruneStatement(Rig::Today(), 7));
     CHECK(ranks->statements == expected);
-    CHECK_EQ(rig.HkRank(&owner), 5);
+    CHECK_EQ(rig.HkRank(&human), 5);
     CHECK_EQ(rig.HkRank(&bot), 8);
 }
 
