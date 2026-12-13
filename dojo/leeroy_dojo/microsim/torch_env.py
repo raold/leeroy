@@ -162,7 +162,7 @@ class TorchEnv:
                  ((dist < A.R_EFF) & vis).to(self.dtype)[..., None],
                  (torch.clamp((self.t - s["landing"][:, None]) / 10.0, 0.0, 1.2) * visf)[..., None],
                  (torch.clamp((s["end"][:, None] - self.t) / 10.0, 0.0, 1.2) * visf)[..., None],
-                 (s["aura"] & s["alive"]).to(self.dtype)[..., None],
+                 (s["aura"] & vis).to(self.dtype)[..., None],
                  torch.clamp(rot(arel) / 10.0, -3.0, 3.0),
                  torch.clamp(torch.hypot(arel[..., 0], arel[..., 1]) / 10.0, max=3.0)[..., None],
                  eye4[s["role"]], eye3[s["prev_cls"]], eye5[self._bucket(s["runlen"])],

@@ -26,6 +26,7 @@ TURN = np.pi / 4
 N_CTX = 15  # last action's class (stand, straight, turned) x run-length bucket (1, 2-3, 4-7, 8-15, 16+)
 NEIGHBOURS = 3
 OBS_DIM = 23 + 2 * NEIGHBOURS
+AURA_FEATURE = 7  # the observation's "I hold the aura" column
 W_DPS = 0.1  # reward weight of one second of DPS lost (moving, or out of range of one's spot) against one tick
 
 
@@ -63,7 +64,7 @@ def observe(t: float, pos, anchor, role, alive, rel_center, vis, landing, end, a
              ((dist < A.R_EFF) & vis).astype(float)[..., None],
              (np.clip((t - landing[:, None]) / 10.0, 0.0, 1.2) * visf)[..., None],
              (np.clip((end[:, None] - t) / 10.0, 0.0, 1.2) * visf)[..., None],
-             (aura & alive).astype(float)[..., None],
+             (aura & vis).astype(float)[..., None],  # its own debuff, behind the same perception floor
              np.clip(rot(arel) / 10.0, -3.0, 3.0),
              np.minimum(np.hypot(arel[..., 0], arel[..., 1]) / 10.0, 3.0)[..., None],
              _onehot(role, 4), _onehot(prev_cls, 3), _onehot(bucket(runlen), 5),

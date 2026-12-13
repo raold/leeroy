@@ -96,3 +96,23 @@ def test_training_runs_stops_and_resumes(tmp_path):
     ppo.train(tmp_path, iterations=3, **kw)
     rows = [json.loads(line) for line in (run / "log.jsonl").read_text().splitlines()]
     assert [r["it"] for r in rows] == [1, 2, 3]
+
+
+def test_the_aura_is_hidden_until_the_member_may_perceive_it():
+    pool = P.Pool.of(layouts())
+    rng = np.random.default_rng(11)
+    d = P.draw(rng, pool, 16)
+    d["perceive"] = d["perceive"] + 1.0  # perception a full second after the landing
+    ref = P.PolicyEnv()
+    env = TorchEnv(pool, "cpu", torch.float64)
+    ref.reset(d)
+    env.load(d)
+    held_hidden = 0
+    for _ in range(P.STEPS):
+        o1, *_ = ref.step(np.zeros((16, A.MAX_AGENTS), dtype=np.int64))
+        o2, *_ = env.step(torch.zeros(16, A.MAX_AGENTS, dtype=torch.long))
+        vis = ref.visible()
+        np.testing.assert_array_equal(o1[..., P.AURA_FEATURE] > 0, ref.state.aura & vis)
+        np.testing.assert_allclose(o1, o2.numpy(), atol=1e-9)
+        held_hidden += int((ref.state.aura & ~vis & ref.state.alive).sum())
+    assert held_hidden > 0  # the case was exercised: bodies held the aura before they could perceive it
