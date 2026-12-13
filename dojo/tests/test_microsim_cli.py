@@ -38,12 +38,18 @@ def test_the_halion_arena_runs_no_optimiser_before_its_gate(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows priority class")
 def test_be_polite_really_lowers_the_priority_on_windows():
+    # The child starts at NORMAL whatever the runner's own class (a child inherits a below-normal parent's, which
+    # would hide a call that does nothing), checks that, then calls be_polite and checks BELOW_NORMAL.
     code = ("import ctypes, sys\nfrom ctypes import wintypes\nfrom leeroy_dojo.microsim.proc import be_polite, "
-            "BELOW_NORMAL_PRIORITY_CLASS\nbe_polite(4)\nk = ctypes.windll.kernel32\n"
+            "BELOW_NORMAL_PRIORITY_CLASS\nk = ctypes.windll.kernel32\n"
             "k.GetCurrentProcess.restype = wintypes.HANDLE\nk.GetPriorityClass.argtypes = [wintypes.HANDLE]\n"
             "k.GetPriorityClass.restype = wintypes.DWORD\n"
-            "sys.exit(0 if k.GetPriorityClass(k.GetCurrentProcess()) == BELOW_NORMAL_PRIORITY_CLASS else 1)\n")
-    done = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True, timeout=60)
+            "def now():\n    return k.GetPriorityClass(k.GetCurrentProcess())\n"
+            "if now() != 0x20:\n    sys.exit(f'not NORMAL before be_polite: {now():#x}')\n"
+            "be_polite(4)\n"
+            "sys.exit(0 if now() == BELOW_NORMAL_PRIORITY_CLASS else f'not BELOW_NORMAL after be_polite: {now():#x}')\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True, timeout=60,
+                          creationflags=subprocess.NORMAL_PRIORITY_CLASS)
     assert done.returncode == 0, done.stderr
 
 
