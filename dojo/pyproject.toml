@@ -15,6 +15,9 @@ test = ["pytest==9.2.0"]
 # install torch from the CPU index first: pip install --extra-index-url https://download.pytorch.org/whl/cpu ...
 # (the GP is tiny and stays on CPU; the default index would pull the CUDA build)
 prefs = ["optuna==5.1.0", "optuna-dashboard[preferential]==0.21.0"]
+# The Death and Decay micro-sim (leeroy_dojo.microsim): numpy for the simulator, its fidelity gate and the sweep.
+# Its trainer also needs torch, installed on its own from PyTorch's CPU index (README, "Micro-sim").
+microsim = ["numpy==2.2.6"]
 
 [tool.setuptools.packages.find]
 include = ["leeroy_dojo*"]

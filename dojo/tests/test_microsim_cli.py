@@ -1,0 +1,34 @@
+"""The micro-sim CLI without its extras: CPU by default, an explicit data directory, a clear message without numpy."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from leeroy_dojo.microsim.__main__ import DATA_ENV, _parser, main
+
+PROJECT = Path(__file__).resolve().parents[1]
+
+
+def test_train_runs_on_the_cpu_unless_cuda_is_asked_for():
+    args = _parser().parse_args(["--data", "x", "train"])
+    assert args.device == "cpu"
+    assert _parser().parse_args(["--data", "x", "train", "--device", "cuda"]).device == "cuda"
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["--data", "x", "train", "--device", "auto"])
+
+
+def test_the_data_directory_is_never_guessed(monkeypatch):
+    monkeypatch.delenv(DATA_ENV, raising=False)
+    with pytest.raises(SystemExit):
+        main(["style"])
+
+
+def test_numerical_commands_say_what_to_install_without_numpy(tmp_path):
+    code = ("import sys\nsys.modules['numpy'] = None\nsys.modules['torch'] = None\n"
+            "from leeroy_dojo.microsim.__main__ import main\n"
+            f"sys.exit(main(['--data', {str(tmp_path)!r}, 'calibrate']))\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 2
+    assert "needs numpy" in done.stderr and ".[microsim]" in done.stderr
