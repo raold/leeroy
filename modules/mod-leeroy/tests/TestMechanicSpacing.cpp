@@ -2,6 +2,7 @@
 #include "LeeroyMechanicSpacing.h"
 #include "TestHarness.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
