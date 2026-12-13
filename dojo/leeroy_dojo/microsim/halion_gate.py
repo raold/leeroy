@@ -256,14 +256,16 @@ def more_carries(sim_total: float, obs_total: float, n: int) -> float:
 
 # --- reading the log ---------------------------------------------------------------------------------------------
 
-def realm_spans(events: list, heroic: bool, start_s: float = -2.0, end_s: float = 1e9) -> dict:
+def realm_spans(events: list, heroic: bool, start_s: float = -2.0, end_s: float = 1e9,
+                phase2_start: float | None = None) -> dict:
     """guid -> [(from, to, inferred, unbounded)] in the twilight realm. An APPLIED without its REMOVED ends at that
     member's next physical-only event (Combustion on it, a blast or meteor on it, normal fire on it); a REMOVED
     without its APPLIED starts at the member's last such event, and never before its previous REMOVED. Spans so closed
     are flagged inferred; an inferred span that finds no closing event runs to `end_s` and is flagged unbounded, and so
     is one that finds no opening event (no earlier REMOVED, no evidence) at its start. Pass events that run past the
     pull's end (realm_events) so a phase-3 span still open at a kill (the core removes 74807 only at the exit portal or
-    once the encounter is over) closes on the member's next REMOVED or physical-only event."""
+    once the encounter is over) closes on the member's next REMOVED or physical-only event. Nobody can be in the
+    twilight realm before Twilight Phasing, so with `phase2_start` an inferred start is never earlier than it."""
     evidence: dict[int, list] = {}
     for s, kind, spell, src, dst, extra in events:
         if dst <= 0:
@@ -294,6 +296,8 @@ def realm_spans(events: list, heroic: bool, start_s: float = -2.0, end_s: float 
                 spans.setdefault(str(dst), []).append((open_.pop(dst), s, False, False))
             else:
                 floor = last_removed.get(dst, start_s)
+                if phase2_start is not None:  # the twilight realm opens at Twilight Phasing
+                    floor = max(floor, phase2_start)
                 before = [e for e in evidence.get(dst, []) if floor <= e < s]
                 # with neither an earlier REMOVED nor any evidence, its start is as open as an unclosed end
                 open_start = not before and dst not in last_removed
@@ -314,11 +318,19 @@ def unbounded_at(spans: dict, guids, s: float) -> list[str]:
     return [g for g in guids if any(a <= s < z for a, z, _, unbounded in spans.get(g, []) if unbounded)]
 
 
-def _realm_events(pull: dict, log: dict) -> list:
-    """The log from the pull's start to the log's end, in pull seconds: realm spans are inferred over it and so close
-    on events after the pull (then only read inside it)."""
+def _realm_events(pull: dict, log: dict, next_start_ms: int | None = None) -> list:
+    """The log from the pull's start to the next pull's start (less 2 s), or to the log's end, in pull seconds: realm
+    spans are inferred over it, so they close on events after the pull (then are read only inside it), but never on
+    a later pull's lines. A span still open at that cut stays unbounded."""
     lo = pull["start_ms"] - 2000
-    return [[(e[0] - pull["start_ms"]) / 1000.0, *e[1:]] for e in log["events"] if e[0] >= lo]
+    hi = math.inf if next_start_ms is None else next_start_ms - 2000
+    return [[(e[0] - pull["start_ms"]) / 1000.0, *e[1:]] for e in log["events"] if lo <= e[0] < hi]
+
+
+def _realm_unknown(c: dict) -> bool:
+    """A bot carry left unjudged only because a living member's realm at its start is unbounded (one already out by
+    the owner's hand, a death or the twilight realm is not counted here)."""
+    return bool(c.get("realm_unbounded")) and not c["owner"] and c["how"] not in ("death", "twilight")
 
 
 def _alive_at_s(pull: dict, guid: str, s: float) -> bool:
@@ -346,7 +358,8 @@ def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]
     both RS tank spots flips it. Unknown (None) when:
     - the recorder and the log count different meteors over [0, min(second, the recorder's last cast)];
     - past the first meteor's time (plus slack) the log's first meteor is later than that, or there is none;
-    - past the recorder's window, a gap between logged meteors (counted from the pull's start) could hide one;
+    - past the recorder's window, a gap between logged meteors (counted from the pull's start, phase 2 left out)
+      could hide one, or phase 2 began but its end is not logged;
     - a meteor's target is not logged or not tracked."""
     logged = [(s, dst) for s, kind, spell, src, dst, extra in events
               if spell == METEOR_CAST and kind == "CAST_SUCCESS" and s < second]
@@ -363,13 +376,14 @@ def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]
     if second > window:
         times = [0.0] + [s for s, _ in logged] + [second]
         phase2 = phase_two(pull, events)
+        if phase2 is not None and phase2[1] is None and second > phase2[0]:
+            # where phase 3 began is not logged: a missing meteor after it could not be told from phase 2's silence
+            return None, "phase 2's end not logged"
 
         def quiet(a, b):  # the time between two logged meteors less the phase-2 window, when no meteor can fall
-            if phase2 is None:
+            if phase2 is None or phase2[1] is None:  # (an unlogged end matters only past its start: refused above)
                 return b - a
             p0, p1 = phase2
-            if p1 is None:  # its end not logged: it runs until the first meteor after it
-                p1 = next((s for s, _ in logged if s > p0), second)
             return (b - a) - max(0.0, min(b, p1 + PHASE_TWO_DELAY_S) - max(a, p0))
 
         if any(b > window and quiet(a, b) > METEOR_GAP_S for a, b in zip(times, times[1:])):
@@ -422,7 +436,10 @@ def carries_from_log(pull: dict, events: list, realm_events: list | None = None)
                                      if e[2] == EXPLOSION and e[1] in ("DAMAGE", "MISSED") and e[3] == g
                                      and e[4] > 0 and e[4] != g and -0.05 <= e[0] - t <= BLAST_WINDOW_S})
     orphans += len(open_)  # applied and never removed in the pull
-    spans = realm_spans(realm_events if realm_events is not None else events, _diff(pull).endswith("h"))
+    source = realm_events if realm_events is not None else events
+    p2 = phase_two(pull, source)
+    spans = realm_spans(source, _diff(pull).endswith("h"), phase2_start=None if p2 is None else p2[0])
+    inferred = sum(1 for v in spans.values() for span in v if span[2])
     tracked = list(pull["tracks"])
     for c in carries:
         s0 = c["applied_s"]
@@ -435,6 +452,7 @@ def carries_from_log(pull: dict, events: list, realm_events: list | None = None)
     refused = order_refusal(pull, events, orphans)
     for c in carries:
         c["order_refused"] = refused
+        c["realm_inferred_spans"] = inferred  # the pull's count, over the same events the carries' realms use
     link_fires(pull, events, carries, allow_order=not refused)
     return carries
 
@@ -788,7 +806,7 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
             "owner_carries": sum(1 for c in every if c["owner"]),
             "realm_unknown_carries": [{"pull": p["id"], "carrier": c["carrier"], "applied_s": c["applied_s"],
                                        "members_on_unbounded_spans": len(c["realm_unbounded"])}
-                                      for p, cs, _ in sets for c in cs if c.get("realm_unbounded")]}
+                                      for p, cs, _ in sets for c in cs if _realm_unknown(c)]}
     if not judged_all:
         return {**base, "status": "BLOCKED (data): no replayable bot carry", "passed": False, "checks": {},
                 "per_pull": []}
@@ -798,9 +816,10 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
     per_pull, sim_all, measured_all, dists, sim_d, parity, inferred, consistency = [], [], [], [], [], {}, 0, {}
     for p, carries, ev, judged in data:
         consistency[p["id"]] = _consistency(p, ev)
-        inferred += sum(1 for v in realm_spans(ev, _diff(p).endswith("h")).values() for span in v if span[2])
+        inferred += carries[0]["realm_inferred_spans"] if carries else 0
         refused = carries[0].get("order_refused", "") if carries else ""
-        away = sum(1 for c in carries if c.get("order_refused_carry"))
+        away = sum(1 for c in carries
+                   if c.get("order_refused_carry") and not c["owner"] and c.get("fire_link") != "birth")
         if not judged:
             per_pull.append({"pull": p["id"], "carries": 0, "order_links_refused": refused,
                              "order_refused_carries": away})
@@ -915,15 +934,18 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
     logged = []
     if clog:
         seen = []
+        starts = sorted(q["start_ms"] for q in pulls)
         for p in pulls:
             ev = _pull_events(p, clog)
-            carries = carries_from_log(p, ev, realm_events=_realm_events(p, clog))
+            nxt = next((t for t in starts if t > p["start_ms"]), None)
+            carries = carries_from_log(p, ev, realm_events=_realm_events(p, clog, nxt))
             bots = len(replayable(p, carries))
-            unknown = [c for c in carries if not c["owner"] and c.get("realm_unbounded")]
+            unknown = [c for c in carries if _realm_unknown(c)]
             members = sorted({g for c in unknown for g in c["realm_unbounded"]})
             seen.append({"pull": p["id"], "carries": len(carries), "replayable_bot_carries": bots,
                          "realm_unknown_carries": len(unknown),
-                         "realm_unknown_reason": (f"{len(members)} members' twilight spans never close in the log"
+                         "realm_unknown_reason": (f"{len(members)} members' twilight spans are open (no logged "
+                                                  "start or end)"
                                                   if unknown else "")})
             if bots:
                 logged.append((p, carries, ev))

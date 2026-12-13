@@ -646,7 +646,7 @@ def test_a_blocked_gate_names_the_carries_left_unjudged_for_an_unknown_realm(tmp
     assert out["status"] == "BLOCKED (data)"
     row = out["log_pulls"][0]
     assert (row["replayable_bot_carries"], row["realm_unknown_carries"]) == (1, 2)
-    assert row["realm_unknown_reason"] == "1 members' twilight spans never close in the log"
+    assert row["realm_unknown_reason"] == "1 members' twilight spans are open (no logged start or end)"
     assert "not judged, the realm unknown: 2 bot carries in pull p1" in out["why"]
 
 
@@ -679,5 +679,84 @@ def test_phase_two_is_left_out_of_the_meteor_gap_in_a_capped_pull():
     assert G.parity_at(pull, meteors, 230.0)[0] is None  # 62 -> 222 s: 160 s without a meteor
     # less phase 2 (90-200 s) and its 10 s delay, the gap is 40 s: three raid meteors, flipped three times
     assert G.parity_at(pull, sorted(meteors + phasing + division), 230.0) == (1, "log")
-    # its end not logged: phase 2 runs to the first meteor after it
-    assert G.parity_at(pull, sorted(meteors + phasing), 230.0) == (1, "log")
+    # its end not logged: unknown past its start (a missing phase-3 meteor would hide in phase 2's silence) ...
+    assert G.parity_at(pull, sorted(meteors + phasing), 230.0) == (None, "phase 2's end not logged")
+    # ... but known before it
+    assert G.parity_at(pull, sorted(meteors + phasing), 80.0) == (0, "log")
+
+
+def test_with_no_phase_three_marker_a_missing_meteor_after_phase_two_is_not_hidden():
+    # phase 2 from 90 s; phase 3 starts at 150 s with no marker in the log; the 182 s meteor is missing
+    pull = synthetic_pull(boss_casts=64, casts=(16,), seconds=300)
+    pull["casts"] = [[74562, 16], [74531, 20]]
+    events = sorted([[s, "CAST_SUCCESS", 74637, -1, 21, 0] for s in (22.0, 62.0, 222.0)]
+                    + [[90.0, "AURA_APPLIED", 74808, -2, -2, 0]])
+    assert G.parity_at(pull, events, 230.0)[0] is None  # not 1
+
+
+def _two_pulls_one_log(extra_b):
+    """Pull A (carries at 16 and 41 s; member 20 into the twilight realm at 30 s, never back within A) and pull B,
+    whose lines `extra_b` (pull-B seconds) are the only other mention of member 20."""
+    a = synthetic_pull("pA", apps=2)
+    b = synthetic_pull("pB", apps=0, casts=(), start_ms=2_000_000)
+    log_a = synthetic_log(a, [("10", 16.0), ("11", 41.0)])
+    log_a["events"] = sorted(log_a["events"] + [[a["start_ms"] + 30_000, "AURA_APPLIED", 74807, -1, 20, 0]])
+    lines_b = [[b["start_ms"] + int(s * 1000), *rest] for s, *rest in extra_b]
+    return a, b, log_a, {"events": sorted(log_a["events"] + lines_b)}
+
+
+def test_a_later_pull_never_changes_an_earlier_pulls_realms():
+    def realms(pull, log, nxt):
+        cs = G.carries_from_log(pull, G._pull_events(pull, log), realm_events=G._realm_events(pull, log, nxt))
+        return [(c["realm_unbounded"], c["twilight_at_start"]) for c in cs]
+
+    for extra_b in ([[20.0, "AURA_REMOVED", 74807, -1, 20, 0]],    # member 20's only REMOVED is in pull B
+                    [[20.0, "AURA_APPLIED", 74562, -1, 20, 0]]):   # or its only physical-only evidence
+        a, b, log_a, both = _two_pulls_one_log(extra_b)
+        alone = realms(a, log_a, None)
+        assert realms(a, both, b["start_ms"]) == alone == [([], []), (["20"], ["20"])]
+    # and the other way: a member's only APPLIED in pull B does not reach back into pull A
+    a, b, _, both = _two_pulls_one_log([[10.0, "AURA_APPLIED", 74807, -1, 22, 0]])
+    assert [c["twilight_at_start"] for c in G.carries_from_log(
+        a, G._pull_events(a, both), realm_events=G._realm_events(a, both, b["start_ms"]))] == [[], ["20"]]
+
+
+def test_an_inferred_start_never_reaches_back_before_twilight_phasing():
+    # a kill: phase 2 from 90 s; a member's exit REMOVED at 195 s, with no APPLIED and nothing physical before it
+    pull = synthetic_pull(apps=3, seconds=200)
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0), ("12", 160.0)])
+    exit_only = [[t0 + 195_000, "AURA_REMOVED", 74807, -1, 20, 0]]
+    phasing = [[t0 + 90_000, "AURA_APPLIED", 74808, -2, -2, 0]]
+    with_phase = G.carries_from_log(pull, G._pull_events(pull, {"events": sorted(log["events"] + exit_only + phasing)}))
+    assert G.realm_spans(G._pull_events(pull, {"events": sorted(exit_only + phasing)}), heroic=True,
+                         phase2_start=90.0)["20"] == [(90.0, 195.0, True, True)]
+    assert [c["carrier"] for c in G.replayable(pull, with_phase)] == ["10", "11"]  # phase 1 judged, phase 3 not
+    # without the phase marker the open start reaches back to the pull's start: every carry is unknown
+    bare = G.carries_from_log(pull, G._pull_events(pull, {"events": sorted(log["events"] + exit_only)}))
+    assert G.replayable(pull, bare) == []
+
+
+def test_unknown_realm_and_refused_order_counts_leave_out_what_is_already_settled(tmp_path):
+    pull = synthetic_pull(boss_casts=64, owner_apps=3)  # no tg path
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0), ("12", 66.0)])
+    # member 21 never comes back from the twilight realm (open from 30 s); carry 11 ends in its carrier's death
+    log["events"] = sorted(log["events"] + [[t0 + 30_000, "AURA_APPLIED", 74807, -1, 21, 0],
+                                            [t0 + 43_600, "UNIT_DIED", 0, 0, 11, 0]])
+    (tmp_path / "halion_pulls.json").write_text(json.dumps([pull]), encoding="utf-8")
+    (tmp_path / "log_halion.json").write_text(json.dumps(log), encoding="utf-8")
+    out = G.gate(tmp_path, runs=4, log=lambda *_: None)
+    assert out["log_pulls"][0]["realm_unknown_carries"] == 1  # 12's; 11's ended in a death and is not counted
+    # the logger in the twilight realm at every drop: birth-linked carries keep their links and are not counted
+    pull2 = synthetic_pull(apps=2)
+    t1 = pull2["start_ms"]
+    log2 = synthetic_log(pull2, [("10", 16.0), ("11", 41.0)])
+    log2["events"] = sorted(log2["events"] + [[t1 + 5_000, "AURA_APPLIED", 74807, -1, 1, 0],
+                                              [t1 + 60_000, "AURA_REMOVED", 74807, -1, 1, 0]])
+    ev2 = G._pull_events(pull2, log2)
+    carries = G.carries_from_log(pull2, ev2)
+    assert [c["order_refused_carry"] for c in carries] == [True, True]
+    assert [c["fire_link"] for c in carries] == ["birth", "birth"]
+    res = G.pooled_log_gate([(pull2, carries, ev2)], runs=2, log=lambda *_: None)
+    assert res["per_pull"][0]["order_refused_carries"] == 0
