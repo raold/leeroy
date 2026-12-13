@@ -73,10 +73,14 @@ HALION_LOG = """01/02 03:04:05.000  SPELL_AURA_APPLIED,0xF130000001000001,"Boss"
 01/02 03:04:07.500  SPELL_DISPEL,0x0000000000000DEF,"Bob",0x512,0x0000000000000ABC,"Alice",0x511,4987,"Cleanse",0x2,74562,"Fiery Combustion",4,DEBUFF
 01/02 03:04:07.500  SPELL_AURA_REMOVED,0xF130000001000001,"Boss",0x10a48,0x0000000000000ABC,"Alice",0x511,74562,"Fiery Combustion",0x4,DEBUFF
 01/02 03:04:07.500  SPELL_DAMAGE,0x0000000000000ABC,"Alice",0x511,0x0000000000000DEF,"Bob",0x512,74607,"Fiery Combustion",0x4,5000,0,4,0,0,0,nil,nil,nil
+01/02 03:04:07.550  SPELL_AURA_APPLIED,0xF130009C41000123,"Combustion",0xa48,0xF130009C41000123,"Combustion",0xa48,74629,"Combustion Periodic",0x1,BUFF
+01/02 03:04:07.550  SPELL_AURA_APPLIED_DOSE,0xF130009C41000123,"Combustion",0xa48,0xF130009C41000123,"Combustion",0xa48,70507,"Scale",0x1,BUFF,2
 01/02 03:04:08.600  SPELL_DAMAGE,0xF130009C41000123,"Combustion",0xa48,0x0000000000000DEF,"Bob",0x512,75882,"Combustion",0x4,4000,0,4,0,0,0,nil,nil,nil
 01/02 03:04:09.000  SPELL_CAST_SUCCESS,0xF130000001000001,"Boss",0x10a48,0x0000000000000DEF,"Bob",0x512,74637,"Meteor Strike",0x4
 01/02 03:04:09.100  SPELL_AURA_APPLIED,0xF130000001000001,"Boss",0x10a48,0x0000000000000DEF,"Bob",0x512,74807,"Twilight Realm",0x1,BUFF
 01/02 03:04:09.200  SPELL_DAMAGE,0xF130000001000001,"Boss",0x10a48,0x0000000000000DEF,"Bob",0x512,74528,"Flame Breath",0x4,9000,0,4,0,0,0,nil,nil,nil
+01/02 03:04:09.300  UNIT_DIED,0x0000000000000000,nil,0x80000000,0x0000000000000DEF,"Bob",0x512
+01/02 03:04:09.400  UNIT_DIED,0x0000000000000000,nil,0x80000000,0xF130000003000003,"Add",0xa48
 """
 
 
@@ -91,8 +95,12 @@ def test_parse_log_halion_keeps_ids_times_stacks_and_fire_npcs(tmp_path):
                   [2000, "PERIODIC_DAMAGE", 74562, boss, 0xABC, 0],
                   [2000, "AURA_APPLIED_DOSE", 74567, 0xABC, 0xABC, 2],
                   [2500, "DISPEL", 4987, 0xDEF, 0xABC, 74562], [2500, "AURA_REMOVED", 74562, boss, 0xABC, 0],
-                  [2500, "DAMAGE", 74607, 0xABC, 0xDEF, 0], [3600, "DAMAGE", 75882, -0x000123, 0xDEF, 0],
-                  [4000, "CAST_SUCCESS", 74637, boss, 0xDEF, 0], [4100, "AURA_APPLIED", 74807, boss, 0xDEF, 0]]
+                  [2500, "DAMAGE", 74607, 0xABC, 0xDEF, 0],
+                  [2550, "AURA_APPLIED", 74629, -0x000123, -0x000123, 0],  # the fire npc's own birth auras
+                  [2550, "AURA_APPLIED_DOSE", 70507, -0x000123, -0x000123, 2],
+                  [3600, "DAMAGE", 75882, -0x000123, 0xDEF, 0],
+                  [4000, "CAST_SUCCESS", 74637, boss, 0xDEF, 0], [4100, "AURA_APPLIED", 74807, boss, 0xDEF, 0],
+                  [4300, "UNIT_DIED", 0, 0, 0xDEF, 0]]  # a player's death; the add's is not kept
     assert "Alice" not in json.dumps(out) and "Bob" not in json.dumps(out)
 
 

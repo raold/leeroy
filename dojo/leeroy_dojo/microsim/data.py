@@ -210,7 +210,9 @@ def extract_halion_pulls(mind_db: Path) -> list[dict]:
 
 
 TWILIGHT_REALM = 74807  # in the twilight realm: no Combustion target, outside the blast (and normal fire)
-HALION_LOG_SPELLS = {COMBUSTION, MARK, EXPLOSION, *FIRE, TWILIGHT_REALM, METEOR[0]}
+NPC_PERIODIC = 74629  # the Combustion npc's own burning aura, cast on itself at its summon
+SCALE_AURA = 70507  # its scale aura, one stack per mark (server-side spell_dbc: may not reach a client's log)
+HALION_LOG_SPELLS = {COMBUSTION, MARK, EXPLOSION, *FIRE, TWILIGHT_REALM, METEOR[0], NPC_PERIODIC, SCALE_AURA}
 
 
 def _source(guid: str) -> int:
@@ -224,18 +226,23 @@ def _source(guid: str) -> int:
 
 def parse_log_halion(log_path: Path, year: int, utc_offset_h: float | None = None) -> dict:
     """Fiery Combustion in a 3.3.5a combat log: every event of the debuff, its mark, the blast and the fire, the
-    twilight realm's aura and Meteor Strike's casts.
+    fire npc's own birth auras, the twilight realm's aura, Meteor Strike's casts and players' deaths.
 
-    Each event is [ms, event, spell, source, target, extra]: source is a player's low guid or minus a creature's
-    spawn counter (each fire npc is told apart), target a player's low guid or 0; `extra` is the mark's stack for a
-    dose and the removed spell for a dispel, else 0. Player names are read only to skip them; none is kept."""
+    Each event is [ms, event, spell, source, target, extra]: source and target are a player's low guid, or minus a
+    creature's spawn counter (each fire npc is told apart, as a caster and as a target), or 0; `extra` is the stack
+    for a dose and the removed spell for a dispel, else 0. A player's death is [ms, "UNIT_DIED", 0, 0, guid, 0].
+    Player names are read only to skip them; none is kept."""
     events = []
     with open(log_path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            if "  " not in line or ",7" not in line:
+            if "  " not in line or (",7" not in line and "UNIT_DIED" not in line):
                 continue
             stamp, body = line.rstrip("\n").split("  ", 1)
             fields = next(csv.reader([body]))
+            if fields and fields[0] == "UNIT_DIED":
+                if len(fields) > 4 and _player(fields[4]):
+                    events.append([_log_ms(stamp, year, utc_offset_h), "UNIT_DIED", 0, 0, _player(fields[4]), 0])
+                continue
             if len(fields) < 8 or not fields[0].startswith("SPELL_"):
                 continue
             try:
@@ -258,7 +265,7 @@ def parse_log_halion(log_path: Path, year: int, utc_offset_h: float | None = Non
                     extra = int(fields[11])
                 except ValueError:
                     extra = 0
-            events.append([_log_ms(stamp, year, utc_offset_h), kind, spell, _source(fields[1]), _player(fields[4]),
+            events.append([_log_ms(stamp, year, utc_offset_h), kind, spell, _source(fields[1]), _source(fields[4]),
                            extra])
     return {"events": events}
 
