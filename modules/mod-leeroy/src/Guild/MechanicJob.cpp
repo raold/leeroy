@@ -1365,6 +1365,7 @@ struct SpacingRun
 {
     std::uint64_t start = 0;
     std::uint32_t boss = 0;
+    bool regroup = false; // the boss went low enough for stock's regroup (mechanic_spacing regroup, once)
 };
 std::map<MapKey, SpacingRun> spacingRuns;
 
@@ -1545,14 +1546,24 @@ void TickMechanics(std::uint32_t diffMs)
     {
         std::uint64_t const now = NowMs();
         for (MapKey const& key : spacing)
+        {
+            auto const encounter = SpacingEncounterOn(key.first);
             if (!spacingRuns.contains(key))
             {
-                auto const encounter = SpacingEncounterOn(key.first);
-                SpacingRun const run{now, encounter ? encounter->boss : 0};
+                SpacingRun const run{now, encounter ? encounter->boss : 0, false};
                 spacingRuns[key] = run;
                 LOG_INFO("module.leeroy", "mechanic_spacing on map={} instance={} boss={} responders={}", key.first,
                     key.second, run.boss, collected.responders[key].size());
             }
+            // The phase line: readouts before it are phase one, after it stock's regroup phase.
+            if (SpacingRun& run = spacingRuns[key];
+                !run.regroup && encounter && SpacingRegroups(*encounter, next->instances[key].spacingBossPct))
+            {
+                run.regroup = true;
+                LOG_INFO("module.leeroy", "mechanic_spacing regroup map={} instance={} seconds={}", key.first,
+                    key.second, (now - run.start) / 1000);
+            }
+        }
         std::lock_guard<std::mutex> lock(spacingCountLock);
         for (auto run = spacingRuns.begin(); run != spacingRuns.end();)
         {

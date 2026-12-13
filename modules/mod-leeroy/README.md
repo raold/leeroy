@@ -1302,7 +1302,9 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
   moved someone or was cancelled (`MechanicEndLogged`). `mechanic_spacing on map= instance= boss= responders=` when
   an encounter spacing engages and `mechanic_spacing off map= instance= moves= reissues= members= seconds=` when it
   ends (new steps issued, the same step sent again after a move of someone else's came between, distinct bots
-  stepped); the run's steps are forgotten with it. Once a minute while there are responders,
+  stepped); the run's steps are forgotten with it. `mechanic_spacing regroup map= instance= seconds=` once per run,
+  when the boss first reaches stock's phase-two line (95% health): the dojo gate and the debrief split their
+  readouts there, since the dojo's observation has no Deathwhisper health. Once a minute while there are responders,
   `mechanics_minute responders= instances= held= fenced= dropped=`. An invalid switch logs
   `mechanic_switch_invalid key= reason=switch_not_boolean` and reads as off. Ids, counts and codes only.
 
