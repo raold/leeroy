@@ -1642,7 +1642,8 @@ the current day so far (a ranking at the reset hour still counts 7 whole days), 
 with vanilla's brackets (rank 14 the top 0.3% of the faction's eligible characters, 13 the top 0.8%, 12 2%, 11
 3.5%, 10 6%, 9 10%, 8 15.9%, 7 22.8%, 6 32.7%, 5 43.6%, 4 56.6%, 3 69.7%, 2 84.5%, 1 everyone else; ties share the
 better rank; ten eligible characters make the best rank 9). Fewer than `Leeroy.PvpStanding.MinKills` (default 15)
-honorable kills in the window, or no honor, means no rank.
+honorable kills in the window, or no honor, means no rank. A character on a random-bot account counts only
+`Leeroy.PvpStanding.BotHonorPercent` (default 33) of its honor (below).
 
 - **Ledger.** Two characters-DB tables, created at startup (`CREATE TABLE IF NOT EXISTS`, only with the feature
   on): `leeroy_pvp_honor (guid, day, honor, kills)` and `leeroy_pvp_rank (guid, team, rank, highest, honor7,
@@ -1680,9 +1681,20 @@ honorable kills in the window, or no honor, means no rank.
   written (`highest` only ever grows: `GREATEST(highest, ...)`; a character with no kills in the window gets rank 0
   and keeps its highest) and ledger rows older than two windows are pruned. The in-memory standings are swapped,
   every online character is queued for the apply, and `pvp_standing_recomputed alliance_ranked= horde_ranked=
-  unranked= top14=` is logged. The read carries a guid 0 row, so an empty result is a failed read: the old
-  standings stay and it is tried again 5 minutes later. Until the first ranking is in, nothing is applied and the
+  unranked= top14= bot_honor_pct=` is logged. The read carries a guid 0 row, so an empty result is a failed read: the
+  old standings stay and it is tried again 5 minutes later. Until the first ranking is in, nothing is applied and the
   HK line is the core's.
+- **Random bots' honor.** Random bots play battlegrounds around the clock: on 2026-12-12 2,106 of the 2,107 ranked
+  characters were random bots, the top Horde bots took 650k-700k honor a week and the owner's 242k ranked 58th of
+  1,316. So a character on a random-bot account (`Realm::IsOnRandomBotAccount`: the core's character cache, which
+  holds every character whether online or not, and playerbots' random-bot account list) counts its window's honor
+  times `Leeroy.PvpStanding.BotHonorPercent` / 100 (default 33, as if bots played 8 hours a day; clamped to 1-100)
+  toward its standing; every other character, the owner's alt bots on his own account among them, counts it whole.
+  Kills are never scaled (they only gate `MinKills`), and brackets, ties, `highest`, titles, quests and the HK line
+  are unchanged. The scale applies at ranking time (`CountedHonor` in `Lib/LeeroyPvpStandingPolicy`, applied by
+  `Recompute`): the ledger keeps the raw honor, so a changed percent rescales the whole window at the next ranking
+  with nothing lost and no week to wait, and 100 ranks exactly as before. `honor7` in `leeroy_pvp_rank` is the
+  counted honor, the value the character was ranked on (a bot's is already scaled; `kills7` is raw).
 - **Apply.** On the world tick, for each queued character in the world (after a ranking, at login; one being
   teleported waits): the current rank's title known and every other rank title of either team removed (vanilla
   showed only the current rank; the new title is granted before the old ones go, so `ACHIEVEMENT_CRITERIA_TYPE_OWN_RANK`
@@ -1701,8 +1713,8 @@ honorable kills in the window, or no honor, means no rank.
 - **Switches.** `Leeroy.PvpStanding.Enable` (default 1; `Leeroy.Enable = 0` stops it too): 0 records nothing,
   ranks and applies nothing and leaves the HK line to the core; on `.reload config` it stops at once and resumes
   (applying everyone online again) when it was on at start; turned on when it was off at start it logs
-  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60) and `ResetHour` (0-23) are clamped and apply
-  from the next ranking.
+  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and `BotHonorPercent`
+  (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number takes the default).
 - **Logs.** Also `pvp_standing_seeded characters= rows=`, `pvp_standing_unavailable reason=tables|counts` (the
   feature stays off until a restart, and no `pvp_standing_needs_restart` follows it; a table that is not there is
   never read, which would stop the core), `pvp_standing_seed_failed`, `pvp_standing_flush_failed cells=`,
@@ -1728,9 +1740,9 @@ A native release, while the owner is offline:
 1. Before the release, add `IndividualProgression.VanillaPvpRanks.Enable = 0` to the live
    `configs/modules/individualProgression.conf`. The running binary ignores the key, and the release restarts the
    servers itself.
-2. The four `Leeroy.PvpStanding.*` keys need no edit: their compiled defaults (`Enable = 1`, `MinKills = 15`,
-   `WindowDays = 7`, `ResetHour = 6`) apply while the live `mod_leeroy.conf` lacks them. Adding them there is
-   optional documentation.
+2. The five `Leeroy.PvpStanding.*` keys need no edit: their compiled defaults (`Enable = 1`, `MinKills = 15`,
+   `WindowDays = 7`, `ResetHour = 6`, `BotHonorPercent = 33`) apply while the live `mod_leeroy.conf` lacks them.
+   Adding them there is optional documentation.
 3. `ac-release.sh --native <merge commit>` rehearses and applies the IP patch 0002 inside its journal (0001, the
    Onyxia patch, is installed already), builds and restarts; a failed release rolls the module back with the rest.
 4. Server.log then shows `pvp_standing_seeded` (the first start only) and `pvp_standing_recomputed`, and no

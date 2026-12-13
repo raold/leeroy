@@ -4,6 +4,7 @@
 #include "TestHarness.h"
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <thread>
@@ -265,7 +266,7 @@ LEEROY_TEST(PvpStandingRecompute_UniqueGuidsAndTheHighestEverKept)
     std::unordered_map<std::uint32_t, Standing> previous = {
         {11, {1, 9, 9}}, {14, {1, 6, 6}}, {15, {0, 4, 7}},
     };
-    Recomputed const out = Recompute(rows, previous, 15);
+    Recomputed const out = Recompute(rows, previous, 15, 100);
     CHECK_EQ(out.rows.size(), std::size_t(4));
     CHECK_EQ(out.standings.size(), std::size_t(5));
     CHECK_EQ(out.standings.at(10).rank, R(1));
@@ -293,12 +294,161 @@ LEEROY_TEST(PvpStandingRecompute_TenEligibleTopIsRankNineAndRaisesHighest)
     std::vector<StandingRow> rows;
     for (std::uint32_t i = 0; i < 10; ++i)
         rows.push_back({100 + i, 4, double(1000 - i), 20, 0});
-    Recomputed const out = Recompute(rows, {}, 15);
+    Recomputed const out = Recompute(rows, {}, 15, 100);
     CHECK_EQ(out.standings.at(100).rank, R(9));
     CHECK_EQ(out.standings.at(100).highest, R(9));
     CHECK_EQ(out.allianceRanked, 10u);
     CHECK_EQ(out.rows.size(), std::size_t(10));
-    CHECK(Recompute({}, {}, 15).rows.empty());
+    CHECK(Recompute({}, {}, 15, 100).rows.empty());
+}
+
+namespace
+{
+RankRow const& RowOf(Recomputed const& out, std::uint32_t guid)
+{
+    for (RankRow const& row : out.rows)
+        if (row.guid == guid)
+            return row;
+    static RankRow const none{};
+    CHECK(false);
+    return none;
+}
+}
+
+LEEROY_TEST(PvpStandingRecompute_BotHonorCountsAtThePercentOnBotAccountsOnly)
+{
+    std::vector<StandingRow> rows = {
+        {1, 2, 900, 30, 0, false}, // Horde human
+        {2, 2, 900, 30, 0, true},  // Horde bot, the same raw honor
+        {3, 1, 600, 20, 0, true},  // Alliance bot
+        {4, 1, 100, 20, 0, false}, // Alliance human
+    };
+    Recomputed const out = Recompute(rows, {}, 15, 33);
+    CHECK(RowOf(out, 1).honor == 900.0);
+    CHECK(RowOf(out, 2).honor == 900 * 33 / 100.0);
+    CHECK(RowOf(out, 3).honor == 600 * 33 / 100.0);
+    CHECK(RowOf(out, 4).honor == 100.0);
+    for (std::uint32_t guid : {1u, 2u})
+        CHECK_EQ(RowOf(out, guid).kills, 30u); // kills are never scaled
+    CHECK_EQ(RowOf(out, 3).kills, 20u);
+    CHECK_EQ(out.standings.at(1).rank, R(4)); // the better of two
+    CHECK_EQ(out.standings.at(2).rank, R(1));
+    CHECK_EQ(out.standings.at(3).rank, R(4)); // 198 still beats the human's 100
+    CHECK_EQ(out.standings.at(4).rank, R(1));
+    CHECK_EQ(out.hordeRanked, 2u);
+    CHECK_EQ(out.allianceRanked, 2u);
+}
+
+LEEROY_TEST(PvpStandingRecompute_AtHundredRanksExactlyAsBefore)
+{
+    // Before the bot percent, Recompute ranked AssignRanks on the raw honor and wrote it as honor7.
+    std::vector<StandingRow> rows;
+    std::vector<Entry> raw;
+    for (std::uint32_t i = 0; i < 400; ++i)
+    {
+        std::uint32_t const guid = 1000 + i;
+        std::uint8_t const race = i % 2 ? 2 : 1;
+        double const honor = double((i * 7919) % 2003) + (i % 5 ? 0.0 : 0.5);
+        std::uint32_t const kills = 10 + i % 11;
+        rows.push_back({guid, race, honor, kills, std::uint8_t(i % 15), i % 3 != 0});
+        raw.push_back({guid, std::uint8_t(i % 2), honor, kills});
+    }
+    std::unordered_map<std::uint32_t, Standing> const previous = {{1000, {0, 3, 9}}, {7, {1, 2, 5}}};
+    auto const expected = AssignRanks(raw, 15);
+    Recomputed const out = Recompute(rows, previous, 15, 100);
+    CHECK_EQ(out.rows.size(), std::size_t(400));
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        RankRow const& row = out.rows[i];
+        CHECK_EQ(row.guid, rows[i].guid);
+        CHECK_EQ(row.rank, expected.at(row.guid));
+        CHECK(std::memcmp(&row.honor, &rows[i].honor, sizeof row.honor) == 0);
+        CHECK_EQ(row.kills, rows[i].kills);
+    }
+    // And the same rows marked as nobody's bots give the same result field for field.
+    std::vector<StandingRow> humans = rows;
+    for (StandingRow& row : humans)
+        row.botAccount = false;
+    Recomputed const plain = Recompute(humans, previous, 15, 33);
+    CHECK_EQ(plain.rows.size(), out.rows.size());
+    for (std::size_t i = 0; i < out.rows.size(); ++i)
+    {
+        CHECK_EQ(plain.rows[i].rank, out.rows[i].rank);
+        CHECK_EQ(plain.rows[i].highest, out.rows[i].highest);
+        CHECK(plain.rows[i].honor == out.rows[i].honor);
+    }
+    CHECK_EQ(plain.standings.size(), out.standings.size());
+    CHECK_EQ(plain.allianceRanked, out.allianceRanked);
+    CHECK_EQ(plain.hordeRanked, out.hordeRanked);
+    CHECK_EQ(plain.unranked, out.unranked);
+    CHECK_EQ(plain.top14, out.top14);
+}
+
+LEEROY_TEST(PvpStandingRecompute_OwnerAt242066OutranksBotsAt698845AtThirtyThreeNotAtHundred)
+{
+    // 2026-12-12's Horde: the owner's 242066 under three bots at 650k-700k, over 996 bots below him.
+    auto horde = [](bool botAccount)
+    {
+        std::vector<StandingRow> rows = {{1, 2, 242066, 400, 0, false}};
+        double const top[] = {698845, 690000, 650000};
+        for (std::uint32_t i = 0; i < 3; ++i)
+            rows.push_back({2 + i, 8, top[i], 11000, 0, botAccount});
+        for (std::uint32_t i = 0; i < 996; ++i)
+            rows.push_back({10 + i, 5, double(1000 + i * 200), 500, 0, botAccount});
+        return rows;
+    };
+    Recomputed const scaled = Recompute(horde(true), {}, 15, 33);
+    CHECK_EQ(scaled.hordeRanked, 1000u);
+    CHECK_EQ(scaled.standings.at(1).rank, R(14)); // first of 1,000: the top 0.3%
+    CHECK(RowOf(scaled, 1).honor > RowOf(scaled, 2).honor);
+    CHECK(RowOf(scaled, 2).honor == 698845 * 33 / 100.0);
+    for (RankRow const& row : scaled.rows)
+        if (row.guid != 1)
+            CHECK(row.honor < 242066.0);
+
+    Recomputed const whole = Recompute(horde(true), {}, 15, 100);
+    CHECK_EQ(whole.standings.at(1).rank, R(13)); // fourth of 1,000: under the three bots' 14
+    for (std::uint32_t guid : {2u, 3u, 4u})
+        CHECK_EQ(whole.standings.at(guid).rank, R(14));
+    CHECK(RowOf(whole, 2).honor == 698845.0);
+
+    // The same characters off bot accounts rank as at 100.
+    Recomputed const humans = Recompute(horde(false), {}, 15, 33);
+    CHECK_EQ(humans.standings.at(1).rank, R(13));
+}
+
+LEEROY_TEST(PvpStandingRecompute_BotPercentKeepsTiesAndMinKills)
+{
+    std::vector<StandingRow> rows = {
+        {1, 1, 600, 20, 0, true},     // two bots on the same honor: still tied
+        {2, 1, 600, 20, 0, true},
+        {3, 1, 300, 20, 0, true},
+        {4, 1, 99999, 14, 0, true},   // one kill short: unranked at any percent
+        {5, 1, 99999, 14, 0, false},  // a human one kill short too
+        {6, 1, 1, 15, 0, true},       // exactly MinKills and the least honor: ranked, even at 1%
+        {7, 1, 198, 15, 0, false},    // a human on exactly the bots' counted 198
+        {8, 1, 0, 40, 0, true},       // no honor: unranked
+    };
+    for (std::uint32_t percent : {1u, 33u, 100u})
+    {
+        Recomputed const out = Recompute(rows, {}, 15, percent);
+        CHECK_EQ(out.standings.at(1).rank, out.standings.at(2).rank);
+        CHECK(out.standings.at(1).rank >= out.standings.at(3).rank);
+        CHECK_EQ(out.standings.at(4).rank, R(0));
+        CHECK_EQ(out.standings.at(5).rank, R(0));
+        CHECK(out.standings.at(6).rank >= R(1));
+        CHECK_EQ(out.standings.at(8).rank, R(0));
+        CHECK_EQ(out.allianceRanked, 5u);
+        CHECK_EQ(out.unranked, 3u);
+        CHECK_EQ(RowOf(out, 4).kills, 14u);
+    }
+    // At 33 the bots' 600 count 198, level with the human's 198: they tie on the better rank, as any tie.
+    Recomputed const out = Recompute(rows, {}, 15, 33);
+    CHECK(RowOf(out, 1).honor == 198.0);
+    CHECK_EQ(out.standings.at(7).rank, out.standings.at(1).rank);
+    CHECK_EQ(out.standings.at(1).rank, R(7)); // positions 1-3 of 5 share position 1's rank
+    CHECK_EQ(out.standings.at(3).rank, R(2));
+    CHECK_EQ(out.standings.at(6).rank, R(1));
 }
 
 LEEROY_TEST(PvpStandingWindow_BoundsMatchInWindow)

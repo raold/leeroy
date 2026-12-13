@@ -19,6 +19,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace PvpStandingBoundary
@@ -408,6 +409,7 @@ struct LeeroyModule
         uint32 pvpStandingMinKills = 15;
         uint32 pvpStandingWindowDays = 7;
         uint32 pvpStandingResetHour = 6;
+        uint32 pvpStandingBotHonorPercent = 33;
     } cfg;
     static LeeroyModule& Instance()
     {
@@ -694,10 +696,11 @@ LEEROY_TEST(PvpStandingScript_StartupSeedsRanksThenAppliesToPlayersAndBots)
     CHECK(CharacterDatabase.writes.empty());
 
     rig.AnswerStanding({{1, 2, 400, 25, 0}, {3, 1, 50, 15, 0}, {2, 1, 0, 0, 5}});
-    CHECK(Logged("pvp_standing_recomputed alliance_ranked=1 horde_ranked=1 unranked=1 top14=0"));
+    CHECK(Logged("pvp_standing_recomputed alliance_ranked=1 horde_ranked=1 unranked=1 top14=0 bot_honor_pct=33"));
     auto ranks = rig.Write();
+    // honor7 is the counted honor: the bot's 50 at 33%.
     std::vector<std::string> expected = Policy::RankStatements(
-        {{1, 1, 1, 1, 400, 25}, {3, 0, 1, 1, 50, 15}, {2, 0, 0, 5, 0, 0}}, uint32(gameNow));
+        {{1, 1, 1, 1, 400, 25}, {3, 0, 1, 1, 16.5, 15}, {2, 0, 0, 5, 0, 0}}, uint32(gameNow));
     expected.push_back(Policy::PruneStatement(today, 7));
     CHECK(ranks->statements == expected);
 
@@ -741,6 +744,73 @@ LEEROY_TEST(PvpStandingScript_StartupSeedsRanksThenAppliesToPlayersAndBots)
     rig.Tick();
     CHECK(Service::stage == Service::Stage::Idle);
     CHECK(!Service::flushIo);
+}
+
+LEEROY_TEST(PvpStandingScript_BotHonorCountsAtThePercentFromTheNextRanking)
+{
+    // 2026-12-12's shape: the owner's 242066 against a random bot's 698845 on the same faction.
+    Rig rig;
+    Player& owner = rig.Add(1, TEAM_HORDE);
+    Player& bot = rig.Add(2, TEAM_HORDE);
+    botAccounts = {2};
+    rig.Start({});
+    rig.Tick();
+    rig.AnswerStanding({{1, 2, 242066, 40, 0}, {2, 2, 698845, 900, 0}});
+    CHECK(Logged("pvp_standing_recomputed alliance_ranked=0 horde_ranked=2 unranked=0 top14=0 bot_honor_pct=33"));
+    auto ranks = rig.Write();
+    std::vector<std::string> expected = Policy::RankStatements(
+        {{1, 1, 4, 4, 242066, 40}, {2, 1, 1, 1, 698845 * 33 / 100.0, 900}}, uint32(gameNow));
+    expected.push_back(Policy::PruneStatement(Rig::Today(), 7));
+    CHECK(ranks->statements == expected);
+    CHECK_EQ(rig.HkRank(&owner), 8); // the better of two: rank 4
+    CHECK_EQ(rig.HkRank(&bot), 5);
+    rig.Commit(ranks);
+    rig.Tick();
+
+    // The ledger keeps raw honor: a bot's kill goes in whole.
+    rig.Kill(&bot, 12);
+    rig.Tick(60000);
+    auto flush = rig.Write();
+    CHECK(flush->statements == Policy::LedgerStatements({{2, Rig::Today(), 12, 1}}));
+    rig.Commit(flush);
+
+    // A reload to 100 changes nothing until the next ranking, which then counts the whole window raw.
+    LeeroyModule::Instance().cfg.pvpStandingBotHonorPercent = 100;
+    rig.Tick();
+    CHECK(CharacterDatabase.reads.empty());
+    CHECK_EQ(rig.HkRank(&owner), 8);
+    gameNow += 86400;
+    rig.Tick();
+    rig.AnswerStanding({{1, 2, 242066, 40, 4}, {2, 2, 698857, 901, 1}});
+    CHECK(Logged("pvp_standing_recomputed alliance_ranked=0 horde_ranked=2 unranked=0 top14=0 bot_honor_pct=100"));
+    ranks = rig.Write();
+    expected = Policy::RankStatements({{1, 1, 1, 4, 242066, 40}, {2, 1, 4, 4, 698857, 901}}, uint32(gameNow));
+    expected.push_back(Policy::PruneStatement(Rig::Today(), 7));
+    CHECK(ranks->statements == expected);
+    CHECK_EQ(rig.HkRank(&owner), 5);
+    CHECK_EQ(rig.HkRank(&bot), 8);
+}
+
+LEEROY_TEST(PvpStandingScript_BotHonorPercentOutOfRangeIsClamped)
+{
+    for (auto const& [configured, effective] : std::vector<std::pair<uint32, uint32>>{
+             {0, 1}, {1, 1}, {101, 100}, {500, 100}, {0xFFFFFFFFu, 100}})
+    {
+        Rig rig;
+        LeeroyModule::Instance().cfg.pvpStandingBotHonorPercent = configured;
+        botAccounts = {2};
+        rig.Start({});
+        rig.Tick();
+        rig.AnswerStanding({{1, 2, 300, 20, 0}, {2, 2, 1000, 20, 0}});
+        CHECK(Logged("pvp_standing_recomputed alliance_ranked=0 horde_ranked=2 unranked=0 top14=0 bot_honor_pct="
+            + std::to_string(effective)));
+        auto ranks = rig.Write();
+        double const counted = 1000.0 * effective / 100.0;
+        std::uint8_t const human = counted < 300 ? 4 : 1;
+        std::uint8_t const botRank = counted < 300 ? 1 : 4;
+        CHECK(ranks->statements.at(0) == Policy::RankStatements(
+            {{1, 1, human, human, 300, 20}, {2, 1, botRank, botRank, counted, 20}}, uint32(gameNow)).at(0));
+    }
 }
 
 LEEROY_TEST(PvpStandingScript_HonorDuringTheDailyRecomputeIsNeitherLostNorDoubled)
