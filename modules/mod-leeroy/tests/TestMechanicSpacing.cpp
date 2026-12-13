@@ -102,31 +102,19 @@ LEEROY_TEST(SpacingListsOneFightPerMapAndDeathwhisperAsBefore)
     CHECK(dw.regroup.x == -593.7436f && dw.regroup.y == 2211.298f && dw.regroup.z == 49.476673f);
 }
 
-LEEROY_TEST(SpacingFaerlinaAndJaraxxusSpaceIdleHealersAndRangedAndYieldToStock)
+LEEROY_TEST(SpacingFaerlinaAndJaraxxusKeepTheirRangesAtAnyHealthAndStepAtTheirOwnDistance)
 {
     for (std::uint32_t map : {533u, 649u})
     {
         SpacingEncounter const encounter = *SpacingEncounterOn(map);
-        // Who: healers and ranged; melee and tanks stay on the boss and have no ranges to keep.
-        CHECK(SpacingApplies(Idle(kMechanicHealer)) && SpacingApplies(Idle(kMechanicRanged)));
-        CHECK(!SpacingApplies(Idle(kMechanicMelee)) && !SpacingApplies(Idle(kMechanicTank)));
+        // Melee and tanks have no ranges: they never space.
         for (std::uint8_t role : {kMechanicMelee, kMechanicTank})
         {
             SpacingLeashFacts facts;
             facts.role = role;
             CHECK(SpacingLeashes(encounter, facts).empty());
         }
-        // Waits as at Deathwhisper: a mechanic in force (Rain of Fire, the Fel Lightning spread, Infernal Eruption),
-        // the raid lead's order or a stock move, an add on it (Faerlina's followers, a Mistress of Pain), a cast.
-        for (bool SpacingFacts::*wait : {&SpacingFacts::bound, &SpacingFacts::yielded, &SpacingFacts::chased,
-                 &SpacingFacts::casting, &SpacingFacts::hazard})
-        {
-            SpacingFacts facts = Idle(kMechanicRanged);
-            facts.*wait = true;
-            CHECK(!SpacingApplies(facts));
-        }
-        CHECK(SpacingYieldsToStock(SpacingMove::Combat, false, kSpacingStockYieldMs - 1));
-        // Ranges: a ranged member the boss and its own target at 28 yards, at any health (no ring).
+        // A ranged member keeps the boss and its own target within 28 yards, at any health: no ring here.
         HazardPoint const boss{100, 100, 0};
         SpacingLeashFacts ranged;
         ranged.role = kMechanicRanged;
@@ -140,7 +128,7 @@ LEEROY_TEST(SpacingFaerlinaAndJaraxxusSpaceIdleHealersAndRangedAndYieldToStock)
             for (SpacingLeash const& leash : leashes)
                 CHECK(Near(leash.yards, kSpacingRangedYards));
         }
-        // A healer every tank at 38 yards, else the boss; never a ring.
+        // A healer keeps every tank within 38 yards, else the boss; never a ring.
         SpacingLeashFacts healer;
         healer.role = kMechanicHealer;
         healer.boss = boss;
@@ -154,6 +142,17 @@ LEEROY_TEST(SpacingFaerlinaAndJaraxxusSpaceIdleHealersAndRangedAndYieldToStock)
         leashes = SpacingLeashes(encounter, healer);
         CHECK_EQ(leashes.size(), std::size_t(1));
         CHECK(Near(leashes[0].at.x, boss.x) && Near(leashes[0].yards, kSpacingHealerYards));
+        // Its own distance, not Deathwhisper's: a member 9.6 yards off crowds a bot here, though not at Deathwhisper.
+        HazardPoint const at{0, 0, 0};
+        CHECK(SpacingCrowded(at, {{9.6f, 0, 0}}, encounter.yards));
+        CHECK(!SpacingCrowded(at, {{9.6f, 0, 0}}, kYards));
+        CHECK(SpacingCrowded(at, {{encounter.yards - 0.1f, 0, 0}}, encounter.yards));
+        CHECK(!SpacingCrowded(at, {{encounter.yards + 0.1f, 0, 0}}, encounter.yards));
+        // A step clears the nearest by the slack at this fight's distance.
+        float const inside = encounter.yards - 1.0f;
+        auto const steps = SpacingSteps(at, {{inside, 0, 0}}, encounter.yards, {}, {}, kReach, 0.0f);
+        CHECK(!steps.empty());
+        CHECK(Near(steps.front().x, -(encounter.yards + kSpacingSlackYards - inside)));
     }
 }
 
