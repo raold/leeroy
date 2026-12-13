@@ -521,3 +521,75 @@ class PmonHelpersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+def clouds_child_summary(*, hits=18, inside=950, exposed=9, deaths=0, unanswered=0, observe=90000):
+    """A clouds run's record as summarise() keeps it."""
+    return dict(hits=hits, member_minutes=9 * observe / 60000, deaths=deaths, exposures=72,
+                inside_ms=72 * inside, exposed_members=exposed,
+                outcome=["a member stayed in a cloud until it went (or died in it)"] if unanswered else [])
+
+
+def clouds_runs(pairs=3, *, control=None, treatment=None, control_lines=None, treatment_lines=None):
+    out = []
+    for pair in range(1, pairs + 1):
+        for side in humanizer.order(pair):
+            lines = (treatment_lines if side == "treatment" else control_lines) or [
+                minute(on=1 if side == "treatment" else 0, urgent_delays=36 if side == "treatment" else 0)]
+            r = record(side, pair, lines=lines, case="poison-cross")
+            r.update(clouds_child_summary(**((treatment if side == "treatment" else control) or {})))
+            out.append(r)
+    return out
+
+
+class CloudsVerdictTest(unittest.TestCase):
+    """poison-clouds: exercised or not, safe, unsafe, and the cost lines."""
+
+    def judge(self, pairs=3, **kw):
+        return humanizer.verdict("poison-clouds", clouds_runs(pairs, **kw), pairs=pairs)
+
+    def test_an_exercised_safe_treatment_is_kept(self):
+        result = self.judge(treatment=dict(hits=22, inside=1350))
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        urgent = result["measured"]["urgent"]
+        self.assertEqual((urgent["waited"], urgent["exercised"]), (108, True))
+        self.assertAlmostEqual(result["measured"]["inside_ms_per_exposure"]["treatment"], 1350.0)
+
+    def test_too_few_urgent_waits_or_members_is_not_exercised_never_a_keep(self):
+        few = self.judge(treatment_lines=[minute(on=1, urgent_delays=5, urgent_skipped=40)])
+        self.assertEqual(few["decision"], "not_exercised")
+        self.assertFalse(few["ok"])
+        self.assertTrue(any(n.startswith("not exercised: the treatment waited 15 urgent delays (120 skipped)")
+                            for n in few["notes"]))
+        narrow = self.judge(treatment=dict(exposed=6))
+        self.assertEqual(narrow["decision"], "not_exercised")
+
+    def test_time_inside_past_the_tolerance_kills(self):
+        result = self.judge(treatment=dict(inside=950 + 1001))
+        self.assertEqual(result["decision"], "kill")
+        self.assertTrue(any("inside a cloud per exposure" in k for k in result["kill_reasons"]))
+        # Within the tolerance: the urgent delay's own second is allowed.
+        self.assertEqual(self.judge(treatment=dict(inside=950 + 999))["decision"], "keep")
+
+    def test_hits_over_the_line_and_any_treatment_death_kill_even_when_not_exercised(self):
+        hits = self.judge(control=dict(hits=18), treatment=dict(hits=40))
+        self.assertEqual(hits["decision"], "kill")
+        death = self.judge(treatment=dict(deaths=1), treatment_lines=[minute(on=1, urgent_delays=2)])
+        self.assertEqual(death["decision"], "kill")
+
+    def test_a_member_left_in_a_cloud_is_a_miss(self):
+        result = self.judge(treatment=dict(unanswered=1))
+        self.assertEqual(result["decision"], "hold")
+        self.assertTrue(any("stayed in a cloud" in m for m in result["misses"]))
+
+    def test_the_world_thread_budget_kills(self):
+        lines = [minute(on=1, urgent_delays=36, world_us=40000)]
+        result = self.judge(treatment_lines=lines)
+        self.assertEqual(result["decision"], "kill")
+        self.assertTrue(any("world-thread work" in k for k in result["kill_reasons"]))
+
+    def test_the_party_must_have_been_sampled(self):
+        lines = [minute(on=1, urgent_delays=36, samples=0)]
+        result = self.judge(treatment_lines=lines)
+        self.assertEqual(result["decision"], "invalid")

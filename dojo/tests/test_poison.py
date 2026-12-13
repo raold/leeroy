@@ -685,3 +685,92 @@ class CampaignWiringTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+def clouds(**changes):
+    """The native clouds block of a clean run: 8 rounds of a cloud under each of the 9 members, every one answered."""
+    members = [dict(slot=i, guid=100 + i, exposures=8, answered=8, unanswered=0, unstarted=0, answer_ms=8 * 900,
+                    answer_ms2=8 * 900 * 900, inside_ms=8 * 950, hits=2) for i in range(9)]
+    block = dict(rounds=8, placed=72, missing=0, aura_seen=True, hits=18, damage=36000, combat_samples=800,
+                 round_ms=10000, life_ms=8000, members=members)
+    block.update(changes)
+    return block
+
+
+def clouds_observation(**changes):
+    o = observation("clouds")
+    o.update(slime_seen_samples=0, clouds=clouds())
+    o.update(changes)
+    return o
+
+
+class CloudsTest(unittest.TestCase):
+    """The humanizer's urgent case: clouds under every member of the owner's party while it fights a dummy."""
+
+    def judge(self, o, text=""):
+        return poison.verdict(o, poison.log_counts(text, 7), token="run", case="clouds")
+
+    def test_a_clean_clouds_run_passes_with_no_slime_and_no_living_poison_window(self):
+        result = self.judge(clouds_observation())
+        self.assertTrue(result["ok"], result["problems"])
+        summary = result["measured"]["clouds"]
+        self.assertEqual((summary["exposures"], summary["answered"], summary["exposed_members"]), (72, 72, 9))
+        self.assertAlmostEqual(summary["answer_ms"], 900.0)
+        self.assertAlmostEqual(summary["inside_ms_per_exposure"], 950.0)
+
+    def test_a_member_left_in_a_cloud_or_a_death_fails_the_candidate(self):
+        block = clouds()
+        block["members"][3].update(answered=7, unanswered=1)
+        result = self.judge(clouds_observation(clouds=block))
+        self.assertEqual(result["plumbing_problems"], [])
+        self.assertIn("a member stayed in a cloud until it went (or died in it)", result["behavior_problems"])
+        died = self.judge(clouds_observation(deaths=[dict(slot=2, killer_entry=16363, at_ms=40000)]))
+        self.assertIn("a member died", died["behavior_problems"])
+
+    def test_a_case_that_did_not_happen_is_plumbing(self):
+        for changes, words in ((dict(rounds=5, placed=45), "placed 45 clouds in 5 rounds"),
+                               (dict(missing=3), "3 cloud summons were refused"),
+                               (dict(aura_seen=False), "ever started its poison"),
+                               (dict(combat_samples=10), "did not keep fighting the dummy")):
+            result = self.judge(clouds_observation(clouds=clouds(**changes)))
+            self.assertFalse(result["ok"])
+            self.assertTrue(any(words in p for p in result["plumbing_problems"]),
+                            (changes, result["plumbing_problems"]))
+        broken = clouds_observation()
+        broken["clouds"]["members"] = broken["clouds"]["members"][:8]
+        self.assertIn("invalid clouds", self.judge(broken)["plumbing_problems"])
+
+    def test_the_lanes_rules_still_hold_for_the_other_cases(self):
+        o = observation("cross")
+        o["slime_seen_samples"] = 0
+        result = poison.verdict(o, counts(), token="run", case="cross")
+        self.assertIn("no Living Poison slime was ever present near the party", result["plumbing_problems"])
+
+    def test_the_native_fixture_sets_the_real_cloud_under_every_member_and_fights_a_dummy(self):
+        source = NativeSourceTest.source
+        geometry = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(
+            encoding="utf-8")
+        self.assertIn("Cloud = 16363, CloudAura = 28158, CloudPoison = 28241, TrainingDummy = 31146", geometry)
+        self.assertIn('how != "clouds"', source)
+        self.assertIn("constexpr uint32 CloudRounds = 8,", source)
+        self.assertEqual(poison.CLOUD_ROUNDS, 8)
+        self.assertIn("DummyAttack(GET_PLAYERBOT_AI(p)).Begin(target)", source)
+        # Inside is the cloud's own hit test (its spell script's IsWithinDist3d with no extra distance).
+        self.assertIn("cloud->IsWithinDist3d(p, 0.f)", source)
+        self.assertIn('{"clouds", cloudsJson}', source)
+        self.assertIn("attacker->GetEntry() == Dojo::Poison::Cloud", source)
+
+
+class CloudsRunTest(unittest.TestCase):
+    setUp, start, stop, retain, ra = RunTest.setUp, RunTest.start, RunTest.stop, RunTest.retain, RunTest.ra
+
+    def test_the_clouds_case_loads_no_mechanic_table(self):
+        self.log_text = ""
+        o = clouds_observation(token="dojo-x")
+        self.client = FakeClient([o])
+        with patch.object(poison.uuid, "uuid4", return_value=SimpleNamespace(hex="x")):
+            report = poison.run(self.layout, case="clouds", log=lambda _: None)
+        self.assertTrue(report["ok"], report.get("problems"))
+        self.mocks["feed"].assert_not_called()
+        self.assertTrue(any(c == "dojo poison start dojo-x clouds" for c in self.client.sent))

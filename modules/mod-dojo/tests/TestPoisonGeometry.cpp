@@ -2,6 +2,10 @@
 #include "DojoPoisonGeometry.h"
 #include "TestHarness.h"
 
+// The clouds case summons the real creatures and reads the real auras by these entries.
+static_assert(Dojo::Poison::Cloud == 16363u && Dojo::Poison::CloudAura == 28158u && Dojo::Poison::CloudPoison == 28241u
+    && Dojo::Poison::TrainingDummy == 31146u);
+
 using namespace Dojo::Poison;
 
 DOJO_TEST(the_corridor_clear_is_bounded_on_both_axes)
@@ -80,4 +84,36 @@ DOJO_TEST(a_standing_slime_threatens_only_a_spot_within_the_blast)
 {
     CHECK(Threat(3100.f, -3100.f, 3102.f, -3100.f, 3102.f, -3100.f, 2.5f, 10000, 5.f, 2000).reaches);
     CHECK(!Threat(3100.f, -3100.f, 3110.f, -3100.f, 3110.f, -3100.f, 2.5f, 10000, 5.f, 2000).reaches);
+}
+
+DOJO_TEST(a_cloud_exposure_counts_from_its_poison_to_the_first_step_out)
+{
+    // The cloud appears under the member; its poison starts a second later; the member leaves 600 ms after that.
+    CloudExposure e;
+    CHECK(!CloudSample(e, false, true, 100)); // no poison yet: nothing counts
+    CHECK(!e.started && e.insideMs == 0);
+    for (int i = 0; i < 6; ++i)
+        CHECK(!CloudSample(e, true, true, 100));
+    CHECK(e.started && !e.left && e.insideMs == 600 && e.leaveMs == 600);
+    CHECK(CloudSample(e, true, false, 100)); // it steps out: the answer is 600 ms
+    CHECK(e.left && e.leaveMs == 600);
+    // Walking back in counts as time inside, never as a second answer.
+    CHECK(!CloudSample(e, true, true, 100));
+    CHECK(!CloudSample(e, true, false, 100));
+    CHECK(e.insideMs == 700 && e.leaveMs == 600);
+    CloudEnd(e);
+    CHECK(!CloudSample(e, true, true, 100));
+    CHECK(e.insideMs == 700);
+}
+
+DOJO_TEST(a_member_already_out_answers_in_zero_and_one_that_never_leaves_is_kept_open)
+{
+    CloudExposure out;
+    CHECK(CloudSample(out, true, false, 100));
+    CHECK(out.left && out.leaveMs == 0 && out.insideMs == 0);
+    CloudExposure stuck;
+    for (int i = 0; i < 70; ++i)
+        CloudSample(stuck, true, true, 100);
+    CloudEnd(stuck);
+    CHECK(stuck.started && !stuck.left && stuck.leaveMs == 7000 && stuck.insideMs == 7000);
 }

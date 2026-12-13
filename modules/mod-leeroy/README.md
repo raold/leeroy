@@ -1304,7 +1304,8 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   about 0.05 us per bot-update for the humanizer's own work, against a 2 us budget. pmon in the dojo is the receipt.
 
 Limits: a prototype, dojo proof pending (an owner-offline window: `realm humanizer-ab --case toc-slime-pools`, primary,
-then `--case poison-cross`; `dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the mind sends. H1 does
+then `--case poison-cross`, and `--case poison-clouds` for the urgent delay on hazard exits, the case where it acts;
+`dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the mind sends. H1 does
 not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
 Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if

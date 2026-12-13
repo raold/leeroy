@@ -392,7 +392,7 @@ requires actual passing receipts for the required coverage.
 
 ### Living Poison hall, dungeon-clear led
 
-`realm --layout <layout> poison-acceptance --case cross|rest|rez|rez-solo` runs the production path that the single-bot
+`realm --layout <layout> poison-acceptance --case cross|rest|rez|rez-solo|clouds` runs the production path that the single-bot
 `poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
 geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
 group rez, Smart Rest is on (as the live install runs it) in the `rest` case only, and the elected tank leads with `dc on`, sent to every
@@ -409,11 +409,31 @@ owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute
 | `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down a lane (120 s) | Smart Rest latched and its first rest held at least 10 s (two waves of every lane pass any point in 10 s; the stimulus' food-cheat recovery holds a real rest about 20 s); no hit, no death of any kind, and while that first rest holds at least 90% of member samples within 12 yd of where each member stood when it latched |
 | `rez` | one member killed where the party stands in the lane | no hit, no death beyond the staged one, the body is raised, and every rez group rez STARTED (prepare succeeded) had its caster outside each slime's 5 yd blast along its walk for the spell's own cast time; refused prepares and dungeon-clear's or playerbots' own rez casts are counted and reported (refusals by reason) |
 | `rez-solo` | the party waits on the clear's way out of the hall, about 66 yd from the rez case's body spot in the middle lane; that member is moved there and killed, then `dc off` | the `rez` rules, plus: group rez started at least one cast (`group_rez_exercised`), the body was up within 35 s of falling, and the raise is group rez's: a paired group rez start on the body whose cast completed at most 0.5 s after and at most 3 s before the raise |
+| `clouds` | the humanizer's urgent case, away from the lanes (see below): no clear; the party fights a summoned training dummy (31146) on the clear's way out of the hall, and Grobbulus's real poison cloud (16363) is set under every living member every 10 s, 8 times | no death, every exposure answered (each member left each cloud while its poison was on), 8 rounds placed with no summon refused, the cloud's poison seen and the fight kept up; no slime or `living_poison_minute` is needed |
 
 The rez case proves outcome safety for whichever rezzer wins the body (no hit, no death, raised). Group rez's own start check is proven by the native and Python tests, and by the case only in a run where group rez started a cast: each run reports `group_rez_starts`, `dc_rez_starts` and `group_rez_exercised`, and the gate and campaign lines say "group rez start check: not exercised" when no run exercised it. A start is group rez's when its `dojo_poison_rez_start` line is the latest earlier one with the caster guid, body guid and spell of group rez's own `group_rez_cast` line; a cast line without such a start, or a start that the log and the observation do not both carry, is a plumbing failure.
 
 `rez-solo` makes group rez the only rezzer, so its start check, lane bands and walk to a cast spot run in a world. Dungeon-clear's own rez is out with the clear: the fixture sends `dc off` the moment the body lies. That is the least invasive option because `DungeonClear.PostCombatRez = 0` would only make the clear switch itself off at the death too, through its death path and a config change, and the two end the same. Playerbots' own rez needs no switch: it only looks for a dead member within twice its `SpellDistance` (57 yd) and in sight, while group rez walks a rezzer in from up to 100 yd and holds its AI while it walks. So the party waits about 66 yd away, on the clear's own route out of the hall (the cross runs walked through it), and the owner stays within playerbots' 100 yd auto-release distance. The lanes, Patchwerk's death and the corridor are as in the other cases; the rezzer walks into the lanes to the body.
 The fixture reports `solo` (dc off, the nearest other rezzer's distance to the body when it fell, as playerbots measures its reach, and that reach), `raised_ms`, and for each start how far its caster walked from where it stood when the body fell and its distance to the body. The log counts carry each `group_rez_spot` line's yards. A run that did not isolate group rez is a plumbing failure, never a verdict on it: dc still on, a rezzer within the reach when the body fell, or any start that is not group rez's (a walker group rez released for a passing slime could still start its own rez). The 35 s bound is #544's dc-off hall replay's slowest raise (12 s, rezzers beside the body), plus the walk-in at the 7 yd/s run speed taken whole (66 yd, 10 s, since a cast spot can lie past the body), plus two lane waves (10 s) for a start refused for a passing slime, plus 3 s for group rez's 1 s pass, the walk-in hold and the accept. The raise is tied to the cast so that a body that came up another way (a corpse run, a self-rez) after an interrupted or refused group rez cast never passes: the fixture's clock moves once a world tick and a cast never ends before its prepared cast time out of combat (0.5 s early), and the dead bot accepts on its next AI tick (the receipts show 92-112 ms; 3 s covers a slow or held tick). The report carries `group_raise_lag_ms`.
+
+**The clouds case.** Codex asked (#603, thread 4901153582) for a running-world receipt of the humanizer's urgent delay
+on hazard exits, with competing stock strategies on, and no other case makes it act: Living Poison walks (its exit goes
+at once), and a mechanic the responder answers once it has landed never waits. A static ground zone with no landing
+deadline is where mod-leeroy's hazard exit waits the urgent delay (`HazardJob`'s `ExitWaits`). Grobbulus's poison cloud
+is such a zone, and the real one: npc 16363 with its own script, aura 28158 a second after it appears and Poison 28241
+on everything within a reach that grows from 2 yards (0.25 a second); stock's avoid aoe skips it (its radius is past
+`Playerbots.MaxAoeAvoidRadius`), so mod-leeroy's `LargeHazard` rule is what sees it. The setup is the other cases'
+(Patchwerk dead, the corridor clear); then the party stands on the clear's way out of the hall (the `rez-solo` spot,
+about 50 yards from the lanes' ends, where no slime comes), with no clear, attacks a summoned training dummy with
+playerbots' own attack (as mod-leeroy's dummy trials do) and fights it under mod-leeroy's raid habits: every stock
+combat strategy runs, avoid aoe included (the hazard exit runs inside it, so the case needs the fight). Once 8 members
+are in combat, from 3 s and every 10 s, a cloud is set under every living member, 8 rounds; each goes after 8 s. The run
+loads no mechanic table: the responder would answer a landed cloud at once and never wait, and the case is about the
+hazard exit's own urgent path. Each exposure (one cloud under one member) counts from the cloud's poison to the
+member's first step out, by the cloud's own hit test (`IsWithinDist3d` with no extra distance, as its spell script's
+target filter), pure accounting in `DojoPoisonGeometry.h` (`CloudSample`) with native tests. The observation's
+`clouds` block gives each member's exposures, answered and unanswered, the answers' sum and sum of squares, its time
+inside and the poison's hits on it.
 
 The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
 
@@ -429,7 +449,7 @@ Naxxramas clear is not claimed, and the cases are mechanic checks of the hall, n
 
 ### Humanizer A/B
 
-`realm --layout <layout> humanizer-ab --case toc-slime-pools|poison-cross [--pairs N]` is the acceptance receipt for
+`realm --layout <layout> humanizer-ab --case toc-slime-pools|poison-cross|poison-clouds [--pairs N]` is the acceptance receipt for
 mod-leeroy's humanizer (`Leeroy.Humanizer.*`). It runs the case in pairs on one candidate build and one fixture
 checkpoint, with a fresh world for every run:
 
@@ -485,6 +505,17 @@ pmon sees only the work inside the bots' AI updates; the humanizer's world-tick 
 held-cast scans are timed natively instead (`world_us`) and judged by the world cost line. The minutes span the whole
 run while pmon's sample spans the job, so that figure errs high.
 
+`--case poison-clouds` runs the clouds case above. Its judge adds two things to the kill and keep lines:
+- **Exercised.** The treatment must have waited at least 30 urgent delays (the minute lines' `urgent_delays`, pooled)
+  and put at least 8 members in a cloud with its poison on in every run; otherwise the decision is `not_exercised`
+  (never a keep). A kill still stands: a kill line that trips counts whether or not the path was exercised.
+- **Time inside.** Kill when the treatment's mean time inside a cloud per exposure is more than 1000 ms over the
+  control's: the urgent delay is at most 1 s, so a mean rising by more than its whole ceiling means members held beyond
+  the delay itself.
+- Its keep is the exercised path, no kill and every exposure answered; the stacking, herd and facing targets are
+  reported, not judged (a fight under clouds is not his walk). Its hits line is the A/B's: Poison 28241 hits per
+  member-minute over max(1.5 x control, control + 0.1).
+
 What each case can show:
 - **`toc-slime-pools`** is the primary hit test (the pools tick, so a slow exit costs hits). An offline raid's members
   are fenced from the humanizer's world pass (`busy:training_owner`), as they are live, so only H1 spacing and the H2
@@ -494,6 +525,8 @@ What each case can show:
   the stacking targets are measured. Its control has no hits (Living Poison), so the floor sets its line. Living
   Poison walks, so an exit from it sets out at once, without the urgent delay; H1 on hazard exits and H3 facing act,
   and the H2 follow delay acts only on members whose master is the owner when they follow (the counters say).
+- **`poison-clouds`** is the urgent case: a static zone under every member of the owner's party, so the H2 urgent delay
+  on the hazard exit acts, with every stock combat strategy on. Both sides sample the party.
 
 Neither case uses `DojoHazardOwner`: the poison hall's party is the real owner's group, and offline members are fenced.
 Only `raid-acceptance --scenario poison` (one bot) sets it, on its candidate side only.
