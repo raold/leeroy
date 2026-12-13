@@ -1291,9 +1291,9 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
   - Stock disables its own `disperse` (`combat formation move`) at Deathwhisper and keeps a 3-yard spacing between
     ranged, which this one contains; a Vengeful Shade on a bot zeroes every action but stock's kite, this one too.
     0 leaves them where stock puts them. Pure policy `Lib/LeeroyMechanicSpacing.*` (unit tests
-    `TestMechanicSpacing.cpp`); the micro-sim's Death and Decay check (X2b) put hits per member and cast about 42%
-    under the current rule, on layouts that are almost all phase one, with a margin of about 2 points over its 40%
-    target. **25-man is unverified**: the dojo's `icc-deathwhisper` fixture is 10-man, so the gate must hold for
+    `TestMechanicSpacing.cpp`); the micro-sim's Death and Decay check (X2b) put hits per member and cast 41.6% under
+    the current rule with the phase-two ring, on layouts that are almost all phase one, a margin of under 2 points
+    over its 40% target (in its 2 phase-two layouts the ring costs about 5 points and 50% more steps). **25-man is unverified**: the dojo's `icc-deathwhisper` fixture is 10-man, so the gate must hold for
     10-man and live 25-man pulls are watched (`mechanic_spacing off ... reissues=`, deaths).
 - Logs: `mechanic_response id=<playbook mechanic> spell= kind= members=<moved> map= instance= cancelled= inside=
   stopped=` when each ends, `members` counting the bots whose forced move was issued (the training ground's
