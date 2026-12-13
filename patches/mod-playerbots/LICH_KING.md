@@ -144,3 +144,27 @@ first tick and stay out; the second winter's wait at the edge should end when
 the ring returns; and everyone should be inside 40 yards before each Quake
 shatters the edge. The policy and its timing are in `LichKingMechanicsPolicy.h`
 and run in `tests/lich_king_mechanics_test.cpp`.
+
+## Heroic Infest (patch 0085)
+
+Heroic Infest (73780 on 10-player, 73781 on 25-player) stays on a raider until
+one of its ticks finds them above 90% health (`spell_the_lich_king_infest_aura`),
+and each tick hits 15% harder than the last. Healer bots topped up only to
+`Playerbots.AlmostFullHealth` (85% by default), so a raider at 85-90% kept it
+until the climbing ticks, or the first Remorseless Winter tick on top, killed
+them.
+
+- A healer bot near the Lich King heals the lowest group member within 40 yards
+  and in sight who carries heroic Infest at or below 90%, with the fastest
+  single-target heal it knows and can afford (Flash of Light, Flash Heal,
+  Riptide, Lesser Healing Wave, Nourish, Regrowth).
+- It runs at `ACTION_LIGHT_HEAL`, below every party heal (those start one
+  above), so anyone under 85%, tank or not, is healed first. During a winter's
+  cast it is held like every non-heal action, and a healer still leaves the
+  winter before healing.
+- It applies only while heroic Infest is on someone, which happens in phases
+  one and two and the transitions after them. Normal Infest (70541, 73779)
+  clears the same way and is left alone, as ruled.
+
+Supervised check: on a heroic pull, Infest should fall off raiders soon after
+each cast instead of ramping, with no drop in tank healing.
