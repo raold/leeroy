@@ -102,6 +102,13 @@ bool SpacingKeepsWalking(HazardPoint spot, HazardPoint at, HazardPoint lastDesti
     std::uint64_t ageMs, bool clear);
 // Whether another bot's chosen step counts as a body: one it is walking to, chosen less than kSpacingWalkMs ago.
 bool SpacingStepCounts(bool walking, std::uint64_t ageMs);
+// A sent step cut short by a move of someone else's (stock's regroup, its add evasion): still walking, under
+// kSpacingWalkMs old, not reached, and the bot's last move goes elsewhere. The churn the stock yields leave: step,
+// stock move, yield, a new step (mechanic_spacing ... cut=).
+bool SpacingStepCut(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
+    std::uint64_t ageMs);
+// The churn rate the logs carry: steps per spacing bot (healer or ranged responder) per minute; 0 without either.
+float SpacingStepsPerBotMinute(std::uint32_t steps, std::uint32_t bots, std::uint64_t ms);
 
 // A range a step keeps: within `yards` of `at`, or no farther than the bot already stands.
 struct SpacingLeash

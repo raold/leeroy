@@ -340,6 +340,51 @@ LEEROY_TEST(SpacingLeashesHealersToEveryTankTheOwnerIncluded)
         CHECK(!Near(leash.at.x, -40));
 }
 
+LEEROY_TEST(SpacingKeepsHealersInsideStocksPhaseTwoRegroupToo)
+{
+    SpacingEncounter const encounter = *SpacingEncounterOn(631);
+    SpacingLeashFacts healer;
+    healer.role = kMechanicHealer;
+    healer.boss = encounter.regroup;
+    healer.tanks = {HazardPoint{encounter.regroup.x + 2, encounter.regroup.y, encounter.regroup.z}};
+    healer.bossHealthPct = 94.0f;
+    auto const leashes = SpacingLeashes(encounter, healer);
+    CHECK_EQ(leashes.size(), std::size_t(2)); // its tank, then the ring
+    CHECK(Near(leashes.back().yards, encounter.regroupYards));
+    CHECK(Near(leashes.back().at.x, encounter.regroup.x) && Near(leashes.back().at.y, encounter.regroup.y));
+    // a healer 17 yards out, crowded from inside, never leaves the ring though its tank leash would allow it
+    HazardPoint const at{encounter.regroup.x + 17.0f, encounter.regroup.y, encounter.regroup.z};
+    auto const steps = SpacingSteps(at, {{at.x - 2.0f, at.y, at.z}}, kYards, leashes, {}, kReach, 0.0f);
+    CHECK(!steps.empty());
+    for (HazardPoint const& step : steps)
+        CHECK(Distance(step, encounter.regroup) <= encounter.regroupYards + 0.001f);
+    // phase one: no ring
+    healer.bossHealthPct = 96.0f;
+    CHECK_EQ(SpacingLeashes(encounter, healer).size(), std::size_t(1));
+}
+
+LEEROY_TEST(SpacingCountsAStepCutShortByAMoveOfSomeoneElses)
+{
+    HazardPoint const spot{3, 0, 0};
+    HazardPoint const at{1, 0, 0};
+    HazardPoint const stock{-20, 0, 0}; // stock's regroup or add evasion took it there
+    CHECK(SpacingStepCut(spot, at, stock, true, true, 500));
+    CHECK(!SpacingStepCut(spot, at, spot, true, true, 500));                   // still its own move: not cut
+    CHECK(!SpacingStepCut(spot, {2.8f, 0, 0}, stock, true, true, 500));        // it got there first
+    CHECK(!SpacingStepCut(spot, at, stock, true, false, 500));                 // never sent: nothing walked
+    CHECK(!SpacingStepCut(spot, at, stock, false, true, 500));                 // already dropped: counted once
+    CHECK(!SpacingStepCut(spot, at, stock, true, true, kSpacingWalkMs));       // given up on anyway
+}
+
+LEEROY_TEST(SpacingChurnRateIsStepsPerBotPerMinute)
+{
+    CHECK(Near(SpacingStepsPerBotMinute(60, 6, 60000), 10.0f));
+    CHECK(Near(SpacingStepsPerBotMinute(30, 6, 30000), 10.0f));
+    CHECK(Near(SpacingStepsPerBotMinute(81, 16, 90000), 81.0f * 60.0f / (16.0f * 90.0f)));
+    CHECK(Near(SpacingStepsPerBotMinute(10, 0, 60000), 0.0f)); // no spacing bot
+    CHECK(Near(SpacingStepsPerBotMinute(10, 6, 0), 0.0f));     // no time
+}
+
 LEEROY_TEST(SpacingNeverPushesPastStocksPhaseTwoRegroup)
 {
     SpacingEncounter const encounter = *SpacingEncounterOn(631);

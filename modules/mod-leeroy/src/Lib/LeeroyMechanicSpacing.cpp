@@ -76,6 +76,20 @@ bool SpacingStepCounts(bool walking, std::uint64_t ageMs)
     return walking && ageMs < kSpacingWalkMs;
 }
 
+bool SpacingStepCut(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
+    std::uint64_t ageMs)
+{
+    return walking && sent && ageMs < kSpacingWalkMs && Distance2d(spot, at) > kSpacingArriveYards
+        && Distance2d(spot, lastDestination) > kSpacingSameSpotYards;
+}
+
+float SpacingStepsPerBotMinute(std::uint32_t steps, std::uint32_t bots, std::uint64_t ms)
+{
+    if (!bots || !ms)
+        return 0;
+    return static_cast<float>(static_cast<double>(steps) * 60000.0 / (static_cast<double>(bots) * ms));
+}
+
 bool SpacingKeepsLeashes(HazardPoint from, HazardPoint to, std::vector<SpacingLeash> const& leashes)
 {
     for (SpacingLeash const& leash : leashes)

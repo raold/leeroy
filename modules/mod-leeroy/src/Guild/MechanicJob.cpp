@@ -455,6 +455,7 @@ struct SpacingCount
 {
     std::uint32_t moves = 0;
     std::uint32_t reissues = 0;
+    std::uint32_t cut = 0; // sent steps cut short by a move of someone else's (SpacingStepCut)
     std::set<std::uint32_t> members;
 };
 std::mutex spacingCountLock;
@@ -600,7 +601,8 @@ void StopCastsAtLanding(Unit* caster, std::vector<std::uint64_t> const& serials)
     std::vector<Body> bodies;
     for (auto const& [guid, member] : hold->members)
         if (member.key == key)
-            if (Player* player = ObjectAccessor::GetPlayer(caster->GetMap(), ObjectGuid::Create<HighGuid::Player>(guid)))
+            if (Player* player =
+                    ObjectAccessor::GetPlayer(caster->GetMap(), ObjectGuid::Create<HighGuid::Player>(guid)))
                 bodies.push_back({player, member.role});
     if (bodies.empty())
         return;
@@ -914,45 +916,67 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
     if (instance == hold->instances.end() || !instance->second.spacingBoss || !encounter || !ai)
         return false;
     LastMovement const& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
+    HazardPoint const lastDestination{last.lastMoveToX, last.lastMoveToY, last.lastMoveToZ};
+    HazardPoint const at = PointOf(bot);
+    std::uint64_t const now = NowMs();
+    bool cut = false; // a sent step this answer finds cut short (counted once the memo lock is released)
+    auto countCut = [&]
+    {
+        if (!cut)
+            return;
+        std::lock_guard<std::mutex> lock(spacingCountLock);
+        ++spacingCounts[KeyOf(bot)].cut;
+    };
+    bool yields = false;
     {
         // Never fight stock: a move of its own a moment ago (its regroup, its add evasion, a kite) owns the bot.
         std::lock_guard<std::mutex> lock(memoLock);
         auto const ours = issued.find(guid);
-        if (SpacingYieldsToStock(SpacingMoveOf(last.priority), ours != issued.end() && ours->second == last.msTime,
-                getMSTime() - last.msTime))
-        {
-            spacingMemos.erase(guid);
-            return false;
-        }
+        yields = SpacingYieldsToStock(SpacingMoveOf(last.priority),
+            ours != issued.end() && ours->second == last.msTime, getMSTime() - last.msTime);
+        if (yields)
+            if (auto const found = spacingMemos.find(guid); found != spacingMemos.end())
+            {
+                SpacingMemo const& memo = found->second;
+                cut = SpacingStepCut(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at);
+                spacingMemos.erase(found);
+            }
+    }
+    if (yields)
+    {
+        countCut();
+        return false;
     }
     float const reach = bot->GetCombatReach();
-    HazardPoint const at = PointOf(bot);
     std::vector<HazardZone> const hazards = HazardZonesFor(instance->second.hazards, bot->GetPhaseMask(), false);
     if (HazardAt(at, hazards, reach))
     {
         ForgetSpacing(guid); // the hazard exit comes first
         return false;
     }
-    std::uint64_t const now = NowMs();
+    bool settling = false;
     {
         std::lock_guard<std::mutex> lock(memoLock);
         if (auto const found = spacingMemos.find(guid); found != spacingMemos.end())
         {
             SpacingMemo& memo = found->second;
             // Keep walking to the step already chosen, unless a move of someone else's took the bot elsewhere.
-            if (SpacingKeepsWalking(memo.spot, at, HazardPoint{last.lastMoveToX, last.lastMoveToY, last.lastMoveToZ},
-                    memo.walking, memo.sent, now - memo.at, HazardClear(memo.spot, hazards, reach)))
+            if (SpacingKeepsWalking(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at,
+                    HazardClear(memo.spot, hazards, reach)))
             {
                 x = memo.spot.x;
                 y = memo.spot.y;
                 z = memo.spot.z;
                 return true;
             }
+            cut = SpacingStepCut(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at);
             memo.walking = false;
-            if (now < memo.at + kSpacingIntervalMs)
-                return false;
+            settling = now < memo.at + kSpacingIntervalMs;
         }
     }
+    countCut();
+    if (settling)
+        return false;
     std::vector<HazardPoint> others;
     for (std::uint32_t other : instance->second.party)
     {
@@ -995,7 +1019,8 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
     {
         for (auto const& [other, info] : hold->members)
             if (info.key == member->second.key && info.role == kMechanicTank)
-                if (Player* tank = ObjectAccessor::GetPlayer(bot->GetMap(), ObjectGuid::Create<HighGuid::Player>(other));
+                if (Player* tank =
+                        ObjectAccessor::GetPlayer(bot->GetMap(), ObjectGuid::Create<HighGuid::Player>(other));
                     tank && tank->IsInWorld() && tank->IsAlive())
                     range.tanks.push_back(PointOf(tank));
         if (std::uint32_t const owner = instance->second.ownerTank)
@@ -1365,7 +1390,14 @@ struct SpacingRun
 {
     std::uint64_t start = 0;
     std::uint32_t boss = 0;
-    bool regroup = false; // the boss went low enough for stock's regroup (mechanic_spacing regroup, once)
+    bool spacing = false;          // Leeroy.Mechanics.Spacing when it engaged
+    bool regroup = false;          // the boss went low enough for stock's regroup (mechanic_spacing regroup, once)
+    std::uint64_t regroupAt = 0;
+    std::uint32_t bots = 0;        // the most healer and ranged responders seen there, phase one
+    std::uint32_t botsLate = 0;    // and in phase two
+    std::uint32_t movesAt = 0;     // the counts at the regroup line
+    std::uint32_t reissuesAt = 0;
+    std::uint32_t cutAt = 0;
 };
 std::map<MapKey, SpacingRun> spacingRuns;
 
@@ -1445,10 +1477,14 @@ void TickMechanics(std::uint32_t diffMs)
     if (on)
         Collect(*next, collected);
 
-    // Encounter spacing: an instance whose listed boss is alive and in combat round its responders (scanned only while
-    // one of them fights), and whether the owner tanks there (a healer's leash).
+    // A listed encounter is engaged where its boss is alive and in combat round the responders (scanned only while one
+    // of them fights). That is observed whatever Leeroy.Mechanics.Spacing says, so both arms of an A/B log the same
+    // run and phase lines; the encounter spacing itself runs only with the switch on, where the owner's tanking (a
+    // healer's leash) is read too.
+    std::set<MapKey> engaged;
     std::set<MapKey> spacing;
-    if (on && spacingEnabled.load(std::memory_order_relaxed))
+    bool const spacingOn = spacingEnabled.load(std::memory_order_relaxed);
+    if (on)
         for (auto& [key, instance] : next->instances)
             if (auto const encounter = SpacingEncounterOn(key.first))
                 if (auto const bodies = collected.responders.find(key); bodies != collected.responders.end()
@@ -1460,6 +1496,9 @@ void TickMechanics(std::uint32_t diffMs)
                         instance.spacingBoss = boss->at;
                         instance.spacingBossPct = boss->healthPct;
                         instance.spacingYards = encounter->yards;
+                        engaged.insert(key);
+                        if (!spacingOn)
+                            continue;
                         if (std::uint32_t const human = HumanGuid())
                             if (Player* owner = FindOnline(human); owner && owner->IsInWorld() && owner->IsAlive()
                                 && KeyOf(owner) == key && PlayerbotAI::IsTank(owner, true))
@@ -1541,33 +1580,59 @@ void TickMechanics(std::uint32_t diffMs)
     // A bound body that began a cast inside an area it must leave stops it too.
     StopCastsPass(*next, collected.responders);
 
-    // mechanic_spacing on/off: each engaged encounter spacing from its first pass to its last.
+    // mechanic_spacing on/regroup/off: each engaged listed encounter from its first pass to its last, in both arms. The
+    // regroup line carries the running counts at stock's phase-two line, so phase two is the end line's less those;
+    // per_bot_min is steps per healer or ranged responder per minute (the churn rate the dojo gate bounds).
     std::set<MapKey> runsEnded;
     {
         std::uint64_t const now = NowMs();
-        for (MapKey const& key : spacing)
+        auto spacers = [&](MapKey const& key)
+        {
+            return static_cast<std::uint32_t>(std::count_if(next->members.begin(), next->members.end(),
+                [&](auto const& item) { return item.second.key == key && SpacingRole(item.second.role); }));
+        };
+        for (MapKey const& key : engaged)
         {
             auto const encounter = SpacingEncounterOn(key.first);
             if (!spacingRuns.contains(key))
             {
-                SpacingRun const run{now, encounter ? encounter->boss : 0, false};
+                SpacingRun run;
+                run.start = now;
+                run.boss = encounter ? encounter->boss : 0;
+                run.spacing = spacing.contains(key);
                 spacingRuns[key] = run;
-                LOG_INFO("module.leeroy", "mechanic_spacing on map={} instance={} boss={} responders={}", key.first,
-                    key.second, run.boss, collected.responders[key].size());
+                LOG_INFO("module.leeroy", "mechanic_spacing on map={} instance={} boss={} responders={} spacing={}",
+                    key.first, key.second, run.boss, collected.responders[key].size(), run.spacing ? 1 : 0);
             }
+            SpacingRun& run = spacingRuns[key];
+            std::uint32_t& bots = run.regroup ? run.botsLate : run.bots;
+            bots = std::max(bots, spacers(key));
             // The phase line: readouts before it are phase one, after it stock's regroup phase.
-            if (SpacingRun& run = spacingRuns[key];
-                !run.regroup && encounter && SpacingRegroups(*encounter, next->instances[key].spacingBossPct))
+            if (!run.regroup && encounter && SpacingRegroups(*encounter, next->instances[key].spacingBossPct))
             {
+                SpacingCount sofar;
+                {
+                    std::lock_guard<std::mutex> lock(spacingCountLock);
+                    if (auto const found = spacingCounts.find(key); found != spacingCounts.end())
+                        sofar = found->second;
+                }
                 run.regroup = true;
-                LOG_INFO("module.leeroy", "mechanic_spacing regroup map={} instance={} seconds={}", key.first,
-                    key.second, (now - run.start) / 1000);
+                run.regroupAt = now;
+                run.movesAt = sofar.moves;
+                run.reissuesAt = sofar.reissues;
+                run.cutAt = sofar.cut;
+                run.botsLate = spacers(key);
+                LOG_INFO("module.leeroy",
+                    "mechanic_spacing regroup map={} instance={} seconds={} moves={} reissues={} cut={} members={} "
+                    "bots={} per_bot_min={:.1f}", key.first, key.second, (now - run.start) / 1000, sofar.moves,
+                    sofar.reissues, sofar.cut, sofar.members.size(), run.bots,
+                    SpacingStepsPerBotMinute(sofar.moves, run.bots, now - run.start));
             }
         }
         std::lock_guard<std::mutex> lock(spacingCountLock);
         for (auto run = spacingRuns.begin(); run != spacingRuns.end();)
         {
-            if (spacing.contains(run->first))
+            if (engaged.contains(run->first))
             {
                 ++run;
                 continue;
@@ -1575,9 +1640,20 @@ void TickMechanics(std::uint32_t diffMs)
             SpacingCount count;
             if (auto const found = spacingCounts.find(run->first); found != spacingCounts.end())
                 count = std::move(found->second);
+            SpacingRun const& ended = run->second;
+            std::uint32_t const bots = std::max(ended.bots, ended.botsLate);
+            std::uint32_t const lateMoves = ended.regroup ? count.moves - ended.movesAt : 0;
+            std::uint32_t const lateCut = ended.regroup ? count.cut - ended.cutAt : 0;
+            std::uint64_t const lateMs = ended.regroup ? now - ended.regroupAt : 0;
+            std::uint32_t const lateReissues = ended.regroup ? count.reissues - ended.reissuesAt : 0;
+            float const rate = SpacingStepsPerBotMinute(count.moves, bots, now - ended.start);
+            float const lateRate = SpacingStepsPerBotMinute(lateMoves, ended.botsLate, lateMs);
             LOG_INFO("module.leeroy",
-                "mechanic_spacing off map={} instance={} moves={} reissues={} members={} seconds={}", run->first.first,
-                run->first.second, count.moves, count.reissues, count.members.size(), (now - run->second.start) / 1000);
+                "mechanic_spacing off map={} instance={} moves={} reissues={} members={} seconds={} cut={} bots={} "
+                "per_bot_min={:.1f} p2_seconds={} p2_moves={} p2_reissues={} p2_cut={} p2_bots={} "
+                "p2_per_bot_min={:.1f}", run->first.first, run->first.second, count.moves, count.reissues,
+                count.members.size(), (now - ended.start) / 1000, count.cut, bots, rate, lateMs / 1000, lateMoves,
+                lateReissues, lateCut, ended.botsLate, lateRate);
             runsEnded.insert(run->first);
             run = spacingRuns.erase(run);
         }
@@ -1613,10 +1689,10 @@ void TickMechanics(std::uint32_t diffMs)
         std::lock_guard<std::mutex> lock(snapshotLock);
         snapshot = std::move(next);
     }
-    std::set<std::uint64_t> engaged;
+    std::set<std::uint64_t> spacingPacked;
     for (MapKey const& key : spacing)
-        engaged.insert(Packed(key));
-    StoreSpacingKeys(engaged);
+        spacingPacked.insert(Packed(key));
+    StoreSpacingKeys(spacingPacked);
 
     if (++passes >= kPassesPerSummary)
     {
