@@ -102,8 +102,10 @@ def _run_halion(args, data: Path) -> int:
                   f"{len(p['combustion_casts_recorded'])}, raid standing at {len(p['casts_with_raid_standing'])}; "
                   f"unusable: {', '.join(p['unusable']) or 'no'}")
         for name, c in out["checks"].items():
-            print(f"{'ok  ' if c['within'] else 'FAIL'} [{c['role']}] {name}: simulated {c['simulated']} "
-                  f"measured {c['measured']} ratio {c['ratio']}")
+            extra = (f"ratio {c['ratio']}" if "ratio" in c else f"poisson p {c['poisson_p']}" if "poisson_p" in c
+                     else c.get("why", ""))
+            print(f"{c['state']:>13} [{c['role']}] {name}: simulated {c['simulated']} measured {c['measured']} "
+                  f"{extra}")
         if out.get("informative"):
             print("informative:", json.dumps(out["informative"]))
         print(out["status"])

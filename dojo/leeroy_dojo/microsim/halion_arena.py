@@ -71,7 +71,11 @@ FIRE_DOT = {"10": 0.0, "25": 0.0, "10h": 2000.0, "25h": 3000.0}  # per stack eve
 FIRE_DOT_S = 16.0
 EXPLOSION_R = 12.0
 KNOCKBACK_YD = 0.0
-NITRO = 2.5  # 54861 Nitro Boosts, +150% run speed: the RS strategy keeps it on every bot carrying the debuff
+# 54861 Nitro Boosts (Spell.dbc): aura 31 (MOD_INCREASE_SPEED) +150%, duration index 28 = 5000 ms. The RS action
+# AddAura()s it whenever a carrier lacks it and never removes it: on while carrying, and on for the rest of its 5 s
+# after the drop.
+NITRO = 2.5
+NITRO_S = 5.0
 METEOR_EVERY = 40.0
 METEOR_MARK_S = 6.5  # the marker's countdown before the impact
 METEOR_R = 12.0
@@ -88,7 +92,17 @@ BREATH_CAST = 2.0
 BREATH_HALF_ANGLE = math.radians(30.0)
 BREATH_R = 60.0
 BREATH_DAMAGE = {"10": (17500, 22501), "25": (26250, 33751), "10h": (26250, 33751), "25h": (39375, 50626)}
-TANK_METEOR_YD = 10.0  # a marker this near the tank spot does not move the RS ping-pong (RSScripts HandleMeteorMark)
+# A marker within 10 yd of the tank spot or of the tank's meteor escape spot does not move the RS ping-pong
+# (RSScripts HandleMeteorMark); any other marker flips it.
+TANK_METEOR_YD = 10.0
+TANK_METEOR_SPOT = (3170.5989 - HOME[0], 530.64606 - HOME[1])  # RS_HALION_TANK_METEOR_SPOT
+
+
+def meteor_flips(points: np.ndarray) -> np.ndarray:
+    """(...,) whether markers at `points` (..., 2) move the RS ping-pong."""
+    pts = np.asarray(points, dtype=float)
+    near = [np.hypot(pts[..., 0] - s[0], pts[..., 1] - s[1]) <= TANK_METEOR_YD for s in (TANK_SPOT, TANK_METEOR_SPOT)]
+    return ~(near[0] | near[1])
 # Not read from the server: hit points a body can lose inside LETHAL_WINDOW_S before healing catches up, a proxy for
 # deaths that is the same for every rule (25-man heroic gear, item level about 245-264).
 HP_TANK = 55000.0
@@ -218,6 +232,7 @@ class State:
     free: np.ndarray | None = None      # (B, N) moved by a replay (its own speed), not by a rule
     counted: np.ndarray | None = None   # (B, K) a cast the metrics count (a replay's earlier fires are not)
     lethal: bool = True                 # the deaths proxy (off when a replay takes deaths from the tracks)
+    nitro_until: np.ndarray | None = None  # (B, N) Nitro Boosts runs out
     w_idx: int = 0
 
 
@@ -241,7 +256,8 @@ def new_state(pos, role, alive, bot, ep: Episode, difficulty: str = "25h", t0: f
                  fdot_until=np.full((b, n), -np.inf), taken=z.copy(), window=None, killed=z.astype(bool),
                  expl_hits=zk.copy(), fire_hits_other=zk.copy(), fire_hits_self=zk.copy(), carrier_damage=zk.copy(),
                  fire_s=z.copy(), moving_s=z.copy(), away_s=z.copy(), meteor_hits=z.copy(), breath_hits=z.copy(),
-                 twilight=z.astype(bool), free=z.astype(bool), counted=np.ones((b, k), dtype=bool))
+                 twilight=z.astype(bool), free=z.astype(bool), counted=np.ones((b, k), dtype=bool),
+                 nitro_until=np.full((b, n), -np.inf))
 
 
 def seed_fires(state: State, mask: np.ndarray, center: np.ndarray, stacks: np.ndarray, drop_at: np.ndarray) -> None:
@@ -272,7 +288,9 @@ def carrier_mask(state: State) -> np.ndarray:
 
 
 def stop_time(state: State) -> float:
-    return float(state.ep.cast_at.max()) + DURATION + 1.0 + FIRE_LIFE + FIRE_EVERY
+    """Past the last cast's latest possible fire (a column with no cast, at +inf, is ignored)."""
+    casts = state.ep.cast_at[np.isfinite(state.ep.cast_at)]
+    return (float(casts.max()) if casts.size else state.t) + DURATION + 1.0 + FIRE_LIFE + FIRE_EVERY
 
 
 def _within(points: np.ndarray, centers: np.ndarray, radius) -> np.ndarray:
@@ -320,8 +338,12 @@ def advance(state: State, vel: np.ndarray, drop: np.ndarray | None, dt: float) -
     if st.window is None:
         st.window = np.zeros((max(1, int(round(LETHAL_WINDOW_S / dt))), b, n))
     dmg = np.zeros((b, n))
-    carriers = carrier_mask(st)
-    cap = np.where(st.free, np.inf, A.RUN_SPEED * np.where(carriers, NITRO, 1.0))
+    # Nitro Boosts: added on a carrier's AI update (once it perceives the debuff) whenever it is not on
+    perceived = st.carrying & (t0 >= ep.cast_at + np.take_along_axis(ep.perceive, ep.target, 1))
+    acting = np.zeros((b, n), dtype=bool)
+    np.logical_or.at(acting, (np.repeat(np.arange(b), k), ep.target.ravel()), perceived.ravel())
+    st.nitro_until = np.where(acting & (st.nitro_until <= t0), t0 + NITRO_S, st.nitro_until)
+    cap = np.where(st.free, np.inf, A.RUN_SPEED * np.where(st.nitro_until > t0, NITRO, 1.0))
     speed = np.hypot(vel[..., 0], vel[..., 1])
     over = speed > cap * 1.0001
     if over.any():
@@ -450,8 +472,7 @@ def _meteors(st: State, at, t0: float, t1: float) -> None:
             p = at(place[:, j])[np.arange(b), ep.meteor_pick[:, j]]
             st.meteor_c[:, j] = np.where(sel[:, None], p, st.meteor_c[:, j])
             st.meteor_dir[:, j] = np.where(sel, np.arctan2(p[:, 1], p[:, 0]), st.meteor_dir[:, j])
-            far = np.hypot(p[:, 0] - TANK_SPOT[0], p[:, 1] - TANK_SPOT[1]) > TANK_METEOR_YD
-            st.parity = np.where(sel & far, 1 - st.parity, st.parity)
+            st.parity = np.where(sel & meteor_flips(p), 1 - st.parity, st.parity)
     impact = ~st.meteor_hit & ~np.isnan(st.meteor_c[..., 0]) & (ep.meteor_at <= t1)
     if impact.any():
         for j in np.flatnonzero(impact.any(0)):

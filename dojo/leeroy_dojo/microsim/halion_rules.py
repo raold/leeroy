@@ -48,6 +48,7 @@ class View:
     breath_in: np.ndarray    # (B,) seconds until the next breath lands
     spot: np.ndarray         # (B, 2) the RS strategy's Combustion spot in use (meteor ping-pong)
     tank: np.ndarray         # (B,) Halion's victim
+    speed: np.ndarray | None = None  # (B, N) each body's run speed now (Nitro Boosts lingers after a drop)
 
 
 def make_view(st: H.State, dt: float) -> View:
@@ -80,7 +81,8 @@ def make_view(st: H.State, dt: float) -> View:
     return View(st.t, dt, st.pos, st.anchor, st.role, st.alive, st.bot, carrying, cast_idx, stacks, left, st.patch_c,
                 np.where(live, st.patch_r, 0.0), scale, np.where(live, life, 0.0), seen, fires, marks,
                 np.arctan2(tank_pos[:, 1], tank_pos[:, 0]), np.where(st.breath_k < ep.breath_at.shape[1],
-                                                                    nxt - st.t, np.inf), spot, ep.tank)
+                                                                    nxt - st.t, np.inf), spot, ep.tank,
+                A.RUN_SPEED * np.where(st.nitro_until > st.t, H.NITRO, 1.0))
 
 
 def _meteor_view(st: H.State) -> tuple[np.ndarray, np.ndarray]:
@@ -113,7 +115,8 @@ class CurrentRule:
       cast it finishes, Tail Lash's 2 s stun); 0 by default, not identified from data.
     - healers never dispel it: RsHalionCombustionMultiplier zeroes every dispel and cure while a carrier is away from
       the spot, and the carrier ends it itself at the spot.
-    - after the drop the carrier walks back (RsHalionCombustionReturning; here to its own spot).
+    - after the drop the carrier walks back (RsHalionCombustionReturning; here to its own spot), still on Nitro
+      Boosts for what is left of its 5 s (the action re-adds it whenever it is gone and never removes it).
     - everyone else holds its spot and steps out of a fire it perceives. Stock AvoidUnitWithDamageAura reads the
       fire's trigger spell at its unscaled 6 yd (`CalcRadius()` without a caster ignores the radius mod) and
       compares it with `GetDistance` (both combat reaches subtracted: the bot's 1.5, the npc's 2 x scale), so it
@@ -194,9 +197,9 @@ class CurrentRule:
             arrived = (mode == 1) & (np.hypot(*(st["flee_to"] - view.pos).transpose(2, 0, 1)) <= 1e-3)
             mode = np.where(arrived & ~home_blocked, 3, np.where(arrived, 4, mode))  # 4: holds where it fled to
             mode = np.where((mode == 4) & ~home_blocked & ~any_in, 3, mode)
-            vel = np.where(((mode == 1) & mine)[..., None], toward(view.pos, st["flee_to"], self.speed, dt), vel)
+            vel = np.where(((mode == 1) & mine)[..., None], toward(view.pos, st["flee_to"], view.speed, dt), vel)
         back = (mode == 3) & mine & ~view.carrying
-        home = toward(view.pos, view.anchor, self.speed, dt)
+        home = toward(view.pos, view.anchor, view.speed, dt)
         vel = np.where(back[..., None], home, vel)
         at_home = np.hypot(*(view.anchor - view.pos).transpose(2, 0, 1)) <= 1e-3
         mode = np.where((mode == 3) & at_home, 0, mode)

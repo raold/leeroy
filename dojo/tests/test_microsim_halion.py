@@ -76,6 +76,29 @@ def test_the_current_rule_runs_with_nitro_and_drops_at_its_spot():
     assert st.stacks[0, 0] == 2  # one 2 s tick on the way
     assert np.hypot(*(st.patch_c[0, 0] - np.asarray(H.SPOT_A))) <= 4.0 + 1e-6
     assert st.expl_hits[0, 0] == 0
+    # Nitro Boosts (5 s) was added once, on its first AI update, and outlives the drop
+    assert 0.1 + H.NITRO_S - 1e-9 <= st.nitro_until[0, 1] <= 0.3 + H.NITRO_S + 0.1 + 1e-9
+    assert st.nitro_until[0, 1] > st.drop_at[0, 0] + 2.0
+
+
+def test_nitro_boosts_is_renewed_while_carrying_and_lapses_after():
+    # a carrier held in place for 12 s: the aura runs out after 5 s and is added again, twice
+    pos, role, alive, bot = _bodies([[-15, 0], [0, 0]], [0, 3])
+    st = H.new_state(pos, role, alive, bot, _episode(role, alive, bot, target=1), "25", t0=0.0)
+    st.lethal = False
+    seen = []
+    while st.t < 12.0:
+        H.advance(st, np.zeros((1, 2, 2)), None, 0.1)
+        seen.append(st.nitro_until[0, 1])
+    added = sorted(set(np.round([s for s in seen if np.isfinite(s)], 6)))
+    assert len(added) == 3 and np.allclose(np.diff(added), H.NITRO_S, atol=0.15)  # renewed as it ran out, twice
+    drop = np.zeros((1, 2), dtype=bool)
+    drop[0, 1] = True
+    H.advance(st, np.zeros((1, 2, 2)), drop, 0.1)
+    left = st.nitro_until[0, 1]
+    while st.t < 25.0:
+        H.advance(st, np.zeros((1, 2, 2)), None, 0.1)
+    assert st.nitro_until[0, 1] == left  # not renewed once dropped
 
 
 def test_the_spot_follows_the_meteor_ping_pong():
@@ -137,7 +160,7 @@ def test_formation_layout_is_the_rs_line():
 
 # --- the gate on synthetic pulls --------------------------------------------------------------------------------
 
-def synthetic_pull(pid="p1", boss_casts=30, owner_apps=0, apps=4, casts=(16, 41, 66, 91), seconds=200):
+def synthetic_pull(pid="p1", boss_casts=30, owner_apps=0, apps=4, casts=(16, 41, 66, 91), seconds=200, meteors=()):
     lay = HR.formation_layout(25, 0, 7)
     members, tracks = {}, {}
     for i, (p, r) in enumerate(zip(lay.pos, lay.role)):
@@ -153,8 +176,28 @@ def synthetic_pull(pid="p1", boss_casts=30, owner_apps=0, apps=4, casts=(16, 41,
         tracks["1"] = tracks.pop("20")
     return {"id": pid, "kind": "his", "difficulty": 1, "size": 25, "outcome": "killed", "start_ms": 1_000_000,
             "end_ms": 1_000_000 + seconds * 1000, "upd_mean_ms": 30, "members": members, "boss": [],
-            "boss_target": [], "casts": [[74562, s] for s in casts], "boss_casts": boss_casts,
-            "comb_casts": list(casts), "meteor_casts": [], "breath_casts": [], "tracks": tracks, "deaths": []}
+            "boss_target": [], "casts": [[74562, s] for s in casts] + [[74637, s] for s in meteors],
+            "boss_casts": boss_casts, "comb_casts": list(casts), "meteor_casts": list(meteors), "breath_casts": [],
+            "tracks": tracks, "deaths": []}
+
+
+def synthetic_log(pull, carries, birth=True, fire_ticks=5, removed_after=2.5):
+    """Parsed events of bot carries: applied, a tick and a dose, removed after `removed_after` s; each fire's npc
+    announces itself (74629 on itself) when `birth`, then ticks `fire_ticks` times on nobody tracked."""
+    ev = []
+    t0 = pull["start_ms"]
+    for k, (g, s) in enumerate(carries):
+        g = int(g)
+        ms = t0 + int(s * 1000)
+        rem = ms + int(removed_after * 1000)
+        npc = -(100 + k)
+        ev += [[ms, "AURA_APPLIED", 74562, -1, g, 0], [ms, "AURA_APPLIED", 74567, g, g, 0],
+               [ms + 2000, "PERIODIC_DAMAGE", 74562, -1, g, 0], [ms + 2000, "AURA_APPLIED_DOSE", 74567, g, g, 2],
+               [rem, "AURA_REMOVED", 74562, -1, g, 0]]
+        if birth:
+            ev.append([rem + 50, "AURA_APPLIED", 74629, npc, npc, 0])
+        ev += [[rem + 1100 + 1000 * j, "DAMAGE", 75882, npc, 0, 0] for j in range(fire_ticks)]
+    return {"events": sorted(ev)}
 
 
 def test_the_scout_names_why_a_pull_cannot_carry_the_gate():
@@ -176,42 +219,151 @@ def test_without_a_usable_pull_or_log_the_gate_is_blocked(tmp_path):
     assert out["informative"]["measured_bot_carries"] == 4
 
 
-def synthetic_log(pull, carries):
-    """Parsed events of bot carries: applied, a tick and a dose, removed 2.5 s later, the fire's ticks after."""
-    ev = []
-    t0 = pull["start_ms"]
-    for k, (g, s) in enumerate(carries):
-        g = int(g)
-        ms = t0 + int(s * 1000)
-        ev += [[ms, "AURA_APPLIED", 74562, 0, g, 0], [ms, "AURA_APPLIED", 74567, g, g, 0],
-               [ms + 2000, "PERIODIC_DAMAGE", 74562, 0, g, 0], [ms + 2000, "AURA_APPLIED_DOSE", 74567, g, g, 2],
-               [ms + 2500, "AURA_REMOVED", 74562, 0, g, 0]]
-        ev += [[ms + 2500 + 1100 + 1000 * j, "DAMAGE", 75882, -(100 + k), 0, 0] for j in range(5)]
-    return {"events": sorted(ev)}
+def test_a_tg_only_pull_can_never_pass_without_a_log(tmp_path):
+    (tmp_path / "halion_pulls.json").write_text(json.dumps([synthetic_pull()]), encoding="utf-8")
+    out = G.gate(tmp_path, runs=4)
+    assert out["passed"] is False
+    assert out["status"] in ("INCONCLUSIVE (data): needs a combat log", "FAILED (kill: fidelity)")
+    assert out["status"] == "INCONCLUSIVE (data): needs a combat log"  # 0 measured against a near-0 simulation
+
+
+def test_the_poisson_path_and_the_three_states():
+    assert G.poisson_p(0, 4.9) < 0.05 < G.poisson_p(0, 2.0)
+    assert G.count_check(4.9, 0, "held-out", n=6)["state"] == "failed"
+    assert G.count_check(2.0, 0, "held-out", n=6)["state"] == "uninformative"
+    assert G.count_check(12.0, 10, "held-out", n=6)["state"] == "informative"
+    assert G.count_check(30.0, 10, "held-out", n=6)["state"] == "failed"   # informative, but 3x
+    assert G.count_check(11.0, 0, "held-out", n=6)["state"] == "failed"    # a measured 0 never passes 2x
+    assert G.count_check(3.0, 2, "held-out", n=6, why_unavailable="unlinked")["state"] == "unavailable"
+
+
+def test_the_verdict_needs_two_informative_independent_checks():
+    def c(state):
+        return {"state": state}
+    ok = {G.LOG_CALIBRATION[0]: c("informative"), G.HITS: c("informative"), G.SELF: c("informative"),
+          G.TICKS: c("uninformative")}
+    assert G.verdict(ok) == ("PASSED", True)
+    one = dict(ok, **{G.SELF: c("uninformative")})
+    assert G.verdict(one, more={G.HITS: 0, G.SELF: 14, G.HITS_RULE: 30}) == \
+        ("INCONCLUSIVE (data): ~14 more bot carries", False)
+    assert G.verdict(dict(ok, **{G.TICKS: c("failed")})) == ("FAILED (kill: fidelity)", False)
+    # ticks follow from the calibration target and never count as independent
+    assert G.verdict({G.TICKS: c("informative"), G.HITS: c("informative")}, more={})[0].startswith("INCONCLUSIVE")
 
 
 def test_carries_are_read_from_the_log():
     pull = synthetic_pull()
     log = synthetic_log(pull, [("10", 16.0), ("11", 41.0)])
-    log["events"].append([pull["start_ms"] + 43_600, "DAMAGE", 75882, -101, 12, 0])  # fire on another member
+    log["events"].append([pull["start_ms"] + 44_600, "DAMAGE", 75882, -101, 12, 0])  # fire on another member
     log["events"].append([pull["start_ms"] + 43_500, "DAMAGE", 74607, 11, 13, 0])    # the blast on another
+    log["events"] = sorted(log["events"])
     carries = G.carries_from_log(pull, G._pull_events(pull, log))
     assert [(c["carrier"], c["applied_s"], c["removed_s"], c["stacks"], c["how"]) for c in carries] == [
         ("10", 16.0, 18.5, 2, "removed"), ("11", 41.0, 43.5, 2, "removed")]
     assert carries[1]["blast_victims"] == ["13"] and carries[1]["fire_other"] == 1
-    assert all(c["fire_linked"] for c in carries)
+    assert [c["fire_link"] for c in carries] == ["birth", "birth"]
+
+
+def test_a_stale_fire_at_the_same_spot_cannot_steal_the_next_carry():
+    pull = synthetic_pull()
+    t0 = pull["start_ms"]
+    spot = [H.SPOT_A[0] + H.HOME[0], H.SPOT_A[1] + H.HOME[1]]
+    for g in ("10", "11", "12"):  # both carriers drop at the same fixed spot; the victim stands there later
+        pull["tracks"][g] = [row if row[0] < 17 else [row[0], *spot, 100] for row in pull["tracks"][g]]
+    # C1 drops at 18.5 s; its fire ticks nobody until a body walks in at 46.6 s, after C2 dropped at 43.5 s;
+    # C2's own fire never ticks anyone
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0)], fire_ticks=0)
+    log["events"] = sorted(log["events"] + [[t0 + 46_600, "DAMAGE", 75882, -100, 12, 0]])
+    carries = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert [(c["fire_npc"], c["fire_other"]) for c in carries] == [(-100, 1), (-101, 0)]
+    # without the birth auras, the stale fire fits both carries: neither link is trusted, both are unknown
+    bare = synthetic_log(pull, [("10", 16.0), ("11", 41.0)], fire_ticks=0, birth=False)
+    bare["events"] = sorted(bare["events"] + [[t0 + 46_600, "DAMAGE", 75882, -100, 12, 0]])
+    carries = G.carries_from_log(pull, G._pull_events(pull, bare))
+    assert [c["fire_linked"] for c in carries] == [False, False]
+    assert [c["fire_other"] for c in carries] == [None, None]
+
+
+def test_fires_seen_only_by_their_ticks_link_in_summon_order():
+    pull = synthetic_pull()
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0)], birth=False)
+    carries = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert [(c["fire_npc"], c["fire_link"]) for c in carries] == [(-100, "order"), (-101, "order")]
+
+
+def test_a_death_or_the_twilight_realm_ends_a_carry_the_bot_did_not_choose():
+    pull = synthetic_pull()
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0), ("12", 66.0)])
+    log["events"] = sorted(log["events"] + [[t0 + 18_600, "UNIT_DIED", 0, 0, 10, 0],
+                                            [t0 + 43_450, "AURA_APPLIED", 74807, -1, 11, 0]])
+    carries = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert [c["how"] for c in carries] == ["death", "twilight", "removed"]
+    assert [c["carrier"] for c in G.replayable(pull, carries)] == ["12"]
+
+
+def test_meteor_parity_skips_both_tank_spots_and_refuses_to_guess():
+    assert not H.meteor_flips(np.asarray(H.TANK_METEOR_SPOT)) and not H.meteor_flips(np.asarray(H.TANK_SPOT))
+    assert H.meteor_flips(np.asarray(H.METEOR_SPOT_A))
+    pull = synthetic_pull(meteors=(30,))
+    t0 = pull["start_ms"]
+    x, y = H.TANK_METEOR_SPOT[0] + H.HOME[0], H.TANK_METEOR_SPOT[1] + H.HOME[1]
+    pull["tracks"]["20"] = [[s, x, y, 100] for s in range(200)]
+    on_escape = [[30.0, "CAST_SUCCESS", 74637, -1, 20, 0]]
+    assert G.parity_at(pull, on_escape, 40.0) == (0, "log")
+    on_raid = [[30.0, "CAST_SUCCESS", 74637, -1, 21, 0]]
+    assert G.parity_at(pull, on_raid, 40.0) == (1, "log")
+    assert G.parity_at(pull, [], 40.0)[0] is None              # no meteor logged at all past the first one's time
+    assert G.parity_at(pull, [], 20.0) == (0, "log")           # before any meteor could fall
+    pull2 = synthetic_pull(meteors=(30, 70))
+    assert G.parity_at(pull2, on_raid, 80.0)[0] is None        # the recorder saw one more than the log
+    del t0
+
+
+def test_a_missing_twilight_removed_closes_at_the_next_physical_event():
+    ev = [[10.0, "AURA_APPLIED", 74807, -1, 7, 0], [30.0, "AURA_APPLIED", 74562, -1, 7, 0],
+          [5.0, "DAMAGE", 74607, 9, 8, 0], [12.0, "AURA_REMOVED", 74807, -1, 8, 0]]
+    spans = G.realm_spans(sorted(ev), heroic=True)
+    assert spans["7"] == [(10.0, 30.0, True)] and spans["8"] == [(5.0, 12.0, True)]
+    assert G.in_twilight(spans, "7", 20.0) and not G.in_twilight(spans, "7", 31.0)
+
+
+def test_each_replay_holds_only_its_own_carry_and_earlier_fires():
+    pull = synthetic_pull()
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0), ("12", 66.0)])
+    ev = G._pull_events(pull, log)
+    carries = G.carries_from_log(pull, ev)
+    rows = G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=2, until_drop=True)
+    assert [r["episode_casts"] for r in rows] == [1, 2, 3]
+    ep = H.draw_episode(np.random.default_rng(0), np.zeros((1, 2), int), np.ones((1, 2), bool), np.ones((1, 2), bool),
+                        casts=2, meteors=False, tank=np.zeros(1, int))
+    ep.cast_at[:, 1] = np.inf
+    st = H.new_state(np.zeros((1, 2, 2)), np.zeros((1, 2), int), np.ones((1, 2), bool), np.ones((1, 2), bool), ep)
+    assert np.isfinite(H.stop_time(st))
+
+
+def test_no_replayable_carry_is_a_data_error():
+    pull = synthetic_pull()
+    log = synthetic_log(pull, [("1", 16.0)])
+    ev = G._pull_events(pull, log)
+    carries = G.carries_from_log(pull, ev)
+    assert G.log_gate(pull, carries, ev, runs=2, log=lambda *_: None)["status"] == \
+        "BLOCKED (data): no replayable bot carry"
 
 
 def test_with_a_log_the_gate_replays_every_bot_carry(tmp_path):
-    pull = synthetic_pull()
+    pull = synthetic_pull(seconds=260)
     (tmp_path / "halion_pulls.json").write_text(json.dumps([pull]), encoding="utf-8")
-    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0), ("12", 66.0)])
+    starts = [16.0, 41.0, 66.0, 91.0, 116.0, 141.0]
+    log = synthetic_log(pull, list(zip(("10", "11", "12", "13", "14", "15"), starts)), removed_after=2.4)
     (tmp_path / "log_halion.json").write_text(json.dumps(log), encoding="utf-8")
     out = G.gate(tmp_path, runs=4, log=lambda *_: None)
-    assert out["status"] in ("PASSED", "FAILED (kill: fidelity)")
     res = out["log_gate"][0]
-    assert res["carries"] == 3 and len(res["per_carry_simulated"]) == 3
-    roles = {name: c["role"] for name, c in res["checks"].items()}
-    assert [n for n, r in roles.items() if r == "calibration"] == list(G.LOG_CALIBRATION)
-    assert res["checks"]["log: stacks at the drop, mean"]["measured"] == 2.0
-    assert res["informative"]["log vs tg totals"]["log"]["applications"] == 3
+    assert res["carries"] == 6 and len(res["per_carry_simulated"]) == 6
+    assert [n for n, c in res["checks"].items() if c["role"] == "calibration"] == list(G.LOG_CALIBRATION)
+    assert res["checks"][G.TICKS]["measured"] == 6
+    assert res["informative"]["fires linked"]["birth"] == 6
+    assert res["informative"]["log vs tg totals"]["log"]["applications"] == 6
+    # nothing the fires did reached anyone: no independent check can be informative
+    assert all(res["checks"][k]["state"] != "informative" for k in G.INDEPENDENT)
+    assert out["status"].startswith("INCONCLUSIVE (data)") and out["passed"] is False

@@ -1,11 +1,17 @@
 """The Halion arena's fidelity gate, and the scout that decides first whether the stored pulls can support one.
 
-With a combat log (`extract --arena halion --log`) covering a pull with at least MIN_LOG_CARRIES bot carries, the
-gate reads every carry from the log (carrier, start, end, the mark's stack, the blast's victims, the ticks of the fire
-it left) and replays each one on the pull's real layout at its start, earlier fires still burning: the carrier
-under the current rule, everyone else following its recorded track (and, once more, under the rule too). The
-carrier's delay is calibrated on carry time (median, p90); stacks at the drop, blast hits on others and fire ticks on
-others and on the carrier are held out. The owner's carries are left out by guid; their fires still burn.
+With a combat log (`extract --arena halion --log`) covering a pull with at least MIN_LOG_CARRIES replayable bot
+carries, the gate reads every carry from the log (carrier, start, end, the mark's stack, how it ended, the blast's
+victims) and links each to the fire npc it summoned (link_fires), then replays each one on the pull's real layout at
+its start, earlier fires still burning: the carrier under the current rule, everyone else following its recorded
+track (and, once more, under the rule too). The carrier's delay is calibrated on carry time (median, p90). Held out:
+debuff ticks during the carry (which follow from carry time), and three that do not: hits on others (the blast plus
+fire ticks, the brief's primary metric), fire ticks on the carrier, and hits on others with the whole raid under the
+rule. A count check is informative once its simulated or measured total reaches N_MIN and is then judged within 2x;
+below that it must pass an exact Poisson test. PASSED needs every check within and at least MIN_INDEPENDENT of the
+three independent ones informative; short of that the gate is INCONCLUSIVE (data) and says about how many more bot
+carries would get there. The owner's carries, and carries ended by a death or the twilight realm, are not judged;
+their fires still burn.
 
 Without a log, the primary check is the brief's own metric: Combustion hits on other members (the blast plus fire
 ticks), replayed per recorded cast with the core's random target under the current rule and compared with the pull's
@@ -23,6 +29,7 @@ BLOCKED (data) and says what would close it.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +37,8 @@ import numpy as np
 from . import arena as A
 from . import halion_arena as H
 from . import halion_rules as HR
-from .data import BOSS_CAST_CAP, COMBUSTION, EXPLOSION, FIRE, MARK, METEOR, TWILIGHT_REALM
+from .data import (BOSS_CAST_CAP, COMBUSTION, EXPLOSION, FIRE, MARK, METEOR, NPC_PERIODIC, SCALE_AURA,
+                   TWILIGHT_REALM)
 
 METEOR_CAST = METEOR[0]
 
@@ -152,12 +160,25 @@ def _diff(pull: dict) -> str:
 
 # --- the combat-log gate ------------------------------------------------------------------------------------------
 
-MIN_LOG_CARRIES = 3  # bot carries a logged pull needs
-LOW_COUNT = 5        # a count check whose measured and simulated totals are both under this is "both near zero"
+N_MIN = 10            # a count check is informative once its simulated or measured total reaches this
+P_MIN = 0.05          # below N_MIN, an exact two-sided Poisson test of the measured count against the simulated mean
+MIN_INDEPENDENT = 2   # held-out checks that do not follow from carry time, informative and within 2x, for PASSED
+MIN_LOG_CARRIES = 6   # bot carries a logged pull needs before it is gated at all
+MIN_LINKED = 0.8      # share of the replayed carries whose fire is linked for the fire checks to count
 BLAST_WINDOW_S = 1.0
-FIRE_LINK_S = (0.5, 2.5)  # a fire npc's first tick comes a second after its drop (plus a map update)
+BIRTH_WINDOW_S = (-0.1, 0.6)  # the npc's own auras land on the drop's map update
+ENDING_WINDOW_S = 0.3  # a death or a twilight entry this close to the removal ended the debuff
+SPATIAL_TOL = 12.0     # yards: 1 Hz tracks of a carrier on Nitro Boosts and of the bodies its fire burnt
+METEOR_GAP_S = 55.0    # longer between two logged meteors, past the recorder's window, may hide a missing line
+METEOR_FIRST_S = 25.0
+DOT_EXPIRY_S = 29.5
 CALIBRATION_GRID = {"react_extra_s": (0.0, 0.3, 0.6, 1.0, 1.5), "hold_p": (0.0, 0.25, 0.5)}
 LOG_CALIBRATION = ("log: carry time, median s", "log: carry time, p90 s")
+HITS = "log: hits on others (blast + fire), total"
+SELF = "log: fire ticks on the carrier, total"
+HITS_RULE = "log: hits on others (blast + fire), total, whole raid under the rule"
+TICKS = "log: debuff ticks during the carry, total"
+INDEPENDENT = (HITS, SELF, HITS_RULE)  # held out, and not a consequence of carry time (unlike TICKS)
 
 
 def _pull_events(pull: dict, log: dict) -> list:
@@ -165,87 +186,292 @@ def _pull_events(pull: dict, log: dict) -> list:
     return [[(e[0] - pull["start_ms"]) / 1000.0, *e[1:]] for e in log["events"] if lo <= e[0] <= hi]
 
 
+def poisson_p(obs: int, mu: float) -> float:
+    """Exact two-sided Poisson test of a count `obs` against the mean `mu`: the probability of every count no more
+    likely than `obs`."""
+    obs = int(round(obs))
+    if mu <= 0:
+        return 1.0 if obs == 0 else 0.0
+
+    def pmf(k):
+        return math.exp(k * math.log(mu) - mu - math.lgamma(k + 1))
+
+    limit = pmf(obs) * (1 + 1e-7)
+    top = int(mu + 20 * math.sqrt(mu) + 20 + obs)
+    return min(1.0, sum(p for p in (pmf(k) for k in range(top + 1)) if p <= limit))
+
+
+def count_check(sim: float | None, obs: int | None, role: str, *, n: int, why_unavailable: str = "") -> dict:
+    """A count check in one of four states: informative (max(sim, obs) >= N_MIN, judged within 2x), uninformative
+    (both under N_MIN, judged by the exact Poisson test), failed, or unavailable (not judged)."""
+    out = {"role": role, "simulated": None if sim is None else round(float(sim), 3), "measured": obs, "carries": n}
+    if why_unavailable or sim is None or obs is None:
+        out.update(state="unavailable", within=None, why=why_unavailable or "no data")
+        return out
+    if max(sim, obs) >= N_MIN:
+        r = sim / obs if obs else None
+        ok = r is not None and 1 / FACTOR <= r <= FACTOR
+        out.update(state="informative" if ok else "failed", within=ok, ratio=None if r is None else round(r, 3))
+    else:
+        p = poisson_p(obs, sim)
+        out.update(state="uninformative" if p >= P_MIN else "failed", within=p >= P_MIN, poisson_p=round(p, 4))
+    return out
+
+
+def ratio_check(sim: float | None, obs: float | None, role: str) -> dict:
+    r = None if sim is None or not obs else sim / obs
+    ok = r is not None and 1 / FACTOR <= r <= FACTOR
+    return {"role": role, "simulated": None if sim is None else round(float(sim), 3),
+            "measured": None if obs is None else round(float(obs), 3), "ratio": None if r is None else round(r, 3),
+            "state": "informative" if ok else "failed", "within": ok}
+
+
+def verdict(checks: dict, independent=INDEPENDENT, more: dict | None = None) -> tuple[str, bool]:
+    """FAILED if any judged check fails; PASSED only if, besides, at least MIN_INDEPENDENT of the held-out checks
+    that do not follow from the calibration target are informative and within 2x; otherwise INCONCLUSIVE (data)."""
+    if any(c["state"] == "failed" for c in checks.values()):
+        return "FAILED (kill: fidelity)", False
+    good = [k for k in independent if k in checks and checks[k]["state"] == "informative"]
+    if len(good) >= MIN_INDEPENDENT:
+        return "PASSED", True
+    need = sorted((more or {}).values())
+    if len(need) >= MIN_INDEPENDENT and math.isfinite(need[MIN_INDEPENDENT - 1]):
+        return f"INCONCLUSIVE (data): ~{int(need[MIN_INDEPENDENT - 1])} more bot carries", False
+    return "INCONCLUSIVE (data): no informative independent check is in reach at these rates", False
+
+
+def more_carries(sim_total: float, obs_total: float, n: int) -> float:
+    """Bot carries still needed for this count to reach N_MIN at its present rate per carry."""
+    rate = max(sim_total, obs_total) / n if n else 0.0
+    return max(0, math.ceil(N_MIN / rate) - n) if rate > 0 else math.inf
+
+
+# --- reading the log ---------------------------------------------------------------------------------------------
+
+def realm_spans(events: list, heroic: bool, start_s: float = -2.0, end_s: float = 1e9) -> dict:
+    """guid -> [(from, to, inferred)] in the twilight realm. An APPLIED without its REMOVED ends at that member's next
+    physical-only event (Combustion on it, a blast or meteor on it, normal fire on it), a REMOVED without its APPLIED
+    starts at the member's last one; spans so closed are flagged inferred."""
+    evidence: dict[int, list] = {}
+    for s, kind, spell, src, dst, extra in events:
+        if dst <= 0:
+            continue
+        if ((spell == COMBUSTION and kind == "AURA_APPLIED") or (spell == EXPLOSION and kind in ("DAMAGE", "MISSED"))
+                or (spell == METEOR_CAST and kind == "CAST_SUCCESS")
+                or (not heroic and spell in FIRE and kind in ("DAMAGE", "MISSED"))):
+            evidence.setdefault(dst, []).append(s)
+
+    def after(g, a, limit):
+        later = [e for e in evidence.get(g, []) if a < e < limit]
+        return (min(later), True) if later else (limit, True)
+
+    spans: dict[str, list] = {}
+    open_: dict[int, float] = {}
+    for s, kind, spell, src, dst, extra in events:
+        if spell != TWILIGHT_REALM or dst <= 0:
+            continue
+        if kind == "AURA_APPLIED":
+            if dst in open_:
+                a = open_.pop(dst)
+                z, inf = after(dst, a, s)
+                spans.setdefault(str(dst), []).append((a, z, inf))
+            open_[dst] = s
+        elif kind == "AURA_REMOVED":
+            if dst in open_:
+                spans.setdefault(str(dst), []).append((open_.pop(dst), s, False))
+            else:
+                before = [e for e in evidence.get(dst, []) if e < s]
+                spans.setdefault(str(dst), []).append((max(before) if before else start_s, s, True))
+    for dst, a in open_.items():
+        z, _ = after(dst, a, end_s)
+        spans.setdefault(str(dst), []).append((a, z, True))
+    return spans
+
+
+def in_twilight(spans: dict, guid: str, s: float) -> bool:
+    return any(a <= s < z for a, z, _ in spans.get(guid, []))
+
+
+def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]:
+    """The RS meteor ping-pong's parity at `second` and how it is known. Each meteor whose target stood away from
+    both RS tank spots flips it. Unknown (None) when a meteor's target is not logged or not tracked, when the
+    recorder saw a different number of meteors than the log over the span it covers, when the log has no meteor at
+    all past the first one's time, or when a logged gap could hide one."""
+    logged = [(s, dst) for s, kind, spell, src, dst, extra in events
+              if spell == METEOR_CAST and kind == "CAST_SUCCESS" and s < second]
+    if not logged and second > METEOR_FIRST_S:
+        return None, "no meteor in the log"
+    recorded = [s for s in pull.get("meteor_casts", []) if s < second]
+    capped = pull.get("boss_casts", BOSS_CAST_CAP) >= BOSS_CAST_CAP
+    covered = not capped or second <= max((s for _, s in pull.get("casts", [])), default=-1)
+    if covered:
+        if len(recorded) != len(logged):
+            return None, f"recorder {len(recorded)} meteors, log {len(logged)}"
+    else:
+        times = [s for s, _ in logged] + [second]
+        if any(b - a > METEOR_GAP_S for a, b in zip(times, times[1:])):
+            return None, "a gap between logged meteors"
+    n = 0
+    for s, dst in logged:
+        track = pull["tracks"].get(str(dst)) if dst > 0 else None
+        at = A._at(track, s) if track else None
+        if at is None:
+            return None, "a meteor target not logged or not tracked"
+        n += bool(H.meteor_flips(np.array([at[0] - H.HOME[0], at[1] - H.HOME[1]])))
+    return n % 2, "log"
+
+
 def carries_from_log(pull: dict, events: list) -> list[dict]:
     """Every Fiery Combustion carry in a logged pull: its carrier, when it began and ended, the mark's stack at the
-    end, how it ended, the blast's victims and the ticks of the fire it left (on others and on the carrier)."""
+    end, how it ended (the bots' removal, a dispel, expiry, death, the twilight realm), the blast's victims, and the
+    fire it left with its ticks on others and on the carrier (see link_fires)."""
     carries, open_ = [], {}
-    mark = {}
     for s, kind, spell, src, dst, extra in events:
-        if spell == COMBUSTION and kind == "AURA_APPLIED" and dst:
+        if dst <= 0:
+            continue
+        if spell == COMBUSTION and kind == "AURA_APPLIED":
             open_[dst] = {"carrier": str(dst), "applied_s": s, "stacks": None, "ticks": 0}
         elif spell == COMBUSTION and kind == "PERIODIC_DAMAGE" and dst in open_:
             open_[dst]["ticks"] += 1
-        elif spell == MARK and kind in ("AURA_APPLIED", "AURA_APPLIED_DOSE") and dst:
-            mark[dst] = 1 if kind == "AURA_APPLIED" else int(extra)
-            if dst in open_:
-                open_[dst]["stacks"] = mark[dst]
+        elif spell == MARK and kind in ("AURA_APPLIED", "AURA_APPLIED_DOSE") and dst in open_:
+            open_[dst]["stacks"] = 1 if kind == "AURA_APPLIED" else int(extra)
         elif spell == COMBUSTION and kind == "AURA_REMOVED" and dst in open_:
             c = open_.pop(dst)
             c["removed_s"] = s
             c["stacks"] = c["stacks"] or 1 + c["ticks"]
             carries.append(c)
-    dispels = [(s, dst) for s, kind, spell, src, dst, extra in events
-               if kind == "DISPEL" and extra in (COMBUSTION, MARK)]
-    fires: dict[int, list] = {}
-    for s, kind, spell, src, dst, extra in events:
-        if spell in FIRE and kind in ("DAMAGE", "MISSED") and src < 0:
-            fires.setdefault(src, []).append((s, dst))
-    linked = {}
-    for npc, ticks in sorted(fires.items(), key=lambda kv: kv[1][0][0]):
-        first = ticks[0][0]
-        best = [c for i, c in enumerate(carries) if i not in linked.values()
-                and FIRE_LINK_S[0] <= first - c["removed_s"] <= FIRE_LINK_S[1]]
-        if best:
-            c = min(best, key=lambda c: first - c["removed_s"])
-            linked[npc] = carries.index(c)
-    for i, c in enumerate(carries):
+
+    def near(kind_ok, g, t):
+        return any(kind_ok(e) and e[4] == g and abs(e[0] - t) <= ENDING_WINDOW_S for e in events)
+
+    for c in carries:
         g = int(c["carrier"])
+        t = c["removed_s"]
         c["owner"] = c["carrier"] == A.OWNER_GUID
-        c["dispelled"] = any(dst == g and abs(s - c["removed_s"]) <= 0.3 for s, dst in dispels)
-        c["how"] = "dispel" if c["dispelled"] else ("expiry" if c["removed_s"] - c["applied_s"] >= DOT_EXPIRY_S
-                                                     else "removed")
-        c["blast_victims"] = sorted({str(dst) for s, kind, spell, src, dst, extra in events
-                                     if spell == EXPLOSION and kind in ("DAMAGE", "MISSED") and src == g and dst
-                                     and dst != g and -0.05 <= s - c["removed_s"] <= BLAST_WINDOW_S})
-        ticks = [t for npc, j in linked.items() if j == i for t in fires[npc]]
-        c["fire_self"] = sum(1 for s, dst in ticks if dst == g)
-        c["fire_other"] = sum(1 for s, dst in ticks if dst and dst != g)
-        c["fire_linked"] = any(j == i for j in linked.values())
+        c["dispelled"] = near(lambda e: e[1] == "DISPEL" and e[5] in (COMBUSTION, MARK), g, t)
+        died = near(lambda e: e[1] == "UNIT_DIED", g, t)
+        twilight = near(lambda e: e[2] == TWILIGHT_REALM and e[1] == "AURA_APPLIED", g, t)
+        c["how"] = ("death" if died else "twilight" if twilight else "dispel" if c["dispelled"]
+                    else "expiry" if t - c["applied_s"] >= DOT_EXPIRY_S else "removed")
+        c["blast_victims"] = sorted({str(e[4]) for e in events
+                                     if e[2] == EXPLOSION and e[1] in ("DAMAGE", "MISSED") and e[3] == g
+                                     and e[4] > 0 and e[4] != g and -0.05 <= e[0] - t <= BLAST_WINDOW_S})
+    link_fires(pull, events, carries)
     return carries
 
 
-DOT_EXPIRY_S = 29.5
-
-
-def realm_at(events: list):
-    """guid -> list of (from, to) seconds in the twilight realm."""
-    spans, since = {}, {}
+def _fire_npcs(events: list) -> dict:
+    npcs: dict[int, dict] = {}
     for s, kind, spell, src, dst, extra in events:
-        if spell != TWILIGHT_REALM or not dst:
-            continue
-        if kind == "AURA_APPLIED":
-            since[dst] = s
-        elif kind == "AURA_REMOVED":
-            spans.setdefault(str(dst), []).append((since.pop(dst, -1e9), s))
-    for dst, s in since.items():
-        spans.setdefault(str(dst), []).append((s, 1e9))
-    return spans
+        if spell in FIRE and kind in ("DAMAGE", "MISSED") and src < 0:
+            npcs.setdefault(src, {"birth": None, "stack": None, "ticks": []})["ticks"].append((s, dst))
+        elif spell in (NPC_PERIODIC, SCALE_AURA) and dst < 0 and kind in ("AURA_APPLIED", "AURA_APPLIED_DOSE"):
+            n = npcs.setdefault(dst, {"birth": None, "stack": None, "ticks": []})
+            n["birth"] = s if n["birth"] is None else min(n["birth"], s)
+            if spell == SCALE_AURA and kind == "AURA_APPLIED_DOSE":
+                n["stack"] = max(n["stack"] or 0, int(extra))
+    return npcs
 
 
-def parity_at(pull: dict, events: list, second: float) -> int | None:
-    """The RS meteor ping-pong's parity at `second`: meteors whose target stood away from the tank spot flip it.
-    None when a meteor's target is not in the log (the cast line names none)."""
-    n = 0
-    for s, kind, spell, src, dst, extra in events:
-        if spell != METEOR_CAST or kind != "CAST_SUCCESS" or s >= second:
-            continue
-        track = pull["tracks"].get(str(dst)) if dst else None
+def _drop_point(pull: dict, c: dict):
+    track = pull["tracks"].get(c["carrier"])
+    at = A._at(track, c["removed_s"]) if track else None
+    return None if at is None else (at[0], at[1])
+
+
+def _feasible(pull: dict, c: dict, npc: dict) -> bool:
+    """Could this fire (seen only through its ticks) be this carry's: its ticks inside its life, and every body it
+    burnt standing near where the carrier dropped."""
+    ticks = npc["ticks"]
+    if not ticks:
+        return False
+    first, last = ticks[0][0] - c["removed_s"], ticks[-1][0] - c["removed_s"]
+    if not (H.FIRE_EVERY - 0.1 <= first and last <= H.FIRE_LIFE + 1.5):
+        return False
+    drop = _drop_point(pull, c)
+    if drop is None:
+        return True
+    reach = float(H.fire_radius(c["stacks"])) + SPATIAL_TOL
+    for s, dst in ticks:
+        track = pull["tracks"].get(str(dst)) if dst > 0 else None
         at = A._at(track, s) if track else None
-        if at is None:
-            return None
-        x, y = at[0] - H.HOME[0], at[1] - H.HOME[1]
-        n += np.hypot(x - H.TANK_SPOT[0], y - H.TANK_SPOT[1]) > H.TANK_METEOR_YD
-    return n % 2
+        if at is not None and math.hypot(at[0] - drop[0], at[1] - drop[1]) > reach:
+            return False
+    return True
+
+
+def _max_monotone(feasible: list[list[bool]]) -> int:
+    k = len(feasible)
+    m = len(feasible[0]) if k else 0
+    dp = [[0] * (m + 1) for _ in range(k + 1)]
+    for i in range(1, k + 1):
+        for j in range(1, m + 1):
+            dp[i][j] = max(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1] + feasible[i - 1][j - 1])
+    return dp[k][m]
+
+
+def link_fires(pull: dict, events: list, carries: list[dict]) -> None:
+    """Link each carry to the fire npc it summoned, and count that fire's ticks (`fire_other`, `fire_self`).
+
+    First by the npc's own birth auras (74629, 70507 on itself) on the drop's update, matched on time and, when the
+    log carries 70507's dose, on the mark's stack. Then, for fires seen only by their ticks, in summon order (spawn
+    counters rise with each summon): a monotone matching of carries in drop order to npcs in spawn order, over
+    feasible pairs, keeping only links every maximum matching shares. A carry left unlinked is unknown on both sides
+    of the fire checks (`fire_linked` False, its fire counts None)."""
+    npcs = _fire_npcs(events)
+    for c in carries:
+        c.update(fire_linked=False, fire_link=None, fire_npc=None, fire_other=None, fire_self=None)
+    taken: dict[int, int] = {}
+    for npc_id, n in npcs.items():
+        if n["birth"] is None:
+            continue
+        cands = [i for i, c in enumerate(carries)
+                 if BIRTH_WINDOW_S[0] <= n["birth"] - c["removed_s"] <= BIRTH_WINDOW_S[1]
+                 and (n["stack"] is None or n["stack"] == c["stacks"])]
+        if len(cands) == 1:
+            i = cands[0]
+            taken[i] = 0 if i in taken else npc_id  # two npcs claiming one carry: neither is trusted
+    links = {i: (npc, "birth") for i, npc in taken.items() if npc}
+    # the rest, in summon order
+    fixed = sorted((carries[i]["removed_s"], -npc) for i, (npc, _) in links.items())
+    free_c = [i for i in sorted(range(len(carries)), key=lambda i: carries[i]["removed_s"]) if i not in links]
+    used = {npc for npc, _ in links.values()}
+    free_n = sorted((i for i, n in npcs.items() if i not in used and n["birth"] is None), key=lambda i: -i)
+
+    def consistent(c, npc):
+        return all((carries[c]["removed_s"] < t) == (-npc < counter) for t, counter in fixed)
+
+    feas = [[consistent(c, f) and _feasible(pull, carries[c], npcs[f]) for f in free_n] for c in free_c]
+    best = _max_monotone(feas) if free_c and free_n else 0
+    if best:
+        # one maximum matching, then keep only the pairs every maximum matching needs
+        k, m = len(free_c), len(free_n)
+        dp = [[0] * (m + 1) for _ in range(k + 1)]
+        for i in range(1, k + 1):
+            for j in range(1, m + 1):
+                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1] + feas[i - 1][j - 1])
+        pairs, i, j = [], k, m
+        while i and j:
+            if feas[i - 1][j - 1] and dp[i][j] == dp[i - 1][j - 1] + 1:
+                pairs.append((i - 1, j - 1))
+                i, j = i - 1, j - 1
+            elif dp[i][j] == dp[i - 1][j]:
+                i -= 1
+            else:
+                j -= 1
+        for a, b in pairs:
+            feas[a][b] = False
+            forced = _max_monotone(feas) < best
+            feas[a][b] = True
+            if forced:
+                links[free_c[a]] = (free_n[b], "order")
+    for i, (npc_id, how) in links.items():
+        c = carries[i]
+        g = int(c["carrier"])
+        ticks = npcs[npc_id]["ticks"]
+        c.update(fire_linked=True, fire_link=how, fire_npc=npc_id,
+                 fire_self=sum(1 for s, dst in ticks if dst == g),
+                 fire_other=sum(1 for s, dst in ticks if dst > 0 and dst != g))
 
 
 def _track_arrays(pull: dict, guids: list, start: float, steps: int, dt: float, n: int = A.MAX_AGENTS):
@@ -265,60 +491,62 @@ def _track_arrays(pull: dict, guids: list, start: float, steps: int, dt: float, 
     return pos, alive
 
 
-def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs: int = 32, seed: int = 11,
-                   crowd: str = "tracks", dt: float = H.DT, until_drop: bool = False) -> list[dict]:
-    """Replay each bot carry on the pull's real layout at its start, the earlier fires still burning: the carrier
-    under `rule`, everyone else either following its recorded track (`crowd="tracks"`: the carrier's choices against
-    the real raid) or under `rule` too (`crowd="rule"`). Returns per carry the simulated means over `runs`;
-    `until_drop` stops each replay once every run has dropped (enough for carry time and stacks)."""
-    diff = _diff(pull)
-    realms = realm_at(events)
-    rows = []
+def replayable(pull: dict, carries: list[dict]) -> list[dict]:
+    """The bot carries a replay can judge: not the owner's, not ended by a death or the twilight realm (the bot did
+    not choose that drop), and the carrier tracked at its start."""
+    out = []
     for c in carries:
-        if c["owner"]:
+        if c["owner"] or c["how"] in ("death", "twilight"):
             continue
         lay = A.layout_at(pull, c["applied_s"])
-        if lay is None or c["carrier"] not in lay.guids:
-            continue
-        lay = HR.to_local(lay).padded()
-        guids = lay.guids
-        prior = [p for p in carries if p is not c and c["applied_s"] - H.FIRE_LIFE < p["removed_s"] <= c["applied_s"]]
-        par = parity_at(pull, events, c["applied_s"])
-        rows.append((c, lay, guids, prior, par))
-    if not rows:
-        return []
-    kmax = 1 + max(len(r[3]) for r in rows)
+        if lay is not None and c["carrier"] in lay.guids:
+            out.append(c)
+    return out
+
+
+def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs: int = 32, seed: int = 11,
+                   crowd: str = "tracks", dt: float = H.DT, until_drop: bool = False, only=None) -> list[dict]:
+    """Replay each replayable bot carry (or those in `only`) on the pull's real layout at its start, the earlier
+    fires still burning: the carrier under `rule`, everyone else either following its recorded track
+    (`crowd="tracks"`: the carrier's choices against the real raid) or under `rule` too (`crowd="rule"`). Each
+    carry's episode holds exactly that carry and its earlier fires, nothing else. Returns per carry the simulated
+    means over `runs`; `until_drop` stops each replay once every run has dropped (carry time and ticks only)."""
+    diff = _diff(pull)
+    spans = realm_spans(events, diff.endswith("h"))
     out = []
     rng = np.random.default_rng(seed)
-    for c, lay, guids, prior, par in rows:
+    for c in (only if only is not None else replayable(pull, carries)):
+        lay = HR.to_local(A.layout_at(pull, c["applied_s"])).padded()
+        guids = lay.guids
+        n = len(lay.role)
+        prior = [p for p in carries if p is not c and c["applied_s"] - H.FIRE_LIFE < p["removed_s"] <= c["applied_s"]]
+        par, how = parity_at(pull, events, c["applied_s"])
         b = runs
-        pos = np.repeat(lay.pos[None], b, 0)
-        role = np.repeat(lay.role[None], b, 0)
-        alive = np.repeat(lay.alive[None], b, 0)
-        bot = np.repeat(lay.bot[None], b, 0)
+        k = 1 + len(prior)
+        pos, role = np.repeat(lay.pos[None], b, 0), np.repeat(lay.role[None], b, 0)
+        alive, bot = np.repeat(lay.alive[None], b, 0), np.repeat(lay.bot[None], b, 0)
         tanks = np.flatnonzero((lay.role == 0) & lay.alive)
         tank = tanks[np.argmin(np.hypot(*(lay.pos[tanks] - np.asarray(H.TANK_SPOT)).T))] if len(tanks) else 0
-        ep = H.draw_episode(rng, role, alive, bot, casts=kmax, meteors=False, tank=np.full(b, tank))
+        ep = H.draw_episode(rng, role, alive, bot, casts=k, meteors=False, tank=np.full(b, tank))
+        ep.cast_at[:, 1:] = np.inf  # no cast but this carry's: the earlier ones are seeded as fires below
         ep.target[:, 0] = guids.index(c["carrier"])
         ep.parity0 = np.full(b, par) if par is not None else np.arange(b) % 2
         st = H.new_state(pos, role, alive, bot, ep, diff, t0=0.0)
-        n = len(lay.role)
         twi = np.zeros(n, dtype=bool)
-        twi[:len(guids)] = [any(a <= c["applied_s"] < z for a, z in realms.get(g, [])) for g in guids]
+        twi[:len(guids)] = [in_twilight(spans, g, c["applied_s"]) for g in guids]
         st.twilight = np.repeat(twi[None], b, 0)
         for j, p in enumerate(prior, start=1):
-            track = pull["tracks"].get(p["carrier"])
-            at = A._at(track, p["removed_s"]) if track else None
-            if at is None:
+            drop = _drop_point(pull, p)
+            if drop is None:
                 continue
-            mask = np.zeros((b, kmax), dtype=bool)
+            mask = np.zeros((b, k), dtype=bool)
             mask[:, j] = True
             if p["carrier"] in guids:
                 ep.target[:, j] = guids.index(p["carrier"])
-            center = np.zeros((b, kmax, 2))
-            center[:, j] = (at[0] - H.HOME[0], at[1] - H.HOME[1])
-            H.seed_fires(st, mask, center, np.full((b, kmax), p["stacks"]),
-                         np.full((b, kmax), p["removed_s"] - c["applied_s"]))
+            center = np.zeros((b, k, 2))
+            center[:, j] = (drop[0] - H.HOME[0], drop[1] - H.HOME[1])
+            H.seed_fires(st, mask, center, np.full((b, k), p["stacks"]),
+                         np.full((b, k), p["removed_s"] - c["applied_s"]))
         steps = int(np.ceil(H.stop_time(st) / dt)) + 1
         if crowd == "tracks":
             tpos, talive = _track_arrays(pull, guids, c["applied_s"], steps, dt, n)
@@ -333,43 +561,34 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
         stop = H.stop_time(st)
         while st.t < stop - 1e-9:
             view = HR.make_view(st, dt)
-            vel, drop = rule(view)
+            vel, drop_req = rule(view)
             if crowd == "tracks":
                 nxt = tpos[min(i + 1, len(tpos) - 1)][None]
                 vel = np.where(st.free[..., None], (nxt - st.pos) / dt, vel)
                 st.alive = np.where(st.free, talive[min(i, len(talive) - 1)][None], st.alive)
-            H.advance(st, np.asarray(vel, dtype=float), drop, dt)
+            H.advance(st, np.asarray(vel, dtype=float), drop_req, dt)
             i += 1
             if until_drop and not np.isnan(st.drop_at[:, 0]).any():
                 break
         done = ~np.isnan(st.drop_at[:, 0])
         spot = np.where(st.parity[:, None] == 0, np.asarray(H.SPOT_A), np.asarray(H.SPOT_B))
         drop_d = np.hypot(*(st.patch_c[:, 0] - spot).T)
-        out.append({"carrier": c["carrier"], "applied_s": c["applied_s"],
-                    "carry_s": st.drop_at[done, 0].tolist(),
-                    "stacks": float(st.stacks[done, 0].mean()) if done.any() else None,
+        out.append({"carrier": c["carrier"], "applied_s": c["applied_s"], "carry_s": st.drop_at[done, 0].tolist(),
+                    "ticks": float((st.stacks[done, 0] - 1).mean()) if done.any() else None,
                     "blast": float(st.expl_hits[:, 0].mean()), "fire_other": float(st.fire_hits_other[:, 0].mean()),
-                    "fire_self": float(st.fire_hits_self[:, 0].mean()),
+                    "fire_self": float(st.fire_hits_self[:, 0].mean()), "episode_casts": k,
                     "drop_dist": float(np.median(drop_d[done])) if done.any() else None,
-                    "parity_known": par is not None})
+                    "parity": par, "parity_how": how})
     return out
 
 
 def _measured_drop_dist(pull: dict, events: list, c: dict) -> float | None:
-    at = A._at(pull["tracks"].get(c["carrier"], []), c["removed_s"]) if pull["tracks"].get(c["carrier"]) else None
-    par = parity_at(pull, events, c["applied_s"])
-    if at is None or par is None:
+    drop = _drop_point(pull, c)
+    par, _ = parity_at(pull, events, c["applied_s"])
+    if drop is None or par is None:
         return None
     spot = np.asarray(H.SPOT_A if par == 0 else H.SPOT_B)
-    return float(np.hypot(at[0] - H.HOME[0] - spot[0], at[1] - H.HOME[1] - spot[1]))
-
-
-def _check(name: str, sim, obs, role: str, count: bool = False) -> dict:
-    r = None if sim is None or not obs else sim / obs
-    low = count and obs is not None and sim is not None and obs < LOW_COUNT and sim < LOW_COUNT
-    within = low or (r is not None and 1 / FACTOR <= r <= FACTOR)
-    return {"role": role, "simulated": None if sim is None else round(float(sim), 3), "measured": obs,
-            "ratio": None if r is None else round(float(r), 3), "within": bool(within), "low_count": bool(low)}
+    return float(np.hypot(drop[0] - H.HOME[0] - spot[0], drop[1] - H.HOME[1] - spot[1]))
 
 
 def _carry_stats(sim: list[dict]):
@@ -377,75 +596,107 @@ def _carry_stats(sim: list[dict]):
     return (float(np.median(times)) if times else None, float(np.quantile(times, 0.9)) if times else None)
 
 
-def calibrate_log(pull: dict, carries: list[dict], events: list, runs: int = 16, log=print) -> dict:
-    """Fit the carrier's delay (react_extra_s, hold_p) to the logged bots' carry times (median and p90)."""
-    bots = [c for c in carries if not c["owner"]]
-    times = [c["removed_s"] - c["applied_s"] for c in bots]
+def calibrate_log(pull: dict, carries: list[dict], events: list, judged: list[dict], runs: int = 16,
+                  log=print) -> dict:
+    """Fit the carrier's delay (react_extra_s, hold_p) to the judged carries' carry times (median and p90): the same
+    carries the checks judge."""
+    times = [c["removed_s"] - c["applied_s"] for c in judged]
     obs_med, obs_p90 = float(np.median(times)), float(np.quantile(times, 0.9))
     table = []
     for extra in CALIBRATION_GRID["react_extra_s"]:
         for hold in CALIBRATION_GRID["hold_p"]:
             rule = HR.CurrentRule(react_extra_s=extra, hold_p=hold)
-            sim = replay_carries(rule, pull, carries, events, runs=runs, crowd="tracks", until_drop=True)
+            sim = replay_carries(rule, pull, carries, events, runs=runs, crowd="tracks", until_drop=True, only=judged)
             med, p90 = _carry_stats(sim)
             loss = sum(np.log(max(a or 1e-3, 1e-3) / max(b, 1e-3)) ** 2 for a, b in ((med, obs_med), (p90, obs_p90)))
             table.append({"react_extra_s": extra, "hold_p": hold, "carry_median": med, "carry_p90": p90,
                           "loss": round(float(loss), 4)})
             log(f"calibrate halion extra={extra} hold={hold} loss={loss:.3f} median={med} p90={p90}")
     best = min(table, key=lambda r: r["loss"])
-    return {"best": best, "observed": {"carry_median": obs_med, "carry_p90": obs_p90, "carries": len(bots)},
+    return {"best": best, "observed": {"carry_median": obs_med, "carry_p90": obs_p90, "carries": len(judged)},
             "table": table, "near_best": sum(1 for r in table if r["loss"] < 0.05)}
 
 
 def log_gate(pull: dict, carries: list[dict], events: list, runs: int = 64, log=print) -> dict:
-    """Calibrate the carrier's delay on carry time, then every other logged quantity held out."""
-    cal = calibrate_log(pull, carries, events, runs=max(runs // 4, 8), log=log)
+    """Calibrate the carrier's delay on carry time, then judge every other logged quantity held out (see verdict)."""
+    judged = replayable(pull, carries)
+    base = {"pull": pull["id"], "carries": len(judged), "carries_all": len(carries),
+            "carries_by_how": {h: sum(1 for c in carries if c["how"] == h)
+                               for h in ("removed", "dispel", "expiry", "death", "twilight")},
+            "owner_carries": sum(1 for c in carries if c["owner"])}
+    if not judged:
+        return {**base, "status": "BLOCKED (data): no replayable bot carry", "passed": False, "checks": {}}
+    cal = calibrate_log(pull, carries, events, judged, runs=max(runs // 4, 8), log=log)
     rule = HR.CurrentRule(react_extra_s=cal["best"]["react_extra_s"], hold_p=cal["best"]["hold_p"])
-    bots = [c for c in carries if not c["owner"]]
-    sim = replay_carries(rule, pull, carries, events, runs=runs, crowd="tracks")
-    full = replay_carries(rule, pull, carries, events, runs=runs, crowd="rule")
-    replayed = {(r["carrier"], r["applied_s"]) for r in sim}
-    meas = [c for c in bots if (c["carrier"], c["applied_s"]) in replayed]
-    times = [c["removed_s"] - c["applied_s"] for c in meas]
+    sim = replay_carries(rule, pull, carries, events, runs=runs, crowd="tracks", only=judged)
+    full = replay_carries(rule, pull, carries, events, runs=runs, crowd="rule", only=judged)
+    by = {(r["carrier"], r["applied_s"]): (r, f) for r, f in zip(sim, full)}
+    times = [c["removed_s"] - c["applied_s"] for c in judged]
     med, p90 = _carry_stats(sim)
+    linked = [c for c in judged if c["fire_linked"]]
+    share = len(linked) / len(judged)
+    gap = "" if share >= MIN_LINKED else f"fire linked for {len(linked)} of {len(judged)} carries"
+    lr = [by[(c["carrier"], c["applied_s"])] for c in linked]
+    obs_hits = sum(len(c["blast_victims"]) + c["fire_other"] for c in linked)
+    sim_hits = sum(r["blast"] + r["fire_other"] for r, _ in lr)
+    sim_hits_rule = sum(f["blast"] + f["fire_other"] for _, f in lr)
+    obs_self = sum(c["fire_self"] for c in linked)
+    sim_self = sum(r["fire_self"] for r, _ in lr)
+    sim_ticks = sum(r["ticks"] or 0.0 for r in sim)
+    obs_ticks = sum(c["stacks"] - 1 for c in judged)
     checks = {
-        "log: carry time, median s": _check("", med, float(np.median(times)), "calibration"),
-        "log: carry time, p90 s": _check("", p90, float(np.quantile(times, 0.9)), "calibration"),
-        "log: stacks at the drop, mean": _check("", np.mean([r["stacks"] for r in sim if r["stacks"] is not None]),
-                                                float(np.mean([c["stacks"] for c in meas])), "held-out"),
-        "log: blast hits on others, total": _check("", sum(r["blast"] for r in sim),
-                                                   sum(len(c["blast_victims"]) for c in meas), "held-out", True),
-        "log: fire ticks on others, total": _check("", sum(r["fire_other"] for r in sim),
-                                                   sum(c["fire_other"] for c in meas), "held-out", True),
-        "log: fire ticks on the carrier, total": _check("", sum(r["fire_self"] for r in sim),
-                                                        sum(c["fire_self"] for c in meas), "held-out", True),
-        "log: fire ticks on others, total (whole raid under the rule)": _check(
-            "", sum(r["fire_other"] for r in full), sum(c["fire_other"] for c in meas), "held-out", True),
-    }
-    dists = [d for d in (_measured_drop_dist(pull, events, c) for c in meas) if d is not None]
-    sim_d = [r["drop_dist"] for r in sim if r["drop_dist"] is not None and r["parity_known"]]
+        LOG_CALIBRATION[0]: ratio_check(med, float(np.median(times)), "calibration"),
+        LOG_CALIBRATION[1]: ratio_check(p90, float(np.quantile(times, 0.9)), "calibration"),
+        TICKS: count_check(sim_ticks, obs_ticks, "held-out (follows from carry time)", n=len(judged)),
+        HITS: count_check(sim_hits, obs_hits, "held-out", n=len(linked), why_unavailable=gap),
+        SELF: count_check(sim_self, obs_self, "held-out", n=len(linked), why_unavailable=gap),
+        HITS_RULE: count_check(sim_hits_rule, obs_hits, "held-out", n=len(linked), why_unavailable=gap)}
+    # carries still needed per independent check, at its present rate (the simulated rate where no fire is linked)
+    all_hits = sum(r["blast"] + r["fire_other"] for r in sim)
+    more = {}
+    for name, s_tot, o_tot in ((HITS, sim_hits, obs_hits), (SELF, sim_self, obs_self),
+                               (HITS_RULE, sim_hits_rule, obs_hits)):
+        if gap:
+            s_all = all_hits if name != SELF else sum(r["fire_self"] for r in sim)
+            more[name] = more_carries(s_all, 0, len(judged))
+        else:
+            more[name] = more_carries(s_tot, o_tot, len(linked))
+    status, passed = verdict(checks, more=more)
+    if gap and status.startswith("INCONCLUSIVE"):
+        status += f"; {gap}"
+    dists = [d for d in (_measured_drop_dist(pull, events, c) for c in judged) if d is not None]
+    sim_d = [r["drop_dist"] for r in sim if r["drop_dist"] is not None and r["parity"] is not None]
     informative = {
-        "drop distance from the RS spot in use, median yd": {"simulated": float(np.median(sim_d)) if sim_d else None,
-                                                             "measured": float(np.median(dists)) if dists else None,
-                                                             "note": "the measured place is a 1 Hz track read at the "
-                                                                     "removal second"},
+        "blast hits on others, linked carries": {"simulated": round(sum(r["blast"] for r, _ in lr), 3),
+                                                 "measured": sum(len(c["blast_victims"]) for c in linked)},
+        "drop distance from the RS spot in use, median yd": {
+            "simulated": float(np.median(sim_d)) if sim_d else None,
+            "measured": float(np.median(dists)) if dists else None,
+            "note": "the measured place is a 1 Hz track read at the removal second"},
+        "fires linked": {"birth": sum(1 for c in judged if c["fire_link"] == "birth"),
+                         "order": sum(1 for c in judged if c["fire_link"] == "order"),
+                         "unlinked": sum(1 for c in judged if not c["fire_linked"]), "share": round(share, 3)},
+        "parity": {h: sum(1 for r in sim if r["parity_how"] == h) for h in {r["parity_how"] for r in sim}},
+        "twilight spans inferred": sum(1 for v in realm_spans(events, _diff(pull).endswith("h")).values()
+                                       for _, _, inf in v if inf),
         "dispels of Combustion": sum(1 for c in carries if c["dispelled"]),
-        "carries by how": {h: sum(1 for c in carries if c["how"] == h) for h in ("removed", "dispel", "expiry")},
-        "owner carries (left out)": sum(1 for c in carries if c["owner"]),
-        "fires linked to their drop": sum(1 for c in carries if c["fire_linked"]),
+        "carries still needed": {k: (None if math.isinf(v) else v) for k, v in more.items()},
         "log vs tg totals": _consistency(pull, events)}
-    passed = all(c["within"] for c in checks.values())
-    return {"pull": pull["id"], "carries": len(meas), "calibration": cal, "rule": rule.params(), "checks": checks,
-            "informative": informative, "passed": passed, "per_carry_measured": [
-                {k: c[k] for k in ("carrier", "applied_s", "removed_s", "stacks", "how", "fire_other", "fire_self")}
-                | {"blast": len(c["blast_victims"])} for c in meas], "per_carry_simulated": sim}
+    return {**base, "calibration": cal, "rule": rule.params(), "checks": checks, "informative": informative,
+            "status": status, "passed": passed, "per_carry_measured": [
+                {k: c[k] for k in ("carrier", "applied_s", "removed_s", "stacks", "how", "fire_link", "fire_other",
+                                   "fire_self")} | {"blast": len(c["blast_victims"])} for c in judged],
+            "per_carry_simulated": sim}
 
 
 def _consistency(pull: dict, events: list) -> dict:
-    """The log's own totals beside the recorder's for the same pull: applications, debuff ticks, blasts, fire."""
-    log = {"applications": 0, "debuff_ticks": 0, "explosion_hits": 0, "fire_hits": 0}
+    """The log's own totals beside the recorder's for the same pull. The recorder's fire hits are its taken_by hit
+    counts for the fire spells, which may include the heroic fire's periodic ticks (not verified), so the log's fire
+    is given both ways: area ticks only, and area plus periodic ticks."""
+    log = {"applications": 0, "debuff_ticks": 0, "explosion_hits": 0, "fire_area_ticks": 0,
+           "fire_area_and_periodic_ticks": 0}
     for s, kind, spell, src, dst, extra in events:
-        if not dst:
+        if dst <= 0:
             continue
         if spell == COMBUSTION and kind == "AURA_APPLIED":
             log["applications"] += 1
@@ -454,7 +705,10 @@ def _consistency(pull: dict, events: list) -> dict:
         elif spell == EXPLOSION and kind in ("DAMAGE", "MISSED"):
             log["explosion_hits"] += 1
         elif spell in FIRE and kind in ("DAMAGE", "MISSED"):
-            log["fire_hits"] += 1
+            log["fire_area_ticks"] += 1
+            log["fire_area_and_periodic_ticks"] += 1
+        elif spell in FIRE and kind in ("PERIODIC_DAMAGE", "PERIODIC_MISSED"):
+            log["fire_area_and_periodic_ticks"] += 1
     m = pull["members"].values()
     tg = {"applications": sum(v["comb_apps"] for v in m), "debuff_ticks": sum(v["comb_ticks"] for v in m),
           "explosion_hits": sum(v["expl_hits"] for v in m), "fire_hits": sum(v["fire_hits"] for v in m)}
@@ -478,13 +732,15 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
     clog = load_log(data_dir)
     logged = []
     if clog:
+        seen = []
         for p in pulls:
             ev = _pull_events(p, clog)
             carries = carries_from_log(p, ev)
-            if sum(1 for c in carries if not c["owner"]) >= MIN_LOG_CARRIES:
+            bots = len(replayable(p, carries))
+            seen.append({"pull": p["id"], "carries": len(carries), "replayable_bot_carries": bots})
+            if bots >= MIN_LOG_CARRIES:
                 logged.append((p, carries, ev))
-        out["log_pulls"] = [{"pull": p["id"], "carries": len(c), "bot_carries": sum(1 for x in c if not x["owner"])}
-                            for p, c, _ in logged]
+        out["log_pulls"] = seen
     if logged:
         results = [log_gate(p, c, ev, runs=runs, log=log) for p, c, ev in logged]
         out["log_gate"] = results
@@ -493,14 +749,17 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
                 out["checks"][f"{name} [{res['pull']}]"] = chk
         out["usable_pulls"] = [r["pull"] for r in results]
         out["passed"] = all(r["passed"] for r in results)
-        out["status"] = "PASSED" if out["passed"] else "FAILED (kill: fidelity)"
+        statuses = [r["status"] for r in results]
+        out["status"] = next((s for s in statuses if s.startswith("FAILED")), None) or \
+            ("PASSED" if out["passed"] else next(s for s in statuses if not s.startswith("PASSED")))
         return out
     usable = [p for p, s in zip(pulls, scouted) if not s["unusable"]]
     out["usable_pulls"] = [p["id"] for p in usable]
     if not usable:
-        out.update({"status": "BLOCKED (data)", "passed": False,
-                    "why": "no stored Halion pull can carry the primary check (hits on others per cast), and no "
-                           "combat log covers one with enough bot carries",
+        why = "no stored Halion pull can carry the primary check (hits on others per cast)"
+        if clog:
+            why += f", and no logged pull has {MIN_LOG_CARRIES} replayable bot carries"
+        out.update({"status": "BLOCKED (data)", "passed": False, "why": why,
                     "informative": informative_ticks(pulls, rule, runs=runs), "missing": MISSING})
         return out
     checks = {}
@@ -510,11 +769,13 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
             continue
         m = HR.evaluate(rule, lays, runs=runs, seed=5, casts=1, difficulty=_diff(pull))
         measured = sum(v["expl_hits"] + v["fire_hits"] for v in pull["members"].values())
-        checks[f"tg {pull['id']}: hits on others (random target)"] = _check(
-            "", m.hits_other_per_cast * len(lays), measured, "held-out", True)
+        checks[f"tg {pull['id']}: hits on others (random target)"] = count_check(
+            m.hits_other_per_cast * len(lays), measured, "held-out", n=len(lays))
     out["checks"] = checks
-    out["passed"] = bool(checks) and all(c["within"] for c in checks.values())
-    out["status"] = "PASSED" if out["passed"] else "FAILED (kill: fidelity)"
+    # one whole-pull check can never be two independent ones: at best inconclusive without a log
+    status, passed = verdict(checks, independent=tuple(checks), more={})
+    out["passed"] = passed
+    out["status"] = status if not status.startswith("INCONCLUSIVE") else "INCONCLUSIVE (data): needs a combat log"
     return out
 
 
