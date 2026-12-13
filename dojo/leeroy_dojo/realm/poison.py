@@ -16,6 +16,7 @@ every stock combat strategy on. It passes with no death and every exposure answe
 while its poison was on); the humanizer A/B (`humanizer-ab --case poison-clouds`) judges the rest.
 """
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -28,11 +29,16 @@ from .ra import RaError
 
 CASES = ("cross", "rest", "rez", "rez-solo", "clouds")
 # The clouds case: DojoPoison.cpp's CloudRounds rounds of one cloud under each of the 9 members. The observation must
-# show every round placed (8 members alive at least), the cloud's poison seen, no summon refused and the fight kept up
-# (EngagedMembers in combat) for at least CLOUD_COMBAT_SAMPLES world ticks.
+# show every round placed (8 members alive at least), the cloud's poison seen, no summon refused and at most
+# CLOUD_MAX_UNSTARTED clouds whose poison never began. The fight is a covariate (combat and dummy shares), not a gate:
+# mod-leeroy's hazard exit runs out of combat too.
 CLOUD_ROUNDS = 8
 CLOUD_MIN_PLACED = CLOUD_ROUNDS * 8
-CLOUD_COMBAT_SAMPLES = 100
+CLOUD_MAX_UNSTARTED = 2
+# A member that stays in a cloud until it goes fails its exposure; a few such can be a channel that holds the member
+# where it stands (a hazard exit never interrupts a cast for a zone that stays), so the case fails only above this
+# share of its exposures.
+CLOUD_STAYED_SHARE = 0.02
 REZ_CASES = ("rez", "rez-solo")
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
 # with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
@@ -143,30 +149,62 @@ def _count(o, key):
     return value if type(value) is int and value >= 0 else None
 
 
+CLOUD_COUNTS = ("rounds", "placed", "missing", "hits", "damage", "member_ticks", "combat_ticks", "dummy_ticks",
+                "round_ms", "life_ms")
+CLOUD_MEMBER_COUNTS = ("slot", "guid", "exposures", "answered", "stayed", "lost", "died", "clear", "unstarted",
+                       "started_inside", "entries", "answer_ms", "answer_ms2", "inside_ms", "hits")
+OUTCOMES = ("answered", "stayed", "lost", "died", "clear", "unstarted")
+BEGUN_INSIDE = ("answered", "stayed", "lost", "died")
+
+
 def clouds_valid(clouds):
-    """The clouds block of the native observation, as DojoPoison.cpp's Status writes it."""
-    counts = ("rounds", "placed", "missing", "hits", "damage", "combat_samples", "round_ms", "life_ms")
-    member_counts = ("slot", "guid", "exposures", "answered", "unanswered", "unstarted", "answer_ms", "answer_ms2",
-                     "inside_ms", "hits")
-    return (isinstance(clouds, dict) and all(type(clouds.get(k)) is int and clouds[k] >= 0 for k in counts)
+    """The clouds block of the native observation, as DojoPoison.cpp's Status writes it, and consistent: each member's
+    outcomes add up to its exposures, those begun inside to its started_inside count, its kept answers to its answered
+    count (up to 64), and the exposures to the clouds placed."""
+    if not (isinstance(clouds, dict) and all(type(clouds.get(k)) is int and clouds[k] >= 0 for k in CLOUD_COUNTS)
             and type(clouds.get("aura_seen")) is bool and isinstance(clouds.get("members"), list)
-            and len(clouds["members"]) == 9
-            and all(isinstance(m, dict) and all(type(m.get(k)) is int and m[k] >= 0 for k in member_counts)
-                    for m in clouds["members"])
-            and sorted(m["slot"] for m in clouds["members"]) == list(range(9)))
+            and len(clouds["members"]) == 9):
+        return False
+    for m in clouds["members"]:
+        if not (isinstance(m, dict) and all(type(m.get(k)) is int and m[k] >= 0 for k in CLOUD_MEMBER_COUNTS)
+                and isinstance(m.get("answers"), list) and all(type(a) is int and a >= 0 for a in m["answers"])
+                and sum(m[k] for k in OUTCOMES) == m["exposures"] and len(m["answers"]) == min(m["answered"], 64)
+                and m["started_inside"] == sum(m[k] for k in BEGUN_INSIDE)):
+            return False
+    return (sorted(m["slot"] for m in clouds["members"]) == list(range(9))
+            and sum(m["exposures"] for m in clouds["members"]) == clouds["placed"]
+            and clouds["combat_ticks"] <= clouds["member_ticks"] and clouds["dummy_ticks"] <= clouds["member_ticks"])
+
+
+def _quantile(values, q):
+    """The q-quantile (nearest rank) of `values`, None when empty."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[min(len(ordered), max(1, math.ceil(q * len(ordered)))) - 1]
 
 
 def clouds_summary(clouds):
-    """The clouds block pooled over the members: exposures, answers (count, mean ms) and time inside per exposure."""
+    """The clouds block pooled over the members. Exposures are those with a verdict: begun inside and answered, stayed
+    or died (a cloud that went early, one its member was already out of, or one whose poison never began has none).
+    Answers: count, mean, median and p90 ms; members exposed: those a cloud began with inside it; entries (walks back
+    in) per exposure; the fight's shares of member ticks."""
     members = clouds["members"]
-    exposures = sum(m["answered"] + m["unanswered"] for m in members)
+    exposures = sum(m["answered"] + m["stayed"] + m["died"] for m in members)
     answered = sum(m["answered"] for m in members)
+    answers = [a for m in members for a in m["answers"]]
+    ticks = clouds["member_ticks"]
     return dict(rounds=clouds["rounds"], placed=clouds["placed"], hits=clouds["hits"], damage=clouds["damage"],
-                exposures=exposures, answered=answered, unanswered=sum(m["unanswered"] for m in members),
-                unstarted=sum(m["unstarted"] for m in members),
-                exposed_members=sum(1 for m in members if m["answered"] + m["unanswered"] > 0),
+                exposures=exposures, answered=answered, stayed=sum(m["stayed"] for m in members),
+                lost=sum(m["lost"] for m in members), died=sum(m["died"] for m in members),
+                clear=sum(m["clear"] for m in members), unstarted=sum(m["unstarted"] for m in members),
+                exposed_members=sum(1 for m in members if m["started_inside"] > 0),
                 answer_ms=sum(m["answer_ms"] for m in members) / answered if answered else None,
-                inside_ms_per_exposure=sum(m["inside_ms"] for m in members) / exposures if exposures else None)
+                answer_median_ms=_quantile(answers, 0.5), answer_p90_ms=_quantile(answers, 0.9),
+                entries_per_exposure=sum(m["entries"] for m in members) / exposures if exposures else None,
+                inside_ms_per_exposure=sum(m["inside_ms"] for m in members) / exposures if exposures else None,
+                combat_share=clouds["combat_ticks"] / ticks if ticks else None,
+                dummy_share=clouds["dummy_ticks"] / ticks if ticks else None)
 
 
 def verdict(o, counts, *, token, case):
@@ -267,9 +305,9 @@ def verdict(o, counts, *, token, case):
                 plumbing.append(f"{clouds['missing']} cloud summons were refused")
             if not clouds["aura_seen"]:
                 plumbing.append("no cloud ever started its poison: the zone never existed")
-            if clouds["combat_samples"] < CLOUD_COMBAT_SAMPLES:
-                plumbing.append("the party did not keep fighting the dummy: avoid aoe, a combat strategy, may not "
-                                "have run")
+            unstarted = sum(m["unstarted"] for m in clouds["members"])
+            if unstarted > CLOUD_MAX_UNSTARTED:
+                plumbing.append(f"{unstarted} clouds never started their poison (at most {CLOUD_MAX_UNSTARTED})")
     else:
         if o["slime_seen_samples"] < 1:
             plumbing.append("no Living Poison slime was ever present near the party")
@@ -313,8 +351,11 @@ def verdict(o, counts, *, token, case):
             behavior.append("the party never walked the lane to its end")
         elif any(m["dead_at_end"] or not finished_in_window(m["crossed_ms"], o["cross_ms"]) for m in members):
             behavior.append(f"a member did not reach the lanes' end alive within {CROSS_WINDOW_MS // 1000} s of the leader")
-    if case == "clouds" and sum(m["unanswered"] for m in o["clouds"]["members"]):
-        behavior.append("a member stayed in a cloud until it went (or died in it)")
+    if case == "clouds":
+        summary = clouds_summary(o["clouds"])
+        if summary["exposures"] and summary["stayed"] / summary["exposures"] > CLOUD_STAYED_SHARE:
+            behavior.append(f"members stayed in a cloud until it went in {summary['stayed']} of "
+                            f"{summary['exposures']} exposures (over {CLOUD_STAYED_SHARE:.0%})")
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")

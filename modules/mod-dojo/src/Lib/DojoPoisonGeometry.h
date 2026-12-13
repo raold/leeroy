@@ -78,10 +78,13 @@ inline constexpr std::uint32_t Cloud = 16363, CloudAura = 28158, CloudPoison = 2
 struct CloudExposure
 {
     bool started = false;        // the cloud's poison was seen on
+    bool startedInside = false;  // and the member stood inside it then: the exposure the case is for
     bool left = false;           // the member was outside its reach with the poison on, at least once
-    bool ended = false;          // the cloud is gone, or the case is over
+    bool inside = false;         // inside at the last tick (for entries)
+    bool ended = false;          // closed (CloudClose)
     std::uint32_t insideMs = 0;  // time inside the reach while the poison was on, re-entries included
     std::uint32_t leaveMs = 0;   // from the poison's start to the first moment outside it (the member's answer)
+    std::uint32_t entries = 0;   // walks back in after the poison began (an outside tick, then an inside one)
 };
 // One tick of `diffMs`: `poisonOn` the cloud carries its aura, `inside` the member stands within its reach (alive).
 // True on the tick the member first leaves.
@@ -89,27 +92,67 @@ inline bool CloudSample(CloudExposure& e, bool poisonOn, bool inside, std::uint3
 {
     if (e.ended || !poisonOn)
         return false;
+    bool first = false;
     if (!e.started)
     {
         e.started = true;
+        e.startedInside = inside;
+        e.inside = inside;
         if (!inside)
         {
             e.left = true; // it was already out when the poison began: an answer of 0
             return true;
         }
+        first = true;
     }
     if (inside)
     {
+        if (!first && !e.inside)
+            ++e.entries;
+        e.inside = true;
         e.insideMs += diffMs;
         if (!e.left)
             e.leaveMs += diffMs;
         return false;
     }
+    e.inside = false;
     if (e.left)
         return false;
     e.left = true;
     return true;
 }
-// The cloud is gone (it despawns CloudLifeMs after it appeared) or the case ends: an exposure still open never left.
-inline void CloudEnd(CloudExposure& e) { e.ended = true; }
+// Why an exposure closes: its cloud expired (CloudLifeMs) or the case ended, the cloud went early (raid AoE can kill
+// it: it is selectable to spells), or its member died.
+enum class CloudClose : std::uint8_t
+{
+    Expired,
+    CloudGone,
+    MemberDied,
+};
+// How an exposure ends, for its member's counts. Of those begun inside: Answered, it stepped out while the poison was
+// on (an answer, its leaveMs); Stayed, it never did and the cloud expired (the case's failure); Lost, the cloud went
+// early with the member inside (no verdict either way); Died, the member died inside. Clear: the member was already
+// out when the poison began (no answer to give). Unstarted: the poison never began.
+enum class CloudOutcome : std::uint8_t
+{
+    Answered,
+    Stayed,
+    Lost,
+    Died,
+    Clear,
+    Unstarted,
+};
+inline CloudOutcome CloudEnd(CloudExposure& e, CloudClose why)
+{
+    e.ended = true;
+    if (!e.started)
+        return CloudOutcome::Unstarted;
+    if (!e.startedInside)
+        return CloudOutcome::Clear;
+    if (e.left)
+        return CloudOutcome::Answered;
+    if (why == CloudClose::MemberDied)
+        return CloudOutcome::Died;
+    return why == CloudClose::CloudGone ? CloudOutcome::Lost : CloudOutcome::Stayed;
+}
 }

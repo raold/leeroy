@@ -683,17 +683,22 @@ class CampaignWiringTest(unittest.TestCase):
         self.assertTrue(missing[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
+def cloud_member(i, answers=None, **changes):
+    """One member's native clouds counts: 8 exposures, each begun inside and answered (the given answers, ms)."""
+    answers = list(answers if answers is not None else [900] * 8)
+    member = dict(slot=i, guid=100 + i, exposures=len(answers), answered=len(answers), stayed=0, lost=0, died=0,
+                  clear=0, unstarted=0, started_inside=len(answers), entries=0, answer_ms=sum(answers),
+                  answer_ms2=sum(a * a for a in answers), answers=answers, inside_ms=950 * len(answers), hits=2)
+    member.update(changes)
+    return member
 
 
-
-def clouds(**changes):
+def clouds(members=None, **changes):
     """The native clouds block of a clean run: 8 rounds of a cloud under each of the 9 members, every one answered."""
-    members = [dict(slot=i, guid=100 + i, exposures=8, answered=8, unanswered=0, unstarted=0, answer_ms=8 * 900,
-                    answer_ms2=8 * 900 * 900, inside_ms=8 * 950, hits=2) for i in range(9)]
-    block = dict(rounds=8, placed=72, missing=0, aura_seen=True, hits=18, damage=36000, combat_samples=800,
-                 round_ms=10000, life_ms=8000, members=members)
+    members = members if members is not None else [cloud_member(i) for i in range(9)]
+    block = dict(rounds=8, placed=sum(m["exposures"] for m in members), missing=0, aura_seen=True, hits=18,
+                 damage=36000, member_ticks=9000, combat_ticks=6000, dummy_ticks=4000, round_ms=10000, life_ms=8000,
+                 members=members)
     block.update(changes)
     return block
 
@@ -717,29 +722,81 @@ class CloudsTest(unittest.TestCase):
         summary = result["measured"]["clouds"]
         self.assertEqual((summary["exposures"], summary["answered"], summary["exposed_members"]), (72, 72, 9))
         self.assertAlmostEqual(summary["answer_ms"], 900.0)
+        self.assertEqual((summary["answer_median_ms"], summary["answer_p90_ms"]), (900, 900))
         self.assertAlmostEqual(summary["inside_ms_per_exposure"], 950.0)
+        # The fight is a covariate in the receipt, never a gate (M2, R-C).
+        self.assertAlmostEqual(summary["combat_share"], 6000 / 9000)
+        self.assertAlmostEqual(summary["dummy_share"], 4000 / 9000)
+        idle = self.judge(clouds_observation(clouds=clouds(combat_ticks=0, dummy_ticks=0)))
+        self.assertTrue(idle["ok"], idle["problems"])
 
-    def test_a_member_left_in_a_cloud_or_a_death_fails_the_candidate(self):
-        block = clouds()
-        block["members"][3].update(answered=7, unanswered=1)
-        result = self.judge(clouds_observation(clouds=block))
+    def test_members_staying_in_fail_the_candidate_only_over_the_share(self):
+        # One stayed exposure in 72 (1.4%) is a channel that held its member, not the case's failure (M1).
+        one = [cloud_member(i) for i in range(9)]
+        one[3] = cloud_member(3, [900] * 7, exposures=8, stayed=1, started_inside=8)
+        result = self.judge(clouds_observation(clouds=clouds(one)))
+        self.assertTrue(result["ok"], result["problems"])
+        two = [cloud_member(i) for i in range(9)]
+        two[3] = cloud_member(3, [900] * 6, exposures=8, stayed=2, started_inside=8)
+        result = self.judge(clouds_observation(clouds=clouds(two)))
         self.assertEqual(result["plumbing_problems"], [])
-        self.assertIn("a member stayed in a cloud until it went (or died in it)", result["behavior_problems"])
+        self.assertTrue(any("stayed in a cloud until it went in 2 of 72" in p for p in result["behavior_problems"]),
+                        result["behavior_problems"])
         died = self.judge(clouds_observation(deaths=[dict(slot=2, killer_entry=16363, at_ms=40000)]))
         self.assertIn("a member died", died["behavior_problems"])
 
+    def test_a_cloud_lost_early_has_no_verdict_and_a_member_out_at_the_start_is_not_exposed(self):
+        members = [cloud_member(i) for i in range(9)]
+        members[0] = cloud_member(0, [900] * 7, exposures=8, lost=1, started_inside=8)
+        members[1] = cloud_member(1, [], exposures=8, clear=8, inside_ms=0)
+        summary = poison.clouds_summary(clouds(members))
+        self.assertEqual((summary["exposures"], summary["lost"], summary["clear"]), (63, 1, 8))
+        self.assertEqual(summary["exposed_members"], 8)
+        # A member out at the start gives no answer of 0 to the quantiles.
+        self.assertEqual(summary["answer_median_ms"], 900)
+
+    def test_quantiles_are_nearest_rank(self):
+        self.assertIsNone(poison._quantile([], 0.5))
+        self.assertEqual(poison._quantile([5], 0.9), 5)
+        values = list(range(1, 11))
+        self.assertEqual((poison._quantile(values, 0.5), poison._quantile(values, 0.9)), (5, 9))
+        self.assertEqual(poison._quantile(list(range(1, 101)), 0.9), 90)
+
     def test_a_case_that_did_not_happen_is_plumbing(self):
-        for changes, words in ((dict(rounds=5, placed=45), "placed 45 clouds in 5 rounds"),
+        unstarted = [cloud_member(i) for i in range(9)]
+        for i in range(3):
+            unstarted[i] = cloud_member(i, [900] * 7, exposures=8, unstarted=1)
+        five = [cloud_member(i, [900] * 5) for i in range(9)]
+        for changes, words in ((dict(rounds=5, members=five), "placed 45 clouds in 5 rounds"),
                                (dict(missing=3), "3 cloud summons were refused"),
                                (dict(aura_seen=False), "ever started its poison"),
-                               (dict(combat_samples=10), "did not keep fighting the dummy")):
-            result = self.judge(clouds_observation(clouds=clouds(**changes)))
+                               (dict(members=unstarted), "3 clouds never started their poison")):
+            block = clouds(changes.pop("members", None), **changes)
+            result = self.judge(clouds_observation(clouds=block))
             self.assertFalse(result["ok"])
             self.assertTrue(any(words in p for p in result["plumbing_problems"]),
                             (changes, result["plumbing_problems"]))
         broken = clouds_observation()
         broken["clouds"]["members"] = broken["clouds"]["members"][:8]
         self.assertIn("invalid clouds", self.judge(broken)["plumbing_problems"])
+
+    def test_an_inconsistent_clouds_block_is_invalid(self):
+        # Outcomes must add up to exposures, exposures to the clouds placed, kept answers to the answered count (M3).
+        self.assertTrue(poison.clouds_valid(clouds()))
+        short = [cloud_member(i) for i in range(9)]
+        short[2] = cloud_member(2, exposures=9)
+        self.assertFalse(poison.clouds_valid(clouds(short, placed=72)))
+        self.assertFalse(poison.clouds_valid(clouds(placed=70)))
+        answers = [cloud_member(i) for i in range(9)]
+        answers[4]["answers"] = [900] * 7
+        self.assertFalse(poison.clouds_valid(clouds(answers)))
+        self.assertFalse(poison.clouds_valid(clouds(combat_ticks=9001)))
+        inside = [cloud_member(i) for i in range(9)]
+        inside[5]["started_inside"] = 7
+        self.assertFalse(poison.clouds_valid(clouds(inside)))
+        clear = [cloud_member(i) for i in range(9)]
+        clear[6] = cloud_member(6, [900] * 7, exposures=8, clear=1)
+        self.assertTrue(poison.clouds_valid(clouds(clear)))
 
     def test_the_lanes_rules_still_hold_for_the_other_cases(self):
         o = observation("cross")
@@ -756,6 +813,11 @@ class CloudsTest(unittest.TestCase):
         self.assertIn("constexpr uint32 CloudRounds = 8,", source)
         self.assertEqual(poison.CLOUD_ROUNDS, 8)
         self.assertIn("DummyAttack(GET_PLAYERBOT_AI(p)).Begin(target)", source)
+        # The case starts on every member present, alive and placed; the fight is a covariate (R-C).
+        self.assertIn('Fail("clouds_party_not_placed")', source)
+        self.assertNotIn("EngagedMembers", source)
+        self.assertIn("dummyTicks += p->GetVictim() == target", source)
+        self.assertIn("CloseCloud(track, Dojo::Poison::CloudClose::CloudGone)", source)
         # Inside is the cloud's own hit test (its spell script's IsWithinDist3d with no extra distance).
         self.assertIn("cloud->IsWithinDist3d(p, 0.f)", source)
         self.assertIn('{"clouds", cloudsJson}', source)
@@ -774,3 +836,7 @@ class CloudsRunTest(unittest.TestCase):
         self.assertTrue(report["ok"], report.get("problems"))
         self.mocks["feed"].assert_not_called()
         self.assertTrue(any(c == "dojo poison start dojo-x clouds" for c in self.client.sent))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -100,8 +100,8 @@ DOJO_TEST(a_cloud_exposure_counts_from_its_poison_to_the_first_step_out)
     // Walking back in counts as time inside, never as a second answer.
     CHECK(!CloudSample(e, true, true, 100));
     CHECK(!CloudSample(e, true, false, 100));
-    CHECK(e.insideMs == 700 && e.leaveMs == 600);
-    CloudEnd(e);
+    CHECK(e.insideMs == 700 && e.leaveMs == 600 && e.entries == 1 && e.startedInside);
+    CHECK(CloudEnd(e, CloudClose::Expired) == CloudOutcome::Answered);
     CHECK(!CloudSample(e, true, true, 100));
     CHECK(e.insideMs == 700);
 }
@@ -110,10 +110,38 @@ DOJO_TEST(a_member_already_out_answers_in_zero_and_one_that_never_leaves_is_kept
 {
     CloudExposure out;
     CHECK(CloudSample(out, true, false, 100));
-    CHECK(out.left && out.leaveMs == 0 && out.insideMs == 0);
+    CHECK(out.left && out.leaveMs == 0 && out.insideMs == 0 && !out.startedInside);
+    // Out at the start, then it walks in: time inside and an entry, never an answer of its own.
+    CHECK(!CloudSample(out, true, true, 100));
+    CHECK(!CloudSample(out, true, false, 100));
+    CHECK(out.insideMs == 100 && out.entries == 1 && out.leaveMs == 0);
+    CHECK(CloudEnd(out, CloudClose::Expired) == CloudOutcome::Clear); // no answer of 0 for the judge's quantiles
     CloudExposure stuck;
     for (int i = 0; i < 70; ++i)
         CloudSample(stuck, true, true, 100);
-    CloudEnd(stuck);
-    CHECK(stuck.started && !stuck.left && stuck.leaveMs == 7000 && stuck.insideMs == 7000);
+    CHECK(stuck.started && !stuck.left && stuck.leaveMs == 7000 && stuck.insideMs == 7000 && stuck.entries == 0);
+    CHECK(CloudEnd(stuck, CloudClose::Expired) == CloudOutcome::Stayed);
+}
+
+DOJO_TEST(how_a_cloud_exposure_closes_sets_its_outcome)
+{
+    auto inside = [] {
+        CloudExposure e;
+        CloudSample(e, true, true, 100);
+        return e;
+    };
+    CloudExposure a = inside();
+    CHECK(CloudEnd(a, CloudClose::CloudGone) == CloudOutcome::Lost);   // the cloud died early: no verdict
+    CloudExposure b = inside();
+    CHECK(CloudEnd(b, CloudClose::MemberDied) == CloudOutcome::Died);
+    CloudExposure c = inside();
+    CHECK(CloudEnd(c, CloudClose::Expired) == CloudOutcome::Stayed);
+    CloudExposure never;
+    CHECK(CloudEnd(never, CloudClose::Expired) == CloudOutcome::Unstarted);
+    CloudExposure clear;
+    CloudSample(clear, true, false, 100);
+    CHECK(CloudEnd(clear, CloudClose::MemberDied) == CloudOutcome::Clear);
+    CloudExposure answered = inside();
+    CloudSample(answered, true, false, 100);
+    CHECK(CloudEnd(answered, CloudClose::MemberDied) == CloudOutcome::Answered); // it had left before it died
 }
