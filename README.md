@@ -464,8 +464,9 @@ output in `patches/`:
   its reach plus 1.5 yards walks straight out at once (or straight for its
   winter spot when that costs at most a yard more), starting when he turns to
   walk to the center. Every winter move, a tank's too, goes around the radius
-  instead of through it, and until the second winter rebuilds the outer ring
-  nobody walks past the central platform's edge. It applies with
+  instead of through it (tanks keep out of the damage line only), plague
+  carriers skip horrors inside it, and until the second winter rebuilds the
+  outer ring nobody walks past the central platform's edge. It applies with
   `Playerbots.LichKingMechanics` on or off ([details](patches/mod-playerbots/LICH_KING.md#remorseless-winter-patch-0084)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,

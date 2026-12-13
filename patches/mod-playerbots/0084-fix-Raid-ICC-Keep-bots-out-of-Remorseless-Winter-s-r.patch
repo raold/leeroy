@@ -1,6 +1,6 @@
-From 9785f32cf6ef8f3cde6e916b02319e3769957c79 Mon Sep 17 00:00:00 2001
+From 1a792b145ebb6df3d745e1e2f5f77e03c4050b68 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sun, 13 Dec 2026 03:11:17 -0500
+Date: Sun, 13 Dec 2026 03:47:41 -0500
 Subject: [PATCH 84/84] fix(Raid/ICC): Keep bots out of Remorseless Winter's
  reach
 
@@ -13,31 +13,40 @@ always found the raid holding there. Without the heroic cheat buffs
 
 Drop the staging. A non-tank inside the winter's reach (45 yd plus
 its own reach plus 1.5 yd) walks out at once: straight out, or
-straight for its winter spot when that costs at most 1 yd more.
+straight for its winter spot when that costs at most 1 yd more. A
+forced move still pending from another action is cleared, so MoveTo
+cannot refuse the exit. Non-tanks start leaving when the boss turns
+to walk to the center: from near him the cast and the first tick
+alone are too short.
+
 Every winter move, a tank's too, goes around the radius instead of
-through it, and a non-tank's generic move toward a unit inside it is
-dropped. Non-tanks start leaving when the boss turns to walk to the
-center: from near him the cast and the first tick alone are too
-short. Until the second winter rebuilds the outer ring, 1.5 s after
-it lands, nobody walks past the central platform's edge.
+through it, and detour steps keep to the same limits. Tanks keep out
+of the damage line only, so a frost spot that line does not block is
+a straight walk. A non-tank's generic move toward a unit inside the
+winter is dropped, and a Necrotic Plague carrier skips horrors inside
+it (healers may then dispel). Until the second winter rebuilds the
+outer ring, 1.5 s after it lands, nobody walks past the central
+platform's edge. The Quake's walk in is retried the same way when a
+pending forced move refuses it.
 
 The rule and the transition timing live in LichKingMechanicsPolicy.h,
 with tests: every spot outside, the exit from any depth and bearing,
-the walk around, the missing ring, and the Quake's walk in.
+the walk around, tanks, the missing ring, detours, the plague horror,
+the walk to the center, a refused exit, and the Quake's walk in.
 ---
  src/Ai/Raid/ICC/Action/ICCActions.h      |   2 +
- src/Ai/Raid/ICC/Action/ICCActions_LK.cpp | 192 +++++++++++------------
- src/Ai/Raid/ICC/ICCMultipliers.cpp       |  19 ++-
+ src/Ai/Raid/ICC/Action/ICCActions_LK.cpp | 269 +++++++++++---------
+ src/Ai/Raid/ICC/ICCMultipliers.cpp       |  27 +-
  src/Ai/Raid/ICC/ICCScripts.h             |   9 +-
- src/Ai/Raid/ICC/ICCShared.cpp            |  38 +++++
- src/Ai/Raid/ICC/ICCShared.h              |   6 +
+ src/Ai/Raid/ICC/ICCShared.cpp            |  39 +++
+ src/Ai/Raid/ICC/ICCShared.h              |   8 +
  src/Ai/Raid/ICC/ICCTriggers.cpp          |   3 +-
- src/Ai/Raid/LichKingMechanicsPolicy.h    | 113 +++++++++++++
- tests/lich_king_mechanics_test.cpp       | 149 ++++++++++++++++++
- 9 files changed, 419 insertions(+), 112 deletions(-)
+ src/Ai/Raid/LichKingMechanicsPolicy.h    | 200 +++++++++++++++
+ tests/lich_king_mechanics_test.cpp       | 311 +++++++++++++++++++++++
+ 9 files changed, 735 insertions(+), 133 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
-index 05364674..de20a33e 100644
+index 05364674..2983de95 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions.h
 +++ b/src/Ai/Raid/ICC/Action/ICCActions.h
 @@ -858,6 +858,8 @@ private:
@@ -45,15 +54,39 @@ index 05364674..de20a33e 100644
      Position const* GetMainTankRangedPosition();
      bool TryMoveToPosition(float x, float y, float z, bool forced = true);
 +    bool LeaveWinter(Unit* boss);
-+    bool RouteAroundWinter(float& x, float& y);
++    std::optional<LichKingMechanics::WinterRoute> WinterRouteFor(Unit* boss);
  };
  
  class IccLichKingAddsAction : public AttackAction
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
-index abd93329..77eb53b0 100644
+index abd93329..12bcba90 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
-@@ -373,6 +373,12 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
+@@ -264,6 +264,12 @@ bool IccLichKingNecroticPlagueAction::Execute(Event /*event*/)
+     Unit* fallbackHorror = nullptr;
+     float fallbackDist = 150.0f;
+ 
++    // During a winter a non-tank only goes to a horror it can reach without stepping into it. With none left it holds
++    // below, and the cure gate lets healers dispel (IccLichKingAddsMultiplier).
++    Unit* lichKing = AI_VALUE2(Unit*, "find target", "the lich king");
++    bool const winter = !PlayerbotAI::IsTank(bot) && IccBossWinterWindow(lichKing);
++    Position const winterCenter = winter ? IccWinterCenter(lichKing) : Position();
++
+     for (ObjectGuid const& guid : npcs)
+     {
+         Unit* unit = botAI->GetUnit(guid);
+@@ -273,6 +279,10 @@ bool IccLichKingNecroticPlagueAction::Execute(Event /*event*/)
+         if (!IsLkShambling(unit->GetEntry()))
+             continue;
+ 
++        if (!LichKingMechanics::HorrorReachable({winterCenter.GetPositionX(), winterCenter.GetPositionY()},
++                                                {unit->GetPositionX(), unit->GetPositionY()}, winter))
++            continue;
++
+         float const dist = bot->GetDistance(unit);
+ 
+         Unit* victim = unit->GetVictim();
+@@ -373,6 +383,12 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
      if (!boss)
          return false;
  
@@ -66,7 +99,7 @@ index abd93329..77eb53b0 100644
      Difficulty const diff = bot->GetRaidDifficulty();
  
      if (sPlayerbotAIConfig.EnableICCBuffs && !sPlayerbotAIConfig.LichKingMechanics && boss->IsInCombat() && IsHeroicLk(diff))
-@@ -410,7 +416,8 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
+@@ -410,7 +426,8 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
      // Skull marking during Remorseless Winter.
      // Priority: Shambling Horror > Raging Spirit (both on MT within 10 yd).
      // Only re-mark when the current skull target is dead/gone.
@@ -76,7 +109,7 @@ index abd93329..77eb53b0 100644
      {
          static constexpr float MARK_RANGE = 10.0f;
  
-@@ -459,104 +466,11 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
+@@ -459,104 +476,12 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
      // Teleport back onto the platform if the engine pushed us through
      FixPlatformPosition();
  
@@ -178,15 +211,16 @@ index abd93329..77eb53b0 100644
 -        // wiping the entry mid-staging (tanks always hit this branch).
 -        s_winterStage.erase(winterKey);
 -    }
-+    // Remorseless Winter ticks every second on everyone within 45 yd of the boss. A non-tank inside leaves before
-+    // anything else and never holds there (the old staging held the raid 4 s at a Vile Spirit spot 29-38 yd out, under
-+    // the first tick). Every winter move, a tank's too, goes around the radius (TryMoveToPosition).
++    // Remorseless Winter ticks every second on everyone within 45 yd of the boss. A non-tank inside walks out first
++    // (the old staging held the raid 4 s at a Vile Spirit spot 29-38 yd out, under the first tick); it waits inside
++    // only at the platform's edge before the second winter rebuilds the ring. Every winter move, a tank's too, goes
++    // around the radius (TryMoveToPosition).
 +    if (!PlayerbotAI::IsTank(bot) && LeaveWinter(boss))
 +        return true;
  
      // Defile evacuation has absolute priority over everything else
      if (!IsPositionSafeFromDefile(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 3.0f))
-@@ -727,6 +641,78 @@ Position const* IccLichKingWinterAction::GetMainTankRangedPosition()
+@@ -727,6 +652,77 @@ Position const* IccLichKingWinterAction::GetMainTankRangedPosition()
      return &ICC_LK_FROSTR3_POSITION;
  }
  
@@ -194,15 +228,17 @@ index abd93329..77eb53b0 100644
 +{
 +    auto& leaving = IcecrownHelpers::IccState(bot->GetInstanceId()).winterExitInbound;
 +    ObjectGuid const key = bot->GetGUID();
-+    Position const center = IccWinterCenter(boss);
-+    if (!LichKingMechanics::InsideWinter({center.GetPositionX(), center.GetPositionY()},
-+                                         {bot->GetPositionX(), bot->GetPositionY()}, bot->GetCombatReach()))
++    std::optional<LichKingMechanics::WinterRoute> const route = WinterRouteFor(boss);
++    LichKingMechanics::Point const self = {bot->GetPositionX(), bot->GetPositionY()};
++    if (!route || !LichKingMechanics::InsideWinter(route->center, self, route->reach))
 +    {
 +        leaving.erase(key);
 +        return false;
 +    }
 +
-+    // Drop the fight once, on the way out; later ticks only keep walking.
++    // Drop the fight once, on the way out, with any forced move still pending from before: MoveTo would refuse the
++    // exit until that move's delay ran out.
++    LastMovement& lastMovement = AI_VALUE(LastMovement&, "last movement");
 +    if (!leaving[key])
 +    {
 +        bot->AttackStop();
@@ -210,75 +246,169 @@ index abd93329..77eb53b0 100644
 +        bot->SetTarget(ObjectGuid::Empty);
 +        context->GetValue<Unit*>("current target")->Set(nullptr);
 +        botAI->Reset();
++        lastMovement.clear();
 +        leaving[key] = true;
 +    }
 +
 +    // Head for the bot's own winter spot; the route leaves the radius first, straight out unless the spot is on
 +    // the way.
 +    Position const& rangedPos = *GetMainTankRangedPosition();
-+    float spotX = rangedPos.GetPositionX();
-+    float spotY = rangedPos.GetPositionY();
-+    if (!PlayerbotAI::IsRanged(bot))
-+    {
-+        Position const& meleePos = *GetMainTankPosition();
-+        spotX = (meleePos.GetPositionX() + spotX) * 0.5f;
-+        spotY = (meleePos.GetPositionY() + spotY) * 0.5f;
-+    }
++    Position const& meleePos = *GetMainTankPosition();
++    LichKingMechanics::Point const spot =
++        LichKingMechanics::WinterSpot({meleePos.GetPositionX(), meleePos.GetPositionY()},
++                                      {rangedPos.GetPositionX(), rangedPos.GetPositionY()}, PlayerbotAI::IsRanged(bot));
++    LichKingMechanics::Point const step = LichKingMechanics::WinterStep(*route, self, spot);
 +
-+    // As far out as the floor goes until the second winter rebuilds the ring: hold there and let heals run.
-+    if (!RouteAroundWinter(spotX, spotY))
++    // As far out as the floor goes until the second winter rebuilds the ring: wait there and let heals run.
++    if (LichKingMechanics::WinterWaits(self, step, spot))
 +    {
 +        bot->StopMoving();
 +        return false;
 +    }
 +
-+    TryMoveToPosition(spotX, spotY, PLATFORM_Z, true);
++    auto const move = [&]() { return TryMoveToPosition(step.x, step.y, PLATFORM_Z, true); };
++    auto const elsewhere = [&]()
++    { return LichKingMechanics::Distance({lastMovement.lastMoveToX, lastMovement.lastMoveToY}, step) > 2.0f; };
++    auto const forget = [&]() { lastMovement.clear(); };
++    LichKingMechanics::CommitMove(move, elsewhere, forget);
 +    return true;
 +}
 +
-+bool IccLichKingWinterAction::RouteAroundWinter(float& x, float& y)
++std::optional<LichKingMechanics::WinterRoute> IccLichKingWinterAction::WinterRouteFor(Unit* boss)
 +{
-+    Unit* boss = AI_VALUE2(Unit*, "find target", "the lich king");
-+    if (!boss || (!IccBossHasRemorselessWinter(boss) && !IccBossWinterComing(boss)))
-+        return true;
++    if (!IccBossWinterWindow(boss))
++        return std::nullopt;
 +
 +    Position const center = IccWinterCenter(boss);
 +    LichKingMechanics::Point const c = {center.GetPositionX(), center.GetPositionY()};
-+    LichKingMechanics::Point const self = {bot->GetPositionX(), bot->GetPositionY()};
 +
 +    // A bot on the center leaves toward the raid's side.
 +    Position const& side = *GetMainTankRangedPosition();
-+    LichKingMechanics::Point const sideDir =
++    LichKingMechanics::Point const sidePoint =
 +        LichKingMechanics::AtRadius(c, {side.GetPositionX(), side.GetPositionY()}, 1.0f, {1.0f, 0.0f});
-+    LichKingMechanics::Point const step = LichKingMechanics::WinterStep(
-+        c, self, {x, y}, bot->GetCombatReach(), {sideDir.x - c.x, sideDir.y - c.y}, IccWinterRingMissing(boss));
-+
-+    // Already as far as the floor goes (the second winter's ring is not back yet): wait here.
-+    if (LichKingMechanics::Distance(self, step) < 0.5f && LichKingMechanics::Distance(step, {x, y}) > 0.5f)
-+        return false;
-+
-+    x = step.x;
-+    y = step.y;
-+    return true;
++    LichKingMechanics::WinterRoute route{};
++    route.center = c;
++    route.reach = bot->GetCombatReach();
++    route.fallback = {sidePoint.x - c.x, sidePoint.y - c.y};
++    route.ringMissing = IccWinterRingMissing(boss);
++    route.tank = PlayerbotAI::IsTank(bot);
++    return route;
 +}
 +
  bool IccLichKingWinterAction::IsPositionSafeFromDefile(float x, float y, float /*z*/, float minSafeDistance) const
  {
      static constexpr float BASE_RADIUS = 6.0f;
-@@ -793,6 +779,12 @@ bool IccLichKingWinterAction::IsPositionSafeFromShadowTraps(float x, float y) co
+@@ -793,6 +789,25 @@ bool IccLichKingWinterAction::IsPositionSafeFromShadowTraps(float x, float y) co
  
  bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, float targetZ, bool forced)
  {
-+    if (!RouteAroundWinter(targetX, targetY))
++    // Remorseless Winter: every move goes around the radius, and a detour step keeps the route's limits. The result
++    // says whether a move was made (or the bot is there): LeaveWinter retries a refused one.
++    std::optional<LichKingMechanics::WinterRoute> const route =
++        WinterRouteFor(AI_VALUE2(Unit*, "find target", "the lich king"));
++    LichKingMechanics::Point const self = {bot->GetPositionX(), bot->GetPositionY()};
++    if (route)
 +    {
-+        bot->StopMoving();
-+        return false;
++        LichKingMechanics::Point const step = LichKingMechanics::WinterStep(*route, self, {targetX, targetY});
++        if (LichKingMechanics::WinterWaits(self, step, {targetX, targetY}))
++        {
++            bot->StopMoving();
++            return false;
++        }
++        targetX = step.x;
++        targetY = step.y;
 +    }
++    auto const allowed = [&](float x, float y)
++    { return !route || LichKingMechanics::WinterFallbackAllowed(*route, self, {x, y}); };
 +
      float const dx = targetX - bot->GetPositionX();
      float const dy = targetY - bot->GetPositionY();
      float const dist = std::hypot(dx, dy);
-@@ -2466,7 +2458,7 @@ bool IccLichKingAddsAction::HandleQuakeMechanics(Unit* boss)
+@@ -828,10 +843,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+         }
+ 
+         if (pathSafe)
+-        {
+-            MoveTo(bot->GetMapId(), targetX, targetY, targetZ, false, false, false, true, priority, true, false);
+-            return true;
+-        }
++            return MoveTo(bot->GetMapId(), targetX, targetY, targetZ, false, false, false, true, priority, true, false);
+         // Path crosses defile or shadow trap — fall through to arc-stepping logic
+     }
+ 
+@@ -859,9 +871,10 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+                 continue;
+             if (!bot->IsWithinLOS(testX, testY, targetZ))
+                 continue;
++            if (!allowed(testX, testY))
++                continue;
+ 
+-            MoveTo(bot->GetMapId(), testX, testY, targetZ, false, false, false, true, priority, true, false);
+-            return false;
++            return MoveTo(bot->GetMapId(), testX, testY, targetZ, false, false, false, true, priority, true, false);
+         }
+     }
+ 
+@@ -881,10 +894,10 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+             continue;
+         if (!bot->IsWithinLOS(probeX, probeY, probeZ))
+             continue;
++        if (!allowed(probeX, probeY))
++            continue;
+ 
+-        MoveTo(bot->GetMapId(), probeX, probeY, probeZ,
+-               false, false, false, true, priority, true, false);
+-        return false;
++        return MoveTo(bot->GetMapId(), probeX, probeY, probeZ, false, false, false, true, priority, true, false);
+     }
+ 
+     // Small nudge forward
+@@ -894,11 +907,9 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+         float nudgeZ = targetZ;
+         bot->UpdateAllowedPositionZ(nudgeX, nudgeY, nudgeZ);
+ 
+-        if (bot->IsWithinLOS(nudgeX, nudgeY, nudgeZ))
+-        {
+-            MoveTo(bot->GetMapId(), nudgeX, nudgeY, nudgeZ, false, false, false, true, MovementPriority::MOVEMENT_FORCED, true, false);
+-            return false;
+-        }
++        if (allowed(nudgeX, nudgeY) && bot->IsWithinLOS(nudgeX, nudgeY, nudgeZ))
++            return MoveTo(bot->GetMapId(), nudgeX, nudgeY, nudgeZ, false, false, false, true,
++                          MovementPriority::MOVEMENT_FORCED, true, false);
+     }
+ 
+     // Last resort: move away from the nearest defile to get to safety first
+@@ -932,10 +943,9 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+                 float const escapeX = bot->GetPositionX() + (awayX / awayLen) * 5.0f;
+                 float const escapeY = bot->GetPositionY() + (awayY / awayLen) * 5.0f;
+ 
+-                MoveTo(bot->GetMapId(), escapeX, escapeY, targetZ,
+-                       false, false, false, true,
+-                       MovementPriority::MOVEMENT_FORCED, true, false);
+-                return false;
++                if (allowed(escapeX, escapeY))
++                    return MoveTo(bot->GetMapId(), escapeX, escapeY, targetZ, false, false, false, true,
++                                  MovementPriority::MOVEMENT_FORCED, true, false);
+             }
+         }
+     }
+@@ -945,9 +955,14 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+     if (bot->IsWithinLOS(targetX, targetY, targetZ))
+     {
+         botAI->Reset();
+-        MoveTo(bot->GetMapId(), targetX, targetY, targetZ, false, false, false, true, MovementPriority::MOVEMENT_FORCED, true, false);
++        return MoveTo(bot->GetMapId(), targetX, targetY, targetZ, false, false, false, true,
++                      MovementPriority::MOVEMENT_FORCED, true, false);
+     }
+ 
++    // Nothing left inside the route's limits: stand rather than take an unchecked step.
++    if (route)
++        bot->StopMoving();
++
+     return false;
+ }
+ 
+@@ -2466,7 +2481,7 @@ bool IccLichKingAddsAction::HandleQuakeMechanics(Unit* boss)
  
      static constexpr float QUAKE_MIN = 35.0f;
      static constexpr float QUAKE_MAX = 45.0f;
@@ -287,11 +417,56 @@ index abd93329..77eb53b0 100644
  
      float const dist = bot->GetExactDist2d(boss);
      if (dist >= QUAKE_MIN && dist <= QUAKE_MAX)
+@@ -2484,8 +2499,20 @@ bool IccLichKingAddsAction::HandleQuakeMechanics(Unit* boss)
+     float const targetX = boss->GetPositionX() + (dx / len) * QUAKE_TARGET;
+     float const targetY = boss->GetPositionY() + (dy / len) * QUAKE_TARGET;
+ 
+-    return MoveTo(bot->GetMapId(), targetX, targetY, bot->GetPositionZ(),
+-                  false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
++    // A forced winter move still pending (a ring chord) would refuse this one until its delay ran out.
++    LastMovement& lastMovement = AI_VALUE(LastMovement&, "last movement");
++    auto const move = [&]()
++    {
++        return MoveTo(bot->GetMapId(), targetX, targetY, bot->GetPositionZ(), false, false, false, false,
++                      MovementPriority::MOVEMENT_COMBAT);
++    };
++    auto const elsewhere = [&]()
++    {
++        return LichKingMechanics::Distance({lastMovement.lastMoveToX, lastMovement.lastMoveToY}, {targetX, targetY}) >
++               2.0f;
++    };
++    auto const forget = [&]() { lastMovement.clear(); };
++    return LichKingMechanics::CommitMove(move, elsewhere, forget);
+ }
+ 
+ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlague, Difficulty diff)
 diff --git a/src/Ai/Raid/ICC/ICCMultipliers.cpp b/src/Ai/Raid/ICC/ICCMultipliers.cpp
-index b82c5c75..b75c9924 100644
+index b82c5c75..6f4e0d0d 100644
 --- a/src/Ai/Raid/ICC/ICCMultipliers.cpp
 +++ b/src/Ai/Raid/ICC/ICCMultipliers.cpp
-@@ -1158,14 +1158,27 @@ float IccLichKingAddsMultiplier::GetValue(Action* action)
+@@ -1066,6 +1066,10 @@ float IccLichKingAddsMultiplier::GetValue(Action* action)
+         static constexpr std::array<uint32, 4> HorrorEntries = {NPC_SHAMBLING_HORROR1, NPC_SHAMBLING_HORROR2,
+                                                                 NPC_SHAMBLING_HORROR3, NPC_SHAMBLING_HORROR4};
+ 
++        // During a winter a horror inside its reach is no delivery target (IccLichKingNecroticPlagueAction).
++        bool const winter = IccBossWinterWindow(boss);
++        Position const winterCenter = winter ? IccWinterCenter(boss) : Position();
++
+         // Check whether any Shambling Horror is alive anywhere in the encounter
+         auto const anyHorrorAlive = [&]() -> bool
+         {
+@@ -1076,6 +1080,10 @@ float IccLichKingAddsMultiplier::GetValue(Action* action)
+                 if (!unit || !unit->IsAlive())
+                     continue;
+ 
++                if (!LichKingMechanics::HorrorReachable({winterCenter.GetPositionX(), winterCenter.GetPositionY()},
++                                                        {unit->GetPositionX(), unit->GetPositionY()}, winter))
++                    continue;
++
+                 uint32 const entry = unit->GetEntry();
+                 if (entry == NPC_SHAMBLING_HORROR1 || entry == NPC_SHAMBLING_HORROR2 ||
+                     entry == NPC_SHAMBLING_HORROR3 || entry == NPC_SHAMBLING_HORROR4)
+@@ -1158,14 +1166,27 @@ float IccLichKingAddsMultiplier::GetValue(Action* action)
              return 0.0f;
      }
  
@@ -350,23 +525,25 @@ index fe89127b..fdbc92bf 100644
          std::map<ObjectGuid, bool> rangedInbound;
          std::map<ObjectGuid, StackChoice> mtStackChoice;
 diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
-index 392b347a..25b93b07 100644
+index 392b347a..8488f25b 100644
 --- a/src/Ai/Raid/ICC/ICCShared.cpp
 +++ b/src/Ai/Raid/ICC/ICCShared.cpp
-@@ -227,6 +227,44 @@ bool IccBossHasRemorselessWinter(Unit* boss)
+@@ -227,6 +227,45 @@ bool IccBossHasRemorselessWinter(Unit* boss)
      return IccBossCastingRemorselessWinter(boss);
  }
  
 +bool IccBossWinterComing(Unit* boss)
 +{
-+    // boss_the_lich_king.cpp: below 70% (and again below 40%) he turns passive and point-moves to the center, then
-+    // casts the winter on arrival. His only other passive walk is the outro's, where leaving the middle is harmless.
-+    // No lower health bound: a burst can take him far below 40% before the first walk.
 +    Creature* lichKing = boss ? boss->ToCreature() : nullptr;
-+    return lichKing && lichKing->IsInCombat() && lichKing->HasReactState(REACT_PASSIVE) &&
-+           !lichKing->HealthAbovePct(70) &&
-+           lichKing->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE &&
-+           !IccBossHasRemorselessWinter(lichKing);
++    return lichKing && LichKingMechanics::WinterComing(
++                           lichKing->IsInCombat(), lichKing->HasReactState(REACT_PASSIVE),
++                           lichKing->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE,
++                           lichKing->GetHealthPct(), IccBossHasRemorselessWinter(lichKing));
++}
++
++bool IccBossWinterWindow(Unit* boss)
++{
++    return boss && (IccBossHasRemorselessWinter(boss) || IccBossWinterComing(boss));
 +}
 +
 +Position IccWinterCenter(Unit* boss)
@@ -384,8 +561,7 @@ index 392b347a..25b93b07 100644
 +         {SPELL_REMORSELESS_WINTER1, SPELL_REMORSELESS_WINTER2, SPELL_REMORSELESS_WINTER3, SPELL_REMORSELESS_WINTER4})
 +    {
 +        if (Aura const* aura = boss->GetAura(spell))
-+            return LichKingMechanics::WinterRingMissing(
-+                static_cast<uint32>(std::max(0, aura->GetMaxDuration() - aura->GetDuration())));
++            return LichKingMechanics::WinterRingMissingFromAura(aura->GetMaxDuration(), aura->GetDuration());
 +        if (boss->HasUnitState(UNIT_STATE_CASTING) && boss->FindCurrentSpellBySpellId(spell))
 +            return true;
 +    }
@@ -399,15 +575,17 @@ index 392b347a..25b93b07 100644
  {
      Group* group = bot->GetGroup();
 diff --git a/src/Ai/Raid/ICC/ICCShared.h b/src/Ai/Raid/ICC/ICCShared.h
-index 39a4bee5..96dd5aa7 100644
+index 39a4bee5..765a5614 100644
 --- a/src/Ai/Raid/ICC/ICCShared.h
 +++ b/src/Ai/Raid/ICC/ICCShared.h
-@@ -91,6 +91,12 @@ void IccStripExperienced(Player* bot);
+@@ -91,6 +91,14 @@ void IccStripExperienced(Player* bot);
  bool IccBossCastingBlisteringCold(Unit* boss);
  bool IccBossHasRemorselessWinter(Unit* boss);
  bool IccBossCastingRemorselessWinter(Unit* boss);
 +// The Lich King walking to the platform center to cast a Remorseless Winter (either transition).
 +bool IccBossWinterComing(Unit* boss);
++// A winter is cast or up, or coming.
++bool IccBossWinterWindow(Unit* boss);
 +// Where the winter is centered: the boss once it is cast, the platform center while he walks there.
 +Position IccWinterCenter(Unit* boss);
 +// The throne's outer ring is gone: from the first Quake until the second winter rebuilds it.
@@ -430,10 +608,10 @@ index 73a6d73c..16b72f58 100644
  
  bool IccLichKingAddsTrigger::IsActive()
 diff --git a/src/Ai/Raid/LichKingMechanicsPolicy.h b/src/Ai/Raid/LichKingMechanicsPolicy.h
-index fc2ae18c..4064d650 100644
+index fc2ae18c..e383337e 100644
 --- a/src/Ai/Raid/LichKingMechanicsPolicy.h
 +++ b/src/Ai/Raid/LichKingMechanicsPolicy.h
-@@ -162,5 +162,118 @@ inline bool ShouldHealTerenas(Room room, bool healer, float healthPct)
+@@ -162,5 +162,205 @@ inline bool ShouldHealTerenas(Room room, bool healer, float healthPct)
  {
      return room == Room::Normal && healer && healthPct < 95.0f;
  }
@@ -445,8 +623,11 @@ index fc2ae18c..4064d650 100644
 +inline constexpr float WinterRadius = 45.0f;
 +inline constexpr float WinterMargin = 1.5f;
 +inline constexpr float WinterSlack = 2.0f;
-+// Extra yards inside the winter a bot may walk (0.15 s) to head straight for its spot instead of straight out.
++inline constexpr float DefaultReach = 1.5f;  // DEFAULT_PLAYER_COMBAT_REACH
++// Extra yards inside the winter a bot may walk to head straight for its spot instead of straight out: about 0.15 s
++// for a non-tank, about 1 s for a tank, whose frost spot is usually on the way and whose ring walk costs add control.
 +inline constexpr float WinterExitTolerance = 1.0f;
++inline constexpr float WinterTankExitTolerance = 7.0f;
 +// A Quake collapses the outer ring; the second winter rebuilds it 1.5 s after it lands
 +// (instance_icecrown_citadel.cpp EVENT_SECOND_REMORSELESS_WINTER, EVENT_REBUILD_PLATFORM). Until then the floor
 +// ends at the central platform.
@@ -459,10 +640,12 @@ index fc2ae18c..4064d650 100644
 +inline constexpr unsigned WinterCastMs = 2500, WinterAuraMs = 60000, QuakeAfterWinterMs = 62500, QuakeCastMs = 1500,
 +                          QuakeShatterMs = 5000;
 +inline constexpr float QuakeHold = 40.0f;
++// A Necrotic Plague carrier stands within 3 yd of its Shambling Horror; one more yard covers a larger reach.
++inline constexpr float WinterHorrorMargin = 4.0f;
 +
 +inline float WinterSafe(float reach)
 +{
-+    return WinterRadius + (std::isfinite(reach) && reach > 0.0f ? reach : 1.5f) + WinterMargin;
++    return WinterRadius + (std::isfinite(reach) && reach > 0.0f ? reach : DefaultReach) + WinterMargin;
 +}
 +
 +inline bool InsideWinter(Point center, Point p, float reach) { return Distance(center, p) < WinterSafe(reach); }
@@ -470,6 +653,35 @@ index fc2ae18c..4064d650 100644
 +inline bool WinterRingMissing(unsigned auraElapsedMs)
 +{
 +    return auraElapsedMs < WinterRingRebuildMs + WinterRingMarginMs;
++}
++
++// The second winter's aura, from Aura::GetMaxDuration/GetDuration: an unknown duration (-1) reads as the ring back,
++// never as missing for good.
++inline bool WinterRingMissingFromAura(int maxDurationMs, int durationMs)
++{
++    if (maxDurationMs <= 0 || durationMs < 0)
++        return false;
++    return WinterRingMissing(static_cast<unsigned>(std::max(0, maxDurationMs - durationMs)));
++}
++
++// boss_the_lich_king.cpp: below 70% (and again below 40%) he turns passive and point-moves to the center, then casts
++// the winter on arrival. The outro stops combat first, so its walk never matches. No lower health bound: a burst can
++// take him far below 40% before the first walk.
++inline bool WinterComing(bool inCombat, bool passive, bool pointMove, float healthPct, bool winterUp)
++{
++    return inCombat && passive && pointMove && healthPct <= 70.0f && !winterUp;
++}
++
++// A non-tank's winter spot: the ranged frost spot, or for melee the midpoint between it and the tank's frost spot.
++inline Point WinterSpot(Point frost, Point frostRanged, bool ranged)
++{
++    return ranged ? frostRanged : Point{(frost.x + frostRanged.x) * 0.5f, (frost.y + frostRanged.y) * 0.5f};
++}
++
++// A Shambling Horror a plague carrier can reach without stepping into the winter.
++inline bool HorrorReachable(Point center, Point horror, bool winter)
++{
++    return !winter || Distance(center, horror) >= WinterSafe(DefaultReach) + WinterHorrorMargin;
 +}
 +
 +// Closest approach of the segment ab to c.
@@ -506,57 +718,110 @@ index fc2ae18c..4064d650 100644
 +    return -r * std::cos(off) + std::sqrt(std::max(0.0f, radius * radius - side * side));
 +}
 +
-+// The next point for a bot that keeps out of the winter on its way to dest. A bot inside leaves first and never
-+// holds there: straight out from the center, or straight for its spot when that leaves within WinterExitTolerance
-+// of the straight-out distance (the spot is on the way). A spot inside moves out to the ring on its bearing.
-+// Outside, a path that would cut back in follows the ring in chords that stay outside. With the outer ring not
-+// rebuilt yet, nothing goes past WinterRingEdge. fallback is the unit vector to leave by from the center itself.
-+inline Point WinterStep(Point center, Point bot, Point dest, float reach, Point fallback, bool ringMissing)
++// One bot's view of the winter: where it is centered, the bot's reach, the unit vector to leave by from the center
++// itself, whether the outer ring is gone, and whether the bot is a tank.
++struct WinterRoute
 +{
-+    float const safe = WinterSafe(reach);
-+    float const ring = safe + WinterSlack;
++    Point center;
++    float reach;
++    Point fallback;
++    bool ringMissing;
++    bool tank;
++};
++
++// The line a route keeps out of. A non-tank keeps the margin; a tank keeps only the damage line itself (45 yd plus
++// its reach), so a frost spot reachable without crossing that goes straight.
++inline float WinterLine(WinterRoute const& route)
++{
++    return route.tank ? WinterRadius + (std::isfinite(route.reach) && route.reach > 0.0f ? route.reach : DefaultReach)
++                      : WinterSafe(route.reach);
++}
++
++// The next point for a bot that keeps out of the winter on its way to dest. A bot inside walks out at once: straight
++// out from the center, or straight for its spot when that leaves within the exit tolerance of the straight-out
++// distance (the spot is on the way). A spot inside moves out to the ring on its bearing. Outside, a path that would
++// cut back in follows the ring in chords that stay outside. With the outer ring not rebuilt yet, nothing goes past
++// WinterRingEdge, so a bot may have to wait at that edge inside the winter.
++inline Point WinterStep(WinterRoute const& route, Point bot, Point dest)
++{
++    Point const center = route.center;
++    float const line = WinterLine(route);
++    float const ring = WinterSafe(route.reach) + WinterSlack;
 +    float const r = Distance(center, bot);
-+    Point const bearing = r > 0.5f ? Point{(bot.x - center.x) / r, (bot.y - center.y) / r} : fallback;
++    Point const bearing = r > 0.5f ? Point{(bot.x - center.x) / r, (bot.y - center.y) / r} : route.fallback;
 +    if (Distance(center, dest) < ring)
 +        dest = AtRadius(center, dest, ring, bearing);
 +    Point step = dest;
-+    if (r < safe)
++    if (r < line)
 +    {
 +        // Once a bot heads for its spot it keeps doing so: walking that line only shrinks its extra yards.
++        float const tolerance = route.tank ? WinterTankExitTolerance : WinterExitTolerance;
 +        float const off = WrapAngle(std::atan2(dest.y - bot.y, dest.x - bot.x) - std::atan2(bearing.y, bearing.x));
-+        if (Distance(bot, dest) < 0.01f || LeaveDistance(r, std::abs(off), safe) > safe - r + WinterExitTolerance)
-+            step = AtRadius(center, bot, ring, fallback);
++        if (Distance(bot, dest) < 0.01f || LeaveDistance(r, std::abs(off), line) > line - r + tolerance)
++            step = AtRadius(center, bot, ring, route.fallback);
 +    }
-+    else if (SegmentDistance(bot, dest, center) < safe)
++    else if (SegmentDistance(bot, dest, center) < line)
 +    {
-+        // Walk the ring toward dest, the shorter way, in chords whose closest approach stays at or beyond `safe`.
++        // Walk the ring toward dest, the shorter way, in chords whose closest approach stays at or beyond the line.
 +        float const walk = std::max(r, ring);
 +        float const from = std::atan2(bot.y - center.y, bot.x - center.x);
 +        float const gap = WrapAngle(std::atan2(dest.y - center.y, dest.x - center.x) - from);
-+        float turn = std::min(std::abs(gap), 2.0f * std::acos(std::min(1.0f, safe / walk)) * 0.9f);
-+        step = AtRadius(center, bot, walk, fallback);
++        float turn = std::min(std::abs(gap), 2.0f * std::acos(std::min(1.0f, line / walk)) * 0.9f);
++        step = AtRadius(center, bot, walk, route.fallback);
 +        for (unsigned i = 0; i < 6; ++i, turn *= 0.5f)
 +        {
 +            float const angle = from + (gap < 0.0f ? -turn : turn);
 +            Point const p = {center.x + walk * std::cos(angle), center.y + walk * std::sin(angle)};
-+            if (SegmentDistance(bot, p, center) >= safe - 0.01f)
++            if (SegmentDistance(bot, p, center) >= line - 0.01f)
 +            {
 +                step = p;
 +                break;
 +            }
 +        }
 +    }
-+    if (ringMissing && Distance(center, step) > WinterRingEdge)
++    if (route.ringMissing && Distance(center, step) > WinterRingEdge)
 +        step = AtRadius(center, step, WinterRingEdge, bearing);
 +    return step;
++}
++
++// The route leaves the bot where it stands although it was asked to go elsewhere: it is as far out as the floor goes.
++inline bool WinterWaits(Point bot, Point step, Point dest)
++{
++    return Distance(bot, step) < 0.5f && Distance(step, dest) > 0.5f;
++}
++
++// A detour step (TryMoveToPosition's ways around Defile and Shadow Traps) keeps the route's limits: never past the
++// edge while the ring is missing, and for a non-tank never a point inside the winter that is no farther out than
++// the bot already stands.
++inline bool WinterFallbackAllowed(WinterRoute const& route, Point bot, Point candidate)
++{
++    float const d = Distance(route.center, candidate);
++    if (route.ringMissing && d > WinterRingEdge)
++        return false;
++    return route.tank || d >= WinterSafe(route.reach) || d > Distance(route.center, bot);
++}
++
++// A refused move is tried once more after the bot's last-movement record is cleared, unless that record is this
++// same move still under way: an earlier forced move elsewhere (a dodge, a plague delivery) keeps MoveTo refusing
++// equal-priority moves until its delay runs out (MovementAction::IsWaitingForLastMove), and must not keep a bot in
++// the winter or on the collapsing edge.
++template <class Move, class Elsewhere, class Forget>
++bool CommitMove(Move move, Elsewhere pendingElsewhere, Forget forget)
++{
++    if (move())
++        return true;
++    if (!pendingElsewhere())
++        return false;
++    forget();
++    return move();
 +}
  } // namespace LichKingMechanics
  #endif
 diff --git a/tests/lich_king_mechanics_test.cpp b/tests/lich_king_mechanics_test.cpp
-index 16256266..16810f11 100644
+index 16256266..f187df40 100644
 --- a/tests/lich_king_mechanics_test.cpp
 +++ b/tests/lich_king_mechanics_test.cpp
-@@ -141,6 +141,155 @@ int main()
+@@ -141,6 +141,317 @@ int main()
      auto const drop = Escape({0, 0}, {0, 0}, 43, {}, {{0, 0}, {0, 1}, {1, 0}}, true, valid);
      CHECK(drop && Distance(*drop, {0, 0}) >= 12);
  
@@ -575,44 +840,57 @@ index 16256266..16810f11 100644
 +    std::vector<Point> spots;
 +    for (std::size_t i = 0; i < frost.size(); ++i)
 +    {
++        // The spot choice LeaveWinter makes: ranged at the ranged frost spot, melee halfway to the tank's.
++        CHECK(Distance(WinterSpot(frost[i], frostRanged[i], true), frostRanged[i]) < 0.001f);
++        Point const melee = WinterSpot(frost[i], frostRanged[i], false);
++        CHECK(std::abs(Distance(melee, frost[i]) - Distance(melee, frostRanged[i])) < 0.01f);
 +        spots.push_back(frost[i]);
 +        spots.push_back(frostRanged[i]);
-+        spots.push_back({(frost[i].x + frostRanged[i].x) * 0.5f, (frost[i].y + frostRanged[i].y) * 0.5f});
++        spots.push_back(melee);
 +    }
 +    for (Point p : spots)
 +        CHECK(!InsideWinter(Platform, p, 2.5f)); // A tauren's reach too.
++
++    WinterRoute const dps = {Platform, 1.5f, {1.0f, 0.0f}, false, false};
++    WinterRoute const tank = {Platform, 1.5f, {1.0f, 0.0f}, false, true};
++    WinterRoute const dpsNoRing = {Platform, 1.5f, {1.0f, 0.0f}, true, false};
++    CHECK(WinterLine(dps) == 48.0f);
++    CHECK(WinterLine(tank) == 46.5f);
 +
 +    // Walk a bot at run speed, re-planning every 100 ms like the action does.
 +    constexpr float RunSpeed = 7.0f, Tick = 0.1f;
 +    struct WalkResult
 +    {
-+        float leftAt = -1.0f;    // seconds until it stood outside; 0 when it started there
++        float leftAt = -1.0f;    // seconds until it stood outside the route's line; 0 when it started there
++        float arrivedAt = -1.0f; // seconds until it stood at dest
 +        bool reentered = false;  // inside again after it left
 +        bool held = false;       // a tick inside without moving
 +        float closest = 1e9f;    // nearest it came to the center once outside
 +        float farthest = 0.0f;   // farthest from the center at any time
 +        Point end{};
 +    };
-+    auto walk = [&](Point start, Point dest, float reach, bool ringMissing, float seconds)
++    auto walk = [&](WinterRoute const& route, Point start, Point dest, float seconds)
 +    {
 +        WalkResult result;
 +        Point bot = start;
-+        float const safe = WinterSafe(reach);
++        float const line = WinterLine(route);
 +        for (unsigned tick = 0; tick * Tick < seconds; ++tick)
 +        {
 +            float const t = tick * Tick;
 +            float const r = Distance(Platform, bot);
 +            result.farthest = std::max(result.farthest, r);
-+            if (r >= safe && result.leftAt < 0.0f)
++            if (r >= line && result.leftAt < 0.0f)
 +                result.leftAt = t;
 +            if (result.leftAt >= 0.0f)
 +            {
 +                result.closest = std::min(result.closest, r);
-+                result.reentered |= r < safe - 0.01f;
++                result.reentered |= r < line - 0.01f;
 +            }
-+            Point const step = WinterStep(Platform, bot, dest, reach, {1.0f, 0.0f}, ringMissing);
++            if (Distance(bot, dest) < 0.5f && result.arrivedAt < 0.0f)
++                result.arrivedAt = t;
++            Point const step = WinterStep(route, bot, dest);
 +            float const d = Distance(bot, step);
-+            if (r < safe && d < 0.01f)
++            if (r < line && d < 0.01f)
 +                result.held = true;
 +            float const move = std::min(d, RunSpeed * Tick);
 +            if (d > 0.0f)
@@ -622,8 +900,8 @@ index 16256266..16810f11 100644
 +        return result;
 +    };
 +
-+    // A bot inside walks out by the fastest way (within the tolerance), never holds, never comes back in, and then
-+    // reaches its spot around the edge. From every bearing and depth, toward every winter spot.
++    // A bot inside walks out by the fastest way (within the tolerance), never stops inside, never comes back in, and
++    // then reaches its spot around the edge. From every bearing and depth, toward every winter spot.
 +    unsigned walks = 0;
 +    for (unsigned n = 0; n < 32; ++n)
 +    {
@@ -633,7 +911,7 @@ index 16256266..16810f11 100644
 +            Point const start = {Platform.x + depth * std::cos(angle), Platform.y + depth * std::sin(angle)};
 +            for (Point spot : spots)
 +            {
-+                WalkResult const w = walk(start, spot, 1.5f, false, 60.0f);
++                WalkResult const w = walk(dps, start, spot, 60.0f);
 +                ++walks;
 +                CHECK(!w.held);
 +                CHECK(w.leftAt >= 0.0f && w.leftAt <= (48.0f - depth + WinterExitTolerance) / RunSpeed + 2 * Tick);
@@ -653,7 +931,7 @@ index 16256266..16810f11 100644
 +        Point const start = {Platform.x + 26.0f * std::cos(angle), Platform.y + 26.0f * std::sin(angle)};
 +        for (Point spot : spots)
 +        {
-+            WalkResult const w = walk(start, spot, 1.5f, false, 10.0f);
++            WalkResult const w = walk(dps, start, spot, 10.0f);
 +            CHECK(w.leftAt >= 0.0f && w.leftAt * 1000.0f < WinterCastMs + 1000);
 +        }
 +    }
@@ -661,7 +939,7 @@ index 16256266..16810f11 100644
 +    // A spot inside (the old staging spots) is moved out to the ring on its bearing.
 +    for (Point p : staging)
 +    {
-+        WalkResult const w = walk(Platform, p, 1.5f, false, 30.0f);
++        WalkResult const w = walk(dps, Platform, p, 30.0f);
 +        CHECK(!w.reentered);
 +        CHECK(std::abs(Distance(Platform, w.end) - (48.0f + WinterSlack)) < 0.5f);
 +    }
@@ -672,13 +950,56 @@ index 16256266..16810f11 100644
 +        float const angle = n * 6.283185307f / 32;
 +        Point const start = {Platform.x + 52.0f * std::cos(angle), Platform.y + 52.0f * std::sin(angle)};
 +        Point const farSide = {Platform.x - 58.0f * std::cos(angle), Platform.y - 58.0f * std::sin(angle)};
-+        WalkResult const w = walk(start, farSide, 1.5f, false, 60.0f);
++        WalkResult const w = walk(dps, start, farSide, 60.0f);
 +        CHECK(w.leftAt == 0.0f);
 +        CHECK(!w.reentered && w.closest >= 48.0f - 0.01f);
 +        CHECK(Distance(w.end, farSide) < 0.5f);
 +        // A clear chord goes straight.
 +        Point const nearby = {Platform.x + 58.0f * std::cos(angle + 0.3f), Platform.y + 58.0f * std::sin(angle + 0.3f)};
-+        CHECK(Distance(WinterStep(Platform, start, nearby, 1.5f, {1.0f, 0.0f}, false), nearby) < 0.01f);
++        CHECK(Distance(WinterStep(dps, start, nearby), nearby) < 0.01f);
++    }
++
++    // Tanks keep out of the damage line (45 yd plus reach) only: from the center they go straight for their frost spot
++    // (from within 3.5 yd whatever the bearing), and a frost spot that line does not block is a straight walk. Worst
++    // case (5 yd out, opposite the spot) a tank leaves straight out and walks half the ring: under 28 s.
++    float tankWorst = 0.0f;
++    for (unsigned n = 0; n < 32; ++n)
++    {
++        float const angle = n * 6.283185307f / 32;
++        for (float depth : {0.0f, 5.0f, 20.0f, 40.0f, 46.0f, 50.0f, 58.0f})
++        {
++            Point const start = {Platform.x + depth * std::cos(angle), Platform.y + depth * std::sin(angle)};
++            for (Point spot : frost)
++            {
++                WalkResult const w = walk(tank, start, spot, 60.0f);
++                CHECK(!w.held && !w.reentered);
++                CHECK(w.leftAt >= 0.0f &&
++                      w.leftAt <= (46.5f - std::min(depth, 46.5f) + WinterTankExitTolerance) / RunSpeed + 2 * Tick);
++                CHECK(w.arrivedAt >= 0.0f);
++                tankWorst = std::max(tankWorst, w.arrivedAt);
++                if (depth == 0.0f)
++                    CHECK(w.arrivedAt <= Distance(start, spot) / RunSpeed + 2 * Tick);
++            }
++        }
++    }
++    CHECK(tankWorst > 0.0f && tankWorst < 28.0f);
++    for (Point spot : frost)
++    {
++        // A frost spot across a chord that passes between 46.5 and 48 yd: straight for a tank, around for a non-tank.
++        float const bearing = std::atan2(spot.y - Platform.y, spot.x - Platform.x);
++        bool found = false;
++        for (float off = 0.1f; off < 1.6f && !found; off += 0.05f)
++        {
++            Point const start = {Platform.x + 50.0f * std::cos(bearing + off),
++                                 Platform.y + 50.0f * std::sin(bearing + off)};
++            float const pass = SegmentDistance(start, spot, Platform);
++            if (pass < 46.6f || pass >= 47.9f)
++                continue;
++            found = true;
++            CHECK(Distance(WinterStep(tank, start, spot), spot) < 0.01f);
++            CHECK(Distance(WinterStep(dps, start, spot), spot) > 0.5f);
++        }
++        CHECK(found);
 +    }
 +
 +    // The second winter: until the ring is back the walk stops at the central platform's edge, then goes on.
@@ -686,19 +1007,125 @@ index 16256266..16810f11 100644
 +    CHECK(WinterRingMissing(WinterRingRebuildMs));
 +    CHECK(!WinterRingMissing(WinterRingRebuildMs + WinterRingMarginMs));
 +    CHECK(WinterRingEdge < PlatformRadius);
++    // Aura::GetMaxDuration/GetDuration: elapsed is max minus remaining; an unknown (-1) duration is never "missing".
++    CHECK(WinterRingMissingFromAura(60000, 60000));
++    CHECK(WinterRingMissingFromAura(60000, 58100));
++    CHECK(!WinterRingMissingFromAura(60000, 57900));
++    CHECK(!WinterRingMissingFromAura(60000, 0));
++    CHECK(!WinterRingMissingFromAura(-1, -1));
++    CHECK(!WinterRingMissingFromAura(60000, -1));
++    CHECK(!WinterRingMissingFromAura(0, 0));
++    CHECK(WinterRingMissingFromAura(60000, 61000)); // A refreshed aura reads as just landed.
 +    for (unsigned n = 0; n < 32; ++n)
 +    {
 +        float const angle = n * 6.283185307f / 32;
 +        Point const start = {Platform.x + 20.0f * std::cos(angle), Platform.y + 20.0f * std::sin(angle)};
-+        WalkResult const missing = walk(start, spots[n % spots.size()], 1.5f, true, 20.0f);
++        Point const spot = spots[n % spots.size()];
++        WalkResult const missing = walk(dpsNoRing, start, spot, 20.0f);
 +        CHECK(missing.farthest <= WinterRingEdge + 0.01f);
-+        CHECK(!missing.held || Distance(Platform, missing.end) >= WinterRingEdge - 0.6f);
 +        Point const stop = missing.end;
-+        CHECK(Distance(stop, WinterStep(Platform, stop, spots[n % spots.size()], 1.5f, {1.0f, 0.0f}, true)) < 0.5f);
-+        WalkResult const back = walk(stop, spots[n % spots.size()], 1.5f, false, 60.0f);
++        CHECK(Distance(Platform, stop) >= WinterRingEdge - 0.01f);
++        // The route-hold rule: asked to go on, the route leaves the bot where it stands.
++        CHECK(WinterWaits(stop, WinterStep(dpsNoRing, stop, spot), spot));
++        CHECK(!WinterWaits(stop, WinterStep(dps, stop, spot), spot));
++        WalkResult const back = walk(dps, stop, spot, 60.0f);
 +        CHECK(back.leftAt >= 0.0f &&
 +              back.leftAt <= (48.0f - WinterRingEdge + WinterExitTolerance) / RunSpeed + 2 * Tick);
-+        CHECK(Distance(back.end, spots[n % spots.size()]) < 0.5f);
++        CHECK(Distance(back.end, spot) < 0.5f);
++    }
++    CHECK(!WinterWaits(spots[0], spots[0], spots[0])); // At the spot is not a wait.
++
++    // Detour steps (around Defile or Shadow Traps) keep the route's limits.
++    Point const inner = {Platform.x + 30.0f, Platform.y};
++    CHECK(WinterFallbackAllowed(dps, inner, {Platform.x + 35.0f, Platform.y}));  // farther out
++    CHECK(!WinterFallbackAllowed(dps, inner, {Platform.x + 25.0f, Platform.y})); // deeper in
++    CHECK(!WinterFallbackAllowed(dps, inner, {Platform.x, Platform.y + 30.0f}));  // no farther out
++    CHECK(WinterFallbackAllowed(dps, inner, {Platform.x + 55.0f, Platform.y}));
++    CHECK(!WinterFallbackAllowed(dps, {Platform.x + 50.0f, Platform.y}, {Platform.x + 47.0f, Platform.y}));
++    CHECK(WinterFallbackAllowed(tank, inner, {Platform.x + 25.0f, Platform.y}));   // a tank's detour may go in
++    CHECK(!WinterFallbackAllowed(dpsNoRing, inner, {Platform.x + 43.0f, Platform.y})); // past the missing edge
++    CHECK(!WinterFallbackAllowed({Platform, 1.5f, {1.0f, 0.0f}, true, true}, inner, {Platform.x + 43.0f, Platform.y}));
++    CHECK(WinterFallbackAllowed(dpsNoRing, inner, {Platform.x + 41.0f, Platform.y}));
++
++    // The walk to the center: in combat, passive, on a point move, at or below 70%, before the cast.
++    CHECK(WinterComing(true, true, true, 70.0f, false));
++    CHECK(WinterComing(true, true, true, 2.0f, false)); // a burst far below 40% still counts
++    CHECK(!WinterComing(true, true, true, 70.5f, false));
++    CHECK(!WinterComing(false, true, true, 50.0f, false)); // the outro stops combat first
++    CHECK(!WinterComing(true, false, true, 50.0f, false)); // a charge is not passive
++    CHECK(!WinterComing(true, true, false, 50.0f, false)); // the Frostmourne phase stands still
++    CHECK(!WinterComing(true, true, true, 50.0f, true));
++
++    // A plague carrier's horror: during a winter only one it reaches without stepping in.
++    CHECK(HorrorReachable(Platform, Platform, false));
++    CHECK(!HorrorReachable(Platform, {Platform.x + 50.0f, Platform.y}, true));
++    CHECK(HorrorReachable(Platform, {Platform.x + 52.0f, Platform.y}, true));
++    for (Point p : frost)
++        CHECK(HorrorReachable(Platform, p, true)); // The main tank holds them at the frost spot.
++
++    // A refused exit: MoveTo refuses an equal or lower priority move while a forced one's delay runs (up to 5 s) and
++    // a repeat of the same move (MovementAction::IsWaitingForLastMove, IsDuplicateMove).
++    struct FakeMover
++    {
++        Point last{};
++        unsigned until = 0, now = 0;
++        int priority = 0;
++        bool Move(Point target, int pri)
++        {
++            if (Distance(last, target) < 0.01f && now < until)
++                return false;
++            if (pri <= priority && now < until)
++                return false;
++            last = target;
++            priority = pri;
++            until = now + 3000;
++            return true;
++        }
++        void Clear() { *this = FakeMover{{}, 0, now, 0}; }
++    };
++    constexpr int Forced = 4;
++    Point const exitPoint = {Platform.x + 50.0f, Platform.y};
++    Point const horror = {Platform.x + 20.0f, Platform.y};
++    {
++        // Without the commit: a pending forced plague delivery keeps the bot walking in.
++        FakeMover mover;
++        mover.Move(horror, Forced);
++        mover.now = 100;
++        CHECK(!mover.Move(exitPoint, Forced));
++        CHECK(Distance(mover.last, horror) < 0.01f);
++    }
++    {
++        FakeMover mover;
++        mover.Move(horror, Forced);
++        mover.now = 100;
++        bool const moved = CommitMove([&]() { return mover.Move(exitPoint, Forced); },
++                                      [&]() { return Distance(mover.last, exitPoint) > 2.0f; },
++                                      [&]() { mover.Clear(); });
++        CHECK(moved && Distance(mover.last, exitPoint) < 0.01f);
++    }
++    {
++        // The same exit already under way is left alone: no clear, no restart.
++        FakeMover mover;
++        mover.Move(exitPoint, Forced);
++        unsigned const started = mover.until;
++        mover.now = 100;
++        bool cleared = false;
++        bool const moved = CommitMove([&]() { return mover.Move(exitPoint, Forced); },
++                                      [&]() { return Distance(mover.last, exitPoint) > 2.0f; },
++                                      [&]() { cleared = true; mover.Clear(); });
++        CHECK(!moved && !cleared && mover.until == started);
++    }
++    {
++        // The Quake's walk in (combat priority) after a forced ring chord.
++        constexpr int Combat = 3;
++        Point const quake = {Platform.x + QuakeHold, Platform.y};
++        FakeMover mover;
++        mover.Move({Platform.x + 50.0f, Platform.y + 10.0f}, Forced);
++        mover.now = 100;
++        bool const moved = CommitMove([&]() { return mover.Move(quake, Combat); },
++                                      [&]() { return Distance(mover.last, quake) > 2.0f; },
++                                      [&]() { mover.Clear(); });
++        CHECK(moved && Distance(mover.last, quake) < 0.01f);
 +    }
 +
 +    // Quake: the winter ends as the Quake starts, so nothing keeps the raid out past it, and from any winter spot

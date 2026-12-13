@@ -101,27 +101,42 @@ The patch applies whether `Playerbots.LichKingMechanics` is on or off.
 - **No staging.** A non-tank inside 45 yards plus its reach plus 1.5 yards
   (48 yards for most players) drops its fight once and walks out: straight out
   from him, or straight for its winter spot when that costs at most one more
-  yard inside. It does nothing else until it is out.
+  yard inside. Leaving outranks its other actions. A forced move still pending
+  from another action (a dodge, a plague delivery) is cleared first, and a
+  refused exit is cleared and retried the same tick, so MoveTo's wait for the
+  last move cannot keep it in. Higher-priority emergency dodges can still move
+  it for a moment.
 - **Early start.** When he turns passive and walks to the platform center for a
   winter (below 70% and again below 40%), non-tanks start leaving. From near him
   the cast and the first tick alone are too short; a bot 26 yards out at the
   cast still makes it. Tanks keep their usual flow until the cast.
 - **Around, never through.** Every winter move, a tank's included, is routed: a
   spot inside the radius moves out to 50 yards on its bearing, and a path that
-  would cut back in walks the ring in chords that stay outside. Tanks still
-  hold the Raging Spirits and Shambling Horrors at the frost spots, 57-59 yards
-  out; the assist tank taunts from the ring instead of walking in after an add.
-  A non-tank's ordinary move toward a unit inside the radius (reach to melee,
-  to cast, to heal, to resurrect) is dropped while the winter lasts.
+  would cut back in walks the ring in chords that stay outside. Detour steps
+  around Defile and Shadow Traps keep the same limits. A non-tank's ordinary
+  move toward a unit inside the radius (reach to melee, to cast, to heal, to
+  resurrect) is dropped while the winter lasts.
+- **Tanks** still hold the Raging Spirits and Shambling Horrors at the frost
+  spots, 57-59 yards out; the assist tank taunts from the ring instead of
+  walking in after an add. A tank keeps out of the damage line only (45 yards
+  plus its reach), so a frost spot that line does not block is a straight walk,
+  and it heads straight for the spot when that costs at most 7 more yards
+  inside (from within 3.5 yards of the center it always does). Worst case, a
+  tank 5 yards out on the far side leaves straight out and walks half the ring:
+  about 28 s, holding no adds on the way.
+- **Necrotic Plague.** During the winter (and the walk before it) a non-tank
+  carrier only walks to a Shambling Horror at least 52 yards out; with none
+  left it holds, and healers may dispel it.
 - **The second winter's floor.** A Quake leaves only the central platform; the
   second winter rebuilds the ring 1.5 s after it lands. Until 2 s after that,
-  no winter move goes past 42 yards. Bots wait at the edge, heals keep running,
-  and they walk out once the ring is back. The first tick of the second winter
-  can still catch them there.
+  no winter move goes past 42 yards. Bots wait at the edge, inside the winter,
+  heals keep running, and they walk out once the ring is back. The first tick
+  of the second winter can still catch them there.
 - **The Quake.** The winter ends as the Quake starts (62.5 s after the cast
   began), so nothing holds the raid out past it. The Quake's 1.5 s cast plus the
   5 s before the edge shatters leave time to walk from any frost spot (at most
-  64 yards out) in to 40 yards in under 3.5 s.
+  64 yards out) in to 40 yards in under 3.5 s. A pending forced winter move that
+  would refuse that walk is cleared and the walk retried.
 
 Supervised checks: on both winters, deaths and hits from the tick spells above
 should stop in `training hurt`; non-tanks should be outside 48 yards before the
