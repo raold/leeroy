@@ -1266,12 +1266,24 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
   never meet. 0 lets every bot finish its cast first. Pure policy in `Lib/LeeroyMechanicSpacing.*`.
 - **Encounter spacing (`Leeroy.Mechanics.Spacing`, default 1, `.reload config`).** A boss whose ground effect drops
   on a random member hits everyone within its reach of that member, so the fewer bodies stand near each other, the
-  fewer it catches. While a listed boss is alive and in combat round the responders (Lady Deathwhisper, creature
-  36855 on map 631: Death and Decay's 8 yards plus a body's 1.5-yard reach, 9.5 yards; the boss is looked for only
-  while one of them fights), the responder's healers and ranged keep that distance from every other member of the
-  group or raid within 60 yards (the owner included), and from the fresh steps (under 2 seconds old) the others are
-  walking to. It exists only where the mind sent the raid's table (`[raidplay] respond`), as the responder does.
-  - **When a bot spaces.** Only while no mechanic binds it (a Death and Decay in force pauses it for everyone there),
+  fewer it catches. While a listed boss is alive and in combat round the responders (the boss is looked for only
+  while one of them fights), the responder's healers and ranged keep that boss's distance from every other member of
+  the group or raid within 60 yards (the owner included), and from the fresh steps (under 2 seconds old) the others
+  are walking to. It exists only where the mind sent the raid's table (`[raidplay] respond`), as the responder does.
+  One fight per map (`kSpacingEncounters`):
+  - Lady Deathwhisper (creature 36855, map 631): Death and Decay's 8 yards plus a body's 1.5-yard reach, 9.5 yards,
+    and stock's phase-two regroup ring below.
+  - Grand Widow Faerlina (15953, map 533): Rain of Fire's 10 yards round a random player of her threat list plus the
+    reach, 11.5 yards. Stock has only its generic `avoid aoe` for her. From the stored pulls (2 offline 10-man pulls,
+    18 landings with full cast lists): 3.96 bodies stood within 11.5 yards of a random member at each landing, about
+    1.9 once settled at this spacing (-53%; Deathwhisper's same reading, -46%, came out about -42% in the micro-sim).
+  - Lord Jaraxxus (34780, map 649): Fel Lightning strikes a random player and jumps to the nearest within 10 yards,
+    three bodies in all; a jump counts both bodies' reach, 13 yards. Stock has nothing for him, and the playbook's
+    `spread` rule for it starts only once the instant has hit. Stored pulls (3 offline 10-man, one 25-man; 21
+    casts): 2.05 bodies per chain, about 1.44 settled (-30%; -23% if a jump reached only 10 yards between centres).
+    Melee and tanks still chain among themselves.
+  - **When a bot spaces.** Only while no mechanic binds it (a Death and Decay, a Rain of Fire, the Fel Lightning
+    spread or an Infernal Eruption in force pauses it for everyone it binds),
     never a tank or a melee member (they stay on the boss), and only while it is idle: never while it prepares a cast
     or channels (Penance, Divine Hymn, Blizzard), since a step would end it. Stock's own moves come first: a bot a
     hostile creature other than the boss has as its victim (an add chasing it: stock's add evasion), one whose last
@@ -1300,7 +1312,10 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
     steps). **25-man is unverified**: the dojo's `icc-deathwhisper` fixture is 10-man, so the gate must hold for
     10-man and live 25-man pulls are watched (phase-two `p2_per_bot_min=` and `p2_cut=`, deaths). The gate's churn
     lines (keep at 10 or fewer steps per bot per minute in phase two, kill above 20) skip any run whose `p2_seconds` is
-    under 20, where a few steps read high; its kill-time line counts only runs that end in a kill (DONE).
+    under 20, where a few steps read high; its kill-time line counts only runs that end in a kill (DONE). Faerlina and
+    Jaraxxus are unverified in the dojo too: no fixture fights Faerlina (`naxx-gothik-pass` only sets her dead), and
+    Jaraxxus is fought only inside `toc-full`; their `mechanic_spacing` lines carry no `regroup` line and `p2_` fields
+    of 0.
 - Logs: `mechanic_response id=<playbook mechanic> spell= kind= members=<moved> map= instance= cancelled= inside=
   stopped=` when each ends, `members` counting the bots whose forced move was issued (the training ground's
   per-mechanic checks measure the effect), `inside` the bound responders standing in its area to leave when it
