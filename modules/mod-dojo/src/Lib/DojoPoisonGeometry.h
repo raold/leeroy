@@ -68,4 +68,48 @@ inline SlimeThreat Threat(float px, float py, float sx, float sy, float dx, floa
     out.reaches = out.yards <= blast && out.arrivalMs <= castMs + graceMs;
     return out;
 }
+
+// The `clouds` case (DojoPoison.cpp): Grobbulus's poison cloud (npc 16363, the real one with its own script) is set
+// under every member of a party fighting a training dummy, round after round. The cloud starts its poison aura
+// (28158, Poison 28241 on everything within its growing reach) a second after it appears, and nothing but the
+// member's own movement ends the exposure: a static ground zone with no landing deadline, the hazard exit's urgent
+// path. Pure accounting of one exposure (one cloud under one member), one world tick at a time.
+inline constexpr std::uint32_t Cloud = 16363, CloudAura = 28158, CloudPoison = 28241, TrainingDummy = 31146;
+struct CloudExposure
+{
+    bool started = false;        // the cloud's poison was seen on
+    bool left = false;           // the member was outside its reach with the poison on, at least once
+    bool ended = false;          // the cloud is gone, or the case is over
+    std::uint32_t insideMs = 0;  // time inside the reach while the poison was on, re-entries included
+    std::uint32_t leaveMs = 0;   // from the poison's start to the first moment outside it (the member's answer)
+};
+// One tick of `diffMs`: `poisonOn` the cloud carries its aura, `inside` the member stands within its reach (alive).
+// True on the tick the member first leaves.
+inline bool CloudSample(CloudExposure& e, bool poisonOn, bool inside, std::uint32_t diffMs)
+{
+    if (e.ended || !poisonOn)
+        return false;
+    if (!e.started)
+    {
+        e.started = true;
+        if (!inside)
+        {
+            e.left = true; // it was already out when the poison began: an answer of 0
+            return true;
+        }
+    }
+    if (inside)
+    {
+        e.insideMs += diffMs;
+        if (!e.left)
+            e.leaveMs += diffMs;
+        return false;
+    }
+    if (e.left)
+        return false;
+    e.left = true;
+    return true;
+}
+// The cloud is gone (it despawns CloudLifeMs after it appeared) or the case ends: an exposure still open never left.
+inline void CloudEnd(CloudExposure& e) { e.ended = true; }
 }

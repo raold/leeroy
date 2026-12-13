@@ -24,6 +24,15 @@ ANOVA), at least SPREAD_KEEP, the members' means apart beyond chance (an F test 
 the control's beyond chance (each member's treatment mean against its own control mean, the same guids). A keep covers
 what acted: the follow delay, precision (the spots it moved) and, only when the treatment waited enough urgent delays,
 the urgent path; the report's `scope` says which.
+
+`poison-clouds` is the urgent case: Grobbulus's poison cloud set under every member of the owner's party, round after
+round (poison.py `clouds`). It is a static ground zone with no landing deadline, where the hazard exit waits the urgent
+delay. Its judge needs the urgent delay to have acted (URGENT_MIN_WAITS waited, URGENT_MIN_MEMBERS members put in a
+cloud), else the decision is `not_exercised`, and adds a kill on time inside a cloud: the treatment's mean time inside
+per exposure may exceed the control's by at most INSIDE_TOLERANCE_MS (PROFILE_INSIDE_TOLERANCE_MS for the profiles
+flip, which keeps the population's mean reaction). With `flip="profiles"` it judges the urgent spread, the same
+noise-corrected tests on the members' urgent delays, and counts members exercised from their own `humanizer_member`
+lines.
 """
 from __future__ import annotations
 
@@ -55,7 +64,19 @@ FLIP_SIDES = {"enable": SIDES,
                            "treatment": dict(SIDES["treatment"], **dict(zip(PROFILE_KEYS, ("1", "1"))))}}
 # toc-slime-pools is primary (the pools tick, so a slow exit costs hits); Living Poison's control had none in 14 runs.
 # Either can have a zero baseline, which the floor below covers.
-CASES = ("toc-slime-pools", "poison-cross")
+CASES = ("toc-slime-pools", "poison-cross", "poison-clouds")
+# poison-clouds: the urgent path counts as exercised once the treatment waited this many urgent delays (the minute
+# lines' urgent_delays, pooled) and every treatment run put this many members in a cloud with its poison on.
+URGENT_MIN_WAITS = 30
+URGENT_MIN_MEMBERS = 8
+# poison-clouds kill: the treatment's mean time inside a cloud per exposure over the control's by more than this. The
+# urgent delay is at most 1 s (kUrgent's ceiling), so a mean rising by more than the whole ceiling means members held
+# beyond the delay itself.
+INSIDE_TOLERANCE_MS = 1000.0
+# The same kill for the profiles flip, whose control already runs the humanizer: the profiles keep the population's
+# mean reaction (0.995), so the mean time inside may rise by a quarter second (lapses and noise), no more.
+PROFILE_INSIDE_TOLERANCE_MS = 250.0
+CLOUD_MEMBERS = 9
 MIN_PAIRS = 3
 MAX_PAIRS = 20
 SLIME_MEMBERS = 10
@@ -478,6 +499,30 @@ def poison_measures(child):
                 deaths=len(deaths), outcome=outcome)
 
 
+def clouds_measures(child):
+    """One clouds run from its own receipt: the cloud's poison hits over the members' observed minutes, every death,
+    its exposures and time inside, the members it put in a cloud, and the case's own rule (`outcome`: every exposure
+    answered, poison.py's)."""
+    o = child.get("observation") if isinstance(child.get("observation"), dict) else {}
+    plumbing = list(child.get("plumbing_problems") or [])
+    for key in ("verdict_error", "restore_error"):
+        if child.get(key):
+            plumbing.append(f"{key}: {child[key]}")
+    clouds = o.get("clouds")
+    observe = _int(o.get("observe_ms"))
+    deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
+    if not poison.clouds_valid(clouds) or not observe or deaths is None:
+        plumbing.append("no cloud, time or death receipt")
+        return dict(plumbing=plumbing, hits=None, member_minutes=None, deaths=None, outcome=[], exposures=None,
+                    inside_ms=None, exposed_members=None)
+    summary = poison.clouds_summary(clouds)
+    outcome = ["a member stayed in a cloud until it went (or died in it)"] if summary["unanswered"] else []
+    return dict(plumbing=plumbing, hits=clouds["hits"], member_minutes=CLOUD_MEMBERS * observe / 60000,
+                deaths=len(deaths), outcome=outcome, exposures=summary["exposures"],
+                inside_ms=sum(m["inside_ms"] for m in clouds["members"]), exposed_members=summary["exposed_members"],
+                answer_ms=summary["answer_ms"])
+
+
 def _read(path):
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
 
@@ -500,6 +545,8 @@ def summarise(case, side, pair, child):
     try:
         if case == "poison-cross":
             measures = poison_measures(child)
+        elif case == "poison-clouds":
+            measures = clouds_measures(child)
         else:
             if child.get("cleanup") is not True:
                 record["plumbing"].append("the offline job's cleanup was not proved")
@@ -557,9 +604,10 @@ def _stacking(runs):
                                               "crowded", "lapses", "jittered")})
 
 
-def _profiles_success(sides, measured, rate, misses, notes):
+def _profiles_success(sides, measured, rate, misses, notes, case=None):
     """The profiles flip's keep targets: hits within +20% of control and the spread between members, scoped to what
-    acted in the treatment (`measured["scope"]`)."""
+    acted in the treatment (`measured["scope"]`). On poison-clouds the urgent spread is the target: nobody follows
+    there, and the urgent delay is what the case is for."""
     keep_line = HIT_KEEP * rate["control"]
     success = dict(hits=dict(value=rate["treatment"], target=f"<= {HIT_KEEP} x control ({keep_line:.3f})",
                              met=rate["treatment"] <= keep_line))
@@ -577,7 +625,10 @@ def _profiles_success(sides, measured, rate, misses, notes):
     acted = measured["treatment"]["stacking"]["acted"]
     scope = []
     follow = spreads["follow"]
-    if not follow["measurable"]:
+    if not follow["measurable"] and case == "poison-clouds":
+        notes.append("follow delays do not act in poison-clouds (nobody follows): the follow spread is not judged "
+                     "here")
+    elif not follow["measurable"]:
         misses.append(f"follow spread: fewer than {MIN_SPREAD_MEMBERS} members drew {MIN_MEMBER_DRAWS} or more follow "
                       "delays on both sides of a sample: run more pairs")
     else:
@@ -599,6 +650,9 @@ def _profiles_success(sides, measured, rate, misses, notes):
         success["urgent_spread"] = dict(value=urgent["ratio"], basis=basis,
                                         target=f">= {SPREAD_KEEP}, members apart and above control beyond chance "
                                                f"(p < {SPREAD_ALPHA})", met=urgent["ok"])
+    elif case == "poison-clouds":
+        misses.append(f"urgent spread: the treatment waited {acted['urgent_delays']} urgent delays; fewer than "
+                      f"{MIN_SPREAD_MEMBERS} members drew {MIN_MEMBER_DRAWS} or more on both sides of a sample")
     else:
         notes.append(f"scope: the treatment waited {acted['urgent_delays']} urgent delays ({acted['urgent_skipped']} "
                      f"skipped by a deadline; {MIN_URGENT_WAITS} and a spread over {MIN_SPREAD_MEMBERS} members are "
@@ -670,7 +724,7 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
                     plumbing.append(f"{where}: {m['torn']} humanizer_member lines were cut short")
                 if m.get("profiles") and m["profiles"] != [want]:
                     plumbing.append(f"{where}: a humanizer_member line says profiles={1 - want}, not the side's {want}")
-            if case == "poison-cross" and not h["totals"]["samples"]:
+            if case in ("poison-cross", "poison-clouds") and not h["totals"]["samples"]:
                 plumbing.append(f"{where}: the humanizer's pass never sampled the party (Measure off, or the party "
                                 "was not the owner's)")
             if case == "toc-slime-pools" and (side == "treatment" or profiles) and not h["lines"]:
@@ -750,9 +804,24 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
                  "scans are its own world_us, spread over the same updates (whole-run minutes over the job's updates, "
                  "so it errs high)")
     if profiles:
-        _profiles_success(sides, measured, rate, misses, notes)
-        return result("kill" if kill else "hold" if misses else "keep")
+        exercised = None
+        if case == "poison-clouds":
+            # Members exercised: those whose own humanizer_member lines show an urgent delay waited.
+            urgent_members = sum(1 for m in pooled_members(sides["treatment"]).values() if m.get("urgent", 0) > 0)
+            exercised = _clouds_checks(sides, measured, kill, misses, notes, PROFILE_INSIDE_TOLERANCE_MS,
+                                       urgent_members)
+        _profiles_success(sides, measured, rate, misses, notes, case)
+        if kill:
+            return result("kill")
+        if exercised is False:
+            return result("not_exercised")
+        return result("hold" if misses else "keep")
     acted = treatment["stacking"]["acted"]
+    if case == "poison-clouds":
+        exercised = _clouds_checks(sides, measured, kill, misses, notes, INSIDE_TOLERANCE_MS)
+        if kill:
+            return result("kill")
+        return result("hold" if misses else "keep") if exercised else result("not_exercised")
     quiet = [what for what, done in (
         ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
         (f"H2's urgent delay never held a bot ({acted['urgent_skipped']} answers skipped it): this receipt does not "
@@ -788,9 +857,47 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
     return result("kill" if kill else "hold" if misses else "keep")
 
 
+def _inside_per_exposure(runs):
+    """Mean ms inside a cloud per exposure, pooled over a side's runs; None without exposures."""
+    inside, exposures = _pooled(runs, "inside_ms"), _pooled(runs, "exposures")
+    return inside / exposures if inside is not None and exposures else None
+
+
+def _clouds_checks(sides, measured, kill, misses, notes, tolerance, urgent_members=None):
+    """poison-clouds after the shared kill lines: the kill on time inside a cloud (`tolerance` ms over the control's
+    mean per exposure), and whether the urgent path was exercised at all: URGENT_MIN_WAITS waited in the treatment
+    and URGENT_MIN_MEMBERS members put in a cloud in every run (and, given `urgent_members`, the members whose own
+    lines show a wait). A kill stands whether or not the path was exercised."""
+    inside = {side: _inside_per_exposure(sides[side]) for side in SIDES}
+    measured["inside_ms_per_exposure"] = inside
+    if inside["control"] is None or inside["treatment"] is None:
+        misses.append("no cloud exposure to compare time inside over")
+    elif inside["treatment"] > inside["control"] + tolerance:
+        kill.append(f"members stayed {inside['treatment']:.0f} ms inside a cloud per exposure against the control's "
+                    f"{inside['control']:.0f} ms, over the {tolerance:.0f} ms tolerance")
+    acted = measured["treatment"]["stacking"]["acted"]
+    exposed = [r.get("exposed_members") for r in sides["treatment"]]
+    waited = acted["urgent_delays"]
+    least = min((e for e in exposed if type(e) is int), default=0)
+    exercised = (waited >= URGENT_MIN_WAITS and len(exposed) > 0 and all(type(e) is int for e in exposed)
+                 and least >= URGENT_MIN_MEMBERS and (urgent_members is None or urgent_members >= URGENT_MIN_MEMBERS))
+    measured["urgent"] = dict(waited=waited, skipped=acted["urgent_skipped"], urgent_ms=acted["urgent_ms"],
+                              exposed_members=exposed, members_waited=urgent_members, exercised=exercised)
+    notes.append("stacking, herd and facing are reported, not judged: a fight under clouds is not his walk")
+    if not exercised:
+        who = f"{least} members put in a cloud in a run" + (
+            f", {urgent_members} with a wait of their own" if urgent_members is not None else "")
+        notes.append(f"not exercised: the treatment waited {waited} urgent delays ({acted['urgent_skipped']} skipped) "
+                     f"with as few as {who}; the urgent path needs {URGENT_MIN_WAITS} waits and "
+                     f"{URGENT_MIN_MEMBERS} members")
+    return exercised
+
+
 def _child(case, layout, log):
     if case == "poison-cross":
         return poison.run(layout, case="cross", profile=True, log=log)
+    if case == "poison-clouds":
+        return poison.run(layout, case="clouds", profile=True, log=log)
     return offline.run(layout, target="toc-slime-pools", profile=True, log=log)
 
 
