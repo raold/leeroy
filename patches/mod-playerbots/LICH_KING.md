@@ -171,7 +171,9 @@ them.
   Light, Flash Heal, Riptide, Lesser Healing Wave, Nourish, Regrowth), through
   the same helper the Lich King mechanics use.
 - The trigger checks every 500 ms and hands its member to the action, so the
-  group is scanned once. The action runs at `ACTION_LIGHT_HEAL`, below every
+  group is scanned once. The action queue may deliver that pick up to 5 s
+  later, so the action checks again (still infested, still in the gap, healer
+  still above its mana floor and out of the winter) and otherwise drops it. The action runs at `ACTION_LIGHT_HEAL`, below every
   party heal (the lowest, resto druids' almost-full heals, sit at 10.1-10.3).
   During a winter's cast it is held like every non-heal action.
 - It applies only while heroic Infest is on someone, which happens in phases
