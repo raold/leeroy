@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import sys
 
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+
 
 def be_polite(threads: int = 4) -> None:
     """Lower this process's priority and cap its math threads; call before numpy or torch start their pools."""
@@ -12,9 +14,14 @@ def be_polite(threads: int = 4) -> None:
         os.environ[var] = str(threads)  # outright: an inherited larger value must not win
     if sys.platform == "win32":
         import ctypes
-        below_normal = 0x00004000
+        from ctypes import wintypes
         kernel32 = ctypes.windll.kernel32
-        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal)
+        # HANDLE in and out: with ctypes' default int restype the current-process pseudo-handle (-1) is truncated to
+        # 32 bits on 64-bit Windows and the call silently fails
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetPriorityClass.restype = wintypes.BOOL
+        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
     else:
         try:
             os.nice(5)

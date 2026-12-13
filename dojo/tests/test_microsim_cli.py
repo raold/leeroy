@@ -36,6 +36,17 @@ def test_the_halion_arena_runs_no_optimiser_before_its_gate(tmp_path):
     assert done.stderr.count("fidelity gate") == 4
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows priority class")
+def test_be_polite_really_lowers_the_priority_on_windows():
+    code = ("import ctypes, sys\nfrom ctypes import wintypes\nfrom leeroy_dojo.microsim.proc import be_polite, "
+            "BELOW_NORMAL_PRIORITY_CLASS\nbe_polite(4)\nk = ctypes.windll.kernel32\n"
+            "k.GetCurrentProcess.restype = wintypes.HANDLE\nk.GetPriorityClass.argtypes = [wintypes.HANDLE]\n"
+            "k.GetPriorityClass.restype = wintypes.DWORD\n"
+            "sys.exit(0 if k.GetPriorityClass(k.GetCurrentProcess()) == BELOW_NORMAL_PRIORITY_CLASS else 1)\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
 def test_the_data_directory_is_never_guessed(monkeypatch):
     monkeypatch.delenv(DATA_ENV, raising=False)
     with pytest.raises(SystemExit):
