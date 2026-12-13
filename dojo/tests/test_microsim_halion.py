@@ -220,12 +220,21 @@ def test_without_a_usable_pull_or_log_the_gate_is_blocked(tmp_path):
     assert out["informative"]["measured_bot_carries"] == 4
 
 
-def test_a_tg_only_pull_can_never_pass_without_a_log(tmp_path):
-    (tmp_path / "halion_pulls.json").write_text(json.dumps([synthetic_pull()]), encoding="utf-8")
+def test_tg_only_pulls_can_never_pass_without_a_log(tmp_path, monkeypatch):
+    # two usable tg pulls whose random-target replays match their totals exactly: two informative checks, still no
+    # pass, because without a combat log nothing counts as independent
+    pulls = [synthetic_pull("p1"), synthetic_pull("p2", start_ms=2_000_000)]
+    for p in pulls:
+        p["members"]["2"]["expl_hits"] = 20
+    (tmp_path / "halion_pulls.json").write_text(json.dumps(pulls), encoding="utf-8")
+
+    class Hits:
+        hits_other_per_cast = 5.0  # 4 recorded casts a pull: 20 simulated against 20 measured
+
+    monkeypatch.setattr(HR, "evaluate", lambda *a, **k: Hits())
     out = G.gate(tmp_path, runs=4)
-    assert out["passed"] is False
-    assert out["status"] in ("INCONCLUSIVE (data): needs a combat log", "FAILED (kill: fidelity)")
-    assert out["status"] == "INCONCLUSIVE (data): needs a combat log"  # 0 measured against a near-0 simulation
+    assert [c["state"] for c in out["checks"].values()] == ["informative", "informative"]
+    assert out["passed"] is False and out["status"] == "INCONCLUSIVE (data): needs a combat log"
 
 
 def test_the_poisson_path_and_the_three_states():
@@ -245,11 +254,30 @@ def test_the_verdict_needs_two_informative_independent_checks():
           G.TICKS: c("uninformative")}
     assert G.verdict(ok) == ("PASSED", True)
     one = dict(ok, **{G.SELF: c("uninformative")})
-    assert G.verdict(one, more={G.HITS: 0, G.SELF: 14, G.HITS_RULE: 30}) == \
-        ("INCONCLUSIVE (data): ~14 more bot carries", False)
+    assert G.verdict(one, more={G.HITS: 0, G.SELF: 14}) == ("INCONCLUSIVE (data): ~14 more bot carries", False)
+    assert "~0" not in G.verdict(one, more={G.HITS: 0, G.SELF: 0})[0]
     assert G.verdict(dict(ok, **{G.TICKS: c("failed")})) == ("FAILED (kill: fidelity)", False)
     # ticks follow from the calibration target and never count as independent
     assert G.verdict({G.TICKS: c("informative"), G.HITS: c("informative")}, more={})[0].startswith("INCONCLUSIVE")
+
+
+def test_hits_under_the_rule_never_stands_in_for_a_second_independent_check():
+    # the re-review's case: measured hits 10 against 6.2 (crowd from tracks) and 7.0 (whole raid under the rule),
+    # both informative and within 2x, but one measured number; fire on the carrier 5 against 7.1, uninformative
+    checks = {G.LOG_CALIBRATION[0]: G.ratio_check(2.5, 2.4, "calibration"),
+              G.LOG_CALIBRATION[1]: G.ratio_check(3.0, 2.9, "calibration"),
+              G.TICKS: G.count_check(5.0, 6, "held-out", n=8),
+              G.HITS: G.count_check(6.2, 10, "held-out", n=8),
+              G.HITS_RULE: G.count_check(7.0, 10, "held-out", n=8),
+              G.SELF: G.count_check(7.1, 5, "held-out", n=8)}
+    assert [checks[k]["state"] for k in (G.HITS, G.HITS_RULE, G.SELF)] == ["informative", "informative",
+                                                                          "uninformative"]
+    assert G.HITS_RULE not in G.INDEPENDENT
+    status, passed = G.verdict(checks, more={G.HITS: 0, G.SELF: 4})
+    assert passed is False and status == "INCONCLUSIVE (data): ~4 more bot carries"
+    # it still fails the gate when it disagrees
+    checks[G.HITS_RULE] = G.count_check(30.0, 10, "held-out", n=8)
+    assert G.verdict(checks)[0] == "FAILED (kill: fidelity)"
 
 
 def test_carries_are_read_from_the_log():
@@ -376,9 +404,9 @@ def test_with_a_log_the_gate_replays_every_bot_carry_and_pools_the_pulls(tmp_pat
     assert out["status"].startswith("INCONCLUSIVE (data)") and out["passed"] is False
 
 
-def _pool_events(pull, offset):
-    """Five bot carries in a pull, each: one tick (2 stacks), its blast on one other member, its fire (announced by
-    its birth aura) ticking the carrier once."""
+def _pool_events(pull, offset, fires=True):
+    """Five bot carries in a pull, each: one tick (2 stacks), its blast on one other member, and (with `fires`) its
+    fire, announced by its birth aura, ticking the carrier once."""
     ev = []
     for k, (g, s) in enumerate(zip((10, 11, 12, 13, 14), (16.0, 41.0, 66.0, 91.0, 116.0))):
         ms = pull["start_ms"] + int(s * 1000)
@@ -386,9 +414,24 @@ def _pool_events(pull, offset):
         npc = -(100 + offset + k)
         ev += [[ms, "AURA_APPLIED", 74562, -1, g, 0], [ms, "AURA_APPLIED", 74567, g, g, 0],
                [ms + 2000, "PERIODIC_DAMAGE", 74562, -1, g, 0], [ms + 2000, "AURA_APPLIED_DOSE", 74567, g, g, 2],
-               [rem, "AURA_REMOVED", 74562, -1, g, 0], [rem + 10, "DAMAGE", 74607, g, 20, 0],
-               [rem + 50, "AURA_APPLIED", 74629, npc, npc, 0], [rem + 1100, "DAMAGE", 75882, npc, g, 0]]
+               [rem, "AURA_REMOVED", 74562, -1, g, 0], [rem + 10, "DAMAGE", 74607, g, 20, 0]]
+        if fires:
+            ev += [[rem + 50, "AURA_APPLIED", 74629, npc, npc, 0], [rem + 1100, "DAMAGE", 75882, npc, g, 0]]
     return ev
+
+
+def test_unlinked_fires_say_the_fire_checks_are_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(G, "replay_carries", _fixed_replay)
+    pulls = [synthetic_pull("p1"), synthetic_pull("p2", start_ms=2_000_000)]
+    events = sorted(_pool_events(pulls[0], 0, fires=False) + _pool_events(pulls[1], 50, fires=False))
+    (tmp_path / "halion_pulls.json").write_text(json.dumps(pulls), encoding="utf-8")
+    (tmp_path / "log_halion.json").write_text(json.dumps({"events": events}), encoding="utf-8")
+    out = G.gate(tmp_path, runs=4, log=lambda *_: None)
+    assert out["status"] == ("INCONCLUSIVE (data): the fire checks are unavailable, fires cannot be linked "
+                             "(fire linked for 0 of 10 carries; the log has no fire-npc birth lines (74629, 70507))")
+    assert "more bot carries" not in out["status"]
+    assert {out["checks"][k]["state"] for k in (G.HITS, G.SELF, G.HITS_RULE)} == {"unavailable"}
+    assert out["log_gate"]["informative"]["carries still needed"] is None
 
 
 def _fixed_replay(rule, pull, carries, events, *, runs=32, seed=11, crowd="tracks", dt=0.1, until_drop=False,

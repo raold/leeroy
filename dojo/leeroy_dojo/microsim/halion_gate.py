@@ -7,13 +7,15 @@ its start, earlier fires still burning: the carrier under the current rule, ever
 track (and, once more, under the rule too). Every count is pooled over all the logged pulls before any check, and
 each pull's own totals are reported beside the pooled ones. The carrier's delay is calibrated on carry time
 (median, p90), pooled the same way over the same carries. Held out:
-debuff ticks during the carry (which follow from carry time), and three that do not: hits on others (the blast plus
-fire ticks, the brief's primary metric), fire ticks on the carrier, and hits on others with the whole raid under the
-rule. A count check is informative once its simulated or measured total reaches N_MIN and is then judged within 2x;
-below that it must pass an exact Poisson test. PASSED needs every check within and at least MIN_INDEPENDENT of the
-three independent ones informative; short of that the gate is INCONCLUSIVE (data) and says about how many more bot
-carries would get there. The owner's carries, and carries ended by a death or the twilight realm, are not judged;
-their fires still burn.
+debuff ticks during the carry (which follow from carry time), and two that do not, each against its own measured
+number: hits on others (the blast plus fire ticks, the brief's primary metric) and fire ticks on the carrier. Hits on
+others with the whole raid under the rule is judged too, but against the same measured hits, so it can fail the gate
+and never counts toward passing. A count check is informative once its simulated or measured total reaches N_MIN and
+is then judged within 2x; below that it must pass an exact Poisson test. PASSED needs every check within and both
+independent ones informative; short of that the gate is INCONCLUSIVE (data) and says about how many more bot carries
+would get there, or that the fires cannot be linked. Without a combat log nothing is independent, so it never
+passes. The owner's carries, and carries ended by a death or the twilight realm, are not judged; their fires still
+burn.
 
 Without a log, the primary check is the brief's own metric: Combustion hits on other members (the blast plus fire
 ticks), replayed per recorded cast with the core's random target under the current rule and compared with the pull's
@@ -180,7 +182,9 @@ HITS = "log: hits on others (blast + fire), total"
 SELF = "log: fire ticks on the carrier, total"
 HITS_RULE = "log: hits on others (blast + fire), total, whole raid under the rule"
 TICKS = "log: debuff ticks during the carry, total"
-INDEPENDENT = (HITS, SELF, HITS_RULE)  # held out, and not a consequence of carry time (unlike TICKS)
+# Held out, not a consequence of carry time (unlike TICKS), and each judged against its own measured number. HITS_RULE
+# is judged against the same measured hits as HITS, so it can fail the gate but never counts toward MIN_INDEPENDENT.
+INDEPENDENT = (HITS, SELF)
 
 
 def _pull_events(pull: dict, log: dict) -> list:
@@ -237,7 +241,7 @@ def verdict(checks: dict, independent=INDEPENDENT, more: dict | None = None) -> 
     if len(good) >= MIN_INDEPENDENT:
         return "PASSED", True
     need = sorted((more or {}).values())
-    if len(need) >= MIN_INDEPENDENT and math.isfinite(need[MIN_INDEPENDENT - 1]):
+    if len(need) >= MIN_INDEPENDENT and math.isfinite(need[MIN_INDEPENDENT - 1]) and need[MIN_INDEPENDENT - 1] > 0:
         return f"INCONCLUSIVE (data): ~{int(need[MIN_INDEPENDENT - 1])} more bot carries", False
     return "INCONCLUSIVE (data): no informative independent check is in reach at these rates", False
 
@@ -708,16 +712,16 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
         for r in sim:
             parity[r["parity_how"]] = parity.get(r["parity_how"], 0) + 1
     checks, gap = _checks(pooled)
-    more = {}
-    for name, s_tot, o_tot, s_all in ((HITS, pooled["sim_hits"], pooled["obs_hits"], pooled["sim_hits_all"]),
-                                      (SELF, pooled["sim_self"], pooled["obs_self"], pooled["sim_self_all"]),
-                                      (HITS_RULE, pooled["sim_hits_rule"], pooled["obs_hits"],
-                                       pooled["sim_hits_all"])):
-        more[name] = (more_carries(s_all, 0, pooled["carries"]) if gap
-                      else more_carries(s_tot, o_tot, pooled["linked"]))
-    status, passed = verdict(checks, more=more)
+    # carries still needed for each independent check, at its present rate (only meaningful once fires link)
+    more = {HITS: more_carries(pooled["sim_hits"], pooled["obs_hits"], pooled["linked"]),
+            SELF: more_carries(pooled["sim_self"], pooled["obs_self"], pooled["linked"])}
+    status, passed = verdict(checks, more=None if gap else more)
+    births = sum(1 for _, _, ev, _ in data for n in _fire_npcs(ev).values() if n["birth"] is not None)
     if gap and status.startswith("INCONCLUSIVE"):
-        status += f"; {gap}"
+        # more carries cannot help: the fire checks need the fires linked to their drops
+        lines = ("the log has no fire-npc birth lines (74629, 70507)" if not births
+                 else "the log's fire-npc birth lines (74629, 70507) cover too few fires")
+        status = f"INCONCLUSIVE (data): the fire checks are unavailable, fires cannot be linked ({gap}; {lines})"
     informative = {
         "blast hits on others, linked carries": {"simulated": round(pooled["sim_blast"], 3),
                                                  "measured": int(pooled["obs_blast"])},
@@ -731,7 +735,8 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
                          "share": round(pooled["linked"] / pooled["carries"], 3)},
         "parity": parity, "twilight spans inferred": inferred,
         "dispels of Combustion": sum(1 for c in every if c["dispelled"]),
-        "carries still needed": {k: (None if math.isinf(v) else v) for k, v in more.items()},
+        "carries still needed": (None if gap else {k: (None if math.isinf(v) else v) for k, v in more.items()}),
+        "fire-npc birth lines": births,
         "log vs tg totals": consistency}
     return {**base, "calibration": cal, "rule": rule.params(), "checks": checks, "informative": informative,
             "status": status, "passed": passed, "per_pull": per_pull, "per_carry_measured": measured_all,
@@ -820,8 +825,8 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
         checks[f"tg {pull['id']}: hits on others (random target)"] = count_check(
             m.hits_other_per_cast * len(lays), measured, "held-out", n=len(lays))
     out["checks"] = checks
-    # one whole-pull check can never be two independent ones: at best inconclusive without a log
-    status, passed = verdict(checks, independent=tuple(checks), more={})
+    # Without a combat log nothing counts as independent: these checks can fail the gate, never pass it
+    status, passed = verdict(checks, independent=(), more={})
     out["passed"] = passed
     out["status"] = status if not status.startswith("INCONCLUSIVE") else "INCONCLUSIVE (data): needs a combat log"
     return out
