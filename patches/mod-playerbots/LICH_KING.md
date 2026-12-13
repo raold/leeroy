@@ -87,3 +87,45 @@ Native translation units are also checked with the Windows compiler.
 These checks do not reproduce a full raid. A normal/heroic live pull is still
 required to validate timing, spell throughput, navigation and encounter tuning.
 This change neither awards nor guarantees an achievement or a Realm First.
+
+## Remorseless Winter (patch 0084)
+
+Both winters (68981 and 72259, with their 25-man and heroic ids) put an aura on
+the Lich King that hits everyone within 45 yards of him every second
+(68983/73791/73792/73793). The cast takes 2.5 s, so the first tick lands about
+3.5 s after it starts. Upstream's winter action held every non-tank bot for 4 s
+at one of the Vile Spirit spots, 29-38 yards from him: the first tick always
+found the raid there. Without the heroic cheat buffs most of the raid died on it.
+The patch applies whether `Playerbots.LichKingMechanics` is on or off.
+
+- **No staging.** A non-tank inside 45 yards plus its reach plus 1.5 yards
+  (48 yards for most players) drops its fight once and walks out: straight out
+  from him, or straight for its winter spot when that costs at most one more
+  yard inside. It does nothing else until it is out.
+- **Early start.** When he turns passive and walks to the platform center for a
+  winter (below 70% and again below 40%), non-tanks start leaving. From near him
+  the cast and the first tick alone are too short; a bot 26 yards out at the
+  cast still makes it. Tanks keep their usual flow until the cast.
+- **Around, never through.** Every winter move, a tank's included, is routed: a
+  spot inside the radius moves out to 50 yards on its bearing, and a path that
+  would cut back in walks the ring in chords that stay outside. Tanks still
+  hold the Raging Spirits and Shambling Horrors at the frost spots, 57-59 yards
+  out; the assist tank taunts from the ring instead of walking in after an add.
+  A non-tank's ordinary move toward a unit inside the radius (reach to melee,
+  to cast, to heal, to resurrect) is dropped while the winter lasts.
+- **The second winter's floor.** A Quake leaves only the central platform; the
+  second winter rebuilds the ring 1.5 s after it lands. Until 2 s after that,
+  no winter move goes past 42 yards. Bots wait at the edge, heals keep running,
+  and they walk out once the ring is back. The first tick of the second winter
+  can still catch them there.
+- **The Quake.** The winter ends as the Quake starts (62.5 s after the cast
+  began), so nothing holds the raid out past it. The Quake's 1.5 s cast plus the
+  5 s before the edge shatters leave time to walk from any frost spot (at most
+  64 yards out) in to 40 yards in under 3.5 s.
+
+Supervised checks: on both winters, deaths and hits from the tick spells above
+should stop in `training hurt`; non-tanks should be outside 48 yards before the
+first tick and stay out; the second winter's wait at the edge should end when
+the ring returns; and everyone should be inside 40 yards before each Quake
+shatters the edge. The policy and its timing are in `LichKingMechanicsPolicy.h`
+and run in `tests/lich_king_mechanics_test.cpp`.
