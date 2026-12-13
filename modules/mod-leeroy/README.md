@@ -1274,16 +1274,19 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
   - Lady Deathwhisper (creature 36855, map 631): Death and Decay's 8 yards plus a body's 1.5-yard reach, 9.5 yards,
     and stock's phase-two regroup ring below.
   - Grand Widow Faerlina (15953, map 533): Rain of Fire's 10 yards round a random player of her threat list plus the
-    reach, 11.5 yards. Stock has only its generic `avoid aoe` for her. From the stored pulls (2 offline 10-man pulls,
-    18 landings with full cast lists): 3.96 bodies stood within 11.5 yards of a random member at each landing, about
-    1.9 once settled at this spacing (-53%; Deathwhisper's same reading, -46%, came out about -42% in the micro-sim).
-  - Lord Jaraxxus (34780, map 649): Fel Lightning strikes a random player and jumps to the nearest within 10 yards,
-    three bodies in all; a jump counts both bodies' reach, 13 yards. Stock has nothing for him, and the playbook's
-    `spread` rule for it starts only once the instant has hit. Stored pulls (3 offline 10-man, one 25-man; 21
-    casts): 2.05 bodies per chain, about 1.44 settled (-30%; -23% if a jump reached only 10 yards between centres).
-    Melee and tanks still chain among themselves.
-  - **When a bot spaces.** Only while no mechanic binds it (a Death and Decay, a Rain of Fire, the Fel Lightning
-    spread or an Infernal Eruption in force pauses it for everyone it binds),
+    reach, 11.5 yards. Stock has only its generic `avoid aoe` for her, and the playbook leaves Rain of Fire to it
+    (`handled_by = "playerbots"`), so no responder rule binds there: the spacing runs the whole fight, and the patch
+    is a scanned ground hazard (a bot standing in it is left to its exit, and no step lands in it). From offline
+    raids only (2 offline 10-man pulls, 18 casts with full cast lists): 3.96 bodies stood within 11.5 yards of a
+    random member at each cast, about 1.9 once settled at this spacing (-53%; Deathwhisper's offline pulls read -43%
+    this way, where the micro-sim's implemented rule gave -39% on the same offline layouts).
+  - Lord Jaraxxus (34780, map 649): Fel Lightning strikes a random player and jumps from each body hit to the nearest
+    unhit one within 10 yards (it does not chain from the caster), three bodies in all; a jump counts both bodies'
+    reach, 13 yards. Stock has nothing for him, and the playbook's `spread` rule for it starts only once the instant
+    has hit. From offline raids only (3 offline 10-man pulls, 20 casts): 2.01 bodies per chain, about 1.44 settled
+    (-28%). Melee and tanks still chain among themselves.
+  - **When a bot spaces.** Only while no mechanic binds it (a Death and Decay, the Fel Lightning spread or an
+    Infernal Eruption in force pauses it for everyone it binds; nothing binds at Faerlina),
     never a tank or a melee member (they stay on the boss), and only while it is idle: never while it prepares a cast
     or channels (Penance, Divine Hymn, Blizzard), since a step would end it. Stock's own moves come first: a bot a
     hostile creature other than the boss has as its victim (an add chasing it: stock's add evasion), one whose last
