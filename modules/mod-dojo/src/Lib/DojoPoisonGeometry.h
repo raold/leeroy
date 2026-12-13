@@ -82,13 +82,17 @@ struct CloudExposure
     bool left = false;           // the member was outside its reach with the poison on, at least once
     bool inside = false;         // inside at the last tick (for entries)
     bool ended = false;          // closed (CloudClose)
+    bool movingAtStart = false;  // the member was already moving when the poison began (no reaction to time)
+    bool moved = false;          // it has moved since the poison began
     std::uint32_t insideMs = 0;  // time inside the reach while the poison was on, re-entries included
-    std::uint32_t leaveMs = 0;   // from the poison's start to the first moment outside it (the member's answer)
+    std::uint32_t leaveMs = 0;   // from the poison's start to the first moment outside it (the exit)
+    std::uint32_t moveMs = 0;    // from the poison's start to its first movement (the reaction, as his dodge is timed)
     std::uint32_t entries = 0;   // walks back in after the poison began (an outside tick, then an inside one)
 };
-// One tick of `diffMs`: `poisonOn` the cloud carries its aura, `inside` the member stands within its reach (alive).
-// True on the tick the member first leaves.
-inline bool CloudSample(CloudExposure& e, bool poisonOn, bool inside, std::uint32_t diffMs)
+// One tick of `diffMs`: `poisonOn` the cloud carries its aura, `inside` the member stands within its reach (alive),
+// `moved` it has moved since the poison began (the runtime's test: a new movement spline, or more than MoveYards from
+// where it stood), `moving` it is moving now (read on the poison's first tick only). True on the tick it first leaves.
+inline bool CloudSample(CloudExposure& e, bool poisonOn, bool inside, bool moved, bool moving, std::uint32_t diffMs)
 {
     if (e.ended || !poisonOn)
         return false;
@@ -98,12 +102,20 @@ inline bool CloudSample(CloudExposure& e, bool poisonOn, bool inside, std::uint3
         e.started = true;
         e.startedInside = inside;
         e.inside = inside;
-        if (!inside)
-        {
-            e.left = true; // it was already out when the poison began: an answer of 0
-            return true;
-        }
+        e.movingAtStart = moving;
         first = true;
+    }
+    if (!e.moved)
+    {
+        if (moved)
+            e.moved = true;
+        else
+            e.moveMs += diffMs;
+    }
+    if (first && !inside)
+    {
+        e.left = true; // it was already out when the poison began: no answer (Clear)
+        return true;
     }
     if (inside)
     {
@@ -142,6 +154,22 @@ enum class CloudOutcome : std::uint8_t
     Clear,
     Unstarted,
 };
+// A member has moved once it stands more than this from where it stood when the poison began.
+inline constexpr float MoveYards = 0.5f;
+// How an exposure's first movement counts, for one begun inside that did not close Lost: Moving, the member was
+// already moving when the poison began (no reaction to time); Moved, it moved (its moveMs); Still, it never did.
+enum class CloudMove : std::uint8_t
+{
+    Moving,
+    Moved,
+    Still,
+};
+inline CloudMove CloudMoveOf(CloudExposure const& e)
+{
+    if (e.movingAtStart)
+        return CloudMove::Moving;
+    return e.moved ? CloudMove::Moved : CloudMove::Still;
+}
 inline CloudOutcome CloudEnd(CloudExposure& e, CloudClose why)
 {
     e.ended = true;

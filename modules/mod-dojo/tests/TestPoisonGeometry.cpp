@@ -90,44 +90,69 @@ DOJO_TEST(a_cloud_exposure_counts_from_its_poison_to_the_first_step_out)
 {
     // The cloud appears under the member; its poison starts a second later; the member leaves 600 ms after that.
     CloudExposure e;
-    CHECK(!CloudSample(e, false, true, 100)); // no poison yet: nothing counts
+    CHECK(!CloudSample(e, false, true, false, false, 100)); // no poison yet: nothing counts
     CHECK(!e.started && e.insideMs == 0);
     for (int i = 0; i < 6; ++i)
-        CHECK(!CloudSample(e, true, true, 100));
+        CHECK(!CloudSample(e, true, true, false, false, 100));
     CHECK(e.started && !e.left && e.insideMs == 600 && e.leaveMs == 600);
-    CHECK(CloudSample(e, true, false, 100)); // it steps out: the answer is 600 ms
+    CHECK(CloudSample(e, true, false, true, false, 100)); // it steps out: the answer is 600 ms
     CHECK(e.left && e.leaveMs == 600);
     // Walking back in counts as time inside, never as a second answer.
-    CHECK(!CloudSample(e, true, true, 100));
-    CHECK(!CloudSample(e, true, false, 100));
+    CHECK(!CloudSample(e, true, true, false, false, 100));
+    CHECK(!CloudSample(e, true, false, true, false, 100));
     CHECK(e.insideMs == 700 && e.leaveMs == 600 && e.entries == 1 && e.startedInside);
     CHECK(CloudEnd(e, CloudClose::Expired) == CloudOutcome::Answered);
-    CHECK(!CloudSample(e, true, true, 100));
+    CHECK(!CloudSample(e, true, true, false, false, 100));
     CHECK(e.insideMs == 700);
 }
 
-DOJO_TEST(a_member_already_out_answers_in_zero_and_one_that_never_leaves_is_kept_open)
+DOJO_TEST(a_member_already_out_is_clear_and_one_that_never_leaves_stays)
 {
     CloudExposure out;
-    CHECK(CloudSample(out, true, false, 100));
+    CHECK(CloudSample(out, true, false, false, false, 100));
     CHECK(out.left && out.leaveMs == 0 && out.insideMs == 0 && !out.startedInside);
     // Out at the start, then it walks in: time inside and an entry, never an answer of its own.
-    CHECK(!CloudSample(out, true, true, 100));
-    CHECK(!CloudSample(out, true, false, 100));
+    CHECK(!CloudSample(out, true, true, true, false, 100));
+    CHECK(!CloudSample(out, true, false, false, false, 100));
     CHECK(out.insideMs == 100 && out.entries == 1 && out.leaveMs == 0);
     CHECK(CloudEnd(out, CloudClose::Expired) == CloudOutcome::Clear); // no answer of 0 for the judge's quantiles
     CloudExposure stuck;
     for (int i = 0; i < 70; ++i)
-        CloudSample(stuck, true, true, 100);
+        CloudSample(stuck, true, true, false, false, 100);
     CHECK(stuck.started && !stuck.left && stuck.leaveMs == 7000 && stuck.insideMs == 7000 && stuck.entries == 0);
     CHECK(CloudEnd(stuck, CloudClose::Expired) == CloudOutcome::Stayed);
+}
+
+DOJO_TEST(the_first_movement_is_timed_apart_from_the_exit)
+{
+    // Still for 400 ms, moving from the 5th tick, out of the reach after 900 ms: a reaction of 400, an exit of 900.
+    CloudExposure e;
+    for (int i = 0; i < 4; ++i)
+        CHECK(!CloudSample(e, true, true, false, false, 100));
+    for (int i = 0; i < 5; ++i)
+        CHECK(!CloudSample(e, true, true, true, false, 100));
+    CHECK(CloudSample(e, true, false, true, false, 100));
+    CHECK(e.moveMs == 400 && e.leaveMs == 900 && e.moved && !e.movingAtStart);
+    CHECK(CloudMoveOf(e) == CloudMove::Moved);
+    // Moving when the poison began: no reaction to time. Never moving: Still.
+    CloudExposure walking;
+    CloudSample(walking, true, true, false, true, 100);
+    CHECK(walking.movingAtStart && CloudMoveOf(walking) == CloudMove::Moving);
+    CloudExposure still;
+    for (int i = 0; i < 70; ++i)
+        CloudSample(still, true, true, false, false, 100);
+    CHECK(still.moveMs == 7000 && CloudMoveOf(still) == CloudMove::Still);
+    // The poison not yet on counts nothing.
+    CloudExposure early;
+    CHECK(!CloudSample(early, false, true, true, true, 100));
+    CHECK(!early.started && early.moveMs == 0 && !early.moved);
 }
 
 DOJO_TEST(how_a_cloud_exposure_closes_sets_its_outcome)
 {
     auto inside = [] {
         CloudExposure e;
-        CloudSample(e, true, true, 100);
+        CloudSample(e, true, true, false, false, 100);
         return e;
     };
     CloudExposure a = inside();
@@ -139,9 +164,9 @@ DOJO_TEST(how_a_cloud_exposure_closes_sets_its_outcome)
     CloudExposure never;
     CHECK(CloudEnd(never, CloudClose::Expired) == CloudOutcome::Unstarted);
     CloudExposure clear;
-    CloudSample(clear, true, false, 100);
+    CloudSample(clear, true, false, false, false, 100);
     CHECK(CloudEnd(clear, CloudClose::MemberDied) == CloudOutcome::Clear);
     CloudExposure answered = inside();
-    CloudSample(answered, true, false, 100);
+    CloudSample(answered, true, false, true, false, 100);
     CHECK(CloudEnd(answered, CloudClose::MemberDied) == CloudOutcome::Answered); // it had left before it died
 }
