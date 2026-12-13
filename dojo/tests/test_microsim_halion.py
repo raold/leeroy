@@ -348,10 +348,15 @@ def test_a_death_or_the_twilight_realm_ends_a_carry_the_bot_did_not_choose():
     t0 = pull["start_ms"]
     log = synthetic_log(pull, [("10", 16.0), ("11", 41.0), ("12", 66.0)])
     log["events"] = sorted(log["events"] + [[t0 + 18_600, "UNIT_DIED", 0, 0, 10, 0],
-                                            [t0 + 43_450, "AURA_APPLIED", 74807, -1, 11, 0]])
+                                            [t0 + 43_450, "AURA_APPLIED", 74807, -1, 11, 0],
+                                            [t0 + 50_000, "AURA_REMOVED", 74807, -1, 11, 0]])
     carries = G.carries_from_log(pull, G._pull_events(pull, log))
     assert [c["how"] for c in carries] == ["death", "twilight", "removed"]
     assert [c["carrier"] for c in G.replayable(pull, carries)] == ["12"]
+    # had 11 never been seen back from the twilight realm, 12's carry would rest on an unbounded span too
+    log["events"] = [e for e in log["events"] if not (e[1] == "AURA_REMOVED" and e[2] == 74807)]
+    carries = G.carries_from_log(pull, G._pull_events(pull, log))
+    assert G.replayable(pull, carries) == [] and carries[2]["realm_unbounded"] == ["11"]
 
 
 def test_meteor_parity_skips_both_tank_spots_and_refuses_to_guess():
@@ -388,8 +393,34 @@ def test_a_missing_twilight_removed_closes_at_the_next_physical_event():
     ev = [[10.0, "AURA_APPLIED", 74807, -1, 7, 0], [30.0, "AURA_APPLIED", 74562, -1, 7, 0],
           [5.0, "DAMAGE", 74607, 9, 8, 0], [12.0, "AURA_REMOVED", 74807, -1, 8, 0]]
     spans = G.realm_spans(sorted(ev), heroic=True)
-    assert spans["7"] == [(10.0, 30.0, True)] and spans["8"] == [(5.0, 12.0, True)]
+    assert spans["7"] == [(10.0, 30.0, True, False)] and spans["8"] == [(5.0, 12.0, True, False)]
     assert G.in_twilight(spans, "7", 20.0) and not G.in_twilight(spans, "7", 31.0)
+
+
+def test_a_removed_without_applied_starts_no_earlier_than_the_previous_removed():
+    ev = [[1.0, "DAMAGE", 74607, 9, 8, 0], [2.0, "AURA_APPLIED", 74807, -1, 8, 0],
+          [4.0, "AURA_REMOVED", 74807, -1, 8, 0], [12.0, "AURA_REMOVED", 74807, -1, 8, 0]]
+    assert G.realm_spans(ev, heroic=True)["8"] == [(2.0, 4.0, False, False), (4.0, 12.0, True, False)]
+
+
+def test_a_carry_resting_on_an_unbounded_twilight_span_is_not_judged():
+    pull = synthetic_pull(apps=2)
+    t0 = pull["start_ms"]
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0)])
+    # member 20 goes into the twilight realm at 30 s and nothing in the log ever shows it back
+    open_ = sorted(log["events"] + [[t0 + 30_000, "AURA_APPLIED", 74807, -1, 20, 0]])
+    spans = G.realm_spans(G._pull_events(pull, {"events": open_}), heroic=False)
+    assert spans["20"] == [(30.0, 1e9, True, True)]
+    carries = G.carries_from_log(pull, G._pull_events(pull, {"events": open_}))
+    assert [c["realm_unbounded"] for c in carries] == [[], ["20"]]
+    assert [c["carrier"] for c in G.replayable(pull, carries)] == ["10"]
+    out = G.pooled_log_gate([(pull, carries, G._pull_events(pull, {"events": open_}))], runs=2, log=lambda *_: None)
+    assert out["realm_unknown_carries"] == [{"pull": "p1", "carrier": "11", "applied_s": 41.0,
+                                             "members_on_unbounded_spans": 1}]
+    # a later physical-only event (Combustion on it) closes the span: bounded, and the carry is judged again
+    closed = sorted(open_ + [[t0 + 50_000, "AURA_APPLIED", 74562, -1, 20, 0]])
+    carries = G.carries_from_log(pull, G._pull_events(pull, {"events": closed}))
+    assert [c["realm_unbounded"] for c in carries] == [[], []]
 
 
 def test_each_replay_holds_only_its_own_carry_and_earlier_fires():

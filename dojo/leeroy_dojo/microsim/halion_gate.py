@@ -256,9 +256,11 @@ def more_carries(sim_total: float, obs_total: float, n: int) -> float:
 # --- reading the log ---------------------------------------------------------------------------------------------
 
 def realm_spans(events: list, heroic: bool, start_s: float = -2.0, end_s: float = 1e9) -> dict:
-    """guid -> [(from, to, inferred)] in the twilight realm. An APPLIED without its REMOVED ends at that member's next
-    physical-only event (Combustion on it, a blast or meteor on it, normal fire on it), a REMOVED without its APPLIED
-    starts at the member's last one; spans so closed are flagged inferred."""
+    """guid -> [(from, to, inferred, unbounded)] in the twilight realm. An APPLIED without its REMOVED ends at that
+    member's next physical-only event (Combustion on it, a blast or meteor on it, normal fire on it); a REMOVED
+    without its APPLIED starts at the member's last such event, and never before its previous REMOVED. Spans so closed
+    are flagged inferred; an inferred span that finds no closing event runs to the end of the pull and is flagged
+    unbounded."""
     evidence: dict[int, list] = {}
     for s, kind, spell, src, dst, extra in events:
         if dst <= 0:
@@ -270,33 +272,41 @@ def realm_spans(events: list, heroic: bool, start_s: float = -2.0, end_s: float 
 
     def after(g, a, limit):
         later = [e for e in evidence.get(g, []) if a < e < limit]
-        return (min(later), True) if later else (limit, True)
+        return min(later) if later else None
 
     spans: dict[str, list] = {}
     open_: dict[int, float] = {}
+    last_removed: dict[int, float] = {}
     for s, kind, spell, src, dst, extra in events:
         if spell != TWILIGHT_REALM or dst <= 0:
             continue
         if kind == "AURA_APPLIED":
             if dst in open_:
                 a = open_.pop(dst)
-                z, inf = after(dst, a, s)
-                spans.setdefault(str(dst), []).append((a, z, inf))
+                z = after(dst, a, s)
+                spans.setdefault(str(dst), []).append((a, s if z is None else z, True, False))
             open_[dst] = s
         elif kind == "AURA_REMOVED":
             if dst in open_:
-                spans.setdefault(str(dst), []).append((open_.pop(dst), s, False))
+                spans.setdefault(str(dst), []).append((open_.pop(dst), s, False, False))
             else:
-                before = [e for e in evidence.get(dst, []) if e < s]
-                spans.setdefault(str(dst), []).append((max(before) if before else start_s, s, True))
+                floor = last_removed.get(dst, start_s)
+                before = [e for e in evidence.get(dst, []) if floor <= e < s]
+                spans.setdefault(str(dst), []).append((max(before) if before else floor, s, True, False))
+            last_removed[dst] = s
     for dst, a in open_.items():
-        z, _ = after(dst, a, end_s)
-        spans.setdefault(str(dst), []).append((a, z, True))
+        z = after(dst, a, end_s)
+        spans.setdefault(str(dst), []).append((a, end_s if z is None else z, True, z is None))
     return spans
 
 
 def in_twilight(spans: dict, guid: str, s: float) -> bool:
-    return any(a <= s < z for a, z, _ in spans.get(guid, []))
+    return any(a <= s < z for a, z, *_ in spans.get(guid, []))
+
+
+def unbounded_at(spans: dict, guids, s: float) -> list[str]:
+    """The members among `guids` whose realm at `s` rests on an unbounded inferred span."""
+    return [g for g in guids if any(a <= s < z for a, z, _, open_end in spans.get(g, []) if open_end)]
 
 
 def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]:
@@ -367,6 +377,9 @@ def carries_from_log(pull: dict, events: list) -> list[dict]:
         c["blast_victims"] = sorted({str(e[4]) for e in events
                                      if e[2] == EXPLOSION and e[1] in ("DAMAGE", "MISSED") and e[3] == g
                                      and e[4] > 0 and e[4] != g and -0.05 <= e[0] - t <= BLAST_WINDOW_S})
+    spans = realm_spans(events, _diff(pull).endswith("h"))
+    for c in carries:  # whose realm at the start is only a guess with no end: the carry is not judged
+        c["realm_unbounded"] = unbounded_at(spans, list(pull["tracks"]), c["applied_s"])
     refused = order_refusal(pull, events, carries)
     for c in carries:
         c["order_refused"] = refused
@@ -525,10 +538,11 @@ def _track_arrays(pull: dict, guids: list, start: float, steps: int, dt: float, 
 
 def replayable(pull: dict, carries: list[dict]) -> list[dict]:
     """The bot carries a replay can judge: not the owner's, not ended by a death or the twilight realm (the bot did
-    not choose that drop), and the carrier tracked at its start."""
+    not choose that drop), not resting on an unbounded inferred twilight span for anyone's realm at its start, and
+    the carrier tracked at its start."""
     out = []
     for c in carries:
-        if c["owner"] or c["how"] in ("death", "twilight"):
+        if c["owner"] or c["how"] in ("death", "twilight") or c.get("realm_unbounded"):
             continue
         lay = A.layout_at(pull, c["applied_s"])
         if lay is not None and c["carrier"] in lay.guids:
@@ -706,7 +720,10 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
     base = {"pulls": [p["id"] for p, *_ in data], "carries": len(judged_all), "carries_all": len(every),
             "carries_by_how": {h: sum(1 for c in every if c["how"] == h)
                                for h in ("removed", "dispel", "expiry", "death", "twilight")},
-            "owner_carries": sum(1 for c in every if c["owner"])}
+            "owner_carries": sum(1 for c in every if c["owner"]),
+            "realm_unknown_carries": [{"pull": p["id"], "carrier": c["carrier"], "applied_s": c["applied_s"],
+                                       "members_on_unbounded_spans": len(c["realm_unbounded"])}
+                                      for p, cs, _ in sets for c in cs if c.get("realm_unbounded")]}
     if not judged_all:
         return {**base, "status": "BLOCKED (data): no replayable bot carry", "passed": False, "checks": {},
                 "per_pull": []}
@@ -716,7 +733,7 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
     per_pull, sim_all, measured_all, dists, sim_d, parity, inferred, consistency = [], [], [], [], [], {}, 0, {}
     for p, carries, ev, judged in data:
         consistency[p["id"]] = _consistency(p, ev)
-        inferred += sum(1 for v in realm_spans(ev, _diff(p).endswith("h")).values() for _, _, inf in v if inf)
+        inferred += sum(1 for v in realm_spans(ev, _diff(p).endswith("h")).values() for span in v if span[2])
         refused = carries[0].get("order_refused", "") if carries else ""
         if not judged:
             per_pull.append({"pull": p["id"], "carries": 0, "order_links_refused": refused})
