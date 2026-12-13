@@ -102,10 +102,11 @@ The patch applies whether `Playerbots.LichKingMechanics` is on or off.
   (48 yards for most players) drops its fight once and walks out: straight out
   from him, or straight for its winter spot when that costs at most one more
   yard inside. Leaving outranks its other actions. A forced move still pending
-  from another action (a dodge, a plague delivery) is cleared first, and a
-  refused exit is cleared and retried the same tick, so MoveTo's wait for the
-  last move cannot keep it in. Higher-priority emergency dodges can still move
-  it for a moment.
+  from another action (a dodge, a plague delivery) is cleared first. A refused
+  exit is cleared and retried the same tick, unless the pending move is that
+  same exit and the bot is still moving; a reset, stun, root or knockback that
+  stopped it counts as pending elsewhere. Higher-priority emergency dodges can
+  still move it for a moment.
 - **Early start.** When he turns passive and walks to the platform center for a
   winter (below 70% and again below 40%), non-tanks start leaving. From near him
   the cast and the first tick alone are too short; a bot 26 yards out at the
@@ -122,11 +123,14 @@ The patch applies whether `Playerbots.LichKingMechanics` is on or off.
   plus its reach), so a frost spot that line does not block is a straight walk,
   and it heads straight for the spot when that costs at most 7 more yards
   inside (from within 3.5 yards of the center it always does). Worst case, a
-  tank 5 yards out on the far side leaves straight out and walks half the ring:
-  about 28 s, holding no adds on the way.
+  tank just over 3.5 yards out on the far side leaves straight out and walks
+  half the ring: about 28 s, holding no adds on the way.
 - **Necrotic Plague.** During the winter (and the walk before it) a non-tank
   carrier only walks to a Shambling Horror at least 52 yards out; with none
-  left it holds, and healers may dispel it.
+  left it holds, and healers may dispel it. Known limit: the walk to such a
+  horror is a plain move, not routed around the radius, so a carrier across the
+  platform from it could cut through the winter. It is rare, since the horrors
+  gather on the main tank at his frost spot.
 - **The second winter's floor.** A Quake leaves only the central platform; the
   second winter rebuilds the ring 1.5 s after it lands. Until 2 s after that,
   no winter move goes past 42 yards. Bots wait at the edge, inside the winter,
@@ -154,14 +158,22 @@ and each tick hits 15% harder than the last. Healer bots topped up only to
 until the climbing ticks, or the first Remorseless Winter tick on top, killed
 them.
 
-- A healer bot near the Lich King heals the lowest group member within 40 yards
-  and in sight who carries heroic Infest at or below 90%, with the fastest
-  single-target heal it knows and can afford (Flash of Light, Flash Heal,
-  Riptide, Lesser Healing Wave, Nourish, Regrowth).
-- It runs at `ACTION_LIGHT_HEAL`, below every party heal (those start one
-  above), so anyone under 85%, tank or not, is healed first. During a winter's
-  cast it is held like every non-heal action, and a healer still leaves the
-  winter before healing.
+- A healer bot near the Lich King tops up only the gap the ordinary heals
+  leave: a group member above `AlmostFullHealth` and at or below 90% who carries
+  heroic Infest. It picks the lowest such member within 40 yards, then the
+  nearest, and checks sight last. It skips a member another healer is already
+  casting a heal on, and with the `focus heal targets` strategy (the guild
+  command, the training lever) it keeps to that list.
+- It holds back below its own mana floor (`SaveManaThreshold` while
+  `AutoSaveMana` is on, else `MediumMana`) and while it stands inside a
+  Remorseless Winter, leaving or waiting at the edge.
+- It casts the fastest single-target heal it knows and can afford (Flash of
+  Light, Flash Heal, Riptide, Lesser Healing Wave, Nourish, Regrowth), through
+  the same helper the Lich King mechanics use.
+- The trigger checks every 500 ms and hands its member to the action, so the
+  group is scanned once. The action runs at `ACTION_LIGHT_HEAL`, below every
+  party heal (the lowest, resto druids' almost-full heals, sit at 10.1-10.3).
+  During a winter's cast it is held like every non-heal action.
 - It applies only while heroic Infest is on someone, which happens in phases
   one and two and the transitions after them. Normal Infest (70541, 73779)
   clears the same way and is left alone, as ruled.

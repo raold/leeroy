@@ -1,6 +1,6 @@
-From 1a792b145ebb6df3d745e1e2f5f77e03c4050b68 Mon Sep 17 00:00:00 2001
+From 0837bcb29d4407a9026d696745d8a4302c60c5f4 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sun, 13 Dec 2026 03:47:41 -0500
+Date: Sun, 13 Dec 2026 04:21:28 -0500
 Subject: [PATCH 84/84] fix(Raid/ICC): Keep bots out of Remorseless Winter's
  reach
 
@@ -34,32 +34,35 @@ with tests: every spot outside, the exit from any depth and bearing,
 the walk around, tanks, the missing ring, detours, the plague horror,
 the walk to the center, a refused exit, and the Quake's walk in.
 ---
- src/Ai/Raid/ICC/Action/ICCActions.h      |   2 +
- src/Ai/Raid/ICC/Action/ICCActions_LK.cpp | 269 +++++++++++---------
+ src/Ai/Raid/ICC/Action/ICCActions.h      |   5 +-
+ src/Ai/Raid/ICC/Action/ICCActions_LK.cpp | 286 +++++++++++--------
  src/Ai/Raid/ICC/ICCMultipliers.cpp       |  27 +-
  src/Ai/Raid/ICC/ICCScripts.h             |   9 +-
  src/Ai/Raid/ICC/ICCShared.cpp            |  39 +++
  src/Ai/Raid/ICC/ICCShared.h              |   8 +
  src/Ai/Raid/ICC/ICCTriggers.cpp          |   3 +-
- src/Ai/Raid/LichKingMechanicsPolicy.h    | 200 +++++++++++++++
- tests/lich_king_mechanics_test.cpp       | 311 +++++++++++++++++++++++
- 9 files changed, 735 insertions(+), 133 deletions(-)
+ src/Ai/Raid/LichKingMechanicsPolicy.h    | 207 ++++++++++++++
+ tests/lich_king_mechanics_test.cpp       | 344 +++++++++++++++++++++++
+ 9 files changed, 792 insertions(+), 136 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
-index 05364674..2983de95 100644
+index 05364674..ea2aa809 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions.h
 +++ b/src/Ai/Raid/ICC/Action/ICCActions.h
-@@ -858,6 +858,8 @@ private:
+@@ -857,7 +857,10 @@ private:
+     bool ClearInvalidTarget();
      Position const* GetMainTankPosition();
      Position const* GetMainTankRangedPosition();
-     bool TryMoveToPosition(float x, float y, float z, bool forced = true);
+-    bool TryMoveToPosition(float x, float y, float z, bool forced = true);
++    bool TryMoveToPosition(float x, float y, float z, bool forced = true,
++                           std::optional<LichKingMechanics::Point>* sent = nullptr);
 +    bool LeaveWinter(Unit* boss);
 +    std::optional<LichKingMechanics::WinterRoute> WinterRouteFor(Unit* boss);
  };
  
  class IccLichKingAddsAction : public AttackAction
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
-index abd93329..12bcba90 100644
+index abd93329..a44c41ad 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 @@ -264,6 +264,12 @@ bool IccLichKingNecroticPlagueAction::Execute(Event /*event*/)
@@ -220,7 +223,7 @@ index abd93329..12bcba90 100644
  
      // Defile evacuation has absolute priority over everything else
      if (!IsPositionSafeFromDefile(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 3.0f))
-@@ -727,6 +652,77 @@ Position const* IccLichKingWinterAction::GetMainTankRangedPosition()
+@@ -727,6 +652,86 @@ Position const* IccLichKingWinterAction::GetMainTankRangedPosition()
      return &ICC_LK_FROSTR3_POSITION;
  }
  
@@ -266,9 +269,18 @@ index abd93329..12bcba90 100644
 +        return false;
 +    }
 +
-+    auto const move = [&]() { return TryMoveToPosition(step.x, step.y, PLATFORM_Z, true); };
++    // Compare the record with the point actually sent: TryMoveToPosition may have sent a detour step instead.
++    std::optional<LichKingMechanics::Point> sent;
++    auto const move = [&]()
++    {
++        sent.reset();
++        return TryMoveToPosition(step.x, step.y, PLATFORM_Z, true, &sent);
++    };
 +    auto const elsewhere = [&]()
-+    { return LichKingMechanics::Distance({lastMovement.lastMoveToX, lastMovement.lastMoveToY}, step) > 2.0f; };
++    {
++        return sent && LichKingMechanics::MovePendingElsewhere({lastMovement.lastMoveToX, lastMovement.lastMoveToY},
++                                                               *sent, bot->isMoving());
++    };
 +    auto const forget = [&]() { lastMovement.clear(); };
 +    LichKingMechanics::CommitMove(move, elsewhere, forget);
 +    return true;
@@ -298,9 +310,13 @@ index abd93329..12bcba90 100644
  bool IccLichKingWinterAction::IsPositionSafeFromDefile(float x, float y, float /*z*/, float minSafeDistance) const
  {
      static constexpr float BASE_RADIUS = 6.0f;
-@@ -793,6 +789,25 @@ bool IccLichKingWinterAction::IsPositionSafeFromShadowTraps(float x, float y) co
+@@ -791,8 +796,34 @@ bool IccLichKingWinterAction::IsPositionSafeFromShadowTraps(float x, float y) co
+     return true;
+ }
  
- bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, float targetZ, bool forced)
+-bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, float targetZ, bool forced)
++bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, float targetZ, bool forced,
++                                                std::optional<LichKingMechanics::Point>* sent)
  {
 +    // Remorseless Winter: every move goes around the radius, and a detour step keeps the route's limits. The result
 +    // says whether a move was made (or the bot is there): LeaveWinter retries a refused one.
@@ -320,11 +336,17 @@ index abd93329..12bcba90 100644
 +    }
 +    auto const allowed = [&](float x, float y)
 +    { return !route || LichKingMechanics::WinterFallbackAllowed(*route, self, {x, y}); };
++    auto const send = [&](float x, float y, float z, MovementPriority movePriority)
++    {
++        if (sent)
++            *sent = LichKingMechanics::Point{x, y};
++        return MoveTo(bot->GetMapId(), x, y, z, false, false, false, true, movePriority, true, false);
++    };
 +
      float const dx = targetX - bot->GetPositionX();
      float const dy = targetY - bot->GetPositionY();
      float const dist = std::hypot(dx, dy);
-@@ -828,10 +843,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -828,10 +859,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
          }
  
          if (pathSafe)
@@ -332,11 +354,11 @@ index abd93329..12bcba90 100644
 -            MoveTo(bot->GetMapId(), targetX, targetY, targetZ, false, false, false, true, priority, true, false);
 -            return true;
 -        }
-+            return MoveTo(bot->GetMapId(), targetX, targetY, targetZ, false, false, false, true, priority, true, false);
++            return send(targetX, targetY, targetZ, priority);
          // Path crosses defile or shadow trap — fall through to arc-stepping logic
      }
  
-@@ -859,9 +871,10 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -859,9 +887,10 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
                  continue;
              if (!bot->IsWithinLOS(testX, testY, targetZ))
                  continue;
@@ -345,11 +367,11 @@ index abd93329..12bcba90 100644
  
 -            MoveTo(bot->GetMapId(), testX, testY, targetZ, false, false, false, true, priority, true, false);
 -            return false;
-+            return MoveTo(bot->GetMapId(), testX, testY, targetZ, false, false, false, true, priority, true, false);
++            return send(testX, testY, targetZ, priority);
          }
      }
  
-@@ -881,10 +894,10 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -881,10 +910,10 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
              continue;
          if (!bot->IsWithinLOS(probeX, probeY, probeZ))
              continue;
@@ -359,11 +381,11 @@ index abd93329..12bcba90 100644
 -        MoveTo(bot->GetMapId(), probeX, probeY, probeZ,
 -               false, false, false, true, priority, true, false);
 -        return false;
-+        return MoveTo(bot->GetMapId(), probeX, probeY, probeZ, false, false, false, true, priority, true, false);
++        return send(probeX, probeY, probeZ, priority);
      }
  
      // Small nudge forward
-@@ -894,11 +907,9 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -894,11 +923,8 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
          float nudgeZ = targetZ;
          bot->UpdateAllowedPositionZ(nudgeX, nudgeY, nudgeZ);
  
@@ -373,12 +395,11 @@ index abd93329..12bcba90 100644
 -            return false;
 -        }
 +        if (allowed(nudgeX, nudgeY) && bot->IsWithinLOS(nudgeX, nudgeY, nudgeZ))
-+            return MoveTo(bot->GetMapId(), nudgeX, nudgeY, nudgeZ, false, false, false, true,
-+                          MovementPriority::MOVEMENT_FORCED, true, false);
++            return send(nudgeX, nudgeY, nudgeZ, MovementPriority::MOVEMENT_FORCED);
      }
  
      // Last resort: move away from the nearest defile to get to safety first
-@@ -932,10 +943,9 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -932,22 +958,24 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
                  float const escapeX = bot->GetPositionX() + (awayX / awayLen) * 5.0f;
                  float const escapeY = bot->GetPositionY() + (awayY / awayLen) * 5.0f;
  
@@ -387,18 +408,19 @@ index abd93329..12bcba90 100644
 -                       MovementPriority::MOVEMENT_FORCED, true, false);
 -                return false;
 +                if (allowed(escapeX, escapeY))
-+                    return MoveTo(bot->GetMapId(), escapeX, escapeY, targetZ, false, false, false, true,
-+                                  MovementPriority::MOVEMENT_FORCED, true, false);
++                    return send(escapeX, escapeY, targetZ, MovementPriority::MOVEMENT_FORCED);
              }
          }
      }
-@@ -945,9 +955,14 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+ 
+-    // No defile nearby — safe to move directly to the target.
++    // No detour was found or allowed: move straight to the (routed) target if it is in sight.
+ 
      if (bot->IsWithinLOS(targetX, targetY, targetZ))
      {
          botAI->Reset();
 -        MoveTo(bot->GetMapId(), targetX, targetY, targetZ, false, false, false, true, MovementPriority::MOVEMENT_FORCED, true, false);
-+        return MoveTo(bot->GetMapId(), targetX, targetY, targetZ, false, false, false, true,
-+                      MovementPriority::MOVEMENT_FORCED, true, false);
++        return send(targetX, targetY, targetZ, MovementPriority::MOVEMENT_FORCED);
      }
  
 +    // Nothing left inside the route's limits: stand rather than take an unchecked step.
@@ -408,7 +430,7 @@ index abd93329..12bcba90 100644
      return false;
  }
  
-@@ -2466,7 +2481,7 @@ bool IccLichKingAddsAction::HandleQuakeMechanics(Unit* boss)
+@@ -2466,7 +2494,7 @@ bool IccLichKingAddsAction::HandleQuakeMechanics(Unit* boss)
  
      static constexpr float QUAKE_MIN = 35.0f;
      static constexpr float QUAKE_MAX = 45.0f;
@@ -417,7 +439,7 @@ index abd93329..12bcba90 100644
  
      float const dist = bot->GetExactDist2d(boss);
      if (dist >= QUAKE_MIN && dist <= QUAKE_MAX)
-@@ -2484,8 +2499,20 @@ bool IccLichKingAddsAction::HandleQuakeMechanics(Unit* boss)
+@@ -2484,8 +2512,20 @@ bool IccLichKingAddsAction::HandleQuakeMechanics(Unit* boss)
      float const targetX = boss->GetPositionX() + (dx / len) * QUAKE_TARGET;
      float const targetY = boss->GetPositionY() + (dy / len) * QUAKE_TARGET;
  
@@ -432,8 +454,8 @@ index abd93329..12bcba90 100644
 +    };
 +    auto const elsewhere = [&]()
 +    {
-+        return LichKingMechanics::Distance({lastMovement.lastMoveToX, lastMovement.lastMoveToY}, {targetX, targetY}) >
-+               2.0f;
++        return LichKingMechanics::MovePendingElsewhere({lastMovement.lastMoveToX, lastMovement.lastMoveToY},
++                                                       {targetX, targetY}, bot->isMoving());
 +    };
 +    auto const forget = [&]() { lastMovement.clear(); };
 +    return LichKingMechanics::CommitMove(move, elsewhere, forget);
@@ -608,10 +630,10 @@ index 73a6d73c..16b72f58 100644
  
  bool IccLichKingAddsTrigger::IsActive()
 diff --git a/src/Ai/Raid/LichKingMechanicsPolicy.h b/src/Ai/Raid/LichKingMechanicsPolicy.h
-index fc2ae18c..e383337e 100644
+index fc2ae18c..a54facd4 100644
 --- a/src/Ai/Raid/LichKingMechanicsPolicy.h
 +++ b/src/Ai/Raid/LichKingMechanicsPolicy.h
-@@ -162,5 +162,205 @@ inline bool ShouldHealTerenas(Room room, bool healer, float healthPct)
+@@ -162,5 +162,212 @@ inline bool ShouldHealTerenas(Room room, bool healer, float healthPct)
  {
      return room == Room::Normal && healer && healthPct < 95.0f;
  }
@@ -801,6 +823,13 @@ index fc2ae18c..e383337e 100644
 +    return route.tank || d >= WinterSafe(route.reach) || d > Distance(route.center, bot);
 +}
 +
++// Whether the bot's last-movement record stands for something other than the move just sent: a move elsewhere, or
++// one that has stopped (a reset, stun, root or knockback ends a move without clearing the record).
++inline bool MovePendingElsewhere(Point pending, Point sent, bool moving)
++{
++    return Distance(pending, sent) > 2.0f || !moving;
++}
++
 +// A refused move is tried once more after the bot's last-movement record is cleared, unless that record is this
 +// same move still under way: an earlier forced move elsewhere (a dodge, a plague delivery) keeps MoveTo refusing
 +// equal-priority moves until its delay runs out (MovementAction::IsWaitingForLastMove), and must not keep a bot in
@@ -818,10 +847,10 @@ index fc2ae18c..e383337e 100644
  } // namespace LichKingMechanics
  #endif
 diff --git a/tests/lich_king_mechanics_test.cpp b/tests/lich_king_mechanics_test.cpp
-index 16256266..f187df40 100644
+index 16256266..49af1b03 100644
 --- a/tests/lich_king_mechanics_test.cpp
 +++ b/tests/lich_king_mechanics_test.cpp
-@@ -141,6 +141,317 @@ int main()
+@@ -141,6 +141,350 @@ int main()
      auto const drop = Escape({0, 0}, {0, 0}, 43, {}, {{0, 0}, {0, 1}, {1, 0}}, true, valid);
      CHECK(drop && Distance(*drop, {0, 0}) >= 12);
  
@@ -961,12 +990,12 @@ index 16256266..f187df40 100644
 +
 +    // Tanks keep out of the damage line (45 yd plus reach) only: from the center they go straight for their frost spot
 +    // (from within 3.5 yd whatever the bearing), and a frost spot that line does not block is a straight walk. Worst
-+    // case (5 yd out, opposite the spot) a tank leaves straight out and walks half the ring: under 28 s.
++    // case (just past 3.5 yd, opposite the spot) a tank leaves straight out and walks half the ring: about 28 s.
 +    float tankWorst = 0.0f;
 +    for (unsigned n = 0; n < 32; ++n)
 +    {
 +        float const angle = n * 6.283185307f / 32;
-+        for (float depth : {0.0f, 5.0f, 20.0f, 40.0f, 46.0f, 50.0f, 58.0f})
++        for (float depth : {0.0f, 3.5f, 3.75f, 4.0f, 4.5f, 5.0f, 20.0f, 40.0f, 46.0f, 50.0f, 58.0f})
 +        {
 +            Point const start = {Platform.x + depth * std::cos(angle), Platform.y + depth * std::sin(angle)};
 +            for (Point spot : frost)
@@ -982,7 +1011,7 @@ index 16256266..f187df40 100644
 +            }
 +        }
 +    }
-+    CHECK(tankWorst > 0.0f && tankWorst < 28.0f);
++    CHECK(tankWorst > 27.0f && tankWorst < 28.5f);
 +    for (Point spot : frost)
 +    {
 +        // A frost spot across a chord that passes between 46.5 and 48 yd: straight for a tank, around for a non-tank.
@@ -1065,11 +1094,13 @@ index 16256266..f187df40 100644
 +
 +    // A refused exit: MoveTo refuses an equal or lower priority move while a forced one's delay runs (up to 5 s) and
 +    // a repeat of the same move (MovementAction::IsWaitingForLastMove, IsDuplicateMove).
++    // A reset, stun, root or knockback stops the bot without clearing the record.
 +    struct FakeMover
 +    {
 +        Point last{};
 +        unsigned until = 0, now = 0;
 +        int priority = 0;
++        bool moving = false;
 +        bool Move(Point target, int pri)
 +        {
 +            if (Distance(last, target) < 0.01f && now < until)
@@ -1079,9 +1110,11 @@ index 16256266..f187df40 100644
 +            last = target;
 +            priority = pri;
 +            until = now + 3000;
++            moving = true;
 +            return true;
 +        }
-+        void Clear() { *this = FakeMover{{}, 0, now, 0}; }
++        void Stop() { moving = false; }
++        void Clear() { *this = FakeMover{{}, 0, now, 0, moving}; }
 +    };
 +    constexpr int Forced = 4;
 +    Point const exitPoint = {Platform.x + 50.0f, Platform.y};
@@ -1099,7 +1132,7 @@ index 16256266..f187df40 100644
 +        mover.Move(horror, Forced);
 +        mover.now = 100;
 +        bool const moved = CommitMove([&]() { return mover.Move(exitPoint, Forced); },
-+                                      [&]() { return Distance(mover.last, exitPoint) > 2.0f; },
++                                      [&]() { return MovePendingElsewhere(mover.last, exitPoint, mover.moving); },
 +                                      [&]() { mover.Clear(); });
 +        CHECK(moved && Distance(mover.last, exitPoint) < 0.01f);
 +    }
@@ -1111,9 +1144,38 @@ index 16256266..f187df40 100644
 +        mover.now = 100;
 +        bool cleared = false;
 +        bool const moved = CommitMove([&]() { return mover.Move(exitPoint, Forced); },
-+                                      [&]() { return Distance(mover.last, exitPoint) > 2.0f; },
++                                      [&]() { return MovePendingElsewhere(mover.last, exitPoint, mover.moving); },
 +                                      [&]() { cleared = true; mover.Clear(); });
 +        CHECK(!moved && !cleared && mover.until == started);
++    }
++    {
++        // The same exit, stopped by a stun: the record still points at it, but the bot stands. Clear and send again.
++        FakeMover mover;
++        mover.Move(exitPoint, Forced);
++        mover.now = 100;
++        mover.Stop();
++        bool const moved = CommitMove([&]() { return mover.Move(exitPoint, Forced); },
++                                      [&]() { return MovePendingElsewhere(mover.last, exitPoint, mover.moving); },
++                                      [&]() { mover.Clear(); });
++        CHECK(moved && mover.moving);
++    }
++    {
++        // A detour step under way (TryMoveToPosition sent it instead of the routed step) is the move being sent again:
++        // compared with the point actually sent, it is not cleared and restarted every tick.
++        Point const detour = {Platform.x + 30.0f, Platform.y + 8.0f};
++        FakeMover mover;
++        mover.Move(detour, Forced);
++        mover.now = 100;
++        bool cleared = false;
++        bool const moved = CommitMove([&]() { return mover.Move(detour, Forced); },
++                                      [&]() { return MovePendingElsewhere(mover.last, detour, mover.moving); },
++                                      [&]()
++                                      {
++                                          cleared = true;
++                                          mover.Clear();
++                                      });
++        CHECK(!moved && !cleared);
++        CHECK(MovePendingElsewhere(mover.last, exitPoint, true)); // against the routed step it would look elsewhere
 +    }
 +    {
 +        // The Quake's walk in (combat priority) after a forced ring chord.
@@ -1123,7 +1185,7 @@ index 16256266..f187df40 100644
 +        mover.Move({Platform.x + 50.0f, Platform.y + 10.0f}, Forced);
 +        mover.now = 100;
 +        bool const moved = CommitMove([&]() { return mover.Move(quake, Combat); },
-+                                      [&]() { return Distance(mover.last, quake) > 2.0f; },
++                                      [&]() { return MovePendingElsewhere(mover.last, quake, mover.moving); },
 +                                      [&]() { mover.Clear(); });
 +        CHECK(moved && Distance(mover.last, quake) < 0.01f);
 +    }

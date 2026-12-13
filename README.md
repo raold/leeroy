@@ -470,9 +470,9 @@ output in `patches/`:
   `Playerbots.LichKingMechanics` on or off ([details](patches/mod-playerbots/LICH_KING.md#remorseless-winter-patch-0084)).
 - **Lich King's heroic Infest** (playerbots patch 0085): heroic Infest stays
   on a raider until its tick finds them above 90% health, but healer bots stop
-  topping up at 85%. Healers now heal the lowest raider in range who carries it
-  at or below 90%, below every ordinary party heal, so anyone under 85% (a tank
-  included) still comes first ([details](patches/mod-playerbots/LICH_KING.md#heroic-infest-patch-0085)).
+  topping up at 85% (`AlmostFullHealth`). Healers now top up raiders with it in
+  that gap only, spread across healers and within their focus list and mana
+  floor, below every ordinary party heal ([details](patches/mod-playerbots/LICH_KING.md#heroic-infest-patch-0085)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,
   a healer on the dragon
