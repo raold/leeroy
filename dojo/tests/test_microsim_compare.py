@@ -28,6 +28,18 @@ def test_verdict_keeps_only_when_every_condition_holds(tmp_path):
     assert C.keep_or_kill(tmp_path, keep)["verdict"] == "KILL"
 
 
+def test_keep_needs_one_policy_to_meet_every_condition(tmp_path):
+    (tmp_path / "fidelity.json").write_text(json.dumps({"passed": True}))
+    # one policy has the hits, another the AUC: neither meets both, so no KEEP
+    split = [row("current rule", 1.0, 0.8), row("sweep winner (X2)", 0.6, 0.8), row("policy hits", 0.5, 0.98),
+             row("policy style", 0.9, 0.6)]
+    out = C.keep_or_kill(tmp_path, split)
+    assert out["verdict"] != "KEEP" and out["policies_meeting_every_keep_condition"] == []
+    both = split + [row("policy both", 0.55, 0.65)]
+    out = C.keep_or_kill(tmp_path, both)
+    assert out["verdict"] == "KEEP" and out["policies_meeting_every_keep_condition"] == ["policy both"]
+
+
 def test_compare_runs_every_row_on_synthetic_data(tmp_path):
     synthetic(tmp_path)
     rng = np.random.default_rng(0)

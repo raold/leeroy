@@ -124,8 +124,15 @@ def keep_or_kill(data: Path, table: list[dict]) -> dict:
         "moving_window_auc": {r["name"]: r.get("auc_moving_windows") for r in rl},
         "policies_moving_auc_le_0_7": [r["name"] for r in rl
                                        if r.get("auc_moving_windows") is not None and r["auc_moving_windows"] <= 0.7]})
-    keep = (fidelity_ok is True and (sweep is None or best["hits_per_member_cast"] <= sweep["hits_per_member_cast"])
-            and best["hits_per_member_cast"] <= 0.7 * cur["hits_per_member_cast"] and bool(out["policies_auc_le_0_7"]))
+    # KEEP needs one policy that meets every condition at once: no more hits than the sweep, at least 30% fewer than
+    # the current rule, and AUC <= 0.7 (with the fidelity gate passed).
+    def keeps(r):
+        return ((sweep is None or r["hits_per_member_cast"] <= sweep["hits_per_member_cast"])
+                and r["hits_per_member_cast"] <= 0.7 * cur["hits_per_member_cast"]
+                and r["auc"] is not None and r["auc"] <= 0.7)
+
+    out["policies_meeting_every_keep_condition"] = [r["name"] for r in rl if keeps(r)]
+    keep = fidelity_ok is True and bool(out["policies_meeting_every_keep_condition"])
     kill = (fidelity_ok is False or (aucs and min(aucs) > 0.9) or not out["policies_beating_sweep_on_hits"])
     out["verdict"] = "KEEP" if keep else ("KILL" if kill else "neither (inconclusive)")
     return out
