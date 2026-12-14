@@ -1604,6 +1604,31 @@ $py -m leeroy_dojo.microsim train --lam 0.1 --seed 0 --iterations 200 --envs 256
 $py -m leeroy_dojo.microsim compare
 ```
 
+**Halion arena** (`--arena halion`: `halion_arena.py`, `halion_rules.py`, `halion_gate.py`). Fiery Combustion in
+the physical realm, 10/25 and heroic: the 30 s debuff adds a mark every 2 s; when it ends (here: the RS strategy's
+own removal at one of its two fixed spots, expiry or death) a blast hits the carrier's allies within 12 yd and a fire
+of 6 x (1 + 0.1 x stacks) yd burns for 60 s, ticking every second (heroic adds a stacking 16 s debuff); Meteor Strike
+and Flame Breath are obstacles. The current rule is playerbots' RS answer (Nitro Boosts to the spot, the scripted
+removal there, no dispel) plus stock `avoid aoe`, which reads the fire at its unscaled 6 yd plus both reaches. Its
+gate first scouts the stored pulls (a full boss cast list, the owner's own carries, a raid down through the casts
+each rule a pull out) and then needs a combat log: `extract --arena halion --mind-db ... --log <log>` reads every
+carry and links it to the fire it summoned, and `gate` replays each one on the real layout, calibrated on carry time
+with the rest held out. Through each replay every member's realm follows its logged (or inferred) twilight spans, the
+RS spot in use follows the logged meteors' ping-pong (a marker placed mid-carry turns the carrier), and nothing after
+the end of the log window the measured counts come from is simulated; a carry whose fire outlives that
+window is kept, and the listing counts it as truncated. A count check is judged within 2x once it reaches 10, by an exact Poisson test below that;
+PASSED needs two informative held-out checks that do not follow from carry time, else the gate is INCONCLUSIVE (data)
+and says about how many more bot carries it needs. Without a log it reports BLOCKED (data) and what would close it.
+No optimiser runs for this arena until its gate passes;
+`compare` evaluates the current rule only, each recorded pull under its own difficulty (a pull whose difficulty
+cannot be read is listed and left out). Its data lives in its own directory (here
+`F:/azerothcore/dojo-data/microsim-halion/`).
+
+```bash
+$py -m leeroy_dojo.microsim --data $DH --arena halion extract --mind-db F:/azerothcore/mind-data/mind.db --log <log>
+$py -m leeroy_dojo.microsim --data $DH --arena halion gate
+```
+
 Every command runs at below-normal priority with at most `--threads` (4) math threads. `train` writes
 `runs/<lam>-<seed>/` (`pid`, `log.jsonl`, `ckpt.pt`, `policy.npz`, `summary.json`), resumes from its checkpoint,
 and stops cleanly at the next iteration when `<data>/STOP` or the run's own `STOP` file appears.

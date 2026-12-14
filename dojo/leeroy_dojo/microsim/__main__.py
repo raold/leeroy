@@ -1,4 +1,7 @@
-"""python -m leeroy_dojo.microsim: extract, calibrate, gate, sweep, style, train, compare."""
+"""python -m leeroy_dojo.microsim: extract, calibrate, gate, sweep, style, train, compare.
+
+`--arena halion` selects the Fiery Combustion arena: extract, gate and compare (the current rule) only, until its
+fidelity gate passes."""
 
 from __future__ import annotations
 
@@ -9,6 +12,9 @@ import sys
 from pathlib import Path
 
 DATA_ENV = "LEEROY_MICROSIM_DATA"  # the data directory when --data is not given (never inside the repository)
+ARENAS = ("deathwhisper", "halion")
+# The Halion arena runs no optimiser until its fidelity gate passes (`--arena halion gate`).
+HALION_GATED = ("calibrate", "sweep", "style", "train")
 
 
 def _dump(path: Path, obj) -> None:
@@ -20,10 +26,12 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m leeroy_dojo.microsim")
     parser.add_argument("--data", type=Path, default=os.environ.get(DATA_ENV),
                         help=f"data and output directory, outside the repository (default: ${DATA_ENV})")
+    parser.add_argument("--arena", choices=ARENAS, default=ARENAS[0],
+                        help="deathwhisper (Death and Decay, the default) or halion (Fiery Combustion)")
     sub = parser.add_subparsers(dest="command", required=True)
     ex = sub.add_parser("extract", help="copy the reference data out of live sources, read-only")
     ex.add_argument("--mind-db", type=Path)
-    ex.add_argument("--log", type=Path, help="a 3.3.5a combat log with a Deathwhisper pull")
+    ex.add_argument("--log", type=Path, help="a 3.3.5a combat log with a Deathwhisper pull (--arena halion: Halion)")
     ex.add_argument("--log-year", type=int, default=2026)
     ex.add_argument("--log-utc-offset", type=float, default=None,
                     help="hours east of UTC of the log's wall clock (default: this system's local zone)")
@@ -75,7 +83,83 @@ def main(argv: list[str] | None = None) -> int:
         raise
 
 
+def _run_halion(args, data: Path) -> int:
+    if args.command == "extract":
+        from .data import extract
+        written = extract(data, mind_db=args.mind_db, log_path=args.log, log_year=args.log_year, move_db=args.move_db,
+                          log_utc_offset_h=args.log_utc_offset, arena="halion")
+        for k, v in written.items():
+            print(f"{k}: {v}")
+        return 0
+    if args.command == "gate":
+        from .halion_gate import gate
+        out = gate(data, runs=args.runs)
+        _dump(data / "halion_gate.json", out)
+        for p in out["pulls"]:
+            print(f"pull {p['pull']} ({p['kind']}, {p['size']}-man diff {p['difficulty']}, {p['outcome']}, "
+                  f"{p['duration_s']} s): applications {p['applications']} (owner {p['applications_owner']}), "
+                  f"debuff ticks {p['debuff_ticks']} (owner {p['debuff_ticks_owner']}), recorded casts "
+                  f"{len(p['combustion_casts_recorded'])}, raid standing at {len(p['casts_with_raid_standing'])}; "
+                  f"unusable: {', '.join(p['unusable']) or 'no'}")
+        for name, c in out["checks"].items():
+            extra = (f"ratio {c['ratio']}" if "ratio" in c else f"poisson p {c['poisson_p']}" if "poisson_p" in c
+                     else c.get("why", ""))
+            print(f"{c['state']:>13} [{c['role']}] {name}: simulated {c['simulated']} measured {c['measured']} "
+                  f"{extra}")
+        for row in out.get("log_gate", {}).get("per_pull", []):  # each pull's own counts beside the pooled checks
+            t = row.get("totals", {})
+            print(f"  pull {row['pull']}: {row['carries']} carries, {row.get('linked', 0)} fires linked, "
+                  f"{row.get('truncated', 0)} truncated by the log window; hits on "
+                  f"others sim {t.get('sim_hits')} obs {t.get('obs_hits')}, fire on carrier sim {t.get('sim_self')} "
+                  f"obs {t.get('obs_self')}, ticks sim {t.get('sim_ticks')} obs {t.get('obs_ticks')}")
+        if "truncated_carries" in out.get("log_gate", {}):
+            lg = out["log_gate"]
+            print(f"  truncated by the log window: {lg['truncated_carries']} of {lg['carries']} judged carries "
+                  "(kept; both sides counted up to the window's end)")
+        if out.get("informative"):
+            print("informative:", json.dumps(out["informative"]))
+        print(out["status"])
+        return 0 if out["passed"] else 1
+    if args.command == "compare":
+        from .halion_arena import DIFFICULTIES
+        from .halion_gate import pull_difficulty
+        from .halion_rules import CurrentRule, evaluate, formation_layout, layouts_from_pulls, load_pulls, stand_still
+        pulls = load_pulls(data) if (data / "halion_pulls.json").exists() else []
+        by_diff, left_out = {}, []
+        for pull in pulls:  # each recorded layout under its own pull's rules, read as the gate reads them
+            diff = pull_difficulty(pull)
+            if diff is None:
+                left_out.append({"pull": pull.get("id"), "size": pull.get("size"),
+                                 "difficulty": pull.get("difficulty")})
+                print(f"pull {pull.get('id')}: difficulty cannot be read (size {pull.get('size')!r}, difficulty "
+                      f"{pull.get('difficulty')!r}): left out of the comparison")
+                continue
+            by_diff.setdefault(diff, []).append(pull)
+        sets = [("recorded casts, raid standing", d, layouts_from_pulls(by_diff[d])) for d in DIFFICULTIES
+                if d in by_diff]
+        sets.append(("RS formation (synthetic)", "25h", [formation_layout(25, p, s) for p in (0, 1) for s in range(4)]))
+        table = []
+        for label, diff, layouts in sets:
+            if not layouts:
+                continue
+            for name, rule in (("current rule", CurrentRule()), ("stand still", stand_still)):
+                m = evaluate(rule, layouts, runs=args.runs, seed=7, difficulty=diff)
+                table.append({"layouts": label, "difficulty": diff, "n_layouts": len(layouts), "name": name,
+                              **m.as_dict()})
+                print(json.dumps(table[-1], default=float))
+        _dump(data / "halion_compare.json", {"note": "the current rule only: no optimiser runs before the fidelity "
+                                                     "gate passes", "table": table, "left_out": left_out})
+        return 0
+    if args.command in HALION_GATED:
+        print(f"{args.command}: not for the halion arena until its fidelity gate passes (--arena halion gate)",
+              file=sys.stderr)
+        return 2
+    return 2
+
+
 def _run(args, data: Path) -> int:
+    if getattr(args, "arena", ARENAS[0]) == "halion":
+        return _run_halion(args, data)
     if args.command == "extract":
         from .data import extract
         written = extract(data, mind_db=args.mind_db, log_path=args.log, log_year=args.log_year, move_db=args.move_db,
