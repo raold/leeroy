@@ -608,15 +608,24 @@ std::optional<HazardPoint> MechanicNearestAnchor(std::vector<MechanicAnchor> con
     return best;
 }
 
+bool MechanicStandsIn(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardZone> const& hazards,
+    float reach)
+{
+    if (duties.empty())
+        return false;
+    if (HazardAt(at, hazards, reach))
+        return true; // a bound bot standing in fire is moved out with the rest
+    return std::any_of(duties.begin(), duties.end(),
+        [&](MechanicDuty const& duty) { return duty.leave && InMechanicShape(at, *duty.leave, reach); });
+}
+
 bool MechanicKept(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardPoint> const& others,
     std::vector<HazardZone> const& hazards, float reach, MechanicSightFn const& hidden)
 {
-    if (!duties.empty() && HazardAt(at, hazards, reach))
-        return false; // a bound bot standing in fire is moved out with the rest
+    if (MechanicStandsIn(at, duties, hazards, reach))
+        return false;
     for (MechanicDuty const& duty : duties)
     {
-        if (duty.leave && InMechanicShape(at, *duty.leave, reach))
-            return false;
         if (duty.gather && Distance2d(at, *duty.gather) > duty.gatherRadius)
             return false;
         if (duty.spacing > 0 && TooClose(at, others, Spacing(duty, reach)))

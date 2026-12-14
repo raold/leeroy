@@ -237,6 +237,11 @@ using MechanicSightFn = std::function<bool(HazardPoint)>;
 bool MechanicIceCover(HazardPoint boss, HazardPoint block, HazardPoint at, float width, float range);
 std::vector<HazardPoint> MechanicIceSpots(HazardPoint boss, std::vector<HazardPoint> const& blocks, float range);
 
+// A bound bot at `at` stands in an area it must leave: a duty's leave area (avoid_ground, move_out_cone) or a known
+// ground hazard. False with no duties, and for what a spread, run-out, stack or hide asks: those stand in no area.
+// MechanicKept fails wherever this holds; the humanizer's spacing reads it as the bot leaving an area (SpaceOrder).
+bool MechanicStandsIn(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardZone> const& hazards,
+    float reach);
 // The bot at `at` keeps every duty and stands in none of the known ground hazards: it need not move. `others`: the
 // other members on its map.
 bool MechanicKept(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardPoint> const& others,

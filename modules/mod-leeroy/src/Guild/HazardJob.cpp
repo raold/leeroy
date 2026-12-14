@@ -998,9 +998,10 @@ bool ExitWaits(std::uint32_t guid, std::vector<HazardZone> const& standing, bool
 }
 
 // The humanizer's personal space for a spot the filter picks (HumanizerSpace): against the other aware members of the
-// bot's instance where they stand and where the same answer sent them (`reserved`), and its master. memoLock not held.
+// bot's instance where they stand and where the same answer sent them (`reserved`), and its master. `leaving`: the
+// bot's position while it stands in a known hazard. memoLock not held.
 void SpaceFor(Player* bot, PlayerbotAI* ai, Snapshot const& hold, std::uint32_t guid, HazardPoint from,
-    std::optional<HazardPoint> toward, std::vector<HazardPoint>& candidates,
+    std::optional<HazardPoint> toward, std::optional<HazardPoint> leaving, std::vector<HazardPoint>& candidates,
     std::unordered_map<std::uint32_t, Memo> const& reserved)
 {
     std::optional<Humanizer::Role> const role = HumanizerRoleOf(guid);
@@ -1026,7 +1027,7 @@ void SpaceFor(Player* bot, PlayerbotAI* ai, Snapshot const& hold, std::uint32_t 
             if (auto const found = reserved.find(mate); found != reserved.end() && found->second.moved)
                 others.push_back(found->second.answer);
     }
-    HumanizerSpace(guid, *role, from, toward, candidates, others);
+    HumanizerSpace(guid, *role, from, toward, leaving, candidates, others);
 }
 
 class GroupHazardFilter final : public PlayerbotHazardFilter
@@ -1072,7 +1073,13 @@ public:
         {
             auto candidates = HazardSafeSpots(spot, at, *zones, reach, kCandidates);
             if (!candidates.empty() && HumanizerSpaceOn())
-                SpaceFor(bot, ai, *hold, guid, spot, at, candidates, spotMemo);
+            {
+                // Standing in a known hazard (as FollowWaits reads it, leaving the bot to the exit's urgent path),
+                // the walk to its follow spot is a way out.
+                std::optional<HazardPoint> const leaving =
+                    HazardAt(at, *zones, reach) ? std::optional<HazardPoint>(at) : std::nullopt;
+                SpaceFor(bot, ai, *hold, guid, spot, at, leaving, candidates, spotMemo);
+            }
             goal.moved =
                 !candidates.empty() && FirstReachable(bot, spot, candidates, *zones, reach, false, 0.0f, goal.answer);
             std::lock_guard<std::mutex> lock(memoLock);
@@ -1259,8 +1266,9 @@ public:
                     *zones, reach, memo.answer);
             auto candidates = escaped || standing.empty() || escapeOnly ? std::vector<HazardPoint>{}
                 : HazardExitSpots(at, goal, toward, *zones, reach, kCandidates);
+            // An exit: only offered while it stands in `standing`, the zones its urgent delay (ExitWaits) is for.
             if (!candidates.empty() && HumanizerSpaceOn())
-                SpaceFor(bot, ai, *hold, guid, at, goal.value_or(toward), candidates, exitMemo);
+                SpaceFor(bot, ai, *hold, guid, at, goal.value_or(toward), at, candidates, exitMemo);
             memo.moved = escaped || (!candidates.empty()
                 && FirstReachable(bot, at, candidates, *zones, reach, false, 0.0f, memo.answer));
             std::lock_guard<std::mutex> lock(memoLock);

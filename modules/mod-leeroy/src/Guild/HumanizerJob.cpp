@@ -519,7 +519,8 @@ bool HumanizerSpaceOn() { return spaceKnob.load(std::memory_order_relaxed); }
 bool HumanizerDelayOn() { return delayKnob.load(std::memory_order_relaxed); }
 
 void HumanizerSpace(std::uint32_t guid, Role role, HazardPoint from, std::optional<HazardPoint> toward,
-    std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others, Humanizer::SpotCheck const& keeps)
+    std::optional<HazardPoint> leaving, std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others,
+    Humanizer::SpotCheck const& keeps)
 {
     if (!HumanizerSpaceOn() || candidates.empty())
         return;
@@ -529,9 +530,10 @@ void HumanizerSpace(std::uint32_t guid, Role role, HazardPoint from, std::option
         std::lock_guard<std::mutex> lock(stateLock);
         Member& member = MemberOf(guid, NowMs());
         float const r = Humanizer::SpaceRadius(role, member.traits.spaceU);
-        result = Humanizer::SpaceOrder(candidates, from, toward, others, r, member.rng, keeps);
+        result = Humanizer::SpaceOrder(candidates, from, toward, leaving, others, r, member.rng, keeps);
         // Its precision: the spot it settles on, a little off where the order put it (kNeutral: none, no draw).
-        jittered = Humanizer::JitterFront(candidates, others, r, InEffect(member).jitterYards, member.rng, keeps);
+        jittered = Humanizer::JitterFront(
+            candidates, others, r, InEffect(member).jitterYards, member.rng, keeps, leaving.has_value());
         if (jittered && Measuring())
             ++member.stats.jittered;
     }
