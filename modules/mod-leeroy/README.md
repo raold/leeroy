@@ -1251,10 +1251,10 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   follow spot moved off a hazard it stands in, a mechanic answer while it stands in a leave area or a known hazard,
   `MechanicStandsIn`) has a candidate promoted only when it lies no farther from the bot than the first (0.25 yards
   for float ties), and its first is never turned: a farther spot, or an exit turned by about 1/cos(turn) out of a
-  cone or a line, keeps it inside longer (precision, below, gives it no moved copy either; its two draws are made all the same). Every candidate still passes the job's own checks
-  (navmesh, clear of every known hazard, every mechanic duty kept, at most 40 yards), so a spot is never in a hazard
-  the filter knows or off a mechanic's tolerance, and no candidate the job tried before is dropped (at most one more
-  navmesh check an answer).
+  cone or a line, keeps it inside longer (precision, below, gives it no moved copy either; its two draws are made all
+  the same). Every candidate still passes the job's own checks (navmesh, clear of every known hazard, every mechanic
+  duty kept, at most 40 yards), so a spot is never in a hazard the filter knows or off a mechanic's tolerance, and no
+  candidate the job tried before is dropped (at most one more navmesh check an answer).
 - **H2, reaction delays**, drawn once per answer from the member's stream, each with a member offset drawn once:
   - urgent (`kUrgent`): ex-Gaussian mu 0.35, sigma 0.06, tau 0.15 s, offset sd 0.10 s (within 2 sd), clamped to
     0.15-1.0 s: WPI's 325-350 ms player means, since his data cannot fit a reaction lag (casts are stored to the
