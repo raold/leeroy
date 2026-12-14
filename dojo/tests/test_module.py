@@ -371,12 +371,50 @@ class PlayerbotsSeriesTest(unittest.TestCase):
                 self.assertIn("From: raold <868138+raold@users.noreply.github.com>", text)
                 self.assertNotIn("Co-Authored-By", text)
                 self.assertNotIn("Co-authored-by", text)
-                touched = set(re.findall(r"(?m)^diff --git a/(\S+) b/", text))
-                # Either the controller seam, or a fix to the upstream harness (src/Test, compiled only with
-                # PLAYERBOTS_INTEGRATION_TESTS); never both, never anything else.
-                harness_fix = bool(touched) and all(t.startswith("src/Test/") for t in touched)
-                if not harness_fix:
-                    self.assertLessEqual(touched, {"src/Bot/PlayerbotAI.cpp", "src/Bot/PlayerbotAI.h"})
+                self.assertEqual(self.own_patch_problems(text), [])
+
+    def upstream_harness_files(self) -> set[str]:
+        """The src/Test files the upstream harness patches create; each is guarded whole (next test)."""
+        files = set()
+        for name in self.UPSTREAM:
+            text = (self.SERIES / name).read_text(encoding="utf-8")
+            files |= set(re.findall(r"(?m)^diff --git a/(src/Test/\S+) b/\S+\nnew file mode", text))
+        return files
+
+    def own_patch_problems(self, text: str) -> list[str]:
+        """Our patch is either the controller seam, or a fix inside the upstream harness: only files an upstream
+        harness patch creates (each guarded whole by PLAYERBOTS_INTEGRATION_TESTS), no file added or deleted, the
+        guard lines untouched. Never both, never anything else."""
+        touched = set(re.findall(r"(?m)^diff --git a/(\S+) b/", text))
+        if not (touched and all(t.startswith("src/Test/") for t in touched)):
+            outside = touched - {"src/Bot/PlayerbotAI.cpp", "src/Bot/PlayerbotAI.h"}
+            return [f"outside the controller seam: {sorted(outside)}"] if outside else []
+        problems = []
+        if not touched <= self.upstream_harness_files():
+            problems.append(f"not an upstream harness file: {sorted(touched - self.upstream_harness_files())}")
+        if re.search(r"(?m)^(new|deleted) file mode", text):
+            problems.append("adds or deletes a file")
+        changed = [line[1:] for line in text.splitlines() if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+        if any("PLAYERBOTS_INTEGRATION_TESTS" in c for c in changed):
+            problems.append("edits a guard line")
+        return problems
+
+    def test_a_harness_fix_cannot_escape_the_guard(self):
+        """The series check refuses a local src/Test patch that adds an unguarded file or edits a guard line."""
+        known = sorted(self.upstream_harness_files())
+        self.assertIn("src/Test/TestReporting.cpp", known)
+        cases = {
+            "unguarded new file": "diff --git a/src/Test/Unguarded.cpp b/src/Test/Unguarded.cpp\nnew file mode 100644\n"
+                                  "+int x;\n",
+            "guard line edited": f"diff --git a/{known[0]} b/{known[0]}\n-#ifdef PLAYERBOTS_INTEGRATION_TESTS\n"
+                                 "+// gone\n",
+            "harness and seam mixed": f"diff --git a/{known[0]} b/{known[0]}\n+int y;\n"
+                                      "diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp\n+int z;\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(case=label):
+                self.assertNotEqual(self.own_patch_problems(text), [])
+        self.assertEqual(self.own_patch_problems(f"diff --git a/{known[0]} b/{known[0]}\n+int ok;\n"), [])
 
     def test_the_upstream_harness_is_inert_unless_built_in(self):
         """#2595/#2596 keep upstream's author and touch only the harness; every compiled file and the one shared
