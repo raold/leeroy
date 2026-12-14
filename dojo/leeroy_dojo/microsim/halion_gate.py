@@ -5,8 +5,9 @@ among them, the gate reads every carry from the log (carrier, start, end, the ma
 victims) and links each to the fire npc it summoned (link_fires), then replays each one on the pull's real layout at
 its start, earlier fires still burning: the carrier under the current rule, everyone else following its recorded
 track (and, once more, under the rule too). Each member's realm follows its logged twilight spans through the replay,
-and the replay stops at the end of the log window the measured counts come from, so both sides count the same
-window. Every count is pooled over all the logged pulls before any check, and
+the RS spot in use follows the logged meteors' ping-pong, and the replay stops at the end of the log window the
+measured counts come from, so both sides count the same window. Every count is pooled over all the logged pulls
+before any check, and
 each pull's own totals are reported beside the pooled ones. The carrier's delay is calibrated on carry time
 (median, p90), pooled the same way over the same carries. Held out:
 debuff ticks during the carry (which follow from carry time), and two that do not, each against its own measured
@@ -159,9 +160,22 @@ def informative_ticks(pulls: list[dict], rule: HR.CurrentRule, runs: int = 64, s
             "predicted_min_max": [round(min(preds), 3), round(max(preds), 3)] if preds else None}
 
 
+def pull_difficulty(pull: dict) -> str | None:
+    """The encounter rules a stored pull ran under, one of H.DIFFICULTIES: 10 or 25 by its size, heroic for the map
+    difficulties 2 and 3 (the recorder writes the size, 10 or 25, and the map's spawn mode, 0-3). None when either
+    cannot be read: the gate and the comparison both read a pull's difficulty here, and neither defaults it."""
+    size, mode = pull.get("size"), pull.get("difficulty")
+    if size not in (10, 25) or mode not in (0, 1, 2, 3):
+        return None
+    return ("25" if size == 25 else "10") + ("h" if mode in (2, 3) else "")
+
+
 def _diff(pull: dict) -> str:
-    size = "25" if pull["size"] == 25 else "10"
-    return size + ("h" if pull["difficulty"] in (2, 3) else "")
+    diff = pull_difficulty(pull)
+    if diff is None:
+        raise ValueError(f"pull {pull.get('id')}: its difficulty cannot be read (size {pull.get('size')!r}, "
+                         f"difficulty {pull.get('difficulty')!r})")
+    return diff
 
 
 # --- the combat-log gate ------------------------------------------------------------------------------------------
@@ -395,16 +409,32 @@ def phase_two(pull: dict, events: list) -> tuple[float, float | None] | None:
     return p0, (min(end) if end else None)
 
 
-def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]:
+def logged_meteors(pull: dict, events: list) -> list[tuple[float, bool | None]]:
+    """Every Meteor Strike in the log (its cast's second, in log order) and whether it moves the RS ping-pong: its
+    target's tracked place at the cast away from both RS tank spots (H.meteor_flips, the arena's own rule). None when
+    its target is not logged or not tracked."""
+    out = []
+    for s, kind, spell, src, dst, extra in events:
+        if spell != METEOR_CAST or kind != "CAST_SUCCESS":
+            continue
+        track = pull["tracks"].get(str(dst)) if dst > 0 else None
+        at = A._at(track, s) if track else None
+        out.append((s, None if at is None else
+                    bool(H.meteor_flips(np.array([at[0] - H.HOME[0], at[1] - H.HOME[1]])))))
+    return out
+
+
+def parity_at(pull: dict, events: list, second: float,
+              meteors: list | None = None) -> tuple[int | None, str]:
     """The RS meteor ping-pong's parity at `second` and how it is known. Each meteor whose target stood away from
     both RS tank spots flips it. Unknown (None) when:
     - the recorder and the log count different meteors over [0, min(second, the recorder's last cast)];
     - past the first meteor's time (plus slack) the log's first meteor is later than that, or there is none;
     - past the recorder's window, a gap between logged meteors (counted from the pull's start, phase 2 left out)
       could hide one, or phase 2 began but its end is not logged;
-    - a meteor's target is not logged or not tracked."""
-    logged = [(s, dst) for s, kind, spell, src, dst, extra in events
-              if spell == METEOR_CAST and kind == "CAST_SUCCESS" and s < second]
+    - a meteor's target is not logged or not tracked.
+    `meteors` is logged_meteors(pull, events), when the caller already holds it."""
+    logged = [m for m in (logged_meteors(pull, events) if meteors is None else meteors) if m[0] < second]
     capped = pull.get("boss_casts", BOSS_CAST_CAP) >= BOSS_CAST_CAP
     last = max((s for _, s in pull.get("casts", [])), default=0.0)
     window = min(second, last) if capped else second
@@ -430,14 +460,47 @@ def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]
 
         if any(b > window and quiet(a, b) > METEOR_GAP_S for a, b in zip(times, times[1:])):
             return None, "a gap between logged meteors past the recorder's window"
-    n = 0
-    for s, dst in logged:
-        track = pull["tracks"].get(str(dst)) if dst > 0 else None
-        at = A._at(track, s) if track else None
-        if at is None:
-            return None, "a meteor target not logged or not tracked"
-        n += bool(H.meteor_flips(np.array([at[0] - H.HOME[0], at[1] - H.HOME[1]])))
-    return n % 2, "log"
+    if any(flips is None for _, flips in logged):
+        return None, "a meteor target not logged or not tracked"
+    return sum(flips for _, flips in logged) % 2, "log"
+
+
+def _parity_clock(pull: dict, events: list, origin: float, b: int, meteors: list | None = None):
+    """parity(t) -> (values (b,), parity, how): the RS ping-pong's parity in each of b runs at replay second t (pull
+    second origin + t), with parity_at's reading there. Read it forward, before each step. Where the log knows the
+    parity (parity_at), every run holds it. Where it does not, each run keeps its own value, and every logged meteor
+    passed since the last reading flips it when the meteor would flip the log's (logged_meteors, the arena's
+    meteor_flips with its skips at both RS tank spots). Unknown at the start, run r starts on r % 2, as before; a
+    logged meteor whose target cannot be placed (either outcome possible) splits the runs once more, on the next bit
+    of the run's index. A reading that turns unknown without such a meteor (a meteor the log may have missed, an
+    unlogged phase 3) names no moment to apply anything at: each run keeps its value."""
+    meteors = logged_meteors(pull, events) if meteors is None else meteors
+    events = [e for e in events if e[2] in (TWILIGHT_PHASING, TWILIGHT_DIVISION)]  # what else parity_at reads
+    ahead = [m for m in meteors if m[0] >= origin]
+    runs = np.arange(b)
+    par0, _ = parity_at(pull, events, origin, meteors=meteors)
+    now = {"t": -math.inf, "next": 0, "bit": 0 if par0 is not None else 1,
+           "values": np.full(b, par0) if par0 is not None else runs % 2}
+
+    def parity(t: float):
+        if t < now["t"]:
+            raise ValueError("the parity clock reads forward only")
+        s = origin + t
+        values, bit, j = now["values"], now["bit"], now["next"]
+        while j < len(ahead) and ahead[j][0] < s:  # parity_at counts a meteor once past its second
+            flips = ahead[j][1]
+            if flips is None:
+                values, bit = values ^ ((runs >> bit) & 1), bit + 1
+            elif flips:
+                values = values ^ 1
+            j += 1
+        par, how = parity_at(pull, events, s, meteors=meteors)
+        if par is not None:
+            values, bit = np.full(b, par), 0
+        now.update(t=t, next=j, bit=bit, values=values)
+        return values.copy(), par, how
+
+    return parity
 
 
 def carries_from_log(pull: dict, events: list, realm_events: list | None = None,
@@ -678,20 +741,25 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
     can be burnt and one entering it cannot; one whose realm rests on an unbounded span at a step counts no hit the
     realm decides (H.State.unknown). Nothing after the carry's observation cutoff (`observed_until_s`, the end of the
     log window the measured counts come from) is simulated: a run whose drop would fall after it adds no drop, blast or
-    fire and stays out of carry time and ticks, as the log holds only carries whose removal it shows. Returns per
-    carry the simulated means over `runs`, and whether the cutoff stopped it with its debuff or fire still live in a
-    run (`truncated`); `until_drop` stops each replay once every run has dropped (carry time and ticks only)."""
+    fire and stays out of carry time and ticks, as the log holds only carries whose removal it shows. The RS spot in
+    use follows the logged meteors through the replay (_parity_clock, read before each step), as the live script's
+    ping-pong flips when a marker is placed mid-carry. Returns per carry the simulated means over `runs`; the parity at
+    the carry's logged drop and how it is known (`parity`, `parity_how`, the measured drop distance's reading too);
+    the median drop distance from the spot each run had in force at its own drop (`drop_dist`); and whether the cutoff
+    stopped it with its debuff or fire still live in a run (`truncated`). `until_drop` stops each replay once every
+    run has dropped (carry time and ticks only)."""
     diff = _diff(pull)
     fallback = None
     out = []
     rng = np.random.default_rng(seed)
+    meteors = logged_meteors(pull, events)
     for c in (only if only is not None else replayable(pull, carries)):
         lay = HR.to_local(A.layout_at(pull, c["applied_s"])).padded()
         guids = lay.guids
         n = len(lay.role)
         prior = [p for p in carries if p is not c and c["applied_s"] - H.FIRE_LIFE < p["removed_s"] <= c["applied_s"]]
-        par, how = parity_at(pull, events, c["applied_s"])
         b = runs
+        parity = _parity_clock(pull, events, c["applied_s"], b, meteors)
         k = 1 + len(prior)
         pos, role = np.repeat(lay.pos[None], b, 0), np.repeat(lay.role[None], b, 0)
         alive, bot = np.repeat(lay.alive[None], b, 0), np.repeat(lay.bot[None], b, 0)
@@ -700,7 +768,7 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
         ep = H.draw_episode(rng, role, alive, bot, casts=k, meteors=False, tank=np.full(b, tank))
         ep.cast_at[:, 1:] = np.inf  # no cast but this carry's: the earlier ones are seeded as fires below
         ep.target[:, 0] = guids.index(c["carrier"])
-        ep.parity0 = np.full(b, par) if par is not None else np.arange(b) % 2
+        ep.parity0 = parity(0.0)[0]  # the arena's meteors are off: the clock sets each run's parity every step
         st = H.new_state(pos, role, alive, bot, ep, diff, t0=0.0)
         spans = c.get("realm_spans")
         if spans is None:  # a carry not read by carries_from_log: the same reading over `events`
@@ -735,24 +803,29 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
         cut = c.get("observed_until_s", observed_until(pull)) - c["applied_s"]  # in replay seconds
         cut_short = cut < stop
         end = cut if cut_short else stop
+        at_drop = st.parity.copy()  # each run's parity in force when it dropped
         while st.t < end - 1e-9:
             h = min(dt, end - st.t) if cut_short else dt  # the last step ends on the cutoff
             st.twilight, st.unknown = realm(st.t)
+            st.parity = parity(st.t)[0]
             view = HR.make_view(st, h)
             vel, drop_req = rule(view)
             if crowd == "tracks":  # a track's velocity over its whole step, so a shorter last step stops on it
                 nxt = tpos[min(i + 1, len(tpos) - 1)][None]
                 vel = np.where(st.free[..., None], (nxt - st.pos) / dt, vel)
                 st.alive = np.where(st.free, talive[min(i, len(talive) - 1)][None], st.alive)
+            undropped = np.isnan(st.drop_at[:, 0])
             H.advance(st, np.asarray(vel, dtype=float), drop_req, h)
+            at_drop = np.where(undropped & ~np.isnan(st.drop_at[:, 0]), st.parity, at_drop)
             i += 1
             if until_drop and not np.isnan(st.drop_at[:, 0]).any():
                 break
         live = st.landed[:, 0] & (st.carrying[:, 0] | (st.t < st.drop_at[:, 0] + H.FIRE_LIFE))
         truncated = bool(cut_short and st.t >= end - 1e-9 and live.any())
         done = ~np.isnan(st.drop_at[:, 0])
-        spot = np.where(st.parity[:, None] == 0, np.asarray(H.SPOT_A), np.asarray(H.SPOT_B))
+        spot = np.where(at_drop[:, None] == 0, np.asarray(H.SPOT_A), np.asarray(H.SPOT_B))
         drop_d = np.hypot(*(st.patch_c[:, 0] - spot).T)
+        par, how = parity_at(pull, events, c["removed_s"], meteors=meteors)
         out.append({"carrier": c["carrier"], "applied_s": c["applied_s"], "carry_s": st.drop_at[done, 0].tolist(),
                     "ticks": float((st.stacks[done, 0] - 1).mean()) if done.any() else None,
                     "blast": float(st.expl_hits[:, 0].mean()), "fire_other": float(st.fire_hits_other[:, 0].mean()),
@@ -764,8 +837,9 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
 
 
 def _measured_drop_dist(pull: dict, events: list, c: dict) -> float | None:
+    """The logged drop's distance from the RS spot in force at the drop (None when the parity there is unknown)."""
     drop = _drop_point(pull, c)
-    par, _ = parity_at(pull, events, c["applied_s"])
+    par, _ = parity_at(pull, events, c["removed_s"])
     if drop is None or par is None:
         return None
     spot = np.asarray(H.SPOT_A if par == 0 else H.SPOT_B)
@@ -942,7 +1016,9 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
         "drop distance from the RS spot in use, median yd": {
             "simulated": float(np.median(sim_d)) if sim_d else None,
             "measured": float(np.median(dists)) if dists else None,
-            "note": "the measured place is a 1 Hz track read at the removal second"},
+            "note": "from the spot in force at the drop (each run's own in the replay); carries whose parity at "
+                    "the logged drop is unknown are left out on both sides; the measured place is a 1 Hz track read "
+                    "at the removal second"},
         "fires linked": {"birth": sum(1 for c in judged_all if c["fire_link"] == "birth"),
                          "order": sum(1 for c in judged_all if c["fire_link"] == "order"),
                          "unlinked": sum(1 for c in judged_all if not c["fire_linked"]),

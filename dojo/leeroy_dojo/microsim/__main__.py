@@ -121,20 +121,34 @@ def _run_halion(args, data: Path) -> int:
         print(out["status"])
         return 0 if out["passed"] else 1
     if args.command == "compare":
+        from .halion_arena import DIFFICULTIES
+        from .halion_gate import pull_difficulty
         from .halion_rules import CurrentRule, evaluate, formation_layout, layouts_from_pulls, load_pulls, stand_still
-        lays = layouts_from_pulls(load_pulls(data)) if (data / "halion_pulls.json").exists() else []
-        sets = {"recorded casts, raid standing": lays,
-                "RS formation (synthetic)": [formation_layout(25, p, s) for p in (0, 1) for s in range(4)]}
+        pulls = load_pulls(data) if (data / "halion_pulls.json").exists() else []
+        by_diff, left_out = {}, []
+        for pull in pulls:  # each recorded layout under its own pull's rules, read as the gate reads them
+            diff = pull_difficulty(pull)
+            if diff is None:
+                left_out.append({"pull": pull.get("id"), "size": pull.get("size"),
+                                 "difficulty": pull.get("difficulty")})
+                print(f"pull {pull.get('id')}: difficulty cannot be read (size {pull.get('size')!r}, difficulty "
+                      f"{pull.get('difficulty')!r}): left out of the comparison")
+                continue
+            by_diff.setdefault(diff, []).append(pull)
+        sets = [("recorded casts, raid standing", d, layouts_from_pulls(by_diff[d])) for d in DIFFICULTIES
+                if d in by_diff]
+        sets.append(("RS formation (synthetic)", "25h", [formation_layout(25, p, s) for p in (0, 1) for s in range(4)]))
         table = []
-        for label, layouts in sets.items():
+        for label, diff, layouts in sets:
             if not layouts:
                 continue
             for name, rule in (("current rule", CurrentRule()), ("stand still", stand_still)):
-                m = evaluate(rule, layouts, runs=args.runs, seed=7)
-                table.append({"layouts": label, "n_layouts": len(layouts), "name": name, **m.as_dict()})
+                m = evaluate(rule, layouts, runs=args.runs, seed=7, difficulty=diff)
+                table.append({"layouts": label, "difficulty": diff, "n_layouts": len(layouts), "name": name,
+                              **m.as_dict()})
                 print(json.dumps(table[-1], default=float))
         _dump(data / "halion_compare.json", {"note": "the current rule only: no optimiser runs before the fidelity "
-                                                     "gate passes", "table": table})
+                                                     "gate passes", "table": table, "left_out": left_out})
         return 0
     if args.command in HALION_GATED:
         print(f"{args.command}: not for the halion arena until its fidelity gate passes (--arena halion gate)",

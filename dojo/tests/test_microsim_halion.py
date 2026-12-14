@@ -912,3 +912,156 @@ def test_the_window_stops_at_the_next_pull_and_the_gate_lists_truncated_carries(
     printed = capsys.readouterr().out
     assert "pull p1: 5 carries, 5 fires linked, 2 truncated by the log window" in printed
     assert "truncated by the log window: 2 of 10 judged carries" in printed
+
+
+# --- fix round 6: the meteor ping-pong through the replay, each recorded difficulty in the comparison --------------
+
+def _meteor_mid_carry(target, at=16.6, recorded=16):
+    """Carry 10 (applied 16 s, a healer 24 yd from RS spot A and 69 yd from B) with a logged Meteor Strike on
+    `target` at `at` s while it runs (the recorder floors that meteor to `recorded`); member 20 stands at spot B."""
+    pull = synthetic_pull(apps=1, meteors=(recorded,))
+    x, y = H.SPOT_B[0] + H.HOME[0], H.SPOT_B[1] + H.HOME[1]
+    pull["tracks"]["20"] = [[s, x, y, 100] for s in range(200)]
+    log = synthetic_log(pull, [("10", 16.0)])
+    log["events"] = sorted(log["events"] + [[pull["start_ms"] + int(at * 1000), "CAST_SUCCESS", 74637, -1, target, 0]])
+    ev = G._pull_events(pull, log)
+    return pull, G.carries_from_log(pull, ev), ev
+
+
+def _freeze_parity(monkeypatch):
+    """The replay as it was before this fix: the parity held at its value at the carry's start."""
+    clock = G._parity_clock
+
+    def frozen(*a, **k):
+        start = clock(*a, **k)(0.0)
+        return lambda t: (start[0].copy(), *start[1:])
+
+    monkeypatch.setattr(G, "_parity_clock", frozen)
+
+
+def test_a_meteor_mid_carry_turns_the_carrier_to_the_other_spot(monkeypatch):
+    # a raid member's meteor at 16.6 s flips the ping-pong while carrier 10 runs to spot A (it would reach A at about
+    # 17.4 s): the carrier turns for spot B and drops there, on member 20
+    pull, carries, ev = _meteor_mid_carry(target=21)
+    assert G.parity_at(pull, ev, 16.0) == (0, "log") and G.parity_at(pull, ev, 18.5) == (1, "log")
+    rows = [G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=8, crowd=crowd)[0] for crowd in ("tracks",
+                                                                                                         "rule")]
+    for row in rows:
+        assert (row["parity"], row["parity_how"]) == (1, "log")  # in force at the drop, not at the application
+        assert row["drop_dist"] <= 4.0 + 1e-6  # from spot B, the one in force when it dropped
+        assert min(row["carry_s"]) > 3.5  # 1.1 s to A, then about 69 yd back across to B on Nitro Boosts
+    assert rows[0]["blast"] == 1.0 and 58 <= rows[0]["fire_other"] <= 60  # member 20, at spot B, the whole fire
+    # the measured drop is read against spot B too: carrier 10's logged drop (its 1 Hz track) is 68.7 yd from it
+    drop = G._drop_point(pull, carries[0])
+    assert G._measured_drop_dist(pull, ev, carries[0]) == pytest.approx(
+        np.hypot(drop[0] - H.HOME[0] - H.SPOT_B[0], drop[1] - H.HOME[1] - H.SPOT_B[1]))
+    # frozen at the application, as before: it drops at spot A, 85 yd from member 20, and nobody is hit
+    _freeze_parity(monkeypatch)
+    (old,) = G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=8, crowd="tracks")
+    assert (old["blast"], old["fire_other"]) == (0.0, 0.0) and max(old["carry_s"]) < 2.0
+
+
+def test_a_carry_with_no_meteor_inside_replays_exactly_as_before(monkeypatch):
+    # meteors at 22 and 62 s, logged and recorded: before, between and after the two carries, never inside one (the
+    # replays run on past them after the drops, which the ping-pong cannot change)
+    pull = synthetic_pull(meteors=(22, 62))
+    log = synthetic_log(pull, [("10", 16.0), ("11", 41.0)])
+    log["events"] = sorted(log["events"] + [[pull["start_ms"] + s * 1000, "CAST_SUCCESS", 74637, -1, 21, 0]
+                                            for s in (22, 62)])
+    ev = G._pull_events(pull, log)
+    carries = G.carries_from_log(pull, ev)
+    now = {crowd: G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=4, crowd=crowd)
+           for crowd in ("tracks", "rule")}
+    assert [(r["parity"], r["parity_how"]) for r in now["tracks"]] == [G.parity_at(pull, ev, c["applied_s"])
+                                                                       for c in carries] == [(0, "log"), (1, "log")]
+    _freeze_parity(monkeypatch)
+    for crowd, rows in now.items():
+        assert G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=4, crowd=crowd) == rows
+
+
+def test_a_mid_carry_meteor_at_either_rs_tank_spot_does_not_flip(monkeypatch):
+    # on the main tank at the tank spot, or on a member at the tank's meteor escape spot: the ping-pong stays put
+    x, y = H.TANK_METEOR_SPOT[0] + H.HOME[0], H.TANK_METEOR_SPOT[1] + H.HOME[1]
+    cases = []
+    for target in (2, 22):
+        pull, carries, ev = _meteor_mid_carry(target=target)
+        if target == 22:
+            pull["tracks"]["22"] = [[s, x, y, 100] for s in range(200)]
+        assert np.hypot(*(np.asarray(A._at(pull["tracks"][str(target)], 16.6)[:2]) - np.asarray(H.HOME))
+                        - np.asarray(H.TANK_SPOT if target == 2 else H.TANK_METEOR_SPOT)) < 0.5
+        (row,) = G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=8, crowd="tracks")
+        assert (row["parity"], row["blast"], row["fire_other"]) == (0, 0.0, 0.0)  # it dropped at spot A
+        cases.append((pull, carries, ev, row))
+    _freeze_parity(monkeypatch)
+    for pull, carries, ev, row in cases:
+        assert G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=8, crowd="tracks") == [row]
+
+
+def test_the_parity_clock_flips_each_runs_own_value_and_splits_on_a_meteor_it_cannot_place():
+    pull = synthetic_pull()  # no meteor recorded or logged by 30 s: from then on the parity is unknown
+    meteors = [[41.0, "CAST_SUCCESS", 74637, -1, 21, 0],   # a raid member: flips
+               [43.0, "CAST_SUCCESS", 74637, -1, 0, 0]]    # its target not logged: may or may not flip
+    clock = G._parity_clock(pull, meteors, 40.0, 8)
+    r = np.arange(8)
+    values, par, how = clock(0.5)
+    assert par is None and how == "no meteor logged by 30 s" and list(values) == list(r % 2)  # the split, as before
+    assert list(clock(1.5)[0]) == list(1 - r % 2)  # each run's own value flipped
+    assert list(clock(3.5)[0]) == list((1 - r % 2) ^ ((r >> 1) & 1))  # split once more, on the next bit
+    with pytest.raises(ValueError):
+        clock(1.0)  # forward only
+    # known at the start: every run holds the log's parity; a meteor it cannot place splits the runs on r % 2
+    known = synthetic_pull(meteors=(22,))
+    clock = G._parity_clock(known, [[22.0, "CAST_SUCCESS", 74637, -1, 0, 0]], 21.0, 8)
+    assert list(clock(0.5)[0]) == [0] * 8 and clock(0.5)[1] == 0
+    values, par, how = clock(1.5)
+    assert par is None and how == "a meteor target not logged or not tracked" and list(values) == list(r % 2)
+    # the recorder floors a meteor's second: between its 16 s and the log's 16.6 s the counts differ for a moment,
+    # and no run moves until the logged meteor flips them all
+    pull, _, ev = _meteor_mid_carry(target=21)
+    clock = G._parity_clock(pull, ev, 16.0, 8)
+    values, par, how = clock(0.3)
+    assert par is None and how.startswith("recorder 1 meteors, log 0") and list(values) == [0] * 8
+    assert list(clock(0.7)[0]) == [1] * 8 and clock(0.7)[1:] == (1, "log")
+
+
+def test_a_pulls_difficulty_is_read_once_and_never_defaulted():
+    assert [G.pull_difficulty({"size": s, "difficulty": d}) for s, d in ((10, 0), (25, 1), (10, 2), (25, 3))] == \
+        ["10", "25", "10h", "25h"]
+    for bad in ({"size": 40, "difficulty": 1}, {"size": 25, "difficulty": None}, {"size": 25}, {"difficulty": 3}):
+        assert G.pull_difficulty(bad) is None
+        with pytest.raises(ValueError, match="difficulty cannot be read"):
+            G._diff(dict(bad, id="px"))
+
+
+def test_compare_evaluates_each_recorded_difficulty_under_its_own_rules(tmp_path, monkeypatch, capsys):
+    p10 = synthetic_pull("p10")  # 10-player normal
+    p10["size"], p10["difficulty"] = 10, 0
+    p25h = synthetic_pull("p25h", start_ms=2_000_000)  # 25-player heroic
+    p25h["difficulty"] = 3
+    bad = synthetic_pull("pbad", start_ms=3_000_000)
+    bad["difficulty"] = None
+    (tmp_path / "halion_pulls.json").write_text(json.dumps([p25h, bad, p10]), encoding="utf-8")
+    calls = []
+
+    class Fake:
+        def as_dict(self):
+            return {"hits_other_per_cast": 0.0}
+
+    def evaluate(rule, layouts, **kw):
+        calls.append((sorted({lay.pull.split("@")[0] if lay.pull else "synthetic" for lay in layouts}), len(layouts),
+                      kw["difficulty"]))
+        return Fake()
+
+    monkeypatch.setattr(HR, "evaluate", evaluate)
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        monkeypatch.setenv(var, "4")
+    from leeroy_dojo.microsim.__main__ import main
+    assert main(["--data", str(tmp_path), "--arena", "halion", "compare", "--runs", "2"]) == 0
+    # each group twice (the current rule, then standing still), its difficulty passed explicitly; pbad is in none
+    assert calls == [(["p10"], 4, "10")] * 2 + [(["p25h"], 4, "25h")] * 2 + [(["synthetic"], 8, "25h")] * 2
+    out = json.loads((tmp_path / "halion_compare.json").read_text(encoding="utf-8"))
+    assert [(r["layouts"], r["difficulty"], r["n_layouts"]) for r in out["table"][::2]] == [
+        ("recorded casts, raid standing", "10", 4), ("recorded casts, raid standing", "25h", 4),
+        ("RS formation (synthetic)", "25h", 8)]
+    assert out["left_out"] == [{"pull": "pbad", "size": 25, "difficulty": None}]
+    assert "pull pbad: difficulty cannot be read (size 25, difficulty None): left out" in capsys.readouterr().out
