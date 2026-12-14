@@ -1,28 +1,28 @@
-From 072d13d2cc0201e73203784da66d932e5ed98e9d Mon Sep 17 00:00:00 2001
+From 10d5707a323cc8c90ba29258a649450d0dab2612 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 29 Oct 2026 23:33:50 -0400
 Subject: [PATCH 1/2] Let other modules keep chosen bots silent
 
 ---
  src/mod-ollama-chat_dispatch.cpp | 23 +++++++++++++++++++++++
- src/mod-ollama-chat_dispatch.h   |  6 ++++++
- 2 files changed, 29 insertions(+)
+ src/mod-ollama-chat_dispatch.h   |  5 +++++
+ 2 files changed, 28 insertions(+)
 
 diff --git a/src/mod-ollama-chat_dispatch.cpp b/src/mod-ollama-chat_dispatch.cpp
-index a940141..dc5d5db 100644
+index e1f4bf9..024209d 100644
 --- a/src/mod-ollama-chat_dispatch.cpp
 +++ b/src/mod-ollama-chat_dispatch.cpp
-@@ -88,6 +88,9 @@ namespace
+@@ -137,6 +137,9 @@ namespace
      std::mutex  g_errorMutex;
      std::string g_lastError;
  
 +    std::mutex          g_speakerFilterMutex;
 +    OllamaSpeakerFilter g_speakerFilter;
 +
-     void RecordError(const std::string& what)
-     {
-         ++g_totalFailed;
-@@ -483,11 +486,31 @@ void OllamaDispatch_Stop()
+     // --- debug trace (monitor addon) ---------------------------------------
+     // Workers and the world thread both write it, under its own mutex only.
+ 
+@@ -624,11 +627,31 @@ void OllamaDispatch_Stop()
      LOG_INFO("module.ollamachat", "[Ollama Chat] Dispatcher stopped.");
  }
  
@@ -55,18 +55,10 @@ index a940141..dc5d5db 100644
      task.type    = TaskType::ChatReply;
      task.request = std::move(request);
 diff --git a/src/mod-ollama-chat_dispatch.h b/src/mod-ollama-chat_dispatch.h
-index c340a2b..2c7a23c 100644
+index a328a1d..b09a43b 100644
 --- a/src/mod-ollama-chat_dispatch.h
 +++ b/src/mod-ollama-chat_dispatch.h
-@@ -7,6 +7,7 @@
- #include "ObjectGuid.h"
- #include <string>
- #include <cstdint>
-+#include <functional>
- 
- class Player;
- class Channel;
-@@ -91,6 +92,11 @@ struct OllamaChatRequest
+@@ -98,6 +98,11 @@ struct OllamaChatRequest
  // case the caller should simply skip this bot rather than pile up backlog.
  bool OllamaDispatch_Submit(OllamaChatRequest request);
  

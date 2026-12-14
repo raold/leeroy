@@ -1,4 +1,4 @@
-From 80bd8c9ec5fd747defade69f9ec848dd74d903ce Mon Sep 17 00:00:00 2001
+From 54f7feb1873e3e469837ef2fcf814d9470c72e66 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 2 Nov 2026 13:38:16 -0500
 Subject: [PATCH 2/2] Recheck speaker permission before delivering queued
@@ -10,10 +10,10 @@ Subject: [PATCH 2/2] Recheck speaker permission before delivering queued
  2 files changed, 25 insertions(+), 8 deletions(-)
 
 diff --git a/src/mod-ollama-chat_dispatch.cpp b/src/mod-ollama-chat_dispatch.cpp
-index dc5d5db..7b9c2fd 100644
+index 024209d..2ff2736 100644
 --- a/src/mod-ollama-chat_dispatch.cpp
 +++ b/src/mod-ollama-chat_dispatch.cpp
-@@ -91,6 +91,18 @@ namespace
+@@ -140,6 +140,18 @@ namespace
      std::mutex          g_speakerFilterMutex;
      OllamaSpeakerFilter g_speakerFilter;
  
@@ -29,23 +29,23 @@ index dc5d5db..7b9c2fd 100644
 +        return !filter || filter(botGuid);
 +    }
 +
-     void RecordError(const std::string& what)
-     {
-         ++g_totalFailed;
-@@ -329,6 +341,12 @@ namespace
+     // --- debug trace (monitor addon) ---------------------------------------
+     // Workers and the world thread both write it, under its own mutex only.
+ 
+@@ -455,6 +467,12 @@ namespace
  
      void Deliver(const Completion& c, const OllamaWorldSnapshot& world)
      {
 +        // A bot can become muted while generation or the typing delay is in
-+        // progress. Recheck before any routing, governor, history or expression
-+        // side effect, including replies to a direct address.
++        // progress. Recheck before any routing, governor, history, expression or
++        // autopilot side effect, including replies to a direct address.
 +        if (!SpeakerAllowed(c.request.botGuid))
 +            return;
 +
-         Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid(c.request.botGuid));
-         if (!bot || !bot->IsInWorld())
-             return;
-@@ -497,12 +515,7 @@ bool OllamaDispatch_Submit(OllamaChatRequest request)
+         // A request read in the player's line goes to autopilot whether or not
+         // the spoken reply makes it out (cooldowns, nobody in range).
+         if (!c.requestWhat.empty())
+@@ -638,12 +656,7 @@ bool OllamaDispatch_Submit(OllamaChatRequest request)
      if (request.prompt.empty() || request.botGuid == 0)
          return false;
  
@@ -60,10 +60,10 @@ index dc5d5db..7b9c2fd 100644
          if (g_DebugEnabled)
              LOG_INFO("module.ollamachat",
 diff --git a/src/mod-ollama-chat_dispatch.h b/src/mod-ollama-chat_dispatch.h
-index 2c7a23c..7777cb3 100644
+index b09a43b..be7000e 100644
 --- a/src/mod-ollama-chat_dispatch.h
 +++ b/src/mod-ollama-chat_dispatch.h
-@@ -92,8 +92,12 @@ struct OllamaChatRequest
+@@ -98,8 +98,12 @@ struct OllamaChatRequest
  // case the caller should simply skip this bot rather than pile up backlog.
  bool OllamaDispatch_Submit(OllamaChatRequest request);
  
