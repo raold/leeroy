@@ -27,8 +27,8 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def preflight(layout: Layout) -> dict:
-    """Runs scripts/dojo/preflight.ps1 on the layout; raises unless it passes."""
+def preflight_report(layout: Layout) -> tuple[int, dict]:
+    """Runs scripts/dojo/preflight.ps1 on the layout: its exit code and report, passed or not."""
     script = Path(layout.roots["source"]) / PREFLIGHT
     result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script), "-Layout", layout.path,
                              "-Json"], capture_output=True, text=True, encoding="utf-8", timeout=600)
@@ -36,9 +36,19 @@ def preflight(layout: Layout) -> dict:
         report = json.loads(result.stdout)
     except ValueError:
         raise WorldError(f"preflight produced no report (exit {result.returncode})") from None
-    if result.returncode != 0 or not report.get("ok"):
-        fails = [f"{c['check']}: {c['detail']}" for c in report.get("checks", []) if c.get("status") == "FAIL"]
-        raise WorldError("preflight did not pass: " + "; ".join(fails[:10]))
+    return result.returncode, report
+
+
+def preflight_failure(report: dict) -> str:
+    fails = [f"{c['check']}: {c['detail']}" for c in report.get("checks", []) if c.get("status") == "FAIL"]
+    return "preflight did not pass: " + "; ".join(fails[:10])
+
+
+def preflight(layout: Layout) -> dict:
+    """Runs scripts/dojo/preflight.ps1 on the layout; raises unless it passes."""
+    code, report = preflight_report(layout)
+    if code != 0 or not report.get("ok"):
+        raise WorldError(preflight_failure(report))
     return report
 
 
