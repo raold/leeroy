@@ -372,7 +372,11 @@ class PlayerbotsSeriesTest(unittest.TestCase):
                 self.assertNotIn("Co-Authored-By", text)
                 self.assertNotIn("Co-authored-by", text)
                 touched = set(re.findall(r"(?m)^diff --git a/(\S+) b/", text))
-                self.assertLessEqual(touched, {"src/Bot/PlayerbotAI.cpp", "src/Bot/PlayerbotAI.h"})
+                # Either the controller seam, or a fix to the upstream harness (src/Test, compiled only with
+                # PLAYERBOTS_INTEGRATION_TESTS); never both, never anything else.
+                harness_fix = bool(touched) and all(t.startswith("src/Test/") for t in touched)
+                if not harness_fix:
+                    self.assertLessEqual(touched, {"src/Bot/PlayerbotAI.cpp", "src/Bot/PlayerbotAI.h"})
 
     def test_the_upstream_harness_is_inert_unless_built_in(self):
         """#2595/#2596 keep upstream's author and touch only the harness; every compiled file and the one shared
