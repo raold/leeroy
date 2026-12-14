@@ -1,18 +1,38 @@
-From ddd72c3db27971784ca1f1a99cef52c5d53c2b96 Mon Sep 17 00:00:00 2001
+From 81ed0b7515b10487cbd07f449f255afd206e8332 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 05:15:45 -0500
 Subject: [PATCH] Count idle damage dealers as zero dps in bench averages
 
 HarvestBenchStats skipped a bot with no recorded damage, so a bot that
 failed to attack dropped out of the per-spec average and raised it.
-Record a zero sample for every non-healer bot of an engaged run; healers
-are told by their requested spec, not by their damage.
----
- src/Test/TestReporting.cpp | 21 +++++++++++++++------
- 1 file changed, 15 insertions(+), 6 deletions(-)
+Record a zero sample for every non-healer bot of an engaged run.
 
+Healers are told by their requested spec, matched as whole tokens
+through IsHealerSpecLabel (a substring test also took unholy for holy),
+and RaidBossScenario's own healer test now uses it too.
+---
+ src/Test/Scenarios/RaidBossScenario.cpp |  4 +---
+ src/Test/TestReporting.cpp              | 20 ++++++++++++++------
+ src/Test/TestScenario.h                 | 18 ++++++++++++++++++
+ 3 files changed, 33 insertions(+), 9 deletions(-)
+
+diff --git a/src/Test/Scenarios/RaidBossScenario.cpp b/src/Test/Scenarios/RaidBossScenario.cpp
+index ce69d28b..de7c5ff8 100644
+--- a/src/Test/Scenarios/RaidBossScenario.cpp
++++ b/src/Test/Scenarios/RaidBossScenario.cpp
+@@ -244,9 +244,7 @@ void RaidBossScenario::Setup(TestContext& ctx)
+ 
+     std::vector<bool> isHealer;
+     for (BotDef const& def : _comp)
+-        isHealer.push_back(def.spec.find("holy") != std::string::npos ||
+-                           def.spec.find("resto") != std::string::npos ||
+-                           def.spec.find("disc") != std::string::npos);
++        isHealer.push_back(IsHealerSpecLabel(def.spec));
+ 
+     // Start by pull: the raid holds the open arena spot (mutual LOS; target selection
+     // drops out-of-LOS bots), and the main tank tags the boss and drags him.
 diff --git a/src/Test/TestReporting.cpp b/src/Test/TestReporting.cpp
-index 3387a206..ce20698d 100644
+index 3387a206..1b16065c 100644
 --- a/src/Test/TestReporting.cpp
 +++ b/src/Test/TestReporting.cpp
 @@ -16,6 +16,7 @@
@@ -23,7 +43,7 @@ index 3387a206..ce20698d 100644
  #include "StringFormat.h"
  #include "Unit.h"
  
-@@ -221,18 +222,26 @@ void IntegrationTestMgr::HarvestBenchStats(TestRun& run, bool passed, uint32 fig
+@@ -221,18 +222,25 @@ void IntegrationTestMgr::HarvestBenchStats(TestRun& run, bool passed, uint32 fig
          ++bench->passCount;
      bench->deaths.push_back(run.combat.deaths);
  
@@ -40,8 +60,7 @@ index 3387a206..ce20698d 100644
 +        // never acted still counts; a bot that dealt no damage is a zero sample, not a missing one.
 +        std::string const& spec = run.ctx.botSpecs[i];
 +        Player* bot = run.ctx.GetBot(i);
-+        bool const healer = spec.find("holy") != std::string::npos || spec.find("resto") != std::string::npos ||
-+                            spec.find("disc") != std::string::npos ||
++        bool const healer = IsHealerSpecLabel(spec) ||
 +                            (spec.find("random") != std::string::npos && bot && PlayerbotAI::IsHeal(bot, true));
 +        if (healer)
              continue;
@@ -56,3 +75,32 @@ index 3387a206..ce20698d 100644
              bench->specIlvl[spec].push_back(AverageEquippedItemLevel(bot));
      }
  }
+diff --git a/src/Test/TestScenario.h b/src/Test/TestScenario.h
+index d5f76351..ec4f2c8e 100644
+--- a/src/Test/TestScenario.h
++++ b/src/Test/TestScenario.h
+@@ -44,6 +44,24 @@ struct BotDef
+     uint8 race = 0;     // RACE_* to force a specific race from the pool; 0 = any race of the faction
+ };
+ 
++// A spec label ("holy pve", "dk unholy pve") names a healer spec when one of its space-separated
++// tokens is exactly holy, resto or disc; a substring test would also match "unholy".
++inline bool IsHealerSpecLabel(std::string const& label)
++{
++    size_t pos = 0;
++    while (pos < label.size())
++    {
++        size_t end = label.find(' ', pos);
++        if (end == std::string::npos)
++            end = label.size();
++        std::string const token = label.substr(pos, end - pos);
++        if (token == "holy" || token == "resto" || token == "disc")
++            return true;
++        pos = end + 1;
++    }
++    return false;
++}
++
+ struct GearDef
+ {
+     uint32 quality;     // ITEM_QUALITY_* cap for the factory
