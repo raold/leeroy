@@ -478,6 +478,46 @@ LEEROY_TEST(Mechanic_LosHidesBehindSomething)
     CHECK(!MechanicRefusesMove({8, 0, 0}, {0, 0, 0}, {hide}, {}, kReach)); // no sight test per move
 }
 
+LEEROY_TEST(Mechanic_StandsInOnlyAnAreaItMustLeaveOrAKnownHazard)
+{
+    // A leave circle and a cone: inside each it stands in the area, beside each it does not.
+    std::vector<MechanicDuty> const circle{Leave(Circle({0, 0, 0}, 8))};
+    CHECK(MechanicStandsIn({2, 0, 0}, circle, {}, kReach));
+    CHECK(MechanicStandsIn({8.5f, 0, 0}, circle, {}, kReach)); // its reach counts
+    CHECK(!MechanicStandsIn({20, 0, 0}, circle, {}, kReach));
+    MechanicShape cone;
+    cone.type = MechanicShapeType::Cone;
+    cone.origin = {0, 0, 0};
+    cone.length = 55;
+    cone.facing = 0;
+    cone.halfAngle = 30.0f * kPi / 180.0f;
+    CHECK(MechanicStandsIn({20, 3, 0}, {Leave(cone)}, {}, kReach));
+    CHECK(!MechanicStandsIn({0, 20, 0}, {Leave(cone)}, {}, kReach));
+    // A known ground hazard binds only a bound bot, as MechanicKept reads it.
+    std::vector<HazardZone> const hazards{{0, 0, 0, 5}};
+    MechanicDuty spread;
+    spread.spacing = 10;
+    spread.bodies = 2;
+    CHECK(MechanicStandsIn({1, 0, 0}, {spread}, hazards, kReach));
+    CHECK(!MechanicStandsIn({1, 0, 0}, {}, hazards, kReach));
+    // Pre-emptive answers stand in no area: a spread too close, a stack too far, a hide in sight.
+    std::vector<HazardPoint> const others{{21, 0, 0}};
+    CHECK(!MechanicKept({20, 0, 0}, {spread}, others, {}, kReach, nullptr));
+    CHECK(!MechanicStandsIn({20, 0, 0}, {spread}, {}, kReach));
+    MechanicDuty stack;
+    stack.gather = HazardPoint{0, 0, 0};
+    stack.gatherRadius = 8;
+    CHECK(!MechanicKept({20, 0, 0}, {stack}, {}, {}, kReach, nullptr));
+    CHECK(!MechanicStandsIn({20, 0, 0}, {stack}, {}, kReach));
+    MechanicDuty hide;
+    hide.hide = true;
+    CHECK(!MechanicStandsIn({0, 0, 0}, {hide}, {}, kReach));
+    // Wherever it stands in one, the responder moves it: never kept.
+    for (HazardPoint const p : {HazardPoint{2, 0, 0}, HazardPoint{8.5f, 0, 0}})
+        CHECK(!MechanicKept(p, circle, {}, {}, kReach, nullptr));
+    CHECK(!MechanicKept({1, 0, 0}, {spread}, {}, hazards, kReach, nullptr));
+}
+
 LEEROY_TEST(Mechanic_NoSpotFartherThanTheMaximumShift)
 {
     std::vector<MechanicDuty> const duties{Leave(Circle({0, 0, 0}, 60))};

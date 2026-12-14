@@ -174,19 +174,22 @@ HazardPoint TurnAround(HazardPoint anchor, HazardPoint spot, double radians)
 }
 
 SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, std::optional<HazardPoint> toward,
-    std::span<HazardPoint const> others, float r, Rng& rng, SpotCheck const& keeps)
+    std::optional<HazardPoint> leaving, std::span<HazardPoint const> others, float r, Rng& rng,
+    SpotCheck const& keeps)
 {
     if (!(r > 0.0f) || candidates.empty() || !Crowded(candidates.front(), others, r))
         return SpaceResult::Kept;
     HazardPoint const first = candidates.front();
     float const fromLimit = Distance2d(from, first) + kSpaceSlackYards;
     float const towardLimit = toward ? Distance2d(*toward, first) + kSpaceSlackYards : 0.0f;
+    float const leavingLimit = leaving ? Distance2d(*leaving, first) + kSpaceTieYards : 0.0f;
     std::size_t front = 0;
     for (std::size_t i = 1; i < candidates.size(); ++i)
     {
         HazardPoint const& c = candidates[i];
         if (Crowded(c, others, r) || Distance2d(from, c) > fromLimit
-            || (toward && Distance2d(*toward, c) > towardLimit))
+            || (toward && Distance2d(*toward, c) > towardLimit)
+            || (leaving && Distance2d(*leaving, c) > leavingLimit))
             continue;
         // Stable: the uncrowded keep their order in front, the crowded theirs behind.
         auto const at = candidates.begin() + static_cast<std::ptrdiff_t>(i);
@@ -197,6 +200,8 @@ SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, s
         return SpaceResult::Reordered;
     double const size = Radians(rng.Uniform(kSpaceTurnMinDeg, kSpaceTurnMaxDeg)); // then its side: one draw each
     double const turn = size * (rng.Uniform() < 0.5 ? -1.0 : 1.0);
+    if (leaving)
+        return SpaceResult::Crowded; // drawn all the same: the member's later draws do not move with the rule
     for (double const way : {turn, -turn})
     {
         HazardPoint const turned = TurnAround(from, first, way);

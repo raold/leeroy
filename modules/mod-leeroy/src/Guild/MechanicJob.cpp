@@ -610,7 +610,8 @@ Humanizer::Role HumanizerRoleFor(std::uint8_t role)
 
 // The humanizer's personal space for a mechanic spot (HumanizerSpace): against the party there, where each stands and
 // the spot its own answer chose. A spot the humanizer makes must still keep every duty with the margins the spots were
-// offered with (MechanicSpotKeeps), else the spot as offered comes first. memoLock not held.
+// offered with (MechanicSpotKeeps), else the spot as offered comes first. Standing in a leave area or a known hazard
+// (MechanicStandsIn) the bot is leaving it: no farther spot and no turned one. memoLock not held.
 void SpaceFor(Player* bot, Plan const& plan, std::uint32_t guid, HazardPoint at, float reach,
     std::vector<HazardPoint>& candidates)
 {
@@ -634,7 +635,9 @@ void SpaceFor(Player* bot, Plan const& plan, std::uint32_t guid, HazardPoint at,
             if (auto const found = memos.find(other); other != guid && found != memos.end() && found->second.found)
                 others.push_back(found->second.spot);
     }
-    HumanizerSpace(guid, role, at, std::nullopt, candidates, others, [&](HazardPoint const& spot)
+    std::optional<HazardPoint> const leaving =
+        MechanicStandsIn(at, plan.duties, plan.hazards, reach) ? std::optional<HazardPoint>(at) : std::nullopt;
+    HumanizerSpace(guid, role, at, std::nullopt, leaving, candidates, others, [&](HazardPoint const& spot)
         { return MechanicSpotKeeps(spot, plan.duties, plan.others, plan.hazards, reach); });
 }
 

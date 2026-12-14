@@ -16,7 +16,8 @@
 // movement (his tap and the training ground's tracks, 2026-12-12). Three knobs:
 // - H1 personal space: where the hazard exit, a follow spot moved off a hazard or the mechanic responder picks a spot
 //   for a member, a spot outside every other member's personal space (its position and the spot it is walking to)
-//   comes first; the spot still passes every check the job runs.
+//   comes first; the spot still passes every check the job runs, and a bot leaving an area it stands in never gets a
+//   farther or a turned one.
 // - H2 two reaction delays, drawn once per answer from ex-Gaussians: urgent (a hazard exit, a mechanic spot) and
 //   normal (a follow start from rest). A mechanic's delay never outlasts its deadline.
 // - H3 standing facing nudges: a Poisson clock over the seconds a member stands free, turning it by a draw from his
@@ -127,13 +128,16 @@ bool FollowHolds(FollowGate& gate, bool walking, bool away, std::uint64_t nowMs,
 bool Crowded(HazardPoint spot, std::span<HazardPoint const> others, float r);
 // A spot is promoted over the first only when it lies at most this much farther from the bot and from its goal.
 inline constexpr float kSpaceSlackYards = 3.0f;
+// Leaving an area it stands in, only this much farther from the bot (float ties).
+inline constexpr float kSpaceTieYards = 0.25f;
 inline constexpr double kSpaceTurnMinDeg = 30.0, kSpaceTurnMaxDeg = 90.0;
 enum class SpaceResult : std::uint8_t
 {
     Kept,      // the first was not crowded, or r is 0, or nothing to choose from
     Reordered, // an uncrowded candidate was put first
     Rotated,   // every candidate was crowded: the first, turned round `from` by 30-90 degrees, was put in front
-    Crowded,   // every candidate and the turned one were crowded (or the turned one lost a margin): order unchanged
+    Crowded,   // no uncrowded candidate could go first, and no turned one (crowded, lost a margin, or the bot is
+               // leaving an area): order unchanged
 };
 // The margins a job made its spots with, for a spot the humanizer makes from one of them: a mechanic spot's
 // MechanicSpotKeeps (the hazard job's own check already carries its margin).
@@ -144,8 +148,14 @@ using SpotCheck = std::function<bool(HazardPoint const&)>;
 // random 30-90 degrees either way is put in front if it is not crowded and passes `keeps`: a turn can carry a spot
 // into the margin round an area, which the job's own later check may not hold. Every candidate stays: the job's
 // checks decide.
+// `leaving`: the bot's position when it is leaving an area it stands in (a hazard exit, a follow spot off a hazard it
+// stands in, a mechanic area or hazard it is inside). A farther spot keeps it inside longer, and a turned exit by
+// about 1/cos(turn) out of a cone or a line, so then a candidate is promoted only when it lies no farther from the bot
+// than the first (within kSpaceTieYards), and the first is never turned. The turn is drawn either way, so the
+// member's stream does not move with the rule.
 SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, std::optional<HazardPoint> toward,
-    std::span<HazardPoint const> others, float r, Rng& rng, SpotCheck const& keeps = {});
+    std::optional<HazardPoint> leaving, std::span<HazardPoint const> others, float r, Rng& rng,
+    SpotCheck const& keeps = {});
 HazardPoint TurnAround(HazardPoint anchor, HazardPoint spot, double radians);
 
 // H3. His standing turns (13.7% of standing seconds turn 5 degrees or more): a Poisson clock at kFacingRatePerS over

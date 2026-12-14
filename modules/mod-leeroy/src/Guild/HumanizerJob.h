@@ -26,9 +26,11 @@ bool HumanizerDelayOn();
 // Map threads, from the hazard and mechanic jobs, for one member.
 // H1: `candidates` (best first) reordered for the member's personal space against `others` (other members' positions
 // and the spots they walk to); nothing while the knob is off or for a tank. A spot it makes (the first turned round
-// the bot) is put in front only where `keeps` (the margins the job made its spots with) still holds.
+// the bot) is put in front only where `keeps` (the margins the job made its spots with) still holds. `leaving`: the
+// bot's position when it leaves an area it stands in, as each job reads it (Humanizer::SpaceOrder); a site that cannot
+// tell passes it.
 void HumanizerSpace(std::uint32_t guid, Humanizer::Role role, HazardPoint from, std::optional<HazardPoint> toward,
-    std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others,
+    std::optional<HazardPoint> leaving, std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others,
     Humanizer::SpotCheck const& keeps = {});
 // H2 urgent: a fresh draw of the member's delay, 0 when setting out after it would miss the deadline.
 std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,

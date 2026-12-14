@@ -1247,7 +1247,11 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   a spot back into the 1.5-yard margin round a mechanic's area, which the responder's own later test (`MechanicKept`)
   does not hold, so a mechanic spot's copy must pass `MechanicSpotKeeps` (every duty with `kMechanicMarginYards` to
   spare, the test `MechanicSpots` offers spots by), else the spot as offered stays first; a hazard spot's copy meets
-  the filter's own `HazardClear`, which carries its margin. Every candidate still passes the job's own checks
+  the filter's own `HazardClear`, which carries its margin. A bot leaving an area it stands in (every hazard exit, a
+  follow spot moved off a hazard it stands in, a mechanic answer while it stands in a leave area or a known hazard,
+  `MechanicStandsIn`) has a candidate promoted only when it lies no farther from the bot than the first (0.25 yards
+  for float ties), and its first is never turned: a farther spot, or an exit turned by about 1/cos(turn) out of a
+  cone or a line, keeps it inside longer. Every candidate still passes the job's own checks
   (navmesh, clear of every known hazard, every mechanic duty kept, at most 40 yards), so a spot is never in a hazard
   the filter knows or off a mechanic's tolerance, and no candidate the job tried before is dropped (at most one more
   navmesh check an answer).

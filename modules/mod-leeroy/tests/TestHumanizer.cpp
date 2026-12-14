@@ -241,7 +241,7 @@ LEEROY_TEST(Humanizer_SpaceOrderPromotesTheUncrowdedInTheirOrder)
     // The first two lie on another member's reserved spot; the third and fourth are clear.
     std::vector<HazardPoint> candidates{{5, 0, 0}, {5, 1, 0}, {0, 5, 0}, {-5, 0, 0}, {0, -5, 0}};
     std::vector<HazardPoint> const others{{5, 0.5f, 0}};
-    CHECK(SpaceOrder(candidates, at, std::nullopt, others, 3.0f, rng) == SpaceResult::Reordered);
+    CHECK(SpaceOrder(candidates, at, std::nullopt, std::nullopt, others, 3.0f, rng) == SpaceResult::Reordered);
     CHECK_EQ(candidates.size(), std::size_t(5));
     CHECK_EQ(candidates[0].y, 5.0f);
     CHECK_EQ(candidates[1].x, -5.0f);
@@ -257,13 +257,13 @@ LEEROY_TEST(Humanizer_SpaceOrderKeepsAClearFirstAndATank)
     std::vector<HazardPoint> const original{{5, 0, 0}, {0, 5, 0}};
     std::vector<HazardPoint> candidates = original;
     std::vector<HazardPoint> const others{{0, 5, 0}};
-    CHECK(SpaceOrder(candidates, {0, 0, 0}, std::nullopt, others, 3.0f, rng) == SpaceResult::Kept);
+    CHECK(SpaceOrder(candidates, {0, 0, 0}, std::nullopt, std::nullopt, others, 3.0f, rng) == SpaceResult::Kept);
     CHECK_EQ(candidates[0].x, 5.0f);
     std::vector<HazardPoint> const crowd{{5, 0, 0}};
-    CHECK(SpaceOrder(candidates, {0, 0, 0}, std::nullopt, crowd, 0.0f, rng) == SpaceResult::Kept);
+    CHECK(SpaceOrder(candidates, {0, 0, 0}, std::nullopt, std::nullopt, crowd, 0.0f, rng) == SpaceResult::Kept);
     CHECK_EQ(candidates[0].x, 5.0f);
     std::vector<HazardPoint> none;
-    CHECK(SpaceOrder(none, {0, 0, 0}, std::nullopt, crowd, 3.0f, rng) == SpaceResult::Kept);
+    CHECK(SpaceOrder(none, {0, 0, 0}, std::nullopt, std::nullopt, crowd, 3.0f, rng) == SpaceResult::Kept);
 }
 
 LEEROY_TEST(Humanizer_SpaceOrderNeverPromotesAFarSpot)
@@ -273,7 +273,7 @@ LEEROY_TEST(Humanizer_SpaceOrderNeverPromotesAFarSpot)
     // The clear spot is 6 yards farther from the bot than the first: beyond the slack.
     std::vector<HazardPoint> candidates{{6, 0, 0}, {12, 0, 0}};
     std::vector<HazardPoint> const others{{6, 0, 0}};
-    SpaceResult const result = SpaceOrder(candidates, at, std::nullopt, others, 2.5f, rng);
+    SpaceResult const result = SpaceOrder(candidates, at, std::nullopt, std::nullopt, others, 2.5f, rng);
     CHECK(result == SpaceResult::Rotated);
     CHECK_EQ(candidates.size(), std::size_t(3));
     CHECK_EQ(candidates[1].x, 6.0f);
@@ -281,7 +281,7 @@ LEEROY_TEST(Humanizer_SpaceOrderNeverPromotesAFarSpot)
     // A goal: a spot as near the bot but farther from the goal than the slack stays behind.
     std::vector<HazardPoint> sided{{6, 0, 0}, {-6, 0, 0}};
     HazardPoint const goal{20, 0, 0};
-    CHECK(SpaceOrder(sided, at, goal, others, 2.5f, rng) != SpaceResult::Reordered);
+    CHECK(SpaceOrder(sided, at, goal, std::nullopt, others, 2.5f, rng) != SpaceResult::Reordered);
     CHECK_EQ(sided.back().x, -6.0f);
 }
 
@@ -291,7 +291,7 @@ LEEROY_TEST(Humanizer_SpaceOrderTurnsTheFirstRoundTheBotWhenAllAreCrowded)
     HazardPoint const at{0, 0, 0};
     std::vector<HazardPoint> candidates{{6, 0, 0}, {6, 1, 0}};
     std::vector<HazardPoint> const others{{6, 0.5f, 0}};
-    CHECK(SpaceOrder(candidates, at, std::nullopt, others, 3.0f, rng) == SpaceResult::Rotated);
+    CHECK(SpaceOrder(candidates, at, std::nullopt, std::nullopt, others, 3.0f, rng) == SpaceResult::Rotated);
     CHECK_EQ(candidates.size(), std::size_t(3));
     HazardPoint const turned = candidates.front();
     CHECK(std::fabs(std::hypot(turned.x, turned.y) - 6.0f) < 1e-4f); // the same distance from the bot
@@ -304,7 +304,7 @@ LEEROY_TEST(Humanizer_SpaceOrderTurnsTheFirstRoundTheBotWhenAllAreCrowded)
         ring.push_back({static_cast<float>(6 * std::cos(k * kPi / 18)),
             static_cast<float>(6 * std::sin(k * kPi / 18)), 0});
     std::vector<HazardPoint> boxed{{6, 0, 0}};
-    CHECK(SpaceOrder(boxed, at, std::nullopt, ring, 3.0f, rng) == SpaceResult::Crowded);
+    CHECK(SpaceOrder(boxed, at, std::nullopt, std::nullopt, ring, 3.0f, rng) == SpaceResult::Crowded);
     CHECK_EQ(boxed.size(), std::size_t(1));
 }
 
@@ -313,10 +313,92 @@ LEEROY_TEST(Humanizer_SpaceOrderRepeatsForASeed)
     std::vector<HazardPoint> const others{{6, 0.5f, 0}};
     std::vector<HazardPoint> a{{6, 0, 0}}, b{{6, 0, 0}};
     Rng ra(MemberSeed(55)), rb(MemberSeed(55));
-    SpaceOrder(a, {0, 0, 0}, std::nullopt, others, 3.0f, ra);
-    SpaceOrder(b, {0, 0, 0}, std::nullopt, others, 3.0f, rb);
+    SpaceOrder(a, {0, 0, 0}, std::nullopt, std::nullopt, others, 3.0f, ra);
+    SpaceOrder(b, {0, 0, 0}, std::nullopt, std::nullopt, others, 3.0f, rb);
     CHECK_EQ(a.front().x, b.front().x);
     CHECK_EQ(a.front().y, b.front().y);
+}
+
+LEEROY_TEST(Humanizer_SpaceOrderLeavingAnAreaNeverPromotesAFartherSpot)
+{
+    HazardPoint const at{0, 0, 0};
+    // The first exit, 4 yards out, is crowded; a clear one lies 6 yards out, within today's 3-yard slack.
+    std::vector<HazardPoint> const offered{{4, 0, 0}, {0, 6, 0}};
+    std::vector<HazardPoint> const others{{4, 0.5f, 0}};
+    std::vector<HazardPoint> inside = offered;
+    Rng a(7);
+    CHECK(SpaceOrder(inside, at, std::nullopt, at, others, 2.5f, a) == SpaceResult::Crowded);
+    CHECK_EQ(inside.size(), std::size_t(2));
+    CHECK_EQ(inside[0].x, 4.0f);
+    CHECK_EQ(inside[1].y, 6.0f);
+    // The same bot outside any area: today's rule, the clear one comes first.
+    std::vector<HazardPoint> outside = offered;
+    Rng b(7);
+    CHECK(SpaceOrder(outside, at, std::nullopt, std::nullopt, others, 2.5f, b) == SpaceResult::Reordered);
+    CHECK_EQ(outside[0].y, 6.0f);
+    CHECK_EQ(outside[1].x, 4.0f);
+}
+
+LEEROY_TEST(Humanizer_SpaceOrderLeavingAnAreaPromotesASpotAsNearWithinTheTie)
+{
+    HazardPoint const at{0, 0, 0};
+    std::vector<HazardPoint> const others{{4, 0.5f, 0}};
+    // 0.2 yards farther than the first: a float tie, promoted.
+    std::vector<HazardPoint> tie{{4, 0, 0}, {0, 4.2f, 0}};
+    Rng a(8);
+    CHECK(SpaceOrder(tie, at, std::nullopt, at, others, 2.5f, a) == SpaceResult::Reordered);
+    CHECK_EQ(tie[0].y, 4.2f);
+    CHECK_EQ(tie[1].x, 4.0f);
+    // Nearer than the first: promoted.
+    std::vector<HazardPoint> nearer{{4, 0, 0}, {0, -3.5f, 0}};
+    CHECK(SpaceOrder(nearer, at, std::nullopt, at, others, 2.5f, a) == SpaceResult::Reordered);
+    CHECK_EQ(nearer[0].y, -3.5f);
+    // 0.3 yards farther: past the tie, kept behind.
+    std::vector<HazardPoint> past{{4, 0, 0}, {0, 4.3f, 0}};
+    CHECK(SpaceOrder(past, at, std::nullopt, at, others, 2.5f, a) == SpaceResult::Crowded);
+    CHECK_EQ(past[0].x, 4.0f);
+}
+
+LEEROY_TEST(Humanizer_SpaceOrderLeavingAnAreaNeverTurnsTheExit)
+{
+    HazardPoint const at{0, 0, 0};
+    std::vector<HazardPoint> const offered{{6, 0, 0}, {6, 1, 0}};
+    std::vector<HazardPoint> const others{{6, 0.5f, 0}};
+    int turnedOutside = 0;
+    for (std::uint64_t seed = 0; seed < 200; ++seed)
+    {
+        std::vector<HazardPoint> inside = offered;
+        Rng a(seed);
+        CHECK(SpaceOrder(inside, at, std::nullopt, at, others, 3.0f, a) == SpaceResult::Crowded);
+        CHECK_EQ(inside.size(), offered.size());
+        CHECK_EQ(inside[0].x, 6.0f);
+        CHECK_EQ(inside[0].y, 0.0f);
+        // Outside, the same draws turn it; and the member's stream moves the same either way.
+        std::vector<HazardPoint> outside = offered;
+        Rng b(seed);
+        turnedOutside += SpaceOrder(outside, at, std::nullopt, std::nullopt, others, 3.0f, b) == SpaceResult::Rotated;
+        CHECK_EQ(a.State(), b.State());
+    }
+    CHECK_EQ(turnedOutside, 200);
+}
+
+LEEROY_TEST(Humanizer_SpaceOrderLeavingMeasuresFromTheBotNotTheAskedSpot)
+{
+    // The follow filter asks about a formation spot (from) and names the bot (toward). Standing in a hazard, the bot
+    // is the one leaving: the tie is measured from it.
+    HazardPoint const spot{10, 0, 0};
+    HazardPoint const bot{0, 0, 0};
+    std::vector<HazardPoint> const others{{12, 0.5f, 0}};
+    // The clear spot lies within today's slack of both, but 0.75 yards farther from the bot than the first.
+    std::vector<HazardPoint> const offered{{12, 0, 0}, {12.5f, -2.5f, 0}};
+    std::vector<HazardPoint> inside = offered;
+    Rng a(9);
+    CHECK(SpaceOrder(inside, spot, bot, bot, others, 2.5f, a) == SpaceResult::Crowded);
+    CHECK_EQ(inside[0].x, 12.0f);
+    std::vector<HazardPoint> outside = offered;
+    Rng b(9);
+    CHECK(SpaceOrder(outside, spot, bot, std::nullopt, others, 2.5f, b) == SpaceResult::Reordered);
+    CHECK_EQ(outside[0].x, 12.5f);
 }
 
 LEEROY_TEST(Humanizer_FacingClockFiresAtItsRateOverEligibleTimeOnly)
@@ -547,7 +629,7 @@ LEEROY_TEST(Humanizer_ARotatedMechanicSpotKeepsTheWholeMargin)
         // With the job's margin check: the turned copy never comes first, the spot as offered does.
         std::vector<HazardPoint> guarded = spots;
         Rng a(seed);
-        SpaceResult const result = SpaceOrder(guarded, at, std::nullopt, crowd, 2.5f, a, keeps);
+        SpaceResult const result = SpaceOrder(guarded, at, std::nullopt, std::nullopt, crowd, 2.5f, a, keeps);
         CHECK(result == SpaceResult::Crowded);
         CHECK(keeps(guarded.front()));
         CHECK(std::hypot(guarded.front().x, guarded.front().y) >= clear);
@@ -555,7 +637,7 @@ LEEROY_TEST(Humanizer_ARotatedMechanicSpotKeepsTheWholeMargin)
         // The draws are the same with or without the check: a member's stream does not move with it.
         std::vector<HazardPoint> bare = spots;
         Rng b(seed);
-        SpaceResult const unchecked = SpaceOrder(bare, at, std::nullopt, crowd, 2.5f, b);
+        SpaceResult const unchecked = SpaceOrder(bare, at, std::nullopt, std::nullopt, crowd, 2.5f, b);
         CHECK_EQ(a.State(), b.State());
         // Without it (#597 as first written) the turned copy goes first: inside the margin, yet clear of the bare
         // shape the responder's own test checks, so nothing after it would have caught it.
@@ -564,4 +646,11 @@ LEEROY_TEST(Humanizer_ARotatedMechanicSpotKeepsTheWholeMargin)
             ++unguardedShort;
     }
     CHECK(unguardedShort > 50); // turns under about 62 degrees: about half
+    // Since the 2026-12-14 slime A/B the responder reads this bot as leaving the circle (MechanicStandsIn), so no
+    // turned copy is tried at all; the margin check stays for a bot that stands in no area (a spread beside a pool).
+    CHECK(MechanicStandsIn(at, duties, hazards, reach));
+    std::vector<HazardPoint> leaving = spots;
+    Rng c(0);
+    CHECK(SpaceOrder(leaving, at, std::nullopt, at, crowd, 2.5f, c, keeps) == SpaceResult::Crowded);
+    CHECK_EQ(leaving.size(), spots.size());
 }
