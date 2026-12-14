@@ -760,3 +760,155 @@ def test_unknown_realm_and_refused_order_counts_leave_out_what_is_already_settle
     assert [c["fire_link"] for c in carries] == ["birth", "birth"]
     res = G.pooled_log_gate([(pull2, carries, ev2)], runs=2, log=lambda *_: None)
     assert res["per_pull"][0]["order_refused_carries"] == 0
+
+
+# --- fix round 5: realms through the replay, one observation window on both sides ----------------------------------
+
+def _fire_at_spot_a(enter=None, leave=None, difficulty=1):
+    """One bot carry (10 at 16 s, dropped at RS spot A under the current rule); member 20 stands at spot A the whole
+    pull and goes into the twilight realm at `enter` and comes back at `leave` (pull seconds, None for no line)."""
+    pull = synthetic_pull(apps=1)
+    pull["difficulty"] = difficulty
+    t0 = pull["start_ms"]
+    x, y = H.SPOT_A[0] + H.HOME[0], H.SPOT_A[1] + H.HOME[1]
+    pull["tracks"]["20"] = [[s, x, y, 100] for s in range(200)]
+    log = synthetic_log(pull, [("10", 16.0)])
+    for s, kind in ((enter, "AURA_APPLIED"), (leave, "AURA_REMOVED")):
+        if s is not None:
+            log["events"].append([t0 + int(s * 1000), kind, 74807, -1, 20, 0])
+    ev = G._pull_events(pull, {"events": sorted(log["events"])})
+    return pull, G.carries_from_log(pull, ev), ev
+
+
+def _replay_hits(pull, carries, ev, frozen=False):
+    """Member 20's simulated hits from carry 10's fire (tracked crowd), and those left out for an unknown realm.
+    `frozen` replays it the way it was before: every realm held at the carry's start for the whole replay."""
+    if frozen:
+        for c in carries:
+            c["realm_spans"] = {g: [(-1e9, 1e9, False, False)] for g in c["twilight_at_start"]}
+    (row,) = G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=8, crowd="tracks")
+    return row["fire_other"], row["blast"], row["realm_unknown_hits"]
+
+
+def test_a_member_leaving_the_twilight_realm_mid_fire_is_burnt_and_one_entering_it_is_not():
+    # normal 25: the fire burns the physical realm only. Carry 10 drops at spot A about 17.4 s in; its fire ticks
+    # once a second until about 77 s. Member 20 stands in it throughout.
+    pull, carries, ev = _fire_at_spot_a()
+    physical, blast, _ = _replay_hits(pull, carries, ev)
+    assert 58 <= physical <= 60 and blast == 1.0  # every tick of its 60 s life, and the blast
+    # in the twilight realm from 10 s to 30 s: out of the blast, then burnt once it is back
+    pull, carries, ev = _fire_at_spot_a(enter=10.0, leave=30.0)
+    assert carries[0]["twilight_at_start"] == ["20"] and carries[0]["realm_unbounded"] == []
+    left, blast, _ = _replay_hits(pull, carries, ev)
+    assert blast == 0.0 and 45 <= left <= 49 and 10 <= physical - left <= 14  # the 11-13 ticks before 30 s are gone
+    assert _replay_hits(pull, carries, ev, frozen=True)[0] == 0.0  # held in the twilight realm, it never was
+    # the reverse: physical at the drop, into the twilight realm at 40 s (back at 150 s): burnt only until 40 s
+    pull, carries, ev = _fire_at_spot_a(enter=40.0, leave=150.0)
+    entered, blast, _ = _replay_hits(pull, carries, ev)
+    assert blast == 1.0 and 20 <= entered <= 24
+    assert _replay_hits(pull, carries, ev, frozen=True)[0] == physical  # held physical, it took all 60 s
+
+
+def test_an_unknown_realm_mid_fire_counts_on_neither_side_and_heroic_fire_burns_both_realms():
+    # member 20 enters the twilight realm at 40 s and no line ever shows it back: from 40 s its realm is unknown
+    pull, carries, ev = _fire_at_spot_a(enter=40.0)
+    spans = carries[0]["realm_spans"]
+    assert spans["20"] == [(40.0, 1e9, True, True)] and carries[0]["realm_unbounded"] == []  # judged: bounded at 16 s
+    physical, _, _ = _replay_hits(*_fire_at_spot_a())
+    hits, _, unknown = _replay_hits(pull, carries, ev)
+    assert 20 <= hits <= 24 and hits + unknown == physical  # the ticks after 40 s are counted nowhere
+    # the log can hold none of them: a normal fire tick on member 20 is physical-only evidence that bounds its span
+    tick = [[40.0 + 5.0, "DAMAGE", 75882, -100, 20, 0]]
+    assert G.realm_spans(sorted(ev + tick), heroic=False)["20"] == [(40.0, 45.0, True, False)]
+    # heroic: the npc stands in both realms (boss_halion.cpp HandleSummon), so the realm never decides its ticks
+    for enter, leave in ((40.0, None), (10.0, 30.0), (40.0, 150.0)):
+        pull, carries, ev = _fire_at_spot_a(enter, leave, difficulty=3)
+        hits, _, unknown = _replay_hits(pull, carries, ev)
+        assert 58 <= hits <= 60 and unknown == 0.0
+
+
+def _drop_in_place(view):
+    """A rule for hand counts: nobody moves, and a carrier ends its debuff where it stands on its first AI update."""
+    return np.zeros_like(view.pos), view.carrying.copy()
+
+
+def test_nothing_after_the_log_window_is_counted_on_either_side():
+    # a 200 s pull: the window (and every carry's cutoff) ends at 202 s. Carrier 10 drops where it stands 0.2 s
+    # after 180 s, with member 20 two yards away, both alone at RS spot B. Its fire lives 60 s, past the window, so
+    # the log carries ticks the window leaves out.
+    pull = synthetic_pull(apps=1)
+    t0 = pull["start_ms"]
+    x, y = H.SPOT_B[0] + H.HOME[0], H.SPOT_B[1] + H.HOME[1]
+    pull["tracks"]["10"] = [[s, x, y, 100] for s in range(206)]
+    pull["tracks"]["20"] = [[s, x + 2.0, y, 100] for s in range(206)]
+    ms = t0 + 180_000
+    lines = [[ms, "AURA_APPLIED", 74562, -1, 10, 0], [ms, "AURA_APPLIED", 74567, 10, 10, 0],
+             [ms + 200, "AURA_REMOVED", 74562, -1, 10, 0], [ms + 210, "DAMAGE", 74607, 10, 20, 0],
+             [ms + 250, "AURA_APPLIED", 74629, -100, -100, 0]]
+    lines += [[ms + 1300 + 1000 * j, "DAMAGE", 75882, -100, g, 0] for j in range(59) for g in (10, 20)]
+    ev = G._pull_events(pull, {"events": sorted(lines)})
+    carries = G.carries_from_log(pull, ev)
+    c = carries[0]
+    # measured: ticks at 181.3 + j s up to 202 s, j = 0..20, on each of them
+    assert c["observed_until_s"] == 202.0 and c["fire_past_window"] is True
+    assert (c["fire_self"], c["fire_other"], c["blast_victims"]) == (21, 21, ["20"])
+    # simulated, by hand: the drop at 0.2 or 0.3 s, ticks at drop + (0-0.3 s) + k: k = 1..21 by the cutoff (22 s)
+    sim = G.replay_carries(_drop_in_place, pull, carries, ev, runs=8, crowd="tracks")
+    full = G.replay_carries(_drop_in_place, pull, carries, ev, runs=8, crowd="rule")
+    assert [(r["fire_self"], r["fire_other"], r["blast"], r["truncated"]) for r in sim + full] == \
+        [(21.0, 21.0, 1.0, True)] * 2
+    t = G._pull_totals(carries, sim, full)
+    checks, gap = G._checks(t)
+    assert gap == "" and t["truncated"] == 1
+    judged = [(checks[k]["simulated"], checks[k]["measured"], checks[k]["state"])
+              for k in (G.HITS, G.SELF, G.HITS_RULE)]
+    assert judged ==[(22.0, 22, "informative"), (21.0, 21, "informative"), (22.0, 22, "informative")]
+    assert G.verdict(checks) == ("PASSED", True)  # a faithful replay agrees with the log, as counted by hand
+    # simulated to the fire's end, as before this fix: 59 ticks on the carrier against the log's 21, a false FAILED
+    c["observed_until_s"] = float("inf")
+    old = [G.replay_carries(_drop_in_place, pull, carries, ev, runs=8, crowd=crowd) for crowd in ("tracks", "rule")]
+    assert old[0][0]["fire_self"] == 59.0 and old[0][0]["truncated"] is False
+    assert G.verdict(G._checks(G._pull_totals(carries, *old))[0]) == ("FAILED (kill: fidelity)", False)
+
+
+def test_a_carry_well_inside_the_window_replays_exactly_as_before():
+    pull = synthetic_pull()
+    ev = G._pull_events(pull, synthetic_log(pull, [("10", 16.0), ("11", 41.0)]))
+    carries = G.carries_from_log(pull, ev)
+    assert [c["observed_until_s"] for c in carries] == [202.0, 202.0]
+
+    def rows(cut, crowd):
+        for c in carries:
+            c["observed_until_s"] = cut
+        return G.replay_carries(HR.CurrentRule(), pull, carries, ev, runs=4, crowd=crowd)
+
+    for crowd in ("tracks", "rule"):
+        before = rows(float("inf"), crowd)  # no cutoff at all: the replay as it ran before this fix
+        assert rows(202.0, crowd) == before
+        # a cutoff that stops carry 41's replay (natural end 133 s) after its fire has burnt out changes nothing
+        assert rows(125.0, crowd) == before and not any(r["truncated"] for r in before)
+
+
+def test_the_window_stops_at_the_next_pull_and_the_gate_lists_truncated_carries(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(G, "replay_carries", _fixed_replay)
+    p1 = synthetic_pull("p1", seconds=130)
+    p2 = synthetic_pull("p2", start_ms=p1["end_ms"] + 3000)  # 3 s after p1 ends: p1's window ends at 131 s, not 132
+    assert (G.observed_until(p1), G.observed_until(p1, p2["start_ms"])) == (132.0, 131.0)
+    late = {"events": [[p1["start_ms"] + 131_000, "DAMAGE", 75882, -100, 20, 0],
+                       [p1["start_ms"] + 131_500, "DAMAGE", 75882, -100, 20, 0]]}
+    assert [e[0] for e in G._pull_events(p1, late, p2["start_ms"])] == [131.0]
+    (tmp_path / "halion_pulls.json").write_text(json.dumps([p1, p2]), encoding="utf-8")
+    events = sorted(_pool_events(p1, 0) + _pool_events(p2, 50))
+    (tmp_path / "log_halion.json").write_text(json.dumps({"events": events}), encoding="utf-8")
+    out = G.gate(tmp_path, runs=4, log=lambda *_: None)
+    res = out["log_gate"]
+    # p1's carries dropped at 93.5 and 118.5 s leave fires that outlive 131 s: kept, and counted as truncated
+    assert res["carries"] == 10 and res["truncated_carries"] == 2
+    assert [(r["pull"], r["truncated"]) for r in res["per_pull"]] == [("p1", 2), ("p2", 0)]
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        monkeypatch.setenv(var, "4")  # main() sets these outright; restored after the test
+    from leeroy_dojo.microsim.__main__ import main
+    main(["--data", str(tmp_path), "--arena", "halion", "gate", "--runs", "4"])
+    printed = capsys.readouterr().out
+    assert "pull p1: 5 carries, 5 fires linked, 2 truncated by the log window" in printed
+    assert "truncated by the log window: 2 of 10 judged carries" in printed

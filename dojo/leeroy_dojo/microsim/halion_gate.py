@@ -4,7 +4,9 @@ With a combat log (`extract --arena halion --log`) whose pulls hold at least MIN
 among them, the gate reads every carry from the log (carrier, start, end, the mark's stack, how it ended, the blast's
 victims) and links each to the fire npc it summoned (link_fires), then replays each one on the pull's real layout at
 its start, earlier fires still burning: the carrier under the current rule, everyone else following its recorded
-track (and, once more, under the rule too). Every count is pooled over all the logged pulls before any check, and
+track (and, once more, under the rule too). Each member's realm follows its logged twilight spans through the replay,
+and the replay stops at the end of the log window the measured counts come from, so both sides count the same
+window. Every count is pooled over all the logged pulls before any check, and
 each pull's own totals are reported beside the pooled ones. The carrier's delay is calibrated on carry time
 (median, p90), pooled the same way over the same carries. Held out:
 debuff ticks during the carry (which follow from carry time), and two that do not, each against its own measured
@@ -189,9 +191,24 @@ TICKS = "log: debuff ticks during the carry, total"
 INDEPENDENT = (HITS, SELF)
 
 
-def _pull_events(pull: dict, log: dict) -> list:
-    lo, hi = pull["start_ms"] - 2000, pull["end_ms"] + 2000
+def _window_ms(pull: dict, next_start_ms: int | None = None) -> tuple[int, int]:
+    """The log window read for a pull: from 2 s before its start to 2 s after its end, or to 2 s before the next
+    pull's start when that comes sooner. Its end is every carry's observation cutoff, on both sides of the gate."""
+    hi = pull["end_ms"] + 2000
+    if next_start_ms is not None:
+        hi = min(hi, next_start_ms - 2000)
+    return pull["start_ms"] - 2000, hi
+
+
+def _pull_events(pull: dict, log: dict, next_start_ms: int | None = None) -> list:
+    lo, hi = _window_ms(pull, next_start_ms)
     return [[(e[0] - pull["start_ms"]) / 1000.0, *e[1:]] for e in log["events"] if lo <= e[0] <= hi]
+
+
+def observed_until(pull: dict, next_start_ms: int | None = None) -> float:
+    """The observation cutoff in pull seconds: the end of the window `_pull_events` reads. Nothing after it is in the
+    measured counts, and the replays simulate nothing after it either."""
+    return (_window_ms(pull, next_start_ms)[1] - pull["start_ms"]) / 1000.0
 
 
 def poisson_p(obs: int, mu: float) -> float:
@@ -327,6 +344,31 @@ def _realm_events(pull: dict, log: dict, next_start_ms: int | None = None) -> li
     return [[(e[0] - pull["start_ms"]) / 1000.0, *e[1:]] for e in log["events"] if lo <= e[0] < hi]
 
 
+def pull_realms(pull: dict, source: list) -> dict:
+    """Every member's twilight spans over `source` (the pull's events, or realm_events past its end), floored at
+    Twilight Phasing when phase 2 is seen: the one reading both the measured side and the replays use."""
+    p2 = phase_two(pull, source)
+    return realm_spans(source, _diff(pull).endswith("h"), phase2_start=None if p2 is None else p2[0])
+
+
+def _realm_clock(spans: dict, guids: list, n: int, b: int, origin: float):
+    """realm(t) -> (twilight, unknown), each (b, n), at replay second t (pull second origin + t): who stands in the
+    twilight realm by the logged or inferred spans, and who rests on an unbounded one (realm unknown)."""
+    rows = [(j, a, z, unbounded) for j, g in enumerate(guids) for a, z, _, unbounded in spans.get(g, [])]
+
+    def realm(t: float):
+        s = origin + t
+        twi = np.zeros(n, dtype=bool)
+        unk = np.zeros(n, dtype=bool)
+        for j, a, z, unbounded in rows:
+            if a <= s < z:
+                twi[j] = True
+                unk[j] |= unbounded
+        return np.repeat(twi[None], b, 0), np.repeat(unk[None], b, 0)
+
+    return realm
+
+
 def _realm_unknown(c: dict) -> bool:
     """A bot carry left unjudged only because a living member's realm at its start is unbounded (one already out by
     the owner's hand, a death or the twilight realm is not counted here)."""
@@ -398,11 +440,15 @@ def parity_at(pull: dict, events: list, second: float) -> tuple[int | None, str]
     return n % 2, "log"
 
 
-def carries_from_log(pull: dict, events: list, realm_events: list | None = None) -> list[dict]:
+def carries_from_log(pull: dict, events: list, realm_events: list | None = None,
+                     observed_until_s: float | None = None) -> list[dict]:
     """Every Fiery Combustion carry in a logged pull: its carrier, when it began and ended, the mark's stack at the
     end, how it ended (the bots' removal, a dispel, expiry, death, the twilight realm), the blast's victims, who stood
-    in the twilight realm at its start (from `realm_events`, the log past the pull's end, else `events`), and the fire
-    it left with its ticks on others and on the carrier (see link_fires)."""
+    in the twilight realm at its start and every member's realm spans for the replay (from `realm_events`, the log
+    past the pull's end, else `events`), its observation cutoff (`observed_until_s`, the end of the window `events`
+    were read over; by default the pull's end + 2 s) and whether its fire outlived it, and the fire it left with its
+    ticks on others and on the carrier (see link_fires)."""
+    cut = observed_until(pull) if observed_until_s is None else observed_until_s
     carries, open_, orphans = [], {}, 0
     for s, kind, spell, src, dst, extra in events:
         if dst <= 0:
@@ -436,9 +482,7 @@ def carries_from_log(pull: dict, events: list, realm_events: list | None = None)
                                      if e[2] == EXPLOSION and e[1] in ("DAMAGE", "MISSED") and e[3] == g
                                      and e[4] > 0 and e[4] != g and -0.05 <= e[0] - t <= BLAST_WINDOW_S})
     orphans += len(open_)  # applied and never removed in the pull
-    source = realm_events if realm_events is not None else events
-    p2 = phase_two(pull, source)
-    spans = realm_spans(source, _diff(pull).endswith("h"), phase2_start=None if p2 is None else p2[0])
+    spans = pull_realms(pull, realm_events if realm_events is not None else events)
     inferred = sum(1 for v in spans.values() for span in v if span[2])
     tracked = list(pull["tracks"])
     for c in carries:
@@ -446,6 +490,9 @@ def carries_from_log(pull: dict, events: list, realm_events: list | None = None)
         c["twilight_at_start"] = [g for g in tracked if in_twilight(spans, g, s0)]
         # a living member whose realm at the start is only a guess with no bound: the carry is not judged
         c["realm_unbounded"] = unbounded_at(spans, [g for g in tracked if _alive_at_s(pull, g, s0)], s0)
+        c["realm_spans"] = spans  # the replay reads every member's realm from these at each step
+        c["observed_until_s"] = cut
+        c["fire_past_window"] = c["removed_s"] + H.FIRE_LIFE > cut  # its fire could still tick after the cutoff
         # the logger in the twilight realm at this drop (its birth window included): no order link for this carry
         lo, hi = c["removed_s"] + BIRTH_WINDOW_S[0], c["removed_s"] + BIRTH_WINDOW_S[1]
         c["order_refused_carry"] = any(a <= hi and z >= lo for a, z, *_ in spans.get(A.OWNER_GUID, []))
@@ -624,10 +671,18 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
     """Replay each replayable bot carry (or those in `only`) on the pull's real layout at its start, the earlier
     fires still burning: the carrier under `rule`, everyone else either following its recorded track
     (`crowd="tracks"`: the carrier's choices against the real raid) or under `rule` too (`crowd="rule"`). Each
-    carry's episode holds exactly that carry and its earlier fires, nothing else. Returns per carry the simulated
-    means over `runs`; `until_drop` stops each replay once every run has dropped (carry time and ticks only)."""
+    carry's episode holds exactly that carry and its earlier fires, nothing else.
+
+    Every member's realm follows its logged or inferred twilight spans at each step (`realm_spans`, read by
+    carries_from_log with the measured side's window, cut and floor), so a member leaving the twilight realm mid-fire
+    can be burnt and one entering it cannot; one whose realm rests on an unbounded span at a step counts no hit the
+    realm decides (H.State.unknown). Nothing after the carry's observation cutoff (`observed_until_s`, the end of the
+    log window the measured counts come from) is simulated: a run whose drop would fall after it adds no drop, blast or
+    fire and stays out of carry time and ticks, as the log holds only carries whose removal it shows. Returns per
+    carry the simulated means over `runs`, and whether the cutoff stopped it with its debuff or fire still live in a
+    run (`truncated`); `until_drop` stops each replay once every run has dropped (carry time and ticks only)."""
     diff = _diff(pull)
-    spans = realm_spans(events, diff.endswith("h"))
+    fallback = None
     out = []
     rng = np.random.default_rng(seed)
     for c in (only if only is not None else replayable(pull, carries)):
@@ -647,12 +702,12 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
         ep.target[:, 0] = guids.index(c["carrier"])
         ep.parity0 = np.full(b, par) if par is not None else np.arange(b) % 2
         st = H.new_state(pos, role, alive, bot, ep, diff, t0=0.0)
-        twi = np.zeros(n, dtype=bool)
-        if "twilight_at_start" in c:  # read by carries_from_log over the log past the pull's end
-            twi[:len(guids)] = [g in c["twilight_at_start"] for g in guids]
-        else:
-            twi[:len(guids)] = [in_twilight(spans, g, c["applied_s"]) for g in guids]
-        st.twilight = np.repeat(twi[None], b, 0)
+        spans = c.get("realm_spans")
+        if spans is None:  # a carry not read by carries_from_log: the same reading over `events`
+            fallback = pull_realms(pull, events) if fallback is None else fallback
+            spans = fallback
+        realm = _realm_clock(spans, guids, n, b, c["applied_s"])
+        st.twilight, st.unknown = realm(0.0)
         for j, p in enumerate(prior, start=1):
             drop = _drop_point(pull, p)
             if drop is None:
@@ -677,17 +732,24 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
             rule.reset(view, np.random.default_rng(rng.integers(1 << 62)), ep)
         i = 0
         stop = H.stop_time(st)
-        while st.t < stop - 1e-9:
-            view = HR.make_view(st, dt)
+        cut = c.get("observed_until_s", observed_until(pull)) - c["applied_s"]  # in replay seconds
+        cut_short = cut < stop
+        end = cut if cut_short else stop
+        while st.t < end - 1e-9:
+            h = min(dt, end - st.t) if cut_short else dt  # the last step ends on the cutoff
+            st.twilight, st.unknown = realm(st.t)
+            view = HR.make_view(st, h)
             vel, drop_req = rule(view)
-            if crowd == "tracks":
+            if crowd == "tracks":  # a track's velocity over its whole step, so a shorter last step stops on it
                 nxt = tpos[min(i + 1, len(tpos) - 1)][None]
                 vel = np.where(st.free[..., None], (nxt - st.pos) / dt, vel)
                 st.alive = np.where(st.free, talive[min(i, len(talive) - 1)][None], st.alive)
-            H.advance(st, np.asarray(vel, dtype=float), drop_req, dt)
+            H.advance(st, np.asarray(vel, dtype=float), drop_req, h)
             i += 1
             if until_drop and not np.isnan(st.drop_at[:, 0]).any():
                 break
+        live = st.landed[:, 0] & (st.carrying[:, 0] | (st.t < st.drop_at[:, 0] + H.FIRE_LIFE))
+        truncated = bool(cut_short and st.t >= end - 1e-9 and live.any())
         done = ~np.isnan(st.drop_at[:, 0])
         spot = np.where(st.parity[:, None] == 0, np.asarray(H.SPOT_A), np.asarray(H.SPOT_B))
         drop_d = np.hypot(*(st.patch_c[:, 0] - spot).T)
@@ -696,7 +758,8 @@ def replay_carries(rule, pull: dict, carries: list[dict], events: list, *, runs:
                     "blast": float(st.expl_hits[:, 0].mean()), "fire_other": float(st.fire_hits_other[:, 0].mean()),
                     "fire_self": float(st.fire_hits_self[:, 0].mean()), "episode_casts": k,
                     "drop_dist": float(np.median(drop_d[done])) if done.any() else None,
-                    "parity": par, "parity_how": how})
+                    "parity": par, "parity_how": how, "truncated": truncated,
+                    "realm_unknown_hits": float(st.unknown_hits[:, 0].mean())})
     return out
 
 
@@ -737,16 +800,22 @@ def calibrate_log(sets: list, runs: int = 16, log=print) -> dict:
 
 
 COUNTS = ("obs_ticks", "sim_ticks", "obs_hits", "sim_hits", "sim_hits_rule", "obs_self", "sim_self", "obs_blast",
-          "sim_blast", "sim_hits_all", "sim_self_all")
+          "sim_blast", "sim_hits_all", "sim_self_all", "sim_unknown", "sim_unknown_rule")
 
 
 def _pull_totals(judged: list[dict], sim: list[dict], full: list[dict]) -> dict:
-    """One pull's measured and simulated totals over its judged carries (fire counts over its linked ones only)."""
+    """One pull's measured and simulated totals over its judged carries (fire counts over its linked ones only), and
+    how many of them the observation cutoff truncated: it fell while the measured fire, or a debuff or fire in a run
+    of either replay, was still live. Those carries stay judged, every side counted up to the cutoff."""
     by = {(r["carrier"], r["applied_s"]): (r, f) for r, f in zip(sim, full)}
     linked = [c for c in judged if c["fire_linked"]]
     lr = [by[(c["carrier"], c["applied_s"])] for c in linked]
     return {
         "carries": len(judged), "linked": len(linked),
+        "truncated": sum(1 for c in judged if c.get("fire_past_window")
+                         or any(x.get("truncated") for x in by[(c["carrier"], c["applied_s"])])),
+        "sim_unknown": sum(r.get("realm_unknown_hits", 0.0) for r, _ in lr),
+        "sim_unknown_rule": sum(f.get("realm_unknown_hits", 0.0) for _, f in lr),
         "obs_times": [c["removed_s"] - c["applied_s"] for c in judged],
         "sim_times": [t for r in sim for t in r["carry_s"]],
         "obs_ticks": sum(c["stacks"] - 1 for c in judged), "sim_ticks": sum(r["ticks"] or 0.0 for r in sim),
@@ -812,7 +881,7 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
                 "per_pull": []}
     cal = calibrate_log(data, runs=max(runs // 4, 8), log=log)
     rule = HR.CurrentRule(react_extra_s=cal["best"]["react_extra_s"], hold_p=cal["best"]["hold_p"])
-    pooled = {k: 0.0 for k in COUNTS} | {"carries": 0, "linked": 0, "obs_times": [], "sim_times": []}
+    pooled = {k: 0.0 for k in COUNTS} | {"carries": 0, "linked": 0, "truncated": 0, "obs_times": [], "sim_times": []}
     per_pull, sim_all, measured_all, dists, sim_d, parity, inferred, consistency = [], [], [], [], [], {}, 0, {}
     for p, carries, ev, judged in data:
         consistency[p["id"]] = _consistency(p, ev)
@@ -830,7 +899,7 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
         for key in pooled:
             pooled[key] = pooled[key] + t[key]
         own, gap_p = _checks(t, " (this pull)")
-        row = {"pull": p["id"], "carries": t["carries"], "linked": t["linked"],
+        row = {"pull": p["id"], "carries": t["carries"], "linked": t["linked"], "truncated": t["truncated"],
                "totals": {k: round(float(t[k]), 3) for k in COUNTS},
                "checks": own, "order_links_refused": refused, "order_refused_carries": away}
         if gap_p:  # its fire checks are unavailable on its own link share: still judged over its linked carries
@@ -879,12 +948,19 @@ def pooled_log_gate(sets: list, runs: int = 64, log=print) -> dict:
                          "unlinked": sum(1 for c in judged_all if not c["fire_linked"]),
                          "share": round(pooled["linked"] / pooled["carries"], 3)},
         "parity": parity, "twilight spans inferred": inferred,
+        "hits not counted, realm unknown (simulated, linked carries)": {
+            "tracked crowd": round(pooled["sim_unknown"], 3),
+            "whole raid under the rule": round(pooled["sim_unknown_rule"], 3),
+            "note": "blasts and normal-mode fire ticks on members resting on an unbounded twilight span, counted on "
+                    "neither side; the log can hold none (each would be physical-only evidence that bounds the "
+                    "span), and heroic fire burns both realms, so its ticks always count"},
         "dispels of Combustion": sum(1 for c in every if c["dispelled"]),
         "carries still needed": (None if gap else {k: (None if math.isinf(v) else v) for k, v in more.items()}),
         "fire-npc birth lines": births,
         "log vs tg totals": consistency}
     return {**base, "calibration": cal, "rule": rule.params(), "checks": checks, "informative": informative,
             "status": status, "passed": passed, "per_pull": per_pull, "pulls_disagree": disagree,
+            "truncated_carries": pooled["truncated"],
             "per_carry_measured": measured_all,
             "per_carry_simulated": sim_all}
 
@@ -936,9 +1012,10 @@ def gate(data_dir: Path, rule: HR.CurrentRule | None = None, runs: int = 64, log
         seen = []
         starts = sorted(q["start_ms"] for q in pulls)
         for p in pulls:
-            ev = _pull_events(p, clog)
             nxt = next((t for t in starts if t > p["start_ms"]), None)
-            carries = carries_from_log(p, ev, realm_events=_realm_events(p, clog, nxt))
+            ev = _pull_events(p, clog, nxt)
+            carries = carries_from_log(p, ev, realm_events=_realm_events(p, clog, nxt),
+                                       observed_until_s=observed_until(p, nxt))
             bots = len(replayable(p, carries))
             unknown = [c for c in carries if _realm_unknown(c)]
             members = sorted({g for c in unknown for g in c["realm_unbounded"]})

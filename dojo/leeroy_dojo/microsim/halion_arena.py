@@ -233,6 +233,11 @@ class State:
     counted: np.ndarray | None = None   # (B, K) a cast the metrics count (a replay's earlier fires are not)
     lethal: bool = True                 # the deaths proxy (off when a replay takes deaths from the tracks)
     nitro_until: np.ndarray | None = None  # (B, N) Nitro Boosts runs out
+    # (B, N) a replay's bodies whose realm is unknown now (an unbounded inferred twilight span): a hit the realm
+    # decides (the blast; the fire outside heroic) is left out of the counts for them, whatever `twilight` says (the
+    # log can hold no such hit on them either)
+    unknown: np.ndarray | None = None
+    unknown_hits: np.ndarray | None = None  # (B, K) such hits left out of the counts, as if those bodies stood physical
     w_idx: int = 0
 
 
@@ -257,7 +262,7 @@ def new_state(pos, role, alive, bot, ep: Episode, difficulty: str = "25h", t0: f
                  expl_hits=zk.copy(), fire_hits_other=zk.copy(), fire_hits_self=zk.copy(), carrier_damage=zk.copy(),
                  fire_s=z.copy(), moving_s=z.copy(), away_s=z.copy(), meteor_hits=z.copy(), breath_hits=z.copy(),
                  twilight=z.astype(bool), free=z.astype(bool), counted=np.ones((b, k), dtype=bool),
-                 nitro_until=np.full((b, n), -np.inf))
+                 nitro_until=np.full((b, n), -np.inf), unknown_hits=zk.copy())
 
 
 def seed_fires(state: State, mask: np.ndarray, center: np.ndarray, stacks: np.ndarray, drop_at: np.ndarray) -> None:
@@ -313,10 +318,15 @@ def _drop(state: State, mask: np.ndarray, at: np.ndarray, pts: np.ndarray, how: 
     st.drop_how = np.where(mask, how, st.drop_how)
     st.patch_c = np.where(mask[..., None], where, st.patch_c)
     st.patch_r = np.where(mask, fire_radius(st.stacks), st.patch_r)
-    hit = _within(pts, where, EXPLOSION_R) & (st.alive & ~st.twilight)[:, None, :] & mask[..., None]
+    near = _within(pts, where, EXPLOSION_R) & st.alive[:, None, :] & mask[..., None]
     b, k = mask.shape
-    hit[np.arange(b)[:, None], np.arange(k)[None], st.ep.target] = False  # never the carrier
-    st.expl_hits += hit.sum(-1)
+    near[np.arange(b)[:, None], np.arange(k)[None], st.ep.target] = False  # never the carrier
+    hit = near & ~st.twilight[:, None, :]  # the carrier's own realm: the physical one
+    if st.unknown is None:
+        st.expl_hits += hit.sum(-1)
+    else:
+        st.expl_hits += (hit & ~st.unknown[:, None, :]).sum(-1)
+        st.unknown_hits += (near & st.unknown[:, None, :]).sum(-1)
     dmg += (hit * explosion_damage(st.stacks, st.difficulty)[..., None]).sum(1)
     if KNOCKBACK_YD > 0:
         d = st.pos[:, None] - where[:, :, None]
@@ -389,11 +399,17 @@ def advance(state: State, vel: np.ndarray, drop: np.ndarray | None, dt: float) -
         for j in range(k):
             if fire[:, j].any():
                 inside[:, j] = _within(at(tau[:, j]), st.patch_c[:, j:j + 1], st.patch_r[:, j:j + 1])[:, 0]
-        reach = st.alive if st.difficulty.endswith("h") else st.alive & ~st.twilight  # heroic: both realms
-        inside &= fire[..., None] & reach[:, None, :]
-        own = inside[rows, np.arange(k)[None], ep.target]  # (B, K)
+        # the npc's phase (boss_halion.cpp HandleSummon): heroic, both realms; normal, the physical realm only
+        heroic = st.difficulty.endswith("h")
+        near = inside & fire[..., None] & st.alive[:, None, :]
+        inside = near if heroic else near & ~st.twilight[:, None, :]
+        counts = inside
+        if st.unknown is not None and not heroic:
+            counts = inside & ~st.unknown[:, None, :]
+            st.unknown_hits += (near & st.unknown[:, None, :]).sum(-1)
+        own = counts[rows, np.arange(k)[None], ep.target]  # (B, K)
         st.fire_hits_self += own
-        st.fire_hits_other += inside.sum(-1) - own
+        st.fire_hits_other += counts.sum(-1) - own
         per = mean(FIRE_DAMAGE[st.difficulty])
         dmg += inside.sum(1) * per
         # the carrier's damage: its own fire any time, another fire while it still carries

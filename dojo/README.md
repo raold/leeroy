@@ -1483,7 +1483,9 @@ removal there, no dispel) plus stock `avoid aoe`, which reads the fire at its un
 gate first scouts the stored pulls (a full boss cast list, the owner's own carries, a raid down through the casts
 each rule a pull out) and then needs a combat log: `extract --arena halion --mind-db ... --log <log>` reads every
 carry and links it to the fire it summoned, and `gate` replays each one on the real layout, calibrated on carry time
-with the rest held out. A count check is judged within 2x once it reaches 10, by an exact Poisson test below that;
+with the rest held out. Through each replay every member's realm follows its logged (or inferred) twilight spans, and
+nothing after the end of the log window the measured counts come from is simulated; a carry whose fire outlives that
+window is kept, and the listing counts it as truncated. A count check is judged within 2x once it reaches 10, by an exact Poisson test below that;
 PASSED needs two informative held-out checks that do not follow from carry time, else the gate is INCONCLUSIVE (data)
 and says about how many more bot carries it needs. Without a log it reports BLOCKED (data) and what would close it.
 No optimiser runs for this arena until its gate passes;

@@ -108,9 +108,14 @@ def _run_halion(args, data: Path) -> int:
                   f"{extra}")
         for row in out.get("log_gate", {}).get("per_pull", []):  # each pull's own counts beside the pooled checks
             t = row.get("totals", {})
-            print(f"  pull {row['pull']}: {row['carries']} carries, {row.get('linked', 0)} fires linked; hits on "
+            print(f"  pull {row['pull']}: {row['carries']} carries, {row.get('linked', 0)} fires linked, "
+                  f"{row.get('truncated', 0)} truncated by the log window; hits on "
                   f"others sim {t.get('sim_hits')} obs {t.get('obs_hits')}, fire on carrier sim {t.get('sim_self')} "
                   f"obs {t.get('obs_self')}, ticks sim {t.get('sim_ticks')} obs {t.get('obs_ticks')}")
+        if "truncated_carries" in out.get("log_gate", {}):
+            lg = out["log_gate"]
+            print(f"  truncated by the log window: {lg['truncated_carries']} of {lg['carries']} judged carries "
+                  "(kept; both sides counted up to the window's end)")
         if out.get("informative"):
             print("informative:", json.dumps(out["informative"]))
         print(out["status"])
