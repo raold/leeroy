@@ -1,0 +1,50 @@
+From 91594450d60c0f70c28c9940cf86f4481e2c35d9 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 05:15:45 -0500
+Subject: [PATCH] Count idle damage dealers as zero dps in bench averages
+
+HarvestBenchStats skipped a bot with no recorded damage, so a bot that
+failed to attack dropped out of the per-spec average and raised it.
+Record a zero sample for every non-healer bot of an engaged run; healers
+are told by their requested spec, not by their damage.
+---
+ src/Test/TestReporting.cpp | 20 ++++++++++++++------
+ 1 file changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/src/Test/TestReporting.cpp b/src/Test/TestReporting.cpp
+index 3387a206..6a1ce782 100644
+--- a/src/Test/TestReporting.cpp
++++ b/src/Test/TestReporting.cpp
+@@ -221,18 +221,26 @@ void IntegrationTestMgr::HarvestBenchStats(TestRun& run, bool passed, uint32 fig
+         ++bench->passCount;
+     bench->deaths.push_back(run.combat.deaths);
+ 
+-    if (fightMs < 1000)
++    // A run that never engaged (setup failed or timed out first) has no fight to measure.
++    if (fightMs < 1000 || !run.ctx.metrics.count("engage_at_ms"))
+         return;
+ 
+     for (size_t i = 0; i < run.ctx.botGuids.size() && i < run.ctx.botSpecs.size(); ++i)
+     {
+-        auto dmgIt = run.combat.damageDealt.find(run.ctx.botGuids[i]);
+-        if (dmgIt == run.combat.damageDealt.end())
++        // Healers are not damage dealers. Decided by the requested spec, not by damage, so a bot that
++        // never acted still counts; a bot that dealt no damage is a zero sample, not a missing one.
++        std::string const& spec = run.ctx.botSpecs[i];
++        Player* bot = run.ctx.GetBot(i);
++        bool const healer = spec.find("holy") != std::string::npos || spec.find("resto") != std::string::npos ||
++                            spec.find("disc") != std::string::npos ||
++                            (spec.find("random") != std::string::npos && bot && PlayerbotAI::IsHeal(bot, true));
++        if (healer)
+             continue;
+ 
+-        std::string const& spec = run.ctx.botSpecs[i];
+-        bench->specDps[spec].push_back(double(dmgIt->second) / (fightMs / 1000.0));
+-        if (Player* bot = run.ctx.GetBot(i))
++        auto dmgIt = run.combat.damageDealt.find(run.ctx.botGuids[i]);
++        uint64 const damage = dmgIt != run.combat.damageDealt.end() ? dmgIt->second : 0;
++        bench->specDps[spec].push_back(double(damage) / (fightMs / 1000.0));
++        if (bot)
+             bench->specIlvl[spec].push_back(AverageEquippedItemLevel(bot));
+     }
+ }

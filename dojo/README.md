@@ -654,15 +654,16 @@ time limit and per-spec dps, not the mechanics those gates isolate.
 |---|---|---|
 | `patches/dojo/mod-playerbots/0002-*` | #2595, the framework | `self_test` (the harness alone, no bots), `bot_smoke` (one bot spawned, geared, teleported, torn down), `ready_check` (an all-specs level-60 raid's ready check: blessings, mana potions, weapon imbues, soulstones) |
 | `patches/dojo/mod-playerbots/0003-*` | #2596, stacked on it | `mc_<boss>` for the ten Molten Core bosses, each also `_bis66` and `_bis76`; `raid_boss` (a quick level-80 Lucifron); `patchwerk` (10-player) and `patchwerk_bis200`, `patchwerk_bis290` (25-player); `dps_dummy*` benches |
+| `patches/dojo/mod-playerbots/0004-*` | ours, a fix on 0002 | none of its own: `HarvestBenchStats` records a zero dps sample for every non-healer bot of an engaged `name*N` bench run that dealt no damage (upstream skipped it, which raised the per-spec average); healers are told by requested spec (`holy`, `resto`, `disc`), not by damage |
 
-Both follow 0001 in the dojo series and never enter `patches/mod-playerbots`. They keep upstream's author; 0002's one
+0002 and 0003 follow 0001 in the dojo series and never enter `patches/mod-playerbots`. They keep upstream's author, and stay byte-identical to the PR heads so drift can be tracked (our own fixes go in 0004 and later); 0002's one
 conflict with our series is the registration in `src/Script/Playerbots.cpp`, which now follows our
 `AddSC_RaidVehicleTraceScripts()` (production patch 0020). All harness code is in `src/Test` behind
 `PLAYERBOTS_INTEGRATION_TESTS`, so a dojo build without the switch below compiles none of it; but every dojo checkout
-must now carry 0002 and 0003 too (`configure.ps1 -ApplyPatches` adds them), as `patches.ps1` requires the whole series.
+must now carry 0002 to 0004 too (`configure.ps1 -ApplyPatches` adds them), as `patches.ps1` requires the whole series.
 
 0002 and 0003 track PRs that are still open upstream. When upstream merges or reworks #2595 or #2596, or touches the
-registration block in `Playerbots.cpp`, drop 0002/0003 (merged: the harness arrives with the next upstream move) or
+registration block in `Playerbots.cpp`, drop 0002/0003 and re-check 0004 (merged: the harness arrives with the next upstream move) or
 refresh them from the new PR heads. The nightly `patches` workflow then fails at its "Apply the dojo's patch series"
 step, and the `patch-drift` issue it opens (whose text names `patches/mod-playerbots`) comes from the dojo series, not
 from the production one: check which step failed before rebasing anything.
