@@ -1341,7 +1341,8 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
   known zone. Then what the knobs did: urgent delays held and the ms they waited (after the onset anchor),
   `urgent_skipped` the ones a deadline cut to 0, `urgent_absorbed` the draws the jobs' own latency had spent already
-  (the bot set out at once), `cast_interrupts` the casts begun during a wait that were interrupted, follow delays,
+  (the bot set out at once; a spent draw counts here even when a deadline would also have cut it, so `urgent_skipped`
+  counts only draws with some wait left), `cast_interrupts` the casts begun during a wait that were interrupted, follow delays,
   and per answer `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). `world_us` is the humanizer's own
   world-thread time in the minute (its pass and the two jobs' held-cast scans, `HumanizerWorldTimer`, two steady
   clock reads each), which playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A

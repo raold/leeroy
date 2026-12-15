@@ -326,13 +326,15 @@ class VerdictTest(unittest.TestCase):
 
     def test_the_offline_case_is_judged_on_hits_and_deaths_and_says_stacking_was_not_measured(self):
         result = self.judge("toc-slime-pools", control=dict(hits=10), treatment=dict(
-            hits=10, lines=[minute(on=1, members=0, samples=0, spaced=3, urgent_skipped=7)]))
+            hits=10, lines=[minute(on=1, members=0, samples=0, spaced=3, urgent_skipped=7, urgent_absorbed=2)]))
         self.assertEqual(result["decision"], "keep", result["problems"])
         self.assertEqual(set(result["measured"]["success"]), {"hits"})
         self.assertTrue(any("not measured" in n for n in result["notes"]))
         self.assertEqual(result["measured"]["treatment"]["stacking"]["acted"]["spaced"], 9)
-        # The urgent delay was skipped every time: the receipt says it does not cover that knob's hit cost.
-        self.assertTrue(any("urgent delay never held a bot (21 answers skipped it)" in n for n in result["notes"]))
+        # The urgent delay never waited: the receipt says it does not cover that knob's hit cost, and counts both the
+        # draws a deadline cut and the draws the latency had spent.
+        self.assertTrue(any("urgent delay never held a bot (21 answers a deadline cut, 6 the latency had spent)" in n
+                            for n in result["notes"]))
         self.assertFalse(any("H1" in n or "H3" in n or "follow" in n for n in result["notes"]))
 
     def test_plumbing_is_never_judged_even_when_the_hits_would_kill(self):

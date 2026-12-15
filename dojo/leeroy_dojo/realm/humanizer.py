@@ -509,7 +509,8 @@ def verdict(case, runs, *, pairs, error=None):
         return _clouds_verdict(sides, measured, rate, kill, misses, notes, result)
     quiet = [what for what, done in (
         ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
-        (f"H2's urgent delay never held a bot ({acted['urgent_skipped']} answers skipped it): this receipt does not "
+        (f"H2's urgent delay never held a bot ({acted['urgent_skipped']} answers a deadline cut, "
+         f"{acted['urgent_absorbed']} the latency had spent): this receipt does not "
          "cover its hit cost", acted["urgent_delays"]),
         ("H2's follow delay never held a bot", acted["follow_delays"] if case == "poison-cross" else 1),
         ("H3 never turned a member", acted["nudges"] if case == "poison-cross" else 1)) if not done]
