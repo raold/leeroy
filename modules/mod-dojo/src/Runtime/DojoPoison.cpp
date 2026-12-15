@@ -194,12 +194,13 @@ struct Trial
     // Per member: its exits (answers), its first movements (moves: the reaction, as his dodge is timed) and, for each
     // exit of a member that stood still at the poison's start, the exit less the walk to the edge (estimates).
     std::array<std::vector<uint32>, Names.size()> answers{}, moves{}, estimates{};
-    // follow: the walk (legs set out, whether one is under way, when it set out and ended, how long each took him) and
-    // each member's leg, where it stood and its spline when the leg began, its starts by how they ended
-    // (Dojo::Poison::FollowMove) and its first moves (up to MaxAnswersKept). Covariates: member ticks, those in combat.
+    // follow: the walk (legs set out, whether one is under way, when it set out and ended, how long each took him and
+    // each closed leg's full window, from his set-out to the next) and each member's leg, where it stood and its spline
+    // when the leg began, its starts by how they ended (Dojo::Poison::FollowMove) and its first moves (up to
+    // MaxAnswersKept). Covariates: member ticks, those in combat.
     uint32 walkLeg = 0, legStartMs = 0, legEndMs = 0;
     bool walking = false;
-    std::vector<uint32> legWalkMs;
+    std::vector<uint32> legWalkMs, legWindowMs;
     std::array<Dojo::Poison::FollowLeg, Names.size()> legs{};
     std::array<std::array<float, 2>, Names.size()> legFrom{};
     std::array<uint32, Names.size()> legSpline{}, followStarts{}, followMoved{}, followStill{}, followMoving{},
@@ -257,7 +258,8 @@ struct Trial
         moved = {}; still = {}; movingAtStart = {};
         for (auto* lists : {&answers, &moves, &estimates, &followMoves})
             for (auto& list : *lists) list.clear();
-        walkLeg = legStartMs = legEndMs = 0; walking = false; legWalkMs.clear(); legs = {}; legFrom = {};
+        walkLeg = legStartMs = legEndMs = 0; walking = false; legWalkMs.clear(); legWindowMs.clear(); legs = {};
+        legFrom = {};
         legSpline = {}; followStarts = {}; followMoved = {}; followStill = {}; followMoving = {}; followLost = {};
         walkTicks = walkCombatTicks = 0;
         active = true;
@@ -824,6 +826,9 @@ struct Trial
             return;
         }
         if (observeMs < (walkLeg ? legEndMs + WalkStopMs : WalkFirstMs)) return;
+        // The leg that ends here: its whole window, the most any of its starts can measure (a member that never moved
+        // has exactly this).
+        if (walkLeg) legWindowMs.push_back(observeMs - legStartMs);
         for (std::size_t i = 0; i < actors.size(); ++i) CloseLeg(i, false);
         if (walkLeg >= WalkLegs) { Phase("cleanup"); return; }
         // He sets out: every living member's leg begins where it stands, at rest or still walking in.
@@ -1005,8 +1010,8 @@ struct Trial
                 {"moved", followMoved[i]}, {"still", followStill[i]}, {"moving", followMoving[i]},
                 {"lost", followLost[i]}, {"open", legs[i].open}, {"moves", followMoves[i]}});
         json followJson = {{"legs", walkLeg}, {"planned", Dojo::Poison::WalkLegs}, {"leg_walk_ms", legWalkMs},
-            {"stop_ms", WalkStopMs}, {"member_ticks", walkTicks}, {"combat_ticks", walkCombatTicks},
-            {"members", followMembers}};
+            {"leg_window_ms", legWindowMs}, {"stop_ms", WalkStopMs}, {"member_ticks", walkTicks},
+            {"combat_ticks", walkCombatTicks}, {"members", followMembers}};
         return {{"kind", "dojo-poison-observation"}, {"format", 1}, {"token", token}, {"state", state},
             {"case", scenario}, {"failure", failure}, {"ready", ready}, {"cleanup", cleanup}, {"acted", acted},
             {"elapsed_ms", elapsed}, {"observe_ms", observeMs}, {"samples", samples}, {"max_gap_ms", maxGap},

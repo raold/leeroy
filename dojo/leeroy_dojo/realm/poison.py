@@ -53,10 +53,10 @@ CLOUD_STAYED_SHARE = 0.02
 # less its first second: it stood there at least that long.
 STAYED_MS = 7000
 # The follow case: DojoPoisonGeometry.h's WalkLegs legs, each followed by DojoPoison.cpp's WalkStopMs stop. A start that
-# never moved before the next leg counts in the quantiles at the stop (it stood at least that long), and the case fails
-# only above this share of the timed starts (a member a wall or a stuck path holds, as a channel holds one in a cloud).
+# never moved before the next leg counts in the quantiles above every measured start (follow_still_ms), and the case
+# fails only above this share of the timed starts (a member a wall or a stuck path holds, as a channel holds one in a
+# cloud).
 FOLLOW_LEGS = 8
-FOLLOW_STILL_MS = 8000
 FOLLOW_STILL_SHARE = 0.02
 REZ_CASES = ("rez", "rez-solo")
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
@@ -245,13 +245,16 @@ FOLLOW_ENDS = ("moved", "still", "moving", "lost")
 def follow_valid(follow):
     """The follow block of the native observation, as DojoPoison.cpp's Status writes it, and consistent: each member's
     leg starts add up to how they ended (and the one still open), its kept first moves to its moved count (up to 64),
-    and every leg set out was walked (a time for each, but the one under way)."""
+    and every leg set out was walked (a time for each, but the one under way) and closed (its full window: from his
+    set-out to the next, all but the one under way)."""
     if not (isinstance(follow, dict) and all(type(follow.get(k)) is int and follow[k] >= 0 for k in FOLLOW_COUNTS)
-            and isinstance(follow.get("leg_walk_ms"), list)
-            and all(type(a) is int and a >= 0 for a in follow["leg_walk_ms"])
+            and all(isinstance(follow.get(k), list) and all(type(a) is int and a >= 0 for a in follow[k])
+                    for k in ("leg_walk_ms", "leg_window_ms"))
             and isinstance(follow.get("members"), list) and len(follow["members"]) == 9):
         return False
     if not follow["legs"] - 1 <= len(follow["leg_walk_ms"]) <= follow["legs"] <= follow["planned"]:
+        return False
+    if not follow["legs"] - 1 <= len(follow["leg_window_ms"]) <= len(follow["leg_walk_ms"]):
         return False
     if follow["combat_ticks"] > follow["member_ticks"]:
         return False
@@ -265,21 +268,36 @@ def follow_valid(follow):
     return sorted(m["slot"] for m in follow["members"]) == list(range(9))
 
 
-def follow_summary(follow):
+def follow_still_ms(windows, moves, tick_ms):
+    """What a start that never moved counts as: the longest full leg window observed (his walk and his stop, from his
+    set-out to the next) plus one world tick. A measured start ends inside its own leg's window, so this sorts above
+    every one of them."""
+    return max(list(windows) + list(moves) + [0]) + max(1, math.ceil(tick_ms or 0))
+
+
+def follow_summary(follow, tick_ms=None):
     """The follow block pooled over the members: the legs walked, the starts by how they ended, and the timed starts
-    (each first move, each still start at FOLLOW_STILL_MS) with their median and p90; the fight's share of member ticks
-    (a covariate: the walk meets nothing to fight)."""
+    (each first move, each never-moved start at follow_still_ms) with their median and p90; the fight's share of member
+    ticks (a covariate: the walk meets nothing to fight). `tick_ms`: the run's mean world tick."""
     members = follow["members"]
     moves = [a for m in members for a in m["moves"]]
     still = sum(m["still"] for m in members)
-    timed = moves + [FOLLOW_STILL_MS] * still
+    still_ms = follow_still_ms(follow["leg_window_ms"], moves, tick_ms)
+    timed = moves + [still_ms] * still
     ticks = follow["member_ticks"]
     return dict(legs=follow["legs"], planned=follow["planned"], leg_walk_ms=list(follow["leg_walk_ms"]),
+                leg_window_ms=list(follow["leg_window_ms"]), still_ms=still_ms,
                 starts=sum(m["starts"] for m in members), moved=sum(m["moved"] for m in members), still=still,
                 moving=sum(m["moving"] for m in members), lost=sum(m["lost"] for m in members),
                 timed=len(timed), moves=moves, start_median_ms=_quantile(timed, 0.5),
                 start_p90_ms=_quantile(timed, 0.9),
                 combat_share=follow["combat_ticks"] / ticks if ticks else None)
+
+
+def _tick(o):
+    """The run's mean world tick (observe_ms over samples), or None."""
+    observe, samples = _count(o, "observe_ms"), _count(o, "samples")
+    return observe / samples if observe is not None and samples else None
 
 
 def follow_outcome(summary):
@@ -328,7 +346,7 @@ def verdict(o, counts, *, token, case):
                         solo=o.get("solo") if case == "rez-solo" else None,
                         clouds=clouds_summary(o["clouds"])
                         if case == "clouds" and clouds_valid(o.get("clouds")) else None,
-                        follow=follow_summary(o["follow"])
+                        follow=follow_summary(o["follow"], _tick(o))
                         if case == "follow" and follow_valid(o.get("follow")) else None,
                         group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
                         if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
@@ -401,7 +419,8 @@ def verdict(o, counts, *, token, case):
         if not follow_valid(follow):
             plumbing.append("invalid follow")
         else:
-            if follow["legs"] != FOLLOW_LEGS or len(follow["leg_walk_ms"]) != FOLLOW_LEGS:
+            if (follow["legs"] != FOLLOW_LEGS or len(follow["leg_walk_ms"]) != FOLLOW_LEGS
+                    or len(follow["leg_window_ms"]) != FOLLOW_LEGS):
                 plumbing.append(f"the owner walked {len(follow['leg_walk_ms'])} of {FOLLOW_LEGS} legs")
             if not any(m["moved"] + m["still"] for m in follow["members"]):
                 plumbing.append("no member stood at rest when the owner set out: no follow start was timed")
@@ -459,7 +478,7 @@ def verdict(o, counts, *, token, case):
             behavior.append(f"members stayed in a cloud until it went in {summary['stayed']} of "
                             f"{summary['exposures']} exposures (over {CLOUD_STAYED_SHARE:.0%})")
     if case == "follow":
-        behavior += follow_outcome(follow_summary(o["follow"]))
+        behavior += follow_outcome(follow_summary(o["follow"], _tick(o)))
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")

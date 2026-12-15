@@ -590,14 +590,26 @@ What each case can show:
   Poison walks, so an exit from it sets out at once, without the urgent delay; H1 on hazard exits and H3 facing act.
   The H2 follow delay cannot act there (see the follow case): its notes say so.
 - **`poison-follow`** is the follow case: the owner walks his addN party a leg at a time, away from every hazard, so
-  the H2 follow delay acts on stock follow under him. It is judged by `poison-cross`'s lines, unchanged (no hits are
-  expected, so the floor sets the hits line, and the stacking targets are measured on his walk). The follow starts
-  are a readout, reported and not judged: per side, the starts from rest timed from his first step to each member's
-  first move (n, mean, median, p90; one that never moved counts at the 8 s stop), the still and moving starts, the
-  minute lines' `follow_delays` and `follow_ms`, the realized follow delay (`follow_ms / follow_delays`, the mean
-  draw) and the treatment's median start less the control's. One line reads them: a treatment run that drew fewer
-  than 30 follow delays is a miss ("follow delay not exercised"), so no keep stands on a run where the knob did not
-  act. Keep and kill lines for the starts themselves are for the PM to pre-register before the first run.
+  the H2 follow delay acts on stock follow under him. Its lines were pre-registered by the PM (2026-12-15) before any
+  run. The readout, per side: the starts from rest timed from his first step to each member's first move (n, mean,
+  median, p90; one that never moved counts at the longest leg window on that side, his walk and his stop as observed,
+  plus one world tick, so it sorts above every measured start), the never-moved and still-walking-in starts, the minute
+  lines' `follow_delays` and `follow_ms`, the mean follow draw (`follow_ms / follow_delays`: the drawn delay, not the
+  hold it realized) and the realized effect, the treatment's median start less the control's (`median_shift_ms`).
+
+  | poison-follow | Line |
+  |---|---|
+  | `not_exercised` | unless every treatment run drew at least 30 follow delays (its minute lines) and timed at least 30 starts from rest over at least 8 members; never a keep |
+  | K1 (kill) | the mean follow draw, pooled over the treatment, outside 1250-1750 ms (the normal class's mean 1.5 s), judged over at least 100 draws; fewer is a miss ("too few draws to check the follow draw") |
+  | K2 (kill) | more than 1% of the treatment's timed starts after 4000 ms (the class's clamp) + the control's p90 start + one world tick, a hold that did not release; never-moved starts count as after it; one start alone is never a kill |
+  | K3 (kill) | the treatment's never-moved share over 2% while the control's is at most 2%; a control over 2% makes the decision `control_failed` |
+  | K4 (kill) | the shared hits, deaths and cost lines |
+  | keep | the median shift within 800-1600 ms (the draw's median, about 1.2 s, give or take 0.4); under 800 is a miss ("follow delay shifts starts by less than the designed draw"), over 1600 a kill ("followers start later than the designed draw") |
+
+  The order is the clouds case's: absolute kills (K4, K1), then `control_failed` (the lines that compare against the
+  control, K2, K3 and a shift over the band, are set aside and named in a note), then the relative kills, then
+  `not_exercised`, then `hold` or `keep`. Stacking, herd and facing are reported, not judged, and the case's own 2%
+  rule reaches the decision only through K3.
 - **`poison-clouds`** is the urgent case: a static zone under every member of the owner's party, so the H2 urgent delay
   on the hazard exit acts, with every stock combat strategy on. Both sides sample the party.
 

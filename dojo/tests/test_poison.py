@@ -876,7 +876,8 @@ def follow_member(i, moves=None, still=0, moving=0, lost=0):
 
 def follow_block(members=None, **changes):
     """The native follow block of a clean run: 8 legs walked, every member followed every one."""
-    block = dict(legs=8, planned=8, leg_walk_ms=[2200] * 8, stop_ms=8000, member_ticks=9000, combat_ticks=0,
+    block = dict(legs=8, planned=8, leg_walk_ms=[2200] * 8, leg_window_ms=[10250] * 8, stop_ms=8000,
+                 member_ticks=9000, combat_ticks=0,
                  members=members if members is not None else [follow_member(i) for i in range(9)])
     block.update(changes)
     return block
@@ -903,14 +904,21 @@ class FollowTest(unittest.TestCase):
         self.assertEqual((summary["start_median_ms"], summary["start_p90_ms"], summary["still"]), (600, 600, 0))
         self.assertEqual(summary["combat_share"], 0)
 
-    def test_a_member_still_walking_in_is_not_timed_and_a_still_start_counts_at_the_stop(self):
+    def test_a_member_still_walking_in_is_not_timed_and_a_never_moved_start_sorts_above_every_measured_one(self):
         members = [follow_member(i) for i in range(9)]
         members[0] = follow_member(0, [600] * 6, moving=2)
-        members[1] = follow_member(1, [600] * 7, still=1)
-        summary = poison.follow_summary(follow_block(members))
+        members[1] = follow_member(1, [600] * 6 + [10240], still=1)
+        windows = [10250, 10200, 10230, 10210, 10260, 10190, 10220, 10240]
+        summary = poison.follow_summary(follow_block(members, leg_window_ms=windows), tick_ms=50)
         self.assertEqual((summary["starts"], summary["moving"], summary["still"], summary["timed"]), (72, 2, 1, 70))
-        self.assertEqual(max(summary["moves"]), 600)
-        self.assertEqual(poison._quantile([600] * 69 + [poison.FOLLOW_STILL_MS], 0.99), poison.FOLLOW_STILL_MS)
+        # The longest leg window (walk + stop, as observed) plus one world tick: above every measured start, each of
+        # which ends inside its own leg's window, never at a guessed constant.
+        self.assertEqual(summary["still_ms"], 10260 + 50)
+        self.assertGreater(summary["still_ms"], max(summary["moves"]))
+        self.assertEqual(summary["start_p90_ms"], 600)
+        self.assertEqual(poison.follow_summary(follow_block(members, leg_window_ms=windows), tick_ms=None)["still_ms"],
+                         10261)
+        self.assertFalse(hasattr(poison, "FOLLOW_STILL_MS"))
 
     def test_members_that_never_follow_fail_the_candidate_only_over_the_share(self):
         one = [follow_member(i) for i in range(9)]
@@ -926,7 +934,7 @@ class FollowTest(unittest.TestCase):
         self.assertIn("a member died", died["behavior_problems"])
 
     def test_a_walk_that_did_not_happen_where_the_hold_can_act_is_plumbing(self):
-        for changes, words in ((dict(follow=follow_block(legs=5, leg_walk_ms=[2200] * 5,
+        for changes, words in ((dict(follow=follow_block(legs=5, leg_walk_ms=[2200] * 5, leg_window_ms=[10250] * 5,
                                                           members=[follow_member(i, [600] * 5) for i in range(9)])),
                                 "walked 5 of 8 legs"),
                                (dict(follow=follow_block(combat_ticks=40)), "fought on the walk"),
@@ -951,10 +959,14 @@ class FollowTest(unittest.TestCase):
         self.assertFalse(poison.follow_valid(follow_block(kept)))
         self.assertFalse(poison.follow_valid(follow_block(combat_ticks=9001)))
         self.assertFalse(poison.follow_valid(follow_block(leg_walk_ms=[2200] * 6)))
+        self.assertFalse(poison.follow_valid(follow_block(leg_window_ms=[10250] * 6)))
+        self.assertFalse(poison.follow_valid(follow_block(leg_window_ms=None)))
         self.assertFalse(poison.follow_valid(follow_block(legs=9)))
         # A leg under way (a mid-run status): one leg not yet walked, and each member's leg still open.
         open_legs = [dict(follow_member(i, [600] * 7), starts=8, open=True) for i in range(9)]
-        self.assertTrue(poison.follow_valid(follow_block(open_legs, leg_walk_ms=[2200] * 7)))
+        self.assertTrue(poison.follow_valid(follow_block(open_legs, leg_walk_ms=[2200] * 7, leg_window_ms=[10250] * 7)))
+        # Walked and standing, before the next leg sets out: all 8 walks, 7 windows closed.
+        self.assertTrue(poison.follow_valid(follow_block(open_legs, leg_window_ms=[10250] * 7)))
         self.assertFalse(poison.follow_valid(follow_block([dict(m, open="no") for m in open_legs])))
 
     def test_the_lanes_rules_still_hold_for_the_crossing(self):
@@ -982,7 +994,9 @@ class FollowTest(unittest.TestCase):
         self.assertIn("inline constexpr std::uint32_t WalkLegs = 8;", geometry)
         self.assertEqual(poison.FOLLOW_LEGS, 8)
         self.assertIn("constexpr uint32 WalkFirstMs = 5000, WalkStopMs = 8000,", source)
-        self.assertEqual(poison.FOLLOW_STILL_MS, 8000)
+        # Each closed leg's full observed window, from his set-out to the next (or the end).
+        self.assertIn("legWindowMs.push_back(observeMs - legStartMs);", source)
+        self.assertIn('{"leg_window_ms", legWindowMs}', source)
 
 
 class FollowRunTest(unittest.TestCase):
