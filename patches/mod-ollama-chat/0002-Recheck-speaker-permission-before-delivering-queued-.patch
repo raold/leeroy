@@ -1,7 +1,7 @@
 From 54f7feb1873e3e469837ef2fcf814d9470c72e66 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 2 Nov 2026 13:38:16 -0500
-Subject: [PATCH 2/2] Recheck speaker permission before delivering queued
+Subject: [PATCH 2/3] Recheck speaker permission before delivering queued
  replies
 
 ---

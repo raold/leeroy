@@ -1,6 +1,6 @@
-From b30eed05c21139c33f2c4c1b176e838d76df3f6d Mon Sep 17 00:00:00 2001
+From 05d932420fbae9d9e93fcb48cae2b917e6770464 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 15 Dec 2026 11:30:16 -0500
+Date: Tue, 15 Dec 2026 11:35:37 -0500
 Subject: [PATCH 3/3] Keep bots the speaker filter silences off autopilot
 
 Autopilot's selection (name, real-player guild, master request, guild,
@@ -14,16 +14,55 @@ on its next visit and unenrolled like any bot that stops matching
 (marker off, strategies handed back); a plan that lands in between is
 dropped. `.ollama autopilot on` and the monitor's Turn on refuse it.
 
-OllamaDispatch_SpeakerAllowed exposes the filter's answer; autopilot asks
-it on the world thread. With no filter installed nothing changes.
----
- src/mod-ollama-chat_autopilot.cpp | 23 +++++++++++++++++++++++
- src/mod-ollama-chat_dispatch.cpp  |  5 +++++
- src/mod-ollama-chat_dispatch.h    |  6 +++++-
- 3 files changed, 33 insertions(+), 1 deletion(-)
+The automatic picks (random-bot percent, alt bots) also skip a bot in a
+guild with a human member; RealPlayerGuilds, names, guild ids, accounts,
+a master or a GM still enroll it. An automatic pick that later shares a
+guild with a human is re-evaluated on its next visit the same way. The
+real-player guild set is refreshed whether or not RealPlayerGuilds is on.
 
+OllamaDispatch_SpeakerAllowed exposes the filter's answer; autopilot asks
+it on the world thread. With no filter installed and no human-guild bot
+among the automatic picks, nothing changes.
+---
+ conf/mod_ollama_chat.conf.dist    |  8 ++++--
+ src/mod-ollama-chat_autopilot.cpp | 43 +++++++++++++++++++++++++++++++
+ src/mod-ollama-chat_dispatch.cpp  |  5 ++++
+ src/mod-ollama-chat_dispatch.h    |  6 ++++-
+ 4 files changed, 59 insertions(+), 3 deletions(-)
+
+diff --git a/conf/mod_ollama_chat.conf.dist b/conf/mod_ollama_chat.conf.dist
+index 6c71522..3b11a56 100644
+--- a/conf/mod_ollama_chat.conf.dist
++++ b/conf/mod_ollama_chat.conf.dist
+@@ -2062,12 +2062,15 @@ OllamaChat.Autopilot.Debug = 0
+ # A bot is enrolled when any include rule matches and no exclude rule does.
+ # The rules are checked once when a bot logs in and again on `.ollama reload`,
+ # never per tick. A GM's `.ollama autopilot on|off` always overrides them.
++# A bot another module keeps silent (its speaker filter) is never enrolled,
++# not even by a GM.
+ # Run `.ollama autopilot preview` to see what the current rules would select.
+ 
+ #    OllamaChat.Autopilot.Select.RandomBotPercent
+ #        Share of random bots to enroll, 0-100. The choice is a stable hash of
+ #        the character, so the same bots stay selected across restarts, and
+-#        raising the percent only ever adds bots.
++#        raising the percent only ever adds bots. Bots in a guild with a human
++#        member are skipped; enroll those by one of the explicit rules.
+ #        Default: 0
+ OllamaChat.Autopilot.Select.RandomBotPercent = 0
+ 
+@@ -2090,7 +2093,8 @@ OllamaChat.Autopilot.RealPlayerGuildRefreshMinutes = 10
+ 
+ #    OllamaChat.Autopilot.Select.AltBots
+ #        Enroll non-random bots (alts and addclass bots). These usually have a
+-#        human master already, so the default leaves them alone.
++#        human master already, so the default leaves them alone. Bots in a
++#        guild with a human member are skipped, as for RandomBotPercent.
+ #        Default: 0
+ OllamaChat.Autopilot.Select.AltBots = 0
+ 
 diff --git a/src/mod-ollama-chat_autopilot.cpp b/src/mod-ollama-chat_autopilot.cpp
-index 7471659..7695588 100644
+index 7471659..d649560 100644
 --- a/src/mod-ollama-chat_autopilot.cpp
 +++ b/src/mod-ollama-chat_autopilot.cpp
 @@ -2097,6 +2097,9 @@ namespace
@@ -36,7 +75,25 @@ index 7471659..7695588 100644
  
          Row& row = rowIt->second;
          Player* bot = ObjectAccessor::FindPlayer(ObjectGuid(d.botGuid));
-@@ -2332,6 +2335,11 @@ namespace
+@@ -2328,10 +2331,29 @@ namespace
+     // Selection. World thread, g_mutex held.
+     // ----------------------------------------------------------------------
+ 
++    // A bot in a guild with a human member (the set kept for RealPlayerGuilds,
++    // refreshed whether or not that rule is on).
++    bool InHumanGuild(Player* bot)
++    {
++        return bot->GetGuildId() && g_realGuilds.count(bot->GetGuildId());
++    }
++
++    // A bot the automatic picks enrolled that now shares a guild with a
++    // human: those picks no longer hold it, so the rules must look again.
++    bool AutoPickInHumanGuild(Player* bot, Row const& row)
++    {
++        return (row.source == "random" || row.source == "alt") && InHumanGuild(bot);
++    }
++
+     // The source that enrolls this bot, or "" when nothing does. Pure: it
      // changes nothing, so `preview` can call it too.
      std::string EvaluateRules(Player* bot, PlayerbotAI* ai, Row const* row, bool markerIsRequest)
      {
@@ -48,13 +105,26 @@ index 7471659..7695588 100644
          if (row && row->mode == MODE_ON)
              return "command";
          if (row && row->mode == MODE_OFF)
-@@ -2913,6 +2921,13 @@ namespace
+@@ -2369,6 +2391,11 @@ namespace
+         if (bot->GetSession() && g_cfg.accounts.count(bot->GetSession()->GetAccountId()))
+             return "account";
+ 
++        // The automatic picks below leave a human's guild alone: its bots
++        // join only by one of the explicit choices above.
++        if (InHumanGuild(bot))
++            return "";
++
+         if (sRandomPlayerbotMgr.IsRandomBot(bot))
+         {
+             // Monotonic in the percent: raising it only ever adds bots.
+@@ -2913,6 +2940,14 @@ namespace
                  Reevaluate(bot, ai, guid, ob);
                  full = true;
              }
 +            // Another module started keeping this bot silent after it was
-+            // enrolled: the rules now drop it, and it is handed back.
-+            else if (enrolled && !OllamaDispatch_SpeakerAllowed(guid))
++            // enrolled, or an automatic pick now shares a guild with a human:
++            // the rules run again, and a bot they no longer pick is handed back.
++            else if (enrolled && (!OllamaDispatch_SpeakerAllowed(guid) || AutoPickInHumanGuild(bot, it->second)))
 +            {
 +                Reevaluate(bot, ai, guid, ob);
 +                full = true;
@@ -62,7 +132,7 @@ index 7471659..7695588 100644
          }
  
          auto it = g_rows.find(guid);
-@@ -3131,6 +3146,14 @@ namespace
+@@ -3131,6 +3166,14 @@ namespace
              return true;
  
          const uint64_t guid = bot->GetGUID().GetRawValue();
