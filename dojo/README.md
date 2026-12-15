@@ -535,9 +535,12 @@ band instead of the A/B's hits lines (PM ruling, 2026-12-12). All five must hold
   reaction, so a delay that holds the exit itself cannot hide behind an early move. Time inside stays a readout.
 - **Hits budget.** Poison 28241 hits per member-minute at most 2.0 x the control's (floor control + 0.1). The cloud
   ticks once a second from a second after its aura: the control steps out in about 0.85 s and takes the first tick
-  perhaps a third of the time; the urgent delay (mean 0.50 s, at most 1 s) moves a free member to about 1.35 s, so it
-  takes the first tick about nine times in ten, and never a second from the delay alone. With casters waiting out their
-  casts in both arms that is about 1.7x, so a hits kill under 2.0x would only restate the designed delay.
+  perhaps a third of the time. The budget dates from the first urgent delay, which ran its whole draw (mean 0.50 s, at
+  most 1 s) from first sight on top of that latency, moving a free member to about 1.35 s (the first tick about nine
+  times in ten, about 1.7x with casters waiting out their casts in both arms), so a hits kill under 2.0x would only
+  restate the designed delay. The draw now runs from the cloud's onset and waits only what the latency has not spent:
+  on 2026-12-15 (3 pairs) the treatment's median first move was 0.67 s against the control's 0.38 s (p90 1.25 s
+  against 0.90 s), with fewer hits than the control.
 - **World cost.** The world-thread line unchanged.
 
 Then the order. The absolute kills come first and stand whatever else holds: a treatment death, the cost lines and the
