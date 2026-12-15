@@ -39,8 +39,14 @@ def add_parser(sub) -> None:
     yogg.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     poison = cmds.add_parser("poison-acceptance",
                              help="a dungeon-clear-led party in Naxxramas' Living Poison hall: crossing, resting or a rez in its lanes")
-    poison.add_argument("--case", required=True, choices=("cross", "rest", "rez", "rez-solo"))
+    poison.add_argument("--case", required=True, choices=("cross", "rest", "rez", "rez-solo", "clouds"))
     poison.add_argument("--runs", type=int, default=3, help="consecutive runs of the case (default 3); it passes only if all pass, and fewer than 3 is a sample, never a pass")
+    humanizer = cmds.add_parser("humanizer-ab",
+                                help="paired runs of a case with mod-leeroy's humanizer off (measuring) and on, judged "
+                                     "against its kill and success criteria")
+    humanizer.add_argument("--case", required=True, choices=("toc-slime-pools", "poison-cross", "poison-clouds"))
+    humanizer.add_argument("--pairs", type=int, default=3,
+                           help="control/treatment pairs (default 3); fewer than 3 is a sample, never a receipt")
     from .campaign import GATES
     campaign = cmds.add_parser("gate-campaign", help="require consecutive complete gate pairs on one candidate")
     campaign.add_argument("--gate", required=True, choices=tuple(GATES))
@@ -208,6 +214,13 @@ def run(args: argparse.Namespace) -> int:
             print(f"Living Poison {args.case}: {report['passed_runs']}/{args.runs} runs passed"
                   + (" (a sample, not a pass)" if report["sample_only"] else "")
                   + f"; {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report) + f" ({report['out']})")
+            return 0 if report["ok"] else 1
+        elif command == "humanizer-ab":
+            from .humanizer import run as run_humanizer, summary_line
+            report = run_humanizer(layout, case=args.case, pairs=args.pairs)
+            print(summary_line(report))
+            for problem in report["problems"] + [f"note: {n}" for n in report["notes"]]:
+                print(f"     {problem}")
             return 0 if report["ok"] else 1
         elif command == "gate-campaign":
             from .campaign import run as run_campaign

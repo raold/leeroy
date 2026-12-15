@@ -377,6 +377,28 @@ class RunTest(unittest.TestCase):
         self.assertIn("SmartRest = 1", (self.root / "configs/modules/mod_dungeon_clear.conf").read_text(encoding="utf-8"))
         self.assertTrue(any(c.startswith("dojo poison start") for c in self.client.sent))
 
+    def test_profile_samples_pmon_from_the_start_command_through_cleanup(self):
+        self.go()
+        self.assertFalse(any("pmon" in c for c in self.client.sent))
+        logs = self.layout.logs
+        stats = dict(enabled=True, generatedAt=4_000_000_000, fullTickCount=5, timeUnit="microseconds", metrics=[])
+
+        class Client(FakeClient):
+            def command(inner, text):
+                if text == "playerbots pmon stack":
+                    (logs / "pmon_total.json").write_text(json.dumps(stats), encoding="utf-8")
+                return super().command(text)
+        self.client = Client([observation("cross", token="dojo-y")])
+        with patch.object(poison.uuid, "uuid4", return_value=SimpleNamespace(hex="y")):
+            report = poison.run(self.layout, case="cross", profile=True, log=lambda _: None)
+        sent = self.client.sent
+        start = next(i for i, c in enumerate(sent) if c.startswith("dojo poison start"))
+        self.assertLess(sent.index("playerbots pmon reset"), start)
+        self.assertEqual(sent[-1], "playerbots pmon stack")
+        self.assertEqual(report["performance_file"], "pmon_total.json")
+        self.assertTrue(Path(report["out"], "pmon_total.json").is_file())
+        self.assertTrue(report["ok"], report.get("problems"))
+
     def test_smart_rest_is_on_only_in_the_rest_case(self):
         seen = {}
 
@@ -659,6 +681,189 @@ class CampaignWiringTest(unittest.TestCase):
         self.assertTrue(wrong_source[0])
         missing = campaign._assess(dict(child, cases=[]), "poison-rez", source)
         self.assertTrue(missing[0])
+
+
+def with_moves(member, moves=None):
+    """A member's movement counts: unless given, every exposure it began inside and did not lose moved (at 500 ms),
+    and every exit of those has an estimate of 500 ms."""
+    member.setdefault("still", 0)
+    member.setdefault("moving_at_start", 0)
+    member.setdefault("moved", member["started_inside"] - member["lost"] - member["still"] - member["moving_at_start"])
+    member["moves"] = list(moves) if moves is not None else [500] * member["moved"]
+    member.setdefault("estimates", [500] * min(member["answered"], member["moved"] + member["still"]))
+    return member
+
+
+def cloud_member(i, answers=None, moves=None, **changes):
+    """One member's native clouds counts: 8 exposures, each begun inside and answered (the given exits, ms), each
+    moved (the given first movements, else 500 ms)."""
+    answers = list(answers if answers is not None else [900] * 8)
+    member = dict(slot=i, guid=100 + i, exposures=len(answers), answered=len(answers), stayed=0, lost=0, died=0,
+                  clear=0, unstarted=0, started_inside=len(answers), entries=0, answer_ms=sum(answers),
+                  answer_ms2=sum(a * a for a in answers), answers=answers, inside_ms=950 * len(answers), hits=2)
+    member.update(changes)
+    return with_moves(member, moves)
+
+
+def clouds(members=None, **changes):
+    """The native clouds block of a clean run: 8 rounds of a cloud under each of the 9 members, every one answered."""
+    members = members if members is not None else [cloud_member(i) for i in range(9)]
+    block = dict(rounds=8, placed=sum(m["exposures"] for m in members), missing=0, aura_seen=True, hits=18,
+                 damage=36000, member_ticks=9000, combat_ticks=6000, dummy_ticks=4000, round_ms=10000, life_ms=8000,
+                 members=members)
+    block.update(changes)
+    return block
+
+
+def clouds_observation(**changes):
+    o = observation("clouds")
+    o.update(slime_seen_samples=0, clouds=clouds())
+    o.update(changes)
+    return o
+
+
+class CloudsTest(unittest.TestCase):
+    """The humanizer's urgent case: clouds under every member of the owner's party while it fights a dummy."""
+
+    def judge(self, o, text=""):
+        return poison.verdict(o, poison.log_counts(text, 7), token="run", case="clouds")
+
+    def test_a_clean_clouds_run_passes_with_no_slime_and_no_living_poison_window(self):
+        result = self.judge(clouds_observation())
+        self.assertTrue(result["ok"], result["problems"])
+        summary = result["measured"]["clouds"]
+        self.assertEqual((summary["exposures"], summary["answered"], summary["exposed_members"]), (72, 72, 9))
+        self.assertAlmostEqual(summary["answer_ms"], 900.0)
+        self.assertEqual((summary["answer_median_ms"], summary["answer_p90_ms"]), (900, 900))
+        self.assertEqual((summary["move_median_ms"], summary["move_p90_ms"], summary["moving_at_start"]), (500, 500, 0))
+        self.assertAlmostEqual(summary["inside_ms_per_exposure"], 950.0)
+        # The fight is a covariate in the receipt, never a gate (M2, R-C).
+        self.assertAlmostEqual(summary["combat_share"], 6000 / 9000)
+        self.assertAlmostEqual(summary["dummy_share"], 4000 / 9000)
+        idle = self.judge(clouds_observation(clouds=clouds(combat_ticks=0, dummy_ticks=0)))
+        self.assertTrue(idle["ok"], idle["problems"])
+
+    def test_members_staying_in_fail_the_candidate_only_over_the_share(self):
+        # One stayed exposure in 72 (1.4%) is a channel that held its member, not the case's failure (M1).
+        one = [cloud_member(i) for i in range(9)]
+        one[3] = cloud_member(3, [900] * 7, exposures=8, stayed=1, started_inside=8)
+        result = self.judge(clouds_observation(clouds=clouds(one)))
+        self.assertTrue(result["ok"], result["problems"])
+        two = [cloud_member(i) for i in range(9)]
+        two[3] = cloud_member(3, [900] * 6, exposures=8, stayed=2, started_inside=8)
+        result = self.judge(clouds_observation(clouds=clouds(two)))
+        self.assertEqual(result["plumbing_problems"], [])
+        self.assertTrue(any("stayed in a cloud until it went in 2 of 72" in p for p in result["behavior_problems"]),
+                        result["behavior_problems"])
+        died = self.judge(clouds_observation(deaths=[dict(slot=2, killer_entry=16363, at_ms=40000)]))
+        self.assertIn("a member died", died["behavior_problems"])
+
+    def test_a_cloud_lost_early_has_no_verdict_and_a_member_out_at_the_start_is_not_exposed(self):
+        members = [cloud_member(i) for i in range(9)]
+        members[0] = cloud_member(0, [900] * 7, exposures=8, lost=1, started_inside=8)
+        members[1] = cloud_member(1, [], exposures=8, clear=8, inside_ms=0)
+        summary = poison.clouds_summary(clouds(members))
+        self.assertEqual((summary["exposures"], summary["lost"], summary["clear"]), (63, 1, 8))
+        self.assertEqual(summary["exposed_members"], 8)
+        # A member out at the start gives no answer of 0 to the quantiles.
+        self.assertEqual(summary["answer_median_ms"], 900)
+
+    def test_quantiles_are_nearest_rank(self):
+        self.assertIsNone(poison._quantile([], 0.5))
+        self.assertEqual(poison._quantile([5], 0.9), 5)
+        values = list(range(1, 11))
+        self.assertEqual((poison._quantile(values, 0.5), poison._quantile(values, 0.9)), (5, 9))
+        self.assertEqual(poison._quantile(list(range(1, 101)), 0.9), 90)
+
+    def test_a_case_that_did_not_happen_is_plumbing(self):
+        unstarted = [cloud_member(i) for i in range(9)]
+        for i in range(3):
+            unstarted[i] = cloud_member(i, [900] * 7, exposures=8, unstarted=1)
+        five = [cloud_member(i, [900] * 5) for i in range(9)]
+        for changes, words in ((dict(rounds=5, members=five), "placed 45 clouds in 5 rounds"),
+                               (dict(missing=3), "3 cloud summons were refused"),
+                               (dict(aura_seen=False), "ever started its poison"),
+                               (dict(members=unstarted), "3 clouds never started their poison")):
+            block = clouds(changes.pop("members", None), **changes)
+            result = self.judge(clouds_observation(clouds=block))
+            self.assertFalse(result["ok"])
+            self.assertTrue(any(words in p for p in result["plumbing_problems"]),
+                            (changes, result["plumbing_problems"]))
+        broken = clouds_observation()
+        broken["clouds"]["members"] = broken["clouds"]["members"][:8]
+        self.assertIn("invalid clouds", self.judge(broken)["plumbing_problems"])
+
+    def test_an_inconsistent_clouds_block_is_invalid(self):
+        # Outcomes must add up to exposures, exposures to the clouds placed, kept answers to the answered count (M3).
+        self.assertTrue(poison.clouds_valid(clouds()))
+        short = [cloud_member(i) for i in range(9)]
+        short[2] = cloud_member(2, exposures=9)
+        self.assertFalse(poison.clouds_valid(clouds(short, placed=72)))
+        self.assertFalse(poison.clouds_valid(clouds(placed=70)))
+        answers = [cloud_member(i) for i in range(9)]
+        answers[4]["answers"] = [900] * 7
+        self.assertFalse(poison.clouds_valid(clouds(answers)))
+        self.assertFalse(poison.clouds_valid(clouds(combat_ticks=9001)))
+        inside = [cloud_member(i) for i in range(9)]
+        inside[5]["started_inside"] = 7
+        self.assertFalse(poison.clouds_valid(clouds(inside)))
+        clear = [cloud_member(i) for i in range(9)]
+        clear[6] = cloud_member(6, [900] * 7, exposures=8, clear=1)
+        self.assertTrue(poison.clouds_valid(clouds(clear)))
+        # Movement counts add up to the exposures begun inside and not lost, the kept moves to the moved count.
+        moving = [cloud_member(i) for i in range(9)]
+        moving[1] = cloud_member(1, moved=6, still=1, moving_at_start=1, moves=[500] * 6)
+        self.assertTrue(poison.clouds_valid(clouds(moving)))
+        short = [cloud_member(i) for i in range(9)]
+        short[1] = cloud_member(1, moved=6, still=1, moves=[500] * 6)
+        self.assertFalse(poison.clouds_valid(clouds(short)))
+        kept = [cloud_member(i) for i in range(9)]
+        kept[1]["moves"] = [500] * 7
+        self.assertFalse(poison.clouds_valid(clouds(kept)))
+
+    def test_the_lanes_rules_still_hold_for_the_other_cases(self):
+        o = observation("cross")
+        o["slime_seen_samples"] = 0
+        result = poison.verdict(o, counts(), token="run", case="cross")
+        self.assertIn("no Living Poison slime was ever present near the party", result["plumbing_problems"])
+
+    def test_the_native_fixture_sets_the_real_cloud_under_every_member_and_fights_a_dummy(self):
+        source = NativeSourceTest.source
+        geometry = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(
+            encoding="utf-8")
+        self.assertIn("Cloud = 16363, CloudAura = 28158, CloudPoison = 28241, TrainingDummy = 31146", geometry)
+        self.assertIn('how != "clouds"', source)
+        self.assertIn("constexpr uint32 CloudRounds = 8,", source)
+        self.assertEqual(poison.CLOUD_ROUNDS, 8)
+        self.assertIn("DummyAttack(GET_PLAYERBOT_AI(p)).Begin(target)", source)
+        # The case starts on every member present, alive and placed; the fight is a covariate (R-C).
+        self.assertIn('Fail("clouds_party_not_placed")', source)
+        self.assertNotIn("EngagedMembers", source)
+        self.assertIn("dummyTicks += p->GetVictim() == target", source)
+        self.assertIn("CloseCloud(track, Dojo::Poison::CloudClose::CloudGone)", source)
+        # The reaction is the first move out: a new spline that ends outside the reach, or farther from the centre.
+        self.assertIn("p->movespline->GetId() != track.startSpline", source)
+        self.assertIn("Dojo::Poison::MovesOut(track.startDist, nowDist,", source)
+        self.assertIn("Dojo::Poison::MovingOut(splineActive, destDist, reach)", source)
+        self.assertIn("if (Dojo::Poison::CloudJudged(e, outcome))", source)
+        # Inside is the cloud's own hit test (its spell script's IsWithinDist3d with no extra distance).
+        self.assertIn("cloud->IsWithinDist3d(p, 0.f)", source)
+        self.assertIn('{"clouds", cloudsJson}', source)
+        self.assertIn("attacker->GetEntry() == Dojo::Poison::Cloud", source)
+
+
+class CloudsRunTest(unittest.TestCase):
+    setUp, start, stop, retain, ra = RunTest.setUp, RunTest.start, RunTest.stop, RunTest.retain, RunTest.ra
+
+    def test_the_clouds_case_loads_no_mechanic_table(self):
+        self.log_text = ""
+        o = clouds_observation(token="dojo-x")
+        self.client = FakeClient([o])
+        with patch.object(poison.uuid, "uuid4", return_value=SimpleNamespace(hex="x")):
+            report = poison.run(self.layout, case="clouds", log=lambda _: None)
+        self.assertTrue(report["ok"], report.get("problems"))
+        self.mocks["feed"].assert_not_called()
+        self.assertTrue(any(c == "dojo poison start dojo-x clouds" for c in self.client.sent))
 
 
 if __name__ == "__main__":

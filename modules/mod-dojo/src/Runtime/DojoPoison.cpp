@@ -9,7 +9,9 @@
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AccountMgr.h"
 #include "AllSpellScript.h"
+#include "AttackAction.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
@@ -53,7 +55,8 @@ namespace
 // to Grobbulus, the owner's live failure (2026-12-05: dungeon-clear's target was Grobbulus, then Gluth, at each slime
 // contact). Everything up to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the next boss is
 // Grobbulus, beyond the hall. `cross` starts between the first two lane heads, so the clear walks the lanes' whole length;
-// `rest` and `rez` start halfway down it, where the party parks.
+// `rest` and `rez` start halfway down it, where the party parks. `clouds` is the humanizer's urgent case, away from the
+// lanes (see CloudRounds).
 constexpr float CrossX = 3141.f, CrossY = -3121.f, CrossZ = 293.4f;  // between the first two lane heads, 8+ yards from both
 constexpr float DoorX = 3149.f, DoorY = -3142.f, DoorZ = 293.4f;
 constexpr float LaneEndY = -3162.f;
@@ -73,6 +76,30 @@ constexpr uint32 LivingPoison = Dojo::Poison::LivingPoison;
 constexpr uint32 ActionDelayMs = 1500, SetupDeadlineMs = 240000, LoginDeadlineMs = 120000;
 constexpr float SlimeSpeed = 2.5f, BlastYards = 5.f;  // npc_living_poison: walks at 2.5 yd/s; Explode is 5 yd
 constexpr uint32 CastGraceMs = 2000;
+// `clouds`: a static ground zone with no landing deadline, the path where mod-leeroy's hazard exit waits the
+// humanizer's urgent delay (HazardJob's ExitWaits) and nothing else of mod-leeroy moves the member (the run loads no
+// mechanic table, poison.py). The party stands on the clear's way out of the hall (the rez-solo spot, about 50 yards
+// from the lanes' ends, where no slime comes) and attacks a training dummy there under mod-leeroy's raid habits, so
+// stock combat strategies compete wherever a member fights. The hazard exit needs no fight (mod-leeroy adds the
+// non-combat avoid aoe to every aware member), so the case starts once every member is present, alive and placed,
+// whatever the fight does (healers in Naxxramas stay out of it), and the receipt records the shares of member ticks in
+// combat and fighting the dummy as covariates. From CloudFirstMs, every CloudRoundMs, Grobbulus's real poison cloud
+// (Dojo::Poison::Cloud, its own script: the aura a second after it appears, a reach growing from 2 yards) is set under
+// every living member, CloudRounds times; each goes CloudLifeMs after it appeared. Eight rounds of nine give the A/B
+// its 30 urgent answers over 8 members in a single run.
+constexpr uint32 CloudRounds = 8, CloudRoundMs = 10000, CloudLifeMs = 8000, CloudFirstMs = 3000;
+constexpr uint32 PlaceDeadlineMs = 20000, SettleMs = 3000, ReengageMs = 3000;
+constexpr float PlacedYards = 20.f;   // a member stands within this of the case's spot
+constexpr std::size_t MaxAnswersKept = 64; // per member, for the A/B's latency quantiles
+constexpr float DummyX = SoloX + 6.f, DummyY = SoloY - 2.5f;
+
+// The members' attack on the dummy, as mod-leeroy's dummy trials start theirs: playerbots' own attack action.
+class DummyAttack : public AttackAction
+{
+public:
+    explicit DummyAttack(PlayerbotAI* ai) : AttackAction(ai, "dojo dummy attack") { }
+    bool Begin(Unit* target) { return Attack(target); }
+};
 
 struct Death
 {
@@ -91,6 +118,19 @@ struct RezStart
     uint32 bodyArrivalMs, casterArrivalMs;
     bool casterUnsafe, bodyReached;
     float walked = 0.f, casterBodyYards = 0.f;  // from where it stood when the body fell; to the body at the start
+};
+
+// One cloud under one member, from its summon to its end.
+struct CloudTrack
+{
+    ObjectGuid guid;
+    std::size_t slot = 0;
+    uint32 placedMs = 0;
+    Dojo::Poison::CloudExposure exposure;
+    // Read when its poison begins: the member's distance from the cloud's centre, its movement spline then, and the
+    // walk to the reach's edge at its run speed (for the exit-based estimate of its reaction).
+    float startDist = 0.f;
+    uint32 startSpline = 0, walkMs = 0;
 };
 
 struct Trial
@@ -126,6 +166,22 @@ struct Trial
     uint32 firstRestMs = 0, firstRestSamples = 0;
     std::vector<std::array<float, 3>> trail;
     std::map<uint32, std::pair<uint32, uint64>> damageBy;  // attacker entry (0: not a creature) -> hits, damage
+    // clouds: the dummy, the clouds and each member's exposures by outcome (Dojo::Poison::CloudOutcome), how many
+    // began with it inside, its answers (ms from the poison's start to the first step out: each kept, up to
+    // MaxAnswersKept, and their sum and sum of squares), its walks back in, its time inside and the poison's hits on
+    // it.
+    // Covariates: member ticks, those in combat and those fighting the dummy (its victim).
+    ObjectGuid dummy;
+    std::vector<CloudTrack> clouds;
+    uint32 cloudRound = 0, cloudsPlaced = 0, cloudsMissing = 0, cloudHits = 0, nextEngageMs = 0;
+    uint64 cloudDamage = 0, memberTicks = 0, combatTicks = 0, dummyTicks = 0;
+    bool cloudAuraSeen = false;
+    std::array<uint32, Names.size()> exposures{}, answered{}, stayed{}, lost{}, died{}, clear{}, unstarted{},
+        startedInside{}, entries{}, cloudHitsBySlot{}, moved{}, still{}, movingAtStart{};
+    std::array<uint64, Names.size()> answerMs{}, answerMs2{}, insideMs{};
+    // Per member: its exits (answers), its first movements (moves: the reaction, as his dodge is timed) and, for each
+    // exit of a member that stood still at the poison's start, the exit less the walk to the edge (estimates).
+    std::array<std::vector<uint32>, Names.size()> answers{}, moves{}, estimates{};
 
     Player* Actor(std::size_t i) const
     {
@@ -147,7 +203,8 @@ struct Trial
         if (Dojo::State().plan.state != Dojo::RuntimeState::Armed || Dojo::State().manifest) return "fixture_not_armed";
         if (id.empty() || id.size() > 64 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
             return "invalid_token";
-        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-solo") return "invalid_case";
+        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-solo" && how != "clouds")
+            return "invalid_case";
         uint32 const account = AccountMgr::GetId("RNDBOTDOJO");
         for (std::size_t i = 0; i < actors.size(); ++i)
         {
@@ -169,6 +226,13 @@ struct Trial
         latched = parkOpen = false; parkAt = {}; latchMs = 0; setupBossStates.fill(-1); setupMask = 0;
         hitsBySlot = {}; raisedBySlot = {}; deaths.clear(); rezStarts.clear();
         fellAt = {}; soloRezzerYards = 0.f; soloDcOff = false;
+        dummy.Clear(); clouds.clear(); cloudRound = cloudsPlaced = cloudsMissing = cloudHits = 0;
+        nextEngageMs = 0; cloudDamage = memberTicks = combatTicks = dummyTicks = 0; cloudAuraSeen = false;
+        exposures = {}; answered = {}; stayed = {}; lost = {}; died = {}; clear = {}; unstarted = {};
+        startedInside = {}; entries = {}; cloudHitsBySlot = {}; answerMs = {}; answerMs2 = {}; insideMs = {};
+        moved = {}; still = {}; movingAtStart = {};
+        for (auto* lists : {&answers, &moves, &estimates})
+            for (auto& list : *lists) list.clear();
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
         Phase("login");
@@ -254,7 +318,7 @@ struct Trial
             }
             // The raid's main tank is the leader the clear elects, as the offline job designates it.
             party->SetGroupMemberFlag(actors[0], true, MEMBER_FLAG_MAINTANK);
-            bool const solo = scenario == "rez-solo";
+            bool const solo = scenario == "rez-solo" || scenario == "clouds";
             float const startX = scenario == "cross" ? CrossX : solo ? SoloX : DoorX;
             float const startY = scenario == "cross" ? CrossY : solo ? SoloY : DoorY;
             float const startZ = scenario == "cross" ? CrossZ : solo ? SoloZ : DoorZ;
@@ -300,8 +364,38 @@ struct Trial
                     p->SetFullHealth();
                     if (p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
                 }
+            if (scenario == "clouds")
+            {
+                // No clear: the party fights the dummy where it stands, under its owner.
+                Creature* target = human->SummonCreature(Dojo::Poison::TrainingDummy, DummyX, DummyY, SoloZ, 0.f,
+                    TEMPSUMMON_MANUAL_DESPAWN);
+                if (!target) { Fail("clouds_dummy_summon_failed"); return; }
+                dummy = target->GetGUID();
+                Phase("engage");
+                return;
+            }
             DungeonClear(human, true);
             Phase("primed");
+        }
+        else if (state == "engage")
+        {
+            // Every member attacks the dummy with playerbots' own attack, again every ReengageMs while out of combat.
+            // The case starts after SettleMs once every member is present, alive and placed (within PlacedYards of
+            // the spot); the fight itself is a covariate, never a gate.
+            Creature* target = FindCreature(human, dummy);
+            if (!target) { Fail("clouds_dummy_missing"); return; }
+            if (phaseMs >= PlaceDeadlineMs) { Fail("clouds_party_not_placed"); return; }
+            Engage(target, phaseMs);
+            if (phaseMs < SettleMs) return;
+            for (std::size_t i = 0; i < actors.size(); ++i)
+            {
+                auto* p = Actor(i);
+                if (!p || !p->IsAlive() || p->IsBeingTeleported() || p->GetInstanceId() != instance
+                    || p->GetExactDist2d(SoloX, SoloY) > PlacedYards)
+                    return;
+            }
+            ready = true; acted = true; observeMs = 0; nextEngageMs = 0;
+            Phase("observe");
         }
         else if (state == "primed")
         {
@@ -362,9 +456,15 @@ struct Trial
             ready = true; acted = true; observeMs = 0;
             Phase("observe");
         }
-        else if (state == "observe") { FollowOwner(human); Observe(human, diff); }
+        else if (state == "observe")
+        {
+            FollowOwner(human);
+            Observe(human, diff);
+            if (scenario == "clouds" && state == "observe") CloudTick(human, diff);
+        }
         else if (state == "cleanup")
         {
+            CloseClouds(human);
             if (human) DungeonClear(human, false);
             for (std::size_t i = 0; i < actors.size(); ++i)
                 if (auto* p = Actor(i))
@@ -436,6 +536,159 @@ struct Trial
             Unit::Kill(creature, creature, false);
             ++corridorCleared;
         }
+    }
+
+    // A creature of the fixture's instance by guid, looked up from the owner or any member still in it.
+    Creature* FindCreature(Player* human, ObjectGuid guid) const
+    {
+        if (guid.IsEmpty()) return nullptr;
+        WorldObject const* anchor = human && human->IsInWorld() && human->GetMapId() == 533 ? human : nullptr;
+        for (std::size_t i = 0; !anchor && i < actors.size(); ++i)
+            if (auto* p = Actor(i); p && p->GetMapId() == 533) anchor = p;
+        Creature* found = anchor ? ObjectAccessor::GetCreature(*anchor, guid) : nullptr;
+        return found && found->IsInWorld() ? found : nullptr;
+    }
+
+    // Members out of combat attack the dummy again (at most every ReengageMs of `clockMs`).
+    void Engage(Creature* target, uint32 clockMs)
+    {
+        if (clockMs < nextEngageMs) return;
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            if (auto* p = Actor(i); p && p->IsAlive() && !p->IsInCombat())
+                DummyAttack(GET_PLAYERBOT_AI(p)).Begin(target);
+        nextEngageMs = clockMs + ReengageMs;
+    }
+
+    // A cloud's exposure is over (`why`): its member's counts take it, by its outcome.
+    void CloseCloud(CloudTrack& track, Dojo::Poison::CloudClose why)
+    {
+        using Dojo::Poison::CloudOutcome;
+        if (track.exposure.ended) return;
+        CloudOutcome const outcome = Dojo::Poison::CloudEnd(track.exposure, why);
+        auto const& e = track.exposure;
+        std::size_t const slot = track.slot;
+        // Only the judged exposures (begun inside, not lost) give time inside, entries and reactions, so every count
+        // the judge divides covers the same exposures.
+        if (Dojo::Poison::CloudJudged(e, outcome))
+        {
+            insideMs[slot] += e.insideMs;
+            entries[slot] += e.entries;
+            switch (Dojo::Poison::CloudMoveOf(e))
+            {
+                case Dojo::Poison::CloudMove::Moving: ++movingAtStart[slot]; break;
+                case Dojo::Poison::CloudMove::Moved:
+                    ++moved[slot];
+                    if (moves[slot].size() < MaxAnswersKept) moves[slot].push_back(e.moveMs);
+                    break;
+                case Dojo::Poison::CloudMove::Still: ++still[slot]; break;
+            }
+            if (outcome == CloudOutcome::Answered && !e.movingAtStart && estimates[slot].size() < MaxAnswersKept)
+                estimates[slot].push_back(e.leaveMs > track.walkMs ? e.leaveMs - track.walkMs : 0);
+        }
+        startedInside[slot] += e.startedInside ? 1 : 0;
+        switch (outcome)
+        {
+            case CloudOutcome::Answered:
+                ++answered[slot];
+                answerMs[slot] += e.leaveMs;
+                answerMs2[slot] += uint64(e.leaveMs) * e.leaveMs;
+                if (answers[slot].size() < MaxAnswersKept) answers[slot].push_back(e.leaveMs);
+                break;
+            case CloudOutcome::Stayed: ++stayed[slot]; break;
+            case CloudOutcome::Lost: ++lost[slot]; break;
+            case CloudOutcome::Died: ++died[slot]; break;
+            case CloudOutcome::Clear: ++clear[slot]; break;
+            case CloudOutcome::Unstarted: ++unstarted[slot]; break;
+        }
+    }
+
+    // The case ends: every cloud and the dummy go, and every open exposure is counted.
+    void CloseClouds(Player* human)
+    {
+        for (auto& track : clouds)
+        {
+            CloseCloud(track, Dojo::Poison::CloudClose::Expired);
+            if (Creature* cloud = FindCreature(human, track.guid)) cloud->DespawnOrUnsummon();
+        }
+        if (Creature* target = FindCreature(human, dummy)) target->DespawnOrUnsummon();
+        dummy.Clear();
+    }
+
+    // The clouds case's own tick, while it observes: the fight kept up, a round of clouds when due, every open
+    // exposure sampled (inside: the cloud's own hit test, IsWithinDist3d with no extra distance, as its spell script's
+    // target filter), and the end once the last round's clouds are gone.
+    void CloudTick(Player* human, uint32 diff)
+    {
+        Creature* target = FindCreature(human, dummy);
+        if (!target) { Fail("clouds_dummy_missing"); return; }
+        Engage(target, observeMs);
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            if (auto* p = Actor(i); p && p->IsAlive())
+            {
+                ++memberTicks;
+                combatTicks += p->IsInCombat() ? 1 : 0;
+                dummyTicks += p->GetVictim() == target ? 1 : 0;
+            }
+        if (cloudRound < CloudRounds && observeMs >= CloudFirstMs + cloudRound * CloudRoundMs)
+        {
+            ++cloudRound;
+            for (std::size_t i = 0; i < actors.size(); ++i)
+                if (auto* p = Actor(i); p && p->IsAlive())
+                {
+                    Creature* cloud = target->SummonCreature(Dojo::Poison::Cloud, p->GetPositionX(), p->GetPositionY(),
+                        p->GetPositionZ(), 0.f, TEMPSUMMON_TIMED_DESPAWN, CloudLifeMs);
+                    if (!cloud) { ++cloudsMissing; continue; }
+                    clouds.push_back({cloud->GetGUID(), i, observeMs, {}});
+                    ++cloudsPlaced;
+                    ++exposures[i];
+                }
+        }
+        bool open = false;
+        for (auto& track : clouds)
+        {
+            if (track.exposure.ended) continue;
+            Creature* cloud = FindCreature(human, track.guid);
+            auto* p = Actor(track.slot);
+            if (!p || !p->IsAlive())
+            {
+                CloseCloud(track, Dojo::Poison::CloudClose::MemberDied);
+                continue;
+            }
+            if (observeMs >= track.placedMs + CloudLifeMs)
+            {
+                CloseCloud(track, Dojo::Poison::CloudClose::Expired);
+                continue;
+            }
+            if (!cloud || !cloud->IsAlive())
+            {
+                CloseCloud(track, Dojo::Poison::CloudClose::CloudGone);
+                continue;
+            }
+            bool const poisonOn = cloud->HasAura(Dojo::Poison::CloudAura);
+            cloudAuraSeen = cloudAuraSeen || poisonOn;
+            float const reach = cloud->GetObjectSize(), nowDist = cloud->GetExactDist(p);
+            if (poisonOn && !track.exposure.started)
+            {
+                // The poison begins: the member's distance from the centre, its spline, and its walk out (the reach
+                // less that distance, at its run speed).
+                track.startDist = nowDist;
+                track.startSpline = p->movespline->GetId();
+                float const speed = p->GetSpeed(MOVE_RUN);
+                track.walkMs = speed > 0.f ? uint32(1000.f * std::max(0.f, reach - nowDist) / speed) : 0;
+            }
+            // A move out of the cloud (Dojo::Poison::MovesOut): a spline begun since the poison began that ends outside
+            // the current reach, or MoveYards farther from the centre than at the start.
+            bool const splineActive = !p->movespline->Finalized();
+            Movement::Vector3 const dest = p->movespline->FinalDestination();
+            float const destDist = splineActive ? cloud->GetExactDist(dest.x, dest.y, dest.z) : 0.f;
+            bool const movedNow = track.exposure.started
+                && Dojo::Poison::MovesOut(track.startDist, nowDist,
+                    splineActive && p->movespline->GetId() != track.startSpline, destDist, reach);
+            Dojo::Poison::CloudSample(track.exposure, poisonOn, cloud->IsWithinDist3d(p, 0.f), movedNow,
+                Dojo::Poison::MovingOut(splineActive, destDist, reach), diff);
+            open = true;
+        }
+        if (cloudRound >= CloudRounds && !open) Phase("cleanup");
     }
 
     // The owner walks with his party; the fixture's player has no client, so he is set down beside the leader.
@@ -579,6 +832,20 @@ struct Trial
                 {"walked_yards", c.walked}, {"caster_body_yards", c.casterBodyYards}});
         json damageJson = json::array();
         for (auto const& [entry, hit] : damageBy) damageJson.push_back({{"entry", entry}, {"hits", hit.first}, {"damage", hit.second}});
+        json cloudMembers = json::array();
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            cloudMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"exposures", exposures[i]},
+                {"answered", answered[i]}, {"stayed", stayed[i]}, {"lost", lost[i]}, {"died", died[i]},
+                {"clear", clear[i]}, {"unstarted", unstarted[i]}, {"started_inside", startedInside[i]},
+                {"entries", entries[i]},
+                {"answer_ms", answerMs[i]}, {"answer_ms2", answerMs2[i]}, {"answers", answers[i]},
+                {"moved", moved[i]}, {"still", still[i]}, {"moving_at_start", movingAtStart[i]}, {"moves", moves[i]},
+                {"estimates", estimates[i]},
+                {"inside_ms", insideMs[i]}, {"hits", cloudHitsBySlot[i]}});
+        json cloudsJson = {{"rounds", cloudRound}, {"placed", cloudsPlaced}, {"missing", cloudsMissing},
+            {"aura_seen", cloudAuraSeen}, {"hits", cloudHits}, {"damage", cloudDamage},
+            {"member_ticks", memberTicks}, {"combat_ticks", combatTicks}, {"dummy_ticks", dummyTicks},
+            {"round_ms", CloudRoundMs}, {"life_ms", CloudLifeMs}, {"members", cloudMembers}};
         return {{"kind", "dojo-poison-observation"}, {"format", 1}, {"token", token}, {"state", state},
             {"case", scenario}, {"failure", failure}, {"ready", ready}, {"cleanup", cleanup}, {"acted", acted},
             {"elapsed_ms", elapsed}, {"observe_ms", observeMs}, {"samples", samples}, {"max_gap_ms", maxGap},
@@ -592,7 +859,7 @@ struct Trial
             {"solo", {{"dc_off", soloDcOff}, {"rezzer_yards", soloRezzerYards},
                 {"stock_rez_reach", sPlayerbotAIConfig.SpellDistance * 2}, {"body", {SoloBodyX, SoloBodyY}},
                 {"party", {SoloX, SoloY}}}}, {"rez_starts", rez}, {"rez_attempts", rezAttempts},
-            {"deaths", killed}, {"bodies", bodies}, {"members", members}};
+            {"deaths", killed}, {"bodies", bodies}, {"members", members}, {"clouds", cloudsJson}};
     }
 };
 Trial trial;
@@ -611,7 +878,7 @@ public:
     {
         std::istringstream in{std::string(args)};
         std::string token, how, extra; in >> token >> how >> extra;
-        if (!extra.empty()) h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-solo");
+        if (!extra.empty()) h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-solo|clouds");
         else h->SendSysMessage("dojo poison: " + trial.Start(token, how));
         return true;
     }
@@ -642,6 +909,10 @@ public:
         if (slot < 0) return;
         auto& other = trial.damageBy[attacker->IsCreature() ? attacker->GetEntry() : 0u];
         ++other.first; other.second += damage;
+        if (attacker->IsCreature() && attacker->GetEntry() == Dojo::Poison::Cloud)
+        {
+            ++trial.cloudHits; trial.cloudDamage += damage; ++trial.cloudHitsBySlot[slot];
+        }
         if (!attacker->IsCreature() || attacker->GetEntry() != LivingPoison) return;
         ++trial.poisonHits; trial.poisonDamage += damage; ++trial.hitsBySlot[slot];
     }

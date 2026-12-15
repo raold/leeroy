@@ -23,6 +23,11 @@ Leeroy.ExcludeFromOllamaChat
 Leeroy.GroupRez.Enable
 Leeroy.GuildAdd.FollowRoster
 Leeroy.Hazards.Enable
+Leeroy.Humanizer.Delay
+Leeroy.Humanizer.Enable
+Leeroy.Humanizer.Facing
+Leeroy.Humanizer.Measure
+Leeroy.Humanizer.Space
 Leeroy.InstanceMap.Enable
 Leeroy.Invites.Enable
 Leeroy.KeepCast

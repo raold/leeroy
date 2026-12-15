@@ -7,8 +7,16 @@ teleporting leader; this one runs the production path: an online owner in the gr
 
 The same fixture judges any candidate build. A build without the fix is expected to fail and its numbers are kept
 as a baseline; only the candidate's pass is a result.
+
+`clouds` is the humanizer's urgent case, in the same instance but away from the lanes: the party fights a training
+dummy on the clear's way out of the hall while Grobbulus's real poison cloud is set under every member, round after
+round. A static ground zone with no landing deadline is where mod-leeroy's hazard exit waits the humanizer's urgent
+delay, and the run loads no mechanic table, so the exit is the only thing of mod-leeroy that moves a member out, with
+every stock combat strategy on. It passes with no death and every exposure answered (each member left each cloud
+while its poison was on); the humanizer A/B (`humanizer-ab --case poison-clouds`) judges the rest.
 """
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -19,7 +27,21 @@ from .layout import LayoutError, read_conf
 from .mechanics import MechanicConnection
 from .ra import RaError
 
-CASES = ("cross", "rest", "rez", "rez-solo")
+CASES = ("cross", "rest", "rez", "rez-solo", "clouds")
+# The clouds case: DojoPoison.cpp's CloudRounds rounds of one cloud under each of the 9 members. The observation must
+# show every round placed (8 members alive at least), the cloud's poison seen, no summon refused and at most
+# CLOUD_MAX_UNSTARTED clouds whose poison never began. The fight is a covariate (combat and dummy shares), not a gate:
+# mod-leeroy's hazard exit runs out of combat too.
+CLOUD_ROUNDS = 8
+CLOUD_MIN_PLACED = CLOUD_ROUNDS * 8
+CLOUD_MAX_UNSTARTED = 2
+# A member that stays in a cloud until it goes fails its exposure; a few such can be a channel that holds the member
+# where it stands (a hazard exit never interrupts a cast for a zone that stays), so the case fails only above this
+# share of its exposures.
+CLOUD_STAYED_SHARE = 0.02
+# An exposure with no answer (a member that never moved, or never left) counts in the quantiles at the cloud's life
+# less its first second: it stood there at least that long.
+STAYED_MS = 7000
 REZ_CASES = ("rez", "rez-solo")
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
 # with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
@@ -130,6 +152,75 @@ def _count(o, key):
     return value if type(value) is int and value >= 0 else None
 
 
+CLOUD_COUNTS = ("rounds", "placed", "missing", "hits", "damage", "member_ticks", "combat_ticks", "dummy_ticks",
+                "round_ms", "life_ms")
+CLOUD_MEMBER_COUNTS = ("slot", "guid", "exposures", "answered", "stayed", "lost", "died", "clear", "unstarted",
+                       "started_inside", "entries", "answer_ms", "answer_ms2", "inside_ms", "hits", "moved", "still",
+                       "moving_at_start")
+CLOUD_MEMBER_LISTS = ("answers", "moves", "estimates")
+OUTCOMES = ("answered", "stayed", "lost", "died", "clear", "unstarted")
+BEGUN_INSIDE = ("answered", "stayed", "lost", "died")
+
+
+def clouds_valid(clouds):
+    """The clouds block of the native observation, as DojoPoison.cpp's Status writes it, and consistent: each member's
+    outcomes add up to its exposures, those begun inside to its started_inside count, its kept answers (exits) to its
+    answered count and its kept first movements to its moved count (up to 64), its exposures begun inside and not
+    lost to its movement counts, and the exposures to the clouds placed."""
+    if not (isinstance(clouds, dict) and all(type(clouds.get(k)) is int and clouds[k] >= 0 for k in CLOUD_COUNTS)
+            and type(clouds.get("aura_seen")) is bool and isinstance(clouds.get("members"), list)
+            and len(clouds["members"]) == 9):
+        return False
+    for m in clouds["members"]:
+        if not (isinstance(m, dict) and all(type(m.get(k)) is int and m[k] >= 0 for k in CLOUD_MEMBER_COUNTS)
+                and all(isinstance(m.get(k), list) and all(type(a) is int and a >= 0 for a in m[k])
+                        for k in CLOUD_MEMBER_LISTS)
+                and sum(m[k] for k in OUTCOMES) == m["exposures"] and len(m["answers"]) == min(m["answered"], 64)
+                and m["started_inside"] == sum(m[k] for k in BEGUN_INSIDE)
+                and m["moved"] + m["still"] + m["moving_at_start"] == m["started_inside"] - m["lost"]
+                and len(m["moves"]) == min(m["moved"], 64)
+                and len(m["estimates"]) <= min(m["answered"], m["moved"] + m["still"])):
+            return False
+    return (sorted(m["slot"] for m in clouds["members"]) == list(range(9))
+            and sum(m["exposures"] for m in clouds["members"]) == clouds["placed"]
+            and clouds["combat_ticks"] <= clouds["member_ticks"] and clouds["dummy_ticks"] <= clouds["member_ticks"])
+
+
+def _quantile(values, q):
+    """The q-quantile (nearest rank) of `values`, None when empty."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[min(len(ordered), max(1, math.ceil(q * len(ordered)))) - 1]
+
+
+def clouds_summary(clouds):
+    """The clouds block pooled over the members. Exposures are those with a verdict: begun inside and answered, stayed
+    or died (a cloud that went early, one its member was already out of, or one whose poison never began has none).
+    Answers (exits): count, mean, median and p90 ms; first movements (moves, each still exposure at its cloud's life):
+    median and p90; members exposed: those a cloud began with inside it; entries (walks back in) per exposure; the
+    fight's shares of member ticks."""
+    members = clouds["members"]
+    exposures = sum(m["answered"] + m["stayed"] + m["died"] for m in members)
+    answered = sum(m["answered"] for m in members)
+    answers = [a for m in members for a in m["answers"]]
+    moves = [a for m in members for a in m["moves"] + [STAYED_MS] * m["still"]]
+    ticks = clouds["member_ticks"]
+    return dict(rounds=clouds["rounds"], placed=clouds["placed"], hits=clouds["hits"], damage=clouds["damage"],
+                exposures=exposures, answered=answered, stayed=sum(m["stayed"] for m in members),
+                lost=sum(m["lost"] for m in members), died=sum(m["died"] for m in members),
+                clear=sum(m["clear"] for m in members), unstarted=sum(m["unstarted"] for m in members),
+                exposed_members=sum(1 for m in members if m["started_inside"] > 0),
+                answer_ms=sum(m["answer_ms"] for m in members) / answered if answered else None,
+                answer_median_ms=_quantile(answers, 0.5), answer_p90_ms=_quantile(answers, 0.9),
+                move_median_ms=_quantile(moves, 0.5), move_p90_ms=_quantile(moves, 0.9),
+                moving_at_start=sum(m["moving_at_start"] for m in members),
+                entries_per_exposure=sum(m["entries"] for m in members) / exposures if exposures else None,
+                inside_ms_per_exposure=sum(m["inside_ms"] for m in members) / exposures if exposures else None,
+                combat_share=clouds["combat_ticks"] / ticks if ticks else None,
+                dummy_share=clouds["dummy_ticks"] / ticks if ticks else None)
+
+
 def verdict(o, counts, *, token, case):
     """Plumbing problems mean the run measured nothing; behaviour problems are the candidate's failures."""
     plumbing, behavior = [], []
@@ -165,6 +256,8 @@ def verdict(o, counts, *, token, case):
                         group_rez_walked_yards=[s.get("walked_yards") for s in group_starts] if group_starts is not None else None,
                         group_rez_caster_body_yards=[s.get("caster_body_yards") for s in group_starts] if group_starts is not None else None,
                         solo=o.get("solo") if case == "rez-solo" else None,
+                        clouds=clouds_summary(o["clouds"])
+                        if case == "clouds" and clouds_valid(o.get("clouds")) else None,
                         group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
                         if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
@@ -213,12 +306,29 @@ def verdict(o, counts, *, token, case):
         plumbing.append("the corridor setup killed no trash")
     if o["samples"] < 20 or o["max_gap_ms"] > 1000:
         plumbing.append("continuous observation missing")
-    if o["slime_seen_samples"] < 1:
-        plumbing.append("no Living Poison slime was ever present near the party")
-    if counts is None or not counts.get("windows"):
-        plumbing.append("mod-leeroy never logged living_poison_minute for the measured instance")
-    elif not counts.get("hazard_samples") or not counts.get("bot_samples"):
-        plumbing.append("hazard-aware bots never sampled a Living Poison: the owner's group was not aware")
+    if case == "clouds":
+        # Away from the lanes: no slime is expected. The case's own evidence instead.
+        clouds = o.get("clouds")
+        if not clouds_valid(clouds):
+            plumbing.append("invalid clouds")
+        else:
+            if clouds["rounds"] != CLOUD_ROUNDS or clouds["placed"] < CLOUD_MIN_PLACED:
+                plumbing.append(f"the clouds case placed {clouds['placed']} clouds in {clouds['rounds']} rounds "
+                                f"(needs {CLOUD_ROUNDS} rounds and {CLOUD_MIN_PLACED} clouds)")
+            if clouds["missing"]:
+                plumbing.append(f"{clouds['missing']} cloud summons were refused")
+            if not clouds["aura_seen"]:
+                plumbing.append("no cloud ever started its poison: the zone never existed")
+            unstarted = sum(m["unstarted"] for m in clouds["members"])
+            if unstarted > CLOUD_MAX_UNSTARTED:
+                plumbing.append(f"{unstarted} clouds never started their poison (at most {CLOUD_MAX_UNSTARTED})")
+    else:
+        if o["slime_seen_samples"] < 1:
+            plumbing.append("no Living Poison slime was ever present near the party")
+        if counts is None or not counts.get("windows"):
+            plumbing.append("mod-leeroy never logged living_poison_minute for the measured instance")
+        elif not counts.get("hazard_samples") or not counts.get("bot_samples"):
+            plumbing.append("hazard-aware bots never sampled a Living Poison: the owner's group was not aware")
     if case == "rest" and (not o["rest_latched"] or o["first_rest_samples"] < LATCH_SAMPLES):
         plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
     elif case == "rest" and o["first_rest_ms"] < REST_MIN_MS:
@@ -241,7 +351,7 @@ def verdict(o, counts, *, token, case):
             plumbing.append("the rez starts in the log and in the observation do not pair up")
     if plumbing:
         return result()
-    if o["poison_hit_events"] or counts["hit_events"]:
+    if o["poison_hit_events"] or (counts or {}).get("hit_events"):
         behavior.append("a member took Living Poison damage")
     if any(isinstance(d, dict) and d.get("by_living_poison") for d in o["deaths"]):
         behavior.append("a member died to the Living Poison")
@@ -255,6 +365,11 @@ def verdict(o, counts, *, token, case):
             behavior.append("the party never walked the lane to its end")
         elif any(m["dead_at_end"] or not finished_in_window(m["crossed_ms"], o["cross_ms"]) for m in members):
             behavior.append(f"a member did not reach the lanes' end alive within {CROSS_WINDOW_MS // 1000} s of the leader")
+    if case == "clouds":
+        summary = clouds_summary(o["clouds"])
+        if summary["exposures"] and summary["stayed"] / summary["exposures"] > CLOUD_STAYED_SHARE:
+            behavior.append(f"members stayed in a cloud until it went in {summary['stayed']} of "
+                            f"{summary['exposures']} exposures (over {CLOUD_STAYED_SHARE:.0%})")
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
@@ -306,7 +421,9 @@ def parse_status(reply):
     return json.loads(rows[0])
 
 
-def run(layout, *, case, log=print):
+def run(layout, *, case, profile=False, log=print):
+    """One run of the case. `profile` samples playerbots' performance monitor from the start command to the end of
+    cleanup (`pmon_total.json` in the run's folder); it changes no verdict."""
     if case not in CASES:
         raise LayoutError("unsupported Living Poison case")
     if world.running(layout):
@@ -343,16 +460,20 @@ def run(layout, *, case, log=print):
                                                        "Leeroy.Mechanics.Enable": "1", "Leeroy.Hazards.Enable": "1"})
         offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "1" if case == "rest" else "0"})
         report["run_source"] = raids.provenance(layout)
-        feed = MechanicConnection(layout, guild=prepared["guild"], map_id=533)
-        feed.__enter__()
+        # The clouds case loads no mechanic table: mod-leeroy's responder would answer a cloud at once (a landed
+        # mechanic never waits), and the case measures the hazard exit's own urgent path.
+        if case != "clouds":
+            feed = MechanicConnection(layout, guild=prepared["guild"], map_id=533)
+            feed.__enter__()
         started_at = time.time()
         world.start(layout, log=log)
         deadline = time.monotonic() + 30
-        while not feed.ready and not feed.error and time.monotonic() < deadline:
+        while feed is not None and not feed.ready and not feed.error and time.monotonic() < deadline:
             time.sleep(0.2)
-        if not feed.ready:
+        if feed is not None and not feed.ready:
             raise world.WorldError(feed.error or "candidate mechanic feed timed out")
         with world.ra(layout) as client:
+            profile_start = offline.pmon_begin(client, layout) if profile else None
             reply = client.command(f"dojo poison start {token} {case}")
             if "dojo poison: started" not in reply:
                 raise world.WorldError(f"Living Poison fixture admission refused: {reply}")
@@ -361,7 +482,7 @@ def run(layout, *, case, log=print):
             with (out / "observations.jsonl").open("w", encoding="utf-8") as trace:
                 while time.monotonic() < deadline:
                     observed = parse_status(client.command("dojo poison status"))
-                    if not feed.ready or feed.error:
+                    if feed is not None and (not feed.ready or feed.error):
                         client.command("dojo poison abort")
                         raise world.WorldError("candidate mechanic connection lost; the run is invalid")
                     trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
@@ -374,7 +495,9 @@ def run(layout, *, case, log=print):
                 else:
                     client.command("dojo poison abort")
                     raise world.WorldError("Living Poison fixture deadline exceeded")
-        report["observation"] = observed
+            report["observation"] = observed
+            if profile:
+                report["performance_file"] = offline.pmon_capture(client, layout, out, profile_start)
     except (world.WorldError, RaError, OSError, ValueError) as error:
         report["error"] = str(error)
     finally:
