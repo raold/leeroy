@@ -1,0 +1,115 @@
+From b30eed05c21139c33f2c4c1b176e838d76df3f6d Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 11:30:16 -0500
+Subject: [PATCH 3/3] Keep bots the speaker filter silences off autopilot
+
+Autopilot's selection (name, real-player guild, master request, guild,
+account, random-bot percent) cannot see that another module keeps a bot
+silent and steers it, as mod-leeroy does with its cast and muted pins.
+
+The rules now return no source for a bot the speaker filter suppresses,
+so no rule, stored GM decision or master request enrolls it, and preview
+leaves it out. An enrolled bot that becomes suppressed is re-evaluated
+on its next visit and unenrolled like any bot that stops matching
+(marker off, strategies handed back); a plan that lands in between is
+dropped. `.ollama autopilot on` and the monitor's Turn on refuse it.
+
+OllamaDispatch_SpeakerAllowed exposes the filter's answer; autopilot asks
+it on the world thread. With no filter installed nothing changes.
+---
+ src/mod-ollama-chat_autopilot.cpp | 23 +++++++++++++++++++++++
+ src/mod-ollama-chat_dispatch.cpp  |  5 +++++
+ src/mod-ollama-chat_dispatch.h    |  6 +++++-
+ 3 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/src/mod-ollama-chat_autopilot.cpp b/src/mod-ollama-chat_autopilot.cpp
+index 7471659..7695588 100644
+--- a/src/mod-ollama-chat_autopilot.cpp
++++ b/src/mod-ollama-chat_autopilot.cpp
+@@ -2097,6 +2097,9 @@ namespace
+         }
+         if (rowIt == g_rows.end() || !rowIt->second.enrolled)
+             return;
++        // Kept silent since the plan was asked for: its next visit drops it.
++        if (!OllamaDispatch_SpeakerAllowed(d.botGuid))
++            return;
+ 
+         Row& row = rowIt->second;
+         Player* bot = ObjectAccessor::FindPlayer(ObjectGuid(d.botGuid));
+@@ -2332,6 +2335,11 @@ namespace
+     // changes nothing, so `preview` can call it too.
+     std::string EvaluateRules(Player* bot, PlayerbotAI* ai, Row const* row, bool markerIsRequest)
+     {
++        // A bot another module keeps silent (the speaker filter) is that
++        // module's to steer: no rule, command or request enrolls it.
++        if (!OllamaDispatch_SpeakerAllowed(bot->GetGUID().GetRawValue()))
++            return "";
++
+         if (row && row->mode == MODE_ON)
+             return "command";
+         if (row && row->mode == MODE_OFF)
+@@ -2913,6 +2921,13 @@ namespace
+                 Reevaluate(bot, ai, guid, ob);
+                 full = true;
+             }
++            // Another module started keeping this bot silent after it was
++            // enrolled: the rules now drop it, and it is handed back.
++            else if (enrolled && !OllamaDispatch_SpeakerAllowed(guid))
++            {
++                Reevaluate(bot, ai, guid, ob);
++                full = true;
++            }
+         }
+ 
+         auto it = g_rows.find(guid);
+@@ -3131,6 +3146,14 @@ namespace
+             return true;
+ 
+         const uint64_t guid = bot->GetGUID().GetRawValue();
++        if (mode == MODE_ON && !OllamaDispatch_SpeakerAllowed(guid))
++        {
++            handler->SendSysMessage(SafeFormat(
++                "OllamaChat: {} cannot go on autopilot: another module keeps this bot silent and steers it.",
++                bot->GetName()));
++            return true;
++        }
++
+         std::lock_guard<std::recursive_mutex> lock(g_mutex);
+ 
+         Row& row  = g_rows[guid];
+diff --git a/src/mod-ollama-chat_dispatch.cpp b/src/mod-ollama-chat_dispatch.cpp
+index 2ff2736..e06f229 100644
+--- a/src/mod-ollama-chat_dispatch.cpp
++++ b/src/mod-ollama-chat_dispatch.cpp
+@@ -651,6 +651,11 @@ void OllamaDispatch_SetSpeakerFilter(OllamaSpeakerFilter filter)
+     g_speakerFilter = std::move(filter);
+ }
+ 
++bool OllamaDispatch_SpeakerAllowed(uint64_t botGuid)
++{
++    return SpeakerAllowed(botGuid);
++}
++
+ bool OllamaDispatch_Submit(OllamaChatRequest request)
+ {
+     if (request.prompt.empty() || request.botGuid == 0)
+diff --git a/src/mod-ollama-chat_dispatch.h b/src/mod-ollama-chat_dispatch.h
+index be7000e..5f7f9da 100644
+--- a/src/mod-ollama-chat_dispatch.h
++++ b/src/mod-ollama-chat_dispatch.h
+@@ -103,10 +103,14 @@ bool OllamaDispatch_Submit(OllamaChatRequest request);
+ // This also drops replies queued before a bot became muted. The callback runs
+ // outside the registry mutex and must be safe to call from any submitting thread.
+ #define OLLAMA_SPEAKER_FILTER_AT_DELIVERY 1
+-// Install at startup; invoked on submitting threads and the world delivery thread.
++// Install at startup; invoked on submitting threads and the world thread (delivery,
++// and autopilot, which never takes or keeps a bot the filter keeps silent).
+ using OllamaSpeakerFilter = std::function<bool(uint64_t botGuid)>;   // raw 64-bit GUID, as request.botGuid
+ void OllamaDispatch_SetSpeakerFilter(OllamaSpeakerFilter filter);
+ 
++// The installed filter's answer for this bot; true when none is installed.
++bool OllamaDispatch_SpeakerAllowed(uint64_t botGuid);
++
+ // Drain finished generations and deliver them. World thread only.
+ void OllamaDispatch_Update(uint32_t diff);
+ 

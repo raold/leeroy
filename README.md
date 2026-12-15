@@ -548,7 +548,8 @@ output in `patches/`:
   and limits: `patches/mod-playerbots/TOC_WORMS.md`.
 - **Speaker filter** (mod-ollama-chat): lets another module keep chosen bots
   out of the LLM chat, so the guild speaks only through its own mind. A queued
-  reply asks the filter again before it is delivered.
+  reply asks the filter again before it is delivered, and the LLM autopilot
+  never enrolls a bot the filter keeps silent.
 - **Trial of the Crusader** (mod-dungeon-clear): the tank runs the raid stage by
   stage from Barrett Ramsey's gossip, pulls the faction champions and the twins,
   and takes the bots down into Anub'arak's chamber when the floor breaks.
