@@ -157,6 +157,69 @@ LEEROY_TEST(Humanizer_AHoldEndsAtItsTimeOrWhenTheDeadlineCloses)
     CHECK(!HoldUntil(1000, 1400, 900ull, 0));
 }
 
+LEEROY_TEST(Humanizer_AnUrgentDrawAnchoredAtItsOnsetWaitsOnlyWhatIsLeft)
+{
+    auto const same = [](UrgentWait const& got, std::uint32_t waitMs, UrgentOutcome outcome)
+    { return got.waitMs == waitMs && got.outcome == outcome; };
+    std::uint64_t const now = 10000;
+    // The hazard came up 400 ms ago: 100 ms of a 500 ms draw are left.
+    CHECK(same(UrgentWaitFor(500, now, 9600ull, std::nullopt, 0), 100, UrgentOutcome::Waits));
+    // 700 ms ago, or exactly the draw ago: the pipeline spent it all, so the bot sets out at once.
+    CHECK(same(UrgentWaitFor(500, now, 9300ull, std::nullopt, 0), 0, UrgentOutcome::Absorbed));
+    CHECK(same(UrgentWaitFor(500, now, 9500ull, std::nullopt, 0), 0, UrgentOutcome::Absorbed));
+    // No onset known: the whole draw from first sight, as before the anchor; an onset not yet past counts as now.
+    CHECK(same(UrgentWaitFor(500, now, std::nullopt, std::nullopt, 0), 500, UrgentOutcome::Waits));
+    CHECK(same(UrgentWaitFor(500, now, 10200ull, std::nullopt, 0), 500, UrgentOutcome::Waits));
+    // The deadline rule judges the rest: 100 left and a 300 ms walk fit a landing at 10000 + 100 + 300 + the margin,
+    // and not 1 ms sooner (DelayWithin's rule).
+    std::uint64_t const fits = now + 100 + 300 + kDeadlineMarginMs;
+    CHECK(same(UrgentWaitFor(500, now, 9600ull, fits, 300), 100, UrgentOutcome::Waits));
+    CHECK(same(UrgentWaitFor(500, now, 9600ull, fits - 1, 300), 0, UrgentOutcome::Skipped));
+    // The same landing skips the whole draw from first sight.
+    CHECK(same(UrgentWaitFor(500, now, std::nullopt, fits, 300), 0, UrgentOutcome::Skipped));
+    // A spent draw is absorbed whatever the deadline says.
+    CHECK(same(UrgentWaitFor(500, now, 9000ull, now, 300), 0, UrgentOutcome::Absorbed));
+}
+
+LEEROY_TEST(Humanizer_AnExposureAnchorsOnlyOnAHazardThatCameUpUnderTheBot)
+{
+    // A cloud whose poison began at 9600, first published by the hazard pass at 9900.
+    std::vector<HazardAge> const cloud{{9600ull, 9900}};
+    // Never seen clear, or last seen clear at 9800 (that sight read the pass before the cloud was known): it came up
+    // under the bot, so its onset anchors the draw.
+    CHECK(ExposureOnset(cloud, std::nullopt) == std::optional<std::uint64_t>(9600));
+    CHECK(ExposureOnset(cloud, 9800ull) == std::optional<std::uint64_t>(9600));
+    // Seen clear of it after it was known (or on the pass that published it): it walked in, so its first sight stays.
+    CHECK(!ExposureOnset(cloud, 9950ull));
+    CHECK(!ExposureOnset(cloud, 9900ull));
+    // A hazard of unknown age, and none at all: first sight.
+    std::vector<HazardAge> const unknown{{std::nullopt, 9900}};
+    CHECK(!ExposureOnset(unknown, std::nullopt));
+    CHECK(!ExposureOnset(std::vector<HazardAge>{}, std::nullopt));
+    // Several: the earliest of those that came up under it. An older one it walked into after it was known does not
+    // pull the anchor back.
+    std::vector<HazardAge> const both{{9000ull, 9100}, {9700ull, 9800}, {9650ull, 9900}};
+    CHECK(ExposureOnset(both, 9500ull) == std::optional<std::uint64_t>(9650));
+    CHECK(ExposureOnset(both, std::nullopt) == std::optional<std::uint64_t>(9000));
+}
+
+LEEROY_TEST(Humanizer_AHazardsAgeComesFromItsAuraOrItsStamp)
+{
+    // Grobbulus's cloud aura: 60 s, 59.6 s left.
+    CHECK(AuraAgeMs(60000, 59600) == std::optional<std::uint32_t>(400));
+    CHECK(AuraAgeMs(60000, 60000) == std::optional<std::uint32_t>(0));
+    CHECK(AuraAgeMs(60000, 0) == std::optional<std::uint32_t>(60000));
+    // Permanent, unset or unreadable: no age.
+    CHECK(!AuraAgeMs(-1, -1));
+    CHECK(!AuraAgeMs(0, 0));
+    CHECK(!AuraAgeMs(60000, 61000));
+    CHECK(!AuraAgeMs(60000, -1));
+    // A DynamicObject's cast time on the core's 32-bit ms clock, across its wrap too.
+    CHECK_EQ(StampAgeMs(1000, 1400), 400u);
+    CHECK_EQ(StampAgeMs(1400, 1400), 0u);
+    CHECK_EQ(StampAgeMs(0xFFFFFF00u, 0x100u), 0x200u);
+}
+
 LEEROY_TEST(Humanizer_ACastBegunDuringAWaitIsInterruptedWhenItWouldOutlastIt)
 {
     Hold const hold{10000, 10500};
@@ -573,10 +636,11 @@ LEEROY_TEST(Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime)
     line.crowded = 20;
     line.worldNs = 1234567;
     line.windowMs = 60000;
+    line.urgentAbsorbed = 21;
     CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 members=9 samples=500 "
         "within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 nudges=11 "
         "in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 follow_delays=16 "
-        "follow_ms=17 spaced=18 rotated=19 crowded=20 world_us=1235 window_ms=60000"));
+        "follow_ms=17 spaced=18 rotated=19 crowded=20 world_us=1235 window_ms=60000 urgent_absorbed=21"));
     // world_us rounds to the nearest microsecond; an idle minute's is 0.
     line.worldNs = 1499;
     CHECK(FormatMinute(line).find(" world_us=1 ") != std::string::npos);

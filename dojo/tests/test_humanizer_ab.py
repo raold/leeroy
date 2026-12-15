@@ -12,7 +12,7 @@ from leeroy_dojo.realm.layout import LayoutError
 FIELDS = dict(on=0, space=1, delay=1, facing=1, members=9, samples=500, within1=120, exact=40, moving=200,
               standing=300, defined=480, starts=40, herd_milli=6000, facing_turns=6, nudges=0, in_hazard=10,
               urgent_delays=0, urgent_skipped=0, urgent_ms=0, cast_interrupts=0, follow_delays=0, follow_ms=0,
-              spaced=0, rotated=0, crowded=0, world_us=600, window_ms=60000)
+              spaced=0, rotated=0, crowded=0, world_us=600, window_ms=60000, urgent_absorbed=0)
 
 
 def minute(**changes):
@@ -109,12 +109,19 @@ class MinuteSummaryTest(unittest.TestCase):
         summary = humanizer.minute_summary("humanizer_minute " + old)
         self.assertEqual((summary["lines"], summary["torn"]), (0, 1))
 
+    def test_absorbed_draws_are_summed_and_a_line_without_them_is_torn(self):
+        summary = humanizer.minute_summary("\n".join([minute(urgent_absorbed=3), minute(urgent_absorbed=4)]))
+        self.assertEqual(summary["totals"]["urgent_absorbed"], 7)
+        old = " ".join(f"{k}={v}" for k, v in FIELDS.items() if k != "urgent_absorbed")
+        summary = humanizer.minute_summary("humanizer_minute " + old)
+        self.assertEqual((summary["lines"], summary["torn"]), (0, 1))
+
     def test_the_parser_reads_the_native_line_as_mod_leeroy_formats_it(self):
         # Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime's expected line, logged by LOG_INFO.
         native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 members=9 samples=500 within1=120 "
                   "exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 nudges=11 "
                   "in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 follow_delays=16 "
-                  "follow_ms=17 spaced=18 rotated=19 crowded=20 world_us=1235 window_ms=60000")
+                  "follow_ms=17 spaced=18 rotated=19 crowded=20 world_us=1235 window_ms=60000 urgent_absorbed=21")
         summary = humanizer.minute_summary(native)
         self.assertEqual((summary["lines"], summary["torn"]), (1, 0))
         self.assertEqual(summary["totals"]["world_us"], 1235)

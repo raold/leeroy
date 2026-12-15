@@ -119,6 +119,7 @@ struct Event
     std::uint32_t debuffed = 0;
     std::uint64_t start = 0;
     std::uint64_t end = 0;
+    std::uint64_t landedMs = 0;  // when it landed (landed)
     std::uint32_t startTick = 0; // getMSTime() at the start, the clock playerbots stamps its moves with
     bool fromAura = false;  // started by the debuff landing, not by a cast
     bool periodic = false;  // the cast was an aura's periodic tick (an add's burning aura): a fresh one every tick
@@ -361,6 +362,7 @@ void CastLanded(Spell* spell, Unit* caster, SpellInfo const* info)
             if (at)
                 event.cast.target = at;
             event.landed = true;
+            event.landedMs = now;
             changed = true;
         }
     if (changed)
@@ -394,8 +396,10 @@ std::unordered_map<std::uint32_t, Memo> memos;
 // yielded from because a stock raid strategy moved it with a forced move of its own.
 std::unordered_map<std::uint32_t, std::uint32_t> issued;
 std::unordered_map<std::uint32_t, std::set<std::uint64_t>> yielded;
-// Under memoLock: the humanizer's urgent delay, when each bot that must move sets out (until it is kept or unbound).
+// Under memoLock: the humanizer's urgent delay, when each bot that must move sets out (until it is kept or unbound),
+// and when each was last seen kept or unbound (the draw's anchor: a mechanic begun before then it walked into).
 std::unordered_map<std::uint32_t, Humanizer::Hold> respondAts;
+std::unordered_map<std::uint32_t, std::uint64_t> clearAts;
 
 #if LEEROY_HAS_MECHANIC_GUARD
 constexpr float kOthersYards = 60.0f;  // members farther than this never crowd a spot
@@ -421,8 +425,11 @@ struct Plan
     std::vector<HazardPoint> preferred;
     std::uint64_t version = 0;
     // For the humanizer: the earliest landing of the mechanics bound (cast start plus cast time; past for an instant
-    // or a landed cast), the bot's role, and its instance's party (kept alive by `hold`).
+    // or a landed cast), when each began (the urgent draw's anchor: its cast start, the debuff landing on the member
+    // for one its aura started, the landing for a rule that waits for it), the bot's role, and its instance's party
+    // (kept alive by `hold`).
     std::optional<std::uint64_t> deadline;
+    std::vector<Humanizer::HazardAge> ages;
     std::uint8_t role = 0;
     std::shared_ptr<Snapshot const> hold;
     std::vector<std::uint32_t> const* party = nullptr;
@@ -538,6 +545,9 @@ bool Resolve(Player* bot, bool full, Plan& plan)
         plan.serials.push_back(event.serial);
         std::uint64_t const lands = event.start + event.cast.castMs;
         plan.deadline = plan.deadline ? std::min(*plan.deadline, lands) : lands;
+        // Events bind as soon as they are added (or land), so the job knows each from its own onset.
+        std::uint64_t const began = rule.landing ? event.landedMs : event.start;
+        plan.ages.push_back({began, began});
     }
     if (plan.duties.empty())
         return false;
@@ -586,11 +596,15 @@ void NoteMoved(Plan const& plan, std::uint32_t guid)
             moved[serial].insert(guid);
 }
 
+// The bot has nothing to answer now (kept, or unbound).
 void Forget(std::uint32_t guid)
 {
+    std::optional<std::uint64_t> const clearAt = HumanizerDelayOn() ? std::optional(NowMs()) : std::nullopt;
     std::lock_guard<std::mutex> lock(memoLock);
     memos.erase(guid);
     respondAts.erase(guid);
+    if (clearAt && guid)
+        clearAts[guid] = *clearAt;
 }
 
 Humanizer::Role HumanizerRoleFor(std::uint8_t role)
@@ -641,22 +655,28 @@ void SpaceFor(Player* bot, Plan const& plan, std::uint32_t guid, HazardPoint at,
         { return MechanicSpotKeeps(spot, plan.duties, plan.others, plan.hazards, reach); });
 }
 
-// The humanizer's urgent delay (memoLock not held): drawn when the bot first must move, cut to the earliest landing of
-// what binds it, and held only while setting out then still arrives in time with the walk it needs now.
+// The humanizer's urgent delay (memoLock not held): drawn when the bot first must move, run from when what binds it
+// began unless the bot was seen kept or unbound since (Humanizer::ExposureOnset: it walked in, so from now), cut to the
+// earliest landing of what binds it, and held only while setting out then still arrives in time with the walk it needs
+// now.
 bool Waits(Player* bot, std::uint32_t guid, Plan const& plan, HazardPoint at, HazardPoint spot)
 {
     std::uint64_t const now = NowMs();
     std::uint32_t const travel =
         Humanizer::TravelMs(std::hypot(spot.x - at.x, spot.y - at.y), bot->GetSpeed(MOVE_RUN));
     std::optional<Humanizer::Hold> hold;
+    std::optional<std::uint64_t> clear;
     {
         std::lock_guard<std::mutex> lock(memoLock);
         if (auto const found = respondAts.find(guid); found != respondAts.end())
             hold = found->second;
+        else if (auto const seen = clearAts.find(guid); seen != clearAts.end())
+            clear = seen->second;
     }
     if (!hold)
     {
-        hold = Humanizer::Hold{now, now + HumanizerUrgentDelayMs(guid, now, plan.deadline, travel)};
+        std::optional<std::uint64_t> const onset = Humanizer::ExposureOnset(plan.ages, clear);
+        hold = Humanizer::Hold{now, now + HumanizerUrgentDelayMs(guid, now, onset, plan.deadline, travel)};
         std::lock_guard<std::mutex> lock(memoLock);
         respondAts[guid] = *hold;
     }
@@ -1031,6 +1051,7 @@ void TickMechanics(std::uint32_t diffMs)
         std::erase_if(issued, [&](auto const& item) { return !next->members.contains(item.first); });
         std::erase_if(yielded, [&](auto const& item) { return !next->members.contains(item.first); });
         std::erase_if(respondAts, [&](auto const& item) { return !next->members.contains(item.first); });
+        std::erase_if(clearAts, [&](auto const& item) { return !next->members.contains(item.first); });
     }
     // A responder waiting out the humanizer's delay acts meanwhile: a cast it began then that would outlast the wait
     // is interrupted, so it sets out on time (playerbots moves nobody while a cast is prepared).

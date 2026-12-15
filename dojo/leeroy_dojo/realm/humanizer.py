@@ -105,7 +105,7 @@ HIS_FACING = 0.145
 MINUTE_FIELDS = ("on", "space", "delay", "facing", "members", "samples", "within1", "exact", "moving", "standing",
                  "defined", "starts", "herd_milli", "facing_turns", "nudges", "in_hazard", "urgent_delays",
                  "urgent_skipped", "urgent_ms", "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
-                 "crowded", "world_us", "window_ms")
+                 "crowded", "world_us", "window_ms", "urgent_absorbed")
 SUMMED = MINUTE_FIELDS[5:]
 KEY_VALUE = re.compile(r"(\w+)=(\S+)")
 OFFLINE_ENDED = {"tearing_down"}
@@ -378,7 +378,7 @@ def _stacking(runs):
                 in_hazard=_ratio(totals["in_hazard"], totals["samples"]),
                 acted={k: totals[k] for k in ("nudges", "urgent_delays", "urgent_skipped", "urgent_ms",
                                               "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
-                                              "crowded")})
+                                              "crowded", "urgent_absorbed")})
 
 
 def verdict(case, runs, *, pairs, error=None):

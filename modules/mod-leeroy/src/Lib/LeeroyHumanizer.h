@@ -19,7 +19,8 @@
 //   comes first; the spot still passes every check the job runs, and a bot leaving an area it stands in never gets a
 //   farther or a turned one.
 // - H2 two reaction delays, drawn once per answer from ex-Gaussians: urgent (a hazard exit, a mechanic spot) and
-//   normal (a follow start from rest). A mechanic's delay never outlasts its deadline.
+//   normal (a follow start from rest). An urgent draw runs from the exposure's onset where the job knows it, and a
+//   mechanic's delay never outlasts its deadline.
 // - H3 standing facing nudges: a Poisson clock over the seconds a member stands free, turning it by a draw from his
 //   own standing turns, never away from a target it must face.
 // Pure: draws, clocks, the spacing order and the minute's counters. Guild/HumanizerJob.cpp and the hazard and
@@ -96,6 +97,39 @@ bool HoldUntil(std::uint64_t nowMs, std::uint64_t respondAtMs, std::optional<std
     std::uint32_t travelMs);
 // A walk's time at run speed, in ms (0 for no walk or no speed).
 std::uint32_t TravelMs(float yards, float runSpeed);
+
+// The urgent draw's anchor. A reaction time runs from the moment a hazard comes up, not from the moment a job first
+// sees the bot in it, so the bot answers at the exposure's onset plus its draw where that onset is known, and waits
+// only what the jobs' own latency (a hazard pass, an AI update) has not spent already.
+struct HazardAge
+{
+    std::optional<std::uint64_t> onsetMs; // the hazard's own onset, as far as the core exposes its age
+    std::uint64_t knownMs = 0;            // when the job first knew it
+};
+// A hazard's age as the core keeps it, in ms: an aura's whole duration less what is left (none for a permanent aura or
+// a duration it cannot read), and a stamp on the core's 32-bit ms clock (a DynamicObject's cast time against
+// GameTime's ms now), wrapping as that clock does.
+std::optional<std::uint32_t> AuraAgeMs(std::int32_t maxDurationMs, std::int32_t durationMs);
+std::uint32_t StampAgeMs(std::uint32_t stampMs, std::uint32_t clockMs);
+// The exposure's onset: the earliest onset among `ages` whose hazard the bot was not seen clear of since the job knew
+// it (`clearMs`: the last time the job saw it with nothing to answer), so it came up under the bot. A hazard the bot
+// stood clear of after that it walked into, and one of unknown age, keep its first sight as the anchor (none).
+std::optional<std::uint64_t> ExposureOnset(std::span<HazardAge const> ages, std::optional<std::uint64_t> clearMs);
+enum class UrgentOutcome : std::uint8_t
+{
+    Waits,    // the rest of the draw is held
+    Absorbed, // the jobs' latency spent the whole draw already: the bot sets out at once
+    Skipped,  // setting out after the rest would miss the deadline (DelayWithin)
+};
+struct UrgentWait
+{
+    std::uint32_t waitMs = 0;
+    UrgentOutcome outcome = UrgentOutcome::Waits;
+};
+// What is left of a draw anchored at `onsetMs`: onset + sampled - now, at least 0; the whole draw without an onset (or
+// one not yet past); then DelayWithin's deadline rule on that rest.
+UrgentWait UrgentWaitFor(std::uint32_t sampledMs, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs);
 
 // An urgent wait under way: when it began and when the bot sets out.
 struct Hold
@@ -237,10 +271,10 @@ struct MinuteLine
     std::uint64_t members = 0;
     Minute minute;
     std::uint64_t nudges = 0, urgentDelays = 0, urgentSkipped = 0, urgentMs = 0, castInterrupts = 0, followDelays = 0,
-                  followMs = 0, spaced = 0, rotated = 0, crowded = 0, worldNs = 0, windowMs = 0;
+                  followMs = 0, spaced = 0, rotated = 0, crowded = 0, worldNs = 0, windowMs = 0, urgentAbsorbed = 0;
 };
-// "humanizer_minute on= ... window_ms=": every field, always in this order; world_us is worldNs to the nearest
-// microsecond.
+// "humanizer_minute on= ... window_ms= urgent_absorbed=": every field, always in this order; world_us is worldNs to the
+// nearest microsecond.
 std::string FormatMinute(MinuteLine const& line);
 }
 

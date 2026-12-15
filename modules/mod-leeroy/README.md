@@ -1263,10 +1263,15 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
     a zone that walks, sets it out at once. A bot a mechanic binds waits its draw before its forced move, unless
     setting out then would not reach its spot (at run speed) 0.5 s before the earliest landing of what binds it (cast
     start plus cast time; an instant, landed or aura-started mechanic has already landed, so it never waits); the
-    check is made again on every ask, so a spot that moves farther ends the wait. A waiting bot's AI acts meanwhile,
-    and playerbots runs no action while a cast is prepared (nor in a channel that stops movement), so each job's
-    world tick interrupts a cast the bot began during its wait that would outlast it (`InterruptForHold`,
-    `RequestSpellInterrupt`); a cast begun before the wait, or after it ended, is left alone.
+    check is made again on every ask, so a spot that moves farther ends the wait. The draw is a reaction time, so it
+    runs from the exposure's onset where the core shows it (`ExposureOnset`): a zone that came up under the bot since
+    the exit last saw it clear from its object's age (a DynamicObject's cast stamp, the oldest timed damaging aura of a
+    trigger or an add; a trap or a permanent aura has none), a mechanic from its cast start (the debuff landing for
+    one its aura started, the landing for a rule that waits for it); the bot waits only what the hazard pass and its
+    AI update have not spent already, and a hazard it walked into, or one of unknown age, runs from first sight. A
+    waiting bot's AI acts meanwhile, and playerbots runs no action while a cast is prepared (nor in a channel that
+    stops movement), so each job's world tick interrupts a cast the bot began during its wait that would outlast it
+    (`InterruptForHold`, `RequestSpellInterrupt`); a cast begun before the wait, or after it ended, is left alone.
   - normal (`kNormal`): mu 0.5, sigma 0.1, tau 1.0 s, offset sd 0.15 s, clamped to 0.15-4.0 s, the herd simulation's
     class (1.49x chance). A member of his group following him that stands while its formation spot lies beyond where
     follow stops waits its draw where it stands (`SafeFollowSpot` names its own position, so follow is not useful);
@@ -1289,15 +1294,16 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
 - **Log**, once a minute while his group has members or a knob acted:
   `humanizer_minute on= space= delay= facing= members= samples= within1= exact= moving= standing= defined= starts=
   herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms= cast_interrupts=
-  follow_delays= follow_ms= spaced= rotated= crowded= world_us= window_ms=` (`FormatMinute`, every field in this
-  order). One sample a second of the members (his position counts as another body):
+  follow_delays= follow_ms= spaced= rotated= crowded= world_us= window_ms= urgent_absorbed=` (`FormatMinute`, every
+  field in this order). One sample a second of the members (his position counts as another body):
   `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
   most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
   before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
   (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
-  known zone. Then what the knobs did: urgent delays drawn and their total ms, `urgent_skipped` the ones a deadline
-  cut to 0, `cast_interrupts` the casts begun during a wait that were interrupted, follow delays, and per answer
-  `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). `world_us` is the humanizer's own
+  known zone. Then what the knobs did: urgent delays held and the ms they waited (after the onset anchor),
+  `urgent_skipped` the ones a deadline cut to 0, `urgent_absorbed` the draws the jobs' own latency had spent already
+  (the bot set out at once), `cast_interrupts` the casts begun during a wait that were interrupted, follow delays,
+  and per answer `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot). `world_us` is the humanizer's own
   world-thread time in the minute (its pass and the two jobs' held-cast scans, `HumanizerWorldTimer`, two steady
   clock reads each), which playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
   minute with nothing else to log is not logged, and its world time (a pass that found no members) goes with it.

@@ -71,7 +71,7 @@ std::unordered_map<std::uint32_t, Member> members;
 struct Counters
 {
     std::atomic<std::uint64_t> urgentDelays{0}, urgentSkipped{0}, urgentMs{0}, followDelays{0}, followMs{0}, spaced{0},
-        rotated{0}, crowded{0}, nudges{0}, castInterrupts{0};
+        rotated{0}, crowded{0}, nudges{0}, castInterrupts{0}, urgentAbsorbed{0};
 };
 Counters counters;
 
@@ -205,13 +205,14 @@ void Summarise(std::uint64_t windowMs)
                         urgentMs = take(counters.urgentMs), followDelays = take(counters.followDelays),
                         followMs = take(counters.followMs), spaced = take(counters.spaced),
                         rotated = take(counters.rotated), crowded = take(counters.crowded),
-                        turned = take(counters.nudges), interrupts = take(counters.castInterrupts);
+                        turned = take(counters.nudges), interrupts = take(counters.castInterrupts),
+                        absorbed = take(counters.urgentAbsorbed);
     Humanizer::Minute const m = std::exchange(minute, Humanizer::Minute{});
     std::size_t const most = std::exchange(mostMembers, 0);
     std::uint64_t const world = std::exchange(worldNs, 0);
     // A minute with nothing else to say is not logged: its world time is then a pass that found no members.
     if (!m.samples && !urgentDelays && !urgentSkipped && !followDelays && !spaced && !rotated && !crowded && !turned
-        && !interrupts)
+        && !interrupts && !absorbed)
         return;
     Humanizer::MinuteLine line;
     line.on = act.load();
@@ -232,6 +233,7 @@ void Summarise(std::uint64_t windowMs)
     line.crowded = crowded;
     line.worldNs = world;
     line.windowMs = windowMs;
+    line.urgentAbsorbed = absorbed;
     LOG_INFO("module.leeroy", "{}", Humanizer::FormatMinute(line));
 }
 
@@ -428,8 +430,8 @@ void HumanizerSpace(std::uint32_t guid, Role role, HazardPoint from, std::option
     }
 }
 
-std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
-    std::uint32_t travelMs)
+std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs)
 {
     if (!HumanizerDelayOn())
         return 0;
@@ -439,15 +441,21 @@ std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, st
         Member& member = MemberOf(guid, nowMs);
         sampled = Humanizer::DrawDelayMs(Humanizer::kUrgent, member.traits.urgentOffsetS, member.rng);
     }
-    std::uint32_t const delay = Humanizer::DelayWithin(sampled, nowMs, deadlineMs, travelMs);
-    if (delay)
+    Humanizer::UrgentWait const wait = Humanizer::UrgentWaitFor(sampled, nowMs, onsetMs, deadlineMs, travelMs);
+    switch (wait.outcome)
     {
-        counters.urgentDelays.fetch_add(1, std::memory_order_relaxed);
-        counters.urgentMs.fetch_add(delay, std::memory_order_relaxed);
+        case Humanizer::UrgentOutcome::Waits:
+            counters.urgentDelays.fetch_add(1, std::memory_order_relaxed);
+            counters.urgentMs.fetch_add(wait.waitMs, std::memory_order_relaxed);
+            break;
+        case Humanizer::UrgentOutcome::Absorbed:
+            counters.urgentAbsorbed.fetch_add(1, std::memory_order_relaxed);
+            break;
+        case Humanizer::UrgentOutcome::Skipped:
+            counters.urgentSkipped.fetch_add(1, std::memory_order_relaxed);
+            break;
     }
-    else
-        counters.urgentSkipped.fetch_add(1, std::memory_order_relaxed);
-    return delay;
+    return wait.waitMs;
 }
 
 bool HumanizerFollowing(PlayerbotAI* ai)
