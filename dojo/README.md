@@ -621,8 +621,8 @@ profiles: plumbing), as must every `humanizer_member` line.
   note.
   A control run that failed its own case makes it `control_failed`, ahead of the relative kills (hits, paired time
   inside) and after the absolute ones (a death, the cost lines, the slowest member's band), and it is `not_exercised`
-  unless every treatment run waited 30 urgent delays, had 8 members a cloud began with inside it and 8 that show a wait
-  in their own `humanizer_member` lines.
+  unless every treatment run waited 30 urgent delays, had 8 members a cloud began with inside it and 8 with an urgent
+  draw in their own `humanizer_member` lines (which count every draw whole, whatever the onset anchor left to wait).
 - Use 5 pairs for `poison-cross`: at about 20 follow delays a member, 3 pairs can miss the line by chance. On
   `poison-clouds` each run gives about 8 urgent delays a member, so 3 pairs suffice.
 

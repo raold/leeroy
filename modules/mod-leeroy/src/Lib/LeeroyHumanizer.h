@@ -395,9 +395,9 @@ struct MinuteLine
 // nearest microsecond.
 std::string FormatMinute(MinuteLine const& line);
 
-// A member's own counts between two humanizer_member lines, for the spread between members: the urgent delays it
-// waited (above 0) and the follow delays it drew (each with its sum and sum of squares, in ms), its lapses, the spots
-// its precision moved, and its facing nudges.
+// A member's own counts between two humanizer_member lines, for the spread between members: the urgent and follow
+// delays it drew (each whole, delay plus lapse as sampled, with its sum and sum of squares, in ms), its lapses, the
+// spots its precision moved, and its facing nudges.
 struct MemberStats
 {
     std::uint64_t urgent = 0, urgentMs = 0, urgentMs2 = 0, follow = 0, followMs = 0, followMs2 = 0, lapses = 0,
@@ -406,6 +406,12 @@ struct MemberStats
     void AddFollow(std::uint32_t ms);
     bool Empty() const;
 };
+// A member's urgent answer: UrgentWaitFor's wait, and its draw whole into `stats` (delay plus lapse as sampled, its
+// lapse counted) whatever the anchor leaves of it to wait (a draw the latency absorbed or a deadline skipped
+// included), so the spread between members reads the profiles' own draws, the quantity the dojo's profiles A/B
+// registered while every draw was waited in full. No stats (Measure off): the wait alone.
+UrgentWait AnswerUrgent(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs, MemberStats* stats);
 struct MemberLine
 {
     std::uint32_t guid = 0;

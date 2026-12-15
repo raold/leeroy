@@ -40,8 +40,9 @@ A/B's keep target (HIT_KEEP x control), no death, and time inside a cloud paired
 PROFILE_INSIDE_TOLERANCE_MS; the slowest profiled member's median reaction (poison to its first move out) must be within
 PROFILE_WORST_MEDIAN_MS or within PROFILE_WORST_RISE_MS of its own control median (the band alone when the control
 never timed it); it judges the urgent spread with the same noise-corrected tests on the members' urgent delays,
-and every treatment run must also show URGENT_MIN_MEMBERS members waiting in their own `humanizer_member` lines. The
-same order holds: a failed control voids its relative kills (hits, paired time inside).
+and every treatment run must also show URGENT_MIN_MEMBERS members with an urgent draw in their own `humanizer_member`
+lines (which count every draw whole). The same order holds: a failed control voids its relative kills (hits, paired
+time inside).
 """
 from __future__ import annotations
 
@@ -953,7 +954,7 @@ def _clouds_gates(sides, measured, notes, members_waited=None):
     """poison-clouds' two gates. `control_failed`: a control run failed its own case (deaths, or members staying in
     clouds over poison.CLOUD_STAYED_SHARE): the baseline is not clean, so nothing is kept against it. `exercised`:
     EVERY treatment run waited URGENT_MIN_WAITS urgent delays and had URGENT_MIN_MEMBERS members a cloud began with
-    inside it (and, given `members_waited` per pair, that many members whose own lines show a wait)."""
+    inside it (and, given `members_waited` per pair, that many members whose own lines show an urgent draw)."""
     failed = [f"pair {r['pair']}: " + "; ".join((r.get("outcome") or []) + (
         [f"{r['deaths']} deaths"] if r.get("deaths") else [])) for r in sides["control"]
         if r.get("outcome") or r.get("deaths")]
@@ -977,7 +978,7 @@ def _clouds_gates(sides, measured, notes, members_waited=None):
         short = [run for run in per_run if not run["exercised"]]
         notes.append("not exercised: " + "; ".join(
             f"pair {run['pair']} waited {run['waits']} urgent delays with {run['exposed_members']} members a cloud "
-            f"began with inside" + (f" and {run['members_waited']} with a wait of their own"
+            f"began with inside" + (f" and {run['members_waited']} with an urgent draw of their own"
                                     if run["members_waited"] is not None else "") for run in short)
             + f" (every treatment run needs {URGENT_MIN_WAITS} waits and {URGENT_MIN_MEMBERS} members)")
     return bool(failed), exercised
@@ -1099,7 +1100,7 @@ def _clouds_profiles(sides, measured, kill, relative, misses, notes):
     pair's mean, over the members in both runs, of the rise per exposure; kill when the mean over pairs is over
     PROFILE_INSIDE_TOLERANCE_MS and so is a majority of pairs, a miss when the pairs disagree). Returns
     (control_failed, exercised): every treatment run must also show URGENT_MIN_MEMBERS members whose own
-    humanizer_member lines waited an urgent delay."""
+    humanizer_member lines drew an urgent delay (they count every draw whole, whatever the anchor left to wait)."""
     _clouds_report(sides, measured)
     notes += _moving_note(measured)
     members_waited = {r["pair"]: sum(1 for m in ((r.get("members") or {}).get("members") or {}).values()

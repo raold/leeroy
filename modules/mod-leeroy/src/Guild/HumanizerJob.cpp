@@ -568,12 +568,8 @@ std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, st
         Member& member = MemberOf(guid, nowMs);
         Humanizer::Draw const draw =
             Humanizer::DrawDelay(Humanizer::kUrgent, member.traits.urgentOffsetS, InEffect(member), member.rng);
-        wait = Humanizer::UrgentWaitFor(draw, nowMs, onsetMs, deadlineMs, travelMs);
-        if (wait.outcome == Humanizer::UrgentOutcome::Waits && Measuring())
-        {
-            member.stats.AddUrgent(wait.waitMs);
-            member.stats.lapses += wait.lapsed;
-        }
+        wait = Humanizer::AnswerUrgent(draw, nowMs, onsetMs, deadlineMs, travelMs,
+            Measuring() ? &member.stats : nullptr);
     }
     switch (wait.outcome)
     {

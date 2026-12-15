@@ -1091,6 +1091,60 @@ LEEROY_TEST(Humanizer_AProfiledUrgentDrawIsStillAReactionTimeFromTheOnset)
     }
 }
 
+LEEROY_TEST(Humanizer_TheMemberStatsTakeEveryUrgentDrawWhole)
+{
+    std::uint64_t const now = 10000;
+    Draw const late{400, 300};
+    MemberStats stats;
+    // The latency spent the whole draw: nothing to wait, and the member's stats still take all 700 ms and its lapse.
+    UrgentWait const absorbed = AnswerUrgent(late, now, now - 900, std::nullopt, 0, &stats);
+    CHECK(absorbed.outcome == UrgentOutcome::Absorbed);
+    CHECK_EQ(absorbed.waitMs, 0u);
+    CHECK_EQ(stats.urgent, 1u);
+    CHECK_EQ(stats.urgentMs, 700u);
+    CHECK_EQ(stats.urgentMs2, 490000u);
+    CHECK_EQ(stats.lapses, 1u);
+    // 500 ms spent: 200 of the lapse are waited, and the stats take the whole 700 again.
+    UrgentWait const part = AnswerUrgent(late, now, now - 500, std::nullopt, 0, &stats);
+    CHECK(part.outcome == UrgentOutcome::Waits);
+    CHECK_EQ(part.waitMs, 200u);
+    CHECK_EQ(stats.urgent, 2u);
+    CHECK_EQ(stats.urgentMs, 1400u);
+    CHECK_EQ(stats.lapses, 2u);
+    // A deadline skips it: the whole draw all the same, and no lapse it did not draw.
+    UrgentWait const skipped = AnswerUrgent(Draw{480, 0}, now, std::nullopt, now + 100, 300, &stats);
+    CHECK(skipped.outcome == UrgentOutcome::Skipped);
+    CHECK_EQ(stats.urgent, 3u);
+    CHECK_EQ(stats.urgentMs, 1880u);
+    CHECK_EQ(stats.urgentMs2, 2u * 490000u + 480u * 480u);
+    CHECK_EQ(stats.lapses, 2u);
+    // The wait is UrgentWaitFor's, with or without stats; without them nothing is counted.
+    Rng rng(63);
+    Profile always = kNeutral;
+    always.lapseChance = 1.0;
+    MemberStats seen;
+    std::uint64_t sum = 0, lapses = 0;
+    for (int i = 0; i < 2000; ++i)
+    {
+        Draw const d = DrawDelay(kUrgent, 0.0, i % 2 ? always : kNeutral, rng);
+        std::uint64_t const onset = now - static_cast<std::uint64_t>(rng.Uniform(0.0, 1200.0));
+        std::optional<std::uint64_t> const deadline =
+            i % 3 ? std::optional<std::uint64_t>(now + static_cast<std::uint64_t>(rng.Uniform(0.0, 3000.0)))
+                  : std::nullopt;
+        UrgentWait const plain = UrgentWaitFor(d, now, onset, deadline, 400);
+        UrgentWait const with = AnswerUrgent(d, now, onset, deadline, 400, &seen);
+        UrgentWait const without = AnswerUrgent(d, now, onset, deadline, 400, nullptr);
+        CHECK(with.waitMs == plain.waitMs && with.outcome == plain.outcome && with.lapsed == plain.lapsed);
+        CHECK(without.waitMs == plain.waitMs && without.outcome == plain.outcome && without.lapsed == plain.lapsed);
+        sum += d.ms + d.lapseMs;
+        lapses += d.lapseMs > 0;
+    }
+    CHECK_EQ(seen.urgent, 2000u);
+    CHECK_EQ(seen.urgentMs, sum);
+    CHECK_EQ(seen.lapses, lapses);
+    CHECK(lapses > 900u);
+}
+
 LEEROY_TEST(Humanizer_FollowWaitsOutALapseOnce)
 {
     Profile always = kNeutral;

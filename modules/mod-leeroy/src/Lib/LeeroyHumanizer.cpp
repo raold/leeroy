@@ -539,6 +539,17 @@ void MemberStats::AddFollow(std::uint32_t ms)
 
 bool MemberStats::Empty() const { return !urgent && !follow && !lapses && !jittered && !nudges; }
 
+UrgentWait AnswerUrgent(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs, MemberStats* stats)
+{
+    if (stats)
+    {
+        stats->AddUrgent(draw.ms + draw.lapseMs);
+        stats->lapses += draw.lapseMs > 0;
+    }
+    return UrgentWaitFor(draw, nowMs, onsetMs, deadlineMs, travelMs);
+}
+
 std::string FormatMember(MemberLine const& line)
 {
     std::string out = "humanizer_member";

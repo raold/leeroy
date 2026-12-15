@@ -1372,7 +1372,7 @@ class CloudsProfilesVerdictTest(unittest.TestCase):
         low = self.judge(by_pair={2: dict(urgents=0)})
         self.assertEqual(low["decision"], "not_exercised")
         self.assertEqual([run["exercised"] for run in low["measured"]["urgent"]["runs"]], [True, False, True])
-        # Plenty of waits in the minute line, but only 7 members waited in their own lines in one run.
+        # Plenty of waits in the minute line, but only 7 members drew in their own lines in one run.
         seven = profile_lines("treatment", 3, spread_sd=400.0, follows=0, urgents=10, members=7,
                               urgent_delays=240)
         narrow = self.judge(by_pair={3: dict(lines=seven)})
