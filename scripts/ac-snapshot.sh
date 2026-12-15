@@ -3,6 +3,8 @@
 # mod-ollama-chat, mod-dungeon-clear and mod-individual-progression into this repo so they are versioned. The live files stay the
 # source of truth: this only snapshots them. Secrets are masked on the way in, and the copies are then
 # checked against the real values before anything can be committed.
+# Private IPv4 addresses (RFC 1918, 100.64.0.0/10, 169.254.0.0/16) are masked by value to <lan-address> wherever
+# they appear in a config, and the check fails if one survives in config/ or patches/.
 #
 # Usage: ac-snapshot.sh
 #
@@ -21,12 +23,18 @@ OUT_CONF="$OUT/config"
 # they are kept; anything else becomes "<redacted>".
 SECRET_KEYS='[A-Za-z0-9_.]*(DatabaseInfo|Secret|Token|ApiKey|Password)'
 
+# Private IPv4 literals: RFC 1918, CGNAT (Tailscale) and link-local. Whole dotted quads only: not part of a
+# longer dotted number, octets bounded to 0-255.
+O='(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+LAN_RE="(?<![0-9.])(?:10(?:\.$O){3}|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.$O){2}|192\.168(?:\.$O){2}|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(?:\.$O){2}|169\.254(?:\.$O){2})(?![0-9]|\.[0-9])"
+export LAN_RE
+
 mask() {
     sed -E "/^[[:space:]]*${SECRET_KEYS}[[:space:]]*=/{
         /=[[:space:]]*(\"\")?[[:space:]]*\$/b
         /=[[:space:]]*[0-9]+[[:space:]]*\$/b
         s/=.*/= \"<redacted>\"/
-    }" "$1"
+    }" "$1" | perl -pe 'BEGIN { $re = qr/$ENV{LAN_RE}/ } s/$re/<lan-address>/g'
 }
 
 # --- configs -------------------------------------------------------------
@@ -77,3 +85,12 @@ while IFS= read -r line; do
 done < <(grep -hE "^[[:space:]]*${SECRET_KEYS}[[:space:]]*=" "$AC_CONF"/*.conf "$AC_MODCONF"/*.conf)
 [ "$leaks" -eq 0 ] || die "secrets leaked into the snapshot; it was not cleaned up, fix the mask before committing"
 log "leak check passed"
+
+# A private address must not survive anywhere in the copies, whatever key or comment held it. Unlike the secret
+# check, a value in a .conf.dist template is not exempt. Only file names are printed.
+while IFS= read -r hit; do
+    warn "a private network address appears in ${hit#"$OUT"/}"
+    leaks=1
+done < <(grep -rlP -- "$LAN_RE" "$OUT_CONF" "$OUT/patches" || true)
+[ "$leaks" -eq 0 ] || die "private network addresses in the snapshot; it was not cleaned up, fix the mask before committing"
+log "address check passed"
