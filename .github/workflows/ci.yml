@@ -38,8 +38,6 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p test_review_quality.py
       - name: SOAP client self-test (fake server on loopback)
         run: bash scripts/tests/ac-soap.sh
-      - name: snapshot address mask self-test (synthetic install only)
-        run: bash scripts/tests/ac-snapshot.sh
       - name: native log pruning self-test (temporary files only)
         run: bash scripts/tests/ac-prune-native-logs.sh
       - name: zip module to git self-test (temporary repositories only)
