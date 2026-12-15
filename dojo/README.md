@@ -613,8 +613,12 @@ profiles: plumbing), as must every `humanizer_member` line.
   humanizer, so its lines stay relative (PM ruling, 2026-12-12): hits within the 1.2x keep target and the shared 1.5x
   kill line, no death, and time inside a cloud paired by member, killed when the mean over pairs of the members' rise
   per exposure is over 250 ms and so is a majority of pairs (the profiles keep the population's mean reaction; a mean
-  over it that the pairs disagree on is a miss). An absolute band covers the slowest profiled member: its median
-  reaction (poison to its first move out, or the exit-based estimate on a coarse tick; over 5 or more) at most 1500 ms.
+  over it that the pairs disagree on is a miss). A band covers the slowest profiled member: its median reaction
+  (poison to its first move out, or the exit-based estimate on a coarse tick; over 5 or more) kills only when it is
+  over 1500 ms and over that member's own control median by more than 250 ms (PM ruling 2026-12-15, pre-registered:
+  on 2026-12-15 guid 8 took 1586 ms with its profile and 1580 ms without, a caster as slow either way); the receipt's
+  `worst_member` shows both medians, and a member the control never timed is judged on the 1500 ms line alone, with a
+  note.
   A control run that failed its own case makes it `control_failed`, ahead of the relative kills (hits, paired time
   inside) and after the absolute ones (a death, the cost lines, the slowest member's band), and it is `not_exercised`
   unless every treatment run waited 30 urgent delays, had 8 members a cloud began with inside it and 8 that show a wait

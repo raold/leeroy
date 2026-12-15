@@ -1285,8 +1285,8 @@ class CloudsProfilesVerdictTest(unittest.TestCase):
         self.assertEqual(result["decision"], "kill")
         self.assertTrue(any("slowest member's median reaction" in k for k in result["kill_reasons"]))
         self.assertEqual(result["measured"]["worst_member"],
-                         dict(guid=100, median_ms=1600, n=24, line_ms=1500,
-                              basis="first move out (measured, one world tick)"))
+                         dict(guid=100, median_ms=1600, n=24, line_ms=1500, control_median_ms=850, control_n=24,
+                              rise_ms=750, rise_line_ms=250, basis="first move out (measured, one world tick)"))
         edge = [1500 if n % 9 == 0 else 1000 for n in range(72)]
         self.assertEqual(self.judge(treatment=dict(answers=edge))["decision"], "keep")
         # The band times the first movement: a member moving at 1.4 s but out of the reach at 2.6 s is inside it.
@@ -1294,6 +1294,49 @@ class CloudsProfilesVerdictTest(unittest.TestCase):
                                          moves=[1400 if n % 9 == 0 else 800 for n in range(72)]))
         self.assertEqual(walk["decision"], "keep", walk["problems"])
         self.assertEqual(walk["measured"]["worst_member"]["median_ms"], 1400)
+
+    def test_the_slowest_member_is_set_against_its_own_control(self):
+        """PM ruling 2026-12-15, pre-registered: a kill only when the slowest member's treatment median is over 1500 ms
+        AND over that member's own control median by more than 250 ms."""
+        def one(slow, fill=1000):
+            return [slow if n % 9 == 0 else fill for n in range(72)]
+        # The 1214d receipt's shape: guid 8 as slow without its profile (control 1580, treatment 1586) is no kill, and
+        # the receipt shows both medians.
+        same = self.judge(treatment=dict(answers=one(1586)), control=dict(answers=one(1580, 850)))
+        self.assertEqual(same["decision"], "keep", same["problems"])
+        worst = same["measured"]["worst_member"]
+        self.assertEqual((worst["guid"], worst["median_ms"], worst["control_median_ms"], worst["rise_ms"]),
+                         (100, 1586, 1580, 6))
+        self.assertTrue(any("1586 ms" in n and "1580 ms" in n for n in same["notes"]), same["notes"])
+        # Treatment 1800 against its control's 1400: over the band and 400 ms over its own control, a kill naming both.
+        slower = self.judge(treatment=dict(answers=one(1800)), control=dict(answers=one(1400, 850)))
+        self.assertEqual(slower["decision"], "kill")
+        reason = next(k for k in slower["kill_reasons"] if "slowest member's median reaction" in k)
+        self.assertIn("1800 ms", reason)
+        self.assertIn("1400 ms", reason)
+        # Treatment 1400 against 1000: 400 ms slower, but under the 1500 ms band.
+        under = self.judge(treatment=dict(answers=one(1400)), control=dict(answers=one(1000, 850)))
+        self.assertEqual(under["decision"], "keep", under["problems"])
+        # Both lines are strict: over 1500 by exactly 250 more than its control is no kill.
+        edge = self.judge(treatment=dict(answers=one(1750)), control=dict(answers=one(1500, 850)))
+        self.assertEqual(edge["decision"], "keep", edge["problems"])
+        self.assertEqual(edge["measured"]["worst_member"]["rise_ms"], 250)
+
+    def test_a_slowest_member_the_control_never_timed_is_judged_on_the_band_alone(self):
+        alone = cloud_members([850] * 72)
+        del alone[100]
+        slow = [1600 if n % 9 == 0 else 1000 for n in range(72)]
+        result = self.judge(treatment=dict(answers=slow), control=dict(members=alone))
+        self.assertEqual(result["decision"], "kill")
+        worst = result["measured"]["worst_member"]
+        self.assertEqual((worst["guid"], worst["median_ms"], worst["control_median_ms"], worst["control_n"],
+                          worst["rise_ms"]), (100, 1600, None, 0, None))
+        self.assertTrue(any("no reaction" in n and "1500 ms line alone" in n for n in result["notes"]),
+                        result["notes"])
+        fine = self.judge(treatment=dict(answers=[1400 if n % 9 == 0 else 1000 for n in range(72)]),
+                          control=dict(members=alone))
+        self.assertEqual(fine["decision"], "keep", fine["problems"])
+        self.assertTrue(any("1500 ms line alone" in n for n in fine["notes"]), fine["notes"])
 
     def test_hits_stay_relative_to_the_humanizer_alone(self):
         self.assertEqual(self.judge(control=dict(hits=18), treatment=dict(hits=21))["decision"], "keep")

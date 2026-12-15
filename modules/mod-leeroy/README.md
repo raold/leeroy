@@ -1435,8 +1435,8 @@ test, and each member against itself in the control), and deaths and hits are no
 kill when deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). On `poison-cross` its
 keep covers follow and precision; `--case poison-clouds` is the case that makes the urgent delay act, and there the
 urgent spread, hits within 1.2x of the humanizer alone, time inside a cloud paired by member (250 ms), the slowest
-member's median reaction, poison to first movement (1.5 s), and whether every run exercised the path are judged; the
-report's scope says which.
+member's median reaction, poison to first movement (a kill over 1.5 s and over its own control median by more than
+250 ms), and whether every run exercised the path are judged; the report's scope says which.
 H1 does
 not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.

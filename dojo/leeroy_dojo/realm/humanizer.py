@@ -38,7 +38,8 @@ ahead of the kills that compare against it (hits, exit) but after the absolute o
 `flip="profiles"` (PM ruling R-B) the control already runs the humanizer, so the relative lines stay: hits within the
 A/B's keep target (HIT_KEEP x control), no death, and time inside a cloud paired by member within
 PROFILE_INSIDE_TOLERANCE_MS; the slowest profiled member's median reaction (poison to its first move out) must be within
-PROFILE_WORST_MEDIAN_MS; it judges the urgent spread with the same noise-corrected tests on the members' urgent delays,
+PROFILE_WORST_MEDIAN_MS or within PROFILE_WORST_RISE_MS of its own control median (the band alone when the control
+never timed it); it judges the urgent spread with the same noise-corrected tests on the members' urgent delays,
 and every treatment run must also show URGENT_MIN_MEMBERS members waiting in their own `humanizer_member` lines. The
 same order holds: a failed control voids its relative kills (hits, paired time inside).
 """
@@ -111,9 +112,13 @@ CLOUD_STAYED_MS = poison.STAYED_MS
 # population's mean reaction (0.995), so a member's mean time inside a cloud per exposure may rise by a quarter second
 # (lapses and noise) over its own in the control, paired by member and pair, no more; and the slowest profiled member
 # (its median reaction, poison to first movement, over MIN_MEMBER_DRAWS or more) stays within an absolute band a quarter
-# second wider than the population's CLOUDS_MEDIAN_MS, room for the slowest reaction scale (1.3x) and no more.
+# second wider than the population's CLOUDS_MEDIAN_MS, room for the slowest reaction scale (1.3x) and no more, or
+# within PROFILE_WORST_RISE_MS of its own control median (PM ruling 2026-12-15, pre-registered: a member as slow
+# without its profile, a caster waiting out its casts, is not the profile's doing). It kills only over both lines; a
+# member the control never timed is judged on the band alone, and a note says so.
 PROFILE_INSIDE_TOLERANCE_MS = 250.0
 PROFILE_WORST_MEDIAN_MS = 1500
+PROFILE_WORST_RISE_MS = 250
 CLOUD_MEMBERS = 9
 MIN_PAIRS = 3
 MAX_PAIRS = 20
@@ -1088,11 +1093,13 @@ def _clouds_profiles(sides, measured, kill, relative, misses, notes):
     """poison-clouds, the profiles flip (PM ruling R-B), against #597's humanizer as its control. Absolute kills (into
     `kill`): a treatment death and the cost lines (shared), the slowest profiled member's median reaction (poison to
     its first move out, or the exit-based estimate as `reaction_basis` says) over PROFILE_WORST_MEDIAN_MS (members with
-    MIN_MEMBER_DRAWS reactions). Relative kills (into `relative`, voided by a failed control): hits over the A/B's line
-    (shared; the 1.2x keep target is _profiles_success's) and time inside paired by member (each pair's mean, over the
-    members in both runs, of the rise per exposure; kill when the mean over pairs is over PROFILE_INSIDE_TOLERANCE_MS
-    and so is a majority of pairs, a miss when the pairs disagree). Returns (control_failed, exercised): every
-    treatment run must also show URGENT_MIN_MEMBERS members whose own humanizer_member lines waited an urgent delay."""
+    MIN_MEMBER_DRAWS reactions) and over its own control median by more than PROFILE_WORST_RISE_MS (the band alone, with
+    a note, when the control has no reaction of it). Relative kills (into `relative`, voided by a failed control): hits
+    over the A/B's line (shared; the 1.2x keep target is _profiles_success's) and time inside paired by member (each
+    pair's mean, over the members in both runs, of the rise per exposure; kill when the mean over pairs is over
+    PROFILE_INSIDE_TOLERANCE_MS and so is a majority of pairs, a miss when the pairs disagree). Returns
+    (control_failed, exercised): every treatment run must also show URGENT_MIN_MEMBERS members whose own
+    humanizer_member lines waited an urgent delay."""
     _clouds_report(sides, measured)
     notes += _moving_note(measured)
     members_waited = {r["pair"]: sum(1 for m in ((r.get("members") or {}).get("members") or {}).values()
@@ -1128,13 +1135,29 @@ def _clouds_profiles(sides, measured, kill, relative, misses, notes):
             reactions.setdefault(guid, []).extend(m.get(key) or [])
     medians = {g: poison._quantile(a, 0.5) for g, a in reactions.items() if len(a) >= MIN_MEMBER_DRAWS}
     worst = max(medians, key=medians.get) if medians else None
-    measured["worst_member"] = dict(guid=worst, median_ms=medians.get(worst), n=len(reactions.get(worst, [])),
-                                    line_ms=PROFILE_WORST_MEDIAN_MS, basis=basis) if worst is not None else None
     if worst is None:
+        measured["worst_member"] = None
         misses.append(f"no member gave {MIN_MEMBER_DRAWS} reactions to a cloud in the treatment")
-    elif medians[worst] > PROFILE_WORST_MEDIAN_MS:
-        kill.append(f"the slowest member's median reaction to a cloud ({basis}) took {medians[worst]} ms, over "
-                    f"{PROFILE_WORST_MEDIAN_MS} ms")
+        return control_failed, exercised
+    # The same member in the control (PM ruling 2026-12-15): a member as slow without its profile is not the profile's.
+    own = [a for r in sides["control"] for a in ((r.get("cloud_members") or {}).get(worst) or {}).get(key) or []]
+    median, base = medians[worst], poison._quantile(own, 0.5)
+    rise = median - base if base is not None else None
+    measured["worst_member"] = dict(guid=worst, median_ms=median, n=len(reactions[worst]),
+                                    line_ms=PROFILE_WORST_MEDIAN_MS, control_median_ms=base, control_n=len(own),
+                                    rise_ms=rise, rise_line_ms=PROFILE_WORST_RISE_MS, basis=basis)
+    took = f"the slowest member's median reaction to a cloud ({basis}) took {median} ms"
+    if base is None:
+        notes.append(f"the slowest member (guid {worst}) gave no reaction to a cloud in the control: it is judged on "
+                     f"the {PROFILE_WORST_MEDIAN_MS} ms line alone")
+        if median > PROFILE_WORST_MEDIAN_MS:
+            kill.append(f"{took}, over {PROFILE_WORST_MEDIAN_MS} ms (no control reaction to set it against)")
+    elif median > PROFILE_WORST_MEDIAN_MS and rise > PROFILE_WORST_RISE_MS:
+        kill.append(f"{took}, over {PROFILE_WORST_MEDIAN_MS} ms and {rise} ms over its own control median of {base} ms "
+                    f"(more than {PROFILE_WORST_RISE_MS} ms)")
+    elif median > PROFILE_WORST_MEDIAN_MS:
+        notes.append(f"{took}, over {PROFILE_WORST_MEDIAN_MS} ms, but its own control median was {base} ms (within "
+                     f"{PROFILE_WORST_RISE_MS} ms): as slow without its profile, so no kill")
     return control_failed, exercised
 
 
