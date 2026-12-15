@@ -14,6 +14,16 @@ round. A static ground zone with no landing deadline is where mod-leeroy's hazar
 delay, and the run loads no mechanic table, so the exit is the only thing of mod-leeroy that moves a member out, with
 every stock combat strategy on. It passes with no death and every exposure answered (each member left each cloud
 while its poison was on); the humanizer A/B (`humanizer-ab --case poison-clouds`) judges the rest.
+
+`follow` is the humanizer's follow case. Its follow delay holds a member of the owner's group that stands while its
+formation spot moves off, but only through playerbots' own follow under him and never while a walking hazard is in the
+member's snapshot, so neither the crossing (dungeon-clear moves the members, and the slimes walk) nor a spot near the
+lanes can show it. Here the members take his addN habits (mod-leeroy's RaidHabits: him as master, stock follow, the
+arrow formation) and no clear; once Patchwerk is dead the party is set down in his room, about 100 yards from every
+lane, and the owner walks a leg of about 15 yards, stands 8 s, and walks the next, 8 legs out and back. Each leg times
+every member at rest when he set out, from his first step to its first move. It passes with no death and members
+following every leg (at most 2% of the timed starts never moved); the humanizer A/B (`humanizer-ab --case
+poison-follow`) reads the rest.
 """
 import json
 import math
@@ -27,7 +37,7 @@ from .layout import LayoutError, read_conf
 from .mechanics import MechanicConnection
 from .ra import RaError
 
-CASES = ("cross", "rest", "rez", "rez-solo", "clouds")
+CASES = ("cross", "rest", "rez", "rez-solo", "clouds", "follow")
 # The clouds case: DojoPoison.cpp's CloudRounds rounds of one cloud under each of the 9 members. The observation must
 # show every round placed (8 members alive at least), the cloud's poison seen, no summon refused and at most
 # CLOUD_MAX_UNSTARTED clouds whose poison never began. The fight is a covariate (combat and dummy shares), not a gate:
@@ -42,6 +52,12 @@ CLOUD_STAYED_SHARE = 0.02
 # An exposure with no answer (a member that never moved, or never left) counts in the quantiles at the cloud's life
 # less its first second: it stood there at least that long.
 STAYED_MS = 7000
+# The follow case: DojoPoisonGeometry.h's WalkLegs legs, each followed by DojoPoison.cpp's WalkStopMs stop. A start that
+# never moved before the next leg counts in the quantiles at the stop (it stood at least that long), and the case fails
+# only above this share of the timed starts (a member a wall or a stuck path holds, as a channel holds one in a cloud).
+FOLLOW_LEGS = 8
+FOLLOW_STILL_MS = 8000
+FOLLOW_STILL_SHARE = 0.02
 REZ_CASES = ("rez", "rez-solo")
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
 # with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
@@ -221,6 +237,60 @@ def clouds_summary(clouds):
                 dummy_share=clouds["dummy_ticks"] / ticks if ticks else None)
 
 
+FOLLOW_COUNTS = ("legs", "planned", "stop_ms", "member_ticks", "combat_ticks")
+FOLLOW_MEMBER_COUNTS = ("slot", "guid", "starts", "moved", "still", "moving", "lost")
+FOLLOW_ENDS = ("moved", "still", "moving", "lost")
+
+
+def follow_valid(follow):
+    """The follow block of the native observation, as DojoPoison.cpp's Status writes it, and consistent: each member's
+    leg starts add up to how they ended (and the one still open), its kept first moves to its moved count (up to 64),
+    and every leg set out was walked (a time for each, but the one under way)."""
+    if not (isinstance(follow, dict) and all(type(follow.get(k)) is int and follow[k] >= 0 for k in FOLLOW_COUNTS)
+            and isinstance(follow.get("leg_walk_ms"), list)
+            and all(type(a) is int and a >= 0 for a in follow["leg_walk_ms"])
+            and isinstance(follow.get("members"), list) and len(follow["members"]) == 9):
+        return False
+    if not follow["legs"] - 1 <= len(follow["leg_walk_ms"]) <= follow["legs"] <= follow["planned"]:
+        return False
+    if follow["combat_ticks"] > follow["member_ticks"]:
+        return False
+    for m in follow["members"]:
+        if not (isinstance(m, dict) and all(type(m.get(k)) is int and m[k] >= 0 for k in FOLLOW_MEMBER_COUNTS)
+                and type(m.get("open")) is bool and isinstance(m.get("moves"), list)
+                and all(type(a) is int and a >= 0 for a in m["moves"])
+                and sum(m[k] for k in FOLLOW_ENDS) + m["open"] == m["starts"] <= follow["legs"]
+                and len(m["moves"]) == min(m["moved"], 64)):
+            return False
+    return sorted(m["slot"] for m in follow["members"]) == list(range(9))
+
+
+def follow_summary(follow):
+    """The follow block pooled over the members: the legs walked, the starts by how they ended, and the timed starts
+    (each first move, each still start at FOLLOW_STILL_MS) with their median and p90; the fight's share of member ticks
+    (a covariate: the walk meets nothing to fight)."""
+    members = follow["members"]
+    moves = [a for m in members for a in m["moves"]]
+    still = sum(m["still"] for m in members)
+    timed = moves + [FOLLOW_STILL_MS] * still
+    ticks = follow["member_ticks"]
+    return dict(legs=follow["legs"], planned=follow["planned"], leg_walk_ms=list(follow["leg_walk_ms"]),
+                starts=sum(m["starts"] for m in members), moved=sum(m["moved"] for m in members), still=still,
+                moving=sum(m["moving"] for m in members), lost=sum(m["lost"] for m in members),
+                timed=len(timed), moves=moves, start_median_ms=_quantile(timed, 0.5),
+                start_p90_ms=_quantile(timed, 0.9),
+                combat_share=follow["combat_ticks"] / ticks if ticks else None)
+
+
+def follow_outcome(summary):
+    """The follow case's own rule: the members followed his legs (at most FOLLOW_STILL_SHARE of the timed starts never
+    moved before the next leg)."""
+    if summary["timed"] and summary["still"] / summary["timed"] > FOLLOW_STILL_SHARE:
+        return [f"members never followed the owner's leg in {summary['still']} of {summary['timed']} starts from rest "
+                f"(over {FOLLOW_STILL_SHARE:.0%})"]
+    return []
+
+
 def verdict(o, counts, *, token, case):
     """Plumbing problems mean the run measured nothing; behaviour problems are the candidate's failures."""
     plumbing, behavior = [], []
@@ -258,6 +328,8 @@ def verdict(o, counts, *, token, case):
                         solo=o.get("solo") if case == "rez-solo" else None,
                         clouds=clouds_summary(o["clouds"])
                         if case == "clouds" and clouds_valid(o.get("clouds")) else None,
+                        follow=follow_summary(o["follow"])
+                        if case == "follow" and follow_valid(o.get("follow")) else None,
                         group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
                         if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
@@ -322,6 +394,22 @@ def verdict(o, counts, *, token, case):
             unstarted = sum(m["unstarted"] for m in clouds["members"])
             if unstarted > CLOUD_MAX_UNSTARTED:
                 plumbing.append(f"{unstarted} clouds never started their poison (at most {CLOUD_MAX_UNSTARTED})")
+    elif case == "follow":
+        # Away from the lanes, with nothing to fight: the case's own evidence that the walk happened where the follow
+        # hold can act.
+        follow = o.get("follow")
+        if not follow_valid(follow):
+            plumbing.append("invalid follow")
+        else:
+            if follow["legs"] != FOLLOW_LEGS or len(follow["leg_walk_ms"]) != FOLLOW_LEGS:
+                plumbing.append(f"the owner walked {len(follow['leg_walk_ms'])} of {FOLLOW_LEGS} legs")
+            if not any(m["moved"] + m["still"] for m in follow["members"]):
+                plumbing.append("no member stood at rest when the owner set out: no follow start was timed")
+            if follow["combat_ticks"]:
+                plumbing.append("a member fought on the walk: stock follow was not what moved it")
+        if o["slime_seen_samples"]:
+            plumbing.append("a Living Poison slime came within 70 yards of the walk: its walking zone stands the "
+                            "follow hold down")
     else:
         if o["slime_seen_samples"] < 1:
             plumbing.append("no Living Poison slime was ever present near the party")
@@ -370,6 +458,8 @@ def verdict(o, counts, *, token, case):
         if summary["exposures"] and summary["stayed"] / summary["exposures"] > CLOUD_STAYED_SHARE:
             behavior.append(f"members stayed in a cloud until it went in {summary['stayed']} of "
                             f"{summary['exposures']} exposures (over {CLOUD_STAYED_SHARE:.0%})")
+    if case == "follow":
+        behavior += follow_outcome(follow_summary(o["follow"]))
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
@@ -461,8 +551,9 @@ def run(layout, *, case, profile=False, log=print):
         offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "1" if case == "rest" else "0"})
         report["run_source"] = raids.provenance(layout)
         # The clouds case loads no mechanic table: mod-leeroy's responder would answer a cloud at once (a landed
-        # mechanic never waits), and the case measures the hazard exit's own urgent path.
-        if case != "clouds":
+        # mechanic never waits), and the case measures the hazard exit's own urgent path. The follow case meets no
+        # mechanic at all.
+        if case not in ("clouds", "follow"):
             feed = MechanicConnection(layout, guild=prepared["guild"], map_id=533)
             feed.__enter__()
         started_at = time.time()

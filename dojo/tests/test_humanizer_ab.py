@@ -863,5 +863,112 @@ class CloudsMeasuresTest(unittest.TestCase):
         self.assertEqual(humanizer.clouds_measures(broken)["plumbing"], ["no cloud, time or death receipt"])
 
 
+
+def follow_native(moves=600, still=0, moving=0):
+    """The native follow block of a run: 8 legs, every member at rest at each and moving after `moves` ms."""
+    members = [dict(slot=i, guid=100 + i, starts=8, moved=8 - still - moving, still=still, moving=moving, lost=0,
+                    open=False, moves=[moves] * (8 - still - moving)) for i in range(9)]
+    return dict(legs=8, planned=8, leg_walk_ms=[2200] * 8, stop_ms=8000, member_ticks=9000, combat_ticks=0,
+                members=members)
+
+
+def follow_runs(pairs=3, *, control_ms=250, treatment_ms=1750, delays=72, by_pair=None, treatment_lines=None):
+    """poison-follow pairs: both sides sample the party; the treatment's minute line draws `delays` follow delays
+    (mean 1500 ms) unless `by_pair` gives a pair its own count."""
+    out = []
+    for pair in range(1, pairs + 1):
+        for side in humanizer.order(pair):
+            treated = side == "treatment"
+            drawn = (by_pair or {}).get(pair, delays) if treated else 0
+            lines = (treatment_lines if treated and treatment_lines is not None
+                     else [minute(on=int(treated), follow_delays=drawn, follow_ms=1500 * drawn)])
+            r = record(side, pair, case="poison-follow", lines=lines)
+            measures = humanizer.follow_measures(dict(observation=dict(
+                observe_ms=90000, samples=1800, poison_hit_events=0, deaths=[],
+                follow=follow_native(treatment_ms if treated else control_ms))))
+            measures.pop("plumbing")
+            r.update(measures)
+            out.append(r)
+    return out
+
+
+class FollowMeasuresTest(unittest.TestCase):
+    def test_a_clean_run_reads_its_timed_starts_and_no_hits(self):
+        found = humanizer.follow_measures(dict(observation=dict(observe_ms=90000, samples=1800, poison_hit_events=0,
+                                                                deaths=[], follow=follow_native(400, still=1))))
+        self.assertEqual(found["plumbing"], [])
+        self.assertEqual((found["hits"], found["member_minutes"], found["deaths"]), (0, 13.5, 0))
+        self.assertEqual(sorted(set(found["follow_starts"])), [400, humanizer.poison.FOLLOW_STILL_MS])
+        self.assertEqual((len(found["follow_starts"]), found["follow_still"], found["follow_legs"]), (72, 9, 8))
+        self.assertAlmostEqual(found["tick_ms"], 50.0)
+        # Nine still starts in 72 is over the case's 2%: its own outcome says so.
+        self.assertTrue(found["outcome"] and "9 of 72" in found["outcome"][0], found["outcome"])
+
+    def test_a_broken_block_is_plumbing(self):
+        broken = follow_native()
+        broken["members"] = broken["members"][:8]
+        found = humanizer.follow_measures(dict(observation=dict(observe_ms=90000, samples=1, poison_hit_events=0,
+                                                                deaths=[], follow=broken), plumbing_problems=["x"]))
+        self.assertEqual(found["plumbing"], ["x", "no follow, time, hit or death receipt"])
+        self.assertIsNone(found["follow_starts"])
+
+
+class FollowVerdictTest(unittest.TestCase):
+    """poison-follow: poison-cross's lines unchanged, the follow starts a readout, and a miss when a treatment run drew
+    fewer than 30 follow delays."""
+
+    def test_the_follow_readout_is_reported_beside_the_shared_lines(self):
+        result = humanizer.verdict("poison-follow", follow_runs(), pairs=3)
+        self.assertEqual(result["plumbing_problems"], [])
+        follow = result["measured"]["follow"]
+        control, treatment = follow["control"], follow["treatment"]
+        self.assertEqual((control["starts"]["n"], control["starts"]["median_ms"], control["starts"]["p90_ms"]),
+                         (216, 250, 250))
+        self.assertEqual((treatment["starts"]["median_ms"], treatment["starts"]["mean_ms"]), (1750, 1750))
+        self.assertEqual((treatment["follow_delays"], treatment["follow_ms"]), (216, 216 * 1500))
+        self.assertEqual((treatment["realized_follow_ms"], control["realized_follow_ms"]), (1500, None))
+        self.assertEqual(follow["median_shift_ms"], 1500)
+        self.assertEqual([r["follow_delays"] for r in treatment["runs"]], [72, 72, 72])
+        self.assertFalse(any("follow" in m for m in result["misses"]), result["misses"])
+        self.assertTrue(any("reported and not judged" in n for n in result["notes"]))
+        self.assertFalse(any("follow delay never held" in n for n in result["notes"]))
+        # Not judged: the starts alone never move the decision (here the shared stacking lines hold it).
+        slow = humanizer.verdict("poison-follow", follow_runs(treatment_ms=4000), pairs=3)
+        self.assertEqual((slow["decision"], slow["kill"]), (result["decision"], False))
+        self.assertEqual(slow["misses"], result["misses"])
+        line = humanizer.summary_line(dict(result, case="poison-follow", out="o"))
+        self.assertIn("follow start median control 250 ms, treatment 1750 ms, 216 follow delays (realized 1500 ms)",
+                      line)
+
+    def test_a_treatment_run_under_thirty_follow_delays_is_a_miss(self):
+        result = humanizer.verdict("poison-follow", follow_runs(by_pair={2: 29}), pairs=3)
+        self.assertEqual(result["decision"], "hold")
+        self.assertFalse(result["kill"])
+        self.assertIn("follow delay not exercised: pair 2 drew 29 follow delays (every treatment run needs 30)",
+                      result["misses"])
+        exactly = humanizer.verdict("poison-follow", follow_runs(by_pair={2: 30}), pairs=3)
+        self.assertFalse(any("not exercised" in m for m in exactly["misses"]), exactly["misses"])
+        never = humanizer.verdict("poison-follow", follow_runs(delays=0), pairs=3)
+        self.assertTrue(any(m.startswith("follow delay not exercised: pair 1 drew 0; pair 2 drew 0; pair 3 drew 0")
+                            for m in never["misses"]), never["misses"])
+        self.assertTrue(any("follow delay never held a bot" in n for n in never["notes"]))
+
+    def test_the_follow_readout_keeps_out_of_the_other_cases(self):
+        self.assertNotIn("follow", humanizer.verdict("poison-cross", runs(), pairs=3)["measured"])
+        self.assertNotIn("follow start", humanizer.summary_line(
+            dict(humanizer.verdict("poison-cross", runs(), pairs=3), case="poison-cross", out="o")))
+
+    def test_a_follow_run_whose_pass_never_sampled_the_party_is_plumbing(self):
+        result = humanizer.verdict("poison-follow", follow_runs(treatment_lines=[minute(on=1, samples=0)]), pairs=3)
+        self.assertEqual(result["decision"], "invalid")
+        self.assertTrue(any("never sampled the party" in p for p in result["plumbing_problems"]))
+
+    def test_the_follow_case_runs_the_poison_fixture_s_follow_case(self):
+        with patch.object(humanizer.poison, "run", return_value={}) as run:
+            humanizer._child("poison-follow", "layout", print)
+        run.assert_called_once_with("layout", case="follow", profile=True, log=print)
+        self.assertIn("poison-follow", humanizer.CASES)
+
+
 if __name__ == "__main__":
     unittest.main()

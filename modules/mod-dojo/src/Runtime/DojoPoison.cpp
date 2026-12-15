@@ -6,6 +6,7 @@
 #include "DojoPoisonGeometry.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
+#include "Guild/RaidAssembly.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AccountMgr.h"
 #include "AllSpellScript.h"
@@ -56,7 +57,7 @@ namespace
 // contact). Everything up to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the next boss is
 // Grobbulus, beyond the hall. `cross` starts between the first two lane heads, so the clear walks the lanes' whole length;
 // `rest` and `rez` start halfway down it, where the party parks. `clouds` is the humanizer's urgent case, away from the
-// lanes (see CloudRounds).
+// lanes (see CloudRounds); `follow` is its follow case, farther still (see WalkFirstMs).
 constexpr float CrossX = 3141.f, CrossY = -3121.f, CrossZ = 293.4f;  // between the first two lane heads, 8+ yards from both
 constexpr float DoorX = 3149.f, DoorY = -3142.f, DoorZ = 293.4f;
 constexpr float LaneEndY = -3162.f;
@@ -92,6 +93,17 @@ constexpr uint32 PlaceDeadlineMs = 20000, SettleMs = 3000, ReengageMs = 3000;
 constexpr float PlacedYards = 20.f;   // a member stands within this of the case's spot
 constexpr std::size_t MaxAnswersKept = 64; // per member, for the A/B's latency quantiles
 constexpr float DummyX = SoloX + 6.f, DummyY = SoloY - 2.5f;
+// `follow`: the humanizer's follow delay (H2's normal class, HumanizerFollowHolds). It acts only through playerbots'
+// own follow (the hazard filter's follow spot) for members whose master is the owner, and stands down while any walking
+// hazard is in the member's snapshot, so neither `cross` (dungeon-clear moves the members, and the slimes walk) nor a
+// spot near the lanes can show it. No clear: the members take his addN habits (mod-leeroy's RaidHabits: him as master,
+// stock follow, the arrow formation), wait on the clear's way out of the hall while the setup kills Patchwerk, and are
+// then set down at the walk's start in his room (DojoPoisonGeometry.h, WalkPoints, about 100 yards from every lane).
+// From WalkFirstMs the owner walks a leg, stands WalkStopMs once he is there, and walks the next, WalkLegs times, as he
+// moves through a dungeon. Each leg times every member at rest when he set out, from his first step to its first move;
+// 8 legs of 9 members give the A/B its 30 follow delays in a single run.
+constexpr uint32 WalkFirstMs = 5000, WalkStopMs = 8000, LegDeadlineMs = 10000;
+constexpr float LegArrivalYards = 2.f;
 
 // The members' attack on the dummy, as mod-leeroy's dummy trials start theirs: playerbots' own attack action.
 class DummyAttack : public AttackAction
@@ -182,6 +194,18 @@ struct Trial
     // Per member: its exits (answers), its first movements (moves: the reaction, as his dodge is timed) and, for each
     // exit of a member that stood still at the poison's start, the exit less the walk to the edge (estimates).
     std::array<std::vector<uint32>, Names.size()> answers{}, moves{}, estimates{};
+    // follow: the walk (legs set out, whether one is under way, when it set out and ended, how long each took him) and
+    // each member's leg, where it stood and its spline when the leg began, its starts by how they ended
+    // (Dojo::Poison::FollowMove) and its first moves (up to MaxAnswersKept). Covariates: member ticks, those in combat.
+    uint32 walkLeg = 0, legStartMs = 0, legEndMs = 0;
+    bool walking = false;
+    std::vector<uint32> legWalkMs;
+    std::array<Dojo::Poison::FollowLeg, Names.size()> legs{};
+    std::array<std::array<float, 2>, Names.size()> legFrom{};
+    std::array<uint32, Names.size()> legSpline{}, followStarts{}, followMoved{}, followStill{}, followMoving{},
+        followLost{};
+    std::array<std::vector<uint32>, Names.size()> followMoves{};
+    uint64 walkTicks = 0, walkCombatTicks = 0;
 
     Player* Actor(std::size_t i) const
     {
@@ -203,7 +227,7 @@ struct Trial
         if (Dojo::State().plan.state != Dojo::RuntimeState::Armed || Dojo::State().manifest) return "fixture_not_armed";
         if (id.empty() || id.size() > 64 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
             return "invalid_token";
-        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-solo" && how != "clouds")
+        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-solo" && how != "clouds" && how != "follow")
             return "invalid_case";
         uint32 const account = AccountMgr::GetId("RNDBOTDOJO");
         for (std::size_t i = 0; i < actors.size(); ++i)
@@ -231,8 +255,11 @@ struct Trial
         exposures = {}; answered = {}; stayed = {}; lost = {}; died = {}; clear = {}; unstarted = {};
         startedInside = {}; entries = {}; cloudHitsBySlot = {}; answerMs = {}; answerMs2 = {}; insideMs = {};
         moved = {}; still = {}; movingAtStart = {};
-        for (auto* lists : {&answers, &moves, &estimates})
+        for (auto* lists : {&answers, &moves, &estimates, &followMoves})
             for (auto& list : *lists) list.clear();
+        walkLeg = legStartMs = legEndMs = 0; walking = false; legWalkMs.clear(); legs = {}; legFrom = {};
+        legSpline = {}; followStarts = {}; followMoved = {}; followStill = {}; followMoving = {}; followLost = {};
+        walkTicks = walkCombatTicks = 0;
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
         Phase("login");
@@ -311,14 +338,17 @@ struct Trial
                 auto* p = Actor(i);
                 if (!party->AddMember(p)) { Fail("fixture_group_join"); return; }
                 GET_PLAYERBOT_AI(p)->SetMaster(human);
-                RaidHabits(p);
+                // The follow case's party is his own addN group, as live forms it (GuildAdd: stock follow under him);
+                // the others are a filled raid's.
+                if (scenario == "follow") Leeroy::Guild::RaidHabits(p, human);
+                else RaidHabits(p);
                 p->SetRaidDifficulty(RAID_DIFFICULTY_10MAN_NORMAL);
                 p->SetFullHealth();
                 if (p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
             }
             // The raid's main tank is the leader the clear elects, as the offline job designates it.
             party->SetGroupMemberFlag(actors[0], true, MEMBER_FLAG_MAINTANK);
-            bool const solo = scenario == "rez-solo" || scenario == "clouds";
+            bool const solo = scenario == "rez-solo" || scenario == "clouds" || scenario == "follow";
             float const startX = scenario == "cross" ? CrossX : solo ? SoloX : DoorX;
             float const startY = scenario == "cross" ? CrossY : solo ? SoloY : DoorY;
             float const startZ = scenario == "cross" ? CrossZ : solo ? SoloZ : DoorZ;
@@ -374,8 +404,34 @@ struct Trial
                 Phase("engage");
                 return;
             }
+            if (scenario == "follow")
+            {
+                // No clear: with Patchwerk dead, the party is set down at the walk's start in his room.
+                PlaceWalk(human);
+                Phase("gather");
+                return;
+            }
             DungeonClear(human, true);
             Phase("primed");
+        }
+        else if (state == "gather")
+        {
+            // The walk starts once he stands at its start and every member is there too, alive (after SettleMs), as
+            // the clouds case starts on its spot.
+            if (phaseMs >= PlaceDeadlineMs) { Fail("follow_party_not_placed"); return; }
+            if (phaseMs < SettleMs) return;
+            auto const& start = Dojo::Poison::WalkPoints[0];
+            if (!human || human->IsBeingTeleported() || human->GetExactDist2d(start.x, start.y) > LegArrivalYards)
+                return;
+            for (std::size_t i = 0; i < actors.size(); ++i)
+            {
+                auto* p = Actor(i);
+                if (!p || !p->IsAlive() || p->IsBeingTeleported() || p->GetInstanceId() != instance
+                    || p->GetExactDist2d(start.x, start.y) > PlacedYards)
+                    return;
+            }
+            ready = true; acted = true; observeMs = 0;
+            Phase("observe");
         }
         else if (state == "engage")
         {
@@ -461,10 +517,16 @@ struct Trial
             FollowOwner(human);
             Observe(human, diff);
             if (scenario == "clouds" && state == "observe") CloudTick(human, diff);
+            if (scenario == "follow" && state == "observe") WalkTick(human, diff);
         }
         else if (state == "cleanup")
         {
             CloseClouds(human);
+            for (std::size_t i = 0; i < actors.size(); ++i)
+            {
+                auto* p = Actor(i);
+                CloseLeg(i, !p || !p->IsAlive());
+            }
             if (human) DungeonClear(human, false);
             for (std::size_t i = 0; i < actors.size(); ++i)
                 if (auto* p = Actor(i))
@@ -691,6 +753,97 @@ struct Trial
         if (cloudRound >= CloudRounds && !open) Phase("cleanup");
     }
 
+    // The follow case: the owner at the walk's start facing his first leg, his party a few yards behind him.
+    void PlaceWalk(Player* human)
+    {
+        auto const& start = Dojo::Poison::WalkPoints[0];
+        auto const& next = Dojo::Poison::WalkPoints[1];
+        float const facing = Position::NormalizeOrientation(std::atan2(next.y - start.y, next.x - start.x));
+        human->NearTeleportTo(start.x, start.y, start.z, facing);
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            if (auto* p = Actor(i))
+                p->NearTeleportTo(start.x - 3.f - float(i / 3) * 2.5f, start.y + float(int(i % 3) - 1) * 2.5f, start.z,
+                    facing);
+    }
+
+    // A member's open leg ends (Dojo::Poison::FollowEnd): its counts take it.
+    void CloseLeg(std::size_t i, bool died)
+    {
+        using Dojo::Poison::FollowMove;
+        if (!legs[i].open) return;
+        switch (Dojo::Poison::FollowEnd(legs[i], died))
+        {
+            case FollowMove::Moved:
+                ++followMoved[i];
+                if (followMoves[i].size() < MaxAnswersKept) followMoves[i].push_back(legs[i].moveMs);
+                break;
+            case FollowMove::Still: ++followStill[i]; break;
+            case FollowMove::Moving: ++followMoving[i]; break;
+            case FollowMove::Lost: ++followLost[i]; break;
+        }
+    }
+
+    // The follow case's own tick, while it observes: every open leg sampled (the member's first move since he set
+    // out: a new spline that goes somewhere, or a step away from where it stood; a facing turn is neither), the leg
+    // under way watched until he stands at its end, the next set out once he has stood WalkStopMs, and the end after
+    // the last.
+    void WalkTick(Player* human, uint32 diff)
+    {
+        using namespace Dojo::Poison;
+        for (std::size_t i = 0; i < actors.size(); ++i)
+        {
+            auto* p = Actor(i);
+            if (!p || !p->IsAlive())
+            {
+                CloseLeg(i, true);
+                continue;
+            }
+            ++walkTicks;
+            walkCombatTicks += p->IsInCombat() ? 1 : 0;
+            if (!legs[i].open) continue;
+            auto const& from = legFrom[i];
+            bool const splineActive = !p->movespline->Finalized();
+            Movement::Vector3 const dest = p->movespline->FinalDestination();
+            float const destYards = splineActive ? std::hypot(dest.x - from[0], dest.y - from[1]) : 0.f;
+            float const displaced = std::hypot(p->GetPositionX() - from[0], p->GetPositionY() - from[1]);
+            FollowSample(legs[i], FollowMoves(splineActive && p->movespline->GetId() != legSpline[i], destYards,
+                displaced), diff);
+        }
+        if (walking)
+        {
+            WalkPoint const& to = WalkPoints[WalkTarget(walkLeg - 1)];
+            if (!human->movespline->Finalized())
+            {
+                if (observeMs > legStartMs + LegDeadlineMs) Fail("follow_leg_timeout");
+                return;
+            }
+            if (human->GetExactDist2d(to.x, to.y) > LegArrivalYards) { Fail("follow_leg_unreached"); return; }
+            walking = false;
+            legEndMs = observeMs;
+            legWalkMs.push_back(observeMs - legStartMs);
+            return;
+        }
+        if (observeMs < (walkLeg ? legEndMs + WalkStopMs : WalkFirstMs)) return;
+        for (std::size_t i = 0; i < actors.size(); ++i) CloseLeg(i, false);
+        if (walkLeg >= WalkLegs) { Phase("cleanup"); return; }
+        // He sets out: every living member's leg begins where it stands, at rest or still walking in.
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            if (auto* p = Actor(i); p && p->IsAlive())
+            {
+                bool const splineActive = !p->movespline->Finalized();
+                Movement::Vector3 const dest = p->movespline->FinalDestination();
+                legs[i] = FollowBegin(FollowAtRest(splineActive, p->GetExactDist2d(dest.x, dest.y)));
+                legFrom[i] = {p->GetPositionX(), p->GetPositionY()};
+                legSpline[i] = p->movespline->GetId();
+                ++followStarts[i];
+            }
+        WalkPoint const& to = WalkPoints[WalkTarget(walkLeg)];
+        human->GetMotionMaster()->MovePoint(0, to.x, to.y, to.z, FORCED_MOVEMENT_RUN);
+        ++walkLeg;
+        walking = true;
+        legStartMs = observeMs;
+    }
+
     // The owner walks with his party; the fixture's player has no client, so he is set down beside the leader.
     void FollowOwner(Player* human)
     {
@@ -846,6 +999,14 @@ struct Trial
             {"aura_seen", cloudAuraSeen}, {"hits", cloudHits}, {"damage", cloudDamage},
             {"member_ticks", memberTicks}, {"combat_ticks", combatTicks}, {"dummy_ticks", dummyTicks},
             {"round_ms", CloudRoundMs}, {"life_ms", CloudLifeMs}, {"members", cloudMembers}};
+        json followMembers = json::array();
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            followMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"starts", followStarts[i]},
+                {"moved", followMoved[i]}, {"still", followStill[i]}, {"moving", followMoving[i]},
+                {"lost", followLost[i]}, {"open", legs[i].open}, {"moves", followMoves[i]}});
+        json followJson = {{"legs", walkLeg}, {"planned", Dojo::Poison::WalkLegs}, {"leg_walk_ms", legWalkMs},
+            {"stop_ms", WalkStopMs}, {"member_ticks", walkTicks}, {"combat_ticks", walkCombatTicks},
+            {"members", followMembers}};
         return {{"kind", "dojo-poison-observation"}, {"format", 1}, {"token", token}, {"state", state},
             {"case", scenario}, {"failure", failure}, {"ready", ready}, {"cleanup", cleanup}, {"acted", acted},
             {"elapsed_ms", elapsed}, {"observe_ms", observeMs}, {"samples", samples}, {"max_gap_ms", maxGap},
@@ -859,7 +1020,8 @@ struct Trial
             {"solo", {{"dc_off", soloDcOff}, {"rezzer_yards", soloRezzerYards},
                 {"stock_rez_reach", sPlayerbotAIConfig.SpellDistance * 2}, {"body", {SoloBodyX, SoloBodyY}},
                 {"party", {SoloX, SoloY}}}}, {"rez_starts", rez}, {"rez_attempts", rezAttempts},
-            {"deaths", killed}, {"bodies", bodies}, {"members", members}, {"clouds", cloudsJson}};
+            {"deaths", killed}, {"bodies", bodies}, {"members", members}, {"clouds", cloudsJson},
+            {"follow", followJson}};
     }
 };
 Trial trial;
@@ -878,7 +1040,7 @@ public:
     {
         std::istringstream in{std::string(args)};
         std::string token, how, extra; in >> token >> how >> extra;
-        if (!extra.empty()) h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-solo|clouds");
+        if (!extra.empty()) h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-solo|clouds|follow");
         else h->SendSysMessage("dojo poison: " + trial.Start(token, how));
         return true;
     }

@@ -26,6 +26,13 @@ CLOUDS_HIT_BUDGET x the control's (the stated cost of reacting like a person), a
 treatment run must have exercised the path (URGENT_MIN_WAITS waited and URGENT_MIN_MEMBERS members a cloud began with
 inside it), else the decision is `not_exercised`; a control run that failed its own case makes it `control_failed`,
 ahead of the kills that compare against it (hits, exit) but after the absolute ones (a death, the band, the cost).
+
+`poison-follow` is the follow case: the owner walks his party through Patchwerk's room a leg at a time, away from every
+hazard (poison.py `follow`), so H2's follow delay acts on stock follow under him. It is judged as `poison-cross` is (the
+shared lines, unchanged); the follow starts are a readout, reported and not judged: per side the starts timed from his
+first step to each member's first move (n, mean, median, p90), the minute lines' follow delays and their ms, and the
+realized follow delay. A treatment run that waited fewer than FOLLOW_MIN_DELAYS follow delays is a miss ("follow delay
+not exercised"), so no keep stands on a run where the knob did not act.
 """
 from __future__ import annotations
 
@@ -47,11 +54,16 @@ SIDES = {"control": dict(zip(KEYS, ("0", "1", "1", "1", "1"))),
          "treatment": dict(zip(KEYS, ("1", "1", "1", "1", "1")))}
 # toc-slime-pools is primary (the pools tick, so a slow exit costs hits); Living Poison's control had none in 14 runs.
 # Either can have a zero baseline, which the floor below covers.
-CASES = ("toc-slime-pools", "poison-cross", "poison-clouds")
+CASES = ("toc-slime-pools", "poison-cross", "poison-clouds", "poison-follow")
+# The cases whose party is the owner's online group, so the humanizer's world pass samples it on both sides.
+OWNER_CASES = ("poison-cross", "poison-clouds", "poison-follow")
 # poison-clouds: the urgent path counts as exercised only when EVERY treatment run waited this many urgent delays (its
 # own minute lines' urgent_delays; one run gives about 72) and had this many members a cloud began with inside it.
 URGENT_MIN_WAITS = 30
 URGENT_MIN_MEMBERS = 8
+# poison-follow: a treatment run that drew fewer follow delays than this (its own minute lines' follow_delays; 8 legs
+# of 9 members give up to 72) did not exercise the follow delay.
+FOLLOW_MIN_DELAYS = 30
 # poison-clouds, the enable flip's human band (PM ruling R-A, 2026-12-12). The members' reaction: from a cloud's poison
 # to the member's first move out of it (the fixture's MovesOut: a new spline ending outside the reach, or half a yard
 # farther from the centre; a chase or a step that stays inside is not one), timed as his own dodge is (cue to first
@@ -302,6 +314,30 @@ def clouds_measures(child):
                 combat_share=summary["combat_share"], dummy_share=summary["dummy_share"], cloud_members=per_member)
 
 
+def follow_measures(child):
+    """One follow run from its own receipt: the native fixture's Living Poison hits (none are expected away from the
+    lanes) over the members' observed minutes, every death, its timed follow starts (each first move, each still start
+    at poison.FOLLOW_STILL_MS), the starts by how they ended, and the case's own rule (`outcome`, poison.py's)."""
+    o = child.get("observation") if isinstance(child.get("observation"), dict) else {}
+    plumbing = list(child.get("plumbing_problems") or [])
+    for key in ("verdict_error", "restore_error"):
+        if child.get(key):
+            plumbing.append(f"{key}: {child[key]}")
+    follow = o.get("follow")
+    observe, hits = _int(o.get("observe_ms")), _int(o.get("poison_hit_events"))
+    deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
+    if not poison.follow_valid(follow) or not observe or hits is None or deaths is None:
+        plumbing.append("no follow, time, hit or death receipt")
+        return dict(plumbing=plumbing, hits=None, member_minutes=None, deaths=None, outcome=[], follow_starts=None)
+    summary = poison.follow_summary(follow)
+    samples = _int(o.get("samples"))
+    return dict(plumbing=plumbing, hits=hits, member_minutes=CLOUD_MEMBERS * observe / 60000, deaths=len(deaths),
+                outcome=poison.follow_outcome(summary),
+                follow_starts=summary["moves"] + [poison.FOLLOW_STILL_MS] * summary["still"],
+                follow_still=summary["still"], follow_moving=summary["moving"], follow_legs=summary["legs"],
+                tick_ms=observe / samples if samples else None)
+
+
 def _read(path):
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
 
@@ -326,6 +362,8 @@ def summarise(case, side, pair, child):
             measures = poison_measures(child)
         elif case == "poison-clouds":
             measures = clouds_measures(child)
+        elif case == "poison-follow":
+            measures = follow_measures(child)
         else:
             if child.get("cleanup") is not True:
                 record["plumbing"].append("the offline job's cleanup was not proved")
@@ -424,7 +462,7 @@ def verdict(case, runs, *, pairs, error=None):
                 plumbing.append(f"{where}: a humanizer_minute line says on={1 - want}, not the side's {want}")
             if side == "treatment" and h["knobs"] and h["knobs"] != [[1, 1, 1]]:
                 plumbing.append(f"{where}: a knob was off in a treatment line")
-            if case in ("poison-cross", "poison-clouds") and not h["totals"]["samples"]:
+            if case in OWNER_CASES and not h["totals"]["samples"]:
                 plumbing.append(f"{where}: the humanizer's pass never sampled the party (Measure off, or the party "
                                 "was not the owner's)")
             if case == "toc-slime-pools" and side == "treatment" and not h["lines"]:
@@ -507,14 +545,17 @@ def verdict(case, runs, *, pairs, error=None):
     acted = treatment["stacking"]["acted"]
     if case == "poison-clouds":
         return _clouds_verdict(sides, measured, rate, kill, misses, notes, result)
+    owner = case in ("poison-cross", "poison-follow")
     quiet = [what for what, done in (
         ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
         (f"H2's urgent delay never held a bot ({acted['urgent_skipped']} answers a deadline cut, "
          f"{acted['urgent_absorbed']} the latency had spent): this receipt does not "
          "cover its hit cost", acted["urgent_delays"]),
-        ("H2's follow delay never held a bot", acted["follow_delays"] if case == "poison-cross" else 1),
-        ("H3 never turned a member", acted["nudges"] if case == "poison-cross" else 1)) if not done]
+        ("H2's follow delay never held a bot", acted["follow_delays"] if owner else 1),
+        ("H3 never turned a member", acted["nudges"] if owner else 1)) if not done]
     notes += [f"in the treatment, {what}" for what in quiet]
+    if case == "poison-follow":
+        misses += _follow_report(sides, measured, notes)
 
     keep_line = HIT_KEEP * rate["control"]
     success = dict(hits=dict(value=rate["treatment"], target=f"<= {HIT_KEEP} x control ({keep_line:.3f})",
@@ -719,11 +760,46 @@ def _clouds_verdict(sides, measured, rate, kill, misses, notes, result):
     return _clouds_decision(kill, relative, control_failed, exercised, misses, notes, result)
 
 
+def _follow_report(sides, measured, notes):
+    """poison-follow's readout, reported and not judged: per side the follow starts timed from his first step to each
+    member's first move (n, mean, median, p90; a start that never moved at poison.FOLLOW_STILL_MS), the still and
+    moving starts, the minute lines' follow delays and their ms, and the realized follow delay (follow_ms over
+    follow_delays: the mean draw); the treatment's median start less the control's. Returns its one miss: a treatment
+    run that drew fewer than FOLLOW_MIN_DELAYS follow delays did not exercise the knob."""
+    report = {}
+    for side in SIDES:
+        runs = sides[side]
+        totals = [((r.get("humanizer") or {}).get("totals") or {}) for r in runs]
+        delays = sum(t.get("follow_delays", 0) for t in totals)
+        drawn = sum(t.get("follow_ms", 0) for t in totals)
+        report[side] = dict(
+            starts=_answer_stats([a for r in runs for a in r.get("follow_starts") or [] if type(a) is int]),
+            still=_pooled(runs, "follow_still"), moving=_pooled(runs, "follow_moving"), follow_delays=delays,
+            follow_ms=drawn, realized_follow_ms=drawn / delays if delays else None,
+            runs=[dict(pair=r["pair"], follow_delays=t.get("follow_delays", 0), follow_ms=t.get("follow_ms", 0),
+                       starts=len(r.get("follow_starts") or []), legs=r.get("follow_legs"), tick_ms=r.get("tick_ms"))
+                  for r, t in zip(runs, totals)])
+    medians = (report["control"]["starts"]["median_ms"], report["treatment"]["starts"]["median_ms"])
+    report["median_shift_ms"] = medians[1] - medians[0] if None not in medians else None
+    report["min_delays"] = FOLLOW_MIN_DELAYS
+    measured["follow"] = report
+    notes.append("the follow starts (his first step to each member's first move, one world tick) and the realized "
+                 "follow delay are a readout, reported and not judged: no keep or kill line reads them yet")
+    short = [run for run in report["treatment"]["runs"] if run["follow_delays"] < FOLLOW_MIN_DELAYS]
+    if not short:
+        return []
+    return ["follow delay not exercised: " + "; ".join(f"pair {run['pair']} drew {run['follow_delays']}"
+                                                       for run in short)
+            + f" follow delays (every treatment run needs {FOLLOW_MIN_DELAYS})"]
+
+
 def _child(case, layout, log):
     if case == "poison-cross":
         return poison.run(layout, case="cross", profile=True, log=log)
     if case == "poison-clouds":
         return poison.run(layout, case="clouds", profile=True, log=log)
+    if case == "poison-follow":
+        return poison.run(layout, case="follow", profile=True, log=log)
     return offline.run(layout, target="toc-slime-pools", profile=True, log=log)
 
 
@@ -780,8 +856,13 @@ def summary_line(report):
 
     def num(value, fmt="{:.3f}"):
         return fmt.format(value) if isinstance(value, (int, float)) else "n/a"
+    follow = m.get("follow") or {}
+    starts = [((follow.get(side) or {}).get("starts") or {}).get("median_ms") for side in SIDES]
+    follow_part = (f"; follow start median control {num(starts[0], '{}')} ms, treatment {num(starts[1], '{}')} ms, "
+                   f"{(follow.get('treatment') or {}).get('follow_delays', 'n/a')} follow delays (realized "
+                   f"{num((follow.get('treatment') or {}).get('realized_follow_ms'), '{:.0f}')} ms)" if follow else "")
     return (f"Humanizer A/B {report.get('case')}: {report.get('decision')}; hits/member-min control "
             f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
             f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
             f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update; world "
-            f"{num(t.get('world_us_per_update'), '{:.2f}')} us/update ({report.get('out')})")
+            f"{num(t.get('world_us_per_update'), '{:.2f}')} us/update{follow_part} ({report.get('out')})")
