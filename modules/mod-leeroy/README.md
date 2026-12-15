@@ -1414,8 +1414,9 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   reaction_milli= lapse_milli= jitter_milli= facing_milli= urgent= urgent_ms= urgent_ms2= follow= follow_ms=
   follow_ms2= lapses= jittered= nudges= window_ms=` (`FormatMember`): its own profile (whether or not it acted; hint
   0 none, 1 sharp, 2 sloppy, 3 solid; tier 0 average, 1 sharp, 2 sloppy; knobs in thousandths), the urgent delays it
-  waited and the follow delays it drew with their sums and sums of squares in ms (a member's mean and sd, summed over
-  a run's lines), its lapses, moved spots and facing nudges. Kept while `Measure` is on. The profile is the member's
+  waited (what the onset anchor left of each draw; an absorbed draw is not counted) and the follow delays it drew
+  with their sums and sums of squares in ms (a member's mean and sd, summed over a run's lines), its lapses, moved
+  spots and facing nudges. Kept while `Measure` is on. The profile is the member's
   at the line: a line spanning a hint or spread change carries counts drawn under both. The dojo's profiles A/B
   (`realm humanizer-ab --flip profiles`) reads these lines.
 - **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
