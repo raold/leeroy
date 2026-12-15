@@ -1,6 +1,6 @@
-From 05d932420fbae9d9e93fcb48cae2b917e6770464 Mon Sep 17 00:00:00 2001
+From 5ae904d87f245b66d8658dda538eef31a69dccf9 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 15 Dec 2026 11:35:37 -0500
+Date: Tue, 15 Dec 2026 11:50:42 -0500
 Subject: [PATCH 3/3] Keep bots the speaker filter silences off autopilot
 
 Autopilot's selection (name, real-player guild, master request, guild,
@@ -12,7 +12,10 @@ so no rule, stored GM decision or master request enrolls it, and preview
 leaves it out. An enrolled bot that becomes suppressed is re-evaluated
 on its next visit and unenrolled like any bot that stops matching
 (marker off, strategies handed back); a plan that lands in between is
-dropped. `.ollama autopilot on` and the monitor's Turn on refuse it.
+dropped, and a trip at a dock or aboard is no longer advanced. Such a
+bot is handed back only as it leaves: a later re-evaluation, or autopilot
+switching off, does not reset it again while it is dead.
+`.ollama autopilot on` and the monitor's Turn on refuse it.
 
 The automatic picks (random-bot percent, alt bots) also skip a bot in a
 guild with a human member; RealPlayerGuilds, names, guild ids, accounts,
@@ -24,22 +27,30 @@ OllamaDispatch_SpeakerAllowed exposes the filter's answer; autopilot asks
 it on the world thread. With no filter installed and no human-guild bot
 among the automatic picks, nothing changes.
 ---
- conf/mod_ollama_chat.conf.dist    |  8 ++++--
- src/mod-ollama-chat_autopilot.cpp | 43 +++++++++++++++++++++++++++++++
- src/mod-ollama-chat_dispatch.cpp  |  5 ++++
- src/mod-ollama-chat_dispatch.h    |  6 ++++-
- 4 files changed, 59 insertions(+), 3 deletions(-)
+ conf/mod_ollama_chat.conf.dist    | 16 ++++++---
+ src/mod-ollama-chat_autopilot.cpp | 57 ++++++++++++++++++++++++++++---
+ src/mod-ollama-chat_dispatch.cpp  |  5 +++
+ src/mod-ollama-chat_dispatch.h    |  6 +++-
+ 4 files changed, 75 insertions(+), 9 deletions(-)
 
 diff --git a/conf/mod_ollama_chat.conf.dist b/conf/mod_ollama_chat.conf.dist
-index 6c71522..3b11a56 100644
+index 6c71522..51468c9 100644
 --- a/conf/mod_ollama_chat.conf.dist
 +++ b/conf/mod_ollama_chat.conf.dist
-@@ -2062,12 +2062,15 @@ OllamaChat.Autopilot.Debug = 0
+@@ -2060,14 +2060,21 @@ OllamaChat.Autopilot.Debug = 0
+ # ----------------------------------------------
+ #
  # A bot is enrolled when any include rule matches and no exclude rule does.
- # The rules are checked once when a bot logs in and again on `.ollama reload`,
- # never per tick. A GM's `.ollama autopilot on|off` always overrides them.
-+# A bot another module keeps silent (its speaker filter) is never enrolled,
-+# not even by a GM.
+-# The rules are checked once when a bot logs in and again on `.ollama reload`,
+-# never per tick. A GM's `.ollama autopilot on|off` always overrides them.
++# The rules are checked when a bot logs in and again on `.ollama reload`.
++# An enrolled bot is also rechecked each time the sweep checks it (see
++# SweepIntervalMs) against another module's speaker filter and against the
++# human-guild skip of RandomBotPercent and AltBots; when either applies the
++# rules run again, and a bot they no longer pick is unenrolled.
++# A GM's `.ollama autopilot on|off` overrides the rules, but `on` cannot
++# enroll a bot another module keeps silent (its speaker filter), and no rule
++# enrolls one either.
  # Run `.ollama autopilot preview` to see what the current rules would select.
  
  #    OllamaChat.Autopilot.Select.RandomBotPercent
@@ -51,7 +62,7 @@ index 6c71522..3b11a56 100644
  #        Default: 0
  OllamaChat.Autopilot.Select.RandomBotPercent = 0
  
-@@ -2090,7 +2093,8 @@ OllamaChat.Autopilot.RealPlayerGuildRefreshMinutes = 10
+@@ -2090,7 +2097,8 @@ OllamaChat.Autopilot.RealPlayerGuildRefreshMinutes = 10
  
  #    OllamaChat.Autopilot.Select.AltBots
  #        Enroll non-random bots (alts and addclass bots). These usually have a
@@ -62,7 +73,7 @@ index 6c71522..3b11a56 100644
  OllamaChat.Autopilot.Select.AltBots = 0
  
 diff --git a/src/mod-ollama-chat_autopilot.cpp b/src/mod-ollama-chat_autopilot.cpp
-index 7471659..d649560 100644
+index 7471659..054d15f 100644
 --- a/src/mod-ollama-chat_autopilot.cpp
 +++ b/src/mod-ollama-chat_autopilot.cpp
 @@ -2097,6 +2097,9 @@ namespace
@@ -117,7 +128,30 @@ index 7471659..d649560 100644
          if (sRandomPlayerbotMgr.IsRandomBot(bot))
          {
              // Monotonic in the percent: raising it only ever adds bots.
-@@ -2913,6 +2940,14 @@ namespace
+@@ -2484,7 +2511,10 @@ namespace
+ 
+         // Hand the bot back to playerbots exactly as it was before the model.
+         // Its choices are kept in the row: enrolling it again resumes them.
+-        if (it != g_rows.end() && (!it->second.baseline.empty() || ob.errand.active || ob.reviveHeld || !bot->IsAlive()))
++        // A bot another module keeps silent is handed back only as it leaves;
++        // after that its strategies are that module's, dead or alive.
++        if (it != g_rows.end() && (wasEnrolled || OllamaDispatch_SpeakerAllowed(guid)) &&
++            (!it->second.baseline.empty() || ob.errand.active || ob.reviveHeld || !bot->IsAlive()))
+         {
+             HandBack(ai, &it->second, &ob);
+             it->second.baseline.clear();
+@@ -2866,7 +2896,9 @@ namespace
+             if (PlayerbotAI* ai = BotAI(ObjectAccessor::FindPlayer(ObjectGuid(guid))))
+             {
+                 auto row = g_rows.find(guid);
+-                if (row != g_rows.end() && (!row->second.baseline.empty() || ob.errand.active || ob.reviveHeld || !ai->GetBot()->IsAlive()))
++                // As in Apply: a silenced bot that already left is not ours.
++                if (row != g_rows.end() && (row->second.enrolled || OllamaDispatch_SpeakerAllowed(guid)) &&
++                    (!row->second.baseline.empty() || ob.errand.active || ob.reviveHeld || !ai->GetBot()->IsAlive()))
+                 {
+                     HandBack(ai, &row->second, &ob);
+                     row->second.baseline.clear();
+@@ -2913,6 +2945,14 @@ namespace
                  Reevaluate(bot, ai, guid, ob);
                  full = true;
              }
@@ -132,7 +166,7 @@ index 7471659..d649560 100644
          }
  
          auto it = g_rows.find(guid);
-@@ -3131,6 +3166,14 @@ namespace
+@@ -3131,6 +3171,14 @@ namespace
              return true;
  
          const uint64_t guid = bot->GetGUID().GetRawValue();
@@ -147,6 +181,25 @@ index 7471659..d649560 100644
          std::lock_guard<std::recursive_mutex> lock(g_mutex);
  
          Row& row  = g_rows[guid];
+@@ -3901,7 +3949,8 @@ void Autopilot_Update(uint32_t diff)
+ 
+     // Bots waiting at a dock or aboard a ship get a look every sweep: a ship
+     // is docked for well under a minute, and the rotation can be slower than
+-    // that on a busy realm. Only the trip is advanced here.
++    // that on a busy realm. Only the trip is advanced here. A bot another
++    // module started keeping silent is left alone; its next full visit drops it.
+     const std::vector<uint64_t> aboard(g_aboard.begin(), g_aboard.end());
+     for (uint64_t guid : aboard)
+     {
+@@ -3910,7 +3959,7 @@ void Autopilot_Update(uint32_t diff)
+         Player* bot = ObjectAccessor::FindPlayer(ObjectGuid(guid));
+         PlayerbotAI* ai = BotAI(bot);
+         if (on == g_online.end() || row == g_rows.end() || !row->second.enrolled || !ai || !bot->IsInWorld() ||
+-            !bot->IsAlive() || bot->IsInCombat() || !g_cfg.control)
++            !bot->IsAlive() || bot->IsInCombat() || !g_cfg.control || !OllamaDispatch_SpeakerAllowed(guid))
+         {
+             g_aboard.erase(guid);
+             continue;
 diff --git a/src/mod-ollama-chat_dispatch.cpp b/src/mod-ollama-chat_dispatch.cpp
 index 2ff2736..e06f229 100644
 --- a/src/mod-ollama-chat_dispatch.cpp
