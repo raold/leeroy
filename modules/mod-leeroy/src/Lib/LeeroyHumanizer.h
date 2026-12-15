@@ -20,7 +20,8 @@
 //   comes first; the spot still passes every check the job runs, and a bot leaving an area it stands in never gets a
 //   farther or a turned one.
 // - H2 two reaction delays, drawn once per answer from ex-Gaussians: urgent (a hazard exit, a mechanic spot) and
-//   normal (a follow start from rest). A mechanic's delay never outlasts its deadline.
+//   normal (a follow start from rest). An urgent draw runs from the exposure's onset where the job knows it, and a
+//   mechanic's delay never outlasts its deadline.
 // - H3 standing facing nudges: a Poisson clock over the seconds a member stands free, turning it by a draw from his
 //   own standing turns, never away from a target it must face.
 // Skill profiles set how each member's draws sit within those knobs (Profile).
@@ -82,9 +83,10 @@ struct DelayClass
 };
 // A hazard exit or a mechanic spot: the literature prior (WPI's 325-350 ms means), mean 0.50 s, at most 1 s. The 1 s
 // ceiling holds for every profile: the delay a bot adds never exceeds 1 s, under his median cue-to-start in his ICC log
-// (2026-12-12: 1.02 s, 0.45-1.69, n 8, from the cue to his first key-driven start). A bot's own detection lag comes
-// before its delay (inside Death and Decay the bots already took a median 1.15 s), so a bot's whole answer is later
-// than its delay; the ceiling bounds only what the humanizer adds.
+// (2026-12-12: 1.02 s, 0.45-1.69, n 8, from the cue to his first key-driven start). Scaled or lapsed, a draw is a
+// reaction time from the exposure's onset: where the job knows the onset the jobs' latency comes off it
+// (UrgentWaitFor), and only a draw run from first sight comes on top of the bot's own detection lag (inside Death and
+// Decay the bots already took a median 1.15 s); the ceiling bounds only what the humanizer adds.
 inline constexpr DelayClass kUrgent{0.35, 0.06, 0.15, 0.10, 0.15, 1.00, 0.20, 0.40};
 // A follow start from rest: the herd simulation's class (herd 1.49x chance), mean 1.5 s, at most 4 s.
 inline constexpr DelayClass kNormal{0.50, 0.10, 1.00, 0.15, 0.15, 4.00, 0.50, 1.50};
@@ -182,7 +184,8 @@ std::uint32_t DelayWithin(std::uint32_t sampledMs, std::uint64_t nowMs, std::opt
     std::uint32_t travelMs);
 // A profiled draw: DelayWithin of its delay, then its lapse only as far as the deadline leaves room (the bot still
 // sets out kDeadlineMarginMs before it would arrive late); 0 when the delay itself does not fit. A draw without a
-// lapse gives DelayWithin's value.
+// lapse gives DelayWithin's value; one with no delay left (what the onset anchor leaves, UrgentWaitFor) only its
+// lapse, as far as there is room.
 std::uint32_t DelayWithin(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
     std::uint32_t travelMs);
 // Whether to keep waiting now: before `respondAtMs`, and setting out then would still arrive by the deadline with the
@@ -191,6 +194,46 @@ bool HoldUntil(std::uint64_t nowMs, std::uint64_t respondAtMs, std::optional<std
     std::uint32_t travelMs);
 // A walk's time at run speed, in ms (0 for no walk or no speed).
 std::uint32_t TravelMs(float yards, float runSpeed);
+
+// The urgent draw's anchor. A reaction time runs from the moment a hazard comes up, not from the moment a job first
+// sees the bot in it, so the bot answers at the exposure's onset plus its draw where that onset is known, and waits
+// only what the jobs' own latency (a hazard pass, an AI update) has not spent already.
+struct HazardAge
+{
+    std::optional<std::uint64_t> onsetMs; // the hazard's own onset, as far as the core exposes its age
+    std::uint64_t knownMs = 0;            // when the job first knew it
+};
+// A hazard's age as the core keeps it, in ms: an aura's whole duration less what is left (none for a permanent aura or
+// a duration it cannot read), and a stamp on the core's 32-bit ms clock (a DynamicObject's cast time against
+// GameTime's ms now), wrapping as that clock does.
+std::optional<std::uint32_t> AuraAgeMs(std::int32_t maxDurationMs, std::int32_t durationMs);
+std::uint32_t StampAgeMs(std::uint32_t stampMs, std::uint32_t clockMs);
+// The exposure's onset: the earliest onset among `ages` whose hazard the bot was not seen clear of since the job knew
+// it (`clearMs`: the last time the job saw it with nothing to answer), so it came up under the bot. A hazard the bot
+// stood clear of after that it walked into, and one of unknown age, keep its first sight as the anchor (none).
+std::optional<std::uint64_t> ExposureOnset(std::span<HazardAge const> ages, std::optional<std::uint64_t> clearMs);
+enum class UrgentOutcome : std::uint8_t
+{
+    Waits,    // the rest of the draw is held
+    Absorbed, // the jobs' latency spent the whole draw already: the bot sets out at once
+    Skipped,  // setting out after the rest would miss the deadline (DelayWithin)
+};
+struct UrgentWait
+{
+    std::uint32_t waitMs = 0;
+    UrgentOutcome outcome = UrgentOutcome::Waits;
+    bool lapsed = false; // a profiled draw's lapse held at least part of its extra
+};
+// What is left of a draw anchored at `onsetMs`: onset + sampled - now, at least 0; the whole draw without an onset (or
+// one not yet past); then DelayWithin's deadline rule on that rest.
+UrgentWait UrgentWaitFor(std::uint32_t sampledMs, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs);
+// The same for a profiled draw: the profile set the draw (its reaction scale, a lapse lengthening it), and the whole of
+// it is still a reaction time from the onset. The latency spent comes off its front (the delay, then the lapse), a
+// draw it spent whole (lapse and all) is absorbed, and DelayWithin(Draw)'s rule judges the rest: the delay left must
+// fit the deadline, the lapse left only as far as there is room. Without a lapse, the call above.
+UrgentWait UrgentWaitFor(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs);
 
 // An urgent wait under way: when it began and when the bot sets out.
 struct Hold
@@ -346,10 +389,10 @@ struct MinuteLine
     Minute minute;
     std::uint64_t nudges = 0, urgentDelays = 0, urgentSkipped = 0, urgentMs = 0, castInterrupts = 0, followDelays = 0,
                   followMs = 0, lapses = 0, spaced = 0, rotated = 0, crowded = 0, jittered = 0, worldNs = 0,
-                  windowMs = 0;
+                  windowMs = 0, urgentAbsorbed = 0;
 };
-// "humanizer_minute on= ... window_ms=": every field, always in this order; world_us is worldNs to the nearest
-// microsecond.
+// "humanizer_minute on= ... window_ms= urgent_absorbed=": every field, always in this order; world_us is worldNs to the
+// nearest microsecond.
 std::string FormatMinute(MinuteLine const& line);
 
 // A member's own counts between two humanizer_member lines, for the spread between members: the urgent delays it

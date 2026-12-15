@@ -137,7 +137,7 @@ HIS_FACING = 0.145
 MINUTE_FIELDS = ("on", "space", "delay", "facing", "members", "samples", "within1", "exact", "moving", "standing",
                  "defined", "starts", "herd_milli", "facing_turns", "nudges", "in_hazard", "urgent_delays",
                  "urgent_skipped", "urgent_ms", "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
-                 "crowded", "world_us", "window_ms")
+                 "crowded", "world_us", "window_ms", "urgent_absorbed")
 SUMMED = MINUTE_FIELDS[5:]
 # Fields a profiles candidate adds to the minute line; a #597 candidate's lines lack them.
 OPTIONAL_SUMMED = ("lapses", "jittered")
@@ -656,7 +656,7 @@ def _stacking(runs):
                 in_hazard=_ratio(totals["in_hazard"], totals["samples"]),
                 acted={k: totals[k] for k in ("nudges", "urgent_delays", "urgent_skipped", "urgent_ms",
                                               "cast_interrupts", "follow_delays", "follow_ms", "spaced", "rotated",
-                                              "crowded", "lapses", "jittered")})
+                                              "crowded", "lapses", "jittered", "urgent_absorbed")})
 
 
 def _profiles_success(sides, measured, rate, misses, notes, case=None):
@@ -874,7 +874,8 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
         return _clouds_verdict(sides, measured, rate, kill, misses, notes, result)
     quiet = [what for what, done in (
         ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
-        (f"H2's urgent delay never held a bot ({acted['urgent_skipped']} answers skipped it): this receipt does not "
+        (f"H2's urgent delay never held a bot ({acted['urgent_skipped']} answers a deadline cut, "
+         f"{acted['urgent_absorbed']} the latency had spent): this receipt does not "
          "cover its hit cost", acted["urgent_delays"]),
         ("H2's follow delay never held a bot", acted["follow_delays"] if case == "poison-cross" else 1),
         ("H3 never turned a member", acted["nudges"] if case == "poison-cross" else 1)) if not done]

@@ -157,6 +157,69 @@ LEEROY_TEST(Humanizer_AHoldEndsAtItsTimeOrWhenTheDeadlineCloses)
     CHECK(!HoldUntil(1000, 1400, 900ull, 0));
 }
 
+LEEROY_TEST(Humanizer_AnUrgentDrawAnchoredAtItsOnsetWaitsOnlyWhatIsLeft)
+{
+    auto const same = [](UrgentWait const& got, std::uint32_t waitMs, UrgentOutcome outcome)
+    { return got.waitMs == waitMs && got.outcome == outcome; };
+    std::uint64_t const now = 10000;
+    // The hazard came up 400 ms ago: 100 ms of a 500 ms draw are left.
+    CHECK(same(UrgentWaitFor(500, now, 9600ull, std::nullopt, 0), 100, UrgentOutcome::Waits));
+    // 700 ms ago, or exactly the draw ago: the pipeline spent it all, so the bot sets out at once.
+    CHECK(same(UrgentWaitFor(500, now, 9300ull, std::nullopt, 0), 0, UrgentOutcome::Absorbed));
+    CHECK(same(UrgentWaitFor(500, now, 9500ull, std::nullopt, 0), 0, UrgentOutcome::Absorbed));
+    // No onset known: the whole draw from first sight, as before the anchor; an onset not yet past counts as now.
+    CHECK(same(UrgentWaitFor(500, now, std::nullopt, std::nullopt, 0), 500, UrgentOutcome::Waits));
+    CHECK(same(UrgentWaitFor(500, now, 10200ull, std::nullopt, 0), 500, UrgentOutcome::Waits));
+    // The deadline rule judges the rest: 100 left and a 300 ms walk fit a landing at 10000 + 100 + 300 + the margin,
+    // and not 1 ms sooner (DelayWithin's rule).
+    std::uint64_t const fits = now + 100 + 300 + kDeadlineMarginMs;
+    CHECK(same(UrgentWaitFor(500, now, 9600ull, fits, 300), 100, UrgentOutcome::Waits));
+    CHECK(same(UrgentWaitFor(500, now, 9600ull, fits - 1, 300), 0, UrgentOutcome::Skipped));
+    // The same landing skips the whole draw from first sight.
+    CHECK(same(UrgentWaitFor(500, now, std::nullopt, fits, 300), 0, UrgentOutcome::Skipped));
+    // A spent draw is absorbed whatever the deadline says.
+    CHECK(same(UrgentWaitFor(500, now, 9000ull, now, 300), 0, UrgentOutcome::Absorbed));
+}
+
+LEEROY_TEST(Humanizer_AnExposureAnchorsOnlyOnAHazardThatCameUpUnderTheBot)
+{
+    // A cloud whose poison began at 9600, first published by the hazard pass at 9900.
+    std::vector<HazardAge> const cloud{{9600ull, 9900}};
+    // Never seen clear, or last seen clear at 9800 (that sight read the pass before the cloud was known): it came up
+    // under the bot, so its onset anchors the draw.
+    CHECK(ExposureOnset(cloud, std::nullopt) == std::optional<std::uint64_t>(9600));
+    CHECK(ExposureOnset(cloud, 9800ull) == std::optional<std::uint64_t>(9600));
+    // Seen clear of it after it was known (or on the pass that published it): it walked in, so its first sight stays.
+    CHECK(!ExposureOnset(cloud, 9950ull));
+    CHECK(!ExposureOnset(cloud, 9900ull));
+    // A hazard of unknown age, and none at all: first sight.
+    std::vector<HazardAge> const unknown{{std::nullopt, 9900}};
+    CHECK(!ExposureOnset(unknown, std::nullopt));
+    CHECK(!ExposureOnset(std::vector<HazardAge>{}, std::nullopt));
+    // Several: the earliest of those that came up under it. An older one it walked into after it was known does not
+    // pull the anchor back.
+    std::vector<HazardAge> const both{{9000ull, 9100}, {9700ull, 9800}, {9650ull, 9900}};
+    CHECK(ExposureOnset(both, 9500ull) == std::optional<std::uint64_t>(9650));
+    CHECK(ExposureOnset(both, std::nullopt) == std::optional<std::uint64_t>(9000));
+}
+
+LEEROY_TEST(Humanizer_AHazardsAgeComesFromItsAuraOrItsStamp)
+{
+    // Grobbulus's cloud aura: 60 s, 59.6 s left.
+    CHECK(AuraAgeMs(60000, 59600) == std::optional<std::uint32_t>(400));
+    CHECK(AuraAgeMs(60000, 60000) == std::optional<std::uint32_t>(0));
+    CHECK(AuraAgeMs(60000, 0) == std::optional<std::uint32_t>(60000));
+    // Permanent, unset or unreadable: no age.
+    CHECK(!AuraAgeMs(-1, -1));
+    CHECK(!AuraAgeMs(0, 0));
+    CHECK(!AuraAgeMs(60000, 61000));
+    CHECK(!AuraAgeMs(60000, -1));
+    // A DynamicObject's cast time on the core's 32-bit ms clock, across its wrap too.
+    CHECK_EQ(StampAgeMs(1000, 1400), 400u);
+    CHECK_EQ(StampAgeMs(1400, 1400), 0u);
+    CHECK_EQ(StampAgeMs(0xFFFFFF00u, 0x100u), 0x200u);
+}
+
 LEEROY_TEST(Humanizer_ACastBegunDuringAWaitIsInterruptedWhenItWouldOutlastIt)
 {
     Hold const hold{10000, 10500};
@@ -577,11 +640,12 @@ LEEROY_TEST(Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime)
     line.jittered = 22;
     line.worldNs = 1234567;
     line.windowMs = 60000;
+    line.urgentAbsorbed = 23;
     CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 seed=7 "
         "members=9 samples=500 within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 "
         "facing_turns=6 nudges=11 in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 "
         "follow_delays=16 follow_ms=17 lapses=21 spaced=18 rotated=19 crowded=20 jittered=22 world_us=1235 "
-        "window_ms=60000"));
+        "window_ms=60000 urgent_absorbed=23"));
     // world_us rounds to the nearest microsecond; an idle minute's is 0.
     line.worldNs = 1499;
     CHECK(FormatMinute(line).find(" world_us=1 ") != std::string::npos);
@@ -942,6 +1006,88 @@ LEEROY_TEST(Humanizer_ALapseComesLateButNeverPastTheDeadline)
         std::uint32_t const wait = DelayWithin(d, 1000, deadline, travel);
         CHECK(!wait || 1000 + wait + travel + kDeadlineMarginMs <= deadline);
         CHECK(wait <= d.ms + d.lapseMs);
+    }
+}
+
+LEEROY_TEST(Humanizer_AProfiledUrgentDrawIsStillAReactionTimeFromTheOnset)
+{
+    auto const same = [](UrgentWait const& got, std::uint32_t waitMs, UrgentOutcome outcome, bool lapsed)
+    { return got.waitMs == waitMs && got.outcome == outcome && got.lapsed == lapsed; };
+    std::uint64_t const now = 10000;
+    // The profile changes the draw: a fixed 400 ms class (no sd, no tail) scaled 1.5 draws 600 ms, from the same stream
+    // as the neutral profile's 400.
+    DelayClass const fixed{0.40, 0.0, 0.0, 0.0, kUrgent.minS, kUrgent.maxS, kUrgent.lapseMinS, kUrgent.lapseMaxS};
+    Profile slow = kNeutral;
+    slow.reactionScale = 1.5;
+    Rng a(61), b(61);
+    Draw const scaled = DrawDelay(fixed, 0.0, slow, a);
+    CHECK_EQ(scaled.ms, 600u);
+    CHECK_EQ(scaled.lapseMs, 0u);
+    CHECK_EQ(DrawDelay(fixed, 0.0, kNeutral, b).ms, 400u);
+    CHECK_EQ(a.State(), b.State());
+    // The anchor changes nothing about the draw and still takes the latency off it: the hazard came up 250 ms ago, so
+    // 350 of the 600 are left (the neutral 400 would leave 150); 700 ms ago the latency spent it all.
+    CHECK(same(UrgentWaitFor(scaled, now, now - 250, std::nullopt, 0), 350, UrgentOutcome::Waits, false));
+    CHECK(same(UrgentWaitFor(Draw{400, 0}, now, now - 250, std::nullopt, 0), 150, UrgentOutcome::Waits, false));
+    CHECK(same(UrgentWaitFor(scaled, now, now - 700, std::nullopt, 0), 0, UrgentOutcome::Absorbed, false));
+    // A lapse lengthens the draw at its end, and the latency comes off its front. A 400 ms delay with a 300 ms lapse:
+    Draw const late{400, 300};
+    // 300 ms spent leaves 100 of the delay and the whole lapse; 500 ms, 200 of the lapse alone.
+    CHECK(same(UrgentWaitFor(late, now, now - 300, std::nullopt, 0), 400, UrgentOutcome::Waits, true));
+    CHECK(same(UrgentWaitFor(late, now, now - 500, std::nullopt, 0), 200, UrgentOutcome::Waits, true));
+    // 700 ms or more: the latency spent the lapse too, so the draw is absorbed, and no lapse held.
+    CHECK(same(UrgentWaitFor(late, now, now - 700, std::nullopt, 0), 0, UrgentOutcome::Absorbed, false));
+    CHECK(same(UrgentWaitFor(late, now, now - 900, std::nullopt, 0), 0, UrgentOutcome::Absorbed, false));
+    // No onset: the whole draw from first sight, as DelayWithin(Draw) gives it.
+    CHECK(same(UrgentWaitFor(late, now, std::nullopt, std::nullopt, 0), 700, UrgentOutcome::Waits, true));
+    // DelayWithin(Draw)'s rule on the rest: with 100 ms left of the delay, a 700 ms walk and 100 ms of room past it,
+    // the lapse is cut to the room; a delay left that does not fit is skipped, as without a lapse.
+    std::uint64_t const fits = now + 100 + 700 + kDeadlineMarginMs;
+    CHECK(same(UrgentWaitFor(late, now, now - 300, fits + 100, 700), 200, UrgentOutcome::Waits, true));
+    CHECK(same(UrgentWaitFor(late, now, now - 300, fits - 1, 700), 0, UrgentOutcome::Skipped, false));
+    // Only the lapse left: it waits as far as there is room, and not at all when the walk itself leaves none.
+    CHECK(same(UrgentWaitFor(late, now, now - 500, now + 700 + kDeadlineMarginMs + 50, 700), 50,
+        UrgentOutcome::Waits, true));
+    CHECK(same(UrgentWaitFor(late, now, now - 500, now + 700 + kDeadlineMarginMs, 700), 0, UrgentOutcome::Skipped,
+        false));
+    // A spent draw is absorbed whatever the deadline says.
+    CHECK(same(UrgentWaitFor(late, now, now - 900, now, 700), 0, UrgentOutcome::Absorbed, false));
+    // Without a lapse it is the call without a profile, for every onset, deadline and walk.
+    for (std::optional<std::uint64_t> onset : {std::optional<std::uint64_t>{}, std::optional<std::uint64_t>{9300},
+             std::optional<std::uint64_t>{9600}, std::optional<std::uint64_t>{10200}})
+        for (std::optional<std::uint64_t> deadline : {std::optional<std::uint64_t>{},
+                 std::optional<std::uint64_t>{9000}, std::optional<std::uint64_t>{11000},
+                 std::optional<std::uint64_t>{12500}})
+            for (std::uint32_t travel : {0u, 300u, 1200u})
+            {
+                UrgentWait const profiled = UrgentWaitFor(Draw{480, 0}, now, onset, deadline, travel);
+                UrgentWait const plain = UrgentWaitFor(480, now, onset, deadline, travel);
+                CHECK(same(profiled, plain.waitMs, plain.outcome, false));
+                CHECK(!plain.lapsed);
+            }
+    // Whatever the draw and the latency: never more than what is left, a wait still sets out in time, a draw the
+    // latency spent whole is absorbed, and a lapse counts only when part of it held.
+    Profile always = kNeutral;
+    always.lapseChance = 1.0;
+    always.reactionScale = kReactionMax;
+    Rng rng(62);
+    for (int i = 0; i < 20000; ++i)
+    {
+        Draw const d = DrawDelay(kUrgent, 0.0, i % 2 ? always : kNeutral, rng);
+        std::uint64_t const spent = static_cast<std::uint64_t>(rng.Uniform(0.0, 1200.0));
+        std::optional<std::uint64_t> const deadline =
+            i % 3 ? std::optional<std::uint64_t>(now + static_cast<std::uint64_t>(rng.Uniform(0.0, 3000.0)))
+                  : std::nullopt;
+        std::uint32_t const travel = static_cast<std::uint32_t>(rng.Uniform(0.0, 1500.0));
+        UrgentWait const w = UrgentWaitFor(d, now, now - spent, deadline, travel);
+        std::uint64_t const whole = std::uint64_t{d.ms} + d.lapseMs;
+        CHECK((w.outcome == UrgentOutcome::Absorbed) == (spent >= whole));
+        CHECK(w.waitMs <= (spent < whole ? whole - spent : 0));
+        CHECK((w.waitMs > 0) == (w.outcome == UrgentOutcome::Waits));
+        CHECK(!w.waitMs || !deadline || now + w.waitMs + travel + kDeadlineMarginMs <= *deadline);
+        CHECK(!w.lapsed || (d.lapseMs && w.waitMs > (spent < d.ms ? d.ms - spent : 0)));
+        if (!deadline && spent < whole)
+            CHECK_EQ(std::uint64_t{w.waitMs}, whole - spent);
     }
 }
 

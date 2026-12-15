@@ -245,13 +245,15 @@ std::uint32_t DelayWithin(Draw draw, std::uint64_t nowMs, std::optional<std::uin
     std::uint32_t travelMs)
 {
     std::uint32_t const delay = DelayWithin(draw.ms, nowMs, deadlineMs, travelMs);
-    if (!delay || !draw.lapseMs)
+    if ((draw.ms && !delay) || !draw.lapseMs)
         return delay;
     if (!deadlineMs)
         return delay + draw.lapseMs;
-    // The delay fits, so the deadline lies at least this far ahead.
-    std::uint64_t const room = *deadlineMs - (nowMs + delay + travelMs + kDeadlineMarginMs);
-    return delay + static_cast<std::uint32_t>(std::min<std::uint64_t>(draw.lapseMs, room));
+    // The delay fits (or none is left of it, under the onset anchor), so the bot sets out then at the latest.
+    std::uint64_t const setOut = nowMs + delay + travelMs + kDeadlineMarginMs;
+    if (setOut >= *deadlineMs)
+        return delay;
+    return delay + static_cast<std::uint32_t>(std::min<std::uint64_t>(draw.lapseMs, *deadlineMs - setOut));
 }
 
 bool HoldUntil(std::uint64_t nowMs, std::uint64_t respondAtMs, std::optional<std::uint64_t> deadlineMs,
@@ -267,6 +269,43 @@ std::uint32_t TravelMs(float yards, float runSpeed)
     if (!(yards > 0.0f) || !(runSpeed > 0.1f))
         return 0;
     return static_cast<std::uint32_t>(std::ceil(static_cast<double>(yards) / runSpeed * 1000.0));
+}
+
+std::optional<std::uint32_t> AuraAgeMs(std::int32_t maxDurationMs, std::int32_t durationMs)
+{
+    if (maxDurationMs <= 0 || durationMs < 0 || durationMs > maxDurationMs)
+        return std::nullopt;
+    return static_cast<std::uint32_t>(maxDurationMs - durationMs);
+}
+
+std::uint32_t StampAgeMs(std::uint32_t stampMs, std::uint32_t clockMs) { return clockMs - stampMs; }
+
+std::optional<std::uint64_t> ExposureOnset(std::span<HazardAge const> ages, std::optional<std::uint64_t> clearMs)
+{
+    std::optional<std::uint64_t> onset;
+    for (HazardAge const& age : ages)
+        if (age.onsetMs && !(clearMs && *clearMs >= age.knownMs))
+            onset = onset ? std::min(*onset, *age.onsetMs) : *age.onsetMs;
+    return onset;
+}
+
+UrgentWait UrgentWaitFor(std::uint32_t sampledMs, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs)
+{
+    return UrgentWaitFor(Draw{sampledMs, 0}, nowMs, onsetMs, deadlineMs, travelMs);
+}
+
+UrgentWait UrgentWaitFor(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs)
+{
+    std::uint64_t const spent = onsetMs && *onsetMs < nowMs ? nowMs - *onsetMs : 0;
+    if (spent >= std::uint64_t{draw.ms} + draw.lapseMs)
+        return {0, UrgentOutcome::Absorbed, false};
+    // The latency came first, so it comes off the delay, then off the lapse that lengthens it.
+    std::uint32_t const offDelay = static_cast<std::uint32_t>(std::min<std::uint64_t>(spent, draw.ms));
+    Draw const rest{draw.ms - offDelay, draw.lapseMs - static_cast<std::uint32_t>(spent - offDelay)};
+    std::uint32_t const wait = DelayWithin(rest, nowMs, deadlineMs, travelMs);
+    return {wait, wait ? UrgentOutcome::Waits : UrgentOutcome::Skipped, wait > rest.ms};
 }
 
 bool InterruptForHold(std::uint64_t nowMs, Hold const& hold, std::uint32_t castMs, std::uint32_t remainingMs)
@@ -480,6 +519,7 @@ std::string FormatMinute(MinuteLine const& line)
     field("jittered", line.jittered);
     field("world_us", (line.worldNs + 500) / 1000);
     field("window_ms", line.windowMs);
+    field("urgent_absorbed", line.urgentAbsorbed);
     return out;
 }
 

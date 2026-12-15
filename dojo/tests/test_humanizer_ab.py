@@ -12,7 +12,7 @@ from leeroy_dojo.realm.layout import LayoutError
 FIELDS = dict(on=0, space=1, delay=1, facing=1, members=9, samples=500, within1=120, exact=40, moving=200,
               standing=300, defined=480, starts=40, herd_milli=6000, facing_turns=6, nudges=0, in_hazard=10,
               urgent_delays=0, urgent_skipped=0, urgent_ms=0, cast_interrupts=0, follow_delays=0, follow_ms=0,
-              spaced=0, rotated=0, crowded=0, world_us=600, window_ms=60000)
+              spaced=0, rotated=0, crowded=0, world_us=600, window_ms=60000, urgent_absorbed=0)
 
 
 def minute(**changes):
@@ -109,16 +109,25 @@ class MinuteSummaryTest(unittest.TestCase):
         summary = humanizer.minute_summary("humanizer_minute " + old)
         self.assertEqual((summary["lines"], summary["torn"]), (0, 1))
 
+    def test_absorbed_draws_are_summed_and_a_line_without_them_is_torn(self):
+        summary = humanizer.minute_summary("\n".join([minute(urgent_absorbed=3), minute(urgent_absorbed=4)]))
+        self.assertEqual(summary["totals"]["urgent_absorbed"], 7)
+        old = " ".join(f"{k}={v}" for k, v in FIELDS.items() if k != "urgent_absorbed")
+        summary = humanizer.minute_summary("humanizer_minute " + old)
+        self.assertEqual((summary["lines"], summary["torn"]), (0, 1))
+
     def test_the_parser_reads_the_native_line_as_mod_leeroy_formats_it(self):
         # Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime's expected line, logged by LOG_INFO.
         native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 seed=7 members=9 samples=500 "
                   "within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 "
                   "nudges=11 in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 "
                   "follow_delays=16 follow_ms=17 lapses=21 spaced=18 rotated=19 crowded=20 jittered=22 world_us=1235 "
-                  "window_ms=60000")
+                  "window_ms=60000 urgent_absorbed=23")
         summary = humanizer.minute_summary(native)
         self.assertEqual((summary["lines"], summary["torn"]), (1, 0))
         self.assertEqual(summary["totals"]["world_us"], 1235)
+        self.assertEqual((summary["totals"]["lapses"], summary["totals"]["jittered"],
+                          summary["totals"]["urgent_absorbed"]), (21, 22, 23))
         self.assertEqual(summary["knobs"], [[1, 0, 1]])
         self.assertEqual((summary["profiles"], summary["seeds"]), ([1], [7]))
 
@@ -321,13 +330,15 @@ class VerdictTest(unittest.TestCase):
 
     def test_the_offline_case_is_judged_on_hits_and_deaths_and_says_stacking_was_not_measured(self):
         result = self.judge("toc-slime-pools", control=dict(hits=10), treatment=dict(
-            hits=10, lines=[minute(on=1, members=0, samples=0, spaced=3, urgent_skipped=7)]))
+            hits=10, lines=[minute(on=1, members=0, samples=0, spaced=3, urgent_skipped=7, urgent_absorbed=2)]))
         self.assertEqual(result["decision"], "keep", result["problems"])
         self.assertEqual(set(result["measured"]["success"]), {"hits"})
         self.assertTrue(any("not measured" in n for n in result["notes"]))
         self.assertEqual(result["measured"]["treatment"]["stacking"]["acted"]["spaced"], 9)
-        # The urgent delay was skipped every time: the receipt says it does not cover that knob's hit cost.
-        self.assertTrue(any("urgent delay never held a bot (21 answers skipped it)" in n for n in result["notes"]))
+        # The urgent delay never waited: the receipt says it does not cover that knob's hit cost, and counts both the
+        # draws a deadline cut and the draws the latency had spent.
+        self.assertTrue(any("urgent delay never held a bot (21 answers a deadline cut, 6 the latency had spent)" in n
+                            for n in result["notes"]))
         self.assertFalse(any("H1" in n or "H3" in n or "follow" in n for n in result["notes"]))
 
     def test_plumbing_is_never_judged_even_when_the_hits_would_kill(self):

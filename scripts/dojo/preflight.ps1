@@ -11,7 +11,8 @@ per check: the live install it must stay away from, source, core, playerbots,
 build, runtime and data roots, module linkage and folder-name rules (each
 module's .cmake and script loader follow its folder name; mod-dojo ships with
 Dojo.Enable = 0), the training marker, the
-provenance manifest, database targets, asset availability, requested and
+provenance manifest, database targets (including the playerbots harness's
+runtime/secrets/test_env when it exists), asset availability, requested and
 configured ports and toolchains. It refuses rather than passes whenever it
 cannot positively identify the live install and its database targets. It never
 connects to a database, starts a server or changes a file, except with
@@ -1020,6 +1021,69 @@ if ($server -isnot [System.Collections.IDictionary]) {
     }
 }
 
+# --- the playerbots integration-test harness: its test_env (AC_* overrides for the harness run) may name only the
+# dojo instance's three harness schemas (<layout schema>_pbtest) and the reviewed run settings ---
+
+$testEnv = if ($resolved.runtime) { "$($resolved.runtime)/secrets/test_env" } else { $null }
+if ($testEnv -and (Test-Path -LiteralPath $testEnv -PathType Leaf)) {
+    $harnessDb = [ordered]@{ AC_LOGIN_DATABASE_INFO = 'auth'; AC_CHARACTER_DATABASE_INFO = 'characters'; AC_PLAYERBOTS_DATABASE_INFO = 'playerbots' }
+    $harnessProblems = [System.Collections.Generic.List[string]]::new()
+    $harnessSeen = @{}
+    foreach ($line in [System.IO.File]::ReadAllLines($testEnv)) {
+        $l = $line.Trim()
+        if (-not $l -or $l.StartsWith('#')) { continue }
+        # A line without '=' or a key not shaped like an environment variable is refused without echoing it: a
+        # hand-edited line can be a whole host;port;user;password;schema string.
+        $key, $value = $l.Split('=', 2)
+        if ($null -eq $value) {
+            $harnessProblems.Add("a line without '=' (not KEY=VALUE)")
+            continue
+        }
+        $key = $key.Trim()
+        $value = $value.Trim()
+        if ($key -cnotmatch '^[A-Z][A-Z0-9_]{0,63}$') {
+            $harnessProblems.Add('a key that is not an environment variable name')
+            continue
+        }
+        $harnessSeen[$key] = $true
+        $n = 0
+        if ($harnessDb.Contains($key)) {
+            $kind = $harnessDb[$key]
+            $t = ConvertFrom-DojoDbInfo $value "harness $key"
+            $want = "$(Get-DojoValue $DojoLayout "database.schemas.$kind" '')_pbtest"
+            if ($null -eq $t) {
+                $harnessProblems.Add("$key cannot be read as host;port;user;password;schema over TCP loopback")
+                continue
+            }
+            $endpoint = '{0}:{1}' -f (Get-DojoHostKey $t.host), $t.port
+            $where = "$($t.host):$($t.port)/$($t.schema)"
+            if (-not (Test-DojoLoopback $t.host)) { $harnessProblems.Add("$key $where is not on loopback") }
+            if ($t.port -ne $dbPort) { $harnessProblems.Add("$key $where is not the dojo instance's port $dbPort") }
+            if ($liveSchemas.ContainsKey("$endpoint/$($t.schema)".ToLowerInvariant())) { $harnessProblems.Add("$key $where is a writable live database target") }
+            if ($liveSchemaNames.ContainsKey($t.schema.ToLowerInvariant()) -or $t.schema -like 'acore_*') { $harnessProblems.Add("$key $where reuses a live schema name") }
+            if ($t.user -and $liveUsers.ContainsKey("$endpoint/$($t.user)")) { $harnessProblems.Add("$key $where uses the live server's database user") }
+            if ($t.schema -cne $want) { $harnessProblems.Add("$key $where is not the harness schema $want") }
+        } elseif ($key -eq 'AC_UPDATES_ENABLE_DATABASES') {
+            if (-not [int]::TryParse($value, [ref] $n) -or $n -lt 0 -or ($n -band 4)) {
+                $harnessProblems.Add("$key '$value' would update the shared world schema (or is not a mask)")
+            }
+        } elseif ($key -eq 'AC_PLAYERBOTS_ADD_CLASS_ACCOUNT_POOL_SIZE') {
+            if (-not [int]::TryParse($value, [ref] $n) -or $n -lt 1 -or $n -gt 1000) { $harnessProblems.Add("$key '$value' is not 1-1000") }
+        } else {
+            $harnessProblems.Add("$key is not a reviewed harness setting (ports, paths and other overrides stay in the training configs)")
+        }
+    }
+    # A missing key falls back to the training config: the dojo's own schemas, and world updates.
+    foreach ($key in @($harnessDb.Keys) + 'AC_UPDATES_ENABLE_DATABASES') {
+        if (-not $harnessSeen.ContainsKey($key)) { $harnessProblems.Add("$key is missing, so the harness run would fall back to the training config") }
+    }
+    if ($harnessProblems.Count -gt 0) {
+        foreach ($p in $harnessProblems) { Add-DojoCheck 'FAIL' 'harness test_env' $p }
+    } else {
+        Add-DojoCheck 'ok' 'harness test_env' "$testEnv ($($harnessSeen.Count) settings; harness schemas on 127.0.0.1:$dbPort only)"
+    }
+}
+
 # --- assets ---
 
 $assets = Resolve-DojoPath (Get-DojoValue $DojoLayout 'assets')
@@ -1049,6 +1113,11 @@ foreach ($conf in @($liveConf, (Read-DojoConf "$($prod.configs)/authserver.conf"
         if ($conf.ContainsKey($key) -and [int]::TryParse($conf[$key], [ref] $n)) { $livePorts[$n] = "live $key" }
     }
 }
+# The live guild bridge (mod-leeroy, compiled default 7878) is a production port too.
+$liveLeeroy = Read-DojoConf "$($prod.configs)/modules/mod_leeroy.conf"
+$liveBridge = 0
+if (-not ($liveLeeroy.ContainsKey('Leeroy.Bridge.Port') -and [int]::TryParse($liveLeeroy['Leeroy.Bridge.Port'], [ref] $liveBridge))) { $liveBridge = 7878 }
+if (-not $livePorts.ContainsKey($liveBridge)) { $livePorts[$liveBridge] = 'live Leeroy.Bridge.Port' }
 $listening = @{}
 try {
     foreach ($listener in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
@@ -1117,6 +1186,25 @@ foreach ($entry in $configPorts) {
         Add-DojoCheck 'ok' "config $key" $shown
     }
     $bound[$n] = $key
+}
+# mod-leeroy's compiled defaults are Leeroy.Enable on and its guild bridge on 127.0.0.1:7878, the live bridge's port.
+# A training mod_leeroy.conf that leaves the bridge on must put it on loopback, on no live port (the live install's
+# own mod_leeroy.conf included). A missing file is not judged here: whether the staged worldserver carries mod-leeroy
+# is in its build receipts, which the jobs that start it check.
+$trainingLeeroy = if ($configsUsable) { Read-DojoConf "$configs/modules/mod_leeroy.conf" } else { @{} }
+if ($trainingLeeroy.Count -gt 0 -and $trainingLeeroy['Leeroy.Enable'] -ne '0') {
+    $bridgeHost = if ($trainingLeeroy.ContainsKey('Leeroy.Bridge.Host')) { $trainingLeeroy['Leeroy.Bridge.Host'] } else { '127.0.0.1' }
+    $bridgeText = if ($trainingLeeroy.ContainsKey('Leeroy.Bridge.Port')) { $trainingLeeroy['Leeroy.Bridge.Port'] } else { '7878' }
+    $n = 0
+    if (-not (Test-DojoLoopback $bridgeHost)) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $bridgeHost, not loopback"
+    } elseif (-not [int]::TryParse($bridgeText, [ref] $n) -or $n -lt 1 -or $n -gt 65535) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on, and '$bridgeText' is not a port (mod-leeroy then uses 7878)"
+    } elseif ($livePorts.ContainsKey($n)) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $($bridgeHost):$n, a production port ($($livePorts[$n]))"
+    } else {
+        Add-DojoCheck 'ok' 'config Leeroy.Bridge' "mod_leeroy.conf bridge on at $($bridgeHost):$n"
+    }
 }
 
 # --- toolchains (reported, never required here) ---

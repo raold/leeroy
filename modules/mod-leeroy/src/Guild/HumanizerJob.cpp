@@ -81,7 +81,7 @@ std::uint32_t streamSeed = 0;
 struct Counters
 {
     std::atomic<std::uint64_t> urgentDelays{0}, urgentSkipped{0}, urgentMs{0}, followDelays{0}, followMs{0}, spaced{0},
-        rotated{0}, crowded{0}, nudges{0}, castInterrupts{0}, lapses{0}, jittered{0};
+        rotated{0}, crowded{0}, nudges{0}, castInterrupts{0}, lapses{0}, jittered{0}, urgentAbsorbed{0};
 };
 Counters counters;
 
@@ -263,13 +263,14 @@ void Summarise(std::uint64_t windowMs)
                         followMs = take(counters.followMs), spaced = take(counters.spaced),
                         rotated = take(counters.rotated), crowded = take(counters.crowded),
                         turned = take(counters.nudges), interrupts = take(counters.castInterrupts),
-                        lapses = take(counters.lapses), jittered = take(counters.jittered);
+                        lapses = take(counters.lapses), jittered = take(counters.jittered),
+                        absorbed = take(counters.urgentAbsorbed);
     Humanizer::Minute const m = std::exchange(minute, Humanizer::Minute{});
     std::size_t const most = std::exchange(mostMembers, 0);
     std::uint64_t const world = std::exchange(worldNs, 0);
     // A minute with nothing else to say is not logged: its world time is then a pass that found no members.
     if (!m.samples && !urgentDelays && !urgentSkipped && !followDelays && !spaced && !rotated && !crowded && !turned
-        && !interrupts && !lapses && !jittered)
+        && !interrupts && !lapses && !jittered && !absorbed)
         return;
     Humanizer::MinuteLine line;
     line.on = act.load();
@@ -294,6 +295,7 @@ void Summarise(std::uint64_t windowMs)
     line.jittered = jittered;
     line.worldNs = world;
     line.windowMs = windowMs;
+    line.urgentAbsorbed = absorbed;
     LOG_INFO("module.leeroy", "{}", Humanizer::FormatMinute(line));
 }
 
@@ -555,36 +557,40 @@ void HumanizerSpace(std::uint32_t guid, Role role, HazardPoint from, std::option
     }
 }
 
-std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
-    std::uint32_t travelMs)
+std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs)
 {
     if (!HumanizerDelayOn())
         return 0;
-    std::uint32_t delay = 0;
-    bool lapsed = false;
+    Humanizer::UrgentWait wait;
     {
         std::lock_guard<std::mutex> lock(stateLock);
         Member& member = MemberOf(guid, nowMs);
         Humanizer::Draw const draw =
             Humanizer::DrawDelay(Humanizer::kUrgent, member.traits.urgentOffsetS, InEffect(member), member.rng);
-        delay = Humanizer::DelayWithin(draw, nowMs, deadlineMs, travelMs);
-        lapsed = delay > draw.ms; // the lapse held at least part of its extra
-        if (delay && Measuring())
+        wait = Humanizer::UrgentWaitFor(draw, nowMs, onsetMs, deadlineMs, travelMs);
+        if (wait.outcome == Humanizer::UrgentOutcome::Waits && Measuring())
         {
-            member.stats.AddUrgent(delay);
-            member.stats.lapses += lapsed;
+            member.stats.AddUrgent(wait.waitMs);
+            member.stats.lapses += wait.lapsed;
         }
     }
-    if (delay)
+    switch (wait.outcome)
     {
-        counters.urgentDelays.fetch_add(1, std::memory_order_relaxed);
-        counters.urgentMs.fetch_add(delay, std::memory_order_relaxed);
-        if (lapsed)
-            counters.lapses.fetch_add(1, std::memory_order_relaxed);
+        case Humanizer::UrgentOutcome::Waits:
+            counters.urgentDelays.fetch_add(1, std::memory_order_relaxed);
+            counters.urgentMs.fetch_add(wait.waitMs, std::memory_order_relaxed);
+            if (wait.lapsed)
+                counters.lapses.fetch_add(1, std::memory_order_relaxed);
+            break;
+        case Humanizer::UrgentOutcome::Absorbed:
+            counters.urgentAbsorbed.fetch_add(1, std::memory_order_relaxed);
+            break;
+        case Humanizer::UrgentOutcome::Skipped:
+            counters.urgentSkipped.fetch_add(1, std::memory_order_relaxed);
+            break;
     }
-    else
-        counters.urgentSkipped.fetch_add(1, std::memory_order_relaxed);
-    return delay;
+    return wait.waitMs;
 }
 
 bool HumanizerFollowing(PlayerbotAI* ai)

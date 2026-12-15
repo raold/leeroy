@@ -40,9 +40,11 @@ void HumanizerHints(std::vector<std::pair<std::uint32_t, Humanizer::Hint>> const
 void HumanizerSpace(std::uint32_t guid, Humanizer::Role role, HazardPoint from, std::optional<HazardPoint> toward,
     std::optional<HazardPoint> leaving, std::vector<HazardPoint>& candidates, std::vector<HazardPoint> const& others,
     Humanizer::SpotCheck const& keeps = {});
-// H2 urgent: a fresh draw of the member's delay, 0 when setting out after it would miss the deadline.
-std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
-    std::uint32_t travelMs);
+// H2 urgent: a fresh draw of the member's delay (its profile's, a lapse included), anchored at the exposure's onset
+// when the job knows it (Humanizer::UrgentWaitFor): what is left of it after the jobs' own latency, 0 when nothing is
+// left or when setting out after the rest would miss the deadline. No onset: the whole draw from now.
+std::uint32_t HumanizerUrgentDelayMs(std::uint32_t guid, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs);
 // H2 normal, on follow. HumanizerFollowing: the knob is on and the bot follows the last pass's master (a cheap first
 // question for every bot that follows). HumanizerFollowHolds: true while a member of the last pass waits out its start
 // from rest; `walking`: its own movement runs; `away`: its follow goal lies beyond where follow stops.

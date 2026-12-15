@@ -658,12 +658,28 @@ prefix with `a<echo>`, `m<echo><text>` lines, then `o<echo>` or `f<echo>`. Nothi
 and the mind never sees it (commands are consumed before any chat hook).
 
 - **Tabs.** *Recommended* (`Picks.lua`, the mage list checked against this server's Spell.dbc on
-  2026-11-30, with a note each), *Autocast* (every kept aura and its state) and ten stat
-  categories from `AuraData.lua`: damage, spell power, crit, haste, stats, mana, hit and
-  penetration, survival, speed, ratings, strongest first. The search box searches all of them
-  (name, summary, note, or an exact spell id). Each row shows the duration and "arena" when
-  arena entry keeps the aura; its tooltip is the spell's own plus those facts. A name in green is
-  on the unit a click would reach right now.
+  2026-11-30, with a note each), *Autocast* (every kept aura and its state), *Class buffs* and
+  *Cooldowns* (below) and ten stat categories from `AuraData.lua`: damage, spell power, crit, haste,
+  stats, mana, hit and penetration, survival, speed, ratings, strongest first. The search box
+  searches all of them (name, summary, note, a class's name, or an exact spell id). Each row shows
+  the duration and its notes: "arena" when arena entry keeps the aura, "used up" when charges or an
+  absorb run out (casting, crits, the damage it soaks), "drawback" when one of its effects hurts
+  (the summary's last part, such as Arcane Power's "+20% mana cost"). Its tooltip is the spell's
+  own plus those facts. A name in green is on the unit a click would reach right now.
+- **Class buffs and cooldowns.** Every class's and race's own auras, all ranks, his class first (in
+  the class's colour; then the others by class): *Class buffs* has armors, shields and wards
+  (Ice, Molten and Mage Armor, Fire and Frost Ward, Mana Shield, Ice Barrier, Power Word: Shield,
+  Inner Fire, Fear Ward, Demon and Fel Armor, the shaman shields), blessings, seals, paladin auras,
+  aspects, presences, Arcane Intellect and the like; *Cooldowns* has those with a cooldown of 45 s
+  or more whose aura lasts at most 2 minutes or until used (Arcane Power, Icy Veins, Combustion,
+  Presence of Mind, Bloodlust and Heroism, Power Infusion, Avenging Wrath, Innervate, Barkskin,
+  Berserking, Blood Fury, ...). `.aura` applies only a spell's aura: no Sated, Forbearance or
+  Weakened Soul, no cooldown, no reagent. The generator's rule (docstring of
+  `tools/aura_catalog.py`): a non-passive spell a player casts from a class's or race's spell line
+  (`SkillLineAbility.dbc`, `SkillRaceClassInfo.dbc`), not triggered by another spell, not
+  channelled, whose effects are all auras on the caster or a friend, of no type that locks him out,
+  changes his form, model or action bar (so no forms, stances, stealth or Shadow Dance), heals over
+  time or hurts; summons (Mirror Image) are out.
 - **Clicks.** Click: `.aura <id>`; right-click: `.unaura <id>` (and stops that aura's autocast on
   that unit); shift-click links it in chat. *Cast on Target* puts it on the target, or on him
   with no target; *Cast on Me* always means him: with something else targeted the click waits
@@ -683,15 +699,38 @@ and the mind never sees it (commands are consumed before any chat hook).
   sends the aura never showed after; untick and tick it to retry. "Autocast on" stops all of them.
   Unlike `Leeroy.OwnerAuras` this also works in battlegrounds and arenas, and only while he is
   online with the addon.
+- **Used up.** An aura with charges or an absorb ("used up": Presence of Mind, Combustion, the wards
+  and shields) is put back each time it is spent, at most once every 4 s (the retry spacing after
+  every send), and never pauses as "never showed": the server accepting it counts as seen, because
+  an instant cast or a hard hit can spend it before the client looks.
+- **Only one of a kind.** Auras that cannot stay on one unit together (one mage armor, one shaman
+  shield, seal, paladin aura, aspect or presence, two ranks of a buff, Arcane Intellect and
+  Brilliance, one blessing from one caster, Dampen and Amplify Magic) would take each other off
+  for ever. `AuraData.lua` names them (`ex` and `groups`: the spell specific from the spell's family
+  flags, `spell_ranks` and the exclusive `spell_group` rules, as `Aura::CanStackWith` decides; `.aura`
+  makes the unit its aura's caster, so per-caster rules count). Ticking Auto on one stops the
+  older autocasts on that unit it clashes with (status line and chat say which and why; the row
+  and Auto tooltips warn first). At login, saved autocasts that clash keep the newest (by tick
+  time; older saves without one keep the higher spell id). Clashes the data does not know are
+  caught as they happen: an aura leaving the unit early (more than 1 s before it would run out, so
+  not an ordinary expiry) within 0.6 s of another arriving, 3 times in a minute, stops the older of
+  two autocasts, or his autocast when the other aura is kept on by
+  something else (`Leeroy.OwnerAuras`, a caster), with one chat line; untick and tick to retry.
 - **Saved.** `AuraBrowserDB` (window, mode, lead, minimap) per account, `AuraBrowserCharDB.auto`
   (the autocasts) per character.
 - **Install.** From the repository root:
   `python modules/mod-leeroy/tools/aura_catalog.py --install modules/mod-leeroy/addon/AuraBrowser --out "<WoW>/Interface/AddOns/AuraBrowser"`
-  copies the addon's files and writes `AuraData.lua` (about 3,500 auras from the server's
+  copies the addon's files and writes `AuraData.lua` (about 3,800 auras from the server's
   `Data/dbc/Spell.dbc`: every spell whose effects all apply helpful stat auras, without ones that
-  end on moving, casting or the like, deduplicated by name and summary; plus every pick). It
-  refuses `--out` set to the source folder: that file is game data and stays out of the repo. Then
-  restart WoW. Without `AuraData.lua` only *Recommended* and *Autocast* have rows.
+  end on moving, casting or the like, deduplicated by name and summary; the class buffs and
+  cooldowns (about 340 and 76, from the skill DBCs); every pick; and the exclusivity groups). It
+  reads `spell_ranks`, `spell_group` and `spell_group_stack_rules` from the world database (read
+  only, credentials from `--conf`, default the live `worldserver.conf`, handed to `mysql` only);
+  `--no-db`, or a failed query, groups a class spell's ranks by name and leaves the database's
+  groups out (the last output line says which). It refuses `--out` set to the source folder: that
+  file is game data and stays out of the repo. Then restart WoW on a first install, or `/reload`
+  after an update (no file was added). Without `AuraData.lua` only *Recommended* and *Autocast*
+  have rows.
 - **Rollback.** Untick "Autocast on", or delete the addon folder. An aura already on stays until it
   ends or `.unaura`.
 
@@ -1263,10 +1302,15 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
     a zone that walks, sets it out at once. A bot a mechanic binds waits its draw before its forced move, unless
     setting out then would not reach its spot (at run speed) 0.5 s before the earliest landing of what binds it (cast
     start plus cast time; an instant, landed or aura-started mechanic has already landed, so it never waits); the
-    check is made again on every ask, so a spot that moves farther ends the wait. A waiting bot's AI acts meanwhile,
-    and playerbots runs no action while a cast is prepared (nor in a channel that stops movement), so each job's
-    world tick interrupts a cast the bot began during its wait that would outlast it (`InterruptForHold`,
-    `RequestSpellInterrupt`); a cast begun before the wait, or after it ended, is left alone.
+    check is made again on every ask, so a spot that moves farther ends the wait. The draw is a reaction time, so it
+    runs from the exposure's onset where the core shows it (`ExposureOnset`): a zone that came up under the bot since
+    the exit last saw it clear from its object's age (a DynamicObject's cast stamp, the oldest timed damaging aura of a
+    trigger or an add; a trap or a permanent aura has none), a mechanic from its cast start (the debuff landing for
+    one its aura started, the landing for a rule that waits for it); the bot waits only what the hazard pass and its
+    AI update have not spent already, and a hazard it walked into, or one of unknown age, runs from first sight. A
+    waiting bot's AI acts meanwhile, and playerbots runs no action while a cast is prepared (nor in a channel that
+    stops movement), so each job's world tick interrupts a cast the bot began during its wait that would outlast it
+    (`InterruptForHold`, `RequestSpellInterrupt`); a cast begun before the wait, or after it ended, is left alone.
   - normal (`kNormal`): mu 0.5, sigma 0.1, tau 1.0 s, offset sd 0.15 s, clamped to 0.15-4.0 s, the herd simulation's
     class (1.49x chance). A member of his group following him that stands while its formation spot lies beyond where
     follow stops waits its draw where it stands (`SafeFollowSpot` names its own position, so follow is not useful);
@@ -1303,9 +1347,11 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
 
   About 16% of members are sharp (g -1 or below), 68% average, 16% sloppy. **Bounds, the worst profile included:**
   the urgent delay a bot adds never exceeds 1 s, lapse and all, under his median cue-to-start in his ICC log (1.02 s,
-  n 8: from the cue to his first key-driven start). That bounds the humanizer's addition only: a bot's own detection
-  lag comes before its delay (inside Death and Decay the bots already took a median 1.15 s), so its whole answer is
-  later. The worst member (every knob at its sloppy bound, member offset +2 sd) adds 0.83 s or less half the time
+  n 8: from the cue to his first key-driven start). That bounds the humanizer's addition only: a scaled or lapsed
+  urgent draw is still a reaction time from the exposure's onset, so where the job knows that onset the jobs' own
+  latency comes off it (`UrgentWaitFor`, a lapse the latency spent whole counting as absorbed), and only a draw run
+  from first sight comes on top of the bot's own detection lag (inside Death and Decay the bots already took a median
+  1.15 s). The worst member (every knob at its sloppy bound, member offset +2 sd) adds 0.83 s or less half the time
   (p90 0.96 s); a lapse never passes the deadline rule (`DelayWithin(Draw)`: the bot still sets out 0.5 s before it
   would arrive late, and a delay that does not fit is still 0); a follow start stays within 4 s; tanks are never
   moved by precision (H1 skips them) nor turned in combat; the hazard and mechanic guards' own checks are untouched,
@@ -1346,18 +1392,22 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
 - **Log**, once a minute while his group has members or a knob acted:
   `humanizer_minute on= space= delay= facing= profiles= seed= members= samples= within1= exact= moving= standing=
   defined= starts= herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms=
-  cast_interrupts= follow_delays= follow_ms= lapses= spaced= rotated= crowded= jittered= world_us= window_ms=`
-  (`FormatMinute`, every field in this order). One sample a second of the members (his position counts as another body):
+  cast_interrupts= follow_delays= follow_ms= lapses= spaced= rotated= crowded= jittered= world_us= window_ms=
+  urgent_absorbed=` (`FormatMinute`, every field in this order). One sample a second of the members (his position
+  counts as another body):
   `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
   most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
   before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
   (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
-  known zone. Then what the knobs did: urgent delays drawn and their total ms, `urgent_skipped` the ones a deadline
-  cut to 0, `cast_interrupts` the casts begun during a wait that were interrupted, follow delays (their ms include a
-  lapse), `lapses` the answers a lapse made later, and per answer `spaced` (reordered), `rotated` and `crowded` (no
-  uncrowded spot), and `jittered` the spots precision moved. `world_us` is the humanizer's own
-  world-thread time in the minute (its pass, the two jobs' held-cast scans, and the member lines and persona hints of
-  the profiles; `HumanizerWorldTimer`, two steady clock reads each), which playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
+  known zone. Then what the knobs did: urgent delays held and the ms they waited (after the onset anchor),
+  `urgent_skipped` the ones a deadline cut to 0, `urgent_absorbed` the draws the jobs' own latency had spent already
+  (the bot set out at once; a spent draw counts here even when a deadline would also have cut it, so `urgent_skipped`
+  counts only draws with some wait left; a lapse included), `cast_interrupts` the casts begun during a wait that were
+  interrupted, follow delays (their ms include a lapse), `lapses` the held answers a lapse made later, and per answer
+  `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot), and `jittered` the spots precision moved.
+  `world_us` is the humanizer's own world-thread time in the minute (its pass, the two jobs' held-cast scans, and the
+  member lines and persona hints of the profiles; `HumanizerWorldTimer`, two steady clock reads each), which
+  playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
   minute with nothing else to log is not logged, and its world time (a pass that found no members) goes with it.
   Counts only. For the spread between members, every 10 minutes (and at shutdown, and when a member is dropped after
   10 minutes unseen) each member with counts gets `humanizer_member guid= profiles= hint= tier= skill_milli=
@@ -1781,7 +1831,8 @@ the current day so far (a ranking at the reset hour still counts 7 whole days), 
 with vanilla's brackets (rank 14 the top 0.3% of the faction's eligible characters, 13 the top 0.8%, 12 2%, 11
 3.5%, 10 6%, 9 10%, 8 15.9%, 7 22.8%, 6 32.7%, 5 43.6%, 4 56.6%, 3 69.7%, 2 84.5%, 1 everyone else; ties share the
 better rank; ten eligible characters make the best rank 9). Fewer than `Leeroy.PvpStanding.MinKills` (default 15)
-honorable kills in the window, or no honor, means no rank.
+honorable kills in the window, or no honor, means no rank. A character on a random-bot account counts only
+`Leeroy.PvpStanding.BotHonorPercent` (default 33) of its honor (below).
 
 - **Ledger.** Two characters-DB tables, created at startup (`CREATE TABLE IF NOT EXISTS`, only with the feature
   on): `leeroy_pvp_honor (guid, day, honor, kills)` and `leeroy_pvp_rank (guid, team, rank, highest, honor7,
@@ -1819,9 +1870,20 @@ honorable kills in the window, or no honor, means no rank.
   written (`highest` only ever grows: `GREATEST(highest, ...)`; a character with no kills in the window gets rank 0
   and keeps its highest) and ledger rows older than two windows are pruned. The in-memory standings are swapped,
   every online character is queued for the apply, and `pvp_standing_recomputed alliance_ranked= horde_ranked=
-  unranked= top14=` is logged. The read carries a guid 0 row, so an empty result is a failed read: the old
-  standings stay and it is tried again 5 minutes later. Until the first ranking is in, nothing is applied and the
+  unranked= top14= bot_honor_pct=` is logged. The read carries a guid 0 row, so an empty result is a failed read: the
+  old standings stay and it is tried again 5 minutes later. Until the first ranking is in, nothing is applied and the
   HK line is the core's.
+- **Random bots' honor.** Random bots play battlegrounds around the clock and held every rank above the only human;
+  counted at about a third, a human with a steady daily week competes with them. So a character on a random-bot
+  account (`Realm::IsOnRandomBotAccount`: the core's character cache, which
+  holds every character whether online or not, and playerbots' random-bot account list) counts its window's honor
+  times `Leeroy.PvpStanding.BotHonorPercent` / 100 (default 33, as if bots played 8 hours a day; clamped to 1-100)
+  toward its standing; every other character, the owner's alt bots on his own account among them, counts it whole.
+  Kills are never scaled (they only gate `MinKills`), and brackets, ties, `highest`, titles, quests and the HK line
+  are unchanged. The scale applies at ranking time (`CountedHonor` in `Lib/LeeroyPvpStandingPolicy`, applied by
+  `Recompute`): the ledger keeps the raw honor, so a changed percent rescales the whole window at the next ranking
+  with nothing lost and no week to wait, and 100 ranks exactly as before. `honor7` in `leeroy_pvp_rank` is the
+  counted honor, the value the character was ranked on (a bot's is already scaled; `kills7` is raw).
 - **Apply.** On the world tick, for each queued character in the world (after a ranking, at login; one being
   teleported waits): the current rank's title known and every other rank title of either team removed (vanilla
   showed only the current rank; the new title is granted before the old ones go, so `ACHIEVEMENT_CRITERIA_TYPE_OWN_RANK`
@@ -1840,8 +1902,8 @@ honorable kills in the window, or no honor, means no rank.
 - **Switches.** `Leeroy.PvpStanding.Enable` (default 1; `Leeroy.Enable = 0` stops it too): 0 records nothing,
   ranks and applies nothing and leaves the HK line to the core; on `.reload config` it stops at once and resumes
   (applying everyone online again) when it was on at start; turned on when it was off at start it logs
-  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60) and `ResetHour` (0-23) are clamped and apply
-  from the next ranking.
+  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and `BotHonorPercent`
+  (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number takes the default).
 - **Logs.** Also `pvp_standing_seeded characters= rows=`, `pvp_standing_unavailable reason=tables|counts` (the
   feature stays off until a restart, and no `pvp_standing_needs_restart` follows it; a table that is not there is
   never read, which would stop the core), `pvp_standing_seed_failed`, `pvp_standing_flush_failed cells=`,
@@ -1867,9 +1929,9 @@ A native release, while the owner is offline:
 1. Before the release, add `IndividualProgression.VanillaPvpRanks.Enable = 0` to the live
    `configs/modules/individualProgression.conf`. The running binary ignores the key, and the release restarts the
    servers itself.
-2. The four `Leeroy.PvpStanding.*` keys need no edit: their compiled defaults (`Enable = 1`, `MinKills = 15`,
-   `WindowDays = 7`, `ResetHour = 6`) apply while the live `mod_leeroy.conf` lacks them. Adding them there is
-   optional documentation.
+2. The five `Leeroy.PvpStanding.*` keys need no edit: their compiled defaults (`Enable = 1`, `MinKills = 15`,
+   `WindowDays = 7`, `ResetHour = 6`, `BotHonorPercent = 33`) apply while the live `mod_leeroy.conf` lacks them.
+   Adding them there is optional documentation.
 3. `ac-release.sh --native <merge commit>` rehearses and applies the IP patch 0002 inside its journal (0001, the
    Onyxia patch, is installed already), builds and restarts; a failed release rolls the module back with the rest.
 4. Server.log then shows `pvp_standing_seeded` (the first start only) and `pvp_standing_recomputed`, and no

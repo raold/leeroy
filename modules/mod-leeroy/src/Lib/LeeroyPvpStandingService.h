@@ -139,6 +139,7 @@ struct StandingRow
     double honor = 0.0;
     std::uint32_t kills = 0;
     std::uint8_t storedHighest = 0;
+    bool botAccount = false; // on a random-bot account: its honor counts at the bot percent
 };
 
 struct Standing
@@ -154,7 +155,7 @@ struct RankRow
     std::uint8_t team = 0;
     std::uint8_t rank = 0;
     std::uint8_t highest = 0;
-    double honor = 0.0;
+    double honor = 0.0; // the counted honor (CountedHonor), as ranked
     std::uint32_t kills = 0;
 };
 
@@ -168,11 +169,13 @@ struct Recomputed
     std::uint32_t top14 = 0;
 };
 
-// Ranks every row (guid 0, a race of neither team and a repeated guid are skipped, so AssignRanks sees each guid
-// once). Each guid keeps its highest as the best of the stored one, the previous standing's and the new rank; a
+// Ranks every row on its counted honor (a random-bot account's at botHonorPercent, CountedHonor; kills unscaled, they
+// only gate minKills). Guid 0, a race of neither team and a repeated guid are skipped, so AssignRanks sees each guid
+// once. Each guid keeps its highest as the best of the stored one, the previous standing's and the new rank; a
 // previous standing the rows no longer name keeps its highest at rank 0.
 Recomputed Recompute(std::vector<StandingRow> const& rows,
-    std::unordered_map<std::uint32_t, Standing> const& previous, std::uint32_t minKills);
+    std::unordered_map<std::uint32_t, Standing> const& previous, std::uint32_t minKills,
+    std::uint32_t botHonorPercent);
 
 // The day keys a window of windowDays ending at today starts at, and the first one the ledger keeps (two windows).
 std::uint32_t WindowStart(std::uint32_t today, std::uint32_t windowDays);
