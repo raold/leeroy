@@ -50,10 +50,10 @@ private:
 // A member's seed: its guid mixed with a fixed salt, so a member keeps its traits across restarts.
 inline constexpr std::uint64_t kSalt = 0x6875'6d61'6e69'7a65ull;
 std::uint64_t MemberSeed(std::uint32_t guid, std::uint64_t salt = kSalt);
-// Leeroy.Humanizer.Seed: the salt of every member's stream. Seed 0 (unset, as live runs) is kSalt itself, so every
-// member draws the stream above; any other seed gives every member another stream from the same guid. The dojo's
-// profiles A/B gives each pair its own seed, so its pairs are independent samples rather than repeats of one stream.
-// A member's skill profile never depends on it (kProfileSalt).
+// The salt for Leeroy.Humanizer.SeedSalt (dojo-only): 0 is kSalt itself, so every member keeps today's stream bit for
+// bit; any other value is kSalt mixed with it, so the dojo's A/B pairs draw independent streams.
+std::uint64_t SaltFor(std::uint32_t value);
+// #603's own stream seed, superseded by SeedSalt (SaltFor) and no longer read by the job.
 std::uint64_t StreamSalt(std::uint32_t seed);
 // Unset is 0; a decimal from 0 to 4294967295; anything else is invalid (nullopt), read as 0.
 std::optional<std::uint32_t> ReadSeed(std::optional<std::string_view> raw);

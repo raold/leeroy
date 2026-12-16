@@ -48,6 +48,8 @@ std::atomic<bool> delayKnob{false};
 std::atomic<bool> facingKnob{false};
 std::atomic<bool> measureKnob{false};
 std::atomic<bool> profilesKnob{false};
+// Leeroy.Humanizer.SeedSalt (dojo-only): what every member's stream is seeded with (Humanizer::SaltFor; 0 is today's).
+std::atomic<std::uint32_t> seedSalt{0};
 // The master of the last pass's members (0: none), so map threads turn every other bot away at once.
 std::atomic<std::uint32_t> passMaster{0};
 
@@ -71,11 +73,9 @@ struct Member
 };
 std::mutex stateLock;
 std::unordered_map<std::uint32_t, Member> members;
-// Under stateLock: the persona skill hints of the last play-style table, Leeroy.Humanizer.ProfileSpread and
-// Leeroy.Humanizer.Seed (written by the world thread's config load, which also reads it unlocked).
+// Under stateLock: the persona skill hints of the last play-style table and Leeroy.Humanizer.ProfileSpread.
 std::unordered_map<std::uint32_t, Humanizer::Hint> hints;
 double spread = 1.0;
-std::uint32_t streamSeed = 0;
 
 // What the hooks did, for the minute (any thread).
 struct Counters
@@ -157,7 +157,7 @@ Member& MemberOf(std::uint32_t guid, std::uint64_t now)
     Member& member = found->second;
     if (fresh)
     {
-        member.rng = Humanizer::Rng(Humanizer::MemberSeed(guid, Humanizer::StreamSalt(streamSeed)));
+        member.rng = Humanizer::Rng(Humanizer::MemberSeed(guid, Humanizer::SaltFor(seedSalt.load())));
         member.traits = Humanizer::DrawTraits(member.rng);
         member.hint = HintOf(guid);
         member.profile = Humanizer::DrawProfile(guid, member.hint, spread);
@@ -278,7 +278,7 @@ void Summarise(std::uint64_t windowMs)
     line.delay = delayKnob.load();
     line.facing = facingKnob.load();
     line.profiles = profilesKnob.load();
-    line.seed = streamSeed;
+    line.seed = seedSalt.load();
     line.members = most;
     line.minute = m;
     line.nudges = turned;
@@ -439,12 +439,14 @@ void ReloadHumanizer()
         Humanizer::ReadSpread(raw == unset ? std::nullopt : std::optional<std::string_view>(raw));
     if (!read)
         LOG_WARN("module.leeroy", "humanizer_invalid key=Leeroy.Humanizer.ProfileSpread reason=spread_not_0_to_1");
-    // The stream seed: a member met after a change draws from the new stream (the dojo sets it before a world boots).
-    std::string const rawSeed = sConfigMgr->GetOption<std::string>("Leeroy.Humanizer.Seed", unset, false);
-    std::optional<std::uint32_t> const seed =
-        Humanizer::ReadSeed(rawSeed == unset ? std::nullopt : std::optional<std::string_view>(rawSeed));
-    if (!seed)
-        LOG_WARN("module.leeroy", "humanizer_invalid key=Leeroy.Humanizer.Seed reason=seed_not_number");
+    // A changed salt draws every member afresh from its new stream; each config load states the salt it runs with.
+    std::uint32_t const salt = sConfigMgr->GetOption<std::uint32_t>("Leeroy.Humanizer.SeedSalt", 0, false);
+    if (seedSalt.exchange(salt) != salt)
+    {
+        std::lock_guard<std::mutex> lock(stateLock);
+        members.clear();
+    }
+    LOG_INFO("module.leeroy", "humanizer_seed salt={}", salt);
     act.store(on, std::memory_order_relaxed);
     spaceKnob.store(on && space, std::memory_order_relaxed);
     delayKnob.store(on && delay, std::memory_order_relaxed);
@@ -452,7 +454,6 @@ void ReloadHumanizer()
     measureKnob.store(measure, std::memory_order_relaxed);
     profilesKnob.store(on && profiles && read, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(stateLock);
-    streamSeed = seed.value_or(0);
     if (read && *read != spread)
     {
         spread = *read;

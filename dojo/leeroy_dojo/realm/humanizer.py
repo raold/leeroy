@@ -4,9 +4,11 @@ Each pair runs one case twice on one candidate build, one fixture checkpoint and
 - control: `Leeroy.Humanizer.Enable = 0` with `.Measure = 1`, so the minute's counters still run;
 - treatment: `Enable = 1`.
 The knobs (`.Space`, `.Delay`, `.Facing`) are written 1 on both sides; the only difference is the master switch. The
-members' humanizer streams are seeded from their guids (`Humanizer::MemberSeed`), and the checkpoint restores the same
-characters, so both sides draw from the same seeds. Pairs alternate their order (control first, then treatment
-first), so drift across the window does not land on one side.
+members' humanizer streams are seeded from their guids (`Humanizer::MemberSeed`) and `Leeroy.Humanizer.SeedSalt`:
+each pair gets its own salt (pair_salts), the same on both arms, so a pair's two sides draw from the same seeds and no
+two pairs replay the same draws (the 1215b window's three treatment runs replayed one stream). Every config load logs
+`humanizer_seed salt=`, so each run's log says the salt its world ran with. Pairs alternate their order (control
+first, then treatment first), so drift across the window does not land on one side.
 
 The switch is written into the dojo realm's own runtime `mod_leeroy.conf` while the realm is stopped: every run boots
 its own world from the restored checkpoint, so `.reload config` has nothing to flip. Every `humanizer_minute` line
@@ -16,9 +18,9 @@ The judge applies the prototype's kill criteria (PR #597, humanizer-fit.md 3.4) 
 (nothing comparable was measured) is kept apart from behaviour (what the humanizer did).
 
 `flip="profiles"` judges the skill profiles (`Leeroy.Humanizer.Profiles`, X3) instead: both sides humanized
-(`Enable = 1`), the control with `Profiles = 0`, the treatment with `Profiles = 1`, and each pair with its own stream
-seed (`Leeroy.Humanizer.Seed` = the pair's number, on both of its sides). The kill lines are the same; the keep line is
-the spread between members, from mod-leeroy's own `humanizer_member` lines (`spread_decision`): the between-member sd
+(`Enable = 1`), the control with `Profiles = 0`, the treatment with `Profiles = 1`, and each pair on its own seed salt
+(`Leeroy.Humanizer.SeedSalt`, as every case: pair_salts, on both of its sides). The kill lines are the same; the keep
+line is the spread between members, from mod-leeroy's own `humanizer_member` lines (`spread_decision`): the between-member sd
 of the members' mean follow delay over the within-member sd, corrected for sampling noise (one-way random-effects
 ANOVA), at least SPREAD_KEEP, the members' means apart beyond chance (an F test at SPREAD_ALPHA) and the spread above
 the control's beyond chance (each member's treatment mean against its own control mean, the same guids). A keep covers
@@ -43,12 +45,22 @@ MIN_MEMBER_DRAWS control reactions); it judges the urgent spread with the same n
 urgent delays, and every treatment run must also show URGENT_MIN_MEMBERS members with an urgent draw in their own
 `humanizer_member` lines (which count every draw whole). The same order holds: a failed control voids its relative
 kills (hits, paired time inside).
+
+`poison-follow` is the follow case: the owner walks his party through Patchwerk's room a leg at a time, away from every
+hazard (poison.py `follow`), so H2's follow delay acts on stock follow under him. A start is timed from the member's own
+fall-behind (the last tick stock follow's test turned true before its first move) to that move; his set-out timing is
+kept beside it, reported. Its lines (PM, pre-registered after the 1215b window was ruled instrument-limited) read those
+starts, the busy ones apart, the minute lines' follow delays and their mean draw; the shared hits, deaths and cost
+lines stand, and stacking, herd and facing are reported, not judged (his legs are not a fight). The order: absolute
+kills, relative kills, not_exercised, then hold or keep (_follow_verdict).
 """
 from __future__ import annotations
 
+from collections import Counter
 import json
 import math
 from pathlib import Path
+import random
 import re
 import subprocess
 import time
@@ -66,19 +78,51 @@ SIDES = {"control": dict(zip(KEYS, ("0", "1", "1", "1", "1"))),
 # The profiles A/B: the humanizer on both sides, the skill profiles off in the control and on in the treatment, at
 # their full spread.
 PROFILE_KEYS = ("Leeroy.Humanizer.Profiles", "Leeroy.Humanizer.ProfileSpread")
-# Each pair of the profiles A/B runs its own stream seed, so its pairs are independent samples (run() writes it).
-SEED_KEY = "Leeroy.Humanizer.Seed"
 FLIPS = ("enable", "profiles")
 FLIP_SIDES = {"enable": SIDES,
               "profiles": {"control": dict(SIDES["treatment"], **dict(zip(PROFILE_KEYS, ("0", "1")))),
                            "treatment": dict(SIDES["treatment"], **dict(zip(PROFILE_KEYS, ("1", "1"))))}}
+# The members' seed salt (mod-leeroy, dojo-only): one value per pair, both arms (pair_salts); 0 is the live stream.
+SALT_KEY = "Leeroy.Humanizer.SeedSalt"
+SEED_LINE = re.compile(r"\bhumanizer_seed salt=(\d+)\b")
 # toc-slime-pools is primary (the pools tick, so a slow exit costs hits); Living Poison's control had none in 14 runs.
 # Either can have a zero baseline, which the floor below covers.
-CASES = ("toc-slime-pools", "poison-cross", "poison-clouds")
+CASES = ("toc-slime-pools", "poison-cross", "poison-clouds", "poison-follow")
+# The cases whose party is the owner's online group, so the humanizer's world pass samples it on both sides.
+OWNER_CASES = ("poison-cross", "poison-clouds", "poison-follow")
 # poison-clouds: the urgent path counts as exercised only when EVERY treatment run waited this many urgent delays (its
 # own minute lines' urgent_delays; one run gives about 72) and had this many members a cloud began with inside it.
 URGENT_MIN_WAITS = 30
 URGENT_MIN_MEMBERS = 8
+# poison-follow (PM, pre-registered after 1215b: PM log, "08:3x fix-follow-tail returned MEASUREMENT"; narrowed in the
+# instrument's review rounds). Every start is timed from the member's own fall-behind (poison.follow_start's own_ms).
+# Exercised only when EVERY treatment run drew FOLLOW_MIN_DELAYS follow delays (its own minute lines; 8 legs of 9
+# members give up to 72) and timed FOLLOW_MIN_STARTS starts from fall-behind over FOLLOW_MIN_MEMBERS members, and the
+# pairs ran on distinct seed salts. K1: the mean draw (follow_ms / follow_delays, pooled over the treatment) within
+# FOLLOW_DRAW_BAND_MS, the normal class's mean 1.5 s (mu 0.5 + tau 1.0), judged over FOLLOW_MIN_DRAWS draws. K2, a hold
+# that outlives its draw: over FOLLOW_LATE_PERCENT percent of the treatment's moved starts timed from fall-behind and
+# not busy at it past FOLLOW_CLAMP_MS (the class's clamp) + the control's p90 over the same kind of starts + that
+# member's AI update (FOLLOW_REACT_MS + guid % FOLLOW_REACT_SPREAD: playerbots' ReactDelay under a master with no AI,
+# and its per-bot yield) + one world tick. A start already seated, drinking, casting or channelling when it fell behind
+# is set aside (reported per side); one that turned busy only inside its hold (a conjure or a drink begun while held) is
+# judged, since the hold opened that standing window. A never-moved start has no first move and is K3's. The busy starts
+# (at the fall-behind and in the hold, apart), the casts begun in a hold and the starts carried over from the last leg
+# (never timed) are reported per side. K3: the never-moved share (arrived legs out, busy and carried starts in) over the
+# control's by more than FOLLOW_STILL_GAP_POINTS percentage points. Keep: the treatment's median start less the
+# control's within FOLLOW_SHIFT_BAND_MS (the draw's median, about 1.2 s, give or take 0.4). Pairs not on distinct salts
+# are not_exercised before K2, K3 or the shift can decide (their counts carry replayed draws), and their reasons are set
+# aside even when K1 or K4, which decide first, kills.
+FOLLOW_MIN_DELAYS = 30
+FOLLOW_MIN_STARTS = 30
+FOLLOW_MIN_MEMBERS = 8
+FOLLOW_MIN_DRAWS = 100
+FOLLOW_DRAW_BAND_MS = (1250, 1750)
+FOLLOW_CLAMP_MS = 4000
+FOLLOW_LATE_PERCENT = 1
+FOLLOW_REACT_MS = 100
+FOLLOW_REACT_SPREAD = 201
+FOLLOW_STILL_GAP_POINTS = 1
+FOLLOW_SHIFT_BAND_MS = (800, 1600)
 # poison-clouds, the enable flip's human band (PM ruling R-A, 2026-12-12). The members' reaction: from a cloud's poison
 # to the member's first move out of it (the fixture's MovesOut: a new spline ending outside the reach, or half a yard
 # farther from the centre; a chase or a step that stays inside is not one), timed as his own dodge is (cue to first
@@ -178,7 +222,7 @@ def _ratio(a, b):
 
 def keys_for(flip):
     """The switches a flip writes."""
-    return KEYS + PROFILE_KEYS + (SEED_KEY,) if flip == "profiles" else KEYS
+    return (KEYS + PROFILE_KEYS if flip == "profiles" else KEYS) + (SALT_KEY,)
 
 
 def order(pair):
@@ -188,13 +232,18 @@ def order(pair):
 
 def minute_summary(text):
     """mod-leeroy's own `humanizer_minute` lines in one run's Server.log: the switches each line reports and its
-    counters summed. A line cut short is counted as torn, never read; `humanizer_invalid` warnings are counted."""
+    counters summed. A line cut short is counted as torn, never read; `humanizer_invalid` warnings are counted; the
+    seed salts its config loads stated (`humanizer_seed salt=`) are kept."""
     summary = dict(lines=0, torn=0, invalid_switches=0, on=[], knobs=[], profiles=[], without_profiles=0, seeds=[],
-                   members_max=0, totals={k: 0 for k in SUMMED + OPTIONAL_SUMMED})
-    on, knobs, profiles, seeds = set(), set(), set(), set()
+                   seed_salts=[], members_max=0, totals={k: 0 for k in SUMMED + OPTIONAL_SUMMED})
+    on, knobs, profiles, seeds, salts = set(), set(), set(), set(), set()
     for raw in text.splitlines():
         if "humanizer_invalid" in raw:
             summary["invalid_switches"] += 1
+            continue
+        seed = SEED_LINE.search(raw)
+        if seed:
+            salts.add(int(seed.group(1)))
             continue
         at = raw.find("humanizer_minute ")
         if at < 0:
@@ -225,6 +274,7 @@ def minute_summary(text):
             seeds.add(int(fields["seed"]))
     summary["on"], summary["knobs"] = sorted(on), [list(k) for k in sorted(knobs)]
     summary["profiles"], summary["seeds"] = sorted(profiles), sorted(seeds)
+    summary["seed_salts"] = sorted(salts)
     return summary
 
 
@@ -585,6 +635,36 @@ def clouds_measures(child):
                 combat_share=summary["combat_share"], dummy_share=summary["dummy_share"], cloud_members=per_member)
 
 
+def follow_measures(child):
+    """One follow run from its own receipt: the native fixture's Living Poison hits (none are expected away from the
+    lanes) over the members' observed minutes, every death, its first moves (from his set-out), its starts by how they
+    ended, how many members had a timed start, its legs and their full windows, its mean world tick, and the case's own
+    rule (`outcome`, poison.py's; the A/B judges never-moved starts through K3 only). From the fall-behind format also
+    each start from rest (`follow_records`: poison.follow_start), its arrived legs, and how many starts and members it
+    timed from fall-behind; a block from before the fix has none (`follow_format` "setout")."""
+    o = child.get("observation") if isinstance(child.get("observation"), dict) else {}
+    plumbing = list(child.get("plumbing_problems") or [])
+    for key in ("verdict_error", "restore_error"):
+        if child.get(key):
+            plumbing.append(f"{key}: {child[key]}")
+    follow = o.get("follow")
+    observe, hits = _int(o.get("observe_ms")), _int(o.get("poison_hit_events"))
+    deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
+    if not poison.follow_valid(follow) or not observe or hits is None or deaths is None:
+        plumbing.append("no follow, time, hit or death receipt")
+        return dict(plumbing=plumbing, hits=None, member_minutes=None, deaths=None, outcome=[], follow_moves=None)
+    samples = _int(o.get("samples"))
+    tick = observe / samples if samples else None
+    summary = poison.follow_summary(follow, tick)
+    return dict(plumbing=plumbing, hits=hits, member_minutes=CLOUD_MEMBERS * observe / 60000, deaths=len(deaths),
+                outcome=poison.follow_outcome(summary), follow_moves=summary["moves"], follow_still=summary["still"],
+                follow_moving=summary["moving"], follow_timed=summary["timed"],
+                follow_members_timed=sum(1 for m in follow["members"] if m["moved"] + m["still"]),
+                follow_legs=summary["legs"], follow_windows=summary["leg_window_ms"], tick_ms=tick,
+                follow_format=summary["format"], follow_arrived=summary["arrived"], follow_records=summary["records"],
+                follow_own_timed=summary["own_timed"], follow_members_own_timed=summary["members_own_timed"])
+
+
 def _read(path):
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
 
@@ -609,6 +689,8 @@ def summarise(case, side, pair, child):
             measures = poison_measures(child)
         elif case == "poison-clouds":
             measures = clouds_measures(child)
+        elif case == "poison-follow":
+            measures = follow_measures(child)
         else:
             if child.get("cleanup") is not True:
                 record["plumbing"].append("the offline job's cleanup was not proved")
@@ -786,7 +868,7 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
                     plumbing.append(f"{where}: {m['torn']} humanizer_member lines were cut short")
                 if m.get("profiles") and m["profiles"] != [want]:
                     plumbing.append(f"{where}: a humanizer_member line says profiles={1 - want}, not the side's {want}")
-            if case in ("poison-cross", "poison-clouds") and not h["totals"]["samples"]:
+            if case in OWNER_CASES and not h["totals"]["samples"]:
                 plumbing.append(f"{where}: the humanizer's pass never sampled the party (Measure off, or the party "
                                 "was not the owner's)")
             if case == "toc-slime-pools" and (side == "treatment" or profiles) and not h["lines"]:
@@ -836,6 +918,8 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
     for side in SIDES:
         failed = [f"pair {r['pair']} {side}: {o}" for r in sides[side] for o in r.get("outcome") or []]
         measured[side]["outcome_failures"] = failed
+        if case == "poison-follow":
+            continue  # its own rule (the never-moved share) reaches the decision through K3 only
         if side == "treatment":
             misses += failed
         else:
@@ -879,14 +963,17 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
     acted = treatment["stacking"]["acted"]
     if case == "poison-clouds":
         return _clouds_verdict(sides, measured, rate, kill, misses, notes, result)
+    owner = case in ("poison-cross", "poison-follow")
     quiet = [what for what, done in (
         ("H1 never reordered a spot", acted["spaced"] + acted["rotated"] + acted["crowded"]),
         (f"H2's urgent delay never held a bot ({acted['urgent_skipped']} answers a deadline cut, "
          f"{acted['urgent_absorbed']} the latency had spent): this receipt does not "
          "cover its hit cost", acted["urgent_delays"]),
-        ("H2's follow delay never held a bot", acted["follow_delays"] if case == "poison-cross" else 1),
-        ("H3 never turned a member", acted["nudges"] if case == "poison-cross" else 1)) if not done]
+        ("H2's follow delay never held a bot", acted["follow_delays"] if owner else 1),
+        ("H3 never turned a member", acted["nudges"] if owner else 1)) if not done]
     notes += [f"in the treatment, {what}" for what in quiet]
+    if case == "poison-follow":
+        return _follow_verdict(sides, measured, kill, misses, notes, result, pairs)
 
     keep_line = HIT_KEEP * rate["control"]
     success = dict(hits=dict(value=rate["treatment"], target=f"<= {HIT_KEEP} x control ({keep_line:.3f})",
@@ -1187,16 +1274,221 @@ def _member_band(guid, treated, own):
                 judged="band alone" if alone else "both lines", kill=kill)
 
 
+def _follow_side(runs):
+    """One side's follow readout. From fall-behind (`starts`: n, mean, median, p90 of every start timed from its own
+    fall-behind, a never-moved one at its hold to the leg's close; `k2_starts` the same over K2's population, the moved
+    starts not busy when they fell behind, busy inside the hold or not), the starts by how they ended (moved and never
+    moved, arrived legs apart, moves with no fall-behind standing), the never-moved share, the busy starts (`busy`: how
+    many, how many busy at the fall-behind and how many only in the hold, and by kind), the casts begun between a
+    fall-behind and the first move; from his set-out, kept beside it and reported (`setout`: a never-moved start at the
+    longest leg window plus one world tick, above every measured start); the minute lines' follow delays and their ms,
+    and the mean follow draw (follow_ms / follow_delays: the drawn delay, not the hold it realized); the starts carried
+    over from the last leg (`carried`: never timed, their outcome in the never-moved share). `_judged` (K2's population)
+    is for the verdict and leaves the receipt."""
+    totals = [((r.get("humanizer") or {}).get("totals") or {}) for r in runs]
+    delays = sum(t.get("follow_delays", 0) for t in totals)
+    drawn = sum(t.get("follow_ms", 0) for t in totals)
+    moves = [a for r in runs for a in r.get("follow_moves") or [] if type(a) is int]
+    windows = [a for r in runs for a in r.get("follow_windows") or [] if type(a) is int]
+    ticks = [r["tick_ms"] for r in runs if isinstance(r.get("tick_ms"), (int, float))]
+    setout_still = _pooled(runs, "follow_still") or 0
+    still_ms = poison.follow_still_ms(windows, moves, max(ticks, default=None))
+    records = [x for r in runs for x in r.get("follow_records") or []]
+    timed = [x for x in records if x["end"] in poison.FOLLOW_TIMED_ENDS]
+    own = [x for x in timed if x["own_ms"] is not None]
+    judged = [x for x in own if x["end"] == "moved" and not x["busy_fall"]]
+    busy = [x for x in timed if x["busy"]]
+    still = sum(1 for x in timed if x["end"] == "still")
+    spells = Counter(str(c["spell"]) for x in timed for c in x["casts"])
+    return dict(
+        starts=_answer_stats([x["own_ms"] for x in own]), k2_starts=_answer_stats([x["own_ms"] for x in judged]),
+        moved=len(timed) - still, still=still, arrived=sum(1 for x in records if x["end"] == "arrived"),
+        moving=_pooled(runs, "follow_moving"), never_moved_share=still / len(timed) if timed else None,
+        moved_unanchored=sum(1 for x in timed if x["end"] == "moved" and x["fall_ms"] < 0),
+        carried=sum(1 for x in timed if x["carried"]),
+        busy=dict(starts=len(busy), at_fall=sum(1 for x in busy if x["busy_fall"]),
+                  in_hold=sum(1 for x in busy if not x["busy_fall"]),
+                  kinds={name: sum(1 for x in busy if (x["busy_fall"] | x["busy_hold"]) & bit)
+                         for name, bit in poison.BUSY_KINDS.items()}),
+        casts_in_hold=dict(starts=sum(1 for x in timed if x["cast_count"]),
+                           casts=sum(x["cast_count"] for x in timed), spells=dict(sorted(spells.items()))),
+        setout=_answer_stats(moves + [still_ms] * setout_still), setout_still=setout_still, setout_still_ms=still_ms,
+        follow_delays=delays, follow_ms=drawn, mean_follow_draw_ms=drawn / delays if delays else None,
+        runs=[dict(pair=r["pair"], seed_salt=r.get("seed_salt"),
+                   seed_salts_logged=(r.get("humanizer") or {}).get("seed_salts"), format=r.get("follow_format"),
+                   follow_delays=t.get("follow_delays", 0), follow_ms=t.get("follow_ms", 0),
+                   own_timed=r.get("follow_own_timed"), members_own_timed=r.get("follow_members_own_timed"),
+                   setout_timed=r.get("follow_timed"), arrived=r.get("follow_arrived"), legs=r.get("follow_legs"),
+                   tick_ms=r.get("tick_ms"))
+              for r, t in zip(runs, totals)],
+        _judged=judged)
+
+
+def _follow_salts(sides, pairs):
+    """Each pair's seed salt as staged on both arms and as each run's world said it (`humanizer_seed`), and whether the
+    pairs ran on distinct salts: both arms staged the same value, each run's log says exactly that value, and no two
+    pairs share one."""
+    rows, values = [], []
+    for pair in range(1, pairs + 1):
+        arms = {side: next((r for r in sides[side] if r.get("pair") == pair), {}) for side in SIDES}
+        staged = {side: arms[side].get("seed_salt") for side in SIDES}
+        echoed = {side: list((arms[side].get("humanizer") or {}).get("seed_salts") or []) for side in SIDES}
+        salt = staged["treatment"] if staged["treatment"] == staged["control"] else None
+        ran = type(salt) is int and all(echoed[side] == [salt] for side in SIDES)
+        rows.append(dict(pair=pair, salt=salt, echoed=echoed))
+        values.append(salt if ran else None)
+    independent = bool(values) and None not in values and len(set(values)) == len(values)
+    return rows, independent
+
+
+def _follow_report(sides, measured, pairs):
+    """poison-follow's readout: each side's (_follow_side), the realized effect from fall-behind (`median_shift_ms`,
+    the treatment's median start less the control's) and from his set-out (`setout_median_shift_ms`, reported), the
+    receipts' format (`fall_behind`, or `setout` when a run's block is from before the fix), the world tick, and each
+    pair's seed salt (_follow_salts)."""
+    report = {side: _follow_side(sides[side]) for side in SIDES}
+    for key, out in (("starts", "median_shift_ms"), ("setout", "setout_median_shift_ms")):
+        medians = (report["control"][key]["median_ms"], report["treatment"][key]["median_ms"])
+        report[out] = medians[1] - medians[0] if None not in medians else None
+    formats = {r.get("follow_format") for side in SIDES for r in sides[side]}
+    report["format"] = "fall_behind" if formats == {"fall_behind"} else "setout"
+    ticks = [r["tick_ms"] for side in SIDES for r in sides[side] if isinstance(r.get("tick_ms"), (int, float))]
+    report["tick_ms"] = max(1, math.ceil(max(ticks, default=0)))
+    report["salts"], report["independent_pairs"] = _follow_salts(sides, pairs)
+    measured["follow"] = report
+    return report
+
+
+def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
+    """poison-follow's pre-registered lines (see FOLLOW_*), with the PM's round-1 order: absolute kills (K4's shared
+    deaths, cost and hits lines, already in `kill`; K1 the mean draw), then pairs not on distinct salts (not_exercised:
+    the relative lines' counts carry replayed draws, so their kills are set aside in a note), then the relative kills
+    (K2 a hold that outlives its draw, K3 the never-moved share, a median shift over the band), then the other
+    not_exercised floors, then hold (a miss: a shift under the band, too few draws to check K1, receipts with no
+    fall-behind) or keep. No control gate: K3 is relative to the control. The set-out timing, busy and carried starts,
+    casts begun in a hold, stacking, herd and facing are reported, not judged."""
+    report = _follow_report(sides, measured, pairs)
+    control, treatment = report["control"], report["treatment"]
+    relative = []
+    measured["success"] = {}
+    notes.append("stacking, herd and facing are reported, not judged: his legs are a walk, and poison-follow's lines "
+                 "are the follow starts and draws")
+    notes.append("busy starts (seated, drinking, casting or channelling at the fall-behind or in the hold before the "
+                 "move), starts carried over from the last leg and casts begun in a hold are reported per side, not "
+                 "judged; the set-out timing is reported beside the fall-behind's")
+    # not_exercised: every treatment run drew the delays and timed the starts from fall-behind over enough members,
+    # and the pairs ran on distinct salts.
+    short = [run for run in treatment["runs"]
+             if run["follow_delays"] < FOLLOW_MIN_DELAYS or (run["own_timed"] or 0) < FOLLOW_MIN_STARTS
+             or (run["members_own_timed"] or 0) < FOLLOW_MIN_MEMBERS]
+    exercised = bool(treatment["runs"]) and not short
+    report["exercised"] = exercised and report["independent_pairs"]
+    if short:
+        notes.append("not exercised: " + "; ".join(
+            f"pair {run['pair']} drew {run['follow_delays']} follow delays and timed {run['own_timed'] or 0} starts "
+            f"from fall-behind over {run['members_own_timed'] or 0} members" for run in short)
+            + f" (every treatment run needs {FOLLOW_MIN_DELAYS} delays and {FOLLOW_MIN_STARTS} starts timed from "
+            f"fall-behind over {FOLLOW_MIN_MEMBERS} members)")
+    if not report["independent_pairs"]:
+        notes.append("not exercised: the pairs did not run on distinct seed salts (each pair's salt, staged on both "
+                     "arms and stated by each run's world: " + "; ".join(
+                         f"pair {row['pair']} {row['salt']} (logged control {row['echoed']['control']}, treatment "
+                         f"{row['echoed']['treatment']})" for row in report["salts"]) + ")")
+    # K1: the mean draw, over enough draws.
+    low, high = FOLLOW_DRAW_BAND_MS
+    draws, mean = treatment["follow_delays"], treatment["mean_follow_draw_ms"]
+    report["k1"] = dict(draws=draws, mean_ms=mean, band_ms=list(FOLLOW_DRAW_BAND_MS), judged=draws >= FOLLOW_MIN_DRAWS)
+    if draws < FOLLOW_MIN_DRAWS:
+        misses.append(f"too few draws to check the follow draw: {draws} pooled ({FOLLOW_MIN_DRAWS} are needed)")
+    elif not low <= mean <= high:
+        kill.append(f"the mean follow draw was {mean:.0f} ms over {draws} draws, outside {low}-{high} ms (the normal "
+                    "class's mean 1.5 s)")
+    judged = (control.pop("_judged"), treatment.pop("_judged"))
+    if report["format"] != "fall_behind":
+        misses.append("the receipts carry no fall-behind (a build from before the instrument fix): K2, K3 and the keep "
+                      "shift cannot be read; the set-out timing is reported only")
+        return _follow_decision(kill, relative, report["independent_pairs"], exercised, misses, notes, result)
+    if not judged[0] or not judged[1]:
+        misses.append("no moved start free at its fall-behind was timed from it on a side")
+    else:
+        # K2: a hold that outlives its draw, start by start against its member's own line, over the moved starts not
+        # busy when they fell behind (a start that turned busy in its hold is judged).
+        p90 = poison._quantile([x["own_ms"] for x in judged[0]], 0.9)
+        base = FOLLOW_CLAMP_MS + p90 + report["tick_ms"]
+        late = [dict(guid=x["guid"], leg=x["leg"], own_ms=x["own_ms"],
+                     line_ms=base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD)
+                for x in judged[1] if x["own_ms"] > base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD]
+        n = len(judged[1])
+        report["k2"] = dict(control_p90_ms=p90, tick_ms=report["tick_ms"], base_line_ms=base, late=len(late),
+                            starts=n, share=len(late) / n, late_starts=late)
+        if 100 * len(late) > FOLLOW_LATE_PERCENT * n:
+            relative.append(f"{len(late)} of {n} treatment starts free at their fall-behind ({len(late) / n:.1%}) "
+                            f"came more than "
+                            f"{FOLLOW_CLAMP_MS} ms (the clamp) + the control's p90 {p90} ms + the member's AI "
+                            f"update ({FOLLOW_REACT_MS} + guid % {FOLLOW_REACT_SPREAD} ms) + one tick "
+                            f"({report['tick_ms']} ms) after their own fall-behind: a hold that outlived its draw "
+                            f"(over {FOLLOW_LATE_PERCENT}%)")
+        # Keep: the realized effect, from fall-behind.
+        shift, (floor, ceiling) = report["median_shift_ms"], FOLLOW_SHIFT_BAND_MS
+        measured["success"] = dict(shift=dict(value=shift, target=f"{floor}-{ceiling} ms",
+                                              met=floor <= shift <= ceiling))
+        if shift > ceiling:
+            relative.append(f"followers start later than the designed draw: {shift} ms from fall-behind "
+                            f"({floor}-{ceiling} ms)")
+        elif shift < floor:
+            misses.append(f"follow delay shifts starts by less than the designed draw: {shift} ms from fall-behind "
+                          f"({floor}-{ceiling} ms)")
+    # K3: the never-moved share against the control's (arrived legs out, busy starts in), exactly in whole starts.
+    (cs, cn), (ts, tn) = ((side["still"], side["moved"] + side["still"]) for side in (control, treatment))
+    if not cn or not tn:
+        misses.append("no follow start from rest was timed on a side")
+    elif 100 * (ts * cn - cs * tn) > FOLLOW_STILL_GAP_POINTS * tn * cn:
+        relative.append(f"the treatment's members never followed in {ts} of {tn} starts from rest ({ts / tn:.1%}) "
+                        f"against the control's {cs} of {cn} ({cs / cn:.1%}): over it by more than "
+                        f"{FOLLOW_STILL_GAP_POINTS} point (arrived legs out, busy and carried starts in)")
+    return _follow_decision(kill, relative, report["independent_pairs"], exercised, misses, notes, result)
+
+
+def _follow_decision(kill, relative, independent, exercised, misses, notes, result):
+    """poison-follow's order: an absolute kill (K4, K1) first; then pairs not on distinct salts, which make it
+    not_exercised before a relative line (K2, K3, the shift) can decide; then the relative kills; then the other
+    not_exercised floors; then hold or keep. On pairs not on distinct salts the relative reasons are set aside in a note
+    whatever decides, an absolute kill included: their counts carry replayed draws."""
+    if not independent and relative:
+        notes.append("set aside on pairs not run on distinct seed salts: " + "; ".join(relative))
+        relative = []
+    if kill:
+        kill += relative
+        return result("kill")
+    if not independent:
+        return result("not_exercised")
+    if relative:
+        kill += relative
+        return result("kill")
+    if not exercised:
+        return result("not_exercised")
+    return result("hold" if misses else "keep")
+
+
 def _child(case, layout, log):
     if case == "poison-cross":
         return poison.run(layout, case="cross", profile=True, log=log)
     if case == "poison-clouds":
         return poison.run(layout, case="clouds", profile=True, log=log)
+    if case == "poison-follow":
+        return poison.run(layout, case="follow", profile=True, log=log)
     return offline.run(layout, target="toc-slime-pools", profile=True, log=log)
 
 
+def pair_salts(pairs):
+    """One seed salt per pair (Leeroy.Humanizer.SeedSalt): distinct, never 0 (the live stream), and within the native
+    key's 32 bits."""
+    return random.SystemRandom().sample(range(1, 2 ** 31), pairs)
+
+
 def run(layout, *, case, pairs=MIN_PAIRS, flip="enable", log=print):
-    """Run the pairs on a stopped dojo realm, then judge them. A run the realm did not stop from ends the A/B."""
+    """Run the pairs on a stopped dojo realm, then judge them. A run the realm did not stop from ends the A/B. Each pair
+    runs both arms on its own seed salt (pair_salts); the receipt shows them (`salts`, and each run's `seed_salt`)."""
     if case not in CASES or type(pairs) is not int or not 1 <= pairs <= MAX_PAIRS or flip not in FLIPS:
         raise LayoutError(f"choose a humanizer A/B case, a flip ({', '.join(FLIPS)}) and 1-{MAX_PAIRS} pairs")
     keys, sides = keys_for(flip), FLIP_SIDES[flip]
@@ -1213,17 +1505,19 @@ def run(layout, *, case, pairs=MIN_PAIRS, flip="enable", log=print):
     label = "humanizer-ab-profiles" if flip == "profiles" else "humanizer-ab"
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{label}-{case}-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
+    salts = pair_salts(pairs)
     report = dict(kind="dojo-humanizer-ab", format=1, case=case, flip=flip, requested_pairs=pairs, ok=False,
-                  out=str(out), sides=sides, runs=[])
+                  out=str(out), sides=sides, salts=[dict(pair=p, salt=salts[p - 1]) for p in range(1, pairs + 1)],
+                  runs=[])
     try:
         for pair, side in [(p, s) for p in range(1, pairs + 1) for s in order(p)]:
-            wanted = dict(sides[side], **({SEED_KEY: str(pair)} if flip == "profiles" else {}))
-            offline._set(layout, LEEROY_CONF, wanted)
-            if any(read_conf(path).get(k) != v for k, v in wanted.items()):
+            staged = dict(sides[side], **{SALT_KEY: str(salts[pair - 1])})
+            offline._set(layout, LEEROY_CONF, staged)
+            if any(read_conf(path).get(k) != v for k, v in staged.items()):
                 raise LayoutError("the humanizer switches did not take in the dojo's mod_leeroy.conf")
-            log(f"humanizer A/B {case}: pair {pair}/{pairs}, {side}")
+            log(f"humanizer A/B {case}: pair {pair}/{pairs}, {side}, seed salt {salts[pair - 1]}")
             child = _child(case, layout, log)
-            report["runs"].append(summarise(case, side, pair, child))
+            report["runs"].append(dict(summarise(case, side, pair, child), seed_salt=salts[pair - 1]))
             if child.get("stopped") is not True or child.get("error"):
                 break  # the realm is not known to be clean
     except (world.WorldError, RaError, mysql.MysqlError, subprocess.SubprocessError, OSError, ValueError, LayoutError,
@@ -1263,8 +1557,14 @@ def summary_line(report):
                 f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
                 f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
                 f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update ({report.get('out')})")
+    follow = m.get("follow") or {}
+    starts = [((follow.get(side) or {}).get("starts") or {}).get("median_ms") for side in SIDES]
+    follow_part = (f"; follow start from fall-behind: control {num(starts[0], '{}')} ms, treatment "
+                   f"{num(starts[1], '{}')} ms (shift {num(follow.get('median_shift_ms'), '{}')} ms), "
+                   f"{(follow.get('treatment') or {}).get('follow_delays', 'n/a')} follow delays (mean draw "
+                   f"{num((follow.get('treatment') or {}).get('mean_follow_draw_ms'), '{:.0f}')} ms)" if follow else "")
     return (f"Humanizer A/B {report.get('case')}: {report.get('decision')}; hits/member-min control "
             f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
             f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
             f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update; world "
-            f"{num(t.get('world_us_per_update'), '{:.2f}')} us/update ({report.get('out')})")
+            f"{num(t.get('world_us_per_update'), '{:.2f}')} us/update{follow_part} ({report.get('out')})")

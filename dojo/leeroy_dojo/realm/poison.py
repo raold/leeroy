@@ -14,6 +14,18 @@ round. A static ground zone with no landing deadline is where mod-leeroy's hazar
 delay, and the run loads no mechanic table, so the exit is the only thing of mod-leeroy that moves a member out, with
 every stock combat strategy on. It passes with no death and every exposure answered (each member left each cloud
 while its poison was on); the humanizer A/B (`humanizer-ab --case poison-clouds`) judges the rest.
+
+`follow` is the humanizer's follow case. Its follow delay holds a member of the owner's group that stands while its
+formation spot moves off, but only through playerbots' own follow under him and never while a walking hazard is in the
+member's snapshot, so neither the crossing (dungeon-clear moves the members, and the slimes walk) nor a spot near the
+lanes can show it. Here the members take his addN habits (mod-leeroy's RaidHabits: him as master, stock follow, the
+arrow formation) and no clear; once Patchwerk is dead the party is set down in his room, about 100 yards from every
+lane, and the owner walks a leg of about 15 yards, stands 8 s, and walks the next, 8 legs out and back. Each leg times
+every member at rest when he set out to its first move, from his first step and from its own fall-behind (the last
+tick stock follow's own test turned true before it: its formation spot beyond the stop), and keeps apart a leg whose
+spot came back inside the stop and stayed (`arrived`: nothing to follow), with what kept the member busy and the casts
+it began in its hold (follow_start). It passes with no death and members following every leg (at most 2% of the timed
+starts never moved); the humanizer A/B (`humanizer-ab --case poison-follow`) reads the rest.
 """
 import json
 import math
@@ -27,7 +39,7 @@ from .layout import LayoutError, read_conf
 from .mechanics import MechanicConnection
 from .ra import RaError
 
-CASES = ("cross", "rest", "rez", "rez-solo", "clouds")
+CASES = ("cross", "rest", "rez", "rez-solo", "clouds", "follow")
 # The clouds case: DojoPoison.cpp's CloudRounds rounds of one cloud under each of the 9 members. The observation must
 # show every round placed (8 members alive at least), the cloud's poison seen, no summon refused and at most
 # CLOUD_MAX_UNSTARTED clouds whose poison never began. The fight is a covariate (combat and dummy shares), not a gate:
@@ -42,6 +54,12 @@ CLOUD_STAYED_SHARE = 0.02
 # An exposure with no answer (a member that never moved, or never left) counts in the quantiles at the cloud's life
 # less its first second: it stood there at least that long.
 STAYED_MS = 7000
+# The follow case: DojoPoisonGeometry.h's WalkLegs legs, each followed by DojoPoison.cpp's WalkStopMs stop. A start that
+# never moved before the next leg counts in the quantiles above every measured start (follow_still_ms), and the case
+# fails only above this share of the timed starts (a member a wall or a stuck path holds, as a channel holds one in a
+# cloud).
+FOLLOW_LEGS = 8
+FOLLOW_STILL_SHARE = 0.02
 REZ_CASES = ("rez", "rez-solo")
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
 # with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
@@ -221,6 +239,175 @@ def clouds_summary(clouds):
                 dummy_share=clouds["dummy_ticks"] / ticks if ticks else None)
 
 
+FOLLOW_COUNTS = ("legs", "planned", "stop_ms", "member_ticks", "combat_ticks")
+FOLLOW_MEMBER_COUNTS = ("slot", "guid", "starts", "moved", "still", "moving", "lost")
+FOLLOW_ENDS = ("moved", "still", "moving", "lost")
+# The fall-behind format (the instrument fix after 1215b): each member also counts its `arrived` legs and keeps a
+# record of each closed start (DojoPoison.cpp's FollowRecord): its leg, how it ended, its time from his set-out
+# (`setout_ms`: to its first move, or the leg's close), its own fall-behind (`fall_ms`, -1: its spot never passed the
+# stop), whether it was carried over from the last leg (`carried`: at rest but already beyond the stop when he set out,
+# its gate armed in that leg; its fall-behind is then 0), what kept it busy at its fall-behind (`busy_fall`) and over
+# its hold (`busy_hold`: every kind seen from its fall-behind up to, not including, the tick that saw its first move,
+# or to the leg's close; `busy_last_ms` the last such tick, -1 none), in DojoPoisonGeometry.h's bits, and the casts it
+# began in that hold (the first FOLLOW_CASTS_KEPT, and `cast_count`). A block from before the fix has neither and is
+# read from his set-out only.
+FOLLOW_RECORD_ENDS = ("moved", "still", "arrived", "moving", "lost")
+FOLLOW_TIMED_ENDS = ("moved", "still")
+FOLLOW_KEPT = 64
+FOLLOW_CASTS_KEPT = 4
+BUSY_SEATED, BUSY_DRINKING, BUSY_CASTING, BUSY_CHANNELLING = 1, 2, 4, 8
+BUSY_KINDS = dict(seated=BUSY_SEATED, drinking=BUSY_DRINKING, casting=BUSY_CASTING, channelling=BUSY_CHANNELLING)
+
+
+def _follow_record_valid(r):
+    if not (isinstance(r, dict) and type(r.get("leg")) is int and r["leg"] >= 0 and r.get("end") in FOLLOW_RECORD_ENDS
+            and type(r.get("setout_ms")) is int and r["setout_ms"] >= 0
+            and type(r.get("fall_ms")) is int and -1 <= r["fall_ms"] <= r["setout_ms"]
+            and type(r.get("carried")) is bool
+            and all(type(r.get(k)) is int and 0 <= r[k] <= 15 for k in ("busy_fall", "busy_hold"))
+            and type(r.get("busy_last_ms")) is int
+            and type(r.get("cast_count")) is int and isinstance(r.get("casts"), list)):
+        return False
+    # The hold's last busy tick lies in the hold: from the fall-behind, before the move's own tick (a never-moved
+    # start's hold runs to the close); none exactly when nothing was seen there.
+    last = r["busy_last_ms"]
+    if (r["busy_hold"] == 0) != (last == -1) or (last != -1 and not (
+            r["fall_ms"] <= last and (last < r["setout_ms"] if r["end"] == "moved" else last <= r["setout_ms"]))):
+        return False
+    # Carried over: beyond the stop since his set-out (fall-behind 0) and never back inside (not arrived).
+    if r["carried"] and not (r["fall_ms"] == 0 and r["end"] in ("moved", "still", "lost")):
+        return False
+    casts = r["casts"]
+    return (len(casts) == min(r["cast_count"], FOLLOW_CASTS_KEPT)
+            and all(isinstance(c, dict) and type(c.get("spell")) is int and c["spell"] > 0
+                    and type(c.get("at_ms")) is int and r["fall_ms"] <= c["at_ms"] <= r["setout_ms"] for c in casts))
+
+
+def _follow_records_valid(m):
+    """A member's fall-behind fields: its arrived count, and one valid record per closed start (up to FOLLOW_KEPT)
+    whose ends make its counts and whose moved times are its kept first moves."""
+    records = m.get("records")
+    closed = m["starts"] - m["open"]
+    if not (type(m.get("arrived")) is int and m["arrived"] >= 0 and isinstance(records, list)
+            and len(records) == min(closed, FOLLOW_KEPT) and all(_follow_record_valid(r) for r in records)):
+        return False
+    if closed <= FOLLOW_KEPT and any(sum(1 for r in records if r["end"] == e) != m[e] for e in FOLLOW_RECORD_ENDS):
+        return False
+    moved = [r["setout_ms"] for r in records if r["end"] == "moved"]
+    return moved[:len(m["moves"])] == m["moves"][:len(moved)]
+
+
+def follow_format(follow):
+    """`fall_behind` when the members carry the fix's records, `setout` when none does (a build from before it)."""
+    return "fall_behind" if all("records" in m for m in follow["members"]) else "setout"
+
+
+def follow_valid(follow):
+    """The follow block of the native observation, as DojoPoison.cpp's Status writes it, and consistent: each member's
+    leg starts add up to how they ended (and the one still open), its kept first moves to its moved count (up to 64),
+    and every leg set out was walked (a time for each, but the one under way) and closed (its full window: from his
+    set-out to the next, all but the one under way). In the fall-behind format every member also carries its arrived
+    count and its records (_follow_records_valid); a block mixing the formats is invalid."""
+    if not (isinstance(follow, dict) and all(type(follow.get(k)) is int and follow[k] >= 0 for k in FOLLOW_COUNTS)
+            and all(isinstance(follow.get(k), list) and all(type(a) is int and a >= 0 for a in follow[k])
+                    for k in ("leg_walk_ms", "leg_window_ms"))
+            and isinstance(follow.get("members"), list) and len(follow["members"]) == 9):
+        return False
+    if not follow["legs"] - 1 <= len(follow["leg_walk_ms"]) <= follow["legs"] <= follow["planned"]:
+        return False
+    if not follow["legs"] - 1 <= len(follow["leg_window_ms"]) <= len(follow["leg_walk_ms"]):
+        return False
+    if follow["combat_ticks"] > follow["member_ticks"]:
+        return False
+    if not all(isinstance(m, dict) for m in follow["members"]):
+        return False
+    fixed = [("records" in m) or ("arrived" in m) for m in follow["members"]]
+    if any(fixed) and not all(fixed):
+        return False
+    for m in follow["members"]:
+        ends = FOLLOW_ENDS + (("arrived",) if fixed[0] else ())
+        if not (all(type(m.get(k)) is int and m[k] >= 0 for k in FOLLOW_MEMBER_COUNTS)
+                and type(m.get("open")) is bool and isinstance(m.get("moves"), list)
+                and all(type(a) is int and a >= 0 for a in m["moves"])
+                and type(m.get("arrived", 0)) is int
+                and sum(m[k] for k in ends) + m["open"] == m["starts"] <= follow["legs"]
+                and len(m["moves"]) == min(m["moved"], FOLLOW_KEPT)):
+            return False
+        if fixed[0] and not _follow_records_valid(m):
+            return False
+    return sorted(m["slot"] for m in follow["members"]) == list(range(9))
+
+
+def follow_still_ms(windows, moves, tick_ms):
+    """What a start that never moved counts as: the longest full leg window observed (his walk and his stop, from his
+    set-out to the next) plus one world tick. A measured start ends inside its own leg's window, so this sorts above
+    every one of them."""
+    return max(list(windows) + list(moves) + [0]) + max(1, math.ceil(tick_ms or 0))
+
+
+def follow_start(record, guid):
+    """One closed start as the A/B reads it: its record, its member's guid, its time from its own fall-behind
+    (`own_ms`: a moved start's first move, a never-moved one's hold to the leg's close, less its fall-behind; None when
+    it has no fall-behind, was carried over from the last leg or is not a timed start) and whether it was busy (any bit
+    at its fall-behind or over its hold)."""
+    own = (record["setout_ms"] - record["fall_ms"]
+           if record["end"] in FOLLOW_TIMED_ENDS and record["fall_ms"] >= 0 and not record["carried"] else None)
+    return dict(record, guid=guid, own_ms=own, busy=bool(record["busy_fall"] or record["busy_hold"]))
+
+
+def follow_summary(follow, tick_ms=None):
+    """The follow block pooled over the members: the legs walked, the starts by how they ended, and the timed starts
+    from his set-out (each first move, each never-moved start at follow_still_ms) with their median and p90; the
+    fight's share of member ticks (a covariate: the walk meets nothing to fight). `tick_ms`: the run's mean world tick.
+    In the fall-behind format also each start from rest (follow_start; `records`), the arrived legs, the timed starts
+    from their own fall-behind (`own`, their median and p90, how many and over how many members; never a carried
+    start), the busy ones among them, the casts begun between a fall-behind and the first move, the starts carried over
+    from the last leg (`carried`) and the moves with no fall-behind before them (`moved_unanchored`: their spot never
+    passed the stop, so no follow start to time). Before the fix those are empty and `arrived` and `carried` are
+    None."""
+    members = follow["members"]
+    moves = [a for m in members for a in m["moves"]]
+    still = sum(m["still"] for m in members)
+    still_ms = follow_still_ms(follow["leg_window_ms"], moves, tick_ms)
+    timed = moves + [still_ms] * still
+    ticks = follow["member_ticks"]
+    fixed = follow_format(follow) == "fall_behind"
+    starts = [follow_start(r, m["guid"]) for m in members for r in m.get("records") or []
+              if r["end"] in FOLLOW_TIMED_ENDS + ("arrived",)] if fixed else []
+    own = [s for s in starts if s["own_ms"] is not None]
+    return dict(legs=follow["legs"], planned=follow["planned"], leg_walk_ms=list(follow["leg_walk_ms"]),
+                leg_window_ms=list(follow["leg_window_ms"]), still_ms=still_ms,
+                starts=sum(m["starts"] for m in members), moved=sum(m["moved"] for m in members), still=still,
+                moving=sum(m["moving"] for m in members), lost=sum(m["lost"] for m in members),
+                timed=len(timed), moves=moves, start_median_ms=_quantile(timed, 0.5),
+                start_p90_ms=_quantile(timed, 0.9),
+                combat_share=follow["combat_ticks"] / ticks if ticks else None,
+                format=follow_format(follow), arrived=sum(m["arrived"] for m in members) if fixed else None,
+                carried=sum(1 for s in starts if s["carried"]) if fixed else None,
+                records=starts, own=[s["own_ms"] for s in own], own_timed=len(own),
+                own_median_ms=_quantile([s["own_ms"] for s in own], 0.5),
+                own_p90_ms=_quantile([s["own_ms"] for s in own], 0.9),
+                members_own_timed=len({s["guid"] for s in own}),
+                busy=sum(1 for s in starts if s["busy"] and s["end"] in FOLLOW_TIMED_ENDS),
+                casts_in_hold=sum(s["cast_count"] for s in starts if s["end"] in FOLLOW_TIMED_ENDS),
+                moved_unanchored=sum(1 for s in starts if s["end"] == "moved" and s["fall_ms"] < 0))
+
+
+def _tick(o):
+    """The run's mean world tick (observe_ms over samples), or None."""
+    observe, samples = _count(o, "observe_ms"), _count(o, "samples")
+    return observe / samples if observe is not None and samples else None
+
+
+def follow_outcome(summary):
+    """The follow case's own rule: the members followed his legs (at most FOLLOW_STILL_SHARE of the timed starts never
+    moved before the next leg)."""
+    if summary["timed"] and summary["still"] / summary["timed"] > FOLLOW_STILL_SHARE:
+        return [f"members never followed the owner's leg in {summary['still']} of {summary['timed']} starts from rest "
+                f"(over {FOLLOW_STILL_SHARE:.0%})"]
+    return []
+
+
 def verdict(o, counts, *, token, case):
     """Plumbing problems mean the run measured nothing; behaviour problems are the candidate's failures."""
     plumbing, behavior = [], []
@@ -258,6 +445,8 @@ def verdict(o, counts, *, token, case):
                         solo=o.get("solo") if case == "rez-solo" else None,
                         clouds=clouds_summary(o["clouds"])
                         if case == "clouds" and clouds_valid(o.get("clouds")) else None,
+                        follow=follow_summary(o["follow"], _tick(o))
+                        if case == "follow" and follow_valid(o.get("follow")) else None,
                         group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
                         if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
@@ -322,6 +511,23 @@ def verdict(o, counts, *, token, case):
             unstarted = sum(m["unstarted"] for m in clouds["members"])
             if unstarted > CLOUD_MAX_UNSTARTED:
                 plumbing.append(f"{unstarted} clouds never started their poison (at most {CLOUD_MAX_UNSTARTED})")
+    elif case == "follow":
+        # Away from the lanes, with nothing to fight: the case's own evidence that the walk happened where the follow
+        # hold can act.
+        follow = o.get("follow")
+        if not follow_valid(follow):
+            plumbing.append("invalid follow")
+        else:
+            if (follow["legs"] != FOLLOW_LEGS or len(follow["leg_walk_ms"]) != FOLLOW_LEGS
+                    or len(follow["leg_window_ms"]) != FOLLOW_LEGS):
+                plumbing.append(f"the owner walked {len(follow['leg_walk_ms'])} of {FOLLOW_LEGS} legs")
+            if not any(m["moved"] + m["still"] for m in follow["members"]):
+                plumbing.append("no member stood at rest when the owner set out: no follow start was timed")
+            if follow["combat_ticks"]:
+                plumbing.append("a member fought on the walk: stock follow was not what moved it")
+        if o["slime_seen_samples"]:
+            plumbing.append("a Living Poison slime came within 70 yards of the walk: its walking zone stands the "
+                            "follow hold down")
     else:
         if o["slime_seen_samples"] < 1:
             plumbing.append("no Living Poison slime was ever present near the party")
@@ -370,6 +576,8 @@ def verdict(o, counts, *, token, case):
         if summary["exposures"] and summary["stayed"] / summary["exposures"] > CLOUD_STAYED_SHARE:
             behavior.append(f"members stayed in a cloud until it went in {summary['stayed']} of "
                             f"{summary['exposures']} exposures (over {CLOUD_STAYED_SHARE:.0%})")
+    if case == "follow":
+        behavior += follow_outcome(follow_summary(o["follow"], _tick(o)))
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
@@ -461,8 +669,9 @@ def run(layout, *, case, profile=False, log=print):
         offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "1" if case == "rest" else "0"})
         report["run_source"] = raids.provenance(layout)
         # The clouds case loads no mechanic table: mod-leeroy's responder would answer a cloud at once (a landed
-        # mechanic never waits), and the case measures the hazard exit's own urgent path.
-        if case != "clouds":
+        # mechanic never waits), and the case measures the hazard exit's own urgent path. The follow case meets no
+        # mechanic at all.
+        if case not in ("clouds", "follow"):
             feed = MechanicConnection(layout, guild=prepared["guild"], map_id=533)
             feed.__enter__()
         started_at = time.time()

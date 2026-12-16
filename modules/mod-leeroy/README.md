@@ -1428,18 +1428,18 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   to the facing clock, and the member lines every 10 minutes. pmon in the dojo is the receipt.
 
 Limits: a prototype, dojo proof pending (an owner-offline window: `realm humanizer-ab --case toc-slime-pools`, primary,
-then `--case poison-cross`, and `--case poison-clouds` for the urgent delay on hazard exits, the case where it acts;
-`dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the mind sends.
-The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides (`realm humanizer-ab
---flip profiles`, `dojo/README.md`, each pair on its own `Leeroy.Humanizer.Seed`): keep when the between-member sd
-of the members' reaction, corrected for sampling noise, is at least 25% of the within-member sd, beyond chance (an F
-test, and each member against itself in the control), and deaths and hits are not worse than the humanizer alone;
-kill when deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). On `poison-cross` its
-keep covers follow and precision; `--case poison-clouds` is the case that makes the urgent delay act, and there the
-urgent spread, hits within 1.2x of the humanizer alone, time inside a cloud paired by member (250 ms), each member's
-median reaction, poison to first movement (a kill over 1.5 s and over its own control median by more than 250 ms),
-and whether every run exercised the path are judged; the report's scope says which.
-H1 does
+then `--case poison-cross`, `--case poison-clouds` for the urgent delay on hazard exits, the case where it acts,
+and `--case poison-follow` for the follow delay, where he walks his party a leg at a time away from every hazard;
+`dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the
+mind sends. The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides (`realm
+humanizer-ab --flip profiles`, `dojo/README.md`, each pair on its own `Leeroy.Humanizer.SeedSalt`): keep when the
+between-member sd of the members' reaction, corrected for sampling noise, is at least 25% of the within-member sd,
+beyond chance (an F test, and each member against itself in the control), and deaths and hits are not worse than the
+humanizer alone; kill when deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). On
+`poison-cross` its keep covers follow and precision; `--case poison-clouds` is the case that makes the urgent delay
+act, and there the urgent spread, hits within 1.2x of the humanizer alone, time inside a cloud paired by member (250
+ms), each member's median reaction, poison to first movement (a kill over 1.5 s and over its own control median by
+more than 250 ms), and whether every run exercised the path are judged; the report's scope says which. H1 does
 not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
 Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if

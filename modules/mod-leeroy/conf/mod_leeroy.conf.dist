@@ -204,12 +204,12 @@ Leeroy.Humanizer.Measure = 1
 Leeroy.Humanizer.Profiles = 1
 Leeroy.Humanizer.ProfileSpread = 1
 
-# The seed of every member's humanizer stream. 0 (the default, and what live runs) gives each member the stream its
-# guid always gave it. Another number gives every member a different stream from the same guid: the dojo's profiles
-# A/B sets one per pair, so its pairs are independent samples. A member's skill profile never depends on it. A value
-# that is not a decimal number reads as 0, with one humanizer_invalid key=Leeroy.Humanizer.Seed
-# reason=seed_not_number line per config load.
-Leeroy.Humanizer.Seed = 0
+# Dojo only: leave it 0. Each member's humanizer stream is seeded from its guid and a fixed salt, so it keeps its
+# traits and draws across restarts; 0 keeps that stream bit for bit. Any other value mixes the salt with it, so every
+# member draws a different stream: the dojo's humanizer A/B stages one value per pair, so its pairs are independent.
+# Every config load logs humanizer_seed salt=; reloadable with .reload config (a changed value redraws every member).
+# A member's skill profile never depends on it.
+Leeroy.Humanizer.SeedSalt = 0
 
 # The owner's strings in game, sent from the guild console by the mind (string_do): one pinned cast member comes
 # to him (only while he is in a city or a rest area; one outside his group then stays there 10 minutes), joins the
