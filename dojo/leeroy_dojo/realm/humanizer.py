@@ -20,12 +20,12 @@ The judge applies the prototype's kill criteria (PR #597, humanizer-fit.md 3.4) 
 `flip="profiles"` judges the skill profiles (`Leeroy.Humanizer.Profiles`, X3) instead: both sides humanized
 (`Enable = 1`), the control with `Profiles = 0`, the treatment with `Profiles = 1`, and each pair on its own seed salt
 (`Leeroy.Humanizer.SeedSalt`, as every case: pair_salts, on both of its sides). The kill lines are the same; the keep
-line is the spread between members, from mod-leeroy's own `humanizer_member` lines (`spread_decision`): the between-member sd
-of the members' mean follow delay over the within-member sd, corrected for sampling noise (one-way random-effects
-ANOVA), at least SPREAD_KEEP, the members' means apart beyond chance (an F test at SPREAD_ALPHA) and the spread above
-the control's beyond chance (each member's treatment mean against its own control mean, the same guids). A keep covers
-what acted: the follow delay, precision (the spots it moved) and, only when the treatment waited enough urgent delays,
-the urgent path; the report's `scope` says which.
+line is the spread between members, from mod-leeroy's own `humanizer_member` lines (`spread_decision`): the
+between-member sd of the members' mean follow delay over the within-member sd, corrected for sampling noise (one-way
+random-effects ANOVA), at least SPREAD_KEEP, the members' means apart beyond chance (an F test at SPREAD_ALPHA) and the
+spread above the control's beyond chance (each member's treatment mean against its own control mean, the same guids).
+A keep covers what acted: the follow delay, precision (the spots it moved) and, only when the treatment waited enough
+urgent delays, the urgent path; the report's `scope` says which.
 
 `poison-clouds` is the urgent case: Grobbulus's poison cloud set under every member of the owner's party, round after
 round (poison.py `clouds`). It is a static ground zone with no landing deadline, where the hazard exit waits the urgent
@@ -53,11 +53,12 @@ kept beside it, reported. Its lines (PM, pre-registered after the 1215b window w
 starts, the busy ones apart, the minute lines' follow delays and their mean draw; the shared hits, deaths and cost
 lines stand, and stacking, herd and facing are reported, not judged (his legs are not a fight). The order: absolute
 kills, relative kills, not_exercised, then hold or keep (_follow_verdict). Its profiles flip (PM ruling, pre-registered
-2026-12-16) judges the follow spread there (_follow_profiles): K4 with the flip's 1.2x hits line and deaths beyond the
-control's, K1, the salt gate, K2 and K3 as the enable flip's, the population's median start from fall-behind within
-PROFILE_FOLLOW_SHIFT_MS above the control's, every profiled member's within PROFILE_FOLLOW_WORST_MS or
-PROFILE_WORST_RISE_MS of its own control, the floors, then keep on the spread. The keep's scope covers the urgent path
-from poison-clouds and the follow delay from poison-follow, each from its own case.
+2026-12-16, refined in round 4b) judges the follow spread there (_follow_profiles), on PROFILE_FOLLOW_MIN_PAIRS pairs:
+K4 with the flip's 1.2x hits line above the shared floor and deaths beyond the control's, K1, the salt and pairs gates,
+K2 on its own line (4000 + two AI updates + a tick, no control p90), K3 as the enable flip's, the population's median
+start from fall-behind within PROFILE_FOLLOW_SHIFT_MS above the control's, every profiled member's within
+PROFILE_FOLLOW_WORST_MS or PROFILE_WORST_RISE_MS of its own control, the floors, then keep on the spread. The keep's
+scope covers the urgent path from poison-clouds and the follow delay from poison-follow, each from its own case.
 """
 from __future__ import annotations
 
@@ -175,9 +176,15 @@ PROFILE_WORST_RISE_MS = 250
 # fall-behind may sit at most PROFILE_FOLLOW_SHIFT_MS above the control's (as far below is a miss: they made everyone
 # faster), and every profiled member's median start from fall-behind at most PROFILE_FOLLOW_WORST_MS, or within
 # PROFILE_WORST_RISE_MS of its own control median: the 1216a population median from fall-behind (1254 ms) times the
-# slowest reaction scale (1.3) plus 250 ms is about 1880, which the PM set at 1900.
+# slowest reaction scale (1.3) plus 250 ms, 1254 x 1.3 + 250, rounded up. Round 4b (PM, before any run): one member's
+# median of 24 starts is too noisy for that line (a correct build was modelled to kill in about 14% of 3-pair A/Bs, 5%
+# at 5 pairs), so the flip runs PROFILE_FOLLOW_MIN_PAIRS pairs and fewer are not_exercised, their relative reasons set
+# aside; and K2's line drops the control's p90, which on this flip already holds #597's draw (1216a's humanized p90 was
+# 3564 ms): 4000 + PROFILE_FOLLOW_K2_UPDATES of the member's AI updates (the arm and the release) + one world tick.
 PROFILE_FOLLOW_SHIFT_MS = 250
 PROFILE_FOLLOW_WORST_MS = 1900
+PROFILE_FOLLOW_MIN_PAIRS = 5
+PROFILE_FOLLOW_K2_UPDATES = 2
 CLOUD_MEMBERS = 9
 MIN_PAIRS = 3
 MAX_PAIRS = 20
@@ -767,10 +774,15 @@ def _stacking(runs):
 def _profiles_success(sides, measured, rate, misses, notes, case=None):
     """The profiles flip's keep targets: hits within +20% of control and the spread between members, scoped to what
     acted in the treatment (`measured["scope"]`). On poison-clouds the urgent spread is the target: nobody follows
-    there, and the urgent delay is what the case is for; on poison-follow the follow spread is."""
-    keep_line = HIT_KEEP * rate["control"]
-    success = dict(hits=dict(value=rate["treatment"], target=f"<= {HIT_KEEP} x control ({keep_line:.3f})",
-                             met=rate["treatment"] <= keep_line))
+    there, and the urgent delay is what the case is for; on poison-follow the follow spread is, and its hits target is
+    K4's line, the ratio above the shared floor (round 4b), so below the floor the ratio does not judge."""
+    if case == "poison-follow":
+        keep_line = max(HIT_KEEP * rate["control"], rate["control"] + HIT_FLOOR)
+        target = f"<= max({HIT_KEEP} x control, control + {HIT_FLOOR}) ({keep_line:.3f})"
+    else:
+        keep_line = HIT_KEEP * rate["control"]
+        target = f"<= {HIT_KEEP} x control ({keep_line:.3f})"
+    success = dict(hits=dict(value=rate["treatment"], target=target, met=rate["treatment"] <= keep_line))
     pairs = sorted({r.get("pair") for side in SIDES for r in sides[side]})
     basis, repeats = spread_basis(sides, len(pairs))
     by_pair = {side: [next((((r.get("members") or {}).get("members") or {}) for r in sides[side]
@@ -916,18 +928,18 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
         plumbing.append("no exposure to compare hits over")
         return result("invalid")
     control, treatment = measured["control"], measured["treatment"]
-    # poison-follow's profiles flip (PM, pre-registered): K4's hits line is the flip's own +20% (HIT_KEEP), and only a
+    # poison-follow's profiles flip (PM, pre-registered; floor in round 4b): K4's hits line is the flip's own +20%
+    # (HIT_KEEP) above the shared floor (the control's + HIT_FLOOR a member-minute), which judges below it; and only a
     # death beyond the control's kills, since both sides run the humanizer.
     follow_profiles = profiles and case == "poison-follow"
-    line = (HIT_KEEP * rate["control"] if follow_profiles
-            else max(HIT_RISE * rate["control"], rate["control"] + HIT_FLOOR))
+    line = max((HIT_KEEP if follow_profiles else HIT_RISE) * rate["control"], rate["control"] + HIT_FLOOR)
     measured["hit_line"] = line
     # poison-clouds' enable flip pays a stated hits cost for reacting like a person (CLOUDS_HIT_BUDGET), its own line;
     # its profiles flip, against the humanizer alone, keeps this one, as a relative kill (a failed control voids it).
     relative = []
     if follow_profiles and rate["treatment"] > line:
         kill.append(f"hits rose to {rate['treatment']:.3f} per member-minute against the control's "
-                    f"{rate['control']:.3f}, over {HIT_KEEP} x control ({line:.3f})")
+                    f"{rate['control']:.3f}, over max({HIT_KEEP} x control, control + {HIT_FLOOR}) ({line:.3f})")
     elif rate["treatment"] > line and (case != "poison-clouds" or profiles):
         (relative if case == "poison-clouds" else kill).append(
             f"hits rose to {rate['treatment']:.3f} per member-minute against the control's {rate['control']:.3f}, "
@@ -1440,22 +1452,31 @@ def _follow_k1(report, kill, misses):
                     "class's mean 1.5 s)")
 
 
-def _follow_k2(report, judged, relative):
+def _follow_k2(report, judged, relative, profiles=False):
     """K2, a hold that outlives its draw: start by start against its member's own line, over the moved starts not busy
-    when they fell behind (a start that turned busy in its hold is judged); `judged` holds each side's."""
-    p90 = poison._quantile([x["own_ms"] for x in judged[0]], 0.9)
-    base = FOLLOW_CLAMP_MS + p90 + report["tick_ms"]
-    late = [dict(guid=x["guid"], leg=x["leg"], own_ms=x["own_ms"],
-                 line_ms=base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD)
-            for x in judged[1] if x["own_ms"] > base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD]
+    when they fell behind (a start that turned busy in its hold is judged); `judged` holds each side's. The enable
+    flip's line is FOLLOW_CLAMP_MS + the control's p90 over the same kind of starts + the member's AI update + one
+    tick. On the profiles flip (round 4b) the control is humanized, so its p90 already holds #597's draw and cannot
+    stand in for un-held latency: the line is FOLLOW_CLAMP_MS + PROFILE_FOLLOW_K2_UPDATES of the member's AI updates
+    (the arm and the release) + one tick, and the control's starts are not read."""
+    p90 = None if profiles else poison._quantile([x["own_ms"] for x in judged[0]], 0.9)
+    updates = PROFILE_FOLLOW_K2_UPDATES if profiles else 1
+    base = FOLLOW_CLAMP_MS + (p90 or 0) + report["tick_ms"]
+
+    def line(guid):
+        return base + updates * (FOLLOW_REACT_MS + guid % FOLLOW_REACT_SPREAD)
+    late = [dict(guid=x["guid"], leg=x["leg"], own_ms=x["own_ms"], line_ms=line(x["guid"]))
+            for x in judged[1] if x["own_ms"] > line(x["guid"])]
     n = len(judged[1])
-    report["k2"] = dict(control_p90_ms=p90, tick_ms=report["tick_ms"], base_line_ms=base, late=len(late),
-                        starts=n, share=len(late) / n, late_starts=late)
+    report["k2"] = dict(control_p90_ms=p90, ai_updates=updates, tick_ms=report["tick_ms"], base_line_ms=base,
+                        late=len(late), starts=n, share=len(late) / n, late_starts=late)
     if 100 * len(late) > FOLLOW_LATE_PERCENT * n:
+        terms = (f"two of the member's AI updates (2 x ({FOLLOW_REACT_MS} + guid % {FOLLOW_REACT_SPREAD}) ms: the arm "
+                 "and the release)" if profiles else
+                 f"the control's p90 {p90} ms + the member's AI update ({FOLLOW_REACT_MS} + guid % "
+                 f"{FOLLOW_REACT_SPREAD} ms)")
         relative.append(f"{len(late)} of {n} treatment starts free at their fall-behind ({len(late) / n:.1%}) "
-                        f"came more than "
-                        f"{FOLLOW_CLAMP_MS} ms (the clamp) + the control's p90 {p90} ms + the member's AI "
-                        f"update ({FOLLOW_REACT_MS} + guid % {FOLLOW_REACT_SPREAD} ms) + one tick "
+                        f"came more than {FOLLOW_CLAMP_MS} ms (the clamp) + {terms} + one tick "
                         f"({report['tick_ms']} ms) after their own fall-behind: a hold that outlived its draw "
                         f"(over {FOLLOW_LATE_PERCENT}%)")
 
@@ -1517,10 +1538,11 @@ def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
 
 def _follow_profiles(sides, measured, rate, kill, misses, notes, result, pairs):
     """poison-follow, the profiles flip (PM ruling, pre-registered 2026-12-16 before any run; see PROFILE_FOLLOW_*):
-    both sides humanized, so the control is #597's follow delay alone. In order: absolute kills (K4: hits over HIT_KEEP
-    x the control's, a treatment death beyond the control's and the cost lines, already in `kill`; K1 the treatment's
-    mean draw, as the enable flip's); then pairs not on distinct salts, not_exercised with the relative reasons set
-    aside; then the relative kills: K2 and K3 exactly as the enable flip's, the population's median start from
+    both sides humanized, so the control is #597's follow delay alone. In order: absolute kills (K4: hits over
+    max(HIT_KEEP x the control's, the control's + HIT_FLOOR), a treatment death beyond the control's and the cost lines,
+    already in `kill`; K1 the treatment's mean draw, as the enable flip's); then pairs not on distinct salts or fewer
+    than PROFILE_FOLLOW_MIN_PAIRS, not_exercised with the relative reasons set aside; then the relative kills: K2 on
+    the profiles flip's own line (_follow_k2), K3 exactly as the enable flip's, the population's median start from
     fall-behind more than PROFILE_FOLLOW_SHIFT_MS above the control's (as far below is a miss), and every profiled
     member's median start from fall-behind over PROFILE_FOLLOW_WORST_MS and over its own control median by more than
     PROFILE_WORST_RISE_MS (the line alone with fewer than MIN_MEMBER_DRAWS control starts); then the enable flip's
@@ -1532,16 +1554,22 @@ def _follow_profiles(sides, measured, rate, kill, misses, notes, result, pairs):
     notes.append("stacking, herd, facing, the set-out timing and busy at the fall-behind against busy in the hold are "
                  "reported, not judged: the profiles flip on poison-follow judges the follow starts, draws and spread")
     exercised = _follow_floors(report, notes)
+    enough = pairs >= PROFILE_FOLLOW_MIN_PAIRS
+    report["exercised"] = report["exercised"] and enough
+    if not enough:
+        notes.append(f"not exercised: {pairs} pairs; the profiles flip on poison-follow needs "
+                     f"{PROFILE_FOLLOW_MIN_PAIRS} (one member's median over fewer starts is too noisy for its "
+                     f"{PROFILE_FOLLOW_WORST_MS} ms line)")
     _follow_k1(report, kill, misses)
     judged = (report["control"].pop("_judged"), report["treatment"].pop("_judged"))
     if report["format"] != "fall_behind":
         misses.append("the receipts carry no fall-behind (a build from before the instrument fix): K2, K3, the "
                       "population shift and the members' line cannot be read")
     else:
-        if not judged[0] or not judged[1]:
-            misses.append("no moved start free at its fall-behind was timed from it on a side")
+        if not judged[1]:
+            misses.append("no moved start free at its fall-behind was timed from it in the treatment")
         else:
-            _follow_k2(report, judged, relative)
+            _follow_k2(report, judged, relative, profiles=True)
         _follow_k3(report, relative, misses)
         # The population: the profiles keep its mean, so its median start may not move far either way.
         shift = report["median_shift_ms"]
@@ -1570,22 +1598,25 @@ def _follow_profiles(sides, measured, rate, kill, misses, notes, result, pairs):
         if not bands:
             misses.append(f"no member gave {MIN_MEMBER_DRAWS} starts from fall-behind in the treatment")
     _profiles_success(sides, measured, rate, misses, notes, "poison-follow")
-    return _follow_decision(kill, relative, report["independent_pairs"], exercised, misses, notes, result)
+    return _follow_decision(kill, relative, report["independent_pairs"], exercised, misses, notes, result,
+                            enough_pairs=enough)
 
 
-def _follow_decision(kill, relative, independent, exercised, misses, notes, result):
-    """poison-follow's order, on both flips: an absolute kill (K4, K1) first; then pairs not on distinct salts, which
-    make it not_exercised before a relative line (K2, K3, the shift, the profiles flip's members) can decide; then the
-    relative kills; then the other
-    not_exercised floors; then hold or keep. On pairs not on distinct salts the relative reasons are set aside in a note
-    whatever decides, an absolute kill included: their counts carry replayed draws."""
-    if not independent and relative:
-        notes.append("set aside on pairs not run on distinct seed salts: " + "; ".join(relative))
+def _follow_decision(kill, relative, independent, exercised, misses, notes, result, enough_pairs=True):
+    """poison-follow's order, on both flips: an absolute kill (K4, K1) first; then pairs not on distinct salts (and,
+    on the profiles flip, fewer than PROFILE_FOLLOW_MIN_PAIRS pairs), which make it not_exercised before a relative
+    line (K2, K3, the shift, the profiles flip's members) can decide; then the relative kills; then the other
+    not_exercised floors; then hold or keep. Behind either gate the relative reasons are set aside in a note whatever
+    decides, an absolute kill included: their counts carry replayed draws, or too few to judge."""
+    gates = ([] if independent else ["pairs not run on distinct seed salts"]) + (
+        [] if enough_pairs else [f"fewer than {PROFILE_FOLLOW_MIN_PAIRS} pairs"])
+    if gates and relative:
+        notes.append(f"set aside on {' and '.join(gates)}: " + "; ".join(relative))
         relative = []
     if kill:
         kill += relative
         return result("kill")
-    if not independent:
+    if gates:
         return result("not_exercised")
     if relative:
         kill += relative

@@ -1989,23 +1989,28 @@ class FollowVerdictTest(unittest.TestCase):
         self.assertIn("poison-follow", humanizer.CASES)
 
 
-def follow_profile_runs(pairs=3, *, control=None, treatment=None, by_pair=None, delays=72, draw_ms=1500, salts=SALTS,
-                        echo=None, spread_sd=400.0, follows=20):
+# The profiles flip on poison-follow runs 5 pairs (PM ruling, round 4b), each on its own salt.
+PROFILE_SALTS = (11, 22, 33, 44, 55)
+
+
+def follow_profile_runs(pairs=5, *, control=None, treatment=None, by_pair=None, control_by_pair=None, delays=72,
+                        draw_ms=1500, salts=PROFILE_SALTS, echo=None, spread_sd=400.0, follows=20):
     """The profiles flip on poison-follow: both sides humanized (on=1), the control at profiles=0 and the treatment at
     1. Each run has its minute line (`delays` follow delays of `draw_ms` on both sides), its member lines
     (profile_lines: the treatment's members `spread_sd` apart, `follows` follow delays each) and its native follow
     block in the fall-behind format (fb_native(**control) or fb_native(**treatment), both 1300 ms from fall-behind by
-    default, near 1216a's 1254). `by_pair[pair]` holds a treatment's own changes (fb_native's, `delays`, `draw_ms`,
-    `hits`, `deaths`); `hits` and `deaths` may also sit in `control` or `treatment`. Each pair runs on
-    `salts[pair - 1]`, staged on both arms and stated by each run's world (`echo[(pair, side)]` states another value,
-    None none)."""
+    default, near 1216a's 1254). `by_pair[pair]` and `control_by_pair[pair]` hold a side's own changes in that pair
+    (fb_native's, `delays`, `draw_ms`, `hits`, `deaths`); `hits` and `deaths` may also sit in `control` or
+    `treatment`. Each pair runs on `salts[pair - 1]`, staged on both arms and stated by each run's world
+    (`echo[(pair, side)]` states another value, None none)."""
     control = dict(own=1300) if control is None else control
     treatment = dict(own=1300) if treatment is None else treatment
     out = []
     for pair in range(1, pairs + 1):
         for side in humanizer.order(pair):
             treated = side == "treatment"
-            kwargs = dict(treatment if treated else control, **(dict((by_pair or {}).get(pair, {})) if treated else {}))
+            own = (by_pair if treated else control_by_pair) or {}
+            kwargs = dict(treatment if treated else control, **dict(own.get(pair, {})))
             drawn, ms = kwargs.pop("delays", delays), kwargs.pop("draw_ms", draw_ms)
             hits, deaths = kwargs.pop("hits", 0), kwargs.pop("deaths", 0)
             salt = salts[pair - 1] if salts is not None else None
@@ -2021,14 +2026,16 @@ def follow_profile_runs(pairs=3, *, control=None, treatment=None, by_pair=None, 
 
 
 class FollowProfilesVerdictTest(unittest.TestCase):
-    """poison-follow with --flip profiles (PM ruling, pre-registered 2026-12-16 10:2x, before any run): both sides
-    humanized, the control Profiles 0 and the treatment 1, a salt per pair. In order: K4 (hits within 1.2x, deaths
-    beyond the control's, the cost) and K1 (the treatment's mean follow draw 1250-1750 ms over 100 draws); the salt
-    gate; K2 and K3 as the enable flip's, the population's median start from fall-behind within 250 ms above the
-    control's (250 below is a miss), every profiled member's median start over 1900 ms and over its own control's by
-    more than 250 ms; the floors (30/30/8, and a measurable follow spread); keep on the follow spread."""
+    """poison-follow with --flip profiles (PM ruling, pre-registered 2026-12-16 10:2x, before any run, refined in round
+    4b): both sides humanized, the control Profiles 0 and the treatment 1, a salt per pair, 5 pairs. In order: K4 (hits
+    over max(1.2x the control's, the control's + 0.1 a member-minute), deaths beyond the control's, the cost) and K1
+    (the treatment's mean follow draw 1250-1750 ms over 100 draws); the salt and the 5-pair gates; K2 on its own line
+    (4000 + two of the member's AI updates + a tick), K3 as the enable flip's, the population's median start from
+    fall-behind within 250 ms above the control's (250 below is a miss), every profiled member's median start over
+    1900 ms and over its own control's by more than 250 ms; the floors (30/30/8, and a measurable follow spread); keep
+    on the follow spread."""
 
-    def judge(self, pairs=3, **kw):
+    def judge(self, pairs=5, **kw):
         return humanizer.verdict("poison-follow", follow_profile_runs(pairs, **kw), pairs=pairs, flip="profiles")
 
     def test_a_follow_spread_on_safe_lines_is_kept(self):
@@ -2041,7 +2048,7 @@ class FollowProfilesVerdictTest(unittest.TestCase):
         follow = measured["follow"]
         self.assertEqual(follow["population_shift"], dict(value_ms=0, control_median_ms=1300, treatment_median_ms=1300,
                                                          line_ms=250))
-        self.assertEqual((follow["k2"]["late"], follow["k2"]["starts"]), (0, 216))
+        self.assertEqual((follow["k2"]["late"], follow["k2"]["starts"]), (0, 360))
         self.assertEqual(follow["members_over_line"], [])
         self.assertEqual(follow["worst_member"]["median_ms"], 1300)
         self.assertTrue(any("reported, not judged" in n and "busy at the fall-behind" in n for n in result["notes"]),
@@ -2050,55 +2057,100 @@ class FollowProfilesVerdictTest(unittest.TestCase):
         self.assertIn("Skill profiles A/B poison-follow: keep (covers follow", line)
         self.assertIn("follow start from fall-behind: control 1300 ms, treatment 1300 ms (shift 0 ms)", line)
 
-    def test_k4_hits_within_the_flip_s_twenty_percent_deaths_beyond_the_control_s_and_the_cost(self):
-        self.assertEqual(self.judge(control=dict(own=1300, hits=5), treatment=dict(own=1300, hits=5))["decision"],
-                         "keep")
-        more = self.judge(control=dict(own=1300, hits=5), treatment=dict(own=1300, hits=7))  # 1.4x
-        self.assertEqual(more["decision"], "kill")
-        self.assertTrue(any(k.startswith("hits rose to") and "1.2 x control" in k for k in more["kill_reasons"]),
-                        more["kill_reasons"])
-        # The line is the flip's own +20% with no floor: against a control without hits, one hit kills.
-        self.assertEqual(self.judge(by_pair={1: dict(hits=1)})["decision"], "kill")
+    def test_it_runs_five_pairs_and_fewer_are_not_exercised(self):
+        self.assertEqual(humanizer.PROFILE_FOLLOW_MIN_PAIRS, 5)
+        for pairs in (3, 4):
+            result = self.judge(pairs)
+            self.assertEqual(result["decision"], "not_exercised", (pairs, result["problems"]))
+            self.assertTrue(any(n.startswith(f"not exercised: {pairs} pairs") and "needs 5" in n
+                                for n in result["notes"]), result["notes"])
+            self.assertFalse(result["measured"]["follow"]["exercised"])
+        # A relative kill at 3 pairs is set aside (the worst-member line is too noisy there); K1 and K4 still kill.
+        for kw in (dict(treatment=dict(own=1551)),
+                   dict(treatment=dict(own=1300, changes={(0, leg): start(leg, 2500) for leg in range(8)}))):
+            three = self.judge(3, **kw)
+            self.assertEqual(three["decision"], "not_exercised", (kw, three["problems"]))
+            self.assertEqual(three["kill_reasons"], [])
+            self.assertTrue(any(n.startswith("set aside on fewer than 5 pairs") for n in three["notes"]),
+                            three["notes"])
+            self.assertEqual(self.judge(**kw)["decision"], "kill", kw)
+        self.assertEqual(self.judge(3, draw_ms=1000)["decision"], "kill")
+        self.assertEqual(self.judge(3, by_pair={1: dict(deaths=1)})["decision"], "kill")
+
+    def test_k4_hits_over_the_flip_s_ratio_or_the_shared_floor(self):
+        # Against a control without hits the ratio does not judge: the floor does, 0.1 a member-minute over the
+        # treatment's 67.5 member-minutes (5 runs of 13.5).
+        self.assertEqual(self.judge(by_pair={1: dict(hits=1)})["decision"], "keep")
+        self.assertEqual(self.judge(by_pair={1: dict(hits=6)})["decision"], "keep")  # 0.089
+        floor = self.judge(by_pair={1: dict(hits=7)})  # 0.104
+        self.assertEqual(floor["decision"], "kill")
+        self.assertTrue(any(k.startswith("hits rose to 0.104 per member-minute against the control's 0.000")
+                            for k in floor["kill_reasons"]), floor["kill_reasons"])
+        self.assertAlmostEqual(floor["measured"]["hit_line"], 0.1)
+        # Above it, the ratio: control 40 hits a run (2.963 a member-minute) has its line at 1.2x (3.556), over the
+        # floor's 3.063.
+        self.assertEqual(self.judge(control=dict(own=1300, hits=40), treatment=dict(own=1300, hits=47))["decision"],
+                         "keep")  # 3.481: over the floor, under the ratio
+        ratio = self.judge(control=dict(own=1300, hits=40), treatment=dict(own=1300, hits=49))  # 3.630
+        self.assertEqual(ratio["decision"], "kill")
+        self.assertTrue(any(k.startswith("hits rose to 3.630") for k in ratio["kill_reasons"]), ratio["kill_reasons"])
+        self.assertAlmostEqual(ratio["measured"]["hit_line"], 1.2 * 200 / 67.5)
         # Deaths: only beyond the control's.
         same = self.judge(control=dict(own=1300, deaths=1), treatment=dict(own=1300, deaths=1))
         self.assertEqual(same["decision"], "keep", same["problems"])
-        self.assertTrue(any(n.startswith("the control lost 3 members") for n in same["notes"]), same["notes"])
+        self.assertTrue(any(n.startswith("the control lost 5 members") for n in same["notes"]), same["notes"])
         beyond = self.judge(control=dict(own=1300, deaths=1), treatment=dict(own=1300, deaths=1),
                             by_pair={2: dict(deaths=2)})
         self.assertEqual(beyond["decision"], "kill")
-        self.assertIn("the treatment lost 4 members, more than the control's 3", beyond["kill_reasons"])
+        self.assertIn("the treatment lost 6 members, more than the control's 5", beyond["kill_reasons"])
         self.assertEqual(self.judge(by_pair={3: dict(deaths=1)})["decision"], "kill")
         costly = follow_profile_runs()
         for r in costly:
             if r["side"] == "treatment":
                 r["pmon_us"] = 221.0
-        self.assertEqual(humanizer.verdict("poison-follow", costly, pairs=3, flip="profiles")["decision"], "kill")
+        self.assertEqual(humanizer.verdict("poison-follow", costly, pairs=5, flip="profiles")["decision"], "kill")
 
     def test_k1_the_treatment_s_mean_follow_draw_over_a_hundred_draws(self):
         for draw, decision in ((1249, "kill"), (1250, "keep"), (1750, "keep"), (1751, "kill")):
-            result = self.judge(by_pair={1: dict(delays=34, draw_ms=draw), 2: dict(delays=33, draw_ms=draw),
-                                         3: dict(delays=33, draw_ms=draw)})
+            result = self.judge(by_pair={p: dict(delays=30, draw_ms=draw) for p in range(1, 6)})  # 150 draws
             self.assertEqual(result["decision"], decision, (draw, result["problems"]))
-        few = self.judge(by_pair={p: dict(delays=33, draw_ms=1000) for p in (1, 2, 3)})  # 99 draws
-        self.assertEqual(few["decision"], "hold")
+        # Under 100 draws K1 is not judged (a miss); at 5 pairs that also misses the 30-a-run floor.
+        few = self.judge(by_pair={p: dict(delays=19, draw_ms=1000) for p in range(1, 6)})  # 95 draws
+        self.assertEqual(few["decision"], "not_exercised")
         self.assertTrue(any(m.startswith("too few draws to check the follow draw") for m in few["misses"]))
 
-    def test_k2_and_k3_as_the_enable_flip_s(self):
-        # K2: guid 100's line is 4000 + the control's p90 (1300) + one tick (50) + its AI update (200) = 5550 ms.
-        late = lambda n, own=5551: {1: dict(changes={(0, leg): start(leg, own) for leg in range(n)})}
-        self.assertEqual(self.judge(by_pair=late(2))["decision"], "keep")
-        three = self.judge(by_pair=late(3))
-        self.assertEqual(three["decision"], "kill")
-        self.assertTrue(any("outlived its draw" in k and "3 of 216" in k for k in three["kill_reasons"]),
-                        three["kill_reasons"])
-        self.assertEqual(three["measured"]["follow"]["k2"]["base_line_ms"], 5350)
-        self.assertEqual(self.judge(by_pair=late(3, own=5550))["decision"], "keep")
-        # K3: one point is just over 2 never-moved starts of 216 against none.
+    def test_k2_on_two_ai_updates_and_a_tick_with_no_control_p90(self):
+        # guid 100's line is 4000 + 2 x its AI update (100 + 100 % 201 = 200) + one tick (50) = 4450 ms, whatever the
+        # control (whose humanized p90 already holds #597's draw). 4 late of 360 is over 1%, 3 is not.
+        late = lambda n, own=4451, slot=0: {1: dict(changes={(slot, leg): start(leg, own) for leg in range(n)})}
+        self.assertEqual(self.judge(by_pair=late(3))["decision"], "keep")
+        four = self.judge(by_pair=late(4))
+        self.assertEqual(four["decision"], "kill")
+        self.assertTrue(any("outlived its draw" in k and "4 of 360" in k and "two of the member's AI updates" in k
+                            for k in four["kill_reasons"]), four["kill_reasons"])
+        k2 = four["measured"]["follow"]["k2"]
+        self.assertEqual((k2["base_line_ms"], k2["control_p90_ms"], k2["ai_updates"]), (4050, None, 2))
+        self.assertEqual(k2["late_starts"][0]["line_ms"], 4450)
+        self.assertEqual(self.judge(by_pair=late(4, own=4450))["decision"], "keep")
+        # guid 108's line is 4466 (2 x 208 + 4050): 4451 is not late for it.
+        self.assertEqual(self.judge(by_pair=late(4, slot=8))["decision"], "keep")
+        self.assertEqual(self.judge(by_pair=late(4, own=4467, slot=8))["decision"], "kill")
+        # A slow control does not lift the line (the enable flip's would be 4000 + its p90 3500 + 200 + 50).
+        slow = self.judge(control=dict(own=3500), by_pair=late(4))
+        self.assertTrue(any("outlived its draw" in k for k in slow["kill_reasons"]), slow["kill_reasons"])
+        # Busy rules as main's: starts busy at their fall-behind are out, in-hold busy ones are in.
+        busy_fall = {1: dict(changes={(0, leg): start(leg, 7000, busy=poison.BUSY_SEATED) for leg in range(4)})}
+        self.assertFalse(any("outlived" in k for k in self.judge(by_pair=busy_fall)["kill_reasons"]))
+        held = {1: dict(changes={(0, leg): start(leg, 7000, hold=poison.BUSY_CASTING) for leg in range(4)})}
+        self.assertTrue(any("outlived" in k for k in self.judge(by_pair=held)["kill_reasons"]))
+
+    def test_k3_as_the_enable_flip_s(self):
+        # One point of 360 is just over 3 never-moved starts against none.
         still = lambda n: {1: dict(changes={(0, leg): start(leg, end="still") for leg in range(n)})}
-        self.assertEqual(self.judge(by_pair=still(2))["decision"], "keep")
-        k3 = self.judge(by_pair=still(3))
+        self.assertEqual(self.judge(by_pair=still(3))["decision"], "keep")
+        k3 = self.judge(by_pair=still(4))
         self.assertEqual(k3["decision"], "kill")
-        self.assertTrue(any("never followed" in k and "3 of 216" in k for k in k3["kill_reasons"]),
+        self.assertTrue(any("never followed" in k and "4 of 360" in k for k in k3["kill_reasons"]),
                         k3["kill_reasons"])
 
     def test_the_population_shift_within_250_ms_of_the_control_s_median(self):
@@ -2119,10 +2171,10 @@ class FollowProfilesVerdictTest(unittest.TestCase):
                         control=dict(own=1300, changes={(0, leg): start(leg, control_ms) for leg in range(8)}))
         kill = self.judge(**member(1901, 1650))
         self.assertEqual(kill["decision"], "kill")
-        self.assertIn("member 100's median start from fall-behind took 1901 ms (n 24), over 1900 ms, and 251 ms over "
-                      "its own control median of 1650 ms (n 24): more than 250 ms", kill["kill_reasons"])
+        self.assertIn("member 100's median start from fall-behind took 1901 ms (n 40), over 1900 ms, and 251 ms over "
+                      "its own control median of 1650 ms (n 40): more than 250 ms", kill["kill_reasons"])
         self.assertEqual(kill["measured"]["follow"]["members_over_line"],
-                         [dict(guid=100, median_ms=1901, n=24, control_median_ms=1650, control_n=24, rise_ms=251,
+                         [dict(guid=100, median_ms=1901, n=40, control_median_ms=1650, control_n=40, rise_ms=251,
                                judged="both lines", kill=True)])
         worst = kill["measured"]["follow"]["worst_member"]
         self.assertEqual((worst["guid"], worst["line_ms"], worst["rise_line_ms"]), (100, 1900, 250))
@@ -2132,28 +2184,29 @@ class FollowProfilesVerdictTest(unittest.TestCase):
         self.assertTrue(any("1901 ms" in n and "1651 ms" in n and "no kill" in n for n in same["notes"]), same["notes"])
         # At the line itself: no kill, however far over its control.
         self.assertEqual(self.judge(**member(1900, 1000))["decision"], "keep")
-        # Fewer than 5 control starts (one a run): judged on the 1900 ms line alone, noted.
-        few = {(0, leg): start(leg, end="arrived") for leg in range(1, 8)}
-        few[(0, 0)] = start(0, 1000)
-        alone = self.judge(treatment=member(1901, 1000)["treatment"], control=dict(own=1300, changes=few))
+        # Fewer than 5 control starts (one in each of 3 runs): judged on the 1900 ms line alone, noted.
+        gone = {(0, leg): start(leg, end="arrived") for leg in range(8)}
+        one = {**gone, (0, 0): start(0, 1000)}
+        few = {p: dict(changes=one if p <= 3 else gone) for p in range(1, 6)}
+        alone = self.judge(treatment=member(1901, 1000)["treatment"], control_by_pair=few)
         self.assertEqual(alone["decision"], "kill")
         self.assertTrue(any(k.startswith("member 100's median start from fall-behind took 1901 ms")
                             and "on the line alone: its control gave 3 starts (fewer than 5)" in k
                             for k in alone["kill_reasons"]), alone["kill_reasons"])
         self.assertTrue(any(n.startswith("member 100's control gave 3 starts from fall-behind (fewer than 5)")
                             and "1900 ms line alone" in n for n in alone["notes"]), alone["notes"])
-        fine = self.judge(treatment=member(1900, 1000)["treatment"], control=dict(own=1300, changes=few))
+        fine = self.judge(treatment=member(1900, 1000)["treatment"], control_by_pair=few)
         self.assertEqual(fine["decision"], "keep", fine["problems"])
         self.assertTrue(any("1900 ms line alone" in n for n in fine["notes"]), fine["notes"])
         # Fewer than 5 treatment starts: not judged, noted.
-        thin = {**few, (0, 0): start(0, 2500)}
-        unjudged = self.judge(treatment=dict(own=1300, changes=thin))
+        thin = {p: dict(changes={**gone, (0, 0): start(0, 2500)} if p <= 3 else gone) for p in range(1, 6)}
+        unjudged = self.judge(by_pair=thin)
         self.assertEqual(unjudged["decision"], "keep", unjudged["problems"])
         self.assertTrue(any(n.startswith("member 100 gave 3 starts from fall-behind in the treatment (fewer than 5)")
                             for n in unjudged["notes"]), unjudged["notes"])
 
     def test_the_follow_spread_must_be_measurable_and_meet_its_target(self):
-        few = self.judge(follows=1)
+        few = self.judge(follows=0)
         self.assertEqual(few["decision"], "hold")
         self.assertTrue(any(m.startswith("follow spread: fewer than 8 members") for m in few["misses"]), few["misses"])
         flat = self.judge(spread_sd=0.0)
@@ -2168,28 +2221,28 @@ class FollowProfilesVerdictTest(unittest.TestCase):
 
     def test_the_salt_gate_sets_the_relative_reasons_aside(self):
         relative = (dict(treatment=dict(own=1551)),  # the population shift
-                    dict(by_pair={1: dict(changes={(0, leg): start(leg, 5551) for leg in range(3)})}),  # K2
+                    dict(by_pair={1: dict(changes={(0, leg): start(leg, 4451) for leg in range(4)})}),  # K2
                     dict(treatment=dict(own=1300, changes={(0, leg): start(leg, 2500) for leg in range(8)})))  # worst
         for kw in relative:
             self.assertEqual(self.judge(**kw)["decision"], "kill", kw)
-            for salts in (dict(salts=(11, 11, 33)), dict(salts=None), dict(echo={(2, "control"): None})):
+            for salts in (dict(salts=(11, 11, 33, 44, 55)), dict(salts=None), dict(echo={(2, "control"): None})):
                 result = self.judge(**kw, **salts)
                 self.assertEqual(result["decision"], "not_exercised", (kw, salts, result["problems"]))
                 self.assertEqual(result["kill_reasons"], [])
                 self.assertTrue(any(n.startswith("set aside on pairs not run on distinct seed salts")
                                     for n in result["notes"]), result["notes"])
         # K1 and K4 decide ahead of the salts, the relative reasons still set aside.
-        both = self.judge(treatment=dict(own=1551), draw_ms=1000, salts=(11, 11, 33))
+        both = self.judge(treatment=dict(own=1551), draw_ms=1000, salts=(11, 11, 33, 44, 55))
         self.assertEqual(both["decision"], "kill")
         self.assertEqual(len(both["kill_reasons"]), 1, both["kill_reasons"])
         self.assertIn("mean follow draw", both["kill_reasons"][0])
-        self.assertEqual(self.judge(by_pair={1: dict(deaths=1)}, salts=(11, 11, 33))["decision"], "kill")
+        self.assertEqual(self.judge(by_pair={1: dict(deaths=1)}, salts=(11, 11, 33, 44, 55))["decision"], "kill")
 
     def test_a_member_the_treatment_never_timed_is_noted_not_judged(self):
         gone = {(8, leg): start(leg, end="arrived") for leg in range(8)}
         result = self.judge(treatment=dict(own=1300, changes=gone))
         self.assertEqual(result["decision"], "keep", result["problems"])
-        self.assertIn("member 108 gave 24 starts from fall-behind in the control and none in the treatment: not "
+        self.assertIn("member 108 gave 40 starts from fall-behind in the control and none in the treatment: not "
                       "judged", result["notes"])
 
     def test_busy_starts_and_the_set_out_timing_are_reported_not_judged(self):
@@ -2198,7 +2251,7 @@ class FollowProfilesVerdictTest(unittest.TestCase):
         result = self.judge(treatment=dict(own=1300, changes=busy))
         self.assertEqual(result["decision"], "keep", result["problems"])
         follow = result["measured"]["follow"]
-        self.assertEqual((follow["treatment"]["busy"]["at_fall"], follow["treatment"]["busy"]["in_hold"]), (6, 6))
+        self.assertEqual((follow["treatment"]["busy"]["at_fall"], follow["treatment"]["busy"]["in_hold"]), (10, 10))
         self.assertIn("setout", follow["treatment"])
         self.assertNotIn("shift", result["measured"]["success"])  # the enable flip's 800-1600 band is not judged
 

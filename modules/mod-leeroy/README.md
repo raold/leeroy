@@ -1440,11 +1440,12 @@ humanizer alone; kill when deaths rise or the spread does not show (the first le
 `poison-cross` its keep covers follow and precision; `--case poison-clouds` is the case that makes the urgent delay
 act, and there the urgent spread, hits within 1.2x of the humanizer alone, time inside a cloud paired by member (250
 ms), each member's median reaction, poison to first movement (a kill over 1.5 s and over its own control median by
-more than 250 ms), and whether every run exercised the path are judged. `--case poison-follow` is the case for the
-follow delay: there the follow spread is the keep, with hits within 1.2x and no death beyond the control's, the mean
-follow draw within 1250-1750 ms, the enable flip's hold and never-moved lines, the population's median start from
-fall-behind at most 250 ms above the control's, and each member's (a kill over 1.9 s and over its own control median
-by more than 250 ms). The report's scope says which. H1 does
+more than 250 ms), and whether every run exercised the path are judged. `--case poison-follow` (5 pairs) is the
+case for the follow delay: there the follow spread is the keep, with hits within 1.2x above the shared floor and no
+death beyond the control's, the mean follow draw within 1250-1750 ms, a hold that outlives its draw by two AI updates,
+the enable flip's never-moved line, the population's median start from fall-behind at most 250 ms above the
+control's, and each member's (a kill over 1.9 s, 1254 x 1.3 + 250 rounded up, and over its own control median by
+more than 250 ms). The report's scope says which. H1 does
 not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
 non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
 Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if
