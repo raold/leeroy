@@ -172,9 +172,12 @@ class BotDo:
 
 @dataclass(frozen=True, slots=True)
 class PlayStyleEntry:
-    """One member's style in a playstyle_table: a bot_do "playstyle" param ("<delay>:<potions>")."""
+    """One member's style in a playstyle_table: a bot_do "playstyle" param ("<delay>:<potions>"), and her
+    persona's skill ("clutch", "solid" or "sloppy", playstyle.skill) for native's humanizer profiles. None
+    leaves the field off the wire; a native that predates it ignores it."""
     guid: int
     param: str
+    skill: str | None = field(default=None, metadata={"omit_none": True})
 
 
 @dataclass(frozen=True, slots=True)

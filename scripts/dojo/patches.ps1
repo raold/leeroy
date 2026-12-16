@@ -7,7 +7,8 @@ Verifies, or applies, the dojo's mod-playerbots patch series in the isolated pla
 
 .DESCRIPTION
 The dojo's own changes to mod-playerbots (the external-controller hook of plan
-Task 6) ship in this repository as a reviewed patch series,
+Task 6, then upstream's integration-test harness, PRs #2595 and #2596) ship in
+this repository as a reviewed patch series,
 patches/dojo/mod-playerbots/*.patch, exported with git format-patch from the
 isolated checkout's commits on top of its provenance baseline. They never go
 into patches/mod-playerbots/, which scripts/ac-snapshot.sh owns.

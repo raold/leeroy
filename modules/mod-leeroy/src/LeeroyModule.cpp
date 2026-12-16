@@ -3,6 +3,7 @@
 #include "LeeroyModule.h"
 #include "LeeroyBattleground.h"
 #include "LeeroyInstanceMapPolicy.h"
+#include "LeeroyPvpStandingPolicy.h"
 #include "LeeroyRealmCommands.h"
 #include "LeeroySwitch.h"
 
@@ -89,6 +90,9 @@ void LeeroyModule::LoadConfig(bool /*reload*/)
     cfg.pvpStandingMinKills = ClampedOption("Leeroy.PvpStanding.MinKills", 15, 1, 1000);
     cfg.pvpStandingWindowDays = ClampedOption("Leeroy.PvpStanding.WindowDays", 7, 1, 60);
     cfg.pvpStandingResetHour = ClampedOption("Leeroy.PvpStanding.ResetHour", 6, 0, 23);
+    cfg.pvpStandingBotHonorPercent = ClampedOption("Leeroy.PvpStanding.BotHonorPercent",
+        Leeroy::PvpStanding::kDefaultBotHonorPercent, Leeroy::PvpStanding::kMinBotHonorPercent,
+        Leeroy::PvpStanding::kMaxBotHonorPercent);
     cfg.instanceMapEnable = sConfigMgr->GetOption<bool>("Leeroy.InstanceMap.Enable", true);
     cfg.instanceMapIntervalMs = Leeroy::InstanceMap::ClampIntervalMs(
         sConfigMgr->GetOption<uint32>("Leeroy.InstanceMap.IntervalMs", Leeroy::InstanceMap::kDefaultIntervalMs));

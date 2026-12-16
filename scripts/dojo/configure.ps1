@@ -20,17 +20,25 @@ same generator; this script never copies, moves or edits a cache, and never
 touches the live build. The production ac-build.sh is not used.
 
 It then runs patches.ps1: the isolated playerbots checkout must carry exactly
-the dojo's patch series (patches/dojo/mod-playerbots, the external-controller
-hook) on top of its provenance baseline; -ApplyPatches lets patches.ps1 apply a
+the dojo's patch series (patches/dojo/mod-playerbots: the external-controller
+hook and upstream's integration-test harness) on top of its provenance baseline; -ApplyPatches lets patches.ps1 apply a
 missing tail of the series with git am first.
 
 -Variant disabled (the default) builds what any core containing mod-dojo would
 get: Dojo.Enable = 1 is refused at start. -Variant training sets
 AC_ENABLE_DOJO=ON, which mod-dojo.cmake allows only beside mod-playerbots.
 
+-IntegrationTests sets PLAYERBOTS_INTEGRATION_TESTS=ON, which compiles the
+upstream playerbots integration-test harness (dojo patches 0002 and 0003,
+src/Test, inert unless a run is requested) and copies its
+apps/integration-tests helpers beside the built worldserver. Without it the
+option is set OFF explicitly, so a reconfigured tree never keeps an old ON.
+
 Afterwards it checks that the generated script loader registers exactly
-mod-playerbots and mod-dojo and that the variant reached the cache and the
-mod-dojo runtime sources, then writes roots.build/dojo-configure.json. The
+mod-playerbots and mod-dojo, that the variant reached the cache and the
+mod-dojo runtime sources and that the integration-test switch reached the
+cache, the modules project and (when on) the helper folder, then writes
+roots.build/dojo-configure.json. The
 CMake output goes to roots.build/dojo-logs/. Nothing is built or started.
 
 Exit status: 0 configured, 1 refused or failed.
@@ -47,7 +55,8 @@ param(
     [ValidateSet('disabled', 'training')][string] $Variant = 'disabled',
     [switch] $ApplyPatches,
     [switch] $RaidAcceptance,
-    [switch] $OfflineAcceptance
+    [switch] $OfflineAcceptance,
+    [switch] $IntegrationTests
 )
 
 Set-StrictMode -Version 3.0
@@ -151,7 +160,8 @@ $cmakeArgs.AddRange([string[]] @(
         "-DBOOST_ROOT=$boost",
         "-DAC_ENABLE_DOJO=$(if ($Variant -eq 'training') { 'ON' } else { 'OFF' })",
         "-DAC_DOJO_RAID_ACCEPTANCE=$(if ($RaidAcceptance) { 'ON' } else { 'OFF' })",
-        "-DAC_DOJO_OFFLINE_ACCEPTANCE=$(if ($OfflineAcceptance) { 'ON' } else { 'OFF' })"))
+        "-DAC_DOJO_OFFLINE_ACCEPTANCE=$(if ($OfflineAcceptance) { 'ON' } else { 'OFF' })",
+        "-DPLAYERBOTS_INTEGRATION_TESTS=$(if ($IntegrationTests) { 'ON' } else { 'OFF' })"))
 if ($toolchain.Contains('mysql') -and $toolchain.mysql) {
     $mysql = ([string] $toolchain.mysql).Replace('\', '/').TrimEnd('/')
     $cmakeArgs.AddRange([string[]] @("-DMYSQL_INCLUDE_DIR=$mysql/include", "-DMYSQL_LIBRARY=$mysql/lib/libmysql.lib"))
@@ -209,6 +219,19 @@ $projectText = if (Test-Path -LiteralPath $project -PathType Leaf) { Get-Content
 if (-not $projectText.Contains($wantDefine) -or $projectText.Contains($otherDefine)) {
     $problems.Add("$project does not give the mod-dojo runtime sources $wantDefine")
 }
+# The harness switch is mod-playerbots.cmake's own option (dojo patch 0002): its cache value, its definition on the
+# modules target and, when on, the helper folder it copies beside the worldserver at configure time.
+$wantTests = if ($IntegrationTests) { 'ON' } else { 'OFF' }
+$testsFlag = Get-DojoCacheValue $cache 'PLAYERBOTS_INTEGRATION_TESTS'
+if ($testsFlag -ne $wantTests) { $problems.Add("PLAYERBOTS_INTEGRATION_TESTS is '$testsFlag' in the cache, not $wantTests") }
+$testsDefined = $projectText -match '[;>]PLAYERBOTS_INTEGRATION_TESTS[;<]'
+if ($testsDefined -ne [bool] $IntegrationTests) {
+    $problems.Add("$project $(if ($IntegrationTests) { 'does not define' } else { 'defines' }) PLAYERBOTS_INTEGRATION_TESTS")
+}
+$runTest = "$build/bin/RelWithDebInfo/integration-tests/run_test.py"
+if ($IntegrationTests -and -not (Test-Path -LiteralPath $runTest -PathType Leaf)) {
+    $problems.Add("no $($runTest): the playerbots harness helpers were not copied")
+}
 
 if ($problems.Count -gt 0) {
     foreach ($p in $problems) { Write-Output "FAIL $p" }
@@ -227,6 +250,7 @@ $receipt = [ordered]@{
     variant     = $Variant
     raid_acceptance = [bool] $RaidAcceptance
     offline_acceptance = [bool] $OfflineAcceptance
+    integration_tests = [bool] $IntegrationTests
     clean_revisions = $cleanRevisions
     fresh       = $fresh
     core        = [ordered]@{ path = $core; head = Get-DojoHead $core }
@@ -243,5 +267,5 @@ if ($DojoLayout.roots.Contains('dungeonclear')) {
     $receipt.dungeonclear = [ordered]@{ path = $DojoLayout.roots.dungeonclear; head = $cleanRevisions.dungeonclear }
 }
 $receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$build/dojo-configure.json" -Encoding utf8NoBOM
-Write-Output "configure: ok ($Variant; loader registers $($registered -join ', ')); wrote $build/dojo-configure.json"
+Write-Output "configure: ok ($Variant$(if ($IntegrationTests) { ', playerbots integration tests' }); loader registers $($registered -join ', ')); wrote $build/dojo-configure.json"
 exit 0

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from conftest import mem, run
 from leeroy_mind.guild.protocol import BotDo, PlayStyleEntry, PlayStyleTable, register
 from leeroy_mind.personas.io import PersonaCache
-from leeroy_mind.playstyle import style
+from leeroy_mind.playstyle import skill, style
 from leeroy_mind.playstyle.service import KEY, TABLE_FEATURE, PlayStyles
 from leeroy_mind.protocol import Ack, Boss, Cast, Group, Hello, Login
 from leeroy_mind.testing.wire import bridge_send
@@ -75,7 +75,9 @@ def test_a_hello_that_lists_the_table_gets_the_whole_cast_in_one_command(store, 
         await drain(service)
         assert bot_dos(sent) == [] and len(tables(sent)) == 1
         styles = tables(sent)[0].styles
-        assert styles == tuple(PlayStyleEntry(g, style(app.personas.get(g)).param) for g in (101, 102, 103, 104, 105))
+        assert styles == tuple(PlayStyleEntry(g, style(app.personas.get(g)).param, skill(app.personas.get(g)))
+                               for g in (101, 102, 103, 104, 105))
+        assert all(entry.skill in ('clutch', 'solid', 'sloppy') for entry in styles)
         assert service.owned == set() and store.get_meta(KEY) == '[]'   # native keeps its own journals
         await service.event(Login(0, 103, False))                        # unchanged: nothing sent again
         await service.event(online_cast(app))
@@ -334,6 +336,9 @@ def test_real_mind_fake_bridge_sends_one_table_and_no_bot_do(tmp_path, clock, ca
             await bridge.stop()
         styled = [c for c in bridge.commands if c['type'] == 'playstyle_table']
         assert len(styled) == 1 and {s['guid'] for s in styled[0]['styles']} == set(app.world.cast_guids())
+        # Each entry carries its persona's skill for native's humanizer profiles, in the persona's own words.
+        assert all(set(s) == {'guid', 'param', 'skill'} and s['skill'] in ('clutch', 'solid', 'sloppy')
+                   for s in styled[0]['styles'])
         assert styled[0]['styles'] and all(c['type'] != 'bot_do' for c in bridge.commands)
     caplog.set_level(logging.INFO, 'leeroy_mind')
     run(scenario())

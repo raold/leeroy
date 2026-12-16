@@ -2,6 +2,8 @@
 #include "LeeroyPvpStandingPolicy.h"
 #include "TestHarness.h"
 #include <cmath>
+#include <cstring>
+#include <limits>
 using namespace Leeroy::PvpStanding;
 namespace
 {
@@ -27,6 +29,10 @@ std::uint32_t CountExactly(std::unordered_map<std::uint32_t, std::uint8_t> const
     return c;
 }
 std::uint8_t R(int v) { return std::uint8_t(v); }
+bool SameBits(double a, double b)
+{
+    return std::memcmp(&a, &b, sizeof a) == 0;
+}
 }
 
 LEEROY_TEST(PvpStanding_CutoffTableValuesAndIntegerUnitsAgree)
@@ -211,4 +217,46 @@ LEEROY_TEST(PvpStanding_InWindowEdges)
     CHECK(InWindow(0, 3, 7));
     CHECK(InWindow(100, 100, 1));
     CHECK(!InWindow(99, 100, 1));
+}
+
+LEEROY_TEST(PvpStanding_BotHonorPercentIsClampedToOneThroughHundred)
+{
+    static_assert(kDefaultBotHonorPercent == 33);
+    CHECK_EQ(ClampBotHonorPercent(0), 1u);
+    CHECK_EQ(ClampBotHonorPercent(1), 1u);
+    CHECK_EQ(ClampBotHonorPercent(33), 33u);
+    CHECK_EQ(ClampBotHonorPercent(99), 99u);
+    CHECK_EQ(ClampBotHonorPercent(100), 100u);
+    CHECK_EQ(ClampBotHonorPercent(101), 100u);
+    CHECK_EQ(ClampBotHonorPercent(std::numeric_limits<std::uint32_t>::max()), 100u);
+}
+
+LEEROY_TEST(PvpStanding_CountedHonorScalesOnlyBotAccounts)
+{
+    CHECK(CountedHonor(700000.0, true, 33) == 231000.0);
+    CHECK(CountedHonor(700000.0, true, 33) < 240000.0);
+    CHECK(CountedHonor(700000.0, false, 33) == 700000.0);
+    CHECK(CountedHonor(240000.0, false, 33) == 240000.0);
+    CHECK(CountedHonor(1000.0, true, 50) == 500.0);
+    CHECK(CountedHonor(0.0, true, 33) == 0.0);
+    CHECK(CountedHonor(1.0, true, 1) > 0.0); // a positive honor stays positive: eligibility never changes
+    // An invalid percent counts as its clamp.
+    CHECK(CountedHonor(1000.0, true, 0) == CountedHonor(1000.0, true, 1));
+    CHECK(CountedHonor(1000.0, true, 0) == 10.0);
+    CHECK(CountedHonor(1000.0, true, 101) == 1000.0);
+    CHECK(CountedHonor(1000.0, true, std::numeric_limits<std::uint32_t>::max()) == 1000.0);
+}
+
+LEEROY_TEST(PvpStanding_CountedHonorAtHundredIsTheHonorBitForBit)
+{
+    double const values[] = {0.0, -0.0, 0.1, 1.0, 240000.0, 700000.0, 123456.789, 1e300,
+        std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::max(),
+        std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
+    for (double honor : values)
+    {
+        CHECK(SameBits(CountedHonor(honor, true, 100), honor));
+        CHECK(SameBits(CountedHonor(honor, false, 100), honor));
+        CHECK(SameBits(CountedHonor(honor, false, 33), honor));
+        CHECK(SameBits(CountedHonor(honor, false, 0), honor));
+    }
 }

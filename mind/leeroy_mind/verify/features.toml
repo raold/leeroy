@@ -1560,7 +1560,7 @@ what = "both factions were ranked on their honor window (pvp_standing_recomputed
 log = "server"
 token = "pvp_standing_recomputed "
 pattern = '^pvp_standing_recomputed alliance_ranked=\d+ horde_ranked=\d+ unranked=\d+ top14=\d+'
-example = "2026-11-28 06:00:12 pvp_standing_recomputed alliance_ranked=812 horde_ranked=790 unranked=958 top14=6"
+example = "2026-11-28 06:00:12 pvp_standing_recomputed alliance_ranked=812 horde_ranked=790 unranked=958 top14=6 bot_honor_pct=33"
 
 [[feature.evidence]]
 id = "unavailable"
