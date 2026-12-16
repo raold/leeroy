@@ -104,31 +104,6 @@ Traits DrawTraits(Rng& rng)
     return traits;
 }
 
-std::uint64_t StreamSalt(std::uint32_t seed)
-{
-    // An odd multiplier keeps every other seed's salt apart from kSalt and from each other.
-    return seed ? kSalt ^ (static_cast<std::uint64_t>(seed) * 0x9E37'79B9'7F4A'7C15ull) : kSalt;
-}
-
-std::optional<std::uint32_t> ReadSeed(std::optional<std::string_view> raw)
-{
-    if (!raw)
-        return 0u;
-    std::string_view const text = *raw;
-    if (text.empty() || text.size() > 10)
-        return std::nullopt;
-    std::uint64_t value = 0;
-    for (char const c : text)
-    {
-        if (c < '0' || c > '9')
-            return std::nullopt;
-        value = value * 10 + static_cast<std::uint64_t>(c - '0');
-    }
-    if (value > 0xFFFF'FFFFull)
-        return std::nullopt;
-    return static_cast<std::uint32_t>(value);
-}
-
 Profile DrawProfile(std::uint32_t guid, Hint hint, double spread)
 {
     Rng rng(MemberSeed(guid, kProfileSalt));
@@ -161,6 +136,15 @@ Profile DrawProfile(std::uint32_t guid, Hint hint, double spread)
     profile.facingScale = 1.0 + kFacingPerSd * restless;
     profile.truncate = true;
     return profile;
+}
+
+MemberStart StartMember(std::uint32_t guid, std::uint32_t seedSalt, Hint hint, double spread)
+{
+    MemberStart start;
+    start.rng = Rng(MemberSeed(guid, SaltFor(seedSalt)));
+    start.traits = DrawTraits(start.rng);
+    start.profile = DrawProfile(guid, hint, spread);
+    return start;
 }
 
 Tier TierOf(Profile const& profile)
@@ -501,7 +485,6 @@ std::string FormatMinute(MinuteLine const& line)
     field("delay", line.delay);
     field("facing", line.facing);
     field("profiles", line.profiles);
-    field("seed", line.seed);
     field("members", line.members);
     field("samples", m.samples);
     field("within1", m.within1);

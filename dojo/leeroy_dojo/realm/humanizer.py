@@ -234,9 +234,9 @@ def minute_summary(text):
     """mod-leeroy's own `humanizer_minute` lines in one run's Server.log: the switches each line reports and its
     counters summed. A line cut short is counted as torn, never read; `humanizer_invalid` warnings are counted; the
     seed salts its config loads stated (`humanizer_seed salt=`) are kept."""
-    summary = dict(lines=0, torn=0, invalid_switches=0, on=[], knobs=[], profiles=[], without_profiles=0, seeds=[],
+    summary = dict(lines=0, torn=0, invalid_switches=0, on=[], knobs=[], profiles=[], without_profiles=0,
                    seed_salts=[], members_max=0, totals={k: 0 for k in SUMMED + OPTIONAL_SUMMED})
-    on, knobs, profiles, seeds, salts = set(), set(), set(), set(), set()
+    on, knobs, profiles, salts = set(), set(), set(), set()
     for raw in text.splitlines():
         if "humanizer_invalid" in raw:
             summary["invalid_switches"] += 1
@@ -270,11 +270,8 @@ def minute_summary(text):
             profiles.add(int(fields["profiles"]))
         else:
             summary["without_profiles"] += 1
-        if fields.get("seed", "").isdigit():
-            seeds.add(int(fields["seed"]))
     summary["on"], summary["knobs"] = sorted(on), [list(k) for k in sorted(knobs)]
-    summary["profiles"], summary["seeds"] = sorted(profiles), sorted(seeds)
-    summary["seed_salts"] = sorted(salts)
+    summary["profiles"], summary["seed_salts"] = sorted(profiles), sorted(salts)
     return summary
 
 
@@ -434,7 +431,7 @@ def spread_decision(treated, control, kind="follow"):
 
 def judge_spread(treated, control, kind, basis):
     """The keep test over the pairs: `treated` and `control` hold each pair's members (one dict a pair, in order).
-    "pooled": the pairs ran their own stream seeds, so they are independent samples: the sides' members are summed by
+    "pooled": the pairs ran their own seed salts, so they are independent samples: the sides' members are summed by
     guid and tested once. "per pair": they repeat one stream, so pooling would count the same draws again: each pair is
     tested alone and a majority of the pairs that can be tested must pass (a repeated sample passes or fails together,
     so this keeps noise at a single test's rate)."""
@@ -459,22 +456,28 @@ def _pool(samples):
     return pooled
 
 
+def _pair_salts(sides, pairs):
+    """Each pair's seed salt as staged on both arms and as each run's world said it (`humanizer_seed`), and whether the
+    pairs ran on distinct salts: both arms staged the same value, each run's log says exactly that value, and no two
+    pairs share one."""
+    rows, values = [], []
+    for pair in range(1, pairs + 1):
+        arms = {side: next((r for r in sides[side] if r.get("pair") == pair), {}) for side in SIDES}
+        staged = {side: arms[side].get("seed_salt") for side in SIDES}
+        echoed = {side: list((arms[side].get("humanizer") or {}).get("seed_salts") or []) for side in SIDES}
+        salt = staged["treatment"] if staged["treatment"] == staged["control"] else None
+        ran = type(salt) is int and all(echoed[side] == [salt] for side in SIDES)
+        rows.append(dict(pair=pair, salt=salt, echoed=echoed))
+        values.append(salt if ran else None)
+    independent = bool(values) and None not in values and len(set(values)) == len(values)
+    return rows, independent
+
+
 def spread_basis(sides, pairs):
-    """Whether the pairs are independent samples ("pooled": every run logged one non-zero seed, its pair's, the same on
-    both sides and another in every pair) or repeats of one stream ("per pair"), and how many members drew exactly the
-    same delays in every run of a side (identical sums: a repeated stream seen directly)."""
-    seeds = {}
-    independent = True
-    for side in SIDES:
-        for r in sides[side]:
-            logged = ((r.get("humanizer") or {}).get("seeds")) or []
-            if len(logged) != 1 or not logged[0]:
-                independent = False
-            else:
-                seeds.setdefault(r.get("pair"), set()).add(logged[0])
-    if independent and (len(seeds) != pairs or any(len(v) != 1 for v in seeds.values())
-                        or len({next(iter(v)) for v in seeds.values()}) != len(seeds)):
-        independent = False
+    """Whether the pairs are independent samples ("pooled": they ran on distinct seed salts, _pair_salts) or repeats
+    of one stream ("per pair"), and how many members drew exactly the same delays in every run of a side (identical
+    sums: a repeated stream seen directly)."""
+    independent = _pair_salts(sides, pairs)[1]
     repeats = 0
     for side in SIDES:
         samples = [((r.get("members") or {}).get("members") or {}) for r in sides[side]]
@@ -764,8 +767,8 @@ def _profiles_success(sides, measured, rate, misses, notes, case=None):
     measured["spread"] = dict(spreads, basis=basis, identical_repeats=repeats)
     if basis == "per pair":
         notes.append(f"spread basis: per pair ({repeats} members drew identical delays in every run of a side, or the "
-                     "runs logged no distinct seed=): the pairs repeat one stream, so each pair is judged alone and a "
-                     "majority must pass; pooling them would count the same draws again")
+                     "pairs did not run on distinct seed salts): the pairs repeat one stream, so each pair is judged "
+                     "alone and a majority must pass; pooling them would count the same draws again")
     acted = measured["treatment"]["stacking"]["acted"]
     scope = []
     follow = spreads["follow"]
@@ -1324,28 +1327,11 @@ def _follow_side(runs):
         _judged=judged)
 
 
-def _follow_salts(sides, pairs):
-    """Each pair's seed salt as staged on both arms and as each run's world said it (`humanizer_seed`), and whether the
-    pairs ran on distinct salts: both arms staged the same value, each run's log says exactly that value, and no two
-    pairs share one."""
-    rows, values = [], []
-    for pair in range(1, pairs + 1):
-        arms = {side: next((r for r in sides[side] if r.get("pair") == pair), {}) for side in SIDES}
-        staged = {side: arms[side].get("seed_salt") for side in SIDES}
-        echoed = {side: list((arms[side].get("humanizer") or {}).get("seed_salts") or []) for side in SIDES}
-        salt = staged["treatment"] if staged["treatment"] == staged["control"] else None
-        ran = type(salt) is int and all(echoed[side] == [salt] for side in SIDES)
-        rows.append(dict(pair=pair, salt=salt, echoed=echoed))
-        values.append(salt if ran else None)
-    independent = bool(values) and None not in values and len(set(values)) == len(values)
-    return rows, independent
-
-
 def _follow_report(sides, measured, pairs):
     """poison-follow's readout: each side's (_follow_side), the realized effect from fall-behind (`median_shift_ms`,
     the treatment's median start less the control's) and from his set-out (`setout_median_shift_ms`, reported), the
     receipts' format (`fall_behind`, or `setout` when a run's block is from before the fix), the world tick, and each
-    pair's seed salt (_follow_salts)."""
+    pair's seed salt (_pair_salts)."""
     report = {side: _follow_side(sides[side]) for side in SIDES}
     for key, out in (("starts", "median_shift_ms"), ("setout", "setout_median_shift_ms")):
         medians = (report["control"][key]["median_ms"], report["treatment"][key]["median_ms"])
@@ -1354,7 +1340,7 @@ def _follow_report(sides, measured, pairs):
     report["format"] = "fall_behind" if formats == {"fall_behind"} else "setout"
     ticks = [r["tick_ms"] for side in SIDES for r in sides[side] if isinstance(r.get("tick_ms"), (int, float))]
     report["tick_ms"] = max(1, math.ceil(max(ticks, default=0)))
-    report["salts"], report["independent_pairs"] = _follow_salts(sides, pairs)
+    report["salts"], report["independent_pairs"] = _pair_salts(sides, pairs)
     measured["follow"] = report
     return report
 

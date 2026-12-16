@@ -118,7 +118,7 @@ class MinuteSummaryTest(unittest.TestCase):
 
     def test_the_parser_reads_the_native_line_as_mod_leeroy_formats_it(self):
         # Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime's expected line, logged by LOG_INFO.
-        native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 seed=7 members=9 samples=500 "
+        native = ("mod-leeroy humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 members=9 samples=500 "
                   "within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 "
                   "nudges=11 in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 "
                   "follow_delays=16 follow_ms=17 lapses=21 spaced=18 rotated=19 crowded=20 jittered=22 world_us=1235 "
@@ -129,7 +129,9 @@ class MinuteSummaryTest(unittest.TestCase):
         self.assertEqual((summary["totals"]["lapses"], summary["totals"]["jittered"],
                           summary["totals"]["urgent_absorbed"]), (21, 22, 23))
         self.assertEqual(summary["knobs"], [[1, 0, 1]])
-        self.assertEqual((summary["profiles"], summary["seeds"]), ([1], [7]))
+        self.assertEqual(summary["profiles"], [1])
+        self.assertNotIn("seeds", summary)  # one seed key: the salt's own humanizer_seed line (seed_salts)
+        self.assertEqual(humanizer.minute_summary(native + "\nmod-leeroy humanizer_seed salt=7")["seed_salts"], [7])
 
     def test_an_empty_log_counts_nothing(self):
         found = humanizer.minute_summary("")
@@ -609,21 +611,22 @@ def draws(rng, mean, n, sd=1000.0):
 
 
 def profile_lines(side, pair, *, spread_sd=0.0, members=24, follows=20, urgents=0, seed=0, jittered=12,
-                  urgent_delays=None, profiles=None, member_profiles=None, minute_changes=None, stream_seed="pair"):
+                  urgent_delays=None, profiles=None, member_profiles=None, minute_changes=None, salt="pair"):
     """One run's Server.log lines for the profiles A/B: one minute line, and one member line a member. Member i's
     follow delays are N(3000 + its offset, 1000) ms, the offsets N(0, spread_sd) fixed per member (by guid, across
-    runs), so the true between-member sd over the within sd is spread_sd / 1000. The minute line logs the pair's
-    stream seed (`stream_seed`: "pair", a number, or None for a candidate that logs none)."""
+    runs), so the true between-member sd over the within sd is spread_sd / 1000. The world states the pair's seed
+    salt (`salt`: "pair" for pair_salt(pair), a number, or None for a world that states none) in its humanizer_seed
+    line."""
     import random
     want = 1 if side == "treatment" else 0
     offsets = random.Random(99)
     rng = random.Random(seed * 1000 + pair * 10 + want)
     fields = dict(on=1, profiles=want if profiles is None else profiles, lapses=3, jittered=jittered,
                   urgent_delays=urgent_delays if urgent_delays is not None else urgents * members)
-    if stream_seed is not None:
-        fields["seed"] = pair if stream_seed == "pair" else stream_seed
     fields.update(minute_changes or {})
     lines = [minute(**fields)]
+    if salt is not None:
+        lines.append(f"mod-leeroy: humanizer_seed salt={pair_salt(pair) if salt == 'pair' else salt}")
     for i in range(members):
         offset = offsets.gauss(0, spread_sd)
         lines.append(member(5000 + i, profiles=want if member_profiles is None else member_profiles,
@@ -692,11 +695,20 @@ class SpreadTest(unittest.TestCase):
         self.assertTrue(all(m["follow"] == 60 for m in pooled.values()))
 
 
-def profile_record(side, pair, *, hits=0, deaths=0, lines=None, case="poison-cross", **kw):
+def pair_salt(pair):
+    """The seed salt the profiles helpers stage for a pair (distinct across pairs, as pair_salts draws them)."""
+    return 11 * pair
+
+
+def profile_record(side, pair, *, hits=0, deaths=0, lines=None, case="poison-cross", staged="pair", **kw):
+    """One profiles run: its minute, seed and member lines, and the salt run() staged for it (`staged`: "pair" for
+    pair_salt(pair), a number, or None for none)."""
     lines = profile_lines(side, pair, **kw) if lines is None else lines
-    out = record(side, pair, hits=hits, deaths=deaths, lines=[line for line in lines if "humanizer_minute" in line],
+    out = record(side, pair, hits=hits, deaths=deaths, lines=[line for line in lines if "humanizer_member" not in line],
                  case=case)
     out["members"] = humanizer.member_summary("\n".join(lines))
+    if staged is not None:
+        out["seed_salt"] = pair_salt(pair) if staged == "pair" else staged
     return out
 
 
@@ -792,8 +804,7 @@ class ProfilesRunTest(unittest.TestCase):
         self.seen[-1] = {k: values[k] for k in humanizer.keys_for("profiles")}
         side = "treatment" if values["Leeroy.Humanizer.Profiles"] == "1" else "control"
         pair, salt = (len(self.seen) + 1) // 2, int(values[humanizer.SALT_KEY])
-        lines = profile_lines(side, pair, spread_sd=400.0 if side == "treatment" else 0.0, stream_seed=salt)
-        lines.append(f"humanizer_seed salt={salt}")
+        lines = profile_lines(side, pair, spread_sd=400.0 if side == "treatment" else 0.0, salt=salt)
         Path(made["out"], "Server.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
         return made
 
@@ -913,25 +924,33 @@ class SpreadDecisionTest(unittest.TestCase):
 
 
 class SpreadBasisTest(unittest.TestCase):
-    def sides(self, *, seeds=lambda pair, side: pair, repeat=False):
+    """spread_basis on main's salt check: every pair staged one salt on both arms, each run's world stated exactly
+    it (humanizer_seed), and no two pairs share one; else the pairs are judged one by one."""
+
+    def sides(self, *, staged=lambda pair, side: pair_salt(pair), said=None, repeat=False):
+        said = said or staged
         sides = {"control": [], "treatment": []}
         for pair in (1, 2, 3):
             for side in ("control", "treatment"):
-                lines = profile_lines(side, 1 if repeat else pair, stream_seed=seeds(pair, side))
-                sides[side].append(dict(pair=pair, humanizer=humanizer.minute_summary("\n".join(lines)),
-                                        members=humanizer.member_summary("\n".join(lines))))
+                lines = profile_lines(side, 1 if repeat else pair, salt=said(pair, side))
+                run = dict(pair=pair, humanizer=humanizer.minute_summary("\n".join(lines)),
+                           members=humanizer.member_summary("\n".join(lines)))
+                if staged(pair, side) is not None:
+                    run["seed_salt"] = staged(pair, side)
+                sides[side].append(run)
         return sides
 
-    def test_pairs_with_their_own_seeds_pool(self):
+    def test_pairs_on_their_own_salts_pool(self):
         self.assertEqual(humanizer.spread_basis(self.sides(), 3), ("pooled", 0))
 
-    def test_no_seed_one_seed_or_repeated_draws_are_judged_pair_by_pair(self):
-        self.assertEqual(humanizer.spread_basis(self.sides(seeds=lambda pair, side: None), 3)[0], "per pair")
-        self.assertEqual(humanizer.spread_basis(self.sides(seeds=lambda pair, side: 0), 3)[0], "per pair")
-        self.assertEqual(humanizer.spread_basis(self.sides(seeds=lambda pair, side: 4), 3)[0], "per pair")
-        self.assertEqual(humanizer.spread_basis(self.sides(seeds=lambda pair, side: pair + (side == "control")), 3)[0],
-                         "per pair")
-        # Seeds logged as distinct, yet every member drew exactly the same delays in every run: repeats all the same.
+    def test_missing_equal_split_or_unechoed_salts_or_repeated_draws_are_judged_pair_by_pair(self):
+        for kw in (dict(staged=lambda pair, side: None),                      # no salt staged (an old run)
+                   dict(staged=lambda pair, side: 4),                         # one salt for every pair
+                   dict(staged=lambda pair, side: pair_salt(pair) + (side == "control")),  # the arms apart
+                   dict(said=lambda pair, side: None),                        # a world that states none
+                   dict(said=lambda pair, side: pair_salt(pair) + (pair == 2))):  # a world on another salt
+            self.assertEqual(humanizer.spread_basis(self.sides(**kw), 3)[0], "per pair", kw)
+        # Salts distinct and echoed, yet every member drew exactly the same delays in every run: repeats all the same.
         basis, repeats = humanizer.spread_basis(self.sides(repeat=True), 3)
         self.assertEqual((basis, repeats), ("per pair", 48))
 

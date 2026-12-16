@@ -670,13 +670,12 @@ LEEROY_TEST(Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime)
     line.rotated = 19;
     line.crowded = 20;
     line.profiles = true;
-    line.seed = 7;
     line.lapses = 21;
     line.jittered = 22;
     line.worldNs = 1234567;
     line.windowMs = 60000;
     line.urgentAbsorbed = 23;
-    CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 seed=7 "
+    CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 "
         "members=9 samples=500 within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 "
         "facing_turns=6 nudges=11 in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 "
         "follow_delays=16 follow_ms=17 lapses=21 spaced=18 rotated=19 crowded=20 jittered=22 world_us=1235 "
@@ -1393,26 +1392,85 @@ LEEROY_TEST(Humanizer_ALeavingBotGetsNoJitterCopyAndItsStreamDoesNotMove)
     CHECK_EQ(a.Uniform(), b.Uniform());
 }
 
-LEEROY_TEST(Humanizer_TheStreamSeedGivesAnotherStreamAndZeroIsTheHumanizersOwn)
+LEEROY_TEST(Humanizer_TheSeedSaltGivesAnotherStreamAndZeroIsTheHumanizersOwn)
 {
-    // Seed 0 (live) is #597's salt: every member draws exactly the stream it drew before.
-    CHECK_EQ(StreamSalt(0), kSalt);
-    CHECK_EQ(MemberSeed(1101, StreamSalt(0)), MemberSeed(1101));
-    // Any other seed: another stream for the same guid, a different one per seed (the dojo's pairs).
+    // Salt 0 (live) is #597's salt: every member draws exactly the stream it drew before.
+    CHECK_EQ(SaltFor(0), kSalt);
+    CHECK_EQ(MemberSeed(1101, SaltFor(0)), MemberSeed(1101));
+    // Any other salt: another stream for the same guid, a different one per salt (the dojo's pairs).
     std::vector<std::uint64_t> salts;
-    for (std::uint32_t seed = 0; seed < 64; ++seed)
-        salts.push_back(StreamSalt(seed));
+    for (std::uint32_t salt = 0; salt < 64; ++salt)
+        salts.push_back(SaltFor(salt));
     std::sort(salts.begin(), salts.end());
     CHECK(std::adjacent_find(salts.begin(), salts.end()) == salts.end());
-    Rng a(MemberSeed(1101, StreamSalt(1))), b(MemberSeed(1101, StreamSalt(2))), c(MemberSeed(1101));
+    Rng a(MemberSeed(1101, SaltFor(1))), b(MemberSeed(1101, SaltFor(2))), c(MemberSeed(1101));
     CHECK(a.Next() != b.Next());
-    CHECK(Rng(MemberSeed(1101, StreamSalt(1))).Next() != c.Next());
-    CHECK(ReadSeed(std::nullopt) == std::optional<std::uint32_t>(0u));
-    CHECK(ReadSeed("0") == std::optional<std::uint32_t>(0u));
-    CHECK(ReadSeed("3") == std::optional<std::uint32_t>(3u));
-    CHECK(ReadSeed("4294967295") == std::optional<std::uint32_t>(4294967295u));
-    for (char const* bad : {"", "-1", "4294967296", "1.5", "0x10", " 2", "seven", "12345678901"})
-        CHECK(!ReadSeed(bad));
+    CHECK(Rng(MemberSeed(1101, SaltFor(1))).Next() != c.Next());
+}
+
+LEEROY_TEST(Humanizer_SeedSaltZeroKeepsEveryProfileStreamBitForBit)
+{
+    // A member met at salt 0 (live) starts from the seed its guid gave it before the salt (these are #603's
+    // StreamSalt(0) and #597's MemberSeed(guid), printed from d22839b1 and 1ba7bda7), draws the same traits, and
+    // draws the same delays with profiles off (kNeutral) and on (its own profile, any hint).
+    struct Known
+    {
+        std::uint32_t guid;
+        std::uint64_t seed;
+    };
+    for (Known const known : {Known{1, 0xfe4a77ea5d792f3cull}, Known{101, 0x18d615e766bf2937ull},
+             Known{3502, 0x364fea49fb6bf126ull}})
+    {
+        CHECK_EQ(MemberSeed(known.guid), known.seed);
+        for (Hint const hint : {Hint::None, Hint::Sharp, Hint::Sloppy, Hint::Solid})
+        {
+            MemberStart start = StartMember(known.guid, 0, hint, 1.0);
+            Rng today(known.seed);
+            Traits const traits = DrawTraits(today);
+            CHECK_EQ(start.traits.spaceU, traits.spaceU);
+            CHECK_EQ(start.traits.urgentOffsetS, traits.urgentOffsetS);
+            CHECK_EQ(start.traits.normalOffsetS, traits.normalOffsetS);
+            Profile const profile = DrawProfile(known.guid, hint, 1.0);
+            CHECK(SameProfile(start.profile, profile));
+            CHECK_EQ(start.rng.State(), today.State());
+            for (int i = 0; i < 400; ++i)
+            {
+                Profile const& acting = i % 2 ? profile : kNeutral; // profiles 1, then 0, from the one stream
+                DelayClass const& delay = i % 3 ? kNormal : kUrgent;
+                double const offset = i % 3 ? traits.normalOffsetS : traits.urgentOffsetS;
+                Draw const mine = DrawDelay(delay, offset, acting, start.rng);
+                Draw const theirs = DrawDelay(delay, offset, acting, today);
+                CHECK_EQ(mine.ms, theirs.ms);
+                CHECK_EQ(mine.lapseMs, theirs.lapseMs);
+            }
+            CHECK_EQ(start.rng.State(), today.State());
+        }
+    }
+}
+
+LEEROY_TEST(Humanizer_AProfileNeverDependsOnTheSeedSalt)
+{
+    // The salt moves every member's stream (traits and draws) but never its skill profile, which comes from its
+    // guid, hint and spread alone (kProfileSalt), so a dojo pair's salt cannot reassign who is sharp or sloppy.
+    std::uint32_t const salts[] = {0u, 1u, 2u, 7u, 0x7fffffffu, 0xffffffffu};
+    for (std::uint32_t const guid : {1u, 8u, 101u, 3502u, 4000000000u})
+        for (Hint const hint : {Hint::None, Hint::Sharp, Hint::Sloppy, Hint::Solid})
+            for (double const spread : {0.0, 0.5, 1.0})
+            {
+                MemberStart const at0 = StartMember(guid, 0, hint, spread);
+                for (std::uint32_t const salt : salts)
+                {
+                    CHECK(SaltFor(salt) != kProfileSalt);
+                    MemberStart start = StartMember(guid, salt, hint, spread);
+                    CHECK(SameProfile(start.profile, at0.profile));
+                    CHECK(SameProfile(start.profile, DrawProfile(guid, hint, spread)));
+                    Rng zero = at0.rng;
+                    if (salt)
+                        CHECK(start.rng.Next() != zero.Next());
+                    else
+                        CHECK_EQ(start.rng.Next(), zero.Next());
+                }
+            }
 }
 
 LEEROY_TEST(Humanizer_ARotatedMechanicSpotKeepsTheWholeMargin)

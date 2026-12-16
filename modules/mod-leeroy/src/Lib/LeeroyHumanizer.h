@@ -51,12 +51,9 @@ private:
 inline constexpr std::uint64_t kSalt = 0x6875'6d61'6e69'7a65ull;
 std::uint64_t MemberSeed(std::uint32_t guid, std::uint64_t salt = kSalt);
 // The salt for Leeroy.Humanizer.SeedSalt (dojo-only): 0 is kSalt itself, so every member keeps today's stream bit for
-// bit; any other value is kSalt mixed with it, so the dojo's A/B pairs draw independent streams.
+// bit; any other value is kSalt mixed with it, so the dojo's A/B pairs draw independent streams. A member's skill
+// profile never depends on it (StartMember).
 std::uint64_t SaltFor(std::uint32_t value);
-// #603's own stream seed, superseded by SeedSalt (SaltFor) and no longer read by the job.
-std::uint64_t StreamSalt(std::uint32_t seed);
-// Unset is 0; a decimal from 0 to 4294967295; anything else is invalid (nullopt), read as 0.
-std::optional<std::uint32_t> ReadSeed(std::optional<std::string_view> raw);
 
 enum class Role : std::uint8_t
 {
@@ -144,6 +141,17 @@ inline constexpr double kJitterCentreYards = 0.6, kJitterPerSd = 0.25;
 // Restlessness: H3's rate times 0.5-1.5.
 inline constexpr double kFacingPerSd = 0.25;
 Profile DrawProfile(std::uint32_t guid, Hint hint, double spread);
+// A member at first sight (the job's MemberOf): its stream, seeded from its guid and Leeroy.Humanizer.SeedSalt
+// (SaltFor: 0 is today's stream bit for bit), the traits it draws from it, and its skill profile, from its guid, hint
+// and spread alone. The salt never reaches the profile, so a dojo pair's salt changes every draw but not who is sharp
+// or sloppy.
+struct MemberStart
+{
+    Rng rng;
+    Traits traits;
+    Profile profile;
+};
+MemberStart StartMember(std::uint32_t guid, std::uint32_t seedSalt, Hint hint, double spread);
 // The profile's tier, for the logs: sharp at g -1 or below, sloppy at +1 or above (about 16% each without hints).
 enum class Tier : std::uint8_t
 {
@@ -384,7 +392,6 @@ void SampleSecond(std::span<Pose const> poses, std::span<Track> tracks, Minute& 
 struct MinuteLine
 {
     bool on = false, space = false, delay = false, facing = false, profiles = false;
-    std::uint64_t seed = 0; // Leeroy.Humanizer.Seed
     std::uint64_t members = 0;
     Minute minute;
     std::uint64_t nudges = 0, urgentDelays = 0, urgentSkipped = 0, urgentMs = 0, castInterrupts = 0, followDelays = 0,

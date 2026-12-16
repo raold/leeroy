@@ -646,8 +646,8 @@ Only `raid-acceptance --scenario poison` (one bot) sets it, on its candidate sid
 `realm --layout <layout> humanizer-ab --flip profiles --case poison-cross|toc-slime-pools [--pairs 5]` judges
 mod-leeroy's skill profiles (`Leeroy.Humanizer.Profiles`) instead of the humanizer itself. Both sides run the
 humanizer (`Enable`, `Space`, `Delay`, `Facing`, `Measure` = 1, `ProfileSpread = 1`); the control has `Profiles = 0`,
-the treatment `Profiles = 1`, and each pair its own stream seed (`Leeroy.Humanizer.Seed` = the pair's number, on both
-of its sides). The candidate's runtime conf must carry the three keys (re-provision from its `.dist`), and every
+the treatment `Profiles = 1`, and each pair its own seed salt (`Leeroy.Humanizer.SeedSalt`, staged on both arms as in
+every case above). The candidate's runtime conf must carry the three keys (re-provision from its `.dist`), and every
 `humanizer_minute` line must say `on=1` and the side's `profiles=` (a line without `profiles=` is a candidate without
 profiles: plumbing), as must every `humanizer_member` line.
 
@@ -663,13 +663,14 @@ profiles: plumbing), as must every `humanizer_member` line.
   noise alone, whatever spread #597's member offsets give both sides). A seeded simulation (`SpreadDecisionTest`)
   keeps noise-only members in at most 2% of trials at 8x5, 10x10, 10x20 and 24x20, and members that differ only by
   #597's offsets in at most 2.2%; a real profile spread keeps in 87% at 24 members x 3 pairs of 20 draws.
-- **Independent pairs** (`spread_basis`). Every run restores the same guids, so without a seed of its own each pair
-  would repeat the same streams, and summing the pairs would count the same draws again. With every run logging
-  one non-zero `seed=`, its pair's, and no member drawing exactly the same delays in every run of a side, the basis
-  is `pooled`: a side's members are summed over its runs and tested once. Otherwise (a candidate that logs no seed,
-  one seed for all pairs, or identical draws) it is `per pair`: each pair is tested alone and a majority of the
-  pairs that can be tested must pass, so a repeated sample passes or fails as one; a note says so, with the count of
-  members whose draws repeated (`identical_repeats`).
+- **Independent pairs** (`spread_basis`). Every run restores the same guids, so without a salt of its own each pair
+  would repeat the same streams, and summing the pairs would count the same draws again. When the pairs ran on
+  distinct salts (both arms staged the pair's salt, each run's `humanizer_seed salt=` states exactly it, and no two
+  pairs share one, the check poison-follow gates on) and no member drew exactly the same delays in every run of a
+  side, the basis is `pooled`: a side's members are summed over its runs and tested once. Otherwise (a world that
+  states no salt, one salt for all pairs, or identical draws) it is `per pair`: each pair is tested alone and a
+  majority of the pairs that can be tested must pass, so a repeated sample passes or fails as one; a note says so,
+  with the count of members whose draws repeated (`identical_repeats`).
 - **Kill:** the humanizer A/B's lines (hits, deaths, pmon, world cost), the control now being the humanizer alone.
 - **Keep:** hits within +20% of control, every treatment run meets its case's outcome, and the follow spread at least
   0.25, its members apart and apart more than in the control beyond chance.

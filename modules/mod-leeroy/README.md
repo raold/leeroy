@@ -1383,14 +1383,15 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   a run with Enable 0 is the control. A value that is not a boolean is off (`humanizer_invalid key=
   reason=switch_not_boolean`, once per load); unset is on. `ProfileSpread` is a decimal from 0 to 1 (unset 1); any
   other value turns the profiles off (`humanizer_invalid key=Leeroy.Humanizer.ProfileSpread
-  reason=spread_not_0_to_1`); a new spread draws every known member's profile again. `Seed` (default 0, a decimal
-  number; any other value reads as 0 with `humanizer_invalid key=Leeroy.Humanizer.Seed reason=seed_not_number`) salts
-  every member's stream: 0 is the stream its guid always gave (`StreamSalt(0)` is #597's salt, so live draws exactly
-  as before), another seed another stream from the same guid, for a member met after the change; the dojo's profiles
-  A/B gives each pair its own so its pairs are independent samples. A profile never depends on it. The minute line
-  logs it (`seed=`). The console's Ops tab lists the six switches.
+  reason=spread_not_0_to_1`); a new spread draws every known member's profile again. `SeedSalt` (dojo-only, default
+  0, `.reload config`) salts every member's stream: 0 is the stream its guid always gave (`SaltFor(0)` is #597's
+  salt, so live draws exactly as before), any other value another stream from the same guid, and a changed value
+  draws every member afresh; every config load logs `humanizer_seed salt=`. The dojo's A/B stages one per pair, the
+  same on both arms, so its pairs are independent samples. A profile never depends on it: `StartMember` seeds the
+  stream from the guid and the salt and draws the profile from the guid, hint and spread alone. The console's Ops tab
+  lists the six on/off switches.
 - **Log**, once a minute while his group has members or a knob acted:
-  `humanizer_minute on= space= delay= facing= profiles= seed= members= samples= within1= exact= moving= standing=
+  `humanizer_minute on= space= delay= facing= profiles= members= samples= within1= exact= moving= standing=
   defined= starts= herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms=
   cast_interrupts= follow_delays= follow_ms= lapses= spaced= rotated= crowded= jittered= world_us= window_ms=
   urgent_absorbed=` (`FormatMinute`, every field in this order). One sample a second of the members (his position

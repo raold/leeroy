@@ -150,17 +150,19 @@ Humanizer::Hint HintOf(std::uint32_t guid)
     return found == hints.end() ? Humanizer::Hint::None : found->second;
 }
 
-// stateLock held. A body's state, drawn at first sight from its own seed; its profile from its guid and hint.
+// stateLock held. A body's state, drawn at first sight from its own seed (its guid and the salt); its profile from its
+// guid and hint, never the salt (StartMember).
 Member& MemberOf(std::uint32_t guid, std::uint64_t now)
 {
     auto [found, fresh] = members.try_emplace(guid);
     Member& member = found->second;
     if (fresh)
     {
-        member.rng = Humanizer::Rng(Humanizer::MemberSeed(guid, Humanizer::SaltFor(seedSalt.load())));
-        member.traits = Humanizer::DrawTraits(member.rng);
         member.hint = HintOf(guid);
-        member.profile = Humanizer::DrawProfile(guid, member.hint, spread);
+        Humanizer::MemberStart const start = Humanizer::StartMember(guid, seedSalt.load(), member.hint, spread);
+        member.rng = start.rng;
+        member.traits = start.traits;
+        member.profile = start.profile;
     }
     member.seenMs = now;
     return member;
@@ -278,7 +280,6 @@ void Summarise(std::uint64_t windowMs)
     line.delay = delayKnob.load();
     line.facing = facingKnob.load();
     line.profiles = profilesKnob.load();
-    line.seed = seedSalt.load();
     line.members = most;
     line.minute = m;
     line.nudges = turned;
