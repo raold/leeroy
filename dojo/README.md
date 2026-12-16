@@ -751,7 +751,8 @@ asks the live realm for its players through the live install's own `scripts/ac-s
 note "stopped: owner online"); no answer is asked again every 60 s for up to 15 minutes, then the A/B goes on at 0 or
 stops.
 `deathwhisper-ab --receipts DIR...` judges runs made another way, in run order, two to a pair (each run's arm is its
-`mechanic_spacing on` line's `spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. Each
+`mechanic_spacing on` line's `spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. A
+receipt counts once: the same folder (resolved) or run token given again is plumbing before any pair is counted. Each
 run's report also lists its whole readout by spell (`readout_totals`). The pre-registered lines (`deathwhisper.py`),
 pooled over complete pairs:
 
@@ -778,12 +779,15 @@ pooled over complete pairs:
   wipes elsewhere than her pulls in the treatment than in the control, pooled (#606's stop-casts acts on every ground
   mechanic on the route, Marrowgar's included); the treatment's median phase-two kill time (`p2_seconds`, runs that
   killed her) more than 15% longer; `p2_per_bot_min` above 20 in any treatment run.
-- **hold:** `p2_per_bot_min` above 10 up to 20, `p2_cut` more than half of `p2_moves`, no treatment churn read, or
-  neither keep nor kill.
+- **hold:** `p2_per_bot_min` above 10 up to 20, `p2_cut` more than half of `p2_moves`, a treatment run whose churn
+  cannot be read though her phase two lasted 20 s or more (named), no treatment churn read at all, or neither keep
+  nor kill.
 - The churn lines name treatment runs and skip one whose phase two lasted under 20 s in all, with a note. Deaths
-  outside her pulls are reported, not judged. Fewer than 4 complete pairs is `not_exercised`; receipts of different
-  builds (revisions and worldserver hash; the staged configs differ by arm) or fixture checkpoints are `invalid`. Only
-  `keep` exits 0.
+  outside her pulls are reported, not judged. Fewer than 4 complete pairs is `not_exercised`. One build means the same
+  revisions, worldserver and every staged config's fingerprint but `mod_leeroy.conf`, which holds the two switches:
+  the wrapper fingerprints it with their values masked, and runs must agree there; receipts made another way carry
+  only the whole file's fingerprint, so it is compared within each arm (a note says so). Receipts of different builds
+  or fixture checkpoints are `invalid`. Only `keep` exits 0.
 
 ### Open-world leading
 

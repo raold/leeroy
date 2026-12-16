@@ -45,11 +45,16 @@ The lines, pooled over the complete pairs (both runs valid, one of each arm, pai
   that is neither keep nor kill (a cut short of the line, a phase with no cast to compare, no churn read).
 The churn lines name treatment runs (the control does not space) and skip a run whose phase two lasted under
 PHASE_TWO_FLOOR_S seconds in all, with a note. Deaths outside her pulls are reported, not judged. Fewer than MIN_PAIRS
-complete pairs is not_exercised, whatever the lines say (they are set aside in a note). Receipts of different builds
-or fixture checkpoints are invalid; a receipt naming neither is plumbing.
+complete pairs is not_exercised, whatever the lines say (they are set aside in a note). One build is the same
+revisions, worldserver and staged config fingerprints, mod_leeroy.conf apart: the wrapper fingerprints it with the two
+switches masked (masked_fingerprint); receipts made another way carry only its whole fingerprint, compared within each
+arm. Receipts of different builds or fixture checkpoints are invalid; a receipt naming neither is plumbing, and a
+receipt given twice (its folder or run token) counts once. A treatment run whose churn cannot be read, its phase two
+20 s or more, holds.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -59,7 +64,7 @@ import sys
 import time
 import uuid
 
-from . import conf, mysql, offline, world
+from . import conf, mysql, offline, raids, world
 from .layout import LayoutError, read_conf
 from .ra import RaError
 
@@ -342,13 +347,23 @@ def _churn(lines, kill_pull):
     return churn
 
 
-def measure_run(out, *, side=None):
+def masked_fingerprint(path):
+    """mod_leeroy.conf's sha256 with the two A/B switches' values blanked: the arms' staged confs differ only there."""
+    text = Path(path).read_text(encoding="utf-8")
+    for key in KEYS:
+        text = re.sub(rf"(?m)^(\s*{re.escape(key)}\s*=).*$", r"\1", text)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def measure_run(out, *, side=None, staged=None):
     """One icc-deathwhisper receipt: its arm, its pulls, its two phases, its churn and kill time; `plumbing` lists what
-    makes it invalid. `side` (the arm the wrapper staged) is checked against the `on` lines; without it they name it."""
+    makes it invalid. `side` (the arm the wrapper staged) is checked against the `on` lines; without it they name it.
+    `staged`, from the wrapper: the staged mod_leeroy.conf's `sha256` (the receipt must name it) and `masked`
+    fingerprint (masked_fingerprint)."""
     record = dict(out=str(out) if out else None, side=side, arm=None, plumbing=[], notes=[], source=None,
-                  checkpoint=None, done=False, wipes_elsewhere=0, deaths_elsewhere=0,
-                  phases={p: _empty_phase() for p in PHASES},
-                  churn={}, pulls=[], readout_totals={})
+                  checkpoint=None, token=None, leeroy_conf=None, leeroy_masked=None, done=False, wipes_elsewhere=0,
+                  deaths_elsewhere=0, phases={p: _empty_phase() for p in PHASES}, churn={}, pulls=[],
+                  readout_totals={}, phase_two_s=0.0)
     plumbing = record["plumbing"]
     if not out:
         plumbing.append("the run left no receipt folder")
@@ -369,11 +384,18 @@ def measure_run(out, *, side=None):
             plumbing.append(f"run {key}: {report[key]}")
     if report.get("stopped") is not True:
         plumbing.append("the realm did not stop")
-    # The build only: the provenance also fingerprints the staged configs, which the arms differ in by design.
-    source = report.get("source")
-    record.update(source={k: source.get(k) for k in ("revisions", "worldserver_sha256")}
-                  if isinstance(source, dict) else None,
+    # The build and every staged config but mod_leeroy.conf, which holds the A/B switches: compared apart (verdict).
+    source = report.get("source") if isinstance(report.get("source"), dict) else None
+    configs = (source or {}).get("configs") if isinstance((source or {}).get("configs"), dict) else {}
+    record.update(source=dict({k: source.get(k) for k in ("revisions", "worldserver_sha256")},
+                              configs={k: v for k, v in sorted(configs.items()) if k != LEEROY_CONF})
+                  if source else None,
+                  leeroy_conf=configs.get(LEEROY_CONF), token=report.get("token"),
                   checkpoint=report.get("fixture_checkpoint_sha256"), done=report.get("reached") is True)
+    if staged:
+        record["leeroy_masked"] = staged.get("masked")
+        if record["leeroy_conf"] != staged.get("sha256"):
+            plumbing.append("the receipt's mod_leeroy.conf is not the one the wrapper staged")
     if not record["source"] or not record["source"].get("revisions"):
         plumbing.append("the receipt names no build (source revisions)")
     if not record["checkpoint"]:
@@ -410,6 +432,10 @@ def measure_run(out, *, side=None):
     instances = {_int(p["on"].get("instance")) for p in lines} - {None}
     pulls = health_pulls(rows, instances)
     wipes = _wipes(rows, pulls)
+    for pull in pulls:
+        if pull["split"] is not None:
+            seconds = [_float(rows[pull[k]].get("observed_at")) for k in ("stop", "split")]
+            record["phase_two_s"] += seconds[0] - seconds[1] if None not in seconds else 0.0
     if not pulls:
         plumbing.append("the observation has no Lady Deathwhisper health row in combat (a build before the readout?)")
     if len(lines) != len(pulls):
@@ -533,7 +559,14 @@ def _churn_lines(runs, kill, misses, notes):
         seconds, rate = r["churn"].get("p2_seconds"), r["churn"].get("p2_per_bot_min")
         cut, moves = r["churn"].get("p2_cut"), r["churn"].get("p2_moves")
         if seconds is None or rate is None:
-            notes.append(f"{where}: no phase-two churn (no off line): not judged by the churn lines")
+            # Unread churn is no evidence of the per-run line; only a phase two under the floor is exempt.
+            lasted = r.get("phase_two_s") or 0
+            if lasted >= PHASE_TWO_FLOOR_S:
+                misses.append(f"{where}: no phase-two churn read from its off lines, though her phase two lasted "
+                              f"{lasted:g} s (hold)")
+            else:
+                notes.append(f"{where}: no phase-two churn and a phase two under {PHASE_TWO_FLOOR_S} s: skipped by "
+                             "the churn lines")
             continue
         if seconds < PHASE_TWO_FLOOR_S:
             notes.append(f"{where}: phase two lasted {seconds:g} s, under {PHASE_TWO_FLOOR_S} s: skipped by the churn "
@@ -569,7 +602,19 @@ def verdict(runs, *, error=None, stopped=None):
     if error:
         plumbing.append(f"A/B error: {error}")
     if len({json.dumps(r["source"], sort_keys=True) for r in runs if r.get("source")}) > 1:
-        plumbing.append("the receipts did not all measure the same candidate build")
+        plumbing.append("the receipts did not all measure the same candidate build (revisions, worldserver, or a "
+                        "staged config other than mod_leeroy.conf)")
+    # mod_leeroy.conf holds the A/B switches: the wrapper's fingerprints mask them; receipts made another way carry
+    # only the whole file's, so those are compared within each arm.
+    if runs and all(r.get("leeroy_masked") for r in runs):
+        if len({r["leeroy_masked"] for r in runs}) > 1:
+            plumbing.append("mod_leeroy.conf differs beyond the A/B switches between runs")
+    elif any(r.get("leeroy_conf") for r in runs):
+        notes.append("mod_leeroy.conf compared within each arm only: the receipts carry no fingerprint with the A/B "
+                     "switches masked")
+        for side in ARMS:
+            if len({r["leeroy_conf"] for r in runs if r.get("side") == side and r.get("leeroy_conf")}) > 1:
+                plumbing.append(f"the {side} runs' mod_leeroy.conf differ")
     if len({r["checkpoint"] for r in runs if r.get("checkpoint")}) > 1:
         plumbing.append("the receipts did not all restore the same fixture checkpoint")
     for r in runs:
@@ -637,6 +682,15 @@ def judge(receipts, *, out=None, error=None):
     """Judge icc-deathwhisper receipts given in run order, two to a pair; each run's arm comes from its `on` lines.
     With `out`, the report is also written there (report.json)."""
     runs = [dict(measure_run(path), pair=i // 2 + 1) for i, path in enumerate(receipts)]
+    # A receipt counts once: the same folder (resolved) or run token again is plumbing, before any pair is counted.
+    seen = {}
+    for number, (path, record) in enumerate(zip(receipts, runs), start=1):
+        keys = [("folder", str(Path(path).resolve()))] + ([("run token", record["token"])] if record["token"] else [])
+        first = next(((key[0], seen[key]) for key in keys if key in seen), None)
+        if first:
+            record["plumbing"].append(f"the same run as receipt {first[1]} (its {first[0]}): a receipt counts once")
+        else:
+            seen.update({key: number for key in keys})
     report = dict(kind="dojo-deathwhisper-ab", format=1, receipts=[str(p) for p in receipts], runs=runs,
                   out=str(out) if out else None)
     report.update(verdict(runs, error=error))
@@ -711,10 +765,11 @@ def run(layout, *, pairs=MIN_PAIRS, log=print):
             offline._set(layout, LEEROY_CONF, SIDES[side])
             if any(read_conf(path).get(k) != v for k, v in SIDES[side].items()):
                 raise LayoutError(f"the {side}'s switches did not take in the dojo's {LEEROY_CONF}")
+            staged = dict(sha256=raids.fingerprint(path), masked=masked_fingerprint(path))
             log(f"Deathwhisper A/B: pair {pair}/{pairs}, {side}")
             child = offline.run(layout, target=TARGET, log=log)
             report["runs"].append(dict(pair=pair, side=side, out=child.get("out"), child_ok=child.get("ok")))
-            measured.append(dict(measure_run(child.get("out"), side=side), pair=pair))
+            measured.append(dict(measure_run(child.get("out"), side=side, staged=staged), pair=pair))
             if child.get("stopped") is not True or child.get("error"):
                 break  # the realm is not known to be clean
     except (world.WorldError, RaError, mysql.MysqlError, subprocess.SubprocessError, OSError, ValueError, LayoutError,

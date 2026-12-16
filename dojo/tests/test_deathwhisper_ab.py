@@ -4,13 +4,14 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from leeroy_dojo.__main__ import main
-from leeroy_dojo.realm import deathwhisper as dw, offline
+from leeroy_dojo.realm import deathwhisper as dw, offline, raids
 from leeroy_dojo.realm.layout import LayoutError
 
 DW = 36855
@@ -172,15 +173,16 @@ class Receipts:
         self.count = 0
 
     def run(self, spacing, *, log=None, observations=None, done=True, source="a", checkpoint="c", target=dw.TARGET,
-            **line_changes):
+            configs=None, **line_changes):
         self.count += 1
         out = self.root / f"run{self.count:02d}"
         out.mkdir()
         (out / "Server.log").write_text(lines(spacing, **line_changes) if log is None else log, encoding="utf-8")
         observed = rows() if observations is None else observations
         (out / "observations.jsonl").write_text("".join(json.dumps(r) + "\n" for r in observed), encoding="utf-8")
+        build = dict(revisions=dict(source=source), **({} if configs is None else dict(configs=configs)))
         report = dict(kind="dojo-offline-acceptance", format=1, target=target, ok=done, reached=done, stopped=True,
-                      cleanup=True, out=str(out), source=dict(revisions=dict(source=source)) if source else None,
+                      cleanup=True, out=str(out), token=f"dojo-test{self.count:04d}", source=build if source else None,
                       fixture_checkpoint_sha256=checkpoint)
         (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
         return out
@@ -584,14 +586,74 @@ class JudgeTest(Base):
         report_path.write_text(json.dumps(report), encoding="utf-8")
         self.assertEqual(dw.judge(paths)["decision"], "invalid")
 
-    def test_the_arms_staged_conf_is_not_a_different_build(self):
-        """The provenance fingerprints the staged configs, and the arms' mod_leeroy.conf differ by design."""
-        paths = self.receipts.pairs(4, control=CONTROL, treatment=treated())
+    def configs(self, paths, change=None):
+        """Give the receipts the provenance's per-file fingerprints: one mod_leeroy.conf per arm (its two switches),
+        the rest shared; `change(i, configs)` alters receipt i's."""
+        arms = ["control", "treatment", "treatment", "control"] * 2
         for i, path in enumerate(paths):
             report = json.loads((path / "report.json").read_text(encoding="utf-8"))
-            report["source"].update(worldserver_sha256="w", configs={"modules/mod_leeroy.conf": f"hash{i}"})
+            configs = {"worldserver.conf": "w", "modules/playerbots.conf": "p", "modules/mod_dojo.conf": "d",
+                       "modules/mod_leeroy.conf": f"leeroy-{arms[i]}"}
+            if change:
+                change(i, configs)
+            report["source"].update(worldserver_sha256="ws", configs=configs)
             (path / "report.json").write_text(json.dumps(report), encoding="utf-8")
-        self.assertEqual(dw.judge(paths)["decision"], "keep")
+        return paths
+
+    def test_receipts_differing_only_in_the_arms_conf_are_one_build(self):
+        report = dw.judge(self.configs(self.receipts.pairs(4, control=CONTROL, treatment=treated())))
+        self.assertEqual(report["decision"], "keep", report["problems"])
+        self.assertTrue(any("within each arm" in n for n in report["notes"]), report["notes"])
+
+    def test_a_staged_config_differing_outside_the_ab_switches_is_plumbing(self):
+        def playerbots(i, configs):
+            if i == 5:
+                configs["modules/playerbots.conf"] = "p-other"
+
+        def leeroy(i, configs):
+            if i == 3:  # a control whose mod_leeroy.conf is not the other controls'
+                configs["modules/mod_leeroy.conf"] = "leeroy-control-other"
+        for change, words in ((playerbots, "same candidate build"), (leeroy, "mod_leeroy.conf")):
+            with self.subTest(words=words):
+                self.receipts = Receipts(Path(self.temp.name) / words.replace(" ", "-"))
+                self.receipts.root.mkdir()
+                paths = self.configs(self.receipts.pairs(4, control=CONTROL, treatment=treated()), change)
+                report = dw.judge(paths)
+                self.assertEqual(report["decision"], "invalid")
+                self.assertTrue(any(words in p for p in report["plumbing_problems"]), report["plumbing_problems"])
+
+    def test_a_reused_receipt_is_plumbing_before_pairs_count(self):
+        control, treatment = self.receipts.pairs(1, control=CONTROL, treatment=treated())
+        # The same two runs, four times over, alternating: one pair was run, not four.
+        report = dw.judge([control, treatment, treatment, control] * 2)
+        self.assertEqual(report["decision"], "not_exercised")
+        self.assertEqual(report["measured"]["complete_pairs"], 1)
+        self.assertTrue(any("pair 2" in p and "the same run as receipt 2" in p for p in report["plumbing_problems"]),
+                        report["plumbing_problems"])
+        # A copy of a receipt elsewhere is the same run (its run token).
+        copy = self.receipts.root / "copy-of-control"
+        shutil.copytree(control, copy)
+        report = dw.judge([control, treatment, treatment, copy])
+        self.assertTrue(any("the same run as receipt 1 (its run token)" in p for p in report["plumbing_problems"]),
+                        report["plumbing_problems"])
+        # Another path to the same folder is the same run, even for a receipt that names no run token.
+        for path in (control, treatment):
+            saved = json.loads((path / "report.json").read_text(encoding="utf-8"))
+            saved.pop("token")
+            (path / "report.json").write_text(json.dumps(saved), encoding="utf-8")
+        report = dw.judge([control, treatment, treatment, control / ".." / control.name])
+        self.assertTrue(any("the same run as receipt 1 (its folder)" in p for p in report["plumbing_problems"]),
+                        report["plumbing_problems"])
+
+    def test_a_treatment_run_with_unreadable_churn_holds_and_names_it(self):
+        paths = self.receipts.pairs(4, control=CONTROL, treatment=treated())
+        log = paths[1] / "Server.log"
+        text = log.read_text(encoding="utf-8")
+        log.write_text(text.replace(" p2_per_bot_min=8.0", ""), encoding="utf-8")
+        report = dw.judge(paths)
+        self.assertEqual(report["decision"], "hold", report["problems"])
+        self.assertTrue(any(m.startswith("pair 1 treatment") and "churn" in m for m in report["misses"]),
+                        report["misses"])
 
     def test_another_target_s_receipt_is_plumbing(self):
         out = self.receipts.run(0, target="toc-full")
@@ -666,6 +728,7 @@ class RunTest(unittest.TestCase):
         self.receipts = Receipts(root)
         self.running = False
         self.seen = []
+        self.after_child = None
         # The live realm's presence guard: 0 players unless a test queues other answers (None: no answer).
         self.players, self.asked, self.slept, self.clock = [], 0, [], [0.0]
 
@@ -689,8 +752,27 @@ class RunTest(unittest.TestCase):
         self.seen.append((target, values["Leeroy.Mechanics.Spacing"], values["Leeroy.Mechanics.StopCasts"]))
         spacing = int(values["Leeroy.Mechanics.Spacing"])
         observed = rows(landings=casts((40, 40), (40, 40)) if spacing else casts((50, 50), (50, 50)))
-        out = self.receipts.run(spacing, observations=observed)
+        out = self.receipts.run(spacing, observations=observed,
+                                configs={"modules/mod_leeroy.conf": raids.fingerprint(self.conf),
+                                         "modules/playerbots.conf": "p"})
+        if self.after_child:
+            self.after_child(len(self.seen))
         return json.loads((out / "report.json").read_text(encoding="utf-8"))
+
+    def test_the_wrapper_masks_only_the_ab_switches_in_mod_leeroy_conf(self):
+        report = dw.run(self.layout, pairs=4, log=lambda _: None)
+        self.assertEqual(report["decision"], "keep", report["problems"])
+        self.assertFalse(any("within each arm" in n for n in report["notes"]), report["notes"])
+
+        def edit(count):
+            if count == 2:  # between runs, something else in mod_leeroy.conf changes
+                self.conf.write_text(self.conf.read_text(encoding="utf-8") + "Leeroy.Hazards.Enable = 0\n",
+                                     encoding="utf-8")
+        self.after_child = edit
+        self.seen = []
+        report = dw.run(self.layout, pairs=4, log=lambda _: None)
+        self.assertEqual(report["decision"], "invalid")
+        self.assertTrue(any("beyond" in p for p in report["plumbing_problems"]), report["plumbing_problems"])
 
     def test_the_pairs_alternate_boot_with_their_arm_s_switches_and_the_conf_is_restored(self):
         report = dw.run(self.layout, pairs=4, log=lambda _: None)
