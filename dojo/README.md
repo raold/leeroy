@@ -564,6 +564,7 @@ the wrong switch, a knob off, an invalid switch, a torn line, missing receipts o
 every measured target is met, else `hold`. Only `keep` exits 0. The report (`runs/<stamp>-humanizer-ab-<case>-<id>/
 report.json`) keeps plumbing and behaviour problems apart, with each side's pooled and per-run numbers. Its notes name
 each knob that never acted in the treatment (from the line's own counters), so a receipt says which knobs it covers.
+Before each boot it reads the live realm's players through the live install's own `scripts/ac-soap.py "server info"` (as `deathwhisper-ab` does, `realm/presence.py`): a player stops the A/B there (conf restored, `not_exercised` on the complete pairs, note "stopped: owner online"); no answer is asked again every 60 s for 15 minutes.
 pmon sees only the work inside the bots' AI updates; the humanizer's world-tick pass and the hazard and mechanic jobs'
 held-cast scans are timed natively instead (`world_us`) and judged by the world cost line. The minutes span the whole
 run while pmon's sample spans the job, so that figure errs high.

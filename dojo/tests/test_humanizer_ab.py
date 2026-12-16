@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from leeroy_dojo.realm import humanizer, offline, poison
+from leeroy_dojo.realm import humanizer, offline, poison, presence
 from leeroy_dojo.realm.layout import LayoutError
 
 FIELDS = dict(on=0, space=1, delay=1, facing=1, members=9, samples=500, within1=120, exact=40, moving=200,
@@ -393,11 +393,25 @@ class RunTest(unittest.TestCase):
         (root / "data").mkdir()
         self.conf = root / "configs/modules/mod_leeroy.conf"
         self.conf.write_text(self.PRIOR, encoding="utf-8")
-        self.layout = SimpleNamespace(configs=root / "configs", data=root / "data")
+        self.layout = SimpleNamespace(configs=root / "configs", data=root / "data",
+                                      production=dict(install_root=str(root / "live")))
         self.root = root
         self.running = False
         self.seen = []
         self.children = []
+        # The live realm's presence guard: 0 players unless a test queues other answers (None: no answer).
+        self.players, self.asked, self.slept, self.clock = [], 0, [], [0.0]
+
+        def players(layout):
+            self.asked += 1
+            return self.players.pop(0) if self.players else 0
+
+        def sleep(seconds):
+            self.slept.append(seconds)
+            self.clock[0] += seconds
+        patch.object(presence, "connected_players", side_effect=players).start()
+        patch.object(presence, "_sleep", side_effect=sleep).start()
+        patch.object(presence, "_now", side_effect=lambda: self.clock[0]).start()
         patches = dict(
             running=patch.object(humanizer.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(humanizer.world, "preflight", return_value={}),
@@ -454,6 +468,46 @@ class RunTest(unittest.TestCase):
             salts = humanizer.pair_salts(pairs)
             self.assertEqual(len(set(salts)), pairs)
             self.assertTrue(all(type(v) is int and 0 < v < 2 ** 31 for v in salts), salts)
+
+    def test_the_guard_is_asked_before_every_boot(self):
+        self.go(pairs=4)
+        self.assertEqual((self.asked, len(self.seen)), (8, 8))
+
+    def test_the_owner_coming_online_stops_the_ab_before_the_next_boot(self):
+        self.players = [0, 0, 1]
+        report = self.go(pairs=4)
+        self.assertEqual(len(self.seen), 2)
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
+        self.assertEqual(report["decision"], "not_exercised")
+        self.assertIn("stopped: owner online", report["notes"])
+        self.assertNotIn("error", report)
+        self.assertEqual(report["measured"]["complete_pairs"], 1)
+        saved = json.loads(Path(report["out"], "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["decision"], "not_exercised")
+
+    def test_a_stop_after_4_complete_pairs_keeps_them_in_the_receipt(self):
+        self.players = [0] * 8 + [1]
+        report = self.go(pairs=5)
+        self.assertEqual(len(self.seen), 8)
+        self.assertEqual((report["decision"], report["measured"]["complete_pairs"]), ("not_exercised", 4))
+        self.assertEqual(len(report["runs"]), 8)
+        self.assertIn("stopped: owner online", report["notes"])
+
+    def test_a_guard_with_no_answer_retries_each_minute_and_goes_on_at_0(self):
+        self.players = [None, None, 0]
+        report = self.go(pairs=4)
+        self.assertEqual(self.slept, [60, 60])
+        self.assertEqual(len(self.seen), 8)
+        self.assertNotIn("stopped", report)
+
+    def test_a_guard_with_no_answer_for_15_minutes_stops_before_the_boot(self):
+        self.players = [None] * 100
+        report = self.go(pairs=4)
+        self.assertEqual(self.slept, [60] * 15)
+        self.assertEqual(self.seen, [])
+        self.assertEqual(report["decision"], "not_exercised")
+        self.assertIn("stopped: the live realm did not answer for 15 min", report["notes"])
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
 
     def test_a_candidate_without_the_salt_key_is_refused_before_anything_runs(self):
         self.conf.write_text(self.PRIOR.replace("Leeroy.Humanizer.SeedSalt = 0\n", ""), encoding="utf-8")
