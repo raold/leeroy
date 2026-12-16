@@ -776,20 +776,22 @@ struct OfflineFixture
             }
         // The bosses whose phases a hit readout is split by (Lady Deathwhisper's mana barrier, then her health), and
         // Lord Jaraxxus: health and mana each observation, so a split never rests on one native line alone.
+        // Read from the first member on the run's map that sees a boss, so a dead or released leader does not lose her.
         json bossHealth = json::array();
-        if (auto* leader = Actor(1); leader && leader->GetMapId() == map)
-            for (uint32 entry : {36855u, 34780u})
-            {
-                std::list<Creature*> found;
-                leader->GetCreatureListWithEntryInGrid(found, entry, 250.f);
-                for (auto* boss : found)
-                    if (bossHealth.size() < 4)
-                        bossHealth.push_back({{"entry", entry}, {"guid", boss->GetGUID().GetCounter()},
-                            {"instance", boss->GetInstanceId()}, {"alive", boss->IsAlive()},
-                            {"combat", boss->IsInCombat()}, {"health", boss->GetHealth()},
-                            {"max_health", boss->GetMaxHealth()}, {"mana", boss->GetPower(POWER_MANA)},
-                            {"max_mana", boss->GetMaxPower(POWER_MANA)}});
-            }
+        for (std::size_t i = 1; i <= 10 && bossHealth.empty(); ++i)
+            if (auto* member = Actor(i); member && member->GetMapId() == map)
+                for (uint32 entry : {36855u, 34780u})
+                {
+                    std::list<Creature*> found;
+                    member->GetCreatureListWithEntryInGrid(found, entry, 250.f);
+                    for (auto* boss : found)
+                        if (bossHealth.size() < 4)
+                            bossHealth.push_back({{"entry", entry}, {"guid", boss->GetGUID().GetCounter()},
+                                {"instance", boss->GetInstanceId()}, {"alive", boss->IsAlive()},
+                                {"combat", boss->IsInCombat()}, {"health", boss->GetHealth()},
+                                {"max_health", boss->GetMaxHealth()}, {"mana", boss->GetPower(POWER_MANA)},
+                                {"max_mana", boss->GetMaxPower(POWER_MANA)}, {"seen_from", i}});
+                }
         for (auto const& sample : spellDamage)
             if (sample.sequence)
                 spellSamples.push_back({{"sequence", sample.sequence}, {"at_ms", sample.atMs},
@@ -960,8 +962,9 @@ public:
         RecordWatched(caster, info);
         Record(spell, caster, info, true);
     }
-    // A watched spell's completed cast on the run's map. The core calls this after the cast's own effects, so an area
-    // spell's dynamic object (and the members it landed on) already exists.
+    // A watched spell's completed cast on the run's map. The core calls this after the cast's effect handlers, so an
+    // area spell's dynamic object exists; the counter joins its members' applications whether they came before or
+    // after this hook.
     void RecordWatched(Unit* caster, SpellInfo const* info)
     {
         if (!caster || !info || !Dojo::SpellHits::IsWatched(info->Id)) return;

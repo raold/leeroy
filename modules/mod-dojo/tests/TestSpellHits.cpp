@@ -64,13 +64,13 @@ DOJO_TEST(a_member_slot_counts_watched_ticks_and_hits_apart_and_nothing_else)
 DOJO_TEST(an_area_counts_its_applications_bodies_at_landing_and_its_ticks)
 {
     Counter counter;
-    // The landing: slots 2 and 5 under it in the cast's own world tick, the cast hook after them (the core applies a
-    // persistent area aura inside the cast, before OnSpellCast).
+    // The landing: slots 2 and 5 under it, applied before the cast hook here (the counter joins the two in either
+    // order; a_cast_seen_before_its_applications_still_counts_its_landing has the other).
     counter.Applied(2, DeathAndDecay, AreaA, Deathwhisper, 1000);
     counter.Applied(5, DeathAndDecay, AreaA, Deathwhisper, 1000);
     counter.Casted(DeathAndDecay, true, AreaA, Deathwhisper, 1000);
-    // Slot 7 walks in at the aura's next target update; slot 2 leaves and comes back.
-    counter.Applied(7, DeathAndDecay, AreaA, Deathwhisper, 1500);
+    // Slot 7 walks in later; slot 2 leaves and comes back.
+    counter.Applied(7, DeathAndDecay, AreaA, Deathwhisper, 2500);
     counter.Applied(2, DeathAndDecay, AreaA, Deathwhisper, 3000);
     for (int i = 0; i < 4; ++i) counter.Tick(2, DeathAndDecay, AreaA);
     counter.Tick(7, DeathAndDecay, AreaA);
@@ -89,6 +89,27 @@ DOJO_TEST(an_area_counts_its_applications_bodies_at_landing_and_its_ticks)
     CHECK_EQ(landing["caster_max_health"], 1000u);
     CHECK_EQ(Casts(snapshot, DeathAndDecay), 1u);
     CHECK_EQ(Slot(snapshot, 2, DeathAndDecay)["ticks"], 4u);
+}
+
+DOJO_TEST(a_cast_seen_before_its_applications_still_counts_its_landing)
+{
+    Counter counter;
+    // The cast hook first; the members under it applied on a later world tick, one a slow tick later; one more at the
+    // aura's target update after that, walking in.
+    counter.Casted(DeathAndDecay, true, AreaA, Deathwhisper, 1000);
+    counter.Applied(4, DeathAndDecay, AreaA, Deathwhisper, 1040);
+    counter.Applied(8, DeathAndDecay, AreaA, Deathwhisper, 1900);
+    counter.Applied(9, DeathAndDecay, AreaA, Deathwhisper, 2100);
+    counter.Tick(4, DeathAndDecay, AreaA);
+    auto const snapshot = counter.Snapshot(3000);
+    CHECK_EQ(snapshot["landings"].size(), 1u);
+    auto const& landing = snapshot["landings"][0];
+    CHECK_EQ(landing["at_ms"], 1000u);
+    CHECK_EQ(landing["cast"], true);
+    CHECK_EQ(landing["landed"], 2u);
+    CHECK_EQ(landing["bodies"], 3u);
+    CHECK_EQ(landing["hits"], 1u);
+    CHECK_EQ(snapshot["unjoined_casts"], 0u);
 }
 
 DOJO_TEST(a_landing_on_nobody_is_still_a_cast_with_no_bodies)
