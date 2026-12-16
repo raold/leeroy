@@ -326,6 +326,57 @@ if ($gate -ne 'ok') {
     $result.problems.Add("the external-control gate in PlayerbotAI::UpdateAI is $gate (it must follow the fall information and precede the cheats, UpdateAIReaction and UpdateAIInternal)")
     Stop-DojoPatches 1
 }
+# The isolated mod-dungeon-clear clone is only checked, never applied: its last N commits (N = the source's
+# patches/mod-dungeon-clear series, the candidate's own when the source is a candidate) must match the series by
+# stable patch id, in order. The series has no recorded base, so a clone shorter than the series, or one with an
+# extra commit, shows as a difference at the first position that disagrees.
+$result.dungeonclear = $null
+$modules = @(if ($DojoLayout.Contains('modules')) { $DojoLayout.modules })
+if ($DojoLayout.roots.Contains('dungeonclear') -and 'mod-dungeon-clear' -in $modules) {
+    $dc = Get-DojoFull $DojoLayout.roots.dungeonclear
+    $dcDir = "$source/patches/mod-dungeon-clear"
+    $dcFiles = @(if (Test-Path -LiteralPath $dcDir -PathType Container) {
+            Get-ChildItem -LiteralPath $dcDir -Filter '*.patch' -File | Sort-Object Name
+        })
+    $dcReport = [ordered]@{ path = $dc; series = @(); commits = @() }
+    $result.dungeonclear = $dcReport
+    if ($dcFiles.Count -eq 0) {
+        $result.problems.Add("no dungeon-clear patch series in $dcDir")
+        Stop-DojoPatches 1
+    }
+    $dcStatus = Invoke-DojoGit $dc @('status', '--porcelain', '--untracked-files=no')
+    if ($dcStatus.code -ne 0) {
+        $result.problems.Add("$dc is not a git checkout")
+        Stop-DojoPatches 1
+    }
+    if ($dcStatus.text.Trim()) {
+        $result.problems.Add("$dc has uncommitted changes to tracked files; the series is what builds")
+        Stop-DojoPatches 1
+    }
+    $dcIds = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in $dcFiles) {
+        $id = Get-DojoPatchId $dc $f.FullName
+        if (-not $id) { $result.problems.Add("$($f.Name) is not a patch git can read") }
+        $dcIds.Add([string] $id)
+        $dcReport.series += [ordered]@{ file = $f.Name; patch_id = $id }
+    }
+    if ($result.problems.Count -gt 0) { Stop-DojoPatches 1 }
+    $dcCommits = @((Invoke-DojoGit $dc @('rev-list', '--first-parent', '--reverse', "--max-count=$($dcIds.Count)", 'HEAD')).text -split "`n" | Where-Object { $_ })
+    for ($i = 0; $i -lt $dcIds.Count; $i++) {
+        $commit = if ($i -lt $dcCommits.Count) { $dcCommits[$i] } else { '' }
+        $got = if ($commit) { Get-DojoCommitPatchId $dc $commit 3 } else { $null }
+        if ($commit -and $got -cne $dcIds[$i]) {
+            $short = Get-DojoCommitPatchId $dc $commit 1
+            if ($short -ceq $dcIds[$i]) { $got = $short }
+        }
+        $dcReport.commits += [ordered]@{ commit = $commit; patch_id = $got }
+        if ($got -cne $dcIds[$i]) {
+            $shown = if ($got) { $got } else { 'none (the clone has fewer commits than the series)' }
+            $result.problems.Add("$dc differs from $dcDir at $($dcFiles[$i].Name): series patch id $($dcIds[$i]), clone commit $(if ($commit) { $commit.Substring(0, 12) } else { 'none' }) has $shown; the dojo's dungeon-clear clone must carry exactly the series, in order")
+            Stop-DojoPatches 1
+        }
+    }
+}
 $result.ok = $true
 $result.head = (Invoke-DojoGit $playerbots @('rev-parse', 'HEAD')).text.Trim()
 Stop-DojoPatches 0
