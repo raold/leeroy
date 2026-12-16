@@ -603,6 +603,18 @@ def _pmon(text, stats_path, o, started_at):
                 top=pmon_top(stats) if fresh else [], sample="ok" if fresh else "missing or stale")
 
 
+def native_bool(value, default=False):
+    """A .conf value as ConfigMgr::GetOption<bool> reads it (StringTo<bool>): 1, y, yes, on, true are on and 0, n, no,
+    off, false are off, the words in any case; a missing or unparsable value is the compiled default."""
+    if value is None:
+        return default
+    if value == "1" or value.lower() in {"y", "yes", "on", "true"}:
+        return True
+    if value == "0" or value.lower() in {"n", "no", "off", "false"}:
+        return False
+    return default
+
+
 def _case(layout, spec, size, out, log):
     """One case on a freshly restored checkpoint and a fresh world, with pmon on from the start command to the end."""
     _, digest = prepare_fixture(layout, log)
@@ -613,7 +625,8 @@ def _case(layout, spec, size, out, log):
     started_at = time.time()
     world.start(layout, log=log)
     # `pmon toggle` flips the monitor: read its state first (ruling F7) and only ever switch it on.
-    pmon_on = read_conf(layout.configs / "modules/playerbots.conf").get("Playerbots.PerfMonEnabled", "0") != "0"
+    # Its compiled default is off (PlayerbotAIConfig.cpp).
+    pmon_on = native_bool(read_conf(layout.configs / "modules/playerbots.conf").get("Playerbots.PerfMonEnabled"))
     with world.ra(layout) as client:
         if not pmon_on:
             client.command("playerbots pmon toggle")

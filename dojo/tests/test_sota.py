@@ -776,7 +776,8 @@ class RunCaseTest(unittest.TestCase):
                 patch.object(sota.raids, "provenance", return_value={"source": "candidate"}), \
                 patch.object(sota.world, "start"), patch.object(sota.world, "stop", side_effect=stop), \
                 patch.object(sota.world, "ra", return_value=client), \
-                patch.object(sota, "read_conf", return_value={"Playerbots.PerfMonEnabled": pmon}), \
+                patch.object(sota, "read_conf",
+                             return_value={} if pmon is None else {"Playerbots.PerfMonEnabled": pmon}), \
                 patch.object(sota.mysql, "Client") as database, patch.object(sota.time, "sleep"):
             database.return_value.query.return_value = [["100", "1", "2"], ["999", "5", "5"]]
             return sota._case(layout, spec, size, out, lambda *_: None), client, out
@@ -808,6 +809,20 @@ class RunCaseTest(unittest.TestCase):
         self.assertIn(f"dojo sota start {client.token} 15 normal ab", client.commands)
         self.assertTrue(case["ok"], case["problems"])
         self.assertNotIn("minutes", case)
+
+    def test_pmon_is_read_with_the_native_boolean_rules(self):
+        """Codex P2: GetOption<bool> reads 1/y/yes/on/true as on and 0/n/no/off/false as off, the words in any case;
+        anything else, and a missing key, is the compiled default (off). Only a monitor already on skips the toggle."""
+        spec = dict(name="sa-normal-1", bg="sa", mode="normal")
+        for value in (None, "0", "false", "FALSE", "off", "Off", "no", "n", "N", "", "2", "enabled"):
+            with self.subTest(value=value):
+                case, client, _ = self.case(spec, pmon=value)
+                self.assertIn("playerbots pmon toggle", client.commands)
+                self.assertTrue(case["ok"], case["problems"])
+        for value in ("1", "true", "True", "on", "ON", "yes", "y", "Y"):
+            with self.subTest(value=value):
+                _, client, _ = self.case(spec, pmon=value)
+                self.assertNotIn("playerbots pmon toggle", client.commands)
 
     def test_run_writes_its_report_and_stops_the_world_after_a_failure(self):
         with tempfile.TemporaryDirectory() as folder:
