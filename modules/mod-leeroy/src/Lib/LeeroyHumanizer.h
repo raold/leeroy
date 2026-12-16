@@ -48,6 +48,9 @@ private:
 // A member's seed: its guid mixed with a fixed salt, so a member keeps its traits across restarts.
 inline constexpr std::uint64_t kSalt = 0x6875'6d61'6e69'7a65ull;
 std::uint64_t MemberSeed(std::uint32_t guid, std::uint64_t salt = kSalt);
+// The salt for Leeroy.Humanizer.SeedSalt (dojo-only): 0 is kSalt itself, so every member keeps today's stream bit for
+// bit; any other value is kSalt mixed with it, so the dojo's A/B pairs draw independent streams.
+std::uint64_t SaltFor(std::uint32_t value);
 
 enum class Role : std::uint8_t
 {

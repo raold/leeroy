@@ -58,6 +58,41 @@ LEEROY_TEST(Humanizer_ASeedRepeatsItsStreamAndMembersDiffer)
     CHECK(MemberSeed(101) != MemberSeed(101, 7));
 }
 
+LEEROY_TEST(Humanizer_SeedSaltZeroKeepsEveryMembersStreamBitForBit)
+{
+    // Leeroy.Humanizer.SeedSalt = 0 (its default, and live) is today's seed: kSalt itself.
+    CHECK_EQ(SaltFor(0), kSalt);
+    for (std::uint32_t guid : {1u, 2u, 3u, 5u, 11u, 101u, 4000000000u})
+    {
+        CHECK_EQ(MemberSeed(guid, SaltFor(0)), MemberSeed(guid));
+        Rng today(MemberSeed(guid));
+        Rng salted(MemberSeed(guid, SaltFor(0)));
+        for (int i = 0; i < 32; ++i)
+            CHECK_EQ(salted.Next(), today.Next());
+    }
+}
+
+LEEROY_TEST(Humanizer_TwoSeedSaltsGiveEveryMemberADifferentStream)
+{
+    // The dojo's A/B stages one salt per pair: each value mixes kSalt with it, deterministically, and no member's
+    // stream repeats across salts or matches today's.
+    CHECK_EQ(SaltFor(7), SaltFor(7));
+    for (std::uint32_t const value : {1u, 2u, 7u, 0x7fffffffu, 0xffffffffu})
+        CHECK(SaltFor(value) != kSalt);
+    for (std::uint32_t guid = 1; guid <= 12; ++guid)
+    {
+        std::uint64_t const a = MemberSeed(guid, SaltFor(1));
+        std::uint64_t const b = MemberSeed(guid, SaltFor(2));
+        CHECK(a != b);
+        CHECK(a != MemberSeed(guid) && b != MemberSeed(guid));
+        Rng ra(a), rb(b);
+        Traits const ta = DrawTraits(ra), tb = DrawTraits(rb);
+        CHECK(ta.normalOffsetS != tb.normalOffsetS);
+        CHECK(DrawDelayMs(kNormal, ta.normalOffsetS, ra) != DrawDelayMs(kNormal, tb.normalOffsetS, rb)
+            || ra.Next() != rb.Next());
+    }
+}
+
 LEEROY_TEST(Humanizer_DrawsHaveTheirShapes)
 {
     Rng rng(42);
