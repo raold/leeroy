@@ -735,9 +735,11 @@ landed periodic `ticks` (`ModifyPeriodicDamageAurasTick`, after the core's alive
 `hits` (`ModifySpellDamageTaken`, after the hit roll), so a Shadow Bolt from Lady Deathwhisper is never counted as her
 Death and Decay. It counts each spell's `casts`, and for a spell that leaves an area (a persistent area aura) it keeps
 each cast's landing: when (`at_ms` on the fixture clock, `clock_ms`), the caster's health and mana then, the members
-under it at the landing (`landed`) and ever (`bodies`), its `applications` and the ticks it dealt (`hits`). Losses are
-counted, never hidden: `landings_dropped` (64 kept), `unjoined_casts` and `unattributed_ticks`. The observation also
-carries `boss_health`: Lady Deathwhisper's and Lord Jaraxxus's health and mana, every row.
+under it at the landing (`landed`: applied within 1000 ms of fixture clock of it, cast hook and applications joined in
+either order) and ever (`bodies`), its `applications` and the ticks it dealt (`hits`). Losses are counted, never
+hidden: `landings_dropped` (64 kept), `unjoined_casts` and `unattributed_ticks`. The observation also carries
+`boss_health`: Lady Deathwhisper's and Lord Jaraxxus's health and mana, every row, read from the first member on the
+run's map that sees them (`seen_from`), so a dead or released leader does not lose them.
 
 `realm --layout <layout> deathwhisper-ab --pairs N` is #606's receipt (Deathwhisper spacing and Death and Decay
 stop-casts). It runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
@@ -748,21 +750,30 @@ realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores t
 run's report also lists its whole readout by spell (`readout_totals`). The pre-registered lines (`deathwhisper.py`),
 pooled over complete pairs:
 
+- **Pulls.** A run may pull her more than once (a wipe, then a re-pull, possibly in a new instance after the job's
+  restart): one `on` line per pull, and her `boss_health` row shows each from her first row in combat to her first row
+  dead or reset (a row without her is skipped). A wipe is the job's own count rising in the pull, in the phase she was
+  in. Hits, deaths, wipes and churn pool across pulls; the kill time is the killing pull's `p2_seconds`.
 - **Phases.** Phase one runs to mod-leeroy's `mechanic_spacing regroup` line, which it logs once she is at or under
   95% health. Server.log is not time-stamped here, so each Death and Decay cast is placed by her health at its landing
-  (the same test) and its hits are its own ticks. Her `boss_health` row must agree: the regroup line exists exactly
-  when the row falls to 95%, its `seconds=` is within 5 s of the row's phase one, and no cast is on the wrong side of
-  the row's fall. A disagreement is a plumbing line; so are the gate's own (one `on` line per run with its arm's
-  `spacing=`, an `off` line in a run that killed her, `moves=` 0 in the control and above 0 in the treatment) and the
+  (the same test; a re-pull's full-health casts are its own phase one) and its hits are its own ticks. Her row must
+  agree, per pull: the regroup line exists exactly when the row falls to 95%, its `seconds=` is within 5 s of the row's
+  phase one, no cast is on the wrong side of the row's fall, and her row is missing in at most 10% of a phase's rows.
+  A disagreement is a plumbing line; so are the gate's own (one `on` line per pull with its arm's `spacing=`, and
+  `stopcasts=` equal to it when the line carries it; an `off` line for each pull that ended; `moves=` and `stopped=`
+  0 in the control, `moves=` above 0 in the treatment), a receipt naming no build or fixture checkpoint, and the
   readout's losses. Such a run is invalid and its pair incomplete. Deaths split on the same rows.
 - **keep:** Death and Decay hits per member per cast at least 20% lower in the treatment in both phases; no rise in
-  deaths (either phase) or wipes; `p2_per_bot_min` at most 10 in every run.
-- **kill:** the treatment's rate above the control's in either phase; a rise in deaths or wipes; the treatment's median
-  phase-two kill time (`p2_seconds`, runs that killed her) more than 15% longer; `p2_per_bot_min` above 20 in any run.
-- **hold:** `p2_per_bot_min` above 10 up to 20, `p2_cut` more than half of `p2_moves`, or neither keep nor kill.
-- The churn lines skip a run whose phase two lasted under 20 s, with a note. Fewer than 4 complete pairs is
-  `not_exercised`; receipts of different builds (revisions and worldserver hash; the staged configs differ by arm)
-  or fixture checkpoints are `invalid`. Only `keep` exits 0.
+  deaths or wipes in either phase; `p2_per_bot_min` at most 10 in every treatment run.
+- **kill:** the treatment's rate above the control's in either phase; a rise in deaths or wipes in either phase; the
+  treatment's median phase-two kill time (`p2_seconds`, runs that killed her) more than 15% longer;
+  `p2_per_bot_min` above 20 in any treatment run.
+- **hold:** `p2_per_bot_min` above 10 up to 20, `p2_cut` more than half of `p2_moves`, no treatment churn read, or
+  neither keep nor kill.
+- The churn lines name treatment runs and skip one whose phase two lasted under 20 s in all, with a note. Wipes outside
+  her pulls are reported, not judged. Fewer than 4 complete pairs is `not_exercised`; receipts of different builds
+  (revisions and worldserver hash; the staged configs differ by arm) or fixture checkpoints are `invalid`. Only `keep`
+  exits 0.
 
 ### Open-world leading
 
