@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace Dojo::Poison
 {
@@ -244,22 +245,66 @@ inline float LaneYards(float x, float y, WalkPoint head, WalkPoint end)
     return std::hypot(x - (head.x + vx * t), y - (head.y + vy * t));
 }
 
+// What keeps a member from following at a moment, as bits: seated (stock playerbots' drink and eat sit it down),
+// drinking (a drink's regeneration aura, which ends when it stands), casting a cast-time spell, channelling. Any of
+// them makes a start busy: the AI runs no action while a cast is being prepared, follow is not useful in a channel, and
+// a seated drinker's `drink` outranks follow.
+inline constexpr std::uint8_t BusySeated = 1, BusyDrinking = 2, BusyCasting = 4, BusyChannelling = 8;
+inline std::uint8_t FollowBusy(bool seated, bool drinking, bool casting, bool channelling)
+{
+    return std::uint8_t((seated ? BusySeated : 0) | (drinking ? BusyDrinking : 0) | (casting ? BusyCasting : 0)
+        | (channelling ? BusyChannelling : 0));
+}
+// A cast or channel that began after the member fell behind and before its first move: its spell and when it began
+// (ms from his set-out). A leg keeps the first FollowCastsKept and counts them all.
+struct FollowCast
+{
+    std::uint32_t spell = 0;
+    std::uint32_t atMs = 0;
+};
+inline constexpr std::size_t FollowCastsKept = 4;
+// What one world tick sees of a member through a leg: whether it moves (FollowMoves), stock follow's own test (its
+// formation spot lies farther than the formation's stop distance, `bot->GetDistance(spot) > GetMaxDistance()`, the test
+// the humanizer's FollowWaits mirrors), what keeps it busy (FollowBusy) and the cast or channel under way (0: none).
+struct FollowTick
+{
+    bool moved = false;
+    bool away = false;
+    std::uint8_t busy = 0;
+    std::uint32_t spell = 0;
+};
 // One member through one leg: whether it stood at rest when the owner set out (only a start from rest is the follow
-// delay's; one still walking in from the last leg is not timed), and the time from his first step to its first move.
+// delay's; one still walking in from the last leg is not timed), the time from his first step to its first move (or
+// to the leg's close), and its own fall-behind: the last tick stock follow's test turned true at or before its first
+// move (-1: never), which a start is timed from. The humanizer's gate arms when that test turns true and resets when
+// it turns false (the spot came back), so on the turnaround leg, where his reversed arrow sweeps a spot back through
+// its member, the start is the last fall-behind's. Also what kept it busy at its fall-behind and at its start (its
+// first move, or the leg's close if it never moved: the last tick while unresolved), and the casts begun between its
+// fall-behind and its first move (a later fall-behind starts them afresh).
 struct FollowLeg
 {
     bool open = false;
     bool atRest = false;
     bool moved = false;
     std::uint32_t moveMs = 0;
+    bool away = false;
+    std::int32_t fallMs = -1;
+    std::uint8_t busyFall = 0;
+    std::uint8_t busyStart = 0;
+    std::uint32_t spell = 0;  // the cast under way at the last tick, to see one begin
+    std::array<FollowCast, FollowCastsKept> casts{};
+    std::uint32_t castCount = 0;
 };
 // How a leg ends for its member: Moving, it was still walking when the leg began (no start to time); Moved, it moved
-// (its moveMs); Still, it never moved before the next leg; Lost, it died during the leg.
+// (its moveMs); Still, it never moved before the next leg, its spot beyond the stop at the close; Arrived, it never
+// moved and its spot was inside the stop at the close (it came back, or never left: nothing to follow, not timed);
+// Lost, it died during the leg.
 enum class FollowMove : std::uint8_t
 {
     Moving,
     Moved,
     Still,
+    Arrived,
     Lost,
 };
 // At rest: no movement spline running, or one that goes nowhere (a facing turn, such as the humanizer's own: its end
@@ -274,18 +319,51 @@ inline bool FollowMoves(bool newSpline, float destYards, float displacedYards)
 {
     return (newSpline && destYards > MoveYards) || displacedYards > MoveYards;
 }
-inline FollowLeg FollowBegin(bool atRest)
+// The leg begins on his set-out tick: at rest or not, and what that tick sees of the member (a member already beyond
+// the stop then falls behind at 0).
+inline FollowLeg FollowBegin(bool atRest, bool away = false, std::uint8_t busy = 0, std::uint32_t spell = 0)
 {
-    return FollowLeg{true, atRest, false, 0};
+    FollowLeg leg;
+    leg.open = true;
+    leg.atRest = atRest;
+    leg.away = away;
+    leg.fallMs = away ? 0 : -1;
+    leg.busyFall = away ? busy : std::uint8_t(0);
+    leg.busyStart = busy;
+    leg.spell = spell;
+    return leg;
 }
 // One world tick of `diffMs` after the tick the leg began: the time runs to the first tick that sees the move, so a
-// start is resolved to one world tick, on the late side.
-inline void FollowSample(FollowLeg& leg, bool moved, std::uint32_t diffMs)
+// start is resolved to one world tick, on the late side. The tick's follow test is read before its move, so a member
+// seen to fall behind and move on one tick starts 0 ms after its fall-behind.
+inline void FollowSample(FollowLeg& leg, FollowTick const& tick, std::uint32_t diffMs)
 {
     if (!leg.open || !leg.atRest || leg.moved)
         return;
     leg.moveMs += diffMs;
-    leg.moved = moved;
+    if (tick.away && !leg.away)
+    {
+        leg.fallMs = std::int32_t(leg.moveMs);
+        leg.busyFall = tick.busy;
+        leg.casts = {};
+        leg.castCount = 0;
+    }
+    leg.away = tick.away;
+    if (tick.spell && tick.spell != leg.spell && leg.fallMs >= 0)
+    {
+        if (leg.castCount < FollowCastsKept)
+            leg.casts[leg.castCount] = FollowCast{tick.spell, leg.moveMs};
+        ++leg.castCount;
+    }
+    leg.spell = tick.spell;
+    leg.busyStart = tick.busy;
+    leg.moved = tick.moved;
+}
+// A start's time from its own fall-behind: its first move (or, never moved, the leg's close) less its fall-behind;
+// -1 when it never fell behind.
+inline std::int32_t FollowOwnMs(FollowLeg const& leg)
+{
+    return leg.fallMs >= 0 ? std::int32_t(leg.moveMs) - leg.fallMs : -1;
 }
 inline FollowMove FollowEnd(FollowLeg& leg, bool died)
 {
@@ -294,6 +372,19 @@ inline FollowMove FollowEnd(FollowLeg& leg, bool died)
         return FollowMove::Lost;
     if (!leg.atRest)
         return FollowMove::Moving;
-    return leg.moved ? FollowMove::Moved : FollowMove::Still;
+    if (leg.moved)
+        return FollowMove::Moved;
+    return leg.away ? FollowMove::Still : FollowMove::Arrived;
+}
+
+// The observation's `last_action`: the tail of playerbots' rolling action buffer (Engine::LogAction appends
+// `|entry`, so the newest entries are at its end), in whole entries; a newest entry longer than `keep` gives its end.
+inline std::string LastActionTail(std::string const& buffer, std::size_t keep)
+{
+    if (buffer.size() <= keep)
+        return buffer;
+    std::string tail = buffer.substr(buffer.size() - keep);
+    std::size_t const entry = tail.find('|');
+    return entry == std::string::npos ? tail : tail.substr(entry);
 }
 }

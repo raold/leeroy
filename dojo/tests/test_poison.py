@@ -988,8 +988,25 @@ class FollowTest(unittest.TestCase):
         self.assertIn("PlaceWalk(human);", follow_branch)
         self.assertIn("human->GetMotionMaster()->MovePoint(0, to.x, to.y, to.z, FORCED_MOVEMENT_RUN);", source)
         # A start is timed from his first step to the member's first move; a facing turn is no move.
-        self.assertIn("FollowBegin(FollowAtRest(splineActive, p->GetExactDist2d(dest.x, dest.y)))", source)
-        self.assertIn("FollowMoves(splineActive && p->movespline->GetId() != legSpline[i], destYards,", source)
+        self.assertIn("FollowBegin(FollowAtRest(splineActive, p->GetExactDist2d(dest.x, dest.y)), now.away, now.busy,",
+                      source)
+        self.assertIn("FollowMoves(splineActive && p->movespline->GetId() != legSpline[i],", source)
+        # And from the member's own fall-behind: stock follow's own test on its formation spot, unfiltered (the hazard
+        # filter's call would arm the humanizer's gate), every tick until its first move.
+        self.assertIn('GetValue<Formation*>("formation")->Get()', source)
+        self.assertIn("p->GetDistance(loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ()) > "
+                      "formation->GetMaxDistance()", source)
+        self.assertNotIn("SafeFollowSpot", source)
+        self.assertIn("FollowSample(legs[i], FollowNow(p, FollowMoves(", source)
+        # What kept it busy: seated, a drink's aura (which a stand removes), a cast, a channel.
+        self.assertIn("AURA_INTERRUPT_FLAG_NOT_SEATED", source)
+        self.assertIn("FollowBusy(!p->IsStandState(), drinking, casting, channel != nullptr)", source)
+        # Each closed start's record and the arrived count reach the block; last_action is the buffer's tail.
+        self.assertIn('{"arrived", followArrived[i]}', source)
+        self.assertIn('{"records", records}', source)
+        self.assertIn('{"fall_ms", r.fallMs}', source)
+        self.assertIn("Dojo::Poison::LastActionTail(ai->GetCurrentEngine()->GetLastAction(), 80)", source)
+        self.assertNotIn(".substr(0, 80)", source)
         self.assertIn('{"follow", followJson}', source)
         self.assertIn("inline constexpr std::uint32_t WalkLegs = 8;", geometry)
         self.assertEqual(poison.FOLLOW_LEGS, 8)

@@ -245,29 +245,159 @@ DOJO_TEST(the_walk_goes_out_to_the_last_point_and_back_in_legs_of_about_fifteen_
     CHECK(from == 0);
 }
 
+namespace
+{
+// One world tick of the follow case: whether it sees the member move, stock follow's own test (its spot beyond the
+// stop), what keeps it busy and the cast or channel under way.
+FollowTick Tick(bool moved, bool away, std::uint8_t busy = 0, std::uint32_t spell = 0)
+{
+    return FollowTick{moved, away, busy, spell};
+}
+}
+
 DOJO_TEST(a_follow_start_is_timed_from_his_first_step_to_the_member_s_first_move)
 {
     // At rest when he sets out; still for three ticks; its follow spline appears on the fourth: 400 ms.
     CHECK(FollowAtRest(false, 0.f));
     FollowLeg leg = FollowBegin(true);
     for (int i = 0; i < 3; ++i)
-        FollowSample(leg, false, 100);
+        FollowSample(leg, Tick(false, true), 100);
     CHECK(leg.open && !leg.moved && leg.moveMs == 300);
-    FollowSample(leg, true, 100);
+    FollowSample(leg, Tick(true, true), 100);
     CHECK(leg.moved && leg.moveMs == 400);
-    FollowSample(leg, false, 100); // later ticks change nothing
+    FollowSample(leg, Tick(false, false), 100); // later ticks change nothing
     CHECK(leg.moved && leg.moveMs == 400);
     CHECK(FollowEnd(leg, false) == FollowMove::Moved && !leg.open);
-    FollowSample(leg, true, 100);
+    FollowSample(leg, Tick(true, true), 100);
     CHECK(leg.moveMs == 400);
-    // Never moved before the next leg: Still; died during it: Lost, whatever it did.
+    // Never moved before the next leg with its spot still beyond the stop: Still; died during it: Lost, whatever it
+    // did.
     FollowLeg still = FollowBegin(true);
     for (int i = 0; i < 80; ++i)
-        FollowSample(still, false, 100);
+        FollowSample(still, Tick(false, true), 100);
     CHECK(still.moveMs == 8000 && FollowEnd(still, false) == FollowMove::Still);
     FollowLeg died = FollowBegin(true);
-    FollowSample(died, true, 100);
+    FollowSample(died, Tick(true, true), 100);
     CHECK(FollowEnd(died, true) == FollowMove::Lost);
+}
+
+DOJO_TEST(a_start_is_timed_from_the_member_s_own_fall_behind_on_a_straight_leg)
+{
+    // His set-out at 0; the member's spot passes the stop at 450 ms (stock follow's own test turns true), and its
+    // follow spline appears at 600: 600 from his set-out, 150 from its own fall-behind.
+    FollowLeg leg = FollowBegin(true);
+    CHECK(leg.fallMs == -1 && FollowOwnMs(leg) == -1);
+    for (std::uint32_t t = 50; t <= 600; t += 50)
+        FollowSample(leg, Tick(t == 600, t >= 450), 50);
+    CHECK(leg.moved && leg.moveMs == 600 && leg.fallMs == 450 && FollowOwnMs(leg) == 150);
+    CHECK(FollowEnd(leg, false) == FollowMove::Moved);
+    // Already beyond the stop when he set out (it stood off its spot): its fall-behind is the set-out.
+    FollowLeg off = FollowBegin(true, true);
+    FollowSample(off, Tick(false, true), 50);
+    FollowSample(off, Tick(true, true), 50);
+    CHECK(off.fallMs == 0 && FollowOwnMs(off) == 100);
+    // A move on the very tick that sees it fall behind: 0 from its fall-behind (one world tick of resolution).
+    FollowLeg same = FollowBegin(true);
+    FollowSample(same, Tick(false, false), 50);
+    FollowSample(same, Tick(true, true), 50);
+    CHECK(same.fallMs == 100 && FollowOwnMs(same) == 0);
+    // A move with its spot never beyond the stop: not a follow start, so nothing to time it from.
+    FollowLeg early = FollowBegin(true);
+    FollowSample(early, Tick(true, false), 50);
+    CHECK(early.moved && early.fallMs == -1 && FollowOwnMs(early) == -1);
+    CHECK(FollowEnd(early, false) == FollowMove::Moved);
+}
+
+DOJO_TEST(the_turnaround_re_arms_and_is_timed_from_the_last_fall_behind)
+{
+    // Leg 5: his facing reverses, so a healer's spot jumps to his far side (beyond the stop from his set-out), walks
+    // back through the member (inside from 1200 ms) and out again (from 2050). The humanizer's gate resets on arriving
+    // and draws again: the start is timed from the last fall-behind. A conjure begun in the first hold and ended
+    // before the second is not a cast begun in the hold that timed the start.
+    FollowLeg leg = FollowBegin(true, true);
+    CHECK(leg.fallMs == 0);
+    for (std::uint32_t t = 50; t <= 2300; t += 50)
+    {
+        bool const away = t < 1200 || t >= 2050;
+        std::uint32_t const spell = t >= 500 && t < 1000 ? 6201u : 0u;
+        FollowSample(leg, Tick(t == 2300, away, spell ? BusyCasting : std::uint8_t(0), spell), 50);
+    }
+    CHECK(leg.moved && leg.moveMs == 2300 && leg.fallMs == 2050 && FollowOwnMs(leg) == 250);
+    CHECK(leg.castCount == 0 && leg.busyFall == 0 && leg.busyStart == 0);
+    CHECK(FollowEnd(leg, false) == FollowMove::Moved);
+}
+
+DOJO_TEST(a_spot_that_comes_back_inside_the_stop_and_stays_is_arrived_not_still)
+{
+    // Out at 430, back inside from 1300 to the leg's close, no move: its spot came to it. Arrived, and not timed.
+    FollowLeg arrived = FollowBegin(true);
+    for (std::uint32_t t = 10; t <= 10000; t += 10)
+        FollowSample(arrived, Tick(false, t >= 430 && t < 1300), 10);
+    CHECK(arrived.fallMs == 430 && !arrived.away);
+    CHECK(FollowEnd(arrived, false) == FollowMove::Arrived);
+    // Never beyond the stop and never moved: nothing to follow, also Arrived.
+    FollowLeg never = FollowBegin(true);
+    for (int i = 0; i < 100; ++i)
+        FollowSample(never, Tick(false, false), 100);
+    CHECK(never.fallMs == -1 && FollowEnd(never, false) == FollowMove::Arrived);
+    // Back inside but out again before the close: it was left behind, Still, timed to the close from 2050.
+    FollowLeg left = FollowBegin(true);
+    for (std::uint32_t t = 50; t <= 10000; t += 50)
+        FollowSample(left, Tick(false, (t >= 430 && t < 1300) || t >= 2050), 50);
+    CHECK(left.fallMs == 2050 && left.moveMs == 10000 && FollowOwnMs(left) == 7950);
+    CHECK(FollowEnd(left, false) == FollowMove::Still);
+}
+
+DOJO_TEST(a_start_records_what_kept_the_member_busy_and_the_casts_begun_in_its_hold)
+{
+    // The kinds are bits: any of them makes a start busy.
+    CHECK(FollowBusy(false, false, false, false) == 0);
+    CHECK(FollowBusy(true, false, false, false) == BusySeated);
+    CHECK(FollowBusy(false, true, false, false) == BusyDrinking);
+    CHECK(FollowBusy(false, false, true, false) == BusyCasting);
+    CHECK(FollowBusy(false, false, false, true) == BusyChannelling);
+    CHECK(FollowBusy(true, true, false, false) == (BusySeated | BusyDrinking));
+    // The tank drinks across his set-out (seated, drinking), stands at 2000, and is mid-cast (a blessing, 3 s) when
+    // its first move comes: busy at its fall-behind and at its start.
+    FollowLeg tank = FollowBegin(true, false, FollowBusy(true, true, false, false));
+    for (std::uint32_t t = 50; t <= 2400; t += 50)
+    {
+        std::uint8_t const busy = t < 2000 ? FollowBusy(true, true, false, false)
+            : t >= 2200 ? FollowBusy(false, false, true, false) : std::uint8_t(0);
+        FollowSample(tank, Tick(t == 2400, t >= 450, busy, t >= 2200 ? 48932u : 0u), 50);
+    }
+    CHECK(tank.fallMs == 450 && tank.busyFall == (BusySeated | BusyDrinking) && tank.busyStart == BusyCasting);
+    CHECK(tank.castCount == 1 && tank.casts[0].spell == 48932u && tank.casts[0].atMs == 2200);
+    // The warlock: free at its fall-behind (440), conjures from 600 (create healthstone) and then from 3700 (create
+    // soulstone), never moves. Both casts began in its hold; its start is busy at the leg's close.
+    FollowLeg lock = FollowBegin(true);
+    for (std::uint32_t t = 20; t <= 9700; t += 20)
+    {
+        std::uint32_t const spell = t >= 600 && t < 3600 ? 47878u : t >= 3700 ? 47884u : 0u;
+        FollowSample(lock, Tick(false, t >= 440, spell ? BusyCasting : std::uint8_t(0), spell), 20);
+    }
+    CHECK(lock.fallMs == 440 && lock.busyFall == 0 && lock.busyStart == BusyCasting);
+    CHECK(lock.castCount == 2 && lock.casts[0].spell == 47878u && lock.casts[0].atMs == 600
+        && lock.casts[1].spell == 47884u && lock.casts[1].atMs == 3700);
+    CHECK(FollowEnd(lock, false) == FollowMove::Still && lock.busyStart == BusyCasting);
+    // A cast under way at its fall-behind did not begin in the hold (busy at its fall-behind says it); casts past
+    // FollowCastsKept are counted, not kept.
+    FollowLeg busy = FollowBegin(true, false, BusyChannelling, 7);
+    FollowSample(busy, Tick(false, true, BusyChannelling, 7), 50);
+    CHECK(busy.busyFall == BusyChannelling && busy.castCount == 0);
+    for (std::uint32_t spell = 1; spell <= FollowCastsKept + 2; ++spell)
+        FollowSample(busy, Tick(false, true, BusyCasting, 100 + spell), 50);
+    CHECK(busy.castCount == FollowCastsKept + 2 && busy.casts[FollowCastsKept - 1].spell == 100 + FollowCastsKept);
+}
+
+DOJO_TEST(the_last_action_readout_is_the_tail_of_the_buffer_in_whole_entries)
+{
+    // Playerbots appends `|entry` to a rolling buffer: the newest entries are at its end.
+    CHECK(LastActionTail("", 80).empty());
+    CHECK(LastActionTail("|follow|drink", 80) == "|follow|drink");
+    CHECK(LastActionTail("|a|bb|ccc", 6) == "|ccc");          // whole entries only
+    CHECK(LastActionTail("|a|bb|ccc", 7) == "|bb|ccc");
+    CHECK(LastActionTail("|abcdefghij", 4) == "ghij");        // one entry longer than the tail: its end
 }
 
 DOJO_TEST(a_member_still_walking_in_is_not_timed_and_a_facing_turn_is_no_move)
@@ -275,7 +405,7 @@ DOJO_TEST(a_member_still_walking_in_is_not_timed_and_a_facing_turn_is_no_move)
     // Still walking in from the last leg (a spline that ends 3 yards away): no start to time.
     CHECK(!FollowAtRest(true, 3.f));
     FollowLeg walking = FollowBegin(false);
-    FollowSample(walking, true, 100);
+    FollowSample(walking, Tick(true, true), 100);
     CHECK(!walking.moved && walking.moveMs == 0);
     CHECK(FollowEnd(walking, false) == FollowMove::Moving);
     // A facing turn (the humanizer's own nudge): a spline that ends where the member stands is rest, and no move.
