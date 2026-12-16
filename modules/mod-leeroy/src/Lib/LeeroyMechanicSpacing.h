@@ -5,15 +5,17 @@
 #include "LeeroyHazardPolicy.h"
 #include "LeeroyMechanicPolicy.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <vector>
 
 // Two additions to the mechanic responder, from the Death and Decay micro-sim (X1, X2b):
 // - Encounter spacing (Leeroy.Mechanics.Spacing): while a listed boss is in combat and no mechanic binds them, the
-//   responder's healers and ranged keep a boss's random-target ground effect's reach from every other member, so one
-//   landing catches one body. A crowded bot steps away from the members inside that distance, a few yards an answer.
-//   Melee and tanks stay on the boss, and stock's own positioning always comes first.
+//   responder's healers and ranged keep a boss's random-target effect's reach (a ground effect's, or a chain's jump)
+//   from every other member, so one landing catches one body. A crowded bot steps away from the members inside that
+//   distance, a few yards an answer. Melee and tanks stay on the boss, and stock's own positioning always comes first.
 // - Stop casts (Leeroy.Mechanics.StopCasts): a bound member standing inside a live area it must leave stops its cast
 //   (or a channel that holds it still) to walk out, when it can move, has somewhere to go and the cast would outlast
 //   the walk: playerbots runs no action while a cast is being prepared.
@@ -35,9 +37,27 @@ struct SpacingEncounter
 };
 // Lady Deathwhisper: Death and Decay lands on a random member, 8 yards plus the target's 1.5-yard reach. Phase two:
 // playerbots' ICC_LDW_TANK_POSTION and its 18-yard regroup (IccAddsLadyDeathwhisperAction), less half a yard.
+// Grand Widow Faerlina: Rain of Fire (28794, 25-man 54099) lands on a random player of her threat list, 10 yards plus
+// the target's reach. Stock has only its generic `avoid aoe` for her and no regroup; the playbook leaves Rain of Fire
+// to stock (handled_by playerbots), so no responder rule binds there, and its patch is a scanned ground hazard.
+// Lord Jaraxxus: Fel Lightning (66528, 67029-67031) strikes a random player and jumps to the nearest within 10 yards,
+// three bodies in all; a jump counts both bodies' 1.5-yard reach (Spell::SearchChainTargets, IsWithinDist), 13 yards.
+// Stock has nothing for him, and the playbook's spread rule starts only after the instant has hit.
 inline constexpr SpacingEncounter kSpacingEncounters[] = {
     {631, 36855, 9.5f, {-593.7436f, 2211.298f, 49.476673f}, 17.5f, 95.0f},
+    {533, 15953, 11.5f, {}, 0.0f, 0.0f},
+    {649, 34780, 13.0f, {}, 0.0f, 0.0f},
 };
+// One fight per map: SpacingEncounterOn answers the first entry on a map, so a second one there would never be seen.
+constexpr bool SpacingMapsUnique()
+{
+    for (std::size_t i = 0; i < std::size(kSpacingEncounters); ++i)
+        for (std::size_t j = i + 1; j < std::size(kSpacingEncounters); ++j)
+            if (kSpacingEncounters[i].map == kSpacingEncounters[j].map)
+                return false;
+    return true;
+}
+static_assert(SpacingMapsUnique(), "kSpacingEncounters lists two fights on one map");
 // The listed fight on a map, if any.
 std::optional<SpacingEncounter> SpacingEncounterOn(std::uint32_t map);
 // The boss is low enough for stock's regroup (playerbots tests !HealthAbovePct, so the line itself counts).

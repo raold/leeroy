@@ -171,14 +171,17 @@ Leeroy.Hazards.Enable = 1
 Leeroy.Mechanics.Enable = 1
 
 # Encounter spacing, part of the mechanic responder (so only where the mind sent the raid's mechanics, [raidplay]
-# respond): while Lady Deathwhisper is in combat and no mechanic binds them, its healers and ranged keep 9.5 yards
-# (Death and Decay's 8 yards plus a body's reach) from every other member, so one landing catches one body. A crowded
-# bot steps up to 3 yards away from the members too near, at most every quarter second and only between casts, never
-# farther than playerbots' own ranges from the boss and its target (ranged) or from every tank, the owner included
-# when he tanks (healers), never past stock's phase-two regroup ring, and never into a known ground hazard. Stock's
-# own moves come first: a bot an add chases, or one stock moved in the last 3 seconds, is left alone. Melee and tanks
-# stay on the boss. Checked in the micro-sim; the dojo gate covers 10-man only, so 25-man is unverified until watched
-# live. Reloadable with .reload config; 0 leaves them where stock puts them.
+# respond): while a listed boss is in combat and no mechanic binds them, its healers and ranged keep the boss's reach
+# from every other member, so one landing catches one body: 9.5 yards at Lady Deathwhisper (Death and Decay's 8 yards
+# plus a body's reach), 11.5 at Grand Widow Faerlina (Rain of Fire's 10) and 13 at Lord Jaraxxus (Fel Lightning's
+# 10-yard jump between two bodies' reach). A crowded bot steps up to 3 yards away from the members too near, at most
+# every quarter second and only between casts, never farther than playerbots' own ranges from the boss and its target
+# (ranged) or from every tank, the owner included when he tanks (healers), never past stock's phase-two regroup ring
+# (Deathwhisper), and never into a known ground hazard. Stock's own moves come first: a bot an add chases, or one stock
+# moved in the last 3 seconds, is left alone. Melee and tanks stay on the boss. Deathwhisper was checked in the
+# micro-sim, Faerlina and Jaraxxus from offline raids' stored pulls; the dojo gate covers 10-man Deathwhisper only, so
+# the rest is unverified until gated or watched live. Reloadable with .reload config; 0 leaves them where stock puts
+# them.
 Leeroy.Mechanics.Spacing = 1
 
 # A cast member standing in a ground area the mechanic responder moves it out of stops its cast (or a channel that
