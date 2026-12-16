@@ -104,15 +104,18 @@ WIPE_P2, GAP = 10, 8
 
 
 def two_pulls(spacing, *, new_instance=False, hits=((50, 50), (50, 50), (50, 50), (50, 50)), p2_moves=10,
-              reset_seen=True):
+              reset_seen=True, gap=GAP, late_death=None, late_wipe=None, death_at_b=False, straggler=False):
     """A wipe ten seconds into phase two (every member dies, she resets out of combat, the job counts the wipe), then
     a kill on the re-pull: in the same instance, or in a new one after the job's restart (her row absent between;
-    without `reset_seen`, also her reset row: the members left before a row saw her out of combat).
+    without `reset_seen`, also her reset row: the members left before a row saw her out of combat). In the `gap`
+    between them (the re-clear to her room): slot 1 dying `late_death` rows after the wipe, a second wipe counted
+    `late_wipe` rows after it; slot 2 dying on the re-pull's first row (`death_at_b`); a member left in the old
+    instance still seeing her there, out of combat, through the re-pull (`straggler`).
     Returns the Server.log text and the rows."""
     second = 2 if new_instance else 1
     a = PRE
     a_end = a + P1 + WIPE_P2
-    b = a_end + 1 + GAP
+    b = a_end + 1 + gap
     b_end = b + P1 + P2
     landings, seq = [], 0
     for start, (p1_hits, p2_hits) in ((a, hits[:2]), (b, hits[2:])):
@@ -125,6 +128,12 @@ def two_pulls(spacing, *, new_instance=False, hits=((50, 50), (50, 50), (50, 50)
     out = []
     for i in range(b_end + 3):
         everyone_dead = a_end - 1 <= i <= a_end + 2
+        dead = set(range(1, 11)) if everyone_dead else set()
+        if late_death is not None and a_end + late_death <= i < b + 3:
+            dead.add(1)
+        if death_at_b and b <= i < b + 5:
+            dead.add(2)
+        wipes = (1 if i > a_end else 0) + (1 if late_wipe is not None and i >= a_end + late_wipe else 0)
         if i < a or a_end <= i < b:
             instance = 1 if i <= a_end else second
             state = dict(alive=True, combat=False, health=1000, mana=500)
@@ -140,14 +149,17 @@ def two_pulls(spacing, *, new_instance=False, hits=((50, 50), (50, 50), (50, 50)
             state = dict(alive=False, combat=False, health=0, mana=0)
         row = dict(observed_at=1000.0 + i, token="dojo-x",
                    native=dict(active=True, stage="running",
-                               event=dict(id="dojo-x", instance_id=instance, wipes=1 if i > a_end else 0)),
-                   bodies=[dict(slot=s, alive=not everyone_dead) for s in range(1, 11)],
+                               event=dict(id="dojo-x", instance_id=instance, wipes=wipes)),
+                   bodies=[dict(slot=s, alive=s not in dead) for s in range(1, 11)],
                    spell_hits=dict(format=1, clock_ms=i * 1000, slots=[], casts=[],
                                    landings=[l for l in landings if l["at_ms"] <= i * 1000],
                                    landings_dropped=0, unjoined_casts=0, unattributed_ticks=0))
         if not (new_instance and (a_end < i < b or (not reset_seen and i == a_end))):
             row["boss_health"] = [dict(entry=DW, guid=77 if instance == 1 else 88, instance=instance, max_health=1000,
                                        max_mana=500, **state)]
+            if straggler and instance != 1:
+                row["boss_health"].insert(0, dict(entry=DW, guid=77, instance=1, max_health=1000, max_mana=500,
+                                                  alive=True, combat=False, health=1000, mana=500))
         out.append(row)
     text = "\n".join(segment(spacing, p2_seconds=WIPE_P2, p2_moves=p2_moves)
                      + segment(spacing, instance=second, p2_moves=p2_moves)) + "\n"
@@ -236,6 +248,18 @@ class LinesTest(Base):
         self.assertEqual([p["on"]["instance"] for p in pulls], ["1", "2"])
         self.assertEqual([p["off"][0]["p2_seconds"] for p in pulls], [str(WIPE_P2), str(P2)])
 
+    def test_another_boss_s_spacing_lines_are_not_hers(self):
+        other = ["mechanic_spacing on map=631 instance=1 boss=36612 responders=10 spacing=1",
+                 "mechanic_spacing regroup map=631 instance=1 seconds=20 moves=5 reissues=0 cut=0 members=6 bots=6 "
+                 "per_bot_min=1.0",
+                 "mechanic_spacing off map=631 instance=1 moves=9 reissues=0 members=6 seconds=40 cut=0 bots=6 "
+                 "per_bot_min=1.0 p2_seconds=20 p2_moves=4 p2_reissues=0 p2_cut=0 p2_bots=6 p2_per_bot_min=1.0"]
+        pulls, orphans = dw.spacing_pulls("\n".join(other) + "\n" + lines(1))
+        self.assertEqual((len(pulls), orphans), (1, 0))
+        self.assertEqual(pulls[0]["on"]["boss"], str(DW))
+        record = dw.measure_run(self.receipts.run(1, log="\n".join(other) + "\n" + lines(1)))
+        self.assertEqual(record["plumbing"], [])
+
     def test_another_mechanic_s_response_is_not_a_death_and_decay(self):
         pulls, _ = dw.spacing_pulls(lines(0, p1_responses=0, p2_responses=0))
         self.assertEqual([len(pulls[0]["responses"][p]) for p in (1, 2)], [0, 0])
@@ -281,6 +305,35 @@ class SplitTest(Base):
         self.assertEqual([p["outcome"] for p in record["pulls"]], ["wipe", "killed"])
         self.assertEqual((record["phases"]["1"]["wipes"], record["phases"]["2"]["wipes"]), (0, 1))
         self.assertEqual(record["phases"]["2"]["deaths"], 10)
+
+    def test_a_death_and_a_wipe_in_the_gap_after_a_pull_are_not_hers(self):
+        # The re-clear to her room takes 80 s; a member dies and the raid wipes again 70 s and 75 s after her last
+        # row, past the wipe's grace; and a member dies on the row that opens the re-pull.
+        text, observed = two_pulls(1, new_instance=True, reset_seen=False, gap=80, late_death=70, late_wipe=75,
+                                   death_at_b=True)
+        record = dw.measure_run(self.receipts.run(1, log=text, observations=observed))
+        self.assertEqual(record["plumbing"], [])
+        one, two = record["phases"]["1"], record["phases"]["2"]
+        self.assertEqual((one["deaths"], two["deaths"]), (1, 10))  # the re-pull's first row is its own phase one
+        self.assertEqual((one["wipes"], two["wipes"]), (0, 1))
+        self.assertEqual(record["wipes_elsewhere"], 1)
+        self.assertEqual(record["deaths_elsewhere"], 1)
+
+    def test_deaths_in_a_gap_before_her_end_row_are_not_hers(self):
+        # Nobody sees her for the last 5 rows before the row that shows her dead; two members die in that gap.
+        gone = set(range(PRE + P1 + P2 - 5, PRE + P1 + P2))
+        record = dw.measure_run(self.receipts.run(1, observations=rows(deaths=(0, 2), missing=gone,
+                                                                        death_row=PRE + P1 + P2 - 2)))
+        self.assertEqual(record["plumbing"], [])  # a gap that runs into the end is not her row missing mid-fight
+        self.assertEqual(record["phases"]["2"]["deaths"], 0)
+        self.assertEqual(record["deaths_elsewhere"], 2)
+
+    def test_a_straggler_in_the_old_instance_does_not_close_the_current_pull(self):
+        text, observed = two_pulls(1, new_instance=True, straggler=True)
+        record = dw.measure_run(self.receipts.run(1, log=text, observations=observed))
+        self.assertEqual(record["plumbing"], [])
+        self.assertEqual([p["outcome"] for p in record["pulls"]], ["wipe", "killed"])
+        self.assertEqual([p["instance"] for p in record["pulls"]], [1, 2])
 
     def test_a_wipe_in_phase_two_then_a_kill_on_the_re_pull(self):
         for new_instance in (False, True):
@@ -424,10 +477,21 @@ class JudgeTest(Base):
         self.assertTrue(any("wipes rose in phase two" in k for k in report["kill_reasons"]), report["kill_reasons"])
         self.assertFalse(any("phase one" in k and "wipes" in k for k in report["kill_reasons"]))
 
-    def test_a_wipe_elsewhere_is_reported_not_judged(self):
+    def test_more_wipes_elsewhere_in_the_treatment_kill(self):
         report = self.judge(treatment=treated(rows=dict(wipes=1)))
-        self.assertEqual(report["decision"], "keep", report["problems"])
-        self.assertTrue(any("elsewhere" in n for n in report["notes"]), report["notes"])
+        self.assertEqual(report["decision"], "kill", report["problems"])
+        self.assertTrue(any("wipes elsewhere" in k for k in report["kill_reasons"]), report["kill_reasons"])
+        self.receipts = Receipts(Path(self.temp.name) / "even")
+        self.receipts.root.mkdir()
+        even = self.judge(control=dict(CONTROL, rows=dict(CONTROL["rows"], wipes=1)),
+                          treatment=treated(rows=dict(wipes=1)))
+        self.assertEqual(even["decision"], "keep", even["problems"])
+
+    def test_deaths_elsewhere_are_reported_not_judged(self):
+        text, observed = two_pulls(1, new_instance=True, reset_seen=False, gap=80, late_death=70)
+        record = dw.measure_run(self.receipts.run(1, log=text, observations=observed))
+        self.assertEqual(record["deaths_elsewhere"], 1)
+        self.assertTrue(any("deaths elsewhere" in n for n in record["notes"]), record["notes"])
 
     def test_a_phase_two_kill_time_15_percent_longer_is_kept_and_more_kills(self):
         for p2, decision in ((46, "keep"), (47, "kill")):  # control median 40 s: 46 is +15%, 47 +17.5%

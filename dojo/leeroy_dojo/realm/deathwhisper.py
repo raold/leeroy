@@ -8,11 +8,14 @@ mod_leeroy.conf while the realm is stopped (each run boots its own world), alter
 first) and restores the conf afterwards. judge() reads receipts that were run another way, in run order, two to a pair.
 
 Pulls. A run may hold more than one pull of Lady Deathwhisper: a wipe, then a re-pull, possibly in a new instance after
-the job's restart. mod-leeroy logs one `mechanic_spacing on` per pull (then `regroup`, then `off`), and her health row
-(`boss_health`, every observation, read from any member on the map) shows each pull from her first row alive and in
-combat to her first row present and dead (a kill) or out of combat (she reset); a row without her is skipped, and a
-pull is also closed when she appears in another instance. A wipe is the job's own count (`native.event.wipes`) rising
-during the pull or within WIPE_GRACE_S of its end, and it counts in the phase she was in.
+the job's restart. mod-leeroy logs one `mechanic_spacing on` per pull (`boss=` her; another boss's lines are not
+hers), then `regroup`, then `off`. Her health rows (`boss_health`, every observation, every creature any member on the
+map sees, with its instance) show each pull from her first row alive and in combat to the row where the pull's own
+instance shows her dead (a kill) or out of combat (she reset), or where she is absent from it and another instance
+shows her engaged (that row opens the next pull); a row without her is skipped, and her row in another instance
+otherwise (a straggler there) is ignored. A pull's window runs to the row after its last engaged row, so a gap after it
+(the restart, the re-clear) is not hers. A wipe is the job's own count (`native.event.wipes`) rising in the window or
+within WIPE_GRACE_S of her last engaged row, and it counts in the phase she was in.
 
 The phase split. Within a pull, phase one runs from `on` to `regroup`, phase two from there to `off`; mod-leeroy logs
 `regroup` on the first pass at which she is at or under 95% health (stock's regroup line). The dojo's Server.log carries
@@ -26,7 +29,7 @@ a disagreement a plumbing line (the run is then invalid and its pair incomplete)
   MISSING_PERCENT of a phase's rows;
 - each cast against its pull's row: a phase-one cast after her first row at 95%, or a phase-two cast before her last
   row above it, disagrees, and a cast outside every pull is placed nowhere.
-Deaths are split by the same rows (members' alive-to-dead transitions inside each pull). Casts, `inside=` and
+Deaths are split by the same rows (members' alive-to-dead transitions inside each pull's window). Casts, `inside=` and
 `stopped=` from the `mechanic_response` lines are reported by line order, as the gate's tables split them. Hits,
 deaths, wipes and churn pool across a run's pulls; the phase-two kill time is the killing pull's `p2_seconds`.
 
@@ -34,12 +37,14 @@ The lines, pooled over the complete pairs (both runs valid, one of each arm, pai
 - keep: Death and Decay hits per member per cast at least HIT_CUT_PERCENT lower in the treatment in each phase; no rise
   in deaths or wipes in either phase; `p2_per_bot_min` at most CHURN_KEEP in every treatment run;
 - kill: the treatment's rate above the control's in either phase (a sign disagreement); a rise in deaths or wipes in
-  either phase; the treatment's median phase-two kill time (`p2_seconds`, runs that killed her) more than
-  KILL_TIME_PERCENT longer than the control's; `p2_per_bot_min` above CHURN_KILL in any treatment run;
+  either phase; more wipes elsewhere than her pulls in the treatment, pooled (#606's stop-casts acts on every ground
+  mechanic on the route, Marrowgar's included); the treatment's median phase-two kill time (`p2_seconds`, runs that
+  killed her) more than KILL_TIME_PERCENT longer than the control's; `p2_per_bot_min` above CHURN_KILL in any
+  treatment run;
 - hold: `p2_per_bot_min` above CHURN_KEEP up to CHURN_KILL, or `p2_cut` more than half of `p2_moves`; and anything
   that is neither keep nor kill (a cut short of the line, a phase with no cast to compare, no churn read).
 The churn lines name treatment runs (the control does not space) and skip a run whose phase two lasted under
-PHASE_TWO_FLOOR_S seconds in all, with a note. Wipes outside her pulls are reported, not judged. Fewer than MIN_PAIRS
+PHASE_TWO_FLOOR_S seconds in all, with a note. Deaths outside her pulls are reported, not judged. Fewer than MIN_PAIRS
 complete pairs is not_exercised, whatever the lines say (they are set aside in a note). Receipts of different builds
 or fixture checkpoints are invalid; a receipt naming neither is plumbing.
 """
@@ -107,23 +112,27 @@ def order(pair):
 
 
 def spacing_pulls(text):
-    """The run's spacing lines by pull: each `mechanic_spacing on` opens one, with its `regroup` and `off` lines and its
-    Death and Decay response lines by the gate's line order (before `regroup` phase one, then phase two; after `off`
-    counted apart). Returns the pulls and how many regroup/off lines came before any `on`."""
+    """The run's spacing lines by pull: each of her `mechanic_spacing on` lines (`boss=` Lady Deathwhisper) opens one,
+    with its `regroup` and `off` lines and its Death and Decay response lines by the gate's line order (before
+    `regroup` phase one, then phase two; after `off` counted apart). Another boss's `on` line and the lines after it,
+    up to her next one, are not hers. Returns the pulls and how many regroup/off lines came before any `on`."""
     pulls, orphans, current, phase = [], 0, None, None
+    other = object()
     for line in text.splitlines():
         if found := SPACING.search(line):
             kind, values = found.group(1), kv(line[found.end():])
-            if kind == "on":
+            if kind == "on" and _int(values.get("boss")) != DEATHWHISPER:
+                current = other
+            elif kind == "on":
                 current = dict(on=values, regroup=[], off=[], responses={1: [], 2: []}, after_off=0)
                 pulls.append(current)
                 phase = 1
             elif current is None:
                 orphans += 1
-            else:
+            elif current is not other:
                 current[kind].append(values)
                 phase = 2 if kind == "regroup" else "after"
-        elif RESPONSE.search(line) and current is not None:
+        elif RESPONSE.search(line) and current is not None and current is not other:
             if phase == "after":
                 current["after_off"] += 1
             else:
@@ -131,14 +140,12 @@ def spacing_pulls(text):
     return pulls, orphans
 
 
-def _her(row, instances):
-    for boss in row.get("boss_health") or []:
-        if (isinstance(boss, dict) and boss.get("entry") == DEATHWHISPER
-                and (not instances or boss.get("instance") in instances)
-                and all(type(boss.get(k)) is int for k in ("health", "max_health", "instance"))
-                and boss["max_health"] > 0):
-            return boss
-    return None
+def _hers(row, instances):
+    """Her rows in an observation, one per creature any member sees, from the instances the run's `on` lines name."""
+    return [boss for boss in row.get("boss_health") or []
+            if isinstance(boss, dict) and boss.get("entry") == DEATHWHISPER
+            and (not instances or boss.get("instance") in instances)
+            and all(type(boss.get(k)) is int for k in ("health", "max_health", "instance")) and boss["max_health"] > 0]
 
 
 def _low(health, max_health):
@@ -151,19 +158,23 @@ def _engaged(her):
 
 def health_pulls(rows, instances=None):
     """Her pulls in the rows (indices): `on`, her first row alive and in combat; `split`, the first from it at or under
-    95%; `end`, her first later row present and dead or out of combat (`outcome` killed or reset); `closed`, a row where
-    she appeared in another instance first. A row without her is skipped; a gap she comes back from is counted
-    (`missing`, `samples` per phase), a gap that runs into the pull's end or the run's (a wipe's restart) is not.
+    95%; `last`, its last row with her engaged; `end`, the pull's own instance showing her dead or out of combat
+    (`outcome` killed or reset); `closed`, the row where, with her absent from the pull's instance, another instance
+    shows her engaged (that row opens the next pull). A row of hers in another instance otherwise (a straggler there)
+    does not touch the pull. A row without her is skipped; a gap she comes back from is counted (`missing`, `samples`
+    per phase), a gap that runs into the pull's end or the run's (a wipe's restart) is not.
     `instances`: the instances the run's `on` lines name (any, without them)."""
     pulls, current = [], None
     for i, row in enumerate(rows):
-        her = _her(row, instances)
+        hers = _hers(row, instances)
+        engaged = next((her for her in hers if _engaged(her)), None)
         if current is not None:
             phase = "2" if current["split"] is not None else "1"
-            if her is None:
+            her = next((her for her in hers if her["instance"] == current["instance"]), None)
+            if her is None and (engaged is None or engaged["instance"] == current["instance"]):
                 current["gap"] += 1
                 continue
-            if her["instance"] != current["instance"]:
+            if her is None:
                 current["closed"] = i
                 current = None
             elif _engaged(her):
@@ -179,35 +190,36 @@ def health_pulls(rows, instances=None):
                 current.update(end=i, outcome="killed" if her.get("alive") is False else "reset")
                 current = None
                 continue
-        if _engaged(her):
-            current = dict(on=i, split=i if _low(her["health"], her["max_health"]) else None, end=None, closed=None,
-                           last=i, outcome=None, instance=her["instance"], missing={"1": 0, "2": 0},
-                           samples={"1": 0, "2": 0}, gap=0)
+        if engaged is not None:
+            current = dict(on=i, split=i if _low(engaged["health"], engaged["max_health"]) else None, end=None,
+                           closed=None, last=i, outcome=None, instance=engaged["instance"],
+                           missing={"1": 0, "2": 0}, samples={"1": 0, "2": 0}, gap=0)
             current["samples"]["2" if current["split"] is not None else "1"] += 1
             pulls.append(current)
+    for pull in pulls:
+        # Its window runs to the row after its last engaged one: her end row when it came at once, else the first row
+        # of the gap. A closing row is the next pull's, never this one's.
+        stop = min(pull["last"] + 1, len(rows) - 1)
+        pull["stop"] = pull["last"] if pull["closed"] == stop else stop
     return pulls
 
 
-def _stop(pull, rows):
-    """The last row of a pull's window."""
-    for key in ("end", "closed"):
-        if pull[key] is not None:
-            return pull[key]
-    return len(rows) - 1
-
-
 def _deaths(rows, pulls):
-    counts = {"1": 0, "2": 0}
+    """Members' alive-to-dead transitions in each pull's window, by phase; the rest are elsewhere."""
+    counts = {"1": 0, "2": 0, "elsewhere": 0}
     alive = {}
     for i, row in enumerate(rows):
-        pull = next((p for p in pulls if p["on"] <= i <= _stop(p, rows)), None)
+        pull = next((p for p in pulls if p["on"] <= i <= p["stop"]), None)
         for body in row.get("bodies") or []:
             slot = body.get("slot") if isinstance(body, dict) else None
             if type(slot) is not int or not 1 <= slot <= MEMBERS:
                 continue
             now = body.get("alive") is True
-            if alive.get(slot) and not now and pull is not None:
-                counts["2" if pull["split"] is not None and i >= pull["split"] else "1"] += 1
+            if alive.get(slot) and not now:
+                if pull is None:
+                    counts["elsewhere"] += 1
+                else:
+                    counts["2" if pull["split"] is not None and i >= pull["split"] else "1"] += 1
             alive[slot] = now
     return counts
 
@@ -218,15 +230,14 @@ def _wipe_count(row):
 
 
 def _wipes(rows, pulls):
-    """Each pull's wipes: the job's count rising from its `on` row to WIPE_GRACE_S after its window (and before the next
-    pull), in the phase she was last seen in."""
+    """Each pull's wipes: the job's count rising from its `on` row through its window and up to WIPE_GRACE_S after its
+    last engaged row (and before the next pull), in the phase she was last seen in."""
     counts = {"1": 0, "2": 0}
     for k, pull in enumerate(pulls):
-        stop = _stop(pull, rows)
-        limit = (_float(rows[stop].get("observed_at")) or 0) + WIPE_GRACE_S
+        limit = (_float(rows[pull["last"]].get("observed_at")) or 0) + WIPE_GRACE_S
         before = pulls[k + 1]["on"] if k + 1 < len(pulls) else len(rows)
         seen = [_wipe_count(rows[i]) for i in range(pull["on"], before)
-                if i <= stop or (_float(rows[i].get("observed_at")) or 0) <= limit]
+                if i <= pull["stop"] or (_float(rows[i].get("observed_at")) or 0) <= limit]
         seen = [s for s in seen if s is not None]
         pull["wipes"] = max(seen) - seen[0] if seen else 0
         counts["2" if pull["split"] is not None else "1"] += pull["wipes"]
@@ -252,7 +263,7 @@ def _casts(readout, rows, pulls, plumbing):
     windows = []
     for pull in pulls:
         start = _clock(rows[pull["on"] - 1]) if pull["on"] else None
-        stop = _clock(rows[_stop(pull, rows)])
+        stop = _clock(rows[pull["stop"]])
         split = pull["split"]
         windows.append((pull, start, stop, _clock(rows[split]) if split is not None else None,
                         _clock(rows[split - 1]) if split else None))
@@ -329,7 +340,8 @@ def measure_run(out, *, side=None):
     """One icc-deathwhisper receipt: its arm, its pulls, its two phases, its churn and kill time; `plumbing` lists what
     makes it invalid. `side` (the arm the wrapper staged) is checked against the `on` lines; without it they name it."""
     record = dict(out=str(out) if out else None, side=side, arm=None, plumbing=[], notes=[], source=None,
-                  checkpoint=None, done=False, wipes_elsewhere=0, phases={p: _empty_phase() for p in PHASES},
+                  checkpoint=None, done=False, wipes_elsewhere=0, deaths_elsewhere=0,
+                  phases={p: _empty_phase() for p in PHASES},
                   churn={}, pulls=[], readout_totals={})
     plumbing = record["plumbing"]
     if not out:
@@ -440,10 +452,10 @@ def measure_run(out, *, side=None):
         plumbing.append("the run kept no wipe count")
     else:
         record["wipes_elsewhere"] = max(0, total - sum(wipes.values()))
-        if record["wipes_elsewhere"]:
-            record["notes"].append(f"{record['wipes_elsewhere']} wipes elsewhere than her pulls (reported, not "
-                                   "judged)")
     deaths = _deaths(rows, pulls)
+    record["deaths_elsewhere"] = deaths["elsewhere"]
+    if record["deaths_elsewhere"]:
+        record["notes"].append(f"{record['deaths_elsewhere']} deaths elsewhere than her pulls (reported, not judged)")
     readout = next((r["spell_hits"] for r in reversed(rows) if isinstance(r.get("spell_hits"), dict)), None)
     if readout is None:
         plumbing.append("the observation has no spell hit readout (a build before the readout)")
@@ -476,6 +488,7 @@ def _side_totals(runs):
     kills = [r["churn"]["kill_p2_seconds"] for r in runs
              if r["done"] and r["churn"].get("kill_p2_seconds") is not None]
     return dict(runs=len(runs), phases=phases, wipes_elsewhere=sum(r["wipes_elsewhere"] for r in runs),
+                deaths_elsewhere=sum(r["deaths_elsewhere"] for r in runs),
                 p2_median_s=statistics.median(kills) if kills else None, p2_kills=len(kills))
 
 
@@ -579,8 +592,8 @@ def verdict(runs, *, error=None):
     for side in ARMS:
         measured[side] = _side_totals([r for r in judged if r["side"] == side])
     measured["per_run"] = [dict(pair=r["pair"], side=r["side"], out=r["out"], done=r["done"], phases=r["phases"],
-                                churn=r["churn"], pulls=r["pulls"], wipes_elsewhere=r["wipes_elsewhere"])
-                           for r in judged]
+                                churn=r["churn"], pulls=r["pulls"], wipes_elsewhere=r["wipes_elsewhere"],
+                                deaths_elsewhere=r["deaths_elsewhere"]) for r in judged]
     _hit_lines(measured, kill, misses)
     control, treatment = measured["control"], measured["treatment"]
     for what in ("deaths", "wipes"):
@@ -588,6 +601,10 @@ def verdict(runs, *, error=None):
             c, t = control["phases"][phase][what], treatment["phases"][phase][what]
             if t > c:
                 kill.append(f"{what} rose in {NAMES[phase]}: treatment {t}, control {c}")
+    # StopCasts acts on every ground mechanic on the route, so a wipe it causes at Marrowgar must reach a line too.
+    c, t = control["wipes_elsewhere"], treatment["wipes_elsewhere"]
+    if t > c:
+        kill.append(f"wipes elsewhere than her pulls rose: treatment {t}, control {c}")
     c, t = control["p2_median_s"], treatment["p2_median_s"]
     if c is None or t is None:
         misses.append("a side has no run that killed her: the phase-two kill time cannot be compared")
