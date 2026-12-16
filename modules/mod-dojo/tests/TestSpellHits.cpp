@@ -64,13 +64,13 @@ DOJO_TEST(a_member_slot_counts_watched_ticks_and_hits_apart_and_nothing_else)
 DOJO_TEST(an_area_counts_its_applications_bodies_at_landing_and_its_ticks)
 {
     Counter counter;
-    // The landing: slots 2 and 5 under it, applied before the cast hook here (the counter joins the two in either
-    // order; a_cast_seen_before_its_applications_still_counts_its_landing has the other).
+    // The landing as this core runs it: slots 2 and 5 applied inside the cast, before its cast hook.
     counter.Applied(2, DeathAndDecay, AreaA, Deathwhisper, 1000);
     counter.Applied(5, DeathAndDecay, AreaA, Deathwhisper, 1000);
     counter.Casted(DeathAndDecay, true, AreaA, Deathwhisper, 1000);
-    // Slot 7 walks in later; slot 2 leaves and comes back.
-    counter.Applied(7, DeathAndDecay, AreaA, Deathwhisper, 2500);
+    // Slot 7 walks in at the aura's next target update, 500 ms on: not under it at the landing. Slot 2 leaves and
+    // comes back.
+    counter.Applied(7, DeathAndDecay, AreaA, Deathwhisper, 1500);
     counter.Applied(2, DeathAndDecay, AreaA, Deathwhisper, 3000);
     for (int i = 0; i < 4; ++i) counter.Tick(2, DeathAndDecay, AreaA);
     counter.Tick(7, DeathAndDecay, AreaA);
@@ -94,12 +94,12 @@ DOJO_TEST(an_area_counts_its_applications_bodies_at_landing_and_its_ticks)
 DOJO_TEST(a_cast_seen_before_its_applications_still_counts_its_landing)
 {
     Counter counter;
-    // The cast hook first; the members under it applied on a later world tick, one a slow tick later; one more at the
-    // aura's target update after that, walking in.
+    // The other order, which the counter handles too: the cast hook first, the members under it applied within
+    // LandingWindowMs after it; one more at the aura's target update 500 ms on, walking in.
     counter.Casted(DeathAndDecay, true, AreaA, Deathwhisper, 1000);
     counter.Applied(4, DeathAndDecay, AreaA, Deathwhisper, 1040);
-    counter.Applied(8, DeathAndDecay, AreaA, Deathwhisper, 1900);
-    counter.Applied(9, DeathAndDecay, AreaA, Deathwhisper, 2100);
+    counter.Applied(8, DeathAndDecay, AreaA, Deathwhisper, 1250);
+    counter.Applied(9, DeathAndDecay, AreaA, Deathwhisper, 1500);
     counter.Tick(4, DeathAndDecay, AreaA);
     auto const snapshot = counter.Snapshot(3000);
     CHECK_EQ(snapshot["landings"].size(), 1u);

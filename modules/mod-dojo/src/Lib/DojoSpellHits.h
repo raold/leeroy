@@ -22,11 +22,12 @@ inline constexpr std::array<std::uint32_t, 12> Watched{71001, 72108, 72109, 7211
     54099, 28241, 54363};
 inline constexpr std::size_t Slots = 10;
 inline constexpr std::size_t MaxLandings = 64;
-// The members an area was applied to at its landing: those applied within this much fixture clock of the landing's
-// first sight (its cast hook or its first application, whichever came first), so a slow world tick between the cast
-// and the aura's own target update still reads them as landed. A member who walks in later is applied at a later
-// target update (every 500 ms).
-inline constexpr std::uint32_t LandingWindowMs = 1000;
+// The members an area was applied to at its landing. In this core a persistent area aura reaches the members under it
+// inside its cast, before the cast hook (Spell::_cast -> handle_immediate -> EffectPersistentAA -> _RegisterForTargets
+// and _ApplyEffectForTargets -> Unit::_ApplyAura -> OnAuraApply, then OnSpellCast), in one world tick; the counter
+// still joins them in either order. A member who walks in later is applied at the aura's next target update, 500 ms
+// on, so the window stays under that.
+inline constexpr std::uint32_t LandingWindowMs = 250;
 
 inline std::size_t WatchedIndex(std::uint32_t spell)
 {
@@ -75,8 +76,8 @@ public:
             ++_slots[slot - 1][WatchedIndex(spell)].hits;
     }
 
-    // An area aura applied to member `slot` (1-10). A landing's applications and its cast hook may come in either
-    // order; the first to arrive opens its record.
+    // An area aura applied to member `slot` (1-10). In this core a landing's own applications come before its cast
+    // hook; whichever arrives first opens its record.
     void Applied(std::size_t slot, std::uint32_t spell, std::uint64_t key, Caster const& caster, std::uint32_t nowMs)
     {
         if (!Member(slot) || !IsWatched(spell) || !key)
