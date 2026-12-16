@@ -1053,7 +1053,7 @@ class FollowFallBehindTest(unittest.TestCase):
             # The tank drinks through the leg: never moved, busy at its fall-behind and at the close.
             (1, 3): follow_record(3, end="still", setout=10250, fall=430, busy_fall=3, busy_hold=3, busy_last=10250),
             # A healer's spot came back inside the stop and stayed: arrived, not timed.
-            (2, 5): follow_record(5, end="arrived", setout=10250, fall=430),
+            (2, 5): follow_record(5, end="arrived", setout=10250, fall=-1),
             # The warlock conjures inside its hold and moves once it is done.
             (3, 2): follow_record(2, setout=4630, fall=430, busy_hold=4, busy_last=3580, casts=[(47878, 600)]),
             # The priest never reached its spot in the last leg: carried over, its outcome counted, never timed.
@@ -1082,8 +1082,8 @@ class FollowFallBehindTest(unittest.TestCase):
         self.assertIsNone(arrived["own_ms"])
 
     def test_an_arrived_leg_is_not_a_never_moved_start_in_the_case_s_own_rule(self):
-        members = fb_members({(2, 5): follow_record(5, end="arrived", setout=10250),
-                              (4, 5): follow_record(5, end="arrived", setout=10250),
+        members = fb_members({(2, 5): follow_record(5, end="arrived", setout=10250, fall=-1),
+                              (4, 5): follow_record(5, end="arrived", setout=10250, fall=-1),
                               (1, 3): follow_record(3, end="still", setout=10250)})
         result = poison.verdict(follow_observation(follow=follow_block(members)), poison.log_counts("", 7), token="run",
                                 case="follow")

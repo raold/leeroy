@@ -1543,7 +1543,7 @@ def start(leg, own=150, *, end="moved", fall=FALL_MS, busy=0, hold=0, casts=(), 
     in when he set out, untimed; `carried`: still beyond the stop when he set out, so its fall-behind is 0). As a world
     tick sees it: `busy` from its fall-behind through its hold, `hold` only in its hold, the last busy tick one tick
     (50 ms) before the move, free on the move's own tick."""
-    fall = 0 if carried else fall
+    fall = 0 if carried else (-1 if end == "arrived" else fall)
     setout = dict(moved=max(fall, 0) + own, still=WINDOW_MS, arrived=WINDOW_MS, moving=0, lost=WINDOW_MS)[end]
     kinds = busy | hold
     if kinds and (end == "moving" or (end == "moved" and own < 50)):
@@ -2123,6 +2123,19 @@ class FollowProfilesVerdictTest(unittest.TestCase):
         few = self.judge(by_pair={p: dict(delays=19, draw_ms=1000) for p in range(1, 6)})  # 95 draws
         self.assertEqual(few["decision"], "not_exercised")
         self.assertTrue(any(m.startswith("too few draws to check the follow draw") for m in few["misses"]))
+
+    def test_k2_late_starts_carry_the_pair_and_the_busy_receipt(self):
+        # A kill splits into casts begun in a hold and clean holds that outlived their draw without a re-derivation.
+        changes = {(0, 0): start(0, 4451, hold=2, casts=[(47878, 600), (47878, 900)])}
+        changes.update({(0, leg): start(leg, 4451) for leg in range(1, 4)})
+        k2 = self.judge(by_pair={3: dict(changes=changes)})["measured"]["follow"]["k2"]
+        found = {x["leg"]: x for x in k2["late_starts"]}
+        self.assertEqual(sorted(found), [0, 1, 2, 3])
+        self.assertEqual({x["pair"] for x in found.values()}, {3})
+        self.assertEqual((found[0]["busy_fall"], found[0]["busy_hold"], found[0]["cast_count"]), (0, 2, 2))
+        self.assertEqual(found[0]["busy_last_ms"], 4831)
+        self.assertEqual((found[1]["busy_fall"], found[1]["busy_hold"], found[1]["busy_last_ms"], found[1]["cast_count"]),
+                         (0, 0, -1, 0))
 
     def test_k2_on_two_ai_updates_and_a_tick_with_no_control_p90(self):
         # guid 100's line is 4000 + 2 x its AI update (100 + 100 % 201 = 200) + one tick (50) = 4450 ms, whatever the

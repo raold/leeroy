@@ -1360,7 +1360,7 @@ def _follow_side(runs):
     ticks = [r["tick_ms"] for r in runs if isinstance(r.get("tick_ms"), (int, float))]
     setout_still = _pooled(runs, "follow_still") or 0
     still_ms = poison.follow_still_ms(windows, moves, max(ticks, default=None))
-    records = [x for r in runs for x in r.get("follow_records") or []]
+    records = [dict(x, pair=r.get("pair")) for r in runs for x in r.get("follow_records") or []]
     timed = [x for x in records if x["end"] in poison.FOLLOW_TIMED_ENDS]
     own = [x for x in timed if x["own_ms"] is not None]
     judged = [x for x in own if x["end"] == "moved" and not x["busy_fall"]]
@@ -1469,7 +1469,9 @@ def _follow_k2(report, judged, relative, profiles=False):
 
     def line(guid):
         return base + updates * (FOLLOW_REACT_MS + guid % FOLLOW_REACT_SPREAD)
-    late = [dict(guid=x["guid"], leg=x["leg"], own_ms=x["own_ms"], line_ms=line(x["guid"]))
+    late = [dict(guid=x["guid"], leg=x["leg"], pair=x.get("pair"), own_ms=x["own_ms"], line_ms=line(x["guid"]),
+                 busy_fall=x["busy_fall"], busy_hold=x["busy_hold"], busy_last_ms=x["busy_last_ms"],
+                 cast_count=x["cast_count"])
             for x in judged[1] if x["own_ms"] > line(x["guid"])]
     n = len(judged[1])
     report["k2"] = dict(control_p90_ms=p90, ai_updates=updates, tick_ms=report["tick_ms"], base_line_ms=base,
