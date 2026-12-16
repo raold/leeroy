@@ -51,7 +51,6 @@
 #include <list>
 #include <map>
 #include <mutex>
-#include <set>
 #include <sstream>
 #include <type_traits>
 #include <utility>
@@ -778,18 +777,18 @@ struct OfflineFixture
         // The bosses whose phases a hit readout is split by (Lady Deathwhisper's mana barrier, then her health), and
         // Lord Jaraxxus: health and mana each observation, so a split never rests on one native line alone.
         // Every one any member on the run's map sees (a dead or released leader does not lose her; a straggler left in
-        // an old instance shows its own), once per creature, each with its instance. Only ICC and ToC pay the scan.
+        // an old instance shows its own), once per creature per instance. Only ICC and ToC pay the scan.
         json bossHealth = json::array();
         if (uint32 const entry = map == 631 ? 36855u : map == 649 ? 34780u : 0u)
         {
-            std::set<ObjectGuid> seen;
-            for (std::size_t i = 1; i <= 10 && bossHealth.size() < 4; ++i)
+            Dojo::SpellHits::BossRows seen;
+            for (std::size_t i = 1; i <= 10 && !seen.Full(); ++i)
                 if (auto* member = Actor(i); member && member->GetMapId() == map)
                 {
                     std::list<Creature*> found;
                     member->GetCreatureListWithEntryInGrid(found, entry, 250.f);
                     for (auto* boss : found)
-                        if (bossHealth.size() < 4 && seen.insert(boss->GetGUID()).second)
+                        if (seen.Take(boss->GetInstanceId(), boss->GetGUID().GetRawValue()))
                             bossHealth.push_back({{"entry", entry}, {"guid", boss->GetGUID().GetCounter()},
                                 {"instance", boss->GetInstanceId()}, {"alive", boss->IsAlive()},
                                 {"combat", boss->IsInCombat()}, {"health", boss->GetHealth()},

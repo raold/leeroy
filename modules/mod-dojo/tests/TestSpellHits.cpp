@@ -211,3 +211,17 @@ DOJO_TEST(a_reset_starts_a_new_run_from_nothing)
     CHECK_EQ(snapshot["unattributed_ticks"], 0u);
     CHECK_EQ(Casts(snapshot, DeathAndDecay), 1u);
 }
+
+DOJO_TEST(boss_rows_are_one_per_creature_per_instance_and_at_most_four)
+{
+    BossRows rows;
+    // Two ICC copies can give her the same guid: the new instance's row is not the old one's.
+    CHECK(rows.Take(1, 77));
+    CHECK(rows.Take(2, 77));
+    CHECK(!rows.Take(1, 77));   // the same creature seen by a second member
+    CHECK(!rows.Full());
+    CHECK(rows.Take(2, 88));
+    CHECK(rows.Take(3, 77));
+    CHECK(rows.Full());
+    CHECK(!rows.Take(4, 77));   // the cap
+}

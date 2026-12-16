@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <set>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -28,6 +30,21 @@ inline constexpr std::size_t MaxLandings = 64;
 // still joins them in either order. A member who walks in later is applied at the aura's next target update, 500 ms
 // on, so the window stays under that.
 inline constexpr std::uint32_t LandingWindowMs = 250;
+
+// The boss health rows of one observation: one per creature per instance (two copies of an instance can give her the
+// same guid, so a straggler's old copy must not hide the new one), at most MaxBossRows.
+inline constexpr std::size_t MaxBossRows = 4;
+
+class BossRows
+{
+public:
+    bool Full() const { return _seen.size() >= MaxBossRows; }
+    // True for a creature not yet taken in its instance, while there is room.
+    bool Take(std::uint32_t instance, std::uint64_t guid) { return !Full() && _seen.insert({instance, guid}).second; }
+
+private:
+    std::set<std::pair<std::uint32_t, std::uint64_t>> _seen;
+};
 
 inline std::size_t WatchedIndex(std::uint32_t spell)
 {
