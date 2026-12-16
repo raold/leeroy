@@ -691,13 +691,15 @@ profiles: plumbing), as must every `humanizer_member` line.
   its first move out, or the exit-based estimate on a coarse tick) kills when it is over 1500 ms and over that
   member's own control median by more than 250 ms (PM ruling 2026-12-15, pre-registered: on 2026-12-15 guid 8 took
   1586 ms with its profile and 1580 ms without, a caster as slow either way). A member with fewer than 5 reactions in
-  the treatment is not judged, and one with fewer than 5 in the control (none included) is judged on the 1500 ms line
-  alone; a note names each. The receipt lists every member over 1500 ms with both medians and both n
-  (`members_over_line`), and the slowest (`worst_member`).
+  the treatment is not judged, nor is one only the control timed, and one with fewer than 5 in the control (none
+  included) is judged on the 1500 ms line alone; a note names each. The receipt lists every member over 1500 ms with
+  both medians and both n (`members_over_line`), and the slowest (`worst_member`).
   A control run that failed its own case makes it `control_failed`, ahead of the relative kills (hits, paired time
   inside) and after the absolute ones (a death, the cost lines, the members' band), and it is `not_exercised`
   unless every treatment run waited 30 urgent delays, had 8 members a cloud began with inside it and 8 with an urgent
-  draw in their own `humanizer_member` lines (which count every draw whole, whatever the onset anchor left to wait).
+  draw in their own `humanizer_member` lines (`members_drew`; the lines count every draw whole, whatever the onset
+  anchor left to wait). A failed control's medians count its stayed exposures at the cloud's life, so they can spare
+  a member over 1500 ms; never a false keep, and a note names each member it spared.
 - **`poison-follow`** (PM ruling, pre-registered 2026-12-16 before any run) makes the follow delay act on stock
   follow, so the follow spread is its keep. Each start is timed from the member's own fall-behind, as in the enable
   flip's case; both arms of a pair share one salt and the salts differ across pairs.
@@ -709,7 +711,7 @@ profiles: plumbing), as must every `humanizer_member` line.
   | salt gate | `not_exercised` on missing, equal or unechoed salts, the relative reasons set aside in a note |
   | K2, K3 (kill) | exactly the enable flip's: over 1% of the moved starts free at their fall-behind past 4000 ms + the control's p90 + the member's AI update + one tick (a scaled or lapsed draw stays within the class's 4.0 s), and the never-moved share over the control's by more than 1 point |
   | population shift (kill) | the treatment's median start from fall-behind more than 250 ms above the control's; more than 250 ms below is a miss (the profiles made everyone faster) |
-  | worst member (kill) | a profiled member's median start from fall-behind over 1900 ms (1216a's 1254 ms x the slowest reaction scale 1.3, plus 250) and over its own control median by more than 250 ms; with fewer than 5 control starts the 1900 ms line alone, with fewer than 5 in the treatment not judged, a note naming each; the receipt lists both medians and both n (`follow.members_over_line`, `follow.worst_member`) |
+  | worst member (kill) | a profiled member's median start from fall-behind over 1900 ms (1216a's 1254 ms x the slowest reaction scale 1.3, plus 250) and over its own control median by more than 250 ms; with fewer than 5 control starts the 1900 ms line alone, with fewer than 5 in the treatment (or none, a member only the control timed) not judged, a note naming each; the receipt lists both medians and both n (`follow.members_over_line`, `follow.worst_member`) |
   | floors | every treatment run drew 30 follow delays and timed 30 starts from fall-behind over 8 members (else `not_exercised`); the follow spread is measurable, 8 members with 5 or more follow draws on both sides (else a miss) |
   | keep | the follow spread at least 0.25, its members apart and apart more than in the control beyond chance, and no kill |
 

@@ -1418,9 +1418,9 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   delays it drew, each whole (delay plus lapse as sampled: an urgent draw counts in full whatever the onset anchor
   then leaves of it to wait, absorbed and skipped ones included, so the spread reads the profiles' own draws, the
   quantity the profiles A/B registered; `AnswerUrgent`), with their sums and sums of squares in ms (a member's mean
-  and sd, summed over a run's lines), the lapses it drew, moved spots and facing nudges. Kept while `Measure` is on. The profile is the member's
-  at the line: a line spanning a hint or spread change carries counts drawn under both. The dojo's profiles A/B
-  (`realm humanizer-ab --flip profiles`) reads these lines.
+  and sd, summed over a run's lines), the lapses it drew, moved spots and facing nudges. Kept while `Measure` is on.
+  The profile is the member's at the line: a line spanning a hint or spread change carries counts drawn under both.
+  The dojo's profiles A/B (`realm humanizer-ab --flip profiles`) reads these lines.
 - **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
   hook's lock, lookup and gate 13-17 ns a call (two a follow tick), a mechanic or exit hold 15-19 ns, a draw 25 ns,
   a spacing order 0.5-0.6 us an answer (6 candidates, 80 bodies), the minute's sample 9 us a second for 41 bodies:

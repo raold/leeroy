@@ -1067,11 +1067,11 @@ def _answer_stats(answers):
                 p90_ms=poison._quantile(answers, 0.9))
 
 
-def _clouds_gates(sides, measured, notes, members_waited=None):
+def _clouds_gates(sides, measured, notes, members_drew=None):
     """poison-clouds' two gates. `control_failed`: a control run failed its own case (deaths, or members staying in
     clouds over poison.CLOUD_STAYED_SHARE): the baseline is not clean, so nothing is kept against it. `exercised`:
     EVERY treatment run waited URGENT_MIN_WAITS urgent delays and had URGENT_MIN_MEMBERS members a cloud began with
-    inside it (and, given `members_waited` per pair, that many members whose own lines show an urgent draw)."""
+    inside it (and, given `members_drew` per pair, that many members whose own lines show an urgent draw)."""
     failed = [f"pair {r['pair']}: " + "; ".join((r.get("outcome") or []) + (
         [f"{r['deaths']} deaths"] if r.get("deaths") else [])) for r in sides["control"]
         if r.get("outcome") or r.get("deaths")]
@@ -1079,11 +1079,11 @@ def _clouds_gates(sides, measured, notes, members_waited=None):
     for r in sides["treatment"]:
         waits = ((r.get("humanizer") or {}).get("totals") or {}).get("urgent_delays", 0)
         exposed = r.get("exposed_members")
-        waited = members_waited.get(r["pair"]) if members_waited is not None else None
-        per_run.append(dict(pair=r["pair"], waits=waits, exposed_members=exposed, members_waited=waited,
+        drew = members_drew.get(r["pair"]) if members_drew is not None else None
+        per_run.append(dict(pair=r["pair"], waits=waits, exposed_members=exposed, members_drew=drew,
                             exercised=waits >= URGENT_MIN_WAITS and type(exposed) is int
                             and exposed >= URGENT_MIN_MEMBERS
-                            and (members_waited is None or (type(waited) is int and waited >= URGENT_MIN_MEMBERS))))
+                            and (members_drew is None or (type(drew) is int and drew >= URGENT_MIN_MEMBERS))))
     exercised = bool(per_run) and all(run["exercised"] for run in per_run)
     measured["urgent"] = dict(runs=per_run, exercised=exercised,
                               waited=sum(run["waits"] for run in per_run))
@@ -1095,8 +1095,8 @@ def _clouds_gates(sides, measured, notes, members_waited=None):
         short = [run for run in per_run if not run["exercised"]]
         notes.append("not exercised: " + "; ".join(
             f"pair {run['pair']} waited {run['waits']} urgent delays with {run['exposed_members']} members a cloud "
-            f"began with inside" + (f" and {run['members_waited']} with an urgent draw of their own"
-                                    if run["members_waited"] is not None else "") for run in short)
+            f"began with inside" + (f" and {run['members_drew']} with an urgent draw of their own"
+                                    if run["members_drew"] is not None else "") for run in short)
             + f" (every treatment run needs {URGENT_MIN_WAITS} waits and {URGENT_MIN_MEMBERS} members)")
     return bool(failed), exercised
 
@@ -1222,9 +1222,9 @@ def _clouds_profiles(sides, measured, kill, relative, misses, notes):
     whatever the anchor left to wait)."""
     _clouds_report(sides, measured)
     notes += _moving_note(measured)
-    members_waited = {r["pair"]: sum(1 for m in ((r.get("members") or {}).get("members") or {}).values()
-                                     if m.get("urgent", 0) > 0) for r in sides["treatment"]}
-    control_failed, exercised = _clouds_gates(sides, measured, notes, members_waited)
+    members_drew = {r["pair"]: sum(1 for m in ((r.get("members") or {}).get("members") or {}).values()
+                                   if m.get("urgent", 0) > 0) for r in sides["treatment"]}
+    control_failed, exercised = _clouds_gates(sides, measured, notes, members_drew)
     pairs = sorted({r["pair"] for r in sides["treatment"]})
     rises = []
     for p in pairs:
@@ -1258,6 +1258,13 @@ def _clouds_profiles(sides, measured, kill, relative, misses, notes):
     bands, over = _member_bands(reactions["treatment"], reactions["control"], line=PROFILE_WORST_MEDIAN_MS,
                                 what=f"median reaction to a cloud ({basis})", values="reactions to a cloud",
                                 short="reactions", kill_into=kill, notes=notes)
+    # A failed control's stayed exposures count at the cloud's life in its members' medians, which can spare a member
+    # over the band; never a false keep (a failed control is never kept against), but the receipt says which.
+    for b in over if control_failed else ():
+        if not b["kill"] and b["judged"] == "both lines":
+            notes.append(f"member {b['guid']}'s control median of {b['control_median_ms']} ms comes from a control "
+                         f"that failed its own case, where an exposure stayed in counts at {CLOUD_STAYED_MS} ms: its "
+                         f"rise of {b['rise_ms']} ms may read low (a failed control is never a keep)")
     if not bands:
         measured["worst_member"], measured["members_over_line"] = None, []
         misses.append(f"no member gave {MIN_MEMBER_DRAWS} reactions to a cloud in the treatment")
@@ -1284,17 +1291,21 @@ def _member_band(guid, treated, own, line=PROFILE_WORST_MEDIAN_MS):
 
 def _member_bands(treated, control, *, line, what, values, short, kill_into, notes):
     """Every profiled member against itself (_member_band at `line`): `treated` and `control` map a guid to its values
-    on each side. A member with fewer than MIN_MEMBER_DRAWS values in the treatment is not judged; one with fewer in
-    the control is judged on the line alone; one over the line within PROFILE_WORST_RISE_MS of its own control is as
-    slow without its profile. A note names each; each kill goes to `kill_into`. `what` names the median ("median
-    start from fall-behind"), `values` and `short` the values in full and in short ("starts from fall-behind",
-    "starts"). Returns (bands by guid, the members over the line, slowest first)."""
+    on each side. A member with fewer than MIN_MEMBER_DRAWS values in the treatment is not judged, nor is one only
+    the control timed; one with fewer in the control is judged on the line alone; one over the line within
+    PROFILE_WORST_RISE_MS of its own control is as slow without its profile. A note names each; each kill goes to
+    `kill_into`. `what` names the median ("median start from fall-behind"), `values` and `short` the values in full
+    and in short ("starts from fall-behind", "starts"). Returns (bands by guid, the members over the line, slowest
+    first)."""
     bands = {g: _member_band(g, a, control.get(g, []), line)
              for g, a in sorted(treated.items()) if len(a) >= MIN_MEMBER_DRAWS}
     for g, a in sorted(treated.items()):
         if len(a) < MIN_MEMBER_DRAWS:
             notes.append(f"member {g} gave {len(a)} {values} in the treatment (fewer than {MIN_MEMBER_DRAWS}): not "
                          f"judged on the {line} ms line")
+    for g, a in sorted(control.items()):
+        if g not in treated:
+            notes.append(f"member {g} gave {len(a)} {values} in the control and none in the treatment: not judged")
     over = sorted((b for b in bands.values() if b["median_ms"] > line), key=lambda b: (-b["median_ms"], b["guid"]))
     for b in bands.values():
         if b["judged"] == "band alone":

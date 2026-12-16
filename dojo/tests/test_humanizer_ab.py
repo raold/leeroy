@@ -1309,7 +1309,8 @@ class CloudsProfilesVerdictTest(unittest.TestCase):
         measured = result["measured"]
         self.assertIn("urgent", measured["scope"])
         self.assertTrue(measured["success"]["urgent_spread"]["met"])
-        self.assertEqual([run["members_waited"] for run in measured["urgent"]["runs"]], [24, 24, 24])
+        self.assertEqual([run["members_drew"] for run in measured["urgent"]["runs"]], [24, 24, 24])
+        self.assertNotIn("members_waited", measured["urgent"]["runs"][0])
         self.assertAlmostEqual(measured["inside_paired"]["mean_rise_ms"], 150.0)
         self.assertEqual([r["members"] for r in measured["inside_paired"]["pairs"]], [9, 9, 9])
         self.assertEqual(measured["worst_member"]["median_ms"], 850)
@@ -1446,6 +1447,27 @@ class CloudsProfilesVerdictTest(unittest.TestCase):
         self.assertEqual(fine["decision"], "keep", fine["problems"])
         self.assertTrue(any("1500 ms line alone" in n for n in fine["notes"]), fine["notes"])
 
+    def test_a_member_the_treatment_never_timed_is_noted_not_judged(self):
+        only = cloud_member_set({})
+        del only[108]
+        result = self.judge(treatment=dict(members=only))
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        self.assertIn("member 108 gave 24 reactions to a cloud in the control and none in the treatment: not judged",
+                      result["notes"])
+
+    def test_a_failed_control_s_medians_are_flagged_where_they_spare_a_member(self):
+        # A control that failed its own case can carry stayed exposures at the cloud's life in a member's median, so a
+        # member over the band within 250 ms of it may be spared by an inflated median. Never a false keep (the decision
+        # is control_failed), but the receipt says so for each member it spared.
+        spared = self.judge(treatment=dict(members=cloud_member_set({100: 1700})),
+                            control=dict(deaths=1, members=cloud_member_set({100: 1600})))
+        self.assertEqual(spared["decision"], "control_failed")
+        self.assertTrue(any(n.startswith("member 100's control median of 1600 ms comes from a control that failed its "
+                                         "own case") for n in spared["notes"]), spared["notes"])
+        clean = self.judge(treatment=dict(members=cloud_member_set({100: 1700})),
+                           control=dict(members=cloud_member_set({100: 1600})))
+        self.assertFalse(any("failed its own case" in n for n in clean["notes"]), clean["notes"])
+
     def test_hits_stay_relative_to_the_humanizer_alone(self):
         self.assertEqual(self.judge(control=dict(hits=18), treatment=dict(hits=21))["decision"], "keep")
         over = self.judge(control=dict(hits=18), treatment=dict(hits=22))
@@ -1485,7 +1507,7 @@ class CloudsProfilesVerdictTest(unittest.TestCase):
                               urgent_delays=240)
         narrow = self.judge(by_pair={3: dict(lines=seven)})
         self.assertEqual(narrow["decision"], "not_exercised")
-        self.assertEqual(narrow["measured"]["urgent"]["runs"][2]["members_waited"], 7)
+        self.assertEqual(narrow["measured"]["urgent"]["runs"][2]["members_drew"], 7)
 
     def test_without_urgent_waits_it_is_not_exercised(self):
         result = self.judge(urgents=0)
@@ -2162,6 +2184,13 @@ class FollowProfilesVerdictTest(unittest.TestCase):
         self.assertEqual(len(both["kill_reasons"]), 1, both["kill_reasons"])
         self.assertIn("mean follow draw", both["kill_reasons"][0])
         self.assertEqual(self.judge(by_pair={1: dict(deaths=1)}, salts=(11, 11, 33))["decision"], "kill")
+
+    def test_a_member_the_treatment_never_timed_is_noted_not_judged(self):
+        gone = {(8, leg): start(leg, end="arrived") for leg in range(8)}
+        result = self.judge(treatment=dict(own=1300, changes=gone))
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        self.assertIn("member 108 gave 24 starts from fall-behind in the control and none in the treatment: not "
+                      "judged", result["notes"])
 
     def test_busy_starts_and_the_set_out_timing_are_reported_not_judged(self):
         busy = {(0, leg): start(leg, 1300, busy=poison.BUSY_SEATED | poison.BUSY_DRINKING) for leg in range(2)}
