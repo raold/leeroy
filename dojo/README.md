@@ -726,6 +726,44 @@ profiles: plumbing), as must every `humanizer_member` line.
   `poison-follow` 5 pairs are required. On `poison-clouds` each run gives about 8 urgent delays a member, so 3 pairs
   suffice.
 
+### Per-spell hit readout and the Deathwhisper A/B
+
+Every `offline-acceptance` observation carries `spell_hits`, mod-dojo's readout of a watched spell list on the run's
+own map: Death and Decay (71001, 72108, 72109, 72110), Fel Lightning (66528, 67029, 67030, 67031), Rain of Fire
+(28794, 54099) and Grobbulus's cloud poison (28241, and its 25-man 54363). For each member slot (1-10) it counts the
+landed periodic `ticks` (`ModifyPeriodicDamageAurasTick`, after the core's alive, immunity and miss checks) and direct
+`hits` (`ModifySpellDamageTaken`, after the hit roll), so a Shadow Bolt from Lady Deathwhisper is never counted as her
+Death and Decay. It counts each spell's `casts`, and for a spell that leaves an area (a persistent area aura) it keeps
+each cast's landing: when (`at_ms` on the fixture clock, `clock_ms`), the caster's health and mana then, the members
+under it at the landing (`landed`) and ever (`bodies`), its `applications` and the ticks it dealt (`hits`). Losses are
+counted, never hidden: `landings_dropped` (64 kept), `unjoined_casts` and `unattributed_ticks`. The observation also
+carries `boss_health`: Lady Deathwhisper's and Lord Jaraxxus's health and mana, every row.
+
+`realm --layout <layout> deathwhisper-ab --pairs N` is #606's receipt (Deathwhisper spacing and Death and Decay
+stop-casts). It runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
+writing `Leeroy.Mechanics.Spacing` and `Leeroy.Mechanics.StopCasts` (0 for the control, 1 for the treatment) into the
+realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores them afterwards.
+`deathwhisper-ab --receipts DIR...` judges runs made another way, in run order, two to a pair (each run's arm is its
+`mechanic_spacing on` line's `spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. Each
+run's report also lists its whole readout by spell (`readout_totals`). The pre-registered lines (`deathwhisper.py`),
+pooled over complete pairs:
+
+- **Phases.** Phase one runs to mod-leeroy's `mechanic_spacing regroup` line, which it logs once she is at or under
+  95% health. Server.log is not time-stamped here, so each Death and Decay cast is placed by her health at its landing
+  (the same test) and its hits are its own ticks. Her `boss_health` row must agree: the regroup line exists exactly
+  when the row falls to 95%, its `seconds=` is within 5 s of the row's phase one, and no cast is on the wrong side of
+  the row's fall. A disagreement is a plumbing line; so are the gate's own (one `on` line per run with its arm's
+  `spacing=`, an `off` line in a run that killed her, `moves=` 0 in the control and above 0 in the treatment) and the
+  readout's losses. Such a run is invalid and its pair incomplete. Deaths split on the same rows.
+- **keep:** Death and Decay hits per member per cast at least 20% lower in the treatment in both phases; no rise in
+  deaths (either phase) or wipes; `p2_per_bot_min` at most 10 in every run.
+- **kill:** the treatment's rate above the control's in either phase; a rise in deaths or wipes; the treatment's median
+  phase-two kill time (`p2_seconds`, runs that killed her) more than 15% longer; `p2_per_bot_min` above 20 in any run.
+- **hold:** `p2_per_bot_min` above 10 up to 20, `p2_cut` more than half of `p2_moves`, or neither keep nor kill.
+- The churn lines skip a run whose phase two lasted under 20 s, with a note. Fewer than 4 complete pairs is
+  `not_exercised`; receipts of different builds (revisions and worldserver hash; the staged configs differ by arm)
+  or fixture checkpoints are `invalid`. Only `keep` exits 0.
+
 ### Open-world leading
 
 `realm --layout <layout> lead-acceptance` uses the same synthetic guild checkpoint
