@@ -10,7 +10,7 @@ from conftest import make_persona, seed_test_cast
 from leeroy_mind.discord.presence import Presence
 from leeroy_mind.human import HumanIdentity
 from leeroy_mind.personas.io import PersonaCache, load_persona
-from leeroy_mind.playstyle import style
+from leeroy_mind.playstyle import skill, style
 from leeroy_mind.server.rhythm import choose_cast, choose_seed_and_channel
 from leeroy_mind.server.seats import away_seats
 from leeroy_mind.server.seeds import Seed
@@ -120,6 +120,16 @@ def test_skill_overlay_changes_style_within_its_bounds(role):
     assert middle == plain
     for s in (star, fire, middle):
         assert s.wait in (0, 2, 3, 4, 5, 6)
+
+
+def test_skill_overlay_names_the_skill_native_profiles_read():
+    p = make_persona(101, "Test101")
+    for played in ("solid", "clutch", "sloppy"):
+        q = replace(p, play=replace(p.play, skill=played))
+        assert skill(q) == played
+        assert skill(overlay(q, skill="star")) == "clutch"
+        assert skill(overlay(q, skill="middle")) == "solid"
+        assert skill(overlay(q, skill="fire")) == "sloppy"
 
 
 def test_activities_reach_the_planner_inputs(store):

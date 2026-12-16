@@ -29,6 +29,16 @@ struct Entry
 // Rank 0..14 for every input guid. Ineligible (fewer than minKills kills, or no honor) is 0.
 std::unordered_map<std::uint32_t, std::uint8_t> AssignRanks(std::vector<Entry> const& entries, std::uint32_t minKills);
 
+// Leeroy.PvpStanding.BotHonorPercent: the share of its honor a character on a random-bot account counts toward its
+// standing, since random bots play battlegrounds around the clock (33: as if they played 8 hours a day). 1..100.
+constexpr std::uint32_t kDefaultBotHonorPercent = 33;
+constexpr std::uint32_t kMinBotHonorPercent = 1;
+constexpr std::uint32_t kMaxBotHonorPercent = 100;
+std::uint32_t ClampBotHonorPercent(std::uint32_t percent);
+// The honor a character counts toward its standing: on a random-bot account honor x percent / 100 (the percent
+// clamped), anyone else's whole. At 100 it is the honor itself, bit for bit.
+double CountedHonor(double honor, bool botAccount, std::uint32_t botHonorPercent);
+
 // CharTitles id for a rank: Alliance 1..14, Horde 15..28; 0 for rank 0.
 std::uint32_t TitleId(std::uint8_t rank, std::uint8_t team);
 // Client lifetime rank byte: client rank 5 is rank 1; 0 for rank 0.
