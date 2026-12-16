@@ -643,7 +643,8 @@ Only `raid-acceptance --scenario poison` (one bot) sets it, on its candidate sid
 
 #### Skill profiles (`--flip profiles`)
 
-`realm --layout <layout> humanizer-ab --flip profiles --case poison-cross|toc-slime-pools [--pairs 5]` judges
+`realm --layout <layout> humanizer-ab --flip profiles --case poison-cross|toc-slime-pools|poison-clouds|poison-follow
+[--pairs 5]` judges
 mod-leeroy's skill profiles (`Leeroy.Humanizer.Profiles`) instead of the humanizer itself. Both sides run the
 humanizer (`Enable`, `Space`, `Delay`, `Facing`, `Measure` = 1, `ProfileSpread = 1`); the control has `Profiles = 0`,
 the treatment `Profiles = 1`, and each pair its own seed salt (`Leeroy.Humanizer.SeedSalt`, staged on both arms as in
@@ -681,7 +682,8 @@ profiles: plumbing), as must every `humanizer_member` line.
   Neither `poison-cross` nor `toc-slime-pools` reaches them: Living Poison walks, so its exits never wait, and a Slime
   Pool has landed when the responder answers it, so its delay is skipped (`urgent_skipped`); an offline raid's members
   are fenced from the hazard exit. `poison-clouds` does (a static zone under every member, no landing deadline): on it
-  the urgent spread is the target and the follow spread is not judged (nobody follows). Its control already runs the
+  the urgent spread is the target and the follow spread is not judged (nobody follows); on `poison-follow` the follow
+  spread is, each case judging the path it makes act (below). Its control already runs the
   humanizer, so its lines stay relative (PM ruling, 2026-12-12): hits within the 1.2x keep target and the shared 1.5x
   kill line, no death, and time inside a cloud paired by member, killed when the mean over pairs of the members' rise
   per exposure is over 250 ms and so is a majority of pairs (the profiles keep the population's mean reaction; a mean
@@ -696,6 +698,23 @@ profiles: plumbing), as must every `humanizer_member` line.
   inside) and after the absolute ones (a death, the cost lines, the members' band), and it is `not_exercised`
   unless every treatment run waited 30 urgent delays, had 8 members a cloud began with inside it and 8 with an urgent
   draw in their own `humanizer_member` lines (which count every draw whole, whatever the onset anchor left to wait).
+- **`poison-follow`** (PM ruling, pre-registered 2026-12-16 before any run) makes the follow delay act on stock
+  follow, so the follow spread is its keep. Each start is timed from the member's own fall-behind, as in the enable
+  flip's case; both arms of a pair share one salt and the salts differ across pairs.
+
+  | poison-follow, profiles flip | Line |
+  |---|---|
+  | K4 (kill) | hits per member-minute over 1.2x the control's (the flip's own +20%, no floor: against a control without hits one hit kills), a treatment death beyond the control's, the shared cost lines |
+  | K1 (kill) | the treatment's mean follow draw outside 1250-1750 ms over at least 100 draws, since the profiles keep the population's mean; fewer is a miss |
+  | salt gate | `not_exercised` on missing, equal or unechoed salts, the relative reasons set aside in a note |
+  | K2, K3 (kill) | exactly the enable flip's: over 1% of the moved starts free at their fall-behind past 4000 ms + the control's p90 + the member's AI update + one tick (a scaled or lapsed draw stays within the class's 4.0 s), and the never-moved share over the control's by more than 1 point |
+  | population shift (kill) | the treatment's median start from fall-behind more than 250 ms above the control's; more than 250 ms below is a miss (the profiles made everyone faster) |
+  | worst member (kill) | a profiled member's median start from fall-behind over 1900 ms (1216a's 1254 ms x the slowest reaction scale 1.3, plus 250) and over its own control median by more than 250 ms; with fewer than 5 control starts the 1900 ms line alone, with fewer than 5 in the treatment not judged, a note naming each; the receipt lists both medians and both n (`follow.members_over_line`, `follow.worst_member`) |
+  | floors | every treatment run drew 30 follow delays and timed 30 starts from fall-behind over 8 members (else `not_exercised`); the follow spread is measurable, 8 members with 5 or more follow draws on both sides (else a miss) |
+  | keep | the follow spread at least 0.25, its members apart and apart more than in the control beyond chance, and no kill |
+
+  The order: K4 and K1, the salt gate, the relative kills, the floors, then `hold` or `keep`. Stacking, herd, facing,
+  the set-out timing and busy at the fall-behind against busy in the hold are reported, not judged.
 - Use 5 pairs for `poison-cross`: at about 20 follow delays a member, 3 pairs can miss the line by chance. On
   `poison-clouds` each run gives about 8 urgent delays a member, so 3 pairs suffice.
 

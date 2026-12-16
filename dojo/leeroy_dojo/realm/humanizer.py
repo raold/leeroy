@@ -52,7 +52,12 @@ fall-behind (the last tick stock follow's test turned true before its first move
 kept beside it, reported. Its lines (PM, pre-registered after the 1215b window was ruled instrument-limited) read those
 starts, the busy ones apart, the minute lines' follow delays and their mean draw; the shared hits, deaths and cost
 lines stand, and stacking, herd and facing are reported, not judged (his legs are not a fight). The order: absolute
-kills, relative kills, not_exercised, then hold or keep (_follow_verdict).
+kills, relative kills, not_exercised, then hold or keep (_follow_verdict). Its profiles flip (PM ruling, pre-registered
+2026-12-16) judges the follow spread there (_follow_profiles): K4 with the flip's 1.2x hits line and deaths beyond the
+control's, K1, the salt gate, K2 and K3 as the enable flip's, the population's median start from fall-behind within
+PROFILE_FOLLOW_SHIFT_MS above the control's, every profiled member's within PROFILE_FOLLOW_WORST_MS or
+PROFILE_WORST_RISE_MS of its own control, the floors, then keep on the spread. The keep's scope covers the urgent path
+from poison-clouds and the follow delay from poison-follow, each from its own case.
 """
 from __future__ import annotations
 
@@ -165,6 +170,14 @@ CLOUD_STAYED_MS = poison.STAYED_MS
 PROFILE_INSIDE_TOLERANCE_MS = 250.0
 PROFILE_WORST_MEDIAN_MS = 1500
 PROFILE_WORST_RISE_MS = 250
+# poison-follow, the profiles flip (PM ruling, pre-registered 2026-12-16 before any run; PM log 10:2x): both sides
+# humanized, the control with Profiles 0. The profiles keep the population's mean, so the treatment's median start from
+# fall-behind may sit at most PROFILE_FOLLOW_SHIFT_MS above the control's (as far below is a miss: they made everyone
+# faster), and every profiled member's median start from fall-behind at most PROFILE_FOLLOW_WORST_MS, or within
+# PROFILE_WORST_RISE_MS of its own control median: the 1216a population median from fall-behind (1254 ms) times the
+# slowest reaction scale (1.3) plus 250 ms is about 1880, which the PM set at 1900.
+PROFILE_FOLLOW_SHIFT_MS = 250
+PROFILE_FOLLOW_WORST_MS = 1900
 CLOUD_MEMBERS = 9
 MIN_PAIRS = 3
 MAX_PAIRS = 20
@@ -754,7 +767,7 @@ def _stacking(runs):
 def _profiles_success(sides, measured, rate, misses, notes, case=None):
     """The profiles flip's keep targets: hits within +20% of control and the spread between members, scoped to what
     acted in the treatment (`measured["scope"]`). On poison-clouds the urgent spread is the target: nobody follows
-    there, and the urgent delay is what the case is for."""
+    there, and the urgent delay is what the case is for; on poison-follow the follow spread is."""
     keep_line = HIT_KEEP * rate["control"]
     success = dict(hits=dict(value=rate["treatment"], target=f"<= {HIT_KEEP} x control ({keep_line:.3f})",
                              met=rate["treatment"] <= keep_line))
@@ -903,16 +916,27 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
         plumbing.append("no exposure to compare hits over")
         return result("invalid")
     control, treatment = measured["control"], measured["treatment"]
-    line = max(HIT_RISE * rate["control"], rate["control"] + HIT_FLOOR)
+    # poison-follow's profiles flip (PM, pre-registered): K4's hits line is the flip's own +20% (HIT_KEEP), and only a
+    # death beyond the control's kills, since both sides run the humanizer.
+    follow_profiles = profiles and case == "poison-follow"
+    line = (HIT_KEEP * rate["control"] if follow_profiles
+            else max(HIT_RISE * rate["control"], rate["control"] + HIT_FLOOR))
     measured["hit_line"] = line
     # poison-clouds' enable flip pays a stated hits cost for reacting like a person (CLOUDS_HIT_BUDGET), its own line;
     # its profiles flip, against the humanizer alone, keeps this one, as a relative kill (a failed control voids it).
     relative = []
-    if rate["treatment"] > line and (case != "poison-clouds" or profiles):
+    if follow_profiles and rate["treatment"] > line:
+        kill.append(f"hits rose to {rate['treatment']:.3f} per member-minute against the control's "
+                    f"{rate['control']:.3f}, over {HIT_KEEP} x control ({line:.3f})")
+    elif rate["treatment"] > line and (case != "poison-clouds" or profiles):
         (relative if case == "poison-clouds" else kill).append(
             f"hits rose to {rate['treatment']:.3f} per member-minute against the control's {rate['control']:.3f}, "
             f"over the line {line:.3f}")
-    if treatment["deaths"]:
+    if follow_profiles:
+        if (treatment["deaths"] or 0) > (control["deaths"] or 0):
+            kill.append(f"the treatment lost {treatment['deaths']} members, more than the control's "
+                        f"{control['deaths'] or 0}")
+    elif treatment["deaths"]:
         kill.append(f"the treatment lost {treatment['deaths']} members")
     if control["deaths"]:
         notes.append(f"the control lost {control['deaths']} members: its own baseline is not clean")
@@ -961,6 +985,8 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
             control_failed, exercised = _clouds_profiles(sides, measured, kill, relative, misses, notes)
             _profiles_success(sides, measured, rate, misses, notes, case)
             return _clouds_decision(kill, relative, control_failed, exercised, misses, notes, result)
+        if case == "poison-follow":
+            return _follow_profiles(sides, measured, rate, kill, misses, notes, result, pairs)
         _profiles_success(sides, measured, rate, misses, notes, case)
         return result("kill" if kill else "hold" if misses else "keep")
     acted = treatment["stacking"]["acted"]
@@ -1229,12 +1255,9 @@ def _clouds_profiles(sides, measured, kill, relative, misses, notes):
             for guid, m in (r.get("cloud_members") or {}).items():
                 reactions[side].setdefault(guid, []).extend(m.get(key) or [])
     # Every member with MIN_MEMBER_DRAWS reactions, each against itself in the control (PM ruling 2026-12-15).
-    bands = {g: _member_band(g, a, reactions["control"].get(g, []))
-             for g, a in sorted(reactions["treatment"].items()) if len(a) >= MIN_MEMBER_DRAWS}
-    for g, a in sorted(reactions["treatment"].items()):
-        if len(a) < MIN_MEMBER_DRAWS:
-            notes.append(f"member {g} gave {len(a)} reactions to a cloud in the treatment (fewer than "
-                         f"{MIN_MEMBER_DRAWS}): not judged on the {PROFILE_WORST_MEDIAN_MS} ms line")
+    bands, over = _member_bands(reactions["treatment"], reactions["control"], line=PROFILE_WORST_MEDIAN_MS,
+                                what=f"median reaction to a cloud ({basis})", values="reactions to a cloud",
+                                short="reactions", kill_into=kill, notes=notes)
     if not bands:
         measured["worst_member"], measured["members_over_line"] = None, []
         misses.append(f"no member gave {MIN_MEMBER_DRAWS} reactions to a cloud in the treatment")
@@ -1242,39 +1265,53 @@ def _clouds_profiles(sides, measured, kill, relative, misses, notes):
     worst = max(bands.values(), key=lambda b: b["median_ms"])
     measured["worst_member"] = dict(worst, line_ms=PROFILE_WORST_MEDIAN_MS, rise_line_ms=PROFILE_WORST_RISE_MS,
                                     basis=basis)
-    over = sorted((b for b in bands.values() if b["median_ms"] > PROFILE_WORST_MEDIAN_MS),
-                  key=lambda b: (-b["median_ms"], b["guid"]))
     measured["members_over_line"] = over
-    for b in bands.values():
-        if b["judged"] == "band alone":
-            notes.append(f"member {b['guid']}'s control gave {b['control_n']} reactions to a cloud (fewer than "
-                         f"{MIN_MEMBER_DRAWS}): it is judged on the {PROFILE_WORST_MEDIAN_MS} ms line alone")
-    for b in over:
-        took = (f"member {b['guid']}'s median reaction to a cloud ({basis}) took {b['median_ms']} ms (n {b['n']}), "
-                f"over {PROFILE_WORST_MEDIAN_MS} ms")
-        own = f"its own control median of {b['control_median_ms']} ms (n {b['control_n']})"
-        if b["kill"] and b["judged"] == "band alone":
-            kill.append(f"{took}, on the line alone: its control gave {b['control_n']} reactions (fewer than "
-                        f"{MIN_MEMBER_DRAWS})")
-        elif b["kill"]:
-            kill.append(f"{took}, and {b['rise_ms']} ms over {own}: more than {PROFILE_WORST_RISE_MS} ms")
-        else:
-            notes.append(f"{took}, but within {PROFILE_WORST_RISE_MS} ms of {own}: as slow without its profile, so "
-                         "no kill")
     return control_failed, exercised
 
 
-def _member_band(guid, treated, own):
-    """One member's reaction band on the profiles flip (PM ruling 2026-12-15, pre-registered): its treatment median
-    (MIN_MEMBER_DRAWS or more reactions) kills when over PROFILE_WORST_MEDIAN_MS and over its own control median by
-    more than PROFILE_WORST_RISE_MS; with fewer than MIN_MEMBER_DRAWS control reactions (none included) the band alone
-    judges it."""
+def _member_band(guid, treated, own, line=PROFILE_WORST_MEDIAN_MS):
+    """One member's band on the profiles flip (PM rulings 2026-12-15 and 2026-12-16, pre-registered): its treatment
+    median (MIN_MEMBER_DRAWS or more values) kills when over `line` (PROFILE_WORST_MEDIAN_MS for a reaction to a cloud,
+    PROFILE_FOLLOW_WORST_MS for a start from fall-behind) and over its own control median by more than
+    PROFILE_WORST_RISE_MS; with fewer than MIN_MEMBER_DRAWS control values (none included) the band alone judges it."""
     median, base = poison._quantile(treated, 0.5), poison._quantile(own, 0.5)
     alone = len(own) < MIN_MEMBER_DRAWS
     rise = median - base if base is not None else None
-    kill = median > PROFILE_WORST_MEDIAN_MS and (alone or rise > PROFILE_WORST_RISE_MS)
+    kill = median > line and (alone or rise > PROFILE_WORST_RISE_MS)
     return dict(guid=guid, median_ms=median, n=len(treated), control_median_ms=base, control_n=len(own), rise_ms=rise,
                 judged="band alone" if alone else "both lines", kill=kill)
+
+
+def _member_bands(treated, control, *, line, what, values, short, kill_into, notes):
+    """Every profiled member against itself (_member_band at `line`): `treated` and `control` map a guid to its values
+    on each side. A member with fewer than MIN_MEMBER_DRAWS values in the treatment is not judged; one with fewer in
+    the control is judged on the line alone; one over the line within PROFILE_WORST_RISE_MS of its own control is as
+    slow without its profile. A note names each; each kill goes to `kill_into`. `what` names the median ("median
+    start from fall-behind"), `values` and `short` the values in full and in short ("starts from fall-behind",
+    "starts"). Returns (bands by guid, the members over the line, slowest first)."""
+    bands = {g: _member_band(g, a, control.get(g, []), line)
+             for g, a in sorted(treated.items()) if len(a) >= MIN_MEMBER_DRAWS}
+    for g, a in sorted(treated.items()):
+        if len(a) < MIN_MEMBER_DRAWS:
+            notes.append(f"member {g} gave {len(a)} {values} in the treatment (fewer than {MIN_MEMBER_DRAWS}): not "
+                         f"judged on the {line} ms line")
+    over = sorted((b for b in bands.values() if b["median_ms"] > line), key=lambda b: (-b["median_ms"], b["guid"]))
+    for b in bands.values():
+        if b["judged"] == "band alone":
+            notes.append(f"member {b['guid']}'s control gave {b['control_n']} {values} (fewer than "
+                         f"{MIN_MEMBER_DRAWS}): it is judged on the {line} ms line alone")
+    for b in over:
+        took = f"member {b['guid']}'s {what} took {b['median_ms']} ms (n {b['n']}), over {line} ms"
+        own = f"its own control median of {b['control_median_ms']} ms (n {b['control_n']})"
+        if b["kill"] and b["judged"] == "band alone":
+            kill_into.append(f"{took}, on the line alone: its control gave {b['control_n']} {short} (fewer than "
+                             f"{MIN_MEMBER_DRAWS})")
+        elif b["kill"]:
+            kill_into.append(f"{took}, and {b['rise_ms']} ms over {own}: more than {PROFILE_WORST_RISE_MS} ms")
+        else:
+            notes.append(f"{took}, but within {PROFILE_WORST_RISE_MS} ms of {own}: as slow without its profile, so "
+                         "no kill")
+    return bands, over
 
 
 def _follow_side(runs):
@@ -1345,25 +1382,22 @@ def _follow_report(sides, measured, pairs):
     return report
 
 
-def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
-    """poison-follow's pre-registered lines (see FOLLOW_*), with the PM's round-1 order: absolute kills (K4's shared
-    deaths, cost and hits lines, already in `kill`; K1 the mean draw), then pairs not on distinct salts (not_exercised:
-    the relative lines' counts carry replayed draws, so their kills are set aside in a note), then the relative kills
-    (K2 a hold that outlives its draw, K3 the never-moved share, a median shift over the band), then the other
-    not_exercised floors, then hold (a miss: a shift under the band, too few draws to check K1, receipts with no
-    fall-behind) or keep. No control gate: K3 is relative to the control. The set-out timing, busy and carried starts,
-    casts begun in a hold, stacking, herd and facing are reported, not judged."""
-    report = _follow_report(sides, measured, pairs)
-    control, treatment = report["control"], report["treatment"]
-    relative = []
-    measured["success"] = {}
-    notes.append("stacking, herd and facing are reported, not judged: his legs are a walk, and poison-follow's lines "
-                 "are the follow starts and draws")
-    notes.append("busy starts (seated, drinking, casting or channelling at the fall-behind or in the hold before the "
-                 "move), starts carried over from the last leg and casts begun in a hold are reported per side, not "
-                 "judged; the set-out timing is reported beside the fall-behind's")
-    # not_exercised: every treatment run drew the delays and timed the starts from fall-behind over enough members,
-    # and the pairs ran on distinct salts.
+def _follow_own(runs):
+    """A side's starts timed from their own fall-behind (the readout's `starts`: moved and never moved, carried and
+    unanchored out), by guid."""
+    out = {}
+    for r in runs:
+        for x in r.get("follow_records") or []:
+            if x["end"] in poison.FOLLOW_TIMED_ENDS and x["own_ms"] is not None:
+                out.setdefault(x["guid"], []).append(x["own_ms"])
+    return out
+
+
+def _follow_floors(report, notes):
+    """poison-follow's not_exercised floors: whether every treatment run drew FOLLOW_MIN_DELAYS follow delays and timed
+    FOLLOW_MIN_STARTS starts from fall-behind over FOLLOW_MIN_MEMBERS members, with a note naming each run short of
+    them, and one when the pairs did not run on distinct salts."""
+    treatment = report["treatment"]
     short = [run for run in treatment["runs"]
              if run["follow_delays"] < FOLLOW_MIN_DELAYS or (run["own_timed"] or 0) < FOLLOW_MIN_STARTS
              or (run["members_own_timed"] or 0) < FOLLOW_MIN_MEMBERS]
@@ -1380,16 +1414,74 @@ def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
                      "arms and stated by each run's world: " + "; ".join(
                          f"pair {row['pair']} {row['salt']} (logged control {row['echoed']['control']}, treatment "
                          f"{row['echoed']['treatment']})" for row in report["salts"]) + ")")
-    # K1: the mean draw, over enough draws.
+    return exercised
+
+
+def _follow_k1(report, kill, misses):
+    """K1: the treatment's mean follow draw within FOLLOW_DRAW_BAND_MS, judged over FOLLOW_MIN_DRAWS draws."""
     low, high = FOLLOW_DRAW_BAND_MS
-    draws, mean = treatment["follow_delays"], treatment["mean_follow_draw_ms"]
+    draws, mean = report["treatment"]["follow_delays"], report["treatment"]["mean_follow_draw_ms"]
     report["k1"] = dict(draws=draws, mean_ms=mean, band_ms=list(FOLLOW_DRAW_BAND_MS), judged=draws >= FOLLOW_MIN_DRAWS)
     if draws < FOLLOW_MIN_DRAWS:
         misses.append(f"too few draws to check the follow draw: {draws} pooled ({FOLLOW_MIN_DRAWS} are needed)")
     elif not low <= mean <= high:
         kill.append(f"the mean follow draw was {mean:.0f} ms over {draws} draws, outside {low}-{high} ms (the normal "
                     "class's mean 1.5 s)")
-    judged = (control.pop("_judged"), treatment.pop("_judged"))
+
+
+def _follow_k2(report, judged, relative):
+    """K2, a hold that outlives its draw: start by start against its member's own line, over the moved starts not busy
+    when they fell behind (a start that turned busy in its hold is judged); `judged` holds each side's."""
+    p90 = poison._quantile([x["own_ms"] for x in judged[0]], 0.9)
+    base = FOLLOW_CLAMP_MS + p90 + report["tick_ms"]
+    late = [dict(guid=x["guid"], leg=x["leg"], own_ms=x["own_ms"],
+                 line_ms=base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD)
+            for x in judged[1] if x["own_ms"] > base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD]
+    n = len(judged[1])
+    report["k2"] = dict(control_p90_ms=p90, tick_ms=report["tick_ms"], base_line_ms=base, late=len(late),
+                        starts=n, share=len(late) / n, late_starts=late)
+    if 100 * len(late) > FOLLOW_LATE_PERCENT * n:
+        relative.append(f"{len(late)} of {n} treatment starts free at their fall-behind ({len(late) / n:.1%}) "
+                        f"came more than "
+                        f"{FOLLOW_CLAMP_MS} ms (the clamp) + the control's p90 {p90} ms + the member's AI "
+                        f"update ({FOLLOW_REACT_MS} + guid % {FOLLOW_REACT_SPREAD} ms) + one tick "
+                        f"({report['tick_ms']} ms) after their own fall-behind: a hold that outlived its draw "
+                        f"(over {FOLLOW_LATE_PERCENT}%)")
+
+
+def _follow_k3(report, relative, misses):
+    """K3: the never-moved share against the control's (arrived legs out, busy starts in), exactly in whole starts."""
+    (cs, cn), (ts, tn) = ((side["still"], side["moved"] + side["still"])
+                          for side in (report["control"], report["treatment"]))
+    if not cn or not tn:
+        misses.append("no follow start from rest was timed on a side")
+    elif 100 * (ts * cn - cs * tn) > FOLLOW_STILL_GAP_POINTS * tn * cn:
+        relative.append(f"the treatment's members never followed in {ts} of {tn} starts from rest ({ts / tn:.1%}) "
+                        f"against the control's {cs} of {cn} ({cs / cn:.1%}): over it by more than "
+                        f"{FOLLOW_STILL_GAP_POINTS} point (arrived legs out, busy and carried starts in)")
+
+
+def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
+    """poison-follow's pre-registered lines (see FOLLOW_*), with the PM's round-1 order: absolute kills (K4's shared
+    deaths, cost and hits lines, already in `kill`; K1 the mean draw), then pairs not on distinct salts (not_exercised:
+    the relative lines' counts carry replayed draws, so their kills are set aside in a note), then the relative kills
+    (K2 a hold that outlives its draw, K3 the never-moved share, a median shift over the band), then the other
+    not_exercised floors, then hold (a miss: a shift under the band, too few draws to check K1, receipts with no
+    fall-behind) or keep. No control gate: K3 is relative to the control. The set-out timing, busy and carried starts,
+    casts begun in a hold, stacking, herd and facing are reported, not judged."""
+    report = _follow_report(sides, measured, pairs)
+    relative = []
+    measured["success"] = {}
+    notes.append("stacking, herd and facing are reported, not judged: his legs are a walk, and poison-follow's lines "
+                 "are the follow starts and draws")
+    notes.append("busy starts (seated, drinking, casting or channelling at the fall-behind or in the hold before the "
+                 "move), starts carried over from the last leg and casts begun in a hold are reported per side, not "
+                 "judged; the set-out timing is reported beside the fall-behind's")
+    # not_exercised: every treatment run drew the delays and timed the starts from fall-behind over enough members,
+    # and the pairs ran on distinct salts.
+    exercised = _follow_floors(report, notes)
+    _follow_k1(report, kill, misses)
+    judged = (report["control"].pop("_judged"), report["treatment"].pop("_judged"))
     if report["format"] != "fall_behind":
         misses.append("the receipts carry no fall-behind (a build from before the instrument fix): K2, K3 and the keep "
                       "shift cannot be read; the set-out timing is reported only")
@@ -1397,23 +1489,7 @@ def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
     if not judged[0] or not judged[1]:
         misses.append("no moved start free at its fall-behind was timed from it on a side")
     else:
-        # K2: a hold that outlives its draw, start by start against its member's own line, over the moved starts not
-        # busy when they fell behind (a start that turned busy in its hold is judged).
-        p90 = poison._quantile([x["own_ms"] for x in judged[0]], 0.9)
-        base = FOLLOW_CLAMP_MS + p90 + report["tick_ms"]
-        late = [dict(guid=x["guid"], leg=x["leg"], own_ms=x["own_ms"],
-                     line_ms=base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD)
-                for x in judged[1] if x["own_ms"] > base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD]
-        n = len(judged[1])
-        report["k2"] = dict(control_p90_ms=p90, tick_ms=report["tick_ms"], base_line_ms=base, late=len(late),
-                            starts=n, share=len(late) / n, late_starts=late)
-        if 100 * len(late) > FOLLOW_LATE_PERCENT * n:
-            relative.append(f"{len(late)} of {n} treatment starts free at their fall-behind ({len(late) / n:.1%}) "
-                            f"came more than "
-                            f"{FOLLOW_CLAMP_MS} ms (the clamp) + the control's p90 {p90} ms + the member's AI "
-                            f"update ({FOLLOW_REACT_MS} + guid % {FOLLOW_REACT_SPREAD} ms) + one tick "
-                            f"({report['tick_ms']} ms) after their own fall-behind: a hold that outlived its draw "
-                            f"(over {FOLLOW_LATE_PERCENT}%)")
+        _follow_k2(report, judged, relative)
         # Keep: the realized effect, from fall-behind.
         shift, (floor, ceiling) = report["median_shift_ms"], FOLLOW_SHIFT_BAND_MS
         measured["success"] = dict(shift=dict(value=shift, target=f"{floor}-{ceiling} ms",
@@ -1424,20 +1500,72 @@ def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
         elif shift < floor:
             misses.append(f"follow delay shifts starts by less than the designed draw: {shift} ms from fall-behind "
                           f"({floor}-{ceiling} ms)")
-    # K3: the never-moved share against the control's (arrived legs out, busy starts in), exactly in whole starts.
-    (cs, cn), (ts, tn) = ((side["still"], side["moved"] + side["still"]) for side in (control, treatment))
-    if not cn or not tn:
-        misses.append("no follow start from rest was timed on a side")
-    elif 100 * (ts * cn - cs * tn) > FOLLOW_STILL_GAP_POINTS * tn * cn:
-        relative.append(f"the treatment's members never followed in {ts} of {tn} starts from rest ({ts / tn:.1%}) "
-                        f"against the control's {cs} of {cn} ({cs / cn:.1%}): over it by more than "
-                        f"{FOLLOW_STILL_GAP_POINTS} point (arrived legs out, busy and carried starts in)")
+    _follow_k3(report, relative, misses)
+    return _follow_decision(kill, relative, report["independent_pairs"], exercised, misses, notes, result)
+
+
+def _follow_profiles(sides, measured, rate, kill, misses, notes, result, pairs):
+    """poison-follow, the profiles flip (PM ruling, pre-registered 2026-12-16 before any run; see PROFILE_FOLLOW_*):
+    both sides humanized, so the control is #597's follow delay alone. In order: absolute kills (K4: hits over HIT_KEEP
+    x the control's, a treatment death beyond the control's and the cost lines, already in `kill`; K1 the treatment's
+    mean draw, as the enable flip's); then pairs not on distinct salts, not_exercised with the relative reasons set
+    aside; then the relative kills: K2 and K3 exactly as the enable flip's, the population's median start from
+    fall-behind more than PROFILE_FOLLOW_SHIFT_MS above the control's (as far below is a miss), and every profiled
+    member's median start from fall-behind over PROFILE_FOLLOW_WORST_MS and over its own control median by more than
+    PROFILE_WORST_RISE_MS (the line alone with fewer than MIN_MEMBER_DRAWS control starts); then the enable flip's
+    30/30/8 floors (not_exercised) and a measurable follow spread (a miss); then keep on the follow spread target
+    (_profiles_success, scoped to what acted). Stacking, herd, facing, the set-out timing and busy at the fall-behind
+    against busy in the hold are reported, not judged."""
+    report = _follow_report(sides, measured, pairs)
+    relative = []
+    notes.append("stacking, herd, facing, the set-out timing and busy at the fall-behind against busy in the hold are "
+                 "reported, not judged: the profiles flip on poison-follow judges the follow starts, draws and spread")
+    exercised = _follow_floors(report, notes)
+    _follow_k1(report, kill, misses)
+    judged = (report["control"].pop("_judged"), report["treatment"].pop("_judged"))
+    if report["format"] != "fall_behind":
+        misses.append("the receipts carry no fall-behind (a build from before the instrument fix): K2, K3, the "
+                      "population shift and the members' line cannot be read")
+    else:
+        if not judged[0] or not judged[1]:
+            misses.append("no moved start free at its fall-behind was timed from it on a side")
+        else:
+            _follow_k2(report, judged, relative)
+        _follow_k3(report, relative, misses)
+        # The population: the profiles keep its mean, so its median start may not move far either way.
+        shift = report["median_shift_ms"]
+        medians = (report["control"]["starts"]["median_ms"], report["treatment"]["starts"]["median_ms"])
+        report["population_shift"] = dict(value_ms=shift, control_median_ms=medians[0], treatment_median_ms=medians[1],
+                                          line_ms=PROFILE_FOLLOW_SHIFT_MS)
+        took = (f"the treatment's median start from fall-behind took {medians[1]} ms against the control's "
+                f"{medians[0]} ms")
+        if shift is None:
+            misses.append("no start was timed from fall-behind on a side: the population shift cannot be read")
+        elif shift > PROFILE_FOLLOW_SHIFT_MS:
+            relative.append(f"{took}: {shift} ms later, more than {PROFILE_FOLLOW_SHIFT_MS} ms (the profiles keep the "
+                            "population's mean)")
+        elif shift < -PROFILE_FOLLOW_SHIFT_MS:
+            misses.append(f"{took}: {-shift} ms earlier, more than {PROFILE_FOLLOW_SHIFT_MS} ms (the profiles made "
+                          "everyone faster)")
+        # Every profiled member, against itself in the control.
+        starts = {side: _follow_own(sides[side]) for side in SIDES}
+        bands, over = _member_bands(starts["treatment"], starts["control"], line=PROFILE_FOLLOW_WORST_MS,
+                                    what="median start from fall-behind", values="starts from fall-behind",
+                                    short="starts", kill_into=relative, notes=notes)
+        report["members_over_line"] = over
+        worst = max(bands.values(), key=lambda b: b["median_ms"]) if bands else None
+        report["worst_member"] = worst and dict(worst, line_ms=PROFILE_FOLLOW_WORST_MS,
+                                                rise_line_ms=PROFILE_WORST_RISE_MS, basis="start from fall-behind")
+        if not bands:
+            misses.append(f"no member gave {MIN_MEMBER_DRAWS} starts from fall-behind in the treatment")
+    _profiles_success(sides, measured, rate, misses, notes, "poison-follow")
     return _follow_decision(kill, relative, report["independent_pairs"], exercised, misses, notes, result)
 
 
 def _follow_decision(kill, relative, independent, exercised, misses, notes, result):
-    """poison-follow's order: an absolute kill (K4, K1) first; then pairs not on distinct salts, which make it
-    not_exercised before a relative line (K2, K3, the shift) can decide; then the relative kills; then the other
+    """poison-follow's order, on both flips: an absolute kill (K4, K1) first; then pairs not on distinct salts, which
+    make it not_exercised before a relative line (K2, K3, the shift, the profiles flip's members) can decide; then the
+    relative kills; then the other
     not_exercised floors; then hold or keep. On pairs not on distinct salts the relative reasons are set aside in a note
     whatever decides, an absolute kill included: their counts carry replayed draws."""
     if not independent and relative:
@@ -1531,6 +1659,12 @@ def summary_line(report):
 
     def num(value, fmt="{:.3f}"):
         return fmt.format(value) if isinstance(value, (int, float)) else "n/a"
+    follow = m.get("follow") or {}
+    starts = [((follow.get(side) or {}).get("starts") or {}).get("median_ms") for side in SIDES]
+    follow_part = (f"; follow start from fall-behind: control {num(starts[0], '{}')} ms, treatment "
+                   f"{num(starts[1], '{}')} ms (shift {num(follow.get('median_shift_ms'), '{}')} ms), "
+                   f"{(follow.get('treatment') or {}).get('follow_delays', 'n/a')} follow delays (mean draw "
+                   f"{num((follow.get('treatment') or {}).get('mean_follow_draw_ms'), '{:.0f}')} ms)" if follow else "")
     if report.get("flip") == "profiles":
         spread_ = m.get("spread") or {}
         follow = spread_.get("follow") or {}
@@ -1542,13 +1676,7 @@ def summary_line(report):
                 f"{spread_.get('basis', 'n/a')}); hits/member-min control "
                 f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
                 f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
-                f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update ({report.get('out')})")
-    follow = m.get("follow") or {}
-    starts = [((follow.get(side) or {}).get("starts") or {}).get("median_ms") for side in SIDES]
-    follow_part = (f"; follow start from fall-behind: control {num(starts[0], '{}')} ms, treatment "
-                   f"{num(starts[1], '{}')} ms (shift {num(follow.get('median_shift_ms'), '{}')} ms), "
-                   f"{(follow.get('treatment') or {}).get('follow_delays', 'n/a')} follow delays (mean draw "
-                   f"{num((follow.get('treatment') or {}).get('mean_follow_draw_ms'), '{:.0f}')} ms)" if follow else "")
+                f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update{follow_part} ({report.get('out')})")
     return (f"Humanizer A/B {report.get('case')}: {report.get('decision')}; hits/member-min control "
             f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
             f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
