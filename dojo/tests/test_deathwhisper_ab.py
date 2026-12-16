@@ -17,29 +17,40 @@ DW = 36855
 PRE, P1, P2 = 3, 30, 40
 
 
-def lines(spacing, *, p1_responses=2, p2_responses=1, regroup=True, off=True, ons=1, regroup_seconds=P1,
-          moves=None, p2_moves=None, p2_cut=0, p2_seconds=P2, per_bot_min=None, p2_per_bot_min=None):
+def segment(spacing, *, instance=1, p1_responses=2, p2_responses=1, regroup=True, off=True, ons=1,
+            regroup_seconds=P1, moves=None, p2_moves=None, p2_cut=0, p2_seconds=P2, per_bot_min=None,
+            p2_per_bot_min=None, stopcasts=None, stopped=None):
+    """One pull's lines: `on`, its phase-one responses, `regroup`, phase-two responses (a stopped cast each in the
+    treatment), `off`."""
     moves1 = 100 if spacing else 0
     moves2 = (100 if spacing else 0) if p2_moves is None else p2_moves
     total = moves1 + moves2 if moves is None else moves
     rate1 = (8.0 if spacing else 0.0) if per_bot_min is None else per_bot_min
     rate2 = (8.0 if spacing else 0.0) if p2_per_bot_min is None else p2_per_bot_min
     response = ("mechanic_response id=icc.deathwhisper.death_and_decay spell=71001 kind=avoid_ground members=1 "
-                "map=631 instance=1 cancelled=0 inside={} stopped={}")
-    out = ["mechanic_response id=icc.marrowgar.bone_storm spell=69076 kind=spread members=3 map=631 instance=1 "
-           "cancelled=0 inside=0 stopped=0"]
-    out += [f"mechanic_spacing on map=631 instance=1 boss={DW} responders=10 spacing={spacing}"] * ons
+                f"map=631 instance={instance} cancelled=0 inside={{}} stopped={{}}")
+    extra = "" if stopcasts is None else f" stopcasts={stopcasts}"
+    out = [f"mechanic_spacing on map=631 instance={instance} boss={DW} responders=10 spacing={spacing}{extra}"] * ons
     out += [response.format(1, 0)] * p1_responses
     if regroup:
-        out.append(f"mechanic_spacing regroup map=631 instance=1 seconds={regroup_seconds} moves={moves1} reissues=0 "
-                   f"cut=0 members=6 bots=6 per_bot_min={rate1:.1f}")
-    out += [response.format(0, 1)] * p2_responses
+        out.append(f"mechanic_spacing regroup map=631 instance={instance} seconds={regroup_seconds} moves={moves1} "
+                   f"reissues=0 cut=0 members=6 bots=6 per_bot_min={rate1:.1f}")
+    out += [response.format(0, spacing if stopped is None else stopped)] * p2_responses
     if off:
-        out.append(f"mechanic_spacing off map=631 instance=1 moves={total} reissues=0 members=6 "
+        out.append(f"mechanic_spacing off map=631 instance={instance} moves={total} reissues=0 members=6 "
                    f"seconds={regroup_seconds + p2_seconds} cut={p2_cut} bots=6 per_bot_min={rate1:.1f} "
                    f"p2_seconds={p2_seconds} p2_moves={moves2} p2_reissues=0 p2_cut={p2_cut} p2_bots=6 "
                    f"p2_per_bot_min={rate2:.1f}")
-    out.append(response.format(0, 0))  # a D&D that ended after her death: outside both phases
+    return out
+
+
+def lines(spacing, **changes):
+    """A run's Server.log with one pull: a Marrowgar response before it, a D&D that ended after her death after it."""
+    out = ["mechanic_response id=icc.marrowgar.bone_storm spell=69076 kind=spread members=3 map=631 instance=1 "
+           "cancelled=0 inside=0 stopped=0"]
+    out += segment(spacing, **changes)
+    out.append("mechanic_response id=icc.deathwhisper.death_and_decay spell=71001 kind=avoid_ground members=1 "
+               "map=631 instance=1 cancelled=0 inside=0 stopped=0")
     return "\n".join(out) + "\n"
 
 
@@ -56,15 +67,16 @@ def casts(p1_hits=(4, 4), p2_hits=(6,)):
 
 
 def rows(*, landings=None, deaths=(0, 0), wipes=0, health_split_at=PRE + P1, readout=True, unattributed=0,
-         unjoined=0, dropped=0, boss=True):
-    """One observation a second: before the pull, phase one (barrier up), phase two (from 95%), then her death."""
+         unjoined=0, dropped=0, boss=True, missing=(), death_row=PRE + P1 + 2):
+    """One observation a second: before the pull, phase one (barrier up), phase two (from 95%), then her death. Her
+    row is absent at the `missing` row indices (nobody who saw her was on the map); phase-two deaths at `death_row`."""
     landings = casts() if landings is None else landings
     out, dead = [], set()
     end = PRE + P1 + P2
     for i in range(end + 3):
         if i == PRE + 2:
             dead |= set(range(1, deaths[0] + 1))
-        if i == PRE + P1 + 2:
+        if i == death_row:
             dead |= set(range(10, 10 - deaths[1], -1))
         if i < PRE:
             state = dict(alive=True, combat=False, health=1000, mana=500)
@@ -78,7 +90,7 @@ def rows(*, landings=None, deaths=(0, 0), wipes=0, health_split_at=PRE + P1, rea
                    native=dict(active=i < end + 2, stage="running",
                                event=dict(id="dojo-x", instance_id=1, wipes=wipes)),
                    bodies=[dict(slot=s, alive=s not in dead) for s in range(1, 11)])
-        if boss:
+        if boss and i not in missing:
             row["boss_health"] = [dict(entry=DW, guid=77, instance=1, max_health=1000, max_mana=500, **state)]
         if readout:
             row["spell_hits"] = dict(format=1, clock_ms=i * 1000, slots=[], casts=[],
@@ -86,6 +98,60 @@ def rows(*, landings=None, deaths=(0, 0), wipes=0, health_split_at=PRE + P1, rea
                                      landings_dropped=dropped, unjoined_casts=unjoined, unattributed_ticks=unattributed)
         out.append(row)
     return out
+
+
+WIPE_P2, GAP = 10, 8
+
+
+def two_pulls(spacing, *, new_instance=False, hits=((50, 50), (50, 50), (50, 50), (50, 50)), p2_moves=10,
+              reset_seen=True):
+    """A wipe ten seconds into phase two (every member dies, she resets out of combat, the job counts the wipe), then
+    a kill on the re-pull: in the same instance, or in a new one after the job's restart (her row absent between;
+    without `reset_seen`, also her reset row: the members left before a row saw her out of combat).
+    Returns the Server.log text and the rows."""
+    second = 2 if new_instance else 1
+    a = PRE
+    a_end = a + P1 + WIPE_P2
+    b = a_end + 1 + GAP
+    b_end = b + P1 + P2
+    landings, seq = [], 0
+    for start, (p1_hits, p2_hits) in ((a, hits[:2]), (b, hits[2:])):
+        for i, h in enumerate(p1_hits):
+            seq += 1
+            landings.append(landing(seq, (start + 2 + 4 * i) * 1000, 1000, h))
+        for i, h in enumerate(p2_hits):
+            seq += 1
+            landings.append(landing(seq, (start + P1 + 2 + 4 * i) * 1000, 900, h))
+    out = []
+    for i in range(b_end + 3):
+        everyone_dead = a_end - 1 <= i <= a_end + 2
+        if i < a or a_end <= i < b:
+            instance = 1 if i <= a_end else second
+            state = dict(alive=True, combat=False, health=1000, mana=500)
+        elif i < a + P1 or b <= i < b + P1:
+            instance = 1 if i < a_end else second
+            state = dict(alive=True, combat=True, health=1000, mana=250)
+        elif i < a_end or i < b_end:
+            start = a if i < a_end else b
+            instance = 1 if i < a_end else second
+            state = dict(alive=True, combat=True, health=950 - 10 * (i - start - P1), mana=0)
+        else:
+            instance = second
+            state = dict(alive=False, combat=False, health=0, mana=0)
+        row = dict(observed_at=1000.0 + i, token="dojo-x",
+                   native=dict(active=True, stage="running",
+                               event=dict(id="dojo-x", instance_id=instance, wipes=1 if i > a_end else 0)),
+                   bodies=[dict(slot=s, alive=not everyone_dead) for s in range(1, 11)],
+                   spell_hits=dict(format=1, clock_ms=i * 1000, slots=[], casts=[],
+                                   landings=[l for l in landings if l["at_ms"] <= i * 1000],
+                                   landings_dropped=0, unjoined_casts=0, unattributed_ticks=0))
+        if not (new_instance and (a_end < i < b or (not reset_seen and i == a_end))):
+            row["boss_health"] = [dict(entry=DW, guid=77 if instance == 1 else 88, instance=instance, max_health=1000,
+                                       max_mana=500, **state)]
+        out.append(row)
+    text = "\n".join(segment(spacing, p2_seconds=WIPE_P2, p2_moves=p2_moves)
+                     + segment(spacing, instance=second, p2_moves=p2_moves)) + "\n"
+    return text, out
 
 
 class Receipts:
@@ -102,7 +168,7 @@ class Receipts:
         observed = rows() if observations is None else observations
         (out / "observations.jsonl").write_text("".join(json.dumps(r) + "\n" for r in observed), encoding="utf-8")
         report = dict(kind="dojo-offline-acceptance", format=1, target=target, ok=done, reached=done, stopped=True,
-                      cleanup=True, out=str(out), source=dict(revisions=dict(source=source)),
+                      cleanup=True, out=str(out), source=dict(revisions=dict(source=source)) if source else None,
                       fixture_checkpoint_sha256=checkpoint)
         (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
         return out
@@ -154,18 +220,25 @@ class ReadoutTest(unittest.TestCase):
 
 class LinesTest(Base):
     def test_lines_are_split_in_order_and_a_response_after_off_is_outside_both_phases(self):
-        parsed = dw.spacing_lines(lines(1))
-        self.assertEqual(len(parsed["on"]), 1)
-        self.assertEqual(parsed["on"][0]["spacing"], "1")
+        pulls, orphans = dw.spacing_pulls(lines(1))
+        self.assertEqual((len(pulls), orphans), (1, 0))
+        parsed = pulls[0]
+        self.assertEqual(parsed["on"]["spacing"], "1")
         self.assertEqual([len(parsed["responses"][p]) for p in (1, 2)], [2, 1])
         self.assertEqual(sum(int(r["inside"]) for r in parsed["responses"][1]), 2)
         self.assertEqual(sum(int(r["stopped"]) for r in parsed["responses"][2]), 1)
         self.assertEqual(parsed["after_off"], 1)
         self.assertEqual(parsed["off"][0]["p2_per_bot_min"], "8.0")
 
+    def test_each_on_line_opens_its_own_pull(self):
+        text, _ = two_pulls(1, new_instance=True)
+        pulls, _ = dw.spacing_pulls(text)
+        self.assertEqual([p["on"]["instance"] for p in pulls], ["1", "2"])
+        self.assertEqual([p["off"][0]["p2_seconds"] for p in pulls], [str(WIPE_P2), str(P2)])
+
     def test_another_mechanic_s_response_is_not_a_death_and_decay(self):
-        parsed = dw.spacing_lines(lines(0, p1_responses=0, p2_responses=0))
-        self.assertEqual([len(parsed["responses"][p]) for p in (1, 2)], [0, 0])
+        pulls, _ = dw.spacing_pulls(lines(0, p1_responses=0, p2_responses=0))
+        self.assertEqual([len(pulls[0]["responses"][p]) for p in (1, 2)], [0, 0])
 
 
 class SplitTest(Base):
@@ -178,9 +251,52 @@ class SplitTest(Base):
         self.assertEqual((one["casts"], one["hits"], one["deaths"]), (2, 8, 1))
         self.assertEqual((two["casts"], two["hits"], two["deaths"]), (2, 8, 2))
         self.assertEqual((one["responses"], two["responses"]), (2, 1))
-        self.assertEqual(record["split"]["health_seconds"], P1)
-        self.assertEqual(record["split"]["line_seconds"], P1)
+        self.assertEqual(len(record["pulls"]), 1)
+        self.assertEqual(record["pulls"][0]["health_seconds"], P1)
+        self.assertEqual(record["pulls"][0]["line_seconds"], P1)
+        self.assertEqual(record["pulls"][0]["outcome"], "killed")
+        self.assertEqual(record["phases"]["1"]["wipes"] + record["phases"]["2"]["wipes"], 0)
         self.assertTrue(record["done"])
+
+    def test_the_leader_missing_mid_phase_two_keeps_the_pull_and_the_deaths_after_it(self):
+        gone = {PRE + P1 + 5, PRE + P1 + 6, PRE + P1 + 7}  # 3 of 40 phase-two rows
+        record = dw.measure_run(self.receipts.run(1, observations=rows(deaths=(0, 2), missing=gone,
+                                                                        death_row=PRE + P1 + 10)))
+        self.assertEqual(record["plumbing"], [])
+        self.assertEqual(len(record["pulls"]), 1)
+        self.assertEqual(record["phases"]["2"]["deaths"], 2)
+
+    def test_her_row_missing_over_10_percent_of_a_phase_is_a_plumbing_line(self):
+        for count, plumbed in ((4, False), (5, True)):  # of 40 phase-two rows
+            with self.subTest(count=count):
+                gone = set(range(PRE + P1 + 5, PRE + P1 + 5 + count))
+                record = dw.measure_run(self.receipts.run(1, observations=rows(missing=gone)))
+                self.assertEqual(any("missing" in p and "phase two" in p for p in record["plumbing"]), plumbed,
+                                 record["plumbing"])
+
+    def test_a_pull_left_without_her_reset_closes_when_she_appears_in_the_new_instance(self):
+        text, observed = two_pulls(1, new_instance=True, reset_seen=False)
+        record = dw.measure_run(self.receipts.run(1, log=text, observations=observed))
+        self.assertEqual(record["plumbing"], [])  # the gap after the wipe is not her row missing mid-fight
+        self.assertEqual([p["outcome"] for p in record["pulls"]], ["wipe", "killed"])
+        self.assertEqual((record["phases"]["1"]["wipes"], record["phases"]["2"]["wipes"]), (0, 1))
+        self.assertEqual(record["phases"]["2"]["deaths"], 10)
+
+    def test_a_wipe_in_phase_two_then_a_kill_on_the_re_pull(self):
+        for new_instance in (False, True):
+            with self.subTest(new_instance=new_instance):
+                text, observed = two_pulls(1, new_instance=new_instance)
+                record = dw.measure_run(self.receipts.run(1, log=text, observations=observed))
+                self.assertEqual(record["plumbing"], [])
+                self.assertEqual([p["outcome"] for p in record["pulls"]], ["wipe", "killed"])
+                one, two = record["phases"]["1"], record["phases"]["2"]
+                # The re-pull's full-health casts are its own phase one.
+                self.assertEqual((one["casts"], one["hits"], two["casts"], two["hits"]), (4, 200, 4, 200))
+                self.assertEqual((one["wipes"], two["wipes"]), (0, 1))
+                self.assertEqual((one["deaths"], two["deaths"]), (0, 10))
+                self.assertEqual(record["churn"]["kill_p2_seconds"], P2)
+                self.assertEqual(record["churn"]["p2_seconds"], WIPE_P2 + P2)
+                self.assertAlmostEqual(record["churn"]["p2_per_bot_min"], 20 / (6 * (WIPE_P2 + P2) / 60))
 
     def test_a_cast_is_phase_two_at_95_percent_and_phase_one_just_above(self):
         at = (PRE + P1 - 1) * 1000  # in the bracket: between the last full row and the first one at 95%
@@ -238,6 +354,21 @@ class SplitTest(Base):
         self.assertEqual(record["plumbing"], [])
         self.assertEqual((record["phases"]["1"]["casts"], record["phases"]["1"]["hits"]), (1, 4))
 
+    def test_the_arm_matches_stop_casts(self):
+        cases = ((0, dict(stopped=1), "the control stopped 1 cast"),
+                 (1, dict(stopcasts=0), "stopcasts=0, not its spacing=1"))
+        for spacing, changes, words in cases:
+            with self.subTest(words=words):
+                record = dw.measure_run(self.receipts.run(spacing, **changes))
+                self.assertTrue(any(words in p for p in record["plumbing"]), record["plumbing"])
+        self.assertEqual(dw.measure_run(self.receipts.run(1, stopcasts=1))["plumbing"], [])
+
+    def test_a_receipt_naming_no_build_or_checkpoint_is_plumbing(self):
+        for changes, words in ((dict(source=None), "names no build"), (dict(checkpoint=None), "no fixture checkpoint")):
+            with self.subTest(words=words):
+                record = dw.measure_run(self.receipts.run(1, **changes))
+                self.assertTrue(any(words in p for p in record["plumbing"]), record["plumbing"])
+
     def test_the_gate_s_own_plumbing_lines(self):
         cases = ((0, dict(ons=2), None, "2 mechanic_spacing on lines"),
                  (1, dict(), "control", "spacing=1, not the control's 0"),
@@ -286,10 +417,17 @@ class JudgeTest(Base):
         self.assertEqual(more["decision"], "kill")
         self.assertTrue(any("deaths" in k and "phase one" in k for k in more["kill_reasons"]))
 
-    def test_a_rise_in_wipes_kills(self):
+    def test_a_deathwhisper_wipe_kills_in_the_phase_it_happened(self):
+        text, observed = two_pulls(1)
+        report = self.judge(treatment=dict(log=text, observations=observed))
+        self.assertEqual(report["decision"], "kill", report["problems"])
+        self.assertTrue(any("wipes rose in phase two" in k for k in report["kill_reasons"]), report["kill_reasons"])
+        self.assertFalse(any("phase one" in k and "wipes" in k for k in report["kill_reasons"]))
+
+    def test_a_wipe_elsewhere_is_reported_not_judged(self):
         report = self.judge(treatment=treated(rows=dict(wipes=1)))
-        self.assertEqual(report["decision"], "kill")
-        self.assertTrue(any("wipes" in k for k in report["kill_reasons"]))
+        self.assertEqual(report["decision"], "keep", report["problems"])
+        self.assertTrue(any("elsewhere" in n for n in report["notes"]), report["notes"])
 
     def test_a_phase_two_kill_time_15_percent_longer_is_kept_and_more_kills(self):
         for p2, decision in ((46, "keep"), (47, "kill")):  # control median 40 s: 46 is +15%, 47 +17.5%
@@ -322,6 +460,11 @@ class JudgeTest(Base):
                               treatment=treated(p2_seconds=20, p2_per_bot_min=30.0))
         self.assertEqual(at_floor["decision"], "kill")
 
+    def test_churn_is_unread_when_every_treatment_phase_two_is_under_20_seconds(self):
+        report = self.judge(treatment=treated(p2_seconds=19, p2_per_bot_min=5.0))
+        self.assertEqual(report["decision"], "hold")
+        self.assertTrue(any("churn is unread" in m for m in report["misses"]), report["misses"])
+
     def test_fewer_than_4_complete_pairs_is_not_exercised_and_sets_its_lines_aside(self):
         report = self.judge(treatment=treated(p1=(90, 90), p2=(90, 90)), n=3)
         self.assertEqual(report["decision"], "not_exercised")
@@ -343,6 +486,18 @@ class JudgeTest(Base):
         self.assertTrue(any("pair 2" in p and "alternate" in p for p in report["plumbing_problems"]))
         same = dw.judge([paths[0], paths[0]] + paths[2:])
         self.assertTrue(any("pair 1" in p and "one control and one treatment" in p for p in same["plumbing_problems"]))
+
+    def test_a_malformed_pair_does_not_set_the_order_the_next_pair_alternates_from(self):
+        paths = self.receipts.pairs(4, control=CONTROL, treatment=treated())
+        unknown = self.receipts.run(1, log="no spacing lines\n")
+        # Pair 1 control first; pair 2 malformed (two treatments, or a treatment and a run of no arm), led by a
+        # treatment; pair 3 treatment first is still the alternation from pair 1.
+        for second in (paths[1], unknown):
+            with self.subTest(second=second.name):
+                report = dw.judge(paths[:2] + [paths[2], second] + [paths[5], paths[4], paths[7], paths[6]])
+                self.assertTrue(any(p.startswith("pair 2 is not") for p in report["plumbing_problems"]))
+                self.assertFalse(any("alternate" in p for p in report["plumbing_problems"]),
+                                 report["plumbing_problems"])
 
     def test_receipts_of_different_builds_are_invalid(self):
         paths = self.receipts.pairs(4, control=CONTROL, treatment=treated())
@@ -453,6 +608,23 @@ class RunTest(unittest.TestCase):
         with self.assertRaises(dw.world.WorldError):
             dw.run(self.layout, pairs=4, log=lambda _: None)
         self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
+
+    def test_a_database_or_subprocess_failure_is_reported_as_itself(self):
+        for error in (dw.mysql.MysqlError("dojo mysql went away"), dw.subprocess.SubprocessError("git failed")):
+            with self.subTest(error=type(error).__name__):
+                patch.object(dw.offline, "run", side_effect=error).start()
+                report = dw.run(self.layout, pairs=4, log=lambda _: None)
+                self.assertIn(str(error), report["error"])
+                self.assertEqual(report["decision"], "invalid")
+                self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
+
+    def test_a_run_that_left_no_receipt_folder_is_plumbing_and_reads_nothing_else(self):
+        patch.object(dw.offline, "run", return_value=dict(stopped=True, error="offline admission refused")).start()
+        report = dw.run(self.layout, pairs=4, log=lambda _: None)
+        self.assertTrue(any("no receipt folder" in p for p in report["plumbing_problems"]), report["plumbing_problems"])
+        # Never the current directory: an empty folder name reads nothing.
+        for out in (None, ""):
+            self.assertEqual(dw.measure_run(out)["plumbing"], ["the run left no receipt folder"])
 
     def test_a_run_the_realm_did_not_stop_from_ends_the_ab_without_touching_the_conf(self):
         def stuck(layout, *, target, log=print):

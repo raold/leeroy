@@ -7,32 +7,41 @@ The arms differ in two mod-leeroy switches only: the control runs `Leeroy.Mechan
 mod_leeroy.conf while the realm is stopped (each run boots its own world), alternates the order (odd pairs control
 first) and restores the conf afterwards. judge() reads receipts that were run another way, in run order, two to a pair.
 
-The phase split. Phase one runs from the run's `mechanic_spacing on` line to its `regroup` line, phase two from there
-to `off`; mod-leeroy logs `regroup` on the first pass at which Lady Deathwhisper is at or under 95% health (stock's
-regroup line). The dojo's Server.log carries no time stamps, so the readout is split by the same test on its own
-data: each Death and Decay cast carries her health at its landing (mod-dojo's hit readout), and a cast at or under
-95% is phase two. Its hits are the cast's own ticks on the ten members, wherever they land in time. Two cross-checks
-make a disagreement a plumbing line (the run is then invalid and its pair incomplete):
-- her health row (`boss_health`, every observation): the regroup line exists exactly when the row falls to 95%, and
-  the line's `seconds=` (phase one, from `on`) is within SPLIT_TOLERANCE_S of the row's (her first row in combat to
-  her first row at 95%; the rows are a second apart);
-- each cast's phase against the row: a phase-one cast after her first row at 95%, or a phase-two cast before her
-  last row above it, disagrees.
-Deaths are split by the same rows (members' alive-to-dead transitions from her first row in combat to her first row
-dead or out of combat); wipes are the run's `native.event.wipes`. Casts, `inside=` and `stopped=` from the
-`mechanic_response` lines are reported by line order, as the gate's tables split them.
+Pulls. A run may hold more than one pull of Lady Deathwhisper: a wipe, then a re-pull, possibly in a new instance after
+the job's restart. mod-leeroy logs one `mechanic_spacing on` per pull (then `regroup`, then `off`), and her health row
+(`boss_health`, every observation, read from any member on the map) shows each pull from her first row alive and in
+combat to her first row present and dead (a kill) or out of combat (she reset); a row without her is skipped, and a
+pull is also closed when she appears in another instance. A wipe is the job's own count (`native.event.wipes`) rising
+during the pull or within WIPE_GRACE_S of its end, and it counts in the phase she was in.
+
+The phase split. Within a pull, phase one runs from `on` to `regroup`, phase two from there to `off`; mod-leeroy logs
+`regroup` on the first pass at which she is at or under 95% health (stock's regroup line). The dojo's Server.log carries
+no time stamps, so the readout is split by the same test on its own data: each Death and Decay cast carries her health
+at its landing (mod-dojo's hit readout), and a cast at or under 95% is phase two; a re-pull's full-health casts are its
+own phase one. Its hits are the cast's own ticks on the ten members, wherever they land in time. Each cross-check makes
+a disagreement a plumbing line (the run is then invalid and its pair incomplete):
+- the pulls: as many `on` lines as pulls in her health row, each pull's line in its own instance;
+- her health row per pull: the regroup line exists exactly when the row falls to 95%, and the line's `seconds=` (phase
+  one, from `on`) is within SPLIT_TOLERANCE_S of the row's (the rows are a second apart); her row missing in more than
+  MISSING_PERCENT of a phase's rows;
+- each cast against its pull's row: a phase-one cast after her first row at 95%, or a phase-two cast before her last
+  row above it, disagrees, and a cast outside every pull is placed nowhere.
+Deaths are split by the same rows (members' alive-to-dead transitions inside each pull). Casts, `inside=` and
+`stopped=` from the `mechanic_response` lines are reported by line order, as the gate's tables split them. Hits,
+deaths, wipes and churn pool across a run's pulls; the phase-two kill time is the killing pull's `p2_seconds`.
 
 The lines, pooled over the complete pairs (both runs valid, one of each arm, pairs alternating):
 - keep: Death and Decay hits per member per cast at least HIT_CUT_PERCENT lower in the treatment in each phase; no rise
-  in deaths (either phase) or wipes; `p2_per_bot_min` at most CHURN_KEEP in every run;
-- kill: the treatment's rate above the control's in either phase (a sign disagreement); a rise in deaths or wipes; the
-  treatment's median phase-two kill time (`p2_seconds`, runs that killed her) more than KILL_TIME_PERCENT longer than
-  the control's; `p2_per_bot_min` above CHURN_KILL in any run;
+  in deaths or wipes in either phase; `p2_per_bot_min` at most CHURN_KEEP in every treatment run;
+- kill: the treatment's rate above the control's in either phase (a sign disagreement); a rise in deaths or wipes in
+  either phase; the treatment's median phase-two kill time (`p2_seconds`, runs that killed her) more than
+  KILL_TIME_PERCENT longer than the control's; `p2_per_bot_min` above CHURN_KILL in any treatment run;
 - hold: `p2_per_bot_min` above CHURN_KEEP up to CHURN_KILL, or `p2_cut` more than half of `p2_moves`; and anything
-  that is neither keep nor kill (a cut short of the line, a phase with no cast to compare).
-The churn lines skip a run whose phase two lasted under PHASE_TWO_FLOOR_S seconds, with a note. Fewer than MIN_PAIRS
-complete pairs is not_exercised, whatever the lines say (they are set aside in a note). Receipts of different builds or
-fixture checkpoints are invalid.
+  that is neither keep nor kill (a cut short of the line, a phase with no cast to compare, no churn read).
+The churn lines name treatment runs (the control does not space) and skip a run whose phase two lasted under
+PHASE_TWO_FLOOR_S seconds in all, with a note. Wipes outside her pulls are reported, not judged. Fewer than MIN_PAIRS
+complete pairs is not_exercised, whatever the lines say (they are set aside in a note). Receipts of different builds
+or fixture checkpoints are invalid; a receipt naming neither is plumbing.
 """
 from __future__ import annotations
 
@@ -40,10 +49,11 @@ import json
 from pathlib import Path
 import re
 import statistics
+import subprocess
 import time
 import uuid
 
-from . import conf, offline, world
+from . import conf, mysql, offline, world
 from .layout import LayoutError, read_conf
 from .ra import RaError
 
@@ -60,6 +70,8 @@ KV = re.compile(r"(\w+)=(\S+)")
 MEMBERS = 10
 REGROUP_PCT = 95
 SPLIT_TOLERANCE_S = 5
+MISSING_PERCENT = 10
+WIPE_GRACE_S = 60
 HIT_CUT_PERCENT = 20
 CHURN_KEEP = 10.0
 CHURN_KILL = 20.0
@@ -94,29 +106,37 @@ def order(pair):
     return ("control", "treatment") if pair % 2 else ("treatment", "control")
 
 
-def spacing_lines(text):
-    """The run's spacing lines, and its Death and Decay response lines by the gate's line order: before `on` they are
-    nobody's, between `on` and `regroup` phase one, from `regroup` to `off` phase two, after `off` counted apart."""
-    out = dict(on=[], regroup=[], off=[], responses={1: [], 2: []}, after_off=0)
-    phase = None
+def spacing_pulls(text):
+    """The run's spacing lines by pull: each `mechanic_spacing on` opens one, with its `regroup` and `off` lines and its
+    Death and Decay response lines by the gate's line order (before `regroup` phase one, then phase two; after `off`
+    counted apart). Returns the pulls and how many regroup/off lines came before any `on`."""
+    pulls, orphans, current, phase = [], 0, None, None
     for line in text.splitlines():
         if found := SPACING.search(line):
-            kind = found.group(1)
-            out[kind].append(kv(line[found.end():]))
-            phase = {"on": 1, "regroup": 2, "off": "after"}[kind]
-        elif RESPONSE.search(line) and phase is not None:
-            if phase == "after":
-                out["after_off"] += 1
+            kind, values = found.group(1), kv(line[found.end():])
+            if kind == "on":
+                current = dict(on=values, regroup=[], off=[], responses={1: [], 2: []}, after_off=0)
+                pulls.append(current)
+                phase = 1
+            elif current is None:
+                orphans += 1
             else:
-                out["responses"][phase].append(kv(line))
-    return out
+                current[kind].append(values)
+                phase = 2 if kind == "regroup" else "after"
+        elif RESPONSE.search(line) and current is not None:
+            if phase == "after":
+                current["after_off"] += 1
+            else:
+                current["responses"][phase].append(kv(line))
+    return pulls, orphans
 
 
-def _her(row, instance):
+def _her(row, instances):
     for boss in row.get("boss_health") or []:
         if (isinstance(boss, dict) and boss.get("entry") == DEATHWHISPER
-                and (instance is None or boss.get("instance") == instance)
-                and all(type(boss.get(k)) is int for k in ("health", "max_health")) and boss["max_health"] > 0):
+                and (not instances or boss.get("instance") in instances)
+                and all(type(boss.get(k)) is int for k in ("health", "max_health", "instance"))
+                and boss["max_health"] > 0):
             return boss
     return None
 
@@ -125,38 +145,91 @@ def _low(health, max_health):
     return 100 * health <= REGROUP_PCT * max_health
 
 
-def health_split(rows, instance=None):
-    """Indices into the rows: `on`, her first row alive and in combat; `split`, the first from it at or under 95%;
-    `end`, the first after `on` with her dead, out of combat or gone."""
-    on = split = end = None
+def _engaged(her):
+    return her is not None and her.get("alive") is True and her.get("combat") is True
+
+
+def health_pulls(rows, instances=None):
+    """Her pulls in the rows (indices): `on`, her first row alive and in combat; `split`, the first from it at or under
+    95%; `end`, her first later row present and dead or out of combat (`outcome` killed or reset); `closed`, a row where
+    she appeared in another instance first. A row without her is skipped; a gap she comes back from is counted
+    (`missing`, `samples` per phase), a gap that runs into the pull's end or the run's (a wipe's restart) is not.
+    `instances`: the instances the run's `on` lines name (any, without them)."""
+    pulls, current = [], None
     for i, row in enumerate(rows):
-        her = _her(row, instance)
-        engaged = her is not None and her.get("alive") is True and her.get("combat") is True
-        if on is None:
-            if not engaged:
+        her = _her(row, instances)
+        if current is not None:
+            phase = "2" if current["split"] is not None else "1"
+            if her is None:
+                current["gap"] += 1
                 continue
-            on = i
-        if not engaged:
-            end = i
-            break
-        if split is None and _low(her["health"], her["max_health"]):
-            split = i
-    return dict(on=on, split=split, end=end)
+            if her["instance"] != current["instance"]:
+                current["closed"] = i
+                current = None
+            elif _engaged(her):
+                current["missing"][phase] += current["gap"]
+                current["samples"][phase] += current["gap"]
+                current["gap"] = 0
+                if current["split"] is None and _low(her["health"], her["max_health"]):
+                    current["split"] = i
+                current["samples"]["2" if current["split"] is not None else "1"] += 1
+                current["last"] = i
+                continue
+            else:
+                current.update(end=i, outcome="killed" if her.get("alive") is False else "reset")
+                current = None
+                continue
+        if _engaged(her):
+            current = dict(on=i, split=i if _low(her["health"], her["max_health"]) else None, end=None, closed=None,
+                           last=i, outcome=None, instance=her["instance"], missing={"1": 0, "2": 0},
+                           samples={"1": 0, "2": 0}, gap=0)
+            current["samples"]["2" if current["split"] is not None else "1"] += 1
+            pulls.append(current)
+    return pulls
 
 
-def _deaths(rows, split):
+def _stop(pull, rows):
+    """The last row of a pull's window."""
+    for key in ("end", "closed"):
+        if pull[key] is not None:
+            return pull[key]
+    return len(rows) - 1
+
+
+def _deaths(rows, pulls):
     counts = {"1": 0, "2": 0}
     alive = {}
-    last = split["end"] if split["end"] is not None else len(rows) - 1
     for i, row in enumerate(rows):
+        pull = next((p for p in pulls if p["on"] <= i <= _stop(p, rows)), None)
         for body in row.get("bodies") or []:
             slot = body.get("slot") if isinstance(body, dict) else None
             if type(slot) is not int or not 1 <= slot <= MEMBERS:
                 continue
             now = body.get("alive") is True
-            if alive.get(slot) and not now and split["on"] is not None and split["on"] <= i <= last:
-                counts["2" if split["split"] is not None and i >= split["split"] else "1"] += 1
+            if alive.get(slot) and not now and pull is not None:
+                counts["2" if pull["split"] is not None and i >= pull["split"] else "1"] += 1
             alive[slot] = now
+    return counts
+
+
+def _wipe_count(row):
+    value = ((row.get("native") or {}).get("event") or {}).get("wipes")
+    return value if type(value) is int else None
+
+
+def _wipes(rows, pulls):
+    """Each pull's wipes: the job's count rising from its `on` row to WIPE_GRACE_S after its window (and before the next
+    pull), in the phase she was last seen in."""
+    counts = {"1": 0, "2": 0}
+    for k, pull in enumerate(pulls):
+        stop = _stop(pull, rows)
+        limit = (_float(rows[stop].get("observed_at")) or 0) + WIPE_GRACE_S
+        before = pulls[k + 1]["on"] if k + 1 < len(pulls) else len(rows)
+        seen = [_wipe_count(rows[i]) for i in range(pull["on"], before)
+                if i <= stop or (_float(rows[i].get("observed_at")) or 0) <= limit]
+        seen = [s for s in seen if s is not None]
+        pull["wipes"] = max(seen) - seen[0] if seen else 0
+        counts["2" if pull["split"] is not None else "1"] += pull["wipes"]
     return counts
 
 
@@ -165,8 +238,9 @@ def _clock(row):
     return readout.get("clock_ms") if isinstance(readout, dict) and type(readout.get("clock_ms")) is int else None
 
 
-def _casts(readout, rows, split, plumbing):
-    """Her Death and Decay casts from the readout, each with its phase; the readout's own losses are plumbing."""
+def _casts(readout, rows, pulls, plumbing):
+    """Her Death and Decay casts from the readout, each placed in its pull and phase; the readout's own losses are
+    plumbing."""
     for key, text in (("unattributed_ticks", "{} watched ticks could not be placed on a cast"),
                       ("unjoined_casts", "{} watched casts left an area the readout could not tell apart"),
                       ("landings_dropped", "the readout dropped {} landings")):
@@ -175,8 +249,13 @@ def _casts(readout, rows, split, plumbing):
             plumbing.append(f"the readout's {key} is not a count")
         elif value:
             plumbing.append(text.format(value))
-    after = _clock(rows[split["split"]]) if split["split"] is not None else None
-    before = _clock(rows[split["split"] - 1]) if split["split"] else None
+    windows = []
+    for pull in pulls:
+        start = _clock(rows[pull["on"] - 1]) if pull["on"] else None
+        stop = _clock(rows[_stop(pull, rows)])
+        split = pull["split"]
+        windows.append((pull, start, stop, _clock(rows[split]) if split is not None else None,
+                        _clock(rows[split - 1]) if split else None))
     casts = []
     for landing in readout.get("landings") or []:
         if (not isinstance(landing, dict) or landing.get("spell") not in DEATH_AND_DECAY
@@ -190,13 +269,19 @@ def _casts(readout, rows, split, plumbing):
         if landing.get("cast") is not True:
             plumbing.append(f"a Death and Decay landing (cast {landing['seq']}) whose cast was never seen")
             continue
+        at = landing["at_ms"]
+        window = next((w for w in windows if (w[1] is None or at >= w[1]) and (w[2] is None or at <= w[2])), None)
+        if window is None:
+            plumbing.append(f"cast {landing['seq']} ({at} ms) landed outside every pull in her health row")
+            continue
+        _, _, _, after, before = window
         phase = "2" if _low(landing["caster_health"], landing["caster_max_health"]) else "1"
-        late = phase == "1" and after is not None and landing["at_ms"] > after
-        early = phase == "2" and (before is None or landing["at_ms"] < before)
+        late = phase == "1" and after is not None and at > after
+        early = phase == "2" and (before is None or at < before)
         if late or early:
             health = f"{landing['caster_health']}/{landing['caster_max_health']}"
             plumbing.append(f"cast {landing['seq']}: the readout puts it in {NAMES[phase]} (her health {health} at "
-                            f"its landing, {landing['at_ms']} ms), her health row in {NAMES['2' if late else '1']}")
+                            f"its landing, {at} ms), her health row in {NAMES['2' if late else '1']}")
         casts.append(dict(landing, phase=phase))
     return casts
 
@@ -217,16 +302,40 @@ def hit_totals(readout):
 
 
 def _empty_phase():
-    return dict(casts=0, hits=0, landed=0, bodies=0, deaths=0, responses=0, inside=0, stopped=0)
+    return dict(casts=0, hits=0, landed=0, bodies=0, deaths=0, wipes=0, responses=0, inside=0, stopped=0)
+
+
+def _churn(lines, kill_pull):
+    """Phase-two churn pooled over the pulls' `off` lines: one pull's own figures, else the steps over the bots'
+    minutes (`p2_bots` x `p2_seconds`); and the killing pull's `p2_seconds`."""
+    offs = [p["off"][0] for p in lines if p["off"]]
+    churn = dict(p2_seconds=None, p2_moves=None, p2_cut=None, p2_per_bot_min=None, kill_p2_seconds=None)
+    if kill_pull is not None and kill_pull["off"]:
+        churn["kill_p2_seconds"] = _float(kill_pull["off"][0].get("p2_seconds"))
+    values = [{k: _float(o.get(k)) for k in ("p2_seconds", "p2_moves", "p2_cut", "p2_bots", "p2_per_bot_min")}
+              for o in offs]
+    if not values or any(v is None for value in values for v in value.values()):
+        return churn
+    churn.update({k: sum(v[k] for v in values) for k in ("p2_seconds", "p2_moves", "p2_cut")})
+    if len(values) == 1:
+        churn["p2_per_bot_min"] = values[0]["p2_per_bot_min"]
+    else:
+        minutes = sum(v["p2_bots"] * v["p2_seconds"] / 60 for v in values)
+        churn["p2_per_bot_min"] = churn["p2_moves"] / minutes if minutes else 0.0
+    return churn
 
 
 def measure_run(out, *, side=None):
-    """One icc-deathwhisper receipt: its arm, its two phases and its churn and kill time; `plumbing` lists what makes
-    it invalid. `side` (the arm the wrapper staged) is checked against the `on` line; without it the line names it."""
-    out = Path(out)
-    record = dict(out=str(out), side=side, arm=None, plumbing=[], notes=[], source=None, checkpoint=None, done=False,
-                  wipes=None, phases={p: _empty_phase() for p in PHASES}, churn={}, split={}, readout_totals={})
+    """One icc-deathwhisper receipt: its arm, its pulls, its two phases, its churn and kill time; `plumbing` lists what
+    makes it invalid. `side` (the arm the wrapper staged) is checked against the `on` lines; without it they name it."""
+    record = dict(out=str(out) if out else None, side=side, arm=None, plumbing=[], notes=[], source=None,
+                  checkpoint=None, done=False, wipes_elsewhere=0, phases={p: _empty_phase() for p in PHASES},
+                  churn={}, pulls=[], readout_totals={})
     plumbing = record["plumbing"]
+    if not out:
+        plumbing.append("the run left no receipt folder")
+        return record
+    out = Path(out)
     try:
         report = json.loads((out / "report.json").read_text(encoding="utf-8"))
         text = (out / "Server.log").read_text(encoding="utf-8", errors="replace")
@@ -247,72 +356,108 @@ def measure_run(out, *, side=None):
     record.update(source={k: source.get(k) for k in ("revisions", "worldserver_sha256")}
                   if isinstance(source, dict) else None,
                   checkpoint=report.get("fixture_checkpoint_sha256"), done=report.get("reached") is True)
+    if not record["source"] or not record["source"].get("revisions"):
+        plumbing.append("the receipt names no build (source revisions)")
+    if not record["checkpoint"]:
+        plumbing.append("the receipt names no fixture checkpoint")
 
-    lines = spacing_lines(text)
-    on, regroup, off = lines["on"], lines["regroup"], lines["off"]
-    if len(on) != 1:
-        plumbing.append(f"{len(on)} mechanic_spacing on lines, not exactly one")
-    arm = _int(on[0].get("spacing")) if on else None
+    lines, orphans = spacing_pulls(text)
+    if orphans:
+        plumbing.append(f"{orphans} mechanic_spacing regroup/off lines came before any on line")
+    arms = {_int(p["on"].get("spacing")) for p in lines}
+    arm = arms.pop() if len(arms) == 1 else None
+    if len(arms):
+        plumbing.append("the on lines disagree on spacing=")
     record["arm"] = arm
-    if side is not None and arm != ARMS[side]:
+    if side is not None and lines and arm != ARMS[side]:
         plumbing.append(f"the on line says spacing={arm}, not the {side}'s {ARMS[side]}")
     side = side or {0: "control", 1: "treatment"}.get(arm)
     record["side"] = side
-    if len(regroup) > 1:
-        plumbing.append(f"{len(regroup)} mechanic_spacing regroup lines")
-    if record["done"] and not off:
-        plumbing.append("the run killed her but logged no mechanic_spacing off line")
-    elif len(off) > 1:
-        plumbing.append(f"{len(off)} mechanic_spacing off lines")
-    moves = _int((off or regroup or [{}])[0].get("moves"))
-    if side == "control" and moves:
-        plumbing.append(f"the control logged moves={moves}")
-    elif side == "treatment" and moves == 0:
+    for p in lines:
+        stop_casts = p["on"].get("stopcasts")
+        if stop_casts is not None and _int(stop_casts) != arm:
+            plumbing.append(f"the on line says stopcasts={stop_casts}, not its spacing={arm}")
+    stopped = sum(_int(r.get("stopped")) or 0 for p in lines for phase in (1, 2) for r in p["responses"][phase])
+    if side == "control" and stopped:
+        plumbing.append(f"the control stopped {stopped} cast{'s' if stopped != 1 else ''} (StopCasts is on)")
+    moves = [_int((p["off"] or p["regroup"] or [{}])[0].get("moves")) for p in lines]
+    if side == "control" and any(moves):
+        plumbing.append(f"the control logged moves={sum(m or 0 for m in moves)}")
+    elif side == "treatment" and lines and not any(moves):
         plumbing.append("the treatment logged moves=0")
-    if regroup:
-        record["churn"].update({k: _float(regroup[0].get(k)) for k in ("seconds", "moves", "cut", "per_bot_min")})
-    if off:
-        record["churn"].update({k: _float(off[0].get(k)) for k in ("p2_seconds", "p2_moves", "p2_cut",
-                                                                    "p2_per_bot_min")})
-    if lines["after_off"]:
-        record["notes"].append(f"{lines['after_off']} Death and Decay response lines came after the off line")
+    notes_after = sum(p["after_off"] for p in lines)
+    if notes_after:
+        record["notes"].append(f"{notes_after} Death and Decay response lines came after an off line")
 
-    split = health_split(rows, _int(on[0].get("instance")) if on else None)
-    if split["on"] is None:
+    instances = {_int(p["on"].get("instance")) for p in lines} - {None}
+    pulls = health_pulls(rows, instances)
+    wipes = _wipes(rows, pulls)
+    if not pulls:
         plumbing.append("the observation has no Lady Deathwhisper health row in combat (a build before the readout?)")
-    elif regroup and split["split"] is None:
-        plumbing.append("the run logged a regroup line, but her health row never fell to 95%")
-    elif split["split"] is not None and not regroup:
-        plumbing.append("her health row fell to 95%, but the run logged no mechanic_spacing regroup line")
-    elif regroup:
-        stamps = [_float(rows[split[k]].get("observed_at")) for k in ("split", "on")]
-        health_s = stamps[0] - stamps[1] if None not in stamps else None
-        line_s = _int(regroup[0].get("seconds"))
-        record["split"] = dict(line_seconds=line_s, health_seconds=health_s)
-        if line_s is None or health_s is None or abs(line_s - health_s) > SPLIT_TOLERANCE_S:
-            plumbing.append(f"the regroup line's phase one ({line_s} s) and her health row's ({health_s} s) "
-                            f"disagree by more than {SPLIT_TOLERANCE_S} s")
+    if len(lines) != len(pulls):
+        plumbing.append(f"{len(lines)} mechanic_spacing on lines, {len(pulls)} pulls in her health row")
+    for k, (pull, line) in enumerate(zip(pulls, lines), start=1):
+        where = f"pull {k}"
+        regroup = line["regroup"]
+        outcome = "wipe" if pull["wipes"] else pull["outcome"] or ("restarted" if pull["closed"] else None)
+        summary = dict(instance=pull["instance"], outcome=outcome, wipes=pull["wipes"], line_seconds=None,
+                       health_seconds=None, missing=pull["missing"], samples=pull["samples"])
+        record["pulls"].append(summary)
+        if _int(line["on"].get("instance")) != pull["instance"]:
+            plumbing.append(f"{where}: its on line names instance {line['on'].get('instance')}, her health row "
+                            f"{pull['instance']}")
+        if len(regroup) > 1:
+            plumbing.append(f"{where}: {len(regroup)} mechanic_spacing regroup lines")
+        if (pull["end"] is not None or pull["closed"] is not None) and not line["off"]:
+            plumbing.append(f"{where} ended but logged no mechanic_spacing off line")
+        elif len(line["off"]) > 1:
+            plumbing.append(f"{where}: {len(line['off'])} mechanic_spacing off lines")
+        if regroup and pull["split"] is None:
+            plumbing.append(f"{where} logged a regroup line, but her health row never fell to 95%")
+        elif pull["split"] is not None and not regroup:
+            plumbing.append(f"{where}: her health row fell to 95%, but the pull logged no mechanic_spacing regroup "
+                            "line")
+        elif regroup:
+            stamps = [_float(rows[pull[key]].get("observed_at")) for key in ("split", "on")]
+            health_s = stamps[0] - stamps[1] if None not in stamps else None
+            line_s = _int(regroup[0].get("seconds"))
+            summary.update(line_seconds=line_s, health_seconds=health_s)
+            if line_s is None or health_s is None or abs(line_s - health_s) > SPLIT_TOLERANCE_S:
+                plumbing.append(f"{where}: the regroup line's phase one ({line_s} s) and her health row's ({health_s} "
+                                f"s) disagree by more than {SPLIT_TOLERANCE_S} s")
+        for phase in PHASES:
+            missing, samples = pull["missing"][phase], pull["samples"][phase]
+            if 100 * missing > MISSING_PERCENT * samples:
+                plumbing.append(f"{where}: her health row was missing in {missing} of {samples} {NAMES[phase]} rows "
+                                f"(over {MISSING_PERCENT}%)")
+    killing = next((i for i, p in enumerate(pulls) if p["outcome"] == "killed"), None)
+    record["churn"] = _churn(lines, lines[killing] if killing is not None and killing < len(lines) else None)
+    if record["done"] and killing is None:
+        plumbing.append("the run killed her but her health row never showed her dead")
 
-    last = rows[-1] if rows else {}
-    wipes = ((last.get("native") or {}).get("event") or {}).get("wipes")
-    record["wipes"] = wipes if type(wipes) is int else None
-    if record["wipes"] is None:
+    total = _wipe_count(rows[-1]) if rows else None
+    if total is None:
         plumbing.append("the run kept no wipe count")
-    deaths = _deaths(rows, split)
+    else:
+        record["wipes_elsewhere"] = max(0, total - sum(wipes.values()))
+        if record["wipes_elsewhere"]:
+            record["notes"].append(f"{record['wipes_elsewhere']} wipes elsewhere than her pulls (reported, not "
+                                   "judged)")
+    deaths = _deaths(rows, pulls)
     readout = next((r["spell_hits"] for r in reversed(rows) if isinstance(r.get("spell_hits"), dict)), None)
     if readout is None:
         plumbing.append("the observation has no spell hit readout (a build before the readout)")
         casts = []
     else:
-        casts = _casts(readout, rows, split, plumbing)
+        casts = _casts(readout, rows, pulls, plumbing)
         record["readout_totals"] = hit_totals(readout)
     for phase in PHASES:
         mine = [c for c in casts if c["phase"] == phase]
-        responses = lines["responses"][int(phase)]
+        responses = [r for p in lines for r in p["responses"][int(phase)]]
         record["phases"][phase] = dict(
             casts=len(mine), hits=sum(c["hits"] for c in mine), landed=sum(c["landed"] for c in mine),
-            bodies=sum(c["bodies"] for c in mine), deaths=deaths[phase], responses=len(responses),
-            inside=sum(_int(r.get("inside")) or 0 for r in responses),
+            bodies=sum(c["bodies"] for c in mine), deaths=deaths[phase], wipes=wipes[phase],
+            responses=len(responses), inside=sum(_int(r.get("inside")) or 0 for r in responses),
             stopped=sum(_int(r.get("stopped")) or 0 for r in responses))
     return record
 
@@ -328,8 +473,9 @@ def _side_totals(runs):
         total["hits_per_member_cast"] = _rate(total)
         total["landed_per_cast"] = total["landed"] / total["casts"] if total["casts"] else None
         phases[phase] = total
-    kills = [r["churn"]["p2_seconds"] for r in runs if r["done"] and r["churn"].get("p2_seconds") is not None]
-    return dict(runs=len(runs), phases=phases, wipes=sum(r["wipes"] or 0 for r in runs),
+    kills = [r["churn"]["kill_p2_seconds"] for r in runs
+             if r["done"] and r["churn"].get("kill_p2_seconds") is not None]
+    return dict(runs=len(runs), phases=phases, wipes_elsewhere=sum(r["wipes_elsewhere"] for r in runs),
                 p2_median_s=statistics.median(kills) if kills else None, p2_kills=len(kills))
 
 
@@ -359,8 +505,11 @@ def _hit_lines(measured, kill, misses):
 
 
 def _churn_lines(runs, kill, misses, notes):
+    """The gate's churn lines, on the treatment runs (the control does not space)."""
     judged = 0
     for r in runs:
+        if r["side"] != "treatment":
+            continue
         where = f"pair {r['pair']} {r['side']}"
         seconds, rate = r["churn"].get("p2_seconds"), r["churn"].get("p2_per_bot_min")
         cut, moves = r["churn"].get("p2_cut"), r["churn"].get("p2_moves")
@@ -379,7 +528,7 @@ def _churn_lines(runs, kill, misses, notes):
         if cut is not None and moves is not None and 2 * cut > moves:
             misses.append(f"{where}: p2_cut {cut:g} is more than half of p2_moves {moves:g} (hold)")
     if not judged:
-        misses.append(f"no run's phase two lasted {PHASE_TWO_FLOOR_S} s or more: the churn is unread")
+        misses.append(f"no treatment run's phase two lasted {PHASE_TWO_FLOOR_S} s or more: the churn is unread")
 
 
 def verdict(runs, *, error=None):
@@ -404,8 +553,6 @@ def verdict(runs, *, error=None):
     for r in runs:
         pair_problems += [f"pair {r['pair']} {r.get('side') or 'unknown arm'}: {p}" for p in r["plumbing"]]
         notes += [f"pair {r['pair']} {r.get('side') or 'unknown arm'}: {n}" for n in r["notes"]]
-        if r["plumbing"] and r.get("wipes"):
-            notes.append(f"pair {r['pair']} {r.get('side')}: invalid, and it wiped {r['wipes']} times: rerun it")
     complete, first = [], None
     for pair in sorted({r["pair"] for r in runs}):
         members = [r for r in runs if r["pair"] == pair]
@@ -414,10 +561,12 @@ def verdict(runs, *, error=None):
         if sorted(s or "" for s in sides) != sorted(ARMS):
             wrong.append(f"pair {pair} is not one control and one treatment run "
                          f"({', '.join(s or 'unknown' for s in sides)})")
-        elif first is not None and sides[0] == first:
-            wrong.append(f"pair {pair} ran the {sides[0]} first, as the pair before it did: pairs alternate their "
-                         "order")
-        first = sides[0] if sides else first
+        else:
+            if first is not None and sides[0] == first:
+                wrong.append(f"pair {pair} ran the {sides[0]} first, as the pair before it did: pairs alternate "
+                             "their order")
+            # Only a well-formed pair sets the order the next one alternates from.
+            first = sides[0]
         pair_problems += wrong
         if not wrong and not any(r["plumbing"] for r in members):
             complete.append(pair)
@@ -429,16 +578,16 @@ def verdict(runs, *, error=None):
         return result("not_exercised")
     for side in ARMS:
         measured[side] = _side_totals([r for r in judged if r["side"] == side])
-    measured["per_run"] = [dict(pair=r["pair"], side=r["side"], out=r["out"], done=r["done"], wipes=r["wipes"],
-                                phases=r["phases"], churn=r["churn"], split=r["split"]) for r in judged]
+    measured["per_run"] = [dict(pair=r["pair"], side=r["side"], out=r["out"], done=r["done"], phases=r["phases"],
+                                churn=r["churn"], pulls=r["pulls"], wipes_elsewhere=r["wipes_elsewhere"])
+                           for r in judged]
     _hit_lines(measured, kill, misses)
     control, treatment = measured["control"], measured["treatment"]
-    for phase in PHASES:
-        c, t = control["phases"][phase]["deaths"], treatment["phases"][phase]["deaths"]
-        if t > c:
-            kill.append(f"deaths rose in {NAMES[phase]}: treatment {t}, control {c}")
-    if treatment["wipes"] > control["wipes"]:
-        kill.append(f"wipes rose: treatment {treatment['wipes']}, control {control['wipes']}")
+    for what in ("deaths", "wipes"):
+        for phase in PHASES:
+            c, t = control["phases"][phase][what], treatment["phases"][phase][what]
+            if t > c:
+                kill.append(f"{what} rose in {NAMES[phase]}: treatment {t}, control {c}")
     c, t = control["p2_median_s"], treatment["p2_median_s"]
     if c is None or t is None:
         misses.append("a side has no run that killed her: the phase-two kill time cannot be compared")
@@ -459,7 +608,7 @@ def verdict(runs, *, error=None):
 
 
 def judge(receipts, *, out=None, error=None):
-    """Judge icc-deathwhisper receipts given in run order, two to a pair; each run's arm comes from its `on` line.
+    """Judge icc-deathwhisper receipts given in run order, two to a pair; each run's arm comes from its `on` lines.
     With `out`, the report is also written there (report.json)."""
     runs = [dict(measure_run(path), pair=i // 2 + 1) for i, path in enumerate(receipts)]
     report = dict(kind="dojo-deathwhisper-ab", format=1, receipts=[str(p) for p in receipts], runs=runs,
@@ -504,11 +653,12 @@ def run(layout, *, pairs=MIN_PAIRS, log=print):
             log(f"Deathwhisper A/B: pair {pair}/{pairs}, {side}")
             child = offline.run(layout, target=TARGET, log=log)
             report["runs"].append(dict(pair=pair, side=side, out=child.get("out"), child_ok=child.get("ok")))
-            measured.append(dict(measure_run(child.get("out") or "", side=side), pair=pair))
+            measured.append(dict(measure_run(child.get("out"), side=side), pair=pair))
             if child.get("stopped") is not True or child.get("error"):
                 break  # the realm is not known to be clean
-    except (world.WorldError, RaError, OSError, ValueError, LayoutError, conf.ConfError) as error:
-        report["error"] = str(error)
+    except (world.WorldError, RaError, mysql.MysqlError, subprocess.SubprocessError, OSError, ValueError, LayoutError,
+            conf.ConfError) as error:
+        report["error"] = f"{type(error).__name__}: {error}"
     finally:
         try:
             if world.running(layout):
@@ -536,10 +686,13 @@ def summary_line(report):
     def cut(phase):
         value = (m.get("cut_percent") or {}).get(phase)
         return f"{value:.1f}%" if isinstance(value, (int, float)) else "n/a"
+
+    def total(side, what):
+        return sum(((m.get(side) or {}).get("phases") or {}).get(p, {}).get(what, 0) for p in PHASES)
     phases = "; ".join(f"{NAMES[p]} control {rate('control', p)}, treatment {rate('treatment', p)} (cut {cut(p)})"
                        for p in PHASES)
-    deaths = "/".join(str(sum(((m.get(s) or {}).get("phases") or {}).get(p, {}).get("deaths", 0) for p in PHASES))
-                      for s in ARMS)
+    deaths = "/".join(str(total(s, "deaths")) for s in ARMS)
+    wipes = "/".join(str(total(s, "wipes")) for s in ARMS)
     return (f"Deathwhisper A/B (#606): {report.get('decision')}; Death and Decay hits per member per cast: {phases} "
-            f"(keep at {HIT_CUT_PERCENT}% fewer in both); deaths control/treatment {deaths}; "
+            f"(keep at {HIT_CUT_PERCENT}% fewer in both); deaths control/treatment {deaths}; wipes {wipes}; "
             f"{m.get('complete_pairs', 0)} complete pairs ({report.get('out') or 'receipts'})")
