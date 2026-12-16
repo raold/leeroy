@@ -1428,10 +1428,17 @@ side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
   once a member, 1-2 ns to a draw (26 ns profiled), precision 0.2 us an answer (6 candidates, 80 bodies), a multiply
   to the facing clock, and the member lines every 10 minutes. pmon in the dojo is the receipt.
 
-Limits: a prototype, dojo proof pending (an owner-offline window: `realm humanizer-ab --case toc-slime-pools`, primary,
-then `--case poison-cross`, `--case poison-clouds` for the urgent delay on hazard exits, the case where it acts,
-and `--case poison-follow` for the follow delay, where he walks his party a leg at a time away from every hazard;
-`dojo/README.md`, "Humanizer A/B"). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the
+Dojo receipts (`dojo/README.md`, "Humanizer A/B"; each a keep on its pre-registered lines, no deaths on either side):
+the urgent delay on `--case poison-clouds` (2026-12-15; humanized against stock: first move median 667 against 379
+ms, hits 7.7 against 8.6 per member-minute) and `--case toc-slime-pools`; the follow delay on `--case poison-follow`,
+where he walks his party a leg at a time away from every hazard (2026-12-16; humanized against stock: starts from
+each member's own fall-behind, median 1254 against 54 ms, no hold past its draw in 203 starts, never-moved 0.9% on
+both sides, the party's herd ratio 3.5 against 7.1); the skill profiles on both (2026-12-16, `--flip profiles`,
+profiled against the humanizer alone: follow spread 0.31 against 0.14 over 5 pairs, urgent spread 0.46 against 0.26
+over 3, no member past its line). Precision has no receipt: a member leaving a hazard gets no
+precision copy, so no case moves a spot. A known effect, not judged against it: a member held for its follow draw
+stands, so a caster can start a cast-time conjure in the hold and follow a few seconds late (a playerbots patch
+would refuse such casts while held). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the
 mind sends. The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides (`realm
 humanizer-ab --flip profiles`, `dojo/README.md`, each pair on its own `Leeroy.Humanizer.SeedSalt`): keep when the
 between-member sd of the members' reaction, corrected for sampling noise, is at least 25% of the within-member sd,
