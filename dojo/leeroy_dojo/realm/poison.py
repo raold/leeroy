@@ -245,9 +245,12 @@ FOLLOW_ENDS = ("moved", "still", "moving", "lost")
 # The fall-behind format (the instrument fix after 1215b): each member also counts its `arrived` legs and keeps a
 # record of each closed start (DojoPoison.cpp's FollowRecord): its leg, how it ended, its time from his set-out
 # (`setout_ms`: to its first move, or the leg's close), its own fall-behind (`fall_ms`, -1: its spot never passed the
-# stop), what kept it busy at its fall-behind and at its start (`busy_fall`, `busy_start`: DojoPoisonGeometry.h's bits)
-# and the casts it began in between (the first FOLLOW_CASTS_KEPT, and `cast_count`). A block from before the fix has
-# neither and is read from his set-out only.
+# stop), whether it was carried over from the last leg (`carried`: at rest but already beyond the stop when he set out,
+# its gate armed in that leg; its fall-behind is then 0), what kept it busy at its fall-behind (`busy_fall`) and over
+# its hold (`busy_hold`: every kind seen from its fall-behind up to, not including, the tick that saw its first move,
+# or to the leg's close; `busy_last_ms` the last such tick, -1 none), in DojoPoisonGeometry.h's bits, and the casts it
+# began in that hold (the first FOLLOW_CASTS_KEPT, and `cast_count`). A block from before the fix has neither and is
+# read from his set-out only.
 FOLLOW_RECORD_ENDS = ("moved", "still", "arrived", "moving", "lost")
 FOLLOW_TIMED_ENDS = ("moved", "still")
 FOLLOW_KEPT = 64
@@ -260,8 +263,19 @@ def _follow_record_valid(r):
     if not (isinstance(r, dict) and type(r.get("leg")) is int and r["leg"] >= 0 and r.get("end") in FOLLOW_RECORD_ENDS
             and type(r.get("setout_ms")) is int and r["setout_ms"] >= 0
             and type(r.get("fall_ms")) is int and -1 <= r["fall_ms"] <= r["setout_ms"]
-            and all(type(r.get(k)) is int and 0 <= r[k] <= 15 for k in ("busy_fall", "busy_start"))
+            and type(r.get("carried")) is bool
+            and all(type(r.get(k)) is int and 0 <= r[k] <= 15 for k in ("busy_fall", "busy_hold"))
+            and type(r.get("busy_last_ms")) is int
             and type(r.get("cast_count")) is int and isinstance(r.get("casts"), list)):
+        return False
+    # The hold's last busy tick lies in the hold: from the fall-behind, before the move's own tick (a never-moved
+    # start's hold runs to the close); none exactly when nothing was seen there.
+    last = r["busy_last_ms"]
+    if (r["busy_hold"] == 0) != (last == -1) or (last != -1 and not (
+            r["fall_ms"] <= last and (last < r["setout_ms"] if r["end"] == "moved" else last <= r["setout_ms"]))):
+        return False
+    # Carried over: beyond the stop since his set-out (fall-behind 0) and never back inside (not arrived).
+    if r["carried"] and not (r["fall_ms"] == 0 and r["end"] in ("moved", "still", "lost")):
         return False
     casts = r["casts"]
     return (len(casts) == min(r["cast_count"], FOLLOW_CASTS_KEPT)
@@ -334,10 +348,11 @@ def follow_still_ms(windows, moves, tick_ms):
 def follow_start(record, guid):
     """One closed start as the A/B reads it: its record, its member's guid, its time from its own fall-behind
     (`own_ms`: a moved start's first move, a never-moved one's hold to the leg's close, less its fall-behind; None when
-    it has no fall-behind or is not a timed start) and whether it was busy (any bit at its fall-behind or its start)."""
+    it has no fall-behind, was carried over from the last leg or is not a timed start) and whether it was busy (any bit
+    at its fall-behind or over its hold)."""
     own = (record["setout_ms"] - record["fall_ms"]
-           if record["end"] in FOLLOW_TIMED_ENDS and record["fall_ms"] >= 0 else None)
-    return dict(record, guid=guid, own_ms=own, busy=bool(record["busy_fall"] or record["busy_start"]))
+           if record["end"] in FOLLOW_TIMED_ENDS and record["fall_ms"] >= 0 and not record["carried"] else None)
+    return dict(record, guid=guid, own_ms=own, busy=bool(record["busy_fall"] or record["busy_hold"]))
 
 
 def follow_summary(follow, tick_ms=None):
@@ -345,10 +360,11 @@ def follow_summary(follow, tick_ms=None):
     from his set-out (each first move, each never-moved start at follow_still_ms) with their median and p90; the
     fight's share of member ticks (a covariate: the walk meets nothing to fight). `tick_ms`: the run's mean world tick.
     In the fall-behind format also each start from rest (follow_start; `records`), the arrived legs, the timed starts
-    from their own fall-behind (`own`, their median and p90, how many and over how many members), the busy ones among
-    them, the casts begun between a fall-behind and the first move, and the moves with no fall-behind before them
-    (`moved_unanchored`: their spot never passed the stop, so no follow start to time). Before the fix those are empty
-    and `arrived` is None."""
+    from their own fall-behind (`own`, their median and p90, how many and over how many members; never a carried
+    start), the busy ones among them, the casts begun between a fall-behind and the first move, the starts carried over
+    from the last leg (`carried`) and the moves with no fall-behind before them (`moved_unanchored`: their spot never
+    passed the stop, so no follow start to time). Before the fix those are empty and `arrived` and `carried` are
+    None."""
     members = follow["members"]
     moves = [a for m in members for a in m["moves"]]
     still = sum(m["still"] for m in members)
@@ -367,6 +383,7 @@ def follow_summary(follow, tick_ms=None):
                 start_p90_ms=_quantile(timed, 0.9),
                 combat_share=follow["combat_ticks"] / ticks if ticks else None,
                 format=follow_format(follow), arrived=sum(m["arrived"] for m in members) if fixed else None,
+                carried=sum(1 for s in starts if s["carried"]) if fixed else None,
                 records=starts, own=[s["own_ms"] for s in own], own_timed=len(own),
                 own_median_ms=_quantile([s["own_ms"] for s in own], 0.5),
                 own_p90_ms=_quantile([s["own_ms"] for s in own], 0.9),

@@ -278,9 +278,13 @@ struct FollowTick
 // to the leg's close), and its own fall-behind: the last tick stock follow's test turned true at or before its first
 // move (-1: never), which a start is timed from. The humanizer's gate arms when that test turns true and resets when
 // it turns false (the spot came back), so on the turnaround leg, where his reversed arrow sweeps a spot back through
-// its member, the start is the last fall-behind's. Also what kept it busy at its fall-behind and at its start (its
-// first move, or the leg's close if it never moved: the last tick while unresolved), and the casts begun between its
-// fall-behind and its first move (a later fall-behind starts them afresh).
+// its member, the start is the last fall-behind's. Also what kept it busy: at its fall-behind (`busyFall`), and over
+// its hold (`busyHold`: every kind seen on the ticks from its fall-behind up to, not including, the tick that sees its
+// first move, or to the leg's close if it never moved; `busyLastMs` the last such busy tick, -1 none), since moving
+// clears a seat and no cast-time spell is cast while moving, so the move's own tick always reads free; the casts begun
+// in that hold (a later fall-behind starts all of it afresh); and whether it was carried over from the last leg
+// (`carried`: at rest but already beyond the stop when he set out, its gate armed in that leg, until its spot comes
+// back inside).
 struct FollowLeg
 {
     bool open = false;
@@ -288,9 +292,11 @@ struct FollowLeg
     bool moved = false;
     std::uint32_t moveMs = 0;
     bool away = false;
+    bool carried = false;
     std::int32_t fallMs = -1;
     std::uint8_t busyFall = 0;
-    std::uint8_t busyStart = 0;
+    std::uint8_t busyHold = 0;
+    std::int32_t busyLastMs = -1;
     std::uint32_t spell = 0;  // the cast under way at the last tick, to see one begin
     std::array<FollowCast, FollowCastsKept> casts{};
     std::uint32_t castCount = 0;
@@ -320,16 +326,18 @@ inline bool FollowMoves(bool newSpline, float destYards, float displacedYards)
     return (newSpline && destYards > MoveYards) || displacedYards > MoveYards;
 }
 // The leg begins on his set-out tick: at rest or not, and what that tick sees of the member (a member already beyond
-// the stop then falls behind at 0).
+// the stop then falls behind at 0, its hold begins there, and, at rest, it is carried over).
 inline FollowLeg FollowBegin(bool atRest, bool away = false, std::uint8_t busy = 0, std::uint32_t spell = 0)
 {
     FollowLeg leg;
     leg.open = true;
     leg.atRest = atRest;
     leg.away = away;
+    leg.carried = atRest && away;
     leg.fallMs = away ? 0 : -1;
     leg.busyFall = away ? busy : std::uint8_t(0);
-    leg.busyStart = busy;
+    leg.busyHold = away ? busy : std::uint8_t(0);
+    leg.busyLastMs = away && busy ? 0 : -1;
     leg.spell = spell;
     return leg;
 }
@@ -345,9 +353,13 @@ inline void FollowSample(FollowLeg& leg, FollowTick const& tick, std::uint32_t d
     {
         leg.fallMs = std::int32_t(leg.moveMs);
         leg.busyFall = tick.busy;
+        leg.busyHold = 0;
+        leg.busyLastMs = -1;
         leg.casts = {};
         leg.castCount = 0;
     }
+    if (!tick.away)
+        leg.carried = false;  // its spot came back: the gate armed in the last leg reset
     leg.away = tick.away;
     if (tick.spell && tick.spell != leg.spell && leg.fallMs >= 0)
     {
@@ -356,8 +368,12 @@ inline void FollowSample(FollowLeg& leg, FollowTick const& tick, std::uint32_t d
         ++leg.castCount;
     }
     leg.spell = tick.spell;
-    leg.busyStart = tick.busy;
     leg.moved = tick.moved;
+    if (!tick.moved && leg.fallMs >= 0 && tick.busy)
+    {
+        leg.busyHold = std::uint8_t(leg.busyHold | tick.busy);
+        leg.busyLastMs = std::int32_t(leg.moveMs);
+    }
 }
 // A start's time from its own fall-behind: its first move (or, never moved, the leg's close) less its fall-behind;
 // -1 when it never fell behind.

@@ -911,13 +911,17 @@ def follow_native(starts=(600,) * 72, still=0, moving=0, windows=(10250,) * 8):
 FALL_MS, WINDOW_MS = 430, 10250
 
 
-def start(leg, own=150, *, end="moved", fall=FALL_MS, busy=0, busy_start=None, casts=()):
+def start(leg, own=150, *, end="moved", fall=FALL_MS, busy=0, hold=0, casts=(), carried=False):
     """One closed start in the fall-behind format: the member's spot passed the stop `fall` ms after his set-out and it
     moved `own` ms later (still: never, to the leg's close; arrived: its spot came back inside; moving: still walking
-    in when he set out, untimed). `busy` holds at its fall-behind and, unless `busy_start` says otherwise, its start."""
+    in when he set out, untimed; `carried`: still beyond the stop when he set out, so its fall-behind is 0). As a world
+    tick sees it: `busy` from its fall-behind through its hold, `hold` only in its hold, the last busy tick one tick
+    (50 ms) before the move, free on the move's own tick."""
+    fall = 0 if carried else fall
     setout = dict(moved=max(fall, 0) + own, still=WINDOW_MS, arrived=WINDOW_MS, moving=0, lost=WINDOW_MS)[end]
-    return dict(leg=leg, end=end, setout_ms=setout, fall_ms=-1 if end == "moving" else fall, busy_fall=busy,
-                busy_start=busy if busy_start is None else busy_start,
+    kinds = busy | hold
+    return dict(leg=leg, end=end, setout_ms=setout, fall_ms=-1 if end == "moving" else fall, carried=carried,
+                busy_fall=busy, busy_hold=kinds, busy_last_ms=max(fall, setout - 50) if kinds else -1,
                 casts=[dict(spell=s, at_ms=a) for s, a in casts], cast_count=len(casts))
 
 
@@ -1118,9 +1122,18 @@ class FollowVerdictTest(unittest.TestCase):
         # The member's own AI update: guid 108's line is 4408, so 4405 is late for guid 100 but not for it.
         self.assertEqual(self.judge(by_pair={1: late(3, own=4405, slot=0)})["decision"], "kill")
         self.assertEqual(self.judge(by_pair={1: late(3, own=4405, slot=8)})["decision"], "keep")
-        # A never-moved non-busy start counts at its hold to the leg's close, past any line.
-        still = dict(changes={(0, leg): start(leg, end="still") for leg in range(3)})
-        self.assertTrue(any("outlived its draw" in k for k in self.judge(by_pair={1: still})["kill_reasons"]))
+        # A never-moved start has no first move: it is not K2's (K3, relative to the control, reads it).
+        still = self.judge(by_pair={1: dict(changes={(0, leg): start(leg, end="still") for leg in range(3)})})
+        self.assertFalse(any("outlived its draw" in k for k in still["kill_reasons"]), still["kill_reasons"])
+        self.assertEqual(still["measured"]["follow"]["k2"]["starts"], 213)
+        self.assertTrue(any("never followed" in k for k in still["kill_reasons"]), still["kill_reasons"])
+
+    def test_the_same_never_moved_share_on_both_sides_kills_neither_k2_nor_k3(self):
+        stills = {(slot, 0): start(0, end="still") for slot in range(3)}
+        result = self.judge(control=dict(changes=stills), treatment=dict(own=1350, changes=stills))
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        k2 = result["measured"]["follow"]["k2"]
+        self.assertEqual((k2["late"], k2["starts"], k2["control_p90_ms"]), (0, 207, 150))
 
     def test_k2_reads_busy_starts_apart_on_both_sides(self):
         # Busy starts never count, however late: they are reported per side, not judged.
@@ -1140,8 +1153,7 @@ class FollowVerdictTest(unittest.TestCase):
         self.assertEqual(kill["decision"], "kill")
 
     def test_casts_begun_in_the_hold_are_counted_apart_per_side(self):
-        casts = {(3, leg): start(leg, 4200, busy=0, busy_start=poison.BUSY_CASTING, casts=[(47878, 600)])
-                 for leg in range(2)}
+        casts = {(3, leg): start(leg, 4200, hold=poison.BUSY_CASTING, casts=[(47878, 600)]) for leg in range(2)}
         follow = self.judge(by_pair={2: dict(changes=casts)})["measured"]["follow"]
         self.assertEqual(follow["treatment"]["casts_in_hold"], dict(starts=2, casts=2, spells={"47878": 2}))
         self.assertEqual(follow["control"]["casts_in_hold"], dict(starts=0, casts=0, spells={}))
@@ -1157,10 +1169,10 @@ class FollowVerdictTest(unittest.TestCase):
         # conjuring inside its hold (2 late, 1 never).
         conj = poison.BUSY_CASTING
         t1 = {(1, 7): start(7, 4121), (5, 4): start(4, 2793), (0, 3): start(3, end="still", busy=drink),
-              (7, 1): start(1, 4205, busy_start=conj, casts=[(6366, 1000)]),
+              (7, 1): start(1, 4205, hold=conj, casts=[(6366, 1000)]),
               (7, 3): start(3, 4232, busy=conj)}  # a soul shard begun before its fall-behind: busy at it
         t2 = {(1, 7): start(7, 4195), (5, 4): start(4, 4066), (0, 3): start(3, end="still", busy=drink),
-              (7, 5): start(5, end="still", busy_start=conj, casts=[(11730, 2500)])}
+              (7, 5): start(5, end="still", hold=conj, casts=[(11730, 2500)])}
         t3 = {(1, 7): start(7, 4124), (2, 3): start(3, 4122), (5, 4): start(4, end="arrived"),
               (0, 2): start(2, end="still", busy=drink), (0, 3): start(3, 6935, busy=drink),
               (8, 7): start(7, end="moving")}
@@ -1206,6 +1218,46 @@ class FollowVerdictTest(unittest.TestCase):
         control = dict(changes={(slot, 0): start(0, end="still", busy=drink) for slot in range(2)})
         both = self.judge(control=control, treatment=dict(own=1350, changes=control["changes"]))
         self.assertEqual(both["decision"], "keep", both["problems"])
+
+    def test_a_start_carried_over_from_the_last_leg_is_counted_apart_and_never_timed(self):
+        # Six moved starts a run that never reached their spot in the last leg: carried, so outside the timed starts,
+        # K2 and the keep median, however late (here 9 s from his set-out).
+        late = {(0, leg): start(leg, 9000, carried=True) for leg in range(6)}
+        result = self.judge(by_pair={p: dict(changes=late) for p in (1, 2, 3)})
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        follow = result["measured"]["follow"]
+        self.assertEqual((follow["treatment"]["carried"], follow["control"]["carried"]), (18, 0))
+        self.assertEqual((follow["treatment"]["starts"]["n"], follow["k2"]["starts"]), (198, 198))
+        self.assertEqual(follow["treatment"]["starts"]["median_ms"], 1350)
+        # Every treatment run still needs 30 starts timed from fall-behind without them.
+        many = {(slot, leg): start(leg, carried=True) for slot in range(9) for leg in range(8) if leg * 9 + slot >= 29}
+        self.assertEqual(self.judge(by_pair={2: dict(changes=many)})["decision"], "not_exercised")
+        # Their outcome still counts in K3: three never-moved carried starts against a clean control.
+        stuck = {(0, leg): start(leg, end="still", carried=True) for leg in range(3)}
+        k3 = self.judge(by_pair={1: dict(changes=stuck)})
+        self.assertTrue(any("never followed" in k and "3 of 216" in k for k in k3["kill_reasons"]), k3["kill_reasons"])
+
+    def test_salts_gate_ahead_of_k2_k3_and_the_shift_but_after_k1_and_k4(self):
+        late = {1: dict(changes={(0, leg): start(leg, 4401) for leg in range(3)})}
+        # Distinct salts: K2 kills.
+        self.assertEqual(self.judge(by_pair=late)["decision"], "kill")
+        # The same counts on replayed draws (equal, missing or unechoed salts): not_exercised, the kill set aside.
+        for kw in (dict(salts=(11, 11, 33)), dict(salts=None), dict(echo={(1, "treatment"): None})):
+            result = self.judge(by_pair=late, **kw)
+            self.assertEqual(result["decision"], "not_exercised", (kw, result["problems"]))
+            self.assertEqual(result["kill_reasons"], [])
+            self.assertTrue(any(n.startswith("set aside on pairs not run on distinct seed salts") and "outlived" in n
+                                for n in result["notes"]), result["notes"])
+        stuck = {1: dict(changes={(0, leg): start(leg, end="still") for leg in range(3)})}
+        self.assertEqual(self.judge(by_pair=stuck, salts=(11, 11, 33))["decision"], "not_exercised")
+        self.assertEqual(self.judge(treatment=dict(own=1751), salts=(11, 11, 33))["decision"], "not_exercised")
+        # K1 and K4 decide ahead of the salts.
+        self.assertEqual(self.judge(draw_ms=1000, salts=(11, 11, 33))["decision"], "kill")
+        deaths = follow_runs(salts=(11, 11, 33))
+        for r in deaths:
+            if r["side"] == "treatment":
+                r["deaths"] = 1
+        self.assertEqual(humanizer.verdict("poison-follow", deaths, pairs=3)["decision"], "kill")
 
     def test_k4_the_shared_lines_still_kill(self):
         deaths = follow_runs()

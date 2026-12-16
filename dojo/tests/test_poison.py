@@ -1005,6 +1005,9 @@ class FollowTest(unittest.TestCase):
         self.assertIn('{"arrived", followArrived[i]}', source)
         self.assertIn('{"records", records}', source)
         self.assertIn('{"fall_ms", r.fallMs}', source)
+        self.assertIn('{"carried", r.carried}', source)
+        self.assertIn('{"busy_hold", r.busyHold}, {"busy_last_ms", r.busyLastMs}', source)
+        self.assertNotIn("busy_start", source)
         self.assertIn("Dojo::Poison::LastActionTail(ai->GetCurrentEngine()->GetLastAction(), 80)", source)
         self.assertNotIn(".substr(0, 80)", source)
         self.assertIn('{"follow", followJson}', source)
@@ -1016,11 +1019,13 @@ class FollowTest(unittest.TestCase):
         self.assertIn('{"leg_window_ms", legWindowMs}', source)
 
 
-def follow_record(leg, end="moved", setout=600, fall=430, busy_fall=0, busy_start=0, casts=()):
+def follow_record(leg, end="moved", setout=600, fall=430, busy_fall=0, busy_hold=0, busy_last=-1, casts=(),
+                  carried=False):
     """One closed start in the fall-behind format, as DojoPoison.cpp's Status writes it: by default the member's spot
-    passed the stop 430 ms after his set-out and it moved at 600 (170 ms after its own fall-behind)."""
-    return dict(leg=leg, end=end, setout_ms=setout, fall_ms=fall, busy_fall=busy_fall, busy_start=busy_start,
-                casts=[dict(spell=s, at_ms=a) for s, a in casts], cast_count=len(casts))
+    passed the stop 430 ms after his set-out and it moved at 600 (170 ms after its own fall-behind), free throughout."""
+    return dict(leg=leg, end=end, setout_ms=setout, fall_ms=fall, carried=carried, busy_fall=busy_fall,
+                busy_hold=busy_hold, busy_last_ms=busy_last, casts=[dict(spell=s, at_ms=a) for s, a in casts],
+                cast_count=len(casts))
 
 
 def follow_member_fb(i, records=None):
@@ -1046,27 +1051,33 @@ class FollowFallBehindTest(unittest.TestCase):
             # The turnaround: re-armed, timed from the last fall-behind.
             (0, 4): follow_record(4, setout=2300, fall=2050),
             # The tank drinks through the leg: never moved, busy at its fall-behind and at the close.
-            (1, 3): follow_record(3, end="still", setout=10250, fall=430, busy_fall=3, busy_start=3),
+            (1, 3): follow_record(3, end="still", setout=10250, fall=430, busy_fall=3, busy_hold=3, busy_last=10250),
             # A healer's spot came back inside the stop and stayed: arrived, not timed.
             (2, 5): follow_record(5, end="arrived", setout=10250, fall=430),
             # The warlock conjures inside its hold and moves once it is done.
-            (3, 2): follow_record(2, setout=4630, fall=430, busy_start=4, casts=[(47878, 600)]),
+            (3, 2): follow_record(2, setout=4630, fall=430, busy_hold=4, busy_last=3580, casts=[(47878, 600)]),
+            # The priest never reached its spot in the last leg: carried over, its outcome counted, never timed.
+            (6, 6): follow_record(6, setout=2200, fall=0, carried=True),
         })
         summary = poison.follow_summary(follow_block(members), tick_ms=50)
         self.assertEqual(summary["format"], "fall_behind")
-        self.assertEqual((summary["moved"], summary["still"], summary["arrived"]), (70, 1, 1))
+        self.assertEqual((summary["moved"], summary["still"], summary["arrived"], summary["carried"]), (70, 1, 1, 1))
         # The set-out readout, beside it: arrived is not a start, still sorts above every measured one.
         self.assertEqual((summary["timed"], summary["start_median_ms"]), (71, 600))
         # From the member's own fall-behind: 170 ms for the default starts, 250 for the turnaround, the drinking
-        # tank's hold to the close (9820), the warlock's 4200.
-        self.assertEqual(summary["own_timed"], 71)
+        # tank's hold to the close (9820), the warlock's 4200; the carried start is not timed.
+        self.assertEqual(summary["own_timed"], 70)
+        self.assertNotIn(2200, summary["own"])
         self.assertIn(250, summary["own"])
         self.assertIn(9820, summary["own"])
         self.assertIn(4200, summary["own"])
         self.assertEqual((summary["own_median_ms"], summary["members_own_timed"]), (170, 9))
         self.assertEqual((summary["busy"], summary["casts_in_hold"]), (2, 1))
         record = next(r for r in summary["records"] if r["guid"] == 103 and r["leg"] == 2)
+        # Busy in its hold (casting until 3580), free on the tick that saw it move: a busy start.
         self.assertEqual((record["own_ms"], record["busy"], record["cast_count"]), (4200, True, 1))
+        carried = next(r for r in summary["records"] if r["guid"] == 106 and r["leg"] == 6)
+        self.assertEqual((carried["end"], carried["own_ms"]), ("moved", None))
         arrived = next(r for r in summary["records"] if r["end"] == "arrived")
         self.assertIsNone(arrived["own_ms"])
 
@@ -1106,7 +1117,18 @@ class FollowFallBehindTest(unittest.TestCase):
                 lambda m: m[3]["records"][0].update(fall_ms=700),
                 # a fall-behind below -1, a busy value past its bits, a cast count under the casts kept
                 lambda m: m[4]["records"][0].update(fall_ms=-2),
-                lambda m: m[5]["records"][0].update(busy_start=16),
+                lambda m: m[5]["records"][0].update(busy_hold=16),
+                # a busy hold with no last busy tick, a last busy tick with nothing seen, one before the fall-behind,
+                # and one on or after the tick that saw the move
+                lambda m: m[5]["records"][1].update(busy_hold=4),
+                lambda m: m[5]["records"][2].update(busy_last_ms=500),
+                lambda m: m[5]["records"][3].update(busy_hold=4, busy_last_ms=400),
+                lambda m: m[5]["records"][4].update(busy_hold=4, busy_last_ms=600),
+                # carried over, but with a fall-behind inside this leg, or arrived
+                lambda m: m[6]["records"][1].update(carried=True),
+                lambda m: m[6]["records"][2].update(carried=True, fall_ms=0, end="arrived"),
+                # a record from round 0's format (busy at the start)
+                lambda m: [r.update(busy_start=0) or r.pop("busy_hold") for r in m[2]["records"]],
                 lambda m: m[6]["records"][0].update(casts=[dict(spell=1, at_ms=500)], cast_count=0),
                 # a member from before the fix among members after it
                 lambda m: m.__setitem__(7, follow_member(7)),

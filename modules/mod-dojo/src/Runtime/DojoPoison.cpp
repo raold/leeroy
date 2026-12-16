@@ -150,15 +150,18 @@ struct CloudTrack
 };
 
 // One member's closed start of the follow case: its leg, how it ended, its time from his set-out (to its first move,
-// or the leg's close), its own fall-behind (-1: never), what kept it busy then and at its start (FollowBusy bits), and
-// the casts it began in between (the first FollowCastsKept, and how many).
+// or the leg's close), its own fall-behind (-1: never), whether it was carried over from the last leg, what kept it
+// busy at its fall-behind and over its hold (FollowBusy bits, and the hold's last busy tick, -1: none), and the casts
+// it began in that hold (the first FollowCastsKept, and how many).
 struct FollowRecord
 {
     uint32 leg = 0;
     Dojo::Poison::FollowMove end = Dojo::Poison::FollowMove::Moving;
     uint32 setoutMs = 0;
     int32 fallMs = -1;
-    uint8 busyFall = 0, busyStart = 0;
+    bool carried = false;
+    uint8 busyFall = 0, busyHold = 0;
+    int32 busyLastMs = -1;
     std::array<Dojo::Poison::FollowCast, Dojo::Poison::FollowCastsKept> casts{};
     uint32 castCount = 0;
 };
@@ -823,8 +826,8 @@ struct Trial
             case FollowMove::Lost: ++followLost[i]; break;
         }
         if (followRecords[i].size() < MaxAnswersKept)
-            followRecords[i].push_back({legIndex[i], end, leg.moveMs, leg.fallMs, leg.busyFall, leg.busyStart, leg.casts,
-                leg.castCount});
+            followRecords[i].push_back({legIndex[i], end, leg.moveMs, leg.fallMs, leg.carried, leg.busyFall,
+                leg.busyHold, leg.busyLastMs, leg.casts, leg.castCount});
     }
 
     // Stock follow's own test (FollowAction::isUseful's, which the humanizer's FollowWaits mirrors): the member's
@@ -1101,7 +1104,8 @@ struct Trial
                 for (uint32 c = 0; c < std::min<uint32>(r.castCount, uint32(r.casts.size())); ++c)
                     casts.push_back({{"spell", r.casts[c].spell}, {"at_ms", r.casts[c].atMs}});
                 records.push_back({{"leg", r.leg}, {"end", FollowEndName(r.end)}, {"setout_ms", r.setoutMs},
-                    {"fall_ms", r.fallMs}, {"busy_fall", r.busyFall}, {"busy_start", r.busyStart}, {"casts", casts},
+                    {"fall_ms", r.fallMs}, {"carried", r.carried}, {"busy_fall", r.busyFall},
+                    {"busy_hold", r.busyHold}, {"busy_last_ms", r.busyLastMs}, {"casts", casts},
                     {"cast_count", r.castCount}});
             }
             followMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"starts", followStarts[i]},

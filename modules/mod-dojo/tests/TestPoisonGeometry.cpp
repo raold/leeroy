@@ -291,11 +291,12 @@ DOJO_TEST(a_start_is_timed_from_the_member_s_own_fall_behind_on_a_straight_leg)
         FollowSample(leg, Tick(t == 600, t >= 450), 50);
     CHECK(leg.moved && leg.moveMs == 600 && leg.fallMs == 450 && FollowOwnMs(leg) == 150);
     CHECK(FollowEnd(leg, false) == FollowMove::Moved);
-    // Already beyond the stop when he set out (it stood off its spot): its fall-behind is the set-out.
+    // Already beyond the stop when he set out (it stood off its spot): its fall-behind is the set-out, and its gate
+    // armed in the last leg (FollowCarried's case below).
     FollowLeg off = FollowBegin(true, true);
     FollowSample(off, Tick(false, true), 50);
     FollowSample(off, Tick(true, true), 50);
-    CHECK(off.fallMs == 0 && FollowOwnMs(off) == 100);
+    CHECK(off.fallMs == 0 && FollowOwnMs(off) == 100 && off.carried);
     // A move on the very tick that sees it fall behind: 0 from its fall-behind (one world tick of resolution).
     FollowLeg same = FollowBegin(true);
     FollowSample(same, Tick(false, false), 50);
@@ -323,7 +324,9 @@ DOJO_TEST(the_turnaround_re_arms_and_is_timed_from_the_last_fall_behind)
         FollowSample(leg, Tick(t == 2300, away, spell ? BusyCasting : std::uint8_t(0), spell), 50);
     }
     CHECK(leg.moved && leg.moveMs == 2300 && leg.fallMs == 2050 && FollowOwnMs(leg) == 250);
-    CHECK(leg.castCount == 0 && leg.busyFall == 0 && leg.busyStart == 0);
+    // The conjure belonged to the first hold: the last one is neither busy nor holds a cast. Away at his set-out, but
+    // its spot came back inside this leg, so its gate re-armed here: not carried over.
+    CHECK(leg.castCount == 0 && leg.busyFall == 0 && leg.busyHold == 0 && leg.busyLastMs == -1 && !leg.carried);
     CHECK(FollowEnd(leg, false) == FollowMove::Moved);
 }
 
@@ -357,37 +360,79 @@ DOJO_TEST(a_start_records_what_kept_the_member_busy_and_the_casts_begun_in_its_h
     CHECK(FollowBusy(false, false, true, false) == BusyCasting);
     CHECK(FollowBusy(false, false, false, true) == BusyChannelling);
     CHECK(FollowBusy(true, true, false, false) == (BusySeated | BusyDrinking));
-    // The tank drinks across his set-out (seated, drinking), stands at 2000, and is mid-cast (a blessing, 3 s) when
-    // its first move comes: busy at its fall-behind and at its start.
+    // What a world tick can see: a busy member is busy on the ticks before its first move and free on the tick that
+    // sees it (moving clears a seat, and a cast-time spell is never cast while moving). The tank drinks across his
+    // set-out (seated, drinking) until 2000, casts a blessing from 2200 to 2350, and moves at 2400: busy at its
+    // fall-behind (450) and in its hold, the kinds seen there gathered, its last busy tick 2350.
     FollowLeg tank = FollowBegin(true, false, FollowBusy(true, true, false, false));
     for (std::uint32_t t = 50; t <= 2400; t += 50)
     {
         std::uint8_t const busy = t < 2000 ? FollowBusy(true, true, false, false)
-            : t >= 2200 ? FollowBusy(false, false, true, false) : std::uint8_t(0);
-        FollowSample(tank, Tick(t == 2400, t >= 450, busy, t >= 2200 ? 48932u : 0u), 50);
+            : t >= 2200 && t < 2400 ? FollowBusy(false, false, true, false) : std::uint8_t(0);
+        FollowSample(tank, Tick(t == 2400, t >= 450, busy, t >= 2200 && t < 2400 ? 48932u : 0u), 50);
     }
-    CHECK(tank.fallMs == 450 && tank.busyFall == (BusySeated | BusyDrinking) && tank.busyStart == BusyCasting);
+    CHECK(tank.fallMs == 450 && tank.busyFall == (BusySeated | BusyDrinking));
+    CHECK(tank.busyHold == (BusySeated | BusyDrinking | BusyCasting) && tank.busyLastMs == 2350);
     CHECK(tank.castCount == 1 && tank.casts[0].spell == 48932u && tank.casts[0].atMs == 2200);
+    // Free at its fall-behind, busy in its hold and free again well before its move: still a busy start.
+    FollowLeg mage = FollowBegin(true);
+    for (std::uint32_t t = 50; t <= 3000; t += 50)
+        FollowSample(mage, Tick(t == 3000, t >= 450, t >= 600 && t < 1100 ? BusyCasting : std::uint8_t(0)), 50);
+    CHECK(mage.busyFall == 0 && mage.busyHold == BusyCasting && mage.busyLastMs == 1050);
+    // Busy only before its fall-behind, or only on the tick that sees its move: not busy.
+    FollowLeg rested = FollowBegin(true, false, BusySeated);
+    for (std::uint32_t t = 50; t <= 900; t += 50)
+        FollowSample(rested, Tick(t == 900, t >= 450, t < 400 ? BusySeated : std::uint8_t(0)), 50);
+    CHECK(rested.busyFall == 0 && rested.busyHold == 0 && rested.busyLastMs == -1);
+    FollowLeg onMove = FollowBegin(true);
+    for (std::uint32_t t = 50; t <= 900; t += 50)
+        FollowSample(onMove, Tick(t == 900, t >= 450, t == 900 ? BusyCasting : std::uint8_t(0)), 50);
+    CHECK(onMove.busyHold == 0 && onMove.busyLastMs == -1);
     // The warlock: free at its fall-behind (440), conjures from 600 (create healthstone) and then from 3700 (create
-    // soulstone), never moves. Both casts began in its hold; its start is busy at the leg's close.
+    // soulstone), never moves. Both casts began in its hold, which runs to the leg's close.
     FollowLeg lock = FollowBegin(true);
     for (std::uint32_t t = 20; t <= 9700; t += 20)
     {
-        std::uint32_t const spell = t >= 600 && t < 3600 ? 47878u : t >= 3700 ? 47884u : 0u;
+        std::uint32_t const spell = t >= 600 && t < 3600 ? 47878u : t >= 3700 && t < 6700 ? 47884u : 0u;
         FollowSample(lock, Tick(false, t >= 440, spell ? BusyCasting : std::uint8_t(0), spell), 20);
     }
-    CHECK(lock.fallMs == 440 && lock.busyFall == 0 && lock.busyStart == BusyCasting);
+    CHECK(lock.fallMs == 440 && lock.busyFall == 0 && lock.busyHold == BusyCasting && lock.busyLastMs == 6680);
     CHECK(lock.castCount == 2 && lock.casts[0].spell == 47878u && lock.casts[0].atMs == 600
         && lock.casts[1].spell == 47884u && lock.casts[1].atMs == 3700);
-    CHECK(FollowEnd(lock, false) == FollowMove::Still && lock.busyStart == BusyCasting);
+    CHECK(FollowEnd(lock, false) == FollowMove::Still);
     // A cast under way at its fall-behind did not begin in the hold (busy at its fall-behind says it); casts past
     // FollowCastsKept are counted, not kept.
     FollowLeg busy = FollowBegin(true, false, BusyChannelling, 7);
     FollowSample(busy, Tick(false, true, BusyChannelling, 7), 50);
-    CHECK(busy.busyFall == BusyChannelling && busy.castCount == 0);
+    CHECK(busy.busyFall == BusyChannelling && busy.busyHold == BusyChannelling && busy.busyLastMs == 50
+        && busy.castCount == 0);
     for (std::uint32_t spell = 1; spell <= FollowCastsKept + 2; ++spell)
         FollowSample(busy, Tick(false, true, BusyCasting, 100 + spell), 50);
     CHECK(busy.castCount == FollowCastsKept + 2 && busy.casts[FollowCastsKept - 1].spell == 100 + FollowCastsKept);
+}
+
+DOJO_TEST(a_start_still_away_when_he_sets_out_is_carried_over_from_the_last_leg)
+{
+    // It never reached its spot in the last leg (seated drinking off it, or held up): still beyond the stop at his
+    // set-out, its gate armed in that leg. Carried, whether it then moves or not; its busy state reads from the
+    // set-out.
+    FollowLeg moved = FollowBegin(true, true, BusySeated);
+    CHECK(moved.carried && moved.fallMs == 0 && moved.busyFall == BusySeated && moved.busyLastMs == 0);
+    for (std::uint32_t t = 50; t <= 1500; t += 50)
+        FollowSample(moved, Tick(t == 1500, true, t < 1000 ? BusySeated : std::uint8_t(0)), 50);
+    CHECK(moved.carried && FollowEnd(moved, false) == FollowMove::Moved && moved.busyLastMs == 950);
+    FollowLeg still = FollowBegin(true, true);
+    for (int i = 0; i < 100; ++i)
+        FollowSample(still, Tick(false, true), 100);
+    CHECK(still.carried && FollowEnd(still, false) == FollowMove::Still);
+    // Still walking in is no start at all (Moving), never carried; and a spot that comes back inside ends the carry:
+    // a later fall-behind arms in this leg.
+    FollowLeg walking = FollowBegin(false, true);
+    CHECK(!walking.carried && FollowEnd(walking, false) == FollowMove::Moving);
+    FollowLeg back = FollowBegin(true, true);
+    for (std::uint32_t t = 50; t <= 2000; t += 50)
+        FollowSample(back, Tick(t == 2000, t < 300 || t >= 1500), 50);
+    CHECK(!back.carried && back.fallMs == 1500 && FollowOwnMs(back) == 500);
 }
 
 DOJO_TEST(the_last_action_readout_is_the_tail_of_the_buffer_in_whole_entries)
