@@ -1370,6 +1370,11 @@ the wrong order are refused. `-Apply` applies a missing tail with `git am
 --3way` and never resets or drops a commit. Keep unreleased production fixes in
 the committed production series before building their isolated candidate;
 do not rewrite the provenance baseline to make a candidate pass.
+
+When the layout names `roots.dungeonclear` and `mod-dungeon-clear`, `patches.ps1` also checks (never applies) that
+clone: tracked files clean and its last N commits, N being the source's `patches/mod-dungeon-clear` series, equal the
+series by stable patch id in order. A candidate whose `patches/` holds extra dc patches expects them in the clone; the
+failure names the first differing patch with both ids.
 It also checks the gate's place in `UpdateAI` on every run, as the pin
 guard check does. The nightly `patches` workflow applies the series on top of
 `patches/mod-playerbots` and runs the playerbots codestyle check.
