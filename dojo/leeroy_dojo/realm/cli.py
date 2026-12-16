@@ -51,6 +51,15 @@ def add_parser(sub) -> None:
     humanizer.add_argument("--flip", choices=("enable", "profiles"), default="enable",
                            help="what the sides differ in: the humanizer itself (default), or its skill profiles with "
                                 "the humanizer on both sides (judged on the spread between members; use 5 pairs)")
+    deathwhisper = cmds.add_parser("deathwhisper-ab",
+                                   help="#606's Deathwhisper A/B: icc-deathwhisper with Leeroy.Mechanics.Spacing and "
+                                        "StopCasts 0 against 1, judged per phase on Death and Decay hits")
+    runs = deathwhisper.add_mutually_exclusive_group(required=True)
+    runs.add_argument("--pairs", type=int,
+                      help="run this many alternating control/treatment pairs (4 or more; fewer is not_exercised)")
+    runs.add_argument("--receipts", nargs="+", type=Path,
+                      help="judge these offline-acceptance --target icc-deathwhisper run folders, in run order, two "
+                           "to a pair")
     from .campaign import GATES
     campaign = cmds.add_parser("gate-campaign", help="require consecutive complete gate pairs on one candidate")
     campaign.add_argument("--gate", required=True, choices=tuple(GATES))
@@ -222,6 +231,14 @@ def run(args: argparse.Namespace) -> int:
         elif command == "humanizer-ab":
             from .humanizer import run as run_humanizer, summary_line
             report = run_humanizer(layout, case=args.case, pairs=args.pairs, flip=args.flip)
+            print(summary_line(report))
+            for problem in report["problems"] + [f"note: {n}" for n in report["notes"]]:
+                print(f"     {problem}")
+            return 0 if report["ok"] else 1
+        elif command == "deathwhisper-ab":
+            from .deathwhisper import judge as judge_deathwhisper, receipts_out, run as run_deathwhisper, summary_line
+            report = (judge_deathwhisper(args.receipts, out=receipts_out(layout)) if args.receipts
+                      else run_deathwhisper(layout, pairs=args.pairs))
             print(summary_line(report))
             for problem in report["problems"] + [f"note: {n}" for n in report["notes"]]:
                 print(f"     {problem}")

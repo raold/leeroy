@@ -726,6 +726,69 @@ profiles: plumbing), as must every `humanizer_member` line.
   `poison-follow` 5 pairs are required. On `poison-clouds` each run gives about 8 urgent delays a member, so 3 pairs
   suffice.
 
+### Per-spell hit readout and the Deathwhisper A/B
+
+Every `offline-acceptance` observation carries `spell_hits`, mod-dojo's readout of a watched spell list on the run's
+own map: Death and Decay (71001, 72108, 72109, 72110), Fel Lightning (66528, 67029, 67030, 67031), Rain of Fire
+(28794, 54099) and Grobbulus's cloud poison (28241, and its 25-man 54363). For each member slot (1-10) it counts the
+landed periodic `ticks` (`ModifyPeriodicDamageAurasTick`, after the core's alive, immunity and miss checks) and direct
+`hits` (`ModifySpellDamageTaken`, after the hit roll), so a Shadow Bolt from Lady Deathwhisper is never counted as her
+Death and Decay. It counts each spell's `casts`, and for a spell that leaves an area (a persistent area aura) it keeps
+each cast's landing: when (`at_ms` on the fixture clock, `clock_ms`), the caster's health and mana then, the members
+under it at the landing (`landed`: applied within 250 ms of it; in this core they are applied inside the cast, before
+its cast hook, and a walk-in comes at the aura's next 500 ms target update; the counter joins either order) and ever
+(`bodies`), its `applications` and the ticks it dealt (`hits`). Losses are counted, never hidden: `landings_dropped`
+(64 kept), `unjoined_casts` and `unattributed_ticks`. On ICC and ToC the observation also carries `boss_health`: every
+Lady Deathwhisper (ICC) or Lord Jaraxxus (ToC) any member on the map sees, once per creature (up to 4), with its
+instance, health and mana and the slot that saw it (`seen_from`), so a dead or released leader does not lose her.
+
+`realm --layout <layout> deathwhisper-ab --pairs N` is #606's receipt (Deathwhisper spacing and Death and Decay
+stop-casts). It runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
+writing `Leeroy.Mechanics.Spacing` and `Leeroy.Mechanics.StopCasts` (0 for the control, 1 for the treatment) into the
+realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores them afterwards. Before each boot it
+asks the live realm for its players through the live install's own `scripts/ac-soap.py "server info"` (the layout's
+`production.install_root`): anything but `Connected players: 0` stops the A/B there (conf restored, `not_exercised`,
+note "stopped: owner online"); no answer is asked again every 60 s for up to 15 minutes, then the A/B goes on at 0 or
+stops.
+`deathwhisper-ab --receipts DIR...` judges runs made another way, in run order, two to a pair (each run's arm is its
+`mechanic_spacing on` line's `spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. A
+receipt counts once: the same folder (resolved) or run token given again is plumbing before any pair is counted. Each
+run's report also lists its whole readout by spell (`readout_totals`). The pre-registered lines (`deathwhisper.py`),
+pooled over complete pairs:
+
+- **Pulls.** A run may pull her more than once (a wipe, then a re-pull, possibly in a new instance after the job's
+  restart): one `on` line per pull (`boss=` her; another boss's lines are not hers), and her `boss_health` rows show
+  each from her first row in combat to the row where the pull's instance shows her dead or reset, or another instance
+  shows her engaged with her gone from it (that row opens the next pull). A row without her is skipped; her row in
+  another instance otherwise (a straggler) is ignored. A pull's window ends at the row after its last engaged row, so
+  the restart and re-clear after it are not hers. A wipe is the job's own count rising in the window or within 60 s of
+  her last engaged row, in the phase she was in. Hits, deaths, wipes and churn pool across pulls; the kill time is the
+  killing pull's `p2_seconds`.
+- **Phases.** Phase one runs to mod-leeroy's `mechanic_spacing regroup` line, which it logs once she is at or under
+  95% health. Server.log is not time-stamped here, so each Death and Decay cast is placed by her health at its landing
+  (the same test; a re-pull's full-health casts are its own phase one) and its hits are its own ticks. Her row must
+  agree, per pull: the regroup line exists exactly when the row falls to 95%, its `seconds=` is within 5 s of the row's
+  phase one, no cast is on the wrong side of the row's fall, and her row is missing in at most 10% of a phase's rows.
+  A disagreement is a plumbing line; so are the gate's own (one `on` line per pull with its arm's `spacing=`, and
+  `stopcasts=` equal to it when the line carries it; an `off` line for each pull that ended; `moves=` and `stopped=`
+  0 in the control, `moves=` above 0 in the treatment), a receipt naming no build or fixture checkpoint, and the
+  readout's losses. Such a run is invalid and its pair incomplete. Deaths split on the same rows.
+- **keep:** Death and Decay hits per member per cast at least 20% lower in the treatment in both phases; no rise in
+  deaths or wipes in either phase; `p2_per_bot_min` at most 10 in every treatment run.
+- **kill:** the treatment's rate above the control's in either phase; a rise in deaths or wipes in either phase; more
+  wipes elsewhere than her pulls in the treatment than in the control, pooled (#606's stop-casts acts on every ground
+  mechanic on the route, Marrowgar's included); the treatment's median phase-two kill time (`p2_seconds`, runs that
+  killed her) more than 15% longer; `p2_per_bot_min` above 20 in any treatment run.
+- **hold:** `p2_per_bot_min` above 10 up to 20, `p2_cut` more than half of `p2_moves`, a treatment run whose churn
+  cannot be read though her phase two lasted 20 s or more (named), no treatment churn read at all, or neither keep
+  nor kill.
+- The churn lines name treatment runs and skip one whose phase two lasted under 20 s in all, with a note. Deaths
+  outside her pulls are reported, not judged. Fewer than 4 complete pairs is `not_exercised`. One build means the same
+  revisions, worldserver and every staged config's fingerprint but `mod_leeroy.conf`, which holds the two switches:
+  the wrapper fingerprints it with their values masked, and runs must agree there; receipts made another way carry
+  only the whole file's fingerprint, so it is compared within each arm (a note says so). Receipts of different builds
+  or fixture checkpoints are `invalid`. Only `keep` exits 0.
+
 ### Open-world leading
 
 `realm --layout <layout> lead-acceptance` uses the same synthetic guild checkpoint
