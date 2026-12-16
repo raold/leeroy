@@ -10,6 +10,7 @@
 #include "GroupRezJob.h"
 #include "OwnerAuras.h"
 #include "HazardJob.h"
+#include "HumanizerJob.h"
 #include "MechanicJob.h"
 #include "BotCommands.h"
 #include "OfflineRaidJob.h"
@@ -31,7 +32,11 @@ public:
     LeeroyGuildWorldScript() : WorldScript("LeeroyGuildWorldScript",
         { WORLDHOOK_ON_STARTUP, WORLDHOOK_ON_UPDATE, WORLDHOOK_ON_AFTER_CONFIG_LOAD, WORLDHOOK_ON_SHUTDOWN }) { }
 
-    void OnShutdown() override { Leeroy::Guild::FlushHazardSummary(); }
+    void OnShutdown() override
+    {
+        Leeroy::Guild::FlushHazardSummary();
+        Leeroy::Guild::FlushHumanizerSummary();
+    }
 
     void OnAfterConfigLoad(bool /*reload*/) override
     {
@@ -41,6 +46,7 @@ public:
         Leeroy::Guild::ReloadOwnerAuras();
         Leeroy::Guild::ReloadHazards();
         Leeroy::Guild::ReloadMechanics();
+        Leeroy::Guild::ReloadHumanizer();
         Leeroy::Guild::ReloadStrings();
         Leeroy::Guild::ReloadMemberDungeon();
         Leeroy::Guild::ReloadLead();
@@ -85,6 +91,7 @@ public:
         Leeroy::Guild::TickOwnerAuras(diff);
         Leeroy::Guild::TickHazards(diff);
         Leeroy::Guild::TickMechanics(diff);
+        Leeroy::Guild::TickHumanizer(diff);
         Leeroy::Guild::TickDungeonRecovery(diff);
         Leeroy::Guild::TickOfflineRaid(diff);
         Leeroy::Guild::TickStrings(diff);

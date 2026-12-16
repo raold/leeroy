@@ -463,6 +463,22 @@ output in `patches/`:
   movement. It disables the existing LK teleport, instant-kill and free-aura
   shortcuts. The default is `0`; see the [supervised checks and limitations](patches/mod-playerbots/LICH_KING.md)
   before enabling it after a native release.
+- **Lich King's Remorseless Winter** (playerbots patch 0084): the winter hits
+  everyone within 45 yards of the Lich King every second. Non-tank bots used to
+  wait 4 seconds at a staging spot 29-38 yards from him while he cast it, so
+  the first tick always found them there. Now a non-tank inside 45 yards plus
+  its reach plus 1.5 yards walks straight out at once (or straight for its
+  winter spot when that costs at most a yard more), starting when he turns to
+  walk to the center. Every winter move, a tank's too, goes around the radius
+  instead of through it (tanks keep out of the damage line only), plague
+  carriers skip horrors inside it, and until the second winter rebuilds the
+  outer ring nobody walks past the central platform's edge. It applies with
+  `Playerbots.LichKingMechanics` on or off ([details](patches/mod-playerbots/LICH_KING.md#remorseless-winter-patch-0084)).
+- **Lich King's heroic Infest** (playerbots patch 0085): heroic Infest stays
+  on a raider until its tick finds them above 90% health, but healer bots stop
+  topping up at 85% (`AlmostFullHealth`). Healers now top up raiders with it in
+  that gap only, spread across healers and within their focus list and mana
+  floor, below every ordinary party heal ([details](patches/mod-playerbots/LICH_KING.md#heroic-infest-patch-0085)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,
   a healer on the dragon
@@ -538,7 +554,9 @@ output in `patches/`:
   and limits: `patches/mod-playerbots/TOC_WORMS.md`.
 - **Speaker filter** (mod-ollama-chat): lets another module keep chosen bots
   out of the LLM chat, so the guild speaks only through its own mind. A queued
-  reply asks the filter again before it is delivered.
+  reply asks the filter again before it is delivered, and the LLM autopilot
+  never enrolls a bot the filter keeps silent. Its automatic picks (random
+  percent, alt bots) also skip bots in a guild with a human member.
 - **Trial of the Crusader** (mod-dungeon-clear): the tank runs the raid stage by
   stage from Barrett Ramsey's gossip, pulls the faction champions and the twins,
   and takes the bots down into Anub'arak's chamber when the floor breaks.

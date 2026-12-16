@@ -11,6 +11,7 @@
 #include "Config.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DynamicObject.h"
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "Group.h"
@@ -30,6 +31,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "ThreatManager.h"
@@ -53,6 +55,7 @@
 #include <type_traits>
 #include <utility>
 #include "DojoNaxxPass.h"
+#include "DojoSpellHits.h"
 #include "DojoTocIntro.h"
 #include "DojoStall.h"
 #include "DojoSaurfang.h"
@@ -131,6 +134,8 @@ struct OfflineFixture
     };
     std::array<SpellDamageSample, 32> spellDamage{};
     uint64 spellDamageSequence = 0;
+    // The watched spells' landed ticks and hits per member, and each area cast's landing, on the run's map.
+    Dojo::SpellHits::Counter spellHits;
     std::map<ObjectGuid, SlimePool> slimePools;
     uint32 clockMs = 0, slimeGap = 0, slimeInside = 0, slimeEscapes = 0, slimeOutsideMs = 0;
     uint32 slimeHits = 0, slimeLateHits = 0, slimeUnknownHits = 0;
@@ -275,6 +280,18 @@ struct OfflineFixture
     }
 
     bool Armed() const { return Dojo::State().plan.state == Dojo::RuntimeState::Armed && !Dojo::State().manifest; }
+    // The measured raid's member slot (1-10) of a unit on the run's map, else 0.
+    std::size_t MemberSlot(Unit const* unit) const
+    {
+        if (state != "running" || !unit || unit->GetMapId() != map) return 0;
+        auto found = std::find(actors.begin() + 1, actors.begin() + 11, unit->GetGUID());
+        return found == actors.begin() + 11 ? 0 : std::size_t(found - actors.begin());
+    }
+    static Dojo::SpellHits::Caster CasterOf(Unit const* caster)
+    {
+        if (!caster) return {};
+        return {caster->GetEntry(), caster->GetHealth(), caster->GetMaxHealth(), caster->GetPower(POWER_MANA)};
+    }
     Player* Actor(std::size_t i) const
     {
         auto* p = ObjectAccessor::FindConnectedPlayer(actors[i]);
@@ -522,6 +539,7 @@ struct OfflineFixture
         std::lock_guard<std::recursive_mutex> lock(mutex);
         token = id; state = "running"; error.clear(); samples = 0; hits.clear();
         spellDamage = {}; spellDamageSequence = 0;
+        spellHits.Reset();
         naxxPass = {};
         naxxPass.state = naxxTrial ? "pending" : "none";
         naxxPass.control = scenario == "naxx-gothik-pass-control";
@@ -756,6 +774,28 @@ struct OfflineFixture
                                 {"z", creature->GetPositionZ()}});
                 }
             }
+        // The bosses whose phases a hit readout is split by (Lady Deathwhisper's mana barrier, then her health), and
+        // Lord Jaraxxus: health and mana each observation, so a split never rests on one native line alone.
+        // Every one any member on the run's map sees (a dead or released leader does not lose her; a straggler left in
+        // an old instance shows its own), once per creature per instance. Only ICC and ToC pay the scan.
+        json bossHealth = json::array();
+        if (uint32 const entry = map == 631 ? 36855u : map == 649 ? 34780u : 0u)
+        {
+            Dojo::SpellHits::BossRows seen;
+            for (std::size_t i = 1; i <= 10 && !seen.Full(); ++i)
+                if (auto* member = Actor(i); member && member->GetMapId() == map)
+                {
+                    std::list<Creature*> found;
+                    member->GetCreatureListWithEntryInGrid(found, entry, 250.f);
+                    for (auto* boss : found)
+                        if (seen.Take(boss->GetInstanceId(), boss->GetGUID().GetRawValue()))
+                            bossHealth.push_back({{"entry", entry}, {"guid", boss->GetGUID().GetCounter()},
+                                {"instance", boss->GetInstanceId()}, {"alive", boss->IsAlive()},
+                                {"combat", boss->IsInCombat()}, {"health", boss->GetHealth()},
+                                {"max_health", boss->GetMaxHealth()}, {"mana", boss->GetPower(POWER_MANA)},
+                                {"max_mana", boss->GetMaxPower(POWER_MANA)}, {"seen_from", i}});
+                }
+        }
         for (auto const& sample : spellDamage)
             if (sample.sequence)
                 spellSamples.push_back({{"sequence", sample.sequence}, {"at_ms", sample.atMs},
@@ -770,6 +810,7 @@ struct OfflineFixture
             {"token", token}, {"guild", guildId}, {"owner", actors[0].GetCounter()}, {"samples", samples},
             {"native", native}, {"bodies", bodies}, {"damage", damage},
             {"toc_enemies", enemies}, {"spell_damage_samples", spellSamples},
+            {"spell_hits", spellHits.Snapshot(clockMs)}, {"boss_health", bossHealth},
             {"ulduar", {{"bosses", ulduarBosses}, {"harpoons", ulduarHarpoons}, {"support", ulduarSupport}}},
             {"naxx_pass", naxxPass.Snapshot()},
             {"toc_intro", tocIntro.Snapshot()},
@@ -838,7 +879,8 @@ class Damage : public UnitScript
 {
 public:
     Damage() : UnitScript("DojoOfflineDamage", true,
-        {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN}) { }
+        {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
+         UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK, UNITHOOK_ON_AURA_APPLY}) { }
     void OnHeal(Unit* healer, Unit* receiver, uint32& amount) override
     {
         std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
@@ -850,6 +892,14 @@ public:
     }
     void ModifySpellDamageTaken(Unit* victim, Unit* attacker, int32& calculated, SpellInfo const* info) override
     {
+        // A watched spell's direct hit on a member, on any map the run uses: the core calls this only for a spell
+        // that hit (not missed, not immune), before absorbs.
+        if (victim && info && Dojo::SpellHits::IsWatched(info->Id))
+        {
+            std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
+            if (std::size_t const slot = fixture.MemberSlot(victim))
+                fixture.spellHits.Hit(slot, info->Id);
+        }
         if (!victim || !attacker || !info || calculated <= 0
             || (victim->GetMapId() != 649 && victim->GetMapId() != 603)
             || attacker->GetMap() != victim->GetMap()) return;
@@ -863,6 +913,27 @@ public:
         fixture.spellDamage[(sequence - 1) % fixture.spellDamage.size()] =
             {sequence, fixture.clockMs, victim->GetInstanceId(), attacker->GetEntry(), info->Id,
                 uint32(found - fixture.actors.begin()), uint32(calculated), victim->GetHealth()};
+    }
+    // A watched spell's landed periodic tick (alive, not immune, not missed), attributed to its area's cast.
+    void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& /*damage*/, SpellInfo const* info) override
+    {
+        if (!target || !info || !Dojo::SpellHits::IsWatched(info->Id)) return;
+        std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
+        std::size_t const slot = fixture.MemberSlot(target);
+        if (!slot) return;
+        // One area of a spell from one caster at a time: the core does not stack them on a target.
+        Aura const* aura = target->GetAura(info->Id, attacker ? attacker->GetGUID() : ObjectGuid::Empty);
+        uint64 const key = aura && aura->GetType() == DYNOBJ_AURA_TYPE ? aura->GetOwner()->GetGUID().GetRawValue() : 0;
+        fixture.spellHits.Tick(slot, info->Id, key);
+    }
+    // A watched area applied to a member: bodies under a landing, and walking in later.
+    void OnAuraApply(Unit* unit, Aura* aura) override
+    {
+        if (!unit || !aura || !Dojo::SpellHits::IsWatched(aura->GetId()) || aura->GetType() != DYNOBJ_AURA_TYPE) return;
+        std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
+        if (std::size_t const slot = fixture.MemberSlot(unit))
+            fixture.spellHits.Applied(slot, aura->GetId(), aura->GetOwner()->GetGUID().GetRawValue(),
+                OfflineFixture::CasterOf(aura->GetCaster()), fixture.clockMs);
     }
     void OnDamage(Unit* attacker, Unit* victim, uint32& amount) override
     {
@@ -891,7 +962,23 @@ public:
         return true;
     }
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* info, bool /*skipCheck*/) override
-    { Record(spell, caster, info, true); }
+    {
+        RecordWatched(caster, info);
+        Record(spell, caster, info, true);
+    }
+    // A watched spell's completed cast on the run's map. The core calls this after the cast's effect handlers, so an
+    // area spell's dynamic object exists and the members under it were applied already (EffectPersistentAA ->
+    // _ApplyEffectForTargets -> OnAuraApply); the counter would join them in either order.
+    void RecordWatched(Unit* caster, SpellInfo const* info)
+    {
+        if (!caster || !info || !Dojo::SpellHits::IsWatched(info->Id)) return;
+        std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
+        if (fixture.state != "running" || caster->GetMapId() != fixture.map) return;
+        bool const area = info->HasEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA);
+        DynamicObject* dynamic = area ? caster->GetDynObject(info->Id) : nullptr;
+        fixture.spellHits.Casted(info->Id, area, dynamic ? dynamic->GetGUID().GetRawValue() : 0,
+            OfflineFixture::CasterOf(caster), fixture.clockMs);
+    }
     void Record(Spell* spell, Unit* caster, SpellInfo const* info, bool completed)
     {
         std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
