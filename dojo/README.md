@@ -392,7 +392,7 @@ requires actual passing receipts for the required coverage.
 
 ### Living Poison hall, dungeon-clear led
 
-`realm --layout <layout> poison-acceptance --case cross|rest|rez|rez-solo|clouds` runs the production path that the single-bot
+`realm --layout <layout> poison-acceptance --case cross|rest|rez|rez-solo|clouds|follow` runs the production path that the single-bot
 `poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
 geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
 group rez, Smart Rest is on (as the live install runs it) in the `rest` case only, and the elected tank leads with `dc on`, sent to every
@@ -410,6 +410,7 @@ owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute
 | `rez` | one member killed where the party stands in the lane | no hit, no death beyond the staged one, the body is raised, and every rez group rez STARTED (prepare succeeded) had its caster outside each slime's 5 yd blast along its walk for the spell's own cast time; refused prepares and dungeon-clear's or playerbots' own rez casts are counted and reported (refusals by reason) |
 | `rez-solo` | the party waits on the clear's way out of the hall, about 66 yd from the rez case's body spot in the middle lane; that member is moved there and killed, then `dc off` | the `rez` rules, plus: group rez started at least one cast (`group_rez_exercised`), the body was up within 35 s of falling, and the raise is group rez's: a paired group rez start on the body whose cast completed at most 0.5 s after and at most 3 s before the raise |
 | `clouds` | the humanizer's urgent case, away from the lanes (see below): no clear; the party fights a summoned training dummy (31146) on the clear's way out of the hall, and Grobbulus's real poison cloud (16363) is set under every living member every 10 s, 8 times | no death, every exposure answered (each member left each cloud while its poison was on), 8 rounds placed with no summon refused, the cloud's poison seen and the fight kept up; no slime or `living_poison_minute` is needed |
+| `follow` | the humanizer's follow case, farther from the lanes (see below): no clear; the members take the owner's addN habits (stock follow under him, the arrow formation), and in Patchwerk's room he walks a leg of about 15 yd, stands 8 s and walks the next, 8 legs out and back | no death, members followed his legs (at most 2% of the starts from rest never moved before the next leg), all 8 legs walked, no fight and no slime within 70 yd of any member; no `living_poison_minute` is needed |
 
 The rez case proves outcome safety for whichever rezzer wins the body (no hit, no death, raised). Group rez's own start check is proven by the native and Python tests, and by the case only in a run where group rez started a cast: each run reports `group_rez_starts`, `dc_rez_starts` and `group_rez_exercised`, and the gate and campaign lines say "group rez start check: not exercised" when no run exercised it. A start is group rez's when its `dojo_poison_rez_start` line is the latest earlier one with the caster guid, body guid and spell of group rez's own `group_rez_cast` line; a cast line without such a start, or a start that the log and the observation do not both carry, is a plumbing failure.
 
@@ -452,11 +453,34 @@ the poison's hits on it. The case fails when members stay in over 2% of the expo
 holds a member where it stands, and a hazard exit never interrupts a cast for a zone that stays); more than 2 clouds
 that never started their poison, a round short or a refused summon is plumbing.
 
+**The follow case.** H2's follow delay (`HumanizerFollowHolds`) never acted in `poison-cross`: 0 follow delays in every
+run of the 2026-12-14 windows, both sides. The members' master was the owner there (the world pass sampled them), but
+the delay has one door, mod-leeroy's hazard filter answering playerbots' own follow (`SafeFollowSpot`, from
+`FollowAction`'s formation spot, patch 0011), and the crossing never opens it: the fixture gives the members a filled
+raid's habits, which take stock `follow` away, and dungeon-clear walks them behind its tank with its own follow; the
+owner is set down beside the leader, never walks; and the delay stands down whenever a walking hazard is in the
+member's snapshot (`FollowWaits`), which every slime in the hall is. `follow` opens it. The members take his addN
+habits (mod-leeroy's own `RaidHabits`: him as master, stock follow, the arrow formation), there is no clear, and once
+the setup has killed Patchwerk the party is set down at the start of a walk through his room on the clear's own way
+(the cross runs walked it), every point of it at least 85 yards from each lane (`DojoPoisonGeometry.h`'s `WalkPoints`,
+with a native test: the hazard job's 70-yard scan plus the formation behind him). The owner, the fixture's player, is
+moved by the server as his client would move him (a run to each point): from 5 s he walks a leg of about 15 yards,
+stands 8 s once he is there and walks the next, 8 legs out and back. The run loads no mechanic table. Each leg times
+every member that stood at rest when he set out, from the world tick of his first step to the tick that first sees the
+member move (a new movement spline that ends more than half a yard from where it stood, or a displacement of more than
+half a yard; a facing turn, the humanizer's own nudge among them, is neither); a member still walking in from the last
+leg is not timed (`moving`), one that never moved before the next leg is `still`, one that died is `lost`. Pure
+accounting in `DojoPoisonGeometry.h` (`FollowBegin`, `FollowSample`, `FollowEnd`, `FollowAtRest`, `FollowMoves`) with
+native tests. The observation's `follow` block gives the legs walked and each leg's walk, each member's starts by how
+they ended and its first moves, and the member ticks in combat. A walk short of 8 legs, a fight, a slime within 70 yards
+of a member, or no start from rest at all is plumbing; members that never followed over 2% of the timed starts fail the
+case.
+
 The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
 
 `poison-acceptance --case <case>` runs the case 3 times by default (`--runs N`) and the case passes only if every run passes; fewer than 3 runs is a sample, never a pass. `gate-campaign --gate poison-cross|poison-rest|poison-rez|poison-rez-solo` runs consecutive passes on one immutable candidate like the other gates.
 
-Every case also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
+Every case but `clouds` and `follow` also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
 instance with hazard samples from aware bots, at least 20 samples and a continuous world tick; anything missing is a
 plumbing failure, not a pass. The report keeps the native counts (poison hit events and damage by slot, deaths with
 the killer entry, raised bodies, rez casts with their slime distance, exposure samples, spread, park fraction) and
@@ -466,7 +490,7 @@ Naxxramas clear is not claimed, and the cases are mechanic checks of the hall, n
 
 ### Humanizer A/B
 
-`realm --layout <layout> humanizer-ab --case toc-slime-pools|poison-cross|poison-clouds [--pairs N]` is the acceptance receipt for
+`realm --layout <layout> humanizer-ab --case toc-slime-pools|poison-cross|poison-clouds|poison-follow [--pairs N]` is the acceptance receipt for
 mod-leeroy's humanizer (`Leeroy.Humanizer.*`). It runs the case in pairs on one candidate build and one fixture
 checkpoint, with a fresh world for every run:
 
@@ -485,7 +509,8 @@ checkpoint, with a fresh world for every run:
   land on one side. Three pairs is the minimum; fewer is a sample, never a receipt. A run the realm did not stop from
   ends the A/B.
 - **The runs.** `toc-slime-pools` is `offline-acceptance --target toc-slime-pools` (the mechanic responder on, both
-  sides); `poison-cross` is one `poison-acceptance --case cross` run. Each also samples pmon from the start command to
+  sides); `poison-cross`, `poison-clouds` and `poison-follow` are one `poison-acceptance` run of `cross`, `clouds` and
+  `follow`. Each also samples pmon from the start command to
   the end of the run (`pmon_total.json` in the run's folder).
 
 The judge reads each run's own receipts:
@@ -562,8 +587,29 @@ What each case can show:
   not measured. A treatment that logs no line never answered a mechanic move: plumbing.
 - **`poison-cross`** has the owner online (`Leeroy.HumanGuid`), so the world pass samples his party on both sides and
   the stacking targets are measured. Its control has no hits (Living Poison), so the floor sets its line. Living
-  Poison walks, so an exit from it sets out at once, without the urgent delay; H1 on hazard exits and H3 facing act,
-  and the H2 follow delay acts only on members whose master is the owner when they follow (the counters say).
+  Poison walks, so an exit from it sets out at once, without the urgent delay; H1 on hazard exits and H3 facing act.
+  The H2 follow delay cannot act there (see the follow case): its notes say so.
+- **`poison-follow`** is the follow case: the owner walks his addN party a leg at a time, away from every hazard, so
+  the H2 follow delay acts on stock follow under him. Its lines were pre-registered by the PM (2026-12-15) before any
+  run. The readout, per side: the starts from rest timed from his first step to each member's first move (n, mean,
+  median, p90; one that never moved counts at the longest leg window on that side, his walk and his stop as observed,
+  plus one world tick, so it sorts above every measured start), the never-moved and still-walking-in starts, the minute
+  lines' `follow_delays` and `follow_ms`, the mean follow draw (`follow_ms / follow_delays`: the drawn delay, not the
+  hold it realized) and the realized effect, the treatment's median start less the control's (`median_shift_ms`).
+
+  | poison-follow | Line |
+  |---|---|
+  | `not_exercised` | unless every treatment run drew at least 30 follow delays (its minute lines) and timed at least 30 starts from rest over at least 8 members; never a keep |
+  | K1 (kill) | the mean follow draw, pooled over the treatment, outside 1250-1750 ms (the normal class's mean 1.5 s), judged over at least 100 draws; fewer is a miss ("too few draws to check the follow draw") |
+  | K2 (kill) | more than 1% of the treatment's timed starts after 4000 ms (the class's clamp) + the control's p90 start + one world tick, a hold that did not release; never-moved starts count as after it; one start alone is never a kill |
+  | K3 (kill) | the treatment's never-moved share over 2% while the control's is at most 2%; a control over 2% makes the decision `control_failed` |
+  | K4 (kill) | the shared hits, deaths and cost lines |
+  | keep | the median shift within 800-1600 ms (the draw's median, about 1.2 s, give or take 0.4); under 800 is a miss ("follow delay shifts starts by less than the designed draw"), over 1600 a kill ("followers start later than the designed draw") |
+
+  The order is the clouds case's: absolute kills (K4, K1), then `control_failed` (the lines that compare against the
+  control, K2, K3 and a shift over the band, are set aside and named in a note), then the relative kills, then
+  `not_exercised`, then `hold` or `keep`. Stacking, herd and facing are reported, not judged, and the case's own 2%
+  rule reaches the decision only through K3.
 - **`poison-clouds`** is the urgent case: a static zone under every member of the owner's party, so the H2 urgent delay
   on the hazard exit acts, with every stock combat strategy on. Both sides sample the party.
 

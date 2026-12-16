@@ -5,7 +5,9 @@
 // walking to its end point reaches a spot while a cast is under way. No game types, so the dojo tests pin them.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace Dojo::Poison
@@ -202,5 +204,96 @@ inline CloudOutcome CloudEnd(CloudExposure& e, CloudClose why)
     if (why == CloudClose::MemberDied)
         return CloudOutcome::Died;
     return why == CloudClose::CloudGone ? CloudOutcome::Lost : CloudOutcome::Stayed;
+}
+
+// The `follow` case (DojoPoison.cpp): mod-leeroy's humanizer holds a follow start from rest (H2's normal class) only
+// through playerbots' own follow under the owner, and never while a walking hazard is within the hazard job's scan, so
+// the owner's party walks away from the lanes. The core's lane table (instance_naxxramas.cpp): each slime walks from
+// its head on the hall's north wall to its end and is gone there.
+struct WalkPoint
+{
+    float x, y, z;
+};
+inline constexpr std::array<WalkPoint, 3> LaneHeads{{{3128.6f, -3118.8f, 0.f}, {3154.3f, -3125.7f, 0.f},
+    {3175.4f, -3134.9f, 0.f}}};
+inline constexpr std::array<WalkPoint, 3> LaneEnds{{{3130.3f, -3156.5f, 0.f}, {3144.8f, -3158.4f, 0.f},
+    {3158.8f, -3164.2f, 0.f}}};
+// The walk: the owner (the fixture's player, moved by the server as his client moves him) walks a leg, stops, and
+// walks the next, along the clear's own way through Patchwerk's room (the cross runs walked it; its floor is level at
+// z 294.06), out to the last point and back: 8 legs of about 15 yards.
+inline constexpr std::array<WalkPoint, 5> WalkPoints{{{3240.f, -3222.f, 294.07f}, {3254.f, -3226.7f, 294.07f},
+    {3268.f, -3231.4f, 294.07f}, {3282.f, -3236.1f, 294.07f}, {3296.f, -3240.8f, 294.07f}}};
+inline constexpr std::uint32_t WalkLegs = 8;
+// Every walk point lies at least this far from each lane: the hazard job's scan (70 yards round him) plus the depth of
+// the arrow formation behind him (about 10 yards) and a margin, so no slime ever enters a member's snapshot.
+inline constexpr float WalkClearYards = 85.f;
+// Leg `leg` (from 0) walks to this point: 1, 2, 3, 4, 3, 2, 1, 0, and on round again.
+inline constexpr std::size_t WalkTarget(std::uint32_t leg)
+{
+    std::size_t const last = WalkPoints.size() - 1;
+    std::size_t const step = leg % (2 * last) + 1;
+    return step <= last ? step : 2 * last - step;
+}
+// The nearest a point comes to a lane's walk (head to end), in the plane.
+inline float LaneYards(float x, float y, WalkPoint head, WalkPoint end)
+{
+    float const vx = end.x - head.x, vy = end.y - head.y;
+    float const length2 = vx * vx + vy * vy;
+    float t = length2 > 0.f ? ((x - head.x) * vx + (y - head.y) * vy) / length2 : 0.f;
+    t = std::clamp(t, 0.f, 1.f);
+    return std::hypot(x - (head.x + vx * t), y - (head.y + vy * t));
+}
+
+// One member through one leg: whether it stood at rest when the owner set out (only a start from rest is the follow
+// delay's; one still walking in from the last leg is not timed), and the time from his first step to its first move.
+struct FollowLeg
+{
+    bool open = false;
+    bool atRest = false;
+    bool moved = false;
+    std::uint32_t moveMs = 0;
+};
+// How a leg ends for its member: Moving, it was still walking when the leg began (no start to time); Moved, it moved
+// (its moveMs); Still, it never moved before the next leg; Lost, it died during the leg.
+enum class FollowMove : std::uint8_t
+{
+    Moving,
+    Moved,
+    Still,
+    Lost,
+};
+// At rest: no movement spline running, or one that goes nowhere (a facing turn, such as the humanizer's own: its end
+// within MoveYards of where the member stands).
+inline bool FollowAtRest(bool splineActive, float destYards)
+{
+    return !splineActive || destYards <= MoveYards;
+}
+// It moves: a spline begun since the leg began that ends more than MoveYards from where the member stood then (a
+// facing turn is not one), or a displacement of more than MoveYards from there.
+inline bool FollowMoves(bool newSpline, float destYards, float displacedYards)
+{
+    return (newSpline && destYards > MoveYards) || displacedYards > MoveYards;
+}
+inline FollowLeg FollowBegin(bool atRest)
+{
+    return FollowLeg{true, atRest, false, 0};
+}
+// One world tick of `diffMs` after the tick the leg began: the time runs to the first tick that sees the move, so a
+// start is resolved to one world tick, on the late side.
+inline void FollowSample(FollowLeg& leg, bool moved, std::uint32_t diffMs)
+{
+    if (!leg.open || !leg.atRest || leg.moved)
+        return;
+    leg.moveMs += diffMs;
+    leg.moved = moved;
+}
+inline FollowMove FollowEnd(FollowLeg& leg, bool died)
+{
+    leg.open = false;
+    if (died)
+        return FollowMove::Lost;
+    if (!leg.atRest)
+        return FollowMove::Moving;
+    return leg.moved ? FollowMove::Moved : FollowMove::Still;
 }
 }

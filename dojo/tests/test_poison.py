@@ -866,5 +866,151 @@ class CloudsRunTest(unittest.TestCase):
         self.assertTrue(any(c == "dojo poison start dojo-x clouds" for c in self.client.sent))
 
 
+
+def follow_member(i, moves=None, still=0, moving=0, lost=0):
+    """One member's native follow counts: 8 legs, each begun at rest and followed (the given first moves, else 600 ms)."""
+    moves = list(moves if moves is not None else [600] * (8 - still - moving - lost))
+    return dict(slot=i, guid=100 + i, starts=len(moves) + still + moving + lost, moved=len(moves), still=still,
+                moving=moving, lost=lost, open=False, moves=moves)
+
+
+def follow_block(members=None, **changes):
+    """The native follow block of a clean run: 8 legs walked, every member followed every one."""
+    block = dict(legs=8, planned=8, leg_walk_ms=[2200] * 8, leg_window_ms=[10250] * 8, stop_ms=8000,
+                 member_ticks=9000, combat_ticks=0,
+                 members=members if members is not None else [follow_member(i) for i in range(9)])
+    block.update(changes)
+    return block
+
+
+def follow_observation(**changes):
+    o = observation("follow")
+    o.update(slime_seen_samples=0, follow=follow_block())
+    o.update(changes)
+    return o
+
+
+class FollowTest(unittest.TestCase):
+    """The humanizer's follow case: the owner walks his addN party a leg at a time, away from every hazard."""
+
+    def judge(self, o, text=""):
+        return poison.verdict(o, poison.log_counts(text, 7), token="run", case="follow")
+
+    def test_a_clean_walk_passes_with_no_slime_and_no_living_poison_window(self):
+        result = self.judge(follow_observation())
+        self.assertTrue(result["ok"], result["problems"])
+        summary = result["measured"]["follow"]
+        self.assertEqual((summary["legs"], summary["starts"], summary["moved"], summary["timed"]), (8, 72, 72, 72))
+        self.assertEqual((summary["start_median_ms"], summary["start_p90_ms"], summary["still"]), (600, 600, 0))
+        self.assertEqual(summary["combat_share"], 0)
+
+    def test_a_member_still_walking_in_is_not_timed_and_a_never_moved_start_sorts_above_every_measured_one(self):
+        members = [follow_member(i) for i in range(9)]
+        members[0] = follow_member(0, [600] * 6, moving=2)
+        members[1] = follow_member(1, [600] * 6 + [10240], still=1)
+        windows = [10250, 10200, 10230, 10210, 10260, 10190, 10220, 10240]
+        summary = poison.follow_summary(follow_block(members, leg_window_ms=windows), tick_ms=50)
+        self.assertEqual((summary["starts"], summary["moving"], summary["still"], summary["timed"]), (72, 2, 1, 70))
+        # The longest leg window (walk + stop, as observed) plus one world tick: above every measured start, each of
+        # which ends inside its own leg's window, never at a guessed constant.
+        self.assertEqual(summary["still_ms"], 10260 + 50)
+        self.assertGreater(summary["still_ms"], max(summary["moves"]))
+        self.assertEqual(summary["start_p90_ms"], 600)
+        self.assertEqual(poison.follow_summary(follow_block(members, leg_window_ms=windows), tick_ms=None)["still_ms"],
+                         10261)
+        self.assertFalse(hasattr(poison, "FOLLOW_STILL_MS"))
+
+    def test_members_that_never_follow_fail_the_candidate_only_over_the_share(self):
+        one = [follow_member(i) for i in range(9)]
+        one[3] = follow_member(3, [600] * 7, still=1)
+        self.assertTrue(self.judge(follow_observation(follow=follow_block(one)))["ok"])
+        two = [follow_member(i) for i in range(9)]
+        two[3] = follow_member(3, [600] * 6, still=2)
+        result = self.judge(follow_observation(follow=follow_block(two)))
+        self.assertEqual(result["plumbing_problems"], [])
+        self.assertTrue(any("never followed the owner's leg in 2 of 72" in p for p in result["behavior_problems"]),
+                        result["behavior_problems"])
+        died = self.judge(follow_observation(deaths=[dict(slot=2, killer_entry=0, at_ms=40000)]))
+        self.assertIn("a member died", died["behavior_problems"])
+
+    def test_a_walk_that_did_not_happen_where_the_hold_can_act_is_plumbing(self):
+        for changes, words in ((dict(follow=follow_block(legs=5, leg_walk_ms=[2200] * 5, leg_window_ms=[10250] * 5,
+                                                          members=[follow_member(i, [600] * 5) for i in range(9)])),
+                                "walked 5 of 8 legs"),
+                               (dict(follow=follow_block(combat_ticks=40)), "fought on the walk"),
+                               (dict(slime_seen_samples=3), "came within 70 yards of the walk"),
+                               (dict(follow=follow_block([follow_member(i, [], moving=8) for i in range(9)])),
+                                "no member stood at rest")):
+            result = self.judge(follow_observation(**changes))
+            self.assertFalse(result["ok"])
+            self.assertTrue(any(words in p for p in result["plumbing_problems"]), (words, result["plumbing_problems"]))
+        broken = follow_observation()
+        broken["follow"]["members"] = broken["follow"]["members"][:8]
+        self.assertIn("invalid follow", self.judge(broken)["plumbing_problems"])
+        self.assertIn("invalid follow", self.judge(follow_observation(follow=None))["plumbing_problems"])
+
+    def test_an_inconsistent_follow_block_is_invalid(self):
+        self.assertTrue(poison.follow_valid(follow_block()))
+        starts = [follow_member(i) for i in range(9)]
+        starts[2]["starts"] = 7
+        self.assertFalse(poison.follow_valid(follow_block(starts)))
+        kept = [follow_member(i) for i in range(9)]
+        kept[4]["moves"] = [600] * 7
+        self.assertFalse(poison.follow_valid(follow_block(kept)))
+        self.assertFalse(poison.follow_valid(follow_block(combat_ticks=9001)))
+        self.assertFalse(poison.follow_valid(follow_block(leg_walk_ms=[2200] * 6)))
+        self.assertFalse(poison.follow_valid(follow_block(leg_window_ms=[10250] * 6)))
+        self.assertFalse(poison.follow_valid(follow_block(leg_window_ms=None)))
+        self.assertFalse(poison.follow_valid(follow_block(legs=9)))
+        # A leg under way (a mid-run status): one leg not yet walked, and each member's leg still open.
+        open_legs = [dict(follow_member(i, [600] * 7), starts=8, open=True) for i in range(9)]
+        self.assertTrue(poison.follow_valid(follow_block(open_legs, leg_walk_ms=[2200] * 7, leg_window_ms=[10250] * 7)))
+        # Walked and standing, before the next leg sets out: all 8 walks, 7 windows closed.
+        self.assertTrue(poison.follow_valid(follow_block(open_legs, leg_window_ms=[10250] * 7)))
+        self.assertFalse(poison.follow_valid(follow_block([dict(m, open="no") for m in open_legs])))
+
+    def test_the_lanes_rules_still_hold_for_the_crossing(self):
+        o = observation("cross")
+        o["slime_seen_samples"] = 0
+        self.assertIn("no Living Poison slime was ever present near the party",
+                      poison.verdict(o, counts(), token="run", case="cross")["plumbing_problems"])
+
+    def test_the_native_fixture_walks_the_owner_with_stock_follow_under_him(self):
+        source = NativeSourceTest.source
+        geometry = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(
+            encoding="utf-8")
+        self.assertIn('how != "follow"', source)
+        # His addN habits (stock follow under him, the arrow formation), never the filled raid's `-follow`.
+        self.assertIn('if (scenario == "follow") Leeroy::Guild::RaidHabits(p, human);', source)
+        self.assertIn('#include "Guild/RaidAssembly.h"', source)
+        # No clear in this case, and the owner walks by the server's own movement, not a teleport.
+        follow_branch = source[source.index('if (scenario == "follow")\n'):source.index("DungeonClear(human, true);")]
+        self.assertIn("PlaceWalk(human);", follow_branch)
+        self.assertIn("human->GetMotionMaster()->MovePoint(0, to.x, to.y, to.z, FORCED_MOVEMENT_RUN);", source)
+        # A start is timed from his first step to the member's first move; a facing turn is no move.
+        self.assertIn("FollowBegin(FollowAtRest(splineActive, p->GetExactDist2d(dest.x, dest.y)))", source)
+        self.assertIn("FollowMoves(splineActive && p->movespline->GetId() != legSpline[i], destYards,", source)
+        self.assertIn('{"follow", followJson}', source)
+        self.assertIn("inline constexpr std::uint32_t WalkLegs = 8;", geometry)
+        self.assertEqual(poison.FOLLOW_LEGS, 8)
+        self.assertIn("constexpr uint32 WalkFirstMs = 5000, WalkStopMs = 8000,", source)
+        # Each closed leg's full observed window, from his set-out to the next (or the end).
+        self.assertIn("legWindowMs.push_back(observeMs - legStartMs);", source)
+        self.assertIn('{"leg_window_ms", legWindowMs}', source)
+
+
+class FollowRunTest(unittest.TestCase):
+    setUp, start, stop, retain, ra = RunTest.setUp, RunTest.start, RunTest.stop, RunTest.retain, RunTest.ra
+
+    def test_the_follow_case_loads_no_mechanic_table(self):
+        self.log_text = ""
+        self.client = FakeClient([follow_observation(token="dojo-x")])
+        with patch.object(poison.uuid, "uuid4", return_value=SimpleNamespace(hex="x")):
+            report = poison.run(self.layout, case="follow", log=lambda _: None)
+        self.assertTrue(report["ok"], report.get("problems"))
+        self.mocks["feed"].assert_not_called()
+        self.assertTrue(any(c == "dojo poison start dojo-x follow" for c in self.client.sent))
+
+
 if __name__ == "__main__":
     unittest.main()

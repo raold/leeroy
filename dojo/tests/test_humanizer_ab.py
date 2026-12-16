@@ -863,5 +863,225 @@ class CloudsMeasuresTest(unittest.TestCase):
         self.assertEqual(humanizer.clouds_measures(broken)["plumbing"], ["no cloud, time or death receipt"])
 
 
+
+
+def follow_native(starts=(600,) * 72, still=0, moving=0, windows=(10250,) * 8):
+    """The native follow block of a run: 8 legs of 9 members. The moved starts (ms) are dealt round the members in
+    order, then each member's still starts, then its moving ones (untimed), so every member has 8 starts."""
+    rows = [dict(moves=[], still=0, moving=0) for _ in range(9)]
+    for i, ms in enumerate(starts):
+        rows[i % 9]["moves"].append(ms)
+    for i in range(still):
+        rows[(len(starts) + i) % 9]["still"] += 1
+    for i in range(moving):
+        rows[(len(starts) + still + i) % 9]["moving"] += 1
+    assert all(len(r["moves"]) + r["still"] + r["moving"] == 8 for r in rows), "8 starts a member"
+    members = [dict(slot=i, guid=100 + i, starts=8, moved=len(r["moves"]), still=r["still"], moving=r["moving"],
+                    lost=0, open=False, moves=r["moves"]) for i, r in enumerate(rows)]
+    return dict(legs=8, planned=8, leg_walk_ms=[2200] * 8, leg_window_ms=list(windows), stop_ms=8000,
+                member_ticks=9000, combat_ticks=0, members=members)
+
+
+def follow_child(**native):
+    return dict(observation=dict(observe_ms=90000, samples=1800, poison_hit_events=0, deaths=[],
+                                 follow=follow_native(**native)))
+
+
+def follow_runs(pairs=3, *, control=None, treatment=None, delays=72, draw_ms=1500, by_pair=None, lines=None):
+    """poison-follow pairs. Both sides sample the party; each run's native block is follow_native(**control or
+    **treatment), with a pair's own in `by_pair[pair]`; the treatment's minute line draws `delays` follow delays of
+    `draw_ms` each (`by_pair[pair]` may set them too, and `lines` replaces the treatment's lines)."""
+    control = dict(starts=(250,) * 72) if control is None else control
+    treatment = dict(starts=(1450,) * 72) if treatment is None else treatment
+    out = []
+    for pair in range(1, pairs + 1):
+        for side in humanizer.order(pair):
+            treated = side == "treatment"
+            own = dict((by_pair or {}).get(pair, {})) if treated else {}
+            drawn, ms = own.pop("delays", delays), own.pop("draw_ms", draw_ms)
+            native = dict(treatment if treated else control, **own)
+            text = (lines if treated and lines is not None
+                    else [minute(on=int(treated), follow_delays=drawn if treated else 0,
+                                 follow_ms=ms * drawn if treated else 0)])
+            r = record(side, pair, case="poison-follow", lines=text)
+            measures = humanizer.follow_measures(follow_child(**native))
+            assert not measures.pop("plumbing")
+            r.update(measures)
+            out.append(r)
+    return out
+
+
+class FollowMeasuresTest(unittest.TestCase):
+    def test_a_clean_run_reads_its_starts_by_how_they_ended_and_no_hits(self):
+        found = humanizer.follow_measures(follow_child(starts=(400,) * 63, still=9))
+        self.assertEqual(found["plumbing"], [])
+        self.assertEqual((found["hits"], found["member_minutes"], found["deaths"]), (0, 13.5, 0))
+        self.assertEqual((found["follow_moves"], found["follow_still"], found["follow_timed"]), ([400] * 63, 9, 72))
+        self.assertEqual((found["follow_members_timed"], found["follow_legs"]), (9, 8))
+        self.assertEqual(found["follow_windows"], [10250] * 8)
+        self.assertAlmostEqual(found["tick_ms"], 50.0)
+        # Nine never moved in 72 is over the case's 2%; the A/B reads that share through K3 only.
+        self.assertTrue(found["outcome"] and "9 of 72" in found["outcome"][0], found["outcome"])
+        moving = humanizer.follow_measures(follow_child(starts=(400,) * 56, moving=16))
+        self.assertEqual((moving["follow_timed"], moving["follow_members_timed"]), (56, 9))
+        block = follow_native()
+        block["members"][0] = dict(block["members"][0], moved=0, moving=8, moves=[])
+        child = follow_child()
+        child["observation"]["follow"] = block
+        found = humanizer.follow_measures(child)
+        self.assertEqual((found["follow_members_timed"], found["follow_timed"]), (8, 64))
+
+    def test_a_broken_block_is_plumbing(self):
+        broken = follow_child()
+        broken["observation"]["follow"]["members"] = broken["observation"]["follow"]["members"][:8]
+        broken["plumbing_problems"] = ["x"]
+        found = humanizer.follow_measures(broken)
+        self.assertEqual(found["plumbing"], ["x", "no follow, time, hit or death receipt"])
+        self.assertIsNone(found["follow_moves"])
+
+
+class FollowVerdictTest(unittest.TestCase):
+    """poison-follow's pre-registered lines (PM, 2026-12-15, before any run): plumbing; not_exercised unless every
+    treatment run drew 30 follow delays and timed 30 starts over 8 members; K1 the mean draw 1250-1750 ms over 100
+    draws; K2 at most 1% of the treatment's starts past 4000 ms + the control's p90 + a tick; K3 the never-moved share;
+    K4 the shared hits, deaths and cost; keep the median shift 800-1600 ms. Stacking, herd and facing reported only."""
+
+    def judge(self, pairs=3, **kw):
+        return humanizer.verdict("poison-follow", follow_runs(pairs, **kw), pairs=pairs)
+
+    def test_a_treatment_that_shifts_starts_by_the_draw_is_kept_whatever_the_stacking(self):
+        # The minute lines are the same on both sides: poison-cross's stacking keep set would hold this; here it is
+        # reported only.
+        result = self.judge()
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        follow = result["measured"]["follow"]
+        self.assertEqual((follow["control"]["starts"]["median_ms"], follow["treatment"]["starts"]["median_ms"]),
+                         (250, 1450))
+        self.assertEqual(follow["median_shift_ms"], 1200)
+        self.assertEqual((follow["treatment"]["follow_delays"], follow["treatment"]["mean_follow_draw_ms"]),
+                         (216, 1500))
+        self.assertNotIn("realized_follow_ms", follow["treatment"])
+        self.assertTrue(follow["exercised"])
+        self.assertTrue(any("stacking, herd and facing are reported, not judged" in n for n in result["notes"]))
+        self.assertNotIn("within1_falls", result["measured"]["success"])
+        self.assertIn("treatment 1450 ms (shift 1200 ms), 216 follow delays (mean draw 1500 ms)",
+                      humanizer.summary_line(dict(result, case="poison-follow", out="o")))
+
+    def test_the_shift_band_is_800_to_1600_ms(self):
+        for shift, decision in ((799, "hold"), (800, "keep"), (1600, "keep"), (1601, "kill")):
+            result = self.judge(treatment=dict(starts=(250 + shift,) * 72))
+            self.assertEqual(result["decision"], decision, (shift, result["problems"]))
+        under = self.judge(treatment=dict(starts=(1049,) * 72))
+        self.assertIn("follow delay shifts starts by less than the designed draw: 799 ms (800-1600 ms)",
+                      under["misses"])
+        over = self.judge(treatment=dict(starts=(1851,) * 72))
+        self.assertIn("followers start later than the designed draw: 1601 ms (800-1600 ms)", over["kill_reasons"])
+
+    def test_every_treatment_run_must_draw_thirty_delays_and_time_thirty_starts_over_eight_members(self):
+        self.assertEqual(self.judge(by_pair={2: dict(delays=29)})["decision"], "not_exercised")
+        self.assertEqual(self.judge(by_pair={2: dict(delays=30)})["decision"], "keep")
+        short = self.judge(by_pair={2: dict(starts=(1450,) * 29, moving=43)})
+        self.assertEqual(short["decision"], "not_exercised", short["problems"])
+        self.assertTrue(any("pair 2" in n and "timed 29 starts" in n for n in short["notes"]), short["notes"])
+        self.assertEqual(self.judge(by_pair={2: dict(starts=(1450,) * 30, moving=42)})["decision"], "keep")
+
+    def test_eight_members_timed_is_the_floor(self):
+        found = follow_runs()
+        for r in found:
+            if r["side"] == "treatment" and r["pair"] == 2:
+                r["follow_members_timed"] = 7
+        self.assertEqual(humanizer.verdict("poison-follow", found, pairs=3)["decision"], "not_exercised")
+        for r in found:
+            if r["side"] == "treatment" and r["pair"] == 2:
+                r["follow_members_timed"] = 8
+        self.assertEqual(humanizer.verdict("poison-follow", found, pairs=3)["decision"], "keep")
+
+    def test_k1_the_mean_draw_is_judged_over_a_hundred_draws(self):
+        # 33 x 3 = 99 draws pooled: too few to check, a miss, whatever the mean.
+        few = self.judge(delays=33, draw_ms=1000)
+        self.assertEqual(few["decision"], "hold")
+        self.assertTrue(any(m.startswith("too few draws to check the follow draw") for m in few["misses"]))
+        for draw, decision in ((1249, "kill"), (1250, "keep"), (1750, "keep"), (1751, "kill")):
+            result = self.judge(by_pair={1: dict(delays=34, draw_ms=draw), 2: dict(delays=33, draw_ms=draw),
+                                         3: dict(delays=33, draw_ms=draw)})
+            self.assertEqual(result["decision"], decision, (draw, result["problems"]))
+        self.assertTrue(any("mean follow draw" in k for k in self.judge(draw_ms=1000)["kill_reasons"]))
+
+    def test_k2_more_than_one_percent_past_the_clamp_and_never_on_one_start(self):
+        # 200 timed starts (72 + 64 + 64); the line is 4000 + the control's p90 (250) + one tick (50) = 4300 ms.
+        ok = dict(starts=(1450,) * 64, moving=8)
+        late = lambda n: dict(starts=(4301,) * n + (1450,) * (72 - n))
+        exactly = self.judge(by_pair={1: late(2), 2: ok, 3: ok})
+        self.assertEqual(exactly["decision"], "keep", exactly["problems"])
+        self.assertEqual(exactly["measured"]["follow"]["k2"]["line_ms"], 4300)
+        over = self.judge(by_pair={1: late(3), 2: ok, 3: ok})
+        self.assertEqual(over["decision"], "kill")
+        self.assertTrue(any("did not release" in k for k in over["kill_reasons"]), over["kill_reasons"])
+        at_line = self.judge(by_pair={1: dict(starts=(4300,) * 3 + (1450,) * 69), 2: ok, 3: ok})
+        self.assertEqual(at_line["decision"], "keep")
+        # One start alone is never a kill, even over 1% of a small pool (1 of 90).
+        thirty = dict(starts=(1450,) * 30, moving=42)
+        one = self.judge(by_pair={1: dict(starts=(4301,) + (1450,) * 29, moving=42), 2: thirty, 3: thirty})
+        self.assertEqual(one["decision"], "keep", one["problems"])
+        self.assertTrue(any("one start alone" in n for n in one["notes"]), one["notes"])
+
+    def test_k2_counts_never_moved_starts_as_past_the_line(self):
+        # 3 never moved of 216 (1.4%): under K3's 2%, but past K2's 1%.
+        result = self.judge(by_pair={1: dict(starts=(1450,) * 69, still=3)})
+        self.assertEqual(result["decision"], "kill")
+        self.assertTrue(any("did not release" in k for k in result["kill_reasons"]))
+        self.assertFalse(any("never followed" in k for k in result["kill_reasons"]))
+
+    def test_k3_the_never_moved_share_against_a_clean_control_or_a_failed_one(self):
+        result = self.judge(by_pair={1: dict(starts=(1450,) * 67, still=5)})
+        self.assertEqual(result["decision"], "kill")
+        self.assertTrue(any("never followed" in k and "5 of 216" in k for k in result["kill_reasons"]),
+                        result["kill_reasons"])
+        failed = self.judge(control=dict(starts=(250,) * 67, still=5), by_pair={1: dict(starts=(1450,) * 67, still=5)})
+        self.assertEqual(failed["decision"], "control_failed", failed["problems"])
+        self.assertTrue(any(n.startswith("control_failed") for n in failed["notes"]))
+        self.assertTrue(any(n.startswith("set aside against a failed control") for n in failed["notes"]))
+        # The case's 2% rule reaches the decision only through K3: never also as the shared outcome miss.
+        self.assertFalse(any("never followed the owner's leg" in m for m in result["misses"]))
+
+    def test_k4_the_shared_lines_still_kill(self):
+        deaths = follow_runs()
+        for r in deaths:
+            if r["side"] == "treatment":
+                r["deaths"] = 1
+        self.assertEqual(humanizer.verdict("poison-follow", deaths, pairs=3)["decision"], "kill")
+        costly = follow_runs()
+        for r in costly:
+            if r["side"] == "treatment":
+                r["pmon_us"] = 221.0
+        self.assertEqual(humanizer.verdict("poison-follow", costly, pairs=3)["decision"], "kill")
+        hits = follow_runs()
+        for r in hits:
+            if r["side"] == "treatment":
+                r["hits"] = 5
+        self.assertEqual(humanizer.verdict("poison-follow", hits, pairs=3)["decision"], "kill")
+
+    def test_a_never_moved_start_counts_above_every_measured_start_on_its_side(self):
+        result = self.judge(by_pair={1: dict(starts=(1450,) * 71, still=1, windows=(10300,) + (10250,) * 7)})
+        report = result["measured"]["follow"]["treatment"]
+        self.assertEqual(report["still_ms"], 10300 + 50)
+        self.assertEqual(report["starts"]["n"], 216)
+
+    def test_the_follow_readout_keeps_out_of_the_other_cases(self):
+        self.assertNotIn("follow", humanizer.verdict("poison-cross", runs(), pairs=3)["measured"])
+        self.assertNotIn("follow start", humanizer.summary_line(
+            dict(humanizer.verdict("poison-cross", runs(), pairs=3), case="poison-cross", out="o")))
+
+    def test_a_follow_run_whose_pass_never_sampled_the_party_is_plumbing(self):
+        result = humanizer.verdict("poison-follow", follow_runs(lines=[minute(on=1, samples=0)]), pairs=3)
+        self.assertEqual(result["decision"], "invalid")
+        self.assertTrue(any("never sampled the party" in p for p in result["plumbing_problems"]))
+
+    def test_the_follow_case_runs_the_poison_fixture_s_follow_case(self):
+        with patch.object(humanizer.poison, "run", return_value={}) as run:
+            humanizer._child("poison-follow", "layout", print)
+        run.assert_called_once_with("layout", case="follow", profile=True, log=print)
+        self.assertIn("poison-follow", humanizer.CASES)
+
 if __name__ == "__main__":
     unittest.main()

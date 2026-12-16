@@ -212,3 +212,77 @@ DOJO_TEST(how_a_cloud_exposure_closes_sets_its_outcome)
     CloudSample(answered, true, false, true, false, 100);
     CHECK(CloudEnd(answered, CloudClose::MemberDied) == CloudOutcome::Answered); // it had left before it died
 }
+
+DOJO_TEST(the_follow_walk_stays_beyond_the_hazard_scan_of_every_lane)
+{
+    // A slime in a member's snapshot walks, and the follow hold stands down for any walking zone (HazardJob's
+    // FollowWaits), so the walk keeps the scan (70 yards) and the formation behind him clear of every lane.
+    static_assert(WalkClearYards >= 80.f && WalkLegs == 8);
+    for (WalkPoint const& point : WalkPoints)
+        for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
+            CHECK(LaneYards(point.x, point.y, LaneHeads[lane], LaneEnds[lane]) >= WalkClearYards);
+    // The rule measures to the lane's walk, not only its ends.
+    CHECK(LaneYards(3149.55f, -3142.05f, LaneHeads[1], LaneEnds[1]) < 0.1f);
+    CHECK(std::fabs(LaneYards(3158.8f, -3174.2f, LaneHeads[2], LaneEnds[2]) - 10.f) < 0.01f);
+}
+
+DOJO_TEST(the_walk_goes_out_to_the_last_point_and_back_in_legs_of_about_fifteen_yards)
+{
+    std::array<std::size_t, WalkLegs> targets{};
+    for (std::uint32_t leg = 0; leg < WalkLegs; ++leg)
+        targets[leg] = WalkTarget(leg);
+    CHECK((targets == std::array<std::size_t, WalkLegs>{1, 2, 3, 4, 3, 2, 1, 0}));
+    CHECK(WalkTarget(WalkLegs) == 1);
+    std::size_t from = 0;
+    for (std::uint32_t leg = 0; leg < WalkLegs; ++leg)
+    {
+        WalkPoint const& a = WalkPoints[from];
+        WalkPoint const& b = WalkPoints[WalkTarget(leg)];
+        float const yards = std::hypot(b.x - a.x, b.y - a.y);
+        CHECK(yards > 12.f && yards < 18.f);
+        from = WalkTarget(leg);
+    }
+    CHECK(from == 0);
+}
+
+DOJO_TEST(a_follow_start_is_timed_from_his_first_step_to_the_member_s_first_move)
+{
+    // At rest when he sets out; still for three ticks; its follow spline appears on the fourth: 400 ms.
+    CHECK(FollowAtRest(false, 0.f));
+    FollowLeg leg = FollowBegin(true);
+    for (int i = 0; i < 3; ++i)
+        FollowSample(leg, false, 100);
+    CHECK(leg.open && !leg.moved && leg.moveMs == 300);
+    FollowSample(leg, true, 100);
+    CHECK(leg.moved && leg.moveMs == 400);
+    FollowSample(leg, false, 100); // later ticks change nothing
+    CHECK(leg.moved && leg.moveMs == 400);
+    CHECK(FollowEnd(leg, false) == FollowMove::Moved && !leg.open);
+    FollowSample(leg, true, 100);
+    CHECK(leg.moveMs == 400);
+    // Never moved before the next leg: Still; died during it: Lost, whatever it did.
+    FollowLeg still = FollowBegin(true);
+    for (int i = 0; i < 80; ++i)
+        FollowSample(still, false, 100);
+    CHECK(still.moveMs == 8000 && FollowEnd(still, false) == FollowMove::Still);
+    FollowLeg died = FollowBegin(true);
+    FollowSample(died, true, 100);
+    CHECK(FollowEnd(died, true) == FollowMove::Lost);
+}
+
+DOJO_TEST(a_member_still_walking_in_is_not_timed_and_a_facing_turn_is_no_move)
+{
+    // Still walking in from the last leg (a spline that ends 3 yards away): no start to time.
+    CHECK(!FollowAtRest(true, 3.f));
+    FollowLeg walking = FollowBegin(false);
+    FollowSample(walking, true, 100);
+    CHECK(!walking.moved && walking.moveMs == 0);
+    CHECK(FollowEnd(walking, false) == FollowMove::Moving);
+    // A facing turn (the humanizer's own nudge): a spline that ends where the member stands is rest, and no move.
+    CHECK(FollowAtRest(true, 0.f));
+    CHECK(!FollowMoves(true, 0.f, 0.f));
+    CHECK(!FollowMoves(true, MoveYards, 0.2f));
+    CHECK(FollowMoves(true, 6.f, 0.f));    // its follow spline toward the new spot
+    CHECK(FollowMoves(false, 0.f, 0.6f));  // or a displacement past half a yard
+    CHECK(!FollowMoves(false, 6.f, 0.f)); // an old spline is no new start
+}
