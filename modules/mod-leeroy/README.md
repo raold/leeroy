@@ -658,12 +658,28 @@ prefix with `a<echo>`, `m<echo><text>` lines, then `o<echo>` or `f<echo>`. Nothi
 and the mind never sees it (commands are consumed before any chat hook).
 
 - **Tabs.** *Recommended* (`Picks.lua`, the mage list checked against this server's Spell.dbc on
-  2026-11-30, with a note each), *Autocast* (every kept aura and its state) and ten stat
-  categories from `AuraData.lua`: damage, spell power, crit, haste, stats, mana, hit and
-  penetration, survival, speed, ratings, strongest first. The search box searches all of them
-  (name, summary, note, or an exact spell id). Each row shows the duration and "arena" when
-  arena entry keeps the aura; its tooltip is the spell's own plus those facts. A name in green is
-  on the unit a click would reach right now.
+  2026-11-30, with a note each), *Autocast* (every kept aura and its state), *Class buffs* and
+  *Cooldowns* (below) and ten stat categories from `AuraData.lua`: damage, spell power, crit, haste,
+  stats, mana, hit and penetration, survival, speed, ratings, strongest first. The search box
+  searches all of them (name, summary, note, a class's name, or an exact spell id). Each row shows
+  the duration and its notes: "arena" when arena entry keeps the aura, "used up" when charges or an
+  absorb run out (casting, crits, the damage it soaks), "drawback" when one of its effects hurts
+  (the summary's last part, such as Arcane Power's "+20% mana cost"). Its tooltip is the spell's
+  own plus those facts. A name in green is on the unit a click would reach right now.
+- **Class buffs and cooldowns.** Every class's and race's own auras, all ranks, his class first (in
+  the class's colour; then the others by class): *Class buffs* has armors, shields and wards
+  (Ice, Molten and Mage Armor, Fire and Frost Ward, Mana Shield, Ice Barrier, Power Word: Shield,
+  Inner Fire, Fear Ward, Demon and Fel Armor, the shaman shields), blessings, seals, paladin auras,
+  aspects, presences, Arcane Intellect and the like; *Cooldowns* has those with a cooldown of 45 s
+  or more whose aura lasts at most 2 minutes or until used (Arcane Power, Icy Veins, Combustion,
+  Presence of Mind, Bloodlust and Heroism, Power Infusion, Avenging Wrath, Innervate, Barkskin,
+  Berserking, Blood Fury, ...). `.aura` applies only a spell's aura: no Sated, Forbearance or
+  Weakened Soul, no cooldown, no reagent. The generator's rule (docstring of
+  `tools/aura_catalog.py`): a non-passive spell a player casts from a class's or race's spell line
+  (`SkillLineAbility.dbc`, `SkillRaceClassInfo.dbc`), not triggered by another spell, not
+  channelled, whose effects are all auras on the caster or a friend, of no type that locks him out,
+  changes his form, model or action bar (so no forms, stances, stealth or Shadow Dance), heals over
+  time or hurts; summons (Mirror Image) are out.
 - **Clicks.** Click: `.aura <id>`; right-click: `.unaura <id>` (and stops that aura's autocast on
   that unit); shift-click links it in chat. *Cast on Target* puts it on the target, or on him
   with no target; *Cast on Me* always means him: with something else targeted the click waits
@@ -683,15 +699,38 @@ and the mind never sees it (commands are consumed before any chat hook).
   sends the aura never showed after; untick and tick it to retry. "Autocast on" stops all of them.
   Unlike `Leeroy.OwnerAuras` this also works in battlegrounds and arenas, and only while he is
   online with the addon.
+- **Used up.** An aura with charges or an absorb ("used up": Presence of Mind, Combustion, the wards
+  and shields) is put back each time it is spent, at most once every 4 s (the retry spacing after
+  every send), and never pauses as "never showed": the server accepting it counts as seen, because
+  an instant cast or a hard hit can spend it before the client looks.
+- **Only one of a kind.** Auras that cannot stay on one unit together (one mage armor, one shaman
+  shield, seal, paladin aura, aspect or presence, two ranks of a buff, Arcane Intellect and
+  Brilliance, one blessing from one caster, Dampen and Amplify Magic) would take each other off
+  for ever. `AuraData.lua` names them (`ex` and `groups`: the spell specific from the spell's family
+  flags, `spell_ranks` and the exclusive `spell_group` rules, as `Aura::CanStackWith` decides; `.aura`
+  makes the unit its aura's caster, so per-caster rules count). Ticking Auto on one stops the
+  older autocasts on that unit it clashes with (status line and chat say which and why; the row
+  and Auto tooltips warn first). At login, saved autocasts that clash keep the newest (by tick
+  time; older saves without one keep the higher spell id). Clashes the data does not know are
+  caught as they happen: an aura leaving the unit early (more than 1 s before it would run out, so
+  not an ordinary expiry) within 0.6 s of another arriving, 3 times in a minute, stops the older of
+  two autocasts, or his autocast when the other aura is kept on by
+  something else (`Leeroy.OwnerAuras`, a caster), with one chat line; untick and tick to retry.
 - **Saved.** `AuraBrowserDB` (window, mode, lead, minimap) per account, `AuraBrowserCharDB.auto`
   (the autocasts) per character.
 - **Install.** From the repository root:
   `python modules/mod-leeroy/tools/aura_catalog.py --install modules/mod-leeroy/addon/AuraBrowser --out "<WoW>/Interface/AddOns/AuraBrowser"`
-  copies the addon's files and writes `AuraData.lua` (about 3,500 auras from the server's
+  copies the addon's files and writes `AuraData.lua` (about 3,800 auras from the server's
   `Data/dbc/Spell.dbc`: every spell whose effects all apply helpful stat auras, without ones that
-  end on moving, casting or the like, deduplicated by name and summary; plus every pick). It
-  refuses `--out` set to the source folder: that file is game data and stays out of the repo. Then
-  restart WoW. Without `AuraData.lua` only *Recommended* and *Autocast* have rows.
+  end on moving, casting or the like, deduplicated by name and summary; the class buffs and
+  cooldowns (about 340 and 76, from the skill DBCs); every pick; and the exclusivity groups). It
+  reads `spell_ranks`, `spell_group` and `spell_group_stack_rules` from the world database (read
+  only, credentials from `--conf`, default the live `worldserver.conf`, handed to `mysql` only);
+  `--no-db`, or a failed query, groups a class spell's ranks by name and leaves the database's
+  groups out (the last output line says which). It refuses `--out` set to the source folder: that
+  file is game data and stays out of the repo. Then restart WoW on a first install, or `/reload`
+  after an update (no file was added). Without `AuraData.lua` only *Recommended* and *Autocast*
+  have rows.
 - **Rollback.** Untick "Autocast on", or delete the addon folder. An aura already on stays until it
   ends or `.unaura`.
 
@@ -1227,6 +1266,203 @@ against current positions, so neighbours may step twice; a bot with no clear rea
 stays. Encounter multipliers that zero movement actions zero this one too.
 **Native rebuild required, with the playerbots patch applied first.**
 
+# The humanizer (`Leeroy.Humanizer.*`)
+
+The bots move with machine precision: in his raids their nearest member is a median 1.2 yards away (ranged) against
+his 8.1, 12-31% of their seconds share another member's exact 0.1-yard spot against his 0.05%, a bot that starts
+moving is joined in the same second 2.5 times as often as chance, and standing they turn 5 degrees or more in 1.5-2.3%
+of seconds against his 14.5%. The humanizer moves the cast bots a little toward how he moves, from a fit of his own
+movement tap and the training ground's 1 Hz tracks (2026-12-12). World
+side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy `Lib/LeeroyHumanizer.*` (unit tests
+`TestHumanizer.cpp`). No new playerbots patch: it acts only where mod-leeroy already chooses or holds a destination.
+
+- **H1, personal space.** Each member draws its space once, from its own seeded stream: ranged and healers
+  U(2.5, 4.0) yards, melee U(1.0, 2.0), tanks none. Where the hazard exit (`HazardExitSpots`), a follow spot moved off
+  a hazard (`HazardSafeSpots`) or the mechanic responder (`MechanicSpots`) ranks its candidates, those outside every
+  other member's space (where it stands, and the spot its own answer sent it to; for the filter his position too) come
+  first, each group in its own order (`SpaceOrder`). A candidate more than 3 yards farther from the bot, or from its
+  goal, than the first is never promoted; when every candidate is crowded, a copy of the first turned 30-90 degrees
+  round the bot is tried first, but only if it still keeps the margins the job made its spots with: a turn can carry
+  a spot back into the 1.5-yard margin round a mechanic's area, which the responder's own later test (`MechanicKept`)
+  does not hold, so a mechanic spot's copy must pass `MechanicSpotKeeps` (every duty with `kMechanicMarginYards` to
+  spare, the test `MechanicSpots` offers spots by), else the spot as offered stays first; a hazard spot's copy meets
+  the filter's own `HazardClear`, which carries its margin. A bot leaving an area it stands in (every hazard exit, a
+  follow spot moved off a hazard it stands in, a mechanic answer while it stands in a leave area or a known hazard,
+  `MechanicStandsIn`) has a candidate promoted only when it lies no farther from the bot than the first (0.25 yards
+  for float ties), and its first is never turned: a farther spot, or an exit turned by about 1/cos(turn) out of a
+  cone or a line, keeps it inside longer (precision, below, gives it no moved copy either; its two draws are made all
+  the same). Every candidate still passes the job's own checks (navmesh, clear of every known hazard, every mechanic
+  duty kept, at most 40 yards), so a spot is never in a hazard the filter knows or off a mechanic's tolerance, and no
+  candidate the job tried before is dropped (at most one more navmesh check an answer).
+- **H2, reaction delays**, drawn once per answer from the member's stream, each with a member offset drawn once:
+  - urgent (`kUrgent`): ex-Gaussian mu 0.35, sigma 0.06, tau 0.15 s, offset sd 0.10 s (within 2 sd), clamped to
+    0.15-1.0 s: WPI's 325-350 ms player means, since his data cannot fit a reaction lag (casts are stored to the
+    floored second). A bot that steps into a ground hazard that stays waits its draw before the exit moves it
+    (`hazard exit`'s fourth case; stock's three cases keep stock timing); a moving npc coming onto it, or standing in
+    a zone that walks, sets it out at once. A bot a mechanic binds waits its draw before its forced move, unless
+    setting out then would not reach its spot (at run speed) 0.5 s before the earliest landing of what binds it (cast
+    start plus cast time; an instant, landed or aura-started mechanic has already landed, so it never waits); the
+    check is made again on every ask, so a spot that moves farther ends the wait. The draw is a reaction time, so it
+    runs from the exposure's onset where the core shows it (`ExposureOnset`): a zone that came up under the bot since
+    the exit last saw it clear from its object's age (a DynamicObject's cast stamp, the oldest timed damaging aura of a
+    trigger or an add; a trap or a permanent aura has none), a mechanic from its cast start (the debuff landing for
+    one its aura started, the landing for a rule that waits for it); the bot waits only what the hazard pass and its
+    AI update have not spent already, and a hazard it walked into, or one of unknown age, runs from first sight. A
+    waiting bot's AI acts meanwhile, and playerbots runs no action while a cast is prepared (nor in a channel that
+    stops movement), so each job's world tick interrupts a cast the bot began during its wait that would outlast it
+    (`InterruptForHold`, `RequestSpellInterrupt`); a cast begun before the wait, or after it ended, is left alone.
+  - normal (`kNormal`): mu 0.5, sigma 0.1, tau 1.0 s, offset sd 0.15 s, clamped to 0.15-4.0 s, the herd simulation's
+    class (1.49x chance). A member of his group following him that stands while its formation spot lies beyond where
+    follow stops waits its draw where it stands (`SafeFollowSpot` names its own position, so follow is not useful);
+    a walk under way, or a short stop with the spot still far, never waits; arriving ends the episode. Never while it
+    stands in a known hazard or a zone of its own walks (the zones' legs, waits and step-asides come first).
+- **H3, standing facing nudges.** Every 250 ms the world tick runs a Poisson clock at 0.14 a second over the time
+  each member may turn: alive, standing still with its motion idle, no cast or channel, not seated, stunned, rooted
+  or carried (vehicle, transport, flight, teleport), out of a known hazard, and never a tank in combat (or one whose
+  role the pass has not read yet). When it falls due the member turns (`SetFacingTo`) by a log-normal draw (median
+  29 degrees, log-sd 1.15: his standing turns' p10 6 and p90 114 sit either side), signed at random; in combat never
+  more than 45 degrees off its victim or selection (a melee swing and playerbots' cast check need 60).
+- **Skill profiles** (`Leeroy.Humanizer.Profiles`). Without them every member draws from the same classes, so their
+  mistakes and reactions come in lockstep (his ICC log: 36% of bot cooldowns within 50 ms of another's, a median 67%
+  of the bots that answer a cue moving in the same second). Each member keeps a profile (`DrawProfile`), drawn once
+  from its guid on a stream of its own (the draws above are untouched), so a random bot has one too and a member
+  keeps it across restarts. A latent skill g, N(0, 1), loads 0.8 on three knobs, each with noise of its own and
+  clamped within 2 sd; a fourth is a trait apart:
+  - **reaction**: every H2 draw (urgent and follow) times 1 + 0.2 z, clamped to 0.6-1.3. The sharp side reaches
+    further than the sloppy one, so the population's mean stays at 1 (0.995). A profiled draw that falls outside its
+    class's bounds is drawn again (a truncated distribution) where #597 clamps it, so no single value at a bound holds
+    a share of a member's answers: #597's clamp puts 5.5% of a slow (+2 sd) member's urgent answers on exactly 1000 ms
+    and 45% of the quickest member's on exactly 150 ms once scaled by 0.6; truncated, 0.2% and 0.5%;
+  - **awareness**: a late answer (a lapse) in 4% + 2% z of answers (0-8%), adding U(0.2, 0.4) s to an urgent delay
+    and U(0.5, 1.5) s to a follow start; one that would pass the ceiling lands uniformly in the band just under it
+    (the class's range / 10), never on it;
+  - **precision**: after H1's order, a copy of the spot it settles on, moved to a uniform point within 0.6 + 0.25 z
+    yards (0.1-1.1) of it, is tried first unless it falls in another member's space or loses a margin the job made
+    its spots with (`JitterFront`'s check): a mechanic spot's copy must still keep every duty with the 1.5-yard
+    `kMechanicMarginYards` (`MechanicSpotKeeps`, the test `MechanicSpots` offers spots by; the responder's own
+    `MechanicKept` has no margin), and a hazard exit's must clear the zones with `kHazardMarginYards` (the job's own
+    `HazardClear` carries it). The spot as H1 left it comes next, so a copy that would eat a margin is never tried,
+    every check the job runs still decides and no candidate is dropped;
+  - **restlessness**: H3's rate times 1 + 0.25 z (0.5-1.5), not tied to skill.
+
+  About 16% of members are sharp (g -1 or below), 68% average, 16% sloppy. **Bounds, the worst profile included:**
+  the urgent delay a bot adds never exceeds 1 s, lapse and all, under his median cue-to-start in his ICC log (1.02 s,
+  n 8: from the cue to his first key-driven start). That bounds the humanizer's addition only: a scaled or lapsed
+  urgent draw is still a reaction time from the exposure's onset, so where the job knows that onset the jobs' own
+  latency comes off it (`UrgentWaitFor`, a lapse the latency spent whole counting as absorbed), and only a draw run
+  from first sight comes on top of the bot's own detection lag (inside Death and Decay the bots already took a median
+  1.15 s). The worst member (every knob at its sloppy bound, member offset +2 sd) adds 0.83 s or less half the time
+  (p90 0.96 s); a lapse never passes the deadline rule (`DelayWithin(Draw)`: the bot still sets out 0.5 s before it
+  would arrive late, and a delay that does not fit is still 0); a follow start stays within 4 s; tanks are never
+  moved by precision (H1 skips them) nor turned in combat; the hazard and mechanic guards' own checks are untouched,
+  and precision keeps their margins (above). The population answers as fast as without profiles (the median member's
+  urgent median within 20 ms; 8 ms measured); what changes is the spread between members: the between-member sd of
+  the median follow start goes from 16% of the within-member sd to 31% (urgent: 65% to 87%; 400 members of 3000
+  draws each, so sampling noise is negligible; `TestHumanizer.cpp` checks it).
+  `ProfileSpread` (default 1) scales every knob's z: 0 puts every member at the centre (scale 1, lapses 4%, precision
+  0.6 yards, rate 1x).
+
+  **Persona tie-in.** The mind sends each cast member's persona skill (`play.skill`, the owner's godmode skill edit
+  winning: star clutch, middle solid, fire sloppy) with her play-style table entry (`skill`, see "The play-style
+  table"), and native hands the hints to the profiles (`HumanizerHints`): a clutch member's g is -1 + 0.6 N (about
+  half sharp, the sloppy tier only beyond 3.3 sd), a sloppy one's +1 + 0.6 N (about half sloppy), and a solid one
+  keeps the population's N(0, 1) but never its sloppiest tail: its g and each competence knob's z stop at +1.5 sd
+  (`kSolidCapSd`), so a member the mind calls solid never plays as the very worst (about 7% are capped). A random
+  bot, with no persona, keeps the whole population. When no persona is sloppy, the sloppy-tier members are solid
+  ones from the population's own tail, short of its worst, unless he sets one to fire. The hints outlast the table's
+  connection and are replaced by the next accepted table: play styles turned off at runtime keep the last hints until
+  a worldserver restart, and before the first table after a start every member's profile comes from its guid alone.
+  A member whose hint changes draws its profile again. With spread 0 the hint changes nothing.
+- **Who.** The pass takes his group's cast bots with him as master, unfenced (Realm, training, pending bot job), as
+  the hazard job does (its context owner: `Leeroy.HumanGuid`, or the dojo's synthetic leader in its binary). H1 and H2
+  in the mechanic responder also reach a running offline raid's members, which it moves.
+- **Switches.** `Leeroy.Humanizer.Enable` (default 1, `.reload config`); with 0 no knob acts and every hook takes
+  today's path. `Space`, `Delay`, `Facing` and `Profiles` (default 1) switch one knob each, on only with Enable;
+  `Profiles = 0` gives every member the neutral profile, which draws exactly what the knobs draw without profiles
+  (the same values from the same stream). `Measure` (default 1) keeps the minute's counters whatever Enable says, so
+  a run with Enable 0 is the control. A value that is not a boolean is off (`humanizer_invalid key=
+  reason=switch_not_boolean`, once per load); unset is on. `ProfileSpread` is a decimal from 0 to 1 (unset 1); any
+  other value turns the profiles off (`humanizer_invalid key=Leeroy.Humanizer.ProfileSpread
+  reason=spread_not_0_to_1`); a new spread draws every known member's profile again. `SeedSalt` (dojo-only, default
+  0, `.reload config`) salts every member's stream: 0 is the stream its guid always gave (`SaltFor(0)` is #597's
+  salt, so live draws exactly as before), any other value another stream from the same guid, and a changed value
+  draws every member afresh; every config load logs `humanizer_seed salt=`. The dojo's A/B stages one per pair, the
+  same on both arms, so its pairs are independent samples. A profile never depends on it: `StartMember` seeds the
+  stream from the guid and the salt and draws the profile from the guid, hint and spread alone. The console's Ops tab
+  lists the six on/off switches.
+- **Log**, once a minute while his group has members or a knob acted:
+  `humanizer_minute on= space= delay= facing= profiles= members= samples= within1= exact= moving= standing=
+  defined= starts= herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms=
+  cast_interrupts= follow_delays= follow_ms= lapses= spaced= rotated= crowded= jittered= world_us= window_ms=
+  urgent_absorbed=` (`FormatMinute`, every field in this order). One sample a second of the members (his position
+  counts as another body):
+  `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
+  most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
+  before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
+  (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
+  known zone. Then what the knobs did: urgent delays held and the ms they waited (after the onset anchor),
+  `urgent_skipped` the ones a deadline cut to 0, `urgent_absorbed` the draws the jobs' own latency had spent already
+  (the bot set out at once; a spent draw counts here even when a deadline would also have cut it, so `urgent_skipped`
+  counts only draws with some wait left; a lapse included), `cast_interrupts` the casts begun during a wait that were
+  interrupted, follow delays (their ms include a lapse), `lapses` the held answers a lapse made later, and per answer
+  `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot), and `jittered` the spots precision moved.
+  `world_us` is the humanizer's own world-thread time in the minute (its pass, the two jobs' held-cast scans, and the
+  member lines and persona hints of the profiles; `HumanizerWorldTimer`, two steady clock reads each), which
+  playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
+  minute with nothing else to log is not logged, and its world time (a pass that found no members) goes with it.
+  Counts only. For the spread between members, every 10 minutes (and at shutdown, and when a member is dropped after
+  10 minutes unseen) each member with counts gets `humanizer_member guid= profiles= hint= tier= skill_milli=
+  reaction_milli= lapse_milli= jitter_milli= facing_milli= urgent= urgent_ms= urgent_ms2= follow= follow_ms=
+  follow_ms2= lapses= jittered= nudges= window_ms=` (`FormatMember`): its own profile (whether or not it acted; hint
+  0 none, 1 sharp, 2 sloppy, 3 solid; tier 0 average, 1 sharp, 2 sloppy; knobs in thousandths), the urgent and follow
+  delays it drew, each whole (delay plus lapse as sampled: an urgent draw counts in full whatever the onset anchor
+  then leaves of it to wait, absorbed and skipped ones included, so the spread reads the profiles' own draws, the
+  quantity the profiles A/B registered; `AnswerUrgent`), with their sums and sums of squares in ms (a member's mean
+  and sd, summed over a run's lines), the lapses it drew, moved spots and facing nudges. Kept while `Measure` is on.
+  The profile is the member's at the line: a line spanning a hint or spread change carries counts drawn under both.
+  The dojo's profiles A/B (`realm humanizer-ab --flip profiles`) reads these lines.
+- **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
+  hook's lock, lookup and gate 13-17 ns a call (two a follow tick), a mechanic or exit hold 15-19 ns, a draw 25 ns,
+  a spacing order 0.5-0.6 us an answer (6 candidates, 80 bodies), the minute's sample 9 us a second for 41 bodies:
+  about 0.05 us per bot-update for the humanizer's own work, against a 2 us budget. The profiles add a profile 0.09 us
+  once a member, 1-2 ns to a draw (26 ns profiled), precision 0.2 us an answer (6 candidates, 80 bodies), a multiply
+  to the facing clock, and the member lines every 10 minutes. pmon in the dojo is the receipt.
+
+Dojo receipts (`dojo/README.md`, "Humanizer A/B"; each a keep on its pre-registered lines, no deaths on either side):
+the urgent delay on `--case poison-clouds` (2026-12-15; humanized against stock: first move median 667 against 379
+ms, hits 7.7 against 8.6 per member-minute) and `--case toc-slime-pools`; the follow delay on `--case poison-follow`,
+where he walks his party a leg at a time away from every hazard (2026-12-16; humanized against stock: starts from
+each member's own fall-behind, median 1254 against 54 ms, no hold past its draw in 203 starts, never-moved 0.9% on
+both sides, the party's herd ratio 3.5 against 7.1); the skill profiles on both (2026-12-16, `--flip profiles`,
+profiled against the humanizer alone: follow spread 0.31 against 0.14 over 5 pairs, urgent spread 0.46 against 0.26
+over 3, no member past its line). Precision has no receipt: a member leaving a hazard gets no
+precision copy, so no case moves a spot. A known effect, not judged against it: a member held for its follow draw
+stands, so a caster can start a cast-time conjure in the hold and follow a few seconds late (a playerbots patch
+would refuse such casts while held). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the
+mind sends. The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides (`realm
+humanizer-ab --flip profiles`, `dojo/README.md`, each pair on its own `Leeroy.Humanizer.SeedSalt`): keep when the
+between-member sd of the members' reaction, corrected for sampling noise, is at least 25% of the within-member sd,
+beyond chance (an F test, and each member against itself in the control), and deaths and hits are not worse than the
+humanizer alone; kill when deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). On
+`poison-cross` its keep covers follow and precision; `--case poison-clouds` is the case that makes the urgent delay
+act, and there the urgent spread, hits within 1.2x of the humanizer alone, time inside a cloud paired by member (250
+ms), each member's median reaction, poison to first movement (a kill over 1.5 s and over its own control median by
+more than 250 ms), and whether every run exercised the path are judged. `--case poison-follow` (5 pairs) is the
+case for the follow delay: there the follow spread is the keep, with hits within 1.2x above the shared floor and no
+death beyond the control's, the mean follow draw within 1250-1750 ms, no start from fall-behind later than the 4.0 s
+clamp plus two AI updates plus a tick (a bound on any draw), the enable flip's never-moved line, the population's
+median start from fall-behind at most 250 ms above the control's, and each member's (a kill over 1.9 s, 1254 x 1.3 +
+250 rounded up, and over its own control median by more than 250 ms). The report's scope says which. H1 does
+not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
+non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
+Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if
+hazard hits per member-minute rise more than 50% over control, if any death is counted, or if pmon shows more than
+about 20 us per bot per update; the first lever is a smaller urgent class (tau 0.08, mu 0.25). On `poison-clouds` the
+delay is the point, so the hits line there is a 2.0x budget (the expected cost of the urgent draw against 1 s ticks is
+about 1.7x) beside an absolute band on the reaction (poison to the first move out of the cloud, as his own dodge is
+timed): median at most 1.25 s, p90 at most 2.0 s, no death; and the median exit within 1.25 s of the control's.
+**Native rebuild required.**
+
 # The owner's strings in game
 
 His strings (D6 godmode, `mind/leeroy_mind/godmode/README.md`): from a member's detail in the guild console the
@@ -1566,10 +1802,14 @@ true once a fill of that group added at least one of the roster's members or ben
 
 # The play-style table (`playstyle_table`)
 
-`playstyle_table {styles: [{guid, param}, ...]}` (pure policy `Lib/LeeroyPlayStyle.h`, parser
+`playstyle_table {styles: [{guid, param, skill?}, ...]}` (pure policy `Lib/LeeroyPlayStyle.h`, parser
 `ParsePlayStyleTable`, adapter `Guild/PlayStyle.cpp`; hello feature `playstyle_table`) is the mind's
 whole persona play-style table, at most 512 members, none twice, each `param` a `bot_do playstyle`
-param. It replaces the last table whole and belongs to the bridge connection that sent it; a member
+param. An entry may carry its persona's `skill` (`clutch`, `solid` or `sloppy`). The style never reads it; the
+humanizer's skill profiles do (`HumanizerHints`, "The humanizer"), for every accepted table, and keep the last hints
+when the table is dropped. A value native does not know (a newer mind's word, or no word) counts as no skill, is
+counted, and never refuses the table. A native that predates the field ignores it.
+It replaces the last table whole and belongs to the bridge connection that sent it; a member
 it repeats unchanged keeps its retry time. With `Leeroy.PlayStyle.Enable` and `Leeroy.PlayStyle.Table`
 (default 1, `.reload config`) on, he online and his group no raid group, the play-style tick (once a
 second) tries at most 16 due members, those waiting longest first, through the same admission and
@@ -1587,7 +1827,10 @@ styles her anew.
 
 The handler refuses `disabled`, `playstyle_off` and `playstyle_table_off` (the mind then keeps one
 `bot_do` a member), and `not_connected` for a table its mind queued before that connection closed (a
-table is bound to the command's own connection serial, never to the one that replaced it). Server.log: `mod-leeroy: playstyle_table held styles=N`, `mod-leeroy:
+table is bound to the command's own connection serial, never to the one that replaced it). Server.log:
+`mod-leeroy: playstyle_table held styles=N skills=M` (M: the members with a skill native knows, the hints
+the profiles take), `mod-leeroy: playstyle_table skill_ignored reason=skill_unknown count=N` (when an entry's
+skill was not one native knows), `mod-leeroy:
 playstyle_table dropped styles=N why=mind|off`, and at most once a minute, when a style was added or
 the styled count moved, `mod-leeroy: playstyle_table styles= styled= tried= applied=
 refused=<code=n,...>`; counts and codes only. **Native rebuild required.**
@@ -1603,7 +1846,8 @@ the current day so far (a ranking at the reset hour still counts 7 whole days), 
 with vanilla's brackets (rank 14 the top 0.3% of the faction's eligible characters, 13 the top 0.8%, 12 2%, 11
 3.5%, 10 6%, 9 10%, 8 15.9%, 7 22.8%, 6 32.7%, 5 43.6%, 4 56.6%, 3 69.7%, 2 84.5%, 1 everyone else; ties share the
 better rank; ten eligible characters make the best rank 9). Fewer than `Leeroy.PvpStanding.MinKills` (default 15)
-honorable kills in the window, or no honor, means no rank.
+honorable kills in the window, or no honor, means no rank. A character on a random-bot account counts only
+`Leeroy.PvpStanding.BotHonorPercent` (default 33) of its honor (below).
 
 - **Ledger.** Two characters-DB tables, created at startup (`CREATE TABLE IF NOT EXISTS`, only with the feature
   on): `leeroy_pvp_honor (guid, day, honor, kills)` and `leeroy_pvp_rank (guid, team, rank, highest, honor7,
@@ -1641,9 +1885,20 @@ honorable kills in the window, or no honor, means no rank.
   written (`highest` only ever grows: `GREATEST(highest, ...)`; a character with no kills in the window gets rank 0
   and keeps its highest) and ledger rows older than two windows are pruned. The in-memory standings are swapped,
   every online character is queued for the apply, and `pvp_standing_recomputed alliance_ranked= horde_ranked=
-  unranked= top14=` is logged. The read carries a guid 0 row, so an empty result is a failed read: the old
-  standings stay and it is tried again 5 minutes later. Until the first ranking is in, nothing is applied and the
+  unranked= top14= bot_honor_pct=` is logged. The read carries a guid 0 row, so an empty result is a failed read: the
+  old standings stay and it is tried again 5 minutes later. Until the first ranking is in, nothing is applied and the
   HK line is the core's.
+- **Random bots' honor.** Random bots play battlegrounds around the clock and held every rank above the only human;
+  counted at about a third, a human with a steady daily week competes with them. So a character on a random-bot
+  account (`Realm::IsOnRandomBotAccount`: the core's character cache, which
+  holds every character whether online or not, and playerbots' random-bot account list) counts its window's honor
+  times `Leeroy.PvpStanding.BotHonorPercent` / 100 (default 33, as if bots played 8 hours a day; clamped to 1-100)
+  toward its standing; every other character, the owner's alt bots on his own account among them, counts it whole.
+  Kills are never scaled (they only gate `MinKills`), and brackets, ties, `highest`, titles, quests and the HK line
+  are unchanged. The scale applies at ranking time (`CountedHonor` in `Lib/LeeroyPvpStandingPolicy`, applied by
+  `Recompute`): the ledger keeps the raw honor, so a changed percent rescales the whole window at the next ranking
+  with nothing lost and no week to wait, and 100 ranks exactly as before. `honor7` in `leeroy_pvp_rank` is the
+  counted honor, the value the character was ranked on (a bot's is already scaled; `kills7` is raw).
 - **Apply.** On the world tick, for each queued character in the world (after a ranking, at login; one being
   teleported waits): the current rank's title known and every other rank title of either team removed (vanilla
   showed only the current rank; the new title is granted before the old ones go, so `ACHIEVEMENT_CRITERIA_TYPE_OWN_RANK`
@@ -1662,8 +1917,8 @@ honorable kills in the window, or no honor, means no rank.
 - **Switches.** `Leeroy.PvpStanding.Enable` (default 1; `Leeroy.Enable = 0` stops it too): 0 records nothing,
   ranks and applies nothing and leaves the HK line to the core; on `.reload config` it stops at once and resumes
   (applying everyone online again) when it was on at start; turned on when it was off at start it logs
-  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60) and `ResetHour` (0-23) are clamped and apply
-  from the next ranking.
+  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and `BotHonorPercent`
+  (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number takes the default).
 - **Logs.** Also `pvp_standing_seeded characters= rows=`, `pvp_standing_unavailable reason=tables|counts` (the
   feature stays off until a restart, and no `pvp_standing_needs_restart` follows it; a table that is not there is
   never read, which would stop the core), `pvp_standing_seed_failed`, `pvp_standing_flush_failed cells=`,
@@ -1689,9 +1944,9 @@ A native release, while the owner is offline:
 1. Before the release, add `IndividualProgression.VanillaPvpRanks.Enable = 0` to the live
    `configs/modules/individualProgression.conf`. The running binary ignores the key, and the release restarts the
    servers itself.
-2. The four `Leeroy.PvpStanding.*` keys need no edit: their compiled defaults (`Enable = 1`, `MinKills = 15`,
-   `WindowDays = 7`, `ResetHour = 6`) apply while the live `mod_leeroy.conf` lacks them. Adding them there is
-   optional documentation.
+2. The five `Leeroy.PvpStanding.*` keys need no edit: their compiled defaults (`Enable = 1`, `MinKills = 15`,
+   `WindowDays = 7`, `ResetHour = 6`, `BotHonorPercent = 33`) apply while the live `mod_leeroy.conf` lacks them.
+   Adding them there is optional documentation.
 3. `ac-release.sh --native <merge commit>` rehearses and applies the IP patch 0002 inside its journal (0001, the
    Onyxia patch, is installed already), builds and restarts; a failed release rolls the module back with the rest.
 4. Server.log then shows `pvp_standing_seeded` (the first start only) and `pvp_standing_recomputed`, and no

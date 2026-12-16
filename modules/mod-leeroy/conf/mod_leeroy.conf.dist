@@ -170,6 +170,47 @@ Leeroy.Hazards.Enable = 1
 # Reloadable with .reload config; 0 moves nobody.
 Leeroy.Mechanics.Enable = 1
 
+# The humanizer: the cast bots of the owner's group (and the bodies the mechanic responder moves) depart a little from
+# machine precision the way he moves, from a fit of his own movement. Personal space (Space): where the hazard exit, a
+# follow spot moved off a hazard or the mechanic responder picks a spot, one outside every other member's space comes
+# first (ranged and healers 2.5-4 yards, melee 1-2, tanks none); every spot still passes the same hazard, mechanic and
+# navmesh checks. Reaction delays (Delay), drawn once per answer: stepping out of a ground hazard or moving for a
+# mechanic waits about 0.5 s (at most 1 s; never while a walking npc comes, never past the mechanic's landing), and a
+# follow start from rest about 1.5 s (at most 4 s; never with a hazard near). Facing (Facing): a member standing free
+# and out of a hazard turns now and then (0.14 a second, about 29 degrees), never a tank in combat or a caster
+# mid-cast, and in combat never more than 45 degrees off its target. Space, Delay and Facing act only with Enable.
+# Measure logs humanizer_minute (spacing, starts, turns, seconds in a hazard, what each knob did) once a minute while
+# his group has members, whatever Enable says, so a run with Enable = 0 is the control.
+# Reloadable with .reload config; Enable = 0 changes nothing a bot does. A value that is not a boolean (1/0, yes/no,
+# on/off, true/false) is off, with one humanizer_invalid key= reason=switch_not_boolean line per config load; unset is
+# on.
+Leeroy.Humanizer.Enable = 1
+Leeroy.Humanizer.Space = 1
+Leeroy.Humanizer.Delay = 1
+Leeroy.Humanizer.Facing = 1
+Leeroy.Humanizer.Measure = 1
+
+# Skill profiles: each member keeps a competence of its own, drawn from its guid (a random bot gets one too) and the
+# persona's skill where the mind sends it (clutch sharper, sloppy sloppier), so members differ from each other the way
+# people in a raid do: most average, some sharp, a few sloppy. Its knobs, all bounded: reaction (the delays above
+# times 0.6-1.3), awareness (0-8% of answers come 0.2-0.4 s late, 0.5-1.5 s on follow), precision (a chosen spot is
+# placed up to 0.1-1.1 yards off it) and restlessness (the facing rate times 0.5-1.5). A mechanic or hazard answer
+# still never adds more than 1 s nor passes the mechanic's landing, every spot still passes the same checks and keeps
+# their margins, and tanks keep theirs. A solid persona never plays as the population's sloppiest tail.
+# Acts only with Enable. 0 gives the humanizer's draws exactly as without profiles. ProfileSpread scales how far
+# members sit from the centre: 0 puts everyone there, 1 is the full population; a value that is not a decimal from 0
+# to 1 turns the profiles off (humanizer_invalid key=Leeroy.Humanizer.ProfileSpread reason=spread_not_0_to_1).
+# Measure adds a humanizer_member line every 10 minutes for each member with counts (ids, codes and counts only).
+Leeroy.Humanizer.Profiles = 1
+Leeroy.Humanizer.ProfileSpread = 1
+
+# Dojo only: leave it 0. Each member's humanizer stream is seeded from its guid and a fixed salt, so it keeps its
+# traits and draws across restarts; 0 keeps that stream bit for bit. Any other value mixes the salt with it, so every
+# member draws a different stream: the dojo's humanizer A/B stages one value per pair, so its pairs are independent.
+# Every config load logs humanizer_seed salt=; reloadable with .reload config (a changed value redraws every member).
+# A member's skill profile never depends on it.
+Leeroy.Humanizer.SeedSalt = 0
+
 # The owner's strings in game, sent from the guild console by the mind (string_do): one pinned cast member comes
 # to him (only while he is in a city or a rest area; one outside his group then stays there 10 minutes), joins the
 # party he leads (never a raid; under his add command's own fences), follows him or stops (in his party), challenges
@@ -228,12 +269,18 @@ Leeroy.QueueFence.Enable = 1
 # honorable kills in those days means no rank. A character shows only its current rank's title, and the
 # "HK: <rank>" after a kill names the victim's current rank; rank gear stays usable up to the highest rank ever
 # reached. 0 stops recording, ranking and applying, and leaves the HK line to the core.
+# BotHonorPercent: a character on a random-bot account counts this share of its honor toward its standing (random
+# bots play battlegrounds around the clock; 33 is as if they played 8 hours a day); everyone else counts it whole.
+# Kills are never scaled. The ledger keeps raw honor, so a change rescales the whole window at the next ranking;
+# 100 ranks as before.
 # Enable applies on .reload config when it was on at start (turning it on otherwise needs a restart);
-# MinKills (1-1000), WindowDays (1-60) and ResetHour (0-23) apply on .reload config from the next ranking.
+# MinKills (1-1000), WindowDays (1-60), ResetHour (0-23) and BotHonorPercent (1-100) apply on .reload config from
+# the next ranking.
 Leeroy.PvpStanding.Enable = 1
 Leeroy.PvpStanding.MinKills = 15
 Leeroy.PvpStanding.WindowDays = 7
 Leeroy.PvpStanding.ResetHour = 6
+Leeroy.PvpStanding.BotHonorPercent = 33
 
 # Take pinned cast members out of rated arena teams the owner does not captain, so a
 # bot team captain cannot pull them out of a group (logged with guid and team id).

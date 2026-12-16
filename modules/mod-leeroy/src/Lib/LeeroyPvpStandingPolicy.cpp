@@ -58,6 +58,19 @@ std::unordered_map<std::uint32_t, std::uint8_t> AssignRanks(std::vector<Entry> c
     return ranks;
 }
 
+std::uint32_t ClampBotHonorPercent(std::uint32_t percent)
+{
+    return std::clamp(percent, kMinBotHonorPercent, kMaxBotHonorPercent);
+}
+
+double CountedHonor(double honor, bool botAccount, std::uint32_t botHonorPercent)
+{
+    std::uint32_t const percent = ClampBotHonorPercent(botHonorPercent);
+    if (!botAccount || percent == kMaxBotHonorPercent)
+        return honor;
+    return honor * percent / 100.0;
+}
+
 std::uint32_t TitleId(std::uint8_t rank, std::uint8_t team)
 {
     if (rank == 0)

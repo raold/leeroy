@@ -167,7 +167,8 @@ std::vector<LedgerRow> SeedRows(std::vector<CharacterHonor> const& characters, s
 }
 
 Recomputed Recompute(std::vector<StandingRow> const& rows,
-    std::unordered_map<std::uint32_t, Standing> const& previous, std::uint32_t minKills)
+    std::unordered_map<std::uint32_t, Standing> const& previous, std::uint32_t minKills,
+    std::uint32_t botHonorPercent)
 {
     Recomputed out;
     std::vector<Entry> entries;
@@ -178,7 +179,7 @@ Recomputed Recompute(std::vector<StandingRow> const& rows,
         std::optional<std::uint8_t> const team = TeamForRace(row.race);
         if (!row.guid || !team || !seen.insert(row.guid).second)
             continue;
-        entries.push_back({row.guid, *team, row.honor, row.kills});
+        entries.push_back({row.guid, *team, CountedHonor(row.honor, row.botAccount, botHonorPercent), row.kills});
         stored.push_back(std::min(row.storedHighest, kMaxRank));
     }
 
