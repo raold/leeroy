@@ -328,6 +328,19 @@ class SplitTest(Base):
         self.assertEqual(record["phases"]["2"]["deaths"], 0)
         self.assertEqual(record["deaths_elsewhere"], 2)
 
+    def test_a_pull_closed_at_once_keeps_its_closing_row_out(self):
+        def row(i, instance, health, *, alive=True, combat=True, dead=()):
+            return dict(observed_at=1000.0 + i, bodies=[dict(slot=s, alive=s not in dead) for s in range(1, 11)],
+                        boss_health=[dict(entry=DW, guid=77, instance=instance, health=health, max_health=1000,
+                                          alive=alive, combat=combat, mana=0, max_mana=500)])
+        # Her last engaged row in instance 1, then at once her row in instance 2 engaged (the old one gone), on which
+        # slot 3 dies: that row is the re-pull's.
+        observed = [row(0, 1, 1000), row(1, 1, 900), row(2, 2, 1000, dead=(3,)),
+                    row(3, 2, 0, alive=False, combat=False, dead=(3,))]
+        pulls = dw.health_pulls(observed, {1, 2})
+        self.assertEqual([(p["on"], p["last"], p["closed"], p["stop"]) for p in pulls], [(0, 1, 2, 1), (2, 2, None, 3)])
+        self.assertEqual(dw._deaths(observed, pulls), {"1": 1, "2": 0, "elsewhere": 0})
+
     def test_a_straggler_in_the_old_instance_does_not_close_the_current_pull(self):
         text, observed = two_pulls(1, new_instance=True, straggler=True)
         record = dw.measure_run(self.receipts.run(1, log=text, observations=observed))
@@ -621,6 +634,22 @@ class CliTest(Base):
         self.assertIn("note: n", printed)
 
 
+class PresenceTest(unittest.TestCase):
+    def test_the_live_realm_s_server_info_is_read_through_its_own_script(self):
+        layout = SimpleNamespace(production=dict(install_root="F:/live"))
+        cases = (("AzerothCore rev. x\nConnected players: 0 (peak: 0).\n", 0), ("Connected players: 2 (peak: 3).", 2),
+                 ("soap refused", None), ("", None))
+        for stdout, want in cases:
+            with self.subTest(stdout=stdout), patch.object(dw.subprocess, "run") as ran:
+                ran.return_value = SimpleNamespace(stdout=stdout, returncode=0)
+                self.assertEqual(dw.connected_players(layout), want)
+                command = ran.call_args.args[0]
+                self.assertEqual(command[1:], [str(Path("F:/live") / "scripts" / "ac-soap.py"), "server info"])
+        for error in (OSError("no python"), dw.subprocess.TimeoutExpired("ac-soap.py", 60)):
+            with self.subTest(error=type(error).__name__), patch.object(dw.subprocess, "run", side_effect=error):
+                self.assertIsNone(dw.connected_players(layout))
+
+
 class RunTest(unittest.TestCase):
     PRIOR = "Leeroy.Enable = 0\nLeeroy.Mechanics.Spacing = 1\nLeeroy.Mechanics.StopCasts = 1\n"
 
@@ -632,10 +661,24 @@ class RunTest(unittest.TestCase):
         (root / "data").mkdir()
         self.conf = root / "configs/modules/mod_leeroy.conf"
         self.conf.write_text(self.PRIOR, encoding="utf-8")
-        self.layout = SimpleNamespace(configs=root / "configs", data=root / "data")
+        self.layout = SimpleNamespace(configs=root / "configs", data=root / "data",
+                                      production=dict(install_root=str(root / "live")))
         self.receipts = Receipts(root)
         self.running = False
         self.seen = []
+        # The live realm's presence guard: 0 players unless a test queues other answers (None: no answer).
+        self.players, self.asked, self.slept, self.clock = [], 0, [], [0.0]
+
+        def players(layout):
+            self.asked += 1
+            return self.players.pop(0) if self.players else 0
+
+        def sleep(seconds):
+            self.slept.append(seconds)
+            self.clock[0] += seconds
+        patch.object(dw, "connected_players", side_effect=players).start()
+        patch.object(dw, "_sleep", side_effect=sleep).start()
+        patch.object(dw, "_now", side_effect=lambda: self.clock[0]).start()
         patch.object(dw.world, "running", side_effect=lambda _: self.running).start()
         patch.object(dw.world, "preflight", return_value={}).start()
         patch.object(dw.offline, "run", side_effect=self.child).start()
@@ -659,6 +702,43 @@ class RunTest(unittest.TestCase):
         self.assertEqual(report["decision"], "keep", report["problems"])
         saved = json.loads(Path(report["out"], "report.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["decision"], "keep")
+
+    def test_the_guard_is_asked_before_every_boot(self):
+        dw.run(self.layout, pairs=4, log=lambda _: None)
+        self.assertEqual((self.asked, len(self.seen)), (8, 8))
+
+    def test_the_owner_coming_online_stops_the_ab_before_the_next_boot(self):
+        self.players = [0, 0, 1]
+        report = dw.run(self.layout, pairs=4, log=lambda _: None)
+        self.assertEqual(len(self.seen), 2)
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
+        self.assertEqual(report["decision"], "not_exercised")
+        self.assertIn("stopped: owner online", report["notes"])
+        self.assertNotIn("error", report)
+
+    def test_a_stop_is_not_exercised_even_after_4_complete_pairs(self):
+        self.players = [0] * 8 + [1]
+        report = dw.run(self.layout, pairs=5, log=lambda _: None)
+        self.assertEqual(len(self.seen), 8)
+        self.assertEqual(report["measured"]["complete_pairs"], 4)
+        self.assertEqual(report["decision"], "not_exercised")
+        self.assertIn("stopped: owner online", report["notes"])
+
+    def test_a_guard_with_no_answer_retries_each_minute_and_goes_on_at_0(self):
+        self.players = [None, None, 0]
+        report = dw.run(self.layout, pairs=4, log=lambda _: None)
+        self.assertEqual(self.slept, [60, 60])
+        self.assertEqual(len(self.seen), 8)
+        self.assertEqual(report["decision"], "keep", report["problems"])
+
+    def test_a_guard_with_no_answer_for_15_minutes_stops_before_the_boot(self):
+        self.players = [None] * 100
+        report = dw.run(self.layout, pairs=4, log=lambda _: None)
+        self.assertEqual(self.slept, [60] * 15)
+        self.assertEqual(self.seen, [])
+        self.assertEqual(report["decision"], "not_exercised")
+        self.assertIn("stopped: the live realm did not answer for 15 min", report["notes"])
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), self.PRIOR)
 
     def test_a_candidate_without_the_switches_is_refused_before_anything_runs(self):
         self.conf.write_text("Leeroy.Enable = 0\nLeeroy.Mechanics.Spacing = 1\n", encoding="utf-8")

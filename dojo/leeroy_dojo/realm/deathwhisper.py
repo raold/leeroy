@@ -55,6 +55,7 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
+import sys
 import time
 import uuid
 
@@ -85,6 +86,11 @@ PHASE_TWO_FLOOR_S = 20
 MIN_PAIRS = 4
 MAX_PAIRS = 8
 PHASES = ("1", "2")
+# The live realm's presence guard before each boot: the live install's own `scripts/ac-soap.py "server info"`.
+PLAYERS = re.compile(r"Connected players:\s*(\d+)")
+GUARD_RETRY_S = 60
+GUARD_WAIT_S = 15 * 60
+_sleep, _now = time.sleep, time.monotonic
 NAMES = {"1": "phase one", "2": "phase two"}
 
 
@@ -544,11 +550,14 @@ def _churn_lines(runs, kill, misses, notes):
         misses.append(f"no treatment run's phase two lasted {PHASE_TWO_FLOOR_S} s or more: the churn is unread")
 
 
-def verdict(runs, *, error=None):
+def verdict(runs, *, error=None, stopped=None):
     """The A/B's decision over measured runs (each with `pair` and `side`): invalid (the receipts are not one build or
-    the A/B failed), not_exercised (fewer than MIN_PAIRS complete pairs), kill, hold or keep."""
+    the A/B failed), not_exercised (fewer than MIN_PAIRS complete pairs, or the wrapper `stopped` early, its reason in
+    a note), kill, hold or keep."""
     plumbing, pair_problems, kill, misses, notes = [], [], [], [], []
     measured = dict(runs=len(runs))
+    if stopped:
+        notes.append(f"stopped: {stopped}")
 
     def result(decision):
         problems = ([f"plumbing: {p}" for p in plumbing + pair_problems] + [f"kill: {k}" for k in kill]
@@ -612,10 +621,10 @@ def verdict(runs, *, error=None):
         kill.append(f"the treatment's median phase-two kill time {t:g} s is more than {KILL_TIME_PERCENT}% longer "
                     f"than the control's {c:g} s")
     _churn_lines(judged, kill, misses, notes)
-    if len(complete) < MIN_PAIRS:
+    if len(complete) < MIN_PAIRS or stopped:
         if kill or misses:
-            notes.append(f"set aside on fewer than {MIN_PAIRS} complete pairs ({len(complete)}): "
-                         + "; ".join(kill + misses))
+            why = f"the A/B stopped early ({stopped})" if stopped else f"fewer than {MIN_PAIRS} complete pairs"
+            notes.append(f"set aside on {why} ({len(complete)} complete): " + "; ".join(kill + misses))
         kill.clear()
         misses.clear()
         return result("not_exercised")
@@ -643,9 +652,40 @@ def receipts_out(layout):
     return layout.data / "runs" / f"{stamp}-deathwhisper-ab-receipts-{uuid.uuid4().hex[:8]}"
 
 
+def connected_players(layout):
+    """The live realm's connected players, from the live install's own `scripts/ac-soap.py "server info"` (the
+    layout's `production.install_root`); None when it gives no answer."""
+    script = Path(layout.production["install_root"]) / "scripts" / "ac-soap.py"
+    try:
+        done = subprocess.run([sys.executable, str(script), "server info"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = PLAYERS.search(done.stdout or "")
+    return int(found.group(1)) if found else None
+
+
+def owner_offline(layout, log=print):
+    """None when the live realm reads 0 players; else why the A/B stops. No answer is asked again every
+    GUARD_RETRY_S for up to GUARD_WAIT_S."""
+    started = _now()
+    while True:
+        players = connected_players(layout)
+        if players == 0:
+            return None
+        if players is not None:
+            return "owner online"
+        if _now() - started >= GUARD_WAIT_S:
+            return f"the live realm did not answer for {GUARD_WAIT_S // 60} min"
+        log(f"Deathwhisper A/B: the live realm gave no player count; asking again in {GUARD_RETRY_S} s")
+        _sleep(GUARD_RETRY_S)
+
+
 def run(layout, *, pairs=MIN_PAIRS, log=print):
     """Run the pairs on a stopped dojo realm, then judge them. The switches are written only while the realm is
-    stopped; a run the realm did not stop from ends the A/B and leaves the conf as that run's."""
+    stopped; a run the realm did not stop from ends the A/B and leaves the conf as that run's. Before each boot the
+    live realm must read 0 players (owner_offline); else the A/B stops there, restores the conf and is
+    not_exercised."""
     if type(pairs) is not int or not 1 <= pairs <= MAX_PAIRS:
         raise LayoutError(f"choose 1-{MAX_PAIRS} pairs")
     if world.running(layout):
@@ -664,6 +704,10 @@ def run(layout, *, pairs=MIN_PAIRS, log=print):
         for pair, side in [(p, s) for p in range(1, pairs + 1) for s in order(p)]:
             if world.running(layout):
                 raise world.WorldError("the realm is running: the switches are written only while it is stopped")
+            if stopped := owner_offline(layout, log):
+                report["stopped"] = stopped
+                log(f"Deathwhisper A/B: stopped before pair {pair} {side}: {stopped}")
+                break
             offline._set(layout, LEEROY_CONF, SIDES[side])
             if any(read_conf(path).get(k) != v for k, v in SIDES[side].items()):
                 raise LayoutError(f"the {side}'s switches did not take in the dojo's {LEEROY_CONF}")
@@ -685,10 +729,10 @@ def run(layout, *, pairs=MIN_PAIRS, log=print):
         except (world.WorldError, OSError, ValueError, conf.ConfError) as error:
             report["restore_error"] = str(error)
         failure = "; ".join(report[k] for k in ("error", "restore_error") if k in report) or None
-        if len(measured) < 2 * pairs and not failure:
+        if len(measured) < 2 * pairs and not failure and not report.get("stopped"):
             failure = f"only {len(measured)} of {2 * pairs} runs ran"
         report["measured_runs"] = measured
-        report.update(verdict(measured, error=failure))
+        report.update(verdict(measured, error=failure, stopped=report.get("stopped")))
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 

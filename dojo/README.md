@@ -745,7 +745,11 @@ instance, health and mana and the slot that saw it (`seen_from`), so a dead or r
 `realm --layout <layout> deathwhisper-ab --pairs N` is #606's receipt (Deathwhisper spacing and Death and Decay
 stop-casts). It runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
 writing `Leeroy.Mechanics.Spacing` and `Leeroy.Mechanics.StopCasts` (0 for the control, 1 for the treatment) into the
-realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores them afterwards.
+realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores them afterwards. Before each boot it
+asks the live realm for its players through the live install's own `scripts/ac-soap.py "server info"` (the layout's
+`production.install_root`): anything but `Connected players: 0` stops the A/B there (conf restored, `not_exercised`,
+note "stopped: owner online"); no answer is asked again every 60 s for up to 15 minutes, then the A/B goes on at 0 or
+stops.
 `deathwhisper-ab --receipts DIR...` judges runs made another way, in run order, two to a pair (each run's arm is its
 `mechanic_spacing on` line's `spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. Each
 run's report also lists its whole readout by spell (`readout_totals`). The pre-registered lines (`deathwhisper.py`),
