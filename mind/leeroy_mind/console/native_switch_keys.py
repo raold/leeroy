@@ -165,6 +165,7 @@ Playerbots.ResetBotLevel.IgnoreGuildBotsWithRealPlayers
 Playerbots.ResetBotLevel.RestrictTimePlayed
 Playerbots.ResetBotLevel.ScaledChance
 Playerbots.ResetInstanceIdForAltBots
+Playerbots.SotaTactics
 Playerbots.SummonAtInnkeepersEnabled
 Playerbots.SummonWhenGroup
 Playerbots.SyncLevelWithPlayers

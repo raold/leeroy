@@ -99,3 +99,12 @@ def test_all_literal_leeroy_boolean_switches_are_catalogued():
             "Playerbots.RaidVehicleDiagnostics", "Playerbots.LichKingMechanics",
             "Playerbots.YoggBrainSupport"} <= PLAYERBOTS
     assert "Playerbots.MinRandomBots" not in PLAYERBOTS
+
+
+def test_every_boolean_switch_the_local_playerbots_patches_add_is_catalogued():
+    root = Path(__file__).resolve().parents[3]
+    found = {key for path in (root / "patches/mod-playerbots").glob("*.patch")
+             for key in re.findall(r'^\+.*GetOption<bool>\s*\(\s*"(Playerbots\.[A-Za-z0-9_.]+)"',
+                                   path.read_text(encoding="utf-8"), re.M)}
+    assert "Playerbots.SotaTactics" in found
+    assert found <= PLAYERBOTS, sorted(found - PLAYERBOTS)
