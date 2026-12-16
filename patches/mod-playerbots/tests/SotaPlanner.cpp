@@ -334,6 +334,21 @@ void TestGeometry()
         }
         Check(endsAtReachableGate, routes[i].name);
     }
+    // Both relic-floor routes walk through the chamber door, so each mask opens it: without the chamber bit the dojo
+    // probe reads the doorway as a standing gate and fails a good path (Codex P2 on #593).
+    for (char const* name : {"standoff-chamber-to-relic-floor", "defender-spawn-to-relic-floor"})
+    {
+        bool open = false;
+        for (ProbeRoute const& route : routes)
+            if (std::strcmp(route.name, name) == 0)
+                open = !route.vehicle && Exact(route.to, RelicFloor) && (route.destroyed & Bit(Gate::Chamber)) != 0 &&
+                       Reaches(RegionOf(route.from), RegionOf(route.to), route.destroyed, true);
+        Check(open, name);
+    }
+    for (ProbeRoute const& route : routes)
+        if (std::strcmp(route.name, "standoff-chamber-to-relic-floor") == 0)
+            Check(route.destroyed == Mask({Gate::Green, Gate::Purple, Gate::Yellow, Gate::Chamber}),
+                  "probe: standoff-chamber-to-relic-floor opens green, purple, yellow and the chamber");
 }
 
 void TestBoxes()
