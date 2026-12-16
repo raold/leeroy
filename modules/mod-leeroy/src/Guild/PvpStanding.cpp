@@ -1,8 +1,9 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 // Vanilla PvP ranks by standing (Leeroy.PvpStanding.Enable): the honor each character really earns and its honorable
 // kills go into a ledger, every faction is ranked on its last WindowDays days before today plus today so far, once a
-// day and at start (Lib/LeeroyPvpStandingPolicy), and each character gets its rank title, lifetime rank byte and, off
-// random-bot accounts, the hidden rank quests (Lib/LeeroyPvpStandingService).
+// day and at start (Lib/LeeroyPvpStandingPolicy; a random-bot account's honor counts at BotHonorPercent), and each
+// character gets its rank title, lifetime rank byte and, off random-bot accounts, the hidden rank quests
+// (Lib/LeeroyPvpStandingService).
 #include "LeeroyModule.h"
 #include "LeeroyPvpStandingPolicy.h"
 #include "LeeroyPvpStandingService.h"
@@ -94,6 +95,7 @@ struct Settings
     std::uint32_t minKills = 15;
     std::uint32_t windowDays = 7;
     int resetHour = 6;
+    std::uint32_t botHonorPercent = kDefaultBotHonorPercent;
 };
 
 Settings ReadSettings()
@@ -105,6 +107,7 @@ Settings ReadSettings()
     read.minKills = cfg.pvpStandingMinKills;
     read.windowDays = cfg.pvpStandingWindowDays;
     read.resetHour = int(cfg.pvpStandingResetHour);
+    read.botHonorPercent = ClampBotHonorPercent(cfg.pvpStandingBotHonorPercent);
     return read;
 }
 
@@ -294,7 +297,8 @@ std::uint32_t Narrow(std::uint64_t value, std::uint64_t high)
     return std::uint32_t(std::min(value, high));
 }
 
-// The read is back: rank, swap the cache, queue every online character and write the ranks.
+// The read is back: rank (the ledger keeps raw honor; a random-bot account's counts at the percent from here), swap
+// the cache, queue every online character and write the ranks.
 void FinishRead()
 {
     QueryResult rows = std::move(readIo->rows);
@@ -310,12 +314,13 @@ void FinishRead()
     do
     {
         Field* fields = rows->Fetch();
-        found.push_back({Narrow(fields[0].Get<uint64>(), 0xFFFFFFFFu),
-            std::uint8_t(Narrow(fields[1].Get<uint64>(), 255)), double(fields[2].Get<uint64>()),
-            Narrow(fields[3].Get<uint64>(), 0xFFFFFFFFu), std::uint8_t(Narrow(fields[4].Get<uint64>(), kMaxRank))});
+        std::uint32_t const guid = Narrow(fields[0].Get<uint64>(), 0xFFFFFFFFu);
+        found.push_back({guid, std::uint8_t(Narrow(fields[1].Get<uint64>(), 255)), double(fields[2].Get<uint64>()),
+            Narrow(fields[3].Get<uint64>(), 0xFFFFFFFFu), std::uint8_t(Narrow(fields[4].Get<uint64>(), kMaxRank)),
+            guid && OnBotAccount(guid)});
     } while (rows->NextRow());
 
-    Recomputed result = Recompute(found, cache, settings.minKills);
+    Recomputed result = Recompute(found, cache, settings.minKills, settings.botHonorPercent);
     {
         std::lock_guard<std::mutex> guard(cacheLock);
         cache.swap(result.standings);
@@ -323,8 +328,9 @@ void FinishRead()
     cacheReady.store(true);
     recomputeClock.Done(recomputeDay);
     MarkAllOnline();
-    LOG_INFO("module.leeroy", "pvp_standing_recomputed alliance_ranked={} horde_ranked={} unranked={} top14={}",
-        result.allianceRanked, result.hordeRanked, result.unranked, result.top14);
+    LOG_INFO("module.leeroy",
+        "pvp_standing_recomputed alliance_ranked={} horde_ranked={} unranked={} top14={} bot_honor_pct={}",
+        result.allianceRanked, result.hordeRanked, result.unranked, result.top14, settings.botHonorPercent);
 
     std::vector<std::string> statements = RankStatements(result.rows, std::uint32_t(Now()));
     if (std::string prune = PruneStatement(recomputeDay, settings.windowDays); !prune.empty())

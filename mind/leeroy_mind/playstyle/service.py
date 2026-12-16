@@ -12,7 +12,7 @@ from leeroy_mind.guild.protocol import BotDo, PlayStyleEntry, PlayStyleTable, re
 from leeroy_mind.logs import log
 from leeroy_mind.protocol import Boss, Cast, Group, Hello, Login, Logout
 from leeroy_mind.wow import BOSS_NAMES, CAST_MIN_LEVEL, DUNGEONS
-from . import style
+from . import skill, style
 
 KEY = 'playstyle:owned'
 LIMIT = 512
@@ -107,7 +107,7 @@ class PlayStyles:
         for guid in sorted(self.app.world.cast_guids()):
             persona = self.app.personas.get(guid)
             if persona is not None and guid != self.app.human_guid:
-                out.append(PlayStyleEntry(guid, style(persona).param))
+                out.append(PlayStyleEntry(guid, style(persona).param, skill(persona)))
             if len(out) >= LIMIT:
                 break
         return tuple(out)

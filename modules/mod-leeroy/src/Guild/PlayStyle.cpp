@@ -3,6 +3,7 @@
 #include "LeeroyPlayStyle.h"
 #include "LeeroyGuildCommands.h"
 #include "GuildPorts.h"
+#include "HumanizerJob.h"
 #include "OfflineRaidJob.h"
 #include "Training/TrainingCommands.h"
 #include "Realm/RealmPvp.h"
@@ -274,7 +275,21 @@ LeeroyCommandResult HandleTable(nlohmann::json const& message)
     table = ReplaceTable(tableHeld && serial == tableSerial ? table : Table{}, command->styles, SteadyMs());
     tableHeld = true;
     tableSerial = serial;
-    LOG_INFO("module.leeroy", "mod-leeroy: playstyle_table held styles={}", table.size());
+    // The persona skills, for the humanizer's profiles: clutch sharper, sloppy sloppier, solid the population's own
+    // spread short of its sloppiest tail.
+    std::vector<std::pair<std::uint32_t, Humanizer::Hint>> hints;
+    for (auto const& entry : command->styles)
+        if (entry.skill == Skill::Clutch)
+            hints.emplace_back(entry.guid, Humanizer::Hint::Sharp);
+        else if (entry.skill == Skill::Sloppy)
+            hints.emplace_back(entry.guid, Humanizer::Hint::Sloppy);
+        else if (entry.skill == Skill::Solid)
+            hints.emplace_back(entry.guid, Humanizer::Hint::Solid);
+    Guild::HumanizerHints(hints);
+    LOG_INFO("module.leeroy", "mod-leeroy: playstyle_table held styles={} skills={}", table.size(), hints.size());
+    if (command->unknownSkills)
+        LOG_INFO("module.leeroy", "mod-leeroy: playstyle_table skill_ignored reason=skill_unknown count={}",
+            command->unknownSkills);
     return {true, {}};
 }
 }

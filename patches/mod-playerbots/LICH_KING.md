@@ -87,3 +87,98 @@ Native translation units are also checked with the Windows compiler.
 These checks do not reproduce a full raid. A normal/heroic live pull is still
 required to validate timing, spell throughput, navigation and encounter tuning.
 This change neither awards nor guarantees an achievement or a Realm First.
+
+## Remorseless Winter (patch 0084)
+
+Both winters (68981 and 72259, with their 25-man and heroic ids) put an aura on
+the Lich King that hits everyone within 45 yards of him every second
+(68983/73791/73792/73793). The cast takes 2.5 s, so the first tick lands about
+3.5 s after it starts. Upstream's winter action held every non-tank bot for 4 s
+at one of the Vile Spirit spots, 29-38 yards from him: the first tick always
+found the raid there. Without the heroic cheat buffs most of the raid died on it.
+The patch applies whether `Playerbots.LichKingMechanics` is on or off.
+
+- **No staging.** A non-tank inside 45 yards plus its reach plus 1.5 yards
+  (48 yards for most players) drops its fight once and walks out: straight out
+  from him, or straight for its winter spot when that costs at most one more
+  yard inside. Leaving outranks its other actions. A forced move still pending
+  from another action (a dodge, a plague delivery) is cleared first. A refused
+  exit is cleared and retried the same tick, unless the pending move is that
+  same exit and the bot is still moving; a reset, stun, root or knockback that
+  stopped it counts as pending elsewhere. Higher-priority emergency dodges can
+  still move it for a moment.
+- **Early start.** When he turns passive and walks to the platform center for a
+  winter (below 70% and again below 40%), non-tanks start leaving. From near him
+  the cast and the first tick alone are too short; a bot 26 yards out at the
+  cast still makes it. Tanks keep their usual flow until the cast.
+- **Around, never through.** Every winter move, a tank's included, is routed: a
+  spot inside the radius moves out to 50 yards on its bearing, and a path that
+  would cut back in walks the ring in chords that stay outside. Detour steps
+  around Defile and Shadow Traps keep the same limits. A non-tank's ordinary
+  move toward a unit inside the radius (reach to melee, to cast, to heal, to
+  resurrect) is dropped while the winter lasts.
+- **Tanks** still hold the Raging Spirits and Shambling Horrors at the frost
+  spots, 57-59 yards out; the assist tank taunts from the ring instead of
+  walking in after an add. A tank keeps out of the damage line only (45 yards
+  plus its reach), so a frost spot that line does not block is a straight walk,
+  and it heads straight for the spot when that costs at most 7 more yards
+  inside (from within 3.5 yards of the center it always does). Worst case, a
+  tank just over 3.5 yards out on the far side leaves straight out and walks
+  half the ring: about 28 s, holding no adds on the way.
+- **Necrotic Plague.** During the winter (and the walk before it) a non-tank
+  carrier only walks to a Shambling Horror at least 52 yards out; with none
+  left it holds, and healers may dispel it. Known limit: the walk to such a
+  horror is a plain move, not routed around the radius, so a carrier across the
+  platform from it could cut through the winter. It is rare, since the horrors
+  gather on the main tank at his frost spot.
+- **The second winter's floor.** A Quake leaves only the central platform; the
+  second winter rebuilds the ring 1.5 s after it lands. Until 2 s after that,
+  no winter move goes past 42 yards. Bots wait at the edge, inside the winter,
+  heals keep running, and they walk out once the ring is back. The first tick
+  of the second winter can still catch them there.
+- **The Quake.** The winter ends as the Quake starts (62.5 s after the cast
+  began), so nothing holds the raid out past it. The Quake's 1.5 s cast plus the
+  5 s before the edge shatters leave time to walk from any frost spot (at most
+  64 yards out) in to 40 yards in under 3.5 s. A pending forced winter move that
+  would refuse that walk is cleared and the walk retried.
+
+Supervised checks: on both winters, deaths and hits from the tick spells above
+should stop in `training hurt`; non-tanks should be outside 48 yards before the
+first tick and stay out; the second winter's wait at the edge should end when
+the ring returns; and everyone should be inside 40 yards before each Quake
+shatters the edge. The policy and its timing are in `LichKingMechanicsPolicy.h`
+and run in `tests/lich_king_mechanics_test.cpp`.
+
+## Heroic Infest (patch 0085)
+
+Heroic Infest (73780 on 10-player, 73781 on 25-player) stays on a raider until
+one of its ticks finds them above 90% health (`spell_the_lich_king_infest_aura`),
+and each tick hits 15% harder than the last. Healer bots topped up only to
+`Playerbots.AlmostFullHealth` (85% by default), so a raider at 85-90% kept it
+until the climbing ticks, or the first Remorseless Winter tick on top, killed
+them.
+
+- A healer bot near the Lich King tops up only the gap the ordinary heals
+  leave: a group member above `AlmostFullHealth` and at or below 90% who carries
+  heroic Infest. It picks the lowest such member within 40 yards, then the
+  nearest, and checks sight last. It skips a member another healer is already
+  casting a heal on, and with the `focus heal targets` strategy (the guild
+  command, the training lever) it keeps to that list.
+- It holds back below its own mana floor (`SaveManaThreshold` while
+  `AutoSaveMana` is on, else `MediumMana`) and while it stands inside a
+  Remorseless Winter, leaving or waiting at the edge.
+- It casts the fastest single-target heal it knows and can afford (Flash of
+  Light, Flash Heal, Riptide, Lesser Healing Wave, Nourish, Regrowth), through
+  the same helper the Lich King mechanics use.
+- The trigger checks every 500 ms and hands its member to the action, so the
+  group is scanned once. The action queue may deliver that pick up to 5 s
+  later, so the action checks again (still infested, still in the gap, healer
+  still above its mana floor and out of the winter) and otherwise drops it. The action runs at `ACTION_LIGHT_HEAL`, below every
+  party heal (the lowest, resto druids' almost-full heals, sit at 10.1-10.3).
+  During a winter's cast it is held like every non-heal action.
+- It applies only while heroic Infest is on someone, which happens in phases
+  one and two and the transitions after them. Normal Infest (70541, 73779)
+  clears the same way and is left alone, as ruled.
+
+Supervised check: on a heroic pull, Infest should fall off raiders soon after
+each cast instead of ramping, with no drop in tank healing.

@@ -1,20 +1,34 @@
 """What keeps a dojo reset from reaching anything but its own schemas: a separate server, its schema set and the
-restricted user's exact grants, each checked against the running dojo instance (never a live one)."""
+restricted user's exact grants, each checked against the running dojo instance (never a live one). Once the playerbots
+harness has created its three schemas (realm pb-acceptance), they belong to that set as well."""
 
 from __future__ import annotations
 
 import secrets
 
 from . import mysql
-from .layout import Layout
+from .layout import Layout, LayoutError
 
 SYSTEM_SCHEMAS = {"information_schema", "mysql", "performance_schema", "sys"}
 
 
-def expected_grants(layout: Layout) -> set[str]:
+def harness_names(layout: Layout) -> set[str]:
+    """The harness schemas this layout can have; none when its names are unusable (a 42-48 character dojo schema
+    leaves no room for _pbtest), since pb-acceptance then refuses to create them."""
+    try:
+        return set(layout.harness_schemas.values())
+    except LayoutError:
+        return set()
+
+
+def expected_schemas(layout: Layout, harness: bool = False) -> set[str]:
+    return set(layout.schemas.values()) | (set(layout.harness_schemas.values()) if harness else set())
+
+
+def expected_grants(layout: Layout, harness: bool = False) -> set[str]:
     user = f"`{layout.db_user}`@`127.0.0.1`"
     grants = {f"GRANT USAGE ON *.* TO {user}"}
-    for schema in layout.schemas.values():
+    for schema in expected_schemas(layout, harness):
         grants.add(f"GRANT ALL PRIVILEGES ON `{schema.replace('_', chr(92) + '_')}`.* TO {user}")
     return grants
 
@@ -38,7 +52,8 @@ def db_check(layout: Layout) -> dict:
     add(not problems, "my.ini", "; ".join(problems) or "loopback port, own datadir, X plugin and pipes off")
 
     schemas = {r[0] for r in root.query("SHOW DATABASES;")} - SYSTEM_SCHEMAS
-    want = set(layout.schemas.values())
+    harness = bool(schemas & harness_names(layout))
+    want = expected_schemas(layout, harness)
     add(schemas == want, "schemas", f"{sorted(schemas)}" + ("" if schemas == want else f", expected {sorted(want)}"))
     live = sorted(s for s in schemas if s.lower() in layout.live_schemas or s.lower().startswith("acore_"))
     add(not live, "no live schema", "none" if not live else ", ".join(live))
@@ -48,9 +63,11 @@ def db_check(layout: Layout) -> dict:
     want_users = sorted(["root@localhost", "root@127.0.0.1", f"{layout.db_user}@127.0.0.1"])
     add(users == want_users, "users", ", ".join(users))
     grants = {r[0] for r in root.query(f"SHOW GRANTS FOR {mysql.sql_literal(layout.db_user)}@'127.0.0.1';")}
-    add(grants == expected_grants(layout), f"{layout.db_user} grants",
-        f"{len(grants)} grants: USAGE plus ALL on exactly the four dojo schemas (_ escaped)"
-        if grants == expected_grants(layout) else f"unexpected: {sorted(grants ^ expected_grants(layout))}")
+    expected = expected_grants(layout, harness)
+    scope = "the four dojo schemas" + (" and the three harness schemas" if harness else "")
+    add(grants == expected, f"{layout.db_user} grants",
+        f"{len(grants)} grants: USAGE plus ALL on exactly {scope} (_ escaped)"
+        if grants == expected else f"unexpected: {sorted(grants ^ expected)}")
 
     visible = {r[0] for r in dojo.query("SHOW DATABASES;")} - {"information_schema", "performance_schema"}
     add(visible == want, f"{layout.db_user} sees", f"{sorted(visible)}")
