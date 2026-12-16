@@ -91,7 +91,8 @@ jobs:
       - name: Apply the local patches
         working-directory: ollama
         run: |
-          # --keep-cr: mod-ollama-chat_handler.cpp is CRLF upstream, and git am strips CRs from a patch by default.
+          # --keep-cr: git am strips CRs from a patch by default, which breaks a patch to a CRLF upstream file
+          # (mod-ollama-chat_handler.cpp was CRLF until c60bdf9).
           git -c user.name=leeroy-ci -c user.email=ci@invalid am --3way --keep-cr ../leeroy/patches/mod-ollama-chat/*.patch
           git log --oneline -n "$(find ../leeroy/patches/mod-ollama-chat -name '*.patch' | wc -l)"
 

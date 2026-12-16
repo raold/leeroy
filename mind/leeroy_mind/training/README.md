@@ -290,3 +290,38 @@ playbook labels, never raw logs/chat/payloads. The CLI has an eight-second
 query/read budget and Ops four seconds with one worker at a time. Retention
 gaps and suppressed records cannot be disproved, so log counts are always
 lower bounds. A read-only report requires no migration or native rebuild.
+
+### Debrief proposals (`--propose`)
+
+`training debrief --propose [--raid ID] [--combat-log PATH] [--proposals-dir DIR] [--min-episodes N] [--min-members N]
+[--min-casts N] [--dbc-dir DIR]` turns one raid's evidence into a reviewable change to the playbook TOML and **never
+applies it**. It reads `mind.db` read-only. The stored evidence (the debrief's per-boss spell hits, deaths by killing
+blow and failed checks, mapped to mechanics by spell id) is always used; a combat log (the raid day's file in
+`telemetry/combatlogs/`, or `--combat-log`) adds time inside hazards, casts, killing blows and a cross-check, and the
+spell book (`--dbc-dir`, else from `mind.toml`) gives each spell's effect radius. It writes
+`<data>/raidplay/proposals/<date>-raid-<id>.md` (the rationale: ids and counts only, with the evidence still needed)
+and, only when a change stands, `.diff` (a unified diff against `raidplay/data/*.toml`; a stale diff of an earlier
+run is removed), and prints a JSON summary. Local data, never committed.
+
+- **Episodes** are one member inside a hazard: an area aura (a persistent or area-aura spell effect) applied to
+  removed, else first to last damage tick. A debuff aura never counts as time inside.
+- **Levers** (deterministic, no model), only keys native reads:
+  - `radius` of an `avoid_ground` responder mechanic whose area is dest, caster, nearest, line or ring (not
+    `cast_radius`, not a cone). It is widened by 1 yard at most, never past the spell's effect radius, and only when
+    the stored radius is below that effect radius. A radius that already covers the spell leaves the time inside to the
+    responder's latency and the walk: the cluster is classed `exit_latency` (native timing or the humanizer, not a
+    playbook key) and lists the evidence that would be needed.
+  - `respond_roles` of a `partial` mechanic: a role it leaves out is added when that role alone has 4 or more episodes
+    by 5 or more members and its own median of at least 1.0 s inside.
+  - Both need at least 10 episodes by 5 members from at least 3 casts across 2 or more pulls (`--min-*`).
+- **Reader and flags.** The combat log is opened like the debrief's logs: no link or junction on its path (also checked
+  for `--combat-log`, which must be a plain file), shared handles, an identity check after opening, a 128 MiB and
+  2,000,000-event cap, an 8 KiB line cap and the command's deadline; a stop is noted under `coverage.log_issues`
+  (counts are then lower bounds). `--min-*` must be 1 or more, and the propose-only flags without `--propose` are
+  refused. A rerun overwrites the earlier files of that raid and says so in `overwrote` (no `--force`).
+- A debuff's periodic ticks never make an episode (only an area aura's do); casts of one mechanic by one source within
+  1 s are one cast; run-outs are measured only for casts with no player target (centred on the caster), worded by
+  `handled_by`.
+- Anything else is **not a playbook lever**, with its reason: stock playerbots handles it (`handled_by = "playerbots"`),
+  the responder does not act on it, left in time, too little evidence, or the raid brain's interrupts (#599).
+- No post-raid hook: it is a CLI the PM runs after a raid, because a proposal needs a human to read it.

@@ -37,5 +37,13 @@ std::vector<HazardBlaster> HazardBlastersNear(Player* bot);
 // (HazardMovingThreat, its walk's end as the heading). A playerbot cannot move while a module holds its AI:
 // GroupRezJob keeps no walker's AI held once it is threatened, and leaves the exit to move it.
 bool HazardThreatenedFor(Player* bot);
+// World thread, whatever Leeroy.Hazards.Enable says: the owner whose group this job serves (Leeroy.HumanGuid while
+// the module is on, else 0; the dojo's synthetic leader in its training binary), and whether a body of his group is
+// one of its cast members. The humanizer (HumanizerJob) serves the same bodies.
+std::uint32_t HazardContextOwner();
+bool HazardCastMember(Player* bot, Player* owner);
+// World thread, from the last pass, for a member it found aware (false otherwise): it stands in a known ground hazard
+// that concerns it.
+bool HazardStandsIn(Player* bot);
 }
 #endif
