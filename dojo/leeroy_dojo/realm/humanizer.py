@@ -72,7 +72,7 @@ import subprocess
 import time
 import uuid
 
-from . import conf, mysql, offline, poison, world
+from . import conf, mysql, offline, poison, presence, world
 from .layout import LayoutError, read_conf
 from .ra import RaError
 
@@ -843,11 +843,12 @@ def _profiles_success(sides, measured, rate, misses, notes, case=None):
                   for name, item in success.items() if not item["met"]]
 
 
-def verdict(case, runs, *, pairs, error=None, flip="enable"):
+def verdict(case, runs, *, pairs, error=None, flip="enable", stopped=None):
     """The A/B's verdict. Plumbing: the pairs are incomplete, not comparable or their evidence is missing, so nothing
     is judged. Behaviour: a kill criterion tripped (`kill`), or a success target was missed (`hold`); `keep` only
     when neither. `flip="profiles"` judges the skill profiles: both sides humanized, the spread between members as
-    the keep line, scoped to what acted (`measured["scope"]`)."""
+    the keep line, scoped to what acted (`measured["scope"]`). A `stopped` A/B (the live realm's presence guard) is
+    not_exercised on the pairs it completed, its reason in a note, unless the runs themselves are plumbing."""
     plumbing, kill, misses, notes = [], [], [], []
     runs = [r for r in runs if isinstance(r, dict)]
     sides = {side: [r for r in runs if r.get("side") == side] for side in SIDES}
@@ -862,11 +863,13 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
 
     if error:
         plumbing.append(f"A/B error: {error}")
+    if stopped:
+        notes.append(f"stopped: {stopped}")
     if pairs < MIN_PAIRS:
         plumbing.append(f"{pairs} pairs is a sample, never a receipt: {MIN_PAIRS} or more are needed")
     complete = sum(1 for p in range(1, pairs + 1) if all(any(r.get("pair") == p for r in sides[s]) for s in SIDES))
     measured["complete_pairs"] = complete
-    if complete < pairs:
+    if complete < pairs and not stopped:
         plumbing.append(f"only {complete} of {pairs} pairs completed")
     for r in runs:
         plumbing += [f"pair {r.get('pair')} {r.get('side')}: {p}" for p in r.get("plumbing") or []]
@@ -911,6 +914,8 @@ def verdict(case, runs, *, pairs, error=None, flip="enable"):
                                 "pmon's update count)")
     if plumbing:
         return result("invalid")
+    if stopped:
+        return result("not_exercised")
 
     rate = {}
     for side in SIDES:
@@ -1650,8 +1655,10 @@ def pair_salts(pairs):
 
 
 def run(layout, *, case, pairs=MIN_PAIRS, flip="enable", log=print):
-    """Run the pairs on a stopped dojo realm, then judge them. A run the realm did not stop from ends the A/B. Each pair
-    runs both arms on its own seed salt (pair_salts); the receipt shows them (`salts`, and each run's `seed_salt`)."""
+    """Run the pairs on a stopped dojo realm, then judge them. A run the realm did not stop from ends the A/B. Before
+    each boot the live realm must read 0 players (presence.owner_offline); else the A/B stops there, restores the conf
+    and is not_exercised on the pairs it completed (`stopped` in the receipt). Each pair runs both arms on its own seed
+    salt (pair_salts); the receipt shows them (`salts`, and each run's `seed_salt`)."""
     if case not in CASES or type(pairs) is not int or not 1 <= pairs <= MAX_PAIRS or flip not in FLIPS:
         raise LayoutError(f"choose a humanizer A/B case, a flip ({', '.join(FLIPS)}) and 1-{MAX_PAIRS} pairs")
     keys, sides = keys_for(flip), FLIP_SIDES[flip]
@@ -1674,6 +1681,10 @@ def run(layout, *, case, pairs=MIN_PAIRS, flip="enable", log=print):
                   runs=[])
     try:
         for pair, side in [(p, s) for p in range(1, pairs + 1) for s in order(p)]:
+            if stopped := presence.owner_offline(layout, log, label=f"humanizer A/B {case}"):
+                report["stopped"] = stopped
+                log(f"humanizer A/B {case}: stopped before pair {pair} {side}: {stopped}")
+                break
             staged = dict(sides[side], **{SALT_KEY: str(salts[pair - 1])})
             offline._set(layout, LEEROY_CONF, staged)
             if any(read_conf(path).get(k) != v for k, v in staged.items()):
@@ -1696,7 +1707,8 @@ def run(layout, *, case, pairs=MIN_PAIRS, flip="enable", log=print):
         except (world.WorldError, OSError, ValueError, conf.ConfError) as error:
             report["restore_error"] = str(error)
         failure = "; ".join(report[k] for k in ("error", "restore_error") if k in report) or None
-        report.update(verdict(case, report["runs"], pairs=pairs, error=failure, flip=flip))
+        report.update(verdict(case, report["runs"], pairs=pairs, error=failure, flip=flip,
+                              stopped=report.get("stopped")))
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
