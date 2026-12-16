@@ -48,6 +48,9 @@ def add_parser(sub) -> None:
                            choices=("toc-slime-pools", "poison-cross", "poison-clouds", "poison-follow"))
     humanizer.add_argument("--pairs", type=int, default=3,
                            help="control/treatment pairs (default 3); fewer than 3 is a sample, never a receipt")
+    humanizer.add_argument("--flip", choices=("enable", "profiles"), default="enable",
+                           help="what the sides differ in: the humanizer itself (default), or its skill profiles with "
+                                "the humanizer on both sides (judged on the spread between members; use 5 pairs)")
     from .campaign import GATES
     campaign = cmds.add_parser("gate-campaign", help="require consecutive complete gate pairs on one candidate")
     campaign.add_argument("--gate", required=True, choices=tuple(GATES))
@@ -218,7 +221,7 @@ def run(args: argparse.Namespace) -> int:
             return 0 if report["ok"] else 1
         elif command == "humanizer-ab":
             from .humanizer import run as run_humanizer, summary_line
-            report = run_humanizer(layout, case=args.case, pairs=args.pairs)
+            report = run_humanizer(layout, case=args.case, pairs=args.pairs, flip=args.flip)
             print(summary_line(report))
             for problem in report["problems"] + [f"note: {n}" for n in report["notes"]]:
                 print(f"     {problem}")

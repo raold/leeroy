@@ -25,6 +25,36 @@ double AngleBetween(double a, double b)
 }
 
 double Offset(double sd, Rng& rng) { return std::clamp(sd * rng.Normal(), -2.0 * sd, 2.0 * sd); }
+
+// One draw of a class in seconds, unbounded. The normal part, then the tail: two statements, since the order of two
+// draws within one expression is unspecified and a compiler may pick either per inlined copy, which would break a
+// seed's stream.
+double DrawSeconds(DelayClass const& delay, double memberOffsetS, Rng& rng)
+{
+    double const normal = rng.Normal();
+    double const tail = rng.Exponential(delay.tau);
+    return delay.mu + memberOffsetS + delay.sigma * normal + tail;
+}
+
+std::uint32_t Ms(double seconds) { return static_cast<std::uint32_t>(std::lround(seconds * 1000.0)); }
+
+// The band at a class's bounds a draw that never fell inside them, or a lapse past maxS, lands in.
+double BoundBand(DelayClass const& delay) { return kBoundBandFraction * (delay.maxS - delay.minS); }
+
+// A draw within the class's bounds: drawn again while outside them (a truncated distribution), so no single value at
+// a bound holds a share of the answers.
+std::uint32_t DrawTruncatedMs(DelayClass const& delay, double memberOffsetS, Rng& rng)
+{
+    double s = 0;
+    for (int i = 0; i < kTruncateTries; ++i)
+    {
+        s = DrawSeconds(delay, memberOffsetS, rng);
+        if (s >= delay.minS && s <= delay.maxS)
+            return Ms(s);
+    }
+    double const band = BoundBand(delay);
+    return Ms(s > delay.maxS ? rng.Uniform(delay.maxS - band, delay.maxS) : rng.Uniform(delay.minS, delay.minS + band));
+}
 }
 
 std::uint64_t Rng::Next()
@@ -74,6 +104,80 @@ Traits DrawTraits(Rng& rng)
     return traits;
 }
 
+Profile DrawProfile(std::uint32_t guid, Hint hint, double spread)
+{
+    Rng rng(MemberSeed(guid, kProfileSalt));
+    double g = rng.Normal();
+    if (hint == Hint::Sharp)
+        g = -kHintShiftSd + kHintSd * g;
+    else if (hint == Hint::Sloppy)
+        g = kHintShiftSd + kHintSd * g;
+    // A solid persona keeps the population's spread but never its sloppiest tail, in g and in each competence knob.
+    double const sloppiest = hint == Hint::Solid ? kSolidCapSd : kSkillLimitSd;
+    double const knobCap = hint == Hint::Solid ? kSolidCapSd : kKnobLimitSd;
+    g = std::clamp(g, -kSkillLimitSd, sloppiest);
+    double const s = std::clamp(spread, 0.0, 1.0);
+    // One knob's z: its loading on g and noise of its own, within its bounds, times the spread. One draw a call, in
+    // a fixed order below.
+    auto knob = [&](double loading, double cap)
+    {
+        double const z = loading * g + std::sqrt(1.0 - loading * loading) * rng.Normal();
+        return s * std::clamp(z, -kKnobLimitSd, cap);
+    };
+    double const reaction = knob(kSkillLoading, knobCap);
+    double const awareness = knob(kSkillLoading, knobCap);
+    double const precision = knob(kSkillLoading, knobCap);
+    double const restless = knob(0.0, kKnobLimitSd); // not competence: a solid persona may be as restless as any
+    Profile profile;
+    profile.skill = s * g;
+    profile.reactionScale = std::clamp(1.0 + kReactionPerSd * reaction, kReactionMin, kReactionMax);
+    profile.lapseChance = std::max(0.0, kLapseCentre + kLapsePerSd * awareness);
+    profile.jitterYards = std::max(0.0, kJitterCentreYards + kJitterPerSd * precision);
+    profile.facingScale = 1.0 + kFacingPerSd * restless;
+    profile.truncate = true;
+    return profile;
+}
+
+MemberStart StartMember(std::uint32_t guid, std::uint32_t seedSalt, Hint hint, double spread)
+{
+    MemberStart start;
+    start.rng = Rng(MemberSeed(guid, SaltFor(seedSalt)));
+    start.traits = DrawTraits(start.rng);
+    start.profile = DrawProfile(guid, hint, spread);
+    return start;
+}
+
+Tier TierOf(Profile const& profile)
+{
+    if (profile.skill <= -1.0)
+        return Tier::Sharp;
+    return profile.skill >= 1.0 ? Tier::Sloppy : Tier::Average;
+}
+
+std::optional<double> ReadSpread(std::optional<std::string_view> raw)
+{
+    if (!raw)
+        return 1.0;
+    std::string_view const text = *raw;
+    auto digit = [&](std::size_t i) { return i < text.size() && text[i] >= '0' && text[i] <= '9'; };
+    std::size_t i = 0;
+    double value = 0;
+    bool any = false;
+    for (; digit(i); ++i, any = true)
+        value = value * 10.0 + (text[i] - '0');
+    if (i < text.size() && text[i] == '.')
+    {
+        ++i;
+        if (!digit(i))
+            return std::nullopt;
+        for (double place = 0.1; digit(i); ++i, place /= 10.0, any = true)
+            value += (text[i] - '0') * place;
+    }
+    if (!any || i != text.size() || value > 1.0)
+        return std::nullopt;
+    return value;
+}
+
 float SpaceRadius(Role role, double spaceU)
 {
     double const u = std::clamp(spaceU, 0.0, 1.0);
@@ -92,13 +196,34 @@ float SpaceRadius(Role role, double spaceU)
 
 std::uint32_t DrawDelayMs(DelayClass const& delay, double memberOffsetS, Rng& rng)
 {
-    // The normal part, then the tail: two statements, since the order of two draws within one expression is
-    // unspecified and a compiler may pick either per inlined copy, which would break a seed's stream.
-    double const normal = rng.Normal();
-    double const tail = rng.Exponential(delay.tau);
-    double const s = delay.mu + memberOffsetS + delay.sigma * normal + tail;
+    double const s = DrawSeconds(delay, memberOffsetS, rng);
     return static_cast<std::uint32_t>(std::lround(std::clamp(s, delay.minS, delay.maxS) * 1000.0));
 }
+
+Draw DrawDelay(DelayClass const& delay, double memberOffsetS, Profile const& profile, Rng& rng)
+{
+    // The whole draw times k is the class with mu, sigma, tau and the offset times k; k = 1 leaves every value as it
+    // was, so kNeutral draws exactly DrawDelayMs's value from the same stream.
+    double const k = profile.reactionScale;
+    DelayClass scaled = delay;
+    scaled.mu *= k;
+    scaled.sigma *= k;
+    scaled.tau *= k;
+    Draw out{profile.truncate ? DrawTruncatedMs(scaled, memberOffsetS * k, rng)
+                              : DrawDelayMs(scaled, memberOffsetS * k, rng), 0};
+    if (profile.lapseChance > 0.0 && rng.Uniform() < profile.lapseChance)
+    {
+        double const base = out.ms / 1000.0;
+        double total = base + rng.Uniform(delay.lapseMinS, delay.lapseMaxS);
+        if (total > delay.maxS) // spread over the band below the ceiling, never piled onto it
+            total = rng.Uniform(std::max(base, delay.maxS - BoundBand(delay)), delay.maxS);
+        long const totalMs = std::min(std::lround(total * 1000.0), std::lround(delay.maxS * 1000.0));
+        out.lapseMs = static_cast<std::uint32_t>(std::max(totalMs - static_cast<long>(out.ms), 0L));
+    }
+    return out;
+}
+
+double FacingRate(Profile const& profile) { return kFacingRatePerS * profile.facingScale; }
 
 std::uint32_t DelayWithin(std::uint32_t sampledMs, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
     std::uint32_t travelMs)
@@ -106,6 +231,21 @@ std::uint32_t DelayWithin(std::uint32_t sampledMs, std::uint64_t nowMs, std::opt
     if (!deadlineMs || !sampledMs)
         return sampledMs;
     return nowMs + sampledMs + travelMs + kDeadlineMarginMs <= *deadlineMs ? sampledMs : 0;
+}
+
+std::uint32_t DelayWithin(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> deadlineMs,
+    std::uint32_t travelMs)
+{
+    std::uint32_t const delay = DelayWithin(draw.ms, nowMs, deadlineMs, travelMs);
+    if ((draw.ms && !delay) || !draw.lapseMs)
+        return delay;
+    if (!deadlineMs)
+        return delay + draw.lapseMs;
+    // The delay fits (or none is left of it, under the onset anchor), so the bot sets out then at the latest.
+    std::uint64_t const setOut = nowMs + delay + travelMs + kDeadlineMarginMs;
+    if (setOut >= *deadlineMs)
+        return delay;
+    return delay + static_cast<std::uint32_t>(std::min<std::uint64_t>(draw.lapseMs, *deadlineMs - setOut));
 }
 
 bool HoldUntil(std::uint64_t nowMs, std::uint64_t respondAtMs, std::optional<std::uint64_t> deadlineMs,
@@ -144,12 +284,20 @@ std::optional<std::uint64_t> ExposureOnset(std::span<HazardAge const> ages, std:
 UrgentWait UrgentWaitFor(std::uint32_t sampledMs, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
     std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs)
 {
+    return UrgentWaitFor(Draw{sampledMs, 0}, nowMs, onsetMs, deadlineMs, travelMs);
+}
+
+UrgentWait UrgentWaitFor(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs)
+{
     std::uint64_t const spent = onsetMs && *onsetMs < nowMs ? nowMs - *onsetMs : 0;
-    if (spent >= sampledMs)
-        return {0, UrgentOutcome::Absorbed};
-    std::uint32_t const wait =
-        DelayWithin(static_cast<std::uint32_t>(sampledMs - spent), nowMs, deadlineMs, travelMs);
-    return {wait, wait ? UrgentOutcome::Waits : UrgentOutcome::Skipped};
+    if (spent >= std::uint64_t{draw.ms} + draw.lapseMs)
+        return {0, UrgentOutcome::Absorbed, false};
+    // The latency came first, so it comes off the delay, then off the lapse that lengthens it.
+    std::uint32_t const offDelay = static_cast<std::uint32_t>(std::min<std::uint64_t>(spent, draw.ms));
+    Draw const rest{draw.ms - offDelay, draw.lapseMs - static_cast<std::uint32_t>(spent - offDelay)};
+    std::uint32_t const wait = DelayWithin(rest, nowMs, deadlineMs, travelMs);
+    return {wait, wait ? UrgentOutcome::Waits : UrgentOutcome::Skipped, wait > rest.ms};
 }
 
 bool InterruptForHold(std::uint64_t nowMs, Hold const& hold, std::uint32_t castMs, std::uint32_t remainingMs)
@@ -165,6 +313,16 @@ bool InterruptForHold(std::uint64_t nowMs, Hold const& hold, std::uint32_t castM
 bool FollowHolds(FollowGate& gate, bool walking, bool away, std::uint64_t nowMs, double memberOffsetS, Rng& rng,
     std::uint32_t* drawnMs)
 {
+    Draw drawn;
+    bool const hold = FollowHolds(gate, walking, away, nowMs, memberOffsetS, kNeutral, rng, &drawn);
+    if (drawnMs && drawn.ms)
+        *drawnMs = drawn.ms;
+    return hold;
+}
+
+bool FollowHolds(FollowGate& gate, bool walking, bool away, std::uint64_t nowMs, double memberOffsetS,
+    Profile const& profile, Rng& rng, Draw* drawn)
+{
     if (!away)
     {
         gate = FollowGate{}; // arrived, or nothing to follow: the next start from rest is a new one
@@ -178,12 +336,12 @@ bool FollowHolds(FollowGate& gate, bool walking, bool away, std::uint64_t nowMs,
     }
     if (!gate.armed)
     {
-        std::uint32_t const drawn = DrawDelayMs(kNormal, memberOffsetS, rng);
+        Draw const draw = DrawDelay(kNormal, memberOffsetS, profile, rng);
         gate.armed = true;
         gate.released = false;
-        gate.respondAtMs = nowMs + drawn;
-        if (drawnMs)
-            *drawnMs = drawn;
+        gate.respondAtMs = nowMs + draw.ms + draw.lapseMs;
+        if (drawn)
+            *drawn = draw;
     }
     if (gate.released)
         return false;
@@ -251,6 +409,24 @@ SpaceResult SpaceOrder(std::vector<HazardPoint>& candidates, HazardPoint from, s
     return SpaceResult::Crowded;
 }
 
+bool JitterFront(std::vector<HazardPoint>& candidates, std::span<HazardPoint const> others, float r, double yards,
+    Rng& rng, SpotCheck const& keeps, bool leaving)
+{
+    if (!(yards > 0.0) || candidates.empty())
+        return false;
+    double const radius = yards * std::sqrt(rng.Uniform()); // uniform over the disc
+    double const angle = kTwoPi * rng.Uniform();
+    if (leaving)
+        return false;
+    HazardPoint const first = candidates.front();
+    HazardPoint const moved{static_cast<float>(first.x + radius * std::cos(angle)),
+        static_cast<float>(first.y + radius * std::sin(angle)), first.z};
+    if (Crowded(moved, others, r) || (keeps && !keeps(moved)))
+        return false;
+    candidates.insert(candidates.begin(), moved);
+    return true;
+}
+
 bool FacingDue(FacingClock& clock, bool eligible, std::uint32_t dtMs, double ratePerS, Rng& rng)
 {
     if (!(ratePerS > 0.0))
@@ -308,6 +484,7 @@ std::string FormatMinute(MinuteLine const& line)
     field("space", line.space);
     field("delay", line.delay);
     field("facing", line.facing);
+    field("profiles", line.profiles);
     field("members", line.members);
     field("samples", m.samples);
     field("within1", m.within1);
@@ -326,12 +503,76 @@ std::string FormatMinute(MinuteLine const& line)
     field("cast_interrupts", line.castInterrupts);
     field("follow_delays", line.followDelays);
     field("follow_ms", line.followMs);
+    field("lapses", line.lapses);
     field("spaced", line.spaced);
     field("rotated", line.rotated);
     field("crowded", line.crowded);
+    field("jittered", line.jittered);
     field("world_us", (line.worldNs + 500) / 1000);
     field("window_ms", line.windowMs);
     field("urgent_absorbed", line.urgentAbsorbed);
+    return out;
+}
+
+void MemberStats::AddUrgent(std::uint32_t ms)
+{
+    ++urgent;
+    urgentMs += ms;
+    urgentMs2 += static_cast<std::uint64_t>(ms) * ms;
+}
+
+void MemberStats::AddFollow(std::uint32_t ms)
+{
+    ++follow;
+    followMs += ms;
+    followMs2 += static_cast<std::uint64_t>(ms) * ms;
+}
+
+bool MemberStats::Empty() const { return !urgent && !follow && !lapses && !jittered && !nudges; }
+
+UrgentWait AnswerUrgent(Draw draw, std::uint64_t nowMs, std::optional<std::uint64_t> onsetMs,
+    std::optional<std::uint64_t> deadlineMs, std::uint32_t travelMs, MemberStats* stats)
+{
+    if (stats)
+    {
+        stats->AddUrgent(draw.ms + draw.lapseMs);
+        stats->lapses += draw.lapseMs > 0;
+    }
+    return UrgentWaitFor(draw, nowMs, onsetMs, deadlineMs, travelMs);
+}
+
+std::string FormatMember(MemberLine const& line)
+{
+    std::string out = "humanizer_member";
+    auto field = [&out](char const* key, long long value)
+    {
+        out += ' ';
+        out += key;
+        out += '=';
+        out += std::to_string(value);
+    };
+    auto count = [&field](char const* key, std::uint64_t value) { field(key, static_cast<long long>(value)); };
+    auto milli = [&field](char const* key, double value) { field(key, std::llround(value * 1000.0)); };
+    MemberStats const& s = line.stats;
+    count("guid", line.guid);
+    count("profiles", line.profiles);
+    count("hint", static_cast<std::uint64_t>(line.hint));
+    count("tier", static_cast<std::uint64_t>(TierOf(line.profile)));
+    milli("skill_milli", line.profile.skill);
+    milli("reaction_milli", line.profile.reactionScale);
+    milli("lapse_milli", line.profile.lapseChance);
+    milli("jitter_milli", line.profile.jitterYards);
+    milli("facing_milli", line.profile.facingScale);
+    count("urgent", s.urgent);
+    count("urgent_ms", s.urgentMs);
+    count("urgent_ms2", s.urgentMs2);
+    count("follow", s.follow);
+    count("follow_ms", s.followMs);
+    count("follow_ms2", s.followMs2);
+    count("lapses", s.lapses);
+    count("jittered", s.jittered);
+    count("nudges", s.nudges);
+    count("window_ms", line.windowMs);
     return out;
 }
 

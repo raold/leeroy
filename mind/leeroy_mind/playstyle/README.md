@@ -73,9 +73,14 @@ Logs contain ids, counts, numeric style codes and exception classes only; the of
 ## The table (`playstyle_table`)
 
 A native whose hello lists `playstyle_table` gets the whole table in one command instead of one
-`bot_do` a member: `{styles: [{guid, param}, ...]}`, every cast member with a persona (online or
-not, at most 512), each `param` the `bot_do` form above. Native holds it for this connection only
-and styles each member itself, once a second at most 16 tries, whenever she is free and he is in
+`bot_do` a member: `{styles: [{guid, param, skill}, ...]}`, every cast member with a persona (online or
+not, at most 512), each `param` the `bot_do` form above and `skill` her persona's `play.skill` with the
+owner's godmode skill edit winning (`skill()`: star clutch, middle solid, fire sloppy). The style never
+reads `skill`; native's humanizer gives a clutch member a sharper skill profile and a sloppy one a
+sloppier one, and a solid one the population's spread short of its sloppiest tail
+(`Leeroy.Humanizer.Profiles`, mod-leeroy README "The humanizer"). A native that predates the field
+ignores it, and a native that does not know a word counts it as no skill without refusing the table.
+Native holds it for this connection only and styles each member itself, once a second at most 16 tries, whenever she is free and he is in
 game outside a raid group (the same admission as a single request: alive, out of combat, no
 instance, raid group, PvP, foreign controller or other owner). A refused, offline or already-styled
 member is checked again 15 seconds later, so a member in a battleground, dead or held by the Realm
@@ -102,6 +107,6 @@ His login always tries the table again, first restoring the styles the one-`bot_
 (native leaves another writer's style alone, so the table could not take those members over). Logs: `playstyle_table_sent styles= on= owner=`,
 `playstyle_table_refused error= mode=` (`legacy` or `off`), `playstyle_table_failed error=` (an
 exception class; native may hold the table all the same, so the mind's next send replaces it, an
-empty one included); Server.log `mod-leeroy: playstyle_table held styles=`, `... dropped styles=
+empty one included); Server.log `mod-leeroy: playstyle_table held styles= skills=`, `... dropped styles=
 why=` (`mind`, `off`) and, at most once a minute when a style was added or the styled count moved,
 `mod-leeroy: playstyle_table styles= styled= tried= applied= refused=<code=n,...>`.

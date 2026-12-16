@@ -669,13 +669,17 @@ LEEROY_TEST(Humanizer_TheMinuteLineCarriesEveryFieldInOrderWithItsWorldTime)
     line.spaced = 18;
     line.rotated = 19;
     line.crowded = 20;
+    line.profiles = true;
+    line.lapses = 21;
+    line.jittered = 22;
     line.worldNs = 1234567;
     line.windowMs = 60000;
-    line.urgentAbsorbed = 21;
-    CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 members=9 samples=500 "
-        "within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 facing_turns=6 nudges=11 "
-        "in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 follow_delays=16 "
-        "follow_ms=17 spaced=18 rotated=19 crowded=20 world_us=1235 window_ms=60000 urgent_absorbed=21"));
+    line.urgentAbsorbed = 23;
+    CHECK_EQ(FormatMinute(line), std::string("humanizer_minute on=1 space=1 delay=0 facing=1 profiles=1 "
+        "members=9 samples=500 within1=120 exact=40 moving=200 standing=300 defined=480 starts=40 herd_milli=6000 "
+        "facing_turns=6 nudges=11 in_hazard=10 urgent_delays=12 urgent_skipped=13 urgent_ms=14 cast_interrupts=15 "
+        "follow_delays=16 follow_ms=17 lapses=21 spaced=18 rotated=19 crowded=20 jittered=22 world_us=1235 "
+        "window_ms=60000 urgent_absorbed=23"));
     // world_us rounds to the nearest microsecond; an idle minute's is 0.
     line.worldNs = 1499;
     CHECK(FormatMinute(line).find(" world_us=1 ") != std::string::npos);
@@ -695,6 +699,778 @@ LEEROY_TEST(Humanizer_TheMinuteKeepsInstancesApart)
     SampleSecond(poses, tracks, minute, scratch);
     CHECK_EQ(minute.exact, 0u);
     CHECK_EQ(minute.within1, 0u);
+}
+
+namespace
+{
+bool SameProfile(Profile const& a, Profile const& b)
+{
+    return a.skill == b.skill && a.reactionScale == b.reactionScale && a.lapseChance == b.lapseChance
+        && a.jitterYards == b.jitterYards && a.facingScale == b.facingScale;
+}
+
+double Sd(std::vector<double> const& values)
+{
+    double const mean = Mean(values);
+    double sum = 0;
+    for (double v : values)
+        sum += (v - mean) * (v - mean);
+    return std::sqrt(sum / static_cast<double>(values.size()));
+}
+
+// The keep criterion the dojo judges (between-member sd of each member's median reaction over the mean within-member
+// sd), on `draws` answers a member from `members` guids, as the job draws them: its traits from its own stream, its
+// profile from the guid (kNeutral with the switch off).
+double SpreadRatio(DelayClass const& delay, bool profiles, std::uint32_t members, int draws)
+{
+    std::vector<double> medians, sds;
+    for (std::uint32_t guid = 1; guid <= members; ++guid)
+    {
+        Rng rng(MemberSeed(guid));
+        Traits const traits = DrawTraits(rng);
+        Profile const profile = profiles ? DrawProfile(guid, Hint::None, 1.0) : kNeutral;
+        double const offset = &delay == &kUrgent ? traits.urgentOffsetS : traits.normalOffsetS;
+        std::vector<double> mine;
+        for (int i = 0; i < draws; ++i)
+        {
+            Draw const d = DrawDelay(delay, offset, profile, rng);
+            mine.push_back((d.ms + d.lapseMs) / 1000.0);
+        }
+        medians.push_back(Quantile(mine, 0.5));
+        sds.push_back(Sd(mine));
+    }
+    return Sd(medians) / Mean(sds);
+}
+
+// The worst profile the population can hold: every competence knob at its sloppy bound.
+Profile Worst()
+{
+    Profile worst;
+    worst.skill = kSkillLimitSd;
+    worst.reactionScale = kReactionMax;
+    worst.lapseChance = kLapseCentre + kKnobLimitSd * kLapsePerSd;
+    worst.jitterYards = kJitterCentreYards + kKnobLimitSd * kJitterPerSd;
+    worst.facingScale = 1.0 + kKnobLimitSd * kFacingPerSd;
+    worst.truncate = true; // as every drawn profile
+    return worst;
+}
+
+// The sharpest profile the population can hold.
+Profile Sharpest()
+{
+    Profile sharpest;
+    sharpest.skill = -kSkillLimitSd;
+    sharpest.reactionScale = kReactionMin;
+    sharpest.jitterYards = kJitterCentreYards - kKnobLimitSd * kJitterPerSd;
+    sharpest.facingScale = 1.0 - kKnobLimitSd * kFacingPerSd;
+    sharpest.truncate = true;
+    return sharpest;
+}
+
+// The largest share any single ms value holds among `n` draws of a class, and the share at `value`.
+std::pair<double, double> Shares(DelayClass const& delay, double offset, Profile const& profile, int n,
+    std::uint32_t value, std::uint64_t seed)
+{
+    Rng rng(seed);
+    std::vector<int> counts(static_cast<std::size_t>(delay.maxS * 1000.0) + 2, 0);
+    for (int i = 0; i < n; ++i)
+    {
+        Draw const d = DrawDelay(delay, offset, profile, rng);
+        ++counts[std::min<std::size_t>(d.ms + d.lapseMs, counts.size() - 1)];
+    }
+    int const most = *std::max_element(counts.begin(), counts.end());
+    return {most / static_cast<double>(n), counts[value] / static_cast<double>(n)};
+}
+}
+
+LEEROY_TEST(Humanizer_AProfileIsTheGuidsOwnAndApartFromTheMemberStream)
+{
+    for (std::uint32_t guid : {1u, 101u, 3502u, 4000000000u})
+        for (Hint hint : {Hint::None, Hint::Sharp, Hint::Sloppy})
+            CHECK(SameProfile(DrawProfile(guid, hint, 1.0), DrawProfile(guid, hint, 1.0)));
+    int differ = 0;
+    for (std::uint32_t guid = 1; guid < 200; ++guid)
+        differ += !SameProfile(DrawProfile(guid, Hint::None, 1.0), DrawProfile(guid + 1, Hint::None, 1.0));
+    CHECK_EQ(differ, 199);
+    // Its own seed: the member's traits and draws (#597) never see it.
+    CHECK(MemberSeed(101, kProfileSalt) != MemberSeed(101));
+    Rng a(MemberSeed(101));
+    Traits const before = DrawTraits(a);
+    DrawProfile(101, Hint::Sloppy, 1.0);
+    Rng b(MemberSeed(101));
+    Traits const after = DrawTraits(b);
+    CHECK_EQ(before.urgentOffsetS, after.urgentOffsetS);
+    CHECK_EQ(a.State(), b.State());
+    // A hint moves the same member's skill, nothing else of its own.
+    CHECK(DrawProfile(101, Hint::Sharp, 1.0).skill < DrawProfile(101, Hint::None, 1.0).skill
+        || DrawProfile(101, Hint::None, 1.0).skill <= -kSkillLimitSd + 1e-9);
+}
+
+LEEROY_TEST(Humanizer_ProfilesShapeAGuildMostlyAverageWithAFewTails)
+{
+    std::vector<double> reaction, lapse, jitter, facing;
+    int sharp = 0, sloppy = 0, central = 0;
+    double sharpReaction = 0, sloppyReaction = 0;
+    for (std::uint32_t guid = 1; guid <= 4000; ++guid)
+    {
+        Profile const p = DrawProfile(guid, Hint::None, 1.0);
+        CHECK(std::fabs(p.skill) <= kSkillLimitSd);
+        CHECK(p.reactionScale >= kReactionMin && p.reactionScale <= kReactionMax);
+        CHECK(p.lapseChance >= 0.0 && p.lapseChance <= kLapseCentre + kKnobLimitSd * kLapsePerSd + 1e-12);
+        CHECK(p.jitterYards >= kJitterCentreYards - kKnobLimitSd * kJitterPerSd - 1e-12
+            && p.jitterYards <= kJitterCentreYards + kKnobLimitSd * kJitterPerSd + 1e-12);
+        CHECK(p.facingScale >= 1.0 - kKnobLimitSd * kFacingPerSd - 1e-12
+            && p.facingScale <= 1.0 + kKnobLimitSd * kFacingPerSd + 1e-12);
+        reaction.push_back(p.reactionScale);
+        lapse.push_back(p.lapseChance);
+        jitter.push_back(p.jitterYards);
+        facing.push_back(p.facingScale);
+        central += std::fabs(p.reactionScale - 1.0) <= kReactionPerSd + 1e-12;
+        if (TierOf(p) == Tier::Sharp)
+        {
+            ++sharp;
+            sharpReaction += p.reactionScale;
+        }
+        else if (TierOf(p) == Tier::Sloppy)
+        {
+            ++sloppy;
+            sloppyReaction += p.reactionScale;
+        }
+    }
+    // A normal population: about 16% sharp, 68% average, 16% sloppy, and 68% within 1 sd of the reaction centre.
+    CHECK(sharp > 520 && sharp < 760);
+    CHECK(sloppy > 520 && sloppy < 760);
+    CHECK(central > 2540 && central < 2900);
+    // Tails on both sides, the sharp one further (0.6 against 1.3), so the mean stays at 1.
+    CHECK(Quantile(reaction, 0.01) < 0.65 && Quantile(reaction, 0.99) > 1.25);
+    CHECK(Mean(reaction) > 0.98 && Mean(reaction) < 1.005);
+    CHECK(std::fabs(Mean(lapse) - kLapseCentre) < 0.003);
+    CHECK(std::fabs(Mean(jitter) - kJitterCentreYards) < 0.02);
+    CHECK(std::fabs(Mean(facing) - 1.0) < 0.02);
+    // One skill: the sloppy are slower than the sharp, on average by more than a fifth.
+    CHECK(sloppyReaction / sloppy - sharpReaction / sharp > 0.2);
+}
+
+LEEROY_TEST(Humanizer_APersonasSkillMovesItsProfileAndTheSpreadScalesAll)
+{
+    std::vector<double> sharp, sloppy;
+    int sharpTier = 0, sharpTurnedSloppy = 0;
+    for (std::uint32_t guid = 1; guid <= 2000; ++guid)
+    {
+        Profile const s = DrawProfile(guid, Hint::Sharp, 1.0);
+        sharp.push_back(s.skill);
+        sharpTier += TierOf(s) == Tier::Sharp;
+        sharpTurnedSloppy += TierOf(s) == Tier::Sloppy;
+        sloppy.push_back(DrawProfile(guid, Hint::Sloppy, 1.0).skill);
+    }
+    CHECK(std::fabs(Mean(sharp) + kHintShiftSd) < 0.05);
+    CHECK(std::fabs(Mean(sloppy) - kHintShiftSd) < 0.05);
+    CHECK(sharpTier > 900);       // about half at -1 or below
+    CHECK(sharpTurnedSloppy <= 3); // a clutch persona is the sloppy one only beyond 3.3 sd
+    // Spread 0: everyone at the centre, whatever the persona; half the spread, half the reach.
+    for (std::uint32_t guid = 1; guid <= 300; ++guid)
+    {
+        for (Hint hint : {Hint::None, Hint::Sharp, Hint::Sloppy})
+        {
+            Profile const p = DrawProfile(guid, hint, 0.0);
+            CHECK_EQ(p.skill, 0.0);
+            CHECK_EQ(p.reactionScale, 1.0);
+            CHECK_EQ(p.lapseChance, kLapseCentre);
+            CHECK_EQ(p.jitterYards, kJitterCentreYards);
+            CHECK_EQ(p.facingScale, 1.0);
+            CHECK(TierOf(p) == Tier::Average);
+        }
+        Profile const half = DrawProfile(guid, Hint::None, 0.5);
+        CHECK(std::fabs(half.reactionScale - 1.0) <= kReactionPerSd + 1e-12);
+        CHECK(std::fabs(half.facingScale - 1.0) <= kFacingPerSd + 1e-12);
+    }
+}
+
+LEEROY_TEST(Humanizer_TheSpreadSwitchReadsADecimalFromZeroToOne)
+{
+    CHECK(ReadSpread(std::nullopt) == std::optional<double>(1.0));
+    CHECK(ReadSpread("0") == std::optional<double>(0.0));
+    CHECK(ReadSpread("1") == std::optional<double>(1.0));
+    CHECK(ReadSpread("1.0") == std::optional<double>(1.0));
+    CHECK(ReadSpread("0.5") == std::optional<double>(0.5));
+    CHECK(std::fabs(*ReadSpread(".25") - 0.25) < 1e-12);
+    CHECK(std::fabs(*ReadSpread("0.35") - 0.35) < 1e-12);
+    for (char const* bad : {"", "1.5", "2", "-0.5", "0.", ".", "abc", "0.5x", "0,5", " 0.5", "1e-1", "on"})
+        CHECK(!ReadSpread(bad));
+}
+
+LEEROY_TEST(Humanizer_ProfilesOffDrawExactlyAsBefore)
+{
+    // kNeutral is #597: the same delay from the same stream, no lapse, for any member offset.
+    for (DelayClass const* delay : {&kUrgent, &kNormal})
+        for (double offset : {0.0, 0.137, -2 * kNormal.memberSd, 2 * kUrgent.memberSd})
+        {
+            Rng a(99), b(99);
+            for (int i = 0; i < 20000; ++i)
+            {
+                Draw const d = DrawDelay(*delay, offset, kNeutral, a);
+                CHECK_EQ(d.ms, DrawDelayMs(*delay, offset, b));
+                CHECK_EQ(d.lapseMs, 0u);
+            }
+            CHECK_EQ(a.State(), b.State());
+        }
+    // The deadline rule, unchanged for a draw without a lapse.
+    for (std::uint64_t deadline : {0ull, 1500ull, 2900ull, 3000ull, 9000ull})
+        for (std::uint32_t travel : {0u, 700u, 2000u})
+        {
+            CHECK_EQ(DelayWithin(Draw{480, 0}, 1000, deadline, travel), DelayWithin(480, 1000, deadline, travel));
+            CHECK_EQ(DelayWithin(Draw{480, 0}, 1000, std::nullopt, travel), 480u);
+        }
+    // Follow: the same waits and draws as the call without a profile.
+    FollowGate g1, g2;
+    Rng r1(13), r2(13);
+    struct Step { bool walking, away; std::uint64_t now; };
+    std::vector<Step> const steps{{false, false, 0}, {false, true, 1000}, {false, true, 1200}, {false, true, 5000},
+        {true, true, 5100}, {false, true, 5200}, {false, false, 9000}, {false, true, 9500}, {false, true, 9600}};
+    for (Step const& step : steps)
+    {
+        std::uint32_t old = 0;
+        Draw now;
+        CHECK_EQ(FollowHolds(g1, step.walking, step.away, step.now, 0.07, r1, &old),
+            FollowHolds(g2, step.walking, step.away, step.now, 0.07, kNeutral, r2, &now));
+        CHECK_EQ(old, now.ms);
+        CHECK_EQ(g1.respondAtMs, g2.respondAtMs);
+    }
+    CHECK_EQ(r1.State(), r2.State());
+    // Facing: the same rate; precision: nothing drawn, nothing moved.
+    CHECK_EQ(FacingRate(kNeutral), kFacingRatePerS);
+    std::vector<HazardPoint> candidates{{5, 0, 0}, {0, 5, 0}};
+    Rng rng(14);
+    std::uint64_t const state = rng.State();
+    CHECK(!JitterFront(candidates, std::vector<HazardPoint>{}, 3.0f, kNeutral.jitterYards, rng));
+    CHECK_EQ(candidates.size(), std::size_t(2));
+    CHECK_EQ(candidates[0].x, 5.0f);
+    CHECK_EQ(rng.State(), state);
+}
+
+LEEROY_TEST(Humanizer_TheWorstProfileStaysUnderTheUrgentCeiling)
+{
+    // No member the population can draw is worse than Worst() on any knob.
+    Profile const worst = Worst();
+    for (std::uint32_t guid = 1; guid <= 20000; ++guid)
+        for (Hint hint : {Hint::None, Hint::Sloppy})
+        {
+            Profile const p = DrawProfile(guid, hint, 1.0);
+            CHECK(p.reactionScale <= worst.reactionScale && p.lapseChance <= worst.lapseChance + 1e-12
+                && p.jitterYards <= worst.jitterYards + 1e-12 && p.facingScale <= worst.facingScale + 1e-12);
+        }
+    // The ceiling: his genuine dodges' median, 1.02 s, is above every urgent answer of the worst profile with the
+    // slowest member offset (+2 sd), lapses included; and that member still answers in 0.9 s or less half the time.
+    Rng rng(31);
+    std::vector<double> answers;
+    int lapsed = 0;
+    for (int i = 0; i < 100000; ++i)
+    {
+        Draw const d = DrawDelay(kUrgent, 2 * kUrgent.memberSd, worst, rng);
+        CHECK(d.ms + d.lapseMs <= 1000u);
+        CHECK(d.ms >= 150u);
+        lapsed += d.lapseMs > 0;
+        answers.push_back((d.ms + d.lapseMs) / 1000.0);
+    }
+    CHECK(*std::max_element(answers.begin(), answers.end()) <= kUrgent.maxS);
+    CHECK(kUrgent.maxS < 1.02);
+    CHECK(Quantile(answers, 0.5) <= 0.90);
+    CHECK(lapsed > 0);
+    // Follow too stays within its class's 4 s.
+    for (int i = 0; i < 50000; ++i)
+    {
+        Draw const d = DrawDelay(kNormal, 2 * kNormal.memberSd, worst, rng);
+        CHECK(d.ms + d.lapseMs <= 4000u);
+    }
+    // The population as a whole answers as fast as without profiles: the median member's urgent median within 20 ms.
+    std::vector<double> on, off;
+    for (std::uint32_t guid = 1; guid <= 400; ++guid)
+    {
+        Rng a(MemberSeed(guid)), b(MemberSeed(guid));
+        Traits const traits = DrawTraits(a);
+        DrawTraits(b);
+        Profile const profile = DrawProfile(guid, Hint::None, 1.0);
+        std::vector<double> mineOn, mineOff;
+        for (int i = 0; i < 200; ++i)
+        {
+            Draw const d = DrawDelay(kUrgent, traits.urgentOffsetS, profile, a);
+            mineOn.push_back((d.ms + d.lapseMs) / 1000.0);
+            mineOff.push_back(DrawDelayMs(kUrgent, traits.urgentOffsetS, b) / 1000.0);
+        }
+        on.push_back(Quantile(mineOn, 0.5));
+        off.push_back(Quantile(mineOff, 0.5));
+    }
+    CHECK(std::fabs(Quantile(on, 0.5) - Quantile(off, 0.5)) < 0.02);
+}
+
+LEEROY_TEST(Humanizer_ProfilesMakeTheSpreadBetweenMembersVisible)
+{
+    // The dojo's keep line: between-member sd of median reaction at least 25% of the within-member sd. #597 alone
+    // already spreads its urgent class (member offsets of 0.10 s against a 0.16 s draw), not its follow class.
+    double const followOff = SpreadRatio(kNormal, false, 300, 400);
+    double const followOn = SpreadRatio(kNormal, true, 300, 400);
+    double const urgentOn = SpreadRatio(kUrgent, true, 300, 400);
+    CHECK(followOff < 0.22);
+    CHECK(followOn > 0.28);
+    CHECK(urgentOn > 0.5);
+}
+
+LEEROY_TEST(Humanizer_ALapseComesLateButNeverPastTheDeadline)
+{
+    // No deadline: the delay and the lapse.
+    CHECK_EQ(DelayWithin(Draw{400, 300}, 1000, std::nullopt, 900), 700u);
+    // A deadline with 100 ms of room past the delay: the lapse is cut to it.
+    CHECK_EQ(DelayWithin(Draw{400, 300}, 1000, std::uint64_t{1000 + 400 + 700 + kDeadlineMarginMs + 100}, 700), 500u);
+    // Room for all of it.
+    CHECK_EQ(DelayWithin(Draw{400, 300}, 1000, 9000ull, 700), 700u);
+    // The delay itself does not fit: none at all, as without a lapse.
+    CHECK_EQ(DelayWithin(Draw{400, 300}, 1000, 2000ull, 700), 0u);
+    // Whatever the draw, a bot that waits still sets out kDeadlineMarginMs before it would arrive late.
+    Profile always = kNeutral;
+    always.lapseChance = 1.0;
+    Rng rng(41);
+    for (int i = 0; i < 5000; ++i)
+    {
+        Draw const d = DrawDelay(kUrgent, 0.0, always, rng);
+        CHECK(d.ms + d.lapseMs <= 1000u);
+        CHECK(d.lapseMs <= 400u);
+        CHECK(d.lapseMs >= 200u || d.ms + d.lapseMs >= 914u); // past the ceiling: within its band, never on it
+        std::uint64_t const deadline = 1000 + static_cast<std::uint64_t>(rng.Uniform(0.0, 3000.0));
+        std::uint32_t const travel = static_cast<std::uint32_t>(rng.Uniform(0.0, 1500.0));
+        std::uint32_t const wait = DelayWithin(d, 1000, deadline, travel);
+        CHECK(!wait || 1000 + wait + travel + kDeadlineMarginMs <= deadline);
+        CHECK(wait <= d.ms + d.lapseMs);
+    }
+}
+
+LEEROY_TEST(Humanizer_AProfiledUrgentDrawIsStillAReactionTimeFromTheOnset)
+{
+    auto const same = [](UrgentWait const& got, std::uint32_t waitMs, UrgentOutcome outcome, bool lapsed)
+    { return got.waitMs == waitMs && got.outcome == outcome && got.lapsed == lapsed; };
+    std::uint64_t const now = 10000;
+    // The profile changes the draw: a fixed 400 ms class (no sd, no tail) scaled 1.5 draws 600 ms, from the same stream
+    // as the neutral profile's 400.
+    DelayClass const fixed{0.40, 0.0, 0.0, 0.0, kUrgent.minS, kUrgent.maxS, kUrgent.lapseMinS, kUrgent.lapseMaxS};
+    Profile slow = kNeutral;
+    slow.reactionScale = 1.5;
+    Rng a(61), b(61);
+    Draw const scaled = DrawDelay(fixed, 0.0, slow, a);
+    CHECK_EQ(scaled.ms, 600u);
+    CHECK_EQ(scaled.lapseMs, 0u);
+    CHECK_EQ(DrawDelay(fixed, 0.0, kNeutral, b).ms, 400u);
+    CHECK_EQ(a.State(), b.State());
+    // The anchor changes nothing about the draw and still takes the latency off it: the hazard came up 250 ms ago, so
+    // 350 of the 600 are left (the neutral 400 would leave 150); 700 ms ago the latency spent it all.
+    CHECK(same(UrgentWaitFor(scaled, now, now - 250, std::nullopt, 0), 350, UrgentOutcome::Waits, false));
+    CHECK(same(UrgentWaitFor(Draw{400, 0}, now, now - 250, std::nullopt, 0), 150, UrgentOutcome::Waits, false));
+    CHECK(same(UrgentWaitFor(scaled, now, now - 700, std::nullopt, 0), 0, UrgentOutcome::Absorbed, false));
+    // A lapse lengthens the draw at its end, and the latency comes off its front. A 400 ms delay with a 300 ms lapse:
+    Draw const late{400, 300};
+    // 300 ms spent leaves 100 of the delay and the whole lapse; 500 ms, 200 of the lapse alone.
+    CHECK(same(UrgentWaitFor(late, now, now - 300, std::nullopt, 0), 400, UrgentOutcome::Waits, true));
+    CHECK(same(UrgentWaitFor(late, now, now - 500, std::nullopt, 0), 200, UrgentOutcome::Waits, true));
+    // 700 ms or more: the latency spent the lapse too, so the draw is absorbed, and no lapse held.
+    CHECK(same(UrgentWaitFor(late, now, now - 700, std::nullopt, 0), 0, UrgentOutcome::Absorbed, false));
+    CHECK(same(UrgentWaitFor(late, now, now - 900, std::nullopt, 0), 0, UrgentOutcome::Absorbed, false));
+    // No onset: the whole draw from first sight, as DelayWithin(Draw) gives it.
+    CHECK(same(UrgentWaitFor(late, now, std::nullopt, std::nullopt, 0), 700, UrgentOutcome::Waits, true));
+    // DelayWithin(Draw)'s rule on the rest: with 100 ms left of the delay, a 700 ms walk and 100 ms of room past it,
+    // the lapse is cut to the room; a delay left that does not fit is skipped, as without a lapse.
+    std::uint64_t const fits = now + 100 + 700 + kDeadlineMarginMs;
+    CHECK(same(UrgentWaitFor(late, now, now - 300, fits + 100, 700), 200, UrgentOutcome::Waits, true));
+    CHECK(same(UrgentWaitFor(late, now, now - 300, fits - 1, 700), 0, UrgentOutcome::Skipped, false));
+    // Only the lapse left: it waits as far as there is room, and not at all when the walk itself leaves none.
+    CHECK(same(UrgentWaitFor(late, now, now - 500, now + 700 + kDeadlineMarginMs + 50, 700), 50,
+        UrgentOutcome::Waits, true));
+    CHECK(same(UrgentWaitFor(late, now, now - 500, now + 700 + kDeadlineMarginMs, 700), 0, UrgentOutcome::Skipped,
+        false));
+    // A spent draw is absorbed whatever the deadline says.
+    CHECK(same(UrgentWaitFor(late, now, now - 900, now, 700), 0, UrgentOutcome::Absorbed, false));
+    // Without a lapse it is the call without a profile, for every onset, deadline and walk.
+    for (std::optional<std::uint64_t> onset : {std::optional<std::uint64_t>{}, std::optional<std::uint64_t>{9300},
+             std::optional<std::uint64_t>{9600}, std::optional<std::uint64_t>{10200}})
+        for (std::optional<std::uint64_t> deadline : {std::optional<std::uint64_t>{},
+                 std::optional<std::uint64_t>{9000}, std::optional<std::uint64_t>{11000},
+                 std::optional<std::uint64_t>{12500}})
+            for (std::uint32_t travel : {0u, 300u, 1200u})
+            {
+                UrgentWait const profiled = UrgentWaitFor(Draw{480, 0}, now, onset, deadline, travel);
+                UrgentWait const plain = UrgentWaitFor(480, now, onset, deadline, travel);
+                CHECK(same(profiled, plain.waitMs, plain.outcome, false));
+                CHECK(!plain.lapsed);
+            }
+    // Whatever the draw and the latency: never more than what is left, a wait still sets out in time, a draw the
+    // latency spent whole is absorbed, and a lapse counts only when part of it held.
+    Profile always = kNeutral;
+    always.lapseChance = 1.0;
+    always.reactionScale = kReactionMax;
+    Rng rng(62);
+    for (int i = 0; i < 20000; ++i)
+    {
+        Draw const d = DrawDelay(kUrgent, 0.0, i % 2 ? always : kNeutral, rng);
+        std::uint64_t const spent = static_cast<std::uint64_t>(rng.Uniform(0.0, 1200.0));
+        std::optional<std::uint64_t> const deadline =
+            i % 3 ? std::optional<std::uint64_t>(now + static_cast<std::uint64_t>(rng.Uniform(0.0, 3000.0)))
+                  : std::nullopt;
+        std::uint32_t const travel = static_cast<std::uint32_t>(rng.Uniform(0.0, 1500.0));
+        UrgentWait const w = UrgentWaitFor(d, now, now - spent, deadline, travel);
+        std::uint64_t const whole = std::uint64_t{d.ms} + d.lapseMs;
+        CHECK((w.outcome == UrgentOutcome::Absorbed) == (spent >= whole));
+        CHECK(w.waitMs <= (spent < whole ? whole - spent : 0));
+        CHECK((w.waitMs > 0) == (w.outcome == UrgentOutcome::Waits));
+        CHECK(!w.waitMs || !deadline || now + w.waitMs + travel + kDeadlineMarginMs <= *deadline);
+        CHECK(!w.lapsed || (d.lapseMs && w.waitMs > (spent < d.ms ? d.ms - spent : 0)));
+        if (!deadline && spent < whole)
+            CHECK_EQ(std::uint64_t{w.waitMs}, whole - spent);
+    }
+}
+
+LEEROY_TEST(Humanizer_TheMemberStatsTakeEveryUrgentDrawWhole)
+{
+    std::uint64_t const now = 10000;
+    Draw const late{400, 300};
+    MemberStats stats;
+    // The latency spent the whole draw: nothing to wait, and the member's stats still take all 700 ms and its lapse.
+    UrgentWait const absorbed = AnswerUrgent(late, now, now - 900, std::nullopt, 0, &stats);
+    CHECK(absorbed.outcome == UrgentOutcome::Absorbed);
+    CHECK_EQ(absorbed.waitMs, 0u);
+    CHECK_EQ(stats.urgent, 1u);
+    CHECK_EQ(stats.urgentMs, 700u);
+    CHECK_EQ(stats.urgentMs2, 490000u);
+    CHECK_EQ(stats.lapses, 1u);
+    // 500 ms spent: 200 of the lapse are waited, and the stats take the whole 700 again.
+    UrgentWait const part = AnswerUrgent(late, now, now - 500, std::nullopt, 0, &stats);
+    CHECK(part.outcome == UrgentOutcome::Waits);
+    CHECK_EQ(part.waitMs, 200u);
+    CHECK_EQ(stats.urgent, 2u);
+    CHECK_EQ(stats.urgentMs, 1400u);
+    CHECK_EQ(stats.lapses, 2u);
+    // A deadline skips it: the whole draw all the same, and no lapse it did not draw.
+    UrgentWait const skipped = AnswerUrgent(Draw{480, 0}, now, std::nullopt, now + 100, 300, &stats);
+    CHECK(skipped.outcome == UrgentOutcome::Skipped);
+    CHECK_EQ(stats.urgent, 3u);
+    CHECK_EQ(stats.urgentMs, 1880u);
+    CHECK_EQ(stats.urgentMs2, 2u * 490000u + 480u * 480u);
+    CHECK_EQ(stats.lapses, 2u);
+    // The wait is UrgentWaitFor's, with or without stats; without them nothing is counted.
+    Rng rng(63);
+    Profile always = kNeutral;
+    always.lapseChance = 1.0;
+    MemberStats seen;
+    std::uint64_t sum = 0, lapses = 0;
+    for (int i = 0; i < 2000; ++i)
+    {
+        Draw const d = DrawDelay(kUrgent, 0.0, i % 2 ? always : kNeutral, rng);
+        std::uint64_t const onset = now - static_cast<std::uint64_t>(rng.Uniform(0.0, 1200.0));
+        std::optional<std::uint64_t> const deadline =
+            i % 3 ? std::optional<std::uint64_t>(now + static_cast<std::uint64_t>(rng.Uniform(0.0, 3000.0)))
+                  : std::nullopt;
+        UrgentWait const plain = UrgentWaitFor(d, now, onset, deadline, 400);
+        UrgentWait const with = AnswerUrgent(d, now, onset, deadline, 400, &seen);
+        UrgentWait const without = AnswerUrgent(d, now, onset, deadline, 400, nullptr);
+        CHECK(with.waitMs == plain.waitMs && with.outcome == plain.outcome && with.lapsed == plain.lapsed);
+        CHECK(without.waitMs == plain.waitMs && without.outcome == plain.outcome && without.lapsed == plain.lapsed);
+        sum += d.ms + d.lapseMs;
+        lapses += d.lapseMs > 0;
+    }
+    CHECK_EQ(seen.urgent, 2000u);
+    CHECK_EQ(seen.urgentMs, sum);
+    CHECK_EQ(seen.lapses, lapses);
+    CHECK(lapses > 900u);
+}
+
+LEEROY_TEST(Humanizer_FollowWaitsOutALapseOnce)
+{
+    Profile always = kNeutral;
+    always.lapseChance = 1.0;
+    FollowGate gate;
+    Rng rng(42);
+    Draw drawn;
+    CHECK(FollowHolds(gate, false, true, 1000, 0.0, always, rng, &drawn));
+    CHECK(drawn.lapseMs >= 500u && drawn.lapseMs <= 1500u);
+    CHECK_EQ(gate.respondAtMs, 1000 + drawn.ms + drawn.lapseMs);
+    std::uint64_t const state = rng.State();
+    CHECK(FollowHolds(gate, false, true, gate.respondAtMs - 1, 0.0, always, rng, nullptr));
+    CHECK_EQ(rng.State(), state);
+    CHECK(!FollowHolds(gate, false, true, gate.respondAtMs, 0.0, always, rng, nullptr));
+    // A sharper member's whole draw is shorter: the scale multiplies it.
+    Profile quick = kNeutral;
+    quick.reactionScale = kReactionMin;
+    Rng a(43), b(43);
+    for (int i = 0; i < 1000; ++i)
+        CHECK(DrawDelay(kNormal, 0.0, quick, a).ms <= DrawDelay(kNormal, 0.0, kNeutral, b).ms);
+}
+
+LEEROY_TEST(Humanizer_PrecisionPutsANearbyCopyOfTheSpotFirst)
+{
+    Rng rng(51);
+    std::vector<double> off;
+    for (int i = 0; i < 20000; ++i)
+    {
+        std::vector<HazardPoint> candidates{{5, 0, 2}, {0, 5, 2}};
+        CHECK(JitterFront(candidates, std::vector<HazardPoint>{}, 3.0f, 1.0, rng));
+        CHECK_EQ(candidates.size(), std::size_t(3));
+        CHECK_EQ(candidates[1].x, 5.0f); // the spot as SpaceOrder left it comes next
+        CHECK_EQ(candidates[2].y, 5.0f);
+        CHECK_EQ(candidates[0].z, 2.0f);
+        off.push_back(std::hypot(candidates[0].x - 5.0, candidates[0].y));
+    }
+    // Uniform over the disc: never beyond it, a mean of two thirds of it, half within 0.71 of it.
+    CHECK(*std::max_element(off.begin(), off.end()) <= 1.0 + 1e-5);
+    CHECK(std::fabs(Mean(off) - 2.0 / 3.0) < 0.01);
+    CHECK(std::fabs(Quantile(off, 0.5) - std::sqrt(0.5)) < 0.02);
+    // A copy in another member's space is not put first.
+    std::vector<HazardPoint> crowded{{5, 0, 0}};
+    std::vector<HazardPoint> const others{{5, 0.5f, 0}};
+    CHECK(!JitterFront(crowded, others, 3.0f, 1.0, rng));
+    CHECK_EQ(crowded.size(), std::size_t(1));
+    std::vector<HazardPoint> none;
+    CHECK(!JitterFront(none, others, 3.0f, 1.0, rng));
+    // Restlessness scales the facing clock's rate.
+    Profile restless = kNeutral;
+    restless.facingScale = 1.5;
+    CHECK(std::fabs(FacingRate(restless) - 0.21) < 1e-12);
+}
+
+LEEROY_TEST(Humanizer_TheMemberLineCarriesItsProfileAndCounts)
+{
+    MemberStats stats;
+    CHECK(stats.Empty());
+    stats.AddUrgent(400);
+    stats.AddUrgent(600);
+    stats.AddFollow(1500);
+    stats.lapses = 1;
+    stats.jittered = 2;
+    stats.nudges = 3;
+    CHECK(!stats.Empty());
+    CHECK_EQ(stats.urgentMs2, 400ull * 400 + 600ull * 600);
+    MemberLine line;
+    line.guid = 1101;
+    line.profiles = true;
+    line.hint = Hint::Sharp;
+    line.profile.skill = -1.2346;
+    line.profile.reactionScale = 0.75;
+    line.profile.lapseChance = 0.021;
+    line.profile.jitterYards = 0.35;
+    line.profile.facingScale = 1.125;
+    line.stats = stats;
+    line.windowMs = 600000;
+    CHECK_EQ(FormatMember(line), std::string("humanizer_member guid=1101 profiles=1 hint=1 tier=1 skill_milli=-1235 "
+        "reaction_milli=750 lapse_milli=21 jitter_milli=350 facing_milli=1125 urgent=2 urgent_ms=1000 "
+        "urgent_ms2=520000 follow=1 follow_ms=1500 follow_ms2=2250000 lapses=1 jittered=2 nudges=3 "
+        "window_ms=600000"));
+    CHECK(FormatMember(MemberLine{}).find(" hint=0 tier=0 skill_milli=0 reaction_milli=1000 lapse_milli=0 ")
+        != std::string::npos);
+}
+
+LEEROY_TEST(Humanizer_AProfiledDrawNeverPilesOntoABound)
+{
+    // #597's clamp (kNeutral, kept bit-exact) puts a share of a slow member's urgent answers on exactly 1000 ms.
+    auto const clamped = Shares(kUrgent, 2 * kUrgent.memberSd, kNeutral, 200000, 1000, 71);
+    CHECK(clamped.second > 0.03);
+    // A profile draws again instead. The worst one with the slowest offset, lapses included: every answer within the
+    // ceiling, none piled on it or on any other single value, and answers just under it still spread.
+    Profile const worst = Worst();
+    auto const ceiling = Shares(kUrgent, 2 * kUrgent.memberSd, worst, 200000, 1000, 72);
+    CHECK(ceiling.second < 0.002);
+    CHECK(ceiling.first < 0.006);
+    Rng rng(73);
+    int nearCeiling = 0;
+    std::vector<int> top(16, 0);
+    for (int i = 0; i < 200000; ++i)
+    {
+        Draw const d = DrawDelay(kUrgent, 2 * kUrgent.memberSd, worst, rng);
+        std::uint32_t const answer = d.ms + d.lapseMs;
+        CHECK(answer <= 1000u);
+        if (answer >= 985u)
+        {
+            ++nearCeiling;
+            ++top[answer - 985u];
+        }
+    }
+    CHECK(nearCeiling > 1000);
+    CHECK(*std::max_element(top.begin(), top.end()) < nearCeiling / 4); // spread over the last 15 ms, not one value
+    // The sharpest profile with the quickest offset, at the floor.
+    auto const floor = Shares(kUrgent, -2 * kUrgent.memberSd, Sharpest(), 200000, 150, 74);
+    CHECK(floor.second < 0.02);
+    CHECK(Shares(kUrgent, -2 * kUrgent.memberSd, kNeutral, 200000, 150, 75).second > floor.second);
+    // The follow class: within its 4 s, nothing piled on it.
+    auto const follow = Shares(kNormal, 2 * kNormal.memberSd, worst, 100000, 4000, 76);
+    CHECK(follow.second < 0.002);
+    CHECK(follow.first < 0.01);
+}
+
+LEEROY_TEST(Humanizer_ASolidPersonaNeverPlaysTheVeryWorst)
+{
+    int capped = 0, solidSharp = 0, solidSloppy = 0, randomWorst = 0;
+    for (std::uint32_t guid = 1; guid <= 4000; ++guid)
+    {
+        Profile const solid = DrawProfile(guid, Hint::Solid, 1.0);
+        Profile const random = DrawProfile(guid, Hint::None, 1.0);
+        CHECK(solid.skill <= kSolidCapSd);
+        CHECK(solid.lapseChance <= kLapseCentre + kSolidCapSd * kLapsePerSd + 1e-12);
+        CHECK(solid.jitterYards <= kJitterCentreYards + kSolidCapSd * kJitterPerSd + 1e-12);
+        // The same member as a random bot wherever the cap does not bite.
+        if (random.skill <= kSolidCapSd)
+            CHECK_EQ(solid.skill, random.skill);
+        else
+            ++capped;
+        CHECK_EQ(solid.facingScale, random.facingScale); // restlessness is not competence
+        solidSharp += TierOf(solid) == Tier::Sharp;
+        solidSloppy += TierOf(solid) == Tier::Sloppy;
+        randomWorst += random.lapseChance > kLapseCentre + kSolidCapSd * kLapsePerSd + 1e-12;
+    }
+    // A random bot keeps the whole population, its sloppiest tail included; a solid persona keeps its spread short of
+    // that tail (still some sharp and some sloppy-tier members).
+    CHECK(capped > 150 && capped < 400);
+    CHECK(randomWorst > 0);
+    CHECK(solidSharp > 500);
+    CHECK(solidSloppy > 300);
+    // Clutch and sloppy personas are as they were.
+    CHECK(DrawProfile(101, Hint::Sharp, 1.0).skill != DrawProfile(101, Hint::Solid, 1.0).skill);
+}
+
+LEEROY_TEST(Humanizer_PrecisionKeepsAMechanicSpotsWholeMargin)
+{
+    using namespace Leeroy::Guild;
+    float const reach = 1.5f;
+    MechanicShape circle;
+    circle.origin = {0, 0, 0};
+    circle.radius = 8.0f;
+    MechanicDuty leave;
+    leave.leave = circle;
+    MechanicDuty spacing;
+    spacing.spacing = 5.0f;
+    spacing.bodies = 1;
+    std::vector<MechanicDuty> const duties{leave, spacing};
+    std::vector<HazardPoint> const others{{15.0f, 6.0f, 0}};
+    std::vector<HazardZone> const hazards;
+    HazardPoint const at{2.0f, 0, 0}; // inside the circle
+    std::vector<HazardPoint> const spots = MechanicSpots(at, duties, others, hazards, reach, 6, nullptr);
+    CHECK(!spots.empty());
+    auto const keeps = [&](HazardPoint const& p) { return MechanicSpotKeeps(p, duties, others, hazards, reach); };
+    float const clear = circle.radius + reach + kMechanicMarginYards;
+    Rng rng(81);
+    int kept = 0, refused = 0, unguardedShort = 0;
+    for (int i = 0; i < 5000 && !spots.empty(); ++i)
+    {
+        std::vector<HazardPoint> candidates = spots;
+        if (JitterFront(candidates, std::vector<HazardPoint>{}, 1.0f, 1.1, rng, keeps))
+        {
+            ++kept;
+            // The whole margin: out of the circle by the reach and the margin, and the spacing with its margin.
+            CHECK(std::hypot(candidates[0].x, candidates[0].y) >= clear - 1e-4f);
+            CHECK(keeps(candidates[0]));
+            CHECK_EQ(candidates[1].x, spots[0].x);
+            CHECK_EQ(candidates.size(), spots.size() + 1);
+        }
+        else
+        {
+            ++refused;
+            CHECK_EQ(candidates.size(), spots.size()); // the spot as offered comes first
+        }
+        // Without the check a copy may eat the margin and still pass the responder's own test, which has none.
+        std::vector<HazardPoint> bare = spots;
+        if (JitterFront(bare, std::vector<HazardPoint>{}, 1.0f, 1.1, rng) && !keeps(bare[0])
+            && MechanicKept(bare[0], duties, others, hazards, reach, nullptr))
+            ++unguardedShort;
+    }
+    CHECK(kept > 500 && refused > 500);
+    CHECK(unguardedShort > 500);
+}
+
+LEEROY_TEST(Humanizer_ALeavingBotGetsNoJitterCopyAndItsStreamDoesNotMove)
+{
+    // With profiles on, leaving blocks the copy but both draws are made: the next draw is the same either way.
+    std::vector<HazardPoint> const spots{{10.0f, 0, 0}, {12.0f, 3.0f, 0}};
+    Rng a(5), b(5);
+    std::vector<HazardPoint> leave = spots, free = spots;
+    CHECK(!JitterFront(leave, std::vector<HazardPoint>{}, 1.0f, 1.0, a, {}, true));
+    CHECK_EQ(leave.size(), spots.size());
+    CHECK_EQ(leave[0].x, spots[0].x);
+    CHECK(JitterFront(free, std::vector<HazardPoint>{}, 1.0f, 1.0, b, {}, false));
+    CHECK_EQ(a.Uniform(), b.Uniform());
+}
+
+LEEROY_TEST(Humanizer_TheSeedSaltGivesAnotherStreamAndZeroIsTheHumanizersOwn)
+{
+    // Salt 0 (live) is #597's salt: every member draws exactly the stream it drew before.
+    CHECK_EQ(SaltFor(0), kSalt);
+    CHECK_EQ(MemberSeed(1101, SaltFor(0)), MemberSeed(1101));
+    // Any other salt: another stream for the same guid, a different one per salt (the dojo's pairs).
+    std::vector<std::uint64_t> salts;
+    for (std::uint32_t salt = 0; salt < 64; ++salt)
+        salts.push_back(SaltFor(salt));
+    std::sort(salts.begin(), salts.end());
+    CHECK(std::adjacent_find(salts.begin(), salts.end()) == salts.end());
+    Rng a(MemberSeed(1101, SaltFor(1))), b(MemberSeed(1101, SaltFor(2))), c(MemberSeed(1101));
+    CHECK(a.Next() != b.Next());
+    CHECK(Rng(MemberSeed(1101, SaltFor(1))).Next() != c.Next());
+}
+
+LEEROY_TEST(Humanizer_SeedSaltZeroKeepsEveryProfileStreamBitForBit)
+{
+    // A member met at salt 0 (live) starts from the seed its guid gave it before the salt (these are #603's
+    // StreamSalt(0) and #597's MemberSeed(guid), printed from d22839b1 and 1ba7bda7), draws the same traits, and
+    // draws the same delays with profiles off (kNeutral) and on (its own profile, any hint).
+    struct Known
+    {
+        std::uint32_t guid;
+        std::uint64_t seed;
+    };
+    for (Known const known : {Known{1, 0xfe4a77ea5d792f3cull}, Known{101, 0x18d615e766bf2937ull},
+             Known{3502, 0x364fea49fb6bf126ull}})
+    {
+        CHECK_EQ(MemberSeed(known.guid), known.seed);
+        for (Hint const hint : {Hint::None, Hint::Sharp, Hint::Sloppy, Hint::Solid})
+        {
+            MemberStart start = StartMember(known.guid, 0, hint, 1.0);
+            Rng today(known.seed);
+            Traits const traits = DrawTraits(today);
+            CHECK_EQ(start.traits.spaceU, traits.spaceU);
+            CHECK_EQ(start.traits.urgentOffsetS, traits.urgentOffsetS);
+            CHECK_EQ(start.traits.normalOffsetS, traits.normalOffsetS);
+            Profile const profile = DrawProfile(known.guid, hint, 1.0);
+            CHECK(SameProfile(start.profile, profile));
+            CHECK_EQ(start.rng.State(), today.State());
+            for (int i = 0; i < 400; ++i)
+            {
+                Profile const& acting = i % 2 ? profile : kNeutral; // profiles 1, then 0, from the one stream
+                DelayClass const& delay = i % 3 ? kNormal : kUrgent;
+                double const offset = i % 3 ? traits.normalOffsetS : traits.urgentOffsetS;
+                Draw const mine = DrawDelay(delay, offset, acting, start.rng);
+                Draw const theirs = DrawDelay(delay, offset, acting, today);
+                CHECK_EQ(mine.ms, theirs.ms);
+                CHECK_EQ(mine.lapseMs, theirs.lapseMs);
+            }
+            CHECK_EQ(start.rng.State(), today.State());
+        }
+    }
+}
+
+LEEROY_TEST(Humanizer_AProfileNeverDependsOnTheSeedSalt)
+{
+    // The salt moves every member's stream (traits and draws) but never its skill profile, which comes from its
+    // guid, hint and spread alone (kProfileSalt), so a dojo pair's salt cannot reassign who is sharp or sloppy.
+    std::uint32_t const salts[] = {0u, 1u, 2u, 7u, 0x7fffffffu, 0xffffffffu};
+    for (std::uint32_t const guid : {1u, 8u, 101u, 3502u, 4000000000u})
+        for (Hint const hint : {Hint::None, Hint::Sharp, Hint::Sloppy, Hint::Solid})
+            for (double const spread : {0.0, 0.5, 1.0})
+            {
+                MemberStart const at0 = StartMember(guid, 0, hint, spread);
+                for (std::uint32_t const salt : salts)
+                {
+                    CHECK(SaltFor(salt) != kProfileSalt);
+                    MemberStart start = StartMember(guid, salt, hint, spread);
+                    CHECK(SameProfile(start.profile, at0.profile));
+                    CHECK(SameProfile(start.profile, DrawProfile(guid, hint, spread)));
+                    Rng zero = at0.rng;
+                    if (salt)
+                        CHECK(start.rng.Next() != zero.Next());
+                    else
+                        CHECK_EQ(start.rng.Next(), zero.Next());
+                }
+            }
 }
 
 LEEROY_TEST(Humanizer_ARotatedMechanicSpotKeepsTheWholeMargin)

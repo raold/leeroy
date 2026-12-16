@@ -248,7 +248,8 @@ bool MechanicKept(HazardPoint at, std::vector<MechanicDuty> const& duties, std::
     std::vector<HazardZone> const& hazards, float reach, MechanicSightFn const& hidden);
 // The spot keeps every duty with kMechanicMarginYards to spare and lies clear of the known ground hazards: the test
 // every spot MechanicSpots offers passes (the sight test apart). A spot the humanizer makes from an offered one (its
-// turned copy when every spot is crowded) is put first only if it passes this again, so it keeps the whole margin.
+// turned copy when every spot is crowded, or a profile's precision moving it) is put first only if it passes this
+// again, so it keeps the whole margin.
 bool MechanicSpotKeeps(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardPoint> const& others,
     std::vector<HazardZone> const& hazards, float reach);
 // Spots that keep every duty with kMechanicMarginYards to spare and lie clear of the known ground hazards, nearest
