@@ -611,7 +611,8 @@ def draws(rng, mean, n, sd=1000.0):
 
 
 def profile_lines(side, pair, *, spread_sd=0.0, members=24, follows=20, urgents=0, seed=0, jittered=12,
-                  urgent_delays=None, profiles=None, member_profiles=None, minute_changes=None, salt="pair"):
+                  urgent_delays=None, profiles=None, member_profiles=None, minute_changes=None, salt="pair",
+                  urgent_scale=0.3):
     """One run's Server.log lines for the profiles A/B: one minute line, and one member line a member. Member i's
     follow delays are N(3000 + its offset, 1000) ms, the offsets N(0, spread_sd) fixed per member (by guid, across
     runs), so the true between-member sd over the within sd is spread_sd / 1000. The world states the pair's seed
@@ -631,7 +632,7 @@ def profile_lines(side, pair, *, spread_sd=0.0, members=24, follows=20, urgents=
         offset = offsets.gauss(0, spread_sd)
         lines.append(member(5000 + i, profiles=want if member_profiles is None else member_profiles,
                             follow=draws(rng, 3000 + offset, follows),
-                            urgent=draws(rng, 600 + offset * 0.3, urgents, sd=160.0) if urgents else ()))
+                            urgent=draws(rng, 600 + offset * urgent_scale, urgents, sd=160.0) if urgents else ()))
     return lines
 
 
@@ -1994,7 +1995,8 @@ PROFILE_SALTS = (11, 22, 33, 44, 55)
 
 
 def follow_profile_runs(pairs=5, *, control=None, treatment=None, by_pair=None, control_by_pair=None, delays=72,
-                        draw_ms=1500, salts=PROFILE_SALTS, echo=None, spread_sd=400.0, follows=20):
+                        draw_ms=1500, salts=PROFILE_SALTS, echo=None, spread_sd=400.0, follows=20,
+                        control_follows=None, urgents=0, urgent_scale=0.3):
     """The profiles flip on poison-follow: both sides humanized (on=1), the control at profiles=0 and the treatment at
     1. Each run has its minute line (`delays` follow delays of `draw_ms` on both sides), its member lines
     (profile_lines: the treatment's members `spread_sd` apart, `follows` follow delays each) and its native follow
@@ -2002,7 +2004,8 @@ def follow_profile_runs(pairs=5, *, control=None, treatment=None, by_pair=None, 
     default, near 1216a's 1254). `by_pair[pair]` and `control_by_pair[pair]` hold a side's own changes in that pair
     (fb_native's, `delays`, `draw_ms`, `hits`, `deaths`); `hits` and `deaths` may also sit in `control` or
     `treatment`. Each pair runs on `salts[pair - 1]`, staged on both arms and stated by each run's world
-    (`echo[(pair, side)]` states another value, None none)."""
+    (`echo[(pair, side)]` states another value, None none). `control_follows` gives the control's members their own
+    follow draws; `urgents` and `urgent_scale` give every member urgent draws (profile_lines')."""
     control = dict(own=1300) if control is None else control
     treatment = dict(own=1300) if treatment is None else treatment
     out = []
@@ -2015,7 +2018,9 @@ def follow_profile_runs(pairs=5, *, control=None, treatment=None, by_pair=None, 
             hits, deaths = kwargs.pop("hits", 0), kwargs.pop("deaths", 0)
             salt = salts[pair - 1] if salts is not None else None
             said = (echo or {}).get((pair, side), salt)
-            lines = profile_lines(side, pair, spread_sd=spread_sd if treated else 0.0, follows=follows, salt=said,
+            lines = profile_lines(side, pair, spread_sd=spread_sd if treated else 0.0, salt=said,
+                                  follows=follows if treated or control_follows is None else control_follows,
+                                  urgents=urgents, urgent_scale=urgent_scale,
                                   minute_changes=dict(follow_delays=drawn, follow_ms=ms * drawn))
             r = profile_record(side, pair, lines=lines, case="poison-follow", staged=salt)
             measures = humanizer.follow_measures(follow_child(fb_native(**kwargs)))
@@ -2237,6 +2242,70 @@ class FollowProfilesVerdictTest(unittest.TestCase):
         self.assertEqual(len(both["kill_reasons"]), 1, both["kill_reasons"])
         self.assertIn("mean follow draw", both["kill_reasons"][0])
         self.assertEqual(self.judge(by_pair={1: dict(deaths=1)}, salts=(11, 11, 33, 44, 55))["decision"], "kill")
+
+    def test_the_urgent_spread_never_enters_the_follow_case_s_scope(self):
+        # 30 or more urgent waits and members that do not spread on them: urgent answers are poison-clouds' to judge,
+        # so this keeps on the follow lines and covers follow and precision only.
+        result = self.judge(urgents=10, urgent_scale=0.0)
+        self.assertGreaterEqual(result["measured"]["treatment"]["stacking"]["acted"]["urgent_delays"], 30)
+        self.assertFalse(result["measured"]["spread"]["urgent"]["ok"])
+        self.assertEqual(result["decision"], "keep", result["problems"])
+        self.assertEqual(result["measured"]["scope"], ["follow", "precision"])
+        self.assertNotIn("urgent_spread", result["measured"]["success"])
+        self.assertTrue(any("urgent answers are judged on poison-clouds" in n for n in result["notes"]),
+                        result["notes"])
+
+    def test_the_pairs_and_salt_gates_set_a_k3_kill_aside_too(self):
+        still = lambda n: {1: dict(changes={(0, leg): start(leg, end="still") for leg in range(n)})}
+        self.assertEqual(self.judge(by_pair=still(4))["decision"], "kill")  # 4 of 360
+        three = self.judge(3, by_pair=still(4))  # 4 of 216: a K3 kill at 3 pairs
+        self.assertEqual(three["decision"], "not_exercised", three["problems"])
+        self.assertEqual(three["kill_reasons"], [])
+        self.assertTrue(any(n.startswith("set aside on fewer than 5 pairs") and "never followed" in n
+                            for n in three["notes"]), three["notes"])
+        salted = self.judge(by_pair=still(4), salts=(11, 11, 33, 44, 55))
+        self.assertEqual(salted["decision"], "not_exercised", salted["problems"])
+        self.assertTrue(any(n.startswith("set aside on pairs not run on distinct seed salts") and "never followed" in n
+                            for n in salted["notes"]), salted["notes"])
+
+    def test_the_follow_spread_needs_both_sides_measurable(self):
+        # The treatment's members draw follow delays, the control's none: the paired test cannot be made, a miss.
+        result = self.judge(control_follows=0)
+        self.assertEqual(result["measured"]["spread"]["follow"]["decisions"][0]["treatment"]["members"], 24)
+        self.assertEqual(result["decision"], "hold")
+        self.assertTrue(any(m.startswith("follow spread: fewer than 8 members") for m in result["misses"]),
+                        result["misses"])
+        self.assertNotIn("follow", result["measured"]["scope"])
+
+    def test_k1_s_hundred_draw_edge(self):
+        # At 5 pairs the 30-a-run floor already gives 150 draws, so K1 is always judged when the floors hold.
+        self.assertGreaterEqual(humanizer.FOLLOW_MIN_DELAYS * humanizer.PROFILE_FOLLOW_MIN_PAIRS,
+                                humanizer.FOLLOW_MIN_DRAWS)
+        floor = self.judge(by_pair={p: dict(delays=30) for p in range(1, 6)})
+        self.assertEqual(floor["measured"]["follow"]["k1"], dict(draws=150, mean_ms=1500, band_ms=[1250, 1750],
+                                                                judged=True))
+        self.assertEqual(floor["decision"], "keep", floor["problems"])
+        # The edge is reachable at 3 pairs, where K1 (absolute) still decides ahead of the pairs gate: 100 draws at
+        # 1000 ms kill, 99 are not judged.
+        hundred = self.judge(3, by_pair={1: dict(delays=34, draw_ms=1000), 2: dict(delays=33, draw_ms=1000),
+                                         3: dict(delays=33, draw_ms=1000)})
+        self.assertEqual(hundred["decision"], "kill")
+        self.assertTrue(any("mean follow draw was 1000 ms over 100 draws" in k for k in hundred["kill_reasons"]))
+        short = self.judge(3, by_pair={p: dict(delays=33, draw_ms=1000) for p in (1, 2, 3)})
+        self.assertEqual(short["decision"], "not_exercised")
+        self.assertFalse(short["measured"]["follow"]["k1"]["judged"])
+        self.assertTrue(any(m.startswith("too few draws to check the follow draw: 99 pooled") for m in short["misses"]))
+
+    def test_the_k2_reason_counts_the_updates_the_line_takes(self):
+        late = {1: dict(changes={(0, leg): start(leg, 4651) for leg in range(4)})}
+        with patch.object(humanizer, "PROFILE_FOLLOW_K2_UPDATES", 3):
+            result = self.judge(by_pair=late)  # guid 100: 4000 + 3 x 200 + 50 = 4650
+        self.assertEqual(result["measured"]["follow"]["k2"]["ai_updates"], 3)
+        self.assertTrue(any("three of the member's AI updates (3 x (100 + guid % 201) ms" in k
+                            for k in result["kill_reasons"]), result["kill_reasons"])
+        two = self.judge(by_pair={1: dict(changes={(0, leg): start(leg, 4451) for leg in range(4)})})
+        self.assertTrue(any("two of the member's AI updates (2 x (100 + guid % 201) ms" in k
+                            for k in two["kill_reasons"]), two["kill_reasons"])
 
     def test_a_member_the_treatment_never_timed_is_noted_not_judged(self):
         gone = {(8, leg): start(leg, end="arrived") for leg in range(8)}

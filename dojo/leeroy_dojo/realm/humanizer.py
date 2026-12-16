@@ -774,8 +774,9 @@ def _stacking(runs):
 def _profiles_success(sides, measured, rate, misses, notes, case=None):
     """The profiles flip's keep targets: hits within +20% of control and the spread between members, scoped to what
     acted in the treatment (`measured["scope"]`). On poison-clouds the urgent spread is the target: nobody follows
-    there, and the urgent delay is what the case is for; on poison-follow the follow spread is, and its hits target is
-    K4's line, the ratio above the shared floor (round 4b), so below the floor the ratio does not judge."""
+    there, and the urgent delay is what the case is for; on poison-follow the follow spread is (the urgent spread
+    never enters its scope: urgent answers are poison-clouds' to judge), and its hits target is K4's line, the ratio
+    above the shared floor (round 4b), so below the floor the ratio does not judge."""
     if case == "poison-follow":
         keep_line = max(HIT_KEEP * rate["control"], rate["control"] + HIT_FLOOR)
         target = f"<= max({HIT_KEEP} x control, control + {HIT_FLOOR}) ({keep_line:.3f})"
@@ -817,7 +818,10 @@ def _profiles_success(sides, measured, rate, misses, notes, case=None):
     else:
         notes.append("in the treatment, precision never moved a spot: this receipt does not cover it")
     urgent = spreads["urgent"]
-    if acted["urgent_delays"] >= MIN_URGENT_WAITS and urgent["measurable"]:
+    if case == "poison-follow":
+        notes.append(f"scope: the treatment waited {acted['urgent_delays']} urgent delays; urgent answers are judged "
+                     f"on poison-clouds, so a keep here covers {' and '.join(scope) or 'nothing'} only")
+    elif acted["urgent_delays"] >= MIN_URGENT_WAITS and urgent["measurable"]:
         scope.append("urgent")
         success["urgent_spread"] = dict(value=urgent["ratio"], basis=basis,
                                         target=f">= {SPREAD_KEEP}, members apart and above control beyond chance "
@@ -1471,8 +1475,9 @@ def _follow_k2(report, judged, relative, profiles=False):
     report["k2"] = dict(control_p90_ms=p90, ai_updates=updates, tick_ms=report["tick_ms"], base_line_ms=base,
                         late=len(late), starts=n, share=len(late) / n, late_starts=late)
     if 100 * len(late) > FOLLOW_LATE_PERCENT * n:
-        terms = (f"two of the member's AI updates (2 x ({FOLLOW_REACT_MS} + guid % {FOLLOW_REACT_SPREAD}) ms: the arm "
-                 "and the release)" if profiles else
+        count = {1: "one", 2: "two", 3: "three", 4: "four"}.get(updates, str(updates))
+        terms = (f"{count} of the member's AI updates ({updates} x ({FOLLOW_REACT_MS} + guid % {FOLLOW_REACT_SPREAD}) "
+                 "ms: the arm and the release)" if profiles else
                  f"the control's p90 {p90} ms + the member's AI update ({FOLLOW_REACT_MS} + guid % "
                  f"{FOLLOW_REACT_SPREAD} ms)")
         relative.append(f"{len(late)} of {n} treatment starts free at their fall-behind ({len(late) / n:.1%}) "
@@ -1708,14 +1713,14 @@ def summary_line(report):
                    f"{(follow.get('treatment') or {}).get('follow_delays', 'n/a')} follow delays (mean draw "
                    f"{num((follow.get('treatment') or {}).get('mean_follow_draw_ms'), '{:.0f}')} ms)" if follow else "")
     if report.get("flip") == "profiles":
-        spread_ = m.get("spread") or {}
-        follow = spread_.get("follow") or {}
-        first = (follow.get("decisions") or [{}])[0]
+        spreads = m.get("spread") or {}
+        follow_spread = spreads.get("follow") or {}
+        first = (follow_spread.get("decisions") or [{}])[0]
         base = (first.get("control") or {}).get("ratio")
         return (f"Skill profiles A/B {report.get('case')}: {report.get('decision')} (covers "
-                f"{', '.join(m.get('scope') or []) or 'nothing'}); follow spread {num(follow.get('ratio'))} against "
-                f"control {num(base)} (keep at {SPREAD_KEEP}, beyond chance at p < {SPREAD_ALPHA}; "
-                f"{spread_.get('basis', 'n/a')}); hits/member-min control "
+                f"{', '.join(m.get('scope') or []) or 'nothing'}); follow spread {num(follow_spread.get('ratio'))} "
+                f"against control {num(base)} (keep at {SPREAD_KEEP}, beyond chance at p < {SPREAD_ALPHA}; "
+                f"{spreads.get('basis', 'n/a')}); hits/member-min control "
                 f"{num(c.get('hits_per_member_minute'))}, treatment {num(t.get('hits_per_member_minute'))} "
                 f"(kill above {num(m.get('hit_line'))}); deaths {c.get('deaths', 'n/a')}/{t.get('deaths', 'n/a')}; "
                 f"pmon +{num(m.get('pmon_delta_us'), '{:.2f}')} us/update{follow_part} ({report.get('out')})")

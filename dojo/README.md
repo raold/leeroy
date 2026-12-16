@@ -683,7 +683,8 @@ profiles: plumbing), as must every `humanizer_member` line.
   Pool has landed when the responder answers it, so its delay is skipped (`urgent_skipped`); an offline raid's members
   are fenced from the hazard exit. `poison-clouds` does (a static zone under every member, no landing deadline): on it
   the urgent spread is the target and the follow spread is not judged (nobody follows); on `poison-follow` the follow
-  spread is, each case judging the path it makes act (below). Its control already runs the
+  spread is, and the urgent spread never enters its scope (a note says urgent answers are judged on `poison-clouds`),
+  each case judging the path it makes act (below). Its control already runs the
   humanizer, so its lines stay relative (PM ruling, 2026-12-12): hits within the 1.2x keep target and the shared 1.5x
   kill line, no death, and time inside a cloud paired by member, killed when the mean over pairs of the members' rise
   per exposure is over 250 ms and so is a majority of pairs (the profiles keep the population's mean reaction; a mean
