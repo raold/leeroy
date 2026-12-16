@@ -46,6 +46,8 @@ std::atomic<bool> spaceKnob{false};
 std::atomic<bool> delayKnob{false};
 std::atomic<bool> facingKnob{false};
 std::atomic<bool> measureKnob{false};
+// Leeroy.Humanizer.SeedSalt (dojo-only): what every member's stream is seeded with (Humanizer::SaltFor; 0 is today's).
+std::atomic<std::uint32_t> seedSalt{0};
 // The master of the last pass's members (0: none), so map threads turn every other bot away at once.
 std::atomic<std::uint32_t> passMaster{0};
 
@@ -138,7 +140,7 @@ Member& MemberOf(std::uint32_t guid, std::uint64_t now)
     Member& member = found->second;
     if (fresh)
     {
-        member.rng = Humanizer::Rng(Humanizer::MemberSeed(guid));
+        member.rng = Humanizer::Rng(Humanizer::MemberSeed(guid, Humanizer::SaltFor(seedSalt.load())));
         member.traits = Humanizer::DrawTraits(member.rng);
     }
     member.seenMs = now;
@@ -358,6 +360,14 @@ void ReloadHumanizer()
     bool const delay = SwitchOn(BoolSwitch("Leeroy.Humanizer.Delay", true), "Leeroy.Humanizer.Delay");
     bool const facing = SwitchOn(BoolSwitch("Leeroy.Humanizer.Facing", true), "Leeroy.Humanizer.Facing");
     bool const measure = SwitchOn(BoolSwitch("Leeroy.Humanizer.Measure", true), "Leeroy.Humanizer.Measure");
+    // A changed salt draws every member afresh from its new stream; each config load states the salt it runs with.
+    std::uint32_t const salt = sConfigMgr->GetOption<std::uint32_t>("Leeroy.Humanizer.SeedSalt", 0, false);
+    if (seedSalt.exchange(salt) != salt)
+    {
+        std::lock_guard<std::mutex> lock(stateLock);
+        members.clear();
+    }
+    LOG_INFO("module.leeroy", "humanizer_seed salt={}", salt);
     act.store(on, std::memory_order_relaxed);
     spaceKnob.store(on && space, std::memory_order_relaxed);
     delayKnob.store(on && delay, std::memory_order_relaxed);

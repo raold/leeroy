@@ -57,6 +57,14 @@ std::uint64_t MemberSeed(std::uint32_t guid, std::uint64_t salt)
     return mix.Next();
 }
 
+std::uint64_t SaltFor(std::uint32_t value)
+{
+    if (!value)
+        return kSalt;
+    Rng mix(kSalt ^ (static_cast<std::uint64_t>(value) * 0x9E3779B97F4A7C15ull));
+    return mix.Next();
+}
+
 Traits DrawTraits(Rng& rng)
 {
     Traits traits;

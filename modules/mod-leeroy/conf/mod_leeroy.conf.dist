@@ -190,6 +190,12 @@ Leeroy.Humanizer.Delay = 1
 Leeroy.Humanizer.Facing = 1
 Leeroy.Humanizer.Measure = 1
 
+# Dojo only: leave it 0. Each member's humanizer stream is seeded from its guid and a fixed salt, so it keeps its
+# traits and draws across restarts; 0 keeps that stream bit for bit. Any other value mixes the salt with it, so every
+# member draws a different stream: the dojo's humanizer A/B stages one value per pair, so its pairs are independent.
+# Every config load logs humanizer_seed salt=; reloadable with .reload config (a changed value redraws every member).
+Leeroy.Humanizer.SeedSalt = 0
+
 # The owner's strings in game, sent from the guild console by the mind (string_do): one pinned cast member comes
 # to him (only while he is in a city or a rest area; one outside his group then stays there 10 minutes), joins the
 # party he leads (never a raid; under his add command's own fences), follows him or stops (in his party), challenges

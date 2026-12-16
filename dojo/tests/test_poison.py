@@ -988,8 +988,28 @@ class FollowTest(unittest.TestCase):
         self.assertIn("PlaceWalk(human);", follow_branch)
         self.assertIn("human->GetMotionMaster()->MovePoint(0, to.x, to.y, to.z, FORCED_MOVEMENT_RUN);", source)
         # A start is timed from his first step to the member's first move; a facing turn is no move.
-        self.assertIn("FollowBegin(FollowAtRest(splineActive, p->GetExactDist2d(dest.x, dest.y)))", source)
-        self.assertIn("FollowMoves(splineActive && p->movespline->GetId() != legSpline[i], destYards,", source)
+        self.assertIn("FollowBegin(FollowAtRest(splineActive, p->GetExactDist2d(dest.x, dest.y)), now.away, now.busy,",
+                      source)
+        self.assertIn("FollowMoves(splineActive && p->movespline->GetId() != legSpline[i],", source)
+        # And from the member's own fall-behind: stock follow's own test on its formation spot, unfiltered (the hazard
+        # filter's call would arm the humanizer's gate), every tick until its first move.
+        self.assertIn('GetValue<Formation*>("formation")->Get()', source)
+        self.assertIn("p->GetDistance(loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ()) > "
+                      "formation->GetMaxDistance()", source)
+        self.assertNotIn("SafeFollowSpot", source)
+        self.assertIn("FollowSample(legs[i], FollowNow(p, FollowMoves(", source)
+        # What kept it busy: seated, a drink's aura (which a stand removes), a cast, a channel.
+        self.assertIn("AURA_INTERRUPT_FLAG_NOT_SEATED", source)
+        self.assertIn("FollowBusy(!p->IsStandState(), drinking, casting, channel != nullptr)", source)
+        # Each closed start's record and the arrived count reach the block; last_action is the buffer's tail.
+        self.assertIn('{"arrived", followArrived[i]}', source)
+        self.assertIn('{"records", records}', source)
+        self.assertIn('{"fall_ms", r.fallMs}', source)
+        self.assertIn('{"carried", r.carried}', source)
+        self.assertIn('{"busy_hold", r.busyHold}, {"busy_last_ms", r.busyLastMs}', source)
+        self.assertNotIn("busy_start", source)
+        self.assertIn("Dojo::Poison::LastActionTail(ai->GetCurrentEngine()->GetLastAction(), 80)", source)
+        self.assertNotIn(".substr(0, 80)", source)
         self.assertIn('{"follow", followJson}', source)
         self.assertIn("inline constexpr std::uint32_t WalkLegs = 8;", geometry)
         self.assertEqual(poison.FOLLOW_LEGS, 8)
@@ -997,6 +1017,126 @@ class FollowTest(unittest.TestCase):
         # Each closed leg's full observed window, from his set-out to the next (or the end).
         self.assertIn("legWindowMs.push_back(observeMs - legStartMs);", source)
         self.assertIn('{"leg_window_ms", legWindowMs}', source)
+
+
+def follow_record(leg, end="moved", setout=600, fall=430, busy_fall=0, busy_hold=0, busy_last=-1, casts=(),
+                  carried=False):
+    """One closed start in the fall-behind format, as DojoPoison.cpp's Status writes it: by default the member's spot
+    passed the stop 430 ms after his set-out and it moved at 600 (170 ms after its own fall-behind), free throughout."""
+    return dict(leg=leg, end=end, setout_ms=setout, fall_ms=fall, carried=carried, busy_fall=busy_fall,
+                busy_hold=busy_hold, busy_last_ms=busy_last, casts=[dict(spell=s, at_ms=a) for s, a in casts],
+                cast_count=len(casts))
+
+
+def follow_member_fb(i, records=None):
+    """One member in the fall-behind format: its records (default 8 legs, each followed) and the counts they make."""
+    records = records if records is not None else [follow_record(leg) for leg in range(8)]
+    ends = {e: sum(1 for r in records if r["end"] == e) for e in ("moved", "still", "arrived", "moving", "lost")}
+    return dict(slot=i, guid=100 + i, starts=len(records), open=False,
+                moves=[r["setout_ms"] for r in records if r["end"] == "moved"], records=records, **ends)
+
+
+def fb_members(changes=None):
+    """Nine members in the fall-behind format, with `changes[(slot, leg)]` in place of the default record."""
+    return [follow_member_fb(i, [(changes or {}).get((i, leg)) or follow_record(leg) for leg in range(8)])
+            for i in range(9)]
+
+
+class FollowFallBehindTest(unittest.TestCase):
+    """The instrument fix (PM, after 1215b): each start timed from the member's own fall-behind, arrived legs apart,
+    busy starts and casts begun in the hold recorded; the set-out timing kept beside it."""
+
+    def test_each_start_is_read_from_its_own_fall_behind_with_the_set_out_beside_it(self):
+        members = fb_members({
+            # The turnaround: re-armed, timed from the last fall-behind.
+            (0, 4): follow_record(4, setout=2300, fall=2050),
+            # The tank drinks through the leg: never moved, busy at its fall-behind and at the close.
+            (1, 3): follow_record(3, end="still", setout=10250, fall=430, busy_fall=3, busy_hold=3, busy_last=10250),
+            # A healer's spot came back inside the stop and stayed: arrived, not timed.
+            (2, 5): follow_record(5, end="arrived", setout=10250, fall=430),
+            # The warlock conjures inside its hold and moves once it is done.
+            (3, 2): follow_record(2, setout=4630, fall=430, busy_hold=4, busy_last=3580, casts=[(47878, 600)]),
+            # The priest never reached its spot in the last leg: carried over, its outcome counted, never timed.
+            (6, 6): follow_record(6, setout=2200, fall=0, carried=True),
+        })
+        summary = poison.follow_summary(follow_block(members), tick_ms=50)
+        self.assertEqual(summary["format"], "fall_behind")
+        self.assertEqual((summary["moved"], summary["still"], summary["arrived"], summary["carried"]), (70, 1, 1, 1))
+        # The set-out readout, beside it: arrived is not a start, still sorts above every measured one.
+        self.assertEqual((summary["timed"], summary["start_median_ms"]), (71, 600))
+        # From the member's own fall-behind: 170 ms for the default starts, 250 for the turnaround, the drinking
+        # tank's hold to the close (9820), the warlock's 4200; the carried start is not timed.
+        self.assertEqual(summary["own_timed"], 70)
+        self.assertNotIn(2200, summary["own"])
+        self.assertIn(250, summary["own"])
+        self.assertIn(9820, summary["own"])
+        self.assertIn(4200, summary["own"])
+        self.assertEqual((summary["own_median_ms"], summary["members_own_timed"]), (170, 9))
+        self.assertEqual((summary["busy"], summary["casts_in_hold"]), (2, 1))
+        record = next(r for r in summary["records"] if r["guid"] == 103 and r["leg"] == 2)
+        # Busy in its hold (casting until 3580), free on the tick that saw it move: a busy start.
+        self.assertEqual((record["own_ms"], record["busy"], record["cast_count"]), (4200, True, 1))
+        carried = next(r for r in summary["records"] if r["guid"] == 106 and r["leg"] == 6)
+        self.assertEqual((carried["end"], carried["own_ms"]), ("moved", None))
+        arrived = next(r for r in summary["records"] if r["end"] == "arrived")
+        self.assertIsNone(arrived["own_ms"])
+
+    def test_an_arrived_leg_is_not_a_never_moved_start_in_the_case_s_own_rule(self):
+        members = fb_members({(2, 5): follow_record(5, end="arrived", setout=10250),
+                              (4, 5): follow_record(5, end="arrived", setout=10250),
+                              (1, 3): follow_record(3, end="still", setout=10250)})
+        result = poison.verdict(follow_observation(follow=follow_block(members)), poison.log_counts("", 7), token="run",
+                                case="follow")
+        self.assertTrue(result["ok"], result["problems"])  # 1 never moved of 70, not 3 of 72
+        self.assertEqual(result["measured"]["follow"]["still"], 1)
+
+    def test_a_move_whose_spot_never_left_the_stop_has_no_fall_behind_to_time_it_from(self):
+        members = fb_members({(5, 0): follow_record(0, setout=90, fall=-1)})
+        summary = poison.follow_summary(follow_block(members), tick_ms=50)
+        self.assertEqual((summary["moved"], summary["own_timed"], summary["moved_unanchored"]), (72, 71, 1))
+        self.assertIn(90, summary["moves"])  # still timed from his set-out
+
+    def test_a_block_from_before_the_fix_is_read_from_his_set_out_only(self):
+        summary = poison.follow_summary(follow_block(), tick_ms=50)
+        self.assertEqual(summary["format"], "setout")
+        self.assertEqual((summary["own_timed"], summary["own"], summary["records"], summary["arrived"]),
+                         (0, [], [], None))
+        self.assertEqual(summary["start_median_ms"], 600)
+
+    def test_an_inconsistent_fall_behind_block_is_invalid(self):
+        self.assertTrue(poison.follow_valid(follow_block(fb_members())))
+        self.assertTrue(poison.follow_valid(follow_block()))  # before the fix: no records, no arrived
+        for broken in (
+                # an end the fixture never writes
+                lambda m: m[0]["records"][0].update(end="late"),
+                # the records do not add up to the closed starts
+                lambda m: m[1]["records"].pop(),
+                # the counts disagree with the records
+                lambda m: m[2].update(moved=7, still=1),
+                # a fall-behind after the start it times
+                lambda m: m[3]["records"][0].update(fall_ms=700),
+                # a fall-behind below -1, a busy value past its bits, a cast count under the casts kept
+                lambda m: m[4]["records"][0].update(fall_ms=-2),
+                lambda m: m[5]["records"][0].update(busy_hold=16),
+                # a busy hold with no last busy tick, a last busy tick with nothing seen, one before the fall-behind,
+                # and one on or after the tick that saw the move
+                lambda m: m[5]["records"][1].update(busy_hold=4),
+                lambda m: m[5]["records"][2].update(busy_last_ms=500),
+                lambda m: m[5]["records"][3].update(busy_hold=4, busy_last_ms=400),
+                lambda m: m[5]["records"][4].update(busy_hold=4, busy_last_ms=600),
+                # carried over, but with a fall-behind inside this leg, or arrived
+                lambda m: m[6]["records"][1].update(carried=True),
+                lambda m: m[6]["records"][2].update(carried=True, fall_ms=0, end="arrived"),
+                # a record from round 0's format (busy at the start)
+                lambda m: [r.update(busy_start=0) or r.pop("busy_hold") for r in m[2]["records"]],
+                lambda m: m[6]["records"][0].update(casts=[dict(spell=1, at_ms=500)], cast_count=0),
+                # a member from before the fix among members after it
+                lambda m: m.__setitem__(7, follow_member(7)),
+                # the kept first moves disagree with the moved records
+                lambda m: m[8]["records"][0].update(setout_ms=650)):
+            members = fb_members()
+            broken(members)
+            self.assertFalse(poison.follow_valid(follow_block(members)), broken)
 
 
 class FollowRunTest(unittest.TestCase):

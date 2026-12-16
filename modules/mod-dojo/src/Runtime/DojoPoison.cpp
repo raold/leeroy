@@ -20,6 +20,7 @@
 #include "Creature.h"
 #include "Engine.h"
 #include "Event.h"
+#include "Formations.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "InstanceScript.h"
@@ -33,6 +34,7 @@
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "Spell.h"
+#include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "UnitScript.h"
 #include "WorldScript.h"
@@ -100,8 +102,10 @@ constexpr float DummyX = SoloX + 6.f, DummyY = SoloY - 2.5f;
 // stock follow, the arrow formation), wait on the clear's way out of the hall while the setup kills Patchwerk, and are
 // then set down at the walk's start in his room (DojoPoisonGeometry.h, WalkPoints, about 100 yards from every lane).
 // From WalkFirstMs the owner walks a leg, stands WalkStopMs once he is there, and walks the next, WalkLegs times, as he
-// moves through a dungeon. Each leg times every member at rest when he set out, from his first step to its first move;
-// 8 legs of 9 members give the A/B its 30 follow delays in a single run.
+// moves through a dungeon. Each leg times every member at rest when he set out to its first move, from his first step
+// and from its own fall-behind (the last tick stock follow's own test turned true before it: its formation spot beyond
+// the formation's stop, which the humanizer's gate arms on), with what kept it busy then and the casts it began in
+// between; 8 legs of 9 members give the A/B its 30 follow delays in a single run.
 constexpr uint32 WalkFirstMs = 5000, WalkStopMs = 8000, LegDeadlineMs = 10000;
 constexpr float LegArrivalYards = 2.f;
 
@@ -144,6 +148,37 @@ struct CloudTrack
     float startDist = 0.f;
     uint32 startSpline = 0, walkMs = 0;
 };
+
+// One member's closed start of the follow case: its leg, how it ended, its time from his set-out (to its first move,
+// or the leg's close), its own fall-behind (-1: never), whether it was carried over from the last leg, what kept it
+// busy at its fall-behind and over its hold (FollowBusy bits, and the hold's last busy tick, -1: none), and the casts
+// it began in that hold (the first FollowCastsKept, and how many).
+struct FollowRecord
+{
+    uint32 leg = 0;
+    Dojo::Poison::FollowMove end = Dojo::Poison::FollowMove::Moving;
+    uint32 setoutMs = 0;
+    int32 fallMs = -1;
+    bool carried = false;
+    uint8 busyFall = 0, busyHold = 0;
+    int32 busyLastMs = -1;
+    std::array<Dojo::Poison::FollowCast, Dojo::Poison::FollowCastsKept> casts{};
+    uint32 castCount = 0;
+};
+
+char const* FollowEndName(Dojo::Poison::FollowMove end)
+{
+    using Dojo::Poison::FollowMove;
+    switch (end)
+    {
+        case FollowMove::Moved: return "moved";
+        case FollowMove::Still: return "still";
+        case FollowMove::Arrived: return "arrived";
+        case FollowMove::Lost: return "lost";
+        case FollowMove::Moving: break;
+    }
+    return "moving";
+}
 
 struct Trial
 {
@@ -195,17 +230,19 @@ struct Trial
     // exit of a member that stood still at the poison's start, the exit less the walk to the edge (estimates).
     std::array<std::vector<uint32>, Names.size()> answers{}, moves{}, estimates{};
     // follow: the walk (legs set out, whether one is under way, when it set out and ended, how long each took him and
-    // each closed leg's full window, from his set-out to the next) and each member's leg, where it stood and its spline
-    // when the leg began, its starts by how they ended (Dojo::Poison::FollowMove) and its first moves (up to
-    // MaxAnswersKept). Covariates: member ticks, those in combat.
+    // each closed leg's full window, from his set-out to the next) and each member's leg, where it stood, its spline
+    // and its leg's number when the leg began, its starts by how they ended (Dojo::Poison::FollowMove), its first moves
+    // (up to MaxAnswersKept) and a record of each closed start (FollowRecord, up to MaxAnswersKept). Covariates:
+    // member ticks, those in combat.
     uint32 walkLeg = 0, legStartMs = 0, legEndMs = 0;
     bool walking = false;
     std::vector<uint32> legWalkMs, legWindowMs;
     std::array<Dojo::Poison::FollowLeg, Names.size()> legs{};
     std::array<std::array<float, 2>, Names.size()> legFrom{};
-    std::array<uint32, Names.size()> legSpline{}, followStarts{}, followMoved{}, followStill{}, followMoving{},
-        followLost{};
+    std::array<uint32, Names.size()> legSpline{}, legIndex{}, followStarts{}, followMoved{}, followStill{},
+        followArrived{}, followMoving{}, followLost{};
     std::array<std::vector<uint32>, Names.size()> followMoves{};
+    std::array<std::vector<FollowRecord>, Names.size()> followRecords{};
     uint64 walkTicks = 0, walkCombatTicks = 0;
 
     Player* Actor(std::size_t i) const
@@ -258,9 +295,11 @@ struct Trial
         moved = {}; still = {}; movingAtStart = {};
         for (auto* lists : {&answers, &moves, &estimates, &followMoves})
             for (auto& list : *lists) list.clear();
+        for (auto& list : followRecords) list.clear();
         walkLeg = legStartMs = legEndMs = 0; walking = false; legWalkMs.clear(); legWindowMs.clear(); legs = {};
         legFrom = {};
-        legSpline = {}; followStarts = {}; followMoved = {}; followStill = {}; followMoving = {}; followLost = {};
+        legSpline = {}; legIndex = {}; followStarts = {}; followMoved = {}; followStill = {}; followArrived = {};
+        followMoving = {}; followLost = {};
         walkTicks = walkCombatTicks = 0;
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
@@ -768,27 +807,72 @@ struct Trial
                     facing);
     }
 
-    // A member's open leg ends (Dojo::Poison::FollowEnd): its counts take it.
+    // A member's open leg ends (Dojo::Poison::FollowEnd): its counts and its record take it.
     void CloseLeg(std::size_t i, bool died)
     {
         using Dojo::Poison::FollowMove;
         if (!legs[i].open) return;
-        switch (Dojo::Poison::FollowEnd(legs[i], died))
+        auto const& leg = legs[i];
+        FollowMove const end = Dojo::Poison::FollowEnd(legs[i], died);
+        switch (end)
         {
             case FollowMove::Moved:
                 ++followMoved[i];
-                if (followMoves[i].size() < MaxAnswersKept) followMoves[i].push_back(legs[i].moveMs);
+                if (followMoves[i].size() < MaxAnswersKept) followMoves[i].push_back(leg.moveMs);
                 break;
             case FollowMove::Still: ++followStill[i]; break;
+            case FollowMove::Arrived: ++followArrived[i]; break;
             case FollowMove::Moving: ++followMoving[i]; break;
             case FollowMove::Lost: ++followLost[i]; break;
         }
+        if (followRecords[i].size() < MaxAnswersKept)
+            followRecords[i].push_back({legIndex[i], end, leg.moveMs, leg.fallMs, leg.carried, leg.busyFall,
+                leg.busyHold, leg.busyLastMs, leg.casts, leg.castCount});
+    }
+
+    // Stock follow's own test (FollowAction::isUseful's, which the humanizer's FollowWaits mirrors): the member's
+    // formation spot, as the formation gives it (no hazard filter: none is near the walk, and the filter's call would
+    // arm the humanizer's gate), lies farther from it than the formation's stop distance, measured as stock measures it
+    // (WorldObject::GetDistance, from the member's edge). A formation that follows a named target has no spot: never
+    // away.
+    static bool FollowAway(Player* p)
+    {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+        Formation* formation = ai ? ai->GetAiObjectContext()->GetValue<Formation*>("formation")->Get() : nullptr;
+        if (!formation || !formation->GetTargetName().empty())
+            return false;
+        WorldLocation const loc = formation->GetLocation();
+        if (Formation::IsNullLocation(loc) || loc.GetMapId() != p->GetMapId())
+            return false;
+        return p->GetDistance(loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ()) > formation->GetMaxDistance();
+    }
+
+    // What the walk's tick sees of a member: `moved` (FollowMoves), stock follow's test, what keeps it busy (seated, a
+    // drink's regeneration aura, which a stand removes, a cast-time spell being cast, a channel) and the spell under way.
+    static Dojo::Poison::FollowTick FollowNow(Player* p, bool moved)
+    {
+        bool drinking = false;
+        for (AuraEffect const* effect : p->GetAuraEffectsByType(SPELL_AURA_MOD_POWER_REGEN))
+            if (effect->GetSpellInfo()->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED)
+            {
+                drinking = true;
+                break;
+            }
+        bool const casting = p->IsNonMeleeSpellCast(false, true, true);
+        Spell const* const cast = casting ? p->GetCurrentSpell(CURRENT_GENERIC_SPELL) : nullptr;
+        Spell const* const channel = p->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        Dojo::Poison::FollowTick tick;
+        tick.moved = moved;
+        tick.away = FollowAway(p);
+        tick.busy = Dojo::Poison::FollowBusy(!p->IsStandState(), drinking, casting, channel != nullptr);
+        tick.spell = cast ? cast->GetSpellInfo()->Id : channel ? channel->GetSpellInfo()->Id : 0;
+        return tick;
     }
 
     // The follow case's own tick, while it observes: every open leg sampled (the member's first move since he set
-    // out: a new spline that goes somewhere, or a step away from where it stood; a facing turn is neither), the leg
-    // under way watched until he stands at its end, the next set out once he has stood WalkStopMs, and the end after
-    // the last.
+    // out: a new spline that goes somewhere, or a step away from where it stood; a facing turn is neither; and, until
+    // that move, stock follow's own test, what keeps it busy and the cast under way), the leg under way watched until
+    // he stands at its end, the next set out once he has stood WalkStopMs, and the end after the last.
     void WalkTick(Player* human, uint32 diff)
     {
         using namespace Dojo::Poison;
@@ -808,8 +892,9 @@ struct Trial
             Movement::Vector3 const dest = p->movespline->FinalDestination();
             float const destYards = splineActive ? std::hypot(dest.x - from[0], dest.y - from[1]) : 0.f;
             float const displaced = std::hypot(p->GetPositionX() - from[0], p->GetPositionY() - from[1]);
-            FollowSample(legs[i], FollowMoves(splineActive && p->movespline->GetId() != legSpline[i], destYards,
-                displaced), diff);
+            if (!legs[i].atRest || legs[i].moved) continue;
+            FollowSample(legs[i], FollowNow(p, FollowMoves(splineActive && p->movespline->GetId() != legSpline[i],
+                destYards, displaced)), diff);
         }
         if (walking)
         {
@@ -831,15 +916,19 @@ struct Trial
         if (walkLeg) legWindowMs.push_back(observeMs - legStartMs);
         for (std::size_t i = 0; i < actors.size(); ++i) CloseLeg(i, false);
         if (walkLeg >= WalkLegs) { Phase("cleanup"); return; }
-        // He sets out: every living member's leg begins where it stands, at rest or still walking in.
+        // He sets out: every living member's leg begins where it stands, at rest or still walking in, with what this
+        // tick sees of it (a member already beyond its stop falls behind at his set-out).
         for (std::size_t i = 0; i < actors.size(); ++i)
             if (auto* p = Actor(i); p && p->IsAlive())
             {
                 bool const splineActive = !p->movespline->Finalized();
                 Movement::Vector3 const dest = p->movespline->FinalDestination();
-                legs[i] = FollowBegin(FollowAtRest(splineActive, p->GetExactDist2d(dest.x, dest.y)));
+                FollowTick const now = FollowNow(p, false);
+                legs[i] = FollowBegin(FollowAtRest(splineActive, p->GetExactDist2d(dest.x, dest.y)), now.away, now.busy,
+                    now.spell);
                 legFrom[i] = {p->GetPositionX(), p->GetPositionY()};
                 legSpline[i] = p->movespline->GetId();
+                legIndex[i] = walkLeg;
                 ++followStarts[i];
             }
         WalkPoint const& to = WalkPoints[WalkTarget(walkLeg)];
@@ -974,7 +1063,8 @@ struct Trial
                     row["dc_enabled"] = DcRun::Of(ai).enabled;
                     row["stall"] = ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get();
                     row["phase"] = ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::Phase)->Get();
-                    row["last_action"] = ai->GetCurrentEngine() ? std::string(ai->GetCurrentEngine()->GetLastAction()).substr(0, 80) : std::string();
+                    row["last_action"] = ai->GetCurrentEngine()
+                        ? Dojo::Poison::LastActionTail(ai->GetCurrentEngine()->GetLastAction(), 80) : std::string();
                     row["moving"] = p->isMoving();
                     row["master"] = ai->GetMaster() ? ai->GetMaster()->GetName() : std::string("-");
                 }
@@ -1006,9 +1096,23 @@ struct Trial
             {"round_ms", CloudRoundMs}, {"life_ms", CloudLifeMs}, {"members", cloudMembers}};
         json followMembers = json::array();
         for (std::size_t i = 0; i < actors.size(); ++i)
+        {
+            json records = json::array();
+            for (FollowRecord const& r : followRecords[i])
+            {
+                json casts = json::array();
+                for (uint32 c = 0; c < std::min<uint32>(r.castCount, uint32(r.casts.size())); ++c)
+                    casts.push_back({{"spell", r.casts[c].spell}, {"at_ms", r.casts[c].atMs}});
+                records.push_back({{"leg", r.leg}, {"end", FollowEndName(r.end)}, {"setout_ms", r.setoutMs},
+                    {"fall_ms", r.fallMs}, {"carried", r.carried}, {"busy_fall", r.busyFall},
+                    {"busy_hold", r.busyHold}, {"busy_last_ms", r.busyLastMs}, {"casts", casts},
+                    {"cast_count", r.castCount}});
+            }
             followMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"starts", followStarts[i]},
-                {"moved", followMoved[i]}, {"still", followStill[i]}, {"moving", followMoving[i]},
-                {"lost", followLost[i]}, {"open", legs[i].open}, {"moves", followMoves[i]}});
+                {"moved", followMoved[i]}, {"still", followStill[i]}, {"arrived", followArrived[i]},
+                {"moving", followMoving[i]}, {"lost", followLost[i]}, {"open", legs[i].open}, {"moves", followMoves[i]},
+                {"records", records}});
+        }
         json followJson = {{"legs", walkLeg}, {"planned", Dojo::Poison::WalkLegs}, {"leg_walk_ms", legWalkMs},
             {"leg_window_ms", legWindowMs}, {"stop_ms", WalkStopMs}, {"member_ticks", walkTicks},
             {"combat_ticks", walkCombatTicks}, {"members", followMembers}};
