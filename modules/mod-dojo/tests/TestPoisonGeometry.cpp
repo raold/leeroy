@@ -336,7 +336,7 @@ DOJO_TEST(a_spot_that_comes_back_inside_the_stop_and_stays_is_arrived_not_still)
     FollowLeg arrived = FollowBegin(true);
     for (std::uint32_t t = 10; t <= 10000; t += 10)
         FollowSample(arrived, Tick(false, t >= 430 && t < 1300), 10);
-    CHECK(arrived.fallMs == 430 && !arrived.away);
+    CHECK(arrived.fallMs == -1 && !arrived.away);  // its spot came back: no fall-behind stands
     CHECK(FollowEnd(arrived, false) == FollowMove::Arrived);
     // Never beyond the stop and never moved: nothing to follow, also Arrived.
     FollowLeg never = FollowBegin(true);
@@ -433,6 +433,32 @@ DOJO_TEST(a_start_still_away_when_he_sets_out_is_carried_over_from_the_last_leg)
     for (std::uint32_t t = 50; t <= 2000; t += 50)
         FollowSample(back, Tick(t == 2000, t < 300 || t >= 1500), 50);
     CHECK(!back.carried && back.fallMs == 1500 && FollowOwnMs(back) == 500);
+    // The move's own tick reads the world after the move: a carried member whose first step lands it inside the stop
+    // was still carried when it set off.
+    FollowLeg landed = FollowBegin(true, true);
+    for (std::uint32_t t = 50; t <= 1000; t += 50)
+        FollowSample(landed, Tick(t == 1000, t < 1000), 50);
+    CHECK(landed.moved && landed.carried && landed.fallMs == 0);
+    CHECK(FollowEnd(landed, false) == FollowMove::Moved);
+}
+
+DOJO_TEST(a_move_with_the_spot_back_inside_the_stop_has_no_fall_behind)
+{
+    // The turnaround: the healer's spot swings out (from 50 ms), sweeps back inside the stop at 1250 and stays there;
+    // at 1800 the member moves for something else (no new fall-behind since its spot came inside). That move is no
+    // follow start: no fall-behind to time it from, so it is untimed (its outcome still counts as moved).
+    FollowLeg leg = FollowBegin(true);
+    for (std::uint32_t t = 50; t <= 1800; t += 50)
+        FollowSample(leg, Tick(t == 1800, t < 1250, t >= 600 && t < 1000 ? BusyCasting : std::uint8_t(0)), 50);
+    CHECK(leg.moved && leg.moveMs == 1800 && leg.fallMs == -1 && FollowOwnMs(leg) == -1);
+    // The hold it left ended with it: nothing of it stays on the start.
+    CHECK(leg.busyFall == 0 && leg.busyHold == 0 && leg.busyLastMs == -1 && leg.castCount == 0);
+    CHECK(FollowEnd(leg, false) == FollowMove::Moved);
+    // The move's own tick does not void a fall-behind: a member whose first step lands it inside the stop is timed.
+    FollowLeg step = FollowBegin(true);
+    for (std::uint32_t t = 50; t <= 900; t += 50)
+        FollowSample(step, Tick(t == 900, t >= 450 && t < 900), 50);
+    CHECK(step.fallMs == 450 && FollowOwnMs(step) == 450);
 }
 
 DOJO_TEST(the_last_action_readout_is_the_tail_of_the_buffer_in_whole_entries)

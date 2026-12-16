@@ -70,22 +70,24 @@ OWNER_CASES = ("poison-cross", "poison-clouds", "poison-follow")
 # own minute lines' urgent_delays; one run gives about 72) and had this many members a cloud began with inside it.
 URGENT_MIN_WAITS = 30
 URGENT_MIN_MEMBERS = 8
-# poison-follow (PM, pre-registered after 1215b: PM log, "08:3x fix-follow-tail returned MEASUREMENT"). Every start is
-# timed from the member's own fall-behind (poison.follow_start's own_ms). Exercised only when EVERY treatment run drew
-# FOLLOW_MIN_DELAYS follow delays (its own minute lines; 8 legs of 9 members give up to 72) and timed FOLLOW_MIN_STARTS
-# starts from fall-behind over FOLLOW_MIN_MEMBERS members, and the pairs ran on distinct seed salts. K1: the mean draw
-# (follow_ms / follow_delays, pooled over the treatment) within FOLLOW_DRAW_BAND_MS, the normal class's mean 1.5 s (mu
-# 0.5 + tau 1.0), judged over FOLLOW_MIN_DRAWS draws. K2, a hold that outlives its draw: over FOLLOW_LATE_PERCENT
-# percent of the treatment's moved, non-busy starts timed from fall-behind past FOLLOW_CLAMP_MS (the class's clamp) +
-# the control's p90 over the same kind of starts + that member's AI update (FOLLOW_REACT_MS + guid %
-# FOLLOW_REACT_SPREAD: playerbots' ReactDelay under a master with no AI, and its per-bot yield) + one world tick; a
-# never-moved start has no first move and is K3's. Busy (seated, drinking, casting or channelling at its fall-behind or
-# on any tick of its hold before the move) is reported per side, as are the casts begun in a hold and the starts carried
-# over from the last leg (never timed), none judged. K3: the never-moved share (arrived legs out, busy and carried
-# starts in) over the control's by more than FOLLOW_STILL_GAP_POINTS percentage points. Keep: the treatment's median
-# start less the control's within FOLLOW_SHIFT_BAND_MS (the draw's median, about 1.2 s, give or take 0.4). Pairs not on
-# distinct salts are not_exercised before K2, K3 or the shift can decide (their counts carry replayed draws); K1 and K4
-# decide first.
+# poison-follow (PM, pre-registered after 1215b: PM log, "08:3x fix-follow-tail returned MEASUREMENT"; narrowed in the
+# instrument's review rounds). Every start is timed from the member's own fall-behind (poison.follow_start's own_ms).
+# Exercised only when EVERY treatment run drew FOLLOW_MIN_DELAYS follow delays (its own minute lines; 8 legs of 9
+# members give up to 72) and timed FOLLOW_MIN_STARTS starts from fall-behind over FOLLOW_MIN_MEMBERS members, and the
+# pairs ran on distinct seed salts. K1: the mean draw (follow_ms / follow_delays, pooled over the treatment) within
+# FOLLOW_DRAW_BAND_MS, the normal class's mean 1.5 s (mu 0.5 + tau 1.0), judged over FOLLOW_MIN_DRAWS draws. K2, a hold
+# that outlives its draw: over FOLLOW_LATE_PERCENT percent of the treatment's moved starts timed from fall-behind and
+# not busy at it past FOLLOW_CLAMP_MS (the class's clamp) + the control's p90 over the same kind of starts + that
+# member's AI update (FOLLOW_REACT_MS + guid % FOLLOW_REACT_SPREAD: playerbots' ReactDelay under a master with no AI,
+# and its per-bot yield) + one world tick. A start already seated, drinking, casting or channelling when it fell behind
+# is set aside (reported per side); one that turned busy only inside its hold (a conjure or a drink begun while held) is
+# judged, since the hold opened that standing window. A never-moved start has no first move and is K3's. The busy starts
+# (at the fall-behind and in the hold, apart), the casts begun in a hold and the starts carried over from the last leg
+# (never timed) are reported per side. K3: the never-moved share (arrived legs out, busy and carried starts in) over the
+# control's by more than FOLLOW_STILL_GAP_POINTS percentage points. Keep: the treatment's median start less the
+# control's within FOLLOW_SHIFT_BAND_MS (the draw's median, about 1.2 s, give or take 0.4). Pairs not on distinct salts
+# are not_exercised before K2, K3 or the shift can decide (their counts carry replayed draws), and their reasons are set
+# aside even when K1 or K4, which decide first, kills.
 FOLLOW_MIN_DELAYS = 30
 FOLLOW_MIN_STARTS = 30
 FOLLOW_MIN_MEMBERS = 8
@@ -810,14 +812,15 @@ def _clouds_verdict(sides, measured, rate, kill, misses, notes, result):
 
 def _follow_side(runs):
     """One side's follow readout. From fall-behind (`starts`: n, mean, median, p90 of every start timed from its own
-    fall-behind, a never-moved one at its hold to the leg's close; `non_busy` the same over its non-busy starts), the
-    starts by how they ended (moved and never moved, arrived legs apart, moves with no fall-behind before them), the
-    never-moved share, the busy starts (and by kind), the casts begun between a fall-behind and the first move; from his
-    set-out, kept beside it and reported (`setout`: a never-moved start at the longest leg window plus one world tick,
-    above every measured start); the minute lines' follow delays and their ms, and the mean follow draw
-    (follow_ms / follow_delays: the drawn delay, not the hold it realized); the starts carried over from the last leg
-    (`carried`: never timed, their outcome in the never-moved share). `_calm` (K2's population: the moved, non-busy
-    starts timed from fall-behind) is for the verdict and leaves the receipt."""
+    fall-behind, a never-moved one at its hold to the leg's close; `k2_starts` the same over K2's population, the moved
+    starts not busy when they fell behind, busy inside the hold or not), the starts by how they ended (moved and never
+    moved, arrived legs apart, moves with no fall-behind standing), the never-moved share, the busy starts (`busy`: how
+    many, how many busy at the fall-behind and how many only in the hold, and by kind), the casts begun between a
+    fall-behind and the first move; from his set-out, kept beside it and reported (`setout`: a never-moved start at the
+    longest leg window plus one world tick, above every measured start); the minute lines' follow delays and their ms,
+    and the mean follow draw (follow_ms / follow_delays: the drawn delay, not the hold it realized); the starts carried
+    over from the last leg (`carried`: never timed, their outcome in the never-moved share). `_judged` (K2's population)
+    is for the verdict and leaves the receipt."""
     totals = [((r.get("humanizer") or {}).get("totals") or {}) for r in runs]
     delays = sum(t.get("follow_delays", 0) for t in totals)
     drawn = sum(t.get("follow_ms", 0) for t in totals)
@@ -829,18 +832,20 @@ def _follow_side(runs):
     records = [x for r in runs for x in r.get("follow_records") or []]
     timed = [x for x in records if x["end"] in poison.FOLLOW_TIMED_ENDS]
     own = [x for x in timed if x["own_ms"] is not None]
-    calm = [x for x in own if not x["busy"] and x["end"] == "moved"]
+    judged = [x for x in own if x["end"] == "moved" and not x["busy_fall"]]
     busy = [x for x in timed if x["busy"]]
     still = sum(1 for x in timed if x["end"] == "still")
     spells = Counter(str(c["spell"]) for x in timed for c in x["casts"])
     return dict(
-        starts=_answer_stats([x["own_ms"] for x in own]), non_busy=_answer_stats([x["own_ms"] for x in calm]),
+        starts=_answer_stats([x["own_ms"] for x in own]), k2_starts=_answer_stats([x["own_ms"] for x in judged]),
         moved=len(timed) - still, still=still, arrived=sum(1 for x in records if x["end"] == "arrived"),
         moving=_pooled(runs, "follow_moving"), never_moved_share=still / len(timed) if timed else None,
         moved_unanchored=sum(1 for x in timed if x["end"] == "moved" and x["fall_ms"] < 0),
         carried=sum(1 for x in timed if x["carried"]),
-        busy=dict(starts=len(busy), kinds={name: sum(1 for x in busy if (x["busy_fall"] | x["busy_hold"]) & bit)
-                                           for name, bit in poison.BUSY_KINDS.items()}),
+        busy=dict(starts=len(busy), at_fall=sum(1 for x in busy if x["busy_fall"]),
+                  in_hold=sum(1 for x in busy if not x["busy_fall"]),
+                  kinds={name: sum(1 for x in busy if (x["busy_fall"] | x["busy_hold"]) & bit)
+                         for name, bit in poison.BUSY_KINDS.items()}),
         casts_in_hold=dict(starts=sum(1 for x in timed if x["cast_count"]),
                            casts=sum(x["cast_count"] for x in timed), spells=dict(sorted(spells.items()))),
         setout=_answer_stats(moves + [still_ms] * setout_still), setout_still=setout_still, setout_still_ms=still_ms,
@@ -852,7 +857,7 @@ def _follow_side(runs):
                    setout_timed=r.get("follow_timed"), arrived=r.get("follow_arrived"), legs=r.get("follow_legs"),
                    tick_ms=r.get("tick_ms"))
               for r, t in zip(runs, totals)],
-        _calm=calm)
+        _judged=judged)
 
 
 def _follow_salts(sides, pairs):
@@ -934,25 +939,27 @@ def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
     elif not low <= mean <= high:
         kill.append(f"the mean follow draw was {mean:.0f} ms over {draws} draws, outside {low}-{high} ms (the normal "
                     "class's mean 1.5 s)")
-    calm = (control.pop("_calm"), treatment.pop("_calm"))
+    judged = (control.pop("_judged"), treatment.pop("_judged"))
     if report["format"] != "fall_behind":
         misses.append("the receipts carry no fall-behind (a build from before the instrument fix): K2, K3 and the keep "
                       "shift cannot be read; the set-out timing is reported only")
         return _follow_decision(kill, relative, report["independent_pairs"], exercised, misses, notes, result)
-    if not calm[0] or not calm[1]:
-        misses.append("no non-busy follow start was timed from fall-behind on a side")
+    if not judged[0] or not judged[1]:
+        misses.append("no moved start free at its fall-behind was timed from it on a side")
     else:
-        # K2: a hold that outlives its draw, start by start against its member's own line.
-        p90 = poison._quantile([x["own_ms"] for x in calm[0]], 0.9)
+        # K2: a hold that outlives its draw, start by start against its member's own line, over the moved starts not
+        # busy when they fell behind (a start that turned busy in its hold is judged).
+        p90 = poison._quantile([x["own_ms"] for x in judged[0]], 0.9)
         base = FOLLOW_CLAMP_MS + p90 + report["tick_ms"]
         late = [dict(guid=x["guid"], leg=x["leg"], own_ms=x["own_ms"],
                      line_ms=base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD)
-                for x in calm[1] if x["own_ms"] > base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD]
-        n = len(calm[1])
+                for x in judged[1] if x["own_ms"] > base + FOLLOW_REACT_MS + x["guid"] % FOLLOW_REACT_SPREAD]
+        n = len(judged[1])
         report["k2"] = dict(control_p90_ms=p90, tick_ms=report["tick_ms"], base_line_ms=base, late=len(late),
                             starts=n, share=len(late) / n, late_starts=late)
         if 100 * len(late) > FOLLOW_LATE_PERCENT * n:
-            relative.append(f"{len(late)} of {n} non-busy treatment starts ({len(late) / n:.1%}) came more than "
+            relative.append(f"{len(late)} of {n} treatment starts free at their fall-behind ({len(late) / n:.1%}) "
+                            f"came more than "
                             f"{FOLLOW_CLAMP_MS} ms (the clamp) + the control's p90 {p90} ms + the member's AI "
                             f"update ({FOLLOW_REACT_MS} + guid % {FOLLOW_REACT_SPREAD} ms) + one tick "
                             f"({report['tick_ms']} ms) after their own fall-behind: a hold that outlived its draw "
@@ -980,14 +987,16 @@ def _follow_verdict(sides, measured, kill, misses, notes, result, pairs):
 
 def _follow_decision(kill, relative, independent, exercised, misses, notes, result):
     """poison-follow's order: an absolute kill (K4, K1) first; then pairs not on distinct salts, which make it
-    not_exercised before a relative line (K2, K3, the shift) can decide, those kills set aside in a note; then the
-    relative kills; then the other not_exercised floors; then hold or keep."""
+    not_exercised before a relative line (K2, K3, the shift) can decide; then the relative kills; then the other
+    not_exercised floors; then hold or keep. On pairs not on distinct salts the relative reasons are set aside in a note
+    whatever decides, an absolute kill included: their counts carry replayed draws."""
+    if not independent and relative:
+        notes.append("set aside on pairs not run on distinct seed salts: " + "; ".join(relative))
+        relative = []
     if kill:
         kill += relative
         return result("kill")
     if not independent:
-        if relative:
-            notes.append("set aside on pairs not run on distinct seed salts: " + "; ".join(relative))
         return result("not_exercised")
     if relative:
         kill += relative

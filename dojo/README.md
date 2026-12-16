@@ -474,22 +474,24 @@ formation spot, unfiltered, farther than the formation's stop: `GetDistance(spot
 humanizer's gate arms on). On the turnaround leg his reversed arrow sweeps a healer's spot back through it, so its gate
 re-arms; the start is timed from the last fall-behind. A member still walking in from the last leg is not timed
 (`moving`); one that never moved with its spot still beyond the stop at the leg's close is `still`; one whose spot came
-back inside the stop and stayed (or never left) is `arrived`, neither still nor timed; one that died is `lost`. A
-member at rest but still beyond the stop when he sets out never reached its spot in the last leg, so its gate armed
-there: that start is `carried` (its fall-behind is the set-out; its spot coming back inside ends the carry). Each closed
-start also records what kept the member busy (bits for seated 1, drinking 2 (a drink's aura, which a stand removes),
-casting 4, channelling 8): at its fall-behind (`busy_fall`) and over its hold (`busy_hold`, every kind seen on the
-ticks from its fall-behind up to, not including, the tick that sees its first move, or to the leg's close if it never
-moved; `busy_last_ms` the last such tick, -1 none). The move's own tick always reads free (moving clears a seat, and
-no cast-time spell is cast while moving), so it is never read. It also records the casts and channels begun in that
-hold (`casts`: spell and ms, the first 4; `cast_count`). Pure accounting in `DojoPoisonGeometry.h` (`FollowBegin`,
-`FollowSample`, `FollowEnd`, `FollowOwnMs`, `FollowBusy`, `FollowAtRest`, `FollowMoves`) with native tests. The
-observation's `follow` block gives the legs walked and each leg's walk, each member's starts by how they ended, its
-first moves from his set-out and a record of each start, and the member ticks in combat; each body's `last_action` is
-the tail of playerbots' action buffer (its newest entries). A walk short of 8 legs, a fight, a slime within 70 yards of
-a member, or no start from rest at all is plumbing; members that never followed over 2% of the timed starts (arrived
-legs out) fail the case. A block from a build before the fall-behind fix (no records) is still read, from his set-out
-only.
+back inside the stop and stayed (or never left) is `arrived`, neither still nor timed; one that died is `lost`. A spot
+that comes back inside the stop resets the humanizer's gate, so no fall-behind stands until the next one: a move seen in
+between is no follow start (`fall_ms` -1, untimed, its outcome still counted). A member at rest but still beyond the
+stop when he sets out never reached its spot in the last leg, so its gate armed there: that start is `carried` (its
+fall-behind is the set-out; its spot coming back inside ends the carry). The tick that sees the move reads the world
+after it, so it never ends a hold or a carry. Each closed start also records what kept the member busy (bits for seated
+1, drinking 2 (a drink's aura, which a stand removes), casting 4, channelling 8): at its fall-behind (`busy_fall`) and
+over its hold (`busy_hold`, every kind seen on the ticks from its fall-behind up to, not including, the tick that sees
+its first move, or to the leg's close if it never moved; `busy_last_ms` the last such tick, -1 none). The move's own
+tick always reads free (moving clears a seat, and no cast-time spell is cast while moving), so it is never read. It also
+records the casts and channels begun in that hold (`casts`: spell and ms, the first 4; `cast_count`). Pure accounting in
+`DojoPoisonGeometry.h` (`FollowBegin`, `FollowSample`, `FollowEnd`, `FollowOwnMs`, `FollowBusy`, `FollowAtRest`,
+`FollowMoves`) with native tests. The observation's `follow` block gives the legs walked and each leg's walk, each
+member's starts by how they ended, its first moves from his set-out and a record of each start, and the member ticks in
+combat; each body's `last_action` is the tail of playerbots' action buffer (its newest entries). A walk short of 8 legs,
+a fight, a slime within 70 yards of a member, or no start from rest at all is plumbing; members that never followed over
+2% of the timed starts (arrived legs out) fail the case. A block from a build before the fall-behind fix (no records) is
+still read, from his set-out only.
 
 The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
 
@@ -614,25 +616,25 @@ What each case can show:
   control that failed its own K2 line, and replayed one seeded stream in every treatment run). Every start is now timed
   from the member's own fall-behind to its first move (a never-moved one at its hold to the leg's close). A start
   carried over from the last leg is never timed: it is out of the timed starts, K2 and the keep median, and its outcome
-  counts in K3. Busy starts (seated, drinking, casting or channelling at the fall-behind or on any tick of the hold
-  before the move), carried starts, the casts begun inside a hold and the set-out timing are reported per side, not
-  judged.
+  counts in K3. A start already seated, drinking, casting or channelling when it fell behind is set aside from K2 on
+  both sides; one that turned busy only inside its hold (a conjure or a drink begun while held) stays in K2, since the
+  hold opened that standing window. Busy starts (at the fall-behind and in the hold, apart), carried starts, the casts
+  begun inside a hold and the set-out timing are reported per side.
 
   | poison-follow | Line |
   |---|---|
   | `not_exercised` | unless every treatment run drew at least 30 follow delays and timed at least 30 starts from fall-behind over at least 8 members, and the pairs ran on distinct salts (both arms staged the same one and each run's log states it); never a keep |
   | K1 (kill) | the mean follow draw, pooled over the treatment, outside 1250-1750 ms, judged over at least 100 draws; fewer is a miss |
-  | K2 (kill) | more than 1% of the treatment's moved, non-busy starts more than 4000 ms + the control's p90 over the same kind of starts + that member's AI update (100 + guid % 201 ms) + one world tick after their own fall-behind: a hold that outlives its draw (a never-moved start has no first move: it is K3's) |
+  | K2 (kill) | more than 1% of the treatment's moved starts not busy when they fell behind (busy only inside the hold counts) more than 4000 ms + the control's p90 over the same kind of starts + that member's AI update (100 + guid % 201 ms) + one world tick after their own fall-behind: a hold that outlives its draw (a never-moved start has no first move: it is K3's) |
   | K3 (kill) | the treatment's never-moved share over the control's by more than 1 percentage point (arrived legs out on both sides, busy and carried starts in) |
   | K4 (kill) | the shared hits, deaths and cost lines |
   | keep | the median shift from fall-behind, treatment minus control, within 800-1600 ms; under 800 is a miss, over 1600 a kill |
 
-  The order: absolute kills (K4, K1); then pairs not on distinct salts, `not_exercised` before K2, K3 or the shift
-  can decide (their counts carry replayed draws; a kill they would have made is named in a note); then the relative
-  kills (K2, K3, a shift over the band); then the other `not_exercised` floors; then `hold` or `keep`. There is no
-  control gate, since K3 is relative to the control. Receipts from before the fix
-  (no fall-behind) leave K2, K3 and the keep shift unread, a miss, and are `not_exercised`. Stacking, herd and facing
-  are reported, not judged.
+  The order: absolute kills (K4, K1); then pairs not on distinct salts, `not_exercised` before K2, K3 or the shift can
+  decide (their counts carry replayed draws; a kill they would have made is named in a note, even when K1 or K4 kills);
+  then the relative kills (K2, K3, a shift over the band); then the other `not_exercised` floors; then `hold` or `keep`.
+  There is no control gate, since K3 is relative to the control. Receipts from before the fix (no fall-behind) leave K2,
+  K3 and the keep shift unread, a miss, and are `not_exercised`. Stacking, herd and facing are reported, not judged.
 - **`poison-clouds`** is the urgent case: a static zone under every member of the owner's party, so the H2 urgent delay
   on the hazard exit acts, with every stock combat strategy on. Both sides sample the party.
 
