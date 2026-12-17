@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import mysql
 from .layout import Layout, LayoutError, norm
-from .provision import ra_credentials
+from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError
 
 PREFLIGHT = "scripts/dojo/preflight.ps1"
@@ -89,6 +89,7 @@ def dry_run(layout: Layout, timeout: float = 3600, log=print) -> int:
     preflight(layout)
     _require_mysql(layout)
     _ports_free(layout)
+    link_exe_configs(layout, log=log)
     stdout = layout.logs / f"worldserver-dry-run-{time.strftime('%Y%m%d_%H%M%S')}.log"
     layout.logs.mkdir(parents=True, exist_ok=True)
     log(f"worldserver --dry-run (auto-setup from {layout.roots['core']}); output -> {norm(stdout)}")
@@ -150,6 +151,7 @@ def start(layout: Layout, timeout: float = 900, log=print) -> int:
     preflight(layout)
     _require_mysql(layout)
     _ports_free(layout)
+    link_exe_configs(layout, log=log)
     stdout = layout.logs / f"worldserver-{time.strftime('%Y%m%d_%H%M%S')}.out"
     p = mysql.spawn_detached(worldserver_args(layout), cwd=layout.runtime, stdout=stdout, env=child_env())
     log(f"started worldserver pid {p}; waiting for RA on 127.0.0.1:{layout.ports['ra']}")

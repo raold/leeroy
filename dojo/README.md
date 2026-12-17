@@ -146,6 +146,37 @@ latch, the stimulus needs him engaged, and nobody is in combat between the trigg
 not a natural event; dungeon-clear's kernel tests cover a latch ended by a wipe. The plain `toc-full` still refuses the
 stimulus.
 
+`--target icc-anchor-fall` and `--target icc-anchor-fall-dead` are #628's proof of dungeon-clear 0014 (never send the
+raid down to a tank that fell through the floor). Each is the `icc-deathwhisper` run with one token-scoped stimulus.
+The first time an observation shows the leader on the Lower Spire floor (x -215 to -118, z 34 to 37: past the entrance
+ramp, before the ramp up to Marrowgar), Marrowgar not started and all ten members alive, owned, pinned and out of
+combat, the driver sends `dojo offline drop-tank <token>` once (`drop-tank-dead` for the second target). The native
+admission rechecks all of it and its trial. `drop-tank` clears the motion of dc's elected leader tank and teleports it
+to D1's stop, (-135.7, 2217.8, -98.8), where dc's stuck-combat clear left the tank on 2026-12-17. `drop-tank-dead` does
+that to every tank bot of the raid, the run owner last, and once each has landed kills it there (no killer, so a PvE
+death) and declines a Soulstone or Ankh offer, so dc's anchor is the run owner's corpse. Nothing else is supplied. A
+refusal is retried while the observation says it is due and counted by code; 30 fail the run as plumbing, and a raid
+that leaves the hall without the drop fails it as `anchor_drop_never_applied`.
+
+The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the instance the
+drop was made in (the job reports 0 until the raid enters; a fan-out line counts through its anchor's latest
+`run-instance transition`). A refusal counts only with `anchor_z` below 0, the anchor under the floor, so it is tied to
+the drop by position as well as by time. "On the floor" is z >= 20: every legitimate spot before Marrowgar is at z >=
+27.9 (trailing members are often still in the entrance corridor or on the ramp when the leader reaches the hall), and
+every spot under the floor is at z <= -59. `icc-anchor-fall` passes on Deathwhisper's kill with: exactly one
+`dc_stranded_anchor_refused map=631` for the dropped anchor with `alive=1 recovered=1` onto another member, within 240
+s of the drop; no `stranded-recovery: ... teleported to the tank` line after the drop; the tank back on the floor from
+2 s after that line; and every other living member on the floor from the drop until Marrowgar's state moves (or the
+job restarts or leaves the instance). The job's own time to the kill is reported against the clean runs' 1578 s and
+1524 s, not judged. `icc-anchor-fall-dead` passes with at least one refusal and every one a corpse hold for the run
+owner (`alive=0 recovered=0 target=0`), the first within 240 s, no fan-out and every living member on the floor. The dead
+target's observation ends when the job's restart is back to running, the job ends, Deathwhisper is down, or 900 s after
+the drop, and the receipt says which (`anchor_window`), without judging it. These bars were fixed on 2026-12-17, before
+any receipt. Observations carry `anchor_drop` (trial, state, the dropped tanks, where they landed, kills, declined
+offers) and `guard`, true when the candidate's dungeon-clear has 0014's run
+state. A candidate without it never passes: its receipt is the baseline, with `baseline.fan_out_reproduced` true when
+every member the recovery could move was sent down to the anchor.
+
 `--target offline-native-stall` requests the ordinary ten-minute native stall
 limit and records a plateau by holding the ten owned synthetic bots through the
 external-control fence. It changes no clock or deadline. The actual job must
@@ -415,7 +446,7 @@ owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute
 The rez case proves outcome safety for whichever rezzer wins the body (no hit, no death, raised). Group rez's own start check is proven by the native and Python tests, and by the case only in a run where group rez started a cast: each run reports `group_rez_starts`, `dc_rez_starts` and `group_rez_exercised`, and the gate and campaign lines say "group rez start check: not exercised" when no run exercised it. A start is group rez's when its `dojo_poison_rez_start` line is the latest earlier one with the caster guid, body guid and spell of group rez's own `group_rez_cast` line; a cast line without such a start, or a start that the log and the observation do not both carry, is a plumbing failure.
 
 `rez-solo` makes group rez the only rezzer, so its start check, lane bands and walk to a cast spot run in a world. Dungeon-clear's own rez is out with the clear: the fixture sends `dc off` the moment the body lies. That is the least invasive option because `DungeonClear.PostCombatRez = 0` would only make the clear switch itself off at the death too, through its death path and a config change, and the two end the same. Playerbots' own rez needs no switch: it only looks for a dead member within twice its `SpellDistance` (57 yd) and in sight, while group rez walks a rezzer in from up to 100 yd and holds its AI while it walks. So the party waits about 66 yd away, on the clear's own route out of the hall (the cross runs walked through it), and the owner stays within playerbots' 100 yd auto-release distance. The lanes, Patchwerk's death and the corridor are as in the other cases; the rezzer walks into the lanes to the body.
-The fixture reports `solo` (dc off, the nearest other rezzer's distance to the body when it fell, as playerbots measures its reach, and that reach), `raised_ms`, and for each start how far its caster walked from where it stood when the body fell and its distance to the body. The log counts carry each `group_rez_spot` line's yards. A run that did not isolate group rez is a plumbing failure, never a verdict on it: dc still on, a rezzer within the reach when the body fell, or any start that is not group rez's (a walker group rez released for a passing slime could still start its own rez). The 35 s bound is #544's dc-off hall replay's slowest raise (12 s, rezzers beside the body), plus the walk-in at the 7 yd/s run speed taken whole (66 yd, 10 s, since a cast spot can lie past the body), plus two lane waves (10 s) for a start refused for a passing slime, plus 3 s for group rez's 1 s pass, the walk-in hold and the accept. The raise is tied to the cast so that a body that came up another way (a corpse run, a self-rez) after an interrupted or refused group rez cast never passes: the fixture's clock moves once a world tick and a cast never ends before its prepared cast time out of combat (0.5 s early), and the dead bot accepts on its next AI tick (the receipts show 92-112 ms; 3 s covers a slow or held tick). The report carries `group_raise_lag_ms`.
+The fixture reports `solo` (dc off, the nearest other rezzer's distance to the body when it fell, as playerbots measures its reach, and that reach), `raised_ms`, and for each start how far its caster walked from where it stood when the body fell and its distance to the body. The log counts carry each `group_rez_spot` line's yards. A run that did not isolate group rez is a plumbing failure, never a verdict on it: dc still on, a rezzer within the reach when the body fell, or any start that is not group rez's (a walker group rez released for a passing slime could still start its own rez). The 35 s bound is #544's dc-off hall replay's slowest raise (12 s, rezzers beside the body), plus the walk-in at the 7 yd/s run speed taken whole (66 yd, 10 s, since a cast spot can lie past the body), plus two lane waves (10 s) for a start refused for a passing slime, plus 3 s for group rez's 1 s pass, the walk-in hold and the accept. The raise is tied to the cast so that a body that came up another way (a corpse run, a self-rez) after an interrupted or refused group rez cast never passes: the fixture's clock moves once a world tick and a cast never ends before its prepared cast time out of combat (0.5 s early), and the dead bot accepts on its next AI tick (the receipts show 92-112 ms; 3 s covers a slow or held tick). The report carries `group_raise_lag_ms`. From core #28716 (in 020e207d) the core refuses a rez accept during the corpse-reclaim delay and playerbots #3116 holds the accept until it ends: at the stock `Death.CorpseReclaimDelay.PvE = 1` every body came up about 29 s after it fell, some 14 s after group rez's only cast had finished, and the case failed 0/3 (2026-12-17). The window stays as it is, because it is what ties the raise to the cast; the training rules set live's `PvE = 0` instead (no delay, so the accept follows the cast as on the old core), and a raise with no cast before it still fails.
 
 **The clouds case.** Codex asked (#603, thread 4901153582) for a running-world receipt of the humanizer's urgent delay
 on hazard exits, with competing stock strategies on, and no other case makes it act: Living Poison walks (its exit goes
@@ -1189,7 +1220,8 @@ schema (this machine under any name: loopback, host name or interface address,
 is the live server) or uses the live database user; a production or busy port,
 whether the layout requests it or a training `worldserver.conf` or
 `authserver.conf` would bind it (a missing key means AzerothCore's default);
-a non-loopback dojo endpoint; missing client data; and a core or playerbots
+a non-loopback dojo endpoint; a `runtime/bin/configs` that is not a link to the
+training configs (core #28351 reads module configs there); missing client data; and a core or playerbots
 checkout that does not descend from the baseline commits in the provenance
 manifest. A candidate for a core move is rebased onto a newer upstream and no
 longer descends from the live checkouts: its layout names those upstream commits
@@ -1305,15 +1337,19 @@ command line or a log.
 | `db-init` | writes `<server root>/my.ini` (loopback, its own port and data folder, X plugin, named pipes, shared memory, binary log and performance schema off, a small buffer pool) and initializes a fresh data folder with the installed MySQL binaries; an `--init-file` sets the root password, creates the four dojo schemas and a user with `ALL` on exactly those (`_` escaped in the grants) and nothing else |
 | `db-start` / `db-stop` / `db-status` | runs `mysqld --defaults-file=<my.ini>` as a hidden below-normal-priority process (never a Windows service), shuts it down with `mysqladmin shutdown`, reports it |
 | `db-check` | the instance's identity and options, its schema set, its users, the restricted user's exact grants and four refusals (create a schema, read `mysql.user`, grant itself more, drop another schema's table) |
-| `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json`; `--scenario` pins a manifest's hash in `mod_dojo.conf` |
+| `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json` and links `bin/configs` to it (below); `--scenario` pins a manifest's hash in `mod_dojo.conf` |
 | `schema-build` | runs the staged worldserver with `--dry-run`: the core's own auto-setup builds and updates the dojo schemas from the dojo core's SQL (`SourceDirectory`), the playerbots module's included, then loads the world once and exits |
 | `accounts` | creates the RA admin (gm level 3, password kept in `secrets/ra.json`) and the fixture account (its password discarded) and points realm 1 at the dojo world port |
-| `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
+| `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment, `bin/configs` linked first), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
 | `acceptance --scenario <json>` | opens the training arena, verifies both actors, closes it and compares the fixture rows before and after (see below) |
 
 The training configs are each `.dist` with a reviewed set of differences:
 loopback `BindIP` and `Ra.IP`, `MapUpdate.Threads = 0`, no console, RA on,
-SOAP off and no raised process priority for the worldserver; for playerbots,
+SOAP off and no raised process priority for the worldserver, and live's
+`Death.CorpseReclaimDelay.PvE = 0` (core #28716 holds a rez accept for the
+delay, which live never has; PvP keeps the stock delay; an instance provisioned
+before that rule fails the preflight until `provision --configs-only --only
+worldserver.conf` rewrites its config); for playerbots,
 no random-bot population, accounts, guilds or arena teams, no queues and no
 cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every
@@ -1324,6 +1360,19 @@ before any start, and the armed worker checks the effective values again
 world buffs, random-bot settings) and refuses its scenario if any differs.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
+
+Where the worldserver finds its module configs depends on the core. Up to
+03fe7958 it reads `configs/modules/` relative to its working directory, the
+instance. Core #28351 (36f812e9e, in 020e207d) reads them on Windows from
+`<exe dir>/configs/`, which is the instance's `bin/configs/`, and a first boot
+without them dies ("Not found modules config files", "Playerbots database is not
+specified"). So `provision`, `schema-build`, `world-start` and `pb-acceptance`
+make `bin/configs` a junction (a directory symlink elsewhere) to the instance's
+`configs/` before the worldserver runs: both cores read the one copy the
+preflight checks. It is idempotent and refuses anything else already at
+`bin/configs` and a `configs/` inside the live configs or build. The preflight
+fails a `bin/configs` that is not a link to the training configs, since that core
+would load module configs (the playerbots database among them) no check had read.
 
 ### Scenarios and fixtures
 
