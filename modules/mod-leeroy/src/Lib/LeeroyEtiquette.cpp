@@ -507,6 +507,14 @@ bool RearmAfterFight(Ritual& ritual, bool bossEngaged, bool leaderFighting)
     return true;
 }
 
+bool FightSpendsCancel(Stage before, Ritual const& ritual, HisTimer& timer)
+{
+    if (before == Stage::Done || ritual.stage != Stage::Done || !ritual.doneByFight || timer.cancelledMs == 0)
+        return false;
+    timer.cancelledMs = 0;
+    return true;
+}
+
 char const* StageCode(Stage stage)
 {
     switch (stage)

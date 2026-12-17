@@ -77,7 +77,7 @@ struct HisTimer
 {
     std::uint64_t endMs = 0;         // 0: none running
     std::uint64_t endedMs = 0;       // when the bar ran out (a cancel is not an end); cleared by a new bar or a cancel
-    std::uint64_t cancelledMs = 0;   // when he last cancelled; cleared by a new bar
+    std::uint64_t cancelledMs = 0;   // when he last cancelled; cleared by a new bar or a fight (FightSpendsCancel)
     std::uint32_t seconds = 0;
 };
 
@@ -221,6 +221,10 @@ void NewAttempt(Ritual& ritual);
 // Released by a fight the boss never joined (a patrol, an add) and the leader is out of combat again: the pull is
 // still to come, so the ritual starts over, without a second ready check. True when it did.
 bool RearmAfterFight(Ritual& ritual, bool bossEngaged, bool leaderFighting);
+// After a Step from `before`: a fight that released the ritual on that step spends his cancel with it (the cancel
+// holds "unless he starts a new bar or a fight starts first"), so the pull RearmAfterFight brings back gets its
+// normal countdown. True when it cleared a cancel.
+bool FightSpendsCancel(Stage before, Ritual const& ritual, HisTimer& timer);
 char const* StageCode(Stage stage);
 
 // ---------------------------------------------------------------------------------------------------------------

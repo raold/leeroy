@@ -891,3 +891,57 @@ LEEROY_TEST(Etiquette_APatrolFightRearmsTheBossPull)
     Step(pulled, At(kBotPullSeconds * 1000));
     CHECK(!Holds(pulled) && !RearmAfterFight(pulled, false, false));
 }
+
+LEEROY_TEST(Etiquette_AFightSpendsHisCancel)
+{
+    // He cancels the pull, then a patrol reaches the leader: the fight releases the ritual and spends his cancel with
+    // it, so once the patrol is down the boss pull gets its countdown, not his cancel's hold again.
+    HisTimer timer;
+    Ritual ritual;
+    Step(ritual, At(0));                                // the ready check
+    ApplyPullSignal(timer, {0}, 2000);                  // his /dbm pull 0
+    RitualInputs in = At(3000);
+    in.hisCancelHolding = HisCancelHolds(timer, in.nowMs);
+    Stage before = ritual.stage;
+    Step(ritual, in);
+    CHECK(ritual.stage == Stage::HisCancel);
+    CHECK(!FightSpendsCancel(before, ritual, timer) && HisCancelHolds(timer, 3000));   // no fight: it stands
+    in = At(8000);
+    in.fighting = true;
+    in.hisCancelHolding = HisCancelHolds(timer, in.nowMs);
+    before = ritual.stage;
+    Step(ritual, in);
+    CHECK(!Holds(ritual) && ritual.doneByFight);
+    CHECK(FightSpendsCancel(before, ritual, timer));
+    CHECK(!HisCancelHolds(timer, 8000) && !HisBarHolds(timer, 8000));
+    CHECK(RearmAfterFight(ritual, false, false));
+    in = At(20000);                                     // well inside kHisCancelHoldMs of his cancel
+    in.hisCancelHolding = HisCancelHolds(timer, in.nowMs);
+    RitualActions a = Step(ritual, in);
+    CHECK(ritual.stage != Stage::HisCancel);
+    CHECK(!a.startReadyCheck && a.startTimer && ritual.stage == Stage::BotTimer);
+
+    // Only the step a fight ends spends it: not a ritual already done, not a countdown that ran out, and with no
+    // cancel there is nothing to spend.
+    HisTimer kept;
+    ApplyPullSignal(kept, {0}, 1000);
+    Ritual done;
+    done.stage = Stage::Done;
+    done.doneByFight = true;
+    CHECK(!FightSpendsCancel(Stage::Done, done, kept) && HisCancelHolds(kept, 2000));
+    Ritual ranOut;
+    in = At(0);
+    in.readyCheck = false;
+    Step(ranOut, in);
+    before = ranOut.stage;
+    Step(ranOut, At(kBotPullSeconds * 1000));
+    CHECK(!Holds(ranOut) && !FightSpendsCancel(before, ranOut, kept) && HisCancelHolds(kept, 2000));
+    HisTimer none;
+    Ritual fought;
+    Step(fought, At(0));
+    in = At(1000);
+    in.fighting = true;
+    before = fought.stage;
+    Step(fought, in);
+    CHECK(fought.doneByFight && !FightSpendsCancel(before, fought, none) && none.cancelledMs == 0);
+}

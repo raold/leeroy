@@ -806,6 +806,17 @@ void TickRituals(std::uint64_t now, Et::Switches const& sw)
         if (record.ritual.stage == Et::Stage::Done && before != Et::Stage::Done)
             LogPull(groupLow, in.hisTimerEndedRecently ? "his" : "bot", 0, "release", record.bossEntry,
                 Et::StageCode(before));
+        if (barGroup == groupLow)
+        {
+            std::uint64_t const cancelled = bar.cancelledMs;
+            if (Et::FightSpendsCancel(before, record.ritual, bar))
+            {
+                // Unless he cancelled again since this tick read his bar.
+                std::lock_guard guard(shared);
+                if (hisBarGroup == groupLow && hisBar.cancelledMs == cancelled)
+                    hisBar.cancelledMs = 0;
+            }
+        }
         bool const hold = Et::Holds(record.ritual)
             || (sw.PullTimer() && in.humanPresent && (in.hisTimerRunning || in.hisCancelHolding));
         std::lock_guard guard(shared);
