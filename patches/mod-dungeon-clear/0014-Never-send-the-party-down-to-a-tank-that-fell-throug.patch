@@ -1,6 +1,6 @@
-From 4072c3dbdb2678d8aaf973345c1123d717efcc0d Mon Sep 17 00:00:00 2001
+From 9b3c571c8b110d6451fd173c4ee14f3efe39e93f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 17 Dec 2026 06:34:49 -0500
+Date: Thu, 17 Dec 2026 07:07:06 -0500
 Subject: [PATCH 14/14] Never send the party down to a tank that fell through
  the floor
 
@@ -26,9 +26,13 @@ When the members it would move are most of the living party on the map
 ANCHOR_BELOW_PARTY_YD (10 yd) below their median z, the fan-out is
 refused. A tank bot (alive, not a human's, not on a vehicle) has its
 motion cleared and is teleported back onto the spot of the mover
-standing nearest that median; a corpse or a human anchor is not moved
-and nobody else is either, which leaves the run to its other
-recoveries. The pull camp is left where it is. Either way the
+standing nearest that median, and its cached route is dropped (the
+long path, follower cursor, current hop, any in-flight async build and
+the cached next boss), as DungeonEventExecutor::RelocateParty and the
+ICC gunship pass's DropRoute do after their teleports, so the next
+Advance rebuilds from the floor instead of from under it. A corpse or a
+human anchor is not moved and nobody else is either, which leaves the
+run to its other recoveries. The pull camp is left where it is. Either way the
 no-progress clock is re-armed as after a rescue, so the action does not
 run every tick, and one line is logged, at most once per anchor a
 minute (DcRunState::strandedRefusedAnchorRaw/LogMs):
@@ -58,10 +62,10 @@ once per anchor a minute, wrap-safe.
  conf/mod_dungeon_clear.conf.dist              |   6 +-
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 ++
  .../DungeonClear/Util/DcStrandedDecision.h    | 103 ++++++++++++++++
- .../DungeonClear/Util/DcStrandedRecovery.cpp  |  85 ++++++++++++-
+ .../DungeonClear/Util/DcStrandedRecovery.cpp  | 108 ++++++++++++++++-
  .../DungeonClear/Util/DcStrandedRecovery.h    |   5 +
  t/TestStrandedRecovery.cpp                    | 113 ++++++++++++++++++
- 6 files changed, 317 insertions(+), 2 deletions(-)
+ 6 files changed, 340 insertions(+), 2 deletions(-)
 
 diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
 index ebd0f9e..e6bc4e7 100644
@@ -227,10 +231,19 @@ index 988382d..84452e3 100644
  
  #endif  // _PLAYERBOT_DCSTRANDEDDECISION_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
-index b5dbbe4..4455a5b 100644
+index b5dbbe4..82cedfb 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
-@@ -14,6 +14,7 @@
+@@ -7,19 +7,23 @@
+ 
+ #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/DcApproachState.h"
+ #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+ #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
@@ -238,10 +251,35 @@ index b5dbbe4..4455a5b 100644
  #include "Ai/Dungeon/DungeonClear/Util/DcPullPlanner.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRunProgress.h"
-@@ -165,6 +166,58 @@ namespace
+ #include "Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
++#include "Ai/Dungeon/DungeonClear/Util/DungeonPathFollower.h"
+ 
+ #include <cmath>
+ #include <optional>
+@@ -165,6 +169,78 @@ namespace
          d.anchor = d.runOwner;
          return d;
      }
++
++    // Drop every cached route artifact of the tank that was just teleported, as
++    // DungeonEventExecutor::RelocateParty and the ICC gunship pass's DropRoute do
++    // after theirs: the long-path polyline, its follower cursor, the current hop
++    // and any in-flight async build all start where the tank stood before (under
++    // the floor), and the cached next boss is re-derived from where it stands now.
++    void DropRoute(AiObjectContext* context)
++    {
++        DcApproachState& appr = context->GetValue<DcApproachState&>(DcKey::ApproachState)->Get();
++        appr.longPathTargetEntry = 0;
++        appr.longPathExpiresMs = 0;
++        appr.pendingPathJob = 0;
++        appr.pendingPathSinceMs = 0;
++        context->GetValue<ChunkedPathfinder::Result&>(DcKey::LongPath)->Reset();
++        context->GetValue<DungeonFollowerState&>(DcKey::FollowerState)->Get() = DungeonFollowerState{};
++        context->GetValue<uint32>(DcKey::CurrentHop)->Set(0u);
++        context->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Reset();
++    }
 +
 +    // One member the rescue would move, with the distances its line reports.
 +    struct Stray
@@ -270,6 +308,8 @@ index b5dbbe4..4455a5b 100644
 +            anchor->NearTeleportTo(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(),
 +                                   anchor->GetOrientation(), /*casting*/ false, /*vehicle*/ false,
 +                                   /*withPet*/ true);
++            if (PlayerbotAI* anchorAI = GET_PLAYERBOT_AI(anchor))
++                DropRoute(anchorAI->GetAiObjectContext());
 +        }
 +
 +        DcRunState& run = DcRun::Of(leaderAI);
@@ -297,7 +337,7 @@ index b5dbbe4..4455a5b 100644
  }
  
  namespace DcStrandedRecovery
-@@ -273,7 +326,11 @@ namespace DcStrandedRecovery
+@@ -273,7 +349,11 @@ namespace DcStrandedRecovery
          float const ly = leader->GetPositionY();
          float const lz = leader->GetPositionZ();
  
@@ -310,7 +350,7 @@ index b5dbbe4..4455a5b 100644
          for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
          {
              Player* member = ref->GetSource();
-@@ -287,6 +344,7 @@ namespace DcStrandedRecovery
+@@ -287,6 +367,7 @@ namespace DcStrandedRecovery
                  continue;                       // dead members are the rez recovery's job
              if (member->GetMapId() != leader->GetMapId())
                  continue;
@@ -318,7 +358,7 @@ index b5dbbe4..4455a5b 100644
              if (!GET_PLAYERBOT_AI(member))       // bots only, never a human
                  continue;
              // Never a rider. NearTeleportTo ejects a passenger and leaves the
-@@ -300,6 +358,31 @@ namespace DcStrandedRecovery
+@@ -300,6 +381,31 @@ namespace DcStrandedRecovery
              if (!DcStrandedDecision::IsStranded(strandedDist, campDist, bounds.maxSpread,
                                                  bounds.campSpread))
                  continue;                       // in range — not stranded

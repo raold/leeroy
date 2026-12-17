@@ -921,7 +921,7 @@ example = '2026-12-12 22:29:00 dc_boss_contact entry=36855 boss="Lady Deathwhisp
 id = "dc_stranded_anchor"
 name = "Dungeon-clear's stranded rescue never sends the party down to a tank under the floor"
 prs = [628]
-note = "Dungeon-clear's own lines reach Playerbots.log only while its channel falls back there; mod_dungeon_clear.conf routes it to DungeonClear.log, which has no times and is not read, so both rows are observed only. A refusal needs a tank that fell through a floor (about one ICC Lower Spire run in ten), so the planned dojo repro is the first proof."
+note = "DungeonClear.log is not read, so both rows are observed only. First proof, planned after the core move (#628's body): an armed offline icc-deathwhisper run whose leader tank is teleported to the 12-17 stop under the floor (-135.7, 2217.8, -98.8) logs one anchor_back and no fan-out; a dead-tank variant one anchor_held; the controls (ToC wipe, ICC, Ulduar, Naxx) neither."
 
 [[feature.evidence]]
 id = "anchor_back"
