@@ -95,6 +95,14 @@ install.
   already released is never renumbered or rewritten (installed entries are recognized by commit
   ancestry or stable patch id; a changed one is a new patch). The dojo's series
   (`patches/dojo/mod-playerbots`) applies on top of the local playerbots series.
+- The one exception is a move of a module's upstream base: a PR that bumps that module's pins in
+  `build.yml` and `verify.yml`. When the old entries no longer apply to the new base, it re-exports
+  the module's whole series onto that base, keeping every name and rewriting released entries in
+  place. The live checkout moves to the same rebased series at the same native release, so stable
+  patch ids match again there. The PR keeps unchanged entries byte for byte, lists every rewritten
+  entry with its conflict resolution, and gives a reproducibility receipt (the tree `git am --3way`
+  gives on a fresh clone at the new base). Its pin bumps ride in the same PR: the live-base step
+  must check the series against the base it is written for, and splitting them leaves one PR red.
 
 ### Feature switches
 
