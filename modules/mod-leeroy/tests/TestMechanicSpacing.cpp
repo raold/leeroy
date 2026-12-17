@@ -142,12 +142,15 @@ LEEROY_TEST(SpacingCrowdedIsTheNearestOtherOnTheFloorInsideTheSpacing)
 LEEROY_TEST(SpacingStepsStraightAwayAndOnlyAsFarAsClearsTheNearest)
 {
     HazardPoint const at{0, 0, 0};
-    // One member 8 yards east: 1.5 yards west clears it.
+    // One member 8 yards east: 2 yards west clears it (and every spot offered clears it, at most kSpacingStepOffers).
     auto steps = SpacingSteps(at, {{8, 0, 0}}, kYards, {}, {}, kReach, 0.0f);
-    CHECK_EQ(steps.size(), std::size_t(7));
+    CHECK_EQ(steps.size(), kSpacingStepOffers);
+    for (HazardPoint const& step : steps)
+        CHECK(NearestTo(step, {{8, 0, 0}}) >= kYards + kSpacingSlackYards - 0.01f);
     CHECK(Near(steps.front().x, -(kYards + kSpacingSlackYards - 8.0f)));
     CHECK(Near(steps.front().y, 0.0f));
-    // One on top of the bot's elbow: never more than kSpacingStepYards an answer.
+    // One on top of the bot's elbow: no spot within reach clears it, so the one that clears most, straight away and
+    // never more than kSpacingStepYards an answer.
     steps = SpacingSteps(at, {{2, 0, 0}}, kYards, {}, {}, kReach, 0.0f);
     CHECK(Near(Distance(at, steps.front()), kSpacingStepYards));
     CHECK(steps.front().x < 0);
@@ -447,14 +450,47 @@ LEEROY_TEST(SpacingHoldsTheSpotItGotSpacedOn)
 
 namespace
 {
+// The step before #606's ring-edge fix, for the replays: as far as clears the nearest by kSpacingSlackYards, 0.5 to 3
+// yards, away from the crowd, straight, then turned 30, 60 and 90 degrees either way; every one that keeps the
+// leashes, in that order.
+std::vector<HazardPoint> OldSpacingSteps(HazardPoint at, std::vector<HazardPoint> const& others,
+    std::vector<SpacingLeash> const& leashes)
+{
+    float const nearest = NearestTo(at, others);
+    if (!(nearest < kYards))
+        return {};
+    float vx = 0;
+    float vy = 0;
+    for (HazardPoint const& other : others)
+    {
+        float const distance = Distance(at, other);
+        if (distance >= kYards || distance < 0.01f)
+            continue;
+        vx += (at.x - other.x) / distance * (kYards - distance) / kYards;
+        vy += (at.y - other.y) / distance * (kYards - distance) / kYards;
+    }
+    float const heading = std::hypot(vx, vy) > 1e-4f ? std::atan2(vy, vx) : 0.0f;
+    float const length = std::clamp(kYards + kSpacingSlackYards - nearest, kSpacingMinStepYards, 3.0f);
+    std::vector<HazardPoint> steps;
+    for (float const turn : {0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f})
+    {
+        float const angle = heading + turn * kPi / 180.0f;
+        HazardPoint const step{at.x + std::cos(angle) * length, at.y + std::sin(angle) * length, at.z};
+        if (SpacingKeepsLeashes(at, step, leashes))
+            steps.push_back(step);
+    }
+    return steps;
+}
+
 // One spacing bot answering once a row, the way Guild/MechanicJob.cpp carries it: a hold it got (reaching its step,
 // or standing clear), the trigger that hold gives, and a step walked to by the next row. `hold` false is the rule
-// before the fix: every answer at the encounter's distance.
+// before the hold: every answer at the encounter's distance; `oldStep` the step before the ring-edge fix.
 struct ReplayBot
 {
     HazardPoint at;
     std::optional<HazardPoint> held;
     bool hold = true;
+    bool oldStep = false;
     int steps = 0;
 
     void Answer(std::vector<HazardPoint> const& others, std::vector<SpacingLeash> const& leashes)
@@ -465,7 +501,8 @@ struct ReplayBot
             held = SpacingHoldAfter(mine, at, !SpacingCrowded(at, others, kYards));
             return;
         }
-        auto const options = SpacingSteps(at, others, kYards, leashes, {}, kReach, 0.0f);
+        auto const options = oldStep ? OldSpacingSteps(at, others, leashes)
+                                     : SpacingSteps(at, others, kYards, leashes, {}, kReach, 0.0f);
         if (options.empty())
             return;
         ++steps;
@@ -518,8 +555,8 @@ LEEROY_TEST(SpacingHoldEndsThePhaseTwoJostleAtTheLine)
 LEEROY_TEST(SpacingHoldStillWalksABotOutOfTheTankPile)
 {
     // Stock's regroup walks a ranged bot onto the tank spot (the receipt: 17 walks in phase two, nearest member at
-    // the destination 0.0 yards). It holds nothing there and steps out, a step a row, until no member is inside
-    // kSpacingHoldYards; it never leaves the regroup ring.
+    // the destination 0.0 yards). It holds nothing there and steps out, a step a row (a full reach first, then what
+    // clears), until no member is inside kSpacingHoldYards; it never leaves the regroup ring.
     SpacingEncounter const encounter = *SpacingEncounterOn(631);
     HazardPoint const ring = encounter.regroup;
     std::vector<SpacingLeash> const leashes{{ring, encounter.regroupYards}};
@@ -528,11 +565,94 @@ LEEROY_TEST(SpacingHoldStillWalksABotOutOfTheTankPile)
     std::vector<HazardPoint> const pile{ring, ring}; // both tanks
     for (int row = 0; row < 10; ++row)
         bot.Answer(pile, leashes);
-    CHECK(bot.steps >= 3);
-    CHECK(bot.steps <= 5);
+    CHECK(bot.steps >= 2);
+    CHECK(bot.steps <= 3);
     CHECK(NearestTo(bot.at, pile) >= kSpacingHoldYards);
     CHECK(Distance(bot.at, ring) <= encounter.regroupYards + 0.001f);
     CHECK(bot.held.has_value()); // and holds where it got
+}
+
+namespace
+{
+HazardPoint OnRing(HazardPoint ring, float radius, float radians)
+{
+    return HazardPoint{ring.x + radius * std::cos(radians), ring.y + radius * std::sin(radians), ring.z};
+}
+}
+
+LEEROY_TEST(SpacingStepAtTheRingEdgeTakesASpotThatClears)
+{
+    // The 1216d receipt: 14 of 32 phase-two steps ended on the regroup ring's edge, where the leash turned the old
+    // step sideways (0.15 yards of clearance gained per yard walked, median) and half of them left a member inside the
+    // spacing. Simplified: a ranged bot 17 yards out (the boss tanked on stock's spot), a member 8.1 yards in from it.
+    SpacingEncounter const encounter = *SpacingEncounterOn(631);
+    HazardPoint const ring = encounter.regroup;
+    std::vector<SpacingLeash> const leashes{{ring, encounter.regroupYards}, {ring, kSpacingRangedYards}};
+    HazardPoint const at{ring.x + 17.0f, ring.y, ring.z};
+    std::vector<HazardPoint> const others{{ring.x + 9.5f, ring.y - 3.0f, ring.z}, ring, ring};
+    // Before: straight out is past the ring, so the step turns 60 degrees and stops 9.2 yards from the member.
+    auto const old = OldSpacingSteps(at, others, leashes);
+    CHECK(!old.empty());
+    CHECK(NearestTo(old.front(), others) < kYards);
+    // After: a spot along the ring that clears every member to the step's target, inside the ring, within reach.
+    auto const steps = SpacingSteps(at, others, kYards, leashes, {}, kReach, 0.0f);
+    CHECK(!steps.empty());
+    CHECK(NearestTo(steps.front(), others) >= kYards + kSpacingSlackYards - 0.01f);
+    CHECK(Distance(steps.front(), ring) <= encounter.regroupYards + 0.001f);
+    CHECK(Distance(at, steps.front()) <= kSpacingStepYards + 0.001f);
+    // Replayed with the hold: the old step holds the bot 9.2 yards from the member, inside the spacing, for good; the
+    // new one takes one step and stands clear.
+    for (bool const oldStep : {true, false})
+    {
+        ReplayBot bot;
+        bot.at = at;
+        bot.oldStep = oldStep;
+        for (int row = 0; row < 8; ++row)
+            bot.Answer(others, leashes);
+        CHECK_EQ(bot.steps, 1);
+        if (oldStep)
+            CHECK(NearestTo(bot.at, others) < kYards);
+        else
+            CHECK(NearestTo(bot.at, others) >= kYards + kSpacingSlackYards - 0.01f);
+    }
+}
+
+LEEROY_TEST(SpacingStepWithNoSpotThatClearsTakesTheBestAndStops)
+{
+    // Pinched on the ring's edge between two members 5 yards either side along it: nothing within reach clears both.
+    // Before, the bot stepped every row, back and forth between them; now it takes the spot that clears most (gaining
+    // at least kSpacingStepGainYards), holds it, and stops once no member is inside kSpacingHoldYards.
+    SpacingEncounter const encounter = *SpacingEncounterOn(631);
+    HazardPoint const ring = encounter.regroup;
+    std::vector<SpacingLeash> const leashes{{ring, encounter.regroupYards}, {ring, kSpacingRangedYards}};
+    HazardPoint const at = OnRing(ring, 17.0f, 0.0f);
+    float const side = 2.0f * std::asin(2.5f / 17.0f); // a 5-yard chord
+    std::vector<HazardPoint> const others{OnRing(ring, 17.0f, side), OnRing(ring, 17.0f, -side), ring, ring};
+    auto const steps = SpacingSteps(at, others, kYards, leashes, {}, kReach, 0.0f);
+    CHECK(!steps.empty());
+    CHECK(NearestTo(steps.front(), others) < kYards + kSpacingSlackYards);                    // none clears
+    CHECK(NearestTo(steps.front(), others) >= NearestTo(at, others) + kSpacingStepGainYards); // it gains
+    ReplayBot before;
+    before.at = at;
+    before.hold = false;
+    before.oldStep = true;
+    ReplayBot after;
+    after.at = at;
+    std::vector<int> afterSteps;
+    for (int row = 0; row < 10; ++row)
+    {
+        before.Answer(others, leashes);
+        after.Answer(others, leashes);
+        afterSteps.push_back(after.steps);
+    }
+    CHECK_EQ(before.steps, 10); // a step every row
+    CHECK(after.steps <= 2);
+    CHECK_EQ(afterSteps.back(), afterSteps[2]); // none after the first two rows
+    CHECK(NearestTo(after.at, others) >= kSpacingHoldYards);
+    CHECK(after.held.has_value());
+    // From where it holds, nothing gains on where it stands, or nothing is inside the hold: no further step.
+    CHECK(!SpacingCrowded(after.at, others, SpacingTriggerYards(kYards, after.held, after.at))
+        || SpacingSteps(after.at, others, kYards, leashes, {}, kReach, 0.0f).empty());
 }
 
 LEEROY_TEST(SpacingNeverPushesPastStocksPhaseTwoRegroup)
