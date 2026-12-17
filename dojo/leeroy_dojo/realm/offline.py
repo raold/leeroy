@@ -12,6 +12,8 @@ from . import conf, mysql, provision, raids, world
 from .layout import LayoutError, read_conf
 from .ra import RaError
 from .mechanics import MechanicConnection
+from .offline_anchor import (ANCHOR_FALL, ANCHOR_FALL_DEAD, TARGETS as ANCHOR_TARGETS, dead_window_closed,
+                             drop_command, drop_due, drop_refused, lower_spire_passed)
 from .offline_fixture import FixtureCheckpoint
 from .offline_toc import (ANUB_WIPE, ANUB_WIPE_AFTER_S, anub_engaged, surface_agrees, surface_lines, track_latch,
                           wipe_refused)
@@ -32,7 +34,9 @@ TARGETS = {"toc-beasts": ("toc", 649, 0), "ulduar-xt": ("ulduar", 603, 3),
            "ulduar-restart": ("ulduar", 603, None), "ulduar-tank-restart": ("ulduar", 603, None),
            "ulduar-forced-tank-restart": ("ulduar", 603, None),
            "icc-saurfang-intro": ("icc-saurfang-intro", 631, None),
-           "icc-saurfang-intro-control": ("icc-saurfang-intro-control", 631, None)}
+           "icc-saurfang-intro-control": ("icc-saurfang-intro-control", 631, None),
+           # #628's proof of dc 0014 (offline_anchor.py): icc-deathwhisper with the tank put under the Lower Spire floor.
+           ANCHOR_FALL: (ANCHOR_FALL, 631, 1), ANCHOR_FALL_DEAD: (ANCHOR_FALL_DEAD, 631, None)}
 SAURFANG = {"icc-saurfang-intro", "icc-saurfang-intro-control"}
 
 # Ulduar's production offline route currently supports five encounters.
@@ -77,6 +81,11 @@ def reached(observation, *, target, token):
     if target in SAURFANG:
         from .offline_icc import reached_saurfang
         return reached_saurfang(observation, control=target.endswith("-control"))
+    if target in ANCHOR_TARGETS:
+        # The dead variant's window is closed by the run loop (dead_window_closed); the live one is icc-deathwhisper's
+        # kill after the tank was put under the floor.
+        if target == ANCHOR_FALL_DEAD or (observation.get("anchor_drop") or {}).get("state") != "landed":
+            return False
     if target in FULL_ROUTES:
         count, required = FULL_ROUTES[target]
         states = native.get("boss_states")
@@ -464,6 +473,34 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                                         client.command("dojo offline stop")
                         else:
                             engaged_at = None
+                    if target in ANCHOR_TARGETS and not report.get("gate_failure"):
+                        if report.get("anchor_drop_at") is None:
+                            if drop_due(observed, target=target):
+                                # Admission rechecks the trial, the floor, the raid out of combat and every owned actor.
+                                reply = client.command(drop_command(target, token))
+                                if "dojo offline: dropped" in reply:
+                                    report["anchor_drop_at"] = time.time()
+                                    log(f"offline {target}: put the tank under the Lower Spire floor")
+                                else:
+                                    code, first, exhausted = drop_refused(report.setdefault("anchor_drop_refusals", {}),
+                                                                          reply)
+                                    if first:
+                                        log(f"offline {target}: drop refused: {code}")
+                                    if exhausted:
+                                        report["gate_failure"] = "anchor_drop_refused"
+                                        report["failure_observation"] = observed
+                                        client.command("dojo offline stop")
+                            elif lower_spire_passed(observed):
+                                report["gate_failure"] = "anchor_drop_never_applied"
+                                report["failure_observation"] = observed
+                                client.command("dojo offline stop")
+                        elif target == ANCHOR_FALL_DEAD and not report["reached"]:
+                            closed = dead_window_closed(observed, report["anchor_drop_at"], time.time())
+                            if closed:
+                                report["reached"] = True
+                                report["milestone"] = observed
+                                report["anchor_window"] = closed
+                                client.command("dojo offline stop")
                     if not report.get("gate_failure") and reached(observed, target=target, token=token) and not report["reached"]:
                         feature = observed.get("toc_worm_support", {})
                         if toc_worm_support and (feature.get("requested") is not True
@@ -486,6 +523,11 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                             report["cleanup"] = report["cleanup"] and observed.get("valithria_frontier", {}).get("setup_strategies_restored") is True
                         if target in SAURFANG:
                             report["cleanup"] = report["cleanup"] and observed.get("saurfang_intro", {}).get("strategies_restored") is True
+                        if (target == ANCHOR_FALL_DEAD and not report["reached"] and not report.get("gate_failure")
+                                and (observed.get("anchor_drop") or {}).get("state") == "killed"):
+                            # The job ended on its own after the corpse hold: that is what followed, recorded.
+                            report["reached"] = True
+                            report["anchor_window"] = "job_ended:" + str(native.get("event", {}).get("reason"))
                         if toc_worm_support:
                             report["cleanup"] = report["cleanup"] and observed.get("toc_worm_support", {}).get("restored") is True
                         if target == "offline-reserves":
@@ -521,6 +563,11 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                 report["ok"] = report["ok"] and saurfang_lines(report, out, target, runtime_started_at)
             if target == ANUB_WIPE:
                 report["ok"] = report["ok"] and anub_wipe_lines(report, out, runtime_started_at)
+            if target in ANCHOR_TARGETS:
+                # Judged whatever the run's outcome: a baseline's fan-out is the receipt's point even when it timed out.
+                from .offline_anchor import judge as anchor_judge
+                anchor_ok = anchor_judge(report, out, runtime_started_at)
+                report["ok"] = report["ok"] and anchor_ok
         report["ok"] = report["ok"] and report["stopped"]
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
