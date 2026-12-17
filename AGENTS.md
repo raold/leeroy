@@ -131,7 +131,11 @@ install.
   must not loosen a gate: removing or skipping a step or test, adding `continue-on-error`,
   `xfail` or `skip`, widening a tolerance, deleting an assertion, narrowing a path filter or
   lowering a threshold. A failing behaviour is fixed in the code, not in the expectation.
-- Owner ruling 2026-12-17: the upstream-tip patch check (the series and the pin guard on the newest upstream) is not a step of `verify-observe`; it runs nightly as `patches.yml`'s `upstream-tip` and opens a `patch-drift` issue. The PR gate for a patch series is `verify-observe`'s live-base step at `build.yml`'s pins. Do not flag the tip step's absence there and do not re-add it; a nightly tip failure means rebasing the series before the next `ac-update.sh` or core move.
+- Owner ruling 2026-12-17: the upstream-tip patch check (the series and pin guard on the newest
+  upstream) is not a step of `verify-observe`; it runs nightly as `patches.yml`'s `upstream-tip`
+  and opens a `patch-drift` issue. A patch series is gated by `verify-observe`'s live-base step
+  at `build.yml`'s pins. Do not flag the tip step's absence there or re-add it; a nightly tip
+  failure means rebasing the series before the next `ac-update.sh` or core move.
 - A workflow change belongs in its own PR, not together with the code it tests (P2). The
   `verify` workflow warns when a PR mixes them.
 - No self-hosted runners and no deploy jobs: the repo is public, and either would let a pull
