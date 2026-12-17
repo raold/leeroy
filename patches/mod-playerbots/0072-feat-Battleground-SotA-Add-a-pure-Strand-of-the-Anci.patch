@@ -1,0 +1,3117 @@
+From 6dc9fd02ea32a74afb15fdb28a7435c53f1d5acb Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:14:14 -0500
+Subject: [PATCH 72/73] feat(Battleground/SotA): Add a pure Strand of the
+ Ancients planner
+
+Bots in Strand of the Ancients stood at their spawn, because
+playerbots had no tactics for the map: it gets no battleground
+strategy, and BGTactics has no paths or flags for it.
+
+This adds the planner the strand strategy runs, as a game-free layer
+that includes only standard headers, so the patch tests compile it
+whole without the core. Sota::Plan turns one snapshot of an instance
+(gates, banners, boats, demolishers, cannons, the relic, and each
+member's side, kind, position and region) into one order per bot.
+Attackers board the boats, land, drive demolishers at the next gate
+they can reach, take the banners and open the relic. Defenders man the
+cannons of the attacked gates, hunt demolishers and fall back gate by
+gate. Roles swap with the round. Bots are ranked by kind and GUID, so a
+death reshuffles as few roles as possible, a seated driver or crew
+keeps its vehicle, and a real player is never ranked or given a role.
+
+Its data are the map's gates and their boxes, the graveyards, banners,
+cannons, demolisher spawns, the middle-wall drops and the points bots
+stand at outside and inside each gate. The closed-gate test checks a
+path against the boxes of the gates still standing, so no walk, drive,
+hunt or post crosses an intact gate. A Tracker follows each bot's
+region from events with known geometry (spawn, graveyard, drop, a
+fallen gate crossed), so a defender is only sent where it can walk.
+Steady keeps an order across re-plans unless it really changed, and
+KeepsAboard decides when a bot belongs on its boat.
+
+Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
+---
+ src/Ai/Base/Sota/SotaPlan.cpp | 2423 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.h   |  642 +++++++++
+ 2 files changed, 3065 insertions(+)
+ create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
+ create mode 100644 src/Ai/Base/Sota/SotaPlan.h
+
+diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
+new file mode 100644
+index 00000000..2c32dfdb
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaPlan.cpp
+@@ -0,0 +1,2423 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "SotaPlan.h"
++
++#include <algorithm>
++#include <cmath>
++#include <deque>
++#include <string>
++
++namespace Sota
++{
++namespace
++{
++constexpr std::uint32_t RelicFactionAlliance = 1732;  // BG_SA_Factions
++constexpr std::uint32_t RelicFactionHorde = 1735;
++constexpr std::uint32_t BannerHordeEast = 191305;  // BG_SA_ObjEntries: each Horde banner is its Alliance entry - 1
++constexpr std::uint32_t BannerAllianceEast = 191306;
++constexpr std::uint32_t BannerHordeWest = 191307;
++constexpr std::uint32_t BannerAllianceWest = 191308;
++constexpr std::uint32_t BannerHordeCentral = 191309;
++constexpr std::uint32_t BannerAllianceCentral = 191310;
++constexpr std::uint32_t BoatFirst = 193182;  // BG_SA_Boat
++constexpr std::uint32_t BoatLast = 193185;
++
++struct GateSpot
++{
++    Vec3 pos;
++    float facing;
++};
++// BG_SA_ObjSpawnlocs, in BG_SA_*_GATE order.
++constexpr std::array<GateSpot, GateCount> GateSpots = {{{{1411.57f, 108.163f, 28.692f}, 5.441f},
++                                                        {{1055.452f, -108.1f, 82.134f}, 0.034f},
++                                                        {{1431.3413f, -219.437f, 30.893f}, 0.9736f},
++                                                        {{1227.667f, -212.555f, 55.372f}, 0.5023f},
++                                                        {{1214.681f, 81.21f, 53.413f}, 5.745f},
++                                                        {{878.555f, -108.2f, 117.845f}, 0.0f}}};
++
++// Each lane's gates from the beach inward.
++using Path = std::array<Gate, 4>;
++constexpr Path WestPath = {{Gate::Green, Gate::Purple, Gate::Yellow, Gate::Chamber}};
++constexpr Path EastPath = {{Gate::Blue, Gate::Red, Gate::Yellow, Gate::Chamber}};
++
++bool Down(GateMask destroyed, Gate g) { return (destroyed & Bit(g)) != 0; }
++
++// How many of the lane's gates are down, counted from the beach.
++std::size_t Depth(Path const& path, GateMask destroyed)
++{
++    std::size_t depth = 0;
++    while (depth < path.size() && Down(destroyed, path[depth]))
++        ++depth;
++    return depth;
++}
++}  // namespace
++
++Side AttackersFromRelicFaction(bool relicPresent, std::uint32_t faction)
++{
++    if (!relicPresent)
++        return Side::None;
++    if (faction == RelicFactionAlliance)
++        return Side::Alliance;
++    if (faction == RelicFactionHorde)
++        return Side::Horde;
++    return Side::None;
++}
++
++Side BannerOwner(std::uint32_t entry)
++{
++    switch (entry)
++    {
++        case BannerAllianceEast:
++        case BannerAllianceWest:
++        case BannerAllianceCentral:
++            return Side::Alliance;
++        case BannerHordeEast:
++        case BannerHordeWest:
++        case BannerHordeCentral:
++            return Side::Horde;
++        default:
++            return Side::None;
++    }
++}
++
++bool BannerFromEntry(std::uint32_t entry, Banner& banner)
++{
++    switch (entry)
++    {
++        case BannerHordeEast:
++        case BannerAllianceEast:
++            banner = Banner::East;
++            return true;
++        case BannerHordeWest:
++        case BannerAllianceWest:
++            banner = Banner::West;
++            return true;
++        case BannerHordeCentral:
++        case BannerAllianceCentral:
++            banner = Banner::Central;
++            return true;
++        default:
++            return false;
++    }
++}
++
++bool IsBoatEntry(std::uint32_t entry) { return entry >= BoatFirst && entry <= BoatLast; }
++
++BoatPhase BoatPhaseOf(bool active, std::uint32_t pauseMs, std::uint32_t progressMs)
++{
++    if (!pauseMs)
++        return BoatPhase::Sailing;  // a transport without a pause point never stops
++    if (active)
++        return progressMs >= pauseMs ? BoatPhase::Docked : BoatPhase::Sailing;
++    // A ready boat short of its pause point snaps back to the start; past it, it sails on round its path.
++    return progressMs >= pauseMs ? BoatPhase::Returning : BoatPhase::Idle;
++}
++
++GateMask Destroyed(Snapshot const& s)
++{
++    GateMask mask = 0;
++    for (std::size_t i = 0; i < GateCount; ++i)
++        if (s.gates[i].destroyed)
++            mask = GateMask(mask | Bit(Gate(i)));
++    return mask;
++}
++
++bool Reachable(Gate g, GateMask destroyed)
++{
++    switch (g)
++    {
++        case Gate::Green:
++        case Gate::Blue:
++            return true;
++        case Gate::Purple:
++            return Down(destroyed, Gate::Green);
++        case Gate::Red:
++            return Down(destroyed, Gate::Blue);
++        case Gate::Yellow:
++            return (Down(destroyed, Gate::Green) && Down(destroyed, Gate::Purple)) ||
++                   (Down(destroyed, Gate::Blue) && Down(destroyed, Gate::Red));
++        case Gate::Chamber:
++            return Down(destroyed, Gate::Yellow) && Reachable(Gate::Yellow, destroyed);
++    }
++    return false;
++}
++
++bool RelicUsable(GateMask destroyed)
++{
++    return Down(destroyed, Gate::Chamber) && Down(destroyed, Gate::Yellow) && BannerOpen(Banner::Central, destroyed);
++}
++
++bool BannerOpen(Banner b, GateMask destroyed)
++{
++    bool const outer = Down(destroyed, Gate::Green) || Down(destroyed, Gate::Blue);
++    if (b != Banner::Central)
++        return outer;
++    return outer && (Down(destroyed, Gate::Red) || Down(destroyed, Gate::Purple));
++}
++
++bool BannerReachable(Banner b, GateMask destroyed)
++{
++    switch (b)
++    {
++        case Banner::West:
++            return Down(destroyed, Gate::Green);
++        case Banner::East:
++            return Down(destroyed, Gate::Blue);
++        case Banner::Central:
++            return Reachable(Gate::Yellow, destroyed);
++    }
++    return false;
++}
++
++Objective NextGate(GateMask destroyed, Lane lane)
++{
++    Objective next;
++    if (RelicUsable(destroyed))
++    {
++        next.relic = true;
++        next.gate = Gate::Chamber;
++        return next;
++    }
++    Path const& own = lane == Lane::West ? WestPath : EastPath;
++    Path const& other = lane == Lane::West ? EastPath : WestPath;
++    std::size_t const ownDepth = Depth(own, destroyed);
++    std::size_t const otherDepth = Depth(other, destroyed);
++    // Both depths are below 4 here: a lane with all four gates down makes the relic usable.
++    next.gate = otherDepth > ownDepth ? other[otherDepth] : own[ownDepth];
++    return next;
++}
++
++Vec3 GatePos(Gate g) { return GateSpots[std::size_t(g)].pos; }
++
++float GateFacing(Gate g) { return GateSpots[std::size_t(g)].facing; }
++namespace
++{
++constexpr float StandOffDistance = 15.0f;
++constexpr float RamSpotDistance = 10.85f;  // 5 yd off the front face at +5.85
++constexpr float PostDistance = 8.0f;
++constexpr float HealerPostDistance = 18.0f;
++constexpr float StuckGain = 2.0f;
++constexpr std::uint32_t StuckMs = 10000;
++
++// Stand-off heights are iCore's measured ground heights.  // to confirm by dojo probe
++constexpr std::array<float, GateCount> StandOffZ = {27.07f, 79.23f, 29.81f, 53.08f, 50.57f, 109.34f};
++// iCore's measured pairs, just outside and just inside each gate.
++constexpr std::array<Vec3, GateCount> Approaches = {{{1416.897f, 102.194f, 28.770f},
++                                                     {1063.447f, -107.828f, 81.331f},
++                                                     {1435.840f, -212.822f, 30.725f},
++                                                     {1234.679f, -208.703f, 55.128f},
++                                                     {1221.550f, 77.109f, 52.760f},
++                                                     {886.555f, -108.200f, 110.144f}}};
++constexpr std::array<Vec3, GateCount> Insides = {{{1401.582f, 119.354f, 31.248f},
++                                                  {1040.461f, -108.610f, 85.306f},
++                                                  {1422.906f, -231.841f, 31.179f},
++                                                  {1214.520f, -219.777f, 56.362f},
++                                                  {1201.801f, 88.899f, 54.649f},
++                                                  {863.555f, -108.200f, 110.317f}}};
++constexpr std::array<Vec3, 3> BannerSpots = {{{1338.859f, -153.327f, 30.895f},   // East (core right)
++                                              {1309.192f, 9.416f, 30.893f},      // West (core left)
++                                              {1215.108f, -65.716f, 70.084f}}};  // Central
++constexpr std::array<Vec3, 10> CannonSpots = {{{1436.429f, 110.05f, 41.407f},
++                                               {1404.902f, 84.758f, 41.183f},
++                                               {1068.693f, -86.951f, 93.81f},
++                                               {1068.83f, -127.56f, 96.45f},
++                                               {1422.115f, -196.433f, 42.183f},
++                                               {1454.887f, -220.454f, 41.956f},
++                                               {1232.345f, -187.517f, 66.945f},
++                                               {1249.634f, -224.189f, 66.72f},
++                                               {1236.213f, 92.287f, 64.965f},
++                                               {1215.11f, 57.772f, 64.739f}}};
++constexpr std::array<Vec3, 8> DemolisherSpots = {{{1611.598f, -117.270f, 8.719f},
++                                                  {1575.563f, -158.422f, 5.024f},
++                                                  {1618.048f, 61.425f, 7.248f},
++                                                  {1575.103f, 98.873f, 2.830f},
++                                                  {1371.056f, -317.071f, 35.007f},
++                                                  {1424.035f, -260.195f, 31.084f},
++                                                  {1353.140f, 223.745f, 35.265f},
++                                                  {1404.810f, 197.027f, 32.046f}}};
++constexpr Vec3 BlueCheckpoint{1460.0f, -220.0f, 31.078f};
++constexpr Vec3 RedCheckpoint{1275.0f, -215.0f, 35.2f};
++constexpr Vec3 YellowCheckpoint{1177.0f, 55.0f, 63.485f};
++constexpr Vec3 GreenDefense{1245.0f, 70.0f, 44.888f};  // iCore's green-defense checkpoint, outside Purple
++
++// Closed-gate boxes in the gate's frame (x along the facing): the gate model, then the chamber door.
++struct Box
++{
++    float minX, maxX, minY, maxY, minZ, maxZ;
++};
++constexpr Box GateBox{-5.83f, 5.85f, -15.15f, 15.23f, -3.6f, 28.1f};
++constexpr Box ChamberBox{-3.46f, 3.25f, -22.06f, 22.06f, -13.9f, 13.9f};
++
++Vec3 AlongFacing(Gate g, float distance, float z)
++{
++    Vec3 const pos = GatePos(g);
++    float const f = GateFacing(g);
++    return {pos.x + distance * std::cos(f), pos.y + distance * std::sin(f), z};
++}
++
++// Slab test of a segment against a box, all in the gate's frame.
++bool SegmentHitsBox(Vec3 a, Vec3 b, Box const& box)
++{
++    float const lo[3] = {box.minX, box.minY, box.minZ};
++    float const hi[3] = {box.maxX, box.maxY, box.maxZ};
++    float const start[3] = {a.x, a.y, a.z};
++    float const delta[3] = {b.x - a.x, b.y - a.y, b.z - a.z};
++    float tMin = 0.0f;
++    float tMax = 1.0f;
++    for (int i = 0; i < 3; ++i)
++    {
++        if (std::fabs(delta[i]) < 1e-6f)
++        {
++            if (start[i] < lo[i] || start[i] > hi[i])
++                return false;
++            continue;
++        }
++        float t1 = (lo[i] - start[i]) / delta[i];
++        float t2 = (hi[i] - start[i]) / delta[i];
++        if (t1 > t2)
++        {
++            float const swap = t1;
++            t1 = t2;
++            t2 = swap;
++        }
++        if (t1 > tMin)
++            tMin = t1;
++        if (t2 < tMax)
++            tMax = t2;
++        if (tMin > tMax)
++            return false;
++    }
++    return true;
++}
++
++// A mask that opens the way to g (see Reachable).
++GateMask OpenTo(Gate g)
++{
++    switch (g)
++    {
++        case Gate::Purple:
++            return Bit(Gate::Green);
++        case Gate::Red:
++            return Bit(Gate::Blue);
++        case Gate::Yellow:
++            return GateMask(Bit(Gate::Green) | Bit(Gate::Purple));
++        case Gate::Chamber:
++            return GateMask(Bit(Gate::Green) | Bit(Gate::Purple) | Bit(Gate::Yellow));
++        default:
++            return 0;
++    }
++}
++
++constexpr std::array<char const*, GateCount> GateNames = {"green", "yellow", "blue", "red", "purple", "chamber"};
++
++}  // namespace
++
++float Dist2d(Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.y - b.y); }
++
++Lane LaneOf(Vec3 p) { return p.y > 0.0f ? Lane::West : Lane::East; }
++
++Vec3 StandOff(Gate g) { return AlongFacing(g, StandOffDistance, StandOffZ[std::size_t(g)]); }
++
++Vec3 RamSpot(Gate g) { return AlongFacing(g, RamSpotDistance, StandOffZ[std::size_t(g)]); }
++
++Vec3 Post(Gate g) { return AlongFacing(g, -PostDistance, Inside(g).z); }
++
++Vec3 HealerPost(Gate g) { return AlongFacing(g, -HealerPostDistance, Inside(g).z); }
++
++Vec3 Approach(Gate g) { return Approaches[std::size_t(g)]; }
++
++Vec3 Inside(Gate g) { return Insides[std::size_t(g)]; }
++
++Vec3 BannerPos(Banner b) { return BannerSpots[std::size_t(b)]; }
++
++Vec3 CannonPos(std::size_t slot) { return CannonSpots[slot]; }
++
++Vec3 DemolisherSpawn(std::size_t slot) { return DemolisherSpots[slot]; }
++
++Gate CannonGate(std::size_t slot)
++{
++    static constexpr Gate order[5] = {Gate::Green, Gate::Yellow, Gate::Blue, Gate::Red, Gate::Purple};
++    return order[slot / 2];
++}
++
++bool Checkpoint(Gate g, Vec3& point)
++{
++    switch (g)
++    {
++        case Gate::Blue:
++            point = BlueCheckpoint;
++            return true;
++        case Gate::Red:
++            point = RedCheckpoint;
++            return true;
++        case Gate::Yellow:
++            point = YellowCheckpoint;
++            return true;
++        default:
++            return false;
++    }
++}
++
++Vec3 DriveWaypoint(Gate g, Vec3 from)
++{
++    Vec3 const standOff = StandOff(g);
++    Vec3 cp;
++    if (Checkpoint(g, cp) && Dist2d(from, standOff) > Dist2d(cp, standOff) + 5.0f && Dist2d(from, cp) > 8.0f)
++        return cp;
++    return standOff;
++}
++
++Drop MiddleDrop(Lane lane)
++{
++    if (lane == Lane::West)
++        return {{1209.248f, 56.502f, 64.739f}, {1214.400f, 53.427f, 53.409f}};
++    return {{1247.196f, -231.492f, 66.720f}, {1253.418f, -230.356f, 56.010f}};
++}
++
++bool SegmentCrossesGate(Vec3 a, Vec3 b, Gate g, float radius)
++{
++    Vec3 const pos = GatePos(g);
++    float const f = GateFacing(g);
++    float const c = std::cos(f);
++    float const s = std::sin(f);
++    // Into the gate's frame: x along the facing, y along the width.
++    auto local = [&](Vec3 p)
++    {
++        float const dx = p.x - pos.x;
++        float const dy = p.y - pos.y;
++        return Vec3{dx * c + dy * s, -dx * s + dy * c, p.z - pos.z};
++    };
++    Box box = g == Gate::Chamber ? ChamberBox : GateBox;
++    box.minX -= radius;
++    box.maxX += radius;
++    box.minY -= radius;
++    box.maxY += radius;
++    return SegmentHitsBox(local(a), local(b), box);
++}
++
++int FirstCrossedGate(std::vector<Vec3> const& path, GateMask destroyed, float radius)
++{
++    for (std::size_t i = 0; i + 1 < path.size(); ++i)
++        for (std::size_t g = 0; g < GateCount; ++g)
++            if ((destroyed & Bit(Gate(g))) == 0 && SegmentCrossesGate(path[i], path[i + 1], Gate(g), radius))
++                return int(g);
++    return -1;
++}
++
++Vec3 HoldPoint(Gate g, Vec3 from)
++{
++    Vec3 const pos = GatePos(g);
++    float const f = GateFacing(g);
++    float const ahead = (from.x - pos.x) * std::cos(f) + (from.y - pos.y) * std::sin(f);
++    return ahead >= 0.0f ? Approach(g) : Inside(g);
++}
++
++bool Stuck(Progress& p, float dist, std::uint32_t nowMs)
++{
++    if (!p.started)
++    {
++        p.started = true;
++        p.best = dist;
++        p.sinceMs = nowMs;
++        return false;
++    }
++    if (p.best - dist >= StuckGain)
++    {
++        p.best = dist;
++        p.sinceMs = nowMs;
++        return false;
++    }
++    return nowMs - p.sinceMs >= StuckMs;
++}
++
++namespace
++{
++// The route names live in `names`, which outlives every copy of the routes.
++std::vector<ProbeRoute> BuildProbeRoutes(std::deque<std::string>& names)
++{
++    std::vector<ProbeRoute> routes;
++    auto add = [&](std::string const& name, Vec3 from, Vec3 to, bool vehicle, GateMask destroyed)
++    {
++        names.push_back(name);
++        routes.push_back({names.back().c_str(), from, to, vehicle, destroyed});
++    };
++    auto gateName = [](Gate g) { return std::string(GateNames[std::size_t(g)]); };
++    constexpr Gate gates[GateCount] = {Gate::Green, Gate::Yellow, Gate::Blue, Gate::Red, Gate::Purple, Gate::Chamber};
++
++    // Beach demolishers 1-4 (slots 0-3: 0-1 east, 2-3 west) to their lane's first gate.
++    for (std::size_t k = 0; k < 4; ++k)
++    {
++        Gate const g = k < 2 ? Gate::Blue : Gate::Green;
++        Vec3 const from = DemolisherSpawn(k);
++        std::string const tag = "beach-" + std::to_string(k + 1) + "-to-" + gateName(g);
++        add(tag + "-waypoint", from, DriveWaypoint(g, from), true, 0);
++        add(tag + "-standoff", from, StandOff(g), true, 0);
++    }
++    // Every stand-off to its ram spot, and on to the next gate's waypoints once the breach is down.
++    for (Gate g : gates)
++    {
++        add("standoff-" + gateName(g) + "-to-ramspot", StandOff(g), RamSpot(g), true, OpenTo(g));
++        Vec3 cp;
++        if (Checkpoint(g, cp))
++            add("standoff-" + gateName(g) + "-to-checkpoint", StandOff(g), cp, true, OpenTo(g));
++    }
++    // Each step with the gates down when a driver is let through: from Red's stand-off to Yellow, Blue and Red (with
++    // only Green and Purple down an East driver already heads for Yellow, but NextLeg holds it at Red).
++    struct Step
++    {
++        Gate from;
++        Gate to;
++        GateMask open;
++    };
++    for (Step const& step :
++         {Step{Gate::Green, Gate::Purple, OpenTo(Gate::Purple)}, Step{Gate::Blue, Gate::Red, OpenTo(Gate::Red)},
++          Step{Gate::Purple, Gate::Yellow, OpenTo(Gate::Yellow)},
++          Step{Gate::Red, Gate::Yellow, GateMask(Bit(Gate::Blue) | Bit(Gate::Red))},
++          Step{Gate::Yellow, Gate::Chamber, OpenTo(Gate::Chamber)}})
++    {
++        Vec3 const from = StandOff(step.from);
++        std::string const tag = "standoff-" + gateName(step.from) + "-to-" + gateName(step.to);
++        add(tag + "-waypoint", from, DriveWaypoint(step.to, from), true, step.open);
++        add(tag + "-standoff", from, StandOff(step.to), true, step.open);
++    }
++    // Workshop demolishers 5-8 (slots 4-7: 4-5 east, 6-7 west) to the middle gates.
++    for (std::size_t k = 4; k < 8; ++k)
++    {
++        Gate const g = k < 6 ? Gate::Red : Gate::Purple;
++        Vec3 const from = DemolisherSpawn(k);
++        std::string const tag = "workshop-" + std::to_string(k + 1) + "-to-" + gateName(g);
++        add(tag + "-standoff", from, StandOff(g), true, OpenTo(g));
++        add(tag + "-waypoint", from, DriveWaypoint(g, from), true, OpenTo(g));
++    }
++    // Attackers on foot.
++    add("beach-to-standoff-green", LateJoinBeach, StandOff(Gate::Green), false, 0);
++    add("beach-to-standoff-blue", LateJoinBeach, StandOff(Gate::Blue), false, 0);
++    add("east-shore-to-standoff-blue", EastShore, StandOff(Gate::Blue), false, 0);
++    add("west-shore-to-standoff-green", WestShore, StandOff(Gate::Green), false, 0);
++    // Cappers take a banner only once BannerReachable lets them: West with Green down, East with Blue, Central with a
++    // middle gate down behind its outer one.
++    add("standoff-green-to-west-banner", StandOff(Gate::Green), BannerPos(Banner::West), false, Bit(Gate::Green));
++    add("standoff-blue-to-east-banner", StandOff(Gate::Blue), BannerPos(Banner::East), false, Bit(Gate::Blue));
++    add("standoff-purple-to-central-banner", StandOff(Gate::Purple), BannerPos(Banner::Central), false,
++        GateMask(Bit(Gate::Green) | Bit(Gate::Purple)));
++    add("standoff-red-to-central-banner", StandOff(Gate::Red), BannerPos(Banner::Central), false,
++        GateMask(Bit(Gate::Blue) | Bit(Gate::Red)));
++    add("standoff-chamber-to-relic-floor", StandOff(Gate::Chamber), RelicFloor, false,
++        GateMask(OpenTo(Gate::Chamber) | Bit(Gate::Chamber)));
++    // Defenders on foot. Yellow's and the chamber's posts lie behind their gates, so from the spawn a hunter holds
++    // each from outside: Yellow once Green and Purple are down, the chamber once Yellow is down too (the posts are
++    // WallChecks).
++    for (Gate g : {Gate::Purple, Gate::Red})
++        add("defender-spawn-to-post-" + gateName(g), DefenderSpawn, Post(g), false, 0);
++    add("defender-spawn-to-approach-yellow", DefenderSpawn, Approach(Gate::Yellow), false,
++        GateMask(Bit(Gate::Green) | Bit(Gate::Purple)));
++    add("defender-spawn-to-approach-chamber", DefenderSpawn, Approach(Gate::Chamber), false,
++        GateMask(Bit(Gate::Green) | Bit(Gate::Purple) | Bit(Gate::Yellow)));
++    for (Lane lane : {Lane::West, Lane::East})
++    {
++        Drop const drop = MiddleDrop(lane);
++        std::string const side = lane == Lane::West ? "west" : "east";
++        add("defender-spawn-to-" + side + "-drop-top", DefenderSpawn, drop.top, false, 0);
++        add(side + "-drop-bottom-to-post-" + gateName(lane == Lane::West ? Gate::Green : Gate::Blue), drop.bottom,
++            Post(lane == Lane::West ? Gate::Green : Gate::Blue), false, 0);
++    }
++    for (std::size_t k = 0; k < 10; ++k)
++        add("post-to-cannon-" + std::to_string(k + 1), Post(CannonGate(k)), CannonPos(k), false, 0);
++    add("defender-spawn-to-relic-floor", DefenderSpawn, RelicFloor, false,
++        GateMask(Bit(Gate::Yellow) | Bit(Gate::Chamber)));
++    // The defenders' regions (ruling C1), each walk probed with the gate state of the phase in which the planner
++    // takes it: Hold sends an East outer bot to Purple's post only with Green and Red down, and an inner bot to Red's
++    // post only with Blue and Yellow down; a hunter back at the East graveyard holds Blue's post while Blue stands; a
++    // crew at the spawn boards the nearer of Purple's guns once Green is down, and of Red's once Blue is down. The
++    // walls between the regions are WallChecks, not routes.
++    add("post-blue-to-post-purple", Post(Gate::Blue), Post(Gate::Purple), false,
++        GateMask(Bit(Gate::Green) | Bit(Gate::Red)));
++    add("east-gy-to-post-blue", EastGraveyard, Post(Gate::Blue), false, 0);
++    add("defender-spawn-to-cannon-10", DefenderSpawn, CannonPos(9), false, Bit(Gate::Green));
++    add("defender-spawn-to-cannon-7", DefenderSpawn, CannonPos(6), false, Bit(Gate::Blue));
++    add("last-gy-to-post-red", LastGraveyard, Post(Gate::Red), false, GateMask(Bit(Gate::Blue) | Bit(Gate::Yellow)));
++    return routes;
++}
++}  // namespace
++
++std::vector<ProbeRoute> ProbeRoutes()
++{
++    // Built once (thread-safe static initialisation); later calls copy the vector.
++    static std::deque<std::string> names;
++    static std::vector<ProbeRoute> const routes = BuildProbeRoutes(names);
++    return routes;
++}
++
++std::vector<WallCheck> WallChecks()
++{
++    // Each with the standing gates that separate its ends in the region model. The East outer ground keeps to itself
++    // (ruling I1): Blue to the beach, Red to the courtyard. Yellow's guns are reached only from the inner side
++    // (GunRegion), and the posts behind Yellow and the chamber only through Yellow, from the courtyard.
++    GateMask const courtyardOpen = GateMask(Bit(Gate::Green) | Bit(Gate::Purple));
++    GateMask const yellow = Bit(Gate::Yellow);
++    return {{"east-gy-to-post-green", EastGraveyard, Post(Gate::Green), 0, GateMask(Bit(Gate::Blue) | Bit(Gate::Red))},
++            {"defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), courtyardOpen, yellow},
++            {"defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), courtyardOpen, yellow},
++            {"defender-spawn-to-post-yellow", DefenderSpawn, Post(Gate::Yellow), 0, yellow},
++            {"defender-spawn-to-post-chamber", DefenderSpawn, Post(Gate::Chamber), 0, yellow}};
++}
++
++Region InsideRegion(Gate g)
++{
++    switch (g)
++    {
++        case Gate::Green:
++            return Region::WestOuter;
++        case Gate::Blue:
++            return Region::EastOuter;
++        case Gate::Purple:
++        case Gate::Red:
++            return Region::Courtyard;
++        case Gate::Yellow:
++            return Region::Inner;
++        case Gate::Chamber:
++            return Region::Chamber;
++    }
++    return Region::Chamber;
++}
++
++Region OutsideRegion(Gate g)
++{
++    switch (g)
++    {
++        case Gate::Green:
++        case Gate::Blue:
++            return Region::Beach;
++        case Gate::Purple:
++            return Region::WestOuter;
++        case Gate::Red:
++            return Region::EastOuter;
++        case Gate::Yellow:
++            return Region::Courtyard;
++        case Gate::Chamber:
++            return Region::Inner;
++    }
++    return Region::Beach;
++}
++
++Region GunRegion(std::size_t slot) { return InsideRegion(CannonGate(slot)); }
++
++namespace
++{
++struct Anchor
++{
++    Vec3 pos;
++    Region region;
++};
++
++// Named points of the map (Appendix A), each in the region it is known to lie in. A gun sits on its gate's wall and
++// is reached from the side the gate defends: the middle-wall drops start beside cannon slots 7 and 9 and are walked to
++// from the courtyard, iCore's outer-wall drops beside slots 1 and 5 from the outer ground. Yellow's guns (slots 2 and
++// 3) are taken to follow the same rule, on the inner side; the probe's wall checks defender-spawn-to-cannon-3/4
++// check it.
++std::vector<Anchor> BuildAnchors()
++{
++    std::vector<Anchor> anchors;
++    auto add = [&anchors](Vec3 pos, Region region) { anchors.push_back({pos, region}); };
++    for (Vec3 p : {LateJoinBeach, EastShore, WestShore, BeachGraveyard, BlueCheckpoint})
++        add(p, Region::Beach);
++    for (std::size_t k = 0; k < 4; ++k)
++        add(DemolisherSpawn(k), Region::Beach);
++    constexpr Gate gates[GateCount] = {Gate::Green, Gate::Yellow, Gate::Blue, Gate::Red, Gate::Purple, Gate::Chamber};
++    for (Gate g : gates)
++    {
++        add(StandOff(g), OutsideRegion(g));
++        add(Approach(g), OutsideRegion(g));
++        add(Inside(g), InsideRegion(g));
++        add(Post(g), InsideRegion(g));
++        add(HealerPost(g), InsideRegion(g));
++    }
++    for (std::size_t k = 0; k < 10; ++k)
++        add(CannonPos(k), GunRegion(k));
++    for (Vec3 p : {WestGraveyard, DemolisherSpawn(6), DemolisherSpawn(7), BannerPos(Banner::West), GreenDefense,
++                   MiddleDrop(Lane::West).bottom})
++        add(p, Region::WestOuter);
++    for (Vec3 p : {EastGraveyard, DemolisherSpawn(4), DemolisherSpawn(5), BannerPos(Banner::East), RedCheckpoint,
++                   MiddleDrop(Lane::East).bottom})
++        add(p, Region::EastOuter);
++    for (Vec3 p : {DefenderSpawn, BannerPos(Banner::Central), CentralGraveyard, YellowCheckpoint,
++                   MiddleDrop(Lane::West).top, MiddleDrop(Lane::East).top})
++        add(p, Region::Courtyard);
++    add(LastGraveyard, Region::Inner);
++    add(RelicFloor, Region::Chamber);
++    return anchors;
++}
++
++unsigned RegionBit(Region r) { return 1u << unsigned(r); }
++}  // namespace
++
++Region RegionOf(Vec3 p)
++{
++    // Built once (thread-safe static initialisation).
++    static std::vector<Anchor> const anchors = BuildAnchors();
++    Region best = Region::Beach;
++    float bestDist = 0.0f;
++    for (std::size_t i = 0; i < anchors.size(); ++i)
++    {
++        Vec3 const& a = anchors[i].pos;
++        float const d = std::hypot(p.x - a.x, p.y - a.y, 2.0f * (p.z - a.z));
++        if (i == 0 || d < bestDist)
++        {
++            best = anchors[i].region;
++            bestDist = d;
++        }
++    }
++    return best;
++}
++
++bool Reaches(Region from, Region to, GateMask destroyed, bool defendOuter)
++{
++    constexpr Gate gates[GateCount] = {Gate::Green, Gate::Yellow, Gate::Blue, Gate::Red, Gate::Purple, Gate::Chamber};
++    unsigned seen = RegionBit(from);
++    unsigned before = 0;
++    while (seen != before)
++    {
++        before = seen;
++        for (Gate g : gates)
++        {
++            unsigned const sides = RegionBit(InsideRegion(g)) | RegionBit(OutsideRegion(g));
++            if (Down(destroyed, g) && (seen & sides))
++                seen |= sides;
++        }
++        if (defendOuter && (seen & RegionBit(Region::Courtyard)))
++            seen |= RegionBit(Region::WestOuter) | RegionBit(Region::EastOuter);
++    }
++    return (seen & RegionBit(to)) != 0;
++}
++
++namespace
++{
++int KindOrder(Kind k, bool attacking)
++{
++    int const v = static_cast<int>(k);  // Tank 0, Melee 1, Ranged 2, Healer 3
++    if (!attacking && k != Kind::Healer)
++        return 2 - v;  // ranged, melee, tank
++    return v;
++}
++}  // namespace
++
++std::vector<std::uint64_t> Rank(Snapshot const& s, Side side, bool attacking)
++{
++    std::vector<Member const*> bots;
++    for (Member const& m : s.members)
++        if (m.bot && m.alive && !m.commanded && m.side == side)
++            bots.push_back(&m);
++    std::sort(bots.begin(), bots.end(),
++              [attacking](Member const* a, Member const* b)
++              {
++                  int const ka = KindOrder(a->kind, attacking);
++                  int const kb = KindOrder(b->kind, attacking);
++                  return ka != kb ? ka < kb : a->guid < b->guid;
++              });
++    std::vector<std::uint64_t> out;
++    out.reserve(bots.size());
++    for (Member const* m : bots)
++        out.push_back(m->guid);
++    return out;
++}
++
++std::vector<Role> DealRoles(std::vector<Kind> const& kinds, std::vector<bool> const& seated, bool attacking,
++                            int workshops, int crewSeats, std::size_t teamSize)
++{
++    std::size_t const n = kinds.size();
++    std::size_t const size = teamSize ? teamSize : n;  // the count rules see the whole side, dead bots too
++    std::vector<Role> roles(n, Role::None);
++    std::vector<std::size_t> fighters;
++    for (std::size_t i = 0; i < n; ++i)
++    {
++        if (kinds[i] == Kind::Healer)
++            roles[i] = attacking ? Role::Escort : Role::Healer;
++        else
++            fighters.push_back(i);
++    }
++    int const nf = static_cast<int>(fighters.size());
++    int primary;
++    Role primaryRole;
++    int secondary = 0;
++    if (attacking)
++    {
++        int const base = size >= 12 ? 4 : std::max<int>(1, static_cast<int>(size) / 4);
++        primary = std::min(std::min(base + 2 * std::max(workshops, 0), 8), nf);
++        primaryRole = Role::Driver;
++        secondary = size >= 6 ? 2 : (size >= 2 ? 1 : 0);
++    }
++    else
++    {
++        primary = std::min(std::min(size >= 8 ? 4 : 2, std::max(crewSeats, 0)), nf);
++        primaryRole = Role::Crew;
++    }
++    auto isSeated = [&seated](std::size_t i) { return i < seated.size() && seated[i]; };
++    // Seated fighters count against the quota first. A seated attacker stays Driver past it, so a working
++    // demolisher is never abandoned when deaths shrink the side.
++    for (std::size_t i : fighters)
++        if (isSeated(i) && (attacking || primary > 0))
++        {
++            roles[i] = primaryRole;
++            --primary;
++        }
++    for (std::size_t i : fighters)
++        if (primary > 0 && roles[i] == Role::None)
++        {
++            roles[i] = primaryRole;
++            --primary;
++        }
++    for (std::size_t i : fighters)
++        if (roles[i] == Role::None)
++        {
++            if (attacking && secondary > 0)
++            {
++                roles[i] = Role::Capper;
++                --secondary;
++            }
++            else
++                roles[i] = attacking ? Role::Escort : Role::Hunter;
++        }
++    return roles;
++}
++
++Lane LaneOfRank(std::size_t rank) { return rank % 2 == 0 ? Lane::West : Lane::East; }
++
++namespace
++{
++Member const* FindMember(Snapshot const& s, std::uint64_t guid)
++{
++    for (Member const& m : s.members)
++        if (m.guid == guid)
++            return &m;
++    return nullptr;
++}
++
++Side OtherSide(Side side) { return side == Side::Alliance ? Side::Horde : Side::Alliance; }
++
++bool RealNear(Snapshot const& s, Side side, Vec3 pos)
++{
++    for (Member const& m : s.members)
++        if (!m.bot && m.alive && m.side == side && Dist2d(m.pos, pos) <= RealPlayerRadius)
++            return true;
++    return false;
++}
++
++template <std::size_t N>
++std::int8_t SeatedAt(std::array<VehicleState, N> const& vehicles, Member const* m, Seat seat, std::uint64_t guid)
++{
++    for (std::size_t i = 0; i < N; ++i)
++        if (vehicles[i].present && vehicles[i].alive && vehicles[i].occupant == guid)
++            return static_cast<std::int8_t>(i);
++    if (m && m->seat == seat && m->slot >= 0 && static_cast<std::size_t>(m->slot) < N && vehicles[m->slot].present &&
++        vehicles[m->slot].alive && (vehicles[m->slot].occupant == 0 || vehicles[m->slot].occupant == guid))
++        return m->slot;
++    return -1;
++}
++
++// The free candidate nearest to from, measured to where the vehicle stands now; with preferLane, a candidate
++// standing in that lane beats any other.
++template <std::size_t N>
++std::int8_t Nearest(std::vector<std::size_t> const& candidates, Vec3 from, bool preferLane, Lane lane,
++                    std::array<VehicleState, N> const& vehicles)
++{
++    std::int8_t best = -1;
++    float bestDist = 0.0f;
++    bool bestOwn = false;
++    for (std::size_t slot : candidates)
++    {
++        Vec3 const at = vehicles[slot].pos;
++        bool const own = !preferLane || LaneOf(at) == lane;
++        float const d = Dist2d(from, at);
++        if (best < 0 || (own && !bestOwn) || (own == bestOwn && d < bestDist))
++        {
++            best = static_cast<std::int8_t>(slot);
++            bestDist = d;
++            bestOwn = own;
++        }
++    }
++    return best;
++}
++
++void Take(std::vector<std::size_t>& candidates, std::int8_t slot)
++{
++    candidates.erase(std::remove(candidates.begin(), candidates.end(), static_cast<std::size_t>(slot)),
++                     candidates.end());
++}
++}  // namespace
++
++std::vector<std::int8_t> AssignDemolishers(Snapshot const& s, std::vector<Pick> const& drivers)
++{
++    std::vector<std::int8_t> out(drivers.size(), -1);
++    std::vector<std::size_t> free;
++    for (std::size_t i = 0; i < s.demolishers.size(); ++i)
++    {
++        VehicleState const& v = s.demolishers[i];
++        if (v.present && v.alive && v.occupant == 0 && (v.selectable || s.phase == Phase::Warmup))
++            free.push_back(i);
++    }
++    for (std::size_t i = 0; i < drivers.size(); ++i)
++    {
++        out[i] = SeatedAt(s.demolishers, FindMember(s, drivers[i].guid), Seat::Demolisher, drivers[i].guid);
++        if (out[i] >= 0)
++            Take(free, out[i]);
++    }
++    for (std::size_t i = 0; i < drivers.size(); ++i)
++    {
++        if (out[i] >= 0)
++            continue;
++        Member const* m = FindMember(s, drivers[i].guid);
++        Side const side = m ? m->side : s.attackers;
++        std::vector<std::size_t> open;
++        for (std::size_t slot : free)
++            if (!RealNear(s, side, s.demolishers[slot].pos))
++                open.push_back(slot);
++        out[i] = Nearest(open, m ? m->pos : Vec3{}, true, drivers[i].lane, s.demolishers);
++        if (out[i] >= 0)
++            Take(free, out[i]);
++    }
++    return out;
++}
++
++std::vector<std::int8_t> AssignCannons(Snapshot const& s, std::vector<std::uint64_t> const& crews,
++                                       std::vector<Gate> const& attacked, std::vector<GateMask> const& reach)
++{
++    auto isAttacked = [&attacked](std::size_t slot)
++    { return std::find(attacked.begin(), attacked.end(), CannonGate(slot)) != attacked.end(); };
++    std::vector<std::int8_t> out(crews.size(), -1);
++    std::vector<std::size_t> free;
++    for (std::size_t i = 0; i < s.cannons.size(); ++i)
++    {
++        VehicleState const& v = s.cannons[i];
++        if (v.present && v.alive && v.occupant == 0 && isAttacked(i))
++            free.push_back(i);
++    }
++    for (std::size_t i = 0; i < crews.size(); ++i)
++    {
++        std::int8_t const seat = SeatedAt(s.cannons, FindMember(s, crews[i]), Seat::Cannon, crews[i]);
++        if (seat >= 0 && isAttacked(static_cast<std::size_t>(seat)))
++        {
++            out[i] = seat;
++            Take(free, seat);
++        }
++    }
++    for (std::size_t i = 0; i < crews.size(); ++i)
++    {
++        if (out[i] >= 0)
++            continue;
++        Member const* m = FindMember(s, crews[i]);
++        Side const side = m ? m->side : OtherSide(s.attackers);
++        std::vector<std::size_t> open;
++        for (std::size_t slot : free)
++            if (!RealNear(s, side, s.cannons[slot].pos) &&
++                (i >= reach.size() || (reach[i] & Bit(CannonGate(slot))) != 0))
++                open.push_back(slot);
++        out[i] = Nearest(open, m ? m->pos : Vec3{}, false, Lane::West, s.cannons);
++        if (out[i] >= 0)
++            Take(free, out[i]);
++    }
++    return out;
++}
++
++std::vector<Gate> AttackedGates(GateMask destroyed)
++{
++    std::vector<Gate> gates;
++    for (Lane lane : {Lane::West, Lane::East})
++    {
++        Objective const next = NextGate(destroyed, lane);
++        if (!next.relic && std::find(gates.begin(), gates.end(), next.gate) == gates.end())
++            gates.push_back(next.gate);
++    }
++    return gates;
++}
++
++int CrewSeats(Snapshot const& s, std::vector<Gate> const& attacked)
++{
++    int seats = 0;
++    Side const defenders = OtherSide(s.attackers);
++    for (std::size_t i = 0; i < s.cannons.size(); ++i)
++    {
++        VehicleState const& v = s.cannons[i];
++        if (!v.present || !v.alive || std::find(attacked.begin(), attacked.end(), CannonGate(i)) == attacked.end())
++            continue;
++        if ((v.occupant != 0 && v.occupantReal) || RealNear(s, defenders, v.pos))
++            continue;
++        ++seats;
++    }
++    return seats;
++}
++
++namespace
++{
++constexpr float EscortGap = 10.0f;         // escorts keep this far behind their demolisher
++constexpr float EscortCatchUp = 25.0f;     // farther from it, they catch up ignoring fights
++constexpr float EscortHitRange = 40.0f;    // an enemy hitting the demolisher this close to it is the target
++constexpr float EscortNearRange = 15.0f;   // else the nearest enemy this close to it
++constexpr float GatePostOut = 20.0f;       // with no demolisher to follow, escorts stand this far outside the gate
++constexpr float RelicLeaveRange = 30.0f;   // drivers leave their demolisher this close to the chamber
++constexpr float RelicUrgentRange = 60.0f;  // relic runners ignore fights this close to the relic
++constexpr float TeleportSpread = 3.0f;
++constexpr float QuarterTurn = 0.785398163f;  // 45 degrees
++
++// The attackers as dealt for this plan, aligned with the rank order.
++struct AttackDeal
++{
++    std::vector<std::uint64_t> ranks;
++    std::vector<Role> roles;
++    std::vector<std::int8_t> slots;  // the demolisher dealt to each driver, else -1
++    std::vector<bool> escorting;     // escorts, and drivers and cappers with nothing else to do
++};
++
++bool InReach(Snapshot const& s, Vec3 from, std::int8_t slot)
++{
++    return slot >= 0 && Dist2d(from, s.demolishers[std::size_t(slot)].pos) <= BoardRange;
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp banner choice): the lane's own banner first.
++// A capper of this lane takes its side's banner, else the other side's, else the central one: the first that the core
++// lets it click (BannerOpen), that it can walk to and that the attackers do not hold.
++bool CapperBanner(Snapshot const& s, GateMask destroyed, Lane lane, Banner& banner)
++{
++    Banner const own = lane == Lane::West ? Banner::West : Banner::East;
++    Banner const other = lane == Lane::West ? Banner::East : Banner::West;
++    for (Banner b : {own, other, Banner::Central})
++    {
++        if (BannerOpen(b, destroyed) && BannerReachable(b, destroyed) && s.banners[std::size_t(b)] != s.attackers)
++        {
++            banner = b;
++            return true;
++        }
++    }
++    return false;
++}
++
++AttackDeal DealAttackers(Snapshot const& s, GateMask destroyed)
++{
++    AttackDeal deal;
++    deal.ranks = Rank(s, s.attackers, true);
++    std::size_t const n = deal.ranks.size();
++    std::vector<Member const*> members;
++    std::vector<Kind> kinds;
++    std::vector<bool> seated;
++    for (std::uint64_t guid : deal.ranks)
++    {
++        Member const* m = FindMember(s, guid);
++        members.push_back(m);
++        kinds.push_back(m->kind);
++        seated.push_back(SeatedAt(s.demolishers, m, Seat::Demolisher, guid) >= 0);
++    }
++    int const workshops = int(s.banners[std::size_t(Banner::East)] == s.attackers) +
++                          int(s.banners[std::size_t(Banner::West)] == s.attackers);
++    deal.roles = DealRoles(kinds, seated, true, workshops, 0);
++    // A driver looks on its own side of the beach first: the boat it came on decides that, not its rank.
++    std::vector<Pick> picks;
++    std::vector<std::size_t> pickRanks;
++    for (std::size_t i = 0; i < n; ++i)
++    {
++        if (deal.roles[i] != Role::Driver)
++            continue;
++        Pick pick;
++        pick.guid = deal.ranks[i];
++        pick.lane = LaneOf(members[i]->pos);
++        picks.push_back(pick);
++        pickRanks.push_back(i);
++    }
++    std::vector<std::int8_t> const slots = AssignDemolishers(s, picks);
++    deal.slots.assign(n, -1);
++    for (std::size_t k = 0; k < picks.size(); ++k)
++        deal.slots[pickRanks[k]] = slots[k];
++    deal.escorting.assign(n, true);
++    for (std::size_t i = 0; i < n; ++i)
++    {
++        Banner banner = Banner::Central;
++        if (deal.roles[i] == Role::Driver)
++            deal.escorting[i] = !seated[i] && deal.slots[i] < 0;
++        else if (deal.roles[i] == Role::Capper)
++            deal.escorting[i] = !CapperBanner(s, destroyed, LaneOfRank(i), banner);
++    }
++    return deal;
++}
++
++void TeleportAshore(Member const& m, Order& o)
++{
++    o.act = Act::TeleportAshore;
++    o.lane = LaneOf(LateJoinBeach);
++    o.dest = LateJoinSpot(m.guid);
++}
++
++// Boat work and the teleport fallback (ruling R9). True when it gave the order, None included.
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp GoAshore): east of x 1700 is still at sea.
++bool Land(Snapshot const& s, Member const& m, Order& o)
++{
++    bool const atSea = m.pos.x > AtSeaX;
++    bool const late = s.phase == Phase::Live && s.liveMs >= TeleportAfterMs && atSea;
++    if (m.boat >= 0 && std::size_t(m.boat) < s.boats.size() && s.boats[std::size_t(m.boat)].present)
++    {
++        BoatPhase const phase = s.boats[std::size_t(m.boat)].phase;
++        o.lane = m.boat == 0 ? Lane::East : Lane::West;
++        if (phase == BoatPhase::Docked || (phase == BoatPhase::Returning && !atSea))
++        {
++            o.act = Act::JumpAshore;
++            o.dest = o.lane == Lane::East ? EastShore : WestShore;
++        }
++        else if (late)
++            TeleportAshore(m, o);
++        else
++            o.act = Act::Ride;
++        return true;
++    }
++    if (s.phase == Phase::Warmup)
++    {
++        // Never a docked boat: a bot that just jumped off would board it again.
++        int best = -1;
++        float bestDist = 0.0f;
++        for (std::size_t i = 0; i < s.boats.size(); ++i)
++        {
++            BoatState const& boat = s.boats[i];
++            if (!boat.present || (boat.phase != BoatPhase::Idle && boat.phase != BoatPhase::Sailing))
++                continue;
++            float const d = Dist2d(m.pos, boat.pos);
++            if (d <= BoatBoardRange && (best < 0 || d < bestDist))
++            {
++                best = int(i);
++                bestDist = d;
++            }
++        }
++        if (best >= 0)
++        {
++            o.act = Act::BoardBoat;
++            o.slot = static_cast<std::int8_t>(best);
++            o.lane = best == 0 ? Lane::East : Lane::West;
++            return true;
++        }
++    }
++    if (!atSea)
++        return false;
++    if (late)
++        TeleportAshore(m, o);
++    return true;
++}
++
++void Relic(Snapshot const& s, Member const& m, std::int8_t seat, Order& o)
++{
++    if (seat >= 0)
++    {
++        // Healers never drive.
++        if (m.kind == Kind::Healer ||
++            Dist2d(s.demolishers[std::size_t(seat)].pos, GatePos(Gate::Chamber)) <= RelicLeaveRange)
++        {
++            o.act = Act::Leave;
++            return;
++        }
++        o.act = Act::Drive;
++        o.slot = seat;
++        o.dest = StandOff(Gate::Chamber);
++        o.urgent = true;
++        return;
++    }
++    float const dist = Dist2d(m.pos, RelicFloor);
++    o.dest = RelicFloor;
++    if (dist <= RelicOrderRange)
++    {
++        o.act = Act::UseRelic;
++        return;
++    }
++    o.act = Act::Move;
++    o.urgent = dist <= RelicUrgentRange;
++}
++
++void Drive(Snapshot const& s, std::int8_t slot, GateMask destroyed, Order& o)
++{
++    VehicleState const& v = s.demolishers[std::size_t(slot)];
++    o.act = Act::Drive;
++    o.slot = slot;
++    o.urgent = true;
++    o.lane = LaneOf(v.pos);
++    Gate const g = NextGate(destroyed, o.lane).gate;
++    float const dist = Dist2d(v.pos, GatePos(g));
++    o.dest = dist <= RamSpotRange ? RamSpot(g) : DriveWaypoint(g, v.pos);
++    o.siege = dist <= SiegeRange;
++    if (o.siege)
++        o.siegeAt = GatePos(g);
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp HuntTarget, SAEscort): an enemy hitting the
++// demolisher, else the nearest enemy close to it.
++std::uint64_t EscortTarget(Snapshot const& s, VehicleState const& v)
++{
++    Side const enemy = OtherSide(s.attackers);
++    std::uint64_t hitter = 0;
++    std::uint64_t nearest = 0;
++    float hitterDist = 0.0f;
++    float nearestDist = 0.0f;
++    for (Member const& e : s.members)
++    {
++        if (!e.alive || e.side != enemy)
++            continue;
++        float const d = Dist2d(e.pos, v.pos);
++        if (v.guid != 0 && e.victim == v.guid && d <= EscortHitRange && (!hitter || d < hitterDist))
++        {
++            hitter = e.guid;
++            hitterDist = d;
++        }
++        if (d <= EscortNearRange && (!nearest || d < nearestDist))
++        {
++            nearest = e.guid;
++            nearestDist = d;
++        }
++    }
++    return hitter ? hitter : nearest;
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp EscortObjective, SAEscort): behind the escorted
++// demolisher, catching up above combat while far off.
++void Escort(Snapshot const& s, Member const& m, std::size_t index, GateMask destroyed, Order& o)
++{
++    o.act = Act::Move;
++    std::vector<std::size_t> own;
++    std::vector<std::size_t> all;
++    for (std::size_t i = 0; i < s.demolishers.size(); ++i)
++    {
++        VehicleState const& v = s.demolishers[i];
++        if (!v.present || !v.alive || v.occupant == 0)
++            continue;
++        all.push_back(i);
++        if (LaneOf(v.pos) == o.lane)
++            own.push_back(i);
++    }
++    std::vector<std::size_t> const& pool = own.empty() ? all : own;
++    if (pool.empty())
++    {
++        Gate const g = NextGate(destroyed, o.lane).gate;
++        o.dest = AlongFacing(g, GatePostOut, StandOffZ[std::size_t(g)]);
++        return;
++    }
++    VehicleState const& v = s.demolishers[pool[index % pool.size()]];
++    Gate const g = NextGate(destroyed, LaneOf(v.pos)).gate;
++    Vec3 const gate = GatePos(g);
++    float dx = v.pos.x - gate.x;
++    float dy = v.pos.y - gate.y;
++    float len = std::hypot(dx, dy);
++    if (len < 0.01f)
++    {
++        dx = std::cos(GateFacing(g));
++        dy = std::sin(GateFacing(g));
++        len = 1.0f;
++    }
++    o.dest = Vec3{v.pos.x + EscortGap * dx / len, v.pos.y + EscortGap * dy / len, v.pos.z};
++    o.urgent = Dist2d(m.pos, v.pos) > EscortCatchUp;
++    o.target = EscortTarget(s, v);
++}
++
++void PlanAttacker(Snapshot const& s, Member const& m, Order& o)
++{
++    if (Land(s, m, o))
++        return;
++    GateMask const destroyed = Destroyed(s);
++    std::int8_t const seat = SeatedAt(s.demolishers, &m, Seat::Demolisher, m.guid);
++    if (RelicUsable(destroyed))
++    {
++        Relic(s, m, seat, o);
++        return;
++    }
++    AttackDeal const deal = DealAttackers(s, destroyed);
++    std::size_t const rank = std::size_t(std::find(deal.ranks.begin(), deal.ranks.end(), m.guid) - deal.ranks.begin());
++    if (rank == deal.ranks.size())
++        return;
++    o.role = deal.roles[rank];
++    o.lane = LaneOfRank(rank);
++    if (seat >= 0 && o.role != Role::Driver)
++    {
++        o.act = Act::Leave;  // a seated healer: healers never drive, and the seat goes back to the drivers
++        return;
++    }
++    if (o.role == Role::Driver)
++    {
++        if (seat >= 0)
++        {
++            Drive(s, seat, destroyed, o);
++            return;
++        }
++        std::int8_t const slot = deal.slots[rank];
++        if (slot >= 0)
++        {
++            VehicleState const& v = s.demolishers[std::size_t(slot)];
++            o.lane = LaneOf(v.pos);
++            o.dest = v.pos;
++            if (v.selectable && InReach(s, m.pos, slot))
++            {
++                o.act = Act::Board;
++                o.slot = slot;
++            }
++            else
++                o.act = Act::Move;  // walk to it: from afar (R7), or in warmup until it can be boarded (F17)
++            return;
++        }
++    }
++    else if (o.role == Role::Capper)
++    {
++        Banner b = Banner::Central;
++        if (CapperBanner(s, destroyed, o.lane, b))
++        {
++            o.act = Act::Capture;
++            o.slot = static_cast<std::int8_t>(b);
++            o.dest = BannerPos(b);
++            o.urgent = true;
++            return;
++        }
++    }
++    std::size_t index = 0;
++    for (std::size_t j = 0; j < rank; ++j)
++        if (deal.escorting[j] && LaneOfRank(j) == o.lane)
++            ++index;
++    Escort(s, m, index, destroyed, o);
++}
++
++constexpr float FootRadius = 1.0f;  // a player's margin around a closed gate's box
++
++bool Manned(VehicleState const& v) { return v.present && v.alive && v.occupant != 0; }  // driven or crewed
++
++float Dist3d(Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
++
++bool Has(std::vector<Gate> const& gates, Gate g) { return std::find(gates.begin(), gates.end(), g) != gates.end(); }
++
++// The next gate on the attackers' way in; the chamber is the last.
++Gate InwardOf(Gate g)
++{
++    switch (g)
++    {
++        case Gate::Green:
++            return Gate::Purple;
++        case Gate::Blue:
++            return Gate::Red;
++        case Gate::Purple:
++        case Gate::Red:
++            return Gate::Yellow;
++        default:
++            return Gate::Chamber;
++    }
++}
++
++// The middle-wall drop the walk from `from` to `to` needs, as a Lane; -1 when the gates alone lead there (R10).
++std::int8_t DropVia(Region from, Region to, GateMask destroyed)
++{
++    if ((to != Region::WestOuter && to != Region::EastOuter) || Reaches(from, to, destroyed, false))
++        return -1;
++    return static_cast<std::int8_t>(to == Region::WestOuter ? Lane::West : Lane::East);
++}
++
++// Where a defender stands: the region the executor's tracker gives it (sticky, from events with known geometry); only
++// while that is Unknown, RegionOf's guess from its position (a seated bot stands at its gun, itself a named point). The
++// Tracker stores that guess once per snapshot; a snapshot built without it is guessed here.
++Region DefenderRegion(Member const& m)
++{
++    if (m.region != Region::Unknown)
++        return m.region;
++    return m.guess != Region::Unknown ? m.guess : RegionOf(m.pos);
++}
++
++// Ruling I1: a defender in an outer region keeps that region's lane, so a death above its rank does not send it to
++// the other lane; on the beach it takes the side it stands on; elsewhere its rank's lane.
++Lane DefenderLane(Region region, std::size_t rank, Vec3 pos)
++{
++    if (region == Region::WestOuter)
++        return Lane::West;
++    if (region == Region::EastOuter)
++        return Lane::East;
++    if (region == Region::Beach)
++        return LaneOf(pos);
++    return LaneOfRank(rank);
++}
++
++// Ruling C1: from the lane's next gate inward, the first intact gate whose inside (Post, or HealerPost for a healer)
++// or else outside (Approach) the defender reaches on foot; failing that, the nearest such spot of any intact gate.
++void Hold(Member const& m, Region region, Lane lane, GateMask destroyed, bool defendOuter, Order& o)
++{
++    bool const healer = m.kind == Kind::Healer;
++    o.act = Act::Move;
++    Gate g = NextGate(destroyed, lane).gate;
++    while (true)
++    {
++        if (!Down(destroyed, g))
++        {
++            if (Reaches(region, InsideRegion(g), destroyed, defendOuter))
++            {
++                o.dest = healer ? HealerPost(g) : Post(g);
++                o.via = DropVia(region, InsideRegion(g), destroyed);
++                return;
++            }
++            if (Reaches(region, OutsideRegion(g), destroyed, defendOuter))
++            {
++                o.dest = Approach(g);
++                o.via = DropVia(region, OutsideRegion(g), destroyed);
++                return;
++            }
++        }
++        if (g == Gate::Chamber)
++            break;
++        g = InwardOf(g);
++    }
++    // Sealed off from the attackers' way: the nearest post or approach it can walk to.
++    bool found = false;
++    float bestDist = 0.0f;
++    for (std::size_t i = 0; i < GateCount; ++i)
++    {
++        Gate const gate = Gate(i);
++        if (Down(destroyed, gate))
++            continue;
++        Vec3 const spots[2] = {healer ? HealerPost(gate) : Post(gate), Approach(gate)};
++        Region const sides[2] = {InsideRegion(gate), OutsideRegion(gate)};
++        for (int k = 0; k < 2; ++k)
++        {
++            float const d = Dist2d(m.pos, spots[k]);
++            if (Reaches(region, sides[k], destroyed, defendOuter) && (!found || d < bestDist))
++            {
++                found = true;
++                bestDist = d;
++                o.dest = spots[k];
++                o.via = DropVia(region, sides[k], destroyed);
++            }
++        }
++    }
++    if (!found)
++        o.dest = m.pos;  // no intact gate in reach at all: stay put rather than walk into a closed one
++}
++
++// The defenders as dealt for this plan, aligned with the rank order.
++struct DefendDeal
++{
++    std::vector<Role> roles;
++    std::vector<std::int8_t> cannons;  // the gun dealt to each crew, else -1
++};
++
++// Crews are dealt among the bots that reach a live gun of an attacked gate, those seated at such a gun first, and
++// take only free guns they reach (ruling C1); a crew left with none passes its place on (review New 2). A seated bot
++// whose region reaches neither side of any attacked gate keeps its gun, outside the count (ruling c). The size rule
++// counts the side's dead bots, so a death does not pull a crew off a working gun.
++DefendDeal DealDefenders(Snapshot const& s, std::vector<std::uint64_t> const& ranks, Side side, GateMask destroyed,
++                         bool defendOuter)
++{
++    std::size_t const n = ranks.size();
++    DefendDeal deal;
++    deal.roles.assign(n, Role::Hunter);
++    deal.cannons.assign(n, -1);
++    std::vector<Gate> const attacked = AttackedGates(destroyed);
++    GateMask armed = 0;  // attacked gates with a live gun
++    for (std::size_t i = 0; i < s.cannons.size(); ++i)
++        if (s.cannons[i].present && s.cannons[i].alive && Has(attacked, CannonGate(i)))
++            armed = GateMask(armed | Bit(CannonGate(i)));
++    std::vector<std::size_t> pool;  // ranks that may crew, in rank order
++    std::vector<Kind> kinds;
++    std::vector<bool> seated;  // at a gun of an attacked gate
++    std::vector<GateMask> reach;
++    for (std::size_t i = 0; i < n; ++i)
++    {
++        Member const* m = FindMember(s, ranks[i]);
++        if (m->kind == Kind::Healer)
++        {
++            deal.roles[i] = Role::Healer;
++            continue;
++        }
++        std::int8_t const gun = SeatedAt(s.cannons, m, Seat::Cannon, ranks[i]);
++        Region const region = DefenderRegion(*m);
++        bool const working = gun >= 0 && Has(attacked, CannonGate(std::size_t(gun)));
++        GateMask guns = 0;
++        bool touches = false;  // reaches a side of some attacked gate
++        for (Gate g : attacked)
++        {
++            bool const inside = Reaches(region, InsideRegion(g), destroyed, defendOuter);
++            if (inside && (armed & Bit(g)))
++                guns = GateMask(guns | Bit(g));
++            touches = touches || inside || Reaches(region, OutsideRegion(g), destroyed, defendOuter);
++        }
++        if (gun >= 0 && !working && !touches)
++        {
++            deal.roles[i] = Role::Crew;
++            deal.cannons[i] = gun;
++            continue;
++        }
++        if (!working && !guns)
++            continue;
++        pool.push_back(i);
++        kinds.push_back(m->kind);
++        seated.push_back(working);
++        reach.push_back(guns);
++    }
++    std::size_t team = 0;
++    for (Member const& m : s.members)
++        if (m.bot && !m.commanded && m.side == side)
++            ++team;
++    std::vector<Role> const dealt = DealRoles(kinds, seated, false, 0, CrewSeats(s, attacked), team);
++    std::vector<bool> crew(pool.size(), false);
++    std::vector<bool> tried(pool.size(), false);
++    for (std::size_t k = 0; k < pool.size(); ++k)
++        crew[k] = dealt[k] == Role::Crew;
++    // A crew left without a free gun it reaches is a hunter, and its place passes down the pool to the next bot that
++    // gets one (review New 2). Places only ever move to later pool bots, so earlier crews keep their guns; each round
++    // drops one bot for good, so this ends.
++    std::vector<std::size_t> crewPool;
++    std::vector<std::int8_t> slots;
++    while (true)
++    {
++        crewPool.clear();
++        std::vector<std::uint64_t> crews;
++        std::vector<GateMask> crewReach;
++        for (std::size_t k = 0; k < pool.size(); ++k)
++            if (crew[k])
++            {
++                crewPool.push_back(k);
++                crews.push_back(ranks[pool[k]]);
++                crewReach.push_back(reach[k]);
++            }
++        slots = AssignCannons(s, crews, attacked, crewReach);
++        std::size_t dropped = 0;
++        for (std::size_t i = 0; i < crewPool.size(); ++i)
++            if (slots[i] < 0)
++            {
++                crew[crewPool[i]] = false;
++                tried[crewPool[i]] = true;
++                ++dropped;
++            }
++        if (!dropped)
++            break;
++        for (std::size_t k = 0; k < pool.size() && dropped > 0; ++k)
++            if (!crew[k] && !tried[k])
++            {
++                crew[k] = true;
++                --dropped;
++            }
++    }
++    for (std::size_t i = 0; i < crewPool.size(); ++i)
++    {
++        deal.roles[pool[crewPool[i]]] = Role::Crew;
++        deal.cannons[pool[crewPool[i]]] = slots[i];
++    }
++    return deal;
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp GunnerTarget, SACannonSiege): a driven demolisher in
++// the gun's Rocket Blast band, the weakest first. The band's far edge is a spell range, so it is measured in 3D.
++std::uint64_t GunTarget(Snapshot const& s, Vec3 gun)
++{
++    std::uint64_t best = 0;
++    float bestPct = 0.0f;
++    for (VehicleState const& v : s.demolishers)
++    {
++        if (!Manned(v) || !v.guid)
++            continue;
++        if (Dist2d(gun, v.pos) < RocketBlastMinRange || Dist3d(gun, v.pos) > RocketBlastMaxRange)
++            continue;
++        if (!best || v.healthPct < bestPct)
++        {
++            best = v.guid;
++            bestPct = v.healthPct;
++        }
++    }
++    return best;
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp HuntTarget, SAHunt): the nearest driven demolisher
++// in reach. One behind an intact gate is left alone: the stock attack would walk through the gate to it (spec 4.8).
++std::int8_t HuntSlot(Snapshot const& s, Vec3 from, GateMask destroyed)
++{
++    std::int8_t best = -1;
++    float bestDist = 0.0f;
++    for (std::size_t i = 0; i < s.demolishers.size(); ++i)
++    {
++        VehicleState const& v = s.demolishers[i];
++        if (!Manned(v) || !v.guid)
++            continue;
++        float const d = Dist2d(from, v.pos);
++        if (d > HuntRange || (best >= 0 && d >= bestDist) ||
++            FirstCrossedGate({from, v.pos}, destroyed, FootRadius) >= 0)
++            continue;
++        best = static_cast<std::int8_t>(i);
++        bestDist = d;
++    }
++    return best;
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp SADefPack): the attacker nearest the relic, within
++// RelicGuardRange of it.
++std::uint64_t RelicThreat(Snapshot const& s)
++{
++    std::uint64_t best = 0;
++    float bestDist = 0.0f;
++    for (Member const& e : s.members)
++    {
++        if (!e.alive || e.side != s.attackers)
++            continue;
++        float const d = Dist2d(e.pos, RelicFloor);
++        if (d <= RelicGuardRange && (!best || d < bestDist))
++        {
++            best = e.guid;
++            bestDist = d;
++        }
++    }
++    return best;
++}
++
++void CrewGun(Snapshot const& s, std::int8_t gun, Order& o)
++{
++    Vec3 const pos = s.cannons[std::size_t(gun)].pos;
++    o.act = Act::Crew;
++    o.slot = gun;
++    o.dest = pos;
++    o.lane = LaneOf(pos);
++    o.target = GunTarget(s, pos);
++}
++
++// The chamber is down. Whoever reaches the relic floor leaves its vehicle and runs there, above combat until within
++// RelicGuardRange, where it fights the attacker nearest the relic. A defender sealed off from it keeps its gun, or
++// holds the best post it reaches (ruling d).
++void DefendRelic(Snapshot const& s, Member const& m, Region region, Lane lane, std::int8_t gun, bool driving,
++                 GateMask destroyed, bool defendOuter, Order& o)
++{
++    if (!driving && !Reaches(region, Region::Chamber, destroyed, defendOuter))
++    {
++        if (gun >= 0)
++            CrewGun(s, gun, o);
++        else
++        {
++            o.lane = lane;
++            Hold(m, region, lane, destroyed, defendOuter, o);
++        }
++        return;
++    }
++    if (gun >= 0 || driving)
++    {
++        o.act = Act::Leave;
++        return;
++    }
++    o.act = Act::Move;
++    o.dest = RelicFloor;
++    o.urgent = Dist2d(m.pos, RelicFloor) > RelicGuardRange;
++    if (!o.urgent && m.kind != Kind::Healer)
++        o.target = RelicThreat(s);
++}
++
++void PlanDefender(Snapshot const& s, Member const& m, bool defendOuter, Order& o)
++{
++    GateMask const destroyed = Destroyed(s);
++    std::int8_t const gun = SeatedAt(s.cannons, &m, Seat::Cannon, m.guid);
++    bool const driving = SeatedAt(s.demolishers, &m, Seat::Demolisher, m.guid) >= 0;
++    Region const region = DefenderRegion(m);
++    std::vector<std::uint64_t> const ranks = Rank(s, m.side, false);
++    std::size_t const rank = std::size_t(std::find(ranks.begin(), ranks.end(), m.guid) - ranks.begin());
++    if (rank == ranks.size())
++        return;
++    Lane const lane = DefenderLane(region, rank, m.pos);
++    if (Down(destroyed, Gate::Chamber))
++    {
++        DefendRelic(s, m, region, lane, gun, driving, destroyed, defendOuter, o);
++        return;
++    }
++    DefendDeal const deal = DealDefenders(s, ranks, m.side, destroyed, defendOuter);
++    o.role = deal.roles[rank];
++    o.lane = lane;
++    std::int8_t const slot = deal.cannons[rank];
++    // Defenders never drive, and a gun goes back to the crew it is dealt to.
++    if (driving || (gun >= 0 && (o.role != Role::Crew || slot != gun)))
++    {
++        o.act = Act::Leave;
++        return;
++    }
++    if (gun >= 0)
++    {
++        CrewGun(s, gun, o);
++        return;
++    }
++    if (slot >= 0)
++    {
++        Vec3 const pos = s.cannons[std::size_t(slot)].pos;
++        o.act = Act::Board;
++        o.slot = slot;
++        o.dest = pos;
++        o.lane = LaneOf(pos);
++        o.via = DropVia(region, GunRegion(std::size_t(slot)), destroyed);
++        return;
++    }
++    // Hunters (every crew has a gun).
++    if (o.role != Role::Healer)
++    {
++        std::int8_t const prey = HuntSlot(s, m.pos, destroyed);
++        if (prey >= 0)
++        {
++            VehicleState const& v = s.demolishers[std::size_t(prey)];
++            o.act = Act::Hunt;
++            o.slot = prey;
++            o.target = v.guid;
++            o.dest = v.pos;
++            o.urgent = true;
++            return;
++        }
++    }
++    Hold(m, region, lane, destroyed, defendOuter, o);
++}
++}  // namespace
++
++Order Plan(Snapshot const& s, std::uint64_t self, Side attackersSeen)
++{
++    return Plan(s, self, attackersSeen, DefendOuterGates);
++}
++
++Order Plan(Snapshot const& s, std::uint64_t self, Side attackersSeen, bool defendOuter)
++{
++    Order o;
++    o.attackers = s.attackers != Side::None ? s.attackers : attackersSeen;
++    if (attackersSeen != Side::None && s.attackers != Side::None && attackersSeen != s.attackers)
++    {
++        o.swap = true;
++        return o;
++    }
++    if (s.attackers == Side::None || s.phase == Phase::Ended)
++        return o;
++    Member const* m = FindMember(s, self);
++    if (!m || !m->bot || !m->alive || m->commanded)
++        return o;
++    if (m->side == s.attackers)
++        PlanAttacker(s, *m, o);
++    else if (m->side == OtherSide(s.attackers))
++        PlanDefender(s, *m, defendOuter, o);
++    return o;
++}
++
++namespace
++{
++char const* SideName(Side side)
++{
++    switch (side)
++    {
++        case Side::Alliance:
++            return "alliance";
++        case Side::Horde:
++            return "horde";
++        default:
++            return "none";
++    }
++}
++
++char const* PhaseName(Phase phase)
++{
++    switch (phase)
++    {
++        case Phase::Warmup:
++            return "warmup";
++        case Phase::Live:
++            return "live";
++        default:
++            return "ended";
++    }
++}
++
++constexpr char const* CounterNames[] = {"landed_jump",  "landed_teleport", "boarded_demolisher", "boarded_cannon",
++                                        "left_vehicle", "opening_casts",   "relic_uses",         "hunt_targets"};
++static_assert(sizeof(CounterNames) / sizeof(CounterNames[0]) == std::size_t(Counter::Count), "a name per counter");
++constexpr char const* BannerNames[] = {"east", "west", "central"};  // by Banner
++
++// Rounded down; 0 once destroyed or with no health known.
++std::uint32_t GatePercent(GateState const& g)
++{
++    if (g.destroyed || g.maxHealth == 0)
++        return 0;
++    return static_cast<std::uint32_t>(std::uint64_t(g.health) * 100u / g.maxHealth);
++}
++
++template <std::size_t N>
++int CountManned(std::array<VehicleState, N> const& vehicles)
++{
++    int count = 0;
++    for (VehicleState const& v : vehicles)
++        if (Manned(v))
++            ++count;
++    return count;
++}
++}  // namespace
++
++std::string FormatMinute(std::uint32_t instanceId, Snapshot const& s, Counters const& c)
++{
++    std::string line = "sota_minute instance=" + std::to_string(instanceId);
++    line += " round=" + std::to_string(unsigned(s.round));
++    line += " phase=" + std::string(PhaseName(s.phase));
++    line += " attackers=" + std::string(SideName(s.attackers));
++    line += " live_s=" + std::to_string(s.liveMs / 1000);
++    for (std::size_t i = 0; i < c.values.size(); ++i)
++        line += " " + std::string(CounterNames[i]) + "=" + std::to_string(c.values[i]);
++    std::string destroyed;
++    for (std::size_t i = 0; i < GateCount; ++i)
++    {
++        line += (i ? "," : " gates=") + std::string(GateNames[i]) + ":" + std::to_string(GatePercent(s.gates[i]));
++        if (s.gates[i].destroyed)
++            destroyed += (destroyed.empty() ? "" : "+") + std::string(GateNames[i]);
++    }
++    line += " destroyed=" + (destroyed.empty() ? std::string("none") : destroyed);
++    for (std::size_t i = 0; i < s.banners.size(); ++i)
++        line += (i ? "," : " banners=") + std::string(BannerNames[i]) + ":" + SideName(s.banners[i]);
++    line += " driven=" + std::to_string(CountManned(s.demolishers));
++    line += " crewed=" + std::to_string(CountManned(s.cannons));
++    return line;
++}
++
++namespace
++{
++// Where the core resurrects the dead (GetClosestGraveyard).
++bool AtGraveyard(Vec3 p, Region& region)
++{
++    Anchor const graveyards[5] = {{BeachGraveyard, Region::Beach},
++                                  {EastGraveyard, Region::EastOuter},
++                                  {WestGraveyard, Region::WestOuter},
++                                  {CentralGraveyard, Region::Courtyard},
++                                  {LastGraveyard, Region::Inner}};
++    for (Anchor const& graveyard : graveyards)
++        if (Dist2d(p, graveyard.pos) <= RezRange)
++        {
++            region = graveyard.region;
++            return true;
++        }
++    return false;
++}
++
++// Places whose region is known from where a living bot stands.
++bool AtKnownSpot(Member const& m, Region& region)
++{
++    if (m.boat >= 0 || m.pos.x > AtSeaX)
++    {
++        region = Region::Beach;
++        return true;
++    }
++    constexpr Lane lanes[2] = {Lane::West, Lane::East};
++    for (Lane lane : lanes)
++    {
++        Drop const drop = MiddleDrop(lane);
++        if (Dist2d(m.pos, drop.bottom) <= LandingRange && m.pos.z < drop.top.z - DropHeight)
++        {
++            region = lane == Lane::West ? Region::WestOuter : Region::EastOuter;
++            return true;
++        }
++    }
++    Anchor const spawns[2] = {{DefenderSpawn, Region::Courtyard}, {LateJoinBeach, Region::Beach}};
++    for (Anchor const& spawn : spawns)
++        if (Dist2d(m.pos, spawn.pos) <= SpawnRange && std::fabs(m.pos.z - spawn.pos.z) < JumpHeight)
++        {
++            region = spawn.region;
++            return true;
++        }
++    return false;
++}
++
++// In the gate's frame: x along the facing, y along the width, z up from the gate.
++Vec3 GateLocal(Gate g, Vec3 p)
++{
++    Vec3 const pos = GatePos(g);
++    float const c = std::cos(GateFacing(g));
++    float const s = std::sin(GateFacing(g));
++    float const dx = p.x - pos.x;
++    float const dy = p.y - pos.y;
++    return {dx * c + dy * s, -dx * s + dy * c, p.z - pos.z};
++}
++
++// A move from one side of a gate's plane to the other through its opening, inside its width and below its wall walk,
++// proves the side it ends on: server movement follows the navmesh through intact gates. Gates stand 100 yd apart or
++// more, so one move passes one gate at most.
++bool PassedGate(Vec3 from, Vec3 to, Region& side)
++{
++    constexpr Gate gates[GateCount] = {Gate::Green, Gate::Yellow, Gate::Blue, Gate::Red, Gate::Purple, Gate::Chamber};
++    for (Gate g : gates)
++    {
++        Vec3 const a = GateLocal(g, from);
++        Vec3 const b = GateLocal(g, to);
++        if ((a.x >= 0.0f) == (b.x >= 0.0f))
++            continue;
++        Box const& box = g == Gate::Chamber ? ChamberBox : GateBox;
++        float const t = a.x / (a.x - b.x);
++        float const y = a.y + t * (b.y - a.y);
++        float const z = a.z + t * (b.z - a.z);
++        if (y < box.minY || y > box.maxY || z < box.minZ || z > PassageTop)
++            continue;
++        side = b.x >= 0.0f ? OutsideRegion(g) : InsideRegion(g);
++        return true;
++    }
++    return false;
++}
++}  // namespace
++
++void Tracker::Observe(Snapshot& s, std::uint32_t nowMs)
++{
++    // ResetObjs flips the relic's faction and sets STATUS_WAIT_JOIN again in one call; a swap first seen live (no
++    // snapshot in the second warmup) still starts a new round.
++    bool newRound = _seen && _phase != Phase::Warmup && s.phase == Phase::Warmup;
++    if (s.attackers != Side::None)
++    {
++        if (_attackers != Side::None && s.attackers != _attackers)
++        {
++            _round = 2;
++            newRound = true;
++        }
++        _attackers = s.attackers;
++    }
++    if (s.phase == Phase::Live)
++    {
++        if (!_seen || _phase != Phase::Live || newRound)
++            _liveFromMs = nowMs;
++        _liveMs = nowMs - _liveFromMs;
++    }
++    else if (s.phase == Phase::Warmup)
++        _liveMs = 0;
++    s.round = _round;
++    s.liveMs = _liveMs;
++
++    // Bots no longer in the snapshot are forgotten: back mid-round, they are first seen again.
++    std::unordered_map<std::uint64_t, Track> tracks;
++    tracks.reserve(s.members.size());
++    for (Member& m : s.members)
++    {
++        auto const last = _tracks.find(m.guid);
++        bool const known = last != _tracks.end() && !newRound;
++        Track t;
++        Region spot = Region::Unknown;
++        if (known)
++            t.region = Step(last->second, m, nowMs);
++        else if (m.alive && AtKnownSpot(m, spot))
++            t.region = spot;  // the core puts a new or swapped bot at its side's entrance, a known spot
++        t.pos = m.pos;
++        t.alive = m.alive;
++        t.aboard = m.boat >= 0;
++        t.falling = m.falling;
++        t.fallFromZ = m.pos.z;
++        if (m.falling && known)
++            t.fallFromZ = last->second.falling ? last->second.fallFromZ : last->second.pos.z;
++        t.speed = m.speed;
++        t.atMs = nowMs;
++        m.region = t.region;
++        m.guess = t.region == Region::Unknown ? RegionOf(m.pos) : Region::Unknown;
++        tracks[m.guid] = t;
++    }
++    _tracks.swap(tracks);
++    _phase = s.phase;
++    _seen = true;
++}
++
++Region Tracker::Step(Track const& last, Member const& m, std::uint32_t nowMs)
++{
++    Region spot = Region::Unknown;
++    if (!last.alive)
++    {
++        if (!m.alive)
++            return last.region;  // a ghost walks anywhere
++        // Resurrected at a graveyard or a known spot; anywhere else (a rez in place, a ghost that wandered) Unknown.
++        if (AtGraveyard(m.pos, spot) || AtKnownSpot(m, spot))
++            return spot;
++        return Region::Unknown;
++    }
++    // Alive, or its body where it fell: a ghost appears at a graveyard, and no graveyard is a known spot.
++    if (last.aboard)
++        return Region::Beach;  // just off a boat: ashore, or in the sea
++    if (AtKnownSpot(m, spot))
++        return spot;
++    std::uint32_t const dt = nowMs - last.atMs;
++    float const moved = std::hypot(m.pos.x - last.pos.x, m.pos.y - last.pos.y, m.pos.z - last.pos.z);
++    if (dt > SampleGapMs)
++        return moved > TeleportSlack ? Region::Unknown : last.region;
++    if (moved > std::max(last.speed, m.speed) * float(dt) / 1000.0f + TeleportSlack)
++        return Region::Unknown;
++    if (PassedGate(last.pos, m.pos, spot))
++        return spot;
++    // A ramp needs ground to cover; a fall covers little, however long the sample or fast the bot.
++    float const ramp = Dist2d(last.pos, m.pos) * RampSlope;
++    if (std::fabs(m.pos.z - last.pos.z) >= std::min(WallFall, std::max(JumpHeight, ramp)))
++        return Region::Unknown;
++    if (last.falling && !m.falling && m.pos.z <= last.fallFromZ - JumpHeight)
++        return Region::Unknown;
++    return last.region;
++}
++
++namespace
++{
++constexpr float FullTurn = 6.28318531f;
++constexpr float SpreadStep = 1.0f;  // SpreadMin, + 1, + 2: SpreadMax
++constexpr float SameSpot = 0.1f;    // a dest at a demolisher or the relic floor is that point exactly
++
++// The demolisher standing at p, else -1.
++std::int8_t DemolisherAt(Snapshot const& s, Vec3 p)
++{
++    for (std::size_t i = 0; i < s.demolishers.size(); ++i)
++        if (s.demolishers[i].present && Dist2d(s.demolishers[i].pos, p) <= SameSpot)
++            return static_cast<std::int8_t>(i);
++    return -1;
++}
++
++// An attacker's Move that escorts: an escort's, or a driver's or capper's with nothing else to do. A driver walking to
++// its demolisher is not one.
++bool EscortMove(Snapshot const& s, Order const& o)
++{
++    return o.act == Act::Move && (o.role == Role::Escort || o.role == Role::Driver || o.role == Role::Capper) &&
++           DemolisherAt(s, o.dest) < 0;
++}
++
++// As AssignDemolishers counts a demolisher free for a driver of `side`.
++bool FreeFor(Snapshot const& s, std::int8_t slot, Side side)
++{
++    if (slot < 0 || std::size_t(slot) >= s.demolishers.size())
++        return false;
++    VehicleState const& v = s.demolishers[std::size_t(slot)];
++    return v.present && v.alive && v.occupant == 0 && (v.selectable || s.phase == Phase::Warmup) &&
++           !RealNear(s, side, v.pos);
++}
++
++// A living enemy of `side` within EscortHitRange of spot.
++bool Threat(Snapshot const& s, std::uint64_t guid, Side side, Vec3 spot)
++{
++    Member const* e = FindMember(s, guid);
++    return e && e->alive && e->side != side && e->side != Side::None && Dist2d(e->pos, spot) <= EscortHitRange;
++}
++}  // namespace
++
++Region RegionOfMember(Member const& m)
++{
++    if (m.region != Region::Unknown)
++        return m.region;
++    return m.guess != Region::Unknown ? m.guess : RegionOf(m.pos);
++}
++
++bool Walks(Act act)
++{
++    return act == Act::Move || act == Act::Drive || act == Act::Capture || act == Act::UseRelic || act == Act::Board;
++}
++
++bool Presses(Order const& o) { return o.urgent || o.act == Act::Board; }
++
++bool Spreads(Order const& o) { return o.act == Act::Move; }
++
++Berth BerthOf(Snapshot const& s, std::uint64_t self)
++{
++    Member const* m = FindMember(s, self);
++    Berth berth;
++    if (!m)
++        return berth;
++    std::size_t index = 0;
++    std::size_t count = 0;
++    for (Member const& other : s.members)
++    {
++        if (other.side != m->side)
++            continue;
++        ++count;
++        if (other.guid < self)
++            ++index;
++    }
++    berth.bearing = FullTurn * static_cast<float>(index) / static_cast<float>(count);
++    berth.radius = SpreadMin + SpreadStep * static_cast<float>(index % 3);
++    return berth;
++}
++
++float SpreadRadius(Vec3 dest, Berth berth)
++{
++    if (Dist2d(dest, RelicFloor) > SameSpot)
++        return berth.radius;
++    return RelicSpreadMin + (berth.radius - SpreadMin) * 0.5f;
++}
++
++Vec3 Spread(Vec3 dest, Berth berth, GateMask destroyed)
++{
++    float const radius = SpreadRadius(dest, berth);
++    float const dx = radius * std::cos(berth.bearing);
++    float const dy = radius * std::sin(berth.bearing);
++    for (float sign : {1.0f, -1.0f})
++    {
++        Vec3 const spot{dest.x + sign * dx, dest.y + sign * dy, dest.z};
++        if (FirstCrossedGate({dest, spot}, destroyed, FootRadius) < 0)
++            return spot;
++    }
++    return dest;
++}
++
++bool Arrived(Order const& o, Vec3 at, Berth berth)
++{
++    switch (o.act)
++    {
++        case Act::Capture:
++            return Dist3d(at, o.dest) <= CaptureReach;
++        case Act::UseRelic:
++            return Dist2d(at, o.dest) <= RelicReach;
++        case Act::Move:
++            return Dist2d(at, o.dest) <= SpreadRadius(o.dest, berth) + SpreadSlack;
++        case Act::Board:
++            return Dist2d(at, o.dest) <= BoardWalkRange;
++        default:
++            return Dist2d(at, o.dest) <= MoveReach;
++    }
++}
++
++bool CheckDue(PathCheck const& c, Vec3 spot, Region region, std::uint32_t nowMs)
++{
++    return !c.done || Dist2d(spot, c.spot) > RecheckRange || region != c.region || nowMs - c.atMs >= RecheckMs;
++}
++
++bool FirstGateOn(Region from, Region to, GateMask destroyed, Gate& first)
++{
++    if (from == to || std::size_t(from) >= RegionCount || std::size_t(to) >= RegionCount)
++        return false;
++    constexpr Gate gates[GateCount] = {Gate::Green, Gate::Yellow, Gate::Blue, Gate::Red, Gate::Purple, Gate::Chamber};
++    // Breadth first over the regions; firstGate holds, for each region reached, the gate the walk left `from` by.
++    std::array<int, RegionCount> firstGate{};
++    std::array<bool, RegionCount> seen{};
++    std::array<Region, RegionCount> queue{};
++    std::size_t head = 0;
++    std::size_t tail = 0;
++    seen[std::size_t(from)] = true;
++    queue[tail++] = from;
++    while (head < tail)
++    {
++        Region const r = queue[head++];
++        for (Gate g : gates)
++        {
++            Region const inner = InsideRegion(g);
++            Region const outer = OutsideRegion(g);
++            if (!Down(destroyed, g) || (r != inner && r != outer))
++                continue;
++            Region const next = r == inner ? outer : inner;
++            if (seen[std::size_t(next)])
++                continue;
++            seen[std::size_t(next)] = true;
++            firstGate[std::size_t(next)] = r == from ? int(g) : firstGate[std::size_t(r)];
++            queue[tail++] = next;
++        }
++    }
++    if (!seen[std::size_t(to)])
++        return false;
++    first = Gate(firstGate[std::size_t(to)]);
++    return true;
++}
++
++Vec3 Through(Gate g, Region from, Vec3 at)
++{
++    bool const outward = from == InsideRegion(g);
++    Vec3 const ownSide = outward ? Inside(g) : Approach(g);
++    Vec3 const otherSide = outward ? Approach(g) : Inside(g);
++    float const here = GateLocal(g, at).x;  // along the facing: positive outside
++    float const mark = GateLocal(g, ownSide).x;
++    bool const level = outward ? here >= mark - MoveReach : here <= mark + MoveReach;
++    return level ? otherSide : ownSide;
++}
++
++Leg NextLeg(Vec3 at, Region from, Region to, Vec3 spot, int crossed, std::int8_t via, int dropBlocked,
++            GateMask destroyed, Berth berth, bool exact)
++{
++    Leg leg;
++    leg.to = spot;
++    if (crossed < 0 || crossed >= int(GateCount))
++        return leg;
++    if (via == std::int8_t(Lane::West) || via == std::int8_t(Lane::East))
++    {
++        Drop const drop = MiddleDrop(Lane(via));
++        if (Dist2d(at, drop.bottom) <= LandingRange && at.z < drop.top.z - DropHeight)
++            return leg;  // down already: the next check finds the way on
++        if (dropBlocked >= 0 && dropBlocked < int(GateCount))
++        {
++            leg.to = Spread(HoldPoint(Gate(dropBlocked), at), berth, destroyed);
++            leg.hold = true;
++        }
++        else if (Dist2d(at, drop.top) <= DropReach && std::fabs(at.z - drop.top.z) < JumpHeight)
++        {
++            leg.to = drop.bottom;
++            leg.jump = true;
++        }
++        else
++            leg.to = drop.top;
++        return leg;
++    }
++    Gate first = Gate::Green;
++    if (FirstGateOn(from, to, destroyed, first))
++    {
++        // Abreast along the gate, so the bot's place across the opening does not change when it is level.
++        float const f = GateFacing(first);
++        float const side = exact ? 0.0f : berth.radius * std::cos(berth.bearing);
++        Vec3 const point = Through(first, from, at);
++        leg.to = Vec3{point.x - side * std::sin(f), point.y + side * std::cos(f), point.z};
++    }
++    else
++    {
++        leg.to = Spread(HoldPoint(Gate(crossed), at), berth, destroyed);
++        leg.hold = true;
++    }
++    return leg;
++}
++
++Gate DriveGate(Order const& o, GateMask destroyed) { return NextGate(destroyed, o.lane).gate; }
++
++Vec3 DriveSpot(Order const& o, Vec3 at, GateMask destroyed, Headway& h, std::uint32_t nowMs)
++{
++    if (h.detourUntilMs != 0)
++    {
++        if (static_cast<std::int32_t>(h.detourUntilMs - nowMs) > 0)
++            return Approach(DriveGate(o, destroyed));
++        h.detourUntilMs = 0;
++        h.progress = Progress();
++    }
++    if (Dist2d(o.dest, h.dest) > RecheckRange)
++    {
++        h.progress = Progress();
++        h.dest = o.dest;
++    }
++    float const dist = Dist2d(at, o.dest);
++    if (dist <= MoveReach)
++    {
++        h.progress = Progress();  // standing at its dest is not being stuck
++        return o.dest;
++    }
++    if (!Stuck(h.progress, dist, nowMs))
++        return o.dest;
++    h.progress = Progress();
++    h.detourUntilMs = nowMs + DetourMs;
++    if (h.detourUntilMs == 0)
++        h.detourUntilMs = 1;
++    return Approach(DriveGate(o, destroyed));
++}
++
++Unstick WalkHeadway(Headway& h, Vec3 at, Vec3 dest, std::uint32_t nowMs)
++{
++    if (Dist2d(dest, h.dest) > RecheckRange)
++    {
++        h.progress = Progress();
++        h.dest = dest;
++        h.tries = 0;
++    }
++    if (h.held)
++    {
++        h.progress = Progress();  // waiting at a hold point is by design, not being stuck
++        return h.tries >= 2 ? Unstick::Exact : Unstick::None;
++    }
++    if (!Stuck(h.progress, Dist2d(at, dest), nowMs))
++        return h.tries >= 2 ? Unstick::Exact : Unstick::None;
++    h.progress = Progress();  // each recovery gets 10 s of its own
++    if (h.tries < 2)
++        ++h.tries;
++    return h.tries == 1 ? Unstick::Repath : Unstick::Exact;
++}
++
++Order Steady(Snapshot const& s, std::uint64_t self, Order const& fresh, Keep& keep, std::uint32_t nowMs)
++{
++    if (keep.act != Act::None && nowMs - keep.atMs > KeepMs)
++        keep = Keep();
++    Member const* m = FindMember(s, self);
++    if (fresh.swap || fresh.act == Act::None || !m)
++    {
++        keep = Keep();
++        return fresh;
++    }
++    Order o = fresh;
++    // Task 5 N1: the planner's greedy pick can hand a walking driver's demolisher to another for a plan.
++    bool const onFoot = o.role == Role::Driver && (o.act == Act::Move || o.act == Act::Board);
++    if (onFoot && keep.slot >= 0 && FreeFor(s, keep.slot, m->side))
++    {
++        std::int8_t const heading = o.act == Act::Board ? o.slot : DemolisherAt(s, o.dest);
++        if (heading != keep.slot)
++        {
++            VehicleState const& v = s.demolishers[std::size_t(keep.slot)];
++            bool const board = v.selectable && Dist2d(m->pos, v.pos) <= BoardRange;
++            o.act = board ? Act::Board : Act::Move;
++            o.slot = board ? keep.slot : -1;
++            o.dest = v.pos;
++            o.lane = LaneOf(v.pos);
++            o.urgent = false;
++            o.target = 0;
++        }
++    }
++    bool const escort = EscortMove(s, o);
++    bool held = false;
++    // M3: a bot leaving its seat, or a driver gaining or losing its demolisher, shifts escort places for a plan.
++    if (escort && keep.escort && !keep.held && Dist2d(o.dest, keep.dest) > EscortJump)
++    {
++        held = true;
++        o.dest = keep.dest;
++    }
++    // M1: a target still in the fight near dest is kept over the planner's nearest-first pick.
++    if (o.act == Act::Move && o.target != 0 && keep.act == Act::Move && keep.target != 0 && keep.target != o.target &&
++        Threat(s, keep.target, m->side, o.dest))
++        o.target = keep.target;
++    // M2: the planner's urgency has a hard 25 yd edge; an escort running to catch up keeps running until it is close.
++    if (escort && keep.escort && keep.urgent && !o.urgent && Dist2d(m->pos, o.dest) > EscortCalm)
++        o.urgent = true;
++
++    keep.act = o.act;
++    keep.role = o.role;
++    keep.dest = o.dest;
++    keep.target = o.target;
++    keep.urgent = o.urgent;
++    keep.escort = escort;
++    keep.held = held;
++    keep.slot = -1;
++    if (o.role == Role::Driver && o.act == Act::Board)
++        keep.slot = o.slot;
++    else if (o.role == Role::Driver && o.act == Act::Move)
++        keep.slot = DemolisherAt(s, o.dest);
++    keep.atMs = nowMs;
++    keep.berth = BerthOf(s, self);
++    return o;
++}
++
++bool KeepsAboard(bool tacticsOn, bool strand, Act act, std::uint32_t transportEntry, float fromBoat, bool jumping)
++{
++    bool const boatWork =
++        act == Act::Ride || act == Act::BoardBoat || act == Act::JumpAshore || act == Act::TeleportAshore;
++    return tacticsOn && strand && (jumping || (boatWork && IsBoatEntry(transportEntry) && fromBoat <= BoatBoardRange));
++}
++
++Vec3 LateJoinSpot(std::uint64_t guid)
++{
++    float const angle = static_cast<float>(guid % 8) * QuarterTurn;
++    return Vec3{LateJoinBeach.x + TeleportSpread * std::cos(angle), LateJoinBeach.y + TeleportSpread * std::sin(angle),
++                LateJoinBeach.z};
++}
++
++LandMove NextLandMove(Act act, Vec3 at, Vec3 boat)
++{
++    switch (act)
++    {
++        case Act::BoardBoat:
++            return Dist2d(at, boat) <= BoatHullRange ? LandMove::Board : LandMove::Approach;
++        case Act::JumpAshore:
++            return Dist2d(at, boat) <= BoatBoardRange ? LandMove::Jump : LandMove::Detach;
++        case Act::TeleportAshore:
++            return LandMove::Teleport;
++        default:
++            return LandMove::None;
++    }
++}
++
++bool LandDue(Act act, std::int8_t riding, std::int8_t slot, Vec3 at)
++{
++    switch (act)
++    {
++        case Act::BoardBoat:
++            return slot >= 0 && riding != slot;
++        case Act::JumpAshore:
++            return riding >= 0;
++        case Act::TeleportAshore:
++            return riding >= 0 || at.x > AtSeaX;
++        default:
++            return false;
++    }
++}
++
++std::vector<Vec3> ShoreSteps(Vec3 at, Vec3 shore)
++{
++    float dx = -1.0f;
++    float dy = 0.0f;
++    float const length = Dist2d(at, shore);
++    if (length > SameSpot)
++    {
++        dx = (shore.x - at.x) / length;
++        dy = (shore.y - at.y) / length;
++    }
++    int const count = static_cast<int>((ShoreJumpMax - ShoreJumpMin) / ShoreJumpStep) + 1;
++    std::vector<Vec3> steps;
++    for (int k = 0; k < count; ++k)
++    {
++        float const d = ShoreJumpMin + ShoreJumpStep * static_cast<float>(k);
++        steps.push_back(Vec3{at.x + dx * d, at.y + dy * d, at.z});
++    }
++    return steps;
++}
++
++bool DryGround(float ground, float water) { return ground > UnknownHeight && ground > water; }
++
++Seat BoardSeat(Order const& o)
++{
++    if (o.role == Role::Driver)
++        return Seat::Demolisher;
++    return o.role == Role::Crew ? Seat::Cannon : Seat::None;
++}
++
++bool Boardable(Snapshot const& s, std::uint64_t self, Order const& o)
++{
++    Member const* m = FindMember(s, self);
++    Seat const seat = BoardSeat(o);
++    if (!m || seat == Seat::None || o.slot < 0)
++        return false;
++    std::size_t const slot = std::size_t(o.slot);
++    if ((seat == Seat::Demolisher && slot >= s.demolishers.size()) ||
++        (seat == Seat::Cannon && slot >= s.cannons.size()))
++        return false;
++    VehicleState const& v = seat == Seat::Demolisher ? s.demolishers[slot] : s.cannons[slot];
++    return v.present && v.alive && v.selectable && v.occupant == 0 && !RealNear(s, m->side, v.pos);
++}
++
++bool HuntCheckDue(HuntCheck const& c, std::uint64_t target, Vec3 spot, std::uint32_t nowMs)
++{
++    std::uint32_t const since = nowMs - c.atMs;
++    return !c.done || c.target != target || since >= RecheckMs ||
++           (since >= HuntCheckMs && Dist2d(spot, c.spot) > RecheckRange);
++}
++
++bool HuntHolds(Order const& o, HuntCheck const& c)
++{
++    return o.act == Act::Hunt && o.target != 0 && !(c.done && c.target == o.target && c.crossed >= 0);
++}
++
++HuntStep NextHuntStep(int crossed, float dist, bool sight)
++{
++    if (crossed >= 0)
++        return HuntStep::Refuse;
++    return dist > HuntStrikeRange || !sight ? HuntStep::Close : HuntStep::Strike;
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp GunnerTarget): the enemy on foot with the most
++// enemies on foot round it.
++std::vector<std::uint64_t> CrewTargets(Snapshot const& s, Vec3 gun)
++{
++    struct Candidate
++    {
++        std::uint64_t guid;
++        bool onFoot;
++        int group;
++        float dist;
++    };
++    auto onFoot = [](Member const& m) { return m.seat == Seat::None && m.boat < 0; };
++    std::vector<Candidate> candidates;
++    if (s.attackers == Side::None)
++        return std::vector<std::uint64_t>();
++    for (Member const& m : s.members)
++    {
++        if (!m.alive || m.side != s.attackers)
++            continue;
++        float const dist = Dist2d(gun, m.pos);
++        if (dist < RocketBlastMinRange || Dist3d(gun, m.pos) > RocketBlastMaxRange)
++            continue;
++        int group = 0;
++        if (onFoot(m))
++            for (Member const& other : s.members)
++                if (other.alive && other.side == m.side && onFoot(other) &&
++                    Dist3d(other.pos, m.pos) <= RocketBlastRadius)
++                    ++group;
++        candidates.push_back(Candidate{m.guid, onFoot(m), group, dist});
++    }
++    std::sort(candidates.begin(), candidates.end(),
++              [](Candidate const& a, Candidate const& b)
++              {
++                  if (a.onFoot != b.onFoot)
++                      return a.onFoot;
++                  if (a.group != b.group)
++                      return a.group > b.group;
++                  if (a.dist != b.dist)
++                      return a.dist < b.dist;
++                  return a.guid < b.guid;
++              });
++    std::vector<std::uint64_t> targets;
++    for (Candidate const& c : candidates)
++        targets.push_back(c.guid);
++    return targets;
++}
++
++bool TacticsOn(std::string const& value)
++{
++    if (value == "1")
++        return true;
++    std::string word;
++    for (char c : value)
++        word += c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c;
++    return word == "y" || word == "yes" || word == "on" || word == "true";
++}
++}  // namespace Sota
+diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
+new file mode 100644
+index 00000000..88939977
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaPlan.h
+@@ -0,0 +1,642 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp NextGate) and iCore (mod-playerbots PR #2956)
++
++#ifndef PLAYERBOTS_SOTAPLAN_H
++#define PLAYERBOTS_SOTAPLAN_H
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++// The Strand of the Ancients planner. Standard headers only: the patch tests compile it whole.
++namespace Sota
++{
++// Core BG_SA_*_GATE order; Chamber is the core's BG_SA_ANCIENT_GATE.
++enum class Gate : std::uint8_t
++{
++    Green = 0,
++    Yellow = 1,
++    Blue = 2,
++    Red = 3,
++    Purple = 4,
++    Chamber = 5
++};
++constexpr std::size_t GateCount = 6;
++using GateMask = std::uint8_t;  // bit (1 << Gate) = destroyed
++constexpr GateMask Bit(Gate g) { return GateMask(1u << std::uint8_t(g)); }
++
++enum class Side : std::uint8_t
++{
++    None,
++    Alliance,
++    Horde
++};
++enum class Lane : std::uint8_t
++{
++    West,  // green then purple (y > 0)
++    East   // blue then red
++};
++enum class Banner : std::uint8_t
++{
++    East,    // core RIGHT flag
++    West,    // core LEFT flag
++    Central  // core CENTRAL flag
++};
++enum class Kind : std::uint8_t
++{
++    Tank,
++    Melee,
++    Ranged,
++    Healer
++};
++enum class Role : std::uint8_t
++{
++    None,
++    Driver,
++    Capper,
++    Escort,
++    Crew,
++    Hunter,
++    Healer
++};
++enum class Phase : std::uint8_t
++{
++    Warmup,
++    Live,
++    Ended
++};
++enum class Seat : std::uint8_t
++{
++    None,
++    Demolisher,
++    Cannon
++};
++enum class BoatPhase : std::uint8_t
++{
++    Idle,
++    Sailing,
++    Docked,
++    Returning
++};
++enum class Act : std::uint8_t
++{
++    None,
++    Ride,
++    BoardBoat,
++    JumpAshore,
++    TeleportAshore,
++    Move,
++    Drive,
++    Board,
++    Leave,
++    Capture,
++    UseRelic,
++    Crew,
++    Hunt
++};
++enum class Counter : std::uint8_t
++{
++    LandedJump,
++    LandedTeleport,
++    BoardedDemolisher,
++    BoardedCannon,
++    LeftVehicle,
++    OpeningCasts,
++    RelicUses,
++    HuntTargets,
++    Count
++};
++
++// Distances in yards.
++constexpr float RamSpotRange = 20.0f;    // a driver this close to its gate drives to the ram spot
++constexpr float HuntRange = 45.0f;       // a hunter takes a driven demolisher this close
++constexpr float RelicReach = 5.0f;       // inside the core's 5.5 yd interaction distance for the relic
++constexpr float RelicOrderRange = 4.0f;  // UseRelic is ordered inside the reach
++constexpr float SiegeRange = 50.0f;      // a driver this close to its gate sets bg siege
++constexpr float BoardRange = 100.0f;     // a driver boards its demolisher from this close, else walks to it (R7)
++constexpr float BoatBoardRange = 60.0f;  // in warmup an attacker this close to an idle or sailing boat boards it
++constexpr float BoatHullRange = 15.0f;   // and is set aboard only this close (2D), so nobody rides beside the hull
++constexpr float AtSeaX = 1700.0f;        // an attacker east of this x has not landed (ruling R9)
++constexpr std::uint32_t TeleportAfterMs = 5000;  // live this long, an attacker still at sea is teleported (R9)
++constexpr float RocketBlastMinRange = 10.0f;     // a cannon's Rocket Blast reaches 10-70 yd
++constexpr float RocketBlastMaxRange = 70.0f;
++constexpr float RelicGuardRange = 25.0f;  // defenders at the relic fight the attacker nearest it within this
++
++struct Vec3
++{
++    float x = 0.0f;
++    float y = 0.0f;
++    float z = 0.0f;
++};
++struct GateState
++{
++    bool destroyed = false;
++    std::uint32_t health = 0;
++    std::uint32_t maxHealth = 0;
++};
++struct VehicleState
++{
++    bool present = false;
++    bool alive = false;
++    bool selectable = false;
++    std::uint64_t guid = 0;
++    Vec3 pos;
++    std::uint64_t occupant = 0;
++    bool occupantReal = false;
++    float healthPct = 100.0f;
++};
++struct BoatState
++{
++    bool present = false;
++    Vec3 pos;
++    BoatPhase phase = BoatPhase::Idle;
++};
++// Where a bot stands, for what it can walk to: the beach outside the outer walls, the West outer ground between Green
++// and Purple, the East outer ground between Blue and Red, the courtyard behind the middle gates, the inner ground
++// behind Yellow and the chamber behind its door. Unknown: not tracked yet.
++enum class Region : std::uint8_t
++{
++    Beach,
++    WestOuter,
++    EastOuter,
++    Courtyard,
++    Inner,
++    Chamber,
++    Unknown
++};
++constexpr std::size_t RegionCount = 6;  // the known regions, Beach to Chamber
++struct Member
++{
++    std::uint64_t guid = 0;
++    Side side = Side::None;
++    Kind kind = Kind::Melee;
++    bool bot = false;
++    bool alive = false;
++    bool commanded = false;
++    Vec3 pos;
++    Seat seat = Seat::None;
++    std::int8_t slot = -1;  // seated: index into demolishers or cannons
++    std::int8_t boat = -1;  // aboard: index into boats
++    std::uint64_t victim = 0;
++    // The executor's sticky region (Task 7), set from events with known geometry. Defenders plan by it; Unknown falls
++    // back to RegionOf(pos). Attackers ignore it.
++    Region region = Region::Unknown;
++    Region guess = Region::Unknown;  // RegionOf(pos) while region is Unknown, set once per snapshot by the Tracker
++    bool falling = false;            // in the air (a jump, a knockback or a fall); read by the Tracker only
++    float speed = 7.0f;              // yd/s, its run speed or its vehicle's; read by the Tracker only
++};
++struct Snapshot
++{
++    Phase phase = Phase::Warmup;
++    Side attackers = Side::None;
++    std::uint8_t round = 1;
++    std::uint32_t liveMs = 0;
++    std::array<GateState, GateCount> gates{};
++    std::array<Side, 3> banners{};              // by Banner: the owner
++    std::array<VehicleState, 8> demolishers{};  // core BG_SA_DEMOLISHER_1..8
++    std::array<VehicleState, 10> cannons{};     // core BG_SA_GUN_1..10
++    std::array<BoatState, 2> boats{};           // slot 0 is east (core BG_SA_BOAT_ONE, spawned at y < 0), 1 west
++    std::vector<Member> members;
++};
++struct Objective
++{
++    bool relic = false;
++    Gate gate = Gate::Green;
++};
++struct Order
++{
++    Act act = Act::None;
++    Role role = Role::None;
++    Lane lane = Lane::West;
++    Side attackers = Side::None;
++    Vec3 dest;
++    bool urgent = false;
++    std::int8_t slot = -1;
++    std::int8_t via = -1;
++    bool siege = false;
++    Vec3 siegeAt;
++    std::uint64_t target = 0;
++    bool swap = false;
++};
++
++// The Titan Relic carries the attackers' faction (1732 Alliance, 1735 Horde); anything else means not known yet.
++Side AttackersFromRelicFaction(bool relicPresent, std::uint32_t faction);
++Side BannerOwner(std::uint32_t entry);                      // Alliance 191306/191308/191310, Horde one less
++bool BannerFromEntry(std::uint32_t entry, Banner& banner);  // leaves banner alone for a non-banner entry
++bool IsBoatEntry(std::uint32_t entry);                      // 193182..193185
++// active: the boat's GO state is not GO_STATE_READY (StaticTransport::Update then sails it to its pause point).
++BoatPhase BoatPhaseOf(bool active, std::uint32_t pauseMs, std::uint32_t progressMs);
++GateMask Destroyed(Snapshot const& s);
++// Only the gate behind an open breach can be reached, though the core unlocks both middle gates at the first breach.
++bool Reachable(Gate g, GateMask destroyed);
++bool RelicUsable(GateMask destroyed);           // mirrors BattlegroundSA::CanInteractWithObject
++bool BannerOpen(Banner b, GateMask destroyed);  // the same rule for the three flags
++// On foot from the beach: West behind Green, East behind Blue, Central once Yellow can be reached.
++bool BannerReachable(Banner b, GateMask destroyed);
++// The lane's next gate, or the relic; the deeper lane's breach wins, a tie keeps the bot's own lane.
++Objective NextGate(GateMask destroyed, Lane lane);
++Vec3 GatePos(Gate g);
++float GateFacing(Gate g);
++struct Drop
++{
++    Vec3 top;
++    Vec3 bottom;
++};
++struct Progress
++{
++    float best = 0.0f;
++    std::uint32_t sinceMs = 0;
++    bool started = false;
++};
++struct ProbeRoute
++{
++    char const* name;
++    Vec3 from;
++    Vec3 to;
++    bool vehicle;
++    GateMask destroyed;
++};
++struct WallCheck
++{
++    char const* name;
++    Vec3 from;
++    Vec3 to;
++    GateMask destroyed;
++    GateMask gates;  // the standing gates that separate its ends in the region model: the first one met must be one
++};
++
++inline constexpr Vec3 RelicFloor{837.065f, -107.537f, 111.911f};
++inline constexpr Vec3 LateJoinBeach{1600.381f, -106.263f, 8.8745f};  // the core's late-joiner spot
++inline constexpr Vec3 DefenderSpawn{1209.7f, -65.16f, 70.1f};
++inline constexpr Vec3 EastShore{1583.200f, -91.229f, 8.731f};
++inline constexpr Vec3 WestShore{1593.130f, 46.811f, 7.798f};
++inline constexpr bool DefendOuterGates = true;  // false: the drops are not used (ruling R10)
++// The graveyards (DB game_graveyard 1346-1350): the beach is the attackers', the last one the defenders'.
++inline constexpr Vec3 BeachGraveyard{1457.19f, -53.71f, 5.18f};
++inline constexpr Vec3 EastGraveyard{1396.06f, -288.04f, 32.08f};
++inline constexpr Vec3 WestGraveyard{1388.80f, 203.36f, 32.15f};
++inline constexpr Vec3 CentralGraveyard{1122.28f, 4.42f, 68.94f};
++inline constexpr Vec3 LastGraveyard{964.60f, -189.78f, 90.66f};
++
++Region InsideRegion(Gate g);         // the side a gate defends
++Region OutsideRegion(Gate g);        // the side it is attacked from
++Region GunRegion(std::size_t slot);  // a gun is reached from the side its gate defends
++// A guess, for a bot whose region is not tracked (Member::region Unknown): the region of the nearest named point of
++// the map (Appendix A), height counted double, as a wall top and the ground beside it are 11-15 yd apart in height but
++// only 4-5 yd apart on the map. Never Unknown.
++Region RegionOf(Vec3 p);
++// On foot: a destroyed gate joins its two sides both ways; with defendOuter the middle-wall drops also lead, one
++// way, from the courtyard down to each outer region (ruling R10).
++bool Reaches(Region from, Region to, GateMask destroyed, bool defendOuter);
++
++float Dist2d(Vec3 a, Vec3 b);
++Lane LaneOf(Vec3 p);    // y > 0 is West
++Vec3 StandOff(Gate g);  // gate + 15 yd on the facing; z measured by iCore, to confirm by dojo probe
++Vec3 RamSpot(Gate g);   // 5 yd off the front face
++Vec3 Post(Gate g);      // defenders' post, 8 yd inside the gate
++Vec3 HealerPost(Gate g);
++Vec3 Approach(Gate g);  // iCore's measured pair: just outside the gate
++Vec3 Inside(Gate g);    // and just inside it
++Vec3 BannerPos(Banner b);
++Vec3 CannonPos(std::size_t slot);
++Vec3 DemolisherSpawn(std::size_t slot);
++Gate CannonGate(std::size_t slot);     // 0-1 Green, 2-3 Yellow, 4-5 Blue, 6-7 Red, 8-9 Purple
++bool Checkpoint(Gate g, Vec3& point);  // Blue, Red, Yellow only
++Vec3 DriveWaypoint(Gate g, Vec3 from);
++Drop MiddleDrop(Lane lane);
++bool SegmentCrossesGate(Vec3 a, Vec3 b, Gate g, float radius);
++int FirstCrossedGate(std::vector<Vec3> const& path, GateMask destroyed, float radius);  // -1 = clear
++Vec3 HoldPoint(Gate g, Vec3 from);
++bool Stuck(Progress& p, float dist, std::uint32_t nowMs);  // true after 10 s without a 2 yd gain
++std::vector<ProbeRoute> ProbeRoutes();
++// The region model's walls (rulings C1 and I1), probed apart from the routes: walks on foot the planner never takes,
++// each passed by the dojo probe only when the first gate its path meets is one of its separating gates.
++std::vector<WallCheck> WallChecks();
++
++// Living, uncommanded bots of one side as (kind preference, raw guid): attackers tank, melee, ranged, healer;
++// defenders ranged, melee, tank, healer. Real players and the dead are never ranked.
++std::vector<std::uint64_t> Rank(Snapshot const& s, Side side, bool attacking);
++// Roles aligned with the rank order. Seated non-healers fill the Driver (or Crew) quota first; seated attackers past
++// the quota stay drivers. teamSize, when not 0, is the side's size for the count rules (R5, R8), dead bots included,
++// so a death does not shrink the quota; 0 counts the kinds.
++std::vector<Role> DealRoles(std::vector<Kind> const& kinds, std::vector<bool> const& seated, bool attacking,
++                            int workshops, int crewSeats, std::size_t teamSize = 0);
++Lane LaneOfRank(std::size_t rank);  // rank % 2: 0 West, 1 East
++
++struct Pick
++{
++    std::uint64_t guid = 0;
++    Lane lane = Lane::West;
++};
++constexpr float RealPlayerRadius = 10.0f;  // bots keep clear of a vehicle a real player stands this close to
++// Both return one entry per pick or crew, in the same order: a slot index, or -1 for none.
++// A bot already seated keeps its seat. Otherwise it takes the nearest free vehicle, its own lane first.
++// A vehicle another occupant holds, or an alive real player of the bot's side stands within RealPlayerRadius of, is
++// never taken. Unselectable demolishers are assignable only in Warmup.
++std::vector<std::int8_t> AssignDemolishers(Snapshot const& s, std::vector<Pick> const& drivers);
++// A crew seated at a cannon whose gate is no longer attacked is dealt a cannon of an attacked gate like any other.
++// reach, when given, holds for each crew the gates whose guns it can walk to (as bits); it takes only those.
++std::vector<std::int8_t> AssignCannons(Snapshot const& s, std::vector<std::uint64_t> const& crews,
++                                       std::vector<Gate> const& attacked,
++                                       std::vector<GateMask> const& reach = std::vector<GateMask>());
++std::vector<Gate> AttackedGates(GateMask destroyed);  // distinct NextGate(West), NextGate(East); none at the relic
++// Live cannons at the attacked gates that no real player sits in or stands within RealPlayerRadius of.
++int CrewSeats(Snapshot const& s, std::vector<Gate> const& attacked);
++
++// One bot's order. The fields each act uses:
++//   Ride: stay a passenger. BoardBoat: board boats[slot]. JumpAshore: leave the boat, jump toward dest.
++//   TeleportAshore: near-teleport to dest. Move: walk to dest (urgent ignores combat), engage target if set.
++//   Drive: drive the seated demolisher to dest; bg siege at siegeAt when siege, else cleared.
++//   Board: enter demolishers[slot] (attackers) or cannons[slot] at dest (defenders). Leave: leave the vehicle.
++//   Capture: Opening on the Banner(slot) pole at dest. UseRelic: use the relic from the floor at dest.
++//   Crew: stay in cannons[slot]; target is the demolisher to aim at, or 0. Hunt: attack demolishers[slot], whose guid
++//   is target and position dest.
++//   via (defenders' Move and Board): the Lane of the middle-wall drop the way to dest needs (ruling R10), else -1.
++//   Relic orders of a defender carry target only within RelicGuardRange of the floor; farther off it is urgent.
++// attackersSeen is the side the bot last planned as attackers, Side::None at first:
++//   - swap: the attackers changed. Clear every per-bot SotA state, attackersSeen included, before anything else.
++//   - otherwise remember order.attackers as attackersSeen; while the attackers are unknown it is attackersSeen.
++//   - act None (as in Order{}) is no order: hold no boat, vehicle or bg siege.
++// Escorts follow their lane's driven demolishers (any driven one when the lane has none), whoever drives, by their
++// place among the lane's escorting bots in rank order; with none driven they stand outside their lane's gate.
++// Defenders go only where their region reaches on foot (ruling C1). A defender in an outer region takes that region's
++// lane, one on the beach the side it stands on, the others their rank's. Each holds the first intact gate it can
++// reach from its lane's next gate inward: its Post (HealerPost for healers) when it reaches the gate's inside, else its
++// Approach when it reaches the outside; failing both, the nearest post or approach it reaches. Hunters hunt a driven
++// demolisher in HuntRange that no intact gate stands in front of. Crews man the guns of the attacked gates they can
++// reach; a seated crew whose region reaches neither side of any attacked gate keeps its gun. Once the chamber falls
++// everyone who reaches the relic floor leaves the guns and holds it; the others hold as above, and a seated crew among
++// them keeps its gun.
++Order Plan(Snapshot const& s, std::uint64_t self, Side attackersSeen);  // defendOuter = DefendOuterGates
++// defendOuter false: no middle-wall drops, so only defenders already in an outer region reach the outer gates (R10).
++Order Plan(Snapshot const& s, std::uint64_t self, Side attackersSeen, bool defendOuter);
++
++struct Counters
++{
++    std::array<std::uint32_t, std::size_t(Counter::Count)> values{};
++};
++// The native sota_minute line (ruling R13): the counters, the gates' health in percent, the destroyed gates, the banner
++// owners and the driven demolishers and crewed cannons.
++std::string FormatMinute(std::uint32_t instanceId, Snapshot const& s, Counters const& c);
++
++// The region tracker's measures (the Task 6 interface note, with review N1-N4).
++constexpr float RezRange = 30.0f;      // resurrected this close (2D) to a graveyard, a bot is at it
++constexpr float LandingRange = 5.0f;   // this close (2D) to a middle-wall drop's landing,
++constexpr float DropHeight = 5.0f;     // and more than this below its top, a bot has taken the drop
++constexpr float SpawnRange = 10.0f;    // this close (2D, and within JumpHeight in height) to a spawn point, it is there
++constexpr float JumpHeight = 5.0f;     // the least height change between two samples that is a fall or a teleport
++constexpr float RampSlope = 0.364f;    // a run or ride climbs or descends at most this per yd of ground (20 degrees)
++constexpr float WallFall = 10.0f;      // the lowest wall drop, iCore's Green outer one, is 10.4 yd: always a fall
++constexpr float TeleportSlack = 5.0f;  // a move longer than speed x time + this is a teleport
++constexpr float PassageTop = 6.0f;     // a gate is passed below this height over it; its wall walk is 11-14 yd up
++constexpr std::uint32_t SampleGapMs = 3000;  // across a longer gap, a bot that moved over TeleportSlack is lost
++
++// What one instance remembers from snapshot to snapshot: the round, when it went live and each bot's sticky region.
++// A region changes only on an event with known geometry, checked in this order:
++//   - a new round (the attackers change, or a warmup starts again) or a bot's first sight: the known spot it stands
++//     at (below), else Unknown. The round's live time starts again.
++//   - resurrected within RezRange of a graveyard: that graveyard's region; elsewhere a known spot, else Unknown.
++//   - aboard a boat, just off one, or at sea: Beach. At the defenders' spawn Courtyard, at the late joiners' spot
++//     Beach. At a middle-wall drop's landing, below its top: that drop's outer region.
++//   - a longer move than speed x time + TeleportSlack, or any move across a gap over SampleGapMs: Unknown.
++//   - a move through a gate's opening (inside its width, below PassageTop), intact or not: the side it ends on.
++//   - a height change steeper than a RampSlope ramp over the ground it covered (at least JumpHeight, at most
++//     WallFall), or a fall that ends JumpHeight or more below its start: Unknown.
++// A ghost's moves change nothing; a body's last move counts. Each Unknown member's guess is set to RegionOf(pos).
++class Tracker
++{
++public:
++    // Sets s.round, s.liveMs and every member's region. Call once per snapshot, nowMs from one clock.
++    void Observe(Snapshot& s, std::uint32_t nowMs);
++
++private:
++    struct Track
++    {
++        Region region = Region::Unknown;
++        Vec3 pos;
++        bool alive = false;
++        bool aboard = false;
++        bool falling = false;
++        float fallFromZ = 0.0f;  // where the fall in progress began
++        float speed = 0.0f;
++        std::uint32_t atMs = 0;
++    };
++    static Region Step(Track const& last, Member const& m, std::uint32_t nowMs);
++
++    std::unordered_map<std::uint64_t, Track> _tracks;
++    Side _attackers = Side::None;  // the last side the relic named
++    Phase _phase = Phase::Warmup;
++    bool _seen = false;
++    std::uint8_t _round = 1;
++    std::uint32_t _liveFromMs = 0;
++    std::uint32_t _liveMs = 0;
++};
++
++// The executor's rules that data decides: when an order is carried out, where each bot stands at a shared spot, the
++// way round an intact gate, a stuck driver's detour and the memory that keeps orders steady across plans.
++constexpr float MoveReach = 3.0f;          // a Move's, Drive's or waypoint's spot is reached this close (2D)
++constexpr float CaptureReach = 4.0f;       // Opening is cast this close to the banner (3D)
++constexpr float SpreadMin = 3.0f;          // a bot on a Move stands at least this far from its dest,
++constexpr float SpreadMax = 5.0f;          // and at most this far
++constexpr float SpreadSlack = 1.0f;        // a spread Move is done within its radius plus this of its dest
++constexpr float RelicSpreadMin = 2.0f;     // at the relic floor the radii are drawn in to 2-3 yd (RelicOrderRange)
++constexpr float DropReach = 3.0f;          // a defender jumps a middle-wall drop from this close to its top
++constexpr float RecheckRange = 3.0f;       // the closed-gate path check runs again when the spot moves this far,
++constexpr std::uint32_t RecheckMs = 2000;  // or after this long
++constexpr std::uint32_t DetourMs = 20000;  // a stuck driver drives to its gate's Approach this long
++constexpr float EscortCalm = SpreadMax + MoveReach;  // an urgent escort stays urgent until this close to its dest
++constexpr float EscortJump = 20.0f;                  // an escort's dest moving farther in one plan waits a plan
++constexpr std::uint32_t KeepMs = 3000;               // an order acted on longer ago is forgotten (a death, a gap)
++
++// Where a member stands, for the way round a gate: its tracked region, else the tracker's guess, else RegionOf.
++Region RegionOfMember(Member const& m);
++bool Walks(Act act);           // the acts sota move carries out: Move, Drive, Capture, UseRelic and Board
++bool Spreads(Order const& o);  // every Move: a bot stands at its berth round the dest
++// Carried out above combat ("sota urgent"): an urgent order, and the walk to a vehicle to board.
++bool Presses(Order const& o);
++// A bot's own berth around a shared spot, so bots sent to one spot do not stack: its index i among its side's
++// members by guid (the dead and real players too, so a death moves nobody), of n, gives the bearing 2 pi i / n and
++// the radius SpreadMin + (i % 3) yd, so neighbours differ in both.
++struct Berth
++{
++    float bearing = 0.0f;
++    float radius = SpreadMin;
++};
++Berth BerthOf(Snapshot const& s, std::uint64_t self);
++// The berth's radius round dest: drawn in to RelicSpreadMin + half the step at the relic floor, so an attacker at its
++// berth there is still within RelicOrderRange; otherwise the berth's own.
++float SpreadRadius(Vec3 dest, Berth berth);
++// dest pushed out to the berth; the opposite way, or dest itself, when that step would enter an intact gate's box.
++Vec3 Spread(Vec3 dest, Berth berth, GateMask destroyed);
++// Whether a bot (its vehicle when it drives) at `at` has carried out the walk of its order: Capture within
++// CaptureReach of the banner (3D), UseRelic within RelicReach of the floor (2D), a Move within its SpreadRadius plus
++// SpreadSlack of dest, anything else within MoveReach (2D).
++bool Arrived(Order const& o, Vec3 at, Berth berth);
++
++// The closed-gate path check (spec 4.8): the path to the bot's spot is tested against the intact gates' boxes.
++struct PathCheck
++{
++    bool done = false;
++    Vec3 spot;
++    Region region = Region::Unknown;  // the bot's region when it ran
++    std::uint32_t atMs = 0;
++    int crossed = -1;      // the intact gate the path to spot crossed, -1 for none
++    int dropBlocked = -1;  // the intact gate the path to a middle-wall drop's top crossed, -1 for none
++};
++// Due when it never ran, the spot moved RecheckRange, the bot's region changed or RecheckMs passed.
++bool CheckDue(PathCheck const& c, Vec3 spot, Region region, std::uint32_t nowMs);
++// The first gate a walk between two regions passes, through destroyed gates only; false for the same region or none.
++bool FirstGateOn(Region from, Region to, GateMask destroyed, Gate& first);
++// Through gate g from region `from`: the point on the bot's side (Approach outside, Inside inside) until the bot is
++// level with it, then the point on the other side.
++Vec3 Through(Gate g, Region from, Vec3 at);
++struct Leg
++{
++    Vec3 to;
++    bool jump = false;  // jump down to `to`, a middle-wall drop's bottom
++    bool hold = false;  // `to` is a HoldPoint: no way round the gate in the way, so the bot waits there
++};
++// The next leg toward spot. With no gate crossed: spot. A defender with via set: the drop's top, the jump to its
++// bottom from within DropReach of the top, HoldPoint of the gate the way to the top crosses, or spot once landed.
++// Anyone else: through the first gate on the way between the regions (so Central cappers and cross-lane escorts go
++// round by the open breach), else HoldPoint of the crossed gate. A HoldPoint is spread by the berth, always; a Through
++// point is moved abreast along its gate by it (so "level" still holds) unless exact (the walker gave its berth up,
++// WalkHeadway's Exact); drop tops and their bottoms stay exact.
++Leg NextLeg(Vec3 at, Region from, Region to, Vec3 spot, int crossed, std::int8_t via, int dropBlocked,
++            GateMask destroyed, Berth berth, bool exact);
++
++// A bot's headway toward its dest: a driver's stuck detour, a walker's stuck recovery.
++struct Headway
++{
++    Progress progress;
++    Vec3 dest;                        // the dest the progress is measured to
++    std::uint32_t detourUntilMs = 0;  // 0 when not detouring
++    std::uint8_t tries = 0;           // a walker's recoveries for this dest
++    bool held = false;                // a walker's last leg was a HoldPoint (Leg::hold)
++};
++enum class Unstick : std::uint8_t
++{
++    None,
++    Repath,  // look for the way afresh: forget the last move and run the path check again
++    Exact    // walk to the exact points, berth and spread waypoints given up, until the dest moves
++};
++// A walker that made no headway toward its dest for 10 s (Stuck) first repaths; stuck again, it goes exact. Repath is
++// returned once, at the moment it is due; Exact holds until the dest moves RecheckRange. A walker held at a HoldPoint
++// (h.held) makes no headway by design: its window starts again and nothing new is due.
++Unstick WalkHeadway(Headway& h, Vec3 at, Vec3 dest, std::uint32_t nowMs);
++Gate DriveGate(Order const& o, GateMask destroyed);  // the gate a Drive order heads for, the chamber's at the relic
++// Where a driver drives: its dest, or, for DetourMs after Stuck, its gate's Approach. The progress starts again with
++// each new dest and after each detour, and does not run while the driver stands at its dest.
++Vec3 DriveSpot(Order const& o, Vec3 at, GateMask destroyed, Headway& h, std::uint32_t nowMs);
++
++// The order the executor acted on last.
++struct Keep
++{
++    Act act = Act::None;
++    Role role = Role::None;
++    Vec3 dest;
++    std::uint64_t target = 0;
++    bool urgent = false;
++    bool escort = false;    // an attacker's escort Move
++    bool held = false;      // its dest was held back from a jump this plan
++    std::int8_t slot = -1;  // the demolisher a walking driver heads for
++    std::uint32_t atMs = 0;
++    Berth berth;  // the bot's BerthOf, as of this plan
++};
++// The planner is stateless; this keeps its orders steady from plan to plan (Task 5 review M1-M3 and N1):
++//   - a driver on foot keeps heading for its demolisher while that stays free;
++//   - an escort's dest that jumps more than EscortJump waits one plan, so a one-plan index shift is ignored;
++//   - a target still a threat within EscortHitRange (40 yd) of dest is kept over a new pick;
++//   - an urgent escort stays urgent until it is within EscortCalm of its dest.
++// A swap, no order, a bot not in the snapshot or a Keep older than KeepMs starts afresh. Each plan also notes the
++// bot's berth.
++Order Steady(Snapshot const& s, std::uint64_t self, Order const& fresh, Keep& keep, std::uint32_t nowMs);
++
++// The executor's boat, boarding, hunting and crew rules.
++constexpr float BoardWalkRange = 30.0f;    // sota move walks a Board this close (2D), then sota board enters
++constexpr float HuntStrikeRange = 25.0f;   // a hunter in sight of its demolisher this close attacks, else closes in
++constexpr float RocketBlastRadius = 8.0f;  // Rocket Blast's blast (51673) hits every unit this close to its target
++constexpr float ShoreJumpMin = 15.0f;      // a passenger jumps to the first dry step 15-45 yd toward its shore
++constexpr float ShoreJumpMax = 45.0f;
++constexpr float ShoreJumpStep = 5.0f;
++constexpr float UnknownHeight = -100000.0f;  // the core's INVALID_HEIGHT: no ground, or no water, found there
++constexpr std::uint32_t HuntCheckMs = 1000;  // a moving prey's path is checked again at most this often
++
++// UpdateAI's 1 s transport check re-attaches a bot to any hull under it, and detaches one that left it. It must leave
++// alone only a bot this executor holds: aboard a SotA boat (transportEntry, 0 for none) within BoatBoardRange of it
++// while its order is boat work (Ride, BoardBoat, JumpAshore, TeleportAshore), or jumping. A commanded bot (no order),
++// a defender a hull ray caught and a bot walked far off are checked as stock, and so is everyone while the switch is
++// off or the bot has no strand (ruling F4).
++bool KeepsAboard(bool tacticsOn, bool strand, Act act, std::uint32_t transportEntry, float fromBoat, bool jumping);
++// The core's late-joiner spot, spread 3 yd by guid: where every teleport ashore lands (ruling R9).
++Vec3 LateJoinSpot(std::uint64_t guid);
++// What sota land does for a land act; boat is where the order's boat (BoardBoat) or the boat the bot rides stands.
++enum class LandMove : std::uint8_t
++{
++    None,
++    Board,     // set aboard: within BoatHullRange
++    Approach,  // walk or swim closer first
++    Jump,      // off the boat, a jump ashore: within BoatBoardRange
++    Detach,    // farther off, only leave the boat
++    Teleport   // to LateJoinSpot
++};
++LandMove NextLandMove(Act act, Vec3 at, Vec3 boat);
++// Whether a land act is still to carry out; riding is the boat slot the bot rides, -1 for none. BoardBoat: not riding
++// boats[slot]. JumpAshore: riding. TeleportAshore: riding, or at sea (east of AtSeaX). Leaving the boat ends both, so
++// the executor leaves it before it jumps or teleports, or the order would repeat (Task 5 M5).
++bool LandDue(Act act, std::int8_t riding, std::int8_t slot, Vec3 at);
++// Where a passenger may jump ashore: every ShoreJumpStep from ShoreJumpMin to ShoreJumpMax yd from `at` toward shore
++// (toward lower x when they meet), at at.z. Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp Ride).
++std::vector<Vec3> ShoreSteps(Vec3 at, Vec3 shore);
++// Dry ground: the ground found there (Map::GetHeight) stands above its water level (Map::GetWaterLevel); either may be
++// UnknownHeight, or lower for the vmap's own invalid value.
++bool DryGround(float ground, float water);
++// The vehicle a Board order enters: a driver's demolisher, a crew's cannon, else None.
++Seat BoardSeat(Order const& o);
++// The snapshot still lets self board its order's vehicle: present, alive, selectable and empty, and no living real
++// player of self's side within RealPlayerRadius of it (Review Focus 2, the planner's own test).
++bool Boardable(Snapshot const& s, std::uint64_t self, Order const& o);
++
++// A hunter's path check: the stock attack and MoveNear follow the navmesh, which runs through intact gates.
++struct HuntCheck
++{
++    bool done = false;
++    std::uint64_t target = 0;  // the prey it ran for
++    Vec3 spot;                 // where the prey stood
++    std::uint32_t atMs = 0;
++    int crossed = -1;  // the intact gate the path to the prey crossed, -1 for none
++};
++// Due when it never ran, for another prey, after RecheckMs, or once the prey moved RecheckRange and HuntCheckMs passed.
++bool HuntCheckDue(HuntCheck const& c, std::uint64_t target, Vec3 spot, std::uint32_t nowMs);
++// A Hunt holds unless its path check refused this prey; while it holds, a hunter's other attack actions are silenced.
++bool HuntHolds(Order const& o, HuntCheck const& c);
++enum class HuntStep : std::uint8_t
++{
++    Refuse,  // the path crosses an intact gate: leave the prey alone (spec 4.8)
++    Close,   // move near it
++    Strike   // attack it
++};
++// Refuse when the path to the prey crosses an intact gate; Close beyond HuntStrikeRange or out of sight; else Strike.
++HuntStep NextHuntStep(int crossed, float dist, bool sight);
++
++// A crew's targets when no driven demolisher is in its band (spec 4.5): the living attackers on foot in Rocket Blast's
++// band, those with the most attackers on foot within RocketBlastRadius (the densest group) first, then nearer, then the
++// lower guid; then any other living attacker in the band (aboard a vehicle), nearer first. The executor takes the first
++// it has in sight.
++std::vector<std::uint64_t> CrewTargets(Snapshot const& s, Vec3 gun);
++
++// Playerbots.SotaTactics from its config text: on for 1 and ConfigMgr's true words (y, yes, on, true, in any case);
++// off for 0, the false words and any other value, so an unrecognised value switches the tactics off.
++// PlayerbotAIConfig reads a missing key as "1", the compiled default.
++bool TacticsOn(std::string const& value);
++}  // namespace Sota
++
++#endif
