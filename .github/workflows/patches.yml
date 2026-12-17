@@ -193,3 +193,55 @@ jobs:
 
           Rebase the local commits in \`modules/mod-individual-progression\` (\`ac-update.sh\` stops on the same conflict), then run \`scripts/ac-snapshot.sh\` and commit."
           fi
+
+  # The pin guard and every series check of scripts/verify/run.sh against the newest upstream tips. It used to be a step
+  # of the required `verify-observe` job, where an upstream merge that conflicted with a local patch turned every pull
+  # request touching patches/ red (the freezes of 2026-12-09 and 2026-12-16). Nightly and on demand only, never on a pull
+  # request, so it can never block a merge; verify.yml keeps the check against the live install's pinned bases.
+  # The per-module jobs above repeat the three `git am` runs; what only this job adds is the pin guard on the patched tip.
+  upstream-tip:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # run.sh selects its checks from the diff, so the base is the root commit: every patches/ path counts as changed.
+      # A plan without `patches` would otherwise end green having checked nothing.
+      - name: Patch series on the upstream tips, with the pin guard
+        run: |
+          set -o pipefail
+          base=$(git rev-list --max-parents=0 HEAD | tail -n 1)
+          plan=$(bash scripts/verify/run.sh --ci --plan "$base")
+          echo "$plan"
+          case "$plan" in *"checks: "*patches*) ;; *) echo "::error::the plan does not select the patches check"; exit 1 ;; esac
+          bash scripts/verify/run.sh --ci --only patches "$base" | tee "$RUNNER_TEMP/tip.txt"
+          # run.sh turns an upstream clone failure into a `skip` and exits 0, which would leave this job green with
+          # nothing applied: a skip, or a module without its `ok` line, fails the step.
+          if grep -q '^skip patches:' "$RUNNER_TEMP/tip.txt"; then
+            echo "::error::a patches check was skipped"; exit 1
+          fi
+          for module in mod-playerbots mod-dungeon-clear mod-individual-progression; do
+            grep -q "^ok   patches: $module: " "$RUNNER_TEMP/tip.txt" || { echo "::error::no ok line for $module"; exit 1; }
+          done
+
+      - name: Open or update the drift issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create patch-drift --color D93F0B --description "Local patches no longer apply to upstream" --force
+          issue=$(gh issue list --label patch-drift --state open --search "Upstream tip check in:title" --json number --jq '.[0].number')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --label patch-drift \
+              --title "Upstream tip check: the patch series no longer applies to the newest upstream" \
+              --body "The nightly \`upstream-tip\` job (\`scripts/verify/run.sh --ci --only patches\` with no pinned base) failed: a series does not apply to its upstream tip, or the pin guard is missing after it: $RUN_URL
+
+          Rebase the local commits in the failing module (\`ac-update.sh\` stops on the same conflict), then run \`scripts/ac-snapshot.sh\` and commit. This check does not gate pull requests; it is acted on before the next \`ac-update.sh\` or core move."
+          fi
