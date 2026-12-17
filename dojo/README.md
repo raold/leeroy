@@ -353,12 +353,15 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   side wins.
 - **The probe:** every planner route (`probe`, `Sota::ProbeRoutes`) is a `PATHFIND_NORMAL` path that reaches its
   target and crosses no standing gate, and both relic-floor routes end within 4 yd of the floor. Each route is probed
-  with the gate state of the phase in which the planner takes it. The region model's walls are a separate, typed list
-  (`walls`, `Sota::WallChecks`, `WALL_CHECKS` in `sota.py`): walks the planner never takes, each naming the standing
-  gate that must block it (`east-gy-to-post-green` Blue, `defender-spawn-to-cannon-3`/`-4` Yellow). A wall check is
-  a normal path that reaches its target and meets that gate first; one that gets through without it (the wall leaks)
-  or meets another gate fails. A wall check among the routes, or a route among the wall checks, is plumbing. The
-  case report's `probe` keeps the two lists' counts and problems apart.
+  with the gate state of the phase in which the planner (or the executor's hold at a closed gate) lets a bot walk it.
+  The region model's walls are a separate, typed list (`walls`, `Sota::WallChecks`, `WALL_CHECKS` in `sota.py`):
+  walks the planner never takes, each naming the set of standing gates that separate its ends in the region model
+  (`east-gy-to-post-green` Blue or Red; `defender-spawn-to-cannon-3`/`-4` and `defender-spawn-to-post-yellow`/
+  `-chamber` Yellow). A wall check is a normal path that reaches its target and meets a gate of its set first; one
+  that gets through without meeting a gate (the wall leaks) or meets one outside the set fails. A wall check among
+  the routes, or a route among the wall checks, is plumbing. The case report's `probe` keeps the two lists' counts
+  and problems apart. The planner tests audit every route and wall check against the region model, so a route whose
+  mask leaves a needed gate standing fails there before it reaches the probe.
 - **The series** is enforced only for `--size 15` with at least 3 matches and the AB baseline; otherwise it is
   `skipped`. It needs at least 6 rounds, the yellow gate and the chamber destroyed in at least half of them, and
   one proved relic capture. A capture is proved by the attackers' capture message (10063/10064) or criterion

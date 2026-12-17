@@ -1718,6 +1718,53 @@ void TestAttackers()
     }
 }
 
+namespace
+{
+// `to` from `at` in the region graph with every gate open, never entering a region `from` reaches under the mask.
+bool Onward(Region at, Region to, Region from, GateMask destroyed)
+{
+    bool seen[RegionCount] = {};
+    std::vector<Region> queue{at};
+    seen[std::size_t(at)] = true;
+    for (std::size_t i = 0; i < queue.size(); ++i)
+    {
+        Region const r = queue[i];
+        if (r == to)
+            return true;
+        for (Gate g : AllGates)
+        {
+            Region const in = InsideRegion(g);
+            Region const out = OutsideRegion(g);
+            if (r != in && r != out)
+                continue;
+            Region const next = r == in ? out : in;
+            if (seen[std::size_t(next)] || Reaches(from, next, destroyed, false))
+                continue;
+            seen[std::size_t(next)] = true;
+            queue.push_back(next);
+        }
+    }
+    return false;
+}
+// The standing gates that separate `from` from `to` in the region model: on the edge of what `from` reaches on foot
+// under the mask (one side reached, the other not), with `to` onward from the far side. The first gate a path from
+// `from` to `to` meets is one of them.
+GateMask Separating(Region from, Region to, GateMask destroyed)
+{
+    GateMask out = 0;
+    for (Gate g : AllGates)
+    {
+        if ((destroyed & Bit(g)) != 0)
+            continue;
+        bool const inside = Reaches(from, InsideRegion(g), destroyed, false);
+        bool const outside = Reaches(from, OutsideRegion(g), destroyed, false);
+        if (inside != outside && Onward(inside ? OutsideRegion(g) : InsideRegion(g), to, from, destroyed))
+            out = GateMask(out | Bit(g));
+    }
+    return out;
+}
+}  // namespace
+
 void TestRegions()
 {
     // Each gate's sides.
@@ -1820,59 +1867,73 @@ void TestRegions()
         }
     }
 
-    // Wall checks (rulings C1 and I1): the region model's walls, each blocked by a named standing gate. The planner
-    // never walks them, so they are not probe routes; the dojo probe passes one only when its path meets that gate
-    // first. Along a walk the model allows (the shorter way round from the East graveyard is Blue, the beach, Green),
-    // the named gate is the first standing one, and with it open the walk no longer meets it.
+    // Wall checks (rulings C1 and I1): the region model's walls. The planner never walks them, so they are not probe
+    // routes; each names the set of standing gates that separate its ends (Separating derives it here), and the dojo
+    // probe passes one only when the first gate its path meets is in that set. Along a walk the model allows, the first
+    // standing gate is in the set, and with the whole set open the walk meets none of it.
     struct Want
     {
         char const* name;
         Vec3 from;
         Vec3 to;
         GateMask destroyed;
-        Gate wall;
+        GateMask gates;
         std::vector<Vec3> walk;
     };
     GateMask const courtyardOpen = Mask({Gate::Green, Gate::Purple});
+    GateMask const yellow = Bit(Gate::Yellow);
+    Vec3 const chamberPost = Post(Gate::Chamber);
     Want const wants[] = {
-        {"east-gy-to-post-green", EastGraveyard, Post(Gate::Green), 0, Gate::Blue,
+        {"east-gy-to-post-green", EastGraveyard, Post(Gate::Green), 0, Mask({Gate::Blue, Gate::Red}),
          {EastGraveyard, Inside(Gate::Blue), Approach(Gate::Blue), StandOff(Gate::Blue), LateJoinBeach,
           StandOff(Gate::Green), Approach(Gate::Green), Inside(Gate::Green), Post(Gate::Green)}},
-        {"defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), courtyardOpen, Gate::Yellow,
+        {"defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), courtyardOpen, yellow,
          {DefenderSpawn, Approach(Gate::Yellow), Inside(Gate::Yellow), CannonPos(2)}},
-        {"defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), courtyardOpen, Gate::Yellow,
+        {"defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), courtyardOpen, yellow,
          {DefenderSpawn, Approach(Gate::Yellow), Inside(Gate::Yellow), CannonPos(3)}},
+        {"defender-spawn-to-post-yellow", DefenderSpawn, Post(Gate::Yellow), 0, yellow,
+         {DefenderSpawn, Approach(Gate::Yellow), Inside(Gate::Yellow), Post(Gate::Yellow)}},
+        {"defender-spawn-to-post-chamber", DefenderSpawn, chamberPost, 0, yellow,
+         {DefenderSpawn, Approach(Gate::Yellow), Inside(Gate::Yellow), Approach(Gate::Chamber), Inside(Gate::Chamber),
+          chamberPost}},
     };
     std::vector<ProbeRoute> const routes = ProbeRoutes();
     std::vector<WallCheck> const walls = WallChecks();
-    Check(walls.size() == 3, "walls: three wall checks");
+    Check(walls.size() == 5, "walls: five wall checks");
     for (Want const& want : wants)
     {
         bool found = false;
         for (WallCheck const& wall : walls)
             if (std::strcmp(wall.name, want.name) == 0)
                 found = Exact(wall.from, want.from) && Exact(wall.to, want.to) && wall.destroyed == want.destroyed &&
-                        wall.wall == want.wall;
+                        wall.gates == want.gates;
         Check(found, want.name);
         bool route = false;
         for (ProbeRoute const& r : routes)
             route = route || std::strcmp(r.name, want.name) == 0;
         Check(!route, "walls: a wall check is never a probe route");
-        Check((want.destroyed & Bit(want.wall)) == 0 &&
-                  !Reaches(RegionOf(want.from), RegionOf(want.to), want.destroyed, true),
-              "walls: the named gate stands, and the region model keeps the two ends apart");
-        Check(FirstCrossedGate(want.walk, want.destroyed, 1.0f) == int(want.wall),
-              "walls: the walk meets the named gate first");
-        Check(FirstCrossedGate(want.walk, GateMask(want.destroyed | Bit(want.wall)), 1.0f) != int(want.wall),
-              "walls: with the named gate open the walk no longer meets it");
+        Check(want.gates != 0 && (want.destroyed & want.gates) == 0 &&
+                  Separating(RegionOf(want.from), RegionOf(want.to), want.destroyed) == want.gates,
+              "walls: the set is the standing gates that separate the ends in the region model");
+        int const first = FirstCrossedGate(want.walk, want.destroyed, 1.0f);
+        Check(first >= 0 && (want.gates & Bit(Gate(first))) != 0, "walls: the walk meets a gate of the set first");
+        int const past = FirstCrossedGate(want.walk, GateMask(want.destroyed | want.gates), 1.0f);
+        Check(past < 0 || (want.gates & Bit(Gate(past))) == 0, "walls: with the set open the walk meets none of it");
     }
     for (ProbeRoute const& r : routes)
         for (WallCheck const& wall : walls)
             Check(std::strcmp(r.name, wall.name) != 0, "walls: no name is both a probe route and a wall check");
-    // The planner routes from the wall checks' starts (TestDefenders shows each order in its phase): a hunter back at
-    // the East graveyard holds Blue's post while Blue stands; a crew at the spawn boards the nearer of Purple's guns
-    // once Green is down, and of Red's once Blue is down. Each stays in one region: its walk meets no gate whatever
-    // stands, so no mask fails it.
+    // The audit: a planner route's mask must let the region model join its ends without a middle-wall drop (a navmesh
+    // path takes none), or the strict probe sees it cross a gate its mask leaves standing; a wall check's mask keeps
+    // its ends apart.
+    for (ProbeRoute const& r : routes)
+        Check(Reaches(RegionOf(r.from), RegionOf(r.to), r.destroyed, false), r.name);
+    for (WallCheck const& wall : walls)
+        Check(!Reaches(RegionOf(wall.from), RegionOf(wall.to), wall.destroyed, false), wall.name);
+    // The planner routes that stay in one region (TestDefenders shows each order in its phase): a hunter back at the
+    // East graveyard holds Blue's post while Blue stands; a crew at the spawn boards the nearer of Purple's guns once
+    // Green is down, and of Red's once Blue is down; a spawn hunter holds Yellow from the courtyard once Green and
+    // Purple are down. Each walk meets no gate whatever stands, so no mask fails it.
     struct Plain
     {
         char const* name;
@@ -1884,6 +1945,7 @@ void TestRegions()
         {"east-gy-to-post-blue", EastGraveyard, Post(Gate::Blue), 0},
         {"defender-spawn-to-cannon-10", DefenderSpawn, CannonPos(9), Bit(Gate::Green)},
         {"defender-spawn-to-cannon-7", DefenderSpawn, CannonPos(6), Bit(Gate::Blue)},
+        {"defender-spawn-to-approach-yellow", DefenderSpawn, Approach(Gate::Yellow), courtyardOpen},
     };
     for (Plain const& want : plain)
     {
@@ -1896,24 +1958,49 @@ void TestRegions()
         Check(RegionOf(want.from) == RegionOf(want.to) && FirstCrossedGate({want.from, want.to}, 0, 1.0f) == -1,
               "plain routes: one region, and the walk meets no gate even with every gate standing");
     }
-    // Probe routes the planner walks only once a gate is down, probed with the gate state of that phase:
-    // Hold sends an East outer bot to Purple's post only with Green and Red down, and an inner bot to Red's post only
-    // with Yellow down and Blue down (Red its lane's next gate); TestDefenders checks both orders. Along a walk through
-    // that gate each passes the probe's crossing test under its phase mask, and fails it while the gate stands.
+    // Probe routes walked only once a gate is down, probed with the gate state of that phase. Hold sends an East outer
+    // bot to Purple's post only with Green and Red down, an inner bot to Red's post only with Blue and Yellow down, and
+    // a spawn hunter to the chamber's approach only with Yellow down behind Green and Purple (TestDefenders). Cappers
+    // take a banner only once BannerReachable lets them: West with Green down, East with Blue, Central with a middle
+    // gate down behind its outer one (TestAttackers). A driver at Red's stand-off is let through Red to Yellow only
+    // with Blue and Red down; before that NextLeg holds it at Red (TestExecutor). Along a walk through the opened gate
+    // each passes the probe's crossing test under its mask, and fails it while that gate stands.
     struct PhaseRoute
     {
         char const* name;
         Vec3 from;
         Vec3 to;
+        bool vehicle;
         GateMask phase;
         Gate through;
         std::vector<Vec3> walk;
     };
+    GateMask const eastIn = Mask({Gate::Blue, Gate::Red});
+    Vec3 const redStandOff = StandOff(Gate::Red);
+    Vec3 const yellowWaypoint = DriveWaypoint(Gate::Yellow, redStandOff);
+    Vec3 const central = BannerPos(Banner::Central);
     PhaseRoute const phased[] = {
-        {"post-blue-to-post-purple", Post(Gate::Blue), Post(Gate::Purple), Mask({Gate::Green, Gate::Red}), Gate::Red,
+        {"post-blue-to-post-purple", Post(Gate::Blue), Post(Gate::Purple), false, Mask({Gate::Green, Gate::Red}),
+         Gate::Red,
          {Post(Gate::Blue), Approach(Gate::Red), HealerPost(Gate::Red), HealerPost(Gate::Purple), Post(Gate::Purple)}},
-        {"last-gy-to-post-red", LastGraveyard, Post(Gate::Red), Mask({Gate::Blue, Gate::Yellow}), Gate::Yellow,
+        {"last-gy-to-post-red", LastGraveyard, Post(Gate::Red), false, Mask({Gate::Blue, Gate::Yellow}), Gate::Yellow,
          {LastGraveyard, Inside(Gate::Yellow), Approach(Gate::Yellow), Post(Gate::Red)}},
+        {"defender-spawn-to-approach-chamber", DefenderSpawn, Approach(Gate::Chamber), false,
+         Mask({Gate::Green, Gate::Purple, Gate::Yellow}), Gate::Yellow,
+         {DefenderSpawn, Approach(Gate::Yellow), Inside(Gate::Yellow), Approach(Gate::Chamber)}},
+        {"standoff-green-to-west-banner", StandOff(Gate::Green), BannerPos(Banner::West), false, Bit(Gate::Green),
+         Gate::Green,
+         {StandOff(Gate::Green), Approach(Gate::Green), Inside(Gate::Green), BannerPos(Banner::West)}},
+        {"standoff-blue-to-east-banner", StandOff(Gate::Blue), BannerPos(Banner::East), false, Bit(Gate::Blue),
+         Gate::Blue, {StandOff(Gate::Blue), Approach(Gate::Blue), Inside(Gate::Blue), BannerPos(Banner::East)}},
+        {"standoff-purple-to-central-banner", StandOff(Gate::Purple), central, false, courtyardOpen, Gate::Purple,
+         {StandOff(Gate::Purple), Approach(Gate::Purple), Inside(Gate::Purple), HealerPost(Gate::Purple), central}},
+        {"standoff-red-to-central-banner", redStandOff, central, false, eastIn, Gate::Red,
+         {redStandOff, Approach(Gate::Red), HealerPost(Gate::Red), central}},
+        {"standoff-red-to-yellow-waypoint", redStandOff, yellowWaypoint, true, eastIn, Gate::Red,
+         {redStandOff, Approach(Gate::Red), HealerPost(Gate::Red), yellowWaypoint}},
+        {"standoff-red-to-yellow-standoff", redStandOff, StandOff(Gate::Yellow), true, eastIn, Gate::Red,
+         {redStandOff, Approach(Gate::Red), HealerPost(Gate::Red), StandOff(Gate::Yellow)}},
     };
     for (PhaseRoute const& want : phased)
     {
@@ -1923,7 +2010,7 @@ void TestRegions()
         for (ProbeRoute const& route : routes)
             if (std::strcmp(route.name, want.name) == 0)
             {
-                found = !route.vehicle && Exact(route.from, want.from) && Exact(route.to, want.to);
+                found = route.vehicle == want.vehicle && Exact(route.from, want.from) && Exact(route.to, want.to);
                 probed = route.destroyed;
             }
         Check(found && probed == want.phase, want.name);
@@ -2089,6 +2176,20 @@ void TestDefenders()
         Destroy(s, {Gate::Purple});
         Check(Posts(Def(s, west), Approach(Gate::Yellow), -1) && Posts(Def(s, east), Approach(Gate::Yellow), -1),
               "hunter: with Purple destroyed too both hold Yellow from the courtyard: its post is behind it (C2)");
+    }
+    // The planner routes from the spawn that replace the posts behind Yellow and the chamber (wall checks): a hunter
+    // holds Yellow from the courtyard once Green and Purple are down, and the chamber from outside once Yellow is down.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const hunter = Defender(s, 5);
+        Check(!Posts(Def(s, hunter), Approach(Gate::Yellow), -1),
+              "phase: while the outer gates stand a spawn hunter does not hold Yellow");
+        Destroy(s, {Gate::Green, Gate::Purple});
+        Check(Posts(Def(s, hunter), Approach(Gate::Yellow), -1),
+              "phase: with Green and Purple down it holds Yellow from outside (defender-spawn-to-approach-yellow)");
+        Destroy(s, {Gate::Yellow});
+        Check(Posts(Def(s, hunter), Approach(Gate::Chamber), -1),
+              "phase: with Yellow down too it holds the chamber from outside (defender-spawn-to-approach-chamber)");
     }
     // The planner routes from the wall checks' starts, each in its phase.
     {
@@ -3605,6 +3706,26 @@ void TestExecutor()
         leg = attacker(BeachGraveyard, Region::Beach, Region::Courtyard, banner, blue, 0, exact);
         Check(Exact(leg.to, HoldPoint(Gate::Blue, BeachGraveyard)) && !leg.jump,
               "executor: with no way round it holds at the crossed gate");
+        // The hold is the gate the standoff-red-to-yellow probe routes rely on. With Green and Purple down an East
+        // driver's next gate is already Yellow (the deeper lane's), and from Red's stand-off NextLeg holds it at Red
+        // until Blue and Red are down; only then does it go through Red, the phase those routes are probed in.
+        Order drive;
+        drive.lane = Lane::East;
+        GateMask const westIn = Mask({Gate::Green, Gate::Purple});
+        Vec3 const redStandOff = StandOff(Gate::Red);
+        Vec3 const toYellow = DriveWaypoint(DriveGate(drive, westIn), redStandOff);
+        Check(DriveGate(drive, westIn) == Gate::Yellow && RegionOf(toYellow) == Region::Courtyard,
+              "hold: with Green and Purple down an East driver heads for Yellow");
+        int const red = int(Gate::Red);
+        leg = attacker(redStandOff, Region::EastOuter, Region::Courtyard, toYellow, red, westIn, exact);
+        Check(leg.hold && !leg.jump && Exact(leg.to, HoldPoint(Gate::Red, redStandOff)),
+              "hold: from Red's stand-off it waits at Red while Red stands");
+        leg = attacker(redStandOff, Region::EastOuter, Region::Courtyard, toYellow, red, Mask({Gate::Blue}), exact);
+        Check(leg.hold && Exact(leg.to, HoldPoint(Gate::Red, redStandOff)), "hold: Blue down alone does not free it");
+        leg = attacker(redStandOff, Region::EastOuter, Region::Courtyard, toYellow, red, Mask({Gate::Blue, Gate::Red}),
+                       exact);
+        Check(!leg.hold && Exact(leg.to, Through(Gate::Red, Region::EastOuter, redStandOff)),
+              "hold: with Blue and Red down it goes through Red to Yellow");
         // A defender sent down the West middle-wall drop: the top, the jump from within 3 yd of it, then onward.
         Drop const drop = MiddleDrop(Lane::West);
         Vec3 const post = Post(Gate::Green);

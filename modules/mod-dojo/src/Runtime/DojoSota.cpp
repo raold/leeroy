@@ -250,7 +250,7 @@ json RouteReceipt(Sota::ProbeRoute const& route, Unit* mover)
         {"destroyed", route.destroyed}, {"regions", regions}};
 }
 // Up to ProbePerSample receipts from `next`, the planner routes into `out` and then the wall checks into `walls`
-// (walked on foot, with the gate each names); true once every one has a receipt.
+// (walked on foot, with the set of gates that separate each one's ends); true once every one has a receipt.
 bool ProbeStep(Battleground* bg, Map* map, std::vector<ObjectGuid> const& guids, std::size_t& next, json& out,
     json& walls)
 {
@@ -272,7 +272,10 @@ bool ProbeStep(Battleground* bg, Map* map, std::vector<ObjectGuid> const& guids,
         }
         Sota::WallCheck const& check = checks[next - routes.size()];
         json receipt = RouteReceipt({check.name, check.from, check.to, false, check.destroyed}, walker);
-        receipt["wall"] = int(check.wall);
+        json gates = json::array();
+        for (uint32 g = 0; g < Sota::GateCount; ++g)
+            if (check.gates & Sota::Bit(Sota::Gate(g))) gates.push_back(g);
+        receipt["wall_gates"] = gates;
         walls.push_back(receipt);
     }
     return next >= routes.size() + checks.size();

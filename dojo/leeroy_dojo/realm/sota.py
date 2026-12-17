@@ -38,9 +38,11 @@ AB_LIVE_MS = 120000     # an AB baseline shorter than this is no cost baseline
 PATHFIND_NORMAL = 1
 RELIC_FLOOR_ROUTES = ("standoff-chamber-to-relic-floor", "defender-spawn-to-relic-floor")
 RELIC_REACH = 4.0       # attackers reach within ~4 yd of the relic floor (carried from Tasks 9 and 12)
-# The region model's walls (Sota::WallChecks): each names the standing gate that must block it. Never planner routes.
-WALL_CHECKS = {"east-gy-to-post-green": "blue", "defender-spawn-to-cannon-3": "yellow",
-               "defender-spawn-to-cannon-4": "yellow"}
+# The region model's walls (Sota::WallChecks): each names the set of standing gates that separate its ends in the
+# region model (TestRegions derives them); the first gate its path meets must be one of them. Never planner routes.
+WALL_CHECKS = {"east-gy-to-post-green": ("blue", "red"), "defender-spawn-to-cannon-3": ("yellow",),
+               "defender-spawn-to-cannon-4": ("yellow",), "defender-spawn-to-post-yellow": ("yellow",),
+               "defender-spawn-to-post-chamber": ("yellow",)}
 PMON_MARGIN = 1.25      # R17
 COUNTERS = ("landed_jump", "landed_teleport", "boarded_demolisher", "boarded_cannon", "left_vehicle",
             "opening_casts", "relic_uses", "hunt_targets")
@@ -283,9 +285,9 @@ def _path(name, route, problems):
 def probe_verdict(o):
     """Two lists, judged apart. The planner routes (`probe`): every one a normal navmesh path that reaches its target
     through open gates (R3, Task 12's receipt), and attackers able to reach the relic floor. The wall checks (`walls`,
-    WALL_CHECKS): every one a normal path to its target whose first standing gate is the one it names; a path that gets
-    through without it (the wall leaks) or meets another gate first fails. A wall check among the routes, or a route
-    among the wall checks, is plumbing."""
+    WALL_CHECKS): every one a normal path to its target whose first standing gate is one of the set it names; a path
+    that gets through without meeting a gate (the wall leaks) or meets one outside the set fails. A wall check among
+    the routes, or a route among the wall checks, is plumbing."""
     plumbing, route_problems, wall_problems = [], [], []
     routes = o.get("probe") if isinstance(o, dict) else None
     if not isinstance(routes, list) or not routes:
@@ -298,7 +300,7 @@ def probe_verdict(o):
             continue
         name = route["name"]
         seen[name] = route
-        if "wall" in route or name in WALL_CHECKS:
+        if "wall_gates" in route or name in WALL_CHECKS:
             plumbing.append(f"{name}: a wall check among the planner routes")
             continue
         _path(name, route, route_problems)
@@ -316,7 +318,9 @@ def probe_verdict(o):
         walls = []
     checked = {}
     for k, check in enumerate(walls):
-        if not _receipt(check, checked) or type(check.get("wall")) is not int:
+        gates = check.get("wall_gates") if isinstance(check, dict) else None
+        if (not _receipt(check, checked) or not isinstance(gates, list) or not gates
+                or not all(type(g) is int for g in gates)):
             plumbing.append(f"invalid wall check {k}")
             continue
         name = check["name"]
@@ -325,15 +329,17 @@ def probe_verdict(o):
             plumbing.append(f"{name}: a planner route among the wall checks")
             continue
         wall = WALL_CHECKS[name]
-        if check["wall"] != GATES.index(wall):
-            plumbing.append(f"{name}: names the {_gate(check['wall'])} gate, not the {wall} gate")
+        expected = sorted(GATES.index(gate) for gate in wall)
+        if sorted(gates) != expected:
+            plumbing.append(f"{name}: names the gates {', '.join(map(_gate, sorted(gates)))}, not {', '.join(wall)}")
             continue
         _path(name, check, wall_problems)
         if check["crosses"] == -1:
-            wall_problems.append(f"{name}: the wall leaks: the path gets through without crossing the standing {wall} "
-                                 "gate")
-        elif check["crosses"] != check["wall"]:
-            wall_problems.append(f"{name}: meets the standing {_gate(check['crosses'])} gate, not the {wall} gate")
+            wall_problems.append(f"{name}: the wall leaks: the path gets through without meeting any of "
+                                 f"{', '.join(wall)}")
+        elif check["crosses"] not in expected:
+            wall_problems.append(f"{name}: meets the standing {_gate(check['crosses'])} gate, not one of "
+                                 f"{', '.join(wall)}")
     for name in WALL_CHECKS:
         if name not in checked:
             plumbing.append(f"{name}: wall check missing")

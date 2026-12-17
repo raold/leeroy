@@ -1,4 +1,4 @@
-From 0ccbcf188c5711c93574fb22292b4f829f68e139 Mon Sep 17 00:00:00 2001
+From 6dc9fd02ea32a74afb15fdb28a7435c53f1d5acb Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 72/73] feat(Battleground/SotA): Add a pure Strand of the
@@ -32,18 +32,18 @@ KeepsAboard decides when a bot belongs on its boat.
 
 Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2407 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.cpp | 2423 +++++++++++++++++++++++++++++++++
  src/Ai/Base/Sota/SotaPlan.h   |  642 +++++++++
- 2 files changed, 3049 insertions(+)
+ 2 files changed, 3065 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..c9782942
+index 00000000..2c32dfdb
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2407 @@
+@@ -0,0 +1,2423 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -511,20 +511,24 @@ index 00000000..c9782942
 +        if (Checkpoint(g, cp))
 +            add("standoff-" + gateName(g) + "-to-checkpoint", StandOff(g), cp, true, OpenTo(g));
 +    }
++    // Each step with the gates down when a driver is let through: from Red's stand-off to Yellow, Blue and Red (with
++    // only Green and Purple down an East driver already heads for Yellow, but NextLeg holds it at Red).
 +    struct Step
 +    {
 +        Gate from;
 +        Gate to;
++        GateMask open;
 +    };
 +    for (Step const& step :
-+         {Step{Gate::Green, Gate::Purple}, Step{Gate::Blue, Gate::Red}, Step{Gate::Purple, Gate::Yellow},
-+          Step{Gate::Red, Gate::Yellow}, Step{Gate::Yellow, Gate::Chamber}})
++         {Step{Gate::Green, Gate::Purple, OpenTo(Gate::Purple)}, Step{Gate::Blue, Gate::Red, OpenTo(Gate::Red)},
++          Step{Gate::Purple, Gate::Yellow, OpenTo(Gate::Yellow)},
++          Step{Gate::Red, Gate::Yellow, GateMask(Bit(Gate::Blue) | Bit(Gate::Red))},
++          Step{Gate::Yellow, Gate::Chamber, OpenTo(Gate::Chamber)}})
 +    {
-+        GateMask const open = OpenTo(step.to);
 +        Vec3 const from = StandOff(step.from);
 +        std::string const tag = "standoff-" + gateName(step.from) + "-to-" + gateName(step.to);
-+        add(tag + "-waypoint", from, DriveWaypoint(step.to, from), true, open);
-+        add(tag + "-standoff", from, StandOff(step.to), true, open);
++        add(tag + "-waypoint", from, DriveWaypoint(step.to, from), true, step.open);
++        add(tag + "-standoff", from, StandOff(step.to), true, step.open);
 +    }
 +    // Workshop demolishers 5-8 (slots 4-7: 4-5 east, 6-7 west) to the middle gates.
 +    for (std::size_t k = 4; k < 8; ++k)
@@ -540,16 +544,25 @@ index 00000000..c9782942
 +    add("beach-to-standoff-blue", LateJoinBeach, StandOff(Gate::Blue), false, 0);
 +    add("east-shore-to-standoff-blue", EastShore, StandOff(Gate::Blue), false, 0);
 +    add("west-shore-to-standoff-green", WestShore, StandOff(Gate::Green), false, 0);
-+    add("standoff-green-to-west-banner", StandOff(Gate::Green), BannerPos(Banner::West), false, 0);
-+    add("standoff-blue-to-east-banner", StandOff(Gate::Blue), BannerPos(Banner::East), false, 0);
++    // Cappers take a banner only once BannerReachable lets them: West with Green down, East with Blue, Central with a
++    // middle gate down behind its outer one.
++    add("standoff-green-to-west-banner", StandOff(Gate::Green), BannerPos(Banner::West), false, Bit(Gate::Green));
++    add("standoff-blue-to-east-banner", StandOff(Gate::Blue), BannerPos(Banner::East), false, Bit(Gate::Blue));
 +    add("standoff-purple-to-central-banner", StandOff(Gate::Purple), BannerPos(Banner::Central), false,
-+        OpenTo(Gate::Purple));
-+    add("standoff-red-to-central-banner", StandOff(Gate::Red), BannerPos(Banner::Central), false, OpenTo(Gate::Red));
++        GateMask(Bit(Gate::Green) | Bit(Gate::Purple)));
++    add("standoff-red-to-central-banner", StandOff(Gate::Red), BannerPos(Banner::Central), false,
++        GateMask(Bit(Gate::Blue) | Bit(Gate::Red)));
 +    add("standoff-chamber-to-relic-floor", StandOff(Gate::Chamber), RelicFloor, false,
 +        GateMask(OpenTo(Gate::Chamber) | Bit(Gate::Chamber)));
-+    // Defenders on foot.
-+    for (Gate g : {Gate::Purple, Gate::Red, Gate::Yellow, Gate::Chamber})
++    // Defenders on foot. Yellow's and the chamber's posts lie behind their gates, so from the spawn a hunter holds
++    // each from outside: Yellow once Green and Purple are down, the chamber once Yellow is down too (the posts are
++    // WallChecks).
++    for (Gate g : {Gate::Purple, Gate::Red})
 +        add("defender-spawn-to-post-" + gateName(g), DefenderSpawn, Post(g), false, 0);
++    add("defender-spawn-to-approach-yellow", DefenderSpawn, Approach(Gate::Yellow), false,
++        GateMask(Bit(Gate::Green) | Bit(Gate::Purple)));
++    add("defender-spawn-to-approach-chamber", DefenderSpawn, Approach(Gate::Chamber), false,
++        GateMask(Bit(Gate::Green) | Bit(Gate::Purple) | Bit(Gate::Yellow)));
 +    for (Lane lane : {Lane::West, Lane::East})
 +    {
 +        Drop const drop = MiddleDrop(lane);
@@ -587,13 +600,16 @@ index 00000000..c9782942
 +
 +std::vector<WallCheck> WallChecks()
 +{
-+    // The East outer ground is shut off from the West's while Blue and Green stand (ruling I1); the shorter way round,
-+    // by the beach, meets Blue first. Yellow's guns are reached only from the inner side (GunRegion), so from the
-+    // courtyard Yellow stands in the way.
++    // Each with the standing gates that separate its ends in the region model. The East outer ground keeps to itself
++    // (ruling I1): Blue to the beach, Red to the courtyard. Yellow's guns are reached only from the inner side
++    // (GunRegion), and the posts behind Yellow and the chamber only through Yellow, from the courtyard.
 +    GateMask const courtyardOpen = GateMask(Bit(Gate::Green) | Bit(Gate::Purple));
-+    return {{"east-gy-to-post-green", EastGraveyard, Post(Gate::Green), 0, Gate::Blue},
-+            {"defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), courtyardOpen, Gate::Yellow},
-+            {"defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), courtyardOpen, Gate::Yellow}};
++    GateMask const yellow = Bit(Gate::Yellow);
++    return {{"east-gy-to-post-green", EastGraveyard, Post(Gate::Green), 0, GateMask(Bit(Gate::Blue) | Bit(Gate::Red))},
++            {"defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), courtyardOpen, yellow},
++            {"defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), courtyardOpen, yellow},
++            {"defender-spawn-to-post-yellow", DefenderSpawn, Post(Gate::Yellow), 0, yellow},
++            {"defender-spawn-to-post-chamber", DefenderSpawn, Post(Gate::Chamber), 0, yellow}};
 +}
 +
 +Region InsideRegion(Gate g)
@@ -2453,7 +2469,7 @@ index 00000000..c9782942
 +}  // namespace Sota
 diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
 new file mode 100644
-index 00000000..12f620b5
+index 00000000..88939977
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.h
 @@ -0,0 +1,642 @@
@@ -2728,8 +2744,8 @@ index 00000000..12f620b5
 +    char const* name;
 +    Vec3 from;
 +    Vec3 to;
-+    GateMask destroyed;  // the named gate is not in it: it stands
-+    Gate wall;           // the standing gate that must block the walk
++    GateMask destroyed;
++    GateMask gates;  // the standing gates that separate its ends in the region model: the first one met must be one
 +};
 +
 +inline constexpr Vec3 RelicFloor{837.065f, -107.537f, 111.911f};
@@ -2777,7 +2793,7 @@ index 00000000..12f620b5
 +bool Stuck(Progress& p, float dist, std::uint32_t nowMs);  // true after 10 s without a 2 yd gain
 +std::vector<ProbeRoute> ProbeRoutes();
 +// The region model's walls (rulings C1 and I1), probed apart from the routes: walks on foot the planner never takes,
-+// each passed by the dojo probe only when its path meets the named standing gate first.
++// each passed by the dojo probe only when the first gate its path meets is one of its separating gates.
 +std::vector<WallCheck> WallChecks();
 +
 +// Living, uncommanded bots of one side as (kind preference, raw guid): attackers tank, melee, ranged, healer;

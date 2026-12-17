@@ -145,14 +145,16 @@ class ProbeTest(unittest.TestCase):
 
     def test_wall_checks_get_the_same_receipt_in_their_own_list(self):
         """The planner routes go to `probe` and Sota::WallChecks to `walls`, each walked on foot with the same
-        receipt plus the gate it names; the observation carries both lists, cleared together."""
+        receipt plus its set of separating gates; the observation carries both lists, cleared together."""
         text = read("DojoSota.cpp")
         step = function_body(text, "bool ProbeStep(Battleground* bg")
         self.assertIn("auto const checks = Sota::WallChecks();", step)
         self.assertIn("out.push_back(RouteReceipt(routes[next], routes[next].vehicle ? vehicle : walker));", step)
         self.assertRegex(step, r'json receipt = RouteReceipt\(\{check\.name, check\.from, check\.to, false, '
-                               r'check\.destroyed\}, walker\);\s*receipt\["wall"\] = int\(check\.wall\);\s*'
-                               r'walls\.push_back\(receipt\);')
+                               r'check\.destroyed\}, walker\);\s*json gates = json::array\(\);\s*'
+                               r'for \(uint32 g = 0; g < Sota::GateCount; \+\+g\)\s*'
+                               r'if \(check\.gates & Sota::Bit\(Sota::Gate\(g\)\)\) gates\.push_back\(g\);\s*'
+                               r'receipt\["wall_gates"\] = gates;\s*walls\.push_back\(receipt\);')
         self.assertIn("return next >= routes.size() + checks.size();", step)
         self.assertIn('{"probe", probe}, {"walls", walls}', text)
         self.assertIn("probe = json::array(); walls = json::array();", text)
@@ -294,10 +296,10 @@ def route(name, **change):
                      failure="", points=14, end_2d=0.4, end_dz=-0.2, destroyed=0, regions=["courtyard"]), **change)
 
 
-def wall(name, gate):
-    """A wall check's receipt: blocked by its named standing gate, so its path crosses that gate."""
-    index = sota.GATES.index(gate)
-    return route(name, crosses=index, wall=index)
+def wall(name, *gates):
+    """A wall check's receipt: its set of separating gates, and a path that meets the first of them."""
+    indexes = [sota.GATES.index(gate) for gate in gates]
+    return route(name, crosses=indexes[0], wall_gates=sorted(indexes))
 
 
 def probed():
@@ -306,8 +308,9 @@ def probed():
              end=dict(in_vehicle=-1, on_transport=-1, on_map=-1, grace_ms=10000),
              probe=[route("beach-1-to-green-waypoint", vehicle=True), route("standoff-chamber-to-relic-floor"),
                     route("defender-spawn-to-relic-floor"), route("east-gy-to-post-blue")],
-             walls=[wall("east-gy-to-post-green", "blue"), wall("defender-spawn-to-cannon-3", "yellow"),
-                    wall("defender-spawn-to-cannon-4", "yellow")])
+             walls=[wall("east-gy-to-post-green", "blue", "red"), wall("defender-spawn-to-cannon-3", "yellow"),
+                    wall("defender-spawn-to-cannon-4", "yellow"), wall("defender-spawn-to-post-yellow", "yellow"),
+                    wall("defender-spawn-to-post-chamber", "yellow")])
     return o
 
 
@@ -501,13 +504,22 @@ class ProbeVerdictTest(unittest.TestCase):
         stopped_early = dict(probed(), stopped="ended")
         self.assertTrue(sota.verdict(stopped_early, token=TOKEN, mode="probe", size=7)["plumbing_problems"])
 
-    def test_a_wall_check_passes_only_when_its_named_gate_blocks_it(self):
-        """A different assertion from the planner routes': the path must cross the named standing gate first."""
-        self.assertEqual(sota.WALL_CHECKS, {"east-gy-to-post-green": "blue", "defender-spawn-to-cannon-3": "yellow",
-                                            "defender-spawn-to-cannon-4": "yellow"})
-        for k, name in enumerate(sota.WALL_CHECKS):
+    def test_a_wall_check_passes_only_when_its_path_meets_a_gate_of_its_set(self):
+        """A different assertion from the planner routes': the first gate the path meets must be one of the set that
+        separates its ends in the region model (the native TestRegions derives each set)."""
+        self.assertEqual(sota.WALL_CHECKS, {"east-gy-to-post-green": ("blue", "red"),
+                                            "defender-spawn-to-cannon-3": ("yellow",),
+                                            "defender-spawn-to-cannon-4": ("yellow",),
+                                            "defender-spawn-to-post-yellow": ("yellow",),
+                                            "defender-spawn-to-post-chamber": ("yellow",)})
+        for k, (name, gates) in enumerate(sota.WALL_CHECKS.items()):
+            for gate in gates:
+                with self.subTest(name=name, gate=gate):
+                    o = probed()
+                    o["walls"][k].update(crosses=sota.GATES.index(gate))
+                    self.assertTrue(sota.probe_verdict(o)["ok"], sota.probe_verdict(o))
             for case, change, word in (("leak", dict(crosses=-1), "leaks"),
-                                       ("another gate", dict(crosses=sota.GATES.index("red")), "red"),
+                                       ("a gate outside the set", dict(crosses=sota.GATES.index("green")), "green"),
                                        ("not reached", dict(reached=False, failure="short"), "short"),
                                        ("not a normal path", dict(type=4), "type 4")):
                 with self.subTest(name=name, case=case):
@@ -529,10 +541,11 @@ class ProbeVerdictTest(unittest.TestCase):
         for case, change in (
                 ("wall check among the routes", lambda o: o["probe"].append(wall("east-gy-to-post-green", "blue"))),
                 ("route among the wall checks", lambda o: o["walls"].append(wall("east-gy-to-post-blue", "blue"))),
-                ("route marked with a wall", lambda o: o["probe"][3].update(wall=2)),
-                ("wall check without its gate", lambda o: o["walls"][0].pop("wall")),
-                ("wall check naming another gate", lambda o: o["walls"][0].update(wall=0, crosses=0)),
-                ("wall check missing", lambda o: o["walls"].pop(2)),
+                ("route marked with wall gates", lambda o: o["probe"][3].update(wall_gates=[2])),
+                ("wall check without its gates", lambda o: o["walls"][0].pop("wall_gates")),
+                ("wall check naming another set", lambda o: o["walls"][0].update(wall_gates=[2])),
+                ("wall check naming gates by name", lambda o: o["walls"][0].update(wall_gates=["blue", "red"])),
+                ("wall check missing", lambda o: o["walls"].pop(4)),
                 ("duplicate wall check", lambda o: o["walls"].append(dict(o["walls"][0]))),
                 ("walls not a list", lambda o: o.update(walls=None))):
             with self.subTest(case):
@@ -547,7 +560,7 @@ class ProbeVerdictTest(unittest.TestCase):
         o["walls"][1].update(crosses=-1)
         o["probe"][0].update(crosses=0)
         probe = sota.verdict(o, token=TOKEN, mode="probe", size=7)["probe"]
-        self.assertEqual((probe["routes"], probe["walls"]), (4, 3))
+        self.assertEqual((probe["routes"], probe["walls"]), (4, 5))
         self.assertEqual(len(probe["route_problems"]), 1)
         self.assertIn("beach-1-to-green-waypoint", probe["route_problems"][0])
         self.assertEqual(len(probe["wall_problems"]), 1)
