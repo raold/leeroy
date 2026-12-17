@@ -69,7 +69,8 @@ inline constexpr float kSpacingArriveYards = 0.5f;
 inline constexpr std::uint64_t kSpacingWalkMs = 2000;
 inline constexpr float kSpacingSameSpotYards = 0.5f;
 // A step's walk window: kSpacingWalkMs, or half again the walk at the bot's run speed (yards a second) when that is
-// longer, so a slowed bot is not given up on mid-walk; kSpacingWalkMs without a speed.
+// longer, so a slowed bot is not given up on mid-walk, but never past twice kSpacingStockYieldMs; kSpacingWalkMs
+// without a speed.
 std::uint64_t SpacingWalkWindowMs(float length, float speed);
 // Ranges a step never leaves: playerbots' own stand-offs (SpellDistance 28.5, HealDistance 38.5) less half a yard, so
 // stock never walks the bot back. A ranged member stays within this of the boss and of its own target, a healer

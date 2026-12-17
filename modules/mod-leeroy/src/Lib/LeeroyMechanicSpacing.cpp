@@ -97,7 +97,10 @@ std::uint64_t SpacingWalkWindowMs(float length, float speed)
 {
     if (!(speed > 0) || !(length > 0))
         return kSpacingWalkMs;
-    return std::max(kSpacingWalkMs, static_cast<std::uint64_t>(std::ceil(1500.0f * length / speed)));
+    // clamped as a float first: a speed near zero makes the walk huge or infinite, past what an integer holds
+    float const cap = 2.0f * static_cast<float>(kSpacingStockYieldMs);
+    float const walkMs = std::min(std::ceil(1500.0f * length / speed), cap);
+    return std::max(kSpacingWalkMs, static_cast<std::uint64_t>(walkMs));
 }
 
 bool SpacingKeepsWalking(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
