@@ -1820,7 +1820,8 @@ void TestRegions()
         }
     }
 
-    // Probe routes for the region model (Task 12 measures them): each needs a gate its mask leaves standing.
+    // Probe routes for the region model (Task 12 measures them): each needs a gate its mask leaves standing. The
+    // planner never sends a bot down these three.
     struct Want
     {
         char const* name;
@@ -1830,11 +1831,9 @@ void TestRegions()
     };
     GateMask const courtyardOpen = Mask({Gate::Green, Gate::Purple});
     Want const wants[] = {
-        {"post-blue-to-post-purple", Post(Gate::Blue), Post(Gate::Purple), Bit(Gate::Green)},
         {"east-gy-to-post-green", EastGraveyard, Post(Gate::Green), 0},
         {"defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), courtyardOpen},
         {"defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), courtyardOpen},
-        {"last-gy-to-post-red", LastGraveyard, Post(Gate::Red), 0},
     };
     std::vector<ProbeRoute> const routes = ProbeRoutes();
     for (Want const& want : wants)
@@ -1846,6 +1845,45 @@ void TestRegions()
                         route.destroyed == want.destroyed &&
                         !Reaches(RegionOf(route.from), RegionOf(route.to), route.destroyed, true);
         Check(found, want.name);
+    }
+    // Probe routes the planner walks only once a gate is down, probed with the gate state of that phase:
+    // Hold sends an East outer bot to Purple's post only with Green and Red down, and an inner bot to Red's post only
+    // with Yellow down and Blue down (Red its lane's next gate); TestDefenders checks both orders. Along a walk through
+    // that gate each passes the probe's crossing test under its phase mask, and fails it while the gate stands.
+    struct PhaseRoute
+    {
+        char const* name;
+        Vec3 from;
+        Vec3 to;
+        GateMask phase;
+        Gate through;
+        std::vector<Vec3> walk;
+    };
+    PhaseRoute const phased[] = {
+        {"post-blue-to-post-purple", Post(Gate::Blue), Post(Gate::Purple), Mask({Gate::Green, Gate::Red}), Gate::Red,
+         {Post(Gate::Blue), Approach(Gate::Red), HealerPost(Gate::Red), HealerPost(Gate::Purple), Post(Gate::Purple)}},
+        {"last-gy-to-post-red", LastGraveyard, Post(Gate::Red), Mask({Gate::Blue, Gate::Yellow}), Gate::Yellow,
+         {LastGraveyard, Inside(Gate::Yellow), Approach(Gate::Yellow), Post(Gate::Red)}},
+    };
+    for (PhaseRoute const& want : phased)
+    {
+        GateMask const standing = GateMask(want.phase & ~Bit(want.through));
+        bool found = false;
+        GateMask probed = 0;
+        for (ProbeRoute const& route : routes)
+            if (std::strcmp(route.name, want.name) == 0)
+            {
+                found = !route.vehicle && Exact(route.from, want.from) && Exact(route.to, want.to);
+                probed = route.destroyed;
+            }
+        Check(found && probed == want.phase, want.name);
+        Check(Reaches(RegionOf(want.from), RegionOf(want.to), probed, true) &&
+                  !Reaches(RegionOf(want.from), RegionOf(want.to), standing, true),
+              "phase routes: the region model opens each only with its gate down");
+        Check(FirstCrossedGate(want.walk, probed, 1.0f) == -1,
+              "phase routes: a walk through the opened gate passes the probe under the route's mask");
+        Check(FirstCrossedGate(want.walk, standing, 1.0f) == int(want.through),
+              "phase routes: and crosses that gate while it stands");
     }
 }
 
@@ -2001,6 +2039,29 @@ void TestDefenders()
         Destroy(s, {Gate::Purple});
         Check(Posts(Def(s, west), Approach(Gate::Yellow), -1) && Posts(Def(s, east), Approach(Gate::Yellow), -1),
               "hunter: with Purple destroyed too both hold Yellow from the courtyard: its post is behind it (C2)");
+    }
+    // The phases of two probe routes: Hold sends a bot down each only once the gate on its way is down.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const east = Defender(s, 5);
+        Stand(s, east, Post(Gate::Blue), Region::EastOuter);
+        Destroy(s, {Gate::Green});
+        Check(Posts(Def(s, east), Post(Gate::Blue), -1),
+              "phase: an East hunter at Blue's post with Green down stays there: Purple's post is behind Red");
+        Destroy(s, {Gate::Red});
+        Check(Posts(Def(s, east), Post(Gate::Purple), -1),
+              "phase: with Red down too it walks to Purple's post (post-blue-to-post-purple, green+red)");
+    }
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const inner = Defender(s, 5);
+        Stand(s, inner, LastGraveyard, Region::Inner);
+        Destroy(s, {Gate::Blue});
+        Check(Posts(Def(s, inner), Post(Gate::Yellow), -1),
+              "phase: a hunter back at the last graveyard with Blue down holds Yellow from inside");
+        Destroy(s, {Gate::Yellow});
+        Check(Posts(Def(s, inner), Post(Gate::Red), -1),
+              "phase: with Yellow down too it walks to Red's post (last-gy-to-post-red, blue+yellow)");
     }
     // DefendOuterGates false (R10): the posts move to the middle gates, and the outer guns get no crew.
     {

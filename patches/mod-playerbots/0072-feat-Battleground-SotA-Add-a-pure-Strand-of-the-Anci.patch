@@ -1,4 +1,4 @@
-From 223c7b313ef7cf9677651d6ddbd95ffcddd7b99d Mon Sep 17 00:00:00 2001
+From 35fd63143b7a53794178e8cd58aff505e52d1de0 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 72/73] feat(Battleground/SotA): Add a pure Strand of the
@@ -32,18 +32,18 @@ KeepsAboard decides when a bot belongs on its boat.
 
 Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2391 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.cpp | 2395 +++++++++++++++++++++++++++++++++
  src/Ai/Base/Sota/SotaPlan.h   |  631 +++++++++
- 2 files changed, 3022 insertions(+)
+ 2 files changed, 3026 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..e5c834c1
+index 00000000..fc4e2813
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2391 @@
+@@ -0,0 +1,2395 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -562,13 +562,17 @@ index 00000000..e5c834c1
 +        add("post-to-cannon-" + std::to_string(k + 1), Post(CannonGate(k)), CannonPos(k), false, 0);
 +    add("defender-spawn-to-relic-floor", DefenderSpawn, RelicFloor, false,
 +        GateMask(Bit(Gate::Yellow) | Bit(Gate::Chamber)));
-+    // The defenders' regions (ruling C1): the model expects each of these to need a gate its mask leaves standing.
++    // The defenders' regions (ruling C1). post-blue-to-post-purple and last-gy-to-post-red are walked only once a gate
++    // is down, so each is probed with that phase's gate state: Hold sends an East outer bot to Purple's post only with
++    // Green and Red down, and an inner bot to Red's post only with Blue and Yellow down. The model expects each of the
++    // other three to need a gate its mask leaves standing.
 +    GateMask const courtyardOpen = GateMask(Bit(Gate::Green) | Bit(Gate::Purple));
-+    add("post-blue-to-post-purple", Post(Gate::Blue), Post(Gate::Purple), false, Bit(Gate::Green));
++    add("post-blue-to-post-purple", Post(Gate::Blue), Post(Gate::Purple), false,
++        GateMask(Bit(Gate::Green) | Bit(Gate::Red)));
 +    add("east-gy-to-post-green", EastGraveyard, Post(Gate::Green), false, 0);
 +    add("defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), false, courtyardOpen);
 +    add("defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), false, courtyardOpen);
-+    add("last-gy-to-post-red", LastGraveyard, Post(Gate::Red), false, 0);
++    add("last-gy-to-post-red", LastGraveyard, Post(Gate::Red), false, GateMask(Bit(Gate::Blue) | Bit(Gate::Yellow)));
 +    return routes;
 +}
 +}  // namespace
