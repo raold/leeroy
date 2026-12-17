@@ -44,6 +44,7 @@
 #include "Guild/OfflineRaidJob.h"
 #include "Util/DcBotProvisioning.h"
 #include "Util/DcProvisionBudget.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include <algorithm>
 #include <array>
@@ -92,6 +93,20 @@ uint32 MainTank(Player* player)
     return 0;
 }
 
+// #628's proof of dc 0014 (never send the raid down to a tank under the floor): put the leader tank where dc's
+// stuck-combat clear left it on 2026-12-17 (D1 on core 020e207d), under ICC's Lower Spire floor, inside the real armed
+// run. The stimulus is admitted only with the leader on the hall's floor (z 35.2), past the entrance ramp (its top at
+// x -116, z 34.9) and before the ramp up to Marrowgar's level (from x -215).
+constexpr float DropX = -135.7f, DropY = 2217.8f, DropZ = -98.8f;
+constexpr float FloorMinX = -215.f, FloorMaxX = -118.f, FloorMinZ = 34.f, FloorMaxZ = 37.f;
+constexpr uint32 DropLandMs = 10000;
+
+// dc 0014's fan-out guard, detected by its run-state field (false for a candidate without it).
+template <typename State, typename = void> struct HasAnchorGuard : std::false_type { };
+template <typename State>
+struct HasAnchorGuard<State, std::void_t<decltype(std::declval<State&>().strandedRefusedAnchorRaw)>>
+    : std::true_type { };
+
 // dc 0011's Anub'arak surface latch, read only (null for a candidate without it).
 template <typename State, typename = void> struct HasTocSurfaceLatch : std::false_type { };
 template <typename State>
@@ -126,6 +141,15 @@ struct OfflineFixture
     uint32 wipeBoss = 0, mainTankAtWipe = 0;
     bool tankSwapForced = false;
     uint32 selfResSuppressed = 0, wipeKilled = 0;
+    // icc-anchor-fall(-dead): trial "alive" or "dead" ("none" otherwise); state none -> teleporting -> landed (alive)
+    // or killed (dead), or failed. The tanks in drop order, the run owner last.
+    struct AnchorDrop
+    {
+        std::string trial = "none", state = "none";
+        uint32 atMs = 0, landedMs = 0, restartsAtDrop = 0, killed = 0, selfResSuppressed = 0;
+        std::vector<ObjectGuid> tanks;
+        json landedZ = json::array();
+    } anchorDrop;
     std::map<uint32, std::pair<uint64, uint64>> hits;
     struct SpellDamageSample
     {
@@ -426,6 +450,7 @@ struct OfflineFixture
             tocIntro.Tick(RaidActors(), native, token, error, diff);
             stall.Tick(RaidActors(), native, error, diff);
             saurfang.Tick(RaidActors(), native, token, error, diff);
+            TickAnchorDrop();
             if (!native.value("active", false)) { RestoreWormSupport(); ReleaseFrontier(); }
             PrepareFrontier(native, diff);
             if (frontier == "ready")
@@ -509,9 +534,11 @@ struct OfflineFixture
         bool const stallTrial = scenario == "offline-native-stall";
         bool const valithriaTrial = scenario == "icc-valithria-frontier";
         bool const saurfangTrial = scenario == "icc-saurfang-intro" || scenario == "icc-saurfang-intro-control";
+        bool const anchorTrial = scenario == "icc-anchor-fall" || scenario == "icc-anchor-fall-dead";
         if (wormTrial && !DOJO_HAS_TOC_WORM_SUPPORT) return "toc_worm_feature_missing_from_candidate";
         map = scenario == "toc" || scenario == "toc-full" || reserveTrial || wormTrial || tocIntroTrial || stallTrial ? 649
-            : scenario == "ulduar" || scenario == "ulduar-full" ? 603 : scenario == "icc" || valithriaTrial || saurfangTrial ? 631 : naxxTrial ? 533 : 0;
+            : scenario == "ulduar" || scenario == "ulduar-full" ? 603
+            : scenario == "icc" || valithriaTrial || saurfangTrial || anchorTrial ? 631 : naxxTrial ? 533 : 0;
         if (!map) return "unknown offline scenario";
         std::vector<std::size_t> requested{1, 2, 3, 4, 5, 6, 7, 8, 9};
         requested.push_back(reserveTrial ? 11 : 10);
@@ -554,6 +581,8 @@ struct OfflineFixture
         scriptedWipe = restartingSeen = false; restartsAtWipe = wipeBoss = mainTankAtWipe = wipeKilled = 0;
         tankSwapForced = false;
         selfResSuppressed = 0;
+        anchorDrop = {};
+        anchorDrop.trial = !anchorTrial ? "none" : scenario == "icc-anchor-fall-dead" ? "dead" : "alive";
         slimePools.clear(); clockMs = slimeGap = slimeInside = slimeEscapes = slimeOutsideMs = 0;
         slimeHits = slimeLateHits = slimeUnknownHits = 0;
         wormRequested = wormTrial; wormSamples = 0; wormRestored = !wormTrial;
@@ -625,6 +654,103 @@ struct OfflineFixture
                     p->SetUInt32Value(PLAYER_SELF_RES_SPELL, 0);
                 }
         return "wiped";
+    }
+    // #628's stimulus for dc 0014: the leader tank (dead: every tank bot of the raid, the run owner last) has its motion
+    // cleared and is teleported under the Lower Spire floor; dead, each is killed there once it has landed (the tick
+    // below). A recorded test stimulus, never an earned outcome: what follows belongs to dungeon-clear and the job.
+    std::string DropTank(std::string const& id, bool dead)
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if (!Armed() || state != "running" || id != token || map != 631u || anchorDrop.state != "none"
+            || anchorDrop.trial != (dead ? "dead" : "alive"))
+            return "drop_not_admitted";
+        auto const native = Leeroy::Guild::DojoOfflineSnapshot();
+        if (!native.value("active", false) || native.value("stage", "") != "running") return "drop_not_running";
+        auto* leader = Actor(1);
+        auto* instance = leader ? leader->GetInstanceScript() : nullptr;
+        if (!instance || !leader->IsAlive() || leader->GetMapId() != 631u || leader->IsBeingTeleported())
+            return "drop_leader_not_ready";
+        if (instance->GetBossState(0) != NOT_STARTED) return "drop_past_the_lower_spire";
+        float const x = leader->GetPositionX(), z = leader->GetPositionZ();
+        if (x < FloorMinX || x > FloorMaxX || z < FloorMinZ || z > FloorMaxZ) return "drop_leader_not_on_floor";
+        auto* group = leader->GetGroup();
+        if (!group || !group->isRaidGroup()) return "drop_group_not_ready";
+        for (std::size_t i = 1; i <= 10; ++i)
+        {
+            auto* p = Actor(i);
+            if (!p || !p->IsAlive() || p->IsBeingTeleported() || p->GetMap() != leader->GetMap() || p->GetGroup() != group
+                || p->GetVehicle() || !sRandomPlayerbotMgr.IsPinned(actors[i].GetCounter())
+                || !Leeroy::Guild::OfflineRaidOwns(actors[i].GetCounter())) return "drop_actor_not_ready";
+            if (p->IsInCombat()) return "drop_raid_in_combat";
+        }
+        std::vector<Player*> tanks;
+        if (!dead)
+        {
+            // dc's anchor: the tank it elects to lead (its stranded recovery gathers the strays there).
+            auto* anchor = DcLeaderSignal::FindLeaderTank(leader);
+            if (!MemberSlot(anchor)) return "drop_anchor_not_a_member";
+            tanks.push_back(anchor);
+        }
+        else
+        {
+            // With no tank alive dc's anchor is the run owner's corpse, so the owner dies last.
+            auto* owner = DcLeaderSignal::FindRunOwner(leader);
+            if (!MemberSlot(owner) || !PlayerbotAI::IsTank(owner)) return "drop_owner_not_a_tank";
+            for (std::size_t i = 1; i <= 10; ++i)
+                if (auto* p = Actor(i); p && p != owner && PlayerbotAI::IsTank(p)) tanks.push_back(p);
+            tanks.push_back(owner);
+        }
+        for (auto* p : tanks)
+        {
+            p->GetMotionMaster()->Clear();
+            p->NearTeleportTo(DropX, DropY, DropZ, p->GetOrientation(), /*casting*/ false, /*vehicle*/ false,
+                /*withPet*/ true);
+            anchorDrop.tanks.push_back(p->GetGUID());
+        }
+        anchorDrop.state = "teleporting";
+        anchorDrop.atMs = clockMs;
+        anchorDrop.restartsAtDrop = native.value("restarts", 0u);
+        return "dropped";
+    }
+    // A near teleport lands when the bot answers it, so the drop is checked (and, dead, the kill made) a tick later.
+    void TickAnchorDrop()
+    {
+        if (anchorDrop.state != "teleporting") return;
+        if (clockMs - anchorDrop.atMs > DropLandMs) { error = "anchor_drop_not_landed"; anchorDrop.state = "failed"; return; }
+        std::vector<Player*> landed;
+        for (auto const& guid : anchorDrop.tanks)
+        {
+            auto* p = ObjectAccessor::FindConnectedPlayer(guid);
+            if (!p || !p->IsInWorld()) { error = "anchor_drop_tank_lost"; anchorDrop.state = "failed"; return; }
+            if (p->IsBeingTeleported() || p->GetPositionZ() >= 0.f || p->GetExactDist2d(DropX, DropY) > 20.f) return;
+            landed.push_back(p);
+        }
+        anchorDrop.landedMs = clockMs;
+        for (auto* p : landed) anchorDrop.landedZ.push_back(p->GetPositionZ());
+        if (anchorDrop.trial != "dead") { anchorDrop.state = "landed"; return; }
+        for (auto* p : landed)
+        {
+            if (!p->IsAlive()) continue;
+            Unit::Kill(nullptr, p);
+            ++anchorDrop.killed;
+            // A Soulstone or an Ankh would stand it up again under the floor: decline the offer, as the Anub'arak
+            // stimulus does. No healing or revival is supplied.
+            if (p->GetUInt32Value(PLAYER_SELF_RES_SPELL))
+            {
+                ++anchorDrop.selfResSuppressed;
+                p->SetUInt32Value(PLAYER_SELF_RES_SPELL, 0);
+            }
+        }
+        anchorDrop.state = "killed";
+    }
+    json AnchorDropSnapshot() const
+    {
+        json tanks = json::array();
+        for (auto const& guid : anchorDrop.tanks) tanks.push_back(guid.GetCounter());
+        return {{"trial", anchorDrop.trial}, {"state", anchorDrop.state}, {"guard", HasAnchorGuard<DcRunState>::value},
+            {"at_ms", anchorDrop.atMs}, {"landed_ms", anchorDrop.landedMs}, {"restarts_at_drop", anchorDrop.restartsAtDrop},
+            {"tanks", tanks}, {"landed_z", anchorDrop.landedZ}, {"killed", anchorDrop.killed},
+            {"self_res_suppressed", anchorDrop.selfResSuppressed}, {"spot", {DropX, DropY, DropZ}}};
     }
     json Status()
     {
@@ -816,6 +942,7 @@ struct OfflineFixture
             {"toc_intro", tocIntro.Snapshot()},
             {"native_stall", stall.Snapshot()},
             {"saurfang_intro", saurfang.Snapshot()},
+            {"anchor_drop", AnchorDropSnapshot()},
             {"toc_worm_support", {{"requested", wormRequested}, {"active_samples", wormSamples}, {"restored", wormRestored}}},
             {"toc_twins", {{"enabled", sPlayerbotAIConfig.TwinValkyrInteractions},
                 {"active_samples", twinsSamples}, {"essence_seen", twinsEssenceSeen}}},
@@ -845,7 +972,9 @@ public:
             {"stop", Stop, SEC_CONSOLE, Console::Yes}, {"wipe", Wipe, SEC_CONSOLE, Console::Yes},
             {"wipe-tank-swap", WipeTankSwap, SEC_CONSOLE, Console::Yes},
             {"wipe-force-tank-swap", WipeForceTankSwap, SEC_CONSOLE, Console::Yes},
-            {"wipe-anub", WipeAnub, SEC_CONSOLE, Console::Yes}};
+            {"wipe-anub", WipeAnub, SEC_CONSOLE, Console::Yes},
+            {"drop-tank", DropTank, SEC_CONSOLE, Console::Yes},
+            {"drop-tank-dead", DropTankDead, SEC_CONSOLE, Console::Yes}};
         static ChatCommandTable dojo{{"offline", commands}};
         return {{"dojo", dojo}};
     }
@@ -857,6 +986,10 @@ public:
     { h->SendSysMessage("dojo offline: " + fixture.Wipe(std::string(args), true, true)); return true; }
     static bool WipeAnub(ChatHandler* h, Tail args)
     { h->SendSysMessage("dojo offline: " + fixture.Wipe(std::string(args), false, false, true)); return true; }
+    static bool DropTank(ChatHandler* h, Tail args)
+    { h->SendSysMessage("dojo offline: " + fixture.DropTank(std::string(args), false)); return true; }
+    static bool DropTankDead(ChatHandler* h, Tail args)
+    { h->SendSysMessage("dojo offline: " + fixture.DropTank(std::string(args), true)); return true; }
     static bool Start(ChatHandler* h, Tail args)
     {
         std::istringstream in{std::string(args)};

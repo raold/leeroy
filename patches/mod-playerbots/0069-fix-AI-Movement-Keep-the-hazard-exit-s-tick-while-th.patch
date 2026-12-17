@@ -1,4 +1,4 @@
-From e8f740fff09635d2deda9d35d24ed2affba19ba1 Mon Sep 17 00:00:00 2001
+From 9e854ed398b232f500ce8f2cfc6eab490503c520 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 06:28:41 -0500
 Subject: [PATCH 69/69] fix(AI/Movement): Keep the hazard exit's tick while the
@@ -23,10 +23,10 @@ as before.
  2 files changed, 47 insertions(+), 1 deletion(-)
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 44d18585..4a53b66d 100644
+index 8fa235aa..1517c9e5 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -1969,7 +1969,49 @@ bool AvoidAoeAction::AvoidFilteredHazard()
+@@ -1971,7 +1971,49 @@ bool AvoidAoeAction::AvoidFilteredHazard()
      if (!filter || !filter->HazardExit(bot, x, y, z))
          return false;
  
@@ -76,12 +76,12 @@ index 44d18585..4a53b66d 100644
 +    return ownWalk; // its own walk keeps the tick, a fresh answer refused or not
  }
  
- bool AvoidAoeAction::AvoidAuraWithDynamicObj()
+ namespace
 diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
-index abed4deb..e783de57 100644
+index f78503be..fdf26d5b 100644
 --- a/src/Ai/Base/Actions/MovementActions.h
 +++ b/src/Ai/Base/Actions/MovementActions.h
-@@ -135,6 +135,10 @@ protected:
+@@ -139,6 +139,10 @@ protected:
      time_t lastTellTimer = 0;
      int lastMoveTimer = 0;
      int moveInterval;
