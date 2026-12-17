@@ -102,6 +102,7 @@ struct Instance
     std::optional<HazardPoint> spacingBoss; // the listed boss while it is alive and in combat (encounter spacing)
     float spacingBossPct = 100;            // its health then
     float spacingYards = 0;
+    std::uint64_t spacingRun = 0;          // its spacing run's start (mechanic_spacing on): what a hold is stamped with
     std::uint32_t ownerTank = 0;           // the owner, in this instance, alive and tanking: a healer's leash
 };
 struct Snapshot
@@ -455,11 +456,13 @@ struct SpacingMemo
     std::uint64_t at = 0;
     bool walking = false; // false: nothing reachable was found then
     bool sent = false;    // its first move was issued: another one to the same step is a re-issue
+    std::uint64_t windowMs = kSpacingWalkMs; // how long it is walked to (SpacingWalkWindowMs)
+    bool holds = true;    // reached, it is held (SpacingLandingHolds: not clipped short of clearing)
 };
 std::unordered_map<std::uint32_t, SpacingMemo> spacingMemos;
-// Encounter spacing (under memoLock): the spot each bot holds (SpacingHoldAfter), kept through casts and mechanic
-// moves; a bot moved off it holds nothing until it gets spaced again.
-std::unordered_map<std::uint32_t, HazardPoint> spacingHolds;
+// Encounter spacing (under memoLock): the spot each bot holds (SpacingHoldAfter), stamped with its run and kept
+// through casts and mechanic moves; a bot moved off it, or into another run, holds nothing until it gets spaced again.
+std::unordered_map<std::uint32_t, SpacingHeld> spacingHolds;
 // The spacing steps issued in each engaged instance, the same step sent again (a move of someone else's came between),
 // and who stepped (map threads add, the world thread logs and ends).
 struct SpacingCount
@@ -1036,6 +1039,7 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
     PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
     if (instance == hold->instances.end() || !instance->second.spacingBoss || !encounter || !ai)
         return false;
+    SpacingHoldStamp const stamp{member->second.key.first, member->second.key.second, instance->second.spacingRun};
     LastMovement const& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
     HazardPoint const lastDestination{last.lastMoveToX, last.lastMoveToY, last.lastMoveToZ};
     HazardPoint const at = PointOf(bot);
@@ -1059,7 +1063,8 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
             if (auto const found = spacingMemos.find(guid); found != spacingMemos.end())
             {
                 SpacingMemo const& memo = found->second;
-                cut = SpacingStepCut(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at);
+                cut = SpacingStepCut(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at,
+                    memo.windowMs);
                 spacingMemos.erase(found);
             }
     }
@@ -1083,16 +1088,17 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
             SpacingMemo& memo = found->second;
             // Keep walking to the step already chosen, unless a move of someone else's took the bot elsewhere.
             if (SpacingKeepsWalking(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at,
-                    HazardClear(memo.spot, hazards, reach)))
+                    HazardClear(memo.spot, hazards, reach), memo.windowMs))
             {
                 x = memo.spot.x;
                 y = memo.spot.y;
                 z = memo.spot.z;
                 return true;
             }
-            cut = SpacingStepCut(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at);
-            if (SpacingStepReached(memo.spot, at, memo.walking, memo.sent))
-                spacingHolds[guid] = memo.spot;
+            cut = SpacingStepCut(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at,
+                memo.windowMs);
+            if (memo.holds && SpacingStepReached(memo.spot, at, memo.walking, memo.sent, now - memo.at, memo.windowMs))
+                spacingHolds[guid] = {memo.spot, stamp};
             memo.walking = false;
             settling = now < memo.at + kSpacingIntervalMs;
         }
@@ -1116,23 +1122,22 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
         std::lock_guard<std::mutex> lock(memoLock);
         for (std::uint32_t other : instance->second.party)
             if (auto const found = spacingMemos.find(other); other != guid && found != spacingMemos.end()
-                && SpacingStepCounts(found->second.walking, now - found->second.at))
+                && SpacingStepCounts(found->second.walking, now - found->second.at, found->second.windowMs))
                 others.push_back(found->second.spot);
         if (auto const found = spacingHolds.find(guid); found != spacingHolds.end())
-            held = found->second;
+            held = SpacingHoldIn(found->second, stamp);
     }
     float const yards = instance->second.spacingYards;
     // A bot on the spot it holds moves again only for real crowding (SpacingTriggerYards); a step still clears to
     // the full distance.
     if (!SpacingCrowded(at, others, SpacingTriggerYards(yards, held, at)))
     {
-        std::optional<HazardPoint> const hold = SpacingHoldAfter(held, at, !SpacingCrowded(at, others, yards));
+        // on its spot, or clear of everyone: never empty here (SpacingHoldAfter)
+        std::optional<HazardPoint> const keep = SpacingHoldAfter(held, at, !SpacingCrowded(at, others, yards));
         std::lock_guard<std::mutex> lock(memoLock);
         spacingMemos.erase(guid);
-        if (hold)
-            spacingHolds[guid] = *hold;
-        else
-            spacingHolds.erase(guid);
+        if (keep)
+            spacingHolds[guid] = {*keep, stamp};
         return false;
     }
     // Never out of range: a ranged bot of the boss and of its own target, a healer of every tank (the owner when he
@@ -1172,13 +1177,16 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
         if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, at.x, at.y, at.z, cx, cy, cz))
             continue;
         HazardPoint const landed{cx, cy, cz};
-        if (std::hypot(landed.x - at.x, landed.y - at.y) < kSpacingArriveYards
-            || !SpacingKeepsLeashes(at, landed, leashes) || !HazardClear(landed, hazards, reach))
+        float const length = std::hypot(landed.x - at.x, landed.y - at.y);
+        if (length < kSpacingArriveYards || !SpacingKeepsLeashes(at, landed, leashes)
+            || !HazardClear(landed, hazards, reach))
             continue;
+        SpacingMemo const chosen{landed, now, true, false, SpacingWalkWindowMs(length, bot->GetSpeed(MOVE_RUN)),
+            SpacingLandingHolds(step, landed, others, yards)};
         {
             std::lock_guard<std::mutex> lock(memoLock);
-            spacingMemos[guid] = {landed, now, true, false};
-            spacingHolds.erase(guid); // it leaves its spot; it holds the step once it gets there
+            spacingMemos[guid] = chosen;
+            spacingHolds.erase(guid); // it leaves its spot; it holds the step once it gets there (if the step holds)
         }
         x = landed.x;
         y = landed.y;
@@ -1761,6 +1769,7 @@ void TickMechanics(std::uint32_t diffMs)
                     key.first, key.second, run.boss, collected.responders[key].size(), run.spacing ? 1 : 0);
             }
             SpacingRun& run = spacingRuns[key];
+            next->instances[key].spacingRun = run.start; // what this pass's holds are stamped with
             std::uint32_t& bots = run.regroup ? run.botsLate : run.bots;
             bots = std::max(bots, spacers(key));
             // The phase line: readouts before it are phase one, after it stock's regroup phase.
@@ -1817,15 +1826,20 @@ void TickMechanics(std::uint32_t diffMs)
     }
     if (!runsEnded.empty())
     {
-        // A run's steps and holds end with it: none counts as a body, or holds, in the next pull.
+        // A run's steps and holds end with it: none counts as a body, or holds, in the next pull. A hold goes by the
+        // run it was taken in, wherever its bot is now.
         std::lock_guard<std::mutex> lock(memoLock);
-        auto const ended = [&](auto const& item)
+        std::erase_if(spacingMemos, [&](auto const& item)
         {
             auto const member = next->members.find(item.first);
             return member == next->members.end() || runsEnded.contains(member->second.key);
-        };
-        std::erase_if(spacingMemos, ended);
-        std::erase_if(spacingHolds, ended);
+        });
+        std::erase_if(spacingHolds, [&](auto const& item)
+        {
+            return !next->members.contains(item.first)
+                || std::any_of(runsEnded.begin(), runsEnded.end(), [&](MapKey const& key)
+                    { return SpacingHoldEndsWith(item.second.stamp, key.first, key.second); });
+        });
     }
 
     std::size_t const members = next->members.size();

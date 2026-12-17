@@ -45,7 +45,9 @@ std::optional<SpacingEncounter> SpacingEncounterOn(std::uint32_t map);
 bool SpacingRegroups(SpacingEncounter const& encounter, float bossHealthPct);
 
 // The farthest one answer moves a bot, the least, and how far past the spacing a step clears every member (so a bot
-// that got there is not asked again at once).
+// that got there is not asked again at once). The reach was 3 yards until #606's churn fix; 6 is deliberate (PM ruling,
+// round 3): at 3 the phase-two replay's 90th percentile stayed over the dojo's keep line (12.8 steps per bot a minute,
+// against 10.1 at 6), and the dojo's A/B judges what the longer step costs in both phases.
 inline constexpr float kSpacingStepYards = 6.0f;
 inline constexpr float kSpacingMinStepYards = 0.5f;
 inline constexpr float kSpacingSlackYards = 0.5f;
@@ -60,11 +62,15 @@ inline constexpr std::size_t kSpacingStepOffers = 8;
 // A bot takes a new step at most this often; its own AI cadence may make it rarer (0.1-0.3 s under the owner, 0.5-0.7 s
 // in an offline raid).
 inline constexpr std::uint32_t kSpacingIntervalMs = 250;
-// A chosen step is walked to until the bot is this near it, for at most kSpacingWalkMs, and only while the bot's last
-// move still goes there (within kSpacingSameSpotYards): a move anyone else made ends it.
+// A chosen step is walked to until the bot is this near it, for at most its walk window (SpacingWalkWindowMs: at
+// least kSpacingWalkMs), and only while the bot's last move still goes there (within kSpacingSameSpotYards): a move
+// anyone else made ends it.
 inline constexpr float kSpacingArriveYards = 0.5f;
 inline constexpr std::uint64_t kSpacingWalkMs = 2000;
 inline constexpr float kSpacingSameSpotYards = 0.5f;
+// A step's walk window: kSpacingWalkMs, or half again the walk at the bot's run speed (yards a second) when that is
+// longer, so a slowed bot is not given up on mid-walk; kSpacingWalkMs without a speed.
+std::uint64_t SpacingWalkWindowMs(float length, float speed);
 // Ranges a step never leaves: playerbots' own stand-offs (SpellDistance 28.5, HealDistance 38.5) less half a yard, so
 // stock never walks the bot back. A ranged member stays within this of the boss and of its own target, a healer
 // within this of every tank (of the boss when there is none).
@@ -116,18 +122,18 @@ enum class SpacingMove : std::uint8_t
 };
 bool SpacingYieldsToStock(SpacingMove lastMove, bool lastMoveOurs, std::uint32_t sinceMs);
 
-// Whether to keep walking to a chosen step: still walking, not there yet, chosen less than kSpacingWalkMs ago, still
+// Whether to keep walking to a chosen step: still walking, not there yet, chosen less than its walk window ago, still
 // clear of the known hazards, and, once its move was sent, the bot's last move still goes there (before that, the
 // trigger's question and the action's ask again within one update, and the step must be the same both times).
 bool SpacingKeepsWalking(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
-    std::uint64_t ageMs, bool clear);
-// Whether another bot's chosen step counts as a body: one it is walking to, chosen less than kSpacingWalkMs ago.
-bool SpacingStepCounts(bool walking, std::uint64_t ageMs);
-// A sent step cut short by a move of someone else's (stock's regroup, its add evasion): still walking, under
-// kSpacingWalkMs old, not reached, and the bot's last move goes elsewhere. The churn the stock yields leave: step,
-// stock move, yield, a new step (mechanic_spacing ... cut=).
+    std::uint64_t ageMs, bool clear, std::uint64_t windowMs = kSpacingWalkMs);
+// Whether another bot's chosen step counts as a body: one it is walking to, chosen less than its walk window ago.
+bool SpacingStepCounts(bool walking, std::uint64_t ageMs, std::uint64_t windowMs = kSpacingWalkMs);
+// A sent step cut short by a move of someone else's (stock's regroup, its add evasion): still walking, younger than
+// its walk window, not reached, and the bot's last move goes elsewhere. The churn the stock yields leave: step, stock
+// move, yield, a new step (mechanic_spacing ... cut=).
 bool SpacingStepCut(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
-    std::uint64_t ageMs);
+    std::uint64_t ageMs, std::uint64_t windowMs = kSpacingWalkMs);
 // The churn rate the logs carry: steps per spacing bot (healer or ranged responder) per minute; 0 without either.
 float SpacingStepsPerBotMinute(std::uint32_t steps, std::uint32_t bots, std::uint64_t ms);
 
@@ -166,16 +172,41 @@ inline constexpr float kSpacingHoldYards = 8.0f;
 inline constexpr float kSpacingHoldSpotYards = 1.0f;
 // The distance a bot spaces at now: kSpacingHoldYards while it stands on the spot it holds, else `yards`.
 float SpacingTriggerYards(float yards, std::optional<HazardPoint> held, HazardPoint at);
-// A sent step the bot got to (within kSpacingArriveYards of it): it holds the step's spot.
-bool SpacingStepReached(HazardPoint spot, HazardPoint at, bool walking, bool sent);
+// A sent step the bot got to (within kSpacingArriveYards of it) inside its walk window: it holds the step's spot.
+bool SpacingStepReached(HazardPoint spot, HazardPoint at, bool walking, bool sent, std::uint64_t ageMs,
+    std::uint64_t windowMs = kSpacingWalkMs);
+// Whether a step's spot holds once reached, after the navmesh check landed it at `landed`: where the step was weighed
+// (within kSpacingSameSpotYards), or clipped short but still clearing every member by `yards` plus kSpacingSlackYards.
+// A landing clipped short of that is walked to but holds nothing.
+bool SpacingLandingHolds(HazardPoint step, HazardPoint landed, std::vector<HazardPoint> const& others, float yards);
 // What a bot holds after an answer that took no step: the spot it holds while it still stands on it, else where it
 // stands once `clear` (no member inside the full distance), else nothing.
 std::optional<HazardPoint> SpacingHoldAfter(std::optional<HazardPoint> held, HazardPoint at, bool clear);
+// A hold belongs to the run it was taken in: its instance and the run's start (mechanic_spacing on). One stamped by
+// another run or instance is no hold, so neither a run's end racing a bot's answer nor a bot that changed instances
+// carries a hold into the next pull.
+struct SpacingHoldStamp
+{
+    std::uint32_t map = 0;
+    std::uint32_t instance = 0;
+    std::uint64_t run = 0; // 0: no run engaged
+    bool operator==(SpacingHoldStamp const&) const = default;
+};
+struct SpacingHeld
+{
+    HazardPoint spot;
+    SpacingHoldStamp stamp;
+};
+// The spot a stored hold gives in the run `now`: its own while the stamps match and a run is engaged, else none.
+std::optional<HazardPoint> SpacingHoldIn(SpacingHeld const& stored, SpacingHoldStamp now);
+// Whether the end of the run at `map`/`instance` erases this hold: it was taken there, wherever its bot is now.
+bool SpacingHoldEndsWith(SpacingHoldStamp const& stamp, std::uint32_t map, std::uint32_t instance);
 
 // Steps for a crowded bot, best first, among the spots that keep every leash and stand clear of the known ground
 // hazards (see kSpacingStepDirections): the shortest that clears every member by `yards` plus kSpacingSlackYards, least
-// turned first; when none does, the ones that clear most (within kSpacingStepGainYards of the best), least turned and
-// then shortest, and only if they gain kSpacingStepGainYards on where the bot stands, else none: a bot hemmed in stays.
+// turned first; when none does, the ones that clear most (within kSpacingStepGainYards of the best, and clear of
+// kSpacingHoldYards too when the best is), least turned and then shortest, and only if they gain
+// kSpacingStepGainYards on where the bot stands, else none: a bot hemmed in stays.
 // "Away" weighs every member within `yards` by how far inside it stands; `fallback` (radians) is the way out when the
 // others stand on the bot. Empty when it is not crowded. At the regroup ring's edge the old step, turned along the
 // leash, gained a median 0.15 yards of clearance a yard walked and often left a member inside (the 1216d A/B).

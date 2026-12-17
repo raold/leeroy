@@ -1286,13 +1286,20 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
     gains half a yard on where the bot stands, else it stays. Only spots that keep its ranges and stand clear of the
     known ground hazards (scanned while the spacing is engaged) are weighed; the first of the best eight that passes
     the navmesh check is taken. At the regroup ring's edge the old step (a turn of 30-90 degrees at the length that
-    cleared the nearest, at most 3 yards) gained a median 0.15 yards of clearance a yard walked. It keeps walking to a
-    chosen step for up to 2 seconds while its last move still goes there: a move of anyone else's ends it, so it never
-    walks a bot back over stock. A new step comes at most every 250 ms (its own AI cadence may be slower).
+    cleared the nearest, at most 3 yards) gained a median 0.15 yards of clearance a yard walked. The 6-yard reach is a
+    deliberate choice (#606 round 3): at 3 yards the phase-two replay's 90th percentile stayed over the dojo's keep
+    line (12.8 steps per bot a minute, 10.1 at 6), and its cost (longer phase-one steps, a longer wait before a D&D
+    exit can replace a step) is what the dojo's A/B measures in both phases. When no spot clears, a spot clear of 8
+    yards is preferred whenever one is on offer. It keeps walking to a chosen step for its walk window (2 seconds, longer
+    for a slowed bot) while its last move still goes there: a move of anyone else's ends it, so it never walks a bot
+    back over stock. A new step comes at most every 250 ms (its own AI cadence may be slower).
   - **The hold.** A bot that got spaced (it reached its step, or no member stands inside the spacing) holds that spot:
     while it stands within a yard of it only a member inside 8 yards (`kSpacingHoldYards`) moves it again, and moved
     off it (stock's regroup, a mechanic exit) it spaces at the full distance until it holds again
-    (`SpacingTriggerYards`); the dojo's 1216d A/B read two thirds of phase two's steps as such re-steps at the line.
+    (`SpacingTriggerYards`); the dojo's 1216d A/B read two thirds of phase two's steps as such re-steps at the line. A
+    hold is stamped with its run and instance (`SpacingHoldIn`), a step the navmesh clipped short of clearing holds
+    nothing (`SpacingLandingHolds`), and a step reached only after its walk window (2 seconds, or half again the walk
+    at the bot's run speed when a slow makes that longer: `SpacingWalkWindowMs`) holds nothing either.
   - **Its ranges (`SpacingLeashes`).** A ranged bot no farther than 28 yards from the boss and from its own target; a
     healer no farther than 38 yards from every tank responder and from the owner when he is in the instance, alive
     and tanking by spec (`PlayerbotAI::IsTank(owner, true)`), else from the boss (playerbots' `SpellDistance` 28.5 and

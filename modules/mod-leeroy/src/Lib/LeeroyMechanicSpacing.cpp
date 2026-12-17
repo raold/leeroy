@@ -93,22 +93,29 @@ bool SpacingYieldsToStock(SpacingMove lastMove, bool lastMoveOurs, std::uint32_t
     return counts && !lastMoveOurs && sinceMs < kSpacingStockYieldMs;
 }
 
-bool SpacingKeepsWalking(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
-    std::uint64_t ageMs, bool clear)
+std::uint64_t SpacingWalkWindowMs(float length, float speed)
 {
-    return walking && clear && ageMs < kSpacingWalkMs && Distance2d(spot, at) > kSpacingArriveYards
+    if (!(speed > 0) || !(length > 0))
+        return kSpacingWalkMs;
+    return std::max(kSpacingWalkMs, static_cast<std::uint64_t>(std::ceil(1500.0f * length / speed)));
+}
+
+bool SpacingKeepsWalking(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
+    std::uint64_t ageMs, bool clear, std::uint64_t windowMs)
+{
+    return walking && clear && ageMs < windowMs && Distance2d(spot, at) > kSpacingArriveYards
         && (!sent || Distance2d(spot, lastDestination) <= kSpacingSameSpotYards);
 }
 
-bool SpacingStepCounts(bool walking, std::uint64_t ageMs)
+bool SpacingStepCounts(bool walking, std::uint64_t ageMs, std::uint64_t windowMs)
 {
-    return walking && ageMs < kSpacingWalkMs;
+    return walking && ageMs < windowMs;
 }
 
 bool SpacingStepCut(HazardPoint spot, HazardPoint at, HazardPoint lastDestination, bool walking, bool sent,
-    std::uint64_t ageMs)
+    std::uint64_t ageMs, std::uint64_t windowMs)
 {
-    return walking && sent && ageMs < kSpacingWalkMs && Distance2d(spot, at) > kSpacingArriveYards
+    return walking && sent && ageMs < windowMs && Distance2d(spot, at) > kSpacingArriveYards
         && Distance2d(spot, lastDestination) > kSpacingSameSpotYards;
 }
 
@@ -162,9 +169,16 @@ float SpacingTriggerYards(float yards, std::optional<HazardPoint> held, HazardPo
     return StandsOn(held, at) ? std::min(yards, kSpacingHoldYards) : yards;
 }
 
-bool SpacingStepReached(HazardPoint spot, HazardPoint at, bool walking, bool sent)
+bool SpacingStepReached(HazardPoint spot, HazardPoint at, bool walking, bool sent, std::uint64_t ageMs,
+    std::uint64_t windowMs)
 {
-    return walking && sent && Distance2d(spot, at) <= kSpacingArriveYards;
+    return walking && sent && ageMs < windowMs && Distance2d(spot, at) <= kSpacingArriveYards;
+}
+
+bool SpacingLandingHolds(HazardPoint step, HazardPoint landed, std::vector<HazardPoint> const& others, float yards)
+{
+    return Distance2d(step, landed) <= kSpacingSameSpotYards
+        || Nearest(landed, others) >= yards + kSpacingSlackYards - kClearRoundingYards;
 }
 
 std::optional<HazardPoint> SpacingHoldAfter(std::optional<HazardPoint> held, HazardPoint at, bool clear)
@@ -174,6 +188,18 @@ std::optional<HazardPoint> SpacingHoldAfter(std::optional<HazardPoint> held, Haz
     if (clear)
         return at;
     return std::nullopt;
+}
+
+std::optional<HazardPoint> SpacingHoldIn(SpacingHeld const& stored, SpacingHoldStamp now)
+{
+    if (now.run == 0 || !(stored.stamp == now))
+        return std::nullopt;
+    return stored.spot;
+}
+
+bool SpacingHoldEndsWith(SpacingHoldStamp const& stamp, std::uint32_t map, std::uint32_t instance)
+{
+    return stamp.map == map && stamp.instance == instance;
 }
 
 std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> const& others, float yards,
@@ -243,9 +269,16 @@ std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> c
     }
     else
     {
-        // none clears: those that clear most (within kSpacingStepGainYards of the best), least turned, then shortest;
-        // then the rest, most clearance first
-        auto const tier = [&](StepSpot const& spot) { return spot.clear >= best - kSpacingStepGainYards ? 0 : 1; };
+        // none clears: those that clear most (within kSpacingStepGainYards of the best, and clear of kSpacingHoldYards
+        // when the best is, so the bot never holds a spot with real crowding when one without is on offer), least
+        // turned, then shortest; then the rest, most clearance first
+        bool const holdClear = best >= kSpacingHoldYards;
+        auto const tier = [&](StepSpot const& spot)
+        {
+            bool const band =
+                spot.clear >= best - kSpacingStepGainYards && (!holdClear || spot.clear >= kSpacingHoldYards);
+            return band ? 0 : 1;
+        };
         std::sort(gaining.begin(), gaining.end(), [&](StepSpot const& a, StepSpot const& b)
         {
             if (tier(a) != tier(b))
