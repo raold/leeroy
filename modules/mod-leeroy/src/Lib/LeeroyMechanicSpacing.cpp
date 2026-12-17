@@ -31,6 +31,12 @@ float Nearest(HazardPoint at, std::vector<HazardPoint> const& others)
             nearest = std::min(nearest, Distance2d(at, other));
     return nearest;
 }
+
+// The bot still stands on the spot it holds.
+bool StandsOn(std::optional<HazardPoint> held, HazardPoint at)
+{
+    return held && Distance2d(*held, at) <= kSpacingHoldSpotYards;
+}
 }
 
 std::optional<SpacingEncounter> SpacingEncounterOn(std::uint32_t map)
@@ -139,6 +145,25 @@ std::vector<SpacingLeash> SpacingLeashes(SpacingEncounter const& encounter, Spac
 bool SpacingCrowded(HazardPoint at, std::vector<HazardPoint> const& others, float yards)
 {
     return yards > 0 && Nearest(at, others) < yards;
+}
+
+float SpacingTriggerYards(float yards, std::optional<HazardPoint> held, HazardPoint at)
+{
+    return StandsOn(held, at) ? std::min(yards, kSpacingHoldYards) : yards;
+}
+
+bool SpacingStepReached(HazardPoint spot, HazardPoint at, bool walking, bool sent)
+{
+    return walking && sent && Distance2d(spot, at) <= kSpacingArriveYards;
+}
+
+std::optional<HazardPoint> SpacingHoldAfter(std::optional<HazardPoint> held, HazardPoint at, bool clear)
+{
+    if (StandsOn(held, at))
+        return held;
+    if (clear)
+        return at;
+    return std::nullopt;
 }
 
 std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> const& others, float yards,

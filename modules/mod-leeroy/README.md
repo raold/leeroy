@@ -1284,6 +1284,10 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
     known ground hazards (scanned while the spacing is engaged) and passes the navmesh check. It keeps walking to a
     chosen step for up to 2 seconds while its last move still goes there: a move of anyone else's ends it, so it never
     walks a bot back over stock. A new step comes at most every 250 ms (its own AI cadence may be slower).
+  - **The hold.** A bot that got spaced (it reached its step, or no member stands inside the spacing) holds that spot:
+    while it stands within a yard of it only a member inside 8 yards (`kSpacingHoldYards`) moves it again, and moved
+    off it (stock's regroup, a mechanic exit) it spaces at the full distance until it holds again
+    (`SpacingTriggerYards`); the dojo's 1216d A/B read two thirds of phase two's steps as such re-steps at the line.
   - **Its ranges (`SpacingLeashes`).** A ranged bot no farther than 28 yards from the boss and from its own target; a
     healer no farther than 38 yards from every tank responder and from the owner when he is in the instance, alive
     and tanking by spec (`PlayerbotAI::IsTank(owner, true)`), else from the boss (playerbots' `SpellDistance` 28.5 and

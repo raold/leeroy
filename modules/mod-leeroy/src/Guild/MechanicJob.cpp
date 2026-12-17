@@ -457,6 +457,9 @@ struct SpacingMemo
     bool sent = false;    // its first move was issued: another one to the same step is a re-issue
 };
 std::unordered_map<std::uint32_t, SpacingMemo> spacingMemos;
+// Encounter spacing (under memoLock): the spot each bot holds (SpacingHoldAfter), kept through casts and mechanic
+// moves; a bot moved off it holds nothing until it gets spaced again.
+std::unordered_map<std::uint32_t, HazardPoint> spacingHolds;
 // The spacing steps issued in each engaged instance, the same step sent again (a move of someone else's came between),
 // and who stepped (map threads add, the world thread logs and ends).
 struct SpacingCount
@@ -1088,6 +1091,8 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
                 return true;
             }
             cut = SpacingStepCut(memo.spot, at, lastDestination, memo.walking, memo.sent, now - memo.at);
+            if (SpacingStepReached(memo.spot, at, memo.walking, memo.sent))
+                spacingHolds[guid] = memo.spot;
             memo.walking = false;
             settling = now < memo.at + kSpacingIntervalMs;
         }
@@ -1105,6 +1110,7 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
             && bot->GetExactDist2d(player) <= kOthersYards)
             others.push_back(PointOf(player));
     }
+    std::optional<HazardPoint> held;
     {
         // and the steps the others are walking to, so two bots do not step into the same gap
         std::lock_guard<std::mutex> lock(memoLock);
@@ -1112,11 +1118,21 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
             if (auto const found = spacingMemos.find(other); other != guid && found != spacingMemos.end()
                 && SpacingStepCounts(found->second.walking, now - found->second.at))
                 others.push_back(found->second.spot);
+        if (auto const found = spacingHolds.find(guid); found != spacingHolds.end())
+            held = found->second;
     }
     float const yards = instance->second.spacingYards;
-    if (!SpacingCrowded(at, others, yards))
+    // A bot on the spot it holds moves again only for real crowding (SpacingTriggerYards); a step still clears to
+    // the full distance.
+    if (!SpacingCrowded(at, others, SpacingTriggerYards(yards, held, at)))
     {
-        ForgetSpacing(guid);
+        std::optional<HazardPoint> const hold = SpacingHoldAfter(held, at, !SpacingCrowded(at, others, yards));
+        std::lock_guard<std::mutex> lock(memoLock);
+        spacingMemos.erase(guid);
+        if (hold)
+            spacingHolds[guid] = *hold;
+        else
+            spacingHolds.erase(guid);
         return false;
     }
     // Never out of range: a ranged bot of the boss and of its own target, a healer of every tank (the owner when he
@@ -1162,6 +1178,7 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
         {
             std::lock_guard<std::mutex> lock(memoLock);
             spacingMemos[guid] = {landed, now, true, false};
+            spacingHolds.erase(guid); // it leaves its spot; it holds the step once it gets there
         }
         x = landed.x;
         y = landed.y;
@@ -1800,13 +1817,15 @@ void TickMechanics(std::uint32_t diffMs)
     }
     if (!runsEnded.empty())
     {
-        // A run's steps end with it: none counts as a body in the next pull.
+        // A run's steps and holds end with it: none counts as a body, or holds, in the next pull.
         std::lock_guard<std::mutex> lock(memoLock);
-        std::erase_if(spacingMemos, [&](auto const& item)
+        auto const ended = [&](auto const& item)
         {
             auto const member = next->members.find(item.first);
             return member == next->members.end() || runsEnded.contains(member->second.key);
-        });
+        };
+        std::erase_if(spacingMemos, ended);
+        std::erase_if(spacingHolds, ended);
     }
 
     std::size_t const members = next->members.size();
@@ -1819,6 +1838,7 @@ void TickMechanics(std::uint32_t diffMs)
         std::erase_if(respondAts, [&](auto const& item) { return !next->members.contains(item.first); });
         std::erase_if(clearAts, [&](auto const& item) { return !next->members.contains(item.first); });
         std::erase_if(spacingMemos, [&](auto const& item) { return !next->members.contains(item.first); });
+        std::erase_if(spacingHolds, [&](auto const& item) { return !next->members.contains(item.first); });
     }
     // A responder waiting out the humanizer's delay acts meanwhile: a cast it began then that would outlast the wait
     // is interrupted, so it sets out on time (playerbots moves nobody while a cast is prepared).

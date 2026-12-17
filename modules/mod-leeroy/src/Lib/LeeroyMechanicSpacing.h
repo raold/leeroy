@@ -147,6 +147,22 @@ std::vector<SpacingLeash> SpacingLeashes(SpacingEncounter const& encounter, Spac
 // The nearest other member on the bot's floor (kHazardHeightYards) stands nearer than `yards`.
 bool SpacingCrowded(HazardPoint at, std::vector<HazardPoint> const& others, float yards);
 
+// The hold: a bot that got spaced (it reached its step, or no member stands inside the spacing) holds that spot.
+// While it still stands on it (within kSpacingHoldSpotYards) only a member inside kSpacingHoldYards, Death and Decay's
+// own 8 yards, moves it again; members shifting about the spacing's line round it do not. Moved off it (stock's
+// regroup, a mechanic exit), it spaces at the full distance until it holds again. A step still clears the nearest to
+// the full distance. Without it, two thirds of phase two's steps in the dojo's Deathwhisper A/B (1216d) were a bot
+// stepping again within 2 s of its own last step, two thirds against another spacing bot, often 8 to 9.5 yards away.
+inline constexpr float kSpacingHoldYards = 8.0f;
+inline constexpr float kSpacingHoldSpotYards = 1.0f;
+// The distance a bot spaces at now: kSpacingHoldYards while it stands on the spot it holds, else `yards`.
+float SpacingTriggerYards(float yards, std::optional<HazardPoint> held, HazardPoint at);
+// A sent step the bot got to (within kSpacingArriveYards of it): it holds the step's spot.
+bool SpacingStepReached(HazardPoint spot, HazardPoint at, bool walking, bool sent);
+// What a bot holds after an answer that took no step: the spot it holds while it still stands on it, else where it
+// stands once `clear` (no member inside the full distance), else nothing.
+std::optional<HazardPoint> SpacingHoldAfter(std::optional<HazardPoint> held, HazardPoint at, bool clear);
+
 // Steps for a crowded bot, best first: away from every member within `yards`, each weighted by how far inside it
 // stands; as long as clears the nearest by kSpacingSlackYards, within kSpacingMinStepYards..kSpacingStepYards;
 // straight, then turned 30, 60 and 90 degrees either way. Only steps that keep every leash and stand clear of the
