@@ -1189,7 +1189,8 @@ schema (this machine under any name: loopback, host name or interface address,
 is the live server) or uses the live database user; a production or busy port,
 whether the layout requests it or a training `worldserver.conf` or
 `authserver.conf` would bind it (a missing key means AzerothCore's default);
-a non-loopback dojo endpoint; missing client data; and a core or playerbots
+a non-loopback dojo endpoint; a `runtime/bin/configs` that is not a link to the
+training configs (core #28351 reads module configs there); missing client data; and a core or playerbots
 checkout that does not descend from the baseline commits in the provenance
 manifest. A candidate for a core move is rebased onto a newer upstream and no
 longer descends from the live checkouts: its layout names those upstream commits
@@ -1305,10 +1306,10 @@ command line or a log.
 | `db-init` | writes `<server root>/my.ini` (loopback, its own port and data folder, X plugin, named pipes, shared memory, binary log and performance schema off, a small buffer pool) and initializes a fresh data folder with the installed MySQL binaries; an `--init-file` sets the root password, creates the four dojo schemas and a user with `ALL` on exactly those (`_` escaped in the grants) and nothing else |
 | `db-start` / `db-stop` / `db-status` | runs `mysqld --defaults-file=<my.ini>` as a hidden below-normal-priority process (never a Windows service), shuts it down with `mysqladmin shutdown`, reports it |
 | `db-check` | the instance's identity and options, its schema set, its users, the restricted user's exact grants and four refusals (create a schema, read `mysql.user`, grant itself more, drop another schema's table) |
-| `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json`; `--scenario` pins a manifest's hash in `mod_dojo.conf` |
+| `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json` and links `bin/configs` to it (below); `--scenario` pins a manifest's hash in `mod_dojo.conf` |
 | `schema-build` | runs the staged worldserver with `--dry-run`: the core's own auto-setup builds and updates the dojo schemas from the dojo core's SQL (`SourceDirectory`), the playerbots module's included, then loads the world once and exits |
 | `accounts` | creates the RA admin (gm level 3, password kept in `secrets/ra.json`) and the fixture account (its password discarded) and points realm 1 at the dojo world port |
-| `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
+| `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment, `bin/configs` linked first), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
 | `acceptance --scenario <json>` | opens the training arena, verifies both actors, closes it and compares the fixture rows before and after (see below) |
 
 The training configs are each `.dist` with a reviewed set of differences:
@@ -1324,6 +1325,19 @@ before any start, and the armed worker checks the effective values again
 world buffs, random-bot settings) and refuses its scenario if any differs.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
+
+Where the worldserver finds its module configs depends on the core. Up to
+03fe7958 it reads `configs/modules/` relative to its working directory, the
+instance. Core #28351 (36f812e9e, in 020e207d) reads them on Windows from
+`<exe dir>/configs/`, which is the instance's `bin/configs/`, and a first boot
+without them dies ("Not found modules config files", "Playerbots database is not
+specified"). So `provision`, `schema-build`, `world-start` and `pb-acceptance`
+make `bin/configs` a junction (a directory symlink elsewhere) to the instance's
+`configs/` before the worldserver runs: both cores read the one copy the
+preflight checks. It is idempotent and refuses anything else already at
+`bin/configs` and a `configs/` inside the live configs or build. The preflight
+fails a `bin/configs` that is not a link to the training configs, since that core
+would load module configs (the playerbots database among them) no check had read.
 
 ### Scenarios and fixtures
 
