@@ -1,4 +1,4 @@
-From c782361103175e9a02e6a5c382b51a8ede67afce Mon Sep 17 00:00:00 2001
+From d8e110cc5ff2a5f61a9a648ab141824274936529 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 29 Oct 2026 11:05:08 -0400
 Subject: [PATCH 01/12] List idle randombots in the Raid Browser
@@ -44,7 +44,7 @@ index 597c45db..3c212e40 100644
  Playerbots.RandomBotAllianceRatio = 50
  Playerbots.RandomBotHordeRatio = 50
 diff --git a/src/Bot/RandomPlayerbotMgr.cpp b/src/Bot/RandomPlayerbotMgr.cpp
-index 48d8ae0d..ef0676ee 100644
+index f3071b98..5c745d49 100644
 --- a/src/Bot/RandomPlayerbotMgr.cpp
 +++ b/src/Bot/RandomPlayerbotMgr.cpp
 @@ -13,6 +13,7 @@

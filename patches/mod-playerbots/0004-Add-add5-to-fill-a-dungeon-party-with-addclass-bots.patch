@@ -1,4 +1,4 @@
-From 93412e5a21dba99ab8d1f7adcbc2f9bab1965569 Mon Sep 17 00:00:00 2001
+From 4aee0e17eb39348607a8d49f74382768e9ecf84e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 29 Oct 2026 15:17:27 -0400
 Subject: [PATCH 04/12] Add add5 to fill a dungeon party with addclass bots
@@ -9,7 +9,7 @@ Subject: [PATCH 04/12] Add add5 to fill a dungeon party with addclass bots
  2 files changed, 9 insertions(+), 9 deletions(-)
 
 diff --git a/src/Bot/PlayerbotMgr.cpp b/src/Bot/PlayerbotMgr.cpp
-index 28e37703..5c67478f 100644
+index a5858049..b7fb7669 100644
 --- a/src/Bot/PlayerbotMgr.cpp
 +++ b/src/Bot/PlayerbotMgr.cpp
 @@ -665,7 +665,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
@@ -62,7 +62,7 @@ index 28e37703..5c67478f 100644
          return messages;
      }
  
-@@ -1382,7 +1382,7 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
+@@ -1390,7 +1390,7 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
          return messages;
      }
  

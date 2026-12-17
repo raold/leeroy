@@ -1,4 +1,4 @@
-From 483911963cafe78548978687af5a9bfc59b85a1b Mon Sep 17 00:00:00 2001
+From d7eb126d255785d2ce35aa00c480a5b36e4a52be Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 29 Oct 2026 11:41:58 -0400
 Subject: [PATCH 02/12] Add add10/add25/add40 to fill a raid with addclass bots
@@ -14,7 +14,7 @@ moves into PickAddclassCharacter() so both commands share it.
  2 files changed, 262 insertions(+), 35 deletions(-)
 
 diff --git a/src/Bot/PlayerbotMgr.cpp b/src/Bot/PlayerbotMgr.cpp
-index fa32c22c..46039cf1 100644
+index 30944026..2e5b3f8f 100644
 --- a/src/Bot/PlayerbotMgr.cpp
 +++ b/src/Bot/PlayerbotMgr.cpp
 @@ -30,14 +30,17 @@
@@ -308,7 +308,7 @@ index fa32c22c..46039cf1 100644
          return messages;
      }
  
-@@ -1133,6 +1372,21 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
+@@ -1141,6 +1380,21 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
          return messages;
      }
  
@@ -330,7 +330,7 @@ index fa32c22c..46039cf1 100644
      if (!strcmp(cmd, "addclass"))
      {
          if (sPlayerbotAIConfig.AddClassCommand == 0 && !master->CanBeGameMaster())
-@@ -1215,40 +1469,7 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
+@@ -1223,40 +1477,7 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
              messages.push_back("Your level is too low to summon Deathknight");
              return messages;
          }

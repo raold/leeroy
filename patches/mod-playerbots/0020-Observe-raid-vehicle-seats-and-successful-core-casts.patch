@@ -1,4 +1,4 @@
-From dba03a19cc8ee40a5d078004a77a7e1625556115 Mon Sep 17 00:00:00 2001
+From c400783959677e51360ce76d53ae7dcc29409dca Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 15:03:27 -0500
 Subject: [PATCH 20/21] Observe raid vehicle seats and successful core casts
@@ -386,20 +386,20 @@ index 5256993e..6a133676 100644
      std::string CombatStrategies, NonCombatStrategies;
      std::string RandomBotCombatStrategies, RandomBotNonCombatStrategies;
 diff --git a/src/Script/Playerbots.cpp b/src/Script/Playerbots.cpp
-index 8a656232..256667fa 100644
+index 0b000094..442f9885 100644
 --- a/src/Script/Playerbots.cpp
 +++ b/src/Script/Playerbots.cpp
-@@ -620,6 +620,7 @@ void AddSC_RubySanctumBotScripts();
- void AddSC_SerpentshrineCavernBotScripts();
+@@ -639,6 +639,7 @@ void AddSC_SerpentshrineCavernBotScripts();
  void AddSC_TempestKeepBotScripts();
+ void AddSC_SunwellBotScripts();
  void AddSC_randombot_level_mgr();
 +void AddSC_RaidVehicleTraceScripts();
  
  void AddPlayerbotsScripts()
  {
-@@ -646,4 +647,5 @@ void AddPlayerbotsScripts()
-     AddSC_SerpentshrineCavernBotScripts();
+@@ -666,4 +667,5 @@ void AddPlayerbotsScripts()
      AddSC_TempestKeepBotScripts();
+     AddSC_SunwellBotScripts();
      AddSC_randombot_level_mgr();
 +    AddSC_RaidVehicleTraceScripts();
  }

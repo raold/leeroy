@@ -1,4 +1,4 @@
-From 7573bb73012608962f426f022ffde9fa7b9dd520 Mon Sep 17 00:00:00 2001
+From 684086f6d2270dd1dc4962e5461844a01ce272ca Mon Sep 17 00:00:00 2001
 From: Yuof <6691056+Yuof@users.noreply.github.com>
 Date: Tue, 21 Jul 2026 19:05:29 +0200
 Subject: [PATCH] feat(test): integration-test framework and generic scenarios
@@ -251,10 +251,10 @@ index 47a6d25c..a6f5d174 100644
 +  endif()
 +endif()
 diff --git a/src/Script/Playerbots.cpp b/src/Script/Playerbots.cpp
-index cc00407a..c89f2e53 100644
+index 5023e268..ffcf5348 100644
 --- a/src/Script/Playerbots.cpp
 +++ b/src/Script/Playerbots.cpp
-@@ -625,6 +625,10 @@ void AddSC_TempestKeepBotScripts();
+@@ -650,6 +650,10 @@ void AddSC_SunwellBotScripts();
  void AddSC_randombot_level_mgr();
  void AddSC_RaidVehicleTraceScripts();
  
@@ -265,8 +265,8 @@ index cc00407a..c89f2e53 100644
  void AddPlayerbotsScripts()
  {
      new PlayerbotsBattlefieldScript();
-@@ -651,4 +655,7 @@ void AddPlayerbotsScripts()
-     AddSC_TempestKeepBotScripts();
+@@ -677,4 +681,7 @@ void AddPlayerbotsScripts()
+     AddSC_SunwellBotScripts();
      AddSC_randombot_level_mgr();
      AddSC_RaidVehicleTraceScripts();
 +#ifdef PLAYERBOTS_INTEGRATION_TESTS
