@@ -7,7 +7,8 @@ import pytest
 from leeroy_mind import protocol as bridge
 from leeroy_mind.guild.protocol import (
     COMMANDS, BotDo, ClearLockout, FormRaid, GearUp, GuildGroup, GuildGroupAdd, Job, JobSkip,
-    RaidControl, SetLootMaster, SetSpec, StartOfflineRaid, StockItems, Summon, register,
+    PlayStyleEntry, PlayStyleTable, RaidControl, SetLootMaster, SetSpec, StartOfflineRaid, StockItems, Summon,
+    register,
 )
 
 
@@ -124,6 +125,14 @@ def test_command_defaults_are_encoded(cmd, expected):
     register()
     msg = json.loads(bridge.encode_command(cmd, 17))
     assert {key: msg[key] for key in expected} == expected
+
+
+def test_a_table_entry_carries_its_skill_only_when_it_has_one():
+    register()
+    table = PlayStyleTable(id="t", styles=(PlayStyleEntry(1101, "4:1", "clutch"), PlayStyleEntry(1102, "0:0")))
+    msg = json.loads(bridge.encode_command(table, 17))
+    # The entry without a skill is the wire as it was before the field.
+    assert msg["styles"] == [{"guid": 1101, "param": "4:1", "skill": "clutch"}, {"guid": 1102, "param": "0:0"}]
 
 
 @pytest.mark.parametrize(("size", "member_count", "expected"), [

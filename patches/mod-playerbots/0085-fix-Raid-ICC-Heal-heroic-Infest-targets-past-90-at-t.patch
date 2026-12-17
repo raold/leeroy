@@ -1,0 +1,545 @@
+From 181073bbfde41d268b39f430efd50bd5a7d4a87a Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 04:44:28 -0500
+Subject: [PATCH 85/85] fix(Raid/ICC): Heal heroic Infest targets past 90% at
+ the Lich King
+
+Heroic Infest stays on a target until one of its ticks finds it above
+90% health, and grows 15% a tick. Healer bots stop topping up at
+AlmostFullHealth (85% by default), so a member at 85-90% kept it and
+its ticks climbed until one of them, or the first Remorseless Winter
+tick on top, killed it.
+
+A healer now tops up the group member in that gap only (above
+AlmostFullHealth, at or below 90%) who carries heroic Infest (73780,
+73781): the lowest, then the nearest, within 40 yd and in sight,
+skipping a member another healer is already casting a heal on, and
+keeping to the healer's focus heal targets when it has that strategy.
+It holds back below its own mana floor (SaveManaThreshold while
+AutoSaveMana is on, else MediumMana) and while it stands inside a
+Remorseless Winter. It casts the fastest single-target heal it knows
+and can afford, through the shared IccCastKnown the Lich King
+mechanics action now uses too.
+
+The trigger checks every 500 ms and hands its member to the action in
+the event, so the group is scanned once; the action re-checks that
+member in O(1), since the queue may deliver the event up to 5 s later.
+The action runs at ACTION_LIGHT_HEAL, below every party heal (the
+lowest sit at 10.1).
+---
+ src/Ai/Raid/ICC/Action/ICCActions.h           |  15 +++
+ src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      | 103 ++++++++++++++++++
+ .../ICC/Action/ICCActions_LKMechanics.cpp     |  13 +--
+ src/Ai/Raid/ICC/ICCActionContext.h            |   2 +
+ src/Ai/Raid/ICC/ICCShared.cpp                 |  21 ++++
+ src/Ai/Raid/ICC/ICCShared.h                   |   8 ++
+ src/Ai/Raid/ICC/ICCStrategy.cpp               |   5 +
+ src/Ai/Raid/ICC/ICCTriggerContext.h           |   2 +
+ src/Ai/Raid/ICC/ICCTriggers.cpp               |   9 ++
+ src/Ai/Raid/ICC/ICCTriggers.h                 |  11 ++
+ src/Ai/Raid/LichKingMechanicsPolicy.h         |  76 +++++++++++++
+ tests/lich_king_mechanics_test.cpp            |  71 ++++++++++++
+ 12 files changed, 324 insertions(+), 12 deletions(-)
+
+diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
+index ea2aa809..59a131e8 100644
+--- a/src/Ai/Raid/ICC/Action/ICCActions.h
++++ b/src/Ai/Raid/ICC/Action/ICCActions.h
+@@ -833,6 +833,21 @@ public:
+     bool Execute(Event event) override;
+ };
+ 
++// Heals a group member out of heroic Infest: the lowest one at or below 90% in range and sight.
++class IccLichKingInfestHealAction : public Action
++{
++public:
++    IccLichKingInfestHealAction(PlayerbotAI* botAI) : Action(botAI, "icc lich king infest heal") {}
++    bool Execute(Event event) override;
++
++    // This healer's member to top up, or nullptr: the gates, then LichKingMechanics::PickInfestTarget.
++    static Player* Target(PlayerbotAI* botAI);
++
++private:
++    static bool HealerInWinter(Player* bot, Unit* boss);
++    static bool HealerManaAllows(Player* bot);
++};
++
+ class IccLichKingWinterAction : public AttackAction
+ {
+ public:
+diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
+index a44c41ad..0ebc8c9a 100644
+--- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
++++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
+@@ -375,6 +375,109 @@ bool IccLichKingNecroticPlagueAction::Execute(Event /*event*/)
+                   closestHorror->GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_FORCED, true, false);
+ }
+ 
++Player* IccLichKingInfestHealAction::Target(PlayerbotAI* botAI)
++{
++    Player* bot = botAI->GetBot();
++    if (!PlayerbotAI::IsHeal(bot) || IccLichKingMechanicsAction::Isolated(bot))
++        return nullptr;
++
++    AiObjectContext* context = botAI->GetAiObjectContext();
++    Unit* boss = AI_VALUE2(Unit*, "find target", "the lich king");
++    if (!boss)
++        return nullptr;
++
++    if (HealerInWinter(bot, boss) || !HealerManaAllows(bot))
++        return nullptr;
++
++    Group* group = bot->GetGroup();
++    if (!group)
++        return nullptr;
++
++    // Members another group member is already casting a heal on (PartyMemberValue::IsTargetOfSpellCast's test).
++    std::vector<ObjectGuid> healing;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (!member || member == bot || !member->IsNonMeleeSpellCast(true))
++            continue;
++
++        for (uint8 type = CURRENT_GENERIC_SPELL; type < CURRENT_MAX_SPELL; ++type)
++        {
++            Spell* spell = member->GetCurrentSpell(static_cast<CurrentSpellTypes>(type));
++            if (spell && (spell->m_spellInfo->HasEffect(SPELL_EFFECT_HEAL) ||
++                          spell->m_spellInfo->HasEffect(SPELL_EFFECT_HEAL_MAX_HEALTH) ||
++                          spell->m_spellInfo->HasEffect(SPELL_EFFECT_HEAL_MECHANICAL)))
++                healing.push_back(spell->m_targets.GetUnitTargetGUID());
++        }
++    }
++
++    // The healer's focus heal targets (the guild command, the training lever) bind the top-up too.
++    bool const focusActive = botAI->HasStrategy("focus heal targets", BOT_STATE_COMBAT);
++    std::list<ObjectGuid> const focus =
++        focusActive ? AI_VALUE(std::list<ObjectGuid>, "focus heal targets") : std::list<ObjectGuid>();
++
++    std::vector<Player*> members;
++    std::vector<LichKingMechanics::InfestCandidate> candidates;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (!member || !member->IsInWorld() || member->GetMap() != bot->GetMap())
++            continue;
++
++        if (!member->HasAura(SPELL_INFEST_H10) && !member->HasAura(SPELL_INFEST_H25))
++            continue;
++
++        ObjectGuid const guid = member->GetGUID();
++        members.push_back(member);
++        candidates.push_back({true, member->IsAlive(), member->GetHealthPct(), bot->GetDistance(member),
++                              std::find(focus.begin(), focus.end(), guid) != focus.end(),
++                              std::find(healing.begin(), healing.end(), guid) != healing.end()});
++    }
++
++    int const pick = LichKingMechanics::PickInfestTarget(candidates, focusActive,
++                                                         static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth),
++                                                         [&](int i) { return bot->IsWithinLOSInMap(members[i]); });
++    return pick < 0 ? nullptr : members[pick];
++}
++
++bool IccLichKingInfestHealAction::HealerInWinter(Player* bot, Unit* boss)
++{
++    // A healer inside a winter (leaving it, or waiting at the platform's edge) keeps to that.
++    if (!IccBossWinterWindow(boss))
++        return false;
++
++    Position const center = IccWinterCenter(boss);
++    return LichKingMechanics::InsideWinter({center.GetPositionX(), center.GetPositionY()},
++                                           {bot->GetPositionX(), bot->GetPositionY()}, bot->GetCombatReach());
++}
++
++bool IccLichKingInfestHealAction::HealerManaAllows(Player* bot)
++{
++    return LichKingMechanics::InfestManaAllows(bot->GetPowerPct(POWER_MANA), sPlayerbotAIConfig.AutoSaveMana,
++                                               static_cast<float>(sPlayerbotAIConfig.SaveManaThreshold),
++                                               static_cast<float>(sPlayerbotAIConfig.MediumMana));
++}
++
++bool IccLichKingInfestHealAction::Execute(Event event)
++{
++    // The trigger's member (Check() put it in the event). The queue may hand the event over up to 5 s later, so
++    // check again, in O(1), that the member still needs the top-up and the healer is still free; otherwise drop it
++    // and let the next check pick afresh.
++    Player* target = ObjectAccessor::GetPlayer(*bot, event.getObject());
++    if (!target || !bot->IsWithinDistInMap(target, LichKingMechanics::InfestHealRange))
++        return false;
++
++    Unit* boss = AI_VALUE2(Unit*, "find target", "the lich king");
++    bool const infested = target->HasAura(SPELL_INFEST_H10) || target->HasAura(SPELL_INFEST_H25);
++    if (!boss || !LichKingMechanics::InfestPickStillValid(infested, target->IsAlive(), target->GetHealthPct(),
++                                                          static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth),
++                                                          HealerManaAllows(bot), HealerInWinter(bot, boss)))
++        return false;
++
++    return IccCastKnown(botAI, std::begin(LichKingMechanics::InfestHeals), std::end(LichKingMechanics::InfestHeals),
++                        target);
++}
++
+ bool IccLichKingWinterAction::Execute(Event /*event*/)
+ {
+     if (IccLichKingMechanicsAction::Isolated(bot))
+diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
+index 42f8b5a5..06ad9b46 100644
+--- a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
++++ b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
+@@ -254,18 +254,7 @@ bool IccLichKingMechanicsAction::MoveSafely()
+ 
+ bool IccLichKingMechanicsAction::CastKnown(std::initializer_list<char const*> spells, Unit* target, bool onlyMissing)
+ {
+-    for (char const* name : spells)
+-    {
+-        uint32 const spell = context->GetValue<uint32>("spell id", name)->Get();
+-        SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+-        if (!spell || !info || !bot->HasSpell(spell) || (onlyMissing && target->HasAura(spell)) ||
+-            (info->PowerType < MAX_POWERS && info->CalcPowerCost(bot, info->GetSchoolMask()) >
+-                static_cast<int32>(bot->GetPower(static_cast<Powers>(info->PowerType)))) || !botAI->CanCastSpell(spell, target, true))
+-            continue;
+-        if (botAI->CastSpell(spell, target))
+-            return true;
+-    }
+-    return false;
++    return IccCastKnown(botAI, spells, target, onlyMissing);
+ }
+ 
+ bool IccLichKingMechanicsAction::HealTerenas(Unit* target)
+diff --git a/src/Ai/Raid/ICC/ICCActionContext.h b/src/Ai/Raid/ICC/ICCActionContext.h
+index 045aa20c..6277d673 100644
+--- a/src/Ai/Raid/ICC/ICCActionContext.h
++++ b/src/Ai/Raid/ICC/ICCActionContext.h
+@@ -86,6 +86,7 @@ public:
+         creators["icc lich king shadow trap"] = &RaidIccActionContext::icc_lich_king_shadow_trap;
+         creators["icc lich king necrotic plague"] = &RaidIccActionContext::icc_lich_king_necrotic_plague;
+         creators["icc lich king winter"] = &RaidIccActionContext::icc_lich_king_winter;
++        creators["icc lich king infest heal"] = &RaidIccActionContext::icc_lich_king_infest_heal;
+         creators["icc lich king adds"] = &RaidIccActionContext::icc_lich_king_adds;
+         creators["icc lich king spirit bomb"] = &RaidIccActionContext::icc_lich_king_spirit_bomb;
+     }
+@@ -161,6 +162,7 @@ private:
+     static Action* icc_lich_king_shadow_trap(PlayerbotAI* botAI) { return new IccLichKingShadowTrapAction(botAI); }
+     static Action* icc_lich_king_necrotic_plague(PlayerbotAI* botAI) { return new IccLichKingNecroticPlagueAction(botAI); }
+     static Action* icc_lich_king_winter(PlayerbotAI* botAI) { return new IccLichKingWinterAction(botAI); }
++    static Action* icc_lich_king_infest_heal(PlayerbotAI* botAI) { return new IccLichKingInfestHealAction(botAI); }
+     static Action* icc_lich_king_adds(PlayerbotAI* botAI) { return new IccLichKingAddsAction(botAI); }
+     static Action* icc_lich_king_spirit_bomb(PlayerbotAI* botAI) { return new IccLichKingSpiritBombAction(botAI); }
+ 
+diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
+index 8488f25b..2a13a9ce 100644
+--- a/src/Ai/Raid/ICC/ICCShared.cpp
++++ b/src/Ai/Raid/ICC/ICCShared.cpp
+@@ -24,6 +24,7 @@
+ #include "RaidInteractionPolicy.h"
+ #include "Spell.h"
+ #include "SpellInfo.h"
++#include "SpellMgr.h"
+ #include "StringFormat.h"
+ #include "ThreatManager.h"
+ #include "Timer.h"
+@@ -282,6 +283,26 @@ bool IccAnyGroupMemberHasAura(Player* bot, uint32 spellId)
+     return false;
+ }
+ 
++bool IccCastKnown(PlayerbotAI* botAI, char const* const* first, char const* const* last, Unit* target, bool onlyMissing)
++{
++    Player* bot = botAI->GetBot();
++    AiObjectContext* context = botAI->GetAiObjectContext();
++    auto const spellOf = [&](char const* name) { return context->GetValue<uint32>("spell id", name)->Get(); };
++    auto const usable = [&](char const* name)
++    {
++        uint32 const spell = spellOf(name);
++        SpellInfo const* info = spell ? sSpellMgr->GetSpellInfo(spell) : nullptr;
++        if (!info || !bot->HasSpell(spell) || (onlyMissing && target->HasAura(spell)))
++            return false;
++        if (info->PowerType < MAX_POWERS && info->CalcPowerCost(bot, info->GetSchoolMask()) >
++                                                static_cast<int32>(bot->GetPower(static_cast<Powers>(info->PowerType))))
++            return false;
++        return botAI->CanCastSpell(spell, target, true);
++    };
++    auto const cast = [&](char const* name) { return botAI->CastSpell(spellOf(name), target); };
++    return LichKingMechanics::CastFirst(first, last, usable, cast) != nullptr;
++}
++
+ bool IccAnyBloodPrincePresent(PlayerbotAI* botAI)
+ {
+     auto* context = botAI->GetAiObjectContext();
+diff --git a/src/Ai/Raid/ICC/ICCShared.h b/src/Ai/Raid/ICC/ICCShared.h
+index 765a5614..a2237953 100644
+--- a/src/Ai/Raid/ICC/ICCShared.h
++++ b/src/Ai/Raid/ICC/ICCShared.h
+@@ -100,6 +100,14 @@ Position IccWinterCenter(Unit* boss);
+ // The throne's outer ring is gone: from the first Quake until the second winter rebuilds it.
+ bool IccWinterRingMissing(Unit* boss);
+ bool IccAnyGroupMemberHasAura(Player* bot, uint32 spellId);
++// Casts the first of the spells the bot knows, can afford and can cast on target (with onlyMissing, one not on it).
++bool IccCastKnown(PlayerbotAI* botAI, char const* const* first, char const* const* last, Unit* target,
++                  bool onlyMissing = false);
++inline bool IccCastKnown(PlayerbotAI* botAI, std::initializer_list<char const*> spells, Unit* target,
++                         bool onlyMissing = false)
++{
++    return IccCastKnown(botAI, spells.begin(), spells.end(), target, onlyMissing);
++}
+ bool IccAnyBloodPrincePresent(PlayerbotAI* botAI);
+ // Valithria: reserved raid healer (nullopt when not one of her healers).
+ std::optional<bool> IccValithriaShouldHealRaid(Player* bot);
+diff --git a/src/Ai/Raid/ICC/ICCStrategy.cpp b/src/Ai/Raid/ICC/ICCStrategy.cpp
+index 94556394..24c45405 100644
+--- a/src/Ai/Raid/ICC/ICCStrategy.cpp
++++ b/src/Ai/Raid/ICC/ICCStrategy.cpp
+@@ -194,6 +194,11 @@ void RaidIccStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+     triggers.push_back(new TriggerNode("icc lich king winter",
+         { NextAction("icc lich king winter", ACTION_RAID +5) }));
+ 
++    // Below every party heal (the lowest, resto druids' almost-full heals, sit at 10.1-10.3). The trigger only picks
++    // members above AlmostFullHealth, whom those heals leave alone.
++    triggers.push_back(new TriggerNode("icc lich king infest",
++        { NextAction("icc lich king infest heal", ACTION_LIGHT_HEAL) }));
++
+     triggers.push_back(new TriggerNode("icc lich king adds",
+         { NextAction("icc lich king adds", ACTION_RAID +2) }));
+ 
+diff --git a/src/Ai/Raid/ICC/ICCTriggerContext.h b/src/Ai/Raid/ICC/ICCTriggerContext.h
+index 4f563253..166a4354 100644
+--- a/src/Ai/Raid/ICC/ICCTriggerContext.h
++++ b/src/Ai/Raid/ICC/ICCTriggerContext.h
+@@ -83,6 +83,7 @@ public:
+         creators["icc lich king shadow trap"] = &RaidIccTriggerContext::icc_lich_king_shadow_trap;
+         creators["icc lich king necrotic plague"] = &RaidIccTriggerContext::icc_lich_king_necrotic_plague;
+         creators["icc lich king winter"] = &RaidIccTriggerContext::icc_lich_king_winter;
++        creators["icc lich king infest"] = &RaidIccTriggerContext::icc_lich_king_infest;
+         creators["icc lich king adds"] = &RaidIccTriggerContext::icc_lich_king_adds;
+         creators["icc lich king spirit bomb"] = &RaidIccTriggerContext::icc_lich_king_spirit_bomb;
+     }
+@@ -159,6 +160,7 @@ private:
+     static Trigger* icc_lich_king_shadow_trap(PlayerbotAI* botAI) { return new IccLichKingShadowTrapTrigger(botAI); }
+     static Trigger* icc_lich_king_necrotic_plague(PlayerbotAI* botAI) { return new IccLichKingNecroticPlagueTrigger(botAI); }
+     static Trigger* icc_lich_king_winter(PlayerbotAI* botAI) { return new IccLichKingWinterTrigger(botAI); }
++    static Trigger* icc_lich_king_infest(PlayerbotAI* botAI) { return new IccLichKingInfestTrigger(botAI); }
+     static Trigger* icc_lich_king_adds(PlayerbotAI* botAI) { return new IccLichKingAddsTrigger(botAI); }
+     static Trigger* icc_lich_king_spirit_bomb(PlayerbotAI* botAI) { return new IccLichKingSpiritBombTrigger(botAI); }
+ 
+diff --git a/src/Ai/Raid/ICC/ICCTriggers.cpp b/src/Ai/Raid/ICC/ICCTriggers.cpp
+index 16b72f58..811dcb3b 100644
+--- a/src/Ai/Raid/ICC/ICCTriggers.cpp
++++ b/src/Ai/Raid/ICC/ICCTriggers.cpp
+@@ -1076,6 +1076,15 @@ bool IccLichKingWinterTrigger::IsActive()
+     return IccBossHasRemorselessWinter(boss) || IccBossWinterComing(boss);
+ }
+ 
++bool IccLichKingInfestTrigger::IsActive() { return IccLichKingInfestHealAction::Target(botAI) != nullptr; }
++
++Event IccLichKingInfestTrigger::Check()
++{
++    // The chosen member travels with the event, so the action does not scan the group again.
++    Unit* target = IccLichKingInfestHealAction::Target(botAI);
++    return target ? Event(getName(), target->GetGUID()) : Event();
++}
++
+ bool IccLichKingAddsTrigger::IsActive()
+ {
+     Unit* vdw = bot->FindNearestCreature(NPC_VALITHRIA_DREAMWALKER, 100.0f);
+diff --git a/src/Ai/Raid/ICC/ICCTriggers.h b/src/Ai/Raid/ICC/ICCTriggers.h
+index 67dc8fe4..565f14f8 100644
+--- a/src/Ai/Raid/ICC/ICCTriggers.h
++++ b/src/Ai/Raid/ICC/ICCTriggers.h
+@@ -244,6 +244,8 @@ enum SpellIdsICC
+     SPELL_REMORSELESS_WINTER6           = 74270,
+     SPELL_REMORSELESS_WINTER7           = 74271,
+     SPELL_REMORSELESS_WINTER8           = 74272,
++    SPELL_INFEST_H10                    = 73780,
++    SPELL_INFEST_H25                    = 73781,
+     SPELL_VALKYR_CARRY                  = 30440,
+     SPELL_HARVEST_SOUL_LK               = 68980,
+     SPELL_HARVEST_SOULS_LK_25           = 73654,
+@@ -692,6 +694,15 @@ public:
+     bool IsActive() override;
+ };
+ 
++// A healer near a group member whose heroic Infest only a top-up above 90% removes. The event carries that member.
++class IccLichKingInfestTrigger : public Trigger
++{
++public:
++    IccLichKingInfestTrigger(PlayerbotAI* botAI) : Trigger(botAI, "icc lich king infest", 500) {}
++    bool IsActive() override;
++    Event Check() override;
++};
++
+ class IccLichKingAddsTrigger : public Trigger
+ {
+ public:
+diff --git a/src/Ai/Raid/LichKingMechanicsPolicy.h b/src/Ai/Raid/LichKingMechanicsPolicy.h
+index a54facd4..e091c267 100644
+--- a/src/Ai/Raid/LichKingMechanicsPolicy.h
++++ b/src/Ai/Raid/LichKingMechanicsPolicy.h
+@@ -369,5 +369,81 @@ bool CommitMove(Move move, Elsewhere pendingElsewhere, Forget forget)
+     forget();
+     return move();
+ }
++
++// Tries the spells in order: the first that `usable` accepts and `cast` then casts. nullptr when none does.
++template <class It, class Usable, class Cast>
++char const* CastFirst(It first, It last, Usable usable, Cast cast)
++{
++    for (; first != last; ++first)
++        if (usable(*first) && cast(*first))
++            return *first;
++    return nullptr;
++}
++
++// Heroic Infest (73780, 73781) stays on a target until one of its ticks finds it above 90% health
++// (spell_the_lich_king_infest_aura) and grows 15% a tick. Healer bots' party heals stop at AlmostFullHealth (85% by
++// default): the top-up covers only the gap between, and the ordinary heals own everyone at or below it.
++inline constexpr float InfestClearsAbove = 90.0f;
++inline constexpr float InfestHealRange = 40.0f;
++
++inline bool InfestNeedsTopUp(bool heroicInfest, bool alive, float healthPct, float almostFullHealth)
++{
++    return heroicInfest && alive && healthPct > almostFullHealth && healthPct <= InfestClearsAbove;
++}
++
++// The healer's own mana floor for a top-up: the save-mana threshold while AutoSaveMana is on, else MediumMana.
++inline bool InfestManaAllows(float manaPct, bool autoSaveMana, float saveManaThreshold, float mediumMana)
++{
++    return manaPct >= (autoSaveMana ? saveManaThreshold : mediumMana);
++}
++
++struct InfestCandidate
++{
++    bool infested;
++    bool alive;
++    float healthPct;
++    float distance;
++    bool focused;      // on the healer's focus heal list
++    bool beingHealed;  // another group member's heal cast is already on its way to it
++};
++
++// The member to top up: in the gap, within heal range, on the focus list while the healer keeps one, and not under
++// another healer's cast already; the lowest health, then the nearest. Sight (`visible`, a line-of-sight query) is
++// asked last, and only of a member that would win. -1 when none.
++template <class Visible>
++int PickInfestTarget(std::vector<InfestCandidate> const& members, bool focusActive, float almostFullHealth,
++                     Visible visible)
++{
++    int best = -1;
++    for (int i = 0; i < static_cast<int>(members.size()); ++i)
++    {
++        InfestCandidate const& m = members[i];
++        if (!InfestNeedsTopUp(m.infested, m.alive, m.healthPct, almostFullHealth) || m.distance > InfestHealRange ||
++            (focusActive && !m.focused) || m.beingHealed)
++            continue;
++        if (best >= 0)
++        {
++            InfestCandidate const& b = members[best];
++            if (m.healthPct > b.healthPct || (m.healthPct == b.healthPct && m.distance >= b.distance))
++                continue;
++        }
++        if (visible(i))
++            best = i;
++    }
++    return best;
++}
++
++// Execute's re-check of the trigger's pick: the action queue keeps the first event of a basket for up to
++// ExpireActionTime (5 s), so the member must still carry Infest in the gap and the healer still be free (above its
++// mana floor, not inside a winter).
++inline bool InfestPickStillValid(bool heroicInfest, bool alive, float healthPct, float almostFullHealth,
++                                 bool manaAllows, bool healerInWinter)
++{
++    return InfestNeedsTopUp(heroicInfest, alive, healthPct, almostFullHealth) && manaAllows && !healerInWinter;
++}
++
++// The top-up's heals, fastest first: the target only has to pass 90% before Infest's next tick.
++inline constexpr char const* InfestHeals[] = {"flash of light",      "flash heal", "riptide",
++                                              "lesser healing wave", "nourish",    "regrowth"};
+ } // namespace LichKingMechanics
+ #endif
+diff --git a/tests/lich_king_mechanics_test.cpp b/tests/lich_king_mechanics_test.cpp
+index 49af1b03..1bc1e4a8 100644
+--- a/tests/lich_king_mechanics_test.cpp
++++ b/tests/lich_king_mechanics_test.cpp
+@@ -6,6 +6,7 @@
+ #include "../src/Ai/Raid/LichKingMechanicsPolicy.h"
+ #include <iostream>
+ #include <limits>
++#include <string>
+ 
+ namespace
+ {
+@@ -485,6 +486,76 @@ int main()
+         CHECK((Distance(Platform, p) - QuakeHold) / RunSpeed * 1000.0f < QuakeCastMs + QuakeShatterMs);
+     CHECK((48.0f + WinterSlack - QuakeHold) / RunSpeed * 1000.0f < QuakeCastMs + QuakeShatterMs);
+ 
++    // Heroic Infest: the top-up owns only the gap the ordinary heals leave, above AlmostFullHealth and up to 90%.
++    CHECK(InfestNeedsTopUp(true, true, 86.0f, 85.0f));
++    CHECK(InfestNeedsTopUp(true, true, 90.0f, 85.0f));
++    CHECK(!InfestNeedsTopUp(true, true, 85.0f, 85.0f)); // the ordinary heals own it
++    CHECK(!InfestNeedsTopUp(true, true, 10.0f, 85.0f));
++    CHECK(!InfestNeedsTopUp(true, true, 90.5f, 85.0f));
++    CHECK(!InfestNeedsTopUp(false, true, 88.0f, 85.0f));
++    CHECK(!InfestNeedsTopUp(true, false, 88.0f, 85.0f));
++    CHECK(!InfestNeedsTopUp(true, true, 88.0f, 90.0f)); // an owner's AlmostFullHealth of 90 leaves no gap
++
++    // The healer's mana floor: the save-mana threshold with AutoSaveMana on, else MediumMana.
++    CHECK(InfestManaAllows(60.0f, true, 60.0f, 40.0f));
++    CHECK(!InfestManaAllows(59.0f, true, 60.0f, 40.0f));
++    CHECK(InfestManaAllows(45.0f, false, 60.0f, 40.0f));
++    CHECK(!InfestManaAllows(39.0f, false, 60.0f, 40.0f));
++
++    // The pick: lowest health in the gap, then nearest; focus list and other healers' casts respected; sight last.
++    unsigned looks = 0;
++    auto const seen = [&](int) { ++looks; return true; };
++    std::vector<InfestCandidate> raid = {
++        {true, true, 88.0f, 20.0f, false, false}, // 0
++        {true, true, 86.0f, 30.0f, false, false}, // 1: lowest
++        {true, true, 86.0f, 10.0f, false, false}, // 2: as low and nearer
++        {true, true, 80.0f, 5.0f, false, false},  // 3: the ordinary heals' member
++        {true, true, 87.0f, 45.0f, false, false}, // 4: out of range
++        {true, false, 86.0f, 5.0f, false, false}, // 5: dead
++        {false, true, 86.0f, 5.0f, false, false}, // 6: no Infest
++    };
++    CHECK(PickInfestTarget(raid, false, 85.0f, seen) == 2);
++    CHECK(looks <= 3); // asked only of a member that would win
++    raid[2].beingHealed = true; // another healer's cast is on its way: spread
++    CHECK(PickInfestTarget(raid, false, 85.0f, seen) == 1);
++    raid[1].beingHealed = true;
++    CHECK(PickInfestTarget(raid, false, 85.0f, seen) == 0);
++    raid[0].beingHealed = true;
++    CHECK(PickInfestTarget(raid, false, 85.0f, seen) == -1);
++    raid[0].beingHealed = raid[1].beingHealed = raid[2].beingHealed = false;
++    raid[0].focused = true; // a focus list binds the top-up
++    CHECK(PickInfestTarget(raid, true, 85.0f, seen) == 0);
++    raid[0].focused = false;
++    raid[3].focused = true; // a focused member outside the gap is the ordinary heals'
++    CHECK(PickInfestTarget(raid, true, 85.0f, seen) == -1);
++    looks = 0;
++    CHECK(PickInfestTarget(raid, false, 85.0f, [&](int i) { ++looks; return i != 2; }) == 1); // 2 out of sight
++    CHECK(looks == 3); // 0, then 1, then 2 would each have won: 3, 4, 5 and 6 are never looked at
++
++    // Execute's re-check: a pick that left the gap, lost Infest or died since the check is not cast, nor is one for a
++    // healer that has since dropped below its mana floor or stands inside a winter.
++    CHECK(InfestPickStillValid(true, true, 87.0f, 85.0f, true, false));
++    CHECK(!InfestPickStillValid(true, true, 95.0f, 85.0f, true, false)); // healed past 90% meanwhile
++    CHECK(!InfestPickStillValid(true, true, 80.0f, 85.0f, true, false)); // fell to the ordinary heals
++    CHECK(!InfestPickStillValid(false, true, 87.0f, 85.0f, true, false)); // Infest fell off
++    CHECK(!InfestPickStillValid(true, false, 87.0f, 85.0f, true, false));
++    CHECK(!InfestPickStillValid(true, true, 87.0f, 85.0f, false, false));
++    CHECK(!InfestPickStillValid(true, true, 87.0f, 85.0f, true, true));
++
++    // The spell choice: the first of the fast heals the healer knows, can afford and can cast.
++    auto const choose = [&](std::vector<std::string> const& usable, std::string const& fails)
++    {
++        char const* const chosen = CastFirst(std::begin(InfestHeals), std::end(InfestHeals),
++            [&](char const* name) { return std::find(usable.begin(), usable.end(), name) != usable.end(); },
++            [&](char const* name) { return fails != name; });
++        return std::string(chosen ? chosen : "");
++    };
++    CHECK(choose({"flash heal", "renew"}, "") == "flash heal");
++    CHECK(choose({"regrowth", "flash of light"}, "") == "flash of light");
++    CHECK(choose({"regrowth", "nourish"}, "nourish") == "regrowth"); // a refused cast falls through
++    CHECK(choose({"riptide", "lesser healing wave"}, "") == "riptide");
++    CHECK(choose({"holy light", "renew"}, "").empty());
++
+     std::cout << checks << " checks, " << failures << " failures\n";
+     return failures ? 1 : 0;
+ }

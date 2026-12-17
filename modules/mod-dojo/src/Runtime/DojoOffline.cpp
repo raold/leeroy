@@ -11,6 +11,7 @@
 #include "Config.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DynamicObject.h"
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "Group.h"
@@ -30,6 +31,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "ThreatManager.h"
@@ -42,6 +44,7 @@
 #include "Guild/OfflineRaidJob.h"
 #include "Util/DcBotProvisioning.h"
 #include "Util/DcProvisionBudget.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include <algorithm>
 #include <array>
@@ -50,7 +53,10 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <type_traits>
+#include <utility>
 #include "DojoNaxxPass.h"
+#include "DojoSpellHits.h"
 #include "DojoTocIntro.h"
 #include "DojoStall.h"
 #include "DojoSaurfang.h"
@@ -87,6 +93,35 @@ uint32 MainTank(Player* player)
     return 0;
 }
 
+// #628's proof of dc 0014 (never send the raid down to a tank under the floor): put the leader tank where dc's
+// stuck-combat clear left it on 2026-12-17 (D1 on core 020e207d), under ICC's Lower Spire floor, inside the real armed
+// run. The stimulus is admitted only with the leader on the hall's floor (z 35.2), past the entrance ramp (its top at
+// x -116, z 34.9) and before the ramp up to Marrowgar's level (from x -215).
+constexpr float DropX = -135.7f, DropY = 2217.8f, DropZ = -98.8f;
+constexpr float FloorMinX = -215.f, FloorMaxX = -118.f, FloorMinZ = 34.f, FloorMaxZ = 37.f;
+constexpr uint32 DropLandMs = 10000;
+
+// dc 0014's fan-out guard, detected by its run-state field (false for a candidate without it).
+template <typename State, typename = void> struct HasAnchorGuard : std::false_type { };
+template <typename State>
+struct HasAnchorGuard<State, std::void_t<decltype(std::declval<State&>().strandedRefusedAnchorRaw)>>
+    : std::true_type { };
+
+// dc 0011's Anub'arak surface latch, read only (null for a candidate without it).
+template <typename State, typename = void> struct HasTocSurfaceLatch : std::false_type { };
+template <typename State>
+struct HasTocSurfaceLatch<State, std::void_t<decltype(std::declval<State&>().tocrSurfaceSpentInstance)>>
+    : std::true_type { };
+template <typename State>
+json TocSurfaceLatch(State const& run)
+{
+    if constexpr (HasTocSurfaceLatch<State>::value)
+        return {{"instance", run.tocrIntroInstance}, {"boss", run.tocrIntroBoss.GetCounter()},
+            {"spent", run.tocrSurfaceSpentInstance}};
+    else
+        return nullptr;
+}
+
 struct OfflineFixture
 {
     struct SlimePool
@@ -105,7 +140,16 @@ struct OfflineFixture
     uint32 restartsAtWipe = 0;
     uint32 wipeBoss = 0, mainTankAtWipe = 0;
     bool tankSwapForced = false;
-    uint32 selfResSuppressed = 0;
+    uint32 selfResSuppressed = 0, wipeKilled = 0;
+    // icc-anchor-fall(-dead): trial "alive" or "dead" ("none" otherwise); state none -> teleporting -> landed (alive)
+    // or killed (dead), or failed. The tanks in drop order, the run owner last.
+    struct AnchorDrop
+    {
+        std::string trial = "none", state = "none";
+        uint32 atMs = 0, landedMs = 0, restartsAtDrop = 0, killed = 0, selfResSuppressed = 0;
+        std::vector<ObjectGuid> tanks;
+        json landedZ = json::array();
+    } anchorDrop;
     std::map<uint32, std::pair<uint64, uint64>> hits;
     struct SpellDamageSample
     {
@@ -114,6 +158,8 @@ struct OfflineFixture
     };
     std::array<SpellDamageSample, 32> spellDamage{};
     uint64 spellDamageSequence = 0;
+    // The watched spells' landed ticks and hits per member, and each area cast's landing, on the run's map.
+    Dojo::SpellHits::Counter spellHits;
     std::map<ObjectGuid, SlimePool> slimePools;
     uint32 clockMs = 0, slimeGap = 0, slimeInside = 0, slimeEscapes = 0, slimeOutsideMs = 0;
     uint32 slimeHits = 0, slimeLateHits = 0, slimeUnknownHits = 0;
@@ -258,6 +304,18 @@ struct OfflineFixture
     }
 
     bool Armed() const { return Dojo::State().plan.state == Dojo::RuntimeState::Armed && !Dojo::State().manifest; }
+    // The measured raid's member slot (1-10) of a unit on the run's map, else 0.
+    std::size_t MemberSlot(Unit const* unit) const
+    {
+        if (state != "running" || !unit || unit->GetMapId() != map) return 0;
+        auto found = std::find(actors.begin() + 1, actors.begin() + 11, unit->GetGUID());
+        return found == actors.begin() + 11 ? 0 : std::size_t(found - actors.begin());
+    }
+    static Dojo::SpellHits::Caster CasterOf(Unit const* caster)
+    {
+        if (!caster) return {};
+        return {caster->GetEntry(), caster->GetHealth(), caster->GetMaxHealth(), caster->GetPower(POWER_MANA)};
+    }
     Player* Actor(std::size_t i) const
     {
         auto* p = ObjectAccessor::FindConnectedPlayer(actors[i]);
@@ -392,6 +450,7 @@ struct OfflineFixture
             tocIntro.Tick(RaidActors(), native, token, error, diff);
             stall.Tick(RaidActors(), native, error, diff);
             saurfang.Tick(RaidActors(), native, token, error, diff);
+            TickAnchorDrop();
             if (!native.value("active", false)) { RestoreWormSupport(); ReleaseFrontier(); }
             PrepareFrontier(native, diff);
             if (frontier == "ready")
@@ -475,9 +534,11 @@ struct OfflineFixture
         bool const stallTrial = scenario == "offline-native-stall";
         bool const valithriaTrial = scenario == "icc-valithria-frontier";
         bool const saurfangTrial = scenario == "icc-saurfang-intro" || scenario == "icc-saurfang-intro-control";
+        bool const anchorTrial = scenario == "icc-anchor-fall" || scenario == "icc-anchor-fall-dead";
         if (wormTrial && !DOJO_HAS_TOC_WORM_SUPPORT) return "toc_worm_feature_missing_from_candidate";
         map = scenario == "toc" || scenario == "toc-full" || reserveTrial || wormTrial || tocIntroTrial || stallTrial ? 649
-            : scenario == "ulduar" || scenario == "ulduar-full" ? 603 : scenario == "icc" || valithriaTrial || saurfangTrial ? 631 : naxxTrial ? 533 : 0;
+            : scenario == "ulduar" || scenario == "ulduar-full" ? 603
+            : scenario == "icc" || valithriaTrial || saurfangTrial || anchorTrial ? 631 : naxxTrial ? 533 : 0;
         if (!map) return "unknown offline scenario";
         std::vector<std::size_t> requested{1, 2, 3, 4, 5, 6, 7, 8, 9};
         requested.push_back(reserveTrial ? 11 : 10);
@@ -505,6 +566,7 @@ struct OfflineFixture
         std::lock_guard<std::recursive_mutex> lock(mutex);
         token = id; state = "running"; error.clear(); samples = 0; hits.clear();
         spellDamage = {}; spellDamageSequence = 0;
+        spellHits.Reset();
         naxxPass = {};
         naxxPass.state = naxxTrial ? "pending" : "none";
         naxxPass.control = scenario == "naxx-gothik-pass-control";
@@ -516,9 +578,11 @@ struct OfflineFixture
         saurfang = {};
         saurfang.state = saurfangTrial ? "pending" : "none";
         saurfang.control = scenario == "icc-saurfang-intro-control";
-        scriptedWipe = restartingSeen = false; restartsAtWipe = wipeBoss = mainTankAtWipe = 0;
+        scriptedWipe = restartingSeen = false; restartsAtWipe = wipeBoss = mainTankAtWipe = wipeKilled = 0;
         tankSwapForced = false;
         selfResSuppressed = 0;
+        anchorDrop = {};
+        anchorDrop.trial = !anchorTrial ? "none" : scenario == "icc-anchor-fall-dead" ? "dead" : "alive";
         slimePools.clear(); clockMs = slimeGap = slimeInside = slimeEscapes = slimeOutsideMs = 0;
         slimeHits = slimeLateHits = slimeUnknownHits = 0;
         wormRequested = wormTrial; wormSamples = 0; wormRestored = !wormTrial;
@@ -536,16 +600,18 @@ struct OfflineFixture
 #endif
         return "started";
     }
-    std::string Wipe(std::string const& id, bool swappedTank = false, bool forceTankSwap = false)
+    std::string Wipe(std::string const& id, bool swappedTank = false, bool forceTankSwap = false, bool anub = false)
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (!Armed() || state != "running" || id != token || scriptedWipe || map != 603) return "wipe_not_admitted";
+        if (!Armed() || state != "running" || id != token || scriptedWipe || map != (anub ? 649u : 603u))
+            return "wipe_not_admitted";
         auto const native = Leeroy::Guild::DojoOfflineSnapshot();
         if (!native.value("active", false) || native.value("stage", "") != "running") return "wipe_not_running";
         auto* leader = Actor(1);
         auto* instance = leader ? leader->GetInstanceScript() : nullptr;
-        uint32 const encounter = swappedTank ? 2 : 3; // Actual Razorscale or XT-002.
-        auto* boss = instance ? instance->GetCreature(encounter) : nullptr;
+        // Actual Anub'arak, or Ulduar's Razorscale or XT-002.
+        uint32 const encounter = anub ? DcTrialOfTheCrusader::BOSS_ANUBARAK : swappedTank ? 2 : 3;
+        auto* boss = instance ? instance->GetCreature(anub ? DcTrialOfTheCrusader::DATA_ANUBARAK : encounter) : nullptr;
         if (!instance || instance->GetBossState(encounter) != IN_PROGRESS || !boss || !boss->IsAlive() || !boss->IsInCombat())
             return "wipe_boss_not_engaged";
         uint32 tank = MainTank(leader);
@@ -555,7 +621,8 @@ struct OfflineFixture
         for (std::size_t i = 1; i <= 10; ++i)
         {
             auto* p = Actor(i);
-            if (!p || !p->IsAlive() || p->IsBeingTeleported() || p->GetMap() != leader->GetMap() ||
+            // At Anub'arak a member the fight already killed is part of the wipe.
+            if (!p || (!anub && !p->IsAlive()) || p->IsBeingTeleported() || p->GetMap() != leader->GetMap() ||
                 p->GetGroup() != group || !sRandomPlayerbotMgr.IsPinned(actors[i].GetCounter()) ||
                 !Leeroy::Guild::OfflineRaidOwns(actors[i].GetCounter())) return "wipe_actor_not_ready";
         }
@@ -573,12 +640,13 @@ struct OfflineFixture
         scriptedWipe = true;
         // A test stimulus, never an earned combat outcome. All recovery after
         // these real deaths belongs to the ordinary offline job and core.
-        for (std::size_t i = 1; i <= 10; ++i) Unit::Kill(boss, Actor(i));
+        for (std::size_t i = 1; i <= 10; ++i)
+            if (auto* p = Actor(i); p && p->IsAlive()) { Unit::Kill(boss, p); ++wipeKilled; }
         // The forced full-wipe stimulus includes declining pending Ankh and
         // Soulstone offers. Otherwise automatic self-rescues turn it into a
         // partial wipe before the ordinary full-wipe detector can observe it.
         // Spirit of Redemption expires naturally; no healing/revival is supplied.
-        if (forceTankSwap)
+        if (forceTankSwap || anub)
             for (std::size_t i = 1; i <= 10; ++i)
                 if (auto* p = Actor(i); p && p->GetUInt32Value(PLAYER_SELF_RES_SPELL))
                 {
@@ -586,6 +654,103 @@ struct OfflineFixture
                     p->SetUInt32Value(PLAYER_SELF_RES_SPELL, 0);
                 }
         return "wiped";
+    }
+    // #628's stimulus for dc 0014: the leader tank (dead: every tank bot of the raid, the run owner last) has its motion
+    // cleared and is teleported under the Lower Spire floor; dead, each is killed there once it has landed (the tick
+    // below). A recorded test stimulus, never an earned outcome: what follows belongs to dungeon-clear and the job.
+    std::string DropTank(std::string const& id, bool dead)
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if (!Armed() || state != "running" || id != token || map != 631u || anchorDrop.state != "none"
+            || anchorDrop.trial != (dead ? "dead" : "alive"))
+            return "drop_not_admitted";
+        auto const native = Leeroy::Guild::DojoOfflineSnapshot();
+        if (!native.value("active", false) || native.value("stage", "") != "running") return "drop_not_running";
+        auto* leader = Actor(1);
+        auto* instance = leader ? leader->GetInstanceScript() : nullptr;
+        if (!instance || !leader->IsAlive() || leader->GetMapId() != 631u || leader->IsBeingTeleported())
+            return "drop_leader_not_ready";
+        if (instance->GetBossState(0) != NOT_STARTED) return "drop_past_the_lower_spire";
+        float const x = leader->GetPositionX(), z = leader->GetPositionZ();
+        if (x < FloorMinX || x > FloorMaxX || z < FloorMinZ || z > FloorMaxZ) return "drop_leader_not_on_floor";
+        auto* group = leader->GetGroup();
+        if (!group || !group->isRaidGroup()) return "drop_group_not_ready";
+        for (std::size_t i = 1; i <= 10; ++i)
+        {
+            auto* p = Actor(i);
+            if (!p || !p->IsAlive() || p->IsBeingTeleported() || p->GetMap() != leader->GetMap() || p->GetGroup() != group
+                || p->GetVehicle() || !sRandomPlayerbotMgr.IsPinned(actors[i].GetCounter())
+                || !Leeroy::Guild::OfflineRaidOwns(actors[i].GetCounter())) return "drop_actor_not_ready";
+            if (p->IsInCombat()) return "drop_raid_in_combat";
+        }
+        std::vector<Player*> tanks;
+        if (!dead)
+        {
+            // dc's anchor: the tank it elects to lead (its stranded recovery gathers the strays there).
+            auto* anchor = DcLeaderSignal::FindLeaderTank(leader);
+            if (!MemberSlot(anchor)) return "drop_anchor_not_a_member";
+            tanks.push_back(anchor);
+        }
+        else
+        {
+            // With no tank alive dc's anchor is the run owner's corpse, so the owner dies last.
+            auto* owner = DcLeaderSignal::FindRunOwner(leader);
+            if (!MemberSlot(owner) || !PlayerbotAI::IsTank(owner)) return "drop_owner_not_a_tank";
+            for (std::size_t i = 1; i <= 10; ++i)
+                if (auto* p = Actor(i); p && p != owner && PlayerbotAI::IsTank(p)) tanks.push_back(p);
+            tanks.push_back(owner);
+        }
+        for (auto* p : tanks)
+        {
+            p->GetMotionMaster()->Clear();
+            p->NearTeleportTo(DropX, DropY, DropZ, p->GetOrientation(), /*casting*/ false, /*vehicle*/ false,
+                /*withPet*/ true);
+            anchorDrop.tanks.push_back(p->GetGUID());
+        }
+        anchorDrop.state = "teleporting";
+        anchorDrop.atMs = clockMs;
+        anchorDrop.restartsAtDrop = native.value("restarts", 0u);
+        return "dropped";
+    }
+    // A near teleport lands when the bot answers it, so the drop is checked (and, dead, the kill made) a tick later.
+    void TickAnchorDrop()
+    {
+        if (anchorDrop.state != "teleporting") return;
+        if (clockMs - anchorDrop.atMs > DropLandMs) { error = "anchor_drop_not_landed"; anchorDrop.state = "failed"; return; }
+        std::vector<Player*> landed;
+        for (auto const& guid : anchorDrop.tanks)
+        {
+            auto* p = ObjectAccessor::FindConnectedPlayer(guid);
+            if (!p || !p->IsInWorld()) { error = "anchor_drop_tank_lost"; anchorDrop.state = "failed"; return; }
+            if (p->IsBeingTeleported() || p->GetPositionZ() >= 0.f || p->GetExactDist2d(DropX, DropY) > 20.f) return;
+            landed.push_back(p);
+        }
+        anchorDrop.landedMs = clockMs;
+        for (auto* p : landed) anchorDrop.landedZ.push_back(p->GetPositionZ());
+        if (anchorDrop.trial != "dead") { anchorDrop.state = "landed"; return; }
+        for (auto* p : landed)
+        {
+            if (!p->IsAlive()) continue;
+            Unit::Kill(nullptr, p);
+            ++anchorDrop.killed;
+            // A Soulstone or an Ankh would stand it up again under the floor: decline the offer, as the Anub'arak
+            // stimulus does. No healing or revival is supplied.
+            if (p->GetUInt32Value(PLAYER_SELF_RES_SPELL))
+            {
+                ++anchorDrop.selfResSuppressed;
+                p->SetUInt32Value(PLAYER_SELF_RES_SPELL, 0);
+            }
+        }
+        anchorDrop.state = "killed";
+    }
+    json AnchorDropSnapshot() const
+    {
+        json tanks = json::array();
+        for (auto const& guid : anchorDrop.tanks) tanks.push_back(guid.GetCounter());
+        return {{"trial", anchorDrop.trial}, {"state", anchorDrop.state}, {"guard", HasAnchorGuard<DcRunState>::value},
+            {"at_ms", anchorDrop.atMs}, {"landed_ms", anchorDrop.landedMs}, {"restarts_at_drop", anchorDrop.restartsAtDrop},
+            {"tanks", tanks}, {"landed_z", anchorDrop.landedZ}, {"killed", anchorDrop.killed},
+            {"self_res_suppressed", anchorDrop.selfResSuppressed}, {"spot", {DropX, DropY, DropZ}}};
     }
     json Status()
     {
@@ -648,6 +813,7 @@ struct OfflineFixture
                     {"speed_run", p->GetSpeed(MOVE_RUN)}, {"tank", PlayerbotAI::IsTank(p)},
                     {"grouped", p->GetGroup() != nullptr}, {"owned", Leeroy::Guild::OfflineRaidOwns(actors[i].GetCounter())},
                     {"pinned", sRandomPlayerbotMgr.IsPinned(actors[i].GetCounter())},
+                    {"toc_surface_latch", TocSurfaceLatch(DcRun::Of(ai))},
                     {"master", GET_PLAYERBOT_AI(p)->GetMaster() ? GET_PLAYERBOT_AI(p)->GetMaster()->GetGUID().GetCounter() : 0}});
             }
         for (auto const& [entry, value] : hits) damage.push_back({{"entry", entry}, {"hits", value.first}, {"requested", value.second}});
@@ -734,6 +900,28 @@ struct OfflineFixture
                                 {"z", creature->GetPositionZ()}});
                 }
             }
+        // The bosses whose phases a hit readout is split by (Lady Deathwhisper's mana barrier, then her health), and
+        // Lord Jaraxxus: health and mana each observation, so a split never rests on one native line alone.
+        // Every one any member on the run's map sees (a dead or released leader does not lose her; a straggler left in
+        // an old instance shows its own), once per creature per instance. Only ICC and ToC pay the scan.
+        json bossHealth = json::array();
+        if (uint32 const entry = map == 631 ? 36855u : map == 649 ? 34780u : 0u)
+        {
+            Dojo::SpellHits::BossRows seen;
+            for (std::size_t i = 1; i <= 10 && !seen.Full(); ++i)
+                if (auto* member = Actor(i); member && member->GetMapId() == map)
+                {
+                    std::list<Creature*> found;
+                    member->GetCreatureListWithEntryInGrid(found, entry, 250.f);
+                    for (auto* boss : found)
+                        if (seen.Take(boss->GetInstanceId(), boss->GetGUID().GetRawValue()))
+                            bossHealth.push_back({{"entry", entry}, {"guid", boss->GetGUID().GetCounter()},
+                                {"instance", boss->GetInstanceId()}, {"alive", boss->IsAlive()},
+                                {"combat", boss->IsInCombat()}, {"health", boss->GetHealth()},
+                                {"max_health", boss->GetMaxHealth()}, {"mana", boss->GetPower(POWER_MANA)},
+                                {"max_mana", boss->GetMaxPower(POWER_MANA)}, {"seen_from", i}});
+                }
+        }
         for (auto const& sample : spellDamage)
             if (sample.sequence)
                 spellSamples.push_back({{"sequence", sample.sequence}, {"at_ms", sample.atMs},
@@ -748,11 +936,13 @@ struct OfflineFixture
             {"token", token}, {"guild", guildId}, {"owner", actors[0].GetCounter()}, {"samples", samples},
             {"native", native}, {"bodies", bodies}, {"damage", damage},
             {"toc_enemies", enemies}, {"spell_damage_samples", spellSamples},
+            {"spell_hits", spellHits.Snapshot(clockMs)}, {"boss_health", bossHealth},
             {"ulduar", {{"bosses", ulduarBosses}, {"harpoons", ulduarHarpoons}, {"support", ulduarSupport}}},
             {"naxx_pass", naxxPass.Snapshot()},
             {"toc_intro", tocIntro.Snapshot()},
             {"native_stall", stall.Snapshot()},
             {"saurfang_intro", saurfang.Snapshot()},
+            {"anchor_drop", AnchorDropSnapshot()},
             {"toc_worm_support", {{"requested", wormRequested}, {"active_samples", wormSamples}, {"restored", wormRestored}}},
             {"toc_twins", {{"enabled", sPlayerbotAIConfig.TwinValkyrInteractions},
                 {"active_samples", twinsSamples}, {"essence_seen", twinsEssenceSeen}}},
@@ -763,7 +953,7 @@ struct OfflineFixture
             {"scripted_wipe", scriptedWipe}, {"restarting_seen", restartingSeen}, {"restarts_at_wipe", restartsAtWipe},
             {"main_tank", MainTank(Actor(1))}, {"wipe_boss", wipeBoss}, {"main_tank_at_wipe", mainTankAtWipe},
             {"tank_swap_forced", tankSwapForced},
-            {"self_res_suppressed", selfResSuppressed},
+            {"self_res_suppressed", selfResSuppressed}, {"wipe_killed", wipeKilled},
             {"slime", {{"pools", pools}, {"max_gap_ms", slimeGap}, {"inside_samples", slimeInside},
                 {"escapes", slimeEscapes}, {"outside_ms", slimeOutsideMs}, {"hits", slimeHits},
                 {"late_hits", slimeLateHits}, {"unknown_hits", slimeUnknownHits},
@@ -781,7 +971,10 @@ public:
             {"start", Start, SEC_CONSOLE, Console::Yes}, {"status", Status, SEC_CONSOLE, Console::Yes},
             {"stop", Stop, SEC_CONSOLE, Console::Yes}, {"wipe", Wipe, SEC_CONSOLE, Console::Yes},
             {"wipe-tank-swap", WipeTankSwap, SEC_CONSOLE, Console::Yes},
-            {"wipe-force-tank-swap", WipeForceTankSwap, SEC_CONSOLE, Console::Yes}};
+            {"wipe-force-tank-swap", WipeForceTankSwap, SEC_CONSOLE, Console::Yes},
+            {"wipe-anub", WipeAnub, SEC_CONSOLE, Console::Yes},
+            {"drop-tank", DropTank, SEC_CONSOLE, Console::Yes},
+            {"drop-tank-dead", DropTankDead, SEC_CONSOLE, Console::Yes}};
         static ChatCommandTable dojo{{"offline", commands}};
         return {{"dojo", dojo}};
     }
@@ -791,6 +984,12 @@ public:
     { h->SendSysMessage("dojo offline: " + fixture.Wipe(std::string(args), true)); return true; }
     static bool WipeForceTankSwap(ChatHandler* h, Tail args)
     { h->SendSysMessage("dojo offline: " + fixture.Wipe(std::string(args), true, true)); return true; }
+    static bool WipeAnub(ChatHandler* h, Tail args)
+    { h->SendSysMessage("dojo offline: " + fixture.Wipe(std::string(args), false, false, true)); return true; }
+    static bool DropTank(ChatHandler* h, Tail args)
+    { h->SendSysMessage("dojo offline: " + fixture.DropTank(std::string(args), false)); return true; }
+    static bool DropTankDead(ChatHandler* h, Tail args)
+    { h->SendSysMessage("dojo offline: " + fixture.DropTank(std::string(args), true)); return true; }
     static bool Start(ChatHandler* h, Tail args)
     {
         std::istringstream in{std::string(args)};
@@ -813,7 +1012,8 @@ class Damage : public UnitScript
 {
 public:
     Damage() : UnitScript("DojoOfflineDamage", true,
-        {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN}) { }
+        {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
+         UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK, UNITHOOK_ON_AURA_APPLY}) { }
     void OnHeal(Unit* healer, Unit* receiver, uint32& amount) override
     {
         std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
@@ -825,6 +1025,14 @@ public:
     }
     void ModifySpellDamageTaken(Unit* victim, Unit* attacker, int32& calculated, SpellInfo const* info) override
     {
+        // A watched spell's direct hit on a member, on any map the run uses: the core calls this only for a spell
+        // that hit (not missed, not immune), before absorbs.
+        if (victim && info && Dojo::SpellHits::IsWatched(info->Id))
+        {
+            std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
+            if (std::size_t const slot = fixture.MemberSlot(victim))
+                fixture.spellHits.Hit(slot, info->Id);
+        }
         if (!victim || !attacker || !info || calculated <= 0
             || (victim->GetMapId() != 649 && victim->GetMapId() != 603)
             || attacker->GetMap() != victim->GetMap()) return;
@@ -838,6 +1046,27 @@ public:
         fixture.spellDamage[(sequence - 1) % fixture.spellDamage.size()] =
             {sequence, fixture.clockMs, victim->GetInstanceId(), attacker->GetEntry(), info->Id,
                 uint32(found - fixture.actors.begin()), uint32(calculated), victim->GetHealth()};
+    }
+    // A watched spell's landed periodic tick (alive, not immune, not missed), attributed to its area's cast.
+    void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& /*damage*/, SpellInfo const* info) override
+    {
+        if (!target || !info || !Dojo::SpellHits::IsWatched(info->Id)) return;
+        std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
+        std::size_t const slot = fixture.MemberSlot(target);
+        if (!slot) return;
+        // One area of a spell from one caster at a time: the core does not stack them on a target.
+        Aura const* aura = target->GetAura(info->Id, attacker ? attacker->GetGUID() : ObjectGuid::Empty);
+        uint64 const key = aura && aura->GetType() == DYNOBJ_AURA_TYPE ? aura->GetOwner()->GetGUID().GetRawValue() : 0;
+        fixture.spellHits.Tick(slot, info->Id, key);
+    }
+    // A watched area applied to a member: bodies under a landing, and walking in later.
+    void OnAuraApply(Unit* unit, Aura* aura) override
+    {
+        if (!unit || !aura || !Dojo::SpellHits::IsWatched(aura->GetId()) || aura->GetType() != DYNOBJ_AURA_TYPE) return;
+        std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
+        if (std::size_t const slot = fixture.MemberSlot(unit))
+            fixture.spellHits.Applied(slot, aura->GetId(), aura->GetOwner()->GetGUID().GetRawValue(),
+                OfflineFixture::CasterOf(aura->GetCaster()), fixture.clockMs);
     }
     void OnDamage(Unit* attacker, Unit* victim, uint32& amount) override
     {
@@ -866,7 +1095,23 @@ public:
         return true;
     }
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* info, bool /*skipCheck*/) override
-    { Record(spell, caster, info, true); }
+    {
+        RecordWatched(caster, info);
+        Record(spell, caster, info, true);
+    }
+    // A watched spell's completed cast on the run's map. The core calls this after the cast's effect handlers, so an
+    // area spell's dynamic object exists and the members under it were applied already (EffectPersistentAA ->
+    // _ApplyEffectForTargets -> OnAuraApply); the counter would join them in either order.
+    void RecordWatched(Unit* caster, SpellInfo const* info)
+    {
+        if (!caster || !info || !Dojo::SpellHits::IsWatched(info->Id)) return;
+        std::lock_guard<std::recursive_mutex> lock(fixture.mutex);
+        if (fixture.state != "running" || caster->GetMapId() != fixture.map) return;
+        bool const area = info->HasEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA);
+        DynamicObject* dynamic = area ? caster->GetDynObject(info->Id) : nullptr;
+        fixture.spellHits.Casted(info->Id, area, dynamic ? dynamic->GetGUID().GetRawValue() : 0,
+            OfflineFixture::CasterOf(caster), fixture.clockMs);
+    }
     void Record(Spell* spell, Unit* caster, SpellInfo const* info, bool completed)
     {
         std::lock_guard<std::recursive_mutex> lock(fixture.mutex);

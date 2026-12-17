@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: mod-playerbots/azerothcore-wotlk
-          ref: 03fe795879c9b076116d7fcbc19499dfc871a48c
+          ref: 020e207d73eb66a1b69abce654df262aba905259
           path: core
 
       - uses: actions/checkout@v7
@@ -53,7 +53,7 @@ jobs:
 
       - name: Clone mod-playerbots and apply the local patches
         env:
-          PLAYERBOTS_SHA: b239315262c40ddb968ed6f14878aded345e908a
+          PLAYERBOTS_SHA: 43b4ac6485330712854280fb476ba8fbf5188350
         run: |
           git clone --filter=blob:none https://github.com/mod-playerbots/mod-playerbots.git core/modules/mod-playerbots
           git -C core/modules/mod-playerbots checkout -q "$PLAYERBOTS_SHA"
@@ -66,9 +66,10 @@ jobs:
       # Directory names must be exactly the module names (CLAUDE.md, build trap 1).
       - name: Clone mod-ollama-chat, mod-dungeon-clear and mod-transmog
         env:
-          # 906eb2a: upstream main tip that the patches in patches/mod-ollama-chat apply to (the live
-          # checkout's merge-base, the same tip the `patches` workflow clones).
-          OLLAMA_SHA: 906eb2a45f5b3b815a281977005371193517eb32
+          # c60bdf9: upstream main tip (2026-12-13, LLM autopilot #190) that the patches in patches/mod-ollama-chat
+          # apply to, the same tip the `patches` workflow clones. Live runs 906eb2a with the earlier three-commit
+          # series until its next ac-update.sh rebase (#611).
+          OLLAMA_SHA: c60bdf99f60278664e2c2bf7f0ea86a0d44b1fd4
           # 92b250f: the upstream master tip (jrad7/mod-dungeon-clear, 2026-12-02, its SpellHistory shim) that the
           # patches in patches/mod-dungeon-clear apply to.
           DC_SHA: 92b250f98829f3334f29fe9f68fef7e21f7d141e
@@ -83,7 +84,8 @@ jobs:
           clone mod-ollama-chat DustinHendrickson/mod-ollama-chat "$OLLAMA_SHA"
           clone mod-dungeon-clear jrad7/mod-dungeon-clear "$DC_SHA"
           clone mod-transmog azerothcore/mod-transmog "$TRANSMOG_SHA"
-          # --keep-cr: mod-ollama-chat_handler.cpp is CRLF upstream, and git am strips CRs from a patch by default.
+          # --keep-cr: git am strips CRs from a patch by default, which breaks a patch to a CRLF upstream file
+          # (mod-ollama-chat_handler.cpp was CRLF until c60bdf9).
           git -C core/modules/mod-ollama-chat -c user.name=leeroy-ci -c user.email=ci@invalid             am --3way --keep-cr "$GITHUB_WORKSPACE"/leeroy/patches/mod-ollama-chat/*.patch
           git -C core/modules/mod-dungeon-clear -c user.name=leeroy-ci -c user.email=ci@invalid \
             am --3way "$GITHUB_WORKSPACE"/leeroy/patches/mod-dungeon-clear/*.patch
@@ -206,7 +208,7 @@ jobs:
           cmake -S core -B build -DBUILD_TESTING=ON > configure-tests.log
           cmake --build build --target dungeon_clear_tests -j "$(nproc)"
           ./build/dungeon_clear_tests \
-            --gtest_filter='TrialOfTheCrusader*:Ulduar*:Icecrown*:DungeonEventIntegrityTest*:BossRoster*:DcEncounterChests*:TrialOfTheChampion*:DcRaidRezTest*:BossContactSnapshot*:DcSettingsRegistryTest*'
+            --gtest_filter='TrialOfTheCrusader*:Ulduar*:Icecrown*:DungeonEventIntegrityTest*:BossRoster*:DcEncounterChests*:TrialOfTheChampion*:DcRaidRezTest*:BossContactSnapshot*:DcSettingsRegistryTest*:DcStrandedAnchorTest*'
 
       - name: ccache stats
         if: always()

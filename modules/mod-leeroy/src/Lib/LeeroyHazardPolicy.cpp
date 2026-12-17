@@ -40,10 +40,14 @@ constexpr std::array<std::uint32_t, 2> kHeldAuraHazards{{75886, 75887}};
 // database (2026-11-21): npcs that go off when a player comes near (see the README).
 constexpr std::array<ProximityHazardRule, 4> kProximityHazards{{
     // Naxxramas, Living Poison: walks across the Construct Quarter's hall in three lanes, one every 5 s in each,
-    // and casts Explode on itself (28433: 5 yards) at a player within 1.5 yards (SelectNearestTarget, centre to
-    // centre). Its blast does not count: 5 yards round slimes 12.5 yards apart would shut each lane, and a bot
-    // that never sets one off is never caught in its own.
-    {16027, 1.5f, false, 0},
+    // and casts Explode on itself (28433) at a player within 1.5 yards (instance_naxxramas.cpp npc_living_poison:
+    // SelectNearestTarget(LivingPoisonExplodeRadius 1.5), centre to centre). Explode, from Spell.dbc 3.3.5a:
+    // effect 0 school damage at TARGET_UNIT_SRC_AREA_ENEMY, EffectRadiusIndex 8 (SpellRadius.dbc 8: 5, 0 a level,
+    // 5), no spell_dbc, spellradius_dbc or SpellInfoCorrections override; the core measures it from the slime to a
+    // body's centre, with no reach added for an npc's spell (Spell.cpp WorldObjectSpellAreaTargetCheck). Its blast
+    // does not count for the zone: 5 yards round slimes 12.5 yards apart would shut each lane, and a bot that never
+    // sets one off is never caught in its own. A rez caster, which cannot move, keeps out of it (`burst`).
+    {16027, 1.5f, false, 0, true, 28433},
     // Ulduar, Mimiron's Proximity Mine: explodes (66351, 63009 on 25-man: 3 yards) at a player within 1.9 yards.
     {34362, 1.9f, false, 66351},
     // Ulduar, Yogg-Saron's Ominous Cloud: drifts round the room and wakes a Guardian of Yogg-Saron (63031) for a
@@ -201,6 +205,40 @@ std::vector<std::pair<float, HazardPoint>> ClearCandidates(HazardPoint p, Hazard
         sorted.emplace_back(std::get<0>(entry), std::get<2>(entry));
     return sorted;
 }
+
+// A moving npc comes within its own radius plus the reach plus kHazardMarginYards of p within `seconds`.
+bool MovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds = kHazardStandSeconds)
+{
+    return std::any_of(zones.begin(), zones.end(), [&](HazardZone const& zone)
+        {
+            return zone.moving && SameFloor(p, zone)
+                && Approach(p, p, zone, seconds) < zone.core + reach + kHazardMarginYards;
+        });
+}
+
+// The step-aside search: spots in rings round `at` out to kHazardAsideYards where a bot may wait (HazardStandClear)
+// and `walk` allows, nearest ring first and in it nearest `toward`.
+template <class Walk>
+std::vector<HazardPoint> AsideSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones,
+    float reach, Walk const& walk)
+{
+    std::vector<std::tuple<float, float, HazardPoint>> found;
+    for (float ring = kHazardRingStepYards; ring <= kHazardAsideYards + 0.001f; ring += kHazardRingStepYards)
+        for (int k = 0; k < kHazardRingDirections; ++k)
+        {
+            float const angle = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(kHazardRingDirections);
+            HazardPoint const spot{at.x + ring * std::cos(angle), at.y + ring * std::sin(angle), at.z};
+            if (HazardStandClear(spot, zones, reach) && walk(spot))
+                found.emplace_back(ring, Distance2d(spot, toward.x, toward.y), spot);
+        }
+    std::stable_sort(found.begin(), found.end(), [](auto const& a, auto const& b)
+        { return std::tie(std::get<0>(a), std::get<1>(a)) < std::tie(std::get<0>(b), std::get<1>(b)); });
+    std::vector<HazardPoint> spots;
+    spots.reserve(found.size());
+    for (auto const& entry : found)
+        spots.push_back(std::get<2>(entry));
+    return spots;
+}
 }
 
 std::optional<LargeHazardRadius> LargeHazardRule(std::uint32_t spellId)
@@ -272,6 +310,12 @@ float HazardProximityRadius(ProximityHazardRule const& rule, float blastRadius, 
     return radius > 0.0f && radius <= kHazardLargeCapYards ? radius : 0.0f;
 }
 
+float HazardBurstRadius(ProximityHazardRule const& rule, float burstRadius, float blastRadius, float unitReach)
+{
+    float const zone = HazardProximityRadius(rule, blastRadius, unitReach);
+    return std::max(std::max(0.0f, burstRadius), zone > 0.0f ? zone + kHazardMarginYards : 0.0f);
+}
+
 HazardZone HazardLeadZone(HazardZone zone, std::optional<HazardPoint> next, float speed)
 {
     if (!next || !(speed > 0.0f))
@@ -291,6 +335,18 @@ HazardZone HazardLeadZone(HazardZone zone, std::optional<HazardPoint> next, floa
     zone.x += dx / left * travel / 2.0f;
     zone.y += dy / left * travel / 2.0f;
     zone.radius += travel / 2.0f;
+    zone.moving = true;
+    return zone;
+}
+
+HazardZone HazardHaltedZone(HazardZone zone)
+{
+    if (zone.moving)
+        return zone;
+    zone.px = zone.x;
+    zone.py = zone.y;
+    zone.core = zone.radius;
+    zone.vx = zone.vy = zone.until = 0.0f;
     zone.moving = true;
     return zone;
 }
@@ -484,13 +540,7 @@ bool HazardFirstCrossingMoves(HazardPoint from, HazardPoint goal, std::vector<Ha
 
 bool HazardStandClear(HazardPoint p, std::vector<HazardZone> const& zones, float reach)
 {
-    if (!HazardClear(p, zones, reach))
-        return false;
-    for (HazardZone const& zone : zones)
-        if (zone.moving && SameFloor(p, zone)
-            && Approach(p, p, zone, kHazardStandSeconds) < zone.core + reach + kHazardMarginYards)
-            return false;
-    return true;
+    return HazardClear(p, zones, reach) && !MovingComes(p, zones, reach);
 }
 
 std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std::optional<HazardPoint> waypoint,
@@ -524,29 +574,281 @@ std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std
     // to the nearest such spot a clear walk reaches (ties toward the target).
     if (HazardStandClear(at, zones, reach))
         return at;
-    std::optional<HazardPoint> best;
-    float bestToward = 0.0f;
-    for (float ring = kHazardRingStepYards; ring <= kHazardAsideYards + 0.001f; ring += kHazardRingStepYards)
-    {
-        for (int k = 0; k < kHazardRingDirections; ++k)
-        {
-            float const angle = 2.0f * kPi * static_cast<float>(k) / static_cast<float>(kHazardRingDirections);
-            HazardPoint const spot{at.x + ring * std::cos(angle), at.y + ring * std::sin(angle), at.z};
-            if (!HazardStandClear(spot, zones, reach) || !WalkClear(at, spot, zones, reach))
-                continue;
-            float const toward = Distance2d(spot, to.x, to.y);
-            if ((!best || toward < bestToward) && (!reachable || reachable(spot)))
-            {
-                best = spot;
-                bestToward = toward;
-            }
-        }
-        if (best)
-            break; // the nearest ring that has one
-    }
+    // The nearest ring that has one, and in it the spot nearest the target.
+    for (HazardPoint const& spot : AsideSpots(at, to, zones, reach,
+             [&](HazardPoint const& spot) { return WalkClear(at, spot, zones, reach); }))
+        if (!reachable || reachable(spot))
+            return spot;
     // A caller that checks the real navmesh must never fall back to an unchecked
-    // follow goal when no candidate is reachable. Retry from the next snapshot.
-    return best ? best : (reachable ? std::optional<HazardPoint>(at) : std::nullopt);
+    // follow goal when no candidate is reachable. Retry from the next snapshot
+    // (the exit's guard moves a bot held where a moving npc comes: HazardMovingThreat).
+    return reachable ? std::optional<HazardPoint>(at) : std::nullopt;
+}
+
+bool HazardMovingThreat(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+    float reach)
+{
+    if (!MovingComes(at, zones, reach))
+        return false;
+    if (!heading)
+        return true;
+    // Another mover walks it off in time: the walk reaches a spot to wait on (as a leg across a lane runs on to one,
+    // HazardMovingLeg) before it meets anything.
+    float const length = std::min(Distance2d(at, heading->x, heading->y), kHazardMovingNearYards);
+    float const total = Distance2d(at, heading->x, heading->y);
+    for (float along = 1.0f; along <= length + 0.001f; along += 1.0f)
+    {
+        float const part = std::min(along, length) / total;
+        HazardPoint const end{at.x + (heading->x - at.x) * part, at.y + (heading->y - at.y) * part,
+            at.z + (heading->z - at.z) * part};
+        if (!WalkClear(at, end, zones, reach))
+            return true;
+        if (HazardStandClear(end, zones, reach))
+            return false;
+    }
+    return true;
+}
+
+bool HazardEscapeClear(HazardPoint at, HazardPoint spot, std::vector<HazardZone> const& zones, float reach, bool kept)
+{
+    if (!HazardStandClear(spot, zones, reach))
+        return false;
+    for (HazardZone const& zone : zones)
+    {
+        if (!zone.moving)
+        {
+            // Leaving a zone it stands in is the point; crossing another is not, under way too.
+            if (!InHazard(at, zone, reach) && Crosses(at, spot, zone, reach, 0.0f))
+                return false;
+            continue;
+        }
+        // The spot stays clear for the rest of the npc's walk, not only the next two seconds: an escape a slime
+        // reaches later is one more escape, down its lane.
+        if (SameFloor(spot, zone) && Approach(spot, spot, zone, std::max(kHazardStandSeconds, zone.until))
+                < zone.core + reach + kHazardMarginYards)
+            return false;
+        if (!SameFloor(at, zone) && !SameFloor(spot, zone))
+            continue;
+        // Closest approach over the walk as both move, against where the npc is now (as near as it ever is at the
+        // start of a walk away from it).
+        float const walk = Approach(at, spot, zone, 0.0f);
+        float const now = Approach(at, at, zone, 0.0f);
+        if (walk < std::min(kept ? zone.core : zone.core + reach, now) - 0.01f || (!kept && walk <= zone.core))
+            return false;
+    }
+    return true;
+}
+
+HazardEscapes HazardEscapeSpots(HazardPoint at, HazardPoint toward, std::vector<HazardZone> const& zones, float reach,
+    std::size_t limit, bool keptTier)
+{
+    HazardEscapes out;
+    if (!keptTier)
+        out.spots = AsideSpots(at, toward, zones, reach,
+            [&](HazardPoint const& spot) { return HazardEscapeClear(at, spot, zones, reach); });
+    if (out.spots.empty()) // already that near one: any walk that keeps out of its own radius
+    {
+        out.kept = true;
+        out.spots = AsideSpots(at, toward, zones, reach,
+            [&](HazardPoint const& spot) { return HazardEscapeClear(at, spot, zones, reach, true); });
+    }
+    if (out.spots.size() > limit)
+        out.spots.resize(limit);
+    return out;
+}
+
+bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reach, float seconds)
+{
+    return MovingComes(p, zones, reach, seconds);
+}
+
+bool HazardBlastComes(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds)
+{
+    for (HazardBlaster const& npc : npcs)
+    {
+        if (!(npc.burst > 0.0f) || std::fabs(npc.at.z - at.z) > kHazardHeightYards)
+            continue;
+        // It walks straight on for as long as it keeps its velocity, then stands: the nearest it comes is the nearest
+        // point of that stretch.
+        float const moves = std::max(0.0f, std::min(seconds, npc.until));
+        float const dx = npc.vx * moves;
+        float const dy = npc.vy * moves;
+        float const length2 = dx * dx + dy * dy;
+        float const along = length2 > 0.0001f
+            ? std::clamp(((at.x - npc.at.x) * dx + (at.y - npc.at.y) * dy) / length2, 0.0f, 1.0f) : 0.0f;
+        if (std::hypot(npc.at.x + dx * along - at.x, npc.at.y + dy * along - at.y) <= npc.burst + reach)
+            return true;
+    }
+    return false;
+}
+
+std::vector<HazardLaneBand> HazardLaneBands(std::vector<HazardBlaster> const& npcs, float reach)
+{
+    std::vector<HazardLaneBand> bands;
+    for (HazardBlaster const& npc : npcs)
+    {
+        if (!npc.lane || !(npc.burst > 0.0f))
+            continue;
+        HazardLaneBand band{npc.at, npc.at, npc.burst + reach};
+        float const speed = std::hypot(npc.vx, npc.vy);
+        if (speed > 0.0001f)
+        {
+            float const ux = npc.vx / speed;
+            float const uy = npc.vy / speed;
+            band.from = {npc.at.x - ux * kHazardLaneBackYards, npc.at.y - uy * kHazardLaneBackYards, npc.at.z};
+            float const ahead = std::max(0.0f, npc.until);
+            band.to = {npc.at.x + npc.vx * ahead, npc.at.y + npc.vy * ahead, npc.at.z};
+        }
+        bands.push_back(band);
+    }
+    return bands;
+}
+
+bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands)
+{
+    for (HazardLaneBand const& band : bands)
+    {
+        if (std::fabs(band.from.z - spot.z) > kHazardHeightYards)
+            continue;
+        float const dx = band.to.x - band.from.x;
+        float const dy = band.to.y - band.from.y;
+        float const length2 = dx * dx + dy * dy;
+        float const along = length2 > 0.0001f
+            ? std::clamp(((spot.x - band.from.x) * dx + (spot.y - band.from.y) * dy) / length2, 0.0f, 1.0f) : 0.0f;
+        if (std::hypot(band.from.x + dx * along - spot.x, band.from.y + dy * along - spot.y) <= band.radius)
+            return false;
+    }
+    return true;
+}
+
+bool HazardRezStartRefused(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds)
+{
+    return HazardBlastComes(at, npcs, reach, seconds) || !HazardOutOfBands(at, HazardLaneBands(npcs, reach));
+}
+
+std::vector<HazardPoint> HazardRezSpots(HazardPoint rezzer, HazardPoint body, float range,
+    std::vector<HazardLaneBand> const& bands, std::size_t limit)
+{
+    if (!(range > 0.0f) || !limit)
+        return {};
+    // Each band's box (its segment widened by its radius): a grid point outside every box needs no distance.
+    struct Box
+    {
+        float minX, maxX, minY, maxY;
+    };
+    std::vector<Box> boxes;
+    boxes.reserve(bands.size());
+    for (HazardLaneBand const& band : bands)
+        boxes.push_back({std::min(band.from.x, band.to.x) - band.radius, std::max(band.from.x, band.to.x) + band.radius,
+            std::min(band.from.y, band.to.y) - band.radius, std::max(band.from.y, band.to.y) + band.radius});
+    auto const clear = [&](HazardPoint spot)
+    {
+        for (std::size_t b = 0; b < bands.size(); ++b)
+        {
+            Box const& box = boxes[b];
+            if (spot.x < box.minX || spot.x > box.maxX || spot.y < box.minY || spot.y > box.maxY)
+                continue;
+            HazardLaneBand const& band = bands[b];
+            if (std::fabs(band.from.z - spot.z) > kHazardHeightYards)
+                continue;
+            float const dx = band.to.x - band.from.x;
+            float const dy = band.to.y - band.from.y;
+            float const length2 = dx * dx + dy * dy;
+            float const along = length2 > 0.0001f
+                ? std::clamp(((spot.x - band.from.x) * dx + (spot.y - band.from.y) * dy) / length2, 0.0f, 1.0f)
+                : 0.0f;
+            if (std::hypot(band.from.x + dx * along - spot.x, band.from.y + dy * along - spot.y) <= band.radius)
+                return false;
+        }
+        return true;
+    };
+    // The nearest to the rezzer in each sector round the body, by (yards from the rezzer, yards from the body).
+    struct Best
+    {
+        float fromRezzer = 0, fromBody = 0;
+        HazardPoint spot;
+        bool found = false;
+    };
+    std::array<Best, kHazardRezSectors> best{};
+    int const steps = static_cast<int>(range / kHazardRezGridYards);
+    for (int i = -steps; i <= steps; ++i)
+    {
+        float const dx = static_cast<float>(i) * kHazardRezGridYards;
+        int const half = static_cast<int>(std::sqrt(std::max(0.0f, range * range - dx * dx)) / kHazardRezGridYards);
+        for (int j = -half; j <= half; ++j)
+        {
+            HazardPoint const spot{body.x + dx, body.y + static_cast<float>(j) * kHazardRezGridYards, body.z};
+            float const fromBody = Distance2d(body, spot.x, spot.y);
+            if (fromBody > range)
+                continue;
+            float const fromRezzer = Distance2d(rezzer, spot.x, spot.y);
+            int const sector = std::clamp(static_cast<int>((std::atan2(spot.y - body.y, spot.x - body.x) + kPi)
+                / (2.0f * kPi / static_cast<float>(kHazardRezSectors))), 0, kHazardRezSectors - 1);
+            Best& kept = best[static_cast<std::size_t>(sector)];
+            if (kept.found && std::tie(kept.fromRezzer, kept.fromBody) <= std::tie(fromRezzer, fromBody))
+                continue;
+            if (clear(spot))
+                kept = {fromRezzer, fromBody, spot, true};
+        }
+    }
+    std::vector<Best> found;
+    for (Best const& kept : best)
+        if (kept.found)
+            found.push_back(kept);
+    std::sort(found.begin(), found.end(), [](Best const& a, Best const& b)
+        { return std::tie(a.fromRezzer, a.fromBody) < std::tie(b.fromRezzer, b.fromBody); });
+    std::vector<HazardPoint> out;
+    for (std::size_t k = 0; k < found.size() && k < limit; ++k)
+        out.push_back(found[k].spot);
+    return out;
+}
+
+bool HazardRezSpotHolds(HazardPoint spot, HazardPoint body, float range, std::vector<HazardLaneBand> const& bands)
+{
+    return Distance2d(body, spot.x, spot.y) <= range && HazardOutOfBands(spot, bands);
+}
+
+bool HazardInterruptCast(HazardPoint at, std::vector<HazardZone> const& zones, float reach, HazardCast cast,
+    float castLeft, HazardExitState exit)
+{
+    switch (cast)
+    {
+        case HazardCast::Preparing:
+            return exit != HazardExitState::None
+                && MovingComes(at, zones, reach, std::max(0.0f, castLeft) + kHazardEscapeAfterCast);
+        case HazardCast::Channel:
+            return exit == HazardExitState::Moves && MovingComes(at, zones, reach);
+        case HazardCast::MovableChannel:
+            break;
+    }
+    return false;
+}
+
+HazardExitState HazardExitStateAt(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now)
+{
+    if (!answer || Distance2d(at, answer->asked.x, answer->asked.y) >= 0.5f)
+        return HazardExitState::Unknown;
+    if (answer->moved)
+        return HazardExitState::Moves;
+    return now <= answer->askedMs + kHazardNoWayOutMs ? HazardExitState::None : HazardExitState::Unknown;
+}
+
+HazardExitState HazardExitStateForCast(std::optional<HazardExitAnswer> const& answer, HazardPoint at, std::uint64_t now,
+    std::int32_t castMs, std::int32_t castLeftMs)
+{
+    auto const elapsed = static_cast<std::uint64_t>(std::max(0, castMs - std::max(0, castLeftMs)));
+    return HazardExitStateAt(answer, at, now > elapsed ? now - elapsed : 0);
+}
+
+bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+    float reach, HazardExitState exit)
+{
+    return exit != HazardExitState::None && HazardMovingThreat(at, heading, zones, reach);
+}
+
+bool HazardWakeCounts(HazardWakeFacts const& facts)
+{
+    return (facts.seated && !facts.masterSeated) || (facts.castMs > 0 && facts.interrupted) || facts.longHold;
 }
 
 bool HazardExitYielded(HazardExitGuard const& guard, std::vector<std::uint64_t> const& zones, std::uint64_t now)
@@ -589,6 +891,13 @@ bool CountEntries(HazardExitGuard& guard, std::vector<std::uint64_t> const& zone
     }
     return started;
 }
+}
+
+HazardExitPlan HazardExitPlanFor(HazardEntry entry, bool movingThreat)
+{
+    if (entry == HazardEntry::Exit)
+        return HazardExitPlan::Exit;
+    return movingThreat ? HazardExitPlan::EscapeOnly : HazardExitPlan::Yield;
 }
 
 HazardEntry NoteHazardEntry(HazardExitGuard& guard, std::vector<std::uint64_t> const& zones, std::uint64_t now)

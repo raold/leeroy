@@ -1,8 +1,14 @@
-# leeroy
+<p align="center">
+  <img src=".github/assets/logo.svg" width="96" alt="Leeroy" />
+</p>
 
-[![ci](https://github.com/raold/leeroy/actions/workflows/ci.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/ci.yml)
-[![patches](https://github.com/raold/leeroy/actions/workflows/patches.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/patches.yml)
-[![build](https://github.com/raold/leeroy/actions/workflows/build.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/build.yml)
+<h1 align="center">leeroy</h1>
+
+<p align="center">
+  <a href="https://github.com/raold/leeroy/actions/workflows/ci.yml"><img src="https://github.com/raold/leeroy/actions/workflows/ci.yml/badge.svg" alt="ci" /></a>
+  <a href="https://github.com/raold/leeroy/actions/workflows/patches.yml"><img src="https://github.com/raold/leeroy/actions/workflows/patches.yml/badge.svg" alt="patches" /></a>
+  <a href="https://github.com/raold/leeroy/actions/workflows/build.yml"><img src="https://github.com/raold/leeroy/actions/workflows/build.yml/badge.svg" alt="build" /></a>
+</p>
 
 A single-player World of Warcraft 3.3.5a (Wrath of the Lich King) server: one
 human, a world full of [playerbots](https://github.com/mod-playerbots/mod-playerbots),
@@ -417,6 +423,20 @@ output in `patches/`:
   of their group, and never logged out to meet the online bot count. A pinned
   bot revives in place, skips playerbots' canned status and hello whispers,
   and stays out of random bot arena teams. mod-leeroy pins the guild with it.
+- **Random bots give up trips they never finish** (playerbots patch 0070): a
+  random bot heading for a grind spot or a camp (RPG `GO_GRIND`/`GO_CAMP`)
+  picks something else to do after 15 minutes, or at its third death since it
+  set out. Those trips used to end only on arrival; since upstream #3032 stopped
+  the stuck teleport in combat, bots bound for Ymirheim kept fighting and dying
+  at Icecrown's Vrykul Central graveyard until a restart, and the pile grew the
+  world tick by about 15 ms an hour.
+- **PvP fights don't pause the travel stuck clock** (playerbots patch 0071):
+  upstream #3032 paused a random bot's 90-second stuck clock in every fight,
+  so bots spawn-camping each other at a contested graveyard never reached the
+  stuck teleport, the one exit that also works for bots in a battleground
+  queue. About 200 piled up at the Storm Peaks' Foot Steppes graveyard. Now
+  only a fight with mobs pauses the clock; a trip caught in a PvP loop
+  teleports to its destination as it did before #3032.
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
   install so a bot's follow position, and its way out of a ground effect,
   avoid known hazards. mod-leeroy installs it for the player's group only.
@@ -437,6 +457,22 @@ output in `patches/`:
   movement. It disables the existing LK teleport, instant-kill and free-aura
   shortcuts. The default is `0`; see the [supervised checks and limitations](patches/mod-playerbots/LICH_KING.md)
   before enabling it after a native release.
+- **Lich King's Remorseless Winter** (playerbots patch 0084): the winter hits
+  everyone within 45 yards of the Lich King every second. Non-tank bots used to
+  wait 4 seconds at a staging spot 29-38 yards from him while he cast it, so
+  the first tick always found them there. Now a non-tank inside 45 yards plus
+  its reach plus 1.5 yards walks straight out at once (or straight for its
+  winter spot when that costs at most a yard more), starting when he turns to
+  walk to the center. Every winter move, a tank's too, goes around the radius
+  instead of through it (tanks keep out of the damage line only), plague
+  carriers skip horrors inside it, and until the second winter rebuilds the
+  outer ring nobody walks past the central platform's edge. It applies with
+  `Playerbots.LichKingMechanics` on or off ([details](patches/mod-playerbots/LICH_KING.md#remorseless-winter-patch-0084)).
+- **Lich King's heroic Infest** (playerbots patch 0085): heroic Infest stays
+  on a raider until its tick finds them above 90% health, but healer bots stop
+  topping up at 85% (`AlmostFullHealth`). Healers now top up raiders with it in
+  that gap only, spread across healers and within their focus list and mana
+  floor, below every ordinary party heal ([details](patches/mod-playerbots/LICH_KING.md#heroic-infest-patch-0085)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,
   a healer on the dragon
@@ -512,7 +548,9 @@ output in `patches/`:
   and limits: `patches/mod-playerbots/TOC_WORMS.md`.
 - **Speaker filter** (mod-ollama-chat): lets another module keep chosen bots
   out of the LLM chat, so the guild speaks only through its own mind. A queued
-  reply asks the filter again before it is delivered.
+  reply asks the filter again before it is delivered, and the LLM autopilot
+  never enrolls a bot the filter keeps silent. Its automatic picks (random
+  percent, alt bots) also skip bots in a guild with a human member.
 - **Trial of the Crusader** (mod-dungeon-clear): the tank runs the raid stage by
   stage from Barrett Ramsey's gossip, pulls the faction champions and the twins,
   and takes the bots down into Anub'arak's chamber when the floor breaks.

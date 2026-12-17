@@ -24,7 +24,7 @@ log = logging.getLogger("leeroy_mind")
 # SkillLineAbilityEntry (14), SpellRuneCostEntry (5), client build 12340.
 _SPELL_FIELDS = 234
 _NUMERIC = (0, 28, 29, 30, 39, 41, 42, 71, 72, 73, 74, 75, 76,
-            80, 81, 82, 95, 96, 97, 116, 117, 118, 204, 206, 225, 226)
+            80, 81, 82, 92, 93, 94, 95, 96, 97, 116, 117, 118, 204, 206, 225, 226)
 _MAX_RECORDS = 200_000
 _MAX_FILE_BYTES = 256 * 1024 * 1024
 _MAX_SMALL_BYTES = 16 * 1024 * 1024
@@ -86,6 +86,7 @@ class SpellBook:
     _abilities: tuple[tuple[int, int], ...] = field(default=(), repr=False)
     _successors: Mapping[int, frozenset[int]] = field(default_factory=_empty_mapping, repr=False)
     _world: Mapping[int, tuple[int, int]] = field(default_factory=_empty_mapping, repr=False)
+    _radii: Mapping[int, float] = field(default_factory=_empty_mapping, repr=False)
     loaded: frozenset[str] = frozenset()
 
     def _uint(self, col: int, row: int) -> int:
@@ -102,6 +103,15 @@ class SpellBook:
                          max(u(29), u(30)), u(206), self._columns[41][row], u(42), u(204),
                          self._runes.get(u(226), (0, 0, 0)), u(225), u(39), effects,
                          any(e.kind == _INTERRUPT for e in effects))
+
+    def geometry(self, id: int) -> tuple[float, bool] | None:
+        """(largest effect radius in yards, whether an effect is an area aura) of a spell; None when unknown."""
+        row = self._rows.get(id)
+        if row is None or 92 not in self._columns:
+            return None
+        kinds = [self._uint(71 + i, row) for i in range(3)]
+        radius = max((self._radii.get(self._uint(92 + i, row), 0.0) for i in range(3)), default=0.0)
+        return radius, any(k in (27, 35, 65, 128, 129) for k in kinds)
 
     def name(self, id: int) -> str:
         row = self._rows.get(id)
@@ -280,11 +290,17 @@ def load_spellbook(dbc_dir: Path, *, world: dict[int, tuple[int, int]] | None = 
             abilities.add((r[2], r[4]))
             if r[8]:
                 successors.setdefault(r[2], set()).add(r[8])
+    radii = {}
+    d = _small_table(dbc_dir, "SpellRadius.dbc", 4)
+    if d is not None:
+        loaded.add("SpellRadius.dbc")
+        # SpellRadiusEntry is {ID, RadiusMin, RadiusPerLevel, RadiusMax}; the core's base radius is RadiusMin (r[1]).
+        radii = {r[0]: struct.unpack("<f", struct.pack("<I", r[1] & _U32))[0] for r in d.records}
     return SpellBook(MappingProxyType(columns), MappingProxyType(rows), names, ranks,
                      MappingProxyType(named_ids), MappingProxyType(casts), MappingProxyType(runes),
                      tuple(sorted(abilities)), MappingProxyType({
                          id: frozenset(ids) for id, ids in successors.items()}), bonuses,
-                     loaded=frozenset(loaded))
+                     _radii=MappingProxyType(radii), loaded=frozenset(loaded))
 
 
 def read_bonus_data(db: DbInfo, mysql_exe: Path) -> dict[int, tuple[int, int]]:

@@ -24,7 +24,8 @@
         "Ra.IP": {"value": "127.0.0.1", "why": "loopback only"},
         "SOAP.Enabled": {"value": "0", "why": "unused"},
         "ProcessPriority": {"value": "0", "why": "never raise the training worker above the owner's game"},
-        "MinWorldUpdateTime": {"value": "10", "why": "at most one world update per 10 ms, the substep D07 fixes for the step driver; at the stock 1 ms an idle worker spends most of a core polling beside the owner's game"}
+        "MinWorldUpdateTime": {"value": "10", "why": "at most one world update per 10 ms, the substep D07 fixes for the step driver; at the stock 1 ms an idle worker spends most of a core polling beside the owner's game"},
+        "Death.CorpseReclaimDelay.PvE": {"value": "0", "why": "live's value: from core #28716 a rez accept waits out the corpse-reclaim delay (playerbots #3116 holds it), so the stock 1 held every PvE rez accept until about 29 s after the death, which the live realm (0) never does; PvP keeps the stock delay"}
       },
       "ordinary": {
         "Expansion": "2",

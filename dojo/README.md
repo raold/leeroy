@@ -126,6 +126,57 @@ damage and movement. Prepared encounter states never count as earned kills.
 The 200 ms map-update bound, strategy restoration, cleanup and shutdown are
 required. This focused gate does not substitute for a full offline ToC run.
 
+`--target toc-full-anub-wipe` checks what follows dungeon-clear 0011's surface pull when the raid wipes on
+Anub'arak. It runs the full ToC job; ten seconds into the real Anub'arak encounter it applies the token-scoped
+full-wipe stimulus the Ulduar restart targets use (`dojo offline wipe-anub`): it kills the owned members still alive (a
+member the fight already killed counts as wiped), declines Ankh and Soulstone offers and supplies nothing else.
+Recovery, the regroup, the respawn and the retry belong to the job and dungeon-clear. It passes only on the ordinary
+`cleared` terminal after that wipe, with every encounter DONE and at least one member killed by the stimulus, and with
+dungeon-clear's own lines for the instance agreeing: one `dc_toc_anub_trigger` and one `dc_toc_anub_surface_pull` before
+the wipe, no `dc_toc_anub_surface_gave_up`, no trigger or surface pull after it, and a raid muster at Anub'arak after it
+by a run owner whose latest `run-instance transition` names the instance (the muster line names none). Every raid body
+in an observation carries its dc 0011 surface latch read only (`toc_surface_latch`: instance, boss and spent instance;
+null on a candidate without dc 0011). The latch must be seen held before the wipe, which ties the field to the log, and
+no sample after the wipe may hold one. A stimulus refused 30 times (about 30 s; each refusal code is logged once and
+counted in `anub_wipe_refusals`) fails the run as plumbing instead of waiting out the deadline.
+
+What it proves: the ordinary path after the wipe (the respawn, the rest and muster, the pull) and that no latch is held
+after a wipe that follows a completed surface pull. It does not test a latch held at wipe time: the pull itself ends the
+latch, the stimulus needs him engaged, and nobody is in combat between the trigger and the pull, so a wipe there is
+not a natural event; dungeon-clear's kernel tests cover a latch ended by a wipe. The plain `toc-full` still refuses the
+stimulus.
+
+`--target icc-anchor-fall` and `--target icc-anchor-fall-dead` are #628's proof of dungeon-clear 0014 (never send the
+raid down to a tank that fell through the floor). Each is the `icc-deathwhisper` run with one token-scoped stimulus.
+The first time an observation shows the leader on the Lower Spire floor (x -215 to -118, z 34 to 37: past the entrance
+ramp, before the ramp up to Marrowgar), Marrowgar not started and all ten members alive, owned, pinned and out of
+combat, the driver sends `dojo offline drop-tank <token>` once (`drop-tank-dead` for the second target). The native
+admission rechecks all of it and its trial. `drop-tank` clears the motion of dc's elected leader tank and teleports it
+to D1's stop, (-135.7, 2217.8, -98.8), where dc's stuck-combat clear left the tank on 2026-12-17. `drop-tank-dead` does
+that to every tank bot of the raid, the run owner last, and once each has landed kills it there (no killer, so a PvE
+death) and declines a Soulstone or Ankh offer, so dc's anchor is the run owner's corpse. Nothing else is supplied. A
+refusal is retried while the observation says it is due and counted by code; 30 fail the run as plumbing, and a raid
+that leaves the hall without the drop fails it as `anchor_drop_never_applied`.
+
+The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the instance the
+drop was made in (the job reports 0 until the raid enters; a fan-out line counts through its anchor's latest
+`run-instance transition`). A refusal counts only with `anchor_z` below 0, the anchor under the floor, so it is tied to
+the drop by position as well as by time. "On the floor" is z >= 20: every legitimate spot before Marrowgar is at z >=
+27.9 (trailing members are often still in the entrance corridor or on the ramp when the leader reaches the hall), and
+every spot under the floor is at z <= -59. `icc-anchor-fall` passes on Deathwhisper's kill with: exactly one
+`dc_stranded_anchor_refused map=631` for the dropped anchor with `alive=1 recovered=1` onto another member, within 240
+s of the drop; no `stranded-recovery: ... teleported to the tank` line after the drop; the tank back on the floor from
+2 s after that line; and every other living member on the floor from the drop until Marrowgar's state moves (or the
+job restarts or leaves the instance). The job's own time to the kill is reported against the clean runs' 1578 s and
+1524 s, not judged. `icc-anchor-fall-dead` passes with at least one refusal and every one a corpse hold for the run
+owner (`alive=0 recovered=0 target=0`), the first within 240 s, no fan-out and every living member on the floor. The dead
+target's observation ends when the job's restart is back to running, the job ends, Deathwhisper is down, or 900 s after
+the drop, and the receipt says which (`anchor_window`), without judging it. These bars were fixed on 2026-12-17, before
+any receipt. Observations carry `anchor_drop` (trial, state, the dropped tanks, where they landed, kills, declined
+offers) and `guard`, true when the candidate's dungeon-clear has 0014's run
+state. A candidate without it never passes: its receipt is the baseline, with `baseline.fan_out_reproduced` true when
+every member the recovery could move was sent down to the anchor.
+
 `--target offline-native-stall` requests the ordinary ten-minute native stall
 limit and records a plateau by holding the ten owned synthetic bots through the
 external-control fence. It changes no clock or deadline. The actual job must
@@ -370,6 +421,406 @@ illusion. One successful wave does not certify the other two illusions, later
 waves, a complete kill, keeper variants or 25-player teams. Live enablement
 requires actual passing receipts for the required coverage.
 
+### Living Poison hall, dungeon-clear led
+
+`realm --layout <layout> poison-acceptance --case cross|rest|rez|rez-solo|clouds|follow` runs the production path that the single-bot
+`poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
+geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
+group rez, Smart Rest is on (as the live install runs it) in the `rest` case only, and the elected tank leads with `dc on`, sent to every
+member as party chat sends it. The core's own lane table sends Living Poison (npc 16027) south from three points on the hall's north wall, one
+wave every 5 s in each lane, across the strip a clear walks, rests and rezzes in on its way from Patchwerk to
+Grobbulus (the owner's 2026-12-05 run met the slimes with dungeon-clear targeting Grobbulus, then Gluth). Everything up
+to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the clear's next boss is Grobbulus and its
+route is the lanes. The earlier gates used one bot behind a teleporting leader with no dungeon-clear and so never met the
+owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute with the hazard exit live).
+
+| Case | Stimulus, once `dc on` leads | Pass |
+|---|---|---|
+| `cross` | none: the party starts between the first two lane heads, the corridor's trash already dead, and the clear walks the lanes | no hit event, no death of any kind, every member reached the lanes' ends (y <= -3162) alive within 45 s of the leader (a 20 s food-cheat drink, the walk and a margin), judged from the fixture's per-member snapshot kept through cleanup |
+| `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down a lane (120 s) | Smart Rest latched and its first rest held at least 10 s (two waves of every lane pass any point in 10 s; the stimulus' food-cheat recovery holds a real rest about 20 s); no hit, no death of any kind, and while that first rest holds at least 90% of member samples within 12 yd of where each member stood when it latched |
+| `rez` | one member killed where the party stands in the lane | no hit, no death beyond the staged one, the body is raised, and every rez group rez STARTED (prepare succeeded) had its caster outside each slime's 5 yd blast along its walk for the spell's own cast time; refused prepares and dungeon-clear's or playerbots' own rez casts are counted and reported (refusals by reason) |
+| `rez-solo` | the party waits on the clear's way out of the hall, about 66 yd from the rez case's body spot in the middle lane; that member is moved there and killed, then `dc off` | the `rez` rules, plus: group rez started at least one cast (`group_rez_exercised`), the body was up within 35 s of falling, and the raise is group rez's: a paired group rez start on the body whose cast completed at most 0.5 s after and at most 3 s before the raise |
+| `clouds` | the humanizer's urgent case, away from the lanes (see below): no clear; the party fights a summoned training dummy (31146) on the clear's way out of the hall, and Grobbulus's real poison cloud (16363) is set under every living member every 10 s, 8 times | no death, every exposure answered (each member left each cloud while its poison was on), 8 rounds placed with no summon refused, the cloud's poison seen and the fight kept up; no slime or `living_poison_minute` is needed |
+| `follow` | the humanizer's follow case, farther from the lanes (see below): no clear; the members take the owner's addN habits (stock follow under him, the arrow formation), and in Patchwerk's room he walks a leg of about 15 yd, stands 8 s and walks the next, 8 legs out and back | no death, members followed his legs (at most 2% of the starts from rest never moved before the next leg), all 8 legs walked, no fight and no slime within 70 yd of any member; no `living_poison_minute` is needed |
+
+The rez case proves outcome safety for whichever rezzer wins the body (no hit, no death, raised). Group rez's own start check is proven by the native and Python tests, and by the case only in a run where group rez started a cast: each run reports `group_rez_starts`, `dc_rez_starts` and `group_rez_exercised`, and the gate and campaign lines say "group rez start check: not exercised" when no run exercised it. A start is group rez's when its `dojo_poison_rez_start` line is the latest earlier one with the caster guid, body guid and spell of group rez's own `group_rez_cast` line; a cast line without such a start, or a start that the log and the observation do not both carry, is a plumbing failure.
+
+`rez-solo` makes group rez the only rezzer, so its start check, lane bands and walk to a cast spot run in a world. Dungeon-clear's own rez is out with the clear: the fixture sends `dc off` the moment the body lies. That is the least invasive option because `DungeonClear.PostCombatRez = 0` would only make the clear switch itself off at the death too, through its death path and a config change, and the two end the same. Playerbots' own rez needs no switch: it only looks for a dead member within twice its `SpellDistance` (57 yd) and in sight, while group rez walks a rezzer in from up to 100 yd and holds its AI while it walks. So the party waits about 66 yd away, on the clear's own route out of the hall (the cross runs walked through it), and the owner stays within playerbots' 100 yd auto-release distance. The lanes, Patchwerk's death and the corridor are as in the other cases; the rezzer walks into the lanes to the body.
+The fixture reports `solo` (dc off, the nearest other rezzer's distance to the body when it fell, as playerbots measures its reach, and that reach), `raised_ms`, and for each start how far its caster walked from where it stood when the body fell and its distance to the body. The log counts carry each `group_rez_spot` line's yards. A run that did not isolate group rez is a plumbing failure, never a verdict on it: dc still on, a rezzer within the reach when the body fell, or any start that is not group rez's (a walker group rez released for a passing slime could still start its own rez). The 35 s bound is #544's dc-off hall replay's slowest raise (12 s, rezzers beside the body), plus the walk-in at the 7 yd/s run speed taken whole (66 yd, 10 s, since a cast spot can lie past the body), plus two lane waves (10 s) for a start refused for a passing slime, plus 3 s for group rez's 1 s pass, the walk-in hold and the accept. The raise is tied to the cast so that a body that came up another way (a corpse run, a self-rez) after an interrupted or refused group rez cast never passes: the fixture's clock moves once a world tick and a cast never ends before its prepared cast time out of combat (0.5 s early), and the dead bot accepts on its next AI tick (the receipts show 92-112 ms; 3 s covers a slow or held tick). The report carries `group_raise_lag_ms`. From core #28716 (in 020e207d) the core refuses a rez accept during the corpse-reclaim delay and playerbots #3116 holds the accept until it ends: at the stock `Death.CorpseReclaimDelay.PvE = 1` every body came up about 29 s after it fell, some 14 s after group rez's only cast had finished, and the case failed 0/3 (2026-12-17). The window stays as it is, because it is what ties the raise to the cast; the training rules set live's `PvE = 0` instead (no delay, so the accept follows the cast as on the old core), and a raise with no cast before it still fails.
+
+**The clouds case.** Codex asked (#603, thread 4901153582) for a running-world receipt of the humanizer's urgent delay
+on hazard exits, with competing stock strategies on, and no other case makes it act: Living Poison walks (its exit goes
+at once), and a mechanic the responder answers once it has landed never waits. A static ground zone with no landing
+deadline is where mod-leeroy's hazard exit waits the urgent delay (`HazardJob`'s `ExitWaits`). Grobbulus's poison cloud
+is such a zone, and the real one: npc 16363 with its own script, aura 28158 a second after it appears and Poison 28241
+on everything within a reach that grows from 2 yards (0.25 a second); stock's avoid aoe skips it (its radius is past
+`Playerbots.MaxAoeAvoidRadius`), so mod-leeroy's `LargeHazard` rule is what sees it. The setup is the other cases'
+(Patchwerk dead, the corridor clear); then the party stands on the clear's way out of the hall (the `rez-solo` spot,
+about 50 yards from the lanes' ends, where no slime comes), with no clear, attacks a summoned training dummy with
+playerbots' own attack (as mod-leeroy's dummy trials do) under mod-leeroy's raid habits, so stock combat strategies
+compete wherever a member fights. The hazard exit itself needs no fight (mod-leeroy adds the non-combat avoid aoe to
+every aware member, and healers in Naxxramas stay out of a fight with a dummy that hits nobody), so the case starts once
+every member is present, alive and within 20 yards of the spot (after 3 s); the shares of member ticks in combat and
+fighting the dummy are covariates in the receipt, never a gate. From 3 s and every 10 s, a cloud is set under every
+living member, 8 rounds; each goes after 8 s. The run loads no mechanic table: the responder would answer a landed
+cloud at once and never wait, and the case is about the hazard exit's own urgent path. Each exposure (one cloud under
+one member) times two things from the cloud's poison, sampled every world tick: the member's reaction, to its first move
+out of the cloud (a movement spline begun since the poison began whose destination lies outside the cloud's current
+reach, or a displacement that leaves it more than 0.5 yards farther from the cloud's centre: cue to first movement, as
+his own dodge is timed; a melee chasing the dummy or a caster's step that stays inside or closes in is not one, since
+the urgent delay holds only the move out), and its exit, to its first step out by the cloud's own hit test
+(`IsWithinDist3d` with no extra distance, as its spell script's target filter). The exit includes the walk to the edge;
+the fixture also keeps, for each exit, the exit less that walk at the member's run speed, an estimate of the reaction
+for runs whose world tick is too coarse. A member already moving out when the poison began has no reaction to time
+(`moving_at_start`, reported apart). Pure accounting in `DojoPoisonGeometry.h` (`CloudSample`, `CloudEnd`, `MovesOut`,
+`MovingOut`, `CloudMoveOf`, `CloudJudged`) with native tests. An exposure begun with the member inside ends answered (it
+stepped out), stayed (it never did and the cloud expired), lost (the cloud went early: raid AoE can kill it, no verdict)
+or died; one the member was already out of when the poison began is clear (no answer, so no 0 ms in the quantiles), and
+one whose poison never began is unstarted. Only the exposures begun inside and not lost count toward time inside, walks
+back in and reactions, so every ratio covers the same exposures. The observation's `clouds` block gives each member's
+exposures by outcome, how many began with it inside, its exits (each one, and their sum and sum of squares), its moves
+out (moved, still, moving out at the start, and each one), its exit estimates, its walks back in, its time inside and
+the poison's hits on it. The case fails when members stay in over 2% of the exposures (a channel such as Divine Hymn
+holds a member where it stands, and a hazard exit never interrupts a cast for a zone that stays); more than 2 clouds
+that never started their poison, a round short or a refused summon is plumbing.
+
+**The follow case.** H2's follow delay (`HumanizerFollowHolds`) never acted in `poison-cross`: 0 follow delays in every
+run of the 2026-12-14 windows, both sides. The members' master was the owner there (the world pass sampled them), but
+the delay has one door, mod-leeroy's hazard filter answering playerbots' own follow (`SafeFollowSpot`, from
+`FollowAction`'s formation spot, patch 0011), and the crossing never opens it: the fixture gives the members a filled
+raid's habits, which take stock `follow` away, and dungeon-clear walks them behind its tank with its own follow; the
+owner is set down beside the leader, never walks; and the delay stands down whenever a walking hazard is in the
+member's snapshot (`FollowWaits`), which every slime in the hall is. `follow` opens it. The members take his addN
+habits (mod-leeroy's own `RaidHabits`: him as master, stock follow, the arrow formation), there is no clear, and once
+the setup has killed Patchwerk the party is set down at the start of a walk through his room on the clear's own way
+(the cross runs walked it), every point of it at least 85 yards from each lane (`DojoPoisonGeometry.h`'s `WalkPoints`,
+with a native test: the hazard job's 70-yard scan plus the formation behind him). The owner, the fixture's player, is
+moved by the server as his client would move him (a run to each point): from 5 s he walks a leg of about 15 yards,
+stands 8 s once he is there and walks the next, 8 legs out and back. The run loads no mechanic table. Each leg times
+every member that stood at rest when he set out to the tick that first sees the member move (a new movement spline that
+ends more than half a yard from where it stood, or a displacement of more than half a yard; a facing turn, the
+humanizer's own nudge among them, is neither), twice: from the world tick of his first step (`setout_ms`), and from the
+member's own fall-behind (`fall_ms`), the last tick before that move on which stock follow's own test turned true (its
+formation spot, unfiltered, farther than the formation's stop: `GetDistance(spot) > GetMaxDistance()`, the test the
+humanizer's gate arms on). On the turnaround leg his reversed arrow sweeps a healer's spot back through it, so its gate
+re-arms; the start is timed from the last fall-behind. A member still walking in from the last leg is not timed
+(`moving`); one that never moved with its spot still beyond the stop at the leg's close is `still`; one whose spot came
+back inside the stop and stayed (or never left) is `arrived`, neither still nor timed; one that died is `lost`. A spot
+that comes back inside the stop resets the humanizer's gate, so no fall-behind stands until the next one: a move seen in
+between is no follow start (`fall_ms` -1, untimed, its outcome still counted). A member at rest but still beyond the
+stop when he sets out never reached its spot in the last leg, so its gate armed there: that start is `carried` (its
+fall-behind is the set-out; its spot coming back inside ends the carry). The tick that sees the move reads the world
+after it, so it never ends a hold or a carry. Each closed start also records what kept the member busy (bits for seated
+1, drinking 2 (a drink's aura, which a stand removes), casting 4, channelling 8): at its fall-behind (`busy_fall`) and
+over its hold (`busy_hold`, every kind seen on the ticks from its fall-behind up to, not including, the tick that sees
+its first move, or to the leg's close if it never moved; `busy_last_ms` the last such tick, -1 none). The move's own
+tick always reads free (moving clears a seat, and no cast-time spell is cast while moving), so it is never read. It also
+records the casts and channels begun in that hold (`casts`: spell and ms, the first 4; `cast_count`). Pure accounting in
+`DojoPoisonGeometry.h` (`FollowBegin`, `FollowSample`, `FollowEnd`, `FollowOwnMs`, `FollowBusy`, `FollowAtRest`,
+`FollowMoves`) with native tests. The observation's `follow` block gives the legs walked and each leg's walk, each
+member's starts by how they ended, its first moves from his set-out and a record of each start, and the member ticks in
+combat; each body's `last_action` is the tail of playerbots' action buffer (its newest entries). A walk short of 8 legs,
+a fight, a slime within 70 yards of a member, or no start from rest at all is plumbing; members that never followed over
+2% of the timed starts (arrived legs out) fail the case. A block from a build before the fall-behind fix (no records) is
+still read, from his set-out only.
+
+The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
+
+`poison-acceptance --case <case>` runs the case 3 times by default (`--runs N`) and the case passes only if every run passes; fewer than 3 runs is a sample, never a pass. `gate-campaign --gate poison-cross|poison-rest|poison-rez|poison-rez-solo` runs consecutive passes on one immutable candidate like the other gates.
+
+Every case but `clouds` and `follow` also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
+instance with hazard samples from aware bots, at least 20 samples and a continuous world tick; anything missing is a
+plumbing failure, not a pass. The report keeps the native counts (poison hit events and damage by slot, deaths with
+the killer entry, raised bodies, rez casts with their slime distance, exposure samples, spread, park fraction) and
+the log counts side by side. A build without the fix is expected to fail: its numbers are the baseline. Where the slimes are when the party arrives depends on the instance's timing, so one crossing can pass by luck:
+judge a candidate over several runs of each case. The whole
+Naxxramas clear is not claimed, and the cases are mechanic checks of the hall, not DPS or healing parity.
+
+### Humanizer A/B
+
+`realm --layout <layout> humanizer-ab --case toc-slime-pools|poison-cross|poison-clouds|poison-follow [--pairs N]` is the acceptance receipt for
+mod-leeroy's humanizer (`Leeroy.Humanizer.*`). It runs the case in pairs on one candidate build and one fixture
+checkpoint, with a fresh world for every run:
+
+| Side | `Leeroy.Humanizer.*` in the dojo's runtime `mod_leeroy.conf` |
+|---|---|
+| control | `Enable = 0`, `Measure = 1` (the minute's counters still run), `Space`/`Delay`/`Facing` = 1 |
+| treatment | `Enable = 1`, the rest as the control |
+
+- **The flip.** The switches are written while the realm is stopped, before the run boots its world; `.reload config`
+  has nothing to flip, since no world outlives a run. Every `humanizer_minute` line reports the switch it ran with
+  (`on=`), and the judge requires it to be the side's. The previous values come back when the A/B ends.
+- **Same fixtures, independent pairs.** Every run restores the same checkpoint, so the same characters (the judge
+  requires one checkpoint hash and one candidate across all runs). Each member's humanizer stream is seeded from its
+  guid and `Leeroy.Humanizer.SeedSalt` (dojo-only; 0, the default and live's, keeps today's stream): the A/B stages one
+  random non-zero salt per pair, the same on both arms, so a pair's sides start from the same seeds and no two pairs
+  replay the same draws. The receipt lists each pair's salt (`salts`, and each run's `seed_salt`), and every config load
+  logs `humanizer_seed salt=`, so each run's log says the salt its world ran with. The dojo's `mod_leeroy.conf` must
+  carry the key (a candidate's `.dist` from before it is refused).
+- **Order.** Pair 1 runs the control first, pair 2 the treatment first, and so on, so drift over the window does not
+  land on one side. Three pairs is the minimum; fewer is a sample, never a receipt. A run the realm did not stop from
+  ends the A/B.
+- **The runs.** `toc-slime-pools` is `offline-acceptance --target toc-slime-pools` (the mechanic responder on, both
+  sides); `poison-cross`, `poison-clouds` and `poison-follow` are one `poison-acceptance` run of `cross`, `clouds` and
+  `follow`. Each also samples pmon from the start command to
+  the end of the run (`pmon_total.json` in the run's folder).
+
+The judge reads each run's own receipts:
+- **Hits:** for slime, `slime.hits` over the member-minutes with a live pool (a cast within 1.5 s) while the job ran,
+  from the run's trace. For poison, the larger of the native and `living_poison_minute` hit counts, over 9 members ×
+  `observe_ms`.
+- **Deaths:** slime falls (alive to dead) of slots 1-10 while the job was active; the poison fixture's `deaths`.
+- **pmon:** the `PlayerbotAI::UpdateAIInternal` rows' time over their count: microseconds per bot AI update.
+- **World-thread time:** `humanizer_minute`'s `world_us` (the humanizer's own 4 Hz pass and the hazard and mechanic
+  jobs' held-cast scans, timed natively), summed over the run and spread over pmon's count of bot AI updates.
+- **`humanizer_minute`:** from the run's `Server.log`, summed.
+
+| Kill (any) | Line |
+|---|---|
+| hits | treatment hits per member-minute above `max(1.5 × control, control + 0.1)`: +50%, with a floor for a zero baseline |
+| deaths | any death on the treatment side (a control death is a note: its baseline is not clean) |
+| cost | treatment minus control above 20 µs per bot AI update on average, and dearer in every pair (a mean over 20 µs that the pairs disagree on is a miss: a whole update costs hundreds of µs and moves by more than 20 between runs) |
+| world cost | the treatment's `world_us` over its bots' AI updates above 20 µs, pooled over the pairs (one pair over with the pool under is a miss); a run with no `world_us` or update count is plumbing |
+
+| Keep (all measured) | Target |
+|---|---|
+| hits | within +20% of control |
+| `within1`, `exact` | both shares fall; `exact` under 2% |
+| herd | `(herd_milli / 1000 / starts) / (starts / defined)` at most 1.5 |
+| facing | `facing_turns / standing` rises, to 10-18% (his 14.5%) |
+| the case's own outcome | every treatment run meets it: poison, the party walked the lanes to their end and every living member got there within 45 s of the leader; slime, the gate was reached (an entry, an escape, 3 s all outside), unless a late or unknown hit stopped the run. A control that misses it is a note |
+
+The decision is `invalid` (plumbing: incomplete pairs, a run error, a different candidate or checkpoint, a line with
+the wrong switch, a knob off, an invalid switch, a torn line, missing receipts or pmon), else `kill`, else `keep` when
+every measured target is met, else `hold`. Only `keep` exits 0. The report (`runs/<stamp>-humanizer-ab-<case>-<id>/
+report.json`) keeps plumbing and behaviour problems apart, with each side's pooled and per-run numbers. Its notes name
+each knob that never acted in the treatment (from the line's own counters), so a receipt says which knobs it covers.
+Before each boot it reads the live realm's players through the live install's own `scripts/ac-soap.py "server info"` (as `deathwhisper-ab` does, `realm/presence.py`): a player stops the A/B there (conf restored, `not_exercised` on the complete pairs, note "stopped: owner online"); no answer is asked again every 60 s for 15 minutes.
+pmon sees only the work inside the bots' AI updates; the humanizer's world-tick pass and the hazard and mechanic jobs'
+held-cast scans are timed natively instead (`world_us`) and judged by the world cost line. The minutes span the whole
+run while pmon's sample spans the job, so that figure errs high.
+
+`--case poison-clouds` runs the clouds case above. The humanizer's purpose there is a human-paced reaction, so the
+treatment takes more hits than the superhuman control by design, and the enable flip is judged on an absolute human
+band instead of the A/B's hits lines (PM ruling, 2026-12-12). All five must hold for a keep:
+- **No death** in the treatment (the shared line; a control death makes the decision `control_failed`).
+- **Reaction.** The members' median reaction, from a cloud's poison to their first move out of it, at most 1250 ms (his
+  own measured dodge, cue to first movement, median 1.02 s, plus 0.25 s), and their p90 at most 2000 ms; an exposure
+  begun still that never moved out counts at 7000 ms, and one begun already moving out is not timed. If any run's mean
+  world tick is over 100 ms, the move is too coarse to read, so the band reads the exit less the walk to the edge and
+  the receipt says it is an estimate. Fewer than 30 reactions in the treatment is a miss (29 holds, 30 can keep).
+- **Exit.** The treatment's median exit (first step out) at most the control's plus 1250 ms, the tolerance for one human
+  reaction, so a delay that holds the exit itself cannot hide behind an early move. Time inside stays a readout.
+- **Hits budget.** Poison 28241 hits per member-minute at most 2.0 x the control's (floor control + 0.1). The cloud
+  ticks once a second from a second after its aura: the control steps out in about 0.85 s and takes the first tick
+  perhaps a third of the time. The budget dates from the first urgent delay, which ran its whole draw (mean 0.50 s, at
+  most 1 s) from first sight on top of that latency, moving a free member to about 1.35 s (the first tick about nine
+  times in ten, about 1.7x with casters waiting out their casts in both arms), so a hits kill under 2.0x would only
+  restate the designed delay. The draw now runs from the cloud's onset and waits only what the latency has not spent:
+  on 2026-12-15 (3 pairs) the treatment's median first move was 0.67 s against the control's 0.38 s (p90 1.25 s
+  against 0.90 s), with fewer hits than the control.
+- **World cost.** The world-thread line unchanged.
+
+Then the order. The absolute kills come first and stand whatever else holds: a treatment death, the cost lines and the
+reaction band. Next a control run that failed its own case (a death, or members staying in over 2% of its exposures)
+makes the decision `control_failed`, since nothing is judged against a dirty baseline: the relative kills (hits, exit)
+that compare against it are set aside, named in a note. Then the relative kills; then EVERY treatment run must have
+waited at least 30 urgent delays (its own minute lines) with at least 8 members a cloud began with inside it, else
+`not_exercised`. Neither gate is ever a keep. The receipt shows each side's reaction (n, mean, median, p90, and which
+reading) beside his 1.02 s, both readings apart, its exits and the exit line, the share of exposures begun moving out
+(flagged when the sides differ by over 20 points, since the reactions are then timed over different exposures), each
+run's world tick, walks back in per exposure, time inside per exposure, the treatment's realized urgent delay and the
+fight's covariates; the stacking, herd and facing targets are reported, not judged (a fight under clouds is not his
+walk). If the band kills, the first lever is the smaller urgent class (tau 0.08, mu 0.25).
+
+What each case can show:
+- **`toc-slime-pools`** is the primary hit test (the pools tick, so a slow exit costs hits). An offline raid's members
+  are fenced from the humanizer's world pass (`busy:training_owner`), as they are live, so only H1 spacing and the H2
+  urgent delay on mechanic moves act. Its control logs no `humanizer_minute` at all, and the stacking, herd and facing targets are
+  not measured. A treatment that logs no line never answered a mechanic move: plumbing.
+- **`poison-cross`** has the owner online (`Leeroy.HumanGuid`), so the world pass samples his party on both sides and
+  the stacking targets are measured. Its control has no hits (Living Poison), so the floor sets its line. Living
+  Poison walks, so an exit from it sets out at once, without the urgent delay; H1 on hazard exits and H3 facing act.
+  The H2 follow delay cannot act there (see the follow case): its notes say so.
+- **`poison-follow`** is the follow case: the owner walks his addN party a leg at a time, away from every hazard, so
+  the H2 follow delay acts on stock follow under him. Its lines were pre-registered by the PM after the first window
+  (1215b) was ruled instrument-limited (it timed starts from his set-out, counted an arrived spot as never moved, had a
+  control that failed its own K2 line, and replayed one seeded stream in every treatment run). Every start is now timed
+  from the member's own fall-behind to its first move (a never-moved one at its hold to the leg's close). A start
+  carried over from the last leg is never timed: it is out of the timed starts, K2 and the keep median, and its outcome
+  counts in K3. A start already seated, drinking, casting or channelling when it fell behind is set aside from K2 on
+  both sides; one that turned busy only inside its hold (a conjure or a drink begun while held) stays in K2, since the
+  hold opened that standing window. Busy starts (at the fall-behind and in the hold, apart), carried starts, the casts
+  begun inside a hold and the set-out timing are reported per side.
+
+  | poison-follow | Line |
+  |---|---|
+  | `not_exercised` | unless every treatment run drew at least 30 follow delays and timed at least 30 starts from fall-behind over at least 8 members, and the pairs ran on distinct salts (both arms staged the same one and each run's log states it); never a keep |
+  | K1 (kill) | the mean follow draw, pooled over the treatment, outside 1250-1750 ms, judged over at least 100 draws; fewer is a miss |
+  | K2 (kill) | more than 1% of the treatment's moved starts not busy when they fell behind (busy only inside the hold counts) more than 4000 ms + the control's p90 over the same kind of starts + that member's AI update (100 + guid % 201 ms) + one world tick after their own fall-behind: a hold that outlives its draw (a never-moved start has no first move: it is K3's) |
+  | K3 (kill) | the treatment's never-moved share over the control's by more than 1 percentage point (arrived legs out on both sides, busy and carried starts in) |
+  | K4 (kill) | the shared hits, deaths and cost lines |
+  | keep | the median shift from fall-behind, treatment minus control, within 800-1600 ms; under 800 is a miss, over 1600 a kill |
+
+  The order: absolute kills (K4, K1); then pairs not on distinct salts, `not_exercised` before K2, K3 or the shift can
+  decide (their counts carry replayed draws; a kill they would have made is named in a note, even when K1 or K4 kills);
+  then the relative kills (K2, K3, a shift over the band); then the other `not_exercised` floors; then `hold` or `keep`.
+  There is no control gate, since K3 is relative to the control. Receipts from before the fix (no fall-behind) leave K2,
+  K3 and the keep shift unread, a miss, and are `not_exercised`. Stacking, herd and facing are reported, not judged.
+- **`poison-clouds`** is the urgent case: a static zone under every member of the owner's party, so the H2 urgent delay
+  on the hazard exit acts, with every stock combat strategy on. Both sides sample the party.
+
+Neither case uses `DojoHazardOwner`: the poison hall's party is the real owner's group, and offline members are fenced.
+Only `raid-acceptance --scenario poison` (one bot) sets it, on its candidate side only.
+
+#### Skill profiles (`--flip profiles`)
+
+`realm --layout <layout> humanizer-ab --flip profiles --case poison-cross|toc-slime-pools|poison-clouds|poison-follow
+[--pairs 5]` judges
+mod-leeroy's skill profiles (`Leeroy.Humanizer.Profiles`) instead of the humanizer itself. Both sides run the
+humanizer (`Enable`, `Space`, `Delay`, `Facing`, `Measure` = 1, `ProfileSpread = 1`); the control has `Profiles = 0`,
+the treatment `Profiles = 1`, and each pair its own seed salt (`Leeroy.Humanizer.SeedSalt`, staged on both arms as in
+every case above). The candidate's runtime conf must carry the three keys (re-provision from its `.dist`), and every
+`humanizer_minute` line must say `on=1` and the side's `profiles=` (a line without `profiles=` is a candidate without
+profiles: plumbing), as must every `humanizer_member` line.
+
+- **The spread.** Each run's `humanizer_member` lines are summed per guid. Members with 5 or more follow delays count,
+  and the spread needs 8 of them. Its ratio is the between-member sd of their mean delay over the within-member sd,
+  with the sampling noise taken out (one-way random-effects ANOVA, `spread`): at a raid's 20 draws a member the
+  members' means differ by chance by about a quarter of the within sd, the whole keep line, so the uncorrected ratio
+  (reported as `raw_ratio`) passes on noise alone. Means stand in for medians: a profile scales a member's whole draw.
+- **Beyond chance** (`spread_decision`). A ratio at the line is not enough: at 8 members of 5 draws noise alone
+  reaches 0.25 a quarter of the time. The members' means must also lie apart beyond chance (the one-way ANOVA F test,
+  p < 0.05), and further apart than in the control beyond chance (`paired_spread`: the sides run the same guids, so
+  each member's treatment mean is set against its own control mean; without a profile effect the differences are
+  noise alone, whatever spread #597's member offsets give both sides). A seeded simulation (`SpreadDecisionTest`)
+  keeps noise-only members in at most 2% of trials at 8x5, 10x10, 10x20 and 24x20, and members that differ only by
+  #597's offsets in at most 2.2%; a real profile spread keeps in 87% at 24 members x 3 pairs of 20 draws.
+- **Independent pairs** (`spread_basis`). Every run restores the same guids, so without a salt of its own each pair
+  would repeat the same streams, and summing the pairs would count the same draws again. When the pairs ran on
+  distinct salts (both arms staged the pair's salt, each run's `humanizer_seed salt=` states exactly it, and no two
+  pairs share one, the check poison-follow gates on) and no member drew exactly the same delays in every run of a
+  side, the basis is `pooled`: a side's members are summed over its runs and tested once. Otherwise (a world that
+  states no salt, one salt for all pairs, or identical draws) it is `per pair`: each pair is tested alone and a
+  majority of the pairs that can be tested must pass, so a repeated sample passes or fails as one; a note says so,
+  with the count of members whose draws repeated (`identical_repeats`).
+- **Kill:** the humanizer A/B's lines (hits, deaths, pmon, world cost), the control now being the humanizer alone.
+- **Keep:** hits within +20% of control, every treatment run meets its case's outcome, and the follow spread at least
+  0.25, its members apart and apart more than in the control beyond chance.
+- **Scope.** A keep covers what acted in the treatment, and the report's `measured.scope` says which: `follow` (the
+  spread was measured), `precision` (precision moved spots: `jittered`) and `urgent` only when the treatment waited
+  30 urgent delays or more and 8 members had 5 or more (then the urgent spread is a target too). Otherwise a note says
+  the reaction scale and lapses on urgent answers (hazard exits, mechanic moves) are not judged by this receipt.
+  Neither `poison-cross` nor `toc-slime-pools` reaches them: Living Poison walks, so its exits never wait, and a Slime
+  Pool has landed when the responder answers it, so its delay is skipped (`urgent_skipped`); an offline raid's members
+  are fenced from the hazard exit. `poison-clouds` does (a static zone under every member, no landing deadline): on it
+  the urgent spread is the target and the follow spread is not judged (nobody follows); on `poison-follow` the follow
+  spread is, and the urgent spread never enters its scope (a note says urgent answers are judged on `poison-clouds`),
+  each case judging the path it makes act (below). Its control already runs the
+  humanizer, so its lines stay relative (PM ruling, 2026-12-12): hits within the 1.2x keep target and the shared 1.5x
+  kill line, no death, and time inside a cloud paired by member, killed when the mean over pairs of the members' rise
+  per exposure is over 250 ms and so is a majority of pairs (the profiles keep the population's mean reaction; a mean
+  over it that the pairs disagree on is a miss). A band covers every profiled member: its median reaction (poison to
+  its first move out, or the exit-based estimate on a coarse tick) kills when it is over 1500 ms and over that
+  member's own control median by more than 250 ms (PM ruling 2026-12-15, pre-registered: on 2026-12-15 guid 8 took
+  1586 ms with its profile and 1580 ms without, a caster as slow either way). A member with fewer than 5 reactions in
+  the treatment is not judged, nor is one only the control timed, and one with fewer than 5 in the control (none
+  included) is judged on the 1500 ms line alone; a note names each. The receipt lists every member over 1500 ms with
+  both medians and both n (`members_over_line`), and the slowest (`worst_member`).
+  A control run that failed its own case makes it `control_failed`, ahead of the relative kills (hits, paired time
+  inside) and after the absolute ones (a death, the cost lines, the members' band), and it is `not_exercised`
+  unless every treatment run waited 30 urgent delays, had 8 members a cloud began with inside it and 8 with an urgent
+  draw in their own `humanizer_member` lines (`members_drew`; the lines count every draw whole, whatever the onset
+  anchor left to wait). A failed control's medians count its stayed exposures at the cloud's life, so they can spare
+  a member over 1500 ms; never a false keep, and a note names each member it spared.
+- **`poison-follow`** (PM ruling, pre-registered 2026-12-16 before any run, refined before any run in round 4b) makes
+  the follow delay act on stock follow, so the follow spread is its keep. Each start is timed from the member's own
+  fall-behind, as in the enable flip's case; both arms of a pair share one salt and the salts differ across pairs. It
+  runs **5 pairs** (`--pairs 5`): fewer are `not_exercised`, with any relative kill set aside in a note, since one
+  member's median over 24 starts is too noisy for its line (a correct build was modelled to trip it in about 14% of
+  3-pair A/Bs, 5% at 5 pairs).
+
+  | poison-follow, profiles flip | Line |
+  |---|---|
+  | K4 (kill) | hits per member-minute over `max(1.2 × control, control + 0.1)`: the flip's own +20% above the shared floor, and below it the floor (against a control without hits, the treatment over 0.100 a member-minute); a treatment death beyond the control's; the shared cost lines |
+  | K1 (kill) | the treatment's mean follow draw outside 1250-1750 ms over at least 100 draws, since the profiles keep the population's mean; fewer is a miss |
+  | gates | `not_exercised` on missing, equal or unechoed salts, or fewer than 5 pairs, the relative reasons set aside in a note |
+  | K2 (kill) | over 1% of the moved starts free at their fall-behind (busy rules as the enable flip's) past 4000 ms + two of that member's AI updates (2 × (100 + guid % 201) ms: the arm and the release) + one world tick. No control p90: the humanized control's already holds #597's draw, so it cannot stand in for un-held latency. A scaled or lapsed draw stays within the class's 4.0 s |
+  | K3 (kill) | the enable flip's: the never-moved share over the control's by more than 1 point |
+  | population shift (kill) | the treatment's median start from fall-behind more than 250 ms above the control's; more than 250 ms below is a miss (the profiles made everyone faster) |
+  | worst member (kill) | a profiled member's median start from fall-behind over 1900 ms (1216a's population median 1254 ms x the slowest reaction scale 1.3 + 250, rounded up: 1254 x 1.3 + 250 = 1880) and over its own control median by more than 250 ms; with fewer than 5 control starts the 1900 ms line alone, with fewer than 5 in the treatment (or none, a member only the control timed) not judged, a note naming each; the receipt lists both medians and both n (`follow.members_over_line`, `follow.worst_member`) |
+  | floors | every treatment run drew 30 follow delays and timed 30 starts from fall-behind over 8 members (else `not_exercised`); the follow spread is measurable, 8 members with 5 or more follow draws on both sides (else a miss) |
+  | keep | the follow spread at least 0.25, its members apart and apart more than in the control beyond chance, and no kill |
+
+  The order: K4 and K1, the salt and pairs gates, the relative kills, the floors, then `hold` or `keep`. Stacking,
+  herd, facing, the set-out timing and busy at the fall-behind against busy in the hold are reported, not judged.
+- Use 5 pairs for `poison-cross`: at about 20 follow delays a member, 3 pairs can miss the line by chance; on
+  `poison-follow` 5 pairs are required. On `poison-clouds` each run gives about 8 urgent delays a member, so 3 pairs
+  suffice.
+
+### Per-spell hit readout and the Deathwhisper A/B
+
+Every `offline-acceptance` observation carries `spell_hits`, mod-dojo's readout of a watched spell list on the run's
+own map: Death and Decay (71001, 72108, 72109, 72110), Fel Lightning (66528, 67029, 67030, 67031), Rain of Fire
+(28794, 54099) and Grobbulus's cloud poison (28241, and its 25-man 54363). For each member slot (1-10) it counts the
+landed periodic `ticks` (`ModifyPeriodicDamageAurasTick`, after the core's alive, immunity and miss checks) and direct
+`hits` (`ModifySpellDamageTaken`, after the hit roll), so a Shadow Bolt from Lady Deathwhisper is never counted as her
+Death and Decay. It counts each spell's `casts`, and for a spell that leaves an area (a persistent area aura) it keeps
+each cast's landing: when (`at_ms` on the fixture clock, `clock_ms`), the caster's health and mana then, the members
+under it at the landing (`landed`: applied within 250 ms of it; in this core they are applied inside the cast, before
+its cast hook, and a walk-in comes at the aura's next 500 ms target update; the counter joins either order) and ever
+(`bodies`), its `applications` and the ticks it dealt (`hits`). Losses are counted, never hidden: `landings_dropped`
+(64 kept), `unjoined_casts` and `unattributed_ticks`. On ICC and ToC the observation also carries `boss_health`: every
+Lady Deathwhisper (ICC) or Lord Jaraxxus (ToC) any member on the map sees, once per creature (up to 4), with its
+instance, health and mana and the slot that saw it (`seen_from`), so a dead or released leader does not lose her.
+
+`realm --layout <layout> deathwhisper-ab --pairs N` is #606's receipt (Deathwhisper spacing and Death and Decay
+stop-casts). It runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
+writing `Leeroy.Mechanics.Spacing` and `Leeroy.Mechanics.StopCasts` (0 for the control, 1 for the treatment) into the
+realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores them afterwards. Before each boot it
+asks the live realm for its players through the live install's own `scripts/ac-soap.py "server info"` (the layout's
+`production.install_root`): anything but `Connected players: 0` stops the A/B there (conf restored, `not_exercised`,
+note "stopped: owner online"); no answer is asked again every 60 s for up to 15 minutes, then the A/B goes on at 0 or
+stops.
+`deathwhisper-ab --receipts DIR...` judges runs made another way, in run order, two to a pair (each run's arm is its
+`mechanic_spacing on` line's `spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. A
+receipt counts once: the same folder (resolved) or run token given again is plumbing before any pair is counted. Each
+run's report also lists its whole readout by spell (`readout_totals`). The pre-registered lines (`deathwhisper.py`),
+pooled over complete pairs:
+
+- **Pulls.** A run may pull her more than once (a wipe, then a re-pull, possibly in a new instance after the job's
+  restart): one `on` line per pull (`boss=` her; another boss's lines are not hers), and her `boss_health` rows show
+  each from her first row in combat to the row where the pull's instance shows her dead or reset, or another instance
+  shows her engaged with her gone from it (that row opens the next pull). A row without her is skipped; her row in
+  another instance otherwise (a straggler) is ignored. A pull's window ends at the row after its last engaged row, so
+  the restart and re-clear after it are not hers. A wipe is the job's own count rising in the window or within 60 s of
+  her last engaged row, in the phase she was in. Hits, deaths, wipes and churn pool across pulls; the kill time is the
+  killing pull's `p2_seconds`.
+- **Phases.** Phase one runs to mod-leeroy's `mechanic_spacing regroup` line, which it logs once she is at or under
+  95% health. Server.log is not time-stamped here, so each Death and Decay cast is placed by her health at its landing
+  (the same test; a re-pull's full-health casts are its own phase one) and its hits are its own ticks. Her row must
+  agree, per pull: the regroup line exists exactly when the row falls to 95%, its `seconds=` is within 5 s of the row's
+  phase one, no cast is on the wrong side of the row's fall, and her row is missing in at most 10% of a phase's rows.
+  A disagreement is a plumbing line; so are the gate's own (one `on` line per pull with its arm's `spacing=`, and
+  `stopcasts=` equal to it when the line carries it; an `off` line for each pull that ended; `moves=` and `stopped=`
+  0 in the control, `moves=` above 0 in the treatment), a receipt naming no build or fixture checkpoint, and the
+  readout's losses. Such a run is invalid and its pair incomplete. Deaths split on the same rows.
+- **keep:** Death and Decay hits per member per cast at least 20% lower in the treatment in both phases; no rise in
+  deaths or wipes in either phase; `p2_per_bot_min` at most 10 in every treatment run.
+- **kill:** the treatment's rate above the control's in either phase; a rise in deaths or wipes in either phase; more
+  wipes elsewhere than her pulls in the treatment than in the control, pooled (#606's stop-casts acts on every ground
+  mechanic on the route, Marrowgar's included); the treatment's median phase-two kill time (`p2_seconds`, runs that
+  killed her) more than 15% longer; `p2_per_bot_min` above 20 in any treatment run.
+- **hold:** `p2_per_bot_min` above 10 up to 20, `p2_cut` more than half of `p2_moves`, a treatment run whose churn
+  cannot be read though her phase two lasted 20 s or more (named), no treatment churn read at all, or neither keep
+  nor kill.
+- The churn lines name treatment runs and skip one whose phase two lasted under 20 s in all, with a note. Deaths
+  outside her pulls are reported, not judged. Fewer than 4 complete pairs is `not_exercised`. One build means the same
+  revisions, worldserver and every staged config's fingerprint but `mod_leeroy.conf`, which holds the two switches:
+  the wrapper fingerprints it with their values masked, and runs must agree there; receipts made another way carry
+  only the whole file's fingerprint, so it is compared within each arm (a note says so). Receipts of different builds
+  or fixture checkpoints are `invalid`. Only `keep` exits 0.
+
 ### Open-world leading
 
 `realm --layout <layout> lead-acceptance` uses the same synthetic guild checkpoint
@@ -584,6 +1035,134 @@ CI tests the verdict contract and the ordinary disabled build. A green unit test
 job is **not** a running-world acceptance receipt: the private extracted game
 assets and dedicated realm are required to run this gate before a raid release.
 
+## Playerbots integration tests
+
+Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
+still open upstream) is the dojo's bot-side acceptance suite. Inside a stock worldserver it spawns real add-class bots,
+levels, gears and groups them, teleports them into their own instance per scenario, runs the scenarios in parallel and
+writes `test_results.json`; when every scenario has finished it stops the world itself, with exit code 0 only if all
+passed. It complements the raid gates above: it measures generic bot behaviour and, with #2596, boss kills within a
+time limit and per-spec dps, not the mechanics those gates isolate.
+
+| Patch | Upstream | Scenarios |
+|---|---|---|
+| `patches/dojo/mod-playerbots/0002-*` | #2595, the framework | `self_test` (the harness alone, no bots), `bot_smoke` (one bot spawned, geared, teleported, torn down), `ready_check` (an all-specs level-60 raid's ready check: blessings, mana potions, weapon imbues, soulstones) |
+| `patches/dojo/mod-playerbots/0003-*` | #2596, stacked on it | `mc_<boss>` for the ten Molten Core bosses, each also `_bis66` and `_bis76`; `raid_boss` (a quick level-80 Lucifron); `patchwerk` (10-player) and `patchwerk_bis200`, `patchwerk_bis290` (25-player); `dps_dummy*` benches |
+| `patches/dojo/mod-playerbots/0004-*` | ours, a fix on 0002 | none of its own: `HarvestBenchStats` records a zero dps sample for every non-healer bot of an engaged `name*N` bench run that dealt no damage (upstream skipped it, which raised the per-spec average); healers are told by requested spec (`holy`, `resto`, `disc`), not by damage |
+
+0002 and 0003 follow 0001 in the dojo series and never enter `patches/mod-playerbots`. They keep upstream's author, and stay byte-identical to the PR heads so drift can be tracked (our own fixes go in 0004 and later); 0002's one
+conflict with our series is the registration in `src/Script/Playerbots.cpp`, which now follows our
+`AddSC_RaidVehicleTraceScripts()` (production patch 0020). All harness code is in `src/Test` behind
+`PLAYERBOTS_INTEGRATION_TESTS`, so a dojo build without the switch below compiles none of it; but every dojo checkout
+must now carry 0002 to 0004 too (`configure.ps1 -ApplyPatches` adds them), as `patches.ps1` requires the whole series.
+
+0002 and 0003 track PRs that are still open upstream. When upstream merges or reworks #2595 or #2596, or touches the
+registration block in `Playerbots.cpp`, drop 0002/0003 and re-check 0004 (merged: the harness arrives with the next upstream move) or
+refresh them from the new PR heads. The nightly `patches` workflow then fails at its "Apply the dojo's patch series"
+step, and the `patch-drift` issue it opens (whose text names `patches/mod-playerbots`) comes from the dojo series, not
+from the production one: check which step failed before rebasing anything.
+
+### Build with the harness
+
+```powershell
+pwsh -NoProfile -File scripts/dojo/configure.ps1 -Layout <layout.json> -Variant training -ApplyPatches -IntegrationTests
+pwsh -NoProfile -File scripts/dojo/build.ps1 -Layout <layout.json> -Jobs 4
+```
+
+`-IntegrationTests` passes `-DPLAYERBOTS_INTEGRATION_TESTS=ON` (mod-playerbots.cmake's own option; without the switch
+configure passes `OFF`, so a reconfigured tree never keeps an old `ON`). Configure checks that the value reached the
+cache and the modules project and that the harness helpers were copied to `bin/RelWithDebInfo/integration-tests/`, and
+records `integration_tests` in `dojo-configure.json`. Build refuses a cache that disagrees with that receipt and checks
+the link both ways: with the switch, `modules.lib` and `worldserver.pdb` name `AddPlayerbotsIntegrationTestScripts`
+and the helpers are present; without it, `modules.lib` does not define it. Any variant and acceptance switch may be
+combined with it (a raid or offline acceptance build also carries mod-leeroy, which a harness run keeps off; see below). Flipping it recompiles the modules target (its definition is on every module source); build only
+while the owner is offline. The live build (`scripts/ac-build.sh`) and the CI `build` workflow never set it.
+
+### Run it
+
+Run it only while the owner is offline, like every dojo build and run: a run can hold up to ten concurrent bench raids
+plus the first boot's pool build on the machine that serves the live realm (memory `dojo-not-while-owner-online`: the
+live world tick went from 100 to 700 ms under dojo load). No dojo job enforces this; it is the operator's rule.
+
+On a realm already set up (`db-init`, `db-start`, `schema-build`; see *Training realm*), with the dojo world stopped
+and the new build staged:
+
+```bash
+cd dojo
+python -m leeroy_dojo realm --layout <layout.json> provision
+python -m leeroy_dojo realm --layout <layout.json> pb-acceptance                       # self_test bot_smoke ready_check
+python -m leeroy_dojo realm --layout <layout.json> pb-acceptance --scenario raid_boss --scenario patchwerk
+python -m leeroy_dojo realm --layout <layout.json> pb-acceptance --prepare-only [--fresh-db]
+```
+
+`--scenario` takes what `run_test.py` takes: names, prefixes (`mc` is every Molten Core boss), `name*N` benches and
+`all`, repeated or space or comma separated. `--prepare-only` runs the preflight and step 2's mod-leeroy and arena
+refusals, then steps 3 and 4, and stops; it needs no committed candidate. The job:
+
+1. refuses a running dojo world, runs the preflight and requires a committed candidate: clean checkouts matching the
+   configure and link receipts of an `-IntegrationTests` build, and a staged worldserver that is the linked one;
+2. requires mod-leeroy provably off and no arena scenario, as raid acceptance does: when the build carries mod-leeroy
+   (`-RaidAcceptance` or `-OfflineAcceptance`, or `mod_leeroy` in the configure receipt's loader list), the runtime's
+   `mod_leeroy.conf` must say `Leeroy.Enable`, `Leeroy.HumanGuid` and `Leeroy.GuildId = 0` (without the file the
+   module runs its compiled defaults: enabled, its guild bridge on 127.0.0.1:7878, the live bridge's port), and
+   `mod_dojo.conf` must pin no `Dojo.Scenario.Manifest`; then checks the dojo MySQL instance's identity and the dojo's
+   free world and RA ports;
+3. creates the three harness schemas in the dojo instance, `<auth>_pbtest`, `<characters>_pbtest` and
+   `<playerbots>_pbtest` (`dojo_auth_pbtest` with the example layout), and grants the dojo's restricted user on them;
+   `--fresh-db` drops and recreates those three first. The world schema is the dojo's own, shared and never updated;
+4. writes the harness's `test_env` (upstream's `KEY=VALUE` format) to `<runtime>/secrets/test_env`: the three
+   `AC_*_DATABASE_INFO` overrides on those schemas, `AC_UPDATES_ENABLE_DATABASES=3` (login and characters, never
+   world) and `AC_PLAYERBOTS_ADD_CLASS_ACCOUNT_POOL_SIZE` at the build's stock value, because the training rules keep
+   that pool at 0 and the harness draws its bots from it;
+5. starts the staged worldserver with the instance's configs (working directory the runtime), its environment cleared
+   of every inherited `AC_*` override and given exactly `test_env`, `AC_PLAYERBOTS_INTEGRATION_TEST_RUN`,
+   `AC_CONSOLE_ENABLE=0` and `AC_LEEROY_ENABLE=0` (mod-leeroy off whatever its file says); the harness enforces its own
+   bot settings in code (random bots off, react delay, autogear). On Windows the process runs in a job object that
+   kills it when the job's handle closes, so it dies with this tool (a closed terminal, a stopped background task)
+   instead of running on unattended; `kill_on_close` in the receipt says whether Windows accepted that;
+6. waits until the harness stops the world (default 3600 s, `--timeout` 60-21600), or kills it and fails the run.
+
+The first boot on empty harness schemas creates the add-class bot pool (50 accounts by default) and takes several
+minutes; later runs reuse it. The world's PID record and the updater's option file are cleared after the run. A PID
+record that another world changed meanwhile, or a world still alive 60 s after its kill (its PID record is then kept),
+fails the run; the receipt is written either way.
+
+Should a harness world ever outlive its job (`kill_on_close` false, or the tool killed between spawn and assignment),
+`realm world-stop` cannot end it: RA authenticates against the dojo's own auth schema, which the harness world does not
+use. Stop it by its executable path, which is the dojo runtime's, never the live one, and by the PID it recorded:
+
+```powershell
+$rt = '<runtime>'   # the layout's roots.runtime, never F:/azerothcore/build
+$exe = (Resolve-Path "$rt/bin/worldserver.exe").ProviderPath
+Get-Process worldserver | Where-Object Path -eq $exe | Select-Object Id, Path
+Stop-Process -Id (Get-Content "$rt/run/worldserver.pid")   # only after the line above showed that Id and path
+```
+
+A `test_env` left by an older layout (another dojo port, user or schema names) fails the preflight, and with it every
+dojo job. `pb-acceptance` and `pb-acceptance --prepare-only` recover by themselves: when that file is the preflight's
+only failure they rewrite it, then run the strict preflight again. Deleting `<runtime>/secrets/test_env` is also safe;
+the next run writes it again.
+
+Passed means: the worldserver exited 0, `test_results.json` exists and parses, every result in it passed and every
+requested name, prefix or bench has a result. Anything else fails, a timeout included. The receipt is
+`<data>/runs/<stamp>-pb-acceptance-<id>/`: `report.json` (scenarios, candidate revisions and hashes, preflight, schemas,
+`test_env` without its password, exit code, timeout, the parsed results and every problem), `test_results.json`,
+`worldserver.out` and the run's `Server.log`, `Playerbots.log`, `Errors.log` and `DBErrors.log` where written. A
+`test_results.json` left in the runtime by an earlier run is moved into the new receipt as `stale-test_results.json`.
+
+Upstream's `run_test.py` is not used: it starts the worldserver beside it without the instance's configs, and refuses
+while any `worldserver.exe` runs, which here is always the live one. The dojo's own checks replace it. The preflight
+also reads `<runtime>/secrets/test_env` whenever it exists and refuses a database target that is not loopback, not the
+dojo instance's port or not the matching harness schema, a live schema, endpoint or user, a missing database or
+updates key, an updates mask with the world bit, and any other key (ports and paths stay in the training configs); a
+malformed line is refused without being echoed. For every job it also refuses a training `mod_leeroy.conf` that leaves
+the guild bridge on at a host off loopback or on a live port (mod-leeroy's default 7878 and the live install's own
+`Leeroy.Bridge.Port` included). It cannot judge a missing `mod_leeroy.conf`, because whether the staged worldserver
+carries mod-leeroy is in the build receipts; the jobs that start that world check those. `realm db-check` counts the
+three harness schemas and the user's grants on them once they exist, and ignores harness names a layout cannot have
+(a 42-48 character schema leaves no room for `_pbtest`).
+`test_env` holds the dojo password: it stays in the owner-only `secrets` folder and is never committed.
+
 ## Layout
 
 The dojo keeps everything apart from the installed server. A layout file
@@ -641,7 +1220,8 @@ schema (this machine under any name: loopback, host name or interface address,
 is the live server) or uses the live database user; a production or busy port,
 whether the layout requests it or a training `worldserver.conf` or
 `authserver.conf` would bind it (a missing key means AzerothCore's default);
-a non-loopback dojo endpoint; missing client data; and a core or playerbots
+a non-loopback dojo endpoint; a `runtime/bin/configs` that is not a link to the
+training configs (core #28351 reads module configs there); missing client data; and a core or playerbots
 checkout that does not descend from the baseline commits in the provenance
 manifest. A candidate for a core move is rebased onto a newer upstream and no
 longer descends from the live checkouts: its layout names those upstream commits
@@ -709,7 +1289,7 @@ core into its own build root. Both run the preflight first and stop unless it
 passes; neither uses `ac-build.sh` or touches the live build.
 
 ```powershell
-pwsh -NoProfile -File scripts/dojo/configure.ps1 -Layout <layout.json> [-Variant disabled|training]
+pwsh -NoProfile -File scripts/dojo/configure.ps1 -Layout <layout.json> [-Variant disabled|training] [-IntegrationTests]
 pwsh -NoProfile -File scripts/dojo/build.ps1 -Layout <layout.json> [-Jobs 4]
 ```
 
@@ -757,15 +1337,19 @@ command line or a log.
 | `db-init` | writes `<server root>/my.ini` (loopback, its own port and data folder, X plugin, named pipes, shared memory, binary log and performance schema off, a small buffer pool) and initializes a fresh data folder with the installed MySQL binaries; an `--init-file` sets the root password, creates the four dojo schemas and a user with `ALL` on exactly those (`_` escaped in the grants) and nothing else |
 | `db-start` / `db-stop` / `db-status` | runs `mysqld --defaults-file=<my.ini>` as a hidden below-normal-priority process (never a Windows service), shuts it down with `mysqladmin shutdown`, reports it |
 | `db-check` | the instance's identity and options, its schema set, its users, the restricted user's exact grants and four refusals (create a schema, read `mysql.user`, grant itself more, drop another schema's table) |
-| `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json`; `--scenario` pins a manifest's hash in `mod_dojo.conf` |
+| `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json` and links `bin/configs` to it (below); `--scenario` pins a manifest's hash in `mod_dojo.conf` |
 | `schema-build` | runs the staged worldserver with `--dry-run`: the core's own auto-setup builds and updates the dojo schemas from the dojo core's SQL (`SourceDirectory`), the playerbots module's included, then loads the world once and exits |
 | `accounts` | creates the RA admin (gm level 3, password kept in `secrets/ra.json`) and the fixture account (its password discarded) and points realm 1 at the dojo world port |
-| `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
+| `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment, `bin/configs` linked first), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
 | `acceptance --scenario <json>` | opens the training arena, verifies both actors, closes it and compares the fixture rows before and after (see below) |
 
 The training configs are each `.dist` with a reviewed set of differences:
 loopback `BindIP` and `Ra.IP`, `MapUpdate.Threads = 0`, no console, RA on,
-SOAP off and no raised process priority for the worldserver; for playerbots,
+SOAP off and no raised process priority for the worldserver, and live's
+`Death.CorpseReclaimDelay.PvE = 0` (core #28716 holds a rez accept for the
+delay, which live never has; PvP keeps the stock delay; an instance provisioned
+before that rule fails the preflight until `provision --configs-only --only
+worldserver.conf` rewrites its config); for playerbots,
 no random-bot population, accounts, guilds or arena teams, no queues and no
 cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every
@@ -776,6 +1360,19 @@ before any start, and the armed worker checks the effective values again
 world buffs, random-bot settings) and refuses its scenario if any differs.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
+
+Where the worldserver finds its module configs depends on the core. Up to
+03fe7958 it reads `configs/modules/` relative to its working directory, the
+instance. Core #28351 (36f812e9e, in 020e207d) reads them on Windows from
+`<exe dir>/configs/`, which is the instance's `bin/configs/`, and a first boot
+without them dies ("Not found modules config files", "Playerbots database is not
+specified"). So `provision`, `schema-build`, `world-start` and `pb-acceptance`
+make `bin/configs` a junction (a directory symlink elsewhere) to the instance's
+`configs/` before the worldserver runs: both cores read the one copy the
+preflight checks. It is idempotent and refuses anything else already at
+`bin/configs` and a `configs/` inside the live configs or build. The preflight
+fails a `bin/configs` that is not a link to the training configs, since that core
+would load module configs (the playerbots database among them) no check had read.
 
 ### Scenarios and fixtures
 
@@ -845,11 +1442,13 @@ all be the dojo instance. Its report goes to
 
 ### The playerbots hook
 
-The dojo's only change to mod-playerbots is an external-controller interface
+The dojo's own change to mod-playerbots is an external-controller interface
 in `PlayerbotAI` (`src/Bot/PlayerbotAI.{h,cpp}`), shipped as a reviewed patch
 series in [`patches/dojo/mod-playerbots/`](../patches/dojo/mod-playerbots)
-(never `patches/mod-playerbots/`, which `scripts/ac-snapshot.sh` owns). It is
-inert until a caller acquires a bot:
+(never `patches/mod-playerbots/`, which `scripts/ac-snapshot.sh` owns). The
+same series also carries upstream's integration-test harness (0002 and 0003,
+see *Playerbots integration tests*). The interface is inert until a caller
+acquires a bot:
 
 - `AcquireExternalControl(owner)` returns an epoch, unique for the process's
   lifetime, or 0 for a self-bot, a bot with a game-client master or one that
@@ -884,6 +1483,11 @@ the wrong order are refused. `-Apply` applies a missing tail with `git am
 --3way` and never resets or drops a commit. Keep unreleased production fixes in
 the committed production series before building their isolated candidate;
 do not rewrite the provenance baseline to make a candidate pass.
+
+When the layout names `roots.dungeonclear` and `mod-dungeon-clear`, `patches.ps1` also checks (never applies) that
+clone: tracked files clean and its last N commits, N being the source's `patches/mod-dungeon-clear` series, equal the
+series by stable patch id in order. A candidate whose `patches/` holds extra dc patches expects them in the clone; the
+failure names the first differing patch with both ids.
 It also checks the gate's place in `UpdateAI` on every run, as the pin
 guard check does. The nightly `patches` workflow applies the series on top of
 `patches/mod-playerbots` and runs the playerbots codestyle check.
@@ -1371,12 +1975,94 @@ episode is aborted and excluded, and that a deleted final chunk and a crash
 before the footer are both caught. It writes only under its output directory
 (a new temporary directory by default) and exits 0 when every check passes.
 
+## Micro-sim: Death and Decay
+
+`leeroy_dojo.microsim` is an offline simulator of one raid mechanic, Lady Deathwhisper's Death and Decay, used to
+optimise the bots' answer to it before anything is built natively. It needs no server: numpy (the `microsim`
+extra) for the simulator, its fidelity gate and the sweep, and Torch for the trainer only. Nothing else in the
+package imports it, and its package, CLI and `extract` need neither (`test_package.py` enforces both).
+
+- **Arena** (`arena.py`). Facts from the core script and Spell.dbc: cast on a random member of the threat list,
+  first at 10 s and then every 22-30 s; 8 yd radius plus the target's 1.5 yd reach (9.5 yd); 10 s; a tick on
+  landing (`SPELL_ATTR5_EXTRA_INITIAL_PERIOD`) and every second after, 11 in all; who holds the aura is re-read
+  every 500 ms of map time, rounded up to a map update. Clocks are drawn at reset, so a step is deterministic and
+  resolved exactly between its start and end.
+- **Current rule** (`rules.py`). The bots' answer as mod-leeroy's mechanic responder gives it: perceive on the next
+  AI update (`ReactDelay` 100 ms plus up to 200 ms, a floor every rule shares), a further delay and a caster's
+  cast lock, a straight walk to 11.1 yd from the centre, and the mechanic guard holding them out (with a leak).
+  `evaluate(rule)` is the shared evaluator and the hook for a program-search loop: any callable from a view to
+  velocities.
+- **Fidelity gate** (`fidelity.py`). The rule is calibrated on his combat log (its Death and Decay at the
+  millisecond) and his stored `tg_` Deathwhisper pulls; every check is labelled as a calibration target or held
+  out (offline raids, per-role time inside, stays, random targets, first tick to exit), and the gate passes only
+  when all are within 2x. Pulls whose recorded boss cast list is full (the recorder keeps 64) are left out: their
+  later casts are missing while the members' totals cover the whole pull.
+- **Optimisers.** `sweep.py`: CMA-ES over the rule's constants (X2). `ppo.py`: one small shared policy, PPO in the
+  batched Torch environment (`torch_env.py`; a test holds its float64 step to the numpy reference exactly, and its
+  float32 step in aggregate), rewarded for fewer ticks and less DPS lost, with a KL pull toward a behaviour-cloned
+  model of his movement (`style.py`, from his tap read on a bot's clock). `compare.py` runs everything on the same
+  layouts, targets and clocks, with a discriminator's AUC between his steps and each one's.
+
+Data and outputs live outside the repository, in the directory given by `--data` (or `$LEEROY_MICROSIM_DATA`);
+here that is `F:/azerothcore/dojo-data/microsim/`. `extract` reads the live databases read-only (a `mode=ro` URI,
+and SQLite's backup API for the tap).
+
+```bash
+uv venv --python 3.12 F:/azerothcore/dojo-runtime/microsim-venv
+py=F:/azerothcore/dojo-runtime/microsim-venv/Scripts/python.exe
+uv pip install --python $py -e "dojo[test,microsim]"
+uv pip install --python $py torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+export LEEROY_MICROSIM_DATA=F:/azerothcore/dojo-data/microsim
+$py -m leeroy_dojo.microsim extract --mind-db F:/azerothcore/mind-data/mind.db \
+    --log <combat log> --move-db F:/azerothcore/mind-data/telemetry/move.db
+$py -m leeroy_dojo.microsim calibrate && $py -m leeroy_dojo.microsim gate
+$py -m leeroy_dojo.microsim style && $py -m leeroy_dojo.microsim sweep
+$py -m leeroy_dojo.microsim train --lam 0.1 --seed 0 --iterations 200 --envs 256
+$py -m leeroy_dojo.microsim compare
+```
+
+**Halion arena** (`--arena halion`: `halion_arena.py`, `halion_rules.py`, `halion_gate.py`). Fiery Combustion in
+the physical realm, 10/25 and heroic: the 30 s debuff adds a mark every 2 s; when it ends (here: the RS strategy's
+own removal at one of its two fixed spots, expiry or death) a blast hits the carrier's allies within 12 yd and a fire
+of 6 x (1 + 0.1 x stacks) yd burns for 60 s, ticking every second (heroic adds a stacking 16 s debuff); Meteor Strike
+and Flame Breath are obstacles. The current rule is playerbots' RS answer (Nitro Boosts to the spot, the scripted
+removal there, no dispel) plus stock `avoid aoe`, which reads the fire at its unscaled 6 yd plus both reaches. Its
+gate first scouts the stored pulls (a full boss cast list, the owner's own carries, a raid down through the casts
+each rule a pull out) and then needs a combat log: `extract --arena halion --mind-db ... --log <log>` reads every
+carry and links it to the fire it summoned, and `gate` replays each one on the real layout, calibrated on carry time
+with the rest held out. Through each replay every member's realm follows its logged (or inferred) twilight spans, the
+RS spot in use follows the logged meteors' ping-pong (a marker placed mid-carry turns the carrier), and nothing after
+the end of the log window the measured counts come from is simulated; a carry whose fire outlives that
+window is kept, and the listing counts it as truncated. A count check is judged within 2x once it reaches 10, by an exact Poisson test below that;
+PASSED needs two informative held-out checks that do not follow from carry time, else the gate is INCONCLUSIVE (data)
+and says about how many more bot carries it needs. Without a log it reports BLOCKED (data) and what would close it.
+No optimiser runs for this arena until its gate passes;
+`compare` evaluates the current rule only, each recorded pull under its own difficulty (a pull whose difficulty
+cannot be read is listed and left out). Its data lives in its own directory (here
+`F:/azerothcore/dojo-data/microsim-halion/`).
+
+```bash
+$py -m leeroy_dojo.microsim --data $DH --arena halion extract --mind-db F:/azerothcore/mind-data/mind.db --log <log>
+$py -m leeroy_dojo.microsim --data $DH --arena halion gate
+```
+
+Every command runs at below-normal priority with at most `--threads` (4) math threads. `train` writes
+`runs/<lam>-<seed>/` (`pid`, `log.jsonl`, `ckpt.pt`, `policy.npz`, `summary.json`), resumes from its checkpoint,
+and stops cleanly at the next iteration when `<data>/STOP` or the run's own `STOP` file appears.
+
+**GPU.** `train` runs on the CPU unless given `--device cuda`; it never picks the GPU on its own. The GPU is used
+only on the owner's explicit go: his go for this trainer is recorded in the PM log on 2026-12-12 ("go ahead and use
+the GPU for the RL training", a 2 GB cap, beside the live Ollama model). With `--device cuda` install the CUDA wheel
+instead (`--index-url https://download.pytorch.org/whl/cu126`) and keep `--vram-gb 2`: it caps Torch's caching
+allocator (`set_per_process_memory_fraction`), and the CUDA context (about 0.3-0.5 GB) comes on top of it. The run
+logs its VRAM peak in `summary.json`. Never touch Ollama to make room.
+
 ## Development
 
-The package is standard library only and targets Python 3.12, which current
-PyTorch wheels support and which is already installed here for the voice
-service; its environment is kept apart from the mind's and the voice
-service's.
+The package is standard library only (the optional micro-sim aside, see
+above) and targets Python 3.12, which current PyTorch wheels support and
+which is already installed here for the voice service; its environment is
+kept apart from the mind's and the voice service's.
 
 ```bash
 uv venv --python 3.12 dojo/.venv

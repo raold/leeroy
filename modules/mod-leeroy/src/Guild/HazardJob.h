@@ -27,5 +27,23 @@ void DojoHazardOwner(std::uint32_t guid);
 // anchor on the reference's map, measured as it measures them, in every phase (each zone keeps its phase mask:
 // HazardZonesFor gives one body its share). The mechanic responder keeps its spots clear of them.
 std::vector<HazardZone> ScanHazardZones(Player* reference, std::vector<HazardPoint> const& anchors);
+// World thread, read-only, while the job is on (none otherwise): the walking npcs on the proximity list round the bot,
+// in its phases, each with what it catches when set off (HazardBlaster), from a scan at the moment of asking, not the
+// last pass (up to half a second old, it missed a slime that spawned since). A playerbot cannot move while it casts:
+// GroupRezJob begins no rez where one comes (HazardBlastComes), and walks a rezzer refused for that to a spot out of
+// their lanes (HazardLaneBands, HazardRezSpots).
+std::vector<HazardBlaster> HazardBlastersNear(Player* bot);
+// World thread, from the last pass, for a member it found aware (false otherwise): the exit's guard would move it
+// (HazardMovingThreat, its walk's end as the heading). A playerbot cannot move while a module holds its AI:
+// GroupRezJob keeps no walker's AI held once it is threatened, and leaves the exit to move it.
+bool HazardThreatenedFor(Player* bot);
+// World thread, whatever Leeroy.Hazards.Enable says: the owner whose group this job serves (Leeroy.HumanGuid while
+// the module is on, else 0; the dojo's synthetic leader in its training binary), and whether a body of his group is
+// one of its cast members. The humanizer (HumanizerJob) serves the same bodies.
+std::uint32_t HazardContextOwner();
+bool HazardCastMember(Player* bot, Player* owner);
+// World thread, from the last pass, for a member it found aware (false otherwise): it stands in a known ground hazard
+// that concerns it.
+bool HazardStandsIn(Player* bot);
 }
 #endif

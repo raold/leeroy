@@ -25,11 +25,11 @@ def add_parser(sub) -> None:
     raids.add_argument("--scenario", action="append", choices=("valithria", "twins", "poison", "lk-terenas", "lk-defile"),
                        help="repeat to select gates; defaults to Valithria, Twins and Living Poison")
     offline = cmds.add_parser("offline-acceptance", help="prepare a synthetic guild and observe a real offline raid job")
-    offline.add_argument("--target", required=True, choices=("toc-beasts", "toc-full", "ulduar-full", "ulduar-route", "toc-slime-pools", "toc-slime-pools-control",
+    offline.add_argument("--target", required=True, choices=("toc-beasts", "toc-full", "toc-full-anub-wipe", "ulduar-full", "ulduar-route", "toc-slime-pools", "toc-slime-pools-control",
         "ulduar-xt", "ulduar-restart", "ulduar-tank-restart", "ulduar-forced-tank-restart",
         "icc-deathwhisper", "icc-gunship", "icc-valithria", "icc-valithria-frontier", "offline-reserves",
         "naxx-gothik-pass", "naxx-gothik-pass-control", "toc-anub-intro", "toc-anub-pass", "offline-native-stall",
-        "icc-saurfang-intro", "icc-saurfang-intro-control"))
+        "icc-saurfang-intro", "icc-saurfang-intro-control", "icc-anchor-fall", "icc-anchor-fall-dead"))
     offline.add_argument("--toc-worm-support", action="store_true", help="measure the candidate worm support in this isolated run")
     offline.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")
@@ -37,10 +37,45 @@ def add_parser(sub) -> None:
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     yogg = cmds.add_parser("yogg-acceptance", help="observe one real Yogg brain-team wave and its actual illusion")
     yogg.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
+    poison = cmds.add_parser("poison-acceptance",
+                             help="a dungeon-clear-led party in Naxxramas' Living Poison hall: crossing, resting or a rez in its lanes")
+    poison.add_argument("--case", required=True, choices=("cross", "rest", "rez", "rez-solo", "clouds", "follow"))
+    poison.add_argument("--runs", type=int, default=3, help="consecutive runs of the case (default 3); it passes only if all pass, and fewer than 3 is a sample, never a pass")
+    humanizer = cmds.add_parser("humanizer-ab",
+                                help="paired runs of a case with mod-leeroy's humanizer off (measuring) and on, judged "
+                                     "against its kill and success criteria")
+    humanizer.add_argument("--case", required=True,
+                           choices=("toc-slime-pools", "poison-cross", "poison-clouds", "poison-follow"))
+    humanizer.add_argument("--pairs", type=int, default=3,
+                           help="control/treatment pairs (default 3); fewer than 3 is a sample, never a receipt")
+    humanizer.add_argument("--flip", choices=("enable", "profiles"), default="enable",
+                           help="what the sides differ in: the humanizer itself (default), or its skill profiles with "
+                                "the humanizer on both sides (judged on the spread between members; use 5 pairs)")
+    deathwhisper = cmds.add_parser("deathwhisper-ab",
+                                   help="#606's Deathwhisper A/B: icc-deathwhisper with Leeroy.Mechanics.Spacing and "
+                                        "StopCasts 0 against 1, judged per phase on Death and Decay hits")
+    runs = deathwhisper.add_mutually_exclusive_group(required=True)
+    runs.add_argument("--pairs", type=int,
+                      help="run this many alternating control/treatment pairs (4 or more; fewer is not_exercised)")
+    runs.add_argument("--receipts", nargs="+", type=Path,
+                      help="judge these offline-acceptance --target icc-deathwhisper run folders, in run order, two "
+                           "to a pair")
     from .campaign import GATES
     campaign = cmds.add_parser("gate-campaign", help="require consecutive complete gate pairs on one candidate")
     campaign.add_argument("--gate", required=True, choices=tuple(GATES))
     campaign.add_argument("--runs", type=int, default=3, help="3-100 consecutive pairs; any failure stops the campaign")
+    pb = cmds.add_parser("pb-acceptance",
+                         help="run upstream's playerbots integration-test harness headless on the stopped dojo world")
+    pb.add_argument("--scenario", action="append", dest="scenarios",
+                    help="a scenario, a prefix of several, name*N for a bench or all (repeatable, or space or comma "
+                         "separated); default self_test, bot_smoke and ready_check")
+    pb.add_argument("--timeout", type=int, default=3600,
+                    help="seconds before the worldserver is killed and the run fails (default 3600; the first boot "
+                         "builds the bot pool)")
+    pb.add_argument("--fresh-db", action="store_true",
+                    help="drop and recreate the three harness schemas first (the next boot rebuilds the bot pool)")
+    pb.add_argument("--prepare-only", action="store_true",
+                    help="create the harness schemas and write test_env, then stop")
     vt = cmds.add_parser("valithria-encounter",
                          help="full Valithria pulls of a fixed ten-player bot raid, healer focus off and on")
     vt.add_argument("--run", action="append", dest="runs",
@@ -170,6 +205,9 @@ def run(args: argparse.Namespace) -> int:
             from .offline import run as run_offline
             report = run_offline(layout, target=args.target, toc_worm_support=args.toc_worm_support, profile=args.profile)
             print(f"Offline acceptance: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            from .offline_anchor import summary as anchor_summary
+            if line := anchor_summary(report):
+                print(f"     {line}")
             return 0 if report["ok"] else 1
         elif command == "lead-acceptance":
             from .lead import run as run_lead
@@ -186,10 +224,55 @@ def run(args: argparse.Namespace) -> int:
             report = run_yogg(layout, profile=args.profile)
             print(f"Yogg wave: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             return 0 if report["ok"] else 1
+        elif command == "poison-acceptance":
+            from .poison import gate as gate_poison, group_rez_note
+            report = gate_poison(layout, case=args.case, runs=args.runs)
+            print(f"Living Poison {args.case}: {report['passed_runs']}/{args.runs} runs passed"
+                  + (" (a sample, not a pass)" if report["sample_only"] else "")
+                  + f"; {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report) + f" ({report['out']})")
+            return 0 if report["ok"] else 1
+        elif command == "humanizer-ab":
+            from .humanizer import run as run_humanizer, summary_line
+            report = run_humanizer(layout, case=args.case, pairs=args.pairs, flip=args.flip)
+            print(summary_line(report))
+            for problem in report["problems"] + [f"note: {n}" for n in report["notes"]]:
+                print(f"     {problem}")
+            return 0 if report["ok"] else 1
+        elif command == "deathwhisper-ab":
+            from .deathwhisper import judge as judge_deathwhisper, receipts_out, run as run_deathwhisper, summary_line
+            report = (judge_deathwhisper(args.receipts, out=receipts_out(layout)) if args.receipts
+                      else run_deathwhisper(layout, pairs=args.pairs))
+            print(summary_line(report))
+            for problem in report["problems"] + [f"note: {n}" for n in report["notes"]]:
+                print(f"     {problem}")
+            return 0 if report["ok"] else 1
         elif command == "gate-campaign":
             from .campaign import run as run_campaign
+            from .poison import group_rez_note
             report = run_campaign(layout, gate=args.gate, runs=args.runs)
-            print(f"Gate campaign: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            print(f"Gate campaign: {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report)
+                  + f" ({report['out']})")
+            return 0 if report["ok"] else 1
+        elif command == "pb-acceptance":
+            from .pbharness import DEFAULT_SCENARIOS, HarnessError, prepare_checked
+            from .pbharness import run as run_harness
+            try:
+                if args.prepare_only:
+                    prepare_checked(layout, fresh=args.fresh_db)
+                    return 0
+                report = run_harness(layout, scenarios=args.scenarios or DEFAULT_SCENARIOS, timeout=args.timeout,
+                                     fresh_db=args.fresh_db)
+            except HarnessError as e:
+                print(f"realm pb-acceptance: {e}", file=sys.stderr)
+                return 1
+            for result in report.get("results") or []:
+                if isinstance(result, dict):
+                    step = f" (failed step {result.get('failedStep')!r})" if result.get("passed") is not True else ""
+                    print(f"{'ok  ' if result.get('passed') is True else 'FAIL'} {result.get('name')}{step}")
+            for problem in report["problems"]:
+                print(f"     {problem}")
+            print(f"Playerbots harness: {'passed' if report['ok'] else 'NOT passed'} "
+                  f"(exit {report.get('exit_code')}; {report['out']})")
             return 0 if report["ok"] else 1
         elif command == "valithria-encounter":
             from .raids import ENCOUNTER_RUNS, encounter

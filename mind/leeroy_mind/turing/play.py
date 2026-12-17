@@ -3,7 +3,10 @@ bodies move compared with his, from the training ground's 1 Hz `tg_track` positi
 Plain Python, read-only, no model. Nothing here changes behaviour; it is the next round's "before".
 
 Positions in `tg_track` are 0.1 yd. Dead members, the second of a jump, the fights where vehicles or phasing can make
-positions coincide (EXCLUDED_CONTEXTS) and teleports (steps over TELEPORT yd/s) never count.
+positions coincide (EXCLUDED_CONTEXTS) and teleports never count: a bot's step over TELEPORT yd/s, and his over
+SPEED_SLACK times his run speed as his movement tap (telemetry/move.db, beside mind.db) recorded it during the pull, at
+least TELEPORT; with no recorded speed, over HIS_TELEPORT. He plays with a run-speed aura (21-34 yd/s), so a bots'
+cut would drop most of his moving seconds; his running band (RUN) scales with that speed the same way.
 Only his own pulls (`kind = 'his'`) of at least MIN_PULL_MS are read, over the last READ_DAYS days at
 least, by the primary key's pull prefix, so the read is bounded by the pulls in that time.
 
@@ -15,7 +18,7 @@ Definitions, each over the alive members of a pull and a second with a sample:
   over those starts; the null circularly shifts each bot's own series by a seeded random amount, NULL_SHIFTS
   times, which keeps every bot's rhythm; the ratio is observed over null;
 - heading: median absolute heading change in degrees between two consecutive running seconds
-  (steps of RUN yd/s, so blinks and walking are out);
+  (steps of RUN yd/s, his scaled to his run speed, so blinks and walking are out);
 - online_fraction: members online at hourly samples, reconstructed backwards from
   `cast_member.online` through the `login` and `logout` events (the last one up to PRIOR_DAYS before the
   window, else the opposite of the first one after it, else now);
@@ -27,9 +30,14 @@ Logs and output carry numbers only."""
 import json
 import math
 import random
+import sqlite3
 import statistics
 from bisect import bisect_right
 from collections import defaultdict
+from pathlib import Path
+
+from leeroy_mind.telemetry import movedb
+from leeroy_mind.telemetry.protocol import MOUNTED
 
 from .panel import Metric
 
@@ -37,6 +45,9 @@ EXCLUDED_CONTEXTS = ("616:", "631:2:", "724:6:")  # Malygos, the gunship, Halion
 MOVING = 1.0          # yd/s: a step over this is moving
 RUN = (3.0, 8.5)      # yd/s: the running speeds a heading change is measured at
 TELEPORT = 30.0       # yd/s: a longer step is a jump, not movement
+BASE_RUN = 7.0        # yd/s: a player's own run speed, which RUN brackets
+HIS_TELEPORT = 45.0   # yd/s: his cut for a pull his tap has no run speed for (his aura ran at 21-34 yd/s)
+SPEED_SLACK = 1.3     # a 1 Hz step at a recorded run speed may run this much longer (the stamps' jitter, a blink)
 UNIT = 0.1            # yd per stored position unit
 NULL_SHIFTS = 20
 MIN_PULL_MS = 20_000
@@ -61,9 +72,52 @@ def _series(data):
 
 
 def _pulls(conn, lo: float, end: float):
-    rows = conn.execute("SELECT id, context FROM tg_pull WHERE kind='his' AND start_ms>=? AND start_ms<? "
-                        "AND end_ms-start_ms>=?", (int(lo * 1000), int(end * 1000), MIN_PULL_MS)).fetchall()
-    return [r[0] for r in rows if not r[1].startswith(EXCLUDED_CONTEXTS)]
+    """[(id, start_ms, end_ms)] of his pulls in the window."""
+    rows = conn.execute("SELECT id, context, start_ms, end_ms FROM tg_pull WHERE kind='his' AND start_ms>=? "
+                        "AND start_ms<? AND end_ms-start_ms>=?",
+                        (int(lo * 1000), int(end * 1000), MIN_PULL_MS)).fetchall()
+    return [(r[0], r[2], r[3]) for r in rows if not r[1].startswith(EXCLUDED_CONTEXTS)]
+
+
+def _move_path(conn):
+    """move.db beside the database `conn` reads (mind-data/telemetry/move.db); None for one in memory."""
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+    except sqlite3.Error:
+        return None
+    return movedb.path_for(Path(row[2]).parent) if row and row[2] else None
+
+
+def _his_speeds(path, human, pulls):
+    """{pull: his highest run speed on foot in yd/s} as his tap recorded it during each pull it covers; {} with no
+    readable move.db."""
+    if path is None or not Path(path).is_file():
+        return {}
+    try:
+        conn = movedb.open_read(path)
+    except sqlite3.Error:
+        return {}
+    try:
+        if movedb.schema_problem(conn):
+            return {}
+        out = {}
+        for pid, start_ms, end_ms in pulls:
+            (top,) = conn.execute("SELECT MAX(speed) FROM sample WHERE t>=? AND t<=? AND guid=? AND (f & ?)=0",
+                                  (start_ms, end_ms, human, MOUNTED)).fetchone()
+            if top:
+                out[pid] = top / 100.0
+        return out
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
+def _his_bounds(speed):
+    """(teleport cut, running band) in yd/s for his steps: from his recorded run speed, else the fallback."""
+    if speed is None:
+        return HIS_TELEPORT, (RUN[0], HIS_TELEPORT / SPEED_SLACK)
+    return max(TELEPORT, speed * SPEED_SLACK), (RUN[0], max(RUN[1], speed * RUN[1] / BASE_RUN))
 
 
 def _tracks(conn, pull):
@@ -78,15 +132,15 @@ def _tracks(conn, pull):
     return out
 
 
-def _steps(series):
-    """{second: (dx, dy)} in yd over one second, both ends alive, jumps left out."""
+def _steps(series, teleport=TELEPORT):
+    """{second: (dx, dy)} in yd over one second, both ends alive, jumps (steps over `teleport`) left out."""
     out = {}
     for t, (x, y, h) in series.items():
         prev = series.get(t - 1)
         if prev is None or h <= 0 or prev[2] <= 0:
             continue
         dx, dy = (x - prev[0]) * UNIT, (y - prev[1]) * UNIT
-        if math.hypot(dx, dy) <= TELEPORT:
+        if math.hypot(dx, dy) <= teleport:
             out[t] = (dx, dy)
     return out
 
@@ -98,12 +152,13 @@ class _Tally:
         self.alive = self.exact = self.crowd = 0
 
 
-def _crowding(tracks, human, tallies):
+def _crowding(tracks, human, tallies, his_teleport=TELEPORT):
     seconds = defaultdict(list)
     for who, series in tracks.items():
+        teleport = his_teleport if who == human else TELEPORT
         for t, (x, y, h) in series.items():
             prev = series.get(t - 1)
-            if h > 0 and not (prev and math.hypot(x - prev[0], y - prev[1]) * UNIT > TELEPORT):
+            if h > 0 and not (prev and math.hypot(x - prev[0], y - prev[1]) * UNIT > teleport):
                 seconds[t].append((who, x, y))  # the second of a jump (an arrival) is not a position
     for members in seconds.values():
         spots = defaultdict(int)
@@ -152,8 +207,8 @@ def _shifted(row, length, rng):
     return {(t + k) % length: v for t, v in row.items()}
 
 
-def _headings(steps, bucket):
-    lo, hi = RUN
+def _headings(steps, bucket, band=RUN):
+    lo, hi = band
     for t, (dx, dy) in steps.items():
         before = steps.get(t - 1)
         if before is None:
@@ -165,16 +220,19 @@ def _headings(steps, bucket):
         bucket.append(360.0 - turn if turn > 180.0 else turn)
 
 
-def _movement(conn, human, lo, end, seed):
+def _movement(conn, human, lo, end, seed, move_path=None):
     tallies = {False: _Tally(), True: _Tally()}
     headings = {False: [], True: []}
     obs_sum = obs_n = null_sum = null_n = 0
-    for pull in _pulls(conn, lo, end):
+    pulls = _pulls(conn, lo, end)
+    speeds = _his_speeds(move_path if move_path is not None else _move_path(conn), human, pulls)
+    for pull, _start, _end in pulls:
+        his_teleport, his_band = _his_bounds(speeds.get(pull))
         tracks = _tracks(conn, pull)
-        _crowding(tracks, human, tallies)
-        steps = {who: _steps(series) for who, series in tracks.items()}
+        _crowding(tracks, human, tallies, his_teleport)
+        steps = {who: _steps(series, his_teleport if who == human else TELEPORT) for who, series in tracks.items()}
         for who, s in steps.items():
-            _headings(s, headings[who == human])
+            _headings(s, headings[who == human], his_band if who == human else RUN)
         rows = [_starts(s) for who, s in steps.items() if who != human]
         length = max((t for row in rows for t in row), default=-1) + 1
         s, n = _herd(rows)
@@ -235,9 +293,10 @@ def _emotes(conn, human, start, end):
             Metric(his / days, his))
 
 
-def play_panel(conn, *, human: int, start: float, end: float, seed: str) -> dict[str, Metric]:
+def play_panel(conn, *, human: int, start: float, end: float, seed: str, move_path=None) -> dict[str, Metric]:
+    """`move_path`: his movement tap's move.db; by default the one beside the database `conn` reads."""
     lo = min(start, end - READ_DAYS * 86400.0)
-    tallies, headings, (obs_sum, obs_n), (null_sum, null_n) = _movement(conn, human, lo, end, seed)
+    tallies, headings, (obs_sum, obs_n), (null_sum, null_n) = _movement(conn, human, lo, end, seed, move_path)
     observed = obs_sum / obs_n if obs_n else None
     null = null_sum / null_n if null_n else None
     emote_bots, emote_his = _emotes(conn, human, start, end)

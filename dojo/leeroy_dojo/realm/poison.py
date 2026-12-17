@@ -1,0 +1,775 @@
+"""A dungeon-clear-led party crosses Naxxramas' Living Poison hall: crossing, resting and raising in its lanes.
+
+The owner's live run (2026-12-05) lost 9 members and logged 5-12 `living_poison_minute hit_events` a minute with
+mod-leeroy's hazard exit live, while single-bot dojo replays had claimed 0. The earlier gates used one bot behind a
+teleporting leader; this one runs the production path: an online owner in the group, nine geared bots under him,
+`dc on` with the elected tank, mod-leeroy enabled for the synthetic guild, and Smart Rest on as live runs it.
+
+The same fixture judges any candidate build. A build without the fix is expected to fail and its numbers are kept
+as a baseline; only the candidate's pass is a result.
+
+`clouds` is the humanizer's urgent case, in the same instance but away from the lanes: the party fights a training
+dummy on the clear's way out of the hall while Grobbulus's real poison cloud is set under every member, round after
+round. A static ground zone with no landing deadline is where mod-leeroy's hazard exit waits the humanizer's urgent
+delay, and the run loads no mechanic table, so the exit is the only thing of mod-leeroy that moves a member out, with
+every stock combat strategy on. It passes with no death and every exposure answered (each member left each cloud
+while its poison was on); the humanizer A/B (`humanizer-ab --case poison-clouds`) judges the rest.
+
+`follow` is the humanizer's follow case. Its follow delay holds a member of the owner's group that stands while its
+formation spot moves off, but only through playerbots' own follow under him and never while a walking hazard is in the
+member's snapshot, so neither the crossing (dungeon-clear moves the members, and the slimes walk) nor a spot near the
+lanes can show it. Here the members take his addN habits (mod-leeroy's RaidHabits: him as master, stock follow, the
+arrow formation) and no clear; once Patchwerk is dead the party is set down in his room, about 100 yards from every
+lane, and the owner walks a leg of about 15 yards, stands 8 s, and walks the next, 8 legs out and back. Each leg times
+every member at rest when he set out to its first move, from his first step and from its own fall-behind (the last
+tick stock follow's own test turned true before it: its formation spot beyond the stop), and keeps apart a leg whose
+spot came back inside the stop and stayed (`arrived`: nothing to follow), with what kept the member busy and the casts
+it began in its hold (follow_start). It passes with no death and members following every leg (at most 2% of the timed
+starts never moved); the humanizer A/B (`humanizer-ab --case poison-follow`) reads the rest.
+"""
+import json
+import math
+from pathlib import Path
+import re
+import time
+import uuid
+
+from . import mysql, offline, raids, world
+from .layout import LayoutError, read_conf
+from .mechanics import MechanicConnection
+from .ra import RaError
+
+CASES = ("cross", "rest", "rez", "rez-solo", "clouds", "follow")
+# The clouds case: DojoPoison.cpp's CloudRounds rounds of one cloud under each of the 9 members. The observation must
+# show every round placed (8 members alive at least), the cloud's poison seen, no summon refused and at most
+# CLOUD_MAX_UNSTARTED clouds whose poison never began. The fight is a covariate (combat and dummy shares), not a gate:
+# mod-leeroy's hazard exit runs out of combat too.
+CLOUD_ROUNDS = 8
+CLOUD_MIN_PLACED = CLOUD_ROUNDS * 8
+CLOUD_MAX_UNSTARTED = 2
+# A member that stays in a cloud until it goes fails its exposure; a few such can be a channel that holds the member
+# where it stands (a hazard exit never interrupts a cast for a zone that stays), so the case fails only above this
+# share of its exposures.
+CLOUD_STAYED_SHARE = 0.02
+# An exposure with no answer (a member that never moved, or never left) counts in the quantiles at the cloud's life
+# less its first second: it stood there at least that long.
+STAYED_MS = 7000
+# The follow case: DojoPoisonGeometry.h's WalkLegs legs, each followed by DojoPoison.cpp's WalkStopMs stop. A start that
+# never moved before the next leg counts in the quantiles above every measured start (follow_still_ms), and the case
+# fails only above this share of the timed starts (a member a wall or a stuck path holds, as a channel holds one in a
+# cloud).
+FOLLOW_LEGS = 8
+FOLLOW_STILL_SHARE = 0.02
+REZ_CASES = ("rez", "rez-solo")
+# rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
+# with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
+# at the 7 yd/s run speed adds 10 s (a cast spot can lie past the body). Two lane waves (a slime every 5 s per head)
+# cover a start refused for one passing slime, and 3 s cover group rez's 1 s pass, the walk-in hold and the accept.
+RAISE_BOUND_MS = 35000
+# The raise must be group rez's own: a paired group rez start on the staged body (DojoPoison.cpp `Victim`) whose cast
+# completes (at_ms + cast_ms) at most RAISE_EARLY_MS after the raise and at most RAISE_LATE_MS before it. Early: the
+# fixture's clock moves once a world tick (the gate allows up to 1 s between samples, typically about 0.1 s) and a cast
+# never ends before its prepared cast time out of combat. Late: the dead bot accepts on its next AI tick once the request
+# lands (playerbots' `resurrect request` -> `accept resurrect`); the receipts show 92-112 ms, and 3 s covers a slow or
+# held tick. A raise outside every such window came some other way (a corpse run, a self-rez), not from group rez.
+# From core #28716 an accept during the corpse-reclaim delay is refused and playerbots #3116 holds it until the delay
+# ends, which at the stock Death.CorpseReclaimDelay.PvE = 1 raised every body 29 s after it fell, ~14 s after the cast.
+# The windows stay: the dojo runs live's PvE = 0 (scripts/dojo/training-rules.json), so the accept follows the cast.
+VICTIM_SLOT = 7
+RAISE_EARLY_MS, RAISE_LATE_MS = 500, 3000
+
+
+def group_raise_lag(starts, raised_ms):
+    """Milliseconds from the matching group rez cast's completion to the raise, or None when no cast explains it."""
+    lags = [raised_ms - (s["at_ms"] + s["cast_ms"]) for s in starts
+            if s.get("target") == VICTIM_SLOT and type(s.get("at_ms")) is int and type(s.get("cast_ms")) is int]
+    lags = [lag for lag in lags if -RAISE_EARLY_MS <= lag <= RAISE_LATE_MS]
+    return min(lags, key=abs) if lags else None
+PARK_FRACTION = 0.90
+MIN_RUNS = 3
+# Script indices of the encounters the setup sets DONE: the DojoNaxxPass prerequisites plus Gothik (11) and Patchwerk
+# (0, killed as setup: a live clear crosses the hall for Grobbulus with him dead). The mask is in DBC order: bits 0-7
+# and Patchwerk's bit 9.
+SETUP_DONE = (0, 3, 4, 5, 6, 7, 8, 10, 11)
+SETUP_MASK = 0x2FF
+LATCH_SAMPLES = 20
+# The first rest must hold at least this long: in 10 s two waves of every lane pass any point of it (one every 5 s),
+# and the stimulus' food-cheat recovery (mana 5% -> full at 5% a second) holds a real rest for about 20 s, so a shorter
+# first rest is a flickering latch, not a rest under the slimes.
+REST_MIN_MS = 10000
+# Every living member must reach the lanes' end no later than this after the leader does (a 20 s food-cheat drink, the
+# walk and a margin): DojoPoisonGeometry.h's CrossWindowMs, which the native fixture ends the crossing on.
+CROSS_WINDOW_MS = 45000
+# A group rez start is the latest `dojo_poison_rez_start` line before group rez's own `group_rez_cast` line with the
+# same caster guid, body guid and spell (the start is logged inside the CastSpell call group rez logs right after; the
+# log's order is the time order). A cast line with no such start, or a start id that the log and the observation do
+# not both carry, is plumbing: never an "other" start.
+KEY_VALUE = re.compile(r"(\w+)=(\S+)")
+GROUP_REZ_CAST = re.compile(r"\bgroup_rez_cast guid=")
+
+
+def _fields(line):
+    return {key: value for key, value in KEY_VALUE.findall(line)}
+
+
+def finished_in_window(crossed_ms, leader_ms, window_ms=CROSS_WINDOW_MS):
+    """As Dojo::Poison::FinishedInWindow: the member reached the lanes' end, no later than the window after the leader."""
+    return type(crossed_ms) is int and crossed_ms >= 0 and type(leader_ms) is int and crossed_ms <= leader_ms + window_ms
+
+
+def log_counts(text, instance):
+    """What mod-leeroy's own log says about the measured instance: only counts and codes are read. Also which native rez
+    starts were group rez's own (GROUP_REZ_CAST's pairing above)."""
+    windows, blocked, refused, group_rez, logged, unpaired, spots = [], {}, {}, [], [], 0, []
+    starts = []  # (line index, fields) of the native rez starts not yet claimed
+    for index, line in enumerate(text.splitlines()):
+        if "living_poison_minute" in line:
+            f = _fields(line)
+            try:
+                if f.get("map") == "533" and int(f["instance"]) == instance:
+                    windows.append(dict(window_ms=int(f["window_ms"]), hit_events=int(f["hit_events"]),
+                                        bot_samples=int(f["bot_samples"]), hazard_samples=int(f["hazard_samples"])))
+            except (KeyError, ValueError):
+                continue
+        elif "group_rez_blocked" in line:
+            reason = _fields(line).get("reason")
+            if reason:
+                blocked[reason] = blocked.get(reason, 0) + 1
+        elif "group_rez_spot" in line:
+            yards = _fields(line).get("yards", "")
+            if yards.lstrip("-").isdigit():
+                spots.append(int(yards))
+        elif "group_rez_cast_refused" in line:
+            result = _fields(line).get("result")
+            if result:
+                refused[result] = refused.get(result, 0) + 1
+        elif "dojo_poison_rez_start" in line:
+            f = _fields(line)
+            if all(f.get(k, "").isdigit() for k in ("id", "caster_guid", "body_guid", "spell")):
+                starts.append((index, f))
+                logged.append(int(f["id"]))
+            else:
+                unpaired += 1
+        elif GROUP_REZ_CAST.search(line):
+            f = _fields(line)
+            for j in range(len(starts) - 1, -1, -1):
+                start = starts[j][1]
+                if (start["caster_guid"], start["body_guid"], start["spell"]) == (f.get("guid"), f.get("body"), f.get("spell")):
+                    group_rez.append(int(start["id"]))
+                    del starts[j]
+                    break
+            else:
+                unpaired += 1
+    return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
+                bot_samples=sum(w["bot_samples"] for w in windows),
+                hazard_samples=sum(w["hazard_samples"] for w in windows),
+                group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez),
+                group_rez_spot_yards=spots,
+                rez_start_ids=sorted(logged), group_rez_unpaired=unpaired)
+
+
+def _count(o, key):
+    value = o.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+CLOUD_COUNTS = ("rounds", "placed", "missing", "hits", "damage", "member_ticks", "combat_ticks", "dummy_ticks",
+                "round_ms", "life_ms")
+CLOUD_MEMBER_COUNTS = ("slot", "guid", "exposures", "answered", "stayed", "lost", "died", "clear", "unstarted",
+                       "started_inside", "entries", "answer_ms", "answer_ms2", "inside_ms", "hits", "moved", "still",
+                       "moving_at_start")
+CLOUD_MEMBER_LISTS = ("answers", "moves", "estimates")
+OUTCOMES = ("answered", "stayed", "lost", "died", "clear", "unstarted")
+BEGUN_INSIDE = ("answered", "stayed", "lost", "died")
+
+
+def clouds_valid(clouds):
+    """The clouds block of the native observation, as DojoPoison.cpp's Status writes it, and consistent: each member's
+    outcomes add up to its exposures, those begun inside to its started_inside count, its kept answers (exits) to its
+    answered count and its kept first movements to its moved count (up to 64), its exposures begun inside and not
+    lost to its movement counts, and the exposures to the clouds placed."""
+    if not (isinstance(clouds, dict) and all(type(clouds.get(k)) is int and clouds[k] >= 0 for k in CLOUD_COUNTS)
+            and type(clouds.get("aura_seen")) is bool and isinstance(clouds.get("members"), list)
+            and len(clouds["members"]) == 9):
+        return False
+    for m in clouds["members"]:
+        if not (isinstance(m, dict) and all(type(m.get(k)) is int and m[k] >= 0 for k in CLOUD_MEMBER_COUNTS)
+                and all(isinstance(m.get(k), list) and all(type(a) is int and a >= 0 for a in m[k])
+                        for k in CLOUD_MEMBER_LISTS)
+                and sum(m[k] for k in OUTCOMES) == m["exposures"] and len(m["answers"]) == min(m["answered"], 64)
+                and m["started_inside"] == sum(m[k] for k in BEGUN_INSIDE)
+                and m["moved"] + m["still"] + m["moving_at_start"] == m["started_inside"] - m["lost"]
+                and len(m["moves"]) == min(m["moved"], 64)
+                and len(m["estimates"]) <= min(m["answered"], m["moved"] + m["still"])):
+            return False
+    return (sorted(m["slot"] for m in clouds["members"]) == list(range(9))
+            and sum(m["exposures"] for m in clouds["members"]) == clouds["placed"]
+            and clouds["combat_ticks"] <= clouds["member_ticks"] and clouds["dummy_ticks"] <= clouds["member_ticks"])
+
+
+def _quantile(values, q):
+    """The q-quantile (nearest rank) of `values`, None when empty."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[min(len(ordered), max(1, math.ceil(q * len(ordered)))) - 1]
+
+
+def clouds_summary(clouds):
+    """The clouds block pooled over the members. Exposures are those with a verdict: begun inside and answered, stayed
+    or died (a cloud that went early, one its member was already out of, or one whose poison never began has none).
+    Answers (exits): count, mean, median and p90 ms; first movements (moves, each still exposure at its cloud's life):
+    median and p90; members exposed: those a cloud began with inside it; entries (walks back in) per exposure; the
+    fight's shares of member ticks."""
+    members = clouds["members"]
+    exposures = sum(m["answered"] + m["stayed"] + m["died"] for m in members)
+    answered = sum(m["answered"] for m in members)
+    answers = [a for m in members for a in m["answers"]]
+    moves = [a for m in members for a in m["moves"] + [STAYED_MS] * m["still"]]
+    ticks = clouds["member_ticks"]
+    return dict(rounds=clouds["rounds"], placed=clouds["placed"], hits=clouds["hits"], damage=clouds["damage"],
+                exposures=exposures, answered=answered, stayed=sum(m["stayed"] for m in members),
+                lost=sum(m["lost"] for m in members), died=sum(m["died"] for m in members),
+                clear=sum(m["clear"] for m in members), unstarted=sum(m["unstarted"] for m in members),
+                exposed_members=sum(1 for m in members if m["started_inside"] > 0),
+                answer_ms=sum(m["answer_ms"] for m in members) / answered if answered else None,
+                answer_median_ms=_quantile(answers, 0.5), answer_p90_ms=_quantile(answers, 0.9),
+                move_median_ms=_quantile(moves, 0.5), move_p90_ms=_quantile(moves, 0.9),
+                moving_at_start=sum(m["moving_at_start"] for m in members),
+                entries_per_exposure=sum(m["entries"] for m in members) / exposures if exposures else None,
+                inside_ms_per_exposure=sum(m["inside_ms"] for m in members) / exposures if exposures else None,
+                combat_share=clouds["combat_ticks"] / ticks if ticks else None,
+                dummy_share=clouds["dummy_ticks"] / ticks if ticks else None)
+
+
+FOLLOW_COUNTS = ("legs", "planned", "stop_ms", "member_ticks", "combat_ticks")
+FOLLOW_MEMBER_COUNTS = ("slot", "guid", "starts", "moved", "still", "moving", "lost")
+FOLLOW_ENDS = ("moved", "still", "moving", "lost")
+# The fall-behind format (the instrument fix after 1215b): each member also counts its `arrived` legs and keeps a
+# record of each closed start (DojoPoison.cpp's FollowRecord): its leg, how it ended, its time from his set-out
+# (`setout_ms`: to its first move, or the leg's close), its own fall-behind (`fall_ms`, -1: its spot never passed the
+# stop), whether it was carried over from the last leg (`carried`: at rest but already beyond the stop when he set out,
+# its gate armed in that leg; its fall-behind is then 0), what kept it busy at its fall-behind (`busy_fall`) and over
+# its hold (`busy_hold`: every kind seen from its fall-behind up to, not including, the tick that saw its first move,
+# or to the leg's close; `busy_last_ms` the last such tick, -1 none), in DojoPoisonGeometry.h's bits, and the casts it
+# began in that hold (the first FOLLOW_CASTS_KEPT, and `cast_count`). A block from before the fix has neither and is
+# read from his set-out only.
+FOLLOW_RECORD_ENDS = ("moved", "still", "arrived", "moving", "lost")
+FOLLOW_TIMED_ENDS = ("moved", "still")
+FOLLOW_KEPT = 64
+FOLLOW_CASTS_KEPT = 4
+BUSY_SEATED, BUSY_DRINKING, BUSY_CASTING, BUSY_CHANNELLING = 1, 2, 4, 8
+BUSY_KINDS = dict(seated=BUSY_SEATED, drinking=BUSY_DRINKING, casting=BUSY_CASTING, channelling=BUSY_CHANNELLING)
+
+
+def _follow_record_valid(r):
+    if not (isinstance(r, dict) and type(r.get("leg")) is int and r["leg"] >= 0 and r.get("end") in FOLLOW_RECORD_ENDS
+            and type(r.get("setout_ms")) is int and r["setout_ms"] >= 0
+            and type(r.get("fall_ms")) is int and -1 <= r["fall_ms"] <= r["setout_ms"]
+            and type(r.get("carried")) is bool
+            and all(type(r.get(k)) is int and 0 <= r[k] <= 15 for k in ("busy_fall", "busy_hold"))
+            and type(r.get("busy_last_ms")) is int
+            and type(r.get("cast_count")) is int and isinstance(r.get("casts"), list)):
+        return False
+    # The hold's last busy tick lies in the hold: from the fall-behind, before the move's own tick (a never-moved
+    # start's hold runs to the close); none exactly when nothing was seen there.
+    last = r["busy_last_ms"]
+    if (r["busy_hold"] == 0) != (last == -1) or (last != -1 and not (
+            r["fall_ms"] <= last and (last < r["setout_ms"] if r["end"] == "moved" else last <= r["setout_ms"]))):
+        return False
+    # Carried over: beyond the stop since his set-out (fall-behind 0) and never back inside (not arrived).
+    if r["carried"] and not (r["fall_ms"] == 0 and r["end"] in ("moved", "still", "lost")):
+        return False
+    casts = r["casts"]
+    return (len(casts) == min(r["cast_count"], FOLLOW_CASTS_KEPT)
+            and all(isinstance(c, dict) and type(c.get("spell")) is int and c["spell"] > 0
+                    and type(c.get("at_ms")) is int and r["fall_ms"] <= c["at_ms"] <= r["setout_ms"] for c in casts))
+
+
+def _follow_records_valid(m):
+    """A member's fall-behind fields: its arrived count, and one valid record per closed start (up to FOLLOW_KEPT)
+    whose ends make its counts and whose moved times are its kept first moves."""
+    records = m.get("records")
+    closed = m["starts"] - m["open"]
+    if not (type(m.get("arrived")) is int and m["arrived"] >= 0 and isinstance(records, list)
+            and len(records) == min(closed, FOLLOW_KEPT) and all(_follow_record_valid(r) for r in records)):
+        return False
+    if closed <= FOLLOW_KEPT and any(sum(1 for r in records if r["end"] == e) != m[e] for e in FOLLOW_RECORD_ENDS):
+        return False
+    moved = [r["setout_ms"] for r in records if r["end"] == "moved"]
+    return moved[:len(m["moves"])] == m["moves"][:len(moved)]
+
+
+def follow_format(follow):
+    """`fall_behind` when the members carry the fix's records, `setout` when none does (a build from before it)."""
+    return "fall_behind" if all("records" in m for m in follow["members"]) else "setout"
+
+
+def follow_valid(follow):
+    """The follow block of the native observation, as DojoPoison.cpp's Status writes it, and consistent: each member's
+    leg starts add up to how they ended (and the one still open), its kept first moves to its moved count (up to 64),
+    and every leg set out was walked (a time for each, but the one under way) and closed (its full window: from his
+    set-out to the next, all but the one under way). In the fall-behind format every member also carries its arrived
+    count and its records (_follow_records_valid); a block mixing the formats is invalid."""
+    if not (isinstance(follow, dict) and all(type(follow.get(k)) is int and follow[k] >= 0 for k in FOLLOW_COUNTS)
+            and all(isinstance(follow.get(k), list) and all(type(a) is int and a >= 0 for a in follow[k])
+                    for k in ("leg_walk_ms", "leg_window_ms"))
+            and isinstance(follow.get("members"), list) and len(follow["members"]) == 9):
+        return False
+    if not follow["legs"] - 1 <= len(follow["leg_walk_ms"]) <= follow["legs"] <= follow["planned"]:
+        return False
+    if not follow["legs"] - 1 <= len(follow["leg_window_ms"]) <= len(follow["leg_walk_ms"]):
+        return False
+    if follow["combat_ticks"] > follow["member_ticks"]:
+        return False
+    if not all(isinstance(m, dict) for m in follow["members"]):
+        return False
+    fixed = [("records" in m) or ("arrived" in m) for m in follow["members"]]
+    if any(fixed) and not all(fixed):
+        return False
+    for m in follow["members"]:
+        ends = FOLLOW_ENDS + (("arrived",) if fixed[0] else ())
+        if not (all(type(m.get(k)) is int and m[k] >= 0 for k in FOLLOW_MEMBER_COUNTS)
+                and type(m.get("open")) is bool and isinstance(m.get("moves"), list)
+                and all(type(a) is int and a >= 0 for a in m["moves"])
+                and type(m.get("arrived", 0)) is int
+                and sum(m[k] for k in ends) + m["open"] == m["starts"] <= follow["legs"]
+                and len(m["moves"]) == min(m["moved"], FOLLOW_KEPT)):
+            return False
+        if fixed[0] and not _follow_records_valid(m):
+            return False
+    return sorted(m["slot"] for m in follow["members"]) == list(range(9))
+
+
+def follow_still_ms(windows, moves, tick_ms):
+    """What a start that never moved counts as: the longest full leg window observed (his walk and his stop, from his
+    set-out to the next) plus one world tick. A measured start ends inside its own leg's window, so this sorts above
+    every one of them."""
+    return max(list(windows) + list(moves) + [0]) + max(1, math.ceil(tick_ms or 0))
+
+
+def follow_start(record, guid):
+    """One closed start as the A/B reads it: its record, its member's guid, its time from its own fall-behind
+    (`own_ms`: a moved start's first move, a never-moved one's hold to the leg's close, less its fall-behind; None when
+    it has no fall-behind, was carried over from the last leg or is not a timed start) and whether it was busy (any bit
+    at its fall-behind or over its hold)."""
+    own = (record["setout_ms"] - record["fall_ms"]
+           if record["end"] in FOLLOW_TIMED_ENDS and record["fall_ms"] >= 0 and not record["carried"] else None)
+    return dict(record, guid=guid, own_ms=own, busy=bool(record["busy_fall"] or record["busy_hold"]))
+
+
+def follow_summary(follow, tick_ms=None):
+    """The follow block pooled over the members: the legs walked, the starts by how they ended, and the timed starts
+    from his set-out (each first move, each never-moved start at follow_still_ms) with their median and p90; the
+    fight's share of member ticks (a covariate: the walk meets nothing to fight). `tick_ms`: the run's mean world tick.
+    In the fall-behind format also each start from rest (follow_start; `records`), the arrived legs, the timed starts
+    from their own fall-behind (`own`, their median and p90, how many and over how many members; never a carried
+    start), the busy ones among them, the casts begun between a fall-behind and the first move, the starts carried over
+    from the last leg (`carried`) and the moves with no fall-behind before them (`moved_unanchored`: their spot never
+    passed the stop, so no follow start to time). Before the fix those are empty and `arrived` and `carried` are
+    None."""
+    members = follow["members"]
+    moves = [a for m in members for a in m["moves"]]
+    still = sum(m["still"] for m in members)
+    still_ms = follow_still_ms(follow["leg_window_ms"], moves, tick_ms)
+    timed = moves + [still_ms] * still
+    ticks = follow["member_ticks"]
+    fixed = follow_format(follow) == "fall_behind"
+    starts = [follow_start(r, m["guid"]) for m in members for r in m.get("records") or []
+              if r["end"] in FOLLOW_TIMED_ENDS + ("arrived",)] if fixed else []
+    own = [s for s in starts if s["own_ms"] is not None]
+    return dict(legs=follow["legs"], planned=follow["planned"], leg_walk_ms=list(follow["leg_walk_ms"]),
+                leg_window_ms=list(follow["leg_window_ms"]), still_ms=still_ms,
+                starts=sum(m["starts"] for m in members), moved=sum(m["moved"] for m in members), still=still,
+                moving=sum(m["moving"] for m in members), lost=sum(m["lost"] for m in members),
+                timed=len(timed), moves=moves, start_median_ms=_quantile(timed, 0.5),
+                start_p90_ms=_quantile(timed, 0.9),
+                combat_share=follow["combat_ticks"] / ticks if ticks else None,
+                format=follow_format(follow), arrived=sum(m["arrived"] for m in members) if fixed else None,
+                carried=sum(1 for s in starts if s["carried"]) if fixed else None,
+                records=starts, own=[s["own_ms"] for s in own], own_timed=len(own),
+                own_median_ms=_quantile([s["own_ms"] for s in own], 0.5),
+                own_p90_ms=_quantile([s["own_ms"] for s in own], 0.9),
+                members_own_timed=len({s["guid"] for s in own}),
+                busy=sum(1 for s in starts if s["busy"] and s["end"] in FOLLOW_TIMED_ENDS),
+                casts_in_hold=sum(s["cast_count"] for s in starts if s["end"] in FOLLOW_TIMED_ENDS),
+                moved_unanchored=sum(1 for s in starts if s["end"] == "moved" and s["fall_ms"] < 0))
+
+
+def _tick(o):
+    """The run's mean world tick (observe_ms over samples), or None."""
+    observe, samples = _count(o, "observe_ms"), _count(o, "samples")
+    return observe / samples if observe is not None and samples else None
+
+
+def follow_outcome(summary):
+    """The follow case's own rule: the members followed his legs (at most FOLLOW_STILL_SHARE of the timed starts never
+    moved before the next leg)."""
+    if summary["timed"] and summary["still"] / summary["timed"] > FOLLOW_STILL_SHARE:
+        return [f"members never followed the owner's leg in {summary['still']} of {summary['timed']} starts from rest "
+                f"(over {FOLLOW_STILL_SHARE:.0%})"]
+    return []
+
+
+def verdict(o, counts, *, token, case):
+    """Plumbing problems mean the run measured nothing; behaviour problems are the candidate's failures."""
+    plumbing, behavior = [], []
+    o = o if isinstance(o, dict) else {}
+    deaths = o.get("deaths") if isinstance(o.get("deaths"), list) else None
+    park_samples, in_park = _count(o, "park_samples"), _count(o, "in_park_samples")
+    members = o.get("members") if _members_valid(o.get("members")) else None
+    starts = o.get("rez_starts") if _starts_valid(o.get("rez_starts")) else None
+    group_ids = set((counts or {}).get("group_rez_start_ids") or [])
+    group_starts = [s for s in starts if s["id"] in group_ids] if starts is not None else None
+
+    def result():
+        measured = dict(case=case, poison_hit_events=o.get("poison_hit_events"),
+                        log_hit_events=(counts or {}).get("hit_events"),
+                        member_deaths=len(deaths) if deaths is not None else None,
+                        poison_deaths=sum(1 for d in deaths if isinstance(d, dict) and d.get("by_living_poison")) if deaths is not None else None,
+                        crossed=o.get("crossed"), max_spread=o.get("max_spread"),
+                        park_fraction=(in_park / park_samples) if park_samples and in_park is not None else None,
+                        raised=o.get("raised"), rez_attempts=o.get("rez_attempts"),
+                        rez_starts=len(starts) if starts is not None else None,
+                        group_rez_starts=len(group_starts) if group_starts is not None else None,
+                        group_rez_unsafe_starts=sum(1 for s in group_starts if s["caster_unsafe"]) if group_starts is not None else None,
+                        # dungeon-clear's `rez party` or playerbots' own rez: any start group rez did not make
+                        dc_rez_starts=len(starts) - len(group_starts) if starts is not None else None,
+                        group_rez_exercised=bool(group_starts) if group_starts is not None else None,
+                        first_rest_ms=o.get("first_rest_ms"), patchwerk_dead=o.get("patchwerk_dead"),
+                        group_rez_blocked=(counts or {}).get("group_rez_blocked"),
+                        group_rez_refused=(counts or {}).get("group_rez_refused"),
+                        members_finished=sum(1 for m in members if not m["dead_at_end"] and finished_in_window(m["crossed_ms"], o.get("cross_ms"))) if members is not None else None,
+                        exposure_samples=o.get("exposure_samples"), slime_seen_samples=o.get("slime_seen_samples"),
+                        corridor_cleared=o.get("corridor_cleared"), rest_latched=o.get("rest_latched"),
+                        raised_ms=o.get("raised_ms"), group_rez_spot_yards=(counts or {}).get("group_rez_spot_yards"),
+                        group_rez_walked_yards=[s.get("walked_yards") for s in group_starts] if group_starts is not None else None,
+                        group_rez_caster_body_yards=[s.get("caster_body_yards") for s in group_starts] if group_starts is not None else None,
+                        solo=o.get("solo") if case == "rez-solo" else None,
+                        clouds=clouds_summary(o["clouds"])
+                        if case == "clouds" and clouds_valid(o.get("clouds")) else None,
+                        follow=follow_summary(o["follow"], _tick(o))
+                        if case == "follow" and follow_valid(o.get("follow")) else None,
+                        group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
+                        if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
+        return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
+                    behavior_problems=behavior, measured=measured)
+
+    expected = dict(kind="dojo-poison-observation", format=1, token=token, state="done", ready=True, cleanup=True,
+                    acted=True)
+    for key, value in expected.items():
+        if type(o.get(key)) is not type(value) or o[key] != value:
+            plumbing.append(f"invalid {key}")
+    if o.get("case") != case:
+        plumbing.append("invalid case")
+    for key in ("samples", "max_gap_ms", "instance", "poison_hit_events", "exposure_samples", "slime_seen_samples",
+                "park_samples", "in_park_samples", "raised", "rez_starts_unsafe", "observe_ms", "corridor_cleared",
+                "latched_samples", "setup_completed_mask", "rez_attempts", "cross_ms", "first_rest_ms",
+                "first_rest_samples"):
+        if _count(o, key) is None:
+            plumbing.append(f"invalid {key}")
+    for key in ("deaths", "bodies"):
+        if not isinstance(o.get(key), list) or any(not isinstance(item, dict) for item in o[key]):
+            plumbing.append(f"invalid {key}")
+    if members is None:
+        plumbing.append("invalid members")
+    if starts is None:
+        plumbing.append("invalid rez_starts")
+    states = o.get("setup_boss_states")
+    if (not isinstance(states, list) or len(states) != 15 or any(type(v) is not int for v in states)):
+        plumbing.append("invalid setup_boss_states")
+    for key in ("rest_latched", "patchwerk_dead"):
+        if type(o.get(key)) is not bool:
+            plumbing.append(f"invalid {key}")
+    if not isinstance(o.get("failure"), str):
+        plumbing.append("invalid failure")
+    if plumbing:
+        return result()
+    if o["failure"]:
+        plumbing.append(f"native fixture failure: {o['failure']}")
+        return result()
+    # The setup killed corridor trash and nothing else: exactly the intended encounters are DONE, so no boss died as
+    # "trash" and dc's next boss is Grobbulus.
+    if states != [3 if i in SETUP_DONE else 0 for i in range(15)] or o["setup_completed_mask"] != SETUP_MASK:
+        plumbing.append("the setup left a different set of encounters done than intended")
+    if not o["patchwerk_dead"]:
+        plumbing.append("Patchwerk is not dead after setup: the clear's next boss is not Grobbulus")
+    if o["corridor_cleared"] < 1:
+        plumbing.append("the corridor setup killed no trash")
+    if o["samples"] < 20 or o["max_gap_ms"] > 1000:
+        plumbing.append("continuous observation missing")
+    if case == "clouds":
+        # Away from the lanes: no slime is expected. The case's own evidence instead.
+        clouds = o.get("clouds")
+        if not clouds_valid(clouds):
+            plumbing.append("invalid clouds")
+        else:
+            if clouds["rounds"] != CLOUD_ROUNDS or clouds["placed"] < CLOUD_MIN_PLACED:
+                plumbing.append(f"the clouds case placed {clouds['placed']} clouds in {clouds['rounds']} rounds "
+                                f"(needs {CLOUD_ROUNDS} rounds and {CLOUD_MIN_PLACED} clouds)")
+            if clouds["missing"]:
+                plumbing.append(f"{clouds['missing']} cloud summons were refused")
+            if not clouds["aura_seen"]:
+                plumbing.append("no cloud ever started its poison: the zone never existed")
+            unstarted = sum(m["unstarted"] for m in clouds["members"])
+            if unstarted > CLOUD_MAX_UNSTARTED:
+                plumbing.append(f"{unstarted} clouds never started their poison (at most {CLOUD_MAX_UNSTARTED})")
+    elif case == "follow":
+        # Away from the lanes, with nothing to fight: the case's own evidence that the walk happened where the follow
+        # hold can act.
+        follow = o.get("follow")
+        if not follow_valid(follow):
+            plumbing.append("invalid follow")
+        else:
+            if (follow["legs"] != FOLLOW_LEGS or len(follow["leg_walk_ms"]) != FOLLOW_LEGS
+                    or len(follow["leg_window_ms"]) != FOLLOW_LEGS):
+                plumbing.append(f"the owner walked {len(follow['leg_walk_ms'])} of {FOLLOW_LEGS} legs")
+            if not any(m["moved"] + m["still"] for m in follow["members"]):
+                plumbing.append("no member stood at rest when the owner set out: no follow start was timed")
+            if follow["combat_ticks"]:
+                plumbing.append("a member fought on the walk: stock follow was not what moved it")
+        if o["slime_seen_samples"]:
+            plumbing.append("a Living Poison slime came within 70 yards of the walk: its walking zone stands the "
+                            "follow hold down")
+    else:
+        if o["slime_seen_samples"] < 1:
+            plumbing.append("no Living Poison slime was ever present near the party")
+        if counts is None or not counts.get("windows"):
+            plumbing.append("mod-leeroy never logged living_poison_minute for the measured instance")
+        elif not counts.get("hazard_samples") or not counts.get("bot_samples"):
+            plumbing.append("hazard-aware bots never sampled a Living Poison: the owner's group was not aware")
+    if case == "rest" and (not o["rest_latched"] or o["first_rest_samples"] < LATCH_SAMPLES):
+        plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
+    elif case == "rest" and o["first_rest_ms"] < REST_MIN_MS:
+        plumbing.append(f"the first rest held under {REST_MIN_MS // 1000} s: the rest case was not exercised")
+    if case == "rez-solo":
+        solo = o.get("solo") if isinstance(o.get("solo"), dict) else {}
+        reach, nearest = solo.get("stock_rez_reach"), solo.get("rezzer_yards")
+        if solo.get("dc_off") is not True:
+            plumbing.append("dungeon-clear was still on once the body lay: its own rez could race group rez")
+        if type(reach) not in (int, float) or type(nearest) not in (int, float) or not nearest > reach:
+            plumbing.append("a rezzer stood within playerbots' own rez reach of the body when it fell")
+        if starts is not None and group_starts is not None and len(starts) != len(group_starts):
+            plumbing.append("a rez cast that was not group rez's started (dungeon-clear's or playerbots' own): group rez was not alone")
+        if _count(o, "raised_ms") is None:
+            plumbing.append("invalid raised_ms")
+    if counts is not None and counts.get("windows"):
+        logged = counts.get("rez_start_ids")
+        if counts.get("group_rez_unpaired") or not isinstance(logged, list) \
+                or sorted(logged) != sorted(s["id"] for s in starts):
+            plumbing.append("the rez starts in the log and in the observation do not pair up")
+    if plumbing:
+        return result()
+    if o["poison_hit_events"] or (counts or {}).get("hit_events"):
+        behavior.append("a member took Living Poison damage")
+    if any(isinstance(d, dict) and d.get("by_living_poison") for d in o["deaths"]):
+        behavior.append("a member died to the Living Poison")
+    elif o["deaths"]:
+        # 0 deaths, whatever killed them (the rez case's staged death comes before observation and is not listed).
+        behavior.append("a member died")
+    if case == "cross":
+        # The final status has no bodies (the members are logged out by then): the finish is judged from the native
+        # fixture's per-member snapshot, kept through cleanup.
+        if o.get("crossed") is not True:
+            behavior.append("the party never walked the lane to its end")
+        elif any(m["dead_at_end"] or not finished_in_window(m["crossed_ms"], o["cross_ms"]) for m in members):
+            behavior.append(f"a member did not reach the lanes' end alive within {CROSS_WINDOW_MS // 1000} s of the leader")
+    if case == "clouds":
+        summary = clouds_summary(o["clouds"])
+        if summary["exposures"] and summary["stayed"] / summary["exposures"] > CLOUD_STAYED_SHARE:
+            behavior.append(f"members stayed in a cloud until it went in {summary['stayed']} of "
+                            f"{summary['exposures']} exposures (over {CLOUD_STAYED_SHARE:.0%})")
+    if case == "follow":
+        behavior += follow_outcome(follow_summary(o["follow"], _tick(o)))
+    if case == "rest":
+        if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
+            behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")
+    if case in REZ_CASES:
+        # The safety property, not the code path: group rez's casts that STARTED are judged at their caster (a raised
+        # player stands up there) against each slime's walk for the real cast time. A refused prepare is the block
+        # working; dungeon-clear's and playerbots' own rez casts are counted and judged by the 0-hit bar only.
+        if o["raised"] < 1:
+            behavior.append("the dead member's body was never raised")
+        if any(s["caster_unsafe"] for s in group_starts):
+            behavior.append("a group rez cast started with its caster in a slime's blast path for its cast time")
+    if case == "rez-solo":
+        # Only group rez can raise this body: it must start a cast, and the body must be up in time.
+        if not group_starts:
+            behavior.append("group rez never started a cast: its start check was not exercised")
+        if o["raised"] >= 1 and o["raised_ms"] > RAISE_BOUND_MS:
+            behavior.append(f"the body was raised {o['raised_ms'] / 1000:.1f} s after it fell, over the {RAISE_BOUND_MS // 1000} s bound")
+        if o["raised"] >= 1 and group_raise_lag(group_starts, o["raised_ms"]) is None:
+            behavior.append("the body came up, but no group rez cast on it completed just before: the raise was not group rez's")
+    return result()
+
+
+def _members_valid(members):
+    return (isinstance(members, list) and len(members) == 9 and all(
+        isinstance(m, dict) and type(m.get("slot")) is int and type(m.get("crossed")) is bool
+        and type(m.get("crossed_ms")) is int and m["crossed_ms"] >= -1 and type(m.get("dead_at_end")) is bool
+        and m["crossed"] == (m["crossed_ms"] >= 0) for m in members)
+        and sorted(m["slot"] for m in members) == list(range(9)))
+
+
+def _starts_valid(starts):
+    return isinstance(starts, list) and all(
+        isinstance(s, dict) and type(s.get("id")) is int and type(s.get("caster_unsafe")) is bool for s in starts)
+
+
+def group_rez_note(report):
+    """The rez case proves outcome safety for any rezzer; group rez's start check only where group rez started a cast."""
+    exercised = report.get("group_rez_exercised_runs")
+    if exercised is None:
+        return ""
+    return (f"; group rez start check: exercised in {exercised}/{len(report.get('runs') or [])} runs" if exercised
+            else "; group rez start check: not exercised")
+
+
+def parse_status(reply):
+    rows = [line.removeprefix("dojo-poison ") for line in reply.splitlines() if line.startswith("dojo-poison ")]
+    if len(rows) != 1:
+        raise world.WorldError("native Living Poison observation missing or ambiguous")
+    return json.loads(rows[0])
+
+
+def run(layout, *, case, profile=False, log=print):
+    """One run of the case. `profile` samples playerbots' performance monitor from the start command to the end of
+    cleanup (`pmon_total.json` in the run's folder); it changes no verdict."""
+    if case not in CASES:
+        raise LayoutError("unsupported Living Poison case")
+    if world.running(layout):
+        raise world.WorldError("Living Poison acceptance requires a stopped dedicated dojo realm")
+    preflight = world.preflight(layout)
+    mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
+    configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
+    if not configured.get("offline_acceptance") or "dungeonclear" not in layout.roots:
+        raise LayoutError("requires an attested OfflineAcceptance build and isolated dungeonclear checkout")
+    source = raids.provenance(layout)
+    settings = read_conf(layout.configs / "modules/mod_leeroy.conf")
+    if settings.get("Leeroy.Enable") != "0" or settings.get("Leeroy.Bridge.Host") != "127.0.0.1" \
+            or settings.get("Leeroy.Bridge.Port") != str(layout.ports.get("leeroy")):
+        raise LayoutError("provision the disabled isolated guild and separate bridge endpoint first")
+    offline._fixture_accounts(layout, log)
+    token = "dojo-" + uuid.uuid4().hex
+    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-poison-{case}-" + token)
+    out.mkdir(parents=True, exist_ok=False)
+    report = dict(kind="dojo-poison-acceptance", format=1, ok=False, source=source, preflight=preflight, token=token,
+                  case=case, out=str(out), stopped=False, scope="one dungeon-clear-led party through the Living Poison hall")
+    feed = None
+    started_at = None
+    # What these files held before: the run puts them back, not a guess at the defaults.
+    priors = {name: read_conf(layout.configs / name) for name in ("modules/mod_leeroy.conf", "modules/mod_dungeon_clear.conf")}
+    leeroy_keys = ("Leeroy.Enable", "Leeroy.GuildId", "Leeroy.HumanGuid", "Leeroy.Mechanics.Enable", "Leeroy.Hazards.Enable")
+    try:
+        prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log)
+        report["fixture"] = prepared
+        # As the live install runs: mod-leeroy on for the synthetic guild with its owner online and hazards on.
+        # Smart Rest (on live) only in the rest case, where one wounded member latches the whole party where it
+        # stands; the other cases measure the walk and the rez without a rest in the way.
+        offline._set(layout, "modules/mod_leeroy.conf", {"Leeroy.Enable": "1", "Leeroy.GuildId": str(prepared["guild"]),
+                                                       "Leeroy.HumanGuid": str(prepared["owner"]),
+                                                       "Leeroy.Mechanics.Enable": "1", "Leeroy.Hazards.Enable": "1"})
+        offline._set(layout, "modules/mod_dungeon_clear.conf", {"DungeonClear.SmartRest": "1" if case == "rest" else "0"})
+        report["run_source"] = raids.provenance(layout)
+        # The clouds case loads no mechanic table: mod-leeroy's responder would answer a cloud at once (a landed
+        # mechanic never waits), and the case measures the hazard exit's own urgent path. The follow case meets no
+        # mechanic at all.
+        if case not in ("clouds", "follow"):
+            feed = MechanicConnection(layout, guild=prepared["guild"], map_id=533)
+            feed.__enter__()
+        started_at = time.time()
+        world.start(layout, log=log)
+        deadline = time.monotonic() + 30
+        while feed is not None and not feed.ready and not feed.error and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if feed is not None and not feed.ready:
+            raise world.WorldError(feed.error or "candidate mechanic feed timed out")
+        with world.ra(layout) as client:
+            profile_start = offline.pmon_begin(client, layout) if profile else None
+            reply = client.command(f"dojo poison start {token} {case}")
+            if "dojo poison: started" not in reply:
+                raise world.WorldError(f"Living Poison fixture admission refused: {reply}")
+            deadline = time.monotonic() + 900
+            observed = {}
+            with (out / "observations.jsonl").open("w", encoding="utf-8") as trace:
+                while time.monotonic() < deadline:
+                    observed = parse_status(client.command("dojo poison status"))
+                    if feed is not None and (not feed.ready or feed.error):
+                        client.command("dojo poison abort")
+                        raise world.WorldError("candidate mechanic connection lost; the run is invalid")
+                    trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
+                    trace.flush()
+                    if observed.get("token") != token:
+                        raise world.WorldError("Living Poison run token changed")
+                    if observed.get("state") in {"done", "cleanup_failed"}:
+                        break
+                    time.sleep(0.5)
+                else:
+                    client.command("dojo poison abort")
+                    raise world.WorldError("Living Poison fixture deadline exceeded")
+            report["observation"] = observed
+            if profile:
+                report["performance_file"] = offline.pmon_capture(client, layout, out, profile_start)
+    except (world.WorldError, RaError, OSError, ValueError) as error:
+        report["error"] = str(error)
+    finally:
+        if feed is not None:
+            feed.__exit__()
+        try:
+            if world.running(layout):
+                world.stop(layout, log=log)
+            report["stopped"] = not world.running(layout)
+        except (world.WorldError, RaError, OSError) as error:
+            report["shutdown_error"] = str(error)
+        if report["stopped"]:
+            try:
+                offline._set(layout, "modules/mod_leeroy.conf",
+                             {k: priors["modules/mod_leeroy.conf"].get(k, "0") for k in leeroy_keys})
+                offline._set(layout, "modules/mod_dungeon_clear.conf",
+                             {"DungeonClear.SmartRest": priors["modules/mod_dungeon_clear.conf"].get("DungeonClear.SmartRest", "0")})
+            except (OSError, ValueError) as error:
+                report["restore_error"] = str(error)
+            report["native_logs"] = offline.retain_runtime_logs(layout, out, started_at)
+        counts = None
+        observed = report.get("observation")
+        server_log = out / "Server.log"
+        if observed and server_log.is_file() and type(observed.get("instance")) is int:
+            counts = log_counts(server_log.read_text(encoding="utf-8", errors="replace"), observed["instance"])
+        report["log_counts"] = counts
+        if observed:
+            try:
+                report.update(verdict(observed, counts, token=token, case=case))
+            except Exception as error:  # a malformed observation must never cost the receipt
+                report["verdict_error"] = f"{type(error).__name__}: {error}"
+            report["cases"] = [dict(name=case, observation=observed, source=report.get("run_source"),
+                                    **{k: report[k] for k in ("ok", "problems", "plumbing_problems", "behavior_problems", "measured") if k in report})]
+        report["ok"] = (bool(report.get("ok")) and report["stopped"] and "error" not in report
+                        and "verdict_error" not in report and "restore_error" not in report)
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def gate(layout, *, case, runs=MIN_RUNS, log=print):
+    """A case passes only if every one of its runs passes, and at least MIN_RUNS ran: one crossing can pass by luck."""
+    if case not in CASES or type(runs) is not int or not 1 <= runs <= 100:
+        raise LayoutError("choose a Living Poison case and 1-100 runs")
+    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-poisongate-{case}-" + uuid.uuid4().hex[:8])
+    out.mkdir(parents=True, exist_ok=False)
+    report = dict(kind="dojo-poison-gate", format=1, case=case, requested_runs=runs, ok=False, out=str(out), runs=[])
+    try:
+        for index in range(1, runs + 1):
+            log(f"poison {case}: run {index}/{runs}")
+            child = run(layout, case=case, log=log)
+            report["runs"].append(dict(index=index, out=child["out"], ok=child["ok"], stopped=child["stopped"],
+                                       problems=child.get("problems", []), measured=child.get("measured"),
+                                       error=child.get("error")))
+            if not child["stopped"] or child.get("error"):
+                break  # infrastructure failure: the realm is not known to be clean
+    finally:
+        report["sample_only"] = runs < MIN_RUNS
+        report["ok"] = (len(report["runs"]) == runs and runs >= MIN_RUNS and all(r["ok"] for r in report["runs"]))
+        report["passed_runs"] = sum(1 for r in report["runs"] if r["ok"])
+        if case in REZ_CASES:
+            report["group_rez_exercised_runs"] = sum(1 for r in report["runs"] if (r.get("measured") or {}).get("group_rez_exercised"))
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report

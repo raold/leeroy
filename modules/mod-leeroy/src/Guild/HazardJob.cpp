@@ -1,7 +1,9 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "HazardJob.h"
 #include "GuildPorts.h"
+#include "HumanizerJob.h"
 #include "LeeroyHazardPolicy.h"
+#include "LeeroyHumanizer.h"
 #include "Realm/RealmPorts.h"
 #include "CellImpl.h"
 #include "Config.h"
@@ -10,6 +12,7 @@
 #include "DynamicObject.h"
 #include "Formations.h"
 #include "GameObject.h"
+#include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Group.h"
 #include "Log.h"
@@ -22,6 +25,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -107,6 +111,7 @@ struct Owned
 std::map<std::uint32_t, Owned> owned;
 
 // Written whole by the world thread each pass, read by map threads.
+using HazardAges = std::unordered_map<std::uint64_t, Humanizer::HazardAge>; // by zone id
 struct Snapshot
 {
     std::uint64_t version = 0;
@@ -114,6 +119,9 @@ struct Snapshot
     std::unordered_set<std::uint32_t> tanks; // aware members playerbots reads as tanks: they hold an add in its fire
     std::map<MapKey, std::vector<HazardZone>> zones;
     std::size_t zoneCount = 0;
+    // While the humanizer's delay is on: each zone's own onset as the core exposes its age, and the pass that first
+    // published it (kept from pass to pass), for the urgent draw's anchor (ExitWaits). Not part of the version.
+    std::map<MapKey, HazardAges> ages;
 };
 std::mutex snapshotLock;
 std::shared_ptr<Snapshot const> snapshot;
@@ -197,6 +205,7 @@ struct Memo
     HazardPoint asked;
     bool moved = false;
     HazardPoint answer;
+    std::uint64_t askedMs = 0; // the exit's: when it last gave this answer (NowMs)
 };
 std::mutex memoLock;
 std::unordered_map<std::uint32_t, Memo> spotMemo;
@@ -204,15 +213,26 @@ std::unordered_map<std::uint32_t, Memo> exitMemo;
 std::unordered_map<std::uint32_t, Memo> detourMemo; // asked: the follow goal; answer: the waypoint
 std::unordered_map<std::uint32_t, HazardExitGuard> exitGuards;
 std::unordered_map<std::uint32_t, HazardDetourTrack> detourTracks;
+std::unordered_map<std::uint32_t, Humanizer::Hold> exitDelays; // the humanizer's: when a bot that stepped in sets out
+std::unordered_map<std::uint32_t, std::uint64_t> exitClear; // the humanizer's: when the exit last saw it stand clear
 std::set<std::uint32_t> spotMembers; // members whose follow spot moved, for the minute's summary
 std::set<std::uint32_t> exitMembers;
 std::set<std::uint32_t> detourMembers;
+std::set<std::uint32_t> escapeMembers; // members an exit took off a moving npc's way
+std::set<std::uint32_t> interruptMembers; // world thread: members whose cast a moving npc would have ended
+std::set<std::uint32_t> wakeMembers; // world thread: members whose held AI a moving npc woke
 
 MapKey KeyOf(Player* player) { return {player->GetMapId(), player->GetInstanceId()}; }
 
 HazardPoint PointOf(WorldObject const* object)
 {
     return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
+}
+
+std::uint64_t NowMs()
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 bool SameLife(Owned const& life, Player* bot, PlayerbotAI* ai)
@@ -346,6 +366,10 @@ struct HazardScanner
     std::set<uint32> const& whitelist;
     std::set<ObjectGuid>& seen;
     std::vector<HazardZone>& zones;
+    // The humanizer's anchor (null while its delay is off): each zone's age, kept from the last pass when it had one.
+    HazardAges* ages = nullptr;
+    HazardAges const* lastAges = nullptr;
+    std::uint64_t now = 0;
 
     // Every phase: each zone keeps its object's phase mask, and a body meets only the zones of its own phases
     // (HazardApplies), so members split between Halion's two realms each see their own.
@@ -354,11 +378,28 @@ struct HazardScanner
         return object->IsInWorld() && object->GetExactDist2d(x, y) <= kScanYards;
     }
 
-    void Note(WorldObject const* object, float radius, bool held = false)
+    // `ageMs`: how long the object has been a hazard, where the core exposes it.
+    void Note(WorldObject const* object, float radius, bool held = false, std::optional<std::uint32_t> ageMs = {})
     {
-        if (radius > 0.0f && seen.insert(object->GetGUID()).second)
-            zones.push_back({object->GetPositionX(), object->GetPositionY(), object->GetPositionZ(), radius,
-                object->GetGUID().GetRawValue(), object->GetPhaseMask(), held, false});
+        if (!(radius > 0.0f) || !seen.insert(object->GetGUID()).second)
+            return;
+        std::uint64_t const id = object->GetGUID().GetRawValue();
+        zones.push_back({object->GetPositionX(), object->GetPositionY(), object->GetPositionZ(), radius, id,
+            object->GetPhaseMask(), held, false});
+        if (!ages)
+            return;
+        if (lastAges)
+        {
+            if (auto const last = lastAges->find(id); last != lastAges->end())
+            {
+                ages->emplace(id, last->second);
+                return;
+            }
+        }
+        std::optional<std::uint64_t> onset;
+        if (ageMs)
+            onset = now > *ageMs ? now - *ageMs : 0;
+        ages->emplace(id, Humanizer::HazardAge{onset, now});
     }
 
     // An allow-listed npc that goes off when a player comes near: its trigger or its blast (this difficulty's
@@ -384,8 +425,9 @@ struct HazardScanner
             next = HazardPoint{point.x, point.y, point.z};
             speed = spline->Velocity();
         }
-        zones.push_back(HazardLeadZone({unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ(), radius,
-            unit->GetGUID().GetRawValue(), unit->GetPhaseMask(), false, false}, next, speed));
+        HazardZone const led = HazardLeadZone({unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ(), radius,
+            unit->GetGUID().GetRawValue(), unit->GetPhaseMask(), false, false}, next, speed);
+        zones.push_back(rule.walks ? HazardHaltedZone(led) : led); // at its path's end it is still a mover
     }
 
     void Visit(DynamicObjectMapType& m)
@@ -399,8 +441,11 @@ struct HazardScanner
             Unit* caster = area->GetCaster();
             if (!info || info->IsPositive() || !caster || caster->IsFriendlyTo(reference) || !DamagingArea(info))
                 continue;
+            // Its age: the cast time stamped on it when it was made, on GameTime's ms clock.
+            std::uint32_t const age = Humanizer::StampAgeMs(area->GetUInt32Value(DYNAMICOBJECT_CASTTIME),
+                static_cast<std::uint32_t>(GameTime::GetGameTimeMS().count()));
             Note(area, HazardAvoidRadius(Ids(info->Id), area->GetRadius(), 0.0f, stockCap,
-                whitelist.contains(info->Id)));
+                whitelist.contains(info->Id)), false, age);
         }
     }
 
@@ -441,6 +486,10 @@ struct HazardScanner
             // (HeldAuraHazard), which tanks stand in.
             bool const trigger = unit->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
             float radius = 0.0f;
+            // Its age: the oldest of the damaging auras whose duration the core keeps (a permanent one has none). Not
+            // its spawn, which the core does not keep to the ms: Grobbulus's cloud is harmless and unseen until its
+            // aura lands a second after it appears.
+            std::optional<std::uint32_t> age;
             for (AuraType type : {SPELL_AURA_PERIODIC_TRIGGER_SPELL, SPELL_AURA_PERIODIC_TRIGGER_SPELL_WITH_VALUE})
                 for (AuraEffect const* effect : unit->GetAuraEffectsByType(type))
                 {
@@ -462,10 +511,69 @@ struct HazardScanner
                             radius = std::max(radius, trigger
                                 ? HazardTriggerZoneRadius(ids, spellRadius, reach, stockCap, whitelisted)
                                 : HazardHeldAuraRadius(ids, spellRadius, reach, whitelisted));
+                            if (auto const lasted = Humanizer::AuraAgeMs(effect->GetBase()->GetMaxDuration(),
+                                    effect->GetBase()->GetDuration()))
+                                age = std::max(age.value_or(0), *lasted);
                             break;
                         }
                 }
-            Note(unit, radius, !trigger);
+            Note(unit, radius, !trigger, age);
+        }
+    }
+
+    template <class NotInterested>
+    void Visit(GridRefMgr<NotInterested>&)
+    {
+    }
+};
+
+// The npcs on the proximity list that walk (moving now, or a walker standing at its path's end) round one body, at the
+// moment of asking and in its phases, each with what it catches when set off (HazardBurstRadius). Read-only.
+struct BlastScanner
+{
+    Player* bot;
+    std::vector<HazardBlaster>& npcs;
+
+    static float RadiusOf(std::uint32_t spellId, Creature const* unit)
+    {
+        float radius = 0.0f;
+        if (SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr)
+        {
+            info = sSpellMgr->GetSpellForDifficultyFromSpell(info, unit);
+            for (std::uint8_t i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                radius = std::max(radius, info->Effects[i].CalcRadius());
+        }
+        return radius;
+    }
+
+    void Visit(CreatureMapType& m)
+    {
+        for (auto itr = m.begin(); itr != m.end(); ++itr)
+        {
+            Creature* unit = itr->GetSource();
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->GetExactDist2d(bot) > kScanYards
+                || !(unit->GetPhaseMask() & bot->GetPhaseMask()) || bot->IsFriendlyTo(unit))
+                continue;
+            auto const rule = ProximityHazardFor(unit->GetEntry());
+            if (!rule)
+                continue;
+            Movement::MoveSpline const* spline = unit->movespline;
+            bool const walking = spline && spline->Initialized() && !spline->Finalized();
+            if (!walking && !rule->walks)
+                continue;
+            float const burst = HazardBurstRadius(*rule, RadiusOf(rule->burst, unit), RadiusOf(rule->blast, unit),
+                unit->GetCombatReach());
+            std::optional<HazardPoint> next;
+            float speed = 0.0f;
+            if (walking)
+            {
+                G3D::Vector3 const point = spline->CurrentDestination();
+                next = HazardPoint{point.x, point.y, point.z};
+                speed = spline->Velocity();
+            }
+            HazardPoint const at = PointOf(unit);
+            HazardZone const led = HazardLeadZone({at.x, at.y, at.z, burst}, next, speed);
+            npcs.push_back({at, led.vx, led.vy, led.until, burst, rule->walks});
         }
     }
 
@@ -479,8 +587,15 @@ struct HazardScanner
 void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
 {
     auto next = std::make_shared<Snapshot>();
+    std::shared_ptr<Snapshot const> previous;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        previous = snapshot;
+    }
     if (on && !aware.empty())
     {
+        bool const aged = HumanizerDelayOn();
+        std::uint64_t const now = NowMs();
         float const stockCap = sPlayerbotAIConfig.MaxAoeAvoidRadius;
         auto const& whitelist = sPlayerbotAIConfig.AoeAvoidSpellWhitelist;
         std::map<MapKey, std::vector<Player*>> byMap;
@@ -510,9 +625,17 @@ void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
             }
             std::set<ObjectGuid> seen;
             auto& zones = next->zones[key];
+            HazardAges* ages = aged ? &next->ages[key] : nullptr;
+            HazardAges const* lastAges = nullptr;
+            if (aged && previous)
+            {
+                if (auto const last = previous->ages.find(key); last != previous->ages.end())
+                    lastAges = &last->second;
+            }
             for (HazardPoint const& anchor : anchors)
             {
-                HazardScanner scanner{reference, anchor.x, anchor.y, stockCap, whitelist, seen, zones};
+                HazardScanner scanner{reference, anchor.x, anchor.y, stockCap, whitelist, seen, zones, ages, lastAges,
+                    now};
                 Cell::VisitObjects(anchor.x, anchor.y, map, scanner, kScanYards);
             }
             next->zoneCount += zones.size();
@@ -526,6 +649,8 @@ void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
         std::erase_if(detourMemo, gone);
         std::erase_if(exitGuards, gone);
         std::erase_if(detourTracks, gone);
+        std::erase_if(exitDelays, gone);
+        std::erase_if(exitClear, gone);
     }
     // Record exposure as well as hits, so zero hits without a nearby hazard is
     // not mistaken for a successful crossing. Only IDs/counts reach the log.
@@ -548,11 +673,6 @@ void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
             counter->hazardSamples += poisons;
         }
     }
-    std::shared_ptr<Snapshot const> previous;
-    {
-        std::lock_guard<std::mutex> lock(snapshotLock);
-        previous = snapshot;
-    }
     // A new version only when the zones changed, so the answers memoised against them hold between passes.
     // Publish has one world-thread writer; compare the immutable vectors without
     // holding the lock used by every map-thread reader.
@@ -560,6 +680,175 @@ void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
     awareMaster.store(owner && !next->aware.empty() ? owner->GetGUID().GetCounter() : 0, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(snapshotLock);
     snapshot = std::move(next);
+}
+
+// The zones of the bot's map that move and concern it (its phases, its tank reading), from a published snapshot;
+// none when the last pass did not find it aware.
+std::vector<HazardZone> MovingZonesFor(std::shared_ptr<Snapshot const> const& current, Player* bot)
+{
+    std::vector<HazardZone> out;
+    if (!current)
+        return out;
+    std::uint32_t const guid = bot->GetGUID().GetCounter();
+    auto const member = current->aware.find(guid);
+    if (member == current->aware.end() || member->second != KeyOf(bot))
+        return out;
+    auto const zones = current->zones.find(member->second);
+    if (zones == current->zones.end())
+        return out;
+    bool const tank = current->tanks.contains(guid);
+    for (HazardZone const& zone : zones->second)
+        if (zone.moving && HazardApplies(zone, bot->GetPhaseMask(), tank))
+            out.push_back(zone);
+    return out;
+}
+
+// What the exit's guard judges a bot by, from one published snapshot: where it stands, the end of the walk it is on
+// (another mover's, if any) and every zone that concerns it (its phases, its tank reading), moving or not, as the exit
+// reads them; none when no moving zone concerns it.
+struct GuardView
+{
+    HazardPoint at;
+    std::optional<HazardPoint> heading;
+    std::vector<HazardZone> zones;
+};
+std::optional<GuardView> GuardViewOf(std::shared_ptr<Snapshot const> const& current, Player* bot)
+{
+    if (MovingZonesFor(current, bot).empty())
+        return std::nullopt;
+    auto const member = current->aware.find(bot->GetGUID().GetCounter());
+    auto const zones = current->zones.find(member->second);
+    GuardView view{PointOf(bot), std::nullopt,
+        HazardZonesFor(zones->second, bot->GetPhaseMask(), current->tanks.contains(member->first))};
+    if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
+    {
+        G3D::Vector3 const end = bot->movespline->FinalDestination();
+        view.heading = HazardPoint{end.x, end.y, end.z};
+    }
+    return view;
+}
+
+// The exit's last answer for the bot, if it has one (map threads write it, the world thread reads it between them).
+std::optional<HazardExitAnswer> ExitAnswerOf(Player* bot)
+{
+    std::lock_guard<std::mutex> lock(memoLock);
+    if (auto const memo = exitMemo.find(bot->GetGUID().GetCounter()); memo != exitMemo.end())
+        return HazardExitAnswer{memo->second.asked, memo->second.moved, memo->second.askedMs};
+    return std::nullopt;
+}
+
+// That answer from where the bot stands now: Moves, None (for HazardExitStateAt's 2 s), or Unknown.
+HazardExitState ExitStateAt(Player* bot, HazardPoint at)
+{
+    return HazardExitStateAt(ExitAnswerOf(bot), at, NowMs());
+}
+
+// What held the bot's AI as a pass ends that hold (HazardWakeCounts), read before the reset.
+HazardWakeFacts WakeFactsOf(Player* bot, PlayerbotAI* ai, bool interrupted)
+{
+    HazardWakeFacts held;
+    held.seated = bot->IsSitState();
+    Player* master = ai->GetMaster();
+    held.masterSeated = master && master->IsSitState();
+    if (Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); spell && spell->getState() == SPELL_STATE_PREPARING)
+        held.castMs = spell->GetCastTime();
+    held.interrupted = interrupted;
+    held.longHold = !ai->IsActive();
+    return held;
+}
+
+// World thread, after a pass: the exit cannot move a member while it casts (playerbots waits a cast-time spell out, and
+// a channel holds the bot where it stands). HazardInterruptCast decides, a cast-time spell on the exit's answer as it
+// stood when the cast began (HazardExitStateForCast); the cast is interrupted through playerbots, on the bot's next
+// update, which comes at once: a hold on its AI is ended with the request, and counted as woken when it was a real one.
+void InterruptDoomedCasts(std::vector<Player*> const& aware)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    for (Player* bot : aware)
+    {
+        HazardCast cast = HazardCast::Preparing;
+        Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!spell || spell->getState() != SPELL_STATE_PREPARING)
+        {
+            spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!spell || !spell->IsChannelActive())
+                continue;
+            cast = spell->GetSpellInfo()->IsActionAllowedChannel() ? HazardCast::MovableChannel : HazardCast::Channel;
+        }
+        std::vector<HazardZone> const zones = MovingZonesFor(current, bot);
+        if (zones.empty())
+            continue;
+        HazardPoint const at = PointOf(bot);
+        float const left = static_cast<float>(std::max(0, spell->GetCastTimeRemaining())) / 1000.0f;
+        HazardExitState const exit = cast == HazardCast::Preparing
+            ? HazardExitStateForCast(ExitAnswerOf(bot), at, NowMs(), spell->GetCastTime(),
+                spell->GetCastTimeRemaining())
+            : ExitStateAt(bot, at);
+        if (!HazardInterruptCast(at, zones, bot->GetCombatReach(), cast, left, exit))
+            continue;
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+        {
+            bool const held = ai->IsActionDurationActive();
+            HazardWakeFacts const facts = WakeFactsOf(bot, ai, true);
+            ai->RequestSpellInterrupt();
+            ai->ResetActionDuration();
+            interruptMembers.insert(bot->GetGUID().GetCounter());
+            if (held && HazardWakeCounts(facts))
+                wakeMembers.insert(bot->GetGUID().GetCounter());
+        }
+    }
+}
+
+// World thread, after a pass: the exit runs in the bot's own AI update, which an action can hold for seconds:
+// playerbots' food cheat sits a bot down to eat and drink for up to 20 s (SetActionDuration; dungeon-clear's Smart
+// Rest sits a whole party down where it stopped, in a slime's lane in the dojo gate's rest case), and an item used on
+// an item (a warlock's spellstone) holds it for the cast. HazardWakeHeld decides, on the guard's own view of the bot
+// (GuardViewOf, as HazardThreatenedFor); the hold is ended, so the bot's next update asks the exit, which stands it up
+// and steps it aside. Only a real hold counts (HazardWakeCounts): a free bot's AI waits between its updates too. A
+// caster whose interrupt this pass requested had its hold ended there (InterruptDoomedCasts).
+void WakeHeldMembers(std::vector<Player*> const& aware)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    for (Player* bot : aware)
+    {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+        if (!ai || !ai->IsActionDurationActive() || !bot->IsAlive())
+            continue;
+        std::optional<GuardView> const view = GuardViewOf(current, bot);
+        if (!view || !HazardWakeHeld(view->at, view->heading, view->zones, bot->GetCombatReach(),
+                ExitStateAt(bot, view->at)))
+            continue;
+        HazardWakeFacts const held = WakeFactsOf(bot, ai, false);
+        ai->ResetActionDuration();
+        if (HazardWakeCounts(held))
+            wakeMembers.insert(bot->GetGUID().GetCounter());
+    }
+}
+
+// World thread, after a pass: a member waiting out the humanizer's delay in a hazard acts meanwhile, and a cast it
+// began then that would outlast the wait is interrupted, so it steps out on time (HumanizerInterruptHeldCast).
+void InterruptHeldCasts(std::vector<Player*> const& aware)
+{
+    if (!HumanizerDelayOn())
+        return;
+    HumanizerWorldTimer const timed; // the humanizer's world-thread time (world_us)
+    std::vector<std::pair<Player*, Humanizer::Hold>> holding;
+    {
+        std::lock_guard<std::mutex> lock(memoLock);
+        for (Player* bot : aware)
+            if (auto const found = exitDelays.find(bot->GetGUID().GetCounter()); found != exitDelays.end())
+                holding.emplace_back(bot, found->second);
+    }
+    for (auto const& [bot, hold] : holding)
+        HumanizerInterruptHeldCast(bot, hold);
 }
 
 void Summarise(std::uint64_t windowMs)
@@ -586,28 +875,38 @@ void Summarise(std::uint64_t windowMs)
     std::size_t spots = 0;
     std::size_t exits = 0;
     std::size_t detours = 0;
+    std::size_t escapes = 0;
+    std::size_t const interrupts = interruptMembers.size();
+    std::size_t const wakes = wakeMembers.size();
+    interruptMembers.clear();
+    wakeMembers.clear();
     {
         std::lock_guard<std::mutex> lock(memoLock);
         spots = spotMembers.size();
         exits = exitMembers.size();
         detours = detourMembers.size();
+        escapes = escapeMembers.size();
         spotMembers.clear();
         exitMembers.clear();
         detourMembers.clear();
+        escapeMembers.clear();
     }
     std::shared_ptr<Snapshot const> current;
     {
         std::lock_guard<std::mutex> lock(snapshotLock);
         current = snapshot;
     }
-    if (spots || exits || detours)
-        LOG_INFO("module.leeroy", "hazards_minute aware={} zones={} spot_members={} detour_members={} exit_members={}",
+    if (spots || exits || detours || escapes || interrupts || wakes)
+        LOG_INFO("module.leeroy",
+            "hazards_minute aware={} zones={} spot_members={} detour_members={} exit_members={} escape_members={} "
+            "interrupt_members={} wake_members={}",
             current ? current->aware.size() : std::size_t(0), current ? current->zoneCount : std::size_t(0), spots,
-            detours, exits);
+            detours, exits, escapes, interrupts, wakes);
 }
 
 #if LEEROY_HAS_HAZARD_FILTER
 constexpr std::size_t kCandidates = 6; // safe spots tried against the navmesh per answer
+constexpr std::size_t kEscapeCandidates = 12; // escapes from moving npcs: walls beside a lane clip more of them
 constexpr float kMemoYards = 0.5f;
 
 // How near the bot's follow walks it before it stops, from its edge: its formation's own distance (chaos, the
@@ -622,12 +921,6 @@ float FollowStop(PlayerbotAI* ai)
 bool Close(HazardPoint a, HazardPoint b)
 {
     return std::hypot(a.x - b.x, a.y - b.y) < kMemoYards && std::fabs(a.z - b.z) < 2.0f;
-}
-
-std::uint64_t NowMs()
-{
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 // Map thread. The zones on the bot's map that concern it (its phases; an add's own aura not for a tank) when the
@@ -688,6 +981,116 @@ bool FirstReachable(Player* bot, HazardPoint from, std::vector<HazardPoint> cons
     return false;
 }
 
+// The first escape spot (HazardEscapeSpots) the navmesh reaches straight from `from` that still is one where it
+// landed (HazardEscapeClear, by the same test the spots passed).
+bool FirstEscape(Player* bot, HazardPoint from, HazardEscapes const& escapes, std::vector<HazardZone> const& zones,
+    float reach, HazardPoint& out)
+{
+    for (HazardPoint const& candidate : escapes.spots)
+    {
+        float x = candidate.x;
+        float y = candidate.y;
+        float z = candidate.z;
+        if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, from.x, from.y, from.z, x, y, z))
+            continue;
+        HazardPoint const landed{x, y, z};
+        if (!HazardEscapeClear(from, landed, zones, reach, escapes.kept))
+            continue;
+        out = landed;
+        return true;
+    }
+    return false;
+}
+
+// The humanizer's normal delay on follow (HumanizerFollowHolds): only for the last pass's members following their
+// master, and only where no hazard concerns the bot (it stands in none and none of its zones walks).
+bool FollowWaits(Player* bot, PlayerbotAI*& ai, std::vector<HazardZone> const* zones, HazardPoint goal)
+{
+    if (!ai)
+        ai = GET_PLAYERBOT_AI(bot);
+    if (!HumanizerFollowing(ai))
+        return false; // every other bot, at once
+    if (zones && (HazardAt(PointOf(bot), *zones, bot->GetCombatReach())
+            || std::any_of(zones->begin(), zones->end(), [](HazardZone const& zone) { return zone.moving; })))
+        return false;
+    bool const walking = bot->isMoving() || (bot->movespline && !bot->movespline->Finalized());
+    bool const away = bot->GetDistance(goal.x, goal.y, goal.z) > FollowStop(ai);
+    return HumanizerFollowHolds(bot, ai, walking, away);
+}
+
+// The humanizer's urgent delay on an exit (memoLock not held): drawn when the bot first stands in a zone that stays,
+// held until then; a moving npc coming onto it, or a zone it stands in that walks, sets it out at once. The draw runs
+// from the exposure's onset where the pass read the zones' ages (`ages`): a zone that came up under the bot since the
+// exit last saw it clear (Humanizer::ExposureOnset), so a draw the hazard pass and the AI update already spent is not
+// waited again; one it walked into, or of unknown age, runs from now.
+bool ExitWaits(std::uint32_t guid, std::vector<HazardZone> const& standing, bool threat, std::uint64_t now,
+    HazardAges const* ages)
+{
+    bool const urgent = threat || std::any_of(standing.begin(), standing.end(),
+        [](HazardZone const& zone) { return zone.moving; });
+    std::optional<Humanizer::Hold> hold;
+    std::optional<std::uint64_t> clear;
+    {
+        std::lock_guard<std::mutex> lock(memoLock);
+        auto const found = exitDelays.find(guid);
+        if (urgent)
+        {
+            exitDelays[guid] = Humanizer::Hold{now, now};
+            return false;
+        }
+        if (found != exitDelays.end())
+            hold = found->second;
+        else if (auto const seen = exitClear.find(guid); seen != exitClear.end())
+            clear = seen->second;
+    }
+    if (!hold)
+    {
+        std::vector<Humanizer::HazardAge> exposed;
+        if (ages)
+            for (HazardZone const& zone : standing)
+                if (auto const age = ages->find(zone.id); age != ages->end())
+                    exposed.push_back(age->second);
+        std::optional<std::uint64_t> const onset = Humanizer::ExposureOnset(exposed, clear);
+        hold = Humanizer::Hold{now, now + HumanizerUrgentDelayMs(guid, now, onset, std::nullopt, 0)};
+        std::lock_guard<std::mutex> lock(memoLock);
+        exitDelays[guid] = *hold;
+    }
+    return Humanizer::HoldUntil(now, hold->respondAtMs, std::nullopt, 0);
+}
+
+// The humanizer's personal space for a spot the filter picks (HumanizerSpace): against the other aware members of the
+// bot's instance where they stand and where the same answer sent them (`reserved`), and its master. `leaving`: the
+// bot's position while it stands in a known hazard. memoLock not held.
+void SpaceFor(Player* bot, PlayerbotAI* ai, Snapshot const& hold, std::uint32_t guid, HazardPoint from,
+    std::optional<HazardPoint> toward, std::optional<HazardPoint> leaving, std::vector<HazardPoint>& candidates,
+    std::unordered_map<std::uint32_t, Memo> const& reserved)
+{
+    std::optional<Humanizer::Role> const role = HumanizerRoleOf(guid);
+    if (!role || *role == Humanizer::Role::Tank)
+        return;
+    MapKey const key = KeyOf(bot);
+    std::vector<std::uint32_t> mates;
+    std::vector<HazardPoint> others;
+    for (auto const& [other, where] : hold.aware)
+    {
+        if (other == guid || where != key)
+            continue;
+        mates.push_back(other);
+        Player* mate = ObjectAccessor::GetPlayer(bot->GetMap(), ObjectGuid::Create<HighGuid::Player>(other));
+        if (mate && mate->IsInWorld() && mate->IsAlive())
+            others.push_back(PointOf(mate));
+    }
+    if (Player* master = ai ? ai->GetMaster() : nullptr; master && master->IsInMap(bot) && master->IsAlive())
+        others.push_back(PointOf(master));
+    {
+        std::lock_guard<std::mutex> lock(memoLock);
+        for (std::uint32_t mate : mates)
+            if (auto const found = reserved.find(mate); found != reserved.end() && found->second.moved)
+                others.push_back(found->second.answer);
+    }
+    HumanizerSpace(guid, *role, from, toward, leaving, candidates, others);
+}
+
 class GroupHazardFilter final : public PlayerbotHazardFilter
 {
 public:
@@ -700,6 +1103,15 @@ public:
         std::vector<HazardZone> own;
         std::uint64_t selection = 0;
         std::vector<HazardZone> const* zones = ZonesFor(bot, ai, hold, own, selection);
+        // The humanizer's normal delay: a start from rest waits its draw where it stands, unless a hazard concerns it
+        // (the zones' own legs, waits and step-asides come first).
+        if (HumanizerDelayOn() && FollowWaits(bot, ai, zones, HazardPoint{x, y, z}))
+        {
+            x = bot->GetPositionX();
+            y = bot->GetPositionY();
+            z = bot->GetPositionZ();
+            return true;
+        }
         if (!zones)
             return false;
         std::uint32_t const guid = bot->GetGUID().GetCounter();
@@ -707,7 +1119,7 @@ public:
         HazardPoint const spot{x, y, z};
         HazardPoint const at = PointOf(bot);
 
-        Memo goal{selection, spot, false, spot};
+        Memo goal{selection, spot, false, spot, 0};
         bool known = false;
         {
             std::lock_guard<std::mutex> lock(memoLock);
@@ -720,7 +1132,15 @@ public:
         }
         if (!known)
         {
-            auto const candidates = HazardSafeSpots(spot, at, *zones, reach, kCandidates);
+            auto candidates = HazardSafeSpots(spot, at, *zones, reach, kCandidates);
+            if (!candidates.empty() && HumanizerSpaceOn())
+            {
+                // Standing in a known hazard (as FollowWaits reads it, leaving the bot to the exit's urgent path),
+                // the walk to its follow spot is a way out.
+                std::optional<HazardPoint> const leaving =
+                    HazardAt(at, *zones, reach) ? std::optional<HazardPoint>(at) : std::nullopt;
+                SpaceFor(bot, ai, *hold, guid, spot, at, leaving, candidates, spotMemo);
+            }
             goal.moved =
                 !candidates.empty() && FirstReachable(bot, spot, candidates, *zones, reach, false, 0.0f, goal.answer);
             std::lock_guard<std::mutex> lock(memoLock);
@@ -816,33 +1236,59 @@ public:
         for (HazardZone const& zone : *zones)
             if (InHazard(at, zone, reach))
                 standing.push_back(zone);
-        if (standing.empty())
+        // A moving npc coming onto the bot's spot, unless another mover's walk (not this exit's own) leaves in time.
+        std::optional<HazardPoint> heading;
+        if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
         {
+            G3D::Vector3 const end = bot->movespline->FinalDestination();
+            heading = HazardPoint{end.x, end.y, end.z};
+            std::lock_guard<std::mutex> lock(memoLock);
+            if (auto const exit = exitMemo.find(guid); exit != exitMemo.end() && exit->second.moved
+                && std::hypot(exit->second.answer.x - end.x, exit->second.answer.y - end.y) < 2.0f)
+                heading.reset();
+        }
+        bool const threat = HazardMovingThreat(at, heading, *zones, reach);
+        if (standing.empty() && !threat)
+        {
+            std::optional<std::uint64_t> const clearAt = HumanizerDelayOn() ? std::optional(NowMs()) : std::nullopt;
             std::lock_guard<std::mutex> lock(memoLock);
             exitMemo.erase(guid);
+            exitDelays.erase(guid);
+            if (clearAt)
+                exitClear[guid] = *clearAt; // the humanizer's anchor: a zone known by now it would walk into later
             if (auto const guard = exitGuards.find(guid); guard != exitGuards.end())
                 guard->second.standing.clear(); // stood clear: whatever it steps into next is an entry
             return false;
         }
         std::uint64_t const now = NowMs();
+        // The humanizer's urgent delay: a bot that stepped into a hazard that stays, or that one came up under, reacts
+        // its draw after the exposure began. Never while a moving npc comes onto it or it stands in one that walks.
+        if (HumanizerDelayOn())
+        {
+            auto const ages = hold->ages.find(KeyOf(bot));
+            if (ExitWaits(guid, standing, threat, now, ages == hold->ages.end() ? nullptr : &ages->second))
+                return false;
+        }
 
-        Memo memo{selection, at, false, at};
+        Memo memo{selection, at, false, at, 0};
         std::optional<HazardPoint> goal;
         bool known = false;
         bool yielded = false;
         bool yieldStarts = false;
+        bool escapeOnly = false;
         std::optional<Memo> previous;
         {
             std::lock_guard<std::mutex> lock(memoLock);
             auto const found = exitMemo.find(guid);
             // Entries count per zone, into a zone it did not stand in at its last answer and never into one that
-            // moves (it walked onto the bot); an exit planned again inside the same zones counts nothing.
-            if (HazardEntry const entry = NoteHazardZoneEntry(exitGuards[guid], standing, now);
-                entry != HazardEntry::Exit)
-            {
+            // moves (it walked onto the bot); an exit planned again inside the same zones counts nothing. A moving
+            // npc coming for it overrides a yield to the zones that stay, for its escape only (HazardExitPlanFor).
+            HazardEntry const entry = NoteHazardZoneEntry(exitGuards[guid], standing, now);
+            HazardExitPlan const plan = HazardExitPlanFor(entry, threat);
+            yieldStarts = entry == HazardEntry::YieldStarts;
+            escapeOnly = plan == HazardExitPlan::EscapeOnly;
+            if (plan == HazardExitPlan::Yield)
                 yielded = true;
-                yieldStarts = entry == HazardEntry::YieldStarts;
-            }
             else if (found != exitMemo.end())
                 previous = found->second;
             if (yielded)
@@ -856,26 +1302,47 @@ public:
             LOG_INFO("module.leeroy", "hazard_exit_yield guid={} zones={}", guid, standing.size());
         if (yielded)
             return false;
-        if (previous && previous->moved && HazardClear(previous->answer, *zones, reach)
+        // Near a moving npc the exit escapes as the step aside does: to a spot to wait on, by a walk it never meets.
+        bool const moving = threat || std::any_of(standing.begin(), standing.end(),
+            [](HazardZone const& zone) { return zone.moving; });
+        if (previous && previous->moved
+            && (moving ? HazardEscapeClear(at, previous->answer, *zones, reach, true)
+                       : HazardClear(previous->answer, *zones, reach))
             && std::hypot(previous->answer.x - at.x, previous->answer.y - at.y) <= kHazardMaxShiftYards)
         {
             memo = *previous;
             known = true;
         }
         else if (previous && !previous->moved && previous->version == selection && Close(previous->asked, at))
-            known = true;
+        {
+            known = true; // the same zones from the same spot: still no way out, as of now
+            std::lock_guard<std::mutex> lock(memoLock);
+            if (auto const found = exitMemo.find(guid); found != exitMemo.end() && !found->second.moved)
+                found->second.askedMs = now;
+        }
         if (!known)
         {
+            memo.askedMs = now;
             HazardPoint toward = goal.value_or(at);
             if (Player* master = ai->GetMaster(); !goal && master && master->IsInMap(bot))
                 toward = PointOf(master);
-            auto const candidates = HazardExitSpots(at, goal, toward, *zones, reach, kCandidates);
-            memo.moved =
-                !candidates.empty() && FirstReachable(bot, at, candidates, *zones, reach, false, 0.0f, memo.answer);
+            HazardEscapes const escapes =
+                moving ? HazardEscapeSpots(at, toward, *zones, reach, kEscapeCandidates) : HazardEscapes{};
+            bool escaped = moving && FirstEscape(bot, at, escapes, *zones, reach, memo.answer);
+            if (moving && !escaped && !escapes.kept) // walls clipped every strict spot: the other tier, as with none
+                escaped = FirstEscape(bot, at, HazardEscapeSpots(at, toward, *zones, reach, kEscapeCandidates, true),
+                    *zones, reach, memo.answer);
+            auto candidates = escaped || standing.empty() || escapeOnly ? std::vector<HazardPoint>{}
+                : HazardExitSpots(at, goal, toward, *zones, reach, kCandidates);
+            // An exit: only offered while it stands in `standing`, the zones its urgent delay (ExitWaits) is for.
+            if (!candidates.empty() && HumanizerSpaceOn())
+                SpaceFor(bot, ai, *hold, guid, at, goal.value_or(toward), at, candidates, exitMemo);
+            memo.moved = escaped || (!candidates.empty()
+                && FirstReachable(bot, at, candidates, *zones, reach, false, 0.0f, memo.answer));
             std::lock_guard<std::mutex> lock(memoLock);
             exitMemo[guid] = memo;
             if (memo.moved)
-                exitMembers.insert(guid);
+                (escaped ? escapeMembers : exitMembers).insert(guid);
         }
         if (!memo.moved)
             return false;
@@ -921,7 +1388,7 @@ private:
         if (waypoints.empty() || !FirstReachable(bot, at, waypoints, zones, reach, true, reached, waypoint))
             return std::nullopt; // clear, standing in one (the exit's job), or no way round: straight as stock
         std::lock_guard<std::mutex> lock(memoLock);
-        detourMemo[guid] = Memo{zonesVersion, goal, true, waypoint};
+        detourMemo[guid] = Memo{zonesVersion, goal, true, waypoint, 0};
         detourMembers.insert(guid);
         return waypoint;
     }
@@ -1025,6 +1492,63 @@ void TickHazards(std::uint32_t diffMs)
             aware.push_back(bot);
     }
     Publish(owner, aware, on);
+    InterruptDoomedCasts(aware);
+    WakeHeldMembers(aware);
+    InterruptHeldCasts(aware);
+}
+
+std::vector<HazardBlaster> HazardBlastersNear(Player* bot)
+{
+    std::vector<HazardBlaster> npcs;
+    Map* map = bot && bot->IsInWorld() ? bot->GetMap() : nullptr;
+    if (!map || !ContextEnabled())
+        return npcs;
+    BlastScanner scanner{bot, npcs};
+    Cell::VisitObjects(bot->GetPositionX(), bot->GetPositionY(), map, scanner, kScanYards);
+    return npcs;
+}
+
+bool HazardThreatenedFor(Player* bot)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    std::optional<GuardView> const view = GuardViewOf(current, bot);
+    return view && HazardMovingThreat(view->at, view->heading, view->zones, bot->GetCombatReach());
+}
+
+std::uint32_t HazardContextOwner()
+{
+#if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
+    if (dojoOwner) return dojoOwner;
+#endif
+    return GuildEnabled() ? HumanGuid() : 0;
+}
+
+bool HazardCastMember(Player* bot, Player* owner) { return bot && ContextMember(bot, owner); }
+
+bool HazardStandsIn(Player* bot)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    if (!current || !bot)
+        return false;
+    std::uint32_t const guid = bot->GetGUID().GetCounter();
+    auto const member = current->aware.find(guid);
+    if (member == current->aware.end() || member->second != KeyOf(bot))
+        return false;
+    auto const zones = current->zones.find(member->second);
+    if (zones == current->zones.end())
+        return false;
+    HazardPoint const at = PointOf(bot);
+    bool const tank = current->tanks.contains(guid);
+    return std::any_of(zones->second.begin(), zones->second.end(), [&](HazardZone const& zone)
+        { return HazardApplies(zone, bot->GetPhaseMask(), tank) && InHazard(at, zone, bot->GetCombatReach()); });
 }
 
 void AddHazardScripts() { new HazardDamage(); }
