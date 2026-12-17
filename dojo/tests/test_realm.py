@@ -236,6 +236,22 @@ class RulesTest(unittest.TestCase):
             for key, entry in spec["training"].items():
                 self.assertTrue(entry["why"], key)
 
+    def test_pve_corpse_reclaim_delay_is_live_s_and_the_stock_one_is_refused(self):
+        """Core #28716 holds a rez accept for the corpse-reclaim delay; the dojo runs live's PvE 0 so a rez gate sees
+        what live sees. PvP stays at its stock value, and a config left at the stock PvE 1 no longer passes."""
+        world_rules = conf.load_rules(RULES)["worldserver.conf"]
+        self.assertEqual(world_rules.training["Death.CorpseReclaimDelay.PvE"], "0")
+        self.assertNotIn("Death.CorpseReclaimDelay.PvP", world_rules.training)
+        self.assertNotIn("Death.CorpseReclaimDelay.PvP", world_rules.ordinary)
+        dist = {**world_rules.ordinary, **world_rules.training,  # the core's .dist: both delays on
+                "Death.CorpseReclaimDelay.PvP": "1", "Death.CorpseReclaimDelay.PvE": "1"}
+        rendered = {**dist, **world_rules.training, **dict.fromkeys(world_rules.isolation, "")}
+        self.assertEqual(conf.check(world_rules, rendered, dist), [])
+        self.assertIn("Death.CorpseReclaimDelay.PvE is '1', not the training '0'",
+                      conf.check(world_rules, {**rendered, "Death.CorpseReclaimDelay.PvE": "1"}, dist))
+        self.assertIn("Death.CorpseReclaimDelay.PvP is '0', not the stock '1'",
+                      conf.check(world_rules, {**rendered, "Death.CorpseReclaimDelay.PvP": "0"}, dist))
+
     def test_render_and_check(self):
         rules = conf.FileRules("w.conf", "w.conf.dist", frozenset({"Port"}), {"Threads": "0", "Cheats": ""},
                                {"Rate": "1"})
