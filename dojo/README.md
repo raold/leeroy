@@ -146,6 +146,32 @@ latch, the stimulus needs him engaged, and nobody is in combat between the trigg
 not a natural event; dungeon-clear's kernel tests cover a latch ended by a wipe. The plain `toc-full` still refuses the
 stimulus.
 
+`--target icc-anchor-fall` and `--target icc-anchor-fall-dead` are #628's proof of dungeon-clear 0014 (never send the
+raid down to a tank that fell through the floor). Each is the `icc-deathwhisper` run with one token-scoped stimulus.
+The first time an observation shows the leader on the Lower Spire floor (x -215 to -118, z 34 to 37: past the entrance
+ramp, before the ramp up to Marrowgar), Marrowgar not started and all ten members alive, owned, pinned and out of
+combat, the driver sends `dojo offline drop-tank <token>` once (`drop-tank-dead` for the second target). The native
+admission rechecks all of it and its trial. `drop-tank` clears the motion of dc's elected leader tank and teleports it
+to D1's stop, (-135.7, 2217.8, -98.8), where dc's stuck-combat clear left the tank on 2026-12-17. `drop-tank-dead` does
+that to every tank bot of the raid, the run owner last, and once each has landed kills it there (no killer, so a PvE
+death) and declines a Soulstone or Ankh offer, so dc's anchor is the run owner's corpse. Nothing else is supplied. A
+refusal is retried while the observation says it is due and counted by code; 30 fail the run as plumbing, and a raid
+that leaves the hall without the drop fails it as `anchor_drop_never_applied`.
+
+The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the measured
+instance (a fan-out line counts through its anchor's latest `run-instance transition`). `icc-anchor-fall` passes on
+Deathwhisper's kill with: exactly one `dc_stranded_anchor_refused map=631` for the dropped anchor with `alive=1
+recovered=1` onto another member, within 240 s of the drop; no `stranded-recovery: ... teleported to the tank` line
+after the drop; the tank back at z >= 30 from 2 s after that line; and every other living member at z >= 30 from the
+drop until Marrowgar's state moves. The job's own time to the kill is reported against the clean runs' 1578 s and
+1524 s, not judged. `icc-anchor-fall-dead` passes with refusals only as corpse holds for the run owner (`alive=0
+recovered=0 target=0`), the first within 240 s, no fan-out and every living member on the floor. Its observation ends
+when the job's restart is back to running, the job ends, Deathwhisper is down, or 900 s after the drop, and the
+receipt says which (`anchor_window`), without judging it. Observations carry `anchor_drop` (trial, state, the dropped
+tanks, where they landed, kills, declined offers) and `guard`, true when the candidate's dungeon-clear has 0014's run
+state. A candidate without it never passes: its receipt is the baseline, with `baseline.fan_out_reproduced` true when
+every member the recovery could move was sent down to the anchor.
+
 `--target offline-native-stall` requests the ordinary ten-minute native stall
 limit and records a plateau by holding the ten owned synthetic bots through the
 external-control fence. It changes no clock or deadline. The actual job must
