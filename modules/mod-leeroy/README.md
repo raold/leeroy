@@ -696,7 +696,9 @@ and the mind never sees it (commands are consumed before any chat hook).
   targeted, or him with nothing targeted) and otherwise shows "waiting". A passive aura is never
   sent to the client and logout drops it, so it is applied once and again after each loading
   screen, a pet resummon, or the unit leaving sight and coming back. An autocast pauses after 3 refusals in a row (the server's words in chat) or 5 accepted
-  sends the aura never showed after; untick and tick it to retry. "Autocast on" stops all of them.
+  sends the aura never showed after; untick and tick it to retry. "Autocast on" pauses all of them (the boxes stay ticked).
+  **Uncheck all** (bottom bar) asks once, naming the count by recipient, then unticks every autocast on every recipient;
+  it sends no `.unaura`, so auras already up stay and run out by themselves, and "Autocast on" is left as it is.
   Unlike `Leeroy.OwnerAuras` this also works in battlegrounds and arenas, and only while he is
   online with the addon.
 - **Used up.** An aura with charges or an absorb ("used up": Presence of Mind, Combustion, the wards

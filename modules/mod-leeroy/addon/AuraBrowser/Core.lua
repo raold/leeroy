@@ -406,5 +406,38 @@ function Core.buildList(data, picks, auto, category, query, info, myClass)
     return rows
 end
 
+-- Counts the saved autocasts by recipient: { total, player, pet, others = { { name, n }, ... } } (others by name).
+function Core.countAutos(auto)
+    local c = { total = 0, player = 0, pet = 0, others = {} }
+    local byName = {}
+    for _, a in pairs(auto or {}) do
+        c.total = c.total + 1
+        if a.kind == "player" then
+            c.player = c.player + 1
+        elseif a.kind == "pet" then
+            c.pet = c.pet + 1
+        else
+            local name = a.name or "?"
+            if not byName[name] then
+                byName[name] = { name = name, n = 0 }
+                c.others[#c.others + 1] = byName[name]
+            end
+            byName[name].n = byName[name].n + 1
+        end
+    end
+    table.sort(c.others, function(x, y) return x.name < y.name end)
+    return c
+end
+
+-- The confirm text for "Uncheck all"; nil when there is nothing to stop.
+function Core.stopAllPrompt(c)
+    if c.total == 0 then return nil end
+    local parts = {}
+    if c.player > 0 then parts[#parts + 1] = c.player .. " on you" end
+    if c.pet > 0 then parts[#parts + 1] = c.pet .. " on your pet" end
+    for _, o in ipairs(c.others) do parts[#parts + 1] = o.n .. " on " .. o.name end
+    return string.format("Stop all %d autocast%s (%s)?", c.total, c.total == 1 and "" or "s", table.concat(parts, ", "))
+end
+
 AuraBrowserCore = Core
 return Core

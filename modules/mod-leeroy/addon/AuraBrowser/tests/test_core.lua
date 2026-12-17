@@ -509,6 +509,67 @@ test("buildList: the class categories put his class first, the catalog's order o
     eq(ids(Core.buildList(DATA, {}, {}, "class", "", info, "MAGE")), "", "an old catalog without class lists")
 end)
 
+test("countAutos: empty list", function()
+    local c = Core.countAutos({})
+    eq(c.total, 0, "total")
+    eq(c.player, 0, "player")
+    eq(c.pet, 0, "pet")
+    eq(#c.others, 0, "others")
+    eq(Core.stopAllPrompt(c), nil, "nothing to ask about")
+end)
+
+test("countAutos: self only", function()
+    local c = Core.countAutos({
+        ["10:player"] = { spell = 10, kind = "player" },
+        ["20:player"] = { spell = 20, kind = "player" },
+    })
+    eq(c.total, 2, "total")
+    eq(c.player, 2, "player")
+    eq(c.pet, 0, "pet")
+    eq(#c.others, 0, "others")
+    eq(Core.stopAllPrompt(c), "Stop all 2 autocasts (2 on you)?", "prompt")
+end)
+
+test("countAutos: self, pet and two others by name", function()
+    local c = Core.countAutos({
+        ["10:player"] = { spell = 10, kind = "player" },
+        ["20:player"] = { spell = 20, kind = "player" },
+        ["10:pet"] = { spell = 10, kind = "pet" },
+        ["10:0xA"] = { spell = 10, kind = "unit", guid = "0xA", name = "Zed" },
+        ["20:0xA"] = { spell = 20, kind = "unit", guid = "0xA", name = "Zed" },
+        ["10:0xB"] = { spell = 10, kind = "unit", guid = "0xB", name = "Amy" },
+    })
+    eq(c.total, 6, "total")
+    eq(c.player, 2, "player")
+    eq(c.pet, 1, "pet")
+    eq(#c.others, 2, "two others")
+    eq(c.others[1].name, "Amy", "sorted by name")
+    eq(c.others[1].n, 1, "Amy count")
+    eq(c.others[2].name, "Zed", "Zed")
+    eq(c.others[2].n, 2, "Zed count")
+    eq(Core.stopAllPrompt(c), "Stop all 6 autocasts (2 on you, 1 on your pet, 1 on Amy, 2 on Zed)?", "prompt")
+end)
+
+test("countAutos: one autocast reads singular; an unnamed unit is ?", function()
+    eq(Core.stopAllPrompt(Core.countAutos({ ["10:pet"] = { spell = 10, kind = "pet" } })),
+        "Stop all 1 autocast (1 on your pet)?", "pet")
+    local c = Core.countAutos({ ["10:0xA"] = { spell = 10, kind = "unit", guid = "0xA" } })
+    eq(c.others[1].name, "?", "unnamed")
+end)
+
+test("countAutos: does not modify its input", function()
+    local auto = {
+        ["10:player"] = { spell = 10, kind = "player" },
+        ["10:0xA"] = { spell = 10, kind = "unit", guid = "0xA", name = "Zed" },
+    }
+    Core.countAutos(auto)
+    local n = 0
+    for _ in pairs(auto) do n = n + 1 end
+    eq(n, 2, "entries")
+    eq(auto["10:0xA"].name, "Zed", "entry kept")
+    eq(auto["10:player"].kind, "player", "entry kept")
+end)
+
 -- ------------------------------------------------------------------ run
 
 local failed = 0

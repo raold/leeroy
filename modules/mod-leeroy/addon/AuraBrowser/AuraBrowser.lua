@@ -279,6 +279,21 @@ local function autoOff(id, key)
     setStatus(string.format("Stopped autocasting %s.", (info(id))))
 end
 
+StaticPopupDialogs["AURABROWSER_UNCHECK_ALL"] = {
+    text = "%s",
+    button1 = YES,
+    button2 = NO,
+    OnAccept = function()
+        local n = Core.countAutos(cdb.auto).total
+        for key in pairs(cdb.auto) do cdb.auto[key], runtime[key] = nil, nil end
+        setStatus(string.format("Stopped %d autocast%s.", n, n == 1 and "" or "s"))
+        refresh()
+    end,
+    timeout = 0,
+    whileDead = 1,
+    hideOnEscape = 1,
+}
+
 local function autoStatus(a, e)
     if not db.autocast then return "autocast is off" end
     if not e or not e.status then return "starting" end
@@ -515,6 +530,20 @@ AuraBrowserAutoAllText:SetText("Autocast on")
 autoAll:SetScript("OnClick", function(self)
     db.autocast = self:GetChecked() and true or false
     refresh()
+end)
+
+local uncheckAll = CreateFrame("Button", "AuraBrowserUncheckAll", frame, "UIPanelButtonTemplate")
+uncheckAll:SetWidth(110)
+uncheckAll:SetHeight(22)
+uncheckAll:SetPoint("BOTTOMLEFT", LIST_LEFT + 300, 15)
+uncheckAll:SetText("Uncheck all")
+uncheckAll:SetScript("OnClick", function()
+    local text = Core.stopAllPrompt(Core.countAutos(cdb.auto))
+    if text then
+        StaticPopup_Show("AURABROWSER_UNCHECK_ALL", text)
+    else
+        setStatus("No autocasts to stop.")
+    end
 end)
 
 local leadBox = CreateFrame("EditBox", "AuraBrowserLead", frame, "InputBoxTemplate")
