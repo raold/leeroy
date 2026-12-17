@@ -158,8 +158,8 @@ death) and declines a Soulstone or Ankh offer, so dc's anchor is the run owner's
 refusal is retried while the observation says it is due and counted by code; 30 fail the run as plumbing, and a raid
 that leaves the hall without the drop fails it as `anchor_drop_never_applied`.
 
-The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the measured
-instance (a fan-out line counts through its anchor's latest `run-instance transition`). `icc-anchor-fall` passes on
+The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the instance
+the drop was made in (the job reports 0 until the raid enters; a fan-out line counts through its anchor's latest `run-instance transition`). `icc-anchor-fall` passes on
 Deathwhisper's kill with: exactly one `dc_stranded_anchor_refused map=631` for the dropped anchor with `alive=1
 recovered=1` onto another member, within 240 s of the drop; no `stranded-recovery: ... teleported to the tank` line
 after the drop; the tank back at z >= 30 from 2 s after that line; and every other living member at z >= 30 from the

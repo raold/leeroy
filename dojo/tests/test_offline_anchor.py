@@ -2,6 +2,7 @@
 loop that sends it once, and the verdict read from the run's own observations and DungeonClear.log. Synthetic only:
 no world, database or process."""
 
+import copy
 import json
 import re
 import time
@@ -275,6 +276,25 @@ class VerdictTest(unittest.TestCase):
         lines = dc_lines(log, INSTANCE, stamp(BOOT), DROP)
         self.assertEqual(len(lines["refusals"]), 1)
 
+    def test_the_instance_is_the_one_at_the_drop_never_the_job_s_pre_entry_zero(self):
+        """The job reports instance 0 until its raid has entered, and the trace starts at admission (Codex P1 on #630);
+        a later restart's fresh instance is not the measured one either."""
+        for target, log in ((ANCHOR_FALL, GOOD_ALIVE), (ANCHOR_FALL_DEAD, GOOD_DEAD)):
+            observations = rows(dead=target == ANCHOR_FALL_DEAD)
+            entering = copy.deepcopy(observations[:3])
+            for row in entering:
+                row["observed_at"] -= 60
+                row["native"]["event"]["instance_id"] = 0
+            restarted = copy.deepcopy(observations[-1])
+            restarted["observed_at"] += 4
+            restarted["native"]["event"]["instance_id"] = 2
+            with self.subTest(target=target):
+                result = self.judge(log, target=target, observations=entering + observations + [restarted])
+                self.assertEqual(result["instance"], INSTANCE)
+                self.assertTrue(result["ok"], result["problems"])
+        self.assertIsNone(offline_anchor.instance_at_drop(entering, DROP))
+        self.assertEqual(offline_anchor.instance_at_drop(entering + [restarted], DROP), 2)
+
     def test_the_lower_spire_window_ends_at_marrowgar(self):
         # A member below 30 after Marrowgar is engaged (his room, the stairs beyond) is outside the bar.
         observations = rows(marrowgar_at=DROP + 200)
@@ -387,6 +407,8 @@ class FakeWorld:
         o["native"]["elapsed_ms"] = self.step * 4000
         leader_x = -100.0 if self.step < 3 else -150.0          # on the entrance ramp first, then the hall
         o["bodies"][0].update(x=leader_x, z=30.1 if self.step < 3 else 35.2)
+        if self.step == 1:                                        # admitted, not yet entered: the job says instance 0
+            o["native"]["event"]["instance_id"] = 0
         if since is not None:
             o["anchor_drop"].update(state=("killed" if self.dead else "landed"), tanks=tanks, guard=self.guard,
                                     landed_z=[-98.8] * len(tanks), killed=len(tanks) if self.dead else 0)

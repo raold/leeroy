@@ -165,6 +165,19 @@ def read_observations(path):
     return rows
 
 
+def instance_at_drop(rows, drop_at):
+    """The measured instance: the job event's id in the last observation up to the drop (the one the stimulus was sent
+    on names it), else the first after it. The job reports 0 until its raid has entered, so 0 is never one."""
+    if not _number(drop_at):
+        return None
+    seen = [(r["observed_at"], r["native"].get("event", {}).get("instance_id")) for r in rows
+            if _number(r.get("observed_at"))]
+    seen = [(at, i) for at, i in seen if type(i) is int and i > 0]
+    before = [i for at, i in seen if at <= drop_at]
+    after = [i for at, i in seen if at > drop_at]
+    return before[-1] if before else after[0] if after else None
+
+
 def verdict(rows, log_text, *, target, since, drop_at):
     """#628's bars. Alive: exactly one refusal for the dropped anchor (alive=1 recovered=1 onto a member), within the
     bound, no fan-out after the drop, the tank back on the floor from then on and every other member on it for the rest
@@ -176,8 +189,7 @@ def verdict(rows, log_text, *, target, since, drop_at):
     tanks = [g for g in drop.get("tanks") or [] if type(g) is int]
     anchor = tanks[-1] if tanks else None
     guard = drop.get("guard")
-    instance = next((r["native"].get("event", {}).get("instance_id") for r in rows
-                     if type(r["native"].get("event", {}).get("instance_id")) is int), None)
+    instance = instance_at_drop(rows, drop_at)
     members = sorted({b["guid"] for r in rows for b in r["bodies"] if type(b.get("guid")) is int})
     result = dict(target=target, guard=guard, drop_state=drop.get("state"), tanks=tanks, anchor=anchor,
                   killed=drop.get("killed"), self_res_suppressed=drop.get("self_res_suppressed"),
