@@ -5,6 +5,7 @@
 #include "LeeroyHazardPolicy.h"
 #include "LeeroyMechanicPolicy.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -43,11 +44,19 @@ std::optional<SpacingEncounter> SpacingEncounterOn(std::uint32_t map);
 // The boss is low enough for stock's regroup (playerbots tests !HealthAbovePct, so the line itself counts).
 bool SpacingRegroups(SpacingEncounter const& encounter, float bossHealthPct);
 
-// The farthest one answer moves a bot, the least, and how far past the spacing it clears the nearest member (so a bot
+// The farthest one answer moves a bot, the least, and how far past the spacing a step clears every member (so a bot
 // that got there is not asked again at once).
-inline constexpr float kSpacingStepYards = 3.0f;
+inline constexpr float kSpacingStepYards = 6.0f;
 inline constexpr float kSpacingMinStepYards = 0.5f;
 inline constexpr float kSpacingSlackYards = 0.5f;
+// The spots a step weighs (SpacingSteps): kSpacingStepDirections directions, straight away from the crowd first and
+// then turned either way in equal parts, each at the length that clears the nearest straight away and at every
+// kSpacingStepRungYards up to kSpacingStepYards. A spot that clears no member gains at least kSpacingStepGainYards on
+// where the bot stands, and clearances that close count as one. At most kSpacingStepOffers are offered, best first.
+inline constexpr int kSpacingStepDirections = 16;
+inline constexpr float kSpacingStepRungYards = 1.5f;
+inline constexpr float kSpacingStepGainYards = 0.5f;
+inline constexpr std::size_t kSpacingStepOffers = 8;
 // A bot takes a new step at most this often; its own AI cadence may make it rarer (0.1-0.3 s under the owner, 0.5-0.7 s
 // in an offline raid).
 inline constexpr std::uint32_t kSpacingIntervalMs = 250;
@@ -163,11 +172,13 @@ bool SpacingStepReached(HazardPoint spot, HazardPoint at, bool walking, bool sen
 // stands once `clear` (no member inside the full distance), else nothing.
 std::optional<HazardPoint> SpacingHoldAfter(std::optional<HazardPoint> held, HazardPoint at, bool clear);
 
-// Steps for a crowded bot, best first: away from every member within `yards`, each weighted by how far inside it
-// stands; as long as clears the nearest by kSpacingSlackYards, within kSpacingMinStepYards..kSpacingStepYards;
-// straight, then turned 30, 60 and 90 degrees either way. Only steps that keep every leash and stand clear of the
-// known ground hazards are offered. `fallback` (radians) is the way out when the others stand on the bot. Empty
-// when it is not crowded.
+// Steps for a crowded bot, best first, among the spots that keep every leash and stand clear of the known ground
+// hazards (see kSpacingStepDirections): the shortest that clears every member by `yards` plus kSpacingSlackYards, least
+// turned first; when none does, the ones that clear most (within kSpacingStepGainYards of the best), least turned and
+// then shortest, and only if they gain kSpacingStepGainYards on where the bot stands, else none: a bot hemmed in stays.
+// "Away" weighs every member within `yards` by how far inside it stands; `fallback` (radians) is the way out when the
+// others stand on the bot. Empty when it is not crowded. At the regroup ring's edge the old step, turned along the
+// leash, gained a median 0.15 yards of clearance a yard walked and often left a member inside (the 1216d A/B).
 std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> const& others, float yards,
     std::vector<SpacingLeash> const& leashes, std::vector<HazardZone> const& hazards, float reach, float fallback);
 

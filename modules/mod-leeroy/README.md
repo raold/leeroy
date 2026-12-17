@@ -1278,10 +1278,15 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
     move was a normal, combat or forced move the responder did not issue less than 3 seconds ago (stock's phase-two
     regroup, its add evasion, a shade's kite, its 3-yard ranged spacing: `SpacingYieldsToStock`), one the raid lead's
     order owns, and one standing in a known ground hazard are left alone.
-  - **The step.** Through the same `mechanic move` (a forced move): away from the members inside the spacing, each
-    weighted by how far inside it stands, as far as clears the nearest by half a yard, between 0.5 and 3 yards;
-    straight, then turned 30, 60 and 90 degrees either way; the first step that keeps its ranges, stands clear of the
-    known ground hazards (scanned while the spacing is engaged) and passes the navmesh check. It keeps walking to a
+  - **The step.** Through the same `mechanic move` (a forced move), to a spot weighed among 16 directions (straight
+    away from the members inside the spacing, each weighted by how far inside it stands, then turned either way in
+    22.5-degree parts), each at the length that clears the nearest straight away and at 1.5, 3, 4.5 and 6 yards: the
+    shortest that clears every member by the spacing plus half a yard, least turned first; when none does, the one
+    that clears most (spots within half a yard of the best count as one; least turned, then shortest), and only if it
+    gains half a yard on where the bot stands, else it stays. Only spots that keep its ranges and stand clear of the
+    known ground hazards (scanned while the spacing is engaged) are weighed; the first of the best eight that passes
+    the navmesh check is taken. At the regroup ring's edge the old step (a turn of 30-90 degrees at the length that
+    cleared the nearest, at most 3 yards) gained a median 0.15 yards of clearance a yard walked. It keeps walking to a
     chosen step for up to 2 seconds while its last move still goes there: a move of anyone else's ends it, so it never
     walks a bot back over stock. A new step comes at most every 250 ms (its own AI cadence may be slower).
   - **The hold.** A bot that got spaced (it reached its step, or no member stands inside the spacing) holds that spot:

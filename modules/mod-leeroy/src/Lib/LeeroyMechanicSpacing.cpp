@@ -4,14 +4,24 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace Leeroy::Guild
 {
 namespace
 {
 constexpr float kPi = 3.14159265358979f;
-// Straight away from the crowd first, then turned either way.
-constexpr float kTurnsDegrees[] = {0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f};
+// A spot straight away from one member lands on the step's target only to float rounding.
+constexpr float kClearRoundingYards = 0.01f;
+
+// One spot a step weighs: where, the nearest member from there, how far it walks and how far it turns (0 straight).
+struct StepSpot
+{
+    HazardPoint at;
+    float clear = 0;
+    float length = 0;
+    int turn = 0;
+};
 
 float Distance2d(HazardPoint a, HazardPoint b)
 {
@@ -190,14 +200,72 @@ std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> c
     float heading = fallback;
     if (std::hypot(vx, vy) > 1e-4f)
         heading = std::atan2(vy, vx);
-    float const length = std::clamp(yards + kSpacingSlackYards - nearest, kSpacingMinStepYards, kSpacingStepYards);
-    std::vector<HazardPoint> steps;
-    for (float turn : kTurnsDegrees)
+    // The lengths: what clears the nearest straight away, then every rung to the reach.
+    float const target = yards + kSpacingSlackYards;
+    std::vector<float> lengths{std::clamp(target - nearest, kSpacingMinStepYards, kSpacingStepYards)};
+    for (int rung = 1; rung * kSpacingStepRungYards <= kSpacingStepYards + 0.001f; ++rung)
+        if (std::fabs(rung * kSpacingStepRungYards - lengths.front()) > 0.001f)
+            lengths.push_back(rung * kSpacingStepRungYards);
+    std::vector<StepSpot> clearing;
+    std::vector<StepSpot> gaining;
+    float best = 0;
+    for (int turn = 0; turn < kSpacingStepDirections; ++turn)
     {
-        float const angle = heading + turn * kPi / 180.0f;
-        HazardPoint const step{at.x + std::cos(angle) * length, at.y + std::sin(angle) * length, at.z};
-        if (SpacingKeepsLeashes(at, step, leashes) && HazardClear(step, hazards, reach))
-            steps.push_back(step);
+        // 0, then +1, -1, +2, -2 ... parts of a turn, the last straight back
+        float const parts = static_cast<float>((turn + 1) / 2) * (turn % 2 ? 1.0f : -1.0f);
+        float const angle = heading + parts * 2.0f * kPi / static_cast<float>(kSpacingStepDirections);
+        for (float const length : lengths)
+        {
+            HazardPoint const step{at.x + std::cos(angle) * length, at.y + std::sin(angle) * length, at.z};
+            if (!SpacingKeepsLeashes(at, step, leashes) || !HazardClear(step, hazards, reach))
+                continue;
+            StepSpot const spot{step, Nearest(step, others), length, turn};
+            if (spot.clear >= target - kClearRoundingYards)
+                clearing.push_back(spot);
+            else if (spot.clear >= nearest + kSpacingStepGainYards)
+            {
+                gaining.push_back(spot);
+                best = std::max(best, spot.clear);
+            }
+        }
+    }
+    std::vector<StepSpot> ranked;
+    if (!clearing.empty())
+    {
+        // the shortest walk that clears everyone, least turned first
+        std::sort(clearing.begin(), clearing.end(), [](StepSpot const& a, StepSpot const& b)
+        {
+            if (a.length < b.length || b.length < a.length)
+                return a.length < b.length;
+            return a.turn < b.turn;
+        });
+        ranked = std::move(clearing);
+    }
+    else
+    {
+        // none clears: those that clear most (within kSpacingStepGainYards of the best), least turned, then shortest;
+        // then the rest, most clearance first
+        auto const tier = [&](StepSpot const& spot) { return spot.clear >= best - kSpacingStepGainYards ? 0 : 1; };
+        std::sort(gaining.begin(), gaining.end(), [&](StepSpot const& a, StepSpot const& b)
+        {
+            if (tier(a) != tier(b))
+                return tier(a) < tier(b);
+            if (tier(a) == 0)
+                return a.turn != b.turn ? a.turn < b.turn : a.length < b.length;
+            if (a.clear < b.clear || b.clear < a.clear)
+                return a.clear > b.clear;
+            if (a.length < b.length || b.length < a.length)
+                return a.length < b.length;
+            return a.turn < b.turn;
+        });
+        ranked = std::move(gaining);
+    }
+    std::vector<HazardPoint> steps;
+    for (StepSpot const& spot : ranked)
+    {
+        if (steps.size() == kSpacingStepOffers)
+            break;
+        steps.push_back(spot.at);
     }
     return steps;
 }
