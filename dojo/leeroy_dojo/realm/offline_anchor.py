@@ -160,7 +160,7 @@ def read_observations(path):
             o = json.loads(line)
             rows.append(dict(observed_at=o.get("observed_at"), native=o.get("native", {}),
                              anchor_drop=o.get("anchor_drop"),
-                             bodies=[{k: b.get(k) for k in ("slot", "guid", "alive", "x", "y", "z", "bosses", "map")}
+                             bodies=[{k: b.get(k) for k in ("slot", "guid", "alive", "x", "y", "z", "bosses", "map", "instance")}
                                      for b in o.get("bodies", []) if b.get("slot") in range(1, 11)]))
     return rows
 
@@ -201,17 +201,24 @@ def verdict(rows, log_text, *, target, since, drop_at):
     refusals, fan_out = lines["refusals"], lines["fan_out_after"]
     first = refusals[0] if refusals else None
     lag = _epoch(first["stamp"]) - int(drop_at) if first else None
-    # The Lower Spire after the drop: until the leader's Marrowgar state moves (or the observation ends).
+    # The Lower Spire after the drop, in the measured instance: until the leader's Marrowgar state moves, or the job
+    # leaves the running stage or restarts (a restart starts a fresh instance at the entrance, whose corridor is at z
+    # 27.9), or the observation ends.
     window = []
+    restarts = drop.get("restarts_at_drop")
     for r in rows:
         if not _number(r.get("observed_at")) or r["observed_at"] < drop_at:
             continue
         leader = next((b for b in r["bodies"] if b.get("slot") == 1), {})
-        if isinstance(leader.get("bosses"), list) and leader["bosses"] and leader["bosses"][0] != 0:
+        native = r["native"]
+        if ((isinstance(leader.get("bosses"), list) and leader["bosses"] and leader["bosses"][0] != 0)
+                or native.get("stage") != "running" or native.get("event", {}).get("instance_id") != instance
+                or (type(restarts) is int and type(native.get("restarts")) is int and native["restarts"] > restarts)):
             break
         window.append(r)
     below = [dict(at=round(r["observed_at"] - drop_at, 1), guid=b["guid"], z=b["z"]) for r in window for b in r["bodies"]
-             if b.get("guid") not in tanks and b.get("alive") is True and _number(b.get("z")) and b["z"] < MEMBER_FLOOR_Z]
+             if b.get("guid") not in tanks and b.get("alive") is True and b.get("map") == 631
+             and b.get("instance") in (instance, None) and _number(b.get("z")) and b["z"] < MEMBER_FLOOR_Z]
     result.update(refusals=refusals, refusals_before=lines["refusals_before"], refusal_lag_s=lag,
                   fan_out_after=len(fan_out),
                   fan_out_before=lines["fan_out_before"], fan_out_members=sorted({f["member"] for f in fan_out}),

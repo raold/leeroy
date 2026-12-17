@@ -295,6 +295,31 @@ class VerdictTest(unittest.TestCase):
         self.assertIsNone(offline_anchor.instance_at_drop(entering, DROP))
         self.assertEqual(offline_anchor.instance_at_drop(entering + [restarted], DROP), 2)
 
+    def test_the_floor_window_ends_at_a_restart(self):
+        """A restart starts a fresh instance at the entrance, whose corridor is at z 27.9: not the hall the bar is
+        about. Dead, the window is closed by the restart the loop waits for."""
+        for target, log in ((ANCHOR_FALL, GOOD_ALIVE), (ANCHOR_FALL_DEAD, GOOD_DEAD)):
+            observations = rows(dead=target == ANCHOR_FALL_DEAD)
+            for row in observations:
+                row["native"]["restarts"] = 0
+                row["anchor_drop"]["restarts_at_drop"] = 0
+                if row["observed_at"] >= DROP + 300:
+                    row["native"]["restarts"] = 1
+                    row["native"]["stage"] = "restarting" if row["observed_at"] < DROP + 320 else "running"
+                    for b in row["bodies"]:
+                        b["z"] = 27.9
+            with self.subTest(target=target):
+                result = self.judge(log, target=target, observations=observations)
+                self.assertTrue(result["ok"], result["problems"])
+                self.assertLess(result["lower_spire_samples"], len([r for r in observations
+                                                                    if r["observed_at"] >= DROP]))
+        # Inside the measured hall a member at 27.9 is below it.
+        observations = rows()
+        for row in observations:
+            if DROP + 100 <= row["observed_at"] < DROP + 120:
+                row["bodies"][4]["z"] = 27.9
+        self.assertIn("members_on_floor", self.judge(GOOD_ALIVE, observations=observations)["problems"])
+
     def test_the_lower_spire_window_ends_at_marrowgar(self):
         # A member below 30 after Marrowgar is engaged (his room, the stairs beyond) is outside the bar.
         observations = rows(marrowgar_at=DROP + 200)
