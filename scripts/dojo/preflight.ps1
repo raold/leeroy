@@ -13,7 +13,9 @@ module's .cmake and script loader follow its folder name; mod-dojo ships with
 Dojo.Enable = 0), the training marker, the
 provenance manifest, database targets (including the playerbots harness's
 runtime/secrets/test_env when it exists), asset availability, requested and
-configured ports and toolchains. It refuses rather than passes whenever it
+configured ports and toolchains, and that runtime/bin/configs (where core
+#28351 reads module configs on Windows), when present, links to the training
+configs. It refuses rather than passes whenever it
 cannot positively identify the live install and its database targets. It never
 connects to a database, starts a server or changes a file, except with
 -WriteProvenance, which records the baseline commits and dirty-file
@@ -602,6 +604,23 @@ if ($configs) {
             } else {
                 Add-DojoCheck 'ok' 'config TempDir' $temp
             }
+        }
+    }
+}
+# Core #28351 (36f812e9e): on Windows a worldserver reads its module configs from <exe dir>/configs/, not configs/
+# beside the working directory. The staged exe is in <runtime>/bin, so provisioning links <runtime>/bin/configs to the
+# training configs; anything else there would hand that core module configs (the playerbots database among them) that
+# none of the checks above or below ever read.
+if ($resolved.runtime -and $configs) {
+    $exeConfigs = "$($resolved.runtime)/bin/configs"
+    if (-not (Test-Path -LiteralPath $exeConfigs)) {
+        Add-DojoCheck 'note' 'config beside the exe' "$exeConfigs not linked yet (realm provision and world-start link it)"
+    } else {
+        $exeTarget = Resolve-DojoPath $exeConfigs
+        if (-not (Test-DojoLink $exeConfigs) -or -not (Test-DojoSame $exeTarget $configs)) {
+            Add-DojoCheck 'FAIL' 'config beside the exe' "$exeConfigs resolves to $exeTarget, not a link to the training configs $configs"
+        } else {
+            Add-DojoCheck 'ok' 'config beside the exe' "$exeConfigs -> $configs"
         }
     }
 }

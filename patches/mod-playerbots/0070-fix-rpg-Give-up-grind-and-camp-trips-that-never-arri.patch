@@ -1,4 +1,4 @@
-From 134cf7dab6e7886efaff11e8305a135068ed742a Mon Sep 17 00:00:00 2001
+From 5ef3cd23c595bd0c49555f36a521f651ba77731e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 15:48:01 -0500
 Subject: [PATCH 70/70] fix(rpg): Give up grind and camp trips that never
@@ -125,7 +125,7 @@ index 71e886aa..d3f135ee 100644
      void ChangeToGoCamp(WorldPosition pos);
      void ChangeToWanderNpc();
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 1e88c6e5..5e7fa100 100644
+index 6aa54235..71a2e7f6 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
 @@ -320,6 +320,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)

@@ -72,6 +72,9 @@ RAISE_BOUND_MS = 35000
 # never ends before its prepared cast time out of combat. Late: the dead bot accepts on its next AI tick once the request
 # lands (playerbots' `resurrect request` -> `accept resurrect`); the receipts show 92-112 ms, and 3 s covers a slow or
 # held tick. A raise outside every such window came some other way (a corpse run, a self-rez), not from group rez.
+# From core #28716 an accept during the corpse-reclaim delay is refused and playerbots #3116 holds it until the delay
+# ends, which at the stock Death.CorpseReclaimDelay.PvE = 1 raised every body 29 s after it fell, ~14 s after the cast.
+# The windows stay: the dojo runs live's PvE = 0 (scripts/dojo/training-rules.json), so the accept follows the cast.
 VICTIM_SLOT = 7
 RAISE_EARLY_MS, RAISE_LATE_MS = 500, 3000
 

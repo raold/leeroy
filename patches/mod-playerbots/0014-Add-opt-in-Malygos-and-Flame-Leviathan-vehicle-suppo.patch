@@ -1,4 +1,4 @@
-From 070b9910b96e07b7244523b512117f2f0b986e3f Mon Sep 17 00:00:00 2001
+From 9c5eb6a1ab800732df5ca90d04e469d6671398ba Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 13:16:02 -0500
 Subject: [PATCH] Add opt-in Malygos and Flame Leviathan vehicle support
@@ -897,10 +897,10 @@ index 0732fb43..3a90c831 100644
          return false;
  
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 36a6ce14..1e88c6e5 100644
+index 454e8fb5..6aa54235 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
-@@ -4227,7 +4227,8 @@ bool PlayerbotAI::CanCastVehicleSpell(uint32 spellId, Unit* target)
+@@ -4257,7 +4257,8 @@ bool PlayerbotAI::CanCastVehicleSpell(uint32 spellId, Unit* target)
  
      if (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION)
          spell->m_targets.SetDst(dest);

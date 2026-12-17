@@ -320,6 +320,7 @@ class RunTest(Base):
         (self.lay.configs / "worldserver.conf").write_text("x = 1\n", encoding="utf-8")
         self.root = FakeRoot()
         self.spawned = []
+        self.configs_beside_exe = []
         patches = [
             mock.patch.object(world, "running", return_value=False),
             mock.patch.object(world, "preflight_report", return_value=(0, {"ok": True, "checks": []})),
@@ -340,6 +341,7 @@ class RunTest(Base):
 
         def fake(args, *, cwd, env, stdout):
             self.spawned.append((args, cwd, env))
+            self.configs_beside_exe.append((lay.bin / "configs" / "worldserver.conf").is_file())
             # What the worldserver does: its PID record, its logs, and the harness's results in the working directory.
             lay.run_dir.mkdir(parents=True, exist_ok=True)
             (lay.run_dir / "worldserver.pid").write_text(str(pid_record or proc.pid), encoding="ascii")
@@ -375,6 +377,10 @@ class RunTest(Base):
         args, cwd, env = self.spawned[0]
         self.assertEqual(Path(cwd), self.lay.runtime)
         self.assertEqual(args[1:], ["-c", str(self.lay.configs / "worldserver.conf")])
+        # Core #28351 reads module configs beside the exe: the same files as configs/ in the working directory.
+        self.assertTrue(self.configs_beside_exe[0])
+        self.assertTrue(os.path.samefile(self.lay.bin / "configs" / "worldserver.conf",
+                                         self.lay.configs / "worldserver.conf"))
         self.assertTrue(args[0].endswith("worldserver.exe"))
         self.assertEqual(env["AC_PLAYERBOTS_INTEGRATION_TEST_RUN"], "self_test,bot_smoke,ready_check")
         self.assertEqual(env["AC_LEEROY_ENABLE"], "0")

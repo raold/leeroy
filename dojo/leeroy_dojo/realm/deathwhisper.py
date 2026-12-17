@@ -60,11 +60,10 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
-import sys
 import time
 import uuid
 
-from . import conf, mysql, offline, raids, world
+from . import conf, mysql, offline, presence, raids, world
 from .layout import LayoutError, read_conf
 from .ra import RaError
 
@@ -91,11 +90,6 @@ PHASE_TWO_FLOOR_S = 20
 MIN_PAIRS = 4
 MAX_PAIRS = 8
 PHASES = ("1", "2")
-# The live realm's presence guard before each boot: the live install's own `scripts/ac-soap.py "server info"`.
-PLAYERS = re.compile(r"Connected players:\s*(\d+)")
-GUARD_RETRY_S = 60
-GUARD_WAIT_S = 15 * 60
-_sleep, _now = time.sleep, time.monotonic
 NAMES = {"1": "phase one", "2": "phase two"}
 
 
@@ -706,39 +700,10 @@ def receipts_out(layout):
     return layout.data / "runs" / f"{stamp}-deathwhisper-ab-receipts-{uuid.uuid4().hex[:8]}"
 
 
-def connected_players(layout):
-    """The live realm's connected players, from the live install's own `scripts/ac-soap.py "server info"` (the
-    layout's `production.install_root`); None when it gives no answer."""
-    script = Path(layout.production["install_root"]) / "scripts" / "ac-soap.py"
-    try:
-        done = subprocess.run([sys.executable, str(script), "server info"], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=60, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    found = PLAYERS.search(done.stdout or "")
-    return int(found.group(1)) if found else None
-
-
-def owner_offline(layout, log=print):
-    """None when the live realm reads 0 players; else why the A/B stops. No answer is asked again every
-    GUARD_RETRY_S for up to GUARD_WAIT_S."""
-    started = _now()
-    while True:
-        players = connected_players(layout)
-        if players == 0:
-            return None
-        if players is not None:
-            return "owner online"
-        if _now() - started >= GUARD_WAIT_S:
-            return f"the live realm did not answer for {GUARD_WAIT_S // 60} min"
-        log(f"Deathwhisper A/B: the live realm gave no player count; asking again in {GUARD_RETRY_S} s")
-        _sleep(GUARD_RETRY_S)
-
-
 def run(layout, *, pairs=MIN_PAIRS, log=print):
     """Run the pairs on a stopped dojo realm, then judge them. The switches are written only while the realm is
     stopped; a run the realm did not stop from ends the A/B and leaves the conf as that run's. Before each boot the
-    live realm must read 0 players (owner_offline); else the A/B stops there, restores the conf and is
+    live realm must read 0 players (presence.owner_offline); else the A/B stops there, restores the conf and is
     not_exercised."""
     if type(pairs) is not int or not 1 <= pairs <= MAX_PAIRS:
         raise LayoutError(f"choose 1-{MAX_PAIRS} pairs")
@@ -758,7 +723,7 @@ def run(layout, *, pairs=MIN_PAIRS, log=print):
         for pair, side in [(p, s) for p in range(1, pairs + 1) for s in order(p)]:
             if world.running(layout):
                 raise world.WorldError("the realm is running: the switches are written only while it is stopped")
-            if stopped := owner_offline(layout, log):
+            if stopped := presence.owner_offline(layout, log, label="Deathwhisper A/B"):
                 report["stopped"] = stopped
                 log(f"Deathwhisper A/B: stopped before pair {pair} {side}: {stopped}")
                 break
