@@ -554,6 +554,14 @@ output in `patches/`:
   group, one `dc_boss_contact` line records the tank's target, the trash left
   in the room, the pull phase and every member's health, mana, combat flag and
   distance, at most once per 120 s per boss.
+- **No rescue under the floor** (mod-dungeon-clear patch 0014): the stranded
+  recovery teleports members that are stuck past the spread to the tank. When
+  the tank itself stands more than 10 yd below most of the members it would
+  move (in ICC's Lower Spire a path can dive through a crack in the floor), it
+  moves nobody down: a tank bot is teleported back onto a spot the party
+  stands on, and a dead or human tank is left to the run's other recoveries.
+  Each refusal logs `dc_stranded_anchor_refused`, at most once per tank a
+  minute.
 
 Apply them to a checkout of each module with
 `git am /path/to/leeroy/patches/<module>/*.patch`.

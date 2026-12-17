@@ -1,0 +1,489 @@
+From 4072c3dbdb2678d8aaf973345c1123d717efcc0d Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 06:34:49 -0500
+Subject: [PATCH 14/14] Never send the party down to a tank that fell through
+ the floor
+
+The stranded-member recovery teleports every bot past the spread to the
+anchor (the leader tank, or the run owner's corpse once the tank is
+dead). It never asked whether the anchor stood where the party could be.
+
+In ICC's Lower Spire a path node that lands in one of the 0.5-1.65 cm
+cracks in the hall's collision floor is snapped down to the terrain grid
+138-182 yd below, the tank's spline dives to it, and the stuck-combat
+clear stops it mid-dive, under the floor. Every other member is then
+past the spread, and after the no-progress window the recovery
+teleported all nine of them down to the tank. It happened twice in the
+dojo (2026-12-14 on core 03fe7958, the tank stopped at -93.0 under a
+raid at about 35; 2026-12-17 on 020e207d, nine bots moved 129-131 yd,
+all of it vertical), and each time the raid walked under and out of the
+citadel for about 20 minutes before it reached Marrowgar. The fall
+itself is the core's path height snapping and is not fixed here.
+
+Recover now asks DcStrandedDecision::CheckAnchor before it moves anyone.
+When the members it would move are most of the living party on the map
+(strictly more than half of the others) and the anchor stands more than
+ANCHOR_BELOW_PARTY_YD (10 yd) below their median z, the fan-out is
+refused. A tank bot (alive, not a human's, not on a vehicle) has its
+motion cleared and is teleported back onto the spot of the mover
+standing nearest that median; a corpse or a human anchor is not moved
+and nobody else is either, which leaves the run to its other
+recoveries. The pull camp is left where it is. Either way the
+no-progress clock is re-armed as after a rescue, so the action does not
+run every tick, and one line is logged, at most once per anchor a
+minute (DcRunState::strandedRefusedAnchorRaw/LogMs):
+
+  dc_stranded_anchor_refused map=<id> instance=<id> anchor=<guid low>
+  alive=0|1 anchor_z=<z> party_z=<median z> movers=<n> others=<n>
+  recovered=0|1 target=<guid low>|0
+
+10 yd: both falls left the tank 128-134 yd below the raid, and a stop
+early in the dive (the spline drops about 8 yd a second) is caught too,
+while a tank on a stair or on the Lower Spire's entrance ramp (30.1
+against 35.2) is not. The majority test keeps a single bot wedged on a
+ledge above a tank that stands with everyone else on the original
+rescue.
+
+Every other case is the rescue as before: the same members, in the same
+order, with the same fan-out, camp re-anchor and lines.
+
+DcStrandedAnchorTest (t/TestStrandedRecovery.cpp): an anchor 130 yd
+under a raid on the floor is brought back onto a member's spot; a corpse
+there moves nobody; a stray 30 yd away on the same floor, the whole raid
+30 yd off on it, and an anchor on a stair or ramp a few yards lower are
+unchanged (exactly 10 yd still rescues); a minority on a ledge above is
+unchanged; the spot is where most of the party stands; the log gate is
+once per anchor a minute, wrap-safe.
+---
+ conf/mod_dungeon_clear.conf.dist              |   6 +-
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 ++
+ .../DungeonClear/Util/DcStrandedDecision.h    | 103 ++++++++++++++++
+ .../DungeonClear/Util/DcStrandedRecovery.cpp  |  85 ++++++++++++-
+ .../DungeonClear/Util/DcStrandedRecovery.h    |   5 +
+ t/TestStrandedRecovery.cpp                    | 113 ++++++++++++++++++
+ 6 files changed, 317 insertions(+), 2 deletions(-)
+
+diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
+index ebd0f9e..e6bc4e7 100644
+--- a/conf/mod_dungeon_clear.conf.dist
++++ b/conf/mod_dungeon_clear.conf.dist
+@@ -334,7 +334,11 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
+ #        for StrandedRecoveryNoProgressSecs while a BOT member is stuck beyond
+ #        PartyMaxSpread of the tank teleports that member to the tank (bots only;
+ #        a human is never relocated). Combat re-arms the clock (a fight is
+-#        progress) so a long boss fight never trips it.
++#        progress) so a long boss fight never trips it. When the tank itself
++#        stands more than 10 yd below most of the members it would move (it
++#        fell through the floor), nobody is sent down to it: a tank bot is
++#        teleported back to them instead (a dead or human tank: nobody moves),
++#        logged as dc_stranded_anchor_refused.
+ #            0 = off (a stuck member stalls the run until you intervene)
+ #            1 = on
+ #
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index 002ae4e..2da490a 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -249,6 +249,13 @@ struct DcRunState
+     DcRunProgress::Mark progress;
+     DcRunProgress::Mark purgeProgress;
+ 
++    // The stranded recovery's refused fan-outs (an anchor far below the party it
++    // would move; see DcStrandedDecision::CheckAnchor): the anchor of the run's last
++    // dc_stranded_anchor_refused line (raw GUID, 0 = none) and when, so
++    // DcStrandedDecision::RefusedLogDue keeps it to at most one per anchor a minute.
++    uint64 strandedRefusedAnchorRaw = 0;
++    uint32 strandedRefusedLogMs     = 0;
++
+     // === final-loot hold (leader-owned) ===========================================
+     // getMSTime() the all-cleared trigger first held the run end for pending boss
+     // loot (0 = not holding). Capped by DcLootPolicy::kFinalLootWaitMs.
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
+index 988382d..84452e3 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
+@@ -6,6 +6,9 @@
+ #ifndef _PLAYERBOT_DCSTRANDEDDECISION_H
+ #define _PLAYERBOT_DCSTRANDEDDECISION_H
+ 
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
+ #include <cstdint>
+ #include <vector>
+ 
+@@ -38,6 +41,9 @@
+ //      of the CAMP (see IsStranded). A human is never relocated (player agency); dead members are the rez
+ //      recovery's job.
+ //
++// Before it moves anyone, the glue's Recover asks CheckAnchor (the fan-out guard,
++// below) whether the anchor is the one that is out of place.
++//
+ // Extracted engine-free so it is unit-testable in isolation, mirroring
+ // DcRezDecision / DcSmartRestDecision. Header-only; nothing here touches a
+ // Player/Unit/context, so no game headers are needed.
+@@ -161,6 +167,103 @@ namespace DcStrandedDecision
+         r.recover = !r.strandedIdx.empty();
+         return r;
+     }
++
++    // --- The fan-out guard: never send the party down to an anchor under the floor.
++    //
++    // The rescue moves the strays TO the anchor, so it is only as good as the
++    // anchor's footing. In ICC's Lower Spire a path node that lands in a 0.5-1.65 cm
++    // crack of the hall's collision floor is snapped down to the terrain 138-182 yd
++    // below; the tank's spline dives to it and the stuck-combat clear stops it
++    // mid-dive. Every other member is then past the spread, and the rescue
++    // teleported all nine down to the tank: the raid walked under and out of the
++    // citadel for about 20 minutes before it reached Marrowgar (2026-12-14, the
++    // tank stopped at -93.0 under a raid at about 35; 2026-12-17, nine moved
++    // 129-131 yd, all of it vertical).
++    //
++    // So when the ANCHOR is the outlier, the fan-out is refused: the members the
++    // rescue would move are most of the living party here (strictly more than half
++    // of the members on the map besides the anchor), and the anchor stands more
++    // than ANCHOR_BELOW_PARTY_YD below their median. A tank bot is brought back to
++    // the party instead, onto the spot of the mover standing nearest that median; a
++    // corpse or a human anchor is not moved, so nobody moves and the run is left to
++    // its other recoveries. Every other case is the rescue as before.
++    //
++    // 10 yd: both falls left the tank 128-134 yd below the raid, and a stop early
++    // in the dive (the spline drops about 8 yd a second) is caught too, while a tank
++    // on a stair or the entrance ramp a few yards below the party (the Lower Spire's
++    // 30.1 against 35.2) is not. MOST of the party: one bot wedged on a ledge above
++    // a tank that stands with everyone else is the original rescue and must not
++    // bring the tank up onto the ledge.
++    constexpr float ANCHOR_BELOW_PARTY_YD = 10.0f;
++
++    // dc_stranded_anchor_refused is written at most once per anchor this often.
++    constexpr std::uint32_t ANCHOR_REFUSED_LOG_GAP_MS = 60000;
++
++    enum class FanOut : std::uint8_t
++    {
++        Move,        // the rescue as before: the strays go to the anchor
++        AnchorBack,  // refused: the anchor goes back to the party instead
++        Hold,        // refused: nobody moves (the anchor is a corpse or a human)
++    };
++
++    struct AnchorCheck
++    {
++        FanOut verdict = FanOut::Move;
++        float  partyZ = 0.0f;    // median z of the members the rescue would move
++        int    targetIdx = -1;   // the mover nearest that median (AnchorBack's spot); -1 = none
++    };
++
++    // Median of `z`: the middle value, or the mean of the middle two. 0 when empty.
++    inline float MedianZ(std::vector<float> z)
++    {
++        if (z.empty())
++            return 0.0f;
++        std::sort(z.begin(), z.end());
++        std::size_t const mid = z.size() / 2;
++        return (z.size() % 2) ? z[mid] : (z[mid - 1] + z[mid]) * 0.5f;
++    }
++
++    // anchorZ: the anchor's z. anchorMovable: a living bot that is not a human's
++    // and not on a vehicle. moverZ: the z of each member the rescue would move, in
++    // its order. othersAlive: the living members on the map besides the anchor,
++    // humans and riders included; the movers are among them.
++    inline AnchorCheck CheckAnchor(float anchorZ, bool anchorMovable, std::vector<float> const& moverZ,
++                                   std::size_t othersAlive)
++    {
++        AnchorCheck c;
++        if (moverZ.empty())
++            return c;
++        c.partyZ = MedianZ(moverZ);
++        bool const mostOfTheParty = moverZ.size() * 2 > othersAlive;
++        if (!mostOfTheParty || !(anchorZ < c.partyZ - ANCHOR_BELOW_PARTY_YD))
++            return c;
++
++        c.verdict = anchorMovable ? FanOut::AnchorBack : FanOut::Hold;
++        float best = 0.0f;
++        for (std::size_t i = 0; i < moverZ.size(); ++i)
++        {
++            float const off = std::fabs(moverZ[i] - c.partyZ);
++            if (c.targetIdx < 0 || off < best)
++            {
++                best = off;
++                c.targetIdx = static_cast<int>(i);
++            }
++        }
++        return c;
++    }
++
++    // Is a dc_stranded_anchor_refused line due for `anchor` (raw GUID; 0 = none)?
++    // lastAnchor/lastMs are the run's last line (0 = none since the run began).
++    // Wrap-safe on getMSTime().
++    inline bool RefusedLogDue(std::uint64_t lastAnchor, std::uint32_t lastMs, std::uint64_t anchor,
++                              std::uint32_t nowMs)
++    {
++        if (!anchor)
++            return false;
++        if (anchor != lastAnchor)
++            return true;
++        return static_cast<std::uint32_t>(nowMs - lastMs) >= ANCHOR_REFUSED_LOG_GAP_MS;
++    }
+ }
+ 
+ #endif  // _PLAYERBOT_DCSTRANDEDDECISION_H
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
+index b5dbbe4..4455a5b 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
+@@ -14,6 +14,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPullPlanner.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRunProgress.h"
+@@ -165,6 +166,58 @@ namespace
+         d.anchor = d.runOwner;
+         return d;
+     }
++
++    // One member the rescue would move, with the distances its line reports.
++    struct Stray
++    {
++        Player* member = nullptr;
++        float strandedDist = 0.0f;
++        float campDist = -1.0f;
++    };
++
++    // The fan-out was refused: the anchor stands far below most of the party it
++    // would have moved (DcStrandedDecision::CheckAnchor). A tank bot goes back onto
++    // `target`, a spot a member of that party stands on; a corpse or a human anchor
++    // is not moved and nobody else is either. The clock is re-armed as after a
++    // rescue, so a refusal is asked again only after another no-progress window,
++    // and the action never runs tick after tick. One code-led line, ids, z values
++    // and counts only, at most once per anchor a minute.
++    void RefuseFanOut(Player* anchor, Player* target, PlayerbotAI* leaderAI,
++                      DcStrandedDecision::AnchorCheck const& check, std::size_t strays,
++                      std::size_t othersAlive)
++    {
++        float const anchorZ = anchor->GetPositionZ();
++        bool const back = check.verdict == DcStrandedDecision::FanOut::AnchorBack && target;
++        if (back)
++        {
++            anchor->GetMotionMaster()->Clear();
++            anchor->NearTeleportTo(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(),
++                                   anchor->GetOrientation(), /*casting*/ false, /*vehicle*/ false,
++                                   /*withPet*/ true);
++        }
++
++        DcRunState& run = DcRun::Of(leaderAI);
++        uint32 const now = getMSTime();
++        uint64 const anchorRaw = anchor->GetGUID().GetRawValue();
++        if (DcStrandedDecision::RefusedLogDue(run.strandedRefusedAnchorRaw, run.strandedRefusedLogMs,
++                                              anchorRaw, now))
++        {
++            run.strandedRefusedAnchorRaw = anchorRaw;
++            run.strandedRefusedLogMs = now;
++            LOG_INFO("playerbots.dungeonclear",
++                     "dc_stranded_anchor_refused map={} instance={} anchor={} alive={} anchor_z={:.1f} "
++                     "party_z={:.1f} movers={} others={} recovered={} target={}",
++                     anchor->GetMapId(), anchor->GetInstanceId(), anchor->GetGUID().GetCounter(),
++                     anchor->IsAlive() ? 1 : 0, anchorZ, check.partyZ, strays, othersAlive, back ? 1 : 0,
++                     back ? target->GetGUID().GetCounter() : 0u);
++        }
++
++        DcRunProgress::Stamp(run.progress, now);
++        run.progress.bestDist = -1.0f;
++
++        if (back)
++            DcStatusPublisher::SendAddonMessage(leaderAI, "CHAT\tBrought the tank back up to the party.");
++    }
+ }
+ 
+ namespace DcStrandedRecovery
+@@ -273,7 +326,11 @@ namespace DcStrandedRecovery
+         float const ly = leader->GetPositionY();
+         float const lz = leader->GetPositionZ();
+ 
+-        uint32 moved = 0;
++        // Who the rescue would move, in group order (the order it fans them out
++        // in), and how many living members besides the anchor are on this map.
++        std::vector<Stray> strays;
++        std::vector<float> strayZ;
++        std::size_t othersAlive = 0;
+         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+         {
+             Player* member = ref->GetSource();
+@@ -287,6 +344,7 @@ namespace DcStrandedRecovery
+                 continue;                       // dead members are the rez recovery's job
+             if (member->GetMapId() != leader->GetMapId())
+                 continue;
++            ++othersAlive;
+             if (!GET_PLAYERBOT_AI(member))       // bots only, never a human
+                 continue;
+             // Never a rider. NearTeleportTo ejects a passenger and leaves the
+@@ -300,6 +358,31 @@ namespace DcStrandedRecovery
+             if (!DcStrandedDecision::IsStranded(strandedDist, campDist, bounds.maxSpread,
+                                                 bounds.campSpread))
+                 continue;                       // in range — not stranded
++            strays.push_back({member, strandedDist, campDist});
++            strayZ.push_back(member->GetPositionZ());
++        }
++
++        // The fan-out guard: never send the party down to an anchor that stands
++        // under the floor they are on (DcStrandedDecision::CheckAnchor).
++        bool const anchorMovable = leader->IsAlive() && leader->IsInWorld() && !leader->GetVehicle() &&
++                                   !DcPlayerbotCompat::IsHumanControlled(leader);
++        DcStrandedDecision::AnchorCheck const check =
++            DcStrandedDecision::CheckAnchor(lz, anchorMovable, strayZ, othersAlive);
++        if (check.verdict != DcStrandedDecision::FanOut::Move)
++        {
++            Player* const target = check.targetIdx >= 0
++                                       ? strays[static_cast<std::size_t>(check.targetIdx)].member
++                                       : nullptr;
++            RefuseFanOut(leader, target, leaderAI, check, strays.size(), othersAlive);
++            return;
++        }
++
++        uint32 moved = 0;
++        for (Stray const& stray : strays)
++        {
++            Player* const member = stray.member;
++            float const strandedDist = stray.strandedDist;
++            float const campDist = stray.campDist;
+ 
+             // Fan the strays out a little around the tank so they don't stack on
+             // one point, and drop any stale follow spline that would otherwise drag
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.h b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.h
+index 90107a3..b370dde 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.h
+@@ -61,6 +61,11 @@ namespace DcStrandedRecovery
+     // no-ops unless `bot` is the same clock owner Evaluate elected. Note the
+     // driver is NOT exempt from the teleport when the anchor is a corpse — the
+     // sole survivor is routinely both the driver and the stray.
++    //
++    // Never down to an anchor that stands far below most of the party it would
++    // move (DcStrandedDecision::CheckAnchor, a tank under the floor): a tank bot
++    // is teleported back to the party instead, a corpse or a human is not moved
++    // and nobody else is either, and dc_stranded_anchor_refused is logged.
+     void Recover(Player* bot);
+ }
+ 
+diff --git a/t/TestStrandedRecovery.cpp b/t/TestStrandedRecovery.cpp
+index 52398a9..45d7721 100644
+--- a/t/TestStrandedRecovery.cpp
++++ b/t/TestStrandedRecovery.cpp
+@@ -344,3 +344,116 @@ TEST(DcStrandedRecoveryTest, RescueSpreadIgnoresANonPositiveGate)
+     EXPECT_FLOAT_EQ(RescueSpread(25.0f, 0.0f, true), 25.0f);
+     EXPECT_FLOAT_EQ(RescueSpread(25.0f, -1.0f, true), 25.0f);
+ }
++
++// --- the fan-out guard: never send the party down to an anchor under the floor ---
++//
++// ICC's Lower Spire, 2026-12-14 and 2026-12-17: the tank's path dived through a
++// crack in the hall's collision floor, the stuck-combat clear stopped it mid-dive
++// about 130 yd down, and this rescue then teleported the other nine down to it.
++// The raid walked under and out of the citadel for about 20 minutes before it
++// reached Marrowgar. CheckAnchor refuses that fan-out and brings the tank back.
++
++namespace
++{
++    using DcStrandedDecision::AnchorCheck;
++    using DcStrandedDecision::CheckAnchor;
++    using DcStrandedDecision::FanOut;
++
++    // Nine raid members on the Lower Spire floor (z 35.0-35.4), all past the
++    // spread of an anchor that is far below them.
++    std::vector<float> RaidOnTheFloor()
++    {
++        return {35.2f, 35.1f, 35.3f, 35.2f, 35.0f, 35.4f, 35.2f, 35.1f, 35.3f};
++    }
++}
++
++TEST(DcStrandedAnchorTest, AnAnchorUnderTheFloorIsBroughtBackInsteadOfTheRaidSentDown)
++{
++    // 2026-12-17: the tank stopped about 130 yd under the raid.
++    AnchorCheck const c = CheckAnchor(/*anchorZ*/ -95.0f, /*anchorMovable*/ true, RaidOnTheFloor(),
++                                      /*othersAlive*/ 9);
++    EXPECT_EQ(c.verdict, FanOut::AnchorBack);
++    EXPECT_FLOAT_EQ(c.partyZ, 35.2f);
++    // The tank goes onto a spot a member stands on: the first one at the median.
++    ASSERT_EQ(c.targetIdx, 0);
++    EXPECT_FLOAT_EQ(RaidOnTheFloor()[static_cast<std::size_t>(c.targetIdx)], 35.2f);
++
++    // 2026-12-14: the tank stopped at -93.0.
++    EXPECT_EQ(CheckAnchor(-93.0f, true, RaidOnTheFloor(), 9).verdict, FanOut::AnchorBack);
++    // A raid he is in: he counts as one of the party here, but is never moved.
++    EXPECT_EQ(CheckAnchor(-95.0f, true, RaidOnTheFloor(), 10).verdict, FanOut::AnchorBack);
++}
++
++// A corpse (the run owner's body once the tank is dead) or a human anchor cannot
++// be moved: the fan-out is still refused and nobody moves.
++TEST(DcStrandedAnchorTest, AnAnchorThatCannotBeMovedUnderTheFloorMovesNobody)
++{
++    AnchorCheck const c = CheckAnchor(-95.0f, /*anchorMovable*/ false, RaidOnTheFloor(), 9);
++    EXPECT_EQ(c.verdict, FanOut::Hold);
++    EXPECT_FLOAT_EQ(c.partyZ, 35.2f);
++}
++
++// The rescue as before: a stray on the same floor, however far, still goes to the tank.
++TEST(DcStrandedAnchorTest, AStrayThirtyYardsAwayOnTheSameFloorIsUnchanged)
++{
++    // One healer 30 yd off, the other eight with the tank.
++    EXPECT_EQ(CheckAnchor(35.2f, true, {35.1f}, 9).verdict, FanOut::Move);
++    // The whole raid 30 yd off on the same floor.
++    EXPECT_EQ(CheckAnchor(35.2f, true, RaidOnTheFloor(), 9).verdict, FanOut::Move);
++    // A raid a little lower than the tank.
++    EXPECT_EQ(CheckAnchor(40.0f, true, RaidOnTheFloor(), 9).verdict, FanOut::Move);
++}
++
++TEST(DcStrandedAnchorTest, AnAnchorOnAStairOrRampAFewYardsLowerIsUnchanged)
++{
++    // The Lower Spire's entrance ramp: 30.1 against the hall's 35.2.
++    EXPECT_EQ(CheckAnchor(30.1f, true, RaidOnTheFloor(), 9).verdict, FanOut::Move);
++    // A stair 8 yd down.
++    EXPECT_EQ(CheckAnchor(27.2f, true, RaidOnTheFloor(), 9).verdict, FanOut::Move);
++    // Exactly 10 yd below is still the rescue; past it is refused.
++    EXPECT_EQ(CheckAnchor(25.0f, true, {35.0f}, 1).verdict, FanOut::Move);
++    EXPECT_EQ(CheckAnchor(24.9f, true, {35.0f}, 1).verdict, FanOut::AnchorBack);
++}
++
++// The anchor must be the outlier: the members the rescue would move are MOST of
++// the living party here. One bot wedged on a ledge above a tank that stands with
++// everyone else is the original rescue, and must not bring the tank up onto it.
++TEST(DcStrandedAnchorTest, AMemberWedgedOnALedgeAboveIsStillBroughtDown)
++{
++    EXPECT_EQ(CheckAnchor(0.0f, true, {15.0f}, 3).verdict, FanOut::Move);
++    // Half the party is not most of it.
++    EXPECT_EQ(CheckAnchor(0.0f, true, {15.0f, 15.0f}, 4).verdict, FanOut::Move);
++    // Three of four is.
++    EXPECT_EQ(CheckAnchor(0.0f, true, {15.0f, 15.0f, 15.0f}, 4).verdict, FanOut::AnchorBack);
++}
++
++// The spot is where most of the party stands, never a mover that is itself
++// under the floor, and never the mean of the two.
++TEST(DcStrandedAnchorTest, TheTankGoesBackToWhereMostOfThePartyStands)
++{
++    std::vector<float> const z = {-90.0f, 35.3f, 35.2f, 35.1f};
++    AnchorCheck const c = CheckAnchor(-95.0f, true, z, 4);
++    EXPECT_EQ(c.verdict, FanOut::AnchorBack);
++    EXPECT_FLOAT_EQ(c.partyZ, 35.15f);                 // the mean of the middle two
++    ASSERT_GE(c.targetIdx, 0);
++    EXPECT_GT(z[static_cast<std::size_t>(c.targetIdx)], 35.0f);
++}
++
++TEST(DcStrandedAnchorTest, NobodyToMoveIsTheRescueAsBefore)
++{
++    AnchorCheck const c = CheckAnchor(-95.0f, true, {}, 9);
++    EXPECT_EQ(c.verdict, FanOut::Move);
++    EXPECT_EQ(c.targetIdx, -1);
++}
++
++TEST(DcStrandedAnchorTest, TheRefusedLineIsAtMostOncePerAnchorPerMinute)
++{
++    using DcStrandedDecision::RefusedLogDue;
++    EXPECT_TRUE(RefusedLogDue(0, 0, 42, 1000));                    // the first line
++    EXPECT_FALSE(RefusedLogDue(42, 1000, 42, 60999));              // inside the minute
++    EXPECT_TRUE(RefusedLogDue(42, 1000, 42, 61000));               // a minute on
++    EXPECT_TRUE(RefusedLogDue(42, 1000, 43, 2000));                // another anchor
++    EXPECT_FALSE(RefusedLogDue(42, 1000, 0, 90000));               // no anchor, no line
++    EXPECT_FALSE(RefusedLogDue(42, 0xFFFFF000u, 42, 0x00000100u)); // across the wrap: 4.4 s
++    EXPECT_TRUE(RefusedLogDue(42, 0xFFFFF000u, 42, 60000u));       // across the wrap: 64 s
++}
