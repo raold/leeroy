@@ -1,4 +1,4 @@
-From cd929ee24deca5db4d5decdedea7c666afed0bbe Mon Sep 17 00:00:00 2001
+From 0efe75ca90d4c1aed12add9d1ff721a0929d7e82 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 06:31:41 -0500
 Subject: [PATCH 71/71] fix(rpg): Keep the travel stuck clock running in PvP
@@ -112,7 +112,7 @@ index d3f135ee..669501ac 100644
      void ChangeToGoCamp(WorldPosition pos);
      void ChangeToWanderNpc();
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 5e7fa100..5db55a3c 100644
+index 71a2e7f6..eeb25272 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
 @@ -293,9 +293,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)

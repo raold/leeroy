@@ -1,4 +1,4 @@
-From f92c585afa5c1b606db18e45f7080abfbba51134 Mon Sep 17 00:00:00 2001
+From d6f334e4987e7bf6d70b7896a5b5ef132dfe7817 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 15:41:21 -0500
 Subject: [PATCH 32/63] fix(Raid/Uld): Follow the actual native Brain Link
@@ -9,8 +9,8 @@ Subject: [PATCH 32/63] fix(Raid/Uld): Follow the actual native Brain Link
  src/Ai/Raid/Uld/UldTriggers.cpp      |  10 ++-
  src/Ai/Raid/Uld/YoggBrainActions.cpp | 125 ++++++++++++++++++++++++---
  src/Ai/Raid/Uld/YoggBrainActions.h   |   6 ++
- src/Script/Playerbots.cpp            |  41 +++++----
- 5 files changed, 163 insertions(+), 34 deletions(-)
+ src/Script/Playerbots.cpp            |  17 +++-
+ 5 files changed, 154 insertions(+), 19 deletions(-)
 
 diff --git a/src/Ai/Raid/Uld/UldActions.cpp b/src/Ai/Raid/Uld/UldActions.cpp
 index e7aa4bd5..07d0bac5 100644
@@ -298,7 +298,7 @@ index 2266282e..1b096a6c 100644
  {
  public:
 diff --git a/src/Script/Playerbots.cpp b/src/Script/Playerbots.cpp
-index 256667fa..cc00407a 100644
+index 442f9885..5023e268 100644
 --- a/src/Script/Playerbots.cpp
 +++ b/src/Script/Playerbots.cpp
 @@ -5,17 +5,18 @@
@@ -324,7 +324,7 @@ index 256667fa..cc00407a 100644
  #include "GatherNodeMgr.h"
  #include "GlobalScript.h"
  #include "GuildTaskMgr.h"
-@@ -25,11 +26,13 @@
+@@ -26,11 +27,13 @@
  #include "PlayerbotGuildMgr.h"
  #include "PlayerbotSpellRepository.h"
  #include "PlayerbotWorldThreadProcessor.h"
@@ -338,40 +338,20 @@ index 256667fa..cc00407a 100644
  #include "cmath"
  
  class PlayerbotsDatabaseScript : public DatabaseScript
-@@ -127,21 +130,21 @@ public:
- class PlayerbotsPlayerScript : public PlayerScript
- {
- public:
--    PlayerbotsPlayerScript() : PlayerScript("PlayerbotsPlayerScript", {
--        PLAYERHOOK_ON_LOGIN,
--        PLAYERHOOK_ON_BEFORE_LOGOUT,
--        PLAYERHOOK_ON_AFTER_UPDATE,
--        PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
--        PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
--        PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS,
--        PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
--        PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT,
--        PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
--        PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT,
--        PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT,
--        PLAYERHOOK_ON_GIVE_EXP,
--        PLAYERHOOK_ON_BEFORE_TELEPORT
--    }) {}
-+    PlayerbotsPlayerScript()
-+        : PlayerScript("PlayerbotsPlayerScript",
-+                       {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_AFTER_UPDATE,
-+                        PLAYERHOOK_ON_CREATURE_KILL_CREDIT, PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
-+                        PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS, PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
-+                        PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
-+                        PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT,
-+                        PLAYERHOOK_ON_GIVE_EXP, PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_BEFORE_TELEPORT})
-+    {
-+    }
-+
+@@ -141,10 +144,16 @@ public:
+         PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT,
+         PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT,
+         PLAYERHOOK_ON_GIVE_EXP,
++        PLAYERHOOK_ON_SPELL_CAST,
+         PLAYERHOOK_ON_BEFORE_TELEPORT,
+         PLAYERHOOK_ON_MAP_CHANGED
+     }) {}
+ 
 +    void OnPlayerSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
 +    {
 +        ObserveYoggBrainLink(player, spell);
 +    }
- 
++
      void OnPlayerLogin(Player* player) override
      {
+         if (!player->GetSession()->IsHeadless())

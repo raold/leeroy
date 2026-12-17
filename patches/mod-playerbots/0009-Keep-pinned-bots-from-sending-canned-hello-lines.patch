@@ -1,4 +1,4 @@
-From 89849476f6d09f16a112997639f146e8c6d003c5 Mon Sep 17 00:00:00 2001
+From 142896ead9c7f65b3ef7deb0f2f54543aa8e12c5 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 31 Oct 2026 13:29:03 -0400
 Subject: [PATCH 09/12] Keep pinned bots from sending canned hello lines
@@ -94,7 +94,7 @@ index 9b3c5fbf..c77c2f18 100644
                  if (dCount > 20)
                      context->GetValue<uint32>("death count")->Set(0);
 diff --git a/src/Bot/RandomPlayerbotMgr.cpp b/src/Bot/RandomPlayerbotMgr.cpp
-index 12a49300..34a5da2b 100644
+index 77c9645c..225c4bb7 100644
 --- a/src/Bot/RandomPlayerbotMgr.cpp
 +++ b/src/Bot/RandomPlayerbotMgr.cpp
 @@ -3270,8 +3270,10 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)

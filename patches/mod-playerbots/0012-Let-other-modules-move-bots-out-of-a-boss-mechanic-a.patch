@@ -1,4 +1,4 @@
-From d4011ecb618fe07197f1bac6f25a7a02feda6863 Mon Sep 17 00:00:00 2001
+From 058de62702cbdbe984d7f42b8de9ff9d9fb51552 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 08:26:51 -0500
 Subject: [PATCH 12/12] Let other modules move bots out of a boss mechanic as
@@ -44,18 +44,18 @@ index 7e1bb342..f0f4f5a4 100644
      static Action* combat_formation_move(PlayerbotAI* botAI) { return new CombatFormationMoveAction(botAI); }
      static Action* tank_face(PlayerbotAI* botAI) { return new TankFaceAction(botAI); }
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index d72235a4..19736cb9 100644
+index 86521283..ae9dcaae 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -21,6 +21,7 @@
+@@ -22,6 +22,7 @@
  #include "PlayerbotAI.h"
  #include "PlayerbotAIConfig.h"
  #include "PlayerbotHazardFilter.h"
 +#include "PlayerbotMechanicGuard.h"
+ #include "PlayerbotRepository.h"
  #include "Playerbots.h"
  #include "Position.h"
- #include "PositionValue.h"
-@@ -170,6 +171,15 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
+@@ -172,6 +173,15 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
  bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle*/, bool /*react*/, bool normal_only,
                              bool exact_waypoint, MovementPriority priority, bool lessDelay, bool backwards)
  {
@@ -71,7 +71,7 @@ index d72235a4..19736cb9 100644
      UpdateMovementState();
      if (!IsMovingAllowed())
      {
-@@ -1870,6 +1880,31 @@ bool FleeWithPetAction::Execute(Event /*event*/)
+@@ -1872,6 +1882,31 @@ bool FleeWithPetAction::Execute(Event /*event*/)
      return Flee(AI_VALUE(Unit*, "current target"));
  }
  
@@ -104,10 +104,10 @@ index d72235a4..19736cb9 100644
  {
      if (getMSTime() - moveInterval < uint32(lastMoveTimer))
 diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
-index 4630865a..abed4deb 100644
+index f69e1544..f78503be 100644
 --- a/src/Ai/Base/Actions/MovementActions.h
 +++ b/src/Ai/Base/Actions/MovementActions.h
-@@ -105,6 +105,17 @@ public:
+@@ -109,6 +109,17 @@ public:
      bool Execute(Event event) override;
  };
  
@@ -204,7 +204,7 @@ index 6d14608f..49cdd10c 100644
          new TriggerNode(
              "combat stuck",
 diff --git a/src/Ai/Base/Trigger/GenericTriggers.cpp b/src/Ai/Base/Trigger/GenericTriggers.cpp
-index 7dbc98f2..4241a65d 100644
+index 1cad1bc9..2edbf1bc 100644
 --- a/src/Ai/Base/Trigger/GenericTriggers.cpp
 +++ b/src/Ai/Base/Trigger/GenericTriggers.cpp
 @@ -14,6 +14,7 @@
@@ -215,7 +215,7 @@ index 7dbc98f2..4241a65d 100644
  #include "Playerbots.h"
  #include "PositionValue.h"
  #include "SharedDefines.h"
-@@ -158,6 +159,12 @@ bool NoAttackersTrigger::IsActive()
+@@ -159,6 +160,12 @@ bool NoAttackersTrigger::IsActive()
      return !AI_VALUE(Unit*, "current target") && AI_VALUE(uint8, "my attacker count") > 0;
  }
  
@@ -229,7 +229,7 @@ index 7dbc98f2..4241a65d 100644
  
  bool NoTargetTrigger::IsActive() { return !AI_VALUE(Unit*, "current target"); }
 diff --git a/src/Ai/Base/Trigger/GenericTriggers.h b/src/Ai/Base/Trigger/GenericTriggers.h
-index 37dbc379..743551d0 100644
+index b4e21faf..27e80563 100644
 --- a/src/Ai/Base/Trigger/GenericTriggers.h
 +++ b/src/Ai/Base/Trigger/GenericTriggers.h
 @@ -366,6 +366,15 @@ public:
@@ -249,7 +249,7 @@ index 37dbc379..743551d0 100644
  {
  public:
 diff --git a/src/Ai/Base/TriggerContext.h b/src/Ai/Base/TriggerContext.h
-index cc725af7..c1ee9f44 100644
+index 82049bf6..138c5f38 100644
 --- a/src/Ai/Base/TriggerContext.h
 +++ b/src/Ai/Base/TriggerContext.h
 @@ -215,6 +215,7 @@ public:
@@ -260,7 +260,7 @@ index cc725af7..c1ee9f44 100644
          creators["combat long stuck"] = &TriggerContext::combat_long_stuck;
  
          creators["petition signed"] = &TriggerContext::petition_signed;
-@@ -432,6 +433,7 @@ private:
+@@ -433,6 +434,7 @@ private:
      static Trigger* move_stuck(PlayerbotAI* botAI) { return new MoveStuckTrigger(botAI); }
      static Trigger* move_long_stuck(PlayerbotAI* botAI) { return new MoveLongStuckTrigger(botAI); }
      static Trigger* combat_stuck(PlayerbotAI* botAI) { return new CombatStuckTrigger(botAI); }

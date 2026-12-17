@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: mod-playerbots/azerothcore-wotlk
-          ref: 03fe795879c9b076116d7fcbc19499dfc871a48c
+          ref: 020e207d73eb66a1b69abce654df262aba905259
           path: core
 
       - uses: actions/checkout@v7
@@ -53,7 +53,7 @@ jobs:
 
       - name: Clone mod-playerbots and apply the local patches
         env:
-          PLAYERBOTS_SHA: b239315262c40ddb968ed6f14878aded345e908a
+          PLAYERBOTS_SHA: 43b4ac6485330712854280fb476ba8fbf5188350
         run: |
           git clone --filter=blob:none https://github.com/mod-playerbots/mod-playerbots.git core/modules/mod-playerbots
           git -C core/modules/mod-playerbots checkout -q "$PLAYERBOTS_SHA"
