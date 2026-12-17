@@ -432,11 +432,13 @@ LEEROY_TEST(SpacingHoldsTheSpotItGotSpacedOn)
     CHECK(Near(SpacingTriggerYards(kYards, spot, {10.4f, 0.4f, 0}), kSpacingHoldYards));
     // Moved off it (stock's regroup, a mechanic exit): the full distance again.
     CHECK(Near(SpacingTriggerYards(kYards, spot, {12, 0, 0}), kYards));
-    // A sent step it got to holds that step's spot; one it never sent, or has not reached, does not.
-    CHECK(SpacingStepReached(spot, {9.6f, 0, 0}, true, true));
-    CHECK(!SpacingStepReached(spot, {9.0f, 0, 0}, true, true));
-    CHECK(!SpacingStepReached(spot, spot, true, false));
-    CHECK(!SpacingStepReached(spot, spot, false, true));
+    // A sent step it got to inside its walk window holds that step's spot; one it never sent, has not reached, or
+    // reached only after its window, does not.
+    CHECK(SpacingStepReached(spot, {9.6f, 0, 0}, true, true, 500));
+    CHECK(!SpacingStepReached(spot, {9.0f, 0, 0}, true, true, 500));
+    CHECK(!SpacingStepReached(spot, spot, true, false, 500));
+    CHECK(!SpacingStepReached(spot, spot, false, true, 500));
+    CHECK(!SpacingStepReached(spot, spot, true, true, kSpacingWalkMs));
     // After an answer that took no step: the spot it still stands on stays held (not where it shuffled to on it);
     // moved off it, where it stands is held once nothing is inside the spacing, else nothing is.
     CHECK(SpacingHoldAfter(spot, {10.3f, 0, 0}, false).has_value());
@@ -508,8 +510,8 @@ struct ReplayBot
         ++steps;
         held.reset();
         HazardPoint const spot = options.front();
-        at = spot; // walked by the next row (3 yards take 0.43 s at run speed)
-        if (SpacingStepReached(spot, at, true, true))
+        at = spot; // walked by the next row (6 yards take 0.86 s at run speed)
+        if (SpacingStepReached(spot, at, true, true, 0))
             held = spot;
     }
 };
@@ -647,12 +649,108 @@ LEEROY_TEST(SpacingStepWithNoSpotThatClearsTakesTheBestAndStops)
     }
     CHECK_EQ(before.steps, 10); // a step every row
     CHECK(after.steps <= 2);
-    CHECK_EQ(afterSteps.back(), afterSteps[2]); // none after the first two rows
+    CHECK_EQ(afterSteps.back(), afterSteps[1]); // none after the first two rows
     CHECK(NearestTo(after.at, others) >= kSpacingHoldYards);
     CHECK(after.held.has_value());
     // From where it holds, nothing gains on where it stands, or nothing is inside the hold: no further step.
     CHECK(!SpacingCrowded(after.at, others, SpacingTriggerYards(kYards, after.held, after.at))
         || SpacingSteps(after.at, others, kYards, leashes, {}, kReach, 0.0f).empty());
+}
+
+LEEROY_TEST(SpacingStepWithNoSpotThatClearsTakesOneClearOfTheHold)
+{
+    // Nothing within reach clears both members (the bot stands 2.1 yards from them). The straight-away spot clears 7.9
+    // yards and one a turn over 8.1: both within half a yard of the best, but only one clear of real crowding, so the
+    // bot does not hold a spot with a member inside kSpacingHoldYards when one without is on offer.
+    HazardPoint const at{0, 0, 0};
+    std::vector<HazardPoint> const others{{-0.4f, 3.7f, 0}, {-2.1f, 0.3f, 0}};
+    auto const steps = SpacingSteps(at, others, kYards, {}, {}, kReach, 0.0f);
+    CHECK(!steps.empty());
+    float const chosen = NearestTo(steps.front(), others);
+    CHECK(chosen < kYards + kSpacingSlackYards); // none clears
+    CHECK(chosen >= kSpacingHoldYards);
+    bool straighterInside = false; // a spot inside kSpacingHoldYards, within the band, was on offer
+    for (HazardPoint const& step : steps)
+    {
+        float const clear = NearestTo(step, others);
+        straighterInside = straighterInside || (clear < kSpacingHoldYards && clear >= chosen - kSpacingStepGainYards);
+    }
+    CHECK(straighterInside);
+}
+
+LEEROY_TEST(SpacingStepBandTakesTheStraighterOfNearlyEqualSpotsAndNeedsAGain)
+{
+    // The band: a near member east, a far one north; nothing within reach clears the near one. The straight-away spot
+    // clears 8.95 yards and one two turns over 8.97: within kSpacingStepGainYards of the best, the straighter first.
+    HazardPoint const at{0, 0, 0};
+    std::vector<HazardPoint> const crowd{{3, 0, 0}, {0, 8, 0}};
+    auto const steps = SpacingSteps(at, crowd, kYards, {}, {}, kReach, 0.0f);
+    CHECK(!steps.empty());
+    float most = 0;
+    for (HazardPoint const& step : steps)
+        most = std::max(most, NearestTo(step, crowd));
+    CHECK(NearestTo(steps.front(), crowd) < most);
+    CHECK(NearestTo(steps.front(), crowd) >= most - kSpacingStepGainYards);
+    // The gain: a ranged bot at its 28-yard range from the boss, a member straight in from it. At 6.5 yards the best
+    // spot gains 0.46 yards: no step, it stays. At 6 yards it gains 0.67: it steps.
+    HazardPoint const boss{0, 0, 0};
+    std::vector<SpacingLeash> const range{{boss, kSpacingRangedYards}};
+    HazardPoint const edge{kSpacingRangedYards, 0, 0};
+    CHECK(SpacingSteps(edge, {{21.5f, 0, 0}}, kYards, range, {}, kReach, 0.0f).empty());
+    auto const gains = SpacingSteps(edge, {{22.0f, 0, 0}}, kYards, range, {}, kReach, 0.0f);
+    CHECK(!gains.empty());
+    CHECK(NearestTo(gains.front(), {{22.0f, 0, 0}}) >= 6.0f + kSpacingStepGainYards);
+}
+
+LEEROY_TEST(SpacingStepIsWalkedToForLongerWhenTheBotIsSlowed)
+{
+    // At run speed (7 yards a second) the longest step takes 0.86 s: the 2-second window.
+    CHECK_EQ(SpacingWalkWindowMs(kSpacingStepYards, 7.0f), kSpacingWalkMs);
+    // Slowed to 2 yards a second, a 6-yard step takes 3 s: walked to for half again that.
+    std::uint64_t const slow = SpacingWalkWindowMs(6.0f, 2.0f);
+    CHECK_EQ(slow, std::uint64_t(4500));
+    CHECK_EQ(SpacingWalkWindowMs(3.0f, 0.0f), kSpacingWalkMs); // no speed read: the default
+    HazardPoint const spot{6, 0, 0};
+    HazardPoint const midway{3, 0, 0};
+    // Still on its way at 3 s: kept inside its own window, given up under the default one.
+    CHECK(SpacingKeepsWalking(spot, midway, spot, true, true, 3000, true, slow));
+    CHECK(!SpacingKeepsWalking(spot, midway, spot, true, true, 3000, true));
+    CHECK(SpacingStepCounts(true, 3000, slow)); // the others still count its step as a body
+    CHECK(!SpacingStepCounts(true, 3000));
+    CHECK(SpacingStepCut(spot, midway, {-20, 0, 0}, true, true, 3000, slow));
+    // Arriving inside its window gets the hold; arriving after it does not.
+    CHECK(SpacingStepReached(spot, {5.7f, 0, 0}, true, true, 4000, slow));
+    CHECK(!SpacingStepReached(spot, {5.7f, 0, 0}, true, true, slow, slow));
+    CHECK(!SpacingStepReached(spot, {5.7f, 0, 0}, true, true, 4000));
+}
+
+LEEROY_TEST(SpacingNavmeshClippedLandingHoldsOnlyIfItStillClears)
+{
+    std::vector<HazardPoint> const others{{0, 0, 0}};
+    // The navmesh left it where it was weighed (a nudge within kSpacingSameSpotYards): it holds, clearing or not.
+    CHECK(SpacingLandingHolds({10.5f, 0, 0}, {10.5f, 0, 0}, others, kYards));
+    CHECK(SpacingLandingHolds({7.5f, 0, 0}, {7.8f, 0, 0}, others, kYards)); // a best spot that clears no one
+    // Clipped short but still clearing every member: it holds.
+    CHECK(SpacingLandingHolds({12, 0, 0}, {10.2f, 0, 0}, others, kYards));
+    // Clipped short of clearing: it walks there but holds nothing, so it spaces at the full distance on arrival.
+    CHECK(!SpacingLandingHolds({10.5f, 0, 0}, {8.5f, 0, 0}, others, kYards));
+    CHECK(!SpacingLandingHolds({7.5f, 0, 0}, {6.0f, 0, 0}, others, kYards));
+}
+
+LEEROY_TEST(SpacingHoldBelongsToTheRunItWasTakenIn)
+{
+    SpacingHoldStamp const run{631, 1, 5000};
+    SpacingHeld const stored{{10, 0, 0}, run};
+    CHECK(SpacingHoldIn(stored, run).has_value());
+    CHECK(Near(SpacingHoldIn(stored, run)->x, 10.0f));
+    // The next pull in the same instance: a stale stamp is no hold, so a write that crossed the run's end is moot.
+    CHECK(!SpacingHoldIn(stored, SpacingHoldStamp{631, 1, 9000}).has_value());
+    CHECK(!SpacingHoldIn(stored, SpacingHoldStamp{631, 2, 5000}).has_value()); // another instance
+    CHECK(!SpacingHoldIn(stored, SpacingHoldStamp{631, 1, 0}).has_value());    // no run engaged
+    // A run's end erases every hold taken in it, wherever its bot stands now.
+    CHECK(SpacingHoldEndsWith(run, 631, 1));
+    CHECK(!SpacingHoldEndsWith(run, 631, 2));
+    CHECK(!SpacingHoldEndsWith(run, 649, 1));
 }
 
 LEEROY_TEST(SpacingNeverPushesPastStocksPhaseTwoRegroup)
