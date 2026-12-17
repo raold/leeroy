@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 using namespace Leeroy::Guild;
@@ -710,6 +711,13 @@ LEEROY_TEST(SpacingStepIsWalkedToForLongerWhenTheBotIsSlowed)
     std::uint64_t const slow = SpacingWalkWindowMs(6.0f, 2.0f);
     CHECK_EQ(slow, std::uint64_t(4500));
     CHECK_EQ(SpacingWalkWindowMs(3.0f, 0.0f), kSpacingWalkMs); // no speed read: the default
+    // Never past twice stock's yield, however slow: a 99% slow (7 yards a second to 0.07), or a speed barely above
+    // zero, whose walk would not fit an integer.
+    std::uint64_t const cap = 2 * std::uint64_t(kSpacingStockYieldMs);
+    CHECK_EQ(SpacingWalkWindowMs(kSpacingStepYards, 0.07f), cap);
+    CHECK_EQ(SpacingWalkWindowMs(kSpacingStepYards, 1e-30f), cap);
+    CHECK_EQ(SpacingWalkWindowMs(kSpacingStepYards, std::numeric_limits<float>::denorm_min()), cap);
+    CHECK(slow < cap); // a 2-yard-a-second walk stays under it
     HazardPoint const spot{6, 0, 0};
     HazardPoint const midway{3, 0, 0};
     // Still on its way at 3 s: kept inside its own window, given up under the default one.
