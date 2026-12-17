@@ -28,8 +28,11 @@ TARGETS = (ANCHOR_FALL, ANCHOR_FALL_DEAD)
 DROP_SPOT = (-135.7, 2217.8, -98.8)
 FLOOR_X = (-215.0, -118.0)
 FLOOR_Z = (34.0, 37.0)
-# A member standing on the hall: D1 had half the raid at z 31 (the ramp's foot) while the tank lay at -99.
-MEMBER_FLOOR_Z = 30.0
+# On the floor, for the members and for the tank brought back (PM ruling 2026-12-17, before any receipt): every
+# legitimate spot before Marrowgar is at z >= 27.9 (the entrance corridor; trailing members are still there or on the
+# ramp, 28-34.9, when the leader reaches the hall), and every spot under the floor at z <= -59 (the 12-14 fan-out; the
+# drop is at -98.8). 20 separates them with margin on both sides.
+MEMBER_FLOOR_Z = 20.0
 # The first refusal must come within this long of the drop: the recovery's 60 s no-progress window (a fight re-arms it),
 # D1's fan-out came 89 s after the stop, and a trash pull on the hall can add a minute or two.
 REFUSAL_BOUND_S = 240
@@ -122,12 +125,14 @@ def _epoch(stamp):
 def dc_lines(text, instance, since, drop_at):
     """dungeon-clear's refusals and fan-outs for one instance in this boot (`since`), split at the drop's second.
 
-    A refusal names its instance. A fan-out line names none: it counts when its anchor's latest `run-instance
-    transition ... now=` line in this boot is the measured instance (the Anub'arak muster's rule). A line in the drop's
-    own second counts as after it.
+    A refusal names its instance, and counts only with its anchor under the floor (`anchor_z` below 0): the drop's own
+    refusal, tied to it by position as well as by the time bound. A fan-out line names none: it counts when its
+    anchor's latest `run-instance transition ... now=` line in this boot is the measured instance (the Anub'arak
+    muster's rule). A line in the drop's own second counts as after it.
     """
     dropped = _stamp(drop_at)
-    current, out = {}, dict(refusals=[], refusals_before=0, fan_out_after=[], fan_out_before=0)
+    current, out = {}, dict(refusals=[], refusals_before=0, refusals_not_under_floor=0, fan_out_after=[],
+                            fan_out_before=0)
     for line in text.splitlines():
         m = STAMP.match(line)
         if not m or m.group(1) < since:
@@ -139,6 +144,9 @@ def dc_lines(text, instance, since, drop_at):
         if (r := REFUSED.search(line)) and int(r.group(1)) == 631 and int(r.group(2)) == instance:
             if stamp < dropped:
                 out["refusals_before"] += 1
+                continue
+            if not float(r.group(5)) < 0:
+                out["refusals_not_under_floor"] += 1
                 continue
             out["refusals"].append(dict(stamp=stamp, anchor=int(r.group(3)), alive=int(r.group(4)),
                                         anchor_z=float(r.group(5)), party_z=float(r.group(6)), movers=int(r.group(7)),
@@ -219,7 +227,8 @@ def verdict(rows, log_text, *, target, since, drop_at):
     below = [dict(at=round(r["observed_at"] - drop_at, 1), guid=b["guid"], z=b["z"]) for r in window for b in r["bodies"]
              if b.get("guid") not in tanks and b.get("alive") is True and b.get("map") == 631
              and b.get("instance") in (instance, None) and _number(b.get("z")) and b["z"] < MEMBER_FLOOR_Z]
-    result.update(refusals=refusals, refusals_before=lines["refusals_before"], refusal_lag_s=lag,
+    result.update(refusals=refusals, refusals_before=lines["refusals_before"],
+                  refusals_not_under_floor=lines["refusals_not_under_floor"], refusal_lag_s=lag,
                   fan_out_after=len(fan_out),
                   fan_out_before=lines["fan_out_before"], fan_out_members=sorted({f["member"] for f in fan_out}),
                   fan_out_yards=[f["yards"] for f in fan_out], members_below_floor=below[:20],

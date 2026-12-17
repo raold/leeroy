@@ -158,17 +158,22 @@ death) and declines a Soulstone or Ankh offer, so dc's anchor is the run owner's
 refusal is retried while the observation says it is due and counted by code; 30 fail the run as plumbing, and a raid
 that leaves the hall without the drop fails it as `anchor_drop_never_applied`.
 
-The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the instance
-the drop was made in (the job reports 0 until the raid enters; a fan-out line counts through its anchor's latest `run-instance transition`). `icc-anchor-fall` passes on
-Deathwhisper's kill with: exactly one `dc_stranded_anchor_refused map=631` for the dropped anchor with `alive=1
-recovered=1` onto another member, within 240 s of the drop; no `stranded-recovery: ... teleported to the tank` line
-after the drop; the tank back at z >= 30 from 2 s after that line; and every other living member at z >= 30 from the
-drop until Marrowgar's state moves. The job's own time to the kill is reported against the clean runs' 1578 s and
-1524 s, not judged. `icc-anchor-fall-dead` passes with refusals only as corpse holds for the run owner (`alive=0
-recovered=0 target=0`), the first within 240 s, no fan-out and every living member on the floor. Its observation ends
-when the job's restart is back to running, the job ends, Deathwhisper is down, or 900 s after the drop, and the
-receipt says which (`anchor_window`), without judging it. Observations carry `anchor_drop` (trial, state, the dropped
-tanks, where they landed, kills, declined offers) and `guard`, true when the candidate's dungeon-clear has 0014's run
+The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the instance the
+drop was made in (the job reports 0 until the raid enters; a fan-out line counts through its anchor's latest
+`run-instance transition`). A refusal counts only with `anchor_z` below 0, the anchor under the floor, so it is tied to
+the drop by position as well as by time. "On the floor" is z >= 20: every legitimate spot before Marrowgar is at z >=
+27.9 (trailing members are often still in the entrance corridor or on the ramp when the leader reaches the hall), and
+every spot under the floor is at z <= -59. `icc-anchor-fall` passes on Deathwhisper's kill with: exactly one
+`dc_stranded_anchor_refused map=631` for the dropped anchor with `alive=1 recovered=1` onto another member, within 240
+s of the drop; no `stranded-recovery: ... teleported to the tank` line after the drop; the tank back on the floor from
+2 s after that line; and every other living member on the floor from the drop until Marrowgar's state moves (or the
+job restarts or leaves the instance). The job's own time to the kill is reported against the clean runs' 1578 s and
+1524 s, not judged. `icc-anchor-fall-dead` passes with at least one refusal and every one a corpse hold for the run
+owner (`alive=0 recovered=0 target=0`), the first within 240 s, no fan-out and every living member on the floor. The dead
+target's observation ends when the job's restart is back to running, the job ends, Deathwhisper is down, or 900 s after
+the drop, and the receipt says which (`anchor_window`), without judging it. These bars were fixed on 2026-12-17, before
+any receipt. Observations carry `anchor_drop` (trial, state, the dropped tanks, where they landed, kills, declined
+offers) and `guard`, true when the candidate's dungeon-clear has 0014's run
 state. A candidate without it never passes: its receipt is the baseline, with `baseline.fan_out_reproduced` true when
 every member the recovery could move was sent down to the anchor.
 

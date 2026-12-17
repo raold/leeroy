@@ -186,9 +186,9 @@ BOOT = 1_800_000_000.0        # a fixed epoch; stamps are rendered in local time
 DROP = BOOT + 600.0
 
 
-def refusal(at, *, anchor=TANK, alive=1, recovered=1, target=7, instance=INSTANCE, map_id=631):
+def refusal(at, *, anchor=TANK, alive=1, recovered=1, target=7, instance=INSTANCE, map_id=631, anchor_z=-98.8):
     return (f"{stamp(at)} dc_stranded_anchor_refused map={map_id} instance={instance} anchor={anchor} alive={alive} "
-            f"anchor_z=-98.8 party_z=35.2 movers=9 others=9 recovered={recovered} target={target}\n")
+            f"anchor_z={anchor_z} party_z=35.2 movers=9 others=9 recovered={recovered} target={target}\n")
 
 
 def fan_out(at, member, *, to="tank"):
@@ -259,6 +259,12 @@ class VerdictTest(unittest.TestCase):
             "fan-out after the drop": (GOOD_ALIVE + fan_out(DROP + 70, "Dojoheala"), {}, "no_fan_out"),
             "the tank stays down": (GOOD_ALIVE, dict(observations=rows(tank_z_after=-98.8)), "tank_back_on_floor"),
             "a member went down": (GOOD_ALIVE, dict(observations=rows(member_z=-98.8)), "members_on_floor"),
+            "a member at the shallowest spot under the floor": (GOOD_ALIVE, dict(observations=rows(member_z=-59.0)),
+                                                                "members_on_floor"),
+            "the tank brought back is still under the floor": (GOOD_ALIVE, dict(observations=rows(tank_z_after=-59.0)),
+                                                               "tank_back_on_floor"),
+            "the only refusal saw its anchor above the floor": (transition(BOOT + 30) + refusal(DROP + 70, anchor_z=35.2),
+                                                                {}, "one_refusal"),
         }
         for name, (log, kw, bar) in cases.items():
             with self.subTest(name):
@@ -295,9 +301,38 @@ class VerdictTest(unittest.TestCase):
         self.assertIsNone(offline_anchor.instance_at_drop(entering, DROP))
         self.assertEqual(offline_anchor.instance_at_drop(entering + [restarted], DROP), 2)
 
+    def test_trailing_members_on_the_ramp_and_in_the_corridor_are_on_the_floor(self):
+        """When the leader reaches the hall, trailing members are often still in the entrance corridor (z 27.9) or on
+        the ramp (up to 34.9): 10 of 16 clean icc-deathwhisper receipts. They are on the floor (z >= 20), and so is a
+        tank brought back onto one of them."""
+        for target, log in ((ANCHOR_FALL, GOOD_ALIVE), (ANCHOR_FALL_DEAD, GOOD_DEAD)):
+            observations = rows(dead=target == ANCHOR_FALL_DEAD, tank_z_after=28.7)
+            for row in observations:
+                if DROP <= row["observed_at"] < DROP + 12:
+                    for b, z in zip(row["bodies"][4:7], (27.9, 28.7, 29.9)):
+                        b["z"] = z
+            with self.subTest(target=target):
+                result = self.judge(log, target=target, observations=observations)
+                self.assertTrue(result["ok"], result["problems"])
+                self.assertEqual(result["members_below_floor"], [])
+        self.assertEqual(self.judge(GOOD_ALIVE, observations=rows(tank_z_after=28.7))["tank_back_z"], 28.7)
+
+    def test_a_refusal_counts_only_with_its_anchor_under_the_floor(self):
+        """Minor 2 of #630's review: the drop's refusal saw the anchor below 0; one above it (a shallow stop on a stair,
+        a ledge) is not the drop's and does not count, inside the 240 s or not."""
+        result = self.judge(GOOD_ALIVE + refusal(DROP + 30, anchor_z=5.0))
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual((len(result["refusals"]), result["refusals_not_under_floor"]), (1, 1))
+        above = self.judge(transition(BOOT + 30) + refusal(DROP + 70, anchor_z=0.0))
+        self.assertEqual((above["refusals"], above["refusals_not_under_floor"]), ([], 1))
+        self.assertIn("one_refusal", above["problems"])
+        dead = self.judge(transition(BOOT + 30) + refusal(DROP + 65, alive=0, recovered=0, target=0, anchor_z=12.0),
+                          target=ANCHOR_FALL_DEAD)
+        self.assertIn("refused", dead["problems"])
+
     def test_the_floor_window_ends_at_a_restart(self):
-        """A restart starts a fresh instance at the entrance, whose corridor is at z 27.9: not the hall the bar is
-        about. Dead, the window is closed by the restart the loop waits for."""
+        """A restart starts a fresh instance: whatever happens there (a teleport, a release, a fall) is not the hall
+        the bar is about. Dead, the window is closed by the restart the loop waits for."""
         for target, log in ((ANCHOR_FALL, GOOD_ALIVE), (ANCHOR_FALL_DEAD, GOOD_DEAD)):
             observations = rows(dead=target == ANCHOR_FALL_DEAD)
             for row in observations:
@@ -307,17 +342,17 @@ class VerdictTest(unittest.TestCase):
                     row["native"]["restarts"] = 1
                     row["native"]["stage"] = "restarting" if row["observed_at"] < DROP + 320 else "running"
                     for b in row["bodies"]:
-                        b["z"] = 27.9
+                        b["z"] = -98.8
             with self.subTest(target=target):
                 result = self.judge(log, target=target, observations=observations)
                 self.assertTrue(result["ok"], result["problems"])
                 self.assertLess(result["lower_spire_samples"], len([r for r in observations
                                                                     if r["observed_at"] >= DROP]))
-        # Inside the measured hall a member at 27.9 is below it.
+        # Inside the measured hall the same spot fails the bar.
         observations = rows()
         for row in observations:
             if DROP + 100 <= row["observed_at"] < DROP + 120:
-                row["bodies"][4]["z"] = 27.9
+                row["bodies"][4]["z"] = -98.8
         self.assertIn("members_on_floor", self.judge(GOOD_ALIVE, observations=observations)["problems"])
 
     def test_the_lower_spire_window_ends_at_marrowgar(self):
