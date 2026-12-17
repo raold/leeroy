@@ -211,9 +211,9 @@ std::string PathFailure(uint32 type, bool close)
 // One probe route's receipt: the navmesh path the mover would get from `from` to `to` in one query (ruling R3, spec
 // 4.7), its length and steepest step, the first gate standing in its way under the route's mask, and the RegionOf
 // sequence along it (the carried Task 6 receipt). `reached` only for an exact PATHFIND_NORMAL path ending within 3 yd
-// of `to`. The longest straight run is about 400 yd (east-gy-to-post-green) against the 148-point (~590 yd) limit, so
-// nothing is split here; a route that comes back "short" or "incomplete" is to be split at a real intermediate point
-// in ProbeRoutes, never continued from a shortcut's end.
+// of `to`. The longest straight run is about 400 yd (the wall check east-gy-to-post-green) against the 148-point
+// (~590 yd) limit, so nothing is split here; a route that comes back "short" or "incomplete" is to be split at a real
+// intermediate point in ProbeRoutes, never continued from a shortcut's end.
 json RouteReceipt(Sota::ProbeRoute const& route, Unit* mover)
 {
     PathGenerator path(mover);
@@ -249,8 +249,10 @@ json RouteReceipt(Sota::ProbeRoute const& route, Unit* mover)
         {"points", points.size()}, {"end_2d", end2d}, {"end_dz", endDz},
         {"destroyed", route.destroyed}, {"regions", regions}};
 }
-// Up to ProbePerSample routes from `next`; true once every route has a receipt.
-bool ProbeStep(Battleground* bg, Map* map, std::vector<ObjectGuid> const& guids, std::size_t& next, json& out)
+// Up to ProbePerSample receipts from `next`, the planner routes into `out` and then the wall checks into `walls`
+// (walked on foot, with the gate each names); true once every one has a receipt.
+bool ProbeStep(Battleground* bg, Map* map, std::vector<ObjectGuid> const& guids, std::size_t& next, json& out,
+    json& walls)
 {
     Unit* walker = nullptr;
     for (auto guid : guids)
@@ -260,16 +262,27 @@ bool ProbeStep(Battleground* bg, Map* map, std::vector<ObjectGuid> const& guids,
     Unit* vehicle = SlotCreature(bg, BG_SA_DEMOLISHER_1);
     if (!walker || !vehicle || vehicle->GetMap() != map) return false;
     auto const routes = Sota::ProbeRoutes();
-    for (std::size_t n = 0; n < ProbePerSample && next < routes.size(); ++n, ++next)
-        out.push_back(RouteReceipt(routes[next], routes[next].vehicle ? vehicle : walker));
-    return next >= routes.size();
+    auto const checks = Sota::WallChecks();
+    for (std::size_t n = 0; n < ProbePerSample && next < routes.size() + checks.size(); ++n, ++next)
+    {
+        if (next < routes.size())
+        {
+            out.push_back(RouteReceipt(routes[next], routes[next].vehicle ? vehicle : walker));
+            continue;
+        }
+        Sota::WallCheck const& check = checks[next - routes.size()];
+        json receipt = RouteReceipt({check.name, check.from, check.to, false, check.destroyed}, walker);
+        receipt["wall"] = int(check.wall);
+        walls.push_back(receipt);
+    }
+    return next >= routes.size() + checks.size();
 }
 #else
 bool PlannerPresent() { return false; }
 uint32 CannonGateOf(uint32 slot) { return slot / 2; }
 std::array<float, 2> InsidePost(uint32) { return {0.f, 0.f}; }
 void Regions(Battleground*, std::vector<ObjectGuid> const&, std::vector<uint32>&, std::vector<uint32>&, uint32) { }
-bool ProbeStep(Battleground*, Map*, std::vector<ObjectGuid> const&, std::size_t&, json&) { return true; }
+bool ProbeStep(Battleground*, Map*, std::vector<ObjectGuid> const&, std::size_t&, json&, json&) { return true; }
 #endif
 
 // One round (SotA has two; AB's match is one). Every *_ms is relative to the round's start, -1 = never; start_ms is
@@ -343,7 +356,7 @@ struct Trial
         int32 seat = -1;
     };
     std::vector<BodyState> bodies;
-    json fixtures = json::array(), probe = json::array();
+    json fixtures = json::array(), probe = json::array(), walls = json::array();
 
     bool IsSota() const { return type == BATTLEGROUND_SA; }
     static Player* Actor(ObjectGuid guid)
@@ -404,7 +417,7 @@ struct Trial
         probeNext = 0; elapsed = sinceSample = samples = maxGap = nextLeaveMs = endSeenAt = 0;
         endInVehicle = endAboard = endOnMap = instantInVehicle = instantAboard = -1;
         ended = endSeen = cleanup = inRound = probeDone = gridsLoaded = false;
-        rounds.clear(); bodies.clear(); fixtures = json::array(); probe = json::array();
+        rounds.clear(); bodies.clear(); fixtures = json::array(); probe = json::array(); walls = json::array();
     }
 
     std::string Prepare()
@@ -729,7 +742,7 @@ struct Trial
                     for (float y = -400.f; y <= 400.f; y += 200.f) map->LoadGrid(x, y);
                 gridsLoaded = true;
             }
-            else probeDone = ProbeStep(bg, map, guids, probeNext, probe);
+            else probeDone = ProbeStep(bg, map, guids, probeNext, probe, walls);
         }
     }
     void BeginRound(Battleground* bg)
@@ -910,7 +923,8 @@ struct Trial
             {"cleanup", cleanup}, {"rounds", roundsJson},
             {"end", {{"in_vehicle", endInVehicle}, {"on_transport", endAboard}, {"on_map", endOnMap},
                 {"grace_ms", EndGraceMs}}},
-            {"end_instant", {{"in_vehicle", instantInVehicle}, {"on_transport", instantAboard}}}, {"probe", probe},
+            {"end_instant", {{"in_vehicle", instantInVehicle}, {"on_transport", instantAboard}}},
+            {"probe", probe}, {"walls", walls},
             {"stopped", stopped}, {"step", step}, {"instance", instance}, {"planner", PlannerPresent()},
             {"gate_order", {"green", "yellow", "blue", "red", "purple", "chamber"}}, {"bodies", bodiesJson}};
     }

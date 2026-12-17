@@ -38,6 +38,9 @@ AB_LIVE_MS = 120000     # an AB baseline shorter than this is no cost baseline
 PATHFIND_NORMAL = 1
 RELIC_FLOOR_ROUTES = ("standoff-chamber-to-relic-floor", "defender-spawn-to-relic-floor")
 RELIC_REACH = 4.0       # attackers reach within ~4 yd of the relic floor (carried from Tasks 9 and 12)
+# The region model's walls (Sota::WallChecks): each names the standing gate that must block it. Never planner routes.
+WALL_CHECKS = {"east-gy-to-post-green": "blue", "defender-spawn-to-cannon-3": "yellow",
+               "defender-spawn-to-cannon-4": "yellow"}
 PMON_MARGIN = 1.25      # R17
 COUNTERS = ("landed_jump", "landed_teleport", "boarded_demolisher", "boarded_cannon", "left_vehicle",
             "opening_casts", "relic_uses", "hunt_targets")
@@ -139,10 +142,11 @@ def _end(o, behavior):
 def verdict(o, *, token, mode, size, bg="sa"):
     """One case: plumbing (the observation is not the contract or not judgeable) or behavior (the bots did not play)."""
     plumbing, behavior = [], []
+    extra = {}
 
     def result():
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior,
-                    plumbing_problems=plumbing, behavior_problems=behavior)
+                    plumbing_problems=plumbing, behavior_problems=behavior, **extra)
 
     if mode not in MODES or size not in THRESHOLDS or bg not in ("sa", "ab") or (
             bg == "ab" and (mode != "normal" or size != 15)):
@@ -187,6 +191,8 @@ def verdict(o, *, token, mode, size, bg="sa"):
             plumbing += _round_problems(r, number, bg, 2 * size)
     if not isinstance(o.get("probe"), list):
         plumbing.append("invalid probe")
+    if not isinstance(o.get("walls"), list):
+        plumbing.append("invalid walls")
     if plumbing:
         return result()
 
@@ -198,6 +204,7 @@ def verdict(o, *, token, mode, size, bg="sa"):
         probe = probe_verdict(o)
         plumbing += probe["plumbing_problems"]
         behavior += probe["behavior_problems"]
+        extra["probe"] = {key: probe[key] for key in ("routes", "walls", "route_problems", "wall_problems")}
         return result()
     live_ms = sum(r["end_ms"] for r in rounds if r["end_ms"] > 0)
     if o["samples"] < 20 or o["max_gap_ms"] > MAX_GAP_MS or o["samples"] * NOMINAL_GAP_MS < live_ms:
@@ -253,40 +260,87 @@ def verdict(o, *, token, mode, size, bg="sa"):
     return result()
 
 
+def _receipt(route, seen):
+    """A probe receipt as the native writes it (RouteReceipt), its name not seen before in its list."""
+    return (isinstance(route, dict) and isinstance(route.get("name"), str) and route["name"]
+            and route["name"] not in seen and type(route.get("type")) is int
+            and type(route.get("reached")) is bool and type(route.get("crosses")) is int
+            and isinstance(route.get("failure"), str)
+            and all(_number(route.get(key)) for key in ("length", "max_slope_deg", "end_2d", "end_dz")))
+
+
+def _gate(index):
+    return GATES[index] if 0 <= index < len(GATES) else str(index)
+
+
+def _path(name, route, problems):
+    if not route["reached"]:
+        problems.append(f"{name}: not reached ({route['failure'] or 'no cause given'})")
+    if route["type"] != PATHFIND_NORMAL:
+        problems.append(f"{name}: path type {route['type']}, not a normal path")
+
+
 def probe_verdict(o):
-    """Every route a normal navmesh path that reaches its target through open gates (R3, Task 12's receipt), and
-    attackers able to reach the relic floor."""
-    plumbing, behavior = [], []
+    """Two lists, judged apart. The planner routes (`probe`): every one a normal navmesh path that reaches its target
+    through open gates (R3, Task 12's receipt), and attackers able to reach the relic floor. The wall checks (`walls`,
+    WALL_CHECKS): every one a normal path to its target whose first standing gate is the one it names; a path that gets
+    through without it (the wall leaks) or meets another gate first fails. A wall check among the routes, or a route
+    among the wall checks, is plumbing."""
+    plumbing, route_problems, wall_problems = [], [], []
     routes = o.get("probe") if isinstance(o, dict) else None
     if not isinstance(routes, list) or not routes:
         plumbing.append("no probe routes")
         routes = []
     seen = {}
     for k, route in enumerate(routes):
-        if (not isinstance(route, dict) or not isinstance(route.get("name"), str) or not route["name"]
-                or route["name"] in seen or type(route.get("type")) is not int
-                or type(route.get("reached")) is not bool or type(route.get("crosses")) is not int
-                or not isinstance(route.get("failure"), str)
-                or not all(_number(route.get(key)) for key in ("length", "max_slope_deg", "end_2d", "end_dz"))):
+        if not _receipt(route, seen):
             plumbing.append(f"invalid probe route {k}")
             continue
         name = route["name"]
         seen[name] = route
-        if not route["reached"]:
-            behavior.append(f"{name}: not reached ({route['failure'] or 'no cause given'})")
+        if "wall" in route or name in WALL_CHECKS:
+            plumbing.append(f"{name}: a wall check among the planner routes")
+            continue
+        _path(name, route, route_problems)
         if route["crosses"] != -1:
-            gate = GATES[route["crosses"]] if 0 <= route["crosses"] < len(GATES) else str(route["crosses"])
-            behavior.append(f"{name}: crosses the standing {gate} gate")
-        if route["type"] != PATHFIND_NORMAL:
-            behavior.append(f"{name}: path type {route['type']}, not a normal path")
+            route_problems.append(f"{name}: crosses the standing {_gate(route['crosses'])} gate")
     for name in RELIC_FLOOR_ROUTES:
         route = seen.get(name)
         if route is None:
             plumbing.append(f"{name}: missing")
         elif (distance := math.hypot(route["end_2d"], route["end_dz"])) > RELIC_REACH:
-            behavior.append(f"{name}: ends {distance:.1f} yd from the relic floor, beyond {RELIC_REACH:.0f} yd")
+            route_problems.append(f"{name}: ends {distance:.1f} yd from the relic floor, beyond {RELIC_REACH:.0f} yd")
+    walls = o.get("walls") if isinstance(o, dict) else None
+    if not isinstance(walls, list):
+        plumbing.append("invalid wall checks")
+        walls = []
+    checked = {}
+    for k, check in enumerate(walls):
+        if not _receipt(check, checked) or type(check.get("wall")) is not int:
+            plumbing.append(f"invalid wall check {k}")
+            continue
+        name = check["name"]
+        checked[name] = check
+        if name not in WALL_CHECKS:
+            plumbing.append(f"{name}: a planner route among the wall checks")
+            continue
+        wall = WALL_CHECKS[name]
+        if check["wall"] != GATES.index(wall):
+            plumbing.append(f"{name}: names the {_gate(check['wall'])} gate, not the {wall} gate")
+            continue
+        _path(name, check, wall_problems)
+        if check["crosses"] == -1:
+            wall_problems.append(f"{name}: the wall leaks: the path gets through without crossing the standing {wall} "
+                                 "gate")
+        elif check["crosses"] != check["wall"]:
+            wall_problems.append(f"{name}: meets the standing {_gate(check['crosses'])} gate, not the {wall} gate")
+    for name in WALL_CHECKS:
+        if name not in checked:
+            plumbing.append(f"{name}: wall check missing")
+    behavior = route_problems + wall_problems
     return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
-                behavior_problems=behavior, routes=len(seen))
+                behavior_problems=behavior, routes=len(seen), walls=len(checked), route_problems=route_problems,
+                wall_problems=wall_problems)
 
 
 def relic_uses(minutes, number):

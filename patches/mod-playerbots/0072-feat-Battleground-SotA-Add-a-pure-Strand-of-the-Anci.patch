@@ -1,4 +1,4 @@
-From 35fd63143b7a53794178e8cd58aff505e52d1de0 Mon Sep 17 00:00:00 2001
+From 0ccbcf188c5711c93574fb22292b4f829f68e139 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 72/73] feat(Battleground/SotA): Add a pure Strand of the
@@ -32,18 +32,18 @@ KeepsAboard decides when a bot belongs on its boat.
 
 Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2395 +++++++++++++++++++++++++++++++++
- src/Ai/Base/Sota/SotaPlan.h   |  631 +++++++++
- 2 files changed, 3026 insertions(+)
+ src/Ai/Base/Sota/SotaPlan.cpp | 2407 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.h   |  642 +++++++++
+ 2 files changed, 3049 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..fc4e2813
+index 00000000..c9782942
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2395 @@
+@@ -0,0 +1,2407 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -562,16 +562,16 @@ index 00000000..fc4e2813
 +        add("post-to-cannon-" + std::to_string(k + 1), Post(CannonGate(k)), CannonPos(k), false, 0);
 +    add("defender-spawn-to-relic-floor", DefenderSpawn, RelicFloor, false,
 +        GateMask(Bit(Gate::Yellow) | Bit(Gate::Chamber)));
-+    // The defenders' regions (ruling C1). post-blue-to-post-purple and last-gy-to-post-red are walked only once a gate
-+    // is down, so each is probed with that phase's gate state: Hold sends an East outer bot to Purple's post only with
-+    // Green and Red down, and an inner bot to Red's post only with Blue and Yellow down. The model expects each of the
-+    // other three to need a gate its mask leaves standing.
-+    GateMask const courtyardOpen = GateMask(Bit(Gate::Green) | Bit(Gate::Purple));
++    // The defenders' regions (ruling C1), each walk probed with the gate state of the phase in which the planner
++    // takes it: Hold sends an East outer bot to Purple's post only with Green and Red down, and an inner bot to Red's
++    // post only with Blue and Yellow down; a hunter back at the East graveyard holds Blue's post while Blue stands; a
++    // crew at the spawn boards the nearer of Purple's guns once Green is down, and of Red's once Blue is down. The
++    // walls between the regions are WallChecks, not routes.
 +    add("post-blue-to-post-purple", Post(Gate::Blue), Post(Gate::Purple), false,
 +        GateMask(Bit(Gate::Green) | Bit(Gate::Red)));
-+    add("east-gy-to-post-green", EastGraveyard, Post(Gate::Green), false, 0);
-+    add("defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), false, courtyardOpen);
-+    add("defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), false, courtyardOpen);
++    add("east-gy-to-post-blue", EastGraveyard, Post(Gate::Blue), false, 0);
++    add("defender-spawn-to-cannon-10", DefenderSpawn, CannonPos(9), false, Bit(Gate::Green));
++    add("defender-spawn-to-cannon-7", DefenderSpawn, CannonPos(6), false, Bit(Gate::Blue));
 +    add("last-gy-to-post-red", LastGraveyard, Post(Gate::Red), false, GateMask(Bit(Gate::Blue) | Bit(Gate::Yellow)));
 +    return routes;
 +}
@@ -583,6 +583,17 @@ index 00000000..fc4e2813
 +    static std::deque<std::string> names;
 +    static std::vector<ProbeRoute> const routes = BuildProbeRoutes(names);
 +    return routes;
++}
++
++std::vector<WallCheck> WallChecks()
++{
++    // The East outer ground is shut off from the West's while Blue and Green stand (ruling I1); the shorter way round,
++    // by the beach, meets Blue first. Yellow's guns are reached only from the inner side (GunRegion), so from the
++    // courtyard Yellow stands in the way.
++    GateMask const courtyardOpen = GateMask(Bit(Gate::Green) | Bit(Gate::Purple));
++    return {{"east-gy-to-post-green", EastGraveyard, Post(Gate::Green), 0, Gate::Blue},
++            {"defender-spawn-to-cannon-3", DefenderSpawn, CannonPos(2), courtyardOpen, Gate::Yellow},
++            {"defender-spawn-to-cannon-4", DefenderSpawn, CannonPos(3), courtyardOpen, Gate::Yellow}};
 +}
 +
 +Region InsideRegion(Gate g)
@@ -636,7 +647,8 @@ index 00000000..fc4e2813
 +// Named points of the map (Appendix A), each in the region it is known to lie in. A gun sits on its gate's wall and
 +// is reached from the side the gate defends: the middle-wall drops start beside cannon slots 7 and 9 and are walked to
 +// from the courtyard, iCore's outer-wall drops beside slots 1 and 5 from the outer ground. Yellow's guns (slots 2 and
-+// 3) are taken to follow the same rule, on the inner side; probe routes defender-spawn-to-cannon-3/4 check it.
++// 3) are taken to follow the same rule, on the inner side; the probe's wall checks defender-spawn-to-cannon-3/4
++// check it.
 +std::vector<Anchor> BuildAnchors()
 +{
 +    std::vector<Anchor> anchors;
@@ -2441,10 +2453,10 @@ index 00000000..fc4e2813
 +}  // namespace Sota
 diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
 new file mode 100644
-index 00000000..ca14f325
+index 00000000..12f620b5
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.h
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,642 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -2711,6 +2723,14 @@ index 00000000..ca14f325
 +    bool vehicle;
 +    GateMask destroyed;
 +};
++struct WallCheck
++{
++    char const* name;
++    Vec3 from;
++    Vec3 to;
++    GateMask destroyed;  // the named gate is not in it: it stands
++    Gate wall;           // the standing gate that must block the walk
++};
 +
 +inline constexpr Vec3 RelicFloor{837.065f, -107.537f, 111.911f};
 +inline constexpr Vec3 LateJoinBeach{1600.381f, -106.263f, 8.8745f};  // the core's late-joiner spot
@@ -2756,6 +2776,9 @@ index 00000000..ca14f325
 +Vec3 HoldPoint(Gate g, Vec3 from);
 +bool Stuck(Progress& p, float dist, std::uint32_t nowMs);  // true after 10 s without a 2 yd gain
 +std::vector<ProbeRoute> ProbeRoutes();
++// The region model's walls (rulings C1 and I1), probed apart from the routes: walks on foot the planner never takes,
++// each passed by the dojo probe only when its path meets the named standing gate first.
++std::vector<WallCheck> WallChecks();
 +
 +// Living, uncommanded bots of one side as (kind preference, raw guid): attackers tank, melee, ranged, healer;
 +// defenders ranged, melee, tank, healer. Real players and the dead are never ranked.

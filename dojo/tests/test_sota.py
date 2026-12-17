@@ -143,6 +143,21 @@ class ProbeTest(unittest.TestCase):
         for word in ('"nopath"', '"not_using_path"', '"short"', '"incomplete"', '"ends_off_target"'):
             self.assertIn(word, failure)
 
+    def test_wall_checks_get_the_same_receipt_in_their_own_list(self):
+        """The planner routes go to `probe` and Sota::WallChecks to `walls`, each walked on foot with the same
+        receipt plus the gate it names; the observation carries both lists, cleared together."""
+        text = read("DojoSota.cpp")
+        step = function_body(text, "bool ProbeStep(Battleground* bg")
+        self.assertIn("auto const checks = Sota::WallChecks();", step)
+        self.assertIn("out.push_back(RouteReceipt(routes[next], routes[next].vehicle ? vehicle : walker));", step)
+        self.assertRegex(step, r'json receipt = RouteReceipt\(\{check\.name, check\.from, check\.to, false, '
+                               r'check\.destroyed\}, walker\);\s*receipt\["wall"\] = int\(check\.wall\);\s*'
+                               r'walls\.push_back\(receipt\);')
+        self.assertIn("return next >= routes.size() + checks.size();", step)
+        self.assertIn('{"probe", probe}, {"walls", walls}', text)
+        self.assertIn("probe = json::array(); walls = json::array();", text)
+        self.assertIn("probeDone = ProbeStep(bg, map, guids, probeNext, probe, walls);", text)
+
 
 class FactoryTest(unittest.TestCase):
     def test_deserter_is_cleared_before_the_battleground_opens(self):
@@ -250,7 +265,8 @@ def observation(size=15, mode="normal", bg="sa"):
                 winner="alliance", cleanup=True,
                 rounds=[played(1, "alliance", size), played(2, "horde", size, start_ms=725000)],
                 end=dict(in_vehicle=0, on_transport=0, on_map=0, grace_ms=10000),
-                end_instant=dict(in_vehicle=6, on_transport=0), probe=[], stopped="ended", step="", instance=3,
+                end_instant=dict(in_vehicle=6, on_transport=0), probe=[], walls=[], stopped="ended", step="",
+                instance=3,
                 planner=True, gate_order=list(sota.GATES), bodies=[])
 
 
@@ -278,12 +294,20 @@ def route(name, **change):
                      failure="", points=14, end_2d=0.4, end_dz=-0.2, destroyed=0, regions=["courtyard"]), **change)
 
 
+def wall(name, gate):
+    """A wall check's receipt: blocked by its named standing gate, so its path crosses that gate."""
+    index = sota.GATES.index(gate)
+    return route(name, crosses=index, wall=index)
+
+
 def probed():
     o = observation(size=7, mode="probe")
     o.update(rounds=[], ended=False, winner="", stopped="probe", samples=40, max_gap_ms=900,
              end=dict(in_vehicle=-1, on_transport=-1, on_map=-1, grace_ms=10000),
              probe=[route("beach-1-to-green-waypoint", vehicle=True), route("standoff-chamber-to-relic-floor"),
-                    route("defender-spawn-to-relic-floor")])
+                    route("defender-spawn-to-relic-floor"), route("east-gy-to-post-blue")],
+             walls=[wall("east-gy-to-post-green", "blue"), wall("defender-spawn-to-cannon-3", "yellow"),
+                    wall("defender-spawn-to-cannon-4", "yellow")])
     return o
 
 
@@ -476,6 +500,58 @@ class ProbeVerdictTest(unittest.TestCase):
                 self.assertTrue(sota.probe_verdict(o)["plumbing_problems"])
         stopped_early = dict(probed(), stopped="ended")
         self.assertTrue(sota.verdict(stopped_early, token=TOKEN, mode="probe", size=7)["plumbing_problems"])
+
+    def test_a_wall_check_passes_only_when_its_named_gate_blocks_it(self):
+        """A different assertion from the planner routes': the path must cross the named standing gate first."""
+        self.assertEqual(sota.WALL_CHECKS, {"east-gy-to-post-green": "blue", "defender-spawn-to-cannon-3": "yellow",
+                                            "defender-spawn-to-cannon-4": "yellow"})
+        for k, name in enumerate(sota.WALL_CHECKS):
+            for case, change, word in (("leak", dict(crosses=-1), "leaks"),
+                                       ("another gate", dict(crosses=sota.GATES.index("red")), "red"),
+                                       ("not reached", dict(reached=False, failure="short"), "short"),
+                                       ("not a normal path", dict(type=4), "type 4")):
+                with self.subTest(name=name, case=case):
+                    o = probed()
+                    o["walls"][k].update(change)
+                    result = sota.probe_verdict(o)
+                    self.assertFalse(result["ok"])
+                    self.assertFalse(result["plumbing_problems"], result)
+                    self.assertTrue(any(name in p and word in p for p in result["behavior_problems"]), result)
+                    self.assertFalse(sota.verdict(o, token=TOKEN, mode="probe", size=7)["ok"])
+
+    def test_planner_routes_stay_strict_beside_the_wall_checks(self):
+        o = probed()
+        o["probe"][3].update(crosses=sota.GATES.index("blue"))
+        result = sota.probe_verdict(o)
+        self.assertTrue(any("east-gy-to-post-blue" in p and "blue" in p for p in result["behavior_problems"]), result)
+
+    def test_routes_and_wall_checks_are_typed_apart(self):
+        for case, change in (
+                ("wall check among the routes", lambda o: o["probe"].append(wall("east-gy-to-post-green", "blue"))),
+                ("route among the wall checks", lambda o: o["walls"].append(wall("east-gy-to-post-blue", "blue"))),
+                ("route marked with a wall", lambda o: o["probe"][3].update(wall=2)),
+                ("wall check without its gate", lambda o: o["walls"][0].pop("wall")),
+                ("wall check naming another gate", lambda o: o["walls"][0].update(wall=0, crosses=0)),
+                ("wall check missing", lambda o: o["walls"].pop(2)),
+                ("duplicate wall check", lambda o: o["walls"].append(dict(o["walls"][0]))),
+                ("walls not a list", lambda o: o.update(walls=None))):
+            with self.subTest(case):
+                o = probed()
+                change(o)
+                result = sota.probe_verdict(o)
+                self.assertTrue(result["plumbing_problems"], result)
+                self.assertFalse(sota.verdict(o, token=TOKEN, mode="probe", size=7)["ok"])
+
+    def test_the_case_report_keeps_the_two_lists_apart(self):
+        o = probed()
+        o["walls"][1].update(crosses=-1)
+        o["probe"][0].update(crosses=0)
+        probe = sota.verdict(o, token=TOKEN, mode="probe", size=7)["probe"]
+        self.assertEqual((probe["routes"], probe["walls"]), (4, 3))
+        self.assertEqual(len(probe["route_problems"]), 1)
+        self.assertIn("beach-1-to-green-waypoint", probe["route_problems"][0])
+        self.assertEqual(len(probe["wall_problems"]), 1)
+        self.assertIn("defender-spawn-to-cannon-3", probe["wall_problems"][0])
 
 
 def minute(round_, phase, relic_uses):
