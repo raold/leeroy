@@ -1,4 +1,4 @@
-From 09ccc4fb0324306679f4e470fdab834738ee071a Mon Sep 17 00:00:00 2001
+From e77709197ade1c37a48912ba1bb10c28dafc52e4 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:15 -0500
 Subject: [PATCH 73/73] feat(Battleground/SotA): Play Strand of the Ancients
@@ -1824,18 +1824,18 @@ index 00000000..4d3cadaf
 +
 +#endif
 diff --git a/src/Bot/Engine/BuildSharedActionContexts.cpp b/src/Bot/Engine/BuildSharedActionContexts.cpp
-index 0b706df9..345fdc54 100644
+index 9b8c1c25..e9cbc21f 100644
 --- a/src/Bot/Engine/BuildSharedActionContexts.cpp
 +++ b/src/Bot/Engine/BuildSharedActionContexts.cpp
-@@ -24,6 +24,7 @@
- #include "RSActionContext.h"
+@@ -25,6 +25,7 @@
  #include "RaidTocStrategy.h"
  #include "SSCActionContext.h"
+ #include "SWPActionContext.h"
 +#include "SotaActionContext.h"
  #include "TKActionContext.h"
  #include "TbcDungeonActionContext.h"
  #include "UldActionContext.h"
-@@ -36,6 +37,7 @@ void AiObjectContext::BuildSharedActionContexts(
+@@ -38,6 +39,7 @@ void AiObjectContext::BuildSharedActionContexts(
      SharedNamedObjectContextList<Action>& actionContexts)
  {
      actionContexts.Add(new ActionContext());
@@ -1862,18 +1862,18 @@ index d1d4b23d..d2fc34fd 100644
      strategyContexts.Add(new AssistStrategyContext());
      strategyContexts.Add(new QuestStrategyContext());
 diff --git a/src/Bot/Engine/BuildSharedTriggerContexts.cpp b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
-index ccf95fc2..dbbd7761 100644
+index 5554862f..54df797b 100644
 --- a/src/Bot/Engine/BuildSharedTriggerContexts.cpp
 +++ b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
-@@ -23,6 +23,7 @@
- #include "RSTriggerContext.h"
+@@ -24,6 +24,7 @@
  #include "RaidTocStrategy.h"
  #include "SSCTriggerContext.h"
+ #include "SWPTriggerContext.h"
 +#include "SotaTriggerContext.h"
  #include "TKTriggerContext.h"
  #include "TbcDungeonTriggerContext.h"
  #include "TriggerContext.h"
-@@ -36,6 +37,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
+@@ -38,6 +39,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
      SharedNamedObjectContextList<Trigger>& triggerContexts)
  {
      triggerContexts.Add(new TriggerContext());
@@ -1882,18 +1882,18 @@ index ccf95fc2..dbbd7761 100644
      triggerContexts.Add(new WorldPacketTriggerContext());
      triggerContexts.Add(new RaidAq20TriggerContext());
 diff --git a/src/Bot/Engine/BuildSharedValueContexts.cpp b/src/Bot/Engine/BuildSharedValueContexts.cpp
-index 9fcfbd4a..c2afad0b 100644
+index f2c17b77..aee51d21 100644
 --- a/src/Bot/Engine/BuildSharedValueContexts.cpp
 +++ b/src/Bot/Engine/BuildSharedValueContexts.cpp
-@@ -15,6 +15,7 @@
- #include "MechValueContext.h"
+@@ -17,6 +17,7 @@
  #include "MgTValueContext.h"
  #include "SSCValueContext.h"
+ #include "SWPValueContext.h"
 +#include "SotaValueContext.h"
  #include "TKValueContext.h"
  #include "UBValueContext.h"
  #include "ZAValueContext.h"
-@@ -24,6 +25,7 @@ void AiObjectContext::BuildSharedValueContexts(
+@@ -26,6 +27,7 @@ void AiObjectContext::BuildSharedValueContexts(
      SharedNamedObjectContextList<UntypedValue>& valueContexts)
  {
      valueContexts.Add(new ValueContext());
@@ -1926,7 +1926,7 @@ index 1f66ef29..d640104e 100644
          {
              nonCombatEngine->addStrategy("arena", false);
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 5db55a3c..3a6f7ae6 100644
+index eeb25272..4ba7b49a 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
 @@ -49,6 +49,7 @@
