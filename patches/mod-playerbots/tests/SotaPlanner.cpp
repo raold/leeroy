@@ -57,6 +57,7 @@ void TestMinute();
 void TestTracker();
 void TestExecutor();
 void TestCarried();
+void TestSwitch();
 int main()
 {
     TestReaders();
@@ -73,6 +74,7 @@ int main()
     TestTracker();
     TestExecutor();
     TestCarried();
+    TestSwitch();
     // later tasks add their Test* calls here
     if (failures)
         return 1;
@@ -4084,4 +4086,16 @@ void TestCarried()
         std::vector<std::uint64_t> const w = CrewTargets(s, gun);
         Check(w.size() == 7 && w[3] == 12 && w[4] == loner, "crew: else the nearer one");
     }
+}
+
+// Playerbots.SotaTactics as PlayerbotAIConfig reads it: ConfigMgr's boolean words in any case, any other value off
+// (AGENTS.md: an invalid value means off). A missing key reads "1", the compiled default.
+void TestSwitch()
+{
+    for (char const* on : {"1", "y", "Y", "yes", "YES", "on", "On", "true", "True"})
+        Check(TacticsOn(on), "switch: a true word switches SotA tactics on");
+    for (char const* off : {"0", "n", "N", "no", "off", "OFF", "false", "False"})
+        Check(!TacticsOn(off), "switch: a false word switches SotA tactics off");
+    for (char const* invalid : {"", "2", "01", "disabled", "enabled", "yes please", " 1", "1 ", "ture"})
+        Check(!TacticsOn(invalid), "switch: an unrecognised value switches SotA tactics off");
 }

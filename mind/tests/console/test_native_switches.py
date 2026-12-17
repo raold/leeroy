@@ -103,8 +103,10 @@ def test_all_literal_leeroy_boolean_switches_are_catalogued():
 
 def test_every_boolean_switch_the_local_playerbots_patches_add_is_catalogued():
     root = Path(__file__).resolve().parents[3]
+    # A switch is read by GetOption<bool>, or as text through Sota::TacticsOn (an invalid value means off).
+    reader = r'(?:GetOption<bool>|Sota::TacticsOn\(sConfigMgr->GetOption<std::string>)'
     found = {key for path in (root / "patches/mod-playerbots").glob("*.patch")
-             for key in re.findall(r'^\+.*GetOption<bool>\s*\(\s*"(Playerbots\.[A-Za-z0-9_.]+)"',
+             for key in re.findall(rf'^\+.*{reader}\s*\(\s*"(Playerbots\.[A-Za-z0-9_.]+)"',
                                    path.read_text(encoding="utf-8"), re.M)}
     assert "Playerbots.SotaTactics" in found
     assert found <= PLAYERBOTS, sorted(found - PLAYERBOTS)

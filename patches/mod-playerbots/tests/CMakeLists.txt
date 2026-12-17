@@ -88,6 +88,20 @@ target_include_directories(sota_plan_test PRIVATE "${sota}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(sota_plan_test PRIVATE -Wall -Wextra -Werror)
 endif()
+# Patch 0073: Playerbots.SotaTactics is read as text and judged by Sota::TacticsOn (TestSwitch), so an unrecognised
+# value switches the tactics off and a missing key keeps the compiled default, on (AGENTS.md: invalid means off).
+set(config_cpp "${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${config_cpp}")
+file(READ "${config_cpp}" config_text)
+string(REGEX MATCHALL "Playerbots\\.SotaTactics" config_reads "${config_text}")
+list(LENGTH config_reads config_read_count)
+set(config_read "\n *SotaTactics = Sota::TacticsOn\\(sConfigMgr->GetOption<std::string>\\(")
+string(APPEND config_read "\"Playerbots\\.SotaTactics\", \"1\"\\)\\);")
+if(NOT config_text MATCHES "${config_read}" OR NOT config_read_count EQUAL 1)
+    message(FATAL_ERROR "sota_switch_invalid_off: PlayerbotAIConfig::Initialize must read Playerbots.SotaTactics once, "
+                        "as SotaTactics = Sota::TacticsOn(sConfigMgr->GetOption<std::string>(\"Playerbots.SotaTactics\", "
+                        "\"1\"));")
+endif()
 # Patch 0073: SotA bots get battleground + strand (Random BG resolved first), behind Playerbots.SotaTactics.
 set(ai_factory "${PLAYERBOTS_SOURCE}/src/Bot/Factory/AiFactory.cpp")
 extract_method("${ai_factory}" "void AiFactory::AddDefaultCombatStrategies(" SotaCombatEngine)

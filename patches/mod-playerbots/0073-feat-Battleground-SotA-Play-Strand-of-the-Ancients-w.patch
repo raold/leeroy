@@ -1,4 +1,4 @@
-From d3b4dc6bc0f32a439f5169620d10def24c0526bc Mon Sep 17 00:00:00 2001
+From 353bbb5fb8c0f915ede955192f96f3a2fda2b176 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:15 -0500
 Subject: [PATCH 73/73] feat(Battleground/SotA): Play Strand of the Ancients
@@ -43,7 +43,7 @@ strategy, and bots keep the stock behaviour.
 
 Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
 ---
- conf/playerbots.conf.dist                     |   7 +
+ conf/playerbots.conf.dist                     |   8 +
  src/Ai/Base/Actions/BattleGroundTactics.cpp   |   2 +
  src/Ai/Base/Sota/SotaActionContext.h          |  37 +
  src/Ai/Base/Sota/SotaActions.cpp              | 653 ++++++++++++++++++
@@ -65,9 +65,9 @@ Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit
  src/Bot/Engine/BuildSharedValueContexts.cpp   |   2 +
  src/Bot/Factory/AiFactory.cpp                 |   6 +
  src/Bot/PlayerbotAI.cpp                       |   3 +
- src/PlayerbotAIConfig.cpp                     |   1 +
+ src/PlayerbotAIConfig.cpp                     |   3 +
  src/PlayerbotAIConfig.h                       |   1 +
- 24 files changed, 1652 insertions(+)
+ 24 files changed, 1655 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaActionContext.h
  create mode 100644 src/Ai/Base/Sota/SotaActions.cpp
  create mode 100644 src/Ai/Base/Sota/SotaActions.h
@@ -84,17 +84,18 @@ Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit
  create mode 100644 src/Ai/Base/Sota/SotaWorld.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index e76af3ea..1353e449 100644
+index e76af3ea..b040e2e0 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
-@@ -1840,6 +1840,13 @@ Playerbots.PvpProhibitedAreaIds = "976,35,392,2268,4161,4010,4317,4312,3649,3887
+@@ -1840,6 +1840,14 @@ Playerbots.PvpProhibitedAreaIds = "976,35,392,2268,4161,4010,4317,4312,3649,3887
  # Improve reaction speeds in battlegrounds and arenas (may cause lag)
  Playerbots.FastReactInBG = 1
  
 +# Strand of the Ancients tactics: attackers land, drive demolishers at the gates and take the relic;
 +# defenders man the cannons, hunt demolishers and fall back gate by gate.
 +# Also applies when a Random Battleground rolls Strand of the Ancients.
-+# 0 leaves bots in Strand of the Ancients on the stock behaviour.
++# 0 leaves bots in Strand of the Ancients on the stock behaviour, and so does any value that is
++# not 1, 0 or one of yes/no, on/off, true/false.
 +# Default: 1 (enabled)
 +Playerbots.SotaTactics = 1
 +
@@ -1946,14 +1947,23 @@ index 5db55a3c..3a6f7ae6 100644
      {
          nextTransportCheck = 1000;
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index 04aab3e1..11ecda14 100644
+index 04aab3e1..c05b4d3e 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
-@@ -227,6 +227,7 @@ bool PlayerbotAIConfig::Initialize()
+@@ -15,6 +15,7 @@
+ #include "RandomItemMgr.h"
+ #include "RandomPlayerbotFactory.h"
+ #include "RandomPlayerbotMgr.h"
++#include "SotaPlan.h"
+ #include "Talentspec.h"
+ #include "TravelMgr.h"
+ #include <algorithm>
+@@ -227,6 +228,8 @@ bool PlayerbotAIConfig::Initialize()
                                             "3973,4085,4086,4087,4088,251"),
          PvpProhibitedAreaIds);
      FastReactInBG = sConfigMgr->GetOption<bool>("Playerbots.FastReactInBG", true);
-+    SotaTactics = sConfigMgr->GetOption<bool>("Playerbots.SotaTactics", true);
++    // An unrecognised value switches SotA tactics off; a missing key keeps the compiled default, on.
++    SotaTactics = Sota::TacticsOn(sConfigMgr->GetOption<std::string>("Playerbots.SotaTactics", "1"));
      LoadList<std::vector<uint32>>(
          sConfigMgr->GetOption<std::string>("Playerbots.RandomBotQuestIds", "3802,5505,6502,7761,7848,10277,10285,11492,"
                                             "13188,13189,24499,24511,24710,24712"),

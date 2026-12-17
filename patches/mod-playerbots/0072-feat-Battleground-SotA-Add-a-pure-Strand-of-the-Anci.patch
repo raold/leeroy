@@ -1,4 +1,4 @@
-From 3c741fe82f0d2520e6514430ea12b341d8d0cb7f Mon Sep 17 00:00:00 2001
+From 223c7b313ef7cf9677651d6ddbd95ffcddd7b99d Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 72/73] feat(Battleground/SotA): Add a pure Strand of the
@@ -32,18 +32,18 @@ KeepsAboard decides when a bot belongs on its boat.
 
 Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2381 +++++++++++++++++++++++++++++++++
- src/Ai/Base/Sota/SotaPlan.h   |  626 +++++++++
- 2 files changed, 3007 insertions(+)
+ src/Ai/Base/Sota/SotaPlan.cpp | 2391 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.h   |  631 +++++++++
+ 2 files changed, 3022 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..14d73ec6
+index 00000000..e5c834c1
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2381 @@
+@@ -0,0 +1,2391 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -2424,13 +2424,23 @@ index 00000000..14d73ec6
 +        targets.push_back(c.guid);
 +    return targets;
 +}
++
++bool TacticsOn(std::string const& value)
++{
++    if (value == "1")
++        return true;
++    std::string word;
++    for (char c : value)
++        word += c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c;
++    return word == "y" || word == "yes" || word == "on" || word == "true";
++}
 +}  // namespace Sota
 diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
 new file mode 100644
-index 00000000..da06c80f
+index 00000000..ca14f325
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.h
-@@ -0,0 +1,626 @@
+@@ -0,0 +1,631 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -3054,6 +3064,11 @@ index 00000000..da06c80f
 +// lower guid; then any other living attacker in the band (aboard a vehicle), nearer first. The executor takes the first
 +// it has in sight.
 +std::vector<std::uint64_t> CrewTargets(Snapshot const& s, Vec3 gun);
++
++// Playerbots.SotaTactics from its config text: on for 1 and ConfigMgr's true words (y, yes, on, true, in any case);
++// off for 0, the false words and any other value, so an unrecognised value switches the tactics off.
++// PlayerbotAIConfig reads a missing key as "1", the compiled default.
++bool TacticsOn(std::string const& value);
 +}  // namespace Sota
 +
 +#endif
