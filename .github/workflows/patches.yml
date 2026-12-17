@@ -216,7 +216,15 @@ jobs:
           plan=$(bash scripts/verify/run.sh --ci --plan "$base")
           echo "$plan"
           case "$plan" in *"checks: "*patches*) ;; *) echo "::error::the plan does not select the patches check"; exit 1 ;; esac
-          bash scripts/verify/run.sh --ci --only patches "$base"
+          bash scripts/verify/run.sh --ci --only patches "$base" | tee "$RUNNER_TEMP/tip.txt"
+          # run.sh turns an upstream clone failure into a `skip` and exits 0, which would leave this job green with
+          # nothing applied: a skip, or a module without its `ok` line, fails the step.
+          if grep -q '^skip patches:' "$RUNNER_TEMP/tip.txt"; then
+            echo "::error::a patches check was skipped"; exit 1
+          fi
+          for module in mod-playerbots mod-dungeon-clear mod-individual-progression; do
+            grep -q "^ok   patches: $module: " "$RUNNER_TEMP/tip.txt" || { echo "::error::no ok line for $module"; exit 1; }
+          done
 
       - name: Open or update the drift issue
         if: failure() && github.event_name == 'schedule'
