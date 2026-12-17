@@ -1169,7 +1169,7 @@ bool SpacingSpot(Player* bot, float& x, float& y, float& z)
     }
     std::vector<SpacingLeash> const leashes = SpacingLeashes(*encounter, range);
     float const fallback = static_cast<float>(guid % 16) * (2.0f * 3.14159265f / 16.0f);
-    for (HazardPoint const& step : SpacingSteps(at, others, yards, leashes, hazards, reach, fallback))
+    for (HazardPoint const& step : SpacingSteps(at, others, yards, leashes, hazards, reach, fallback, held))
     {
         float cx = step.x;
         float cy = step.y;

@@ -1299,7 +1299,10 @@ unavailable and nobody moves). Hello lists `features: [..., "mechanics"]`.
     (`SpacingTriggerYards`); the dojo's 1216d A/B read two thirds of phase two's steps as such re-steps at the line. A
     hold is stamped with its run and instance (`SpacingHoldIn`), a step the navmesh clipped short of clearing holds
     nothing (`SpacingLandingHolds`), and a step reached only after its walk window (2 seconds, or half again the walk
-    at the bot's run speed when a slow makes that longer: `SpacingWalkWindowMs`) holds nothing either.
+    at the bot's run speed when a slow makes that longer: `SpacingWalkWindowMs`) holds nothing either. From the spot
+    it holds, a step that clears no one must get past 8 yards or gain 1.5 (`kSpacingHoldGainYards`), else it stays:
+    the 1216f A/B's one run over the keep line (10.1) was bots pinched on the ring's edge stepping again and again
+    to spots still inside 8 (#606 round 5).
   - **Its ranges (`SpacingLeashes`).** A ranged bot no farther than 28 yards from the boss and from its own target; a
     healer no farther than 38 yards from every tank responder and from the owner when he is in the instance, alive
     and tanking by spec (`PlayerbotAI::IsTank(owner, true)`), else from the boss (playerbots' `SpellDistance` 28.5 and

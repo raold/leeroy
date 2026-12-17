@@ -171,6 +171,11 @@ bool SpacingCrowded(HazardPoint at, std::vector<HazardPoint> const& others, floa
 // stepping again within 2 s of its own last step, two thirds against another spacing bot, often 8 to 9.5 yards away.
 inline constexpr float kSpacingHoldYards = 8.0f;
 inline constexpr float kSpacingHoldSpotYards = 1.0f;
+// From the spot it holds, a step that clears no one must get past kSpacingHoldYards or gain this much on the bot's
+// nearest; else it keeps the spot. A step that leaves a member inside 8 yards ends nothing for Death and Decay, and run
+// 7 of the 1216f A/B (10.1 steps a bot a minute in phase two) took them one after another, bots pinched against each
+// other on the regroup ring's edge: 26 of its 59 sampled steps landed inside 8 (11-13 in the other three runs).
+inline constexpr float kSpacingHoldGainYards = 1.5f;
 // The distance a bot spaces at now: kSpacingHoldYards while it stands on the spot it holds, else `yards`.
 float SpacingTriggerYards(float yards, std::optional<HazardPoint> held, HazardPoint at);
 // A sent step the bot got to (within kSpacingArriveYards of it) inside its walk window: it holds the step's spot.
@@ -207,12 +212,14 @@ bool SpacingHoldEndsWith(SpacingHoldStamp const& stamp, std::uint32_t map, std::
 // hazards (see kSpacingStepDirections): the shortest that clears every member by `yards` plus kSpacingSlackYards, least
 // turned first; when none does, the ones that clear most (within kSpacingStepGainYards of the best, and clear of
 // kSpacingHoldYards too when the best is), least turned and then shortest, and only if they gain
-// kSpacingStepGainYards on where the bot stands, else none: a bot hemmed in stays.
+// kSpacingStepGainYards on where the bot stands, else none: a bot hemmed in stays. While the bot stands on the spot it
+// holds (`held`), those must also get past kSpacingHoldYards or gain kSpacingHoldGainYards.
 // "Away" weighs every member within `yards` by how far inside it stands; `fallback` (radians) is the way out when the
 // others stand on the bot. Empty when it is not crowded. At the regroup ring's edge the old step, turned along the
 // leash, gained a median 0.15 yards of clearance a yard walked and often left a member inside (the 1216d A/B).
 std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> const& others, float yards,
-    std::vector<SpacingLeash> const& leashes, std::vector<HazardZone> const& hazards, float reach, float fallback);
+    std::vector<SpacingLeash> const& leashes, std::vector<HazardZone> const& hazards, float reach, float fallback,
+    std::optional<HazardPoint> held = std::nullopt);
 
 // A mechanic's area exists once the boss's cast completes: its start plus its cast time (an instant at once).
 bool MechanicAreaLive(std::uint64_t nowMs, std::uint64_t startMs, std::uint32_t castMs);

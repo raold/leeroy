@@ -206,11 +206,14 @@ bool SpacingHoldEndsWith(SpacingHoldStamp const& stamp, std::uint32_t map, std::
 }
 
 std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> const& others, float yards,
-    std::vector<SpacingLeash> const& leashes, std::vector<HazardZone> const& hazards, float reach, float fallback)
+    std::vector<SpacingLeash> const& leashes, std::vector<HazardZone> const& hazards, float reach, float fallback,
+    std::optional<HazardPoint> held)
 {
     float const nearest = Nearest(at, others);
     if (!(yards > 0) || !(nearest < yards))
         return {};
+    // From the spot it holds, a spot that clears no one gets past the hold or gains kSpacingHoldGainYards.
+    bool const holding = StandsOn(held, at);
     float vx = 0;
     float vy = 0;
     for (HazardPoint const& other : others)
@@ -251,7 +254,8 @@ std::vector<HazardPoint> SpacingSteps(HazardPoint at, std::vector<HazardPoint> c
             StepSpot const spot{step, Nearest(step, others), length, turn};
             if (spot.clear >= target - kClearRoundingYards)
                 clearing.push_back(spot);
-            else if (spot.clear >= nearest + kSpacingStepGainYards)
+            else if (spot.clear >= nearest + kSpacingStepGainYards
+                && (!holding || spot.clear >= kSpacingHoldYards || spot.clear >= nearest + kSpacingHoldGainYards))
             {
                 gaining.push_back(spot);
                 best = std::max(best, spot.clear);
