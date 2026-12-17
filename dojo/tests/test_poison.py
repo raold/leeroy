@@ -605,6 +605,26 @@ class RezSoloTest(unittest.TestCase):
         self.assertIn("constexpr std::size_t Wounded = 5, Victim = 7;", NativeSourceTest.source)
         self.assertEqual(poison.VICTIM_SLOT, 7)
 
+    def test_a_raise_held_for_the_reclaim_delay_is_not_explained_by_the_cast(self):
+        """2026-12-17 on core 020e207d with the stock PvE delay (20261217_051507-...f5c63508): group rez's only cast
+        completed at 14 654 ms and the body came up at 29 090 ms, when the delay ended. The gate keeps its meaning (the
+        cast caused the raise) and its windows; the dojo runs live's PvE 0 instead, so the raise follows the cast."""
+        self.assertEqual((poison.RAISE_EARLY_MS, poison.RAISE_LATE_MS), (500, 3000))
+        start = dict(SOLO_START, at_ms=5864, cast_ms=8790)
+        held = self.judge(raised_ms=29090, rez_starts=[start])
+        self.assertFalse(held["ok"])
+        self.assertIn("the body came up, but no group rez cast on it completed just before: the raise was not group rez's",
+                      held["behavior_problems"])
+        self.assertIsNone(held["measured"]["group_raise_lag_ms"])
+        live = self.judge(raised_ms=5864 + 8790 + 100, rez_starts=[start])
+        self.assertTrue(live["ok"], live["problems"])
+        self.assertEqual(live["measured"]["group_raise_lag_ms"], 100)
+        # No cast at all before the raise still fails, at any time.
+        for raised in (14754, 29090):
+            with self.subTest(raised=raised):
+                none = self.judge(raised_ms=raised, rez_starts=[], log=LOG)
+                self.assertFalse(none["ok"])
+
     def test_an_unsafe_group_rez_start_fails_as_in_the_rez_case(self):
         unsafe = dict(SOLO_START, caster_unsafe=True)
         result = self.judge(rez_starts=[unsafe], rez_starts_unsafe=1, log=SOLO_LOG.replace("caster_unsafe=0", "caster_unsafe=1"))
