@@ -212,6 +212,7 @@ jobs:
       # A plan without `patches` would otherwise end green having checked nothing.
       - name: Patch series on the upstream tips, with the pin guard
         run: |
+          set -o pipefail
           base=$(git rev-list --max-parents=0 HEAD | tail -n 1)
           plan=$(bash scripts/verify/run.sh --ci --plan "$base")
           echo "$plan"
