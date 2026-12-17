@@ -340,6 +340,32 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("production configuration", self.failures(report)["config target"])
         self.assert_no_secrets(output)
 
+    def test_configs_beside_the_exe_must_link_to_the_training_configs(self):
+        """Core #28351 reads module configs from <exe dir>/configs/ on Windows: runtime/bin/configs is either absent
+        (a note) or a link to the training configs the other checks read; a link to the live configs or a separate
+        folder there fails."""
+        exe_configs = self.runtime / "bin" / "configs"
+        exe_configs.parent.mkdir(exist_ok=True)
+        status = lambda report: {c["check"]: c for c in report["checks"]}["config beside the exe"]  # noqa: E731
+        code, report, output = self.run_preflight(self.layout)
+        self.assertEqual((code, status(report)["status"]), (0, "note"), output)
+        for target, want in ((self.train_configs, "ok"), (self.live_configs, "FAIL")):
+            link_dir(target, exe_configs)
+            try:
+                code, report, output = self.run_preflight(self.layout)
+            finally:
+                unlink_dir(exe_configs)
+            self.assertEqual(status(report)["status"], want, output)
+            self.assertEqual(code, 0 if want == "ok" else 1, output)
+            self.assert_no_secrets(output)
+        self.assertIn("not a link to the training configs", status(report)["detail"])
+        shutil.copytree(self.train_configs, exe_configs)
+        try:
+            code, report, output = self.run_preflight(self.layout)
+        finally:
+            shutil.rmtree(exe_configs)
+        self.assertEqual((code, status(report)["status"]), (1, "FAIL"), output)
+
     def test_rejects_a_config_that_loads_sql_from_the_live_core(self):
         conf = self.train_configs / "worldserver.conf"
         original = conf.read_text(encoding="utf-8")

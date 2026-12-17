@@ -26,7 +26,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import conf, mysql, world
+from . import conf, mysql, provision, world
 from .layout import Layout, LayoutError, db_endpoint, is_loopback, norm, read_conf
 from .raids import fingerprint
 
@@ -449,6 +449,7 @@ def run(layout: Layout, *, scenarios=DEFAULT_SCENARIOS, timeout: int = DEFAULT_T
     test_env = parse_test_env(test_env_path(layout).read_text(encoding="utf-8"))
     env = harness_env(layout, test_env, tokens)
     args = world.worldserver_args(layout)
+    provision.link_exe_configs(layout, log=log)
 
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + "-pb-acceptance-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
