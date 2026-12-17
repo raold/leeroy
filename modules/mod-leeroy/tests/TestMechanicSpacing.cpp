@@ -418,6 +418,123 @@ LEEROY_TEST(SpacingChurnRateIsStepsPerBotPerMinute)
     CHECK(Near(SpacingStepsPerBotMinute(10, 6, 0), 0.0f));     // no time
 }
 
+LEEROY_TEST(SpacingHoldsTheSpotItGotSpacedOn)
+{
+    static_assert(kSpacingHoldYards < kYards && kSpacingHoldSpotYards > kSpacingArriveYards);
+    HazardPoint const spot{10, 0, 0};
+    // No hold: the encounter's own distance.
+    CHECK(Near(SpacingTriggerYards(kYards, std::nullopt, spot), kYards));
+    // Standing on the spot it holds (a step's walk ends within kSpacingArriveYards of it): only real crowding.
+    CHECK(Near(SpacingTriggerYards(kYards, spot, spot), kSpacingHoldYards));
+    CHECK(Near(SpacingTriggerYards(kYards, spot, {10.4f, 0.4f, 0}), kSpacingHoldYards));
+    // Moved off it (stock's regroup, a mechanic exit): the full distance again.
+    CHECK(Near(SpacingTriggerYards(kYards, spot, {12, 0, 0}), kYards));
+    // A sent step it got to holds that step's spot; one it never sent, or has not reached, does not.
+    CHECK(SpacingStepReached(spot, {9.6f, 0, 0}, true, true));
+    CHECK(!SpacingStepReached(spot, {9.0f, 0, 0}, true, true));
+    CHECK(!SpacingStepReached(spot, spot, true, false));
+    CHECK(!SpacingStepReached(spot, spot, false, true));
+    // After an answer that took no step: the spot it still stands on stays held (not where it shuffled to on it);
+    // moved off it, where it stands is held once nothing is inside the spacing, else nothing is.
+    CHECK(SpacingHoldAfter(spot, {10.3f, 0, 0}, false).has_value());
+    CHECK(Near(SpacingHoldAfter(spot, {10.3f, 0, 0}, true)->x, 10.0f));
+    HazardPoint const elsewhere{20, 0, 0};
+    CHECK(Near(SpacingHoldAfter(spot, elsewhere, true)->x, 20.0f));
+    CHECK(!SpacingHoldAfter(spot, elsewhere, false).has_value());
+    CHECK(Near(SpacingHoldAfter(std::nullopt, elsewhere, true)->x, 20.0f));
+    CHECK(!SpacingHoldAfter(std::nullopt, elsewhere, false).has_value());
+}
+
+namespace
+{
+// One spacing bot answering once a row, the way Guild/MechanicJob.cpp carries it: a hold it got (reaching its step,
+// or standing clear), the trigger that hold gives, and a step walked to by the next row. `hold` false is the rule
+// before the fix: every answer at the encounter's distance.
+struct ReplayBot
+{
+    HazardPoint at;
+    std::optional<HazardPoint> held;
+    bool hold = true;
+    int steps = 0;
+
+    void Answer(std::vector<HazardPoint> const& others, std::vector<SpacingLeash> const& leashes)
+    {
+        std::optional<HazardPoint> const mine = hold ? held : std::nullopt;
+        if (!SpacingCrowded(at, others, SpacingTriggerYards(kYards, mine, at)))
+        {
+            held = SpacingHoldAfter(mine, at, !SpacingCrowded(at, others, kYards));
+            return;
+        }
+        auto const options = SpacingSteps(at, others, kYards, leashes, {}, kReach, 0.0f);
+        if (options.empty())
+            return;
+        ++steps;
+        held.reset();
+        HazardPoint const spot = options.front();
+        at = spot; // walked by the next row (3 yards take 0.43 s at run speed)
+        if (SpacingStepReached(spot, at, true, true))
+            held = spot;
+    }
+};
+
+// A neighbour standing `yards` from the bot, on the side the receipt had it (west of the bot, along the ring).
+HazardPoint NeighbourAt(HazardPoint bot, float yards)
+{
+    return HazardPoint{bot.x - yards, bot.y, bot.z};
+}
+}
+
+LEEROY_TEST(SpacingHoldEndsThePhaseTwoJostleAtTheLine)
+{
+    // The dojo's 1216d treatment, phase two (+177 to +181 s), simplified: a healer had just stepped out of the tank
+    // pile after stock's regroup walk and stood 10 yards out on the ring; its neighbours then shifted about the
+    // 9.5-yard line, nearest at 9.3, 9.0, 9.6, 9.4 and 9.2 yards in rows a second apart, and it stepped 0.4-0.8 yards
+    // in every one of them. Then a member came inside 8 yards: real crowding.
+    SpacingEncounter const encounter = *SpacingEncounterOn(631);
+    HazardPoint const ring = encounter.regroup; // tanks and the boss on it
+    std::vector<float> const line{9.3f, 9.0f, 9.6f, 9.4f, 9.2f};
+    for (bool const fixed : {false, true})
+    {
+        ReplayBot bot;
+        bot.hold = fixed;
+        bot.at = HazardPoint{ring.x, ring.y + 10.0f, ring.z};
+        // Its last escape step from the pile, reached: what it stands on is that step's spot.
+        bot.held = bot.at;
+        std::vector<SpacingLeash> const leashes{{ring, encounter.regroupYards}};
+        HazardPoint const tanks = ring;
+        for (float const yards : line)
+            bot.Answer({NeighbourAt(bot.at, yards), tanks}, leashes);
+        if (!fixed)
+            CHECK_EQ(bot.steps, 4); // before: a step for every row inside 9.5
+        else
+            CHECK_EQ(bot.steps, 0); // after: it holds its spot against the line
+        // A member inside 8 yards: both rules step, out past the spacing.
+        int const before = bot.steps;
+        bot.Answer({NeighbourAt(bot.at, 7.5f), tanks}, leashes);
+        CHECK_EQ(bot.steps, before + 1);
+    }
+}
+
+LEEROY_TEST(SpacingHoldStillWalksABotOutOfTheTankPile)
+{
+    // Stock's regroup walks a ranged bot onto the tank spot (the receipt: 17 walks in phase two, nearest member at
+    // the destination 0.0 yards). It holds nothing there and steps out, a step a row, until no member is inside
+    // kSpacingHoldYards; it never leaves the regroup ring.
+    SpacingEncounter const encounter = *SpacingEncounterOn(631);
+    HazardPoint const ring = encounter.regroup;
+    std::vector<SpacingLeash> const leashes{{ring, encounter.regroupYards}};
+    ReplayBot bot;
+    bot.at = HazardPoint{ring.x + 0.5f, ring.y, ring.z};
+    std::vector<HazardPoint> const pile{ring, ring}; // both tanks
+    for (int row = 0; row < 10; ++row)
+        bot.Answer(pile, leashes);
+    CHECK(bot.steps >= 3);
+    CHECK(bot.steps <= 5);
+    CHECK(NearestTo(bot.at, pile) >= kSpacingHoldYards);
+    CHECK(Distance(bot.at, ring) <= encounter.regroupYards + 0.001f);
+    CHECK(bot.held.has_value()); // and holds where it got
+}
+
 LEEROY_TEST(SpacingNeverPushesPastStocksPhaseTwoRegroup)
 {
     SpacingEncounter const encounter = *SpacingEncounterOn(631);
