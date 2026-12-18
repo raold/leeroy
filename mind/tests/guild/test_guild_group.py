@@ -569,3 +569,113 @@ async def test_vault_of_archavon_kills_pay_dkp_like_any_raids(setup):
     assert ledger(ports, raid_id, "kill") == sorted([*GROUP, 1] * 2)
     lines = [text for _, channel, text in ports.said if channel == "raid" and " dkp to " in text]
     assert [line.rsplit(" for ", 1)[1] for line in lines] == ["Emalon the Storm Watcher", "Koralon the Flame Watcher"]
+
+
+async def disbanded(setup):
+    """His adopted raid has just ended `disbanded` (a copy swap removed every plan member); the session is on
+    `_closing` and nothing has ticked yet."""
+    ports, _, night = setup
+    await adopted(setup)
+    [(old, *_)] = records(ports)
+    await night.on_group(Group(int(ports.clock.now() * 1000), 1, True, (1, 900)))
+    assert night.state.value == "ended" and night._closing and night.run is None
+    return old
+
+
+@_run_async
+async def test_his_group_event_during_the_close_is_held_and_adopted_once_it_drains(setup):
+    """2026-12-18: the copy swap removed the plan members, `on_group` ended raid 76 `disbanded`, and the
+    "built" and "entered" events that followed in the same tick were dropped while it closed: nothing adopted
+    the group in copy 189 and six boss kills went unrecorded."""
+    ports, _, night = setup
+    old = await disbanded(setup)
+    ports.jobs["summon"].append(summoned(instance_id=92))
+    await night.on_guild_group(group_event(ports, reason="built", instance_id=92))
+    await night.on_guild_group(group_event(ports, instance_id=92))
+    assert night.state.value == "ended"
+    await night.tick()
+    await night.tick()
+    [(_, *_, ended, outcome), (new, *_, new_ended, _)] = records(ports)
+    assert ended is not None and outcome == "disbanded"
+    assert new_ended is None and night.session.raid_id == new != old and night.session.ctx.instance_id == 92
+    assert night.state is State.RUNNING
+    assert [type(c) for c in ports.sent] == [Summon, SetLootMaster, Summon, SetLootMaster]
+    await night.tick()
+    assert len(records(ports)) == 2
+
+
+@_run_async
+async def test_only_the_newest_held_event_is_used(setup):
+    ports, _, night = setup
+    await disbanded(setup)
+    ports.jobs["summon"].append(summoned(instance_id=93))
+    await night.on_guild_group(group_event(ports, instance_id=92))
+    await night.on_guild_group(group_event(ports, instance_id=93))
+    await night.tick()
+    await night.tick()
+    assert len(records(ports)) == 2 and night.session.ctx.instance_id == 93
+
+
+@_run_async
+async def test_a_held_event_dies_with_his_logout(setup):
+    ports, _, night = setup
+    await disbanded(setup)
+    await night.on_guild_group(group_event(ports, instance_id=92))
+    await night.on_logout(Logout(0, 1, True))
+    await night.tick()
+    await night.on_login(Login(0, 1, True))
+    await night.tick()
+    await night.tick()
+    assert len(records(ports)) == 1 and night.state is not State.FORMING and night.run is None
+
+
+@pytest.mark.parametrize("later", ["other_leader", "left_group"])
+@_run_async
+async def test_a_held_event_dies_when_he_no_longer_leads_that_group(setup, later):
+    import dataclasses
+    ports, _, night = setup
+    await disbanded(setup)
+    await night.on_guild_group(group_event(ports, instance_id=92))
+    if later == "other_leader":
+        await night.on_guild_group(dataclasses.replace(group_event(ports, instance_id=92), leader_guid=104))
+    else:
+        await night.on_group(Group(int(ports.clock.now() * 1000), 104, True, (104, 105)))
+    await night.tick()
+    await night.tick()
+    assert len(records(ports)) == 1 and night.run is None and night.state is not State.FORMING
+
+
+@_run_async
+async def test_a_held_event_is_not_adopted_beside_a_running_raid(setup, caplog):
+    import logging
+    ports, _, night = setup
+    await disbanded(setup)
+    await night.on_guild_group(group_event(ports, instance_id=92))
+    night.run = object()  # another raid is running when the closing drains
+    with caplog.at_level(logging.INFO):
+        await night.tick()
+    night.run = None
+    await night.tick()
+    assert len(records(ports)) == 1 and night.state is not State.FORMING
+    assert "guild_group_skipped reason=raid_running" in caplog.text
+
+
+@_run_async
+async def test_a_held_event_for_a_recorded_instance_opens_no_second_record(setup):
+    ports, _, night = setup
+    await disbanded(setup)
+    await night.on_guild_group(group_event(ports, instance_id=77))
+    await night.tick()
+    await night.tick()
+    assert len(records(ports)) == 1 and night.run is None
+
+
+@_run_async
+async def test_a_held_event_is_logged_once_by_code(setup, caplog):
+    import logging
+    ports, _, night = setup
+    await disbanded(setup)
+    with caplog.at_level(logging.INFO):
+        await night.on_guild_group(group_event(ports, instance_id=92))
+        await night.on_guild_group(group_event(ports, instance_id=92))
+    assert caplog.text.count("guild_group_held reason=closing") == 1
