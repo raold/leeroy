@@ -43,8 +43,10 @@ On the platform:
   reach.
   The core releases the passenger on heroic below 50%; an empty carrier stops
   being a rescue target immediately. The allocation uses the same eligibility
-  checks as execution, so stay/passive and self-bots cannot consume rescue
-  slots. Target acquisition consumes one tick; an already selected target
+  checks as execution, so a bot without slots (a combat stay or passive since
+  patch 0086, a self-bot) never consumes a rescue slot; a bot with a non-combat
+  stay takes one as usual. Target acquisition consumes one tick; an already
+  selected target
   yields to the ordinary damage rotation.
 - Ranged damage bots shoot Vile Spirits. Low, approaching spirits are avoided
   by every role instead of assigning an off-tank to soak them with free auras.
@@ -237,7 +239,8 @@ stacking held the raid in one place for the puddle.
   to the lost line (43 yards, the platform radius melee may chase to; at its
   speed now, plus any stun left) is at least its kill time (its health over
   the group's own damage estimate, `estimated group dps`, else 90k; at least
-  3 s). Among the savable ones the raid takes the one with the least time to
+  3 s; in heroic only the health above half, where the core drops the
+  passenger). Among the savable ones the raid takes the one with the least time to
   spare; with none savable, the one nearest the center. It keeps that focus
   until the carrier stops carrying or passes 43 yards (lost); a new carrier
   never takes it. Every eligible bot stuns or slows any carrier in reach, the
@@ -270,7 +273,11 @@ stacking held the raid in one place for the puddle.
   mechanics multiplier holds a bot's moves while puddles are down unless the
   line to the move's target is safe, and the winter action's target is the bot
   itself, so it held the winter's escape too. The winter action is now the one
-  exception (its own route keeps clear of Defile); every other self-target
+  exception, because its moves keep clear of Defile themselves: the direct
+  line, the detours, and the fallbacks (the arc steps, the probes, the small
+  nudge and the straight move to the target) are each checked along their
+  whole length, at the core reach plus a 3-yard margin. With no clear step
+  the bot stays put rather than step into a puddle. Every other self-target
   move, such as a combat-stay bot's return to its stay spot, is still held, so
   it does not walk back into a puddle.
 - **Between puddles** (most of phase 2), DPS assist, tank assist and raid-target
@@ -292,6 +299,11 @@ target. Watch `lk_mechanic` codes `valkyr_stun`, `valkyr_slow`,
 including a simulated 20-member stack (with the disc nobody is within 10 yards
 as the puddle lands; without it, 2 are) and modelled 25-man waves with
 scattered grabs (693k health, 90k raid damage, slows, no stuns, lost past
-43 yards). Savable-first never loses more carriers than the old edge-first
-focus; with grabs at 40/30/20 yards at once it loses 2 of 3 where edge-first
-loses all 3 (it chases 40, then 30, then 20, which is by then too far out).
+43 yards). Over all 1,458 layouts of grabs 0-40 yards in 5-yard steps (at once
+or a second apart), savable-first loses fewer carriers in total than the old
+edge-first focus (2,854 against 3,205; an even split loses 3,530), though 25
+layouts lose more (for example grabs at 0/20/20 at once: 2 against 1). With
+grabs at 40/30/20 yards at once it loses 2 of 3 where edge-first loses all 3
+(it chases 40, then 30, then 20, which is by then too far out). In heroic a
+carrier drops its passenger once a hit takes it below half health, so only
+the health above half counts toward its kill time.

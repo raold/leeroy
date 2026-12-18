@@ -1,6 +1,6 @@
-From 2289843b6af060c332d75cd6415d6cb6ffe8d585 Mon Sep 17 00:00:00 2001
+From 96d46c93c1f586cce34213239b952caef64011c9 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 18 Dec 2026 15:42:21 -0500
+Date: Fri, 18 Dec 2026 16:01:30 -0500
 Subject: [PATCH 86/86] fix(Raid/ICC): Handle the Lich King's Defile and
  Val'kyrs in phase 2
 
@@ -25,8 +25,10 @@ off one line a pull.
 Val'kyrs: all rescuers focus one carrier, kept for the raid until it
 stops carrying or passes 43 yd. A new focus is the savable carrier
 (time to 43 yd at its speed now, plus any stun, at least its kill
-time: health over the group's estimated damage, at least 3 s) with
-the least time to spare, else the one nearest the center. Every
+time: health over the group's estimated damage, at least 3 s; in
+heroic only the health above half, where the core drops the
+passenger) with the least time to spare, else the one nearest the
+center. Every
 eligible bot stuns or slows any carrier in reach, the least time to
 the line first, the next stun as the last one ends (more stuns, area
 reach checked; a ghoul's Gnaw and a hunter's Intimidation through the
@@ -42,7 +44,10 @@ Between puddles, DPS and tank assist and raid-target attack run again,
 still under the safe-target and safe-move checks. A puddle still down
 at the second winter no longer holds the winter's escape: the winter
 action is the one exception to the safe-move gate, and a self-target
-move such as a return to a stay spot is still held.
+move such as a return to a stay spot is still held. The winter
+action's fallback steps (arc steps, probes, the nudge, the straight
+move) now check Defile along their whole length and stay put when
+none is clear.
 
 The legacy code uses the core's Defile reach (10 yd, plus 0.5 yd a
 stack in 25-man and 1 yd in 10-man), DefileAwareStep stays put instead
@@ -57,19 +62,19 @@ the puddle lands), the target's run, the Defile reach by difficulty,
 the partial step and the dodge retry.
 ---
  src/Ai/Raid/ICC/Action/ICCActions.h           |  10 +
- src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      |  56 +--
- .../ICC/Action/ICCActions_LKMechanics.cpp     | 332 +++++++++---
+ src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      |  75 +--
+ .../ICC/Action/ICCActions_LKMechanics.cpp     | 333 ++++++++---
  src/Ai/Raid/ICC/ICCMultipliers.cpp            |  23 +-
  src/Ai/Raid/ICC/ICCScripts.cpp                |  14 +
  src/Ai/Raid/ICC/ICCScripts.h                  |   3 +
  src/Ai/Raid/ICC/ICCShared.cpp                 |  33 +-
  src/Ai/Raid/ICC/ICCShared.h                   |   3 +
  src/Ai/Raid/ICC/ICCTriggers.h                 |   2 +-
- src/Ai/Raid/LichKingMechanicsPolicy.h         | 309 +++++++++++-
+ src/Ai/Raid/LichKingMechanicsPolicy.h         | 339 ++++++++++-
  src/Bot/Engine/Action/Action.h                |   2 +
  src/Bot/Engine/PassiveMultiplier.cpp          |   3 +
- tests/lich_king_mechanics_test.cpp            | 472 +++++++++++++++++-
- 13 files changed, 1117 insertions(+), 145 deletions(-)
+ tests/lich_king_mechanics_test.cpp            | 535 +++++++++++++++++-
+ 13 files changed, 1224 insertions(+), 151 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
 index 59a131e8..bfa1c9c0 100644
@@ -112,7 +117,7 @@ index 59a131e8..bfa1c9c0 100644
  
  class IccLichKingShadowTrapAction : public MovementAction
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
-index 0ebc8c9a..42e5ab56 100644
+index 0ebc8c9a..d15010d0 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 @@ -75,23 +75,15 @@ static bool IsHeroicLk(Difficulty diff)
@@ -130,12 +135,12 @@ index 0ebc8c9a..42e5ab56 100644
 -        Aura const* grow = defile->GetAura(auraId);
 -        if (!grow)
 -            continue;
--
--        float const multiplier =
--            (diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_10MAN_NORMAL) ? 1.4f : 0.95f;
 +        if (Aura const* grow = defile->GetAura(auraId))
 +            return LichKingMechanics::DefileCoreRadius(tenMan, grow->GetStackAmount());
  
+-        float const multiplier =
+-            (diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_10MAN_NORMAL) ? 1.4f : 0.95f;
+-
 -        return BASE_RADIUS + grow->GetStackAmount() * multiplier;
 -    }
 -
@@ -177,7 +182,67 @@ index 0ebc8c9a..42e5ab56 100644
          float const dx = x - unit->GetPositionX();
          float const dy = y - unit->GetPositionY();
  
-@@ -2104,7 +2079,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
+@@ -920,6 +895,12 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+     }
+     auto const allowed = [&](float x, float y)
+     { return !route || LichKingMechanics::WinterFallbackAllowed(*route, self, {x, y}); };
++    // A fallback step keeps clear of Defile all along it, at the core reach plus IsPositionSafeFromDefile's margin.
++    auto const clearOfDefile = [&](float x, float y)
++    {
++        return LichKingMechanics::SegmentClear(self, {x, y}, [&](LichKingMechanics::Point p)
++                                               { return IsPositionSafeFromDefile(p.x, p.y, targetZ, 0.0f); });
++    };
+     auto const send = [&](float x, float y, float z, MovementPriority movePriority)
+     {
+         if (sent)
+@@ -990,7 +971,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+                 continue;
+             if (!bot->IsWithinLOS(testX, testY, targetZ))
+                 continue;
+-            if (!allowed(testX, testY))
++            if (!allowed(testX, testY) || !clearOfDefile(testX, testY))
+                 continue;
+ 
+             return send(testX, testY, targetZ, priority);
+@@ -1013,7 +994,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+             continue;
+         if (!bot->IsWithinLOS(probeX, probeY, probeZ))
+             continue;
+-        if (!allowed(probeX, probeY))
++        if (!allowed(probeX, probeY) || !clearOfDefile(probeX, probeY))
+             continue;
+ 
+         return send(probeX, probeY, probeZ, priority);
+@@ -1026,7 +1007,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+         float nudgeZ = targetZ;
+         bot->UpdateAllowedPositionZ(nudgeX, nudgeY, nudgeZ);
+ 
+-        if (allowed(nudgeX, nudgeY) && bot->IsWithinLOS(nudgeX, nudgeY, nudgeZ))
++        if (allowed(nudgeX, nudgeY) && bot->IsWithinLOS(nudgeX, nudgeY, nudgeZ) && clearOfDefile(nudgeX, nudgeY))
+             return send(nudgeX, nudgeY, nudgeZ, MovementPriority::MOVEMENT_FORCED);
+     }
+ 
+@@ -1067,15 +1048,16 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+         }
+     }
+ 
+-    // No detour was found or allowed: move straight to the (routed) target if it is in sight.
++    // No detour was found or allowed: move straight to the (routed) target if it is in sight and the line keeps clear
++    // of Defile.
+ 
+-    if (bot->IsWithinLOS(targetX, targetY, targetZ))
++    if (bot->IsWithinLOS(targetX, targetY, targetZ) && clearOfDefile(targetX, targetY))
+     {
+         botAI->Reset();
+         return send(targetX, targetY, targetZ, MovementPriority::MOVEMENT_FORCED);
+     }
+ 
+-    // Nothing left inside the route's limits: stand rather than take an unchecked step.
++    // Nothing left inside the route's limits and clear of Defile: stand rather than take an unchecked step.
+     if (route)
+         bot->StopMoving();
+ 
+@@ -2104,7 +2086,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
      }
  
      // Val'kyr edge-dive (ongoing)
@@ -186,7 +251,7 @@ index 0ebc8c9a..42e5ab56 100644
      {
          if (bot->GetPositionZ() > 779.0f)
              return JumpTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), 740.01f);
-@@ -2130,7 +2105,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
+@@ -2130,7 +2112,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
          if (platDist > PLATFORM_EDGE_MIN && platDist < PLATFORM_EDGE_MAX &&
              bot->GetPositionZ() > PLATFORM_MIN_Z)
          {
@@ -195,7 +260,7 @@ index 0ebc8c9a..42e5ab56 100644
              return JumpTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), 740.01f);
          }
      }
-@@ -2639,7 +2614,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
+@@ -2639,7 +2621,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
          return false;
      if (bot->GetVehicle())
          return false;
@@ -204,7 +269,7 @@ index 0ebc8c9a..42e5ab56 100644
          return false;
  
      GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
-@@ -3470,12 +3445,14 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+@@ -3470,12 +3452,14 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
      // Defile target: let HandleDefileMechanics() handle movement
      // (perpendicular run). Don't override with slot/center movement.
      auto const& defileInfo = IcecrownHelpers::IccState(bot->GetInstanceId()).defileCast;
@@ -222,7 +287,7 @@ index 0ebc8c9a..42e5ab56 100644
  
      // Marked Val'kyrs (Skull/Cross/Star) are being kited by assist - bots
      // assigned to them must not be locked to the center stack.
-@@ -3606,6 +3583,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+@@ -3606,6 +3590,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
          return false;
  
      auto const [stepX, stepY] = DefileAwareStep(dest.GetPositionX(), dest.GetPositionY(), defiles, diff);
@@ -231,7 +296,7 @@ index 0ebc8c9a..42e5ab56 100644
      float stepZ = dest.GetPositionZ();
      bot->UpdateAllowedPositionZ(stepX, stepY, stepZ);
  
-@@ -4060,7 +4039,8 @@ std::pair<float, float> IccLichKingAddsAction::DefileAwareStep(float tx, float t
+@@ -4060,7 +4046,8 @@ std::pair<float, float> IccLichKingAddsAction::DefileAwareStep(float tx, float t
          }
      }
  
@@ -242,7 +307,7 @@ index 0ebc8c9a..42e5ab56 100644
  
  bool IccLichKingAddsAction::HandleVileSpiritMechanics()
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
-index 06ad9b46..b4c45c0a 100644
+index 06ad9b46..9cfa0643 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
 @@ -3,11 +3,19 @@
@@ -406,7 +471,7 @@ index 06ad9b46..b4c45c0a 100644
              priorityTarget = creature->GetGUID();
          if (!inside && entry == Defile && std::abs(creature->GetPositionZ() - bot->GetPositionZ()) < 6.0f)
              hazards.push_back({XY(creature), DefileRadius(creature->GetObjectScale())});
-@@ -125,39 +215,50 @@ void IccLichKingMechanicsAction::Refresh(bool force)
+@@ -125,39 +215,51 @@ void IccLichKingMechanicsAction::Refresh(bool force)
                  spiritDistance = distance;
              }
          }
@@ -461,7 +526,8 @@ index 06ad9b46..b4c45c0a 100644
 +            std::vector<Carrier> seen;
 +            for (Creature* carrier : carriers)
 +                seen.push_back({carrier->GetGUID().GetRawValue(), Distance(XY(carrier), Platform),
-+                                static_cast<float>(carrier->GetHealth()),
++                                CarrierHealthToFree(static_cast<float>(carrier->GetHealth()),
++                                                    static_cast<float>(carrier->GetMaxHealth()), Heroic(bot)),
 +                                carrier->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED),
 +                                static_cast<float>(StunLeftMs(carrier)) / 1000.0f});
 +            float const dps = seen.empty() ? 0.0f : AI_VALUE(float, "estimated group dps");
@@ -481,7 +547,7 @@ index 06ad9b46..b4c45c0a 100644
      move = drop || Threatened(XY(bot), hazards);
  }
  
-@@ -183,9 +284,8 @@ bool IccLichKingMechanicsAction::SafeMove(Unit* target)
+@@ -183,9 +285,8 @@ bool IccLichKingMechanicsAction::SafeMove(Unit* target)
      if (!target || !SafeTarget(target))
          return false;
      bool const inside = room == Room::Normal || room == Room::Heroic;
@@ -493,7 +559,7 @@ index 06ad9b46..b4c45c0a 100644
  }
  
  void IccLichKingMechanicsAction::Note(char const* code, bool success, uint32 entry)
-@@ -201,42 +301,60 @@ void IccLichKingMechanicsAction::Note(char const* code, bool success, uint32 ent
+@@ -201,42 +302,60 @@ void IccLichKingMechanicsAction::Note(char const* code, bool success, uint32 ent
  bool IccLichKingMechanicsAction::MoveSafely()
  {
      bool const inside = room == Room::Heroic || room == Room::Normal;
@@ -586,7 +652,7 @@ index 06ad9b46..b4c45c0a 100644
      if (!destination)
      {
          Note("no_safe_path", false);
-@@ -246,9 +364,27 @@ bool IccLichKingMechanicsAction::MoveSafely()
+@@ -246,9 +365,27 @@ bool IccLichKingMechanicsAction::MoveSafely()
      float z = bot->GetPositionZ();
      bot->UpdateAllowedPositionZ(destination->x, destination->y, z);
      bot->CastStop();
@@ -617,7 +683,7 @@ index 06ad9b46..b4c45c0a 100644
      return moved;
  }
  
-@@ -271,6 +407,51 @@ bool IccLichKingMechanicsAction::HealTerenas(Unit* target)
+@@ -271,6 +408,51 @@ bool IccLichKingMechanicsAction::HealTerenas(Unit* target)
      return cast;
  }
  
@@ -669,7 +735,7 @@ index 06ad9b46..b4c45c0a 100644
  bool IccLichKingMechanicsAction::Execute(Event /*event*/)
  {
      if (!Active(bot))
-@@ -303,15 +484,10 @@ bool IccLichKingMechanicsAction::Execute(Event /*event*/)
+@@ -303,15 +485,10 @@ bool IccLichKingMechanicsAction::Execute(Event /*event*/)
      }
      if (HealTerenas(terenas.IsEmpty() ? nullptr : botAI->GetUnit(terenas)))
          return true;
@@ -849,7 +915,7 @@ index 565f14f8..6daa3177 100644
      SPELL_HARVEST_SOULS_LK_25           = 73654,
      SPELL_HARVEST_SOULS_LK_H1           = 74295,
 diff --git a/src/Ai/Raid/LichKingMechanicsPolicy.h b/src/Ai/Raid/LichKingMechanicsPolicy.h
-index e091c267..d431246c 100644
+index e091c267..fa6680ca 100644
 --- a/src/Ai/Raid/LichKingMechanicsPolicy.h
 +++ b/src/Ai/Raid/LichKingMechanicsPolicy.h
 @@ -8,8 +8,10 @@
@@ -898,8 +964,7 @@ index e091c267..d431246c 100644
 +// Hazards: every move that keeps the bot alive (drop and dodge Defile, dodge Vile Spirits and the heroic bombs).
 +// Slots: the attack and heal assignments (Val'kyr and spirit targets, stuns and slows, Terenas).
 +enum class Duty
- {
--    return enabled && alive && inWorld && botAI && !realPlayer && !selfBot && !stay && !passive;
++{
 +    Hazards,
 +    Slots
 +};
@@ -928,7 +993,8 @@ index e091c267..d431246c 100644
 +}
 +
 +inline char const* StandingCode(Standing standing)
-+{
+ {
+-    return enabled && alive && inWorld && botAI && !realPlayer && !selfBot && !stay && !passive;
 +    switch (standing)
 +    {
 +        case Standing::Active:
@@ -998,7 +1064,7 @@ index e091c267..d431246c 100644
  // Tries the spells in order: the first that `usable` accepts and `cast` then casts. nullptr when none does.
  template <class It, class Usable, class Cast>
  char const* CastFirst(It first, It last, Usable usable, Cast cast)
-@@ -445,5 +554,199 @@ inline bool InfestPickStillValid(bool heroicInfest, bool alive, float healthPct,
+@@ -445,5 +554,229 @@ inline bool InfestPickStillValid(bool heroicInfest, bool alive, float healthPct,
  // The top-up's heals, fastest first: the target only has to pass 90% before Infest's next tick.
  inline constexpr char const* InfestHeals[] = {"flash of light",      "flash heal", "riptide",
                                                "lesser healing wave", "nourish",    "regrowth"};
@@ -1061,7 +1127,7 @@ index e091c267..d431246c 100644
 +{
 +    std::uint64_t guid;
 +    float fromCenter;  // 2D yards from the platform center
-+    float health;
++    float health;      // to free the passenger (CarrierHealthToFree)
 +    bool slowed;
 +    float stunLeft;  // seconds
 +};
@@ -1082,6 +1148,14 @@ index e091c267..d431246c 100644
 +    float const speed = c.slowed ? CarrierSpeed * 0.5f : CarrierSpeed;
 +    float const stun = std::isfinite(c.stunLeft) && c.stunLeft > 0.0f ? c.stunLeft : 0.0f;
 +    return stun + std::max(0.0f, CarrierLostRadius - c.fromCenter) / speed;
++}
++
++// The health the raid must take off a carrier to free its passenger: all of it in normal; in heroic the carrier drops
++// its passenger once a hit takes it below 50% (npc_valkyr_shadowguard DamageTaken, IsHeroic, HealthBelowPctDamaged).
++inline float CarrierHealthToFree(float health, float maxHealth, bool heroic)
++{
++    float const h = std::isfinite(health) ? std::max(0.0f, health) : 0.0f;
++    return heroic && std::isfinite(maxHealth) ? std::max(0.0f, h - 0.5f * maxHealth) : h;
 +}
 +
 +inline float KillTime(Carrier const& c, float dps)
@@ -1181,7 +1255,8 @@ index e091c267..d431246c 100644
 +
 +// The mechanics multiplier's move gate while the bot has hazards, a target of its own or the Frostmourne room: a move
 +// needs a safe line to its target. The Remorseless Winter action is the one exception: its target is the bot itself,
-+// and its own route keeps clear of Defile, so a phase-2 puddle still on the ground cannot hold a bot in the winter.
++// and its moves keep clear of Defile themselves (the direct line, the detours and the fallbacks all check the puddles,
++// see SegmentClear; with no clear step it stays), so a phase-2 puddle still down cannot hold a bot in the winter.
 +template <class SafeMove>
 +bool MoveAllowed(bool occupied, bool movement, bool winterAction, SafeMove safeMove)
 +{
@@ -1194,6 +1269,27 @@ index e091c267..d431246c 100644
 +                        std::vector<Hazard> const& hazards)
 +{
 +    return moving && Distance(run, center) <= boundary && SafeSegment(self, run, hazards);
++}
++
++// A Remorseless Winter fallback step (an arc step, a probe, the small nudge, the straight move to the target) is taken
++// only when it keeps clear of Defile: its end and points along it at most FallbackSampleYards apart are all clear. The
++// start is where the bot already stands. With no clear step the action stays put rather than step into a puddle.
++inline constexpr float FallbackSampleYards = 2.0f;
++
++template <class Clear>
++bool SegmentClear(Point start, Point end, Clear clear)
++{
++    float const length = Distance(start, end);
++    if (!std::isfinite(length))
++        return false;
++    unsigned const steps = std::max(1u, static_cast<unsigned>(std::ceil(length / FallbackSampleYards)));
++    for (unsigned i = 1; i <= steps; ++i)
++    {
++        float const t = static_cast<float>(i) / static_cast<float>(steps);
++        if (!clear(Point{start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t}))
++            return false;
++    }
++    return true;
 +}
 +
  } // namespace LichKingMechanics
@@ -1226,7 +1322,7 @@ index ab9af9f4..6ed5d621 100644
  
      for (std::vector<std::string>::iterator i = allowedActions.begin(); i != allowedActions.end(); i++)
 diff --git a/tests/lich_king_mechanics_test.cpp b/tests/lich_king_mechanics_test.cpp
-index 1bc1e4a8..44d61f81 100644
+index 1bc1e4a8..a01cc28d 100644
 --- a/tests/lich_king_mechanics_test.cpp
 +++ b/tests/lich_king_mechanics_test.cpp
 @@ -5,6 +5,7 @@
@@ -1343,7 +1439,7 @@ index 1bc1e4a8..44d61f81 100644
  
      auto floor = [](Point) { return PlatformZ; };
      CHECK(SupportedGroundSegment({0, 0}, {16, 0}, PlatformZ, floor));
-@@ -142,6 +203,244 @@ int main()
+@@ -142,6 +203,307 @@ int main()
      auto const drop = Escape({0, 0}, {0, 0}, 43, {}, {{0, 0}, {0, 1}, {1, 0}}, true, valid);
      CHECK(drop && Distance(*drop, {0, 0}) >= 12);
  
@@ -1476,8 +1572,9 @@ index 1bc1e4a8..44d61f81 100644
 +    }
 +
 +    // Scattered grabs, modelled with the recon's numbers: three carriers attackable at once or a second apart, 693k
-+    // health, 90k raid damage, slowed a second after they turn attackable, lost past 43 yd. Savable-first never loses
-+    // more than the old edge-first focus, and when the farthest grab is already doomed (40/30/20) it loses fewer:
++    // health, 90k raid damage, slowed a second after they turn attackable, lost past 43 yd. Over every layout of grabs
++    // 0-40 yd in 5 yd steps, savable-first loses fewer carriers in total than the old edge-first focus (a few layouts
++    // lose more, such as 0/20/20 at once). When the farthest grab is already doomed (40/30/20 at once) it loses fewer:
 +    // edge-first chases 40, then 30, then 20, which is by then too far out.
 +    enum class Rule
 +    {
@@ -1554,13 +1651,75 @@ index 1bc1e4a8..44d61f81 100644
 +        {
 +            unsigned const edgeFirst = wave(grabs, stagger, Rule::Edge), savable = wave(grabs, stagger, Rule::Savable),
 +                           split = wave(grabs, stagger, Rule::Split);
-+            CHECK(savable <= edgeFirst);
-+            CHECK(savable <= split);
 +            std::cout << "valkyr grabs " << grabs[0] << '/' << grabs[1] << '/' << grabs[2]
 +                      << (stagger ? " a second apart" : " at once") << ": lost " << savable << " savable-first, "
 +                      << edgeFirst << " edge-first, " << split << " even split\n";
 +        }
 +    CHECK(wave({40.0f, 30.0f, 20.0f}, false, Rule::Savable) < wave({40.0f, 30.0f, 20.0f}, false, Rule::Edge));
++    {
++        unsigned layouts = 0, edgeTotal = 0, savableTotal = 0, splitTotal = 0, worse = 0;
++        for (bool stagger : {false, true})
++            for (unsigned a = 0; a <= 40; a += 5)
++                for (unsigned b = 0; b <= 40; b += 5)
++                    for (unsigned c = 0; c <= 40; c += 5)
++                    {
++                        std::vector<float> const grabs = {static_cast<float>(a), static_cast<float>(b),
++                                                          static_cast<float>(c)};
++                        unsigned const edgeFirst = wave(grabs, stagger, Rule::Edge);
++                        unsigned const savable = wave(grabs, stagger, Rule::Savable);
++                        ++layouts;
++                        edgeTotal += edgeFirst;
++                        savableTotal += savable;
++                        splitTotal += wave(grabs, stagger, Rule::Split);
++                        worse += savable > edgeFirst;
++                    }
++        CHECK(layouts == 1458);
++        CHECK(savableTotal < edgeTotal);
++        CHECK(savableTotal < splitTotal);
++        CHECK(wave({0.0f, 20.0f, 20.0f}, false, Rule::Savable) > wave({0.0f, 20.0f, 20.0f}, false, Rule::Edge));
++        std::cout << "valkyr waves over " << layouts << " layouts: lost " << savableTotal << " savable-first, "
++                  << edgeTotal << " edge-first, " << splitTotal << " even split; savable-first lost more in " << worse
++                  << '\n';
++    }
++
++    // Heroic: a carrier drops its passenger once a hit takes it below 50%, so only the health above half counts.
++    CHECK(CarrierHealthToFree(693000.0f, 693000.0f, false) == 693000.0f);
++    CHECK(CarrierHealthToFree(693000.0f, 693000.0f, true) == 346500.0f);
++    CHECK(CarrierHealthToFree(300000.0f, 693000.0f, true) == 0.0f); // below half: already dropped
++    CHECK(CarrierHealthToFree(-5.0f, 693000.0f, false) == 0.0f);
++    CHECK(CarrierHealthToFree(std::numeric_limits<float>::quiet_NaN(), 693000.0f, true) == 0.0f);
++    {
++        float const full = 2.0f * 693000.0f; // a heroic carrier with twice the normal health
++        Carrier const normalView = {1, 20.0f, CarrierHealthToFree(full, full, false), true, 0.0f};
++        Carrier const heroicView = {1, 20.0f, CarrierHealthToFree(full, full, true), true, 0.0f};
++        CHECK(std::abs(KillTime(heroicView, 90000.0f) * 2.0f - KillTime(normalView, 90000.0f)) < 0.01f);
++        CHECK(CarrierSlack(normalView, 90000.0f) < 0.0f && CarrierSlack(heroicView, 90000.0f) >= 0.0f);
++    }
++
++    // A winter fallback step keeps clear of Defile along its whole length, not only at its end.
++    {
++        std::vector<Hazard> const puddle = {{{10.0f, 0.0f}, DefileCoreRadius(false, 0)}};
++        auto const clear = [&](Point p) { return !Threatened(p, puddle); };
++        CHECK(!SegmentClear({-15.0f, 0.0f}, {35.0f, 0.0f}, clear)); // both ends clear, the middle in the puddle
++        CHECK(!SegmentClear({-15.0f, 0.0f}, {5.0f, 0.0f}, clear));  // ends in it
++        CHECK(SegmentClear({-15.0f, 0.0f}, {-1.0f, 0.0f}, clear));  // stops short
++        CHECK(SegmentClear({-15.0f, 0.0f}, {35.0f, 11.0f}, clear) ==
++              (SegmentDistance({-15.0f, 0.0f}, {35.0f, 11.0f}, {10.0f, 0.0f}) >= 10.0f));
++        unsigned samples = 0;
++        float widest = 0.0f;
++        Point last = {0.0f, 0.0f};
++        CHECK(SegmentClear(last, {9.0f, 0.0f}, [&](Point p)
++                           {
++                               widest = std::max(widest, Distance(last, p));
++                               last = p;
++                               ++samples;
++                               return true;
++                           }));
++        CHECK(samples == 5 && widest <= FallbackSampleYards + 0.001f); // the end and every 2 yd or less
++        CHECK(SegmentClear({0.0f, 0.0f}, {0.0f, 0.0f}, clear)); // no step: only where it stands
++        CHECK(!SegmentClear({10.0f, 0.0f}, {10.0f, 0.0f}, clear));
++        CHECK(!SegmentClear({0.0f, 0.0f}, {std::numeric_limits<float>::infinity(), 0.0f}, clear));
++    }
 +
 +    // Stuns chain (no stun diminishing returns on creatures); one slow is all that counts at the speed floor.
 +    CHECK(CarrierControl(0, false).stun && CarrierControl(0, false).slow);
@@ -1588,7 +1747,7 @@ index 1bc1e4a8..44d61f81 100644
      // Remorseless Winter: 45 yd from the boss, plus the bot's reach and a margin.
      CHECK(WinterSafe(1.5f) == 48.0f);
      CHECK(WinterSafe(2.5f) == 49.0f);
-@@ -478,6 +777,147 @@ int main()
+@@ -478,6 +840,147 @@ int main()
          CHECK(moved && Distance(mover.last, quake) < 0.01f);
      }
  
