@@ -279,6 +279,7 @@ class RaidNight:
             self._check(epoch)
 
     async def on_hello(self, ev):
+        self._held_group = None
         if not self._login_seen and not self.active:
             self.state = State.IDLE
             self._call_due = None
@@ -365,6 +366,7 @@ class RaidNight:
             return
         self._lapse_due()
         if self.active and is_end(ev.text):
+            self._held_group = None
             self._end("called")
             return
         if self.active:
@@ -430,6 +432,7 @@ class RaidNight:
         if ev.leader_guid != self.ports.human_guid or not self._present or not self.ports.human_online():
             self._held_group = None
             return
+        self._held_group = None
         self._added_tanks = ({g for g in self._added_tanks if g in ev.members}
                              | {a.guid for a in ev.added if a.role == "tank" and a.guid in ev.members})
         if not self.active and self.run is None:
@@ -456,7 +459,8 @@ class RaidNight:
         elif self.run is None and self._closing and self.state not in {State.FORMING, State.ASSEMBLING, State.RUNNING}:
             # The last raid is still closing (a copy swap can end it a breath before this event). Keep the newest
             # and take it again when the close drains, with every guard checked then.
-            if self._held_group is None or (self._held_group.map, self._held_group.instance_id) != (ev.map, ev.instance_id):
+            if self._skip_logged != ("held", ev.map, ev.instance_id):
+                self._skip_logged = ("held", ev.map, ev.instance_id)
                 log.info("guild_group_held reason=closing map=%d instance=%d", ev.map, ev.instance_id)
             self._held_group = ev
             return

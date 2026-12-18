@@ -620,10 +620,10 @@ async def test_only_the_newest_held_event_is_used(setup):
 async def test_a_held_event_dies_with_his_logout(setup):
     ports, _, night = setup
     await disbanded(setup)
+    ports.jobs["summon"].append(summoned(instance_id=92))
     await night.on_guild_group(group_event(ports, instance_id=92))
     await night.on_logout(Logout(0, 1, True))
-    await night.tick()
-    await night.on_login(Login(0, 1, True))
+    await night.on_login(Login(0, 1, True))  # no tick between: only the logout clear can drop it
     await night.tick()
     await night.tick()
     assert len(records(ports)) == 1 and night.state is not State.FORMING and night.run is None
@@ -635,11 +635,50 @@ async def test_a_held_event_dies_when_he_no_longer_leads_that_group(setup, later
     import dataclasses
     ports, _, night = setup
     await disbanded(setup)
+    ports.jobs["summon"].append(summoned(instance_id=92))
     await night.on_guild_group(group_event(ports, instance_id=92))
     if later == "other_leader":
         await night.on_guild_group(dataclasses.replace(group_event(ports, instance_id=92), leader_guid=104))
     else:
-        await night.on_group(Group(int(ports.clock.now() * 1000), 104, True, (104, 105)))
+        await night.on_group(Group(int(ports.clock.now() * 1000), 0, False, ()))  # what native sends when he leaves
+    await night.tick()
+    await night.tick()
+    assert len(records(ports)) == 1 and night.run is None and night.state is not State.FORMING
+
+
+@_run_async
+async def test_a_newer_skipped_event_supersedes_the_held_one(setup):
+    ports, _, night = setup
+    await disbanded(setup)
+    ports.jobs["summon"].append(summoned(instance_id=92))
+    await night.on_guild_group(group_event(ports, instance_id=92))
+    await night.on_guild_group(group_event(ports, map=1, instance_id=93))  # not a raid he can lead: skipped
+    await night.tick()
+    await night.tick()
+    assert len(records(ports)) == 1 and night.run is None and night.state is not State.FORMING
+
+
+@_run_async
+async def test_a_held_event_dies_with_a_bridge_reconnect(setup):
+    from leeroy_mind.protocol import Hello
+    ports, _, night = setup
+    await disbanded(setup)
+    ports.jobs["summon"].append(summoned(instance_id=92))
+    await night.on_guild_group(group_event(ports, instance_id=92))
+    await night.on_hello(Hello(0, "test", "1", 1, 1))
+    await night.tick()
+    await night.tick()
+    assert len(records(ports)) == 1 and night.run is None and night.state is not State.FORMING
+
+
+@_run_async
+async def test_calling_it_while_the_raid_closes_drops_the_held_event(setup):
+    from .test_raid_night import chat
+    ports, _, night = setup
+    await disbanded(setup)
+    ports.jobs["summon"].append(summoned(instance_id=92))
+    await night.on_guild_group(group_event(ports, instance_id=92))
+    await night.on_chat(chat(ports, "calling it"))
     await night.tick()
     await night.tick()
     assert len(records(ports)) == 1 and night.run is None and night.state is not State.FORMING
@@ -650,6 +689,7 @@ async def test_a_held_event_is_not_adopted_beside_a_running_raid(setup, caplog):
     import logging
     ports, _, night = setup
     await disbanded(setup)
+    ports.jobs["summon"].append(summoned(instance_id=92))
     await night.on_guild_group(group_event(ports, instance_id=92))
     night.run = object()  # another raid is running when the closing drains
     with caplog.at_level(logging.INFO):
