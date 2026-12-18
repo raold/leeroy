@@ -1,6 +1,6 @@
-From 96d46c93c1f586cce34213239b952caef64011c9 Mon Sep 17 00:00:00 2001
+From d12aecdca081d5e65367b9b26cda52d1930d6fda Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 18 Dec 2026 16:01:30 -0500
+Date: Fri, 18 Dec 2026 16:54:49 -0500
 Subject: [PATCH 86/86] fix(Raid/ICC): Handle the Lich King's Defile and
  Val'kyrs in phase 2
 
@@ -49,6 +49,13 @@ action's fallback steps (arc steps, probes, the nudge, the straight
 move) now check Defile along their whole length and stay put when
 none is clear.
 
+Every Defile lookup in the LK actions and multipliers now searches
+the grid by entry (IccDefiles, 100 yd, |dz| < 6), as the mechanics
+action does: the puddles are unselectable and "nearest hostile npcs"
+never listed them, so the winter action's Defile checks, evacuation
+and last-resort step, center stacking and spirit flanking were blind.
+The winter evacuation holds the tick only while it moves the bot.
+
 The legacy code uses the core's Defile reach (10 yd, plus 0.5 yd a
 stack in 25-man and 1 yd in 10-man), DefileAwareStep stays put instead
 of walking through a puddle, and center stacking then leaves the tick.
@@ -61,23 +68,24 @@ stuns and area reach, the cast disc (a simulated stack opens before
 the puddle lands), the target's run, the Defile reach by difficulty,
 the partial step and the dodge retry.
 ---
- src/Ai/Raid/ICC/Action/ICCActions.h           |  10 +
- src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      |  75 +--
+ src/Ai/Raid/ICC/Action/ICCActions.h           |  16 +
+ src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      | 156 ++---
  .../ICC/Action/ICCActions_LKMechanics.cpp     | 333 ++++++++---
- src/Ai/Raid/ICC/ICCMultipliers.cpp            |  23 +-
+ src/Ai/Raid/ICC/ICCMultipliers.cpp            |  53 +-
+ src/Ai/Raid/ICC/ICCMultipliers.h              |   5 +
  src/Ai/Raid/ICC/ICCScripts.cpp                |  14 +
  src/Ai/Raid/ICC/ICCScripts.h                  |   3 +
- src/Ai/Raid/ICC/ICCShared.cpp                 |  33 +-
- src/Ai/Raid/ICC/ICCShared.h                   |   3 +
+ src/Ai/Raid/ICC/ICCShared.cpp                 |  42 +-
+ src/Ai/Raid/ICC/ICCShared.h                   |   6 +
  src/Ai/Raid/ICC/ICCTriggers.h                 |   2 +-
  src/Ai/Raid/LichKingMechanicsPolicy.h         | 339 ++++++++++-
  src/Bot/Engine/Action/Action.h                |   2 +
  src/Bot/Engine/PassiveMultiplier.cpp          |   3 +
  tests/lich_king_mechanics_test.cpp            | 535 +++++++++++++++++-
- 13 files changed, 1224 insertions(+), 151 deletions(-)
+ 14 files changed, 1292 insertions(+), 217 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
-index 59a131e8..bfa1c9c0 100644
+index 59a131e8..f9f2a61d 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions.h
 +++ b/src/Ai/Raid/ICC/Action/ICCActions.h
 @@ -793,7 +793,12 @@ public:
@@ -116,8 +124,21 @@ index 59a131e8..bfa1c9c0 100644
  };
  
  class IccLichKingShadowTrapAction : public MovementAction
+@@ -876,6 +886,12 @@ private:
+                            std::optional<LichKingMechanics::Point>* sent = nullptr);
+     bool LeaveWinter(Unit* boss);
+     std::optional<LichKingMechanics::WinterRoute> WinterRouteFor(Unit* boss);
++    // The Defile puddles (IccDefiles) at the core's reach, searched at most once every 100 ms: the route checks ask
++    // for them many times a move.
++    std::vector<LichKingMechanics::Hazard> const& DefileHazards() const;
++    mutable std::vector<LichKingMechanics::Hazard> defileHazards;
++    mutable uint32 defileHazardsMs = 0;
++    mutable bool defileHazardsRead = false;
+ };
+ 
+ class IccLichKingAddsAction : public AttackAction
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
-index 0ebc8c9a..d15010d0 100644
+index 0ebc8c9a..d945cf7b 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 @@ -75,23 +75,15 @@ static bool IsHeroicLk(Difficulty diff)
@@ -135,12 +156,12 @@ index 0ebc8c9a..d15010d0 100644
 -        Aura const* grow = defile->GetAura(auraId);
 -        if (!grow)
 -            continue;
+-
+-        float const multiplier =
+-            (diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_10MAN_NORMAL) ? 1.4f : 0.95f;
 +        if (Aura const* grow = defile->GetAura(auraId))
 +            return LichKingMechanics::DefileCoreRadius(tenMan, grow->GetStackAmount());
  
--        float const multiplier =
--            (diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_10MAN_NORMAL) ? 1.4f : 0.95f;
--
 -        return BASE_RADIUS + grow->GetStackAmount() * multiplier;
 -    }
 -
@@ -149,18 +170,58 @@ index 0ebc8c9a..d15010d0 100644
  }
  
  // Compute the centroid of alive group members for a stable reference point.
-@@ -837,7 +829,6 @@ std::optional<LichKingMechanics::WinterRoute> IccLichKingWinterAction::WinterRou
+@@ -586,15 +578,17 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
+     if (!PlayerbotAI::IsTank(bot) && LeaveWinter(boss))
+         return true;
  
+-    // Defile evacuation has absolute priority over everything else
++    // Defile evacuation has absolute priority over everything else. A bot already at its spot, or with no clear step,
++    // goes on with its turn instead of holding every tick doing nothing.
+     if (!IsPositionSafeFromDefile(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 3.0f))
+     {
+         Position const& safePos = PlayerbotAI::IsTank(bot)
+             ? *GetMainTankPosition()
+             : *GetMainTankRangedPosition();
+ 
+-        TryMoveToPosition(safePos.GetPositionX(), safePos.GetPositionY(), PLATFORM_Z, true);
+-        return true;
++        if (bot->GetExactDist2d(safePos.GetPositionX(), safePos.GetPositionY()) > 2.0f &&
++            TryMoveToPosition(safePos.GetPositionX(), safePos.GetPositionY(), PLATFORM_Z, true))
++            return true;
+     }
+ 
+     // If any ice sphere is targeting this bot, move to the midpoint between the
+@@ -835,42 +829,27 @@ std::optional<LichKingMechanics::WinterRoute> IccLichKingWinterAction::WinterRou
+     return route;
+ }
+ 
++std::vector<LichKingMechanics::Hazard> const& IccLichKingWinterAction::DefileHazards() const
++{
++    uint32 const now = getMSTime();
++    if (defileHazardsRead && getMSTimeDiff(defileHazardsMs, now) < 100)
++        return defileHazards;
++    defileHazardsRead = true;
++    defileHazardsMs = now;
++    defileHazards.clear();
++    for (Unit* defile : IccDefiles(bot))
++        defileHazards.push_back({{defile->GetPositionX(), defile->GetPositionY()},
++                                 GetDefileEffectiveRadius(defile, bot->GetRaidDifficulty())});
++    return defileHazards;
++}
++
  bool IccLichKingWinterAction::IsPositionSafeFromDefile(float x, float y, float /*z*/, float minSafeDistance) const
  {
 -    static constexpr float BASE_RADIUS = 6.0f;
      static constexpr float SAFETY_MARGIN = 3.0f;
  
-     GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
-@@ -848,23 +839,7 @@ bool IccLichKingWinterAction::IsPositionSafeFromDefile(float x, float y, float /
-         if (!unit || !unit->IsAlive() || unit->GetEntry() != DEFILE_NPC_ID)
-             continue;
- 
+-    GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
+-
+-    for (ObjectGuid const& guid : npcs)
+-    {
+-        Unit* unit = botAI->GetUnit(guid);
+-        if (!unit || !unit->IsAlive() || unit->GetEntry() != DEFILE_NPC_ID)
+-            continue;
+-
 -        float currentRadius = BASE_RADIUS;
 -        for (uint32 const auraId : DEFILE_AURAS)
 -        {
@@ -178,11 +239,18 @@ index 0ebc8c9a..d15010d0 100644
 -            break;
 -        }
 -
-+        float const currentRadius = GetDefileEffectiveRadius(unit, bot->GetRaidDifficulty());
-         float const dx = x - unit->GetPositionX();
-         float const dy = y - unit->GetPositionY();
+-        float const dx = x - unit->GetPositionX();
+-        float const dy = y - unit->GetPositionY();
+-
+-        if (std::sqrt(dx * dx + dy * dy) < currentRadius + SAFETY_MARGIN + minSafeDistance)
++    for (LichKingMechanics::Hazard const& defile : DefileHazards())
++        if (LichKingMechanics::Distance({x, y}, defile.center) < defile.radius + SAFETY_MARGIN + minSafeDistance)
+             return false;
+-    }
  
-@@ -920,6 +895,12 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+     return true;
+ }
+@@ -920,6 +899,12 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
      }
      auto const allowed = [&](float x, float y)
      { return !route || LichKingMechanics::WinterFallbackAllowed(*route, self, {x, y}); };
@@ -195,7 +263,7 @@ index 0ebc8c9a..d15010d0 100644
      auto const send = [&](float x, float y, float z, MovementPriority movePriority)
      {
          if (sent)
-@@ -990,7 +971,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -990,7 +975,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
                  continue;
              if (!bot->IsWithinLOS(testX, testY, targetZ))
                  continue;
@@ -204,7 +272,7 @@ index 0ebc8c9a..d15010d0 100644
                  continue;
  
              return send(testX, testY, targetZ, priority);
-@@ -1013,7 +994,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -1013,7 +998,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
              continue;
          if (!bot->IsWithinLOS(probeX, probeY, probeZ))
              continue;
@@ -213,7 +281,7 @@ index 0ebc8c9a..d15010d0 100644
              continue;
  
          return send(probeX, probeY, probeZ, priority);
-@@ -1026,7 +1007,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -1026,34 +1011,29 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
          float nudgeZ = targetZ;
          bot->UpdateAllowedPositionZ(nudgeX, nudgeY, nudgeZ);
  
@@ -222,7 +290,40 @@ index 0ebc8c9a..d15010d0 100644
              return send(nudgeX, nudgeY, nudgeZ, MovementPriority::MOVEMENT_FORCED);
      }
  
-@@ -1067,15 +1048,16 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+     // Last resort: move away from the nearest defile to get to safety first
+     {
+-        GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
+-        Unit* nearestDefile = nullptr;
++        LichKingMechanics::Hazard const* nearestDefile = nullptr;
+         float nearestDefileDist = FLT_MAX;
+ 
+-        for (ObjectGuid const& guid : npcs)
++        for (LichKingMechanics::Hazard const& defile : DefileHazards())
+         {
+-            Unit* unit = botAI->GetUnit(guid);
+-            if (!unit || !unit->IsAlive() || unit->GetEntry() != DEFILE_NPC_ID)
+-                continue;
+-
+-            float const d = bot->GetDistance2d(unit);
++            float const d = LichKingMechanics::Distance(self, defile.center);
+             if (d < nearestDefileDist)
+             {
+                 nearestDefileDist = d;
+-                nearestDefile = unit;
++                nearestDefile = &defile;
+             }
+         }
+ 
+         if (nearestDefile)
+         {
+-            float const awayX = bot->GetPositionX() - nearestDefile->GetPositionX();
+-            float const awayY = bot->GetPositionY() - nearestDefile->GetPositionY();
++            float const awayX = bot->GetPositionX() - nearestDefile->center.x;
++            float const awayY = bot->GetPositionY() - nearestDefile->center.y;
+             float const awayLen = std::hypot(awayX, awayY);
+ 
+             if (awayLen > 0.1f)
+@@ -1067,15 +1047,16 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
          }
      }
  
@@ -242,7 +343,7 @@ index 0ebc8c9a..d15010d0 100644
      if (route)
          bot->StopMoving();
  
-@@ -2104,7 +2086,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
+@@ -2104,7 +2085,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
      }
  
      // Val'kyr edge-dive (ongoing)
@@ -251,7 +352,7 @@ index 0ebc8c9a..d15010d0 100644
      {
          if (bot->GetPositionZ() > 779.0f)
              return JumpTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), 740.01f);
-@@ -2130,7 +2112,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
+@@ -2130,7 +2111,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
          if (platDist > PLATFORM_EDGE_MIN && platDist < PLATFORM_EDGE_MAX &&
              bot->GetPositionZ() > PLATFORM_MIN_Z)
          {
@@ -260,7 +361,7 @@ index 0ebc8c9a..d15010d0 100644
              return JumpTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), 740.01f);
          }
      }
-@@ -2639,7 +2621,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
+@@ -2639,7 +2620,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
          return false;
      if (bot->GetVehicle())
          return false;
@@ -269,7 +370,22 @@ index 0ebc8c9a..d15010d0 100644
          return false;
  
      GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
-@@ -3470,12 +3452,14 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+@@ -2743,13 +2724,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
+     if (IsSafeFromAllSpirits(bot->GetPositionX(), bot->GetPositionY()))
+         return false;
+ 
+-    std::vector<Unit*> defiles;
+-    for (ObjectGuid const& guid : npcs)
+-    {
+-        Unit* unit = botAI->GetUnit(guid);
+-        if (unit && unit->IsAlive() && unit->GetEntry() == DEFILE_NPC_ID)
+-            defiles.push_back(unit);
+-    }
++    std::vector<Unit*> const defiles = IccDefiles(bot);
+ 
+     auto IsDefileSafe = [&](float x, float y) -> bool
+     {
+@@ -3470,12 +3445,14 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
      // Defile target: let HandleDefileMechanics() handle movement
      // (perpendicular run). Don't override with slot/center movement.
      auto const& defileInfo = IcecrownHelpers::IccState(bot->GetInstanceId()).defileCast;
@@ -287,7 +403,27 @@ index 0ebc8c9a..d15010d0 100644
  
      // Marked Val'kyrs (Skull/Cross/Star) are being kited by assist - bots
      // assigned to them must not be locked to the center stack.
-@@ -3606,6 +3590,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+@@ -3502,7 +3479,6 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+     bool const spiritPhase = boss->HealthBelowPct(43) && boss->HealthAbovePct(37);
+ 
+     GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
+-    std::vector<Unit*> defiles;
+     for (ObjectGuid const& guid : npcs)
+     {
+         Unit* unit = botAI->GetUnit(guid);
+@@ -3512,10 +3488,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+         if (IsLkRagingSpirit(unit->GetEntry()) || IsLkVileSpirit(unit) ||
+             IsIceSphere(unit->GetEntry()))
+             return false;
+-
+-        if (unit->GetEntry() == DEFILE_NPC_ID)
+-            defiles.push_back(unit);
+     }
++    std::vector<Unit*> const defiles = IccDefiles(bot);
+ 
+     Position dest;
+     if (spiritPhase || lastPhase)
+@@ -3606,6 +3580,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
          return false;
  
      auto const [stepX, stepY] = DefileAwareStep(dest.GetPositionX(), dest.GetPositionY(), defiles, diff);
@@ -296,7 +432,23 @@ index 0ebc8c9a..d15010d0 100644
      float stepZ = dest.GetPositionZ();
      bot->UpdateAllowedPositionZ(stepX, stepY, stepZ);
  
-@@ -4060,7 +4046,8 @@ std::pair<float, float> IccLichKingAddsAction::DefileAwareStep(float tx, float t
+@@ -3629,14 +3605,7 @@ bool IccLichKingAddsAction::HandleDefileMechanics(Unit* boss, Difficulty diff)
+     static constexpr int ANGLE_TESTS = 16;
+ 
+     GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
+-
+-    std::vector<Unit*> defiles;
+-    for (ObjectGuid const& guid : npcs)
+-    {
+-        Unit* unit = botAI->GetUnit(guid);
+-        if (unit && unit->IsAlive() && unit->GetEntry() == DEFILE_NPC_ID)
+-            defiles.push_back(unit);
+-    }
++    std::vector<Unit*> const defiles = IccDefiles(bot);
+ 
+     if (!defiles.empty())
+     {
+@@ -4060,7 +4029,8 @@ std::pair<float, float> IccLichKingAddsAction::DefileAwareStep(float tx, float t
          }
      }
  
@@ -306,6 +458,26 @@ index 0ebc8c9a..d15010d0 100644
  }
  
  bool IccLichKingAddsAction::HandleVileSpiritMechanics()
+@@ -4081,7 +4051,7 @@ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
+ 
+     uint32 spiritCount = 0;
+     std::vector<Unit*> spirits;
+-    std::vector<Unit*> defiles;
++    std::vector<Unit*> const defiles = IccDefiles(bot);
+ 
+     for (ObjectGuid const& guid : npcs)
+     {
+@@ -4094,10 +4064,6 @@ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
+             ++spiritCount;
+             spirits.push_back(unit);
+         }
+-        else if (unit->GetEntry() == DEFILE_NPC_ID)
+-        {
+-            defiles.push_back(unit);
+-        }
+     }
+ 
+     // Shared raid-wide slot choice. All bots converge on the same position so
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
 index 06ad9b46..9cfa0643 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
@@ -754,10 +926,10 @@ index 06ad9b46..9cfa0643 100644
      if (!AcquireTarget(selected ? selected->GetGUID().GetRawValue() : 0, target->GetGUID().GetRawValue()))
          return false;
 diff --git a/src/Ai/Raid/ICC/ICCMultipliers.cpp b/src/Ai/Raid/ICC/ICCMultipliers.cpp
-index 6f4e0d0d..bd5a5dcc 100644
+index 6f4e0d0d..83d25bfc 100644
 --- a/src/Ai/Raid/ICC/ICCMultipliers.cpp
 +++ b/src/Ai/Raid/ICC/ICCMultipliers.cpp
-@@ -991,18 +991,25 @@ float IccLichKingMechanicsMultiplier::GetValue(Action* action)
+@@ -991,23 +991,42 @@ float IccLichKingMechanicsMultiplier::GetValue(Action* action)
                     dynamic_cast<IccLichKingNecroticPlagueAction*>(action) ||
                     dynamic_cast<IccLichKingSpiritBombAction*>(action)))
          return 0.0f;
@@ -791,6 +963,64 @@ index 6f4e0d0d..bd5a5dcc 100644
          return 0.0f;
      // Class healing and damage remain available, including warlocks and melee in the heroic room.
      return 1.0f;
+ }
+ 
++bool IccLichKingAddsMultiplier::DefilePresent()
++{
++    uint32 const now = getMSTime();
++    if (!defileChecked || getMSTimeDiff(defileCheckMs, now) >= 200)
++    {
++        defileChecked = true;
++        defileCheckMs = now;
++        defileSeen = !IccDefiles(bot).empty();
++    }
++    return defileSeen;
++}
++
+ float IccLichKingAddsMultiplier::GetValue(Action* action)
+ {
+     if (IccLichKingMechanicsAction::Isolated(bot) ||
+@@ -1258,21 +1277,9 @@ float IccLichKingAddsMultiplier::GetValue(Action* action)
+ 
+     if (PlayerbotAI::IsRanged(bot) && !botAI->GetAura("Harvest Soul", bot, false, false))
+     {
+-        GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
+-        bool defilePresent = false;
+-        for (ObjectGuid const& guid : npcs)
+-        {
+-            Unit* unit = botAI->GetUnit(guid);
+-            if (unit && unit->IsAlive() && unit->GetEntry() == DEFILE_NPC_ID)
+-            {
+-                defilePresent = true;
+-                break;
+-            }
+-        }
+-
+-        if (defilePresent && (dynamic_cast<CombatFormationMoveAction*>(action) || dynamic_cast<FollowAction*>(action) ||
+-                              dynamic_cast<FleeAction*>(action) || dynamic_cast<MoveRandomAction*>(action) ||
+-                              dynamic_cast<MoveFromGroupAction*>(action)))
++        if (DefilePresent() && (dynamic_cast<CombatFormationMoveAction*>(action) ||
++                                dynamic_cast<FollowAction*>(action) || dynamic_cast<FleeAction*>(action) ||
++                                dynamic_cast<MoveRandomAction*>(action) || dynamic_cast<MoveFromGroupAction*>(action)))
+             return 0.0f;
+     }
+ 
+diff --git a/src/Ai/Raid/ICC/ICCMultipliers.h b/src/Ai/Raid/ICC/ICCMultipliers.h
+index ac9d3c84..9d49f9ee 100644
+--- a/src/Ai/Raid/ICC/ICCMultipliers.h
++++ b/src/Ai/Raid/ICC/ICCMultipliers.h
+@@ -110,6 +110,11 @@ class IccLichKingAddsMultiplier : public Multiplier
+ public:
+     IccLichKingAddsMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "icc lich king adds") {}
+     float GetValue(Action* action) override;
++
++private:
++    bool DefilePresent();  // IccDefiles, read at most once every 200 ms: GetValue runs for every action
++    uint32 defileCheckMs = 0;
++    bool defileChecked = false, defileSeen = false;
+ };
+ 
+ class IccLichKingSpiritBombMultiplier : public Multiplier
 diff --git a/src/Ai/Raid/ICC/ICCScripts.cpp b/src/Ai/Raid/ICC/ICCScripts.cpp
 index 34b55081..81abd394 100644
 --- a/src/Ai/Raid/ICC/ICCScripts.cpp
@@ -837,10 +1067,26 @@ index fdbc92bf..86726210 100644
          std::set<int> sgFlaredRedThisPhase;
          bool sgFlaredBluePhase3 = false;
 diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
-index 2a13a9ce..59c60af1 100644
+index 2a13a9ce..439e3f18 100644
 --- a/src/Ai/Raid/ICC/ICCShared.cpp
 +++ b/src/Ai/Raid/ICC/ICCShared.cpp
-@@ -283,6 +283,36 @@ bool IccAnyGroupMemberHasAura(Player* bot, uint32 spellId)
+@@ -61,6 +61,15 @@ std::vector<Creature*> IccGetCreaturesByEntries(WorldObject* searcher, std::init
+     return out;
+ }
+ 
++std::vector<Unit*> IccDefiles(Player* bot)
++{
++    std::vector<Unit*> out;
++    for (Creature* defile : IccGetCreaturesByEntries(bot, {DEFILE_NPC_ID}, 100.0f))
++        if (defile->IsAlive() && std::abs(defile->GetPositionZ() - bot->GetPositionZ()) < 6.0f)
++            out.push_back(defile);
++    return out;
++}
++
+ bool IccCastClassTaunt(Player* bot, PlayerbotAI* botAI, Unit* target)
+ {
+     if (!target || !target->IsAlive())
+@@ -283,6 +292,36 @@ bool IccAnyGroupMemberHasAura(Player* bot, uint32 spellId)
      return false;
  }
  
@@ -877,7 +1123,7 @@ index 2a13a9ce..59c60af1 100644
  bool IccCastKnown(PlayerbotAI* botAI, char const* const* first, char const* const* last, Unit* target, bool onlyMissing)
  {
      Player* bot = botAI->GetBot();
-@@ -292,7 +322,8 @@ bool IccCastKnown(PlayerbotAI* botAI, char const* const* first, char const* cons
+@@ -292,7 +331,8 @@ bool IccCastKnown(PlayerbotAI* botAI, char const* const* first, char const* cons
      {
          uint32 const spell = spellOf(name);
          SpellInfo const* info = spell ? sSpellMgr->GetSpellInfo(spell) : nullptr;
@@ -888,7 +1134,7 @@ index 2a13a9ce..59c60af1 100644
          if (info->PowerType < MAX_POWERS && info->CalcPowerCost(bot, info->GetSchoolMask()) >
                                                  static_cast<int32>(bot->GetPower(static_cast<Powers>(info->PowerType))))
 diff --git a/src/Ai/Raid/ICC/ICCShared.h b/src/Ai/Raid/ICC/ICCShared.h
-index a2237953..a52fdc7c 100644
+index a2237953..1918266f 100644
 --- a/src/Ai/Raid/ICC/ICCShared.h
 +++ b/src/Ai/Raid/ICC/ICCShared.h
 @@ -134,6 +134,9 @@ uint32 IccValithriaManaCooldown(Player* bot, PlayerbotAI* botAI, Unit*& target);
@@ -901,6 +1147,15 @@ index a2237953..a52fdc7c 100644
  // The bot tanks that split her adds (RaidInteractions::VdwRankTanks), and a unit's place among them (-1 for none).
  std::vector<Player*> IccValithriaTanks(Player* bot);
  // ValithriaAdds in a 10-player raid for a ranked tank: it splits her adds; otherwise it tanks as in 0021.
+@@ -146,5 +149,8 @@ char const* IccValithriaTankCooldown(Player* bot, PlayerbotAI* botAI);
+ int IccValithriaTankRank(std::vector<Player*> const& tanks, Unit const* unit);
+ std::vector<Creature*> IccGetCreaturesByEntries(WorldObject* searcher, std::initializer_list<uint32> entries,
+                                                 float range);
++// The Lich King's Defile puddles within 100 yd on the bot's level (|dz| < 6). They are unselectable, so "nearest
++// hostile npcs" does not list them: this searches the grid by entry, as IccLichKingMechanicsAction::Refresh does.
++std::vector<Unit*> IccDefiles(Player* bot);
+ 
+ #endif
 diff --git a/src/Ai/Raid/ICC/ICCTriggers.h b/src/Ai/Raid/ICC/ICCTriggers.h
 index 565f14f8..6daa3177 100644
 --- a/src/Ai/Raid/ICC/ICCTriggers.h

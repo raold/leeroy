@@ -277,12 +277,20 @@ stacking held the raid in one place for the puddle.
   line, the detours, and the fallbacks (the arc steps, the probes, the small
   nudge and the straight move to the target) are each checked along their
   whole length, at the core reach plus a 3-yard margin. With no clear step
-  the bot stays put rather than step into a puddle. Every other self-target
-  move, such as a combat-stay bot's return to its stay spot, is still held, so
-  it does not walk back into a puddle.
+  the bot stays put rather than step into a puddle. Its Defile evacuation
+  holds the tick only while it moves the bot to its spot. Every other
+  self-target move, such as a combat-stay bot's return to its stay spot, is
+  still held, so it does not walk back into a puddle.
 - **Between puddles** (most of phase 2), DPS assist, tank assist and raid-target
   attack run again, so a bot whose Val'kyr died picks the boss up; the
   safe-target and safe-move checks still keep them out of the puddles.
+- **Finding the puddles.** A Defile puddle is unselectable, and the
+  `nearest hostile npcs` list the old LK actions read never showed it, so their
+  Defile checks were blind. Every Defile lookup (the winter action's checks,
+  evacuation and last-resort step, center stacking, Raging Spirit flanking, the
+  adds multiplier, and the switch-off Defile and Vile Spirit handlers) now
+  searches the grid by entry within 100 yards on the bot's level, as the
+  mechanics action does (`IccDefiles`).
 - **Legacy code.** Center stacking and the second winter's spots use the core's
   Defile reach: 10 yards, plus 0.5 a stack in 25-man and 1 a stack in 10-man
   (the old model was 4 yards short at spawn). A step that finds no way around
