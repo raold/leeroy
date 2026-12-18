@@ -269,28 +269,51 @@ stacking held the raid in one place for the puddle.
   validated partial step outward (`partial_step`) instead of standing in the
   puddle.
 - **The second winter.** A phase-2 puddle can still be on the ground when the
-  second Remorseless Winter starts (the core does not despawn them at 40%). The
-  mechanics multiplier holds a bot's moves while puddles are down unless the
-  line to the move's target is safe, and the winter action's target is the bot
-  itself, so it held the winter's escape too. The winter action is now the one
-  exception, because its moves keep clear of Defile themselves: the direct
-  line, the detours, and the fallbacks (the arc steps, the probes, the small
-  nudge and the straight move to the target) are each checked along their
-  whole length, at the core reach plus a 3-yard margin. With no clear step
-  the bot stays put rather than step into a puddle. Its Defile evacuation
-  holds the tick only while it moves the bot to its spot. Every other
-  self-target move, such as a combat-stay bot's return to its stay spot, is
-  still held, so it does not walk back into a puddle.
+  second Remorseless Winter starts: the core does not despawn them at 40%, a
+  puddle lasts 53 s and Defile comes every 32.5 s, so one or two are down for
+  the walk to the center and the winter's first 20-50 s. The mechanics
+  multiplier holds a bot's moves while puddles are down unless the line to the
+  move's target is safe, and the winter action's target is the bot itself, so
+  it held the winter's escape too. The winter action is now the one exception,
+  because its moves keep clear of Defile themselves. Every check it makes
+  judges a puddle the same way, by its core reach plus 3 yards (a yard past
+  the dodge's own hazard, so a bot the winter action parks is never one the
+  dodge moves on): a destination, the direct line, the arc steps, the probes,
+  the small nudge, the straight move, a melee flank slot, and whether a bot
+  must evacuate. A line is checked along its whole length; it may leave a
+  margin it starts in, straight away from that puddle, and enters no other.
+  With no clear step the bot stays put rather than step into a puddle. Every
+  other self-target move, such as a combat-stay bot's return to its stay spot,
+  is still held, so it does not walk back into a puddle.
+  - **A covered spot.** When a puddle's margin covers a winter spot (a frost
+    spot, the ranged spot or the melee midpoint), the bots use the nearest
+    clear point between the ring (50 yards out) and the spot's own distance,
+    with a yard to spare so that one more stack does not move them again.
+    Before, a destination needed 6 yards past the reach while a detour step
+    needed 3, so a bot circled a spot it could never step onto: in 25-man a
+    puddle 40 yards out on the frost spot's bearing kept the main tank from
+    his adds and the ranged bots off sphere duty.
+  - **A puddle on the way out.** A bot inside the winter whose way out crosses
+    a puddle's margin leaves by the nearest clear exit round the side (48
+    points round the ring, or round the floor's edge while the ring is
+    missing). The winter action holds the tick only while that move is under
+    way; boxed in by puddles, or waiting at the edge for the ring, the bot lets
+    the rest of its turn run, heals included. A bot 17 yards out with a puddle
+    30 yards out on its way now leaves after 36 yards of walking (31 straight
+    out); before, it stood in the winter. The Defile evacuation outside the
+    winter holds the tick only on a move it sends.
 - **Between puddles** (most of phase 2), DPS assist, tank assist and raid-target
   attack run again, so a bot whose Val'kyr died picks the boss up; the
   safe-target and safe-move checks still keep them out of the puddles.
-- **Finding the puddles.** A Defile puddle is unselectable, and the
-  `nearest hostile npcs` list the old LK actions read never showed it, so their
-  Defile checks were blind. Every Defile lookup (the winter action's checks,
+- **Finding the puddles.** The old LK actions read the `nearest hostile npcs`
+  list, which keeps only units in the bot's line of sight, a test a puddle
+  lying on the floor can fail. Every Defile lookup (the winter action's checks,
   evacuation and last-resort step, center stacking, Raging Spirit flanking, the
   adds multiplier, and the switch-off Defile and Vile Spirit handlers) now
   searches the grid by entry within 100 yards on the bot's level, as the
-  mechanics action does (`IccDefiles`).
+  mechanics action does (`IccDefiles`), and finds every puddle in range. A
+  puddle counts only while it carries its damage aura (72743, the same id on
+  every difficulty): the aura ends at 45 s, 8 s before the puddle goes.
 - **Legacy code.** Center stacking and the second winter's spots use the core's
   Defile reach: 10 yards, plus 0.5 a stack in 25-man and 1 a stack in 10-man
   (the old model was 4 yards short at spawn). A step that finds no way around
@@ -302,9 +325,13 @@ Acceptance, on his next pull (tg_pull/tg_track and his combat log): at most one
 carried death per Val'kyr wave, and no first-tick Defile hit on anyone but the
 target. Watch `lk_mechanic` codes `valkyr_stun`, `valkyr_slow`,
 `valkyr_rescue`, `defile_drop`, `platform_dodge`, `partial_step` and
-`no_safe_path`, and any `lk_mechanic_inactive` line. The rules are in
-`LichKingMechanicsPolicy.h` and run in `tests/lich_king_mechanics_test.cpp`,
-including a simulated 20-member stack (with the disc nobody is within 10 yards
+`no_safe_path`, and any `lk_mechanic_inactive` line. On the second winter, no
+bot should circle its spot or stand in the winter beside a puddle. The rules
+are in `LichKingMechanicsPolicy.h` and run in
+`tests/lich_king_mechanics_test.cpp`, including the winter moves round
+leftover puddles (in 900 random layouts round the frost spots every role
+reaches its spot, or the point standing in for it, and none enters a puddle),
+a simulated 20-member stack (with the disc nobody is within 10 yards
 as the puddle lands; without it, 2 are) and modelled 25-man waves with
 scattered grabs (693k health, 90k raid damage, slows, no stuns, lost past
 43 yards). Over all 1,458 layouts of grabs 0-40 yards in 5-yard steps (at once
