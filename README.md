@@ -473,6 +473,15 @@ output in `patches/`:
   topping up at 85% (`AlmostFullHealth`). Healers now top up raiders with it in
   that gap only, spread across healers and within their focus list and mana
   floor, below every ordinary party heal ([details](patches/mod-playerbots/LICH_KING.md#heroic-infest-patch-0085)).
+- **Lich King's phase 2: Defile and the Val'kyrs** (playerbots patch 0086):
+  bots with a stay or passive order used to drop out of the Lich King
+  mechanics silently, so nobody ran out of Defile or attacked a Val'kyr. Now
+  every bot dodges; a combat stay or passive only gives up its attack and heal
+  slots, and `lk_mechanic_inactive` logs who is left out and why. All rescuers
+  focus the Val'kyr nearest the platform edge until it dies, and stun or slow
+  any carrier in reach. While Defile is cast, the raid keeps off its target
+  and stops stacking, a refused dodge is retried, and a boxed-in bot steps out
+  as far as it can ([details](patches/mod-playerbots/LICH_KING.md#phase-2-defile-and-the-valkyrs-patch-0086)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,
   a healer on the dragon

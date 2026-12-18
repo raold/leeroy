@@ -1,0 +1,1452 @@
+From dbca25093054b1a7269fba01974a2be790f2f52a Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 15:04:11 -0500
+Subject: [PATCH 86/86] fix(Raid/ICC): Handle the Lich King's Defile and
+ Val'kyrs in phase 2
+
+With LichKingMechanics on, only IccLichKingMechanicsAction handles
+Defile and the Val'kyrs. Its eligibility dropped every bot with a stay
+strategy in either engine or the passive strategy, and logged nothing.
+Modules set those strategies on raid bots, so in a 25-man raid nobody
+dodged Defile, nobody attacked a Val'kyr, and center stacking held the
+raid in one place for the puddle.
+
+Eligibility now has two duties. Every bot answers the hazards: it
+drops and dodges Defile and dodges spirits and bombs. A combat stay or
+passive only gives up the slots (Val'kyr and spirit targets, stuns,
+Terenas). A non-combat stay is an idle hold and changes nothing. The
+passive strategy lets an action through when AllowedWhilePassive()
+says it only keeps the bot alive. While the Lich King is in combat,
+lk_mechanic_inactive logs each raid member left out, once per reason
+and pull, with its reason and whether it still dodges.
+
+Val'kyrs: all rescuers focus the carrier nearest the platform edge,
+kept for the raid until it stops carrying or crosses 48 yd. Every
+eligible bot stuns or slows any carrier in reach, most urgent first,
+the next stun as the last one ends (more stuns, area reach checked;
+a ghoul's Gnaw and a hunter's Intimidation through the pet; healers
+Hammer of Justice only).
+
+Defile: during the 2 s cast the other bots keep off a 14 yd disc round
+its target, and nobody center-stacks, so the stack opens before the
+puddle lands. A dodge that a pending forced move refuses is retried
+after clearing it (CommitMove), and with no validated way out the bot
+takes the best partial step outward instead of standing. Between
+puddles, DPS and tank assist and raid-target attack run again, still
+under the safe-target and safe-move checks.
+
+The legacy code uses the core's Defile reach (10 yd, plus 0.5 yd a
+stack in 25-man and 1 yd in 10-man), and DefileAwareStep stays put
+instead of walking through a puddle. SPELL_VALKYR_CARRY (30440) was a
+marker of the old edge dive, not the carry (74445): renamed.
+
+The rules live in LichKingMechanicsPolicy.h with tests: eligibility by
+reason, the carrier focus, stuns and area reach, the cast disc (a
+simulated stack opens before the puddle lands), a modelled 25-man wave,
+the Defile reach by difficulty, the partial step and the dodge retry.
+---
+ src/Ai/Raid/ICC/Action/ICCActions.h           |   9 +
+ src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      |  54 +--
+ .../ICC/Action/ICCActions_LKMechanics.cpp     | 295 +++++++++++----
+ src/Ai/Raid/ICC/ICCMultipliers.cpp            |  19 +-
+ src/Ai/Raid/ICC/ICCScripts.cpp                |  14 +
+ src/Ai/Raid/ICC/ICCScripts.h                  |   3 +
+ src/Ai/Raid/ICC/ICCShared.cpp                 |  33 +-
+ src/Ai/Raid/ICC/ICCShared.h                   |   3 +
+ src/Ai/Raid/ICC/ICCTriggers.h                 |   2 +-
+ src/Ai/Raid/LichKingMechanicsPolicy.h         | 233 +++++++++++-
+ src/Bot/Engine/Action/Action.h                |   2 +
+ src/Bot/Engine/PassiveMultiplier.cpp          |   3 +
+ tests/lich_king_mechanics_test.cpp            | 336 +++++++++++++++++-
+ 13 files changed, 865 insertions(+), 141 deletions(-)
+
+diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
+index 59a131e8..9773ff1a 100644
+--- a/src/Ai/Raid/ICC/Action/ICCActions.h
++++ b/src/Ai/Raid/ICC/Action/ICCActions.h
+@@ -793,7 +793,12 @@ public:
+     IccLichKingMechanicsAction(PlayerbotAI* botAI) : AttackAction(botAI, "icc lich king mechanics") {}
+     bool Execute(Event event) override;
+     bool ShouldReactionInterruptCast() const override { return true; }
++    bool AllowedWhilePassive() const override { return true; }  // Passive bots still dodge; they take no slots.
++    // Answers the hazards: drops and dodges Defile, dodges spirits and bombs.
+     static bool Active(Player* player);
++    // Also takes the attack and heal slots: Val'kyrs, spirits, stuns and slows, Terenas.
++    static bool TakesSlots(Player* player);
++    static LichKingMechanics::Member MemberOf(Player* player);
+     static LichKingMechanics::Room RoomFor(Player* player);
+     static bool Isolated(Player* player);
+     static IccLichKingMechanicsAction* For(PlayerbotAI* ai);
+@@ -804,10 +809,13 @@ public:
+     bool SafeMove(Unit* target);
+ 
+ private:
++    static bool Answers(Player* player, LichKingMechanics::Duty duty);
+     void Refresh(bool force = false);
+     bool MoveSafely();
+     bool CastKnown(std::initializer_list<char const*> spells, Unit* target, bool onlyMissing = false);
+     bool HealTerenas(Unit* target);
++    bool ControlCarriers();
++    bool PetStun(Unit* carrier);
+     void Note(char const* code, bool success, uint32 entry = 0);
+     uint32 sampleMs = 0, noteMs = 0;
+     bool sampled = false, move = false, drop = false;
+@@ -815,6 +823,7 @@ private:
+     ObjectGuid priorityTarget, terenas;
+     std::vector<LichKingMechanics::Hazard> hazards;
+     std::vector<LichKingMechanics::Point> raid;
++    std::vector<ObjectGuid> carrierOrder;  // carriers worth saving, most urgent first
+ };
+ 
+ class IccLichKingShadowTrapAction : public MovementAction
+diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
+index 0ebc8c9a..41b28068 100644
+--- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
++++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
+@@ -75,23 +75,15 @@ static bool IsHeroicLk(Difficulty diff)
+     return diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_25MAN_HEROIC;
+ }
+ 
++// The core's Defile reach (LichKingMechanics::DefileCoreRadius): 10 yd, grown by each stack of its grow aura.
+ static float GetDefileEffectiveRadius(Unit const* defile, Difficulty diff)
+ {
+-    static constexpr float BASE_RADIUS = 6.0f;
+-
++    bool const tenMan = diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_10MAN_NORMAL;
+     for (uint32 const auraId : DEFILE_AURAS)
+-    {
+-        Aura const* grow = defile->GetAura(auraId);
+-        if (!grow)
+-            continue;
+-
+-        float const multiplier =
+-            (diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_10MAN_NORMAL) ? 1.4f : 0.95f;
++        if (Aura const* grow = defile->GetAura(auraId))
++            return LichKingMechanics::DefileCoreRadius(tenMan, grow->GetStackAmount());
+ 
+-        return BASE_RADIUS + grow->GetStackAmount() * multiplier;
+-    }
+-
+-    return BASE_RADIUS;
++    return LichKingMechanics::DefileCoreRadius(tenMan, 0);
+ }
+ 
+ // Compute the centroid of alive group members for a stable reference point.
+@@ -837,7 +829,6 @@ std::optional<LichKingMechanics::WinterRoute> IccLichKingWinterAction::WinterRou
+ 
+ bool IccLichKingWinterAction::IsPositionSafeFromDefile(float x, float y, float /*z*/, float minSafeDistance) const
+ {
+-    static constexpr float BASE_RADIUS = 6.0f;
+     static constexpr float SAFETY_MARGIN = 3.0f;
+ 
+     GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
+@@ -848,23 +839,7 @@ bool IccLichKingWinterAction::IsPositionSafeFromDefile(float x, float y, float /
+         if (!unit || !unit->IsAlive() || unit->GetEntry() != DEFILE_NPC_ID)
+             continue;
+ 
+-        float currentRadius = BASE_RADIUS;
+-        for (uint32 const auraId : DEFILE_AURAS)
+-        {
+-            Aura* grow = unit->GetAura(auraId);
+-            if (!grow)
+-                continue;
+-
+-            float const growthMultiplier =
+-                (bot->GetRaidDifficulty() == RAID_DIFFICULTY_10MAN_HEROIC ||
+-                 bot->GetRaidDifficulty() == RAID_DIFFICULTY_10MAN_NORMAL)
+-                    ? 1.4f
+-                    : 0.95f;
+-
+-            currentRadius = BASE_RADIUS + grow->GetStackAmount() * growthMultiplier;
+-            break;
+-        }
+-
++        float const currentRadius = GetDefileEffectiveRadius(unit, bot->GetRaidDifficulty());
+         float const dx = x - unit->GetPositionX();
+         float const dy = y - unit->GetPositionY();
+ 
+@@ -2104,7 +2079,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
+     }
+ 
+     // Val'kyr edge-dive (ongoing)
+-    if (!sPlayerbotAIConfig.LichKingMechanics && bot->HasAura(SPELL_VALKYR_CARRY))
++    if (!sPlayerbotAIConfig.LichKingMechanics && bot->HasAura(SPELL_LK_EDGE_DIVE_MARKER))
+     {
+         if (bot->GetPositionZ() > 779.0f)
+             return JumpTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), 740.01f);
+@@ -2130,7 +2105,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
+         if (platDist > PLATFORM_EDGE_MIN && platDist < PLATFORM_EDGE_MAX &&
+             bot->GetPositionZ() > PLATFORM_MIN_Z)
+         {
+-            bot->AddAura(SPELL_VALKYR_CARRY, bot);
++            bot->AddAura(SPELL_LK_EDGE_DIVE_MARKER, bot);
+             return JumpTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), 740.01f);
+         }
+     }
+@@ -2639,7 +2614,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
+         return false;
+     if (bot->GetVehicle())
+         return false;
+-    if (bot->HasAura(SPELL_HARVEST_SOUL_VALKYR) || bot->HasAura(SPELL_VALKYR_CARRY))
++    if (bot->HasAura(SPELL_HARVEST_SOUL_VALKYR) || bot->HasAura(SPELL_LK_EDGE_DIVE_MARKER))
+         return false;
+ 
+     GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
+@@ -3470,12 +3445,14 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+     // Defile target: let HandleDefileMechanics() handle movement
+     // (perpendicular run). Don't override with slot/center movement.
+     auto const& defileInfo = IcecrownHelpers::IccState(bot->GetInstanceId()).defileCast;
+-    if (!defileInfo.targetGuid.IsEmpty() &&
+-        getMSTimeDiff(defileInfo.castTime, getMSTime()) <= 3000 &&
+-        defileInfo.targetGuid == bot->GetGUID())
++    uint32 const defileElapsed = getMSTimeDiff(defileInfo.castTime, getMSTime());
++    if (!defileInfo.targetGuid.IsEmpty() && defileElapsed <= 3000 && defileInfo.targetGuid == bot->GetGUID())
+     {
+         return false;
+     }
++    // Nobody stacks while Defile is cast: the stack opens before the puddle lands on its target.
++    if (!defileInfo.targetGuid.IsEmpty() && LichKingMechanics::DefileCastWindow(defileElapsed))
++        return false;
+ 
+     // Marked Val'kyrs (Skull/Cross/Star) are being kited by assist - bots
+     // assigned to them must not be locked to the center stack.
+@@ -4060,7 +4037,8 @@ std::pair<float, float> IccLichKingAddsAction::DefileAwareStep(float tx, float t
+         }
+     }
+ 
+-    return {tx, ty};
++    // No step clears every puddle: stay put. The straight line to the target crosses one.
++    return {px, py};
+ }
+ 
+ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
+diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
+index 06ad9b46..12ccc6ea 100644
+--- a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
++++ b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
+@@ -4,11 +4,18 @@
+  * or (at your option) any later version.
+  */
+ #include "ICCActions.h"
++#include "ICCScripts.h"
++#include "ICCShared.h"
+ #include "InstanceScript.h"
+ #include "Log.h"
++#include "ObjectAccessor.h"
+ #include "PathGenerator.h"
++#include "Pet.h"
+ #include "Spell.h"
++#include "SpellAuraEffects.h"
+ #include "SpellMgr.h"
++#include <algorithm>
++#include <limits>
+ 
+ namespace
+ {
+@@ -17,6 +24,7 @@ constexpr uint32 Encounter = 12;
+ constexpr uint32 TerenasNormal = 36823, SpiritWarden = 36824, TerenasHeroic = 39217;
+ constexpr uint32 Defile = 38757, Valkyr = 36609, Vile = 37799, Wicked = 39190, Bomb = 39189;
+ constexpr uint32 NormalTeleport = 72546, HeroicTeleport = 73655, SoulRip = 69397;
++constexpr uint32 SPELL_GNAW = 47481, SPELL_INTIMIDATION = 19577;
+ 
+ Point XY(WorldObject const* object) { return {object->GetPositionX(), object->GetPositionY()}; }
+ bool Heroic(Player* player)
+@@ -28,22 +36,86 @@ bool InRoom(Unit* unit)
+ {
+     return Distance(XY(unit), Frostmourne) < 45.0f && std::abs(unit->GetPositionZ() - FrostmourneZ) < 35.0f;
+ }
++bool Carrying(Unit* valkyr, Player* bot)
++{
++    return RescueTarget(valkyr->IsAlive(), valkyr->GetVehicleKit() && valkyr->GetVehicleKit()->GetPassenger(0),
++                        bot->IsValidAttackTarget(valkyr));
++}
++// The time left on the longest stun on a unit; a permanent one counts as never ending.
++uint32 StunLeftMs(Unit* unit)
++{
++    uint32 left = 0;
++    for (AuraEffect const* effect : unit->GetAuraEffectsByType(SPELL_AURA_MOD_STUN))
++    {
++        int32 const duration = effect->GetBase()->GetDuration();
++        left = std::max(left, duration < 0 ? std::numeric_limits<uint32>::max() : static_cast<uint32>(duration));
++    }
++    return left;
++}
+ }
+ 
+-bool IccLichKingMechanicsAction::Active(Player* player)
++LichKingMechanics::Member IccLichKingMechanicsAction::MemberOf(Player* player)
+ {
+-    if (!sPlayerbotAIConfig.LichKingMechanics || !player || !player->IsInWorld() || player->GetMapId() != 631)
+-        return false;
+     PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+-    bool const stay = ai && (ai->HasStrategy("stay", BOT_STATE_COMBAT) || ai->HasStrategy("stay", BOT_STATE_NON_COMBAT));
+-    bool const passive = ai && ai->HasStrategy("passive", BOT_STATE_COMBAT);
+-    if (!Eligible(true, player->IsAlive(), player->IsInWorld(), ai != nullptr, IsRealPlayer(player), IsSelfBot(player),
+-                  stay, passive))
++    WorldSession* session = player->GetSession();
++    return {sPlayerbotAIConfig.LichKingMechanics,
++            player->IsInWorld() && player->GetMapId() == 631,
++            ai != nullptr,
++            session && session->IsHeadless(),
++            IsSelfBot(player),
++            ai && ai->HasStrategy("stay", BOT_STATE_COMBAT),
++            ai && ai->HasStrategy("stay", BOT_STATE_NON_COMBAT),
++            ai && ai->HasStrategy("passive", BOT_STATE_COMBAT)};
++}
++
++bool IccLichKingMechanicsAction::Answers(Player* player, Duty duty)
++{
++    if (!sPlayerbotAIConfig.LichKingMechanics || !player || !player->IsInWorld() || player->GetMapId() != 631 ||
++        !player->IsAlive())
++        return false;
++    if (StandingFor(MemberOf(player), duty) != Standing::Active)
+         return false;
+     InstanceScript* instance = player->GetInstanceScript();
+     return instance && instance->GetBossState(Encounter) == IN_PROGRESS;
+ }
+ 
++bool IccLichKingMechanicsAction::Active(Player* player) { return Answers(player, Duty::Hazards); }
++bool IccLichKingMechanicsAction::TakesSlots(Player* player) { return Answers(player, Duty::Slots); }
++
++void IccLichKingWatch(Creature* lichKing)
++{
++    InstanceScript* instance = lichKing->GetInstanceScript();
++    if (!instance || instance->GetBossState(Encounter) != IN_PROGRESS)
++        return;
++    auto& state = IcecrownHelpers::IccState(lichKing->GetInstanceId());
++    uint32 const now = getMSTime();
++    if (state.lkInactiveScanMs && getMSTimeDiff(state.lkInactiveScanMs, now) < 1000)
++        return;
++    state.lkInactiveScanMs = now;
++    std::vector<Group*> groups;
++    for (auto const& ref : lichKing->GetMap()->GetPlayers())
++        if (Player* player = ref.GetSource())
++            if (Group* group = player->GetGroup())
++                if (std::find(groups.begin(), groups.end(), group) == groups.end())
++                    groups.push_back(group);
++    for (Group* group : groups)
++        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++        {
++            Player* member = ref->GetSource();
++            if (!member || !member->IsInWorld() || !member->IsAlive())
++                continue;  // Dead or between maps: nothing to report.
++            Member standing = IccLichKingMechanicsAction::MemberOf(member);
++            standing.onMap = member->GetMap() == lichKing->GetMap();
++            Standing const slots = StandingFor(standing, Duty::Slots);
++            if (slots == Standing::Active ||
++                !state.lkInactiveNoted.insert({member->GetGUID(), static_cast<uint8>(slots)}).second)
++                continue;
++            LOG_INFO("playerbots", "lk_mechanic_inactive instance={} bot={} reason={} dodges={}",
++                     lichKing->GetInstanceId(), member->GetGUID().GetCounter(), StandingCode(slots),
++                     StandingFor(standing, Duty::Hazards) == Standing::Active);
++        }
++}
++
+ LichKingMechanics::Room IccLichKingMechanicsAction::RoomFor(Player* player)
+ {
+     if (!Active(player))
+@@ -74,9 +146,11 @@ void IccLichKingMechanicsAction::Refresh(bool force)
+     priorityTarget.Clear();
+     terenas.Clear();
+     move = drop = false;
++    carrierOrder.clear();
+     room = RoomFor(bot);
+     if (!Active(bot) || bot->GetVehicleBase() || room == Room::Transit)
+         return;
++    bool const slots = TakesSlots(bot);
+     bool const inside = room == Room::Normal || room == Room::Heroic;
+     if (!inside && std::abs(bot->GetPositionZ() - PlatformZ) > 8.0f)
+         return;
+@@ -102,9 +176,10 @@ void IccLichKingMechanicsAction::Refresh(bool force)
+         if (!creature || !creature->IsAlive() || InRoom(creature) != inside)
+             continue;
+         uint32 const entry = creature->GetEntry(); // Core retains the normal entry on all four difficulties.
+-        if ((room == Room::Normal && entry == TerenasNormal) || (room == Room::Heroic && entry == TerenasHeroic))
++        if (slots &&
++            ((room == Room::Normal && entry == TerenasNormal) || (room == Room::Heroic && entry == TerenasHeroic)))
+             terenas = creature->GetGUID();
+-        if (room == Room::Normal && entry == SpiritWarden && bot->IsValidAttackTarget(creature))
++        if (slots && room == Room::Normal && entry == SpiritWarden && bot->IsValidAttackTarget(creature))
+             priorityTarget = creature->GetGUID();
+         if (!inside && entry == Defile && std::abs(creature->GetPositionZ() - bot->GetPositionZ()) < 6.0f)
+             hazards.push_back({XY(creature), DefileRadius(creature->GetObjectScale())});
+@@ -125,38 +200,43 @@ void IccLichKingMechanicsAction::Refresh(bool force)
+                 spiritDistance = distance;
+             }
+         }
+-        if (!inside && entry == Valkyr && RescueTarget(creature->IsAlive(),
+-                creature->GetVehicleKit() && creature->GetVehicleKit()->GetPassenger(0),
+-                bot->IsValidAttackTarget(creature)))
++        if (slots && !inside && entry == Valkyr && Carrying(creature, bot))
+             carriers.push_back(creature);
+     }
+ 
+     if (!inside)
+     {
+-        auto const& cast = IcecrownHelpers::IccState(bot->GetInstanceId()).defileCast;
+-        drop = cast.targetGuid == bot->GetGUID() && getMSTimeDiff(cast.castTime, now) < 3000;
+-        if (!carriers.empty() && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsMainTank(bot))
++        auto& state = IcecrownHelpers::IccState(bot->GetInstanceId());
++        auto const& cast = state.defileCast;
++        uint32 const castElapsed = getMSTimeDiff(cast.castTime, now);
++        drop = cast.targetGuid == bot->GetGUID() && castElapsed < 3000;
++        // Until the puddle lands, keep off its target so the stack opens before the first tick.
++        if (!cast.targetGuid.IsEmpty() && cast.targetGuid != bot->GetGUID() && DefileCastWindow(castElapsed))
++            if (Player* target = ObjectAccessor::GetPlayer(*bot, cast.targetGuid))
++                if (target->IsAlive() && target->GetMap() == bot->GetMap() &&
++                    std::abs(target->GetPositionZ() - bot->GetPositionZ()) < 6.0f)
++                    hazards.push_back(DefileCastDisc(XY(target)));
++        if (slots && !PlayerbotAI::IsMainTank(bot))
+         {
+-            // Deterministic split among available DPS/OT bots; healers/dead/outside members don't consume slots.
+-            std::sort(carriers.begin(), carriers.end(), [](Creature* a, Creature* b) { return a->GetGUID() < b->GetGUID(); });
+-            std::vector<ObjectGuid> rescuers;
+-            if (Group* group = bot->GetGroup())
+-                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+-                {
+-                    Player* member = ref->GetSource();
+-                    if (Active(member) &&
+-                        member->GetMap() == bot->GetMap() && !member->GetVehicleBase() &&
+-                        !PlayerbotAI::IsHeal(member) && !PlayerbotAI::IsMainTank(member) &&
+-                        std::abs(member->GetPositionZ() - PlatformZ) < 8.0f)
+-                        rescuers.push_back(member->GetGUID());
+-                }
+-            std::sort(rescuers.begin(), rescuers.end());
+-            auto const found = std::find(rescuers.begin(), rescuers.end(), bot->GetGUID());
+-            std::size_t const slot = found == rescuers.end() ? 0 : static_cast<std::size_t>(found - rescuers.begin());
+-            priorityTarget = carriers[slot % carriers.size()]->GetGUID();
++            // One focus for the whole raid, kept while it carries. The stored one may be out of this bot's search.
++            ObjectGuid& focus = state.lkValkyrFocus;
++            if (!focus.IsEmpty() &&
++                std::none_of(carriers.begin(), carriers.end(), [&](Creature* c) { return c->GetGUID() == focus; }))
++                if (Creature* stored = ObjectAccessor::GetCreature(*bot, focus))
++                    if (Carrying(stored, bot))
++                        carriers.push_back(stored);
++            std::vector<Carrier> seen;
++            for (Creature* carrier : carriers)
++                seen.push_back({carrier->GetGUID().GetRawValue(), Distance(XY(carrier), Platform)});
++            auto const pick = PickCarrier(seen, focus.GetRawValue());
++            focus = pick ? carriers[*pick]->GetGUID() : ObjectGuid::Empty;
++            for (std::size_t i : CarrierOrder(seen))
++                carrierOrder.push_back(carriers[i]->GetGUID());
++            if (pick && !PlayerbotAI::IsHeal(bot))
++                priorityTarget = focus;
+         }
+     }
+-    if (priorityTarget.IsEmpty() && spirit)
++    if (slots && priorityTarget.IsEmpty() && spirit)
+         priorityTarget = spirit->GetGUID();
+     move = drop || Threatened(XY(bot), hazards);
+ }
+@@ -201,42 +281,51 @@ void IccLichKingMechanicsAction::Note(char const* code, bool success, uint32 ent
+ bool IccLichKingMechanicsAction::MoveSafely()
+ {
+     bool const inside = room == Room::Heroic || room == Room::Normal;
+-    auto const destination = Escape(XY(bot), inside ? Frostmourne : Platform, inside ? RoomRadius : PlatformRadius,
+-        hazards, raid, drop, [&](Point p)
++    auto const valid = [&](Point p)
++    {
++        float z = bot->GetPositionZ();
++        bot->UpdateAllowedPositionZ(p.x, p.y, z);
++        if (std::abs(z - bot->GetPositionZ()) >= 3.0f || !bot->IsWithinLOS(p.x, p.y, z))
++            return false;
++        PathGenerator path(bot);
++        path.SetPathLengthLimit(EscapePathLimit);
++        if (!path.CalculatePath(p.x, p.y, z))
++            return false;
++        // The native throne floor can have no navmesh polygon. Accept its
++        // direct route only with ground support on every one-yard leg below.
++        // Incomplete/shortcut/far-from-poly paths and room fallbacks stay refused.
++        bool const platformDirect = !inside && path.GetPathType() == (PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH);
++        if (path.GetPathType() != PATHFIND_NORMAL && !platformDirect)
++            return false;
++        Point previous = XY(bot);
++        for (auto const& vertex : path.GetPath())
+         {
+-            float z = bot->GetPositionZ();
+-            bot->UpdateAllowedPositionZ(p.x, p.y, z);
+-            if (std::abs(z - bot->GetPositionZ()) >= 3.0f || !bot->IsWithinLOS(p.x, p.y, z))
++            Point const next = {vertex.x, vertex.y};
++            Point const center = inside ? Frostmourne : Platform;
++            if (Distance(next, center) >
++                    std::max(inside ? RoomRadius : PlatformRadius, Distance(previous, center)) + 0.1f ||
++                std::abs(vertex.z - bot->GetPositionZ()) >= 3.0f)
+                 return false;
+-            PathGenerator path(bot);
+-            path.SetPathLengthLimit(EscapePathLimit);
+-            if (!path.CalculatePath(p.x, p.y, z))
++            if (Distance(previous, next) > 0.1f && !SafeSegment(previous, next, hazards, false))
+                 return false;
+-            // The native throne floor can have no navmesh polygon. Accept its
+-            // direct route only with ground support on every one-yard leg below.
+-            // Incomplete/shortcut/far-from-poly paths and room fallbacks stay refused.
+-            bool const platformDirect = !inside &&
+-                path.GetPathType() == (PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH);
+-            if (path.GetPathType() != PATHFIND_NORMAL && !platformDirect)
++            if (platformDirect &&
++                !SupportedGroundSegment(previous, next, bot->GetPositionZ(), [&](Point ground)
++                                        { return bot->GetMapHeight(ground.x, ground.y, bot->GetPositionZ() + 2.0f); }))
+                 return false;
+-            Point previous = XY(bot);
+-            for (auto const& vertex : path.GetPath())
+-            {
+-                Point const next = {vertex.x, vertex.y};
+-                Point const center = inside ? Frostmourne : Platform;
+-                if (Distance(next, center) > std::max(inside ? RoomRadius : PlatformRadius,
+-                                                     Distance(previous, center)) + 0.1f ||
+-                    std::abs(vertex.z - bot->GetPositionZ()) >= 3.0f)
+-                    return false;
+-                if (Distance(previous, next) > 0.1f && !SafeSegment(previous, next, hazards, false))
+-                    return false;
+-                if (platformDirect && !SupportedGroundSegment(previous, next, bot->GetPositionZ(), [&](Point ground)
+-                    { return bot->GetMapHeight(ground.x, ground.y, bot->GetPositionZ() + 2.0f); }))
+-                    return false;
+-                previous = next;
+-            }
+-            return true;
+-        });
++            previous = next;
++        }
++        return true;
++    };
++    Point const center = inside ? Frostmourne : Platform;
++    float const boundary = inside ? RoomRadius : PlatformRadius;
++    std::optional<Point> destination = Escape(XY(bot), center, boundary, hazards, raid, drop, valid);
++    bool partial = false;
++    if (!destination)
++    {
++        // No validated way out: a shorter step that gets the bot nearer the edge, never a stand inside.
++        destination = PartialEscape(XY(bot), center, boundary, hazards, valid);
++        partial = destination.has_value();
++    }
+     if (!destination)
+     {
+         Note("no_safe_path", false);
+@@ -246,9 +335,25 @@ bool IccLichKingMechanicsAction::MoveSafely()
+     float z = bot->GetPositionZ();
+     bot->UpdateAllowedPositionZ(destination->x, destination->y, z);
+     bot->CastStop();
+-    bool const moved = MoveTo(bot->GetMapId(), destination->x, destination->y, z, false, false, true, true,
+-                              MovementPriority::MOVEMENT_FORCED, true);
+-    Note(drop ? "defile_drop" : (inside ? "frostmourne_dodge" : "platform_dodge"), moved);
++    // A forced move still pending (center stacking, a chase) refuses an equal-priority dodge until its delay runs out:
++    // clear it and send the dodge again, unless it already leads out.
++    LastMovement& lastMovement = AI_VALUE(LastMovement&, "last movement");
++    Point const sent = *destination;
++    auto const moveTo = [&]()
++    {
++        return MoveTo(bot->GetMapId(), sent.x, sent.y, z, false, false, true, true, MovementPriority::MOVEMENT_FORCED,
++                      true);
++    };
++    auto const elsewhere = [&]()
++    {
++        return lastMovement.lastMoveToMapId != bot->GetMapId() ||  // a follow, or no move at all
++               DodgePendingElsewhere(XY(bot), {lastMovement.lastMoveToX, lastMovement.lastMoveToY}, sent,
++                                     bot->isMoving(), drop, hazards);
++    };
++    auto const forget = [&]() { lastMovement.clear(); };
++    bool const underWay = !elsewhere();
++    bool const moved = CommitMove(moveTo, elsewhere, forget) || underWay;
++    Note(partial ? "partial_step" : (drop ? "defile_drop" : (inside ? "frostmourne_dodge" : "platform_dodge")), moved);
+     return moved;
+ }
+ 
+@@ -271,6 +376,51 @@ bool IccLichKingMechanicsAction::HealTerenas(Unit* target)
+     return cast;
+ }
+ 
++// A carrier stopped or slowed is seconds more for the focus kill: stun and slow any carrier in reach, the most
++// urgent first, the next stun as the last one ends. Healers use Hammer of Justice only.
++bool IccLichKingMechanicsAction::ControlCarriers()
++{
++    if (carrierOrder.empty() || PlayerbotAI::IsMainTank(bot))
++        return false;
++    bool const healer = PlayerbotAI::IsHeal(bot);
++    for (ObjectGuid const& guid : carrierOrder)
++    {
++        Unit* carrier = botAI->GetUnit(guid);
++        if (!carrier || !carrier->IsAlive() || !bot->IsValidAttackTarget(carrier))
++            continue;
++        Control const want = CarrierControl(StunLeftMs(carrier), carrier->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED));
++        bool const stunned =
++            want.stun && (healer ? IccCastKnown(botAI, std::begin(HealerStuns), std::end(HealerStuns), carrier)
++                                 : PetStun(carrier) ||
++                                       IccCastKnown(botAI, std::begin(CarrierStuns), std::end(CarrierStuns), carrier));
++        if (stunned)
++        {
++            Note("valkyr_stun", true, Valkyr);
++            return true;
++        }
++        if (!healer && want.slow && IccCastKnown(botAI, std::begin(CarrierSlows), std::end(CarrierSlows), carrier))
++        {
++            Note("valkyr_slow", true, Valkyr);
++            return true;
++        }
++    }
++    return false;
++}
++
++// Pet stuns: a ghoul's Gnaw, cast by the pet itself, and the hunter's Intimidation, which makes the pet stun its own
++// victim on its next hit.
++bool IccLichKingMechanicsAction::PetStun(Unit* carrier)
++{
++    Pet* pet = bot->GetPet();
++    if (!pet || !pet->IsAlive())
++        return false;
++    if (pet->HasSpell(SPELL_GNAW) && pet->IsWithinMeleeRange(carrier) &&
++        pet->CastSpell(carrier, SPELL_GNAW, false) == SPELL_CAST_OK)
++        return true;
++    return pet->GetVictim() == carrier && !pet->HasAura(SPELL_INTIMIDATION) &&
++           IccCastKnown(botAI, {"intimidation"}, pet);
++}
++
+ bool IccLichKingMechanicsAction::Execute(Event /*event*/)
+ {
+     if (!Active(bot))
+@@ -303,15 +453,10 @@ bool IccLichKingMechanicsAction::Execute(Event /*event*/)
+     }
+     if (HealTerenas(terenas.IsEmpty() ? nullptr : botAI->GetUnit(terenas)))
+         return true;
++    if (ControlCarriers())
++        return true;
+     if (!target || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !SafeTarget(target))
+         return false;
+-    if (target->GetEntry() == Valkyr && CastKnown({"hammer of justice", "concussion blow", "shockwave",
+-            "kidney shot", "bash", "maim", "shadowfury", "chains of ice", "hamstring", "frost shock",
+-            "concussive shot", "slow", "curse of exhaustion"}, target, true))
+-    {
+-        Note("valkyr_cc", true, Valkyr);
+-        return true;
+-    }
+     Unit* selected = AI_VALUE(Unit*, "current target");
+     if (!AcquireTarget(selected ? selected->GetGUID().GetRawValue() : 0, target->GetGUID().GetRawValue()))
+         return false;
+diff --git a/src/Ai/Raid/ICC/ICCMultipliers.cpp b/src/Ai/Raid/ICC/ICCMultipliers.cpp
+index 6f4e0d0d..043825e1 100644
+--- a/src/Ai/Raid/ICC/ICCMultipliers.cpp
++++ b/src/Ai/Raid/ICC/ICCMultipliers.cpp
+@@ -991,13 +991,18 @@ float IccLichKingMechanicsMultiplier::GetValue(Action* action)
+                    dynamic_cast<IccLichKingNecroticPlagueAction*>(action) ||
+                    dynamic_cast<IccLichKingSpiritBombAction*>(action)))
+         return 0.0f;
+-    bool const occupied = inside || mechanics->OwnsTarget() || mechanics->HasHazards();
+-    if (occupied && (dynamic_cast<IccLichKingAddsAction*>(action) || dynamic_cast<DpsAssistAction*>(action) ||
+-                     dynamic_cast<TankAssistAction*>(action) || dynamic_cast<AttackRtiTargetAction*>(action) ||
+-                     dynamic_cast<FollowAction*>(action) || dynamic_cast<CombatFormationMoveAction*>(action) ||
+-                     dynamic_cast<FleeAction*>(action) || dynamic_cast<MoveRandomAction*>(action) ||
+-                     dynamic_cast<CastBlinkBackAction*>(action) || dynamic_cast<CastDisengageAction*>(action) ||
+-                     dynamic_cast<CastChargeAction*>(action) || dynamic_cast<CastFeralChargeBearAction*>(action)))
++    bool const owns = inside || mechanics->OwnsTarget();
++    bool const occupied = owns || mechanics->HasHazards();
++    // Between puddles only (most of phase 2), assist must still pick the boss up again after a Val'kyr dies; the
++    // safe-target and safe-move checks below keep it out of the puddles.
++    if (owns && (dynamic_cast<DpsAssistAction*>(action) || dynamic_cast<TankAssistAction*>(action) ||
++                 dynamic_cast<AttackRtiTargetAction*>(action)))
++        return 0.0f;
++    if (occupied && (dynamic_cast<IccLichKingAddsAction*>(action) || dynamic_cast<FollowAction*>(action) ||
++                     dynamic_cast<CombatFormationMoveAction*>(action) || dynamic_cast<FleeAction*>(action) ||
++                     dynamic_cast<MoveRandomAction*>(action) || dynamic_cast<CastBlinkBackAction*>(action) ||
++                     dynamic_cast<CastDisengageAction*>(action) || dynamic_cast<CastChargeAction*>(action) ||
++                     dynamic_cast<CastFeralChargeBearAction*>(action)))
+         return 0.0f;
+     Unit* target = action->GetTarget();
+     if (!mechanics->SafeTarget(target))
+diff --git a/src/Ai/Raid/ICC/ICCScripts.cpp b/src/Ai/Raid/ICC/ICCScripts.cpp
+index 34b55081..81abd394 100644
+--- a/src/Ai/Raid/ICC/ICCScripts.cpp
++++ b/src/Ai/Raid/ICC/ICCScripts.cpp
+@@ -187,6 +187,19 @@ public:
+     }
+ };
+ 
++class IccLichKingWatchScript : public AllCreatureScript
++{
++public:
++    IccLichKingWatchScript() : AllCreatureScript("IccLichKingWatchScript") { }
++
++    void OnAllCreatureUpdate(Creature* creature, uint32 /*diff*/) override
++    {
++        if (creature && creature->GetEntry() == NPC_THE_LICH_KING && creature->GetMapId() == ICC_MAP_ID &&
++            creature->IsInCombat())
++            IccLichKingWatch(creature);
++    }
++};
++
+ class IccMapCleanupScript : public AllMapScript
+ {
+ public:
+@@ -206,5 +219,6 @@ void AddSC_IcecrownBotScripts()
+     new IccLichKingListenerScript();
+     new IccBossStateResetScript();
+     new IccValithriaWatchScript();
++    new IccLichKingWatchScript();
+     new IccMapCleanupScript();
+ }
+diff --git a/src/Ai/Raid/ICC/ICCScripts.h b/src/Ai/Raid/ICC/ICCScripts.h
+index fdbc92bf..86726210 100644
+--- a/src/Ai/Raid/ICC/ICCScripts.h
++++ b/src/Ai/Raid/ICC/ICCScripts.h
+@@ -106,6 +106,9 @@ namespace IcecrownHelpers
+         uint32 defileLastUnsafeTime = 0;
+         uint32 lkLastYellMs = 0;
+         int lkSharedSlot = -1;
++        ObjectGuid lkValkyrFocus;                                // the carrier every rescuer attacks
++        std::set<std::pair<ObjectGuid, uint8>> lkInactiveNoted;  // (member, reason) logged this pull
++        uint32 lkInactiveScanMs = 0;
+ 
+         std::set<int> sgFlaredRedThisPhase;
+         bool sgFlaredBluePhase3 = false;
+diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
+index 2a13a9ce..59c60af1 100644
+--- a/src/Ai/Raid/ICC/ICCShared.cpp
++++ b/src/Ai/Raid/ICC/ICCShared.cpp
+@@ -283,6 +283,36 @@ bool IccAnyGroupMemberHasAura(Player* bot, uint32 spellId)
+     return false;
+ }
+ 
++namespace
++{
++// CanCastSpell accepts a target out of range, and a spell centred on the caster casts without one. Skip a targeted
++// spell beyond its range, and a self-centred area (War Stomp, Piercing Howl, Shockwave) whose radius does not reach
++// the target or, for a cone, that the bot does not face.
++bool IccSpellReaches(Player* bot, SpellInfo const* info, Unit* target)
++{
++    if (!target || target == bot)
++        return true;
++    float const range = info->GetMaxRange(info->IsPositive(), bot);
++    if (range > 0.0f)
++        return bot->GetDistance(target) <= range;
++    float radius = 0.0f;
++    bool cone = false;
++    for (SpellEffectInfo const& effect : info->GetEffects())
++    {
++        if (!effect.IsEffect())
++            continue;
++        if (effect.HasRadius())
++            radius = std::max(radius, effect.CalcRadius(bot));
++        Targets const a = effect.TargetA.GetTarget();
++        cone |= a == TARGET_UNIT_CONE_ENEMY_24 || a == TARGET_UNIT_CONE_ENEMY_54 || a == TARGET_UNIT_CONE_ENEMY_104;
++    }
++    if (radius <= 0.0f)
++        return true;  // Not an area: the cast check judges it.
++    return LichKingMechanics::AreaReaches(bot->GetExactDist(target), radius, target->GetCombatReach()) &&
++           (!cone || bot->HasInArc(float(M_PI) / 2.0f, target));
++}
++}  // namespace
++
+ bool IccCastKnown(PlayerbotAI* botAI, char const* const* first, char const* const* last, Unit* target, bool onlyMissing)
+ {
+     Player* bot = botAI->GetBot();
+@@ -292,7 +322,8 @@ bool IccCastKnown(PlayerbotAI* botAI, char const* const* first, char const* cons
+     {
+         uint32 const spell = spellOf(name);
+         SpellInfo const* info = spell ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+-        if (!info || !bot->HasSpell(spell) || (onlyMissing && target->HasAura(spell)))
++        if (!info || !bot->HasSpell(spell) || (onlyMissing && target->HasAura(spell)) ||
++            !IccSpellReaches(bot, info, target))
+             return false;
+         if (info->PowerType < MAX_POWERS && info->CalcPowerCost(bot, info->GetSchoolMask()) >
+                                                 static_cast<int32>(bot->GetPower(static_cast<Powers>(info->PowerType))))
+diff --git a/src/Ai/Raid/ICC/ICCShared.h b/src/Ai/Raid/ICC/ICCShared.h
+index a2237953..a52fdc7c 100644
+--- a/src/Ai/Raid/ICC/ICCShared.h
++++ b/src/Ai/Raid/ICC/ICCShared.h
+@@ -134,6 +134,9 @@ uint32 IccValithriaManaCooldown(Player* bot, PlayerbotAI* botAI, Unit*& target);
+ void IccValithriaNoteManaCooldown(Player* bot);
+ // Playerbots.log every 5 s while her encounter is in progress (ICCScripts.cpp calls it from her update).
+ void IccValithriaWatch(Creature* valithria);
++// lk_mechanic_inactive once a pull for each raid member the Lich King mechanics leave out, and why (ICCScripts.cpp
++// calls it from his update while he is in combat).
++void IccLichKingWatch(Creature* lichKing);
+ // The bot tanks that split her adds (RaidInteractions::VdwRankTanks), and a unit's place among them (-1 for none).
+ std::vector<Player*> IccValithriaTanks(Player* bot);
+ // ValithriaAdds in a 10-player raid for a ranked tank: it splits her adds; otherwise it tanks as in 0021.
+diff --git a/src/Ai/Raid/ICC/ICCTriggers.h b/src/Ai/Raid/ICC/ICCTriggers.h
+index 565f14f8..6daa3177 100644
+--- a/src/Ai/Raid/ICC/ICCTriggers.h
++++ b/src/Ai/Raid/ICC/ICCTriggers.h
+@@ -246,7 +246,7 @@ enum SpellIdsICC
+     SPELL_REMORSELESS_WINTER8           = 74272,
+     SPELL_INFEST_H10                    = 73780,
+     SPELL_INFEST_H25                    = 73781,
+-    SPELL_VALKYR_CARRY                  = 30440,
++    SPELL_LK_EDGE_DIVE_MARKER           = 30440, // Edge-dive marker (spell_dbc); the Val'kyr's carry is 74445
+     SPELL_HARVEST_SOUL_LK               = 68980,
+     SPELL_HARVEST_SOULS_LK_25           = 73654,
+     SPELL_HARVEST_SOULS_LK_H1           = 74295,
+diff --git a/src/Ai/Raid/LichKingMechanicsPolicy.h b/src/Ai/Raid/LichKingMechanicsPolicy.h
+index e091c267..4755f66c 100644
+--- a/src/Ai/Raid/LichKingMechanicsPolicy.h
++++ b/src/Ai/Raid/LichKingMechanicsPolicy.h
+@@ -8,8 +8,10 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstddef>
+ #include <cstdint>
+ #include <optional>
++#include <utility>
+ #include <vector>
+ 
+ namespace LichKingMechanics
+@@ -32,10 +34,87 @@ inline constexpr float RoomRadius = 35.0f;
+ inline constexpr unsigned MaxEscapeStep = 88; // Across the whole 86-yard central platform.
+ inline constexpr float EscapePathLimit = 96.0f;
+ 
+-inline bool Eligible(bool enabled, bool alive, bool inWorld, bool botAI, bool realPlayer, bool selfBot,
+-                     bool stay, bool passive)
++// The first reason a raid member does not answer a duty, in the order lk_mechanic_inactive reports it.
++enum class Standing
++{
++    Active,
++    SwitchOff,      // Playerbots.LichKingMechanics = 0
++    Map,            // not on the encounter's map
++    NoAi,           // a headless session without a PlayerbotAI
++    RealPlayer,     // a player at a client
++    SelfBot,        // a player's own character under its bot AI
++    StayCombat,     // the stay strategy in the combat engine
++    StayNonCombat,  // the stay strategy in the non-combat engine
++    Passive,        // the passive strategy in the combat engine
++};
++
++struct Member
++{
++    bool enabled;
++    bool onMap;
++    bool botAI;
++    bool headless;
++    bool selfBot;
++    bool stayCombat;
++    bool stayNonCombat;
++    bool passive;
++};
++
++// Hazards: every move that keeps the bot alive (drop and dodge Defile, dodge Vile Spirits and the heroic bombs).
++// Slots: the attack and heal assignments (Val'kyr and spirit targets, stuns and slows, Terenas).
++enum class Duty
+ {
+-    return enabled && alive && inWorld && botAI && !realPlayer && !selfBot && !stay && !passive;
++    Hazards,
++    Slots
++};
++
++// An order holds a bot's position or its fire, not its life. A non-combat stay is an idle hold and excludes nothing;
++// a combat stay or passive gives up the slots and still answers every hazard.
++inline bool OrderExcludes(Standing order, Duty duty) { return order != Standing::StayNonCombat && duty == Duty::Slots; }
++
++inline Standing StandingFor(Member const& m, Duty duty)
++{
++    if (!m.enabled)
++        return Standing::SwitchOff;
++    if (!m.onMap)
++        return Standing::Map;
++    if (!m.botAI)
++        return m.headless ? Standing::NoAi : Standing::RealPlayer;
++    if (m.selfBot)
++        return Standing::SelfBot;
++    if (m.stayCombat && OrderExcludes(Standing::StayCombat, duty))
++        return Standing::StayCombat;
++    if (m.stayNonCombat && OrderExcludes(Standing::StayNonCombat, duty))
++        return Standing::StayNonCombat;
++    if (m.passive && OrderExcludes(Standing::Passive, duty))
++        return Standing::Passive;
++    return Standing::Active;
++}
++
++inline char const* StandingCode(Standing standing)
++{
++    switch (standing)
++    {
++        case Standing::Active:
++            return "active";
++        case Standing::SwitchOff:
++            return "switch_off";
++        case Standing::Map:
++            return "map";
++        case Standing::NoAi:
++            return "no_ai";
++        case Standing::RealPlayer:
++            return "realplayer";
++        case Standing::SelfBot:
++            return "selfbot";
++        case Standing::StayCombat:
++            return "stay_combat";
++        case Standing::StayNonCombat:
++            return "stay_noncombat";
++        case Standing::Passive:
++            return "passive";
++    }
++    return "unknown";
+ }
+ 
+ inline bool AcquireTarget(std::uint64_t current, std::uint64_t wanted)
+@@ -83,6 +162,25 @@ inline float DefileRadius(float scale)
+     return std::isfinite(scale) && scale > 0.0f ? 10.0f * scale + 2.0f : 12.0f;
+ }
+ 
++// The same reach from the grow aura's stacks: each player hit adds one, and a stack scales the puddle by 10% in
++// 10-man (72756, 74163 heroic) and by 5% in 25-man (74162, 74164 heroic).
++inline float DefileGrowthPerStack(bool tenMan) { return tenMan ? 0.10f : 0.05f; }
++
++inline float DefileCoreRadius(bool tenMan, unsigned stacks)
++{
++    return 10.0f * (1.0f + DefileGrowthPerStack(tenMan) * static_cast<float>(stacks));
++}
++
++// Defile (72762) casts for 2 s, and the puddle lands where its target stands as the cast ends (Spell::_cast selects
++// TARGET_DEST_TARGET_ENEMY then). Until the puddle shows, the other members keep off a disc round the target: the
++// first tick's 10 yd plus room for the target's run.
++inline constexpr unsigned DefileCastMs = 2000, DefileLandMarginMs = 500;
++inline constexpr float DefileCastRadius = 14.0f;
++
++inline bool DefileCastWindow(unsigned elapsedMs) { return elapsedMs < DefileCastMs + DefileLandMarginMs; }
++
++inline Hazard DefileCastDisc(Point target) { return {target, DefileCastRadius}; }
++
+ inline bool Contains(Hazard const& hazard, Point p) { return Distance(hazard.center, p) < hazard.radius; }
+ inline bool Threatened(Point p, std::vector<Hazard> const& hazards)
+ {
+@@ -370,6 +468,17 @@ bool CommitMove(Move move, Elsewhere pendingElsewhere, Forget forget)
+     return move();
+ }
+ 
++// The Defile dodge's retry test for CommitMove: a pending move stands for something else unless it is this dodge under
++// way, or, for a bot that is not the Defile target, another nearby move under way that leads straight out of every
++// puddle without crossing one. A stacking or chase move into a puddle is cleared and the dodge sent again.
++inline bool DodgePendingElsewhere(Point self, Point pending, Point sent, bool moving, bool drop,
++                                  std::vector<Hazard> const& hazards)
++{
++    if (!MovePendingElsewhere(pending, sent, moving))
++        return false;
++    return !moving || drop || Distance(self, pending) > EscapePathLimit || !SafeSegment(self, pending, hazards);
++}
++
+ // Tries the spells in order: the first that `usable` accepts and `cast` then casts. nullptr when none does.
+ template <class It, class Usable, class Cast>
+ char const* CastFirst(It first, It last, Usable usable, Cast cast)
+@@ -445,5 +554,123 @@ inline bool InfestPickStillValid(bool heroicInfest, bool alive, float healthPct,
+ // The top-up's heals, fastest first: the target only has to pass 90% before Infest's next tick.
+ inline constexpr char const* InfestHeals[] = {"flash of light",      "flash heal", "riptide",
+                                               "lesser healing wave", "nourish",    "regrowth"};
++
++// How far out of the puddles it stands in a point is: the least clearance among them (below 0 inside).
++inline float ExitDepth(Point p, Point start, std::vector<Hazard> const& hazards)
++{
++    float depth = 1e30f;
++    for (Hazard const& h : hazards)
++        if (Contains(h, start))
++            depth = std::min(depth, Distance(p, h.center) - h.radius);
++    return depth;
++}
++
++// When Escape finds no validated way out, the best step outward: a step that stays inside a puddle the bot already
++// stands in, only moves away from those puddles, enters no other, keeps inside the boundary and gains at least
++// PartialGain yards toward the edge. valid() is asked in order of gain, so the first that passes is the best.
++inline constexpr float PartialGain = 1.0f;
++inline constexpr unsigned MaxPartialStep = 8;
++
++template <class Valid>
++std::optional<Point> PartialEscape(Point start, Point center, float boundary, std::vector<Hazard> const& hazards,
++                                   Valid valid)
++{
++    float const from = ExitDepth(start, start, hazards);
++    if (from >= 0.0f)
++        return std::nullopt;  // Not inside a puddle: nothing to gain.
++    std::vector<std::pair<float, Point>> candidates;
++    for (unsigned distance = 2; distance <= MaxPartialStep; distance += 2)
++        for (unsigned i = 0; i < 32; ++i)
++        {
++            float const step = static_cast<float>(distance);
++            float const angle = float(i) * 6.283185307f / 32.0f;
++            Point const p = {start.x + step * std::cos(angle), start.y + step * std::sin(angle)};
++            if (Distance(p, center) > boundary || !Threatened(p, hazards) || !SafeSegment(start, p, hazards, false))
++                continue;
++            float const gain = ExitDepth(p, start, hazards) - from;
++            if (gain >= PartialGain)
++                candidates.push_back({gain - step * 0.01f, p});  // Equal gain: the shorter step.
++        }
++    std::stable_sort(candidates.begin(), candidates.end(),
++                     [](auto const& a, auto const& b) { return a.first > b.first; });
++    for (auto const& candidate : candidates)
++        if (valid(candidate.second))
++            return candidate.second;
++    return std::nullopt;
++}
++
++// Val'kyr Shadowguards: a carrier flies its passenger to a drop point 64-68 yd from the center, at 4.9 yd/s in
++// 25-man. The floor after the Quake ends about 43-48 yd out, so a carrier that dies past CarrierLostRadius drops its
++// passenger into the void anyway.
++inline constexpr float CarrierLostRadius = 48.0f;
++
++struct Carrier
++{
++    std::uint64_t guid;
++    float fromCenter;  // 2D yards from the platform center
++};
++
++// The carriers still worth saving, most urgent first: the nearest the edge, then the lower guid.
++inline std::vector<std::size_t> CarrierOrder(std::vector<Carrier> const& carriers)
++{
++    std::vector<std::size_t> order;
++    for (std::size_t i = 0; i < carriers.size(); ++i)
++        if (std::isfinite(carriers[i].fromCenter) && carriers[i].fromCenter <= CarrierLostRadius)
++            order.push_back(i);
++    std::sort(order.begin(), order.end(),
++              [&](std::size_t a, std::size_t b)
++              {
++                  if (carriers[a].fromCenter != carriers[b].fromCenter)
++                      return carriers[a].fromCenter > carriers[b].fromCenter;
++                  return carriers[a].guid < carriers[b].guid;
++              });
++    return order;
++}
++
++// The raid's focus (25-man normal is a damage race): the current one while it still carries a passenger that can be
++// saved, else the most urgent carrier. A new carrier never takes the focus from one that still carries.
++inline std::optional<std::size_t> PickCarrier(std::vector<Carrier> const& carriers, std::uint64_t current)
++{
++    std::vector<std::size_t> const order = CarrierOrder(carriers);
++    if (order.empty())
++        return std::nullopt;
++    if (current)
++        for (std::size_t i : order)
++            if (carriers[i].guid == current)
++                return i;
++    return order.front();
++}
++
++// Creatures take no stun diminishing returns, so the next stun lands as the current one ends: a chain. The Wings of
++// the Damned aura keeps a carrier at half speed or more, so one slow is all that counts.
++inline constexpr unsigned StunChainMs = 500;
++
++struct Control
++{
++    bool stun;
++    bool slow;
++};
++
++inline Control CarrierControl(unsigned stunLeftMs, bool slowed) { return {stunLeftMs <= StunChainMs, !slowed}; }
++
++// A self-centred area stun or slow (War Stomp, Piercing Howl, Shockwave) reaches a creature within its radius plus
++// the creature's combat reach (Spell.cpp WorldObjectSpellAreaTargetCheck adds it for a player's spell), less a margin
++// for the carrier's flight.
++inline constexpr float AreaMargin = 1.0f;
++
++inline bool AreaReaches(float exactDistance, float radius, float targetReach)
++{
++    return std::isfinite(exactDistance) && radius > 0.0f &&
++           exactDistance <= radius + std::max(0.0f, targetReach) - AreaMargin;
++}
++
++// Instant stuns and slows the bots cast on any carrier in reach, longest stun first. Deep Freeze needs a frozen
++// target and Kidney Shot and Maim need combo points: the cast check skips them otherwise. A healer stuns only.
++inline constexpr char const* CarrierStuns[] = {"deep freeze",     "hammer of justice", "kidney shot", "shadowfury",
++                                               "concussion blow", "shockwave",         "bash",        "maim",
++                                               "war stomp"};
++inline constexpr char const* CarrierSlows[] = {"chains of ice", "frost shock",   "concussive shot",     "slow",
++                                               "hamstring",     "piercing howl", "curse of exhaustion", "wing clip"};
++inline constexpr char const* HealerStuns[] = {"hammer of justice"};
+ } // namespace LichKingMechanics
+ #endif
+diff --git a/src/Bot/Engine/Action/Action.h b/src/Bot/Engine/Action/Action.h
+index 02db2ce2..fc1be3af 100644
+--- a/src/Bot/Engine/Action/Action.h
++++ b/src/Bot/Engine/Action/Action.h
+@@ -102,6 +102,8 @@ public:
+     void ResetDuration() { duration = 0; }
+     virtual bool ShouldReactionInterruptCast() const { return false; }
+     virtual bool ShouldReactionInterruptMovement() const { return false; }
++    // A move that only keeps the bot alive, such as a boss hazard's dodge, also runs under the passive strategy.
++    virtual bool AllowedWhilePassive() const { return false; }
+ 
+ protected:
+     void SetDuration(uint32 inDuration) { duration = inDuration; }
+diff --git a/src/Bot/Engine/PassiveMultiplier.cpp b/src/Bot/Engine/PassiveMultiplier.cpp
+index ab9af9f4..6ed5d621 100644
+--- a/src/Bot/Engine/PassiveMultiplier.cpp
++++ b/src/Bot/Engine/PassiveMultiplier.cpp
+@@ -35,6 +35,9 @@ float PassiveMultiplier::GetValue(Action* action)
+     if (!action)
+         return 1.0f;
+ 
++    if (action->AllowedWhilePassive())
++        return 1.0f;
++
+     std::string const name = action->getName();
+ 
+     for (std::vector<std::string>::iterator i = allowedActions.begin(); i != allowedActions.end(); i++)
+diff --git a/tests/lich_king_mechanics_test.cpp b/tests/lich_king_mechanics_test.cpp
+index 1bc1e4a8..4a162131 100644
+--- a/tests/lich_king_mechanics_test.cpp
++++ b/tests/lich_king_mechanics_test.cpp
+@@ -5,6 +5,7 @@
+  */
+ #include "../src/Ai/Raid/LichKingMechanicsPolicy.h"
+ #include <iostream>
++#include <iterator>
+ #include <limits>
+ #include <string>
+ 
+@@ -27,22 +28,57 @@ int main()
+ {
+     using namespace LichKingMechanics;
+     auto valid = [](Point) { return true; };
+-    CHECK(Eligible(true, true, true, true, false, false, false, false));
+-    CHECK(!Eligible(false, true, true, true, false, false, false, false));
+-    CHECK(!Eligible(true, false, true, true, false, false, false, false));
+-    CHECK(!Eligible(true, true, false, true, false, false, false, false));
+-    CHECK(!Eligible(true, true, true, false, false, false, false, false));
+-    CHECK(!Eligible(true, true, true, true, true, false, false, false));
+-    CHECK(!Eligible(true, true, true, true, false, true, false, false));
+-    CHECK(!Eligible(true, true, true, true, false, false, true, false));
+-    CHECK(!Eligible(true, true, true, true, false, false, false, true));
+-    // Both Execute and rescue allocation use this eligibility: excluded members consume no slot.
+-    std::vector<bool> const available = {
+-        Eligible(true, true, true, true, false, false, false, false),
+-        Eligible(true, true, true, true, false, false, true, false),
+-        Eligible(true, true, true, true, false, true, false, false),
+-        Eligible(true, true, true, true, false, false, false, true),
+-        Eligible(true, true, true, true, false, false, false, false)};
++    // Who answers, and the first reason a member does not (lk_mechanic_inactive reason=).
++    Member const ready = {true, true, true, true, false, false, false, false};
++    for (Duty duty : {Duty::Hazards, Duty::Slots})
++    {
++        CHECK(StandingFor(ready, duty) == Standing::Active);
++        Member m = ready;
++        m.enabled = false;
++        CHECK(StandingFor(m, duty) == Standing::SwitchOff);
++        m = ready;
++        m.onMap = false;
++        CHECK(StandingFor(m, duty) == Standing::Map);
++        m = ready;
++        m.botAI = false;
++        CHECK(StandingFor(m, duty) == Standing::NoAi);
++        m.headless = false;
++        CHECK(StandingFor(m, duty) == Standing::RealPlayer);
++        m = ready;
++        m.selfBot = true;
++        CHECK(StandingFor(m, duty) == Standing::SelfBot);
++        // The switch outranks everything else; a self-bot outranks its orders.
++        m = {false, false, false, false, true, true, true, true};
++        CHECK(StandingFor(m, duty) == Standing::SwitchOff);
++        m = {true, true, true, true, true, true, true, true};
++        CHECK(StandingFor(m, duty) == Standing::SelfBot);
++    }
++    // Orders hold a bot's fire, not its life: a combat stay or passive still dodges and gives up its slots; a
++    // non-combat stay (an idle hold) changes nothing.
++    Member stayCombat = ready, stayIdle = ready, passive = ready, stayBoth = ready;
++    stayCombat.stayCombat = true;
++    stayIdle.stayNonCombat = true;
++    passive.passive = true;
++    stayBoth.stayCombat = stayBoth.stayNonCombat = true; // the "stay" chat shortcut sets both
++    CHECK(StandingFor(stayCombat, Duty::Hazards) == Standing::Active);
++    CHECK(StandingFor(stayCombat, Duty::Slots) == Standing::StayCombat);
++    CHECK(StandingFor(stayIdle, Duty::Hazards) == Standing::Active);
++    CHECK(StandingFor(stayIdle, Duty::Slots) == Standing::Active);
++    CHECK(StandingFor(passive, Duty::Hazards) == Standing::Active);
++    CHECK(StandingFor(passive, Duty::Slots) == Standing::Passive);
++    CHECK(StandingFor(stayBoth, Duty::Slots) == Standing::StayCombat);
++    CHECK(!OrderExcludes(Standing::StayNonCombat, Duty::Slots));
++    for (Standing order : {Standing::StayCombat, Standing::StayNonCombat, Standing::Passive})
++        CHECK(!OrderExcludes(order, Duty::Hazards));
++    CHECK(std::string(StandingCode(Standing::StayCombat)) == "stay_combat");
++    CHECK(std::string(StandingCode(Standing::StayNonCombat)) == "stay_noncombat");
++    CHECK(std::string(StandingCode(Standing::RealPlayer)) == "realplayer");
++    CHECK(std::string(StandingCode(Standing::SwitchOff)) == "switch_off");
++    // Slot allocation and execution use the same rule: excluded members consume no slot.
++    std::vector<bool> available;
++    Member const selfBot = {true, true, true, true, true, false, false, false};
++    for (Member const& m : {ready, stayCombat, stayIdle, passive, selfBot})
++        available.push_back(StandingFor(m, Duty::Slots) == Standing::Active);
+     CHECK(std::count(available.begin(), available.end(), true) == 2);
+     CHECK(AcquireTarget(0, 10));
+     CHECK(AcquireTarget(10, 11));
+@@ -80,6 +116,31 @@ int main()
+     CHECK(DefileRadius(0.5f) == 7.0f);
+     CHECK(DefileRadius(std::numeric_limits<float>::quiet_NaN()) == 12.0f);
+     CHECK(DefileRadius(-1.0f) == 12.0f);
++    // The core's reach by difficulty: 10 yd plus 0.5 yd a stack in 25-man, 1 yd a stack in 10-man; the same as the
++    // scale it gives the puddle (1 + 5% or 10% a stack).
++    CHECK(DefileCoreRadius(false, 0) == 10.0f);
++    CHECK(DefileCoreRadius(true, 0) == 10.0f);
++    CHECK(std::abs(DefileCoreRadius(false, 20) - 20.0f) < 0.001f);
++    CHECK(std::abs(DefileCoreRadius(true, 20) - 30.0f) < 0.001f);
++    for (unsigned stacks = 0; stacks <= 50; ++stacks)
++    {
++        CHECK(std::abs(DefileCoreRadius(false, stacks) - (10.0f + 0.5f * stacks)) < 0.001f);
++        CHECK(std::abs(DefileCoreRadius(true, stacks) - (10.0f + 1.0f * stacks)) < 0.001f);
++        CHECK(std::abs(DefileRadius(1.0f + 0.05f * stacks) - (DefileCoreRadius(false, stacks) + 2.0f)) < 0.001f);
++        CHECK(std::abs(DefileRadius(1.0f + 0.10f * stacks) - (DefileCoreRadius(true, stacks) + 2.0f)) < 0.001f);
++    }
++    // The old model (6 + 0.95 a stack in 25-man) was 4 yd short at spawn.
++    CHECK(DefileCoreRadius(false, 0) - 6.0f == 4.0f);
++
++    // The cast window: a disc round the target from the cast's start until the puddle can show.
++    CHECK(DefileCastWindow(0));
++    CHECK(DefileCastWindow(DefileCastMs));
++    CHECK(DefileCastWindow(DefileCastMs + DefileLandMarginMs - 1));
++    CHECK(!DefileCastWindow(DefileCastMs + DefileLandMarginMs));
++    CHECK(DefileCastDisc({1.0f, 2.0f}).radius == DefileCastRadius);
++    CHECK(DefileCastRadius > DefileCoreRadius(false, 0) && DefileCastRadius > DefileCoreRadius(true, 0));
++    CHECK(Threatened({10.0f, 0.0f}, {DefileCastDisc({0.0f, 0.0f})}));
++    CHECK(!Threatened({14.5f, 0.0f}, {DefileCastDisc({0.0f, 0.0f})}));
+ 
+     auto floor = [](Point) { return PlatformZ; };
+     CHECK(SupportedGroundSegment({0, 0}, {16, 0}, PlatformZ, floor));
+@@ -142,6 +203,192 @@ int main()
+     auto const drop = Escape({0, 0}, {0, 0}, 43, {}, {{0, 0}, {0, 1}, {1, 0}}, true, valid);
+     CHECK(drop && Distance(*drop, {0, 0}) >= 12);
+ 
++    // No validated way out: the best step outward, never a stand inside while one exists.
++    {
++        std::vector<Hazard> const pool = {{{0, 0}, 10}, {{0, 14}, 5}};
++        auto const insideOnly = [&](Point p) { return Distance(p, {0, 0}) < 10.0f; }; // the floor ends at the edge
++        CHECK(!Escape({3, 0}, {0, 0}, 40, pool, {}, false, insideOnly));
++        auto const partial = PartialEscape({3, 0}, {0, 0}, 40, pool, insideOnly);
++        CHECK(partial.has_value());
++        if (partial)
++        {
++            CHECK(ExitDepth(*partial, {3, 0}, pool) - ExitDepth({3, 0}, {3, 0}, pool) >= PartialGain);
++            CHECK(Distance(*partial, {0, 0}) > 3.0f + PartialGain);
++            CHECK(SafeSegment({3, 0}, *partial, pool, false)); // only away from the puddle, into no other
++            CHECK(Distance(*partial, {3, 0}) <= MaxPartialStep + 0.01f);
++        }
++        unsigned asked = 0;
++        auto const counted = [&](Point p) { ++asked; return insideOnly(p); };
++        CHECK(PartialEscape({3, 0}, {0, 0}, 40, pool, counted).has_value());
++        CHECK(asked == 1); // asked in order of gain: the first that passes is taken
++        CHECK(!PartialEscape({3, 0}, {0, 0}, 40, pool, [](Point) { return false; }));
++        CHECK(!PartialEscape({30, 0}, {0, 0}, 40, pool, valid)); // not in a puddle
++        // From the center of a puddle on the boundary, no step past the boundary.
++        auto const edgeStep = PartialEscape({0, 0}, {0, 0}, 2.0f, {{{0, 0}, 10}}, valid);
++        CHECK(edgeStep && Distance(*edgeStep, {0, 0}) <= 2.0f);
++        CHECK(!PartialEscape({0, 0}, {0, 0}, 0.5f, {{{0, 0}, 10}}, valid));
++        // A sideways step that gains less than PartialGain is no step out (here the only one inside the boundary).
++        CHECK(!PartialEscape({6, 0}, {6, 2}, 0.5f, {{{0, 0}, 10}}, valid));
++        CHECK(PartialEscape({6, 0}, {8, 0}, 0.5f, {{{0, 0}, 10}}, valid).has_value());
++    }
++
++    // The cast window, simulated at 7 yd/s with a 0.3 s reaction: the Defile target stands in a 20-member stack at
++    // the center. With the disc the stack has opened past the first tick's 10 yd when the puddle lands; without it the
++    // members only start to move once the puddle shows.
++    auto defileLanding = [&](bool disc, unsigned& firstTickHits)
++    {
++        static constexpr float Speed = 7.0f, Step = 0.1f, React = 0.3f;
++        Point target = {Platform.x + 2.0f, Platform.y};
++        std::vector<Point> stack;
++        for (unsigned i = 0; i < 20; ++i)
++        {
++            float const a = i * 6.283185307f / 20, r = (i % 2) ? 4.5f : 2.5f;
++            stack.push_back({Platform.x + r * std::cos(a), Platform.y + r * std::sin(a)});
++        }
++        auto const walk = [&](Point& p, Point dest)
++        {
++            float const d = Distance(p, dest), m = std::min(d, Speed * Step);
++            if (d > 0.0f)
++                p = {p.x + (dest.x - p.x) / d * m, p.y + (dest.y - p.y) / d * m};
++        };
++        std::optional<Point> landing;
++        unsigned atLanding = 0;
++        float const landsAt = DefileCastMs / 1000.0f, firstTick = landsAt + 1.0f;
++        for (unsigned tick = 0; tick * Step < firstTick; ++tick)
++        {
++            float const t = tick * Step;
++            if (!landing && t >= landsAt)
++            {
++                landing = target;
++                for (Point member : stack)
++                    atLanding += Distance(member, *landing) < DefileCoreRadius(false, 0);
++            }
++            if (t < React)
++                continue;
++            if (!landing)
++                if (auto const run = Escape(target, Platform, PlatformRadius, {}, stack, true, valid))
++                    walk(target, *run);
++            std::vector<Hazard> seen;
++            if (disc && !landing)
++                seen.push_back(DefileCastDisc(target));
++            if (landing && t >= landsAt + React)
++                seen.push_back({*landing, DefileRadius(1.0f)});
++            for (Point& member : stack)
++                if (Threatened(member, seen))
++                    if (auto const out = Escape(member, Platform, PlatformRadius, seen, {}, false, valid))
++                        walk(member, *out);
++        }
++        firstTickHits = 0;
++        for (Point member : stack)
++            firstTickHits += landing && Distance(member, *landing) <= DefileCoreRadius(false, 0);
++        return atLanding;
++    };
++    unsigned hitsWithDisc = 0, hitsWithout = 0;
++    unsigned const openWith = defileLanding(true, hitsWithDisc), openWithout = defileLanding(false, hitsWithout);
++    CHECK(openWith == 0); // nobody within 10 yd as the puddle lands
++    CHECK(hitsWithDisc == 0);
++    CHECK(openWithout >= 1); // the stack's near side was still there
++    std::cout << "defile cast window: within 10 yd as it lands " << openWith << " with the disc, " << openWithout
++              << " without; first-tick hits " << hitsWithDisc << " and " << hitsWithout << '\n';
++
++    // Val'kyr carriers: the focus is the carrier nearest the edge and stays while it carries; past the edge it is lost.
++    {
++        std::vector<Carrier> const carriers = {{3, 20.0f}, {1, 30.0f}, {2, 30.0f}, {4, 50.0f},
++                                               {5, std::numeric_limits<float>::quiet_NaN()}};
++        std::vector<std::size_t> const order = CarrierOrder(carriers);
++        CHECK(order.size() == 3); // 4 is over the void, 5 has no position
++        CHECK(order.size() == 3 && carriers[order[0]].guid == 1 && carriers[order[1]].guid == 2 &&
++              carriers[order[2]].guid == 3);
++        CHECK(PickCarrier(carriers, 0) == std::optional<std::size_t>(1));
++        CHECK(PickCarrier(carriers, 3) == std::optional<std::size_t>(0)); // a more urgent one never takes the focus
++        CHECK(PickCarrier(carriers, 4) == std::optional<std::size_t>(1)); // the focus crossed the edge
++        CHECK(PickCarrier(carriers, 9) == std::optional<std::size_t>(1)); // the focus stopped carrying
++        CHECK(!PickCarrier({{4, 50.0f}}, 4));
++        CHECK(!PickCarrier({}, 0));
++        CHECK(PickCarrier({{7, CarrierLostRadius}}, 0).has_value());
++    }
++
++    // A 25-man wave, modelled with the recon's numbers: three carriers grabbed 1 s apart near the center, attackable a
++    // second later, 693k health, flying out at 4.9 yd/s (2.45 at the slow floor), lost past 48 yd; 18 rescuers at 5k
++    // each. All on one carrier and a slow on each loses at most one; the old even split loses all three.
++    auto wave = [&](bool focusAll, bool slows)
++    {
++        constexpr float Step = 0.1f, Health = 693000.0f, Dps = 90000.0f, Fly = 4.9f;
++        struct Valkyr
++        {
++            float from, health, attackable;
++            bool slowed = false, alive = true, lost = false;
++        };
++        std::vector<Valkyr> valkyrs = {{5.0f, Health, 1.0f}, {8.0f, Health, 2.0f}, {11.0f, Health, 3.0f}};
++        std::uint64_t focus = 0;
++        unsigned deaths = 0, switches = 0;
++        for (float t = 0.0f; t < 40.0f; t += Step)
++        {
++            std::vector<Carrier> carriers;
++            std::vector<std::size_t> index;
++            for (std::size_t i = 0; i < valkyrs.size(); ++i)
++                if (valkyrs[i].alive && !valkyrs[i].lost && t >= valkyrs[i].attackable)
++                {
++                    carriers.push_back({i + 1, valkyrs[i].from});
++                    index.push_back(i);
++                }
++            auto const pick = PickCarrier(carriers, focus);
++            std::uint64_t const next = pick ? carriers[*pick].guid : 0;
++            switches += focus && next != focus && valkyrs[focus - 1].alive && !valkyrs[focus - 1].lost;
++            focus = next;
++            for (std::size_t k = 0; k < carriers.size(); ++k)
++            {
++                Valkyr& v = valkyrs[index[k]];
++                if (slows && t >= v.attackable + 1.0f && CarrierControl(0, v.slowed).slow)
++                    v.slowed = true;
++                float const even = Dps / static_cast<float>(carriers.size());
++                float const share = focusAll ? (carriers[k].guid == focus ? Dps : 0.0f) : even;
++                v.health -= share * Step;
++                v.alive = v.health > 0.0f;
++            }
++            for (Valkyr& v : valkyrs)
++                if (v.alive && !v.lost && t >= v.attackable)
++                {
++                    v.from += (v.slowed ? Fly * 0.5f : Fly) * Step;
++                    if (v.from > CarrierLostRadius)
++                    {
++                        v.lost = true;
++                        ++deaths;
++                    }
++                }
++        }
++        CHECK(switches == 0); // the focus only moves when its carrier dies or is lost
++        return deaths;
++    };
++    CHECK(wave(true, true) <= 1);
++    CHECK(wave(false, true) == 3);
++    CHECK(wave(true, true) < wave(true, false));
++    std::cout << "valkyr wave deaths: focus+slows " << wave(true, true) << ", focus " << wave(true, false)
++              << ", even split+slows " << wave(false, true) << '\n';
++
++    // Stuns chain (no stun diminishing returns on creatures); one slow is all that counts at the speed floor.
++    CHECK(CarrierControl(0, false).stun && CarrierControl(0, false).slow);
++    CHECK(CarrierControl(StunChainMs, true).stun && !CarrierControl(StunChainMs, true).slow);
++    CHECK(!CarrierControl(StunChainMs + 1, false).stun);
++    CHECK(!CarrierControl(std::numeric_limits<unsigned>::max(), true).stun);
++    // A self-centred area reaches a carrier within its radius plus the carrier's 8 yd reach, less the margin.
++    CHECK(AreaReaches(15.0f, 8.0f, 8.0f));  // War Stomp
++    CHECK(!AreaReaches(15.5f, 8.0f, 8.0f));
++    CHECK(AreaReaches(17.0f, 10.0f, 8.0f)); // Piercing Howl
++    CHECK(!AreaReaches(7.5f, 8.0f, -3.0f));
++    CHECK(!AreaReaches(std::numeric_limits<float>::quiet_NaN(), 8.0f, 8.0f));
++    CHECK(!AreaReaches(1.0f, 0.0f, 8.0f));
++    auto const listed = [](auto const& list, char const* name)
++    { return std::find_if(std::begin(list), std::end(list), [&](char const* s) { return std::string(s) == name; }) !=
++             std::end(list); };
++    for (char const* name : {"deep freeze", "war stomp", "hammer of justice", "concussion blow", "shockwave",
++                             "kidney shot", "bash", "maim", "shadowfury"})
++        CHECK(listed(CarrierStuns, name));
++    for (char const* name : {"piercing howl", "chains of ice", "hamstring", "frost shock", "concussive shot", "slow",
++                             "curse of exhaustion"})
++        CHECK(listed(CarrierSlows, name));
++    CHECK(std::size(HealerStuns) == 1 && listed(HealerStuns, "hammer of justice"));
++
+     // Remorseless Winter: 45 yd from the boss, plus the bot's reach and a margin.
+     CHECK(WinterSafe(1.5f) == 48.0f);
+     CHECK(WinterSafe(2.5f) == 49.0f);
+@@ -478,6 +725,63 @@ int main()
+         CHECK(moved && Distance(mover.last, quake) < 0.01f);
+     }
+ 
++    // The Defile dodge through the same commit: a forced center-stacking move into the puddle no longer refuses it.
++    {
++        Point const self = {Platform.x + 4.0f, Platform.y};
++        std::vector<Hazard> const puddle = {{{Platform.x + 2.0f, Platform.y}, DefileRadius(1.0f)}};
++        Point const dodge = {Platform.x + 16.0f, Platform.y};
++        auto const dodgeOnce = [&](FakeMover& mover, bool drop, bool* cleared)
++        {
++            auto const elsewhere = [&]()
++            { return DodgePendingElsewhere(self, mover.last, dodge, mover.moving, drop, puddle); };
++            return CommitMove([&]() { return mover.Move(dodge, Forced); }, elsewhere,
++                              [&]()
++                              {
++                                  if (cleared)
++                                      *cleared = true;
++                                  mover.Clear();
++                              });
++        };
++        {
++            FakeMover mover;
++            mover.Move(Platform, Forced); // the stack's pull to the center, inside the puddle
++            mover.now = 100;
++            CHECK(!mover.Move(dodge, Forced)); // the refusal the dodge used to end on
++            CHECK(dodgeOnce(mover, false, nullptr) && Distance(mover.last, dodge) < 0.01f);
++        }
++        {
++            // The same dodge under way: not cleared, not restarted.
++            FakeMover mover;
++            mover.Move(dodge, Forced);
++            unsigned const started = mover.until;
++            mover.now = 100;
++            bool cleared = false;
++            CHECK(!dodgeOnce(mover, false, &cleared) && !cleared && mover.until == started);
++        }
++        {
++            // Another move under way that already leads straight out is kept; for the Defile target it is not.
++            Point const otherExit = {Platform.x + 4.0f, Platform.y + 15.0f};
++            CHECK(!DodgePendingElsewhere(self, otherExit, dodge, true, false, puddle));
++            CHECK(DodgePendingElsewhere(self, otherExit, dodge, true, true, puddle));
++            FakeMover mover;
++            mover.Move(otherExit, Forced);
++            mover.now = 100;
++            bool cleared = false;
++            CHECK(!dodgeOnce(mover, false, &cleared) && !cleared);
++            CHECK(dodgeOnce(mover, true, &cleared) && cleared && Distance(mover.last, dodge) < 0.01f);
++        }
++        {
++            // Stopped by a stun, or a record far away (a follow, another map): send the dodge again.
++            CHECK(DodgePendingElsewhere(self, dodge, dodge, false, false, puddle));
++            CHECK(DodgePendingElsewhere(self, {0.0f, 0.0f}, dodge, true, false, {}));
++            CHECK(!DodgePendingElsewhere(self, {self.x + 10.0f, self.y + 10.0f}, dodge, true, false, {}));
++            // A pending move that crosses another puddle does not count as a way out.
++            std::vector<Hazard> two = puddle;
++            two.push_back({{Platform.x + 4.0f, Platform.y + 20.0f}, 4.0f});
++            CHECK(DodgePendingElsewhere(self, {Platform.x + 4.0f, Platform.y + 30.0f}, dodge, true, false, two));
++        }
++    }
++
+     // Quake: the winter ends as the Quake starts, so nothing keeps the raid out past it, and from any winter spot
+     // HandleQuakeMechanics' walk in to QuakeHold finishes before the edge shatters.
+     CHECK(WinterCastMs + WinterAuraMs == QuakeAfterWinterMs);

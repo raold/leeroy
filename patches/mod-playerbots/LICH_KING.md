@@ -21,9 +21,10 @@ back to the platform. The old LK actions cannot teleport victims out, snap their
 height, kill spirits instantly, force a falling bot's death, grant Nitro Boosts,
 or grant the old defensive/stun auras while this switch is on. Normal spell
 costs, cooldowns, immunity and cast checks still apply. Other encounters are
-unchanged. Real players, self-bots and bots explicitly ordered to stay/passive
-are excluded. Emergency dodges use the reaction engine so an ongoing cast or
-channel does not postpone Defile or bomb avoidance.
+unchanged. Real players and self-bots are excluded; since patch 0086 a bot
+ordered to stay in combat or to be passive still dodges and only gives up its
+attack and heal slots (see below). Emergency dodges use the reaction engine so
+an ongoing cast or channel does not postpone Defile or bomb avoidance.
 
 On the platform:
 
@@ -36,17 +37,19 @@ On the platform:
   The bounded search spans the whole platform diameter, so a grown puddle is
   not mistaken for a blocked route merely because its edge is over 28 yards away.
 - Val'kyr rescue uses the actual passenger seat. Available damage bots and
-  off-tanks split across carriers and use real learned stuns/slows. Main tanks
-  and healers keep their duties. The core releases the passenger on heroic
-  below 50%; an empty carrier stops being a rescue target immediately.
-  The allocation uses the same eligibility checks as execution, so stay/passive
-  and self-bots cannot consume rescue slots. Target acquisition consumes one
-  tick; an already selected target yields to the ordinary damage rotation.
+  off-tanks all focus one carrier (patch 0086; they used to split across them)
+  and use real learned stuns/slows. Main tanks and healers keep their duties.
+  The core releases the passenger on heroic below 50%; an empty carrier stops
+  being a rescue target immediately. The allocation uses the same eligibility
+  checks as execution, so stay/passive and self-bots cannot consume rescue
+  slots. Target acquisition consumes one tick; an already selected target
+  yields to the ordinary damage rotation.
 - Ranged damage bots shoot Vile Spirits. Low, approaching spirits are avoided
   by every role instead of assigning an off-tank to soak them with free auras.
-- If no validated route exists, the bot reports `no_safe_path` and does not
-  invent an unsafe fallback. This is a failure to investigate, not a successful
-  avoidance result.
+- If no validated route exists, the bot takes the best validated partial step
+  outward (`partial_step`, patch 0086), or else reports `no_safe_path`; it
+  never invents an unsafe fallback. `no_safe_path` is a failure to
+  investigate, not a successful avoidance result.
 
 ## Supervised checks before leaving it on
 
@@ -70,8 +73,11 @@ On the platform:
 `lk_mechanic` native log records include instance, bot GUID, room, code, success
 and target entry. They are sampled at most once per five seconds per bot, not a
 complete count of casts. Codes include `terenas_heal`, `soul_rip_interrupt`,
-`frostmourne_dodge`, `defile_drop`, `platform_dodge`, `valkyr_cc`, `valkyr_rescue`,
-`spirit_attack`, and `no_safe_path`. There are no player names or chat messages.
+`frostmourne_dodge`, `defile_drop`, `platform_dodge`, `partial_step`, `valkyr_stun`,
+`valkyr_slow`, `valkyr_rescue`, `spirit_attack`, and `no_safe_path` (`valkyr_cc`
+before patch 0086). `lk_mechanic_inactive` (patch 0086) names each raid member
+the layer leaves out, once per reason and pull. There are no player names or
+chat messages.
 
 To roll back behavior, set `Playerbots.LichKingMechanics = 0` through the usual
 approved native configuration procedure. That restores upstream LK behavior,
@@ -182,3 +188,76 @@ them.
 
 Supervised check: on a heroic pull, Infest should fall off raiders soon after
 each cast instead of ramping, with no drop in tank healing.
+
+## Phase 2: Defile and the Val'kyrs (patch 0086)
+
+His 25-man normal raid wiped in phase 2 every time, to Defile and the Val'kyrs.
+With `Playerbots.LichKingMechanics = 1` only this layer handles both, and on
+that day it never acted: no `lk_mechanic` line in the log since 12-05. A bot
+with the `stay` strategy in either engine or `passive` in combat was left out
+without a trace, and mod-leeroy and mod-dungeon-clear set those strategies on
+raid bots. Then nobody ran out of Defile or attacked a Val'kyr, while center
+stacking held the raid in one place for the puddle.
+
+- **Who answers.** There are two duties. Every bot answers the hazards: it
+  drops and dodges Defile and dodges Vile Spirits and the heroic bombs. A bot
+  ordered to stay in combat, or passive, gives up only the slots: Val'kyr and
+  spirit targets, stuns and slows, Terenas. A non-combat stay is an idle hold
+  and changes nothing. The passive strategy lets the dodge through, as any
+  action that says `AllowedWhilePassive()`. This rule is the PM's ruling and is
+  one line, `LichKingMechanics::OrderExcludes`: `return true;` there restores
+  the old exclusion of all three orders from both duties (and nine test
+  expectations flip).
+- **Why a bot is left out.** While the Lich King is in combat and the
+  encounter is in progress, `lk_mechanic_inactive instance= bot= reason=
+  dodges=` names each raid member the slots leave out, once per reason and
+  pull. Reasons, first that applies: `switch_off`, `map` (not on his map),
+  `no_ai`, `realplayer`, `selfbot`, `stay_combat`, `stay_noncombat` (only if the
+  rule above is reverted), `passive`. `dodges=true` says it still answers the
+  hazards.
+- **Val'kyrs.** In 25-man normal three carriers come a second apart, each with
+  693k health, flying 4.9 yd/s toward a drop point 64-68 yards out; the floor
+  ends about 43-48 yards out, and only a kill over the floor saves the
+  passenger. Bots used to split evenly across the carriers and reshuffle as
+  each one appeared, which saves nobody at about 90k raid damage. Now all
+  rescuers focus the carrier nearest the edge, and the raid keeps that focus
+  until it stops carrying or passes 48 yards (lost); a new carrier never takes
+  it. Every eligible bot stuns or slows any carrier in reach, most urgent
+  first: the next stun as the last one ends (creatures get no stun diminishing
+  returns), and a slow only on a carrier that has none (Wings of the Damned
+  keeps it at half speed or more). Stuns: Deep Freeze, Hammer of Justice,
+  Kidney Shot, Shadowfury, Concussion Blow, Shockwave, Bash, Maim, War Stomp, a
+  ghoul's Gnaw and a hunter's Intimidation (through the pet). Slows: Chains of
+  Ice, Frost Shock, Concussive Shot, Slow, Hamstring, Piercing Howl, Curse of
+  Exhaustion, Wing Clip. A self-centred area (War Stomp, Piercing Howl,
+  Shockwave) is cast only when its radius plus the carrier's 8 yd reach covers
+  it. Healers use Hammer of Justice only; the main tank keeps the boss.
+- **The Defile cast.** It takes 2 s and the puddle lands where its target
+  stands as the cast ends. During that window every other bot keeps off a
+  14-yard disc around the target, and nobody center-stacks, so the stack opens
+  before the puddle lands; the target still runs away from the raid.
+- **The dodge.** A forced move still pending (center stacking, a chase) used
+  to refuse the dodge until its delay ran out; now it is cleared and the dodge
+  sent again (patch 0084's `CommitMove`), unless the pending move is that dodge
+  under way or, for a bot that is not the target, another move that already
+  leads straight out. With no validated way out, the bot takes the best
+  validated partial step outward (`partial_step`) instead of standing in the
+  puddle.
+- **Between puddles** (most of phase 2), DPS assist, tank assist and raid-target
+  attack run again, so a bot whose Val'kyr died picks the boss up; the
+  safe-target and safe-move checks still keep them out of the puddles.
+- **Legacy code.** Center stacking and the second winter's spots use the core's
+  Defile reach: 10 yards, plus 0.5 a stack in 25-man and 1 a stack in 10-man
+  (the old model was 4 yards short at spawn). A step that finds no way around
+  a puddle stays put instead of walking through it. `SPELL_VALKYR_CARRY`
+  (30440) was a marker of the old edge dive, not the carry (74445): renamed.
+
+Acceptance, on his next pull (tg_pull/tg_track and his combat log): at most one
+carried death per Val'kyr wave, and no first-tick Defile hit on anyone but the
+target. Watch `lk_mechanic` codes `valkyr_stun`, `valkyr_slow`,
+`valkyr_rescue`, `defile_drop`, `platform_dodge`, `partial_step` and
+`no_safe_path`, and any `lk_mechanic_inactive` line. The rules are in
+`LichKingMechanicsPolicy.h` and run in `tests/lich_king_mechanics_test.cpp`,
+including a simulated 20-member stack (with the disc nobody is within 10 yards
+as the puddle lands; without it, 2 are) and a modelled 25-man wave (focus and
+slows lose 1 carrier of 3, focus alone 2, the old even split all 3).
