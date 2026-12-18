@@ -1,6 +1,6 @@
-From dbca25093054b1a7269fba01974a2be790f2f52a Mon Sep 17 00:00:00 2001
+From 94cdd8e066521029a14c5d85c3ce2c2331b21285 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 18 Dec 2026 15:04:11 -0500
+Date: Fri, 18 Dec 2026 15:09:42 -0500
 Subject: [PATCH 86/86] fix(Raid/ICC): Handle the Lich King's Defile and
  Val'kyrs in phase 2
 
@@ -57,8 +57,8 @@ the Defile reach by difficulty, the partial step and the dodge retry.
  src/Ai/Raid/LichKingMechanicsPolicy.h         | 233 +++++++++++-
  src/Bot/Engine/Action/Action.h                |   2 +
  src/Bot/Engine/PassiveMultiplier.cpp          |   3 +
- tests/lich_king_mechanics_test.cpp            | 336 +++++++++++++++++-
- 13 files changed, 865 insertions(+), 141 deletions(-)
+ tests/lich_king_mechanics_test.cpp            | 338 +++++++++++++++++-
+ 13 files changed, 867 insertions(+), 141 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
 index 59a131e8..9773ff1a 100644
@@ -1076,7 +1076,7 @@ index ab9af9f4..6ed5d621 100644
  
      for (std::vector<std::string>::iterator i = allowedActions.begin(); i != allowedActions.end(); i++)
 diff --git a/tests/lich_king_mechanics_test.cpp b/tests/lich_king_mechanics_test.cpp
-index 1bc1e4a8..4a162131 100644
+index 1bc1e4a8..e8f82b91 100644
 --- a/tests/lich_king_mechanics_test.cpp
 +++ b/tests/lich_king_mechanics_test.cpp
 @@ -5,6 +5,7 @@
@@ -1193,7 +1193,7 @@ index 1bc1e4a8..4a162131 100644
  
      auto floor = [](Point) { return PlatformZ; };
      CHECK(SupportedGroundSegment({0, 0}, {16, 0}, PlatformZ, floor));
-@@ -142,6 +203,192 @@ int main()
+@@ -142,6 +203,194 @@ int main()
      auto const drop = Escape({0, 0}, {0, 0}, 43, {}, {{0, 0}, {0, 1}, {1, 0}}, true, valid);
      CHECK(drop && Distance(*drop, {0, 0}) >= 12);
  
@@ -1313,7 +1313,9 @@ index 1bc1e4a8..4a162131 100644
 +            float from, health, attackable;
 +            bool slowed = false, alive = true, lost = false;
 +        };
-+        std::vector<Valkyr> valkyrs = {{5.0f, Health, 1.0f}, {8.0f, Health, 2.0f}, {11.0f, Health, 3.0f}};
++        std::vector<Valkyr> valkyrs = {{5.0f, Health, 1.0f, false, true, false},
++                                       {8.0f, Health, 2.0f, false, true, false},
++                                       {11.0f, Health, 3.0f, false, true, false}};
 +        std::uint64_t focus = 0;
 +        unsigned deaths = 0, switches = 0;
 +        for (float t = 0.0f; t < 40.0f; t += Step)
@@ -1386,7 +1388,7 @@ index 1bc1e4a8..4a162131 100644
      // Remorseless Winter: 45 yd from the boss, plus the bot's reach and a margin.
      CHECK(WinterSafe(1.5f) == 48.0f);
      CHECK(WinterSafe(2.5f) == 49.0f);
-@@ -478,6 +725,63 @@ int main()
+@@ -478,6 +727,63 @@ int main()
          CHECK(moved && Distance(mover.last, quake) < 0.01f);
      }
  
