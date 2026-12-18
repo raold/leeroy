@@ -38,7 +38,9 @@ On the platform:
   not mistaken for a blocked route merely because its edge is over 28 yards away.
 - Val'kyr rescue uses the actual passenger seat. Available damage bots and
   off-tanks all focus one carrier (patch 0086; they used to split across them)
-  and use real learned stuns/slows. Main tanks and healers keep their duties.
+  and use real learned stuns/slows. Main tanks keep the boss; healers keep
+  healing and, since patch 0086, also use Hammer of Justice on a carrier in
+  reach.
   The core releases the passenger on heroic below 50%; an empty carrier stops
   being a rescue target immediately. The allocation uses the same eligibility
   checks as execution, so stay/passive and self-bots cannot consume rescue
@@ -199,57 +201,86 @@ without a trace, and mod-leeroy and mod-dungeon-clear set those strategies on
 raid bots. Then nobody ran out of Defile or attacked a Val'kyr, while center
 stacking held the raid in one place for the puddle.
 
-- **Who answers.** There are two duties. Every bot answers the hazards: it
-  drops and dodges Defile and dodges Vile Spirits and the heroic bombs. A bot
-  ordered to stay in combat, or passive, gives up only the slots: Val'kyr and
-  spirit targets, stuns and slows, Terenas. A non-combat stay is an idle hold
-  and changes nothing. The passive strategy lets the dodge through, as any
-  action that says `AllowedWhilePassive()`. This rule is the PM's ruling and is
-  one line, `LichKingMechanics::OrderExcludes`: `return true;` there restores
-  the old exclusion of all three orders from both duties (and nine test
-  expectations flip).
+- **Who answers.** There are two duties. Every bot answers the hazards (real
+  players and self-bots are still left out): it drops and dodges Defile and
+  dodges Vile Spirits and the heroic bombs. A bot ordered to stay in combat, or
+  passive, gives up only the slots: Val'kyr and spirit targets, stuns and
+  slows, Terenas. A non-combat stay is an idle hold and changes nothing. This
+  rule is the PM's ruling and is one line, `LichKingMechanics::OrderExcludes`:
+  `return true;` there restores the old exclusion of all three orders from
+  both duties (and nine test expectations flip).
+- **The passive hook.** The mechanics action says `AllowedWhilePassive()`, and
+  `PassiveMultiplier` lets such an action through. Three multipliers use it:
+  the passive strategy's, the move-from-group strategy's
+  (`MoveFromGroupStrategy`) and a mage's pull (`MagePullMultiplier` while a pull
+  target is set). So, at the Lich King, a bot under any of the three keeps its
+  Defile and spirit dodges; before 0086 all three zeroed them. If the rule above
+  is vetoed, passive bots no longer answer at all (the mechanics trigger does
+  not fire for them), but a move-from-group or mage-pull bot still dodges: the
+  hook stays in force for those two.
 - **Why a bot is left out.** While the Lich King is in combat and the
   encounter is in progress, `lk_mechanic_inactive instance= bot= reason=
   dodges=` names each raid member the slots leave out, once per reason and
   pull. Reasons, first that applies: `switch_off`, `map` (not on his map),
   `no_ai`, `realplayer`, `selfbot`, `stay_combat`, `stay_noncombat` (only if the
   rule above is reverted), `passive`. `dodges=true` says it still answers the
-  hazards.
+  hazards. With `Playerbots.LichKingMechanics = 0` there is one line a pull,
+  `bot=0 reason=switch_off`, for the whole raid. A member on another map is
+  reported as `map` without reading anything else of it (it updates on another
+  thread).
 - **Val'kyrs.** In 25-man normal three carriers come a second apart, each with
   693k health, flying 4.9 yd/s toward a drop point 64-68 yards out; the floor
   ends about 43-48 yards out, and only a kill over the floor saves the
   passenger. Bots used to split evenly across the carriers and reshuffle as
   each one appeared, which saves nobody at about 90k raid damage. Now all
-  rescuers focus the carrier nearest the edge, and the raid keeps that focus
-  until it stops carrying or passes 48 yards (lost); a new carrier never takes
-  it. Every eligible bot stuns or slows any carrier in reach, most urgent
-  first: the next stun as the last one ends (creatures get no stun diminishing
-  returns), and a slow only on a carrier that has none (Wings of the Damned
-  keeps it at half speed or more). Stuns: Deep Freeze, Hammer of Justice,
-  Kidney Shot, Shadowfury, Concussion Blow, Shockwave, Bash, Maim, War Stomp, a
-  ghoul's Gnaw and a hunter's Intimidation (through the pet). Slows: Chains of
-  Ice, Frost Shock, Concussive Shot, Slow, Hamstring, Piercing Howl, Curse of
-  Exhaustion, Wing Clip. A self-centred area (War Stomp, Piercing Howl,
-  Shockwave) is cast only when its radius plus the carrier's 8 yd reach covers
-  it. Healers use Hammer of Justice only; the main tank keeps the boss.
+  rescuers focus one carrier, savable first: a carrier is savable when its time
+  to the lost line (43 yards, the platform radius melee may chase to; at its
+  speed now, plus any stun left) is at least its kill time (its health over
+  the group's own damage estimate, `estimated group dps`, else 90k; at least
+  3 s). Among the savable ones the raid takes the one with the least time to
+  spare; with none savable, the one nearest the center. It keeps that focus
+  until the carrier stops carrying or passes 43 yards (lost); a new carrier
+  never takes it. Every eligible bot stuns or slows any carrier in reach, the
+  least time to the line first: the next stun as the last one ends (creatures
+  get no stun diminishing returns), and a slow only on a carrier that has none
+  (Wings of the Damned keeps it at half speed or more). Stuns: Deep Freeze,
+  Hammer of Justice, Kidney Shot, Shadowfury, Concussion Blow, Shockwave, Bash,
+  Maim, War Stomp, a ghoul's Gnaw and a hunter's Intimidation (through the
+  pet). Slows: Chains of Ice, Frost Shock, Concussive Shot, Slow, Hamstring,
+  Piercing Howl, Curse of Exhaustion, Wing Clip. A self-centred area (War
+  Stomp, Piercing Howl, Shockwave) is cast only when its radius plus the
+  carrier's 8 yd reach covers it. Healers use Hammer of Justice only; the main
+  tank keeps the boss.
 - **The Defile cast.** It takes 2 s and the puddle lands where its target
   stands as the cast ends. During that window every other bot keeps off a
   14-yard disc around the target, and nobody center-stacks, so the stack opens
   before the puddle lands; the target still runs away from the raid.
 - **The dodge.** A forced move still pending (center stacking, a chase) used
   to refuse the dodge until its delay ran out; now it is cleared and the dodge
-  sent again (patch 0084's `CommitMove`), unless the pending move is that dodge
-  under way or, for a bot that is not the target, another move that already
-  leads straight out. With no validated way out, the bot takes the best
+  sent again (the `CommitMove` helper from patch 0084), unless the pending move
+  is that dodge under way or, for a bot that is not the target, another move
+  that already leads straight out. The Defile target keeps the run it started
+  while that run still leads clear (moving, its end on the floor and outside
+  every grown puddle, the line clear), so it runs one line out instead of
+  re-planning every tick. With no validated way out, a bot takes the best
   validated partial step outward (`partial_step`) instead of standing in the
   puddle.
+- **The second winter.** A phase-2 puddle can still be on the ground when the
+  second Remorseless Winter starts (the core does not despawn them at 40%). The
+  mechanics multiplier holds a bot's moves while puddles are down unless the
+  line to the move's target is safe, and the winter action's target is the bot
+  itself, so it held the winter's escape too. The winter action is now the one
+  exception (its own route keeps clear of Defile); every other self-target
+  move, such as a combat-stay bot's return to its stay spot, is still held, so
+  it does not walk back into a puddle.
 - **Between puddles** (most of phase 2), DPS assist, tank assist and raid-target
   attack run again, so a bot whose Val'kyr died picks the boss up; the
   safe-target and safe-move checks still keep them out of the puddles.
 - **Legacy code.** Center stacking and the second winter's spots use the core's
   Defile reach: 10 yards, plus 0.5 a stack in 25-man and 1 a stack in 10-man
   (the old model was 4 yards short at spawn). A step that finds no way around
-  a puddle stays put instead of walking through it. `SPELL_VALKYR_CARRY`
+  a puddle stays put instead of walking through it, and center stacking then
+  leaves the tick to other actions. `SPELL_VALKYR_CARRY`
   (30440) was a marker of the old edge dive, not the carry (74445): renamed.
 
 Acceptance, on his next pull (tg_pull/tg_track and his combat log): at most one
@@ -259,5 +290,8 @@ target. Watch `lk_mechanic` codes `valkyr_stun`, `valkyr_slow`,
 `no_safe_path`, and any `lk_mechanic_inactive` line. The rules are in
 `LichKingMechanicsPolicy.h` and run in `tests/lich_king_mechanics_test.cpp`,
 including a simulated 20-member stack (with the disc nobody is within 10 yards
-as the puddle lands; without it, 2 are) and a modelled 25-man wave (focus and
-slows lose 1 carrier of 3, focus alone 2, the old even split all 3).
+as the puddle lands; without it, 2 are) and modelled 25-man waves with
+scattered grabs (693k health, 90k raid damage, slows, no stuns, lost past
+43 yards). Savable-first never loses more carriers than the old edge-first
+focus; with grabs at 40/30/20 yards at once it loses 2 of 3 where edge-first
+loses all 3 (it chases 40, then 30, then 20, which is by then too far out).
