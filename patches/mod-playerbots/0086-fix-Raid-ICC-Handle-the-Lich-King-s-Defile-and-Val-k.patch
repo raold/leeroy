@@ -1,6 +1,6 @@
-From 9cfbc9a057f1bd063e62f5e439c2cf6f709e37cb Mon Sep 17 00:00:00 2001
+From cd59ffb64bc70e1f55907d35b8ffe95828bc50b3 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 18 Dec 2026 17:40:56 -0500
+Date: Fri, 18 Dec 2026 18:45:54 -0500
 Subject: [PATCH 86/86] fix(Raid/ICC): Handle the Lich King's Defile and
  Val'kyrs in phase 2
 
@@ -46,14 +46,20 @@ at the second winter no longer holds the winter's escape: the winter
 action is the one exception to the safe-move gate, and a self-target
 move such as a return to a stay spot is still held. Every winter move
 judges Defile by one margin, the core reach plus 3 yd, along its
-whole length (the direct line, arc steps, probes, the nudge, the
-straight move, melee flank slots, the evacuation), and stays put when
-none is clear. A winter spot that margin covers gives way to the
-nearest clear point between the ring and the spot, so a bot reaches
-a place and stops instead of circling it. A bot inside the winter
-whose way out crosses a puddle leaves by the nearest clear exit round
-the side, and holds the tick only while that move is under way:
-boxed in, or waiting at the edge for the ring, it lets heals run.
+whole length (the direct line, orbit and arc steps, probes, the
+nudge, the last-resort step, the straight move, melee flank slots,
+the evacuation), and stays put when none is clear. A winter spot that
+margin covers gives way to the nearest clear point between the ring
+and the spot, kept while it stays clear, so a bot reaches a place and
+stops instead of circling it. A bot inside the winter whose way out
+crosses a puddle leaves by the nearest clear exit round the side
+(from the very center, the one toward the raid), and holds the tick
+only while that move is under way: boxed in, or waiting at the edge
+for the ring, it lets heals run. A puddle across a ring walk is
+walked round on a circle just outside its margin, the same way until
+the line is clear, overlapping margins on the same hand, so the bot
+no longer steps out and back in for good; a tank outside the winter
+never detours back into it.
 
 Every Defile lookup in the LK actions and multipliers now searches
 the grid by entry (IccDefiles, 100 yd, |dz| < 6), as the mechanics
@@ -76,27 +82,27 @@ reason, the move gate, savable-first focus with scattered-grab waves,
 stuns and area reach, the cast disc (a simulated stack opens before
 the puddle lands), the target's run, the Defile reach by difficulty,
 the partial step, the dodge retry, and the winter moves' Defile
-margin, exits and stand-in spots (with random puddles round the frost
-spots).
+margin, exits, orbit walks and stand-in spots (with random puddles
+round the frost spots and on the ring between a bot and its spot).
 ---
- src/Ai/Raid/ICC/Action/ICCActions.h           |  18 +
- src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      | 266 +++---
- .../ICC/Action/ICCActions_LKMechanics.cpp     | 339 ++++++--
- src/Ai/Raid/ICC/ICCMultipliers.cpp            |  53 +-
- src/Ai/Raid/ICC/ICCMultipliers.h              |   5 +
- src/Ai/Raid/ICC/ICCScripts.cpp                |  14 +
- src/Ai/Raid/ICC/ICCScripts.h                  |   3 +
- src/Ai/Raid/ICC/ICCShared.cpp                 |  50 +-
- src/Ai/Raid/ICC/ICCShared.h                   |   9 +
- src/Ai/Raid/ICC/ICCTriggers.h                 |   2 +-
- src/Ai/Raid/LichKingMechanicsPolicy.h         | 424 ++++++++-
- src/Bot/Engine/Action/Action.h                |   2 +
- src/Bot/Engine/PassiveMultiplier.cpp          |   3 +
- tests/lich_king_mechanics_test.cpp            | 810 +++++++++++++++++-
- 14 files changed, 1734 insertions(+), 264 deletions(-)
+ src/Ai/Raid/ICC/Action/ICCActions.h           |   23 +
+ src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      |  303 ++---
+ .../ICC/Action/ICCActions_LKMechanics.cpp     |  339 ++++--
+ src/Ai/Raid/ICC/ICCMultipliers.cpp            |   53 +-
+ src/Ai/Raid/ICC/ICCMultipliers.h              |    5 +
+ src/Ai/Raid/ICC/ICCScripts.cpp                |   14 +
+ src/Ai/Raid/ICC/ICCScripts.h                  |    3 +
+ src/Ai/Raid/ICC/ICCShared.cpp                 |   50 +-
+ src/Ai/Raid/ICC/ICCShared.h                   |    9 +
+ src/Ai/Raid/ICC/ICCTriggers.h                 |    2 +-
+ src/Ai/Raid/LichKingMechanicsPolicy.h         |  530 ++++++++-
+ src/Bot/Engine/Action/Action.h                |    2 +
+ src/Bot/Engine/PassiveMultiplier.cpp          |    3 +
+ tests/lich_king_mechanics_test.cpp            | 1055 ++++++++++++++++-
+ 14 files changed, 2126 insertions(+), 265 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
-index 59a131e8..18351ee7 100644
+index 59a131e8..7122f0cb 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions.h
 +++ b/src/Ai/Raid/ICC/Action/ICCActions.h
 @@ -793,7 +793,12 @@ public:
@@ -135,15 +141,20 @@ index 59a131e8..18351ee7 100644
  };
  
  class IccLichKingShadowTrapAction : public MovementAction
-@@ -876,6 +886,14 @@ private:
+@@ -876,6 +886,19 @@ private:
                             std::optional<LichKingMechanics::Point>* sent = nullptr);
      bool LeaveWinter(Unit* boss);
      std::optional<LichKingMechanics::WinterRoute> WinterRouteFor(Unit* boss);
 +    // The Defile puddles (IccDefiles) at the core's reach, searched at most once every 100 ms: the route checks ask
 +    // for them many times a move.
 +    std::vector<LichKingMechanics::Hazard> const& DefileHazards() const;
-+    // A winter spot, or while a puddle's margin covers it the clear point standing in for it (ClearSpot).
++    // A winter spot, or while a puddle's margin covers it the clear point standing in for it (ClearSpot), kept while
++    // it stays clear (standIns: spot, stand-in).
 +    Position SpotClearOfDefile(Position const& spot);
++    std::vector<std::pair<LichKingMechanics::Point, LichKingMechanics::Point>> standIns;
++    // The way this bot goes round the puddles in its way (OrbitStep), and when it last did.
++    int orbitSide = 0;
++    uint32 orbitSideMs = 0;
 +    mutable std::vector<LichKingMechanics::Hazard> defileHazards;
 +    mutable uint32 defileHazardsMs = 0;
 +    mutable bool defileHazardsRead = false;
@@ -151,7 +162,7 @@ index 59a131e8..18351ee7 100644
  
  class IccLichKingAddsAction : public AttackAction
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
-index 0ebc8c9a..24d5e2e1 100644
+index 0ebc8c9a..a0bb9d6e 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 @@ -75,23 +75,15 @@ static bool IsHeroicLk(Difficulty diff)
@@ -169,15 +180,15 @@ index 0ebc8c9a..24d5e2e1 100644
 -        Aura const* grow = defile->GetAura(auraId);
 -        if (!grow)
 -            continue;
-+        if (Aura const* grow = defile->GetAura(auraId))
-+            return LichKingMechanics::DefileCoreRadius(tenMan, grow->GetStackAmount());
- 
+-
 -        float const multiplier =
 -            (diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_10MAN_NORMAL) ? 1.4f : 0.95f;
 -
 -        return BASE_RADIUS + grow->GetStackAmount() * multiplier;
 -    }
--
++        if (Aura const* grow = defile->GetAura(auraId))
++            return LichKingMechanics::DefileCoreRadius(tenMan, grow->GetStackAmount());
+ 
 -    return BASE_RADIUS;
 +    return LichKingMechanics::DefileCoreRadius(tenMan, 0);
  }
@@ -294,7 +305,7 @@ index 0ebc8c9a..24d5e2e1 100644
  }
  
  std::optional<LichKingMechanics::WinterRoute> IccLichKingWinterAction::WinterRouteFor(Unit* boss)
-@@ -835,44 +832,37 @@ std::optional<LichKingMechanics::WinterRoute> IccLichKingWinterAction::WinterRou
+@@ -835,44 +832,55 @@ std::optional<LichKingMechanics::WinterRoute> IccLichKingWinterAction::WinterRou
      return route;
  }
  
@@ -303,11 +314,30 @@ index 0ebc8c9a..24d5e2e1 100644
  {
 -    static constexpr float BASE_RADIUS = 6.0f;
 -    static constexpr float SAFETY_MARGIN = 3.0f;
--
++    uint32 const now = getMSTime();
++    if (defileHazardsRead && getMSTimeDiff(defileHazardsMs, now) < 100)
++        return defileHazards;
++    defileHazardsRead = true;
++    defileHazardsMs = now;
++    defileHazards.clear();
++    for (Unit* defile : IccDefiles(bot))
++        defileHazards.push_back({{defile->GetPositionX(), defile->GetPositionY()},
++                                 GetDefileEffectiveRadius(defile, bot->GetRaidDifficulty())});
++    return defileHazards;
++}
+ 
 -    GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
--
++bool IccLichKingWinterAction::IsPositionSafeFromDefile(float x, float y, float /*z*/, float minSafeDistance) const
++{
++    return LichKingMechanics::DefileClear({x, y}, DefileHazards(), minSafeDistance);
++}
+ 
 -    for (ObjectGuid const& guid : npcs)
--    {
++Position IccLichKingWinterAction::SpotClearOfDefile(Position const& spot)
++{
++    std::vector<LichKingMechanics::Hazard> const& defiles = DefileHazards();
++    if (defiles.empty())
+     {
 -        Unit* unit = botAI->GetUnit(guid);
 -        if (!unit || !unit->IsAlive() || unit->GetEntry() != DEFILE_NPC_ID)
 -            continue;
@@ -331,43 +361,40 @@ index 0ebc8c9a..24d5e2e1 100644
 -
 -        float const dx = x - unit->GetPositionX();
 -        float const dy = y - unit->GetPositionY();
-+    uint32 const now = getMSTime();
-+    if (defileHazardsRead && getMSTimeDiff(defileHazardsMs, now) < 100)
-+        return defileHazards;
-+    defileHazardsRead = true;
-+    defileHazardsMs = now;
-+    defileHazards.clear();
-+    for (Unit* defile : IccDefiles(bot))
-+        defileHazards.push_back({{defile->GetPositionX(), defile->GetPositionY()},
-+                                 GetDefileEffectiveRadius(defile, bot->GetRaidDifficulty())});
-+    return defileHazards;
-+}
- 
+-
 -        if (std::sqrt(dx * dx + dy * dy) < currentRadius + SAFETY_MARGIN + minSafeDistance)
 -            return false;
--    }
-+bool IccLichKingWinterAction::IsPositionSafeFromDefile(float x, float y, float /*z*/, float minSafeDistance) const
-+{
-+    return LichKingMechanics::DefileClear({x, y}, DefileHazards(), minSafeDistance);
-+}
- 
--    return true;
-+Position IccLichKingWinterAction::SpotClearOfDefile(Position const& spot)
-+{
-+    std::vector<LichKingMechanics::Hazard> const& defiles = DefileHazards();
-+    if (defiles.empty())
++        standIns.clear();
 +        return spot;
+     }
+-
+-    return true;
 +    std::optional<LichKingMechanics::WinterRoute> const route =
 +        WinterRouteFor(AI_VALUE2(Unit*, "find target", "the lich king"));
 +    if (!route)
 +        return spot;
-+    std::optional<LichKingMechanics::Point> const clear =
-+        LichKingMechanics::ClearSpot(*route, {spot.GetPositionX(), spot.GetPositionY()}, defiles);
-+    return clear ? Position(clear->x, clear->y, spot.GetPositionZ()) : spot;
++    // The point chosen for this spot last time stays while it is still clear (ClearSpot's `kept`).
++    LichKingMechanics::Point const own = {spot.GetPositionX(), spot.GetPositionY()};
++    auto entry = std::find_if(standIns.begin(), standIns.end(),
++                              [&](auto const& known) { return LichKingMechanics::Distance(known.first, own) < 0.1f; });
++    std::optional<LichKingMechanics::Point> const kept =
++        entry != standIns.end() ? std::optional<LichKingMechanics::Point>(entry->second) : std::nullopt;
++    std::optional<LichKingMechanics::Point> const clear = LichKingMechanics::ClearSpot(*route, own, defiles, kept);
++    if (!clear)
++        return spot;
++    if (entry != standIns.end())
++        entry->second = *clear;
++    else
++    {
++        if (standIns.size() >= 8)
++            standIns.erase(standIns.begin());
++        standIns.push_back({own, *clear});
++    }
++    return Position(clear->x, clear->y, spot.GetPositionZ());
  }
  
  bool IccLichKingWinterAction::IsPositionSafeFromShadowTraps(float x, float y) const
-@@ -907,19 +897,37 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -907,19 +915,37 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
      std::optional<LichKingMechanics::WinterRoute> const route =
          WinterRouteFor(AI_VALUE2(Unit*, "find target", "the lich king"));
      LichKingMechanics::Point const self = {bot->GetPositionX(), bot->GetPositionY()};
@@ -406,7 +433,7 @@ index 0ebc8c9a..24d5e2e1 100644
      auto const send = [&](float x, float y, float z, MovementPriority movePriority)
      {
          if (sent)
-@@ -938,11 +946,10 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -938,11 +964,10 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
          ? MovementPriority::MOVEMENT_FORCED
          : MovementPriority::MOVEMENT_COMBAT;
  
@@ -420,7 +447,7 @@ index 0ebc8c9a..24d5e2e1 100644
          bool pathSafe = true;
          static constexpr float PATH_CHECK_INTERVAL = 3.0f;
          int const numChecks = std::max(1, static_cast<int>(dist / PATH_CHECK_INTERVAL));
-@@ -953,8 +960,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -953,8 +978,7 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
              float const checkX = bot->GetPositionX() + dx * t;
              float const checkY = bot->GetPositionY() + dy * t;
  
@@ -430,7 +457,35 @@ index 0ebc8c9a..24d5e2e1 100644
              {
                  pathSafe = false;
                  break;
-@@ -984,13 +990,11 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -966,6 +990,27 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+         // Path crosses defile or shadow trap — fall through to arc-stepping logic
+     }
+ 
++    // A puddle in the way: walk round it on its margin's orbit, the way this bot already goes round (OrbitStep), so a
++    // ring walk a puddle blocks goes round it instead of stepping out and back in for good. A tank outside the winter
++    // never routes back in (allowed).
++    {
++        uint32 const now = getMSTime();
++        int side = LichKingMechanics::OrbitSideKept(orbitSide, getMSTimeDiff(orbitSideMs, now));
++        std::optional<LichKingMechanics::Point> const orbit = LichKingMechanics::OrbitStep(
++            self, {targetX, targetY}, defiles, side,
++            [&](LichKingMechanics::Point p)
++            {
++                return IsPositionSafeFromShadowTraps(p.x, p.y) && bot->IsWithinLOS(p.x, p.y, targetZ) &&
++                       allowed(p.x, p.y) && clearOfDefile(p.x, p.y);
++            });
++        if (orbit)
++        {
++            orbitSide = side;
++            orbitSideMs = now;
++            return send(orbit->x, orbit->y, targetZ, priority);
++        }
++    }
++
+     // Arc-stepping: rotate around the movement direction to find a way around defile/traps
+     static constexpr int STEPS = 8;
+     static constexpr float STEP_DIST = 8.0f;
+@@ -984,13 +1029,11 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
              float const testX = bot->GetPositionX() + (dirX * cosA - dirY * sinA) * STEP_DIST;
              float const testY = bot->GetPositionY() + (dirX * sinA + dirY * cosA) * STEP_DIST;
  
@@ -445,7 +500,7 @@ index 0ebc8c9a..24d5e2e1 100644
                  continue;
  
              return send(testX, testY, targetZ, priority);
-@@ -1007,13 +1011,11 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -1007,13 +1050,11 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
          float probeZ = targetZ;
          bot->UpdateAllowedPositionZ(probeX, probeY, probeZ);
  
@@ -460,7 +515,7 @@ index 0ebc8c9a..24d5e2e1 100644
              continue;
  
          return send(probeX, probeY, probeZ, priority);
-@@ -1026,34 +1028,29 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -1026,34 +1067,29 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
          float nudgeZ = targetZ;
          bot->UpdateAllowedPositionZ(nudgeX, nudgeY, nudgeZ);
  
@@ -502,7 +557,14 @@ index 0ebc8c9a..24d5e2e1 100644
              float const awayLen = std::hypot(awayX, awayY);
  
              if (awayLen > 0.1f)
-@@ -1067,15 +1064,16 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+@@ -1061,21 +1097,22 @@ bool IccLichKingWinterAction::TryMoveToPosition(float targetX, float targetY, fl
+                 float const escapeX = bot->GetPositionX() + (awayX / awayLen) * 5.0f;
+                 float const escapeY = bot->GetPositionY() + (awayY / awayLen) * 5.0f;
+ 
+-                if (allowed(escapeX, escapeY))
++                if (allowed(escapeX, escapeY) && clearOfDefile(escapeX, escapeY))
+                     return send(escapeX, escapeY, targetZ, MovementPriority::MOVEMENT_FORCED);
+             }
          }
      }
  
@@ -522,7 +584,7 @@ index 0ebc8c9a..24d5e2e1 100644
      if (route)
          bot->StopMoving();
  
-@@ -1093,8 +1091,8 @@ bool IccLichKingWinterAction::HandleTankPositioning()
+@@ -1093,8 +1130,8 @@ bool IccLichKingWinterAction::HandleTankPositioning()
      if (!boss)
          return false;
  
@@ -533,7 +595,7 @@ index 0ebc8c9a..24d5e2e1 100644
      static constexpr float FROST_AT_POS_TOLERANCE = 3.0f;
  
      if (PlayerbotAI::IsMainTank(bot))
-@@ -1177,7 +1175,7 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
+@@ -1177,7 +1214,7 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
  
              if (nearbyShamblingLoose)
              {
@@ -542,7 +604,7 @@ index 0ebc8c9a..24d5e2e1 100644
                  TryMoveToPosition(rangedPos.GetPositionX(), rangedPos.GetPositionY(), PLATFORM_Z, true);
                  return false;
              }
-@@ -1280,6 +1278,10 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
+@@ -1280,6 +1317,10 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
      // within FLANK_SETTLE_DIST of it, stay put and attack — no per-tick step
      // (prevents back-and-forth jitter near the slot).
      static constexpr float FLANK_SETTLE_DIST = 2.0f;
@@ -553,7 +615,7 @@ index 0ebc8c9a..24d5e2e1 100644
  
      // Position behind the current melee target using mainTank→add vector
      if (mainTank && mainTank->IsAlive())
-@@ -1309,7 +1311,7 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
+@@ -1309,7 +1350,7 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
                  float const bDy = destY - bot->GetPositionY();
                  float const bDist = std::hypot(bDx, bDy);
  
@@ -562,7 +624,7 @@ index 0ebc8c9a..24d5e2e1 100644
                      continue;
                  if (!bot->IsWithinLOS(destX, destY, bot->GetPositionZ()))
                      continue;
-@@ -1351,7 +1353,7 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
+@@ -1351,7 +1392,7 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
          float const bDy = destY - bot->GetPositionY();
          float const bDist = std::hypot(bDx, bDy);
  
@@ -571,7 +633,7 @@ index 0ebc8c9a..24d5e2e1 100644
              continue;
          if (!bot->IsWithinLOS(destX, destY, bot->GetPositionZ()))
              continue;
-@@ -1379,11 +1381,10 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
+@@ -1379,11 +1420,10 @@ bool IccLichKingWinterAction::HandleMeleePositioning()
  
  bool IccLichKingWinterAction::HandleRangedPositioning()
  {
@@ -585,7 +647,7 @@ index 0ebc8c9a..24d5e2e1 100644
      {
          TryMoveToPosition(targetPos.GetPositionX(), targetPos.GetPositionY(), PLATFORM_Z, true);
          return false;
-@@ -2104,7 +2105,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
+@@ -2104,7 +2144,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
      }
  
      // Val'kyr edge-dive (ongoing)
@@ -594,7 +656,7 @@ index 0ebc8c9a..24d5e2e1 100644
      {
          if (bot->GetPositionZ() > 779.0f)
              return JumpTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), 740.01f);
-@@ -2130,7 +2131,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
+@@ -2130,7 +2170,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
          if (platDist > PLATFORM_EDGE_MIN && platDist < PLATFORM_EDGE_MAX &&
              bot->GetPositionZ() > PLATFORM_MIN_Z)
          {
@@ -603,7 +665,7 @@ index 0ebc8c9a..24d5e2e1 100644
              return JumpTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), 740.01f);
          }
      }
-@@ -2639,7 +2640,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
+@@ -2639,7 +2679,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
          return false;
      if (bot->GetVehicle())
          return false;
@@ -612,7 +674,7 @@ index 0ebc8c9a..24d5e2e1 100644
          return false;
  
      GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
-@@ -2743,13 +2744,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
+@@ -2743,13 +2783,7 @@ bool IccLichKingAddsAction::HandleRagingSpiritFlanking(Unit* boss, bool hasPlagu
      if (IsSafeFromAllSpirits(bot->GetPositionX(), bot->GetPositionY()))
          return false;
  
@@ -627,7 +689,7 @@ index 0ebc8c9a..24d5e2e1 100644
  
      auto IsDefileSafe = [&](float x, float y) -> bool
      {
-@@ -3470,12 +3465,14 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+@@ -3470,12 +3504,14 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
      // Defile target: let HandleDefileMechanics() handle movement
      // (perpendicular run). Don't override with slot/center movement.
      auto const& defileInfo = IcecrownHelpers::IccState(bot->GetInstanceId()).defileCast;
@@ -645,7 +707,7 @@ index 0ebc8c9a..24d5e2e1 100644
  
      // Marked Val'kyrs (Skull/Cross/Star) are being kited by assist - bots
      // assigned to them must not be locked to the center stack.
-@@ -3502,7 +3499,6 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+@@ -3502,7 +3538,6 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
      bool const spiritPhase = boss->HealthBelowPct(43) && boss->HealthAbovePct(37);
  
      GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
@@ -653,7 +715,7 @@ index 0ebc8c9a..24d5e2e1 100644
      for (ObjectGuid const& guid : npcs)
      {
          Unit* unit = botAI->GetUnit(guid);
-@@ -3512,10 +3508,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+@@ -3512,10 +3547,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
          if (IsLkRagingSpirit(unit->GetEntry()) || IsLkVileSpirit(unit) ||
              IsIceSphere(unit->GetEntry()))
              return false;
@@ -665,7 +727,7 @@ index 0ebc8c9a..24d5e2e1 100644
  
      Position dest;
      if (spiritPhase || lastPhase)
-@@ -3606,6 +3600,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
+@@ -3606,6 +3639,8 @@ bool IccLichKingAddsAction::HandleCenterStacking(Unit* boss, Difficulty diff)
          return false;
  
      auto const [stepX, stepY] = DefileAwareStep(dest.GetPositionX(), dest.GetPositionY(), defiles, diff);
@@ -674,7 +736,7 @@ index 0ebc8c9a..24d5e2e1 100644
      float stepZ = dest.GetPositionZ();
      bot->UpdateAllowedPositionZ(stepX, stepY, stepZ);
  
-@@ -3629,14 +3625,7 @@ bool IccLichKingAddsAction::HandleDefileMechanics(Unit* boss, Difficulty diff)
+@@ -3629,14 +3664,7 @@ bool IccLichKingAddsAction::HandleDefileMechanics(Unit* boss, Difficulty diff)
      static constexpr int ANGLE_TESTS = 16;
  
      GuidVector const& npcs = AI_VALUE(GuidVector, "nearest hostile npcs");
@@ -690,7 +752,7 @@ index 0ebc8c9a..24d5e2e1 100644
  
      if (!defiles.empty())
      {
-@@ -4060,7 +4049,8 @@ std::pair<float, float> IccLichKingAddsAction::DefileAwareStep(float tx, float t
+@@ -4060,7 +4088,8 @@ std::pair<float, float> IccLichKingAddsAction::DefileAwareStep(float tx, float t
          }
      }
  
@@ -700,7 +762,7 @@ index 0ebc8c9a..24d5e2e1 100644
  }
  
  bool IccLichKingAddsAction::HandleVileSpiritMechanics()
-@@ -4081,7 +4071,7 @@ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
+@@ -4081,7 +4110,7 @@ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
  
      uint32 spiritCount = 0;
      std::vector<Unit*> spirits;
@@ -709,7 +771,7 @@ index 0ebc8c9a..24d5e2e1 100644
  
      for (ObjectGuid const& guid : npcs)
      {
-@@ -4094,10 +4084,6 @@ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
+@@ -4094,10 +4123,6 @@ bool IccLichKingAddsAction::HandleVileSpiritMechanics()
              ++spiritCount;
              spirits.push_back(unit);
          }
@@ -1437,7 +1499,7 @@ index 565f14f8..6daa3177 100644
      SPELL_HARVEST_SOULS_LK_25           = 73654,
      SPELL_HARVEST_SOULS_LK_H1           = 74295,
 diff --git a/src/Ai/Raid/LichKingMechanicsPolicy.h b/src/Ai/Raid/LichKingMechanicsPolicy.h
-index e091c267..7834fc63 100644
+index e091c267..5937de77 100644
 --- a/src/Ai/Raid/LichKingMechanicsPolicy.h
 +++ b/src/Ai/Raid/LichKingMechanicsPolicy.h
 @@ -8,8 +8,10 @@
@@ -1568,7 +1630,26 @@ index e091c267..7834fc63 100644
  inline bool Contains(Hazard const& hazard, Point p) { return Distance(hazard.center, p) < hazard.radius; }
  inline bool Threatened(Point p, std::vector<Hazard> const& hazards)
  {
-@@ -370,6 +468,17 @@ bool CommitMove(Move move, Elsewhere pendingElsewhere, Forget forget)
+@@ -339,13 +437,16 @@ inline bool WinterWaits(Point bot, Point step, Point dest)
+ 
+ // A detour step (TryMoveToPosition's ways around Defile and Shadow Traps) keeps the route's limits: never past the
+ // edge while the ring is missing, and for a non-tank never a point inside the winter that is no farther out than
+-// the bot already stands.
++// the bot already stands. A tank already outside its damage line never detours back in (its way out would bring it
++// straight back, round and round); inside it, it may.
+ inline bool WinterFallbackAllowed(WinterRoute const& route, Point bot, Point candidate)
+ {
+     float const d = Distance(route.center, candidate);
+     if (route.ringMissing && d > WinterRingEdge)
+         return false;
+-    return route.tank || d >= WinterSafe(route.reach) || d > Distance(route.center, bot);
++    if (route.tank)
++        return Distance(route.center, bot) < WinterLine(route) || d >= WinterLine(route);
++    return d >= WinterSafe(route.reach) || d > Distance(route.center, bot);
+ }
+ 
+ // Whether the bot's last-movement record stands for something other than the move just sent: a move elsewhere, or
+@@ -370,6 +471,17 @@ bool CommitMove(Move move, Elsewhere pendingElsewhere, Forget forget)
      return move();
  }
  
@@ -1586,7 +1667,7 @@ index e091c267..7834fc63 100644
  // Tries the spells in order: the first that `usable` accepts and `cast` then casts. nullptr when none does.
  template <class It, class Usable, class Cast>
  char const* CastFirst(It first, It last, Usable usable, Cast cast)
-@@ -445,5 +554,314 @@ inline bool InfestPickStillValid(bool heroicInfest, bool alive, float healthPct,
+@@ -445,5 +557,413 @@ inline bool InfestPickStillValid(bool heroicInfest, bool alive, float healthPct,
  // The top-up's heals, fastest first: the target only has to pass 90% before Infest's next tick.
  inline constexpr char const* InfestHeals[] = {"flash of light",      "flash heal", "riptide",
                                                "lesser healing wave", "nourish",    "regrowth"};
@@ -1807,43 +1888,133 @@ index e091c267..7834fc63 100644
 +                        [&](Hazard const& h) { return Distance(p, h.center) < h.radius + WinterDefileMargin + extra; });
 +}
 +
-+// A move's line is clear when its end is clear and it enters no puddle's margin; a bot already inside one may leave
-+// it, straight away from that puddle (SafeSegment's rule for the hazards themselves). The arc steps, the probes, the
-+// nudge, the direct and the final moves, and the melee flank slots all use it.
++// Whether a move's line runs into one puddle's margin: it ends inside it, or enters it on the way. A bot already inside
++// the margin may leave it, straight away from that puddle (SafeSegment's rule for the hazards themselves).
++inline bool DefileLineBlocked(Point start, Point end, Hazard const& h)
++{
++    float const keep = h.radius + WinterDefileMargin;
++    if (Distance(end, h.center) < keep)
++        return true;
++    if (Distance(start, h.center) < keep)
++        return (start.x - h.center.x) * (end.x - start.x) + (start.y - h.center.y) * (end.y - start.y) < -0.01f;
++    return SegmentDistance(start, end, h.center) < keep;
++}
++
++// A move's line is clear when it runs into no puddle's margin. The arc steps, the orbit steps, the probes, the nudge,
++// the last-resort step, the direct and the final moves, and the melee flank slots all use it.
 +inline bool DefilePathClear(Point start, Point end, std::vector<Hazard> const& defiles)
 +{
 +    float const dx = end.x - start.x, dy = end.y - start.y;
-+    if (!std::isfinite(dx) || !std::isfinite(dy) || !DefileClear(end, defiles))
++    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(end.x) || !std::isfinite(end.y))
 +        return false;
-+    for (Hazard const& h : defiles)
-+    {
-+        float const keep = h.radius + WinterDefileMargin;
-+        bool const within = Distance(start, h.center) < keep;
-+        if (within ? (start.x - h.center.x) * dx + (start.y - h.center.y) * dy < -0.01f
-+                   : SegmentDistance(start, end, h.center) < keep)
-+            return false;
-+    }
-+    return true;
++    return std::none_of(defiles.begin(), defiles.end(),
++                        [&](Hazard const& h) { return DefileLineBlocked(start, end, h); });
 +}
++
++// The puddle a line runs into, the nearest to the bot of those it does; -1 for none.
++inline int BlockingDefile(Point start, Point end, std::vector<Hazard> const& defiles)
++{
++    int best = -1;
++    for (int i = 0; i < static_cast<int>(defiles.size()); ++i)
++        if (DefileLineBlocked(start, end, defiles[i]) &&
++            (best < 0 || Distance(start, defiles[i].center) < Distance(start, defiles[best].center)))
++            best = i;
++    return best;
++}
++
++// A puddle across a winter walk (one on the ring between a bot and its spot, say) is walked round on its margin's
++// orbit, WinterOrbitClearance past the margin: from outside it along the tangent, then along the circle, `length`
++// yards. side +1 goes round it counterclockwise, -1 clockwise. An 8 yd chord of the orbit stays outside the margin.
++inline constexpr float WinterOrbitClearance = 1.0f;
++
++inline Point OrbitPoint(Point bot, Hazard const& h, int side, float length)
++{
++    float const orbit = h.radius + WinterDefileMargin + WinterOrbitClearance;
++    float const d = Distance(bot, h.center);
++    float const from = std::atan2(bot.y - h.center.y, bot.x - h.center.x);
++    float angle = from + static_cast<float>(side) * length / orbit;
++    if (d > orbit)
++    {
++        float const tangent = std::sqrt(d * d - orbit * orbit);
++        float const touch = from + static_cast<float>(side) * std::acos(orbit / d);
++        if (tangent >= length)
++        {
++            Point const t = {h.center.x + orbit * std::cos(touch), h.center.y + orbit * std::sin(touch)};
++            return {bot.x + (t.x - bot.x) / tangent * length, bot.y + (t.y - bot.y) / tangent * length};
++        }
++        angle = touch + static_cast<float>(side) * (length - tangent) / orbit;
++    }
++    return {h.center.x + orbit * std::cos(angle), h.center.y + orbit * std::sin(angle)};
++}
++
++// The detour round the puddles in the way, which keeps its side: a fresh smallest clear turn each tick sends a bot
++// whose ring walk a puddle blocks out one step and back in the next, for good. The bot walks the orbit of the puddle
++// its line runs into, the way it already goes round (`side`; 0 chooses the way that gains more toward the target, and
++// it is remembered). A step another puddle blocks walks that puddle's orbit the same way, so overlapping margins stay
++// on the same hand; a way blocked otherwise (the winter's line, sight, a Shadow Trap: usable() says no) turns the walk
++// round. Steps of 8, then 4, then 2 yd. nullopt when nothing blocks the line or neither way has a usable step.
++inline constexpr float OrbitSteps[] = {8.0f, 4.0f, 2.0f};
++
++template <class Usable>
++std::optional<Point> OrbitStep(Point bot, Point target, std::vector<Hazard> const& defiles, int& side, Usable usable)
++{
++    int const first = BlockingDefile(bot, target, defiles);
++    if (first < 0)
++        return std::nullopt;
++    auto const gain = [&](int s)
++    {
++        Point const q = OrbitPoint(bot, defiles[first], s, OrbitSteps[0]);
++        return (q.x - bot.x) * (target.x - bot.x) + (q.y - bot.y) * (target.y - bot.y);
++    };
++    int const way = side ? side : (gain(1) >= gain(-1) ? 1 : -1);
++    for (int const s : {way, -way})
++    {
++        std::vector<bool> walked(defiles.size(), false);
++        for (int at = first; at >= 0 && !walked[at];)
++        {
++            walked[at] = true;
++            for (float const length : OrbitSteps)
++            {
++                Point const q = OrbitPoint(bot, defiles[at], s, length);
++                if (usable(q))
++                {
++                    side = s;
++                    return q;
++                }
++            }
++            int const next = BlockingDefile(bot, OrbitPoint(bot, defiles[at], s, OrbitSteps[2]), defiles);
++            at = next == at ? -1 : next;
++        }
++    }
++    return std::nullopt;
++}
++
++// How long the action keeps the side of a detour it has stopped using: past that a new puddle is walked round afresh.
++inline constexpr unsigned OrbitMemoryMs = 10000;
++
++inline int OrbitSideKept(int side, unsigned sinceLastUseMs) { return sinceLastUseMs <= OrbitMemoryMs ? side : 0; }
 +
 +// A bot inside the winter whose way out (WinterStep) is not clear leaves by another exit: the nearest of WinterExits
 +// points spread round the exit circle (the ring a winter walk aims for, or the floor's edge while the ring is missing)
 +// whose line from the bot is clear, so a puddle on its way out sends it round the side instead of holding it there.
 +// The points are fixed round the center, so the exit a bot walks to stays a candidate and the walk left only shrinks.
-+// valid() (sight) is asked in order of distance. nullopt when every exit is blocked.
++// From the center itself every exit is as near: the one nearest the route's fallback bearing (the raid's side) comes
++// first, as for WinterStep. valid() (sight) is asked in that order. nullopt when every exit is blocked.
 +inline constexpr unsigned WinterExits = 48;
 +
 +template <class Valid>
 +std::optional<Point> WinterExit(WinterRoute const& route, Point bot, std::vector<Hazard> const& defiles, Valid valid)
 +{
 +    float const radius = route.ringMissing ? WinterRingEdge : WinterSafe(route.reach) + WinterSlack;
++    bool const centered = !(Distance(route.center, bot) > 0.5f);
 +    std::vector<std::pair<float, Point>> exits;
 +    for (unsigned i = 0; i < WinterExits; ++i)
 +    {
 +        float const angle = static_cast<float>(i) * 6.283185307f / static_cast<float>(WinterExits);
 +        Point const p = {route.center.x + radius * std::cos(angle), route.center.y + radius * std::sin(angle)};
++        float const along = std::cos(angle) * route.fallback.x + std::sin(angle) * route.fallback.y;
 +        if (DefilePathClear(bot, p, defiles))
-+            exits.push_back({Distance(bot, p), p});
++            exits.push_back({centered ? -along : Distance(bot, p), p});
 +    }
 +    std::stable_sort(exits.begin(), exits.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
 +    for (auto const& candidate : exits)
@@ -1853,25 +2024,34 @@ index e091c267..7834fc63 100644
 +}
 +
 +// Where a winter bot stands while Defile's margin covers its spot, so that it reaches a place and stops instead of
-+// circling a spot every step toward which is refused: the nearest clear point, with WinterSpotSlack to spare so that a
-+// stack or two of growth does not move it again, on the band from the ring out to the spot's own distance from the
-+// center (never inside the winter, never farther out than the spot). The spot itself while it is clear, and while the
-+// ring is missing (the route stops everyone at the edge then). nullopt when no point on the band is clear.
++// circling a spot every step toward which is refused: the nearest clear point, with WinterSpotSlack to spare, on the
++// band from the ring out to the spot's own distance from the center (never inside the winter, never farther out than
++// the spot). The point chosen before (`kept`) stays while it is still on the band and clear, so a stack or two of
++// growth (the slack) does not move the bot again, nor send it back and forth between two near-equal points. The spot
++// itself while it is clear, and while the ring is missing (the route stops everyone at the edge then). nullopt when no
++// point on the band is clear.
 +inline constexpr float WinterSpotSlack = 1.0f;
 +
-+inline std::optional<Point> ClearSpot(WinterRoute const& route, Point spot, std::vector<Hazard> const& defiles)
++inline std::optional<Point> ClearSpot(WinterRoute const& route, Point spot, std::vector<Hazard> const& defiles,
++                                      std::optional<Point> kept = std::nullopt)
 +{
 +    if (route.ringMissing || DefileClear(spot, defiles))
 +        return spot;
 +    float const ring = WinterSafe(route.reach) + WinterSlack;
 +    float const outer = std::max(Distance(route.center, spot), ring);
++    auto const onBand = [&](Point p)
++    {
++        float const r = Distance(route.center, p);
++        return r >= ring - 0.01f && r <= outer + 0.01f;
++    };
++    if (kept && onBand(*kept) && DefileClear(*kept, defiles))
++        return kept;
 +    std::optional<Point> best;
 +    float nearest = 0.0f;
 +    auto const consider = [&](Point p)
 +    {
-+        float const r = Distance(route.center, p), d = Distance(p, spot);
-+        if (r >= ring - 0.01f && r <= outer + 0.01f && DefileClear(p, defiles, WinterSpotSlack) &&
-+            (!best || d < nearest))
++        float const d = Distance(p, spot);
++        if (onBand(p) && DefileClear(p, defiles, WinterSpotSlack) && (!best || d < nearest))
 +        {
 +            best = p;
 +            nearest = d;
@@ -1929,7 +2109,7 @@ index ab9af9f4..6ed5d621 100644
  
      for (std::vector<std::string>::iterator i = allowedActions.begin(); i != allowedActions.end(); i++)
 diff --git a/tests/lich_king_mechanics_test.cpp b/tests/lich_king_mechanics_test.cpp
-index 1bc1e4a8..5328527c 100644
+index 1bc1e4a8..c8c9d166 100644
 --- a/tests/lich_king_mechanics_test.cpp
 +++ b/tests/lich_king_mechanics_test.cpp
 @@ -5,6 +5,7 @@
@@ -2329,10 +2509,15 @@ index 1bc1e4a8..5328527c 100644
      // Remorseless Winter: 45 yd from the boss, plus the bot's reach and a margin.
      CHECK(WinterSafe(1.5f) == 48.0f);
      CHECK(WinterSafe(2.5f) == 49.0f);
-@@ -364,6 +701,306 @@ int main()
+@@ -363,6 +700,551 @@ int main()
+     CHECK(!WinterFallbackAllowed(dpsNoRing, inner, {Platform.x + 43.0f, Platform.y})); // past the missing edge
      CHECK(!WinterFallbackAllowed({Platform, 1.5f, {1.0f, 0.0f}, true, true}, inner, {Platform.x + 43.0f, Platform.y}));
      CHECK(WinterFallbackAllowed(dpsNoRing, inner, {Platform.x + 41.0f, Platform.y}));
- 
++    // A tank outside its damage line (46.5 yd) never detours back in; inside it, it may.
++    CHECK(!WinterFallbackAllowed(tank, {Platform.x + 52.0f, Platform.y}, {Platform.x + 45.0f, Platform.y}));
++    CHECK(WinterFallbackAllowed(tank, {Platform.x + 52.0f, Platform.y}, {Platform.x + 47.0f, Platform.y}));
++    CHECK(WinterFallbackAllowed(tank, {Platform.x + 46.0f, Platform.y}, {Platform.x + 40.0f, Platform.y}));
++
 +    // Defile and the winter's moves: every check judges a puddle by its core reach plus one margin.
 +    auto const at = [&](float x, float y) { return Point{Platform.x + x, Platform.y + y}; };
 +    {
@@ -2382,10 +2567,11 @@ index 1bc1e4a8..5328527c 100644
 +    }
 +
 +    // The winter action's move choice without the engine (TryMoveToPosition without sight and Shadow Traps): the routed
-+    // step, a clear exit instead when the way out is blocked inside, else the direct line, the 8 yd arc steps, the
-+    // probes, the nudge and the last-resort step away from the nearest puddle. nullopt: it stays (returns false).
-+    auto const winterMove = [&](WinterRoute const& route, Point self, Point target,
-+                                std::vector<Hazard> const& defiles) -> std::optional<Point>
++    // step, a clear exit instead when the way out is blocked inside, else the direct line, the orbit step round the
++    // puddle in the way (keeping `side`), the 8 yd arc steps, the probes, the nudge and the last-resort step away from
++    // the nearest puddle. nullopt: it stays (returns false).
++    auto const winterMove = [&](WinterRoute const& route, Point self, Point target, std::vector<Hazard> const& defiles,
++                                int& side) -> std::optional<Point>
 +    {
 +        Point step = WinterStep(route, self, target);
 +        if (WinterWaits(self, step, target))
@@ -2403,6 +2589,8 @@ index 1bc1e4a8..5328527c 100644
 +        Point const dir = {(step.x - self.x) / d, (step.y - self.y) / d};
 +        auto const fallback = [&](Point p)
 +        { return WinterFallbackAllowed(route, self, p) && DefilePathClear(self, p, defiles); };
++        if (std::optional<Point> const orbit = OrbitStep(self, step, defiles, side, fallback))
++            return orbit;
 +        for (int i = 1; i <= 8; ++i)
 +            for (int sign : {1, -1})
 +            {
@@ -2426,14 +2614,14 @@ index 1bc1e4a8..5328527c 100644
 +            float const away = Distance(self, nearest->center);
 +            Point const p = {self.x + (self.x - nearest->center.x) / away * 5.0f,
 +                             self.y + (self.y - nearest->center.y) / away * 5.0f};
-+            if (WinterFallbackAllowed(route, self, p))
++            if (fallback(p))
 +                return p;
 +        }
 +        return std::nullopt;
 +    };
 +    struct RouteWalk
 +    {
-+        bool reached = false, entered = false, stopped = false;
++        bool reached = false, entered = false, stopped = false, reentered = false;
 +        unsigned moves = 0;
 +        float walked = 0.0f, leftAfter = -1.0f;
 +        Point end{};
@@ -2445,16 +2633,18 @@ index 1bc1e4a8..5328527c 100644
 +    {
 +        RouteWalk result;
 +        Point bot = start;
++        int side = 0;
 +        for (unsigned move = 0; move < 300; ++move)
 +        {
 +            if (result.leftAfter < 0.0f && !InsideWinter(route.center, bot, route.reach))
 +                result.leftAfter = result.walked;
++            result.reentered |= result.leftAfter >= 0.0f && Distance(route.center, bot) < WinterLine(route) - 0.01f;
 +            if (Distance(bot, target) <= tolerance)
 +            {
 +                result.reached = true;
 +                break;
 +            }
-+            std::optional<Point> const next = winterMove(route, bot, target, defiles);
++            std::optional<Point> const next = winterMove(route, bot, target, defiles, side);
 +            if (!next)
 +            {
 +                result.stopped = true;
@@ -2562,7 +2752,8 @@ index 1bc1e4a8..5328527c 100644
 +            box.push_back({{self.x + 15.0f * std::cos(a), self.y + 15.0f * std::sin(a)}, 12.0f});
 +        }
 +        CHECK(!WinterExit(dps, self, box, valid));
-+        CHECK(!winterMove(dps, self, frostRanged[2], box));
++        int side = 0;
++        CHECK(!winterMove(dps, self, frostRanged[2], box, side));
 +        CHECK(!MoveUnderWay(false, std::nullopt, self, true));
 +        // Sight: an exit the bot cannot see is passed over for the next nearest.
 +        std::vector<Hazard> const one = {{at(0.0f, 30.0f), 10.0f}};
@@ -2586,6 +2777,197 @@ index 1bc1e4a8..5328527c 100644
 +        CHECK(!MoveUnderWay(false, step, step, false));                        // stopped (a stun)
 +        CHECK(!MoveUnderWay(false, step, {step.x + 10.0f, step.y}, true));     // another move: CommitMove clears it
 +        CHECK(!MoveUnderWay(false, std::nullopt, step, true));                 // no step
++    }
++
++    // The puddle a line runs into first, and the orbit round it.
++    {
++        std::vector<Hazard> const two = {{at(30.0f, 0.0f), 12.0f}, {at(60.0f, 0.0f), 12.0f}};
++        CHECK(BlockingDefile(at(0.0f, 0.0f), at(90.0f, 0.0f), two) == 0);
++        CHECK(BlockingDefile(at(90.0f, 0.0f), at(0.0f, 0.0f), two) == 1);
++        CHECK(BlockingDefile(at(0.0f, 30.0f), at(90.0f, 30.0f), two) == -1);
++        CHECK(DefileLineBlocked(at(0.0f, 0.0f), at(20.0f, 0.0f), two[0]));  // ends in the margin
++        CHECK(!DefileLineBlocked(at(30.0f, 14.0f), at(30.0f, 20.0f), two[0])); // leaves it straight away
++        // From outside, along the tangent; on the orbit, chords of every step length stay outside the margin and go
++        // round the way asked (the cross product's sign).
++        for (float reach = 10.0f; reach <= 25.0f; reach += 0.5f)
++        {
++            Hazard const h = {at(30.0f, 0.0f), reach};
++            float const orbit = reach + WinterDefileMargin + WinterOrbitClearance;
++            for (int n = 0; n < 24; ++n)
++            {
++                float const a = static_cast<float>(n) * 0.261799388f;
++                Point const on = {h.center.x + orbit * std::cos(a), h.center.y + orbit * std::sin(a)};
++                Point const outside = {h.center.x + (orbit + 20.0f) * std::cos(a),
++                                       h.center.y + (orbit + 20.0f) * std::sin(a)};
++                for (int side : {1, -1})
++                {
++                    for (float const length : OrbitSteps)
++                    {
++                        Point const q = OrbitPoint(on, h, side, length);
++                        CHECK(DefilePathClear(on, q, {h}) && Distance(on, q) <= length + 0.01f);
++                        float const turn = (on.x - h.center.x) * (q.y - on.y) - (on.y - h.center.y) * (q.x - on.x);
++                        CHECK(turn * static_cast<float>(side) > 0.0f);
++                    }
++                    Point const q = OrbitPoint(outside, h, side, 8.0f);
++                    CHECK(std::abs(Distance(outside, q) - 8.0f) < 0.01f && DefilePathClear(outside, q, {h}));
++                    float const turn =
++                        (outside.x - h.center.x) * (q.y - outside.y) - (outside.y - h.center.y) * (q.x - outside.x);
++                    CHECK(turn * static_cast<float>(side) > 0.0f);
++                }
++            }
++        }
++    }
++    // The detour keeps its side: a remembered way round is kept though the other gains more, a way that is blocked
++    // turns the walk round, and a step another puddle blocks walks that puddle's orbit the same way.
++    {
++        auto const anywhere = [](Point) { return true; };
++        auto const turnOf = [](Point from, Point to, Point c)
++        { return (from.x - c.x) * (to.y - from.y) - (from.y - c.y) * (to.x - from.x); };
++        std::vector<Hazard> const one = {{at(30.0f, 0.0f), 12.0f}};
++        Point const self = at(0.0f, 2.0f), target = at(60.0f, 0.0f); // the puddle is in the way, a little below
++        int side = 0;
++        std::optional<Point> const fresh = OrbitStep(self, target, one, side, anywhere);
++        CHECK(fresh && side != 0 && turnOf(self, *fresh, one[0].center) * static_cast<float>(side) > 0.0f);
++        int const chosen = side;
++        int kept = -chosen;
++        std::optional<Point> const stays = OrbitStep(self, target, one, kept, anywhere);
++        CHECK(stays && kept == -chosen && turnOf(self, *stays, one[0].center) * static_cast<float>(kept) > 0.0f);
++        // The remembered way is blocked: the walk turns round and remembers that.
++        int blocked = -chosen;
++        std::optional<Point> const turned =
++            OrbitStep(self, target, one, blocked, [&](Point p)
++                      { return turnOf(self, p, one[0].center) * static_cast<float>(chosen) > 0.0f; });
++        CHECK(turned && blocked == chosen);
++        int none = 1;
++        CHECK(!OrbitStep(self, target, one, none, [](Point) { return false; }) && none == 1);
++        CHECK(!OrbitStep(self, at(0.0f, 40.0f), one, none, anywhere)); // nothing in the way
++        // Overlapping margins: from the first's orbit just short of the second's margin, every step on round the first
++        // runs into the second, so the step walks the second's orbit, counterclockwise too.
++        std::vector<Hazard> const pair = {{at(30.0f, 0.0f), 12.0f}, {at(44.0f, 10.0f), 12.0f}};
++        Point const below = {pair[0].center.x + 16.0f * std::cos(-0.418879f),
++                             pair[0].center.y + 16.0f * std::sin(-0.418879f)};
++        int ccw = 1;
++        auto const clearOfBoth = [&](Point p) { return DefilePathClear(below, p, pair); };
++        std::optional<Point> const round = OrbitStep(below, at(30.0f, 40.0f), pair, ccw, clearOfBoth);
++        CHECK(round && ccw == 1);
++        float const secondOrbit = 12.0f + WinterDefileMargin + WinterOrbitClearance;
++        CHECK(round && std::abs(Distance(*round, pair[1].center) - secondOrbit) < 0.01f);
++        CHECK(round && turnOf(below, *round, pair[1].center) > 0.0f);
++        // The side is kept 10 s after its last use.
++        CHECK(OrbitSideKept(-1, 0) == -1 && OrbitSideKept(1, OrbitMemoryMs) == 1);
++        CHECK(OrbitSideKept(1, OrbitMemoryMs + 1) == 0);
++    }
++    // From the center itself, WinterExit's exits are all as near: the one nearest the raid's side comes first.
++    {
++        WinterRoute const north = {Platform, 1.5f, {0.0f, 1.0f}, false, false};
++        CHECK(Distance(*WinterExit(north, Platform, {}, valid), at(0.0f, 50.0f)) < 0.01f);
++        CHECK(Distance(*WinterExit(dps, Platform, {}, valid), at(50.0f, 0.0f)) < 0.01f);
++        CHECK(Distance(*WinterExit(north, at(0.4f, 0.0f), {}, valid), at(0.0f, 50.0f)) < 0.01f);
++        std::vector<Hazard> const raidSide = {{at(0.0f, 30.0f), 10.0f}};
++        std::optional<Point> const beside = WinterExit(north, Platform, raidSide, valid);
++        CHECK(beside && std::abs(std::abs(std::atan2(beside->x - Platform.x, beside->y - Platform.y)) - 0.523598776f) <
++                            0.01f); // 30 degrees off the raid's side, the nearest clear
++        // Off the center, the nearest exit wins as before.
++        CHECK(Distance(*WinterExit(north, at(10.0f, 0.0f), {}, valid), at(50.0f, 0.0f)) < 0.01f);
++    }
++    // The stand-in is kept while it stays clear: a stack or two of growth (the slack) does not move it, nor does a
++    // stand-in go back and forth between two near-equal points; only once it is covered is a new one chosen.
++    {
++        float const bearing = std::atan2(frost[2].y - Platform.y, frost[2].x - Platform.x);
++        std::vector<Hazard> puddle = {{at(45.0f * std::cos(bearing), 45.0f * std::sin(bearing)), 15.0f}};
++        std::optional<Point> const first = ClearSpot(tank, frost[2], puddle);
++        CHECK(first.has_value());
++        unsigned stacks = 0;
++        while (first && DefileClear(*first, puddle) && stacks < 40)
++        {
++            std::optional<Point> const again = ClearSpot(tank, frost[2], puddle, first);
++            CHECK(again && Distance(*again, *first) < 0.001f);
++            puddle[0].radius += 0.5f;
++            ++stacks;
++        }
++        CHECK(stacks >= 3); // at least the slack's two stacks, and the one it is first chosen at
++        std::optional<Point> const next = ClearSpot(tank, frost[2], puddle, first);
++        CHECK(next && Distance(*next, *first) > 0.001f && DefileClear(*next, puddle, WinterSpotSlack));
++        CHECK(Distance(*ClearSpot(tank, frost[2], {}, first), frost[2]) < 0.001f);            // clear spot: itself
++        CHECK(Distance(*ClearSpot(tank, frost[2], puddle, Platform), *next) < 0.001f);        // kept inside: ignored
++        // Over many layouts and one stack at a time: fresh choices jump, kept ones move only when covered.
++        unsigned layouts = 0, freshJumps = 0, keptJumps = 0, freshFlips = 0, keptFlips = 0;
++        for (Point own : spots)
++        {
++            float const b = std::atan2(own.y - Platform.y, own.x - Platform.x);
++            for (int da = -40; da <= 40; da += 10)
++                for (float out = 36.0f; out <= 56.0f; out += 4.0f)
++                {
++                    std::vector<Hazard> grow = {
++                        {at(out * std::cos(b + static_cast<float>(da) * 0.0174533f),
++                            out * std::sin(b + static_cast<float>(da) * 0.0174533f)),
++                         10.0f}};
++                    std::optional<Point> keptPoint, freshPrev, keptPrev;
++                    std::vector<Point> freshSeen, keptSeen;
++                    for (; grow[0].radius <= 22.0f; grow[0].radius += 0.5f)
++                    {
++                        std::optional<Point> const f = ClearSpot(tank, own, grow);
++                        keptPoint = ClearSpot(tank, own, grow, keptPoint);
++                        if (!f || !keptPoint || Distance(*f, own) < 0.001f)
++                            continue;
++                        ++layouts;
++                        freshJumps += freshPrev && Distance(*f, *freshPrev) > 2.0f;
++                        keptJumps += keptPrev && Distance(*keptPoint, *keptPrev) > 2.0f && DefileClear(*keptPrev, grow);
++                        auto const flips = [](std::vector<Point> const& seen, Point p)
++                        {
++                            return seen.size() >= 2 && Distance(seen.back(), p) > 2.0f &&
++                                   std::any_of(seen.begin(), seen.end() - 1,
++                                               [&](Point q) { return Distance(q, p) < 0.5f; });
++                        };
++                        freshFlips += flips(freshSeen, *f);
++                        keptFlips += flips(keptSeen, *keptPoint);
++                        freshSeen.push_back(*f);
++                        keptSeen.push_back(*keptPoint);
++                        freshPrev = f;
++                        keptPrev = keptPoint;
++                    }
++                }
++        }
++        CHECK(layouts > 1000 && keptJumps == 0 && keptFlips == 0 && freshJumps > 0);
++        std::cout << "winter stand-ins over " << layouts << " growth steps: fresh moved over 2 yd " << freshJumps
++                  << " times and went back " << freshFlips << ", kept 0 and " << keptFlips << '\n';
++    }
++
++    // The ring walk a puddle blocks (the reviewer's layouts): a bot on the ring at -60..60 degrees, its spot at 90 on
++    // the ring's far side, a puddle on the ring between them. Every walk, whole steps or re-planned every 1.4 yd,
++    // reaches the spot without entering a puddle, and nobody walks back into the winter.
++    {
++        unsigned runs = 0, reached = 0, entered = 0, reentered = 0;
++        Point const spot = at(0.0f, 57.3f);
++        for (bool const tankRole : {true, false})
++            for (float const stride : {0.0f, 1.4f})
++                for (int sb = -60; sb <= 60; sb += 10)
++                {
++                    Point const start = at(50.0f * std::cos(static_cast<float>(sb) * 0.0174533f),
++                                           50.0f * std::sin(static_cast<float>(sb) * 0.0174533f));
++                    for (int pb = sb + 10; pb < 90; pb += 5)
++                        for (float const out : {44.0f, 48.0f, 52.0f, 56.0f})
++                            for (float const reach : {10.0f, 12.0f, 15.0f})
++                            {
++                                std::vector<Hazard> const puddle = {
++                                    {at(out * std::cos(static_cast<float>(pb) * 0.0174533f),
++                                        out * std::sin(static_cast<float>(pb) * 0.0174533f)),
++                                     reach}};
++                                if (Distance(start, puddle[0].center) < reach + 3.0f)
++                                    continue;
++                                WinterRoute const& route = tankRole ? tank : dps;
++                                Point const target = ClearSpot(route, spot, puddle).value_or(spot);
++                                RouteWalk const w =
++                                    routeWalk(route, start, target, puddle, tankRole ? 3.0f : 2.0f, stride);
++                                ++runs;
++                                reached += w.reached;
++                                entered += w.entered;
++                                reentered += w.reentered;
++                            }
++                }
++        CHECK(runs == 4u * 2197u && reached == runs && entered == 0 && reentered == 0);
++        std::cout << "winter ring walks blocked by a puddle: " << reached << " of " << runs << " reached, " << entered
++                  << " entered a puddle\n";
 +    }
 +
 +    // Random puddles round the winter spots (1-2 puddles 20-43 yd out near a spot's bearing, 10-18 yd): every role
@@ -2633,10 +3015,53 @@ index 1bc1e4a8..5328527c 100644
 +                  << moved << " stood in for), " << entered << " entered a puddle, at most " << worst << " moves\n";
 +    }
 +
++    // The same with the puddles ON the ring between the bot and its spot: 1-2 puddles 44-58 yd out at bearings between
++    // the bot's and the spot's (the shorter way), the bot inside the winter or out on the ring 40-150 degrees from its
++    // spot. Every role reaches its spot or its stand-in, never entering a puddle; nobody walks back into the winter.
++    {
++        std::uint32_t seed = 20261219u;
++        auto const roll = [&](float lo, float hi)
++        {
++            seed = seed * 1664525u + 1013904223u;
++            return lo + (hi - lo) * static_cast<float>(seed >> 8) / 16777216.0f;
++        };
++        unsigned cases = 0, reached = 0, entered = 0, reentered = 0, worst = 0;
++        for (unsigned n = 0; n < 1200; ++n)
++        {
++            unsigned const k = n % 3, role = (n / 3) % 3; // 0 ranged, 1 melee, 2 tank
++            Point const own =
++                role == 0 ? frostRanged[k] : role == 2 ? frost[k] : WinterSpot(frost[k], frostRanged[k], false);
++            WinterRoute const& route = role == 2 ? tank : dps;
++            float const spotBearing = std::atan2(own.y - Platform.y, own.x - Platform.x);
++            float const gap = roll(0.7f, 2.6f) * (roll(0.0f, 1.0f) < 0.5f ? 1.0f : -1.0f);
++            float const startBearing = spotBearing + gap;
++            float const startOut = (n / 9) % 2 ? roll(48.5f, 62.0f) : roll(5.0f, 40.0f);
++            Point const start = at(startOut * std::cos(startBearing), startOut * std::sin(startBearing));
++            std::vector<Hazard> defiles;
++            for (unsigned i = 0, count = roll(0.0f, 3.0f) < 1.0f ? 2u : 1u; i < count; ++i)
++            {
++                float const a = startBearing - gap * roll(0.2f, 0.8f), out = roll(44.0f, 58.0f);
++                defiles.push_back({at(out * std::cos(a), out * std::sin(a)), roll(10.0f, 18.0f)});
++            }
++            if (!std::all_of(defiles.begin(), defiles.end(),
++                             [&](Hazard const& h) { return Distance(start, h.center) >= h.radius + 3.0f; }))
++                continue;
++            Point const target = ClearSpot(route, own, defiles).value_or(own);
++            RouteWalk const ringWalk = routeWalk(route, start, target, defiles, role == 2 ? 3.0f : 2.0f, 0.0f);
++            ++cases;
++            reached += ringWalk.reached;
++            entered += ringWalk.entered;
++            reentered += ringWalk.reentered;
++            worst = std::max(worst, ringWalk.moves);
++        }
++        CHECK(cases > 900 && reached == cases && entered == 0 && reentered == 0);
++        std::cout << "winter routes with puddles on the ring: " << reached << " of " << cases << " reached, " << entered
++                  << " entered a puddle, at most " << worst << " moves\n";
++    }
+ 
      // The walk to the center: in combat, passive, on a point move, at or below 70%, before the cast.
      CHECK(WinterComing(true, true, true, 70.0f, false));
-     CHECK(WinterComing(true, true, true, 2.0f, false)); // a burst far below 40% still counts
-@@ -478,6 +1115,147 @@ int main()
+@@ -478,6 +1360,147 @@ int main()
          CHECK(moved && Distance(mover.last, quake) < 0.01f);
      }
  

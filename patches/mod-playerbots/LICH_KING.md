@@ -278,9 +278,9 @@ stacking held the raid in one place for the puddle.
   because its moves keep clear of Defile themselves. Every check it makes
   judges a puddle the same way, by its core reach plus 3 yards (a yard past
   the dodge's own hazard, so a bot the winter action parks is never one the
-  dodge moves on): a destination, the direct line, the arc steps, the probes,
-  the small nudge, the straight move, a melee flank slot, and whether a bot
-  must evacuate. A line is checked along its whole length; it may leave a
+  dodge moves on): a destination, the direct line, the orbit and arc steps,
+  the probes, the small nudge, the last-resort step, the straight move, a melee
+  flank slot, and whether a bot must evacuate. A line is checked along its whole length; it may leave a
   margin it starts in, straight away from that puddle, and enters no other.
   With no clear step the bot stays put rather than step into a puddle. Every
   other self-target move, such as a combat-stay bot's return to its stay spot,
@@ -288,8 +288,9 @@ stacking held the raid in one place for the puddle.
   - **A covered spot.** When a puddle's margin covers a winter spot (a frost
     spot, the ranged spot or the melee midpoint), the bots use the nearest
     clear point between the ring (50 yards out) and the spot's own distance,
-    with a yard to spare so that one more stack does not move them again.
-    Before, a destination needed 6 yards past the reach while a detour step
+    with a yard to spare. Each bot keeps the point it chose while that point
+    is still clear, so one or two more stacks do not move it again, nor does
+    it go back and forth between two near-equal points. Before, a destination needed 6 yards past the reach while a detour step
     needed 3, so a bot circled a spot it could never step onto: in 25-man a
     puddle 40 yards out on the frost spot's bearing kept the main tank from
     his adds and the ranged bots off sphere duty.
@@ -300,8 +301,20 @@ stacking held the raid in one place for the puddle.
     way; boxed in by puddles, or waiting at the edge for the ring, the bot lets
     the rest of its turn run, heals included. A bot 17 yards out with a puddle
     30 yards out on its way now leaves after 36 yards of walking (31 straight
-    out); before, it stood in the winter. The Defile evacuation outside the
-    winter holds the tick only on a move it sends.
+    out); before, it stood in the winter. A bot on the boss at the very
+    center, where every exit is as near, takes the one nearest the raid's
+    side. The Defile evacuation outside the winter holds the tick only on a
+    move it sends.
+  - **A puddle on the ring.** A puddle on the ring between a bot and its spot
+    used to send the ring walk round in a loop: the smallest clear turn took a
+    step out past it, then the next one took a step back in (and a tank's
+    detour went back into the winter, where its way out brought it straight
+    back). The bot now walks round the puddle on a circle a yard outside its
+    margin, along the tangent first, and keeps going round the same way until
+    its line to the spot is clear; a puddle that overlaps it is walked round
+    the same way, and a way that runs into the winter turns the walk round. It
+    keeps that side for 10 s after its last detour step. A tank outside the
+    winter never detours back in.
 - **Between puddles** (most of phase 2), DPS assist, tank assist and raid-target
   attack run again, so a bot whose Val'kyr died picks the boss up; the
   safe-target and safe-move checks still keep them out of the puddles.
@@ -326,11 +339,13 @@ carried death per Val'kyr wave, and no first-tick Defile hit on anyone but the
 target. Watch `lk_mechanic` codes `valkyr_stun`, `valkyr_slow`,
 `valkyr_rescue`, `defile_drop`, `platform_dodge`, `partial_step` and
 `no_safe_path`, and any `lk_mechanic_inactive` line. On the second winter, no
-bot should circle its spot or stand in the winter beside a puddle. The rules
-are in `LichKingMechanicsPolicy.h` and run in
-`tests/lich_king_mechanics_test.cpp`, including the winter moves round
-leftover puddles (in 900 random layouts round the frost spots every role
-reaches its spot, or the point standing in for it, and none enters a puddle),
+bot should circle its spot or walk back and forth beside a puddle, or stand
+in the winter beside one. The rules are in `LichKingMechanicsPolicy.h` and run
+in `tests/lich_king_mechanics_test.cpp`, including the winter moves round
+leftover puddles (in 900 random layouts round the frost spots, about 1,100
+with the puddles on the ring between a bot and its spot, and all 2,197 of
+the reviewer's blocked ring walks for a tank and a non-tank, every walk
+reaches its spot or the point standing in for it, and none enters a puddle),
 a simulated 20-member stack (with the disc nobody is within 10 yards
 as the puddle lands; without it, 2 are) and modelled 25-man waves with
 scattered grabs (693k health, 90k raid damage, slows, no stuns, lost past
