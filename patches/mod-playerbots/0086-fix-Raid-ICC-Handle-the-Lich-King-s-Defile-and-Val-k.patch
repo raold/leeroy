@@ -1,6 +1,6 @@
-From 94cdd8e066521029a14c5d85c3ce2c2331b21285 Mon Sep 17 00:00:00 2001
+From 3ac2ce6572196783f78f5cc3039ff1e481c19c2d Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 18 Dec 2026 15:09:42 -0500
+Date: Fri, 18 Dec 2026 15:11:09 -0500
 Subject: [PATCH 86/86] fix(Raid/ICC): Handle the Lich King's Defile and
  Val'kyrs in phase 2
 
@@ -47,7 +47,7 @@ the Defile reach by difficulty, the partial step and the dodge retry.
 ---
  src/Ai/Raid/ICC/Action/ICCActions.h           |   9 +
  src/Ai/Raid/ICC/Action/ICCActions_LK.cpp      |  54 +--
- .../ICC/Action/ICCActions_LKMechanics.cpp     | 295 +++++++++++----
+ .../ICC/Action/ICCActions_LKMechanics.cpp     | 296 +++++++++++----
  src/Ai/Raid/ICC/ICCMultipliers.cpp            |  19 +-
  src/Ai/Raid/ICC/ICCScripts.cpp                |  14 +
  src/Ai/Raid/ICC/ICCScripts.h                  |   3 +
@@ -58,7 +58,7 @@ the Defile reach by difficulty, the partial step and the dodge retry.
  src/Bot/Engine/Action/Action.h                |   2 +
  src/Bot/Engine/PassiveMultiplier.cpp          |   3 +
  tests/lich_king_mechanics_test.cpp            | 338 +++++++++++++++++-
- 13 files changed, 867 insertions(+), 141 deletions(-)
+ 13 files changed, 868 insertions(+), 141 deletions(-)
 
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions.h b/src/Ai/Raid/ICC/Action/ICCActions.h
 index 59a131e8..9773ff1a 100644
@@ -221,12 +221,16 @@ index 0ebc8c9a..41b28068 100644
  
  bool IccLichKingAddsAction::HandleVileSpiritMechanics()
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
-index 06ad9b46..12ccc6ea 100644
+index 06ad9b46..ed641fc9 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LKMechanics.cpp
-@@ -4,11 +4,18 @@
+@@ -3,11 +3,19 @@
+  * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
   * or (at your option) any later version.
   */
++#include <algorithm>
++#include <limits>
++
  #include "ICCActions.h"
 +#include "ICCScripts.h"
 +#include "ICCShared.h"
@@ -238,12 +242,9 @@ index 06ad9b46..12ccc6ea 100644
  #include "Spell.h"
 +#include "SpellAuraEffects.h"
  #include "SpellMgr.h"
-+#include <algorithm>
-+#include <limits>
  
  namespace
- {
-@@ -17,6 +24,7 @@ constexpr uint32 Encounter = 12;
+@@ -17,6 +25,7 @@ constexpr uint32 Encounter = 12;
  constexpr uint32 TerenasNormal = 36823, SpiritWarden = 36824, TerenasHeroic = 39217;
  constexpr uint32 Defile = 38757, Valkyr = 36609, Vile = 37799, Wicked = 39190, Bomb = 39189;
  constexpr uint32 NormalTeleport = 72546, HeroicTeleport = 73655, SoulRip = 69397;
@@ -251,7 +252,7 @@ index 06ad9b46..12ccc6ea 100644
  
  Point XY(WorldObject const* object) { return {object->GetPositionX(), object->GetPositionY()}; }
  bool Heroic(Player* player)
-@@ -28,22 +36,86 @@ bool InRoom(Unit* unit)
+@@ -28,22 +37,86 @@ bool InRoom(Unit* unit)
  {
      return Distance(XY(unit), Frostmourne) < 45.0f && std::abs(unit->GetPositionZ() - FrostmourneZ) < 35.0f;
  }
@@ -345,7 +346,7 @@ index 06ad9b46..12ccc6ea 100644
  LichKingMechanics::Room IccLichKingMechanicsAction::RoomFor(Player* player)
  {
      if (!Active(player))
-@@ -74,9 +146,11 @@ void IccLichKingMechanicsAction::Refresh(bool force)
+@@ -74,9 +147,11 @@ void IccLichKingMechanicsAction::Refresh(bool force)
      priorityTarget.Clear();
      terenas.Clear();
      move = drop = false;
@@ -357,7 +358,7 @@ index 06ad9b46..12ccc6ea 100644
      bool const inside = room == Room::Normal || room == Room::Heroic;
      if (!inside && std::abs(bot->GetPositionZ() - PlatformZ) > 8.0f)
          return;
-@@ -102,9 +176,10 @@ void IccLichKingMechanicsAction::Refresh(bool force)
+@@ -102,9 +177,10 @@ void IccLichKingMechanicsAction::Refresh(bool force)
          if (!creature || !creature->IsAlive() || InRoom(creature) != inside)
              continue;
          uint32 const entry = creature->GetEntry(); // Core retains the normal entry on all four difficulties.
@@ -370,7 +371,7 @@ index 06ad9b46..12ccc6ea 100644
              priorityTarget = creature->GetGUID();
          if (!inside && entry == Defile && std::abs(creature->GetPositionZ() - bot->GetPositionZ()) < 6.0f)
              hazards.push_back({XY(creature), DefileRadius(creature->GetObjectScale())});
-@@ -125,38 +200,43 @@ void IccLichKingMechanicsAction::Refresh(bool force)
+@@ -125,38 +201,43 @@ void IccLichKingMechanicsAction::Refresh(bool force)
                  spiritDistance = distance;
              }
          }
@@ -438,7 +439,7 @@ index 06ad9b46..12ccc6ea 100644
          priorityTarget = spirit->GetGUID();
      move = drop || Threatened(XY(bot), hazards);
  }
-@@ -201,42 +281,51 @@ void IccLichKingMechanicsAction::Note(char const* code, bool success, uint32 ent
+@@ -201,42 +282,51 @@ void IccLichKingMechanicsAction::Note(char const* code, bool success, uint32 ent
  bool IccLichKingMechanicsAction::MoveSafely()
  {
      bool const inside = room == Room::Heroic || room == Room::Normal;
@@ -522,7 +523,7 @@ index 06ad9b46..12ccc6ea 100644
      if (!destination)
      {
          Note("no_safe_path", false);
-@@ -246,9 +335,25 @@ bool IccLichKingMechanicsAction::MoveSafely()
+@@ -246,9 +336,25 @@ bool IccLichKingMechanicsAction::MoveSafely()
      float z = bot->GetPositionZ();
      bot->UpdateAllowedPositionZ(destination->x, destination->y, z);
      bot->CastStop();
@@ -551,7 +552,7 @@ index 06ad9b46..12ccc6ea 100644
      return moved;
  }
  
-@@ -271,6 +376,51 @@ bool IccLichKingMechanicsAction::HealTerenas(Unit* target)
+@@ -271,6 +377,51 @@ bool IccLichKingMechanicsAction::HealTerenas(Unit* target)
      return cast;
  }
  
@@ -603,7 +604,7 @@ index 06ad9b46..12ccc6ea 100644
  bool IccLichKingMechanicsAction::Execute(Event /*event*/)
  {
      if (!Active(bot))
-@@ -303,15 +453,10 @@ bool IccLichKingMechanicsAction::Execute(Event /*event*/)
+@@ -303,15 +454,10 @@ bool IccLichKingMechanicsAction::Execute(Event /*event*/)
      }
      if (HealTerenas(terenas.IsEmpty() ? nullptr : botAI->GetUnit(terenas)))
          return true;
