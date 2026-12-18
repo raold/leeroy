@@ -140,6 +140,8 @@ class RaidNight:
         self._votes = []
         self._adoption = None
         self._adopted = False
+        self._held_group = None  # his newest group event that arrived while the last raid was closing
+        self._skip_logged = None
         self._added_tanks = set()  # members of his group his add command filled a tank slot with
 
     @property
@@ -277,6 +279,7 @@ class RaidNight:
             self._check(epoch)
 
     async def on_hello(self, ev):
+        self._held_group = None
         if not self._login_seen and not self.active:
             self.state = State.IDLE
             self._call_due = None
@@ -335,6 +338,7 @@ class RaidNight:
         if ev.guid != self.ports.human_guid or not ev.human or not self._present:
             return
         self._present = False
+        self._held_group = None
         self._last_logout = self.ports.clock.now()
         self._end("logout")
         self._disband = (self._last_logout + self.cfg.disband_after_logout_min * 60, self._epoch)
@@ -362,6 +366,7 @@ class RaidNight:
             return
         self._lapse_due()
         if self.active and is_end(ev.text):
+            self._held_group = None
             self._end("called")
             return
         if self.active:
@@ -403,6 +408,9 @@ class RaidNight:
     async def on_group(self, ev):
         """His own group's raid ends with the group: he left it, or none of its members is in it
         any more. A called raid's group is the mind's; that raid keeps its own ends."""
+        if self._held_group is not None and (ev.leader_guid != self.ports.human_guid
+                                             or self.ports.human_guid not in ev.members):
+            self._held_group = None
         if (self._adopted and self.run is not None and self.state in {State.ASSEMBLING, State.RUNNING}
                 and (self.ports.human_guid not in ev.members or not set(self.run.plan.members) & set(ev.members))):
             self._end("disbanded")
@@ -422,7 +430,9 @@ class RaidNight:
         26, 2026-11-25: Ulduar 618 stayed open while his 25 killed four bosses in 635, all dropped).
         """
         if ev.leader_guid != self.ports.human_guid or not self._present or not self.ports.human_online():
+            self._held_group = None
             return
+        self._held_group = None
         self._added_tanks = ({g for g in self._added_tanks if g in ev.members}
                              | {a.guid for a in ev.added if a.role == "tank" and a.guid in ev.members})
         if not self.active and self.run is None:
@@ -430,17 +440,35 @@ class RaidNight:
                 self.ports.conn.execute("DELETE FROM meta WHERE key=?", (FORMED_GROUP_KEY,))
         raid = next((r for r in CATALOG.values() if r.map_id == ev.map), None)
         mode = _DIFFICULTIES.get(ev.difficulty)
-        if (raid is None or mode is None or self._adoption is not None
-                or type(ev.instance_id) is not int or not 0 < ev.instance_id <= 0xFFFFFFFF
-                or validate(raid, *mode, raid.min_tier) is not None):
+        if self._adoption is not None:
+            return
+        if raid is None:
+            self._skip(ev, "unknown_raid")
+            return
+        if mode is None or type(ev.instance_id) is not int or not 0 < ev.instance_id <= 0xFFFFFFFF:
+            self._skip(ev, "invalid_mode")
+            return
+        if validate(raid, *mode, raid.min_tier) is not None:
+            self._skip(ev, "tier")
             return
         if self._moved(raid, ev.instance_id):
             old = self.session
             log.info("guild_raid_moved raid_id=%d from_map=%d from_instance=%d map=%d instance=%d",
                      old.raid_id, old.ctx.map_id, old.ctx.instance_id, ev.map, ev.instance_id)
             self._end("new_instance")
-        elif self.active or self.run is not None:
+        elif self.run is None and self._closing and self.state not in {State.FORMING, State.ASSEMBLING, State.RUNNING}:
+            # The last raid is still closing (a copy swap can end it a breath before this event). Keep the newest
+            # and take it again when the close drains, with every guard checked then.
+            if self._skip_logged != ("held", ev.map, ev.instance_id):
+                self._skip_logged = ("held", ev.map, ev.instance_id)
+                log.info("guild_group_held reason=closing map=%d instance=%d", ev.map, ev.instance_id)
+            self._held_group = ev
             return
+        elif self.active or self.run is not None:
+            if self.run is not None and (self.session is None or self.session.ctx.instance_id != ev.instance_id):
+                self._skip(ev, "raid_running")
+            return
+        self._held_group = None
         members = tuple(dict.fromkeys(g for g in ev.members
                                       if type(g) is int and g > 0 and g != self.ports.human_guid))
         self._epoch += 1
@@ -448,6 +476,17 @@ class RaidNight:
         self._adoption = (raid.key, *mode, ev.instance_id, members, frozenset(self._added_tanks),
                           getattr(ev, "roster_followed", False) is True)
         self.state = State.FORMING
+
+    def _skip(self, ev, reason):
+        key = (reason, ev.map, ev.instance_id)
+        if key != self._skip_logged:
+            self._skip_logged = key
+            log.info("guild_group_skipped reason=%s map=%d instance=%d", reason, ev.map, ev.instance_id)
+
+    async def _adopt_held(self):
+        ev, self._held_group = self._held_group, None
+        if ev is not None:
+            await self.on_guild_group(ev)
 
     def _moved(self, raid, instance_id):
         """His own group's running raid (adopted) is bound to another copy than the one he led it into,
@@ -1102,6 +1141,9 @@ class RaidNight:
                 await self._close_pending()
                 if self._closing:
                     return  # No replacement formation or disband before cleanup.
+                if self._held_group is not None:
+                    await self._adopt_held()
+                    epoch = self._epoch
                 await self._disband_due()
                 for vote in tuple(self._votes):
                     if await vote.tick(self.ports.clock.now()):
