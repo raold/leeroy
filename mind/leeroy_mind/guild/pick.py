@@ -41,6 +41,13 @@ class LeadOnly:
     lead: Lead
 
 
+@dataclass(frozen=True, slots=True)
+class Claim:
+    """His call for a drop: the items he linked (none: whichever is next) and the number he named."""
+    items: tuple[int, ...] = ()
+    bid: int | None = None
+
+
 _ALIASES = {alias: raid.key for raid in CATALOG.values() for alias in raid.aliases}
 _RAID = re.compile(r"\b(?:" + "|".join(re.escape(a) for a in sorted(_ALIASES, key=lambda a: (-len(a), a))) + r")\b")
 _SIZE = re.compile(r"\b(10|25)(?:\s*(man|hc|m|n|h))?\b")
@@ -58,7 +65,20 @@ _DECLINE = re.compile(r"\b(?:not tonight|no raid|skip(?: it| tonight)?|pass|nah|
 _HANGOUT = re.compile(r"\b(?:no raid,? (?:let'?s )?(?:just )?(?:hang(?: ?out)?|chill|fish)|hang ?out(?: night)?|chill night|off night|fishing night|just (?:hang(?: ?out)?|chill))\b")
 _AFTER = re.compile(r"\b(?:then )?hang ?out after(?:wards)?\b")
 _FILLER = re.compile(r"\b(?:i|we|you|should|please|pls|tonight|today|now|guys|all|maybe|again|instead|first|next|a|the|night)\b")
-_CLAIM = re.compile(r"(?:mine|need|me pls|gimme|i'?ll take (?:it|that)|can i (?:have|get) (?:it|that))")
+# One item link of the client's, lowercased by _text; _ITEM stands in for it while the words are read,
+# so nothing in an item's name can make or break a claim.
+_LINK = re.compile(r"\|c[0-9a-f]{8}\|hitem:(\d{1,9})(?::[^|\]]*)?\|h\[[^\]|]*\]\|h\|r")
+_ITEM = "\ue000"
+_ITEMS = rf"{_ITEM}(?:\s*(?:,|&|\+|and)?\s*{_ITEM})*"
+_DKP = r"[1-9]\d{0,5}"
+_CLAIM = re.compile(r"(?:mine|need|me pls|gimme|(?:i )?(?:need|want) (?:it|that)|i'?ll take (?:it|that)"
+                    r"|can i (?:have|get) (?:it|that)"
+                    rf"|(?:i )?bid {_DKP}(?: ?dkp)?|(?:i bit )?{_DKP} ?dkp)")
+_CLAIM_LINKED = re.compile(
+    r"(?:(?:(?:i )?(?:need|want)|mine|gimme|me pls|i'?ll take|can i (?:have|get)"
+    rf"|(?:i )?(?:bid|bit) {_DKP}(?: ?dkp)?(?: for| on)?|{_DKP} ?dkp(?: for| on)?|{_DKP} (?:for|on))[\s,:]*)?"
+    + _ITEMS +
+    rf"(?:[\s,:]*(?:need|mine|me pls|pls|please|(?:for |bid ){_DKP}(?: ?dkp)?|{_DKP} ?dkp))?")
 _END = re.compile(r"(?:call(?:ing)? it|that'?s it for tonight|done for tonight|i'?m out|gn(?: all)?)")
 
 
@@ -139,9 +159,20 @@ def parse(text: str, officers: dict[str, int], *, require_intent: bool) -> Pick 
     return Pick(next(iter(keys)), next(iter(choices)) if choices else None, heroic, lead)
 
 
-def is_claim(text: str) -> bool:
-    """Only an entire short claim counts, allowing conversational punctuation."""
-    return _CLAIM.fullmatch(_text(text).strip(" .!?")) is not None
+def claim(text: str) -> Claim | None:
+    """His call for a drop, or None. Only an entire short claim counts, allowing conversational
+    punctuation; a question counts only as a request ("can i have it?")."""
+    text = _text(text)
+    if _ITEM in text:
+        return None
+    items = tuple(dict.fromkeys(int(item) for item in _LINK.findall(text)))
+    words = _LINK.sub(_ITEM, text).strip(" .!?")
+    if "?" in _LINK.sub("", text) and not words.startswith("can i "):
+        return None
+    if (_CLAIM_LINKED if items else _CLAIM).fullmatch(words) is None:
+        return None
+    numbers = re.findall(r"\d+", words)
+    return Claim(items, int(numbers[0]) if numbers else None) if len(numbers) < 2 else None
 
 
 def is_end(text: str) -> bool:

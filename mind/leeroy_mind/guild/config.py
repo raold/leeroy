@@ -21,7 +21,7 @@ class DkpConfig:
     decay: float = 0.10
     decay_weekday: int = 0
     decay_hour: int = 4
-    claim_window_s: int = 20
+    claim_window_s: int = 60
     prices: Mapping[str, int] = field(default_factory=lambda: {
         "weapon_2h": 80, "weapon_1h": 50, "trinket": 50, "token": 40, "other": 30})
 

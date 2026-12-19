@@ -1,3 +1,24 @@
+# Guild loot
+
+## Claiming a drop
+
+The loot master calls each drop in raid chat ("link it or say need") and takes his claim for
+`[guild.dkp] claim_window_s` (60 seconds). In raid, party or guild chat, or whispered to the loot
+master, these claim:
+
+- the item's link alone, or with a claim word: `need [link]`, `i want [link]`, `[link] mine`;
+- a number of DKP, with or without the link: `10 dkp for [link]`, `bid 50 [link]`, `50 dkp`;
+- a claim word alone: `need`, `mine`, `gimme`, `i'll take it`, `can i have it?`.
+
+A linked item claims its own slot, so on a boss with several drops each link finds its item; two
+links claim both. Without a link the claim takes the oldest drop he has not claimed yet. Only a
+whole short line counts (`guild/pick.py`, `claim`): "I need a break", "grats on [link]", a
+question ("need [link]?") and a quoted line claim nothing. Each claim logs `guild_loot_claim
+raid= item= open= matched=`, ids and counts only.
+
+He pays the item's list price. A number he names changes nothing today; it is kept on the slot's
+record as `human_bid`.
+
 # Guild loot receipts
 
 Currency tokens (including all Wrath raid emblems) stay on the core's automatic

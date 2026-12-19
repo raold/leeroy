@@ -13,7 +13,7 @@ from leeroy_mind.bridge import NotConnected, valid_preserved_id
 
 from .dkp import Award, Bidder, LedgerEntry, award
 from .lines import member_name, public_text, template
-from .pick import is_claim
+from .pick import claim
 from .ports import TransportUnavailable
 from .protocol import GiveLoot, GetLootReceipt
 from .roles import role_of, stat_family
@@ -288,13 +288,27 @@ class LootMaster:
                     await self.ports.say(self.ctx.plan.loot_guid, "raid", template("loot_call", item=record["name"]), window_exempt=True)
 
     def on_human_chat(self, text):
-        if not self._active() or not self.ctx.plan.human_in_raid or not is_claim(text):
+        """His claim: a linked item picks its own open slot, a bare claim the oldest he has not
+        claimed. He pays the list price; a number he names is kept on the slot (`human_bid`)."""
+        if not self._active() or not self.ctx.plan.human_in_raid or (called := claim(text)) is None:
             return
         now = self.ports.clock.now()
-        pending = [(key, row) for key, row in self._records() if row["state"] == "pending" and now < row["due"]]
-        if pending:
-            key, row = min(pending, key=lambda pair: (pair[1]["received"], pair[1]["ordinal"]))
+        pending = sorted(((key, row) for key, row in self._records() if row["state"] == "pending" and now < row["due"]),
+                         key=lambda pair: (pair[1]["received"], pair[1]["ordinal"]))
+        for item in called.items or (None,):
+            slots = [(key, row) for key, row in pending if item is None or row["item_id"] == item]
+            found = next((slot for slot in slots if not slot[1]["human_claimed"]), None)
+            if found is None and slots and called.bid is not None:
+                found = slots[0]  # his again: only the number is new
+            # Ids and counts only: a claim that matched no open slot is the one worth finding later
+            log.info("guild_loot_claim raid=%d item=%d open=%d matched=%s", self.ctx.raid_id,
+                     found[1]["item_id"] if found else item or 0, len(pending), found is not None)
+            if found is None:
+                continue
+            key, row = found
             row["human_claimed"] = True
+            if called.bid is not None:
+                row["human_bid"] = called.bid
             with self.ports.conn:
                 _put(self.ports.conn, key, row)
 

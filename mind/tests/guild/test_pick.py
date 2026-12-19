@@ -3,7 +3,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from leeroy_mind.guild.pick import (
-    Decline, Hangout, Lead, LeadOnly, Pick, is_claim, is_end, parse,
+    Claim, Decline, Hangout, Lead, LeadOnly, Pick, claim, is_end, parse,
 )
 from leeroy_mind.guild.raids import CATALOG, split_key, validate
 
@@ -151,7 +151,7 @@ def test_ambiguous_or_malformed_requests_do_not_choose_a_default(text):
     "I’ll take that!", "can i get it?", "mine.",
 ])
 def test_claims_are_complete_short_requests(text):
-    assert is_claim(text)
+    assert claim(text) == Claim()
 
 
 @pytest.mark.parametrize("text", [
@@ -159,7 +159,61 @@ def test_claims_are_complete_short_requests(text):
     "he said mine", "can i have that later", "\"mine\"", "mine; need", "",
 ])
 def test_claims_reject_substrings_and_extra_instructions(text):
-    assert not is_claim(text)
+    assert claim(text) is None
+
+
+def link(item=50623, name="Leggings of Dying Candles"):
+    """An item link as the client sends it in chat."""
+    return f"|cffa335ee|Hitem:{item}:0:0:0:0:0:0:0:83|h[{name}]|h|r"
+
+
+@pytest.mark.parametrize("text,bid", [
+    ("{}", None), ("need {}", None), ("{} need", None), ("mine {}", None), ("{} mine!", None),
+    ("i want {}", None), ("I need {} pls", None), ("gimme {}", None), ("i'll take {}", None),
+    ("can i have {}", None), ("can i get {}?", None), ("need: {}", None), ("{}, me pls", None),
+    # His own raid lines, 12-10 and 12-18
+    ("i want {}", None), ("10 dkp for {}", 10), ("i bit 10 DKP on {}", 10),
+    ("bid 50 {}", 50), ("bid 50 on {}", 50), ("50 for {}", 50), ("{} 50 dkp", 50), ("{} for 50", 50),
+    ("i want {} for 100dkp", 100), ("{} bid 80", 80),
+])
+def test_a_claim_with_a_link_names_its_item_and_any_number(text, bid):
+    assert claim(text.format(link())) == Claim((50623,), bid)
+
+
+def test_several_links_are_claimed_together_in_order():
+    two = link(50001, "Testblade"), link(50002, "Testrobe")
+    for text in ("need {} and {}", "{} {}", "i want {}, {}"):
+        assert claim(text.format(*two)) == Claim((50001, 50002))
+
+
+@pytest.mark.parametrize("text,bid", [("10 dkp", 10), ("bid 50", 50), ("i bid 50 dkp", 50), ("100DKP!", 100)])
+def test_a_bare_number_of_dkp_is_a_claim(text, bid):
+    assert claim(text) == Claim((), bid)
+
+
+@pytest.mark.parametrize("text", [
+    # His own lines that named an item and wanted nothing
+    "grats on {}", "i already know {}", "{} {} are dope, who wants those?", "additem {}140",
+    "just upgraded to {} main hand", "who wants {} i have tooo many",
+    "need {}?", "{}?", "mine {}?", "10 dkp for {}?", "who needs {}", "you need {}", "i don't need {}",
+    "i don't want {}", "\"need {}\"", "'{}'", "he said need {}", "she can have {}", "need {} for my alt later",
+    "bid 10 {} 20 dkp", "0 dkp for {}", "{} is mine now", "pass {}",
+])
+def test_talk_about_a_linked_item_is_not_a_claim(text):
+    assert claim(text.format(*[link()] * text.count("{}"))) is None
+
+
+@pytest.mark.parametrize("text", [
+    "I need a break", "need?", "mine?", "10 dkp?", "50", "bid", "dkp", "0 dkp", "i have 2077 dkp", "what is my dkp",
+    "10 dkp 20 dkp", "need 10 minutes", "i want dkp", "\"10 dkp\"", "minus 10 dkp", "\ue000", "need \ue000",
+])
+def test_talk_without_a_link_is_not_a_claim(text):
+    assert claim(text) is None
+
+
+def test_a_claim_reads_the_words_not_the_item_name():
+    assert claim("need " + link(50001, "Is This Mine?")) == Claim((50001,))
+    assert claim("grats " + link(50001, "Need 10 DKP")) is None
 
 
 @pytest.mark.parametrize("text", [
