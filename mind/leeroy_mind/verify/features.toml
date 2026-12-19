@@ -530,6 +530,82 @@ pattern = '^mod-leeroy: mechanic guard unavailable'
 example = "2026-11-22 17:02:58 mod-leeroy: mechanic guard unavailable: playerbots lacks PlayerbotMechanicGuard"
 
 [[feature]]
+id = "deathwhisper_spacing"
+name = "Lady Deathwhisper: healers and ranged keep 9.5 yards apart"
+prs = []
+note = "Set `since` and the PR at the native release. The hits themselves are the Death and Decay check (training hurt); 25-man is unverified in the dojo, so watch its phase-two p2_per_bot_min, p2_cut and deaths."
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Mechanics.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Mechanics.Spacing"
+default = true
+
+[[feature.switch]]
+source = "mind"
+key = "raidplay.respond"
+
+[[feature.switch]]
+source = "mind"
+key = "training.playbooks"
+
+[[feature.evidence]]
+id = "spaced"
+kind = "working"
+what = "the spacing stepped bots apart during a Lady Deathwhisper pull (mechanic_spacing off, moves > 0)"
+log = "server"
+token = "mechanic_spacing off"
+pattern = '^mechanic_spacing off map=631 instance=\d+ moves=[1-9]\d* reissues=\d+ members=\d+ seconds=\d+'
+example = "2026-12-13 21:40:12 mechanic_spacing off map=631 instance=77 moves=42 reissues=0 members=9 seconds=310 cut=6 bots=12 per_bot_min=0.7 p2_seconds=95 p2_moves=17 p2_reissues=0 p2_cut=4 p2_bots=12 p2_per_bot_min=0.9"
+
+[[feature]]
+id = "mechanic_stop_casts"
+name = "Mechanic responder: a bot in a landed ground area stops its cast to walk out"
+prs = []
+note = "Set `since` and the PR at the native release. Only casts that would outlast the walk out, by bots that can move and have a spot."
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Mechanics.Enable"
+default = true
+
+[[feature.switch]]
+source = "native"
+key = "Leeroy.Mechanics.StopCasts"
+default = true
+
+[[feature.switch]]
+source = "mind"
+key = "raidplay.respond"
+
+[[feature.switch]]
+source = "mind"
+key = "training.playbooks"
+
+[[feature.evidence]]
+id = "stopped"
+kind = "working"
+what = "a bot standing in a landed ground area stopped its cast to walk out (mechanic_response stopped > 0; code: the mechanic)"
+log = "server"
+token = "mechanic_response "
+pattern = '^mechanic_response id=(?P<code>[a-z0-9_.]+) spell=\d+ kind=avoid_ground members=\d+ map=\d+ instance=\d+ cancelled=(?:0|false) inside=\d+ stopped=[1-9]'
+example = "2026-12-13 21:35:02 mechanic_response id=icc.deathwhisper.death_and_decay spell=72108 kind=avoid_ground members=4 map=631 instance=77 cancelled=0 inside=3 stopped=2"
+
+[[feature]]
 id = "hazard_filter"
 name = "Hazard filter: his group's bots keep out of ground hazards while following"
 prs = [296, 424]
