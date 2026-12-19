@@ -816,6 +816,48 @@ LEEROY_TEST(Hazard_StepAsideTriesReachableSpotsAndNeverReturnsAnUncheckedGoal)
     CHECK(HazardStandClear(*around, {slime}, 1.5f));
 }
 
+// Every hold on the bot's own spot says why, for the routes line: a slime shuts the walk across its lane (Shut), the
+// bot stands in a slime's way with no reachable step aside (Threat), or only the navmesh refused a walk that is clear
+// (Refused). A leg is no hold.
+LEEROY_TEST(Hazard_AHoldOnTheBotsOwnSpotSaysWhy)
+{
+    float const reach = 1.5f;
+    HazardZone const slime = HazardLeadZone({0, 3, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f);
+    std::vector<HazardZone> const zones{slime};
+    auto const refuse = [](HazardPoint const&) { return false; };
+    HazardPoint const back{9, 0, 0}, beside{4, 0, 0}, across{-30, 0, 0}, away{40, 0, 0};
+    HazardLegReason why = HazardLegReason::None;
+    // Across the lane with the slime coming: it waits where it stands, whatever the navmesh says.
+    auto const shut = HazardMovingLeg(back, across, std::nullopt, zones, reach, 3.5f, refuse, &why);
+    CHECK(shut.has_value() && Dist(*shut, back) < 0.01f);
+    CHECK(why == HazardLegReason::Shut);
+    // In the slime's way, with every step aside refused.
+    auto const threat = HazardMovingLeg(beside, across, std::nullopt, zones, reach, 3.5f, refuse, &why);
+    CHECK(threat.has_value() && Dist(*threat, beside) < 0.01f);
+    CHECK(why == HazardLegReason::Threat);
+    // Away from the lane, where only the navmesh refuses the way.
+    auto const refused = HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f, refuse, &why);
+    CHECK(refused.has_value() && Dist(*refused, back) < 0.01f);
+    CHECK(why == HazardLegReason::Refused);
+    // A leg is no hold.
+    auto const leg = HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f, {}, &why);
+    CHECK(leg.has_value() && Dist(*leg, back) > 1.0f);
+    CHECK(why == HazardLegReason::None);
+}
+
+// A hold is timed from its first held answer; one more than kHazardHoldGapMs after the last begins a fresh hold.
+LEEROY_TEST(Hazard_AHoldIsTimedFromItsFirstHeldAnswer)
+{
+    HazardHoldClock clock;
+    CHECK_EQ(HazardHoldFor(clock, 10000), std::uint64_t{0});
+    CHECK_EQ(HazardHoldFor(clock, 10400), std::uint64_t{400});
+    CHECK_EQ(HazardHoldFor(clock, 10400 + kHazardHoldGapMs), std::uint64_t{400} + kHazardHoldGapMs);
+    // Its AI kept it busy past the gap: a fresh hold from here.
+    std::uint64_t const later = 10400 + 2 * kHazardHoldGapMs + 1;
+    CHECK_EQ(HazardHoldFor(clock, later), std::uint64_t{0});
+    CHECK_EQ(HazardHoldFor(clock, later + 300), std::uint64_t{300});
+}
+
 // An exit planned again and again inside the same zones is one entry; a bot another mover walks from one
 // overlapping zone into the other and back, never out of both, enters each in turn (review of #424).
 LEEROY_TEST(Hazard_OnlyAZoneNewlyEnteredCountsTowardTheYield)
