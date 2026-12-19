@@ -23,6 +23,13 @@ struct LootSourceObservation
     bool operator==(LootSourceObservation const&) const = default;
 };
 
+// Whether give_loot may hand out loot of this core LootType: unopened (0), a corpse (1) or, for a game object,
+// skinning (6), which is how the core opens every chest. On a creature that type is its skin, not its drop.
+constexpr bool GivableLootType(unsigned type, bool gameObject)
+{
+    return type == 0 || type == 1 || (type == 6 && gameObject);
+}
+
 // No game objects are retained. An entry identifies one observed loot generation, not merely one template entry.
 // There is no generation token in give_loot: after expiry/eviction/restart an old command cannot be distinguished
 // from a new one. Within this bounded observation window, collisions/reuse fail closed instead of replacing loot.

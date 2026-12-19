@@ -2,7 +2,7 @@
 
 import pytest
 
-from leeroy_mind.guild.pick import Lead, LeadOnly, Pick, is_claim, is_end, parse
+from leeroy_mind.guild.pick import Lead, LeadOnly, Pick, claim, is_end, parse
 from leeroy_mind.guild.raids import CATALOG, split_key, validate
 
 
@@ -37,7 +37,7 @@ def test_review_alias_officer_name_does_not_hide_a_real_second_pick():
 ])
 def test_review_combined_actions_are_not_partially_consumed(text):
     assert _parse(text) is None
-    assert not is_claim(text)
+    assert claim(text) is None
     assert not is_end(text)
 
 
@@ -86,5 +86,5 @@ def test_review_configuration_keys_are_canonical_even_when_chat_accepts_aliases(
 @pytest.mark.parametrize("text", [None, b"icc25", 25, ["icc25"], "icc25\x00", "mine\x00"])
 def test_review_nontext_and_embedded_control_suffixes_never_become_commands(text):
     assert _parse(text) is None
-    assert not is_claim(text)
+    assert claim(text) is None
     assert not is_end(text)

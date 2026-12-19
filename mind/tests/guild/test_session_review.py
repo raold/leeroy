@@ -54,7 +54,8 @@ def _drop(*indices):
 
 
 async def _due(ports):
-    await ports.clock.advance(20, step=20)
+    window = GuildConfig().dkp.claim_window_s
+    await ports.clock.advance(window, step=window)
 
 
 def _charges(ports):

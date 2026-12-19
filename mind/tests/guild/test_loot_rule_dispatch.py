@@ -10,7 +10,7 @@ import pytest
 from leeroy_mind.decisions.loot_rules import MODES, LootRule
 from leeroy_mind.guild.loot import _get
 from leeroy_mind.protocol import Chat
-from .test_session import advance, drop, items_charged, opened, set_balance, setup  # noqa: F401  (the rig)
+from .test_session import WINDOW, advance, drop, items_charged, opened, set_balance, setup  # noqa: F401  (the rig)
 
 
 def _run_async(test):
@@ -42,7 +42,7 @@ async def test_without_the_decisions_port_loot_is_todays(setup):
     set_balance(ports, 105, 100)
     set_balance(ports, 106, 40)
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert items_charged(ports) == [(105, -80.0, 50001)]
     [record] = records(ports, session.raid_id)
@@ -57,7 +57,7 @@ async def test_the_dkp_rule_awards_as_today_and_records_the_slot(setup):
     set_balance(ports, 105, 100)
     set_balance(ports, 106, 40)
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert items_charged(ports) == [(105, -80.0, 50001)] and notes(ports)[0].startswith("guild:loot:")
     [record] = records(ports, session.raid_id)
@@ -74,7 +74,7 @@ async def test_prices_override_dkp_while_in_effect(setup):
     set_balance(ports, 105, 100)
     set_balance(ports, 106, 40)
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert items_charged(ports) == [(105, -100.0, 50001)]  # the rule's 120 bids up to his whole balance
     assert records(ports, session.raid_id)[0]["price"] == 120.0
@@ -88,7 +88,7 @@ async def test_council_charges_nothing_and_records_a_zero_row(setup):
     set_balance(ports, 105, 100)
     set_balance(ports, 106, 40)
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     # The tank gains most from the blade (64 item levels): the council gives it to him for nothing
     assert ports.sent[-1].to_guid == 101
@@ -107,7 +107,7 @@ async def test_role_first_gives_the_slot_to_its_role(setup):
     set_balance(ports, 105, 100)
     set_balance(ports, 106, 40)
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     # Melee first, then the bigger upgrade (106's 19 over 105's 13), charged as DKP
     assert items_charged(ports) == [(106, -40.0, 50001)]
@@ -125,7 +125,7 @@ async def test_his_claim_always_wins_and_its_loser_remembers(setup, mode, paid, 
     set_balance(ports, 106, 40)
     await session.on_loot_drop(drop())
     await session.on_chat(Chat(0, "whisper", 1, "Testmage", 104, "mine", 631, 4812))
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert ports.sent[-1].to_guid == 1 and items_charged(ports) == [(1, paid, 50001)]
     assert ports.lost == [(runner, "Testblade")]  # the member who lost it to him, once
@@ -140,7 +140,7 @@ async def test_his_claim_with_decisions_off_tells_nobody(setup):
     set_balance(ports, 105, 100)
     await session.on_loot_drop(drop())
     await session.on_chat(Chat(0, "whisper", 1, "Testmage", 104, "mine", 631, 4812))
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert items_charged(ports) == [(1, -80.0, 50001)] and ports.lost == []
 
@@ -152,7 +152,7 @@ async def test_the_rule_is_read_once_per_raid(setup):
     session = await opened(setup)
     for index in range(3):
         await session.on_loot_drop(drop(index=index, ts=index))
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert calls == [session.raid_id]
 

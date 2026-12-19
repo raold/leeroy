@@ -184,3 +184,17 @@ LEEROY_TEST(loot_ledger_concurrent_conflicting_callbacks_never_choose_a_winner)
     ledger.Note(key, original, start + 1h);
     CHECK(!ledger.Find(key, start + 1h));
 }
+
+LEEROY_TEST(loot_chests_open_as_skinning_and_only_chests_may_give_it)
+{
+    // Core LootType: 0 not opened yet, 1 corpse, 6 skinning; the core opens every chest as 6 (Spell::EffectOpenLock).
+    for (bool chest : {false, true})
+    {
+        CHECK(GivableLootType(0, chest));
+        CHECK(GivableLootType(1, chest));
+        for (unsigned type : {2u, 3u, 4u, 5u, 7u, 8u, 20u, 21u, 22u})
+            CHECK(!GivableLootType(type, chest));
+    }
+    CHECK(GivableLootType(6, true));
+    CHECK(!GivableLootType(6, false)); // A skinned corpse: its loot is the skin.
+}

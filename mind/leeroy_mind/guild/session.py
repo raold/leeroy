@@ -67,6 +67,7 @@ class RaidSession:
         self._closing = row[3] is not None
         self._close_done = False
         self._vote = None
+        self._heard = None  # his last claim line handled
         self._lock = asyncio.Lock()
         self._members = frozenset(plan.members)
         self._participants = self._members | ({ports.human_guid} if plan.human_in_raid else set())
@@ -239,7 +240,11 @@ class RaidSession:
             return
         if (ev.channel in {"raid", "party", "guild"} and ev.to_guid == 0
                 or ev.channel == "whisper" and ev.to_guid == self.plan.loot_guid):
-            self.loot.on_human_chat(ev.text)
+            if ev is self._heard:
+                return  # the raid's queue keeps a line whose acknowledgement failed: already claimed
+            claimed = self.loot.on_human_chat(ev.text)
+            self._heard = ev
+            await self.loot.note_claims(claimed)
 
     async def tick(self):
         if not self._closing:

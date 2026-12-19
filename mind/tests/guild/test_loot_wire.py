@@ -18,6 +18,8 @@ from leeroy_mind.testing.fake_bridge import FakeBridge
 
 from .fakes import FakeArmory, member, persona
 
+WINDOW = GuildConfig().dkp.claim_window_s
+
 
 def _setup(fake):
     for guid, cls, spec in ((101, 1, 2), (104, 8, 1), (105, 1, 0)):
@@ -60,7 +62,7 @@ def test_a_won_drop_reaches_the_game_and_is_charged(fake, clock):
             session = await RaidSession.open(fake, GuildConfig(), armory, plan)
             assert session.bind_instance(77)
             await session.on_loot_drop(LootDrop(0, 631, 77, 36597, (LootItem(50001, "Testblade", 4, 0),)))
-            await clock.advance(20, step=20)
+            await clock.advance(WINDOW, step=WINDOW)
             await session.tick()
             gives = [cmd for cmd in bridge.commands if cmd.get("type") == "give_loot"]
             assert [(cmd["to_guid"], cmd["item_id"], cmd["index"]) for cmd in gives] == [(105, 50001, 0)]
@@ -93,7 +95,7 @@ def test_an_unanswered_give_is_sent_again_under_a_new_identity_and_charged_once(
             session = await RaidSession.open(fake, GuildConfig(), armory, plan)
             assert session.bind_instance(77)
             await session.on_loot_drop(LootDrop(0, 631, 77, 36597, (LootItem(50001, "Testblade", 4, 0),)))
-            await clock.advance(20, step=20)
+            await clock.advance(WINDOW, step=WINDOW)
             await session.tick()
             assert _states(fake, session.raid_id) == ["uncertain"]
             assert fake.said[-1][2] == "Testblade: lost track of that hand-out, checking again"
@@ -138,7 +140,7 @@ def test_a_give_the_bridge_refused_before_writing_goes_again_under_the_same_rule
             session = await RaidSession.open(fake, GuildConfig(), armory, plan)
             assert session.bind_instance(77)
             await session.on_loot_drop(LootDrop(0, 631, 77, 36597, (LootItem(50001, "Testblade", 4, 0),)))
-            await clock.advance(20, step=20)
+            await clock.advance(WINDOW, step=WINDOW)
             await session.tick()  # refused before writing: pending again
             assert _states(fake, session.raid_id) == ["pending"] and answered == []
             await session.tick()  # the same identity goes out; no ack
