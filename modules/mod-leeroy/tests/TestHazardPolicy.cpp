@@ -816,9 +816,8 @@ LEEROY_TEST(Hazard_StepAsideTriesReachableSpotsAndNeverReturnsAnUncheckedGoal)
     CHECK(HazardStandClear(*around, {slime}, 1.5f));
 }
 
-// Every hold on the bot's own spot says why, for the routes line: a slime shuts the walk across its lane (Shut), the
-// bot stands in a slime's way with no reachable step aside (Threat), or only the navmesh refused a walk that is clear
-// (Refused). A leg is no hold.
+// Every hold on the bot's own spot says why, for the routes line: a slime shuts the walk across its lane (Shut), or
+// the bot stands in a slime's way with no reachable step aside (Threat). A leg is no hold.
 LEEROY_TEST(Hazard_AHoldOnTheBotsOwnSpotSaysWhy)
 {
     float const reach = 1.5f;
@@ -835,14 +834,41 @@ LEEROY_TEST(Hazard_AHoldOnTheBotsOwnSpotSaysWhy)
     auto const threat = HazardMovingLeg(beside, across, std::nullopt, zones, reach, 3.5f, refuse, &why);
     CHECK(threat.has_value() && Dist(*threat, beside) < 0.01f);
     CHECK(why == HazardLegReason::Threat);
-    // Away from the lane, where only the navmesh refuses the way.
-    auto const refused = HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f, refuse, &why);
-    CHECK(refused.has_value() && Dist(*refused, back) < 0.01f);
-    CHECK(why == HazardLegReason::Refused);
     // A leg is no hold.
     auto const leg = HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f, {}, &why);
     CHECK(leg.has_value() && Dist(*leg, back) > 1.0f);
     CHECK(why == HazardLegReason::None);
+}
+
+// A hold is for a slime, never for the navmesh (2026-12-19, Naxxramas's Living Poison hall): from a spot against a
+// ledge every straight leg toward him hits it, and the bot stood still while any slime was within 20 yards. Where
+// the walk is clear and only the navmesh refuses it, and no slime comes onto the bot's spot, follow walks the core's
+// own path (nullopt), guarded each tick as before.
+LEEROY_TEST(Hazard_ABotOnlyTheNavmeshRefusesFollowsTheCoresOwnPath)
+{
+    float const reach = 1.5f;
+    HazardZone const slime = HazardLeadZone({0, 3, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f);
+    std::vector<HazardZone> const zones{slime};
+    auto const refuse = [](HazardPoint const&) { return false; };
+    HazardLegReason why = HazardLegReason::None;
+    // Walking away from the lane, with every candidate refused.
+    HazardPoint const back{9, 0, 0}, away{40, 0, 0};
+    CHECK(HazardStandClear(back, zones, reach));
+    CHECK(HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f).has_value()); // the leg engages here
+    CHECK(!HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f, refuse, &why).has_value());
+    CHECK(why == HazardLegReason::Refused);
+    // Toward the lane, where the first leg ends clear short of it but the navmesh refuses it: the slime farther on
+    // does not hold a bot no slime comes near.
+    HazardPoint const wide{14, 0, 0}, across{-30, 0, 0};
+    CHECK(HazardStandClear(wide, zones, reach));
+    auto const leg = HazardMovingLeg(wide, across, std::nullopt, zones, reach, 3.5f);
+    CHECK(leg.has_value() && Dist(*leg, wide) > 1.0f);
+    CHECK(!HazardMovingLeg(wide, across, std::nullopt, zones, reach, 3.5f, refuse, &why).has_value());
+    CHECK(why == HazardLegReason::Refused);
+    // A slime that shuts the walk before any spot to stand on still holds it.
+    auto const shut = HazardMovingLeg(back, across, std::nullopt, zones, reach, 3.5f, refuse, &why);
+    CHECK(shut.has_value() && Dist(*shut, back) < 0.01f);
+    CHECK(why == HazardLegReason::Shut);
 }
 
 // A hold is timed from its first held answer; one more than kHazardHoldGapMs after the last begins a fresh hold.

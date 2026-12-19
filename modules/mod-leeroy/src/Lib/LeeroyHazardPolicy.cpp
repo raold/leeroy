@@ -585,7 +585,16 @@ std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std
     // to the nearest such spot a clear walk reaches (ties toward the target).
     if (HazardStandClear(at, zones, reach))
     {
-        why(refused ? HazardLegReason::Refused : HazardLegReason::Shut);
+        // Only the navmesh refused a spot the walk reaches clear, and no slime comes onto this one: a wall holds the
+        // bot, not a slime (from a spot against a ledge every straight leg toward him hits it). Follow walks the
+        // core's own path, guarded each tick (HazardMovingThreat and the escape): a hold is for a moving npc, never
+        // for the navmesh.
+        if (refused)
+        {
+            why(HazardLegReason::Refused);
+            return std::nullopt;
+        }
+        why(HazardLegReason::Shut);
         return at;
     }
     // The nearest ring that has one, and in it the spot nearest the target.
