@@ -1221,6 +1221,7 @@ public:
         unsigned pathChecks = 0;
         PoisonRoutes routes;
         std::vector<HazardCutRay> cut; // the rays from `at` the navmesh cut short
+        std::optional<HazardPoint> landed; // the last spot passed, at the navmesh's own height there
         auto const reachable = [&](HazardPoint const& candidate)
         {
             if (std::hypot(candidate.x - at.x, candidate.y - at.y) < 0.01f)
@@ -1251,24 +1252,37 @@ public:
             // The core's raycast branch normalizes its path points but does not
             // update GetActualEndPosition(). Inspect the actual walking endpoint.
             auto const& end = path.GetPath().back();
-            if (std::hypot(end.x - candidate.x, end.y - candidate.y) > 0.25f
-                || std::fabs(end.z - candidate.z) > 0.25f)
+            // The walk must end where it was asked to, in the plane. Its height is the navmesh's own floor there,
+            // not the straight line between the bot and its goal that the candidate's height came from (up to 2
+            // yards off in the hall, 2026-12-11), so it is kept, and the gap only counted.
+            routes.maxHeightErrorMm = std::max(routes.maxHeightErrorMm,
+                static_cast<std::uint32_t>(std::min(1000000.0f, std::fabs(end.z - candidate.z) * 1000.0f)));
+            if (std::hypot(end.x - candidate.x, end.y - candidate.y) > 0.25f)
             {
                 ++routes.endRejected;
-                routes.maxHeightErrorMm = std::max(routes.maxHeightErrorMm,
-                    static_cast<std::uint32_t>(std::min(1000000.0f, std::fabs(end.z - candidate.z) * 1000.0f)));
+                return false;
+            }
+            HazardPoint const ground{candidate.x, candidate.y, end.z};
+            // The leg judged the spot at the line's height: a floor height that puts it on another level is judged
+            // again there.
+            if (!HazardStandClear(ground, *zones, reach))
+            {
+                ++routes.endRejected;
                 return false;
             }
             float const height = bot->GetCollisionHeight() * 0.5f;
             // The route is already complete. Check collision trees directly;
             // CheckCollisionAndGetValidCoords would build a second navmesh ray.
             bool const clear = bot->GetMap()->GetMapCollisionData().GetStaticTree().isInLineOfSight(
-                       at.x, at.y, at.z + height, candidate.x, candidate.y, candidate.z + height,
+                       at.x, at.y, at.z + height, ground.x, ground.y, ground.z + height,
                        VMAP::ModelIgnoreFlags::Nothing)
                 && bot->GetMap()->GetDynamicMapTree().isInLineOfSight(
-                       at.x, at.y, at.z + height, candidate.x, candidate.y, candidate.z + height,
+                       at.x, at.y, at.z + height, ground.x, ground.y, ground.z + height,
                        bot->GetPhaseMask(), VMAP::ModelIgnoreFlags::Nothing);
-            if (!clear) ++routes.collisionRejected;
+            if (!clear)
+                ++routes.collisionRejected;
+            else
+                landed = ground;
             return clear;
         };
         HazardLegReason why = HazardLegReason::None;
@@ -1278,6 +1292,8 @@ public:
         {
             target = *leg;
             changed = true;
+            if (landed && std::hypot(target.x - landed->x, target.y - landed->y) < 0.01f)
+                target.z = landed->z; // where the navmesh put the walk's end
             if (std::hypot(target.x - at.x, target.y - at.y) < 0.01f)
             {
                 ++routes.waits;
