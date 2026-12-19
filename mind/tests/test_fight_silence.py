@@ -2,6 +2,7 @@
 while his group is in a boss fight, a dungeon's too; pre-pull and post-fight lines stay; an answer
 he is owed waits for the fight's end; group callouts carry native's combat fence for trash."""
 import asyncio
+import contextlib
 import json
 import logging
 from dataclasses import replace
@@ -13,10 +14,12 @@ from conftest import HUMAN, OFFICERS, make_persona, mem, run
 from engine_rig import RAID, engine_clock, make_rig, numbered
 from leeroy_mind.config import load_config
 from leeroy_mind.console.switches import SWITCHES
-from leeroy_mind.protocol import Ack, Boss, Cast, Group, Hello, encode_command
+from leeroy_mind.llm.scheduler import Priority
+from leeroy_mind.protocol import Ack, Boss, Cast, Chat, Group, Hello, encode_command
+from leeroy_mind.raidlead.service import SPEECH_S
 from leeroy_mind.talk import fight
 from leeroy_mind.talk.pipeline import TurnMeta
-from leeroy_mind.talk.raid import MAX_FIGHT_S, WIPE_SILENCE_S, RaidPhase, RaidState
+from leeroy_mind.talk.raid import MAX_FIGHT_S, WIPE_DEBRIEF_S, WIPE_SILENCE_S, RaidPhase, RaidState
 from leeroy_mind.talk.turns import Turn, TurnKind
 from leeroy_mind.talk.world import WorldView
 
@@ -272,6 +275,139 @@ def test_an_answer_typed_before_the_pull_is_sent_after_the_fight(store, tmp_path
         await r.advance(30)
         assert [s.guid for s in r.sent.says() if s.channel == "party"][:1] == [101]
         assert len(r.chat_calls()) == 1  # composed once, before the pull
+    run(main())
+
+
+# -- the raid lead's answers, the send lock and the raid rules after a fight (review r1) ----------
+
+
+def his_line(r, text, channel):
+    """His line as the app stores it when the raid lead claims it: never handed to talk."""
+    ev = Chat(ts=0, channel=channel, from_guid=HUMAN, from_name="Rowan", to_guid=0, text=text,
+              map=0, zone=10)
+    return r.store.insert_chat_line(ev, session_id=None, origin="human")
+
+
+def lead_answer(clock, speaker, channel, line_id):
+    """A turn as RaidLeadService._propose makes it for his plan question."""
+    return Turn(kind=TurnKind.REPLY_HUMAN, speaker=speaker, channel=channel, addressee=HUMAN,
+                instruction="He asked for the plan. Kill the adds first, then the boss.",
+                priority=Priority.REPLY_HUMAN, deadline=clock.now() + SPEECH_S, max_lines=1,
+                trigger_line=line_id)
+
+
+def fights(r, ev):
+    """The fight's signal alone (the world and the raid state), no reactions to it."""
+    r.world.apply(ev, r.clock.now())
+    r.raid.on_boss(ev, r.clock.now())
+
+
+@pytest.mark.parametrize("owed", [True, False])
+def test_the_raid_leads_answer_to_his_question_waits_out_a_dungeon_fight(store, tmp_path, owed):
+    """His plan question is the raid lead's (it never reaches talk or the owed watch), so her
+    answer is its only reply: marked owed (raidlead/service.py), it waits for the kill and is
+    said; an unmarked turn (an order's ack) ends with the fight."""
+    clock = engine_clock()
+
+    async def main():
+        r = quiet(make_rig(store, clock, tmp_path, script=numbered("adds first, then the boss {n}")))
+        await r.event(Group(ts=0, leader_guid=HUMAN, raid=False, members=PARTY))
+        fights(r, boss("engaged", map=UK, members=PARTY))
+        line_id = his_line(r, "what's the plan?", "party")
+        task = asyncio.create_task(r.engine.speak(lead_answer(clock, 101, "party", line_id),
+                                                  why="source:GuildTurnSource", owed=owed))
+        await r.advance(120)
+        assert r.sent.says() == []
+        fights(r, boss("killed", map=UK, members=PARTY))
+        killed_at = clock.now()
+        await r.advance(60)
+        said = task.result()
+        if owed:
+            at = [t for t, s in r.sent.timed_says() if s.text in said]
+            assert said and at[0] >= killed_at and dropped(r) == []
+        else:
+            assert said == [] and dropped(r) == [(101, "party", "reply_human")]
+    run(main())
+
+
+def test_a_members_answer_waits_out_the_wipe_silence_and_debrief(store, tmp_path):
+    """The raid rules give the debrief after a wipe to its leaders: a member's answer to him (not
+    the lead, not an officer) waits for it too, rather than leaving the hold to end "raid"."""
+    clock = engine_clock()
+
+    async def main():
+        r = quiet(make_rig(store, clock, tmp_path, script=numbered("we go again {n}")))
+        await r.event(Group(ts=0, leader_guid=102, raid=True, members=RAID))
+        fights(r, boss("engaged"))
+        line_id = his_line(r, "coros you ok?", "raid")
+        task = asyncio.create_task(r.engine.speak(lead_answer(clock, 103, "raid", line_id),
+                                                  why="source:GuildTurnSource", owed=True))
+        await r.advance(60)
+        fights(r, boss("wiped"))
+        wiped_at = clock.now()
+        await r.advance(WIPE_DEBRIEF_S + 30)
+        said = task.result()
+        at = [t for t, s in r.sent.timed_says() if s.text in said]
+        assert said and at[0] >= wiped_at + WIPE_DEBRIEF_S  # the debrief counts from the wipe
+        assert dropped(r) == [] and dropped(r, "raid") == [] and len(r.chat_calls()) == 1
+    run(main())
+
+
+def test_a_pull_at_the_send_lock_holds_his_answer_instead_of_ending_it(store, tmp_path, caplog):
+    """The pull lands after the line's last check before the lock (its review, the lock's own
+    wait): the lock's check sends it back to wait, and it is said after the kill, composed once."""
+    caplog.set_level(logging.INFO)
+    clock = engine_clock()
+
+    async def main():
+        r = quiet(make_rig(store, clock, tmp_path, script=numbered("adds first, then the boss {n}")))
+        await r.event(Group(ts=0, leader_guid=HUMAN, raid=False, members=PARTY))
+        real, pulled = r.engine._timed_send_lock, []
+
+        @contextlib.asynccontextmanager
+        async def lock(meta):
+            if not pulled:
+                pulled.append(clock.now())
+                fights(r, boss("engaged", map=UK, members=PARTY))
+            async with real(meta):
+                yield
+        r.engine._timed_send_lock = lock
+        line_id = his_line(r, "what's the plan?", "party")
+        task = asyncio.create_task(r.engine.speak(lead_answer(clock, 101, "party", line_id),
+                                                  why="source:GuildTurnSource", owed=True))
+        for _ in range(120):
+            await r.advance(1)
+            if pulled:
+                break
+        await r.advance(90)
+        assert pulled and r.sent.says() == [] and not task.done()
+        fights(r, boss("killed", map=UK, members=PARTY))
+        killed_at = clock.now()
+        await r.advance(30)
+        said = task.result()
+        at = [t for t, s in r.sent.timed_says() if s.text in said]
+        assert said and at[0] >= killed_at and dropped(r) == [] and len(r.chat_calls()) == 1
+        held = [m for m in caplog.messages if m.startswith("say_held_fight")]
+        assert len(held) == 1 and "guid=101" in held[0]
+    run(main())
+
+
+@pytest.mark.parametrize("pre_pull", [True, False])
+def test_a_pre_pull_line_goes_out_while_a_combat_flag_says_in_combat(store, tmp_path, pre_pull):
+    """A bot's combat flag sticks in dungeons, and native's fence reads it: a line marked pre-pull
+    (the ready check, the countdown and its go, briefs, marks, the soulstone, the pre-pull call)
+    never carries the fence and goes out; an unmarked group callout is refused."""
+    clock = engine_clock()
+
+    async def main():
+        r = quiet(make_rig(store, clock, tmp_path))
+        r.engine.native_combat_quiet = True
+        r.sent.ack = lambda cmd: (False, "combat_quiet") if cmd.quiet_in_combat else (True, "")
+        await r.event(Group(ts=0, leader_guid=102, raid=True, members=RAID))
+        assert await say(r, 102, "raid", "pulling in 5", TurnKind.CALLOUT, pre_pull=pre_pull) is pre_pull
+        [cmd] = r.sent.says()
+        assert cmd.quiet_in_combat is not pre_pull
+        assert dropped(r, "combat_quiet") == ([] if pre_pull else [(102, "raid", "callout")])
     run(main())
 
 

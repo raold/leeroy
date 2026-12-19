@@ -339,6 +339,28 @@ def test_terminal_offline_proposal_speaks_with_own_lease_after_raid_lease_ended(
     asyncio.run(go())
 
 
+def test_a_turns_marks_reach_the_pipeline(app):
+    """GuildTurnSource keeps the raid lead's marks to the lane's speak ([talk] fight_silence,
+    talk/fight.py): `owed` holds an answer to his question through a fight, `pre_pull` keeps a
+    ready check's line out of native's combat fence; an unmarked turn passes neither."""
+    from leeroy_mind.talk.turns import Turn
+
+    async def go():
+        service = ready(app)
+        app.world.human_online = False
+        app.arbiter = SimpleNamespace(acquire_live=AsyncMock(), release_live=AsyncMock())
+        turn = Turn(kind=TurnKind.REPLY_HUMAN, speaker=101, channel="guild", instruction="x",
+                    deadline=app.clock.now() + 30)
+        service.source.add(turn, owed=True)
+        service.source.add(replace(turn), pre_pull=True)
+        service.source.add(replace(turn))
+        for _ in range(3):
+            await service.speech_tick()
+        marks = [(c.kwargs.get("owed"), c.kwargs.get("pre_pull")) for c in app.engine.speak.await_args_list]
+        assert marks == [(True, None), (None, True), (None, None)]
+    asyncio.run(go())
+
+
 def test_offline_speech_login_during_admission_drops_stale_turn_and_releases(app):
     async def go():
         service = ready(app)
@@ -668,11 +690,11 @@ def test_engagement_during_countdown_delivery_cannot_recreate_go_timer(raid_setu
         await advance(ports, 30)
         await night.tick()
         original = ports.say
-        async def say(guid, channel, text):
+        async def say(guid, channel, text, **kw):
             if text == "pulling in 5":
                 await night.on_boss(Boss(int(ports.clock.now() * 1000), 631, 77, 0, "Testboss",
                                          "engaged", tuple(night.run.plan.members)))
-            return await original(guid, channel, text)
+            return await original(guid, channel, text, **kw)
         ports.say = say
         await advance(ports, 15)
         await night.tick()

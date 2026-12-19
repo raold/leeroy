@@ -102,7 +102,7 @@ class RaidCalls:
         return (type(ts) is int and ts > 0 and self._run.session.started - 5 <= ts / 1000
                 and -5 <= self.ports.clock.now() - ts / 1000 <= MAX_EVENT_AGE_S)
 
-    async def _say(self, text, epoch, *, key, urgent=False):
+    async def _say(self, text, epoch, *, key, urgent=False, pre_pull=False):
         if not self._valid(epoch):
             return False
         now = self.ports.clock.now()
@@ -112,7 +112,9 @@ class RaidCalls:
             return False
         # Reserve the shared gap before awaiting another listener's potential say.
         self.gap.mark(now)
-        said = await self.ports.say(self._speaker(), "raid", public_text(self.ports, text))
+        # pre_pull: said before the pull by construction, never fenced by native (talk/fight.py)
+        said = await self.ports.say(self._speaker(), "raid", public_text(self.ports, text),
+                                    **({"pre_pull": True} if pre_pull else {}))
         return said is True and self._valid(epoch)
 
     async def _action(self, guids, action, param, epoch, *, key, target=0):
@@ -174,10 +176,11 @@ class RaidCalls:
             damage = tuple(g for g in sorted(self._members) if self._roles.get(g) == "damage" and self._eligible(g))
             marks = await self._action(damage, "rti", "skull", epoch, key="mark-damage") if damage else False
             if tank and marks:
-                await self._say(template("marks"), epoch, key="marks")
+                await self._say(template("marks"), epoch, key="marks", pre_pull=True)
             warlock = self._caster(9)
             if warlock is not None and await self._action((warlock,), "nc", "+ss tank", epoch, key="soulstone"):
-                await self._say(template("ss_on", name=member_name(self.ports, run.plan.tank_guid)), epoch, key="soulstone")
+                await self._say(template("ss_on", name=member_name(self.ports, run.plan.tank_guid)), epoch,
+                                key="soulstone", pre_pull=True)
 
     def _caster(self, cls, *, participants=None):
         for guid in sorted(self._members):
@@ -193,7 +196,8 @@ class RaidCalls:
         async with self._lock:
             revision = self._ready_revision
             attempt = _get(self.ports.conn, f"guild:raid:{self._raid_id}:ready-attempt") or 0
-            if (await self._say(template("pull_countdown", seconds=5), epoch, key=f"countdown:{attempt}", urgent=True)
+            if (await self._say(template("pull_countdown", seconds=5), epoch, key=f"countdown:{attempt}",
+                                urgent=True, pre_pull=True)
                     and revision == self._ready_revision):
                 self._go_due = (self.ports.clock.now() + 5, epoch, attempt)
 
@@ -214,7 +218,7 @@ class RaidCalls:
                 return
             self._go_due = None
             if due <= now <= due + 5 and self._pull is None:
-                await self._say(template("pull_go"), epoch, key=f"go:{attempt}", urgent=True)
+                await self._say(template("pull_go"), epoch, key=f"go:{attempt}", urgent=True, pre_pull=True)
 
     async def on_go(self, run):
         if run is self._run:
@@ -249,7 +253,7 @@ class RaidCalls:
                     text, brief = replacement, None
             key = f"pre:{state.next_entry}:{ev.ts}"
             if brief is None:
-                await self._say(text, epoch, key=key)
+                await self._say(text, epoch, key=key, pre_pull=True)
                 return
             if not self._reserve(epoch, key=key):
                 return
@@ -286,7 +290,8 @@ class RaidCalls:
             return self._valid(epoch) and self._pull is None
         said = 0
         for line in lines:
-            if not still() or not await self.ports.say(self._speaker(), "raid", line, before_transport=still):
+            if not still() or not await self.ports.say(self._speaker(), "raid", line, before_transport=still,
+                                                       pre_pull=True):
                 break
             said += 1
         log_event("raidlead_brief", context=context_id, lines=said, via="prepull",

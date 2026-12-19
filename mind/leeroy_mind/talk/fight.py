@@ -11,20 +11,26 @@ them all: the raid lead's callouts, orders, acks and refusals, guild life's call
 voice lead's urgent callouts, banter, openers and reactions. Such a line ends `fight_silence`
 before it is composed, or between its fragments.
 
-An answer he is owed (owed.owes_him) waits instead (Pipeline._fight_hold): composed and said once
-the fight and the wipe silence after it are over, its deadline moved on by the wait. His raid
-orders and addon pastes are not owed (talk/owed.py), so their acks end like the rest; the order
-itself is still carried out.
+An answer he is owed (owed.owes_him) is never ended by it, whatever path it takes: it waits
+(Pipeline._fight_waits, _fight_hold) before it is composed, between its fragments and at the send
+lock, until the fight and the raid rules' wipe silence and debrief after it let it go, then is
+said, its deadline moved on by the wait, HOLD_MAX_S in all at most. That covers the raid lead's
+answers to his questions too (the plan, a boss brief's answer, an order it asks him to say again:
+raidlead/service.py marks them owed). His raid orders and addon pastes are not owed (talk/owed.py),
+so their acks end like the rest; the order itself is still carried out.
 
 Trash: the mind sees no combat outside boss fights; the bridge does, at the send. Native's
 quiet_in_combat (talk/README.md) refuses a line while its speaker or he is in combat. With
 fight_silence on, the group callouts and urgent turns combat_quiet leaves unmarked carry that mark
 too (native_quiet), but for the loot master's and DKP officer's lines (window_exempt: the auction
-runs on its own clock across trash pulls) and post-fight lines (a kill or wipe reaction's
-fight_end_ms). Answers to him are never marked: a native refusal is final.
+runs on its own clock across trash pulls), post-fight lines (a kill or wipe reaction's
+fight_end_ms) and pre-pull lines (TurnMeta.pre_pull: the ready check, the countdown and its go,
+boss briefs, marks, the soulstone and the pre-pull call, marked where they are said; a bot's
+combat flag sticks in dungeons, and those calls are not tried again). Answers he is owed are never
+marked: a native refusal is final.
 
-Pre-pull lines (ready check, countdown, briefs) and post-fight lines (kill cheer, gz, wipe
-debrief) are said outside the fight and stay. Whispers, say/yell and Discord are untouched.
+Pre-pull lines and post-fight lines (kill cheer, gz, wipe debrief) are said outside the fight and
+stay. Whispers, say/yell and Discord are untouched.
 Logs: `say_held_fight` (an answer held, and how long) and `say_dropped_fight` (a line ended);
 ids, kinds and codes, never a text."""
 import logging
@@ -65,10 +71,11 @@ def silenced(pipe, turn, meta, now: float) -> bool:
 
 def native_quiet(cfg, turn, meta, native: bool) -> bool:
     """fight_silence's part of a Say's quiet_in_combat (Pipeline._deliver): a group callout or
-    urgent turn, never the loot master's lines or a post-fight line, and only with a native that
-    has the fence (without it, the boss-fight check above still holds)."""
+    urgent turn, never the loot master's lines, a post-fight or pre-pull line or an answer he is
+    owed, and only with a native that has the fence (without it, the boss-fight check above still
+    holds)."""
     return (on(cfg) and native and turn.channel in GROUP and turn.kind in NATIVE_KINDS
-            and not meta.window_exempt and not meta.fight_end_ms)
+            and not (meta.window_exempt or meta.fight_end_ms or meta.pre_pull or meta.owed_answer))
 
 
 def logged_drop(turn, meta, *, layer: str) -> None:

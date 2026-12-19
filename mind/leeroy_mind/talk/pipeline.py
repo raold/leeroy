@@ -133,7 +133,7 @@ from leeroy_mind.talk.prompt import (DM_BUDGET, LIVE_BUDGET, PromptParts, chat_l
                                      situation_rules, trim_to_budget)
 from leeroy_mind.talk.questions import game_question
 from leeroy_mind.talk import fight
-from leeroy_mind.talk.raid import RaidPhase, RaidState
+from leeroy_mind.talk.raid import RaidState
 from leeroy_mind.talk.romance import turn_band
 from leeroy_mind.talk.romance import (FULL_DIAL, NO_BRAKES_DIAL, dial_for, dm_explicit,
                                       explicit_whisper, flirt_chance, forward, his_heat,
@@ -591,6 +591,12 @@ class TurnMeta:
     # a guild loot master or DKP officer line: the guild-wide per-minute window never drops it
     # (Guards.allow); the person interval, de-duplication, privacy and channel rules still apply
     window_exempt: bool = False
+    # a line said before the pull by construction (the ready check, the countdown and its go,
+    # boss briefs, marks, the soulstone, the pre-pull call): native's combat fence never refuses
+    # it ([talk] fight_silence, talk/fight.py native_quiet); fight_waited: how long [talk]
+    # fight_silence has held this answer to him in all (Pipeline._fight_hold)
+    pre_pull: bool = False
+    fight_waited: float = 0.0
     # the console's tuning preview (Pipeline.preview_line): the Ollama seed both of its
     # requests carry, so before and after differ by the dial and not the sampler
     seed: int | None = None
@@ -3579,14 +3585,15 @@ class Pipeline:
 
     async def speak(self, turn: Turn, *, why: str = "speak", elsewhere: bool = False,
                     guards: Guards | None = None, after: str = "", topic: str = "",
-                    still_valid: Callable[[], bool] | None = None) -> list[str]:
+                    still_valid: Callable[[], bool] | None = None, owed: bool = False,
+                    pre_pull: bool = False) -> list[str]:
         """Speak one turn (after turn.delay) through the whole pipeline: the lines sent, or []
         when it was dropped (the reason is in the utterance log). The caller's Turn is left as
         it was: the pipeline fills in its own copy's priority, deadline and channel. The
-        keywords go on its TurnMeta."""
+        keywords go on its TurnMeta (`owed`: owed_answer, the answer to a question of his)."""
         return await self._speak(replace(turn), TurnMeta(
             self._new_id(), why=why, elsewhere=elsewhere, guards=guards, after=after, topic=topic,
-            still_valid=still_valid))
+            still_valid=still_valid, owed_answer=owed, pre_pull=pre_pull))
 
     async def speak_meta(self, turn: Turn, meta: TurnMeta) -> list[str]:
         """Await a source-owned turn, retaining its receipt id and cancellation fence."""
@@ -3606,20 +3613,23 @@ class Pipeline:
                      still_valid: Callable[[], bool] | None = None,
                      before_transport: Callable[[], bool] | None = None,
                      on_recorded: Callable[[int, Ack], None] | None = None,
-                     pair_line: bool = False, window_exempt: bool = False) -> bool:
+                     pair_line: bool = False, window_exempt: bool = False,
+                     pre_pull: bool = False) -> bool:
         """The template path (P1d): guards, raid rules and the member's typing apply, the text
         is used as given and no model is asked. True when a line really went out, to the game
         or to the voice service: one left in a room he is not in did not. A sender's
         before_transport barrier makes the turn one typed line, sent unstyled (TurnMeta).
         `pair_line`: a line in her whisper or DM with him that answers nothing (TurnMeta).
-        `window_exempt`: the loot master's and DKP officer's lines (TurnMeta)."""
+        `window_exempt`: the loot master's and DKP officer's lines (TurnMeta). `pre_pull`: a line
+        said before the pull by construction, which native's combat fence never refuses
+        (TurnMeta, talk/fight.py)."""
         turn = Turn(kind=TurnKind(kind), speaker=guid, channel=channel, to_guid=to_guid,
                     template=text)
         if before_transport is not None:
             turn.max_lines = 1
         meta = TurnMeta(self._new_id(), why="say_as", still_valid=still_valid,
                         before_transport=before_transport, on_recorded=on_recorded,
-                        pair_line=pair_line, window_exempt=window_exempt)
+                        pair_line=pair_line, window_exempt=window_exempt, pre_pull=pre_pull)
         said = await self._speak(turn, meta)
         return bool(said) and not (self.comms is not None and self._comms_says(
             "unheard", False, turn.channel, meta))
@@ -3777,7 +3787,7 @@ class Pipeline:
                 return self._drop(turn, meta, "scope_changed")
             turn.deadline += self.clock.now() - started  # the wait is not its own time
             self._mark_borrow(meta, reset=True)
-        if fight.silenced(self, turn, meta, self.clock.now()) and owes_him(self, turn, meta):
+        if self._fight_waits(turn, meta):
             await self._fight_hold(turn, meta)  # his answer waits out his group's fight
             if not _scope_valid(meta):
                 return self._drop(turn, meta, "scope_changed")
@@ -3950,7 +3960,7 @@ class Pipeline:
                     for skipped in lines[i:]:
                         self._drop(turn,meta,"realism_busy",memory_ids,text=skipped.line)
                     break
-                if fight.silenced(self, turn, meta, self.clock.now()) and owes_him(self, turn, meta):
+                if self._fight_waits(turn, meta):
                     self._phase(turn, None)  # typed before the pull: said after the fight
                     await self._fight_hold(turn, meta)
                 meta.words = s.plain
@@ -4429,21 +4439,29 @@ class Pipeline:
         the log is a line said; there is no await between the two. `text` goes to Comms.deliver
         and to the log as two arguments: what he hears may come to differ from what is kept."""
         text = " ".join(text.split())
-        if fight.silenced(self, turn, meta, self.clock.now()) and owes_him(self, turn, meta):
-            await self._fight_hold(turn, meta)  # composed before the pull: spoken after the fight
-        async with self._timed_send_lock(meta):
-            why = self._blocked(turn, meta, self.clock.now(), first=True, deadline=False)
-            if why:
-                return self._drop(turn, meta, why, memory_ids, text=text)
-            if not self._comms_says("deliver", False, turn, meta, text):
-                return None
-            meta.words = text
-            try:
-                line_id = self._record(turn, meta, p, text, memory_ids)
-            except Exception:
-                log.exception("say_record_failed: guid=%d channel=%s", turn.speaker, turn.channel)
-                return self._drop(turn, meta, "record_error", memory_ids, text=text)
-            self._comms_says("log_line", None, turn, meta, line_id)
+        held = self._fight_waits(turn, meta)
+        while True:
+            if held:  # composed before the pull, or caught by it at the lock: spoken after the fight
+                await self._fight_hold(turn, meta)
+                if not _scope_valid(meta):
+                    return self._drop(turn, meta, "scope_changed", memory_ids, text=text)
+            async with self._timed_send_lock(meta):
+                why = self._blocked(turn, meta, self.clock.now(), first=True, deadline=False)
+                if why and self._fight_waits(turn, meta, why):
+                    held = True
+                    continue
+                if why:
+                    return self._drop(turn, meta, why, memory_ids, text=text)
+                if not self._comms_says("deliver", False, turn, meta, text):
+                    return None
+                meta.words = text
+                try:
+                    line_id = self._record(turn, meta, p, text, memory_ids)
+                except Exception:
+                    log.exception("say_record_failed: guid=%d channel=%s", turn.speaker, turn.channel)
+                    return self._drop(turn, meta, "record_error", memory_ids, text=text)
+                self._comms_says("log_line", None, turn, meta, line_id)
+            break
         if turn.template is None:
             self._own_of(turn.speaker).append((turn.channel, turn.to_guid, text))
             self._record_moves(turn, text)
@@ -4570,16 +4588,27 @@ class Pipeline:
             return "chain"
         return None
 
+    def _fight_waits(self, turn: Turn, meta: TurnMeta, why: str | None = None) -> bool:
+        """[talk] fight_silence never ends an answer he is owed: in his group while it fights, or
+        while the raid rules' wipe silence and debrief just after refuse it ("raid"), it waits
+        (_fight_hold; talk/fight.py), fight.HOLD_MAX_S in all at most. `why`: what _blocked
+        answered, when it was asked."""
+        now = self.clock.now()
+        return (why in (None, "raid", fight.FIGHT_SILENCE) and fight.on(self.cfg)
+                and fight.group_line(turn, meta) and meta.fight_waited < fight.HOLD_MAX_S
+                and (self.raid.fighting(now) or not self.raid.allows(turn.speaker, turn.kind, now))
+                and owes_him(self, turn, meta))
+
     async def _fight_hold(self, turn: Turn, meta: TurnMeta) -> None:
-        """An answer he is owed waits out his group's boss fight and the wipe silence after it
-        (talk/fight.py), polled on the clock, fight.HOLD_MAX_S at most, before it is composed:
-        what it answers stays answered, later. The wait is not its own time."""
+        """An answer he is owed waits out his group's boss fight and the raid rules after it
+        (_fight_waits), polled on the clock: what it answers stays answered, later. The wait is
+        not its own time."""
         started = self.clock.now()
         with self.timing.span(meta.timing_trace, "hold"):
-            while (_scope_valid(meta) and self.clock.now() - started < fight.HOLD_MAX_S
-                   and (fight.silenced(self, turn, meta, self.clock.now())
-                        or self.raid.phase(self.clock.now()) is RaidPhase.WIPE_SILENCE)):
+            while _scope_valid(meta) and self._fight_waits(turn, meta):
+                before = self.clock.now()
                 await self.clock.sleep(fight.HOLD_POLL_S)
+                meta.fight_waited += self.clock.now() - before
         waited = self.clock.now() - started
         turn.deadline += waited
         self._mark_borrow(meta, reset=True)
@@ -5585,9 +5614,10 @@ class Pipeline:
     async def _send_line(self, turn: Turn, meta: TurnMeta, p: Persona, text: str,
                          memory_ids: list[int], *, first: bool) -> str | None:
         """Check once more and send under the lock, so two turns never both pass a full window.
-        The send itself is shielded: once the server may have the line, it is recorded. A turn
-        cancelled meanwhile keeps the lock until the line has settled, and that line's outcome
-        is the turn's row."""
+        An answer he is owed that a pull catches here leaves the lock, waits out the fight
+        (_fight_waits) and is checked again. The send itself is shielded: once the server may
+        have the line, it is recorded. A turn cancelled meanwhile keeps the lock until the line
+        has settled, and that line's outcome is the turn's row."""
         if meta.photo is not None and not meta.photo_finished:
             if not caption_ok(text):
                 return 'photo_words'
@@ -5622,35 +5652,44 @@ class Pipeline:
                 self._phase(turn,TYPING)
             if not _scope_valid(meta) or not self.live_review.valid(turn,meta):
                 return 'scope_changed'
-        async with self._timed_send_lock(meta):
-            if meta.realism_followup and meta.realism_sequence != self.realism.member(turn.speaker).sequence:
-                return "realism_stale"
-            if meta.realism_followup and not self.realism.safe(self, turn):
-                return "realism_busy"
-            if meta.realism_correction and self.clock.monotonic() > meta.realism_correction_until:
-                return "correction_expired"
-            why = self._blocked(turn, meta, self.clock.now(), first=first, deadline=False)
-            if why:
-                return why
-            inner = asyncio.ensure_future(self._deliver(turn, meta, p, text, memory_ids))
-            self._delivering.add(inner)
-            inner.add_done_callback(self._delivering.discard)
-            job = asyncio.current_task()
-            self._sending.add(job)  # its line is at the bridge: no logout carries it
-            inner.add_done_callback(lambda _: self._sending.discard(job))
-            try:
-                return await asyncio.shield(inner)
-            except asyncio.CancelledError:
-                while not inner.done():
-                    try:
-                        await asyncio.wait({inner})
-                    except asyncio.CancelledError:
-                        pass  # cancelled again: still raised below, once the line settles
-                why = inner.result()
-                if why and why not in AWAIT_ECHO:
-                    self._drop(turn, meta, why, memory_ids, text=text)
-                meta.settled = True
-                raise
+        held = False
+        while True:
+            if held:
+                await self._fight_hold(turn, meta)
+                if not _scope_valid(meta):
+                    return "scope_changed"
+            async with self._timed_send_lock(meta):
+                if meta.realism_followup and meta.realism_sequence != self.realism.member(turn.speaker).sequence:
+                    return "realism_stale"
+                if meta.realism_followup and not self.realism.safe(self, turn):
+                    return "realism_busy"
+                if meta.realism_correction and self.clock.monotonic() > meta.realism_correction_until:
+                    return "correction_expired"
+                why = self._blocked(turn, meta, self.clock.now(), first=first, deadline=False)
+                if why and self._fight_waits(turn, meta, why):
+                    held = True  # a pull caught his answer here: out of the lock, it waits (above)
+                    continue
+                if why:
+                    return why
+                inner = asyncio.ensure_future(self._deliver(turn, meta, p, text, memory_ids))
+                self._delivering.add(inner)
+                inner.add_done_callback(self._delivering.discard)
+                job = asyncio.current_task()
+                self._sending.add(job)  # its line is at the bridge: no logout carries it
+                inner.add_done_callback(lambda _: self._sending.discard(job))
+                try:
+                    return await asyncio.shield(inner)
+                except asyncio.CancelledError:
+                    while not inner.done():
+                        try:
+                            await asyncio.wait({inner})
+                        except asyncio.CancelledError:
+                            pass  # cancelled again: still raised below, once the line settles
+                    why = inner.result()
+                    if why and why not in AWAIT_ECHO:
+                        self._drop(turn, meta, why, memory_ids, text=text)
+                    meta.settled = True
+                    raise
 
     async def _deliver(self, turn: Turn, meta: TurnMeta, p: Persona, text: str,
                        memory_ids: list[int]) -> str | None:

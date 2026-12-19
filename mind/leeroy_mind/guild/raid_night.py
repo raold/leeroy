@@ -960,7 +960,7 @@ class RaidNight:
             if self._zone_revision != revision or self._assembly_revision != phase_revision:
                 self._ready_due = None
                 return
-            await self.ports.say(plan.lead_guid, "raid", template("ready_check"))
+            await self.ports.say(plan.lead_guid, "raid", template("ready_check"), pre_pull=True)
             self._check(epoch)
             if self._assembly_revision != phase_revision:
                 return

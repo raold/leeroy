@@ -42,18 +42,31 @@ openers and reactions. The actions behind the calls still happen. Code: `talk/fi
 - **Where it is checked**: `Pipeline._blocked`, before a line is composed and again before each
   fragment is sent, so a pull mid-line ends the rest. The drop reason is `fight_silence`, after
   the raid rules' own `raid`.
-- **His answer waits**: an answer he is owed (`owes_him`) is held before it is composed, or
-  before its fragment if it was typed before the pull, and said once the fight and the wipe
-  silence after it are over, its deadline moved on by the wait (25 minutes at most). His raid
-  orders and addon pastes are not owed, so their acks end like any other line.
+- **His answer waits, never ends**: an answer he is owed (`owes_him`) is held
+  (`Pipeline._fight_waits`, `_fight_hold`) before it is composed, before a fragment typed before
+  the pull, and at the send lock when the pull lands while it waits for it; it is said once the
+  fight is over and the raid rules let it (the wipe silence, and the debrief, which belongs to the
+  lead and officers), its deadline moved on by the wait (25 minutes in all at most). The raid
+  lead's answers to his questions are owed too: a line it claims never reaches talk or the owed
+  watch, so `RaidLeadService` marks its answer (the plan, a brief's answer around its lines, asking
+  him to say an order again) through `GuildTurnSource.add(owed=True)`. His raid orders and addon
+  pastes are not owed, so their acks end like any other line; the order is still carried out.
+  While a raid lead answer waits, guild life's one speech lane waits with it (its turns behind are
+  group lines the fight ends anyway).
 - **Trash**: the mind sees no combat outside boss fights. With native's `combat_quiet` feature,
   group callouts and urgent turns also carry `quiet_in_combat`, so native refuses them while the
   speaker or he is in combat; `[talk] combat_quiet` already marks the ambient kinds. Not the loot
-  master's or DKP officer's lines (their auction runs across trash pulls), not post-fight lines
-  and never his answers. Without the native feature only boss fights are silent.
-- **Stays**: pre-pull lines (ready check, countdown, briefs) and post-fight lines (kill cheer,
-  gz, wipe debrief), which are said outside the fight. Whispers, say/yell and Discord are
-  untouched.
+  master's or DKP officer's lines (their auction runs across trash pulls), not post-fight lines,
+  not pre-pull lines and never his answers. Without the native feature only boss fights are
+  silent.
+- **Pre-pull lines are marked** (`TurnMeta.pre_pull`, `say(..., pre_pull=True)`,
+  `GuildTurnSource.add(pre_pull=True)`): the raid lead's ready check, countdown and go and its
+  brief's lines; guild life's marks, soulstone, countdown and go, pre-pull call and brief; raid
+  night's ready check. A bot's combat flag sticks in dungeons, and guild calls spend their
+  once-only receipt before the say, so a fenced refusal there would lose them for good. Every
+  other group callout and urgent turn keeps the fence.
+- **Stays**: pre-pull lines and post-fight lines (kill cheer, gz, wipe debrief), which are said
+  outside the fight. Whispers, say/yell and Discord are untouched.
 - **Logs**: `say_held_fight guid= kind= channel= source= waited_s=` once per held answer;
   `say_dropped_fight guid= kind= channel= source= layer=encounter|combat` once per line ended
   (beside `say_dropped reason=fight_silence|combat_quiet`). Codes only, never a text.

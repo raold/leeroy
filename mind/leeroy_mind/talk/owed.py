@@ -60,12 +60,14 @@ answers on her own time ([talk] dm_own_time) or a group DM's own pacing, a selfi
 still being made, his voice note still being transcribed, and no member present who speaks at
 all (`no_speaker`: everyone dialled to talkative 0).
 
-Not owed, by design: his bot commands and raid orders (app.his_command, the raid lead's
-claims), emotes, addon pastes (Recount, RBS, DBM and the like: a paste burst has its own single
-answer, pastes.py), a line where nobody with a persona can hear him (an empty voice room, a
-whisper to someone offline or outside the cast, a party of strangers: `owed_given_up
-reason=nobody_present|target_offline`), and anything said while the mind was not running for a
-game line (they never reached it; Discord posts are read back from mind.db after a restart).
+Not owed, by design: his bot commands and raid orders (app.his_command, the raid lead's claims:
+its own answer to a question of his is marked owed where it is made, raidlead/service.py, so a
+fight holds it, talk/fight.py), emotes, addon pastes (Recount, RBS, DBM and the like: a paste
+burst has its own single answer, pastes.py), a line where nobody with a persona can hear him (an
+empty voice room, a whisper to someone offline or outside the cast, a party of strangers:
+`owed_given_up reason=nobody_present|target_offline`), and anything said while the mind was not
+running for a game line (they never reached it; Discord posts are read back from mind.db after a
+restart).
 Logs carry ids, channels, counts and codes, never a text."""
 from __future__ import annotations
 

@@ -630,6 +630,21 @@ def test_low_confidence_asks_one_question(store, clock, tmp_path):
     run(main())
 
 
+def test_her_question_back_is_owed_so_a_fight_holds_it(store, clock, tmp_path):
+    """[talk] fight_silence (talk/fight.py): asking him to say an unclear order again answers a
+    line of his, so it is marked owed and a fight holds it rather than ends it."""
+    app = model_app(store, clock, tmp_path, {"order": "stay", "who": "everyone", "member": "",
+                                             "confidence": 0.3})
+
+    async def main():
+        service = await ready(app)
+        await drain(service)
+        await say(service, "everyone get behind the boss")
+        [(turn, owed, pre_pull)] = app.guild.source.marks
+        assert "one short question" in turn.instruction and (owed, pre_pull) == (True, False)
+    run(main())
+
+
 def test_a_sure_none_goes_back_to_talk_and_signals_see_talk(store, clock, tmp_path):
     app = model_app(store, clock, tmp_path, {"order": "none", "who": "member", "member": "belra",
                                              "confidence": 0.9})
@@ -723,6 +738,51 @@ def test_plan_question_answers_from_facts(app):
         assert await say(service, "what's the plan?")
         text = said_by(app)[-1][2]
         assert "marrowgar: spread out" in text and "2 tanks, 1 healers" in text
+    run(main())
+
+
+def test_his_questions_answers_are_owed_and_pre_pull_calls_are_marked(app):
+    """[talk] fight_silence (talk/fight.py): the answer to his plan question is owed, so a fight
+    holds it rather than ends it (nothing else answers a line the raid lead claims); an order's
+    ack is not; the ready check's line, the countdown and its go are said before the pull, so
+    native's combat fence never refuses them."""
+    async def main():
+        service = await ready(app)
+        await drain(service)
+        assert await say(service, "rc") == "order"
+        assert await say(service, "what's the plan?")
+        assert await say(service, "everyone stack on me") == "order"
+        assert await say(service, "pull in 3")
+        await app.clock.advance(4)
+        marks = [(t.kind, owed, pre_pull) for t, owed, pre_pull in app.guild.source.marks]
+        assert marks == [(TurnKind.CALLOUT, False, True),  # the ready check
+                         (TurnKind.REPLY_HUMAN, True, False),  # the plan: his answer
+                         (TurnKind.REPLY_HUMAN, False, False)]  # the order's ack
+        assert app.guild.ports.pre_pull == ["pulling in 3", "go"]
+        await service.close()
+    run(main())
+
+
+def test_a_brief_and_its_answer_are_marked(app, monkeypatch):
+    """With the briefs on, the brief's lines are pre-pull and her answer around them is owed;
+    when none of its lines went out, the standing plan that answers instead is owed too."""
+    monkeypatch.setattr(C, "boss_brief", lambda context: "spread out\nthen burn")
+
+    async def main():
+        service = await ready(app)
+        service.briefs = True
+        await drain(service)
+        await service.event(Boss(0, 631, 0, 0, "", "engaged", (HUMAN, 101)))
+        await drain(service)
+        app.world.members[HUMAN] = app.world.members[101].__class__(
+            guid=HUMAN, name="Rowan", race=1, class_=8, gender=0, level=80, rank=0, online=True,
+            map=631, zone=4812, spec_tab=0)
+        assert await say(service, "what's the plan?")
+        await drain(service)
+        if service._briefing is not None:
+            await service._briefing
+        assert app.guild.ports.pre_pull == ["spread out", "then burn"]
+        assert [(owed, pre_pull) for _, owed, pre_pull in app.guild.source.marks] == [(True, False)]
     run(main())
 
 

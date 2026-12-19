@@ -43,8 +43,11 @@ class GuildTurnSource:
         self._turns = deque(maxlen=capacity)
         self.managed = False
 
-    def add(self, turn, *, run=None):
-        self._turns.append((self.app.human_guid, turn, run))
+    def add(self, turn, *, run=None, owed=False, pre_pull=False):
+        """`owed`: an answer to a question of his; `pre_pull`: a line said before the pull by
+        construction (Pipeline.speak's keywords, talk/fight.py). The managed lane keeps them."""
+        marks = {k: True for k, v in (("owed", owed), ("pre_pull", pre_pull)) if v}
+        self._turns.append((self.app.human_guid, turn, run, marks))
 
     def take(self, now):
         row = self.take_scoped(now)
@@ -52,9 +55,9 @@ class GuildTurnSource:
 
     def take_scoped(self, now):
         while self._turns:
-            owner, turn, run = self._turns.popleft()
+            owner, turn, run, marks = self._turns.popleft()
             if owner == self.app.human_guid and now < turn.deadline:
-                return owner, turn, run
+                return owner, turn, run, marks
         return None
 
     async def propose(self, now):
@@ -375,7 +378,7 @@ class GuildLife:
         row = self.source.take_scoped(self.app.clock.now())
         if row is None:
             return
-        owner, turn, run = row
+        owner, turn, run, marks = row
         online = self.ports.human_online()
         try:
             try:
@@ -387,7 +390,7 @@ class GuildLife:
                     or online != self.ports.human_online() or self.app.clock.now() >= turn.deadline
                     or run is not None and run is not self.ports.run_for_speech()):
                 return
-            await self.ports.speak(turn, run)
+            await self.ports.speak(turn, run, **marks)
         finally:
             await self.ports.release_gpu("guild_speech")
 
