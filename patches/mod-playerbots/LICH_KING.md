@@ -317,31 +317,37 @@ stacking held the raid in one place for the puddle.
     walk that would turn round a second time (the winter on one side, the
     floor's edge on the other) holds the bot where it stands, outside the
     winter, until it forgets that side or its line clears, instead of pacing
-    between the two. A tank outside the winter never detours back in. With the
-    floor guard below, dropping that rule would turn 2 of its 486 tank holds in
-    the reviewer's wide and realistic layouts into reaches (with 10 and 60 more
-    yards inside the winter) and the other 484 into loops: 625 tank walks there
-    would loop instead of 2, and 1,150 of the 2,197 blocked ring walks.
+    between the two; if the puddle grows until its margin reaches the held
+    bot, the steps after the orbit take it out instead. A tank outside the
+    winter never detours back in. With the floor guard below, dropping that
+    rule would turn 2 of its 386 tank holds in the reviewer's wide layouts
+    into reaches (with 37 and 60 more yards inside the winter) and the other
+    384 into loops, besides 192 walks it brings to the spot, and 1,150 of the
+    2,197 blocked ring walks would loop.
   - **The floor's edge.** The throne has no navmesh, so a winter move is a
-    straight shortcut and the core puts its end on the ground below it: the
-    platform, or past its edge the map's flat ground at Z 0, so the bot sinks
-    through the platform. With `LichKingMechanics` on, nothing lifts it back
-    (the old height snap is off) and the encounter kills it below Z 700. Round
-    the second winter's rebuilt ring the floor ends 68-74 yards out, and in the
-    entrance-stair sector (about 145-215 degrees) earlier; a walk round a
-    puddle on the ring reaches that far. Every winter step and its whole line,
-    every yard, now needs ground no more than 15 yards below the platform,
-    looked for as the core looks for a winter move's end (from 2 yards above
-    the platform): the direct and final moves, the orbit and arc steps,
-    the probes, the nudge, the last-resort step and the exits out of the
-    winter. Stairs below the platform stay walkable. Known limit: from about
-    160 to 200 degrees the stairs rise from the floor's edge, about 48.5 yards
-    out, and a move sent at platform height finds no ground under them (sight
-    from the platform's height should stop there as well, so this is not new),
-    which leaves the ring there (50 yards) unwalkable. A bot whose way runs through it stops
-    or paces at the edge, outside the winter, or a few just inside it; fixing
-    that needs the route to go round the other way or moves sent at the
-    stairs' height.
+    straight shortcut and the core puts its end on the ground it finds below
+    (from 2 yards above the height the move is sent at): the platform, or past
+    its edge the map's flat ground at Z 0, so the bot sinks through the
+    platform. With `LichKingMechanics` on, nothing lifts it back (the old
+    height snap is off) and the encounter kills it below Z 700. Round the
+    second winter's rebuilt ring the floor ends 68-74 yards out. From about
+    158 to 202 degrees the throne stairs rise from the platform's edge, about
+    48.5-49 yards out, too high for that search to find, so the ring there (50
+    yards) has no floor; lower stairs and rim ledges lie past the edge on
+    either side of them. Every winter step and its whole line, every yard, now
+    needs the platform's own floor: ground at most 2 yards below the
+    platform, looked for the way the core looks for that move's end, from 2
+    yards above the move's own height and never from above the platform's.
+    That holds for the direct and final moves, the orbit and arc steps, the
+    probes, the nudge, the last-resort step (which now needs sight as well)
+    and the exits out of the winter. It refuses the void, the stairs and
+    ledges below the platform, and the ground the core finds under the throne
+    stairs (its ray hits a surface from either side). Inside the winter a way
+    out with no floor under it is treated like one across a puddle: the bot
+    leaves by the nearest exit with floor. A ring walk goes the other way
+    round when the short way crosses the throne stairs (when both ways cross
+    as much of them, the short way), so a tank's worst walk to its frost spot
+    grows from about 28 s to 36 s.
 - **Between puddles** (most of phase 2), DPS assist, tank assist and raid-target
   attack run again, so a bot whose Val'kyr died picks the boss up; the
   safe-target and safe-move checks still keep them out of the puddles.
@@ -367,19 +373,21 @@ target. Watch `lk_mechanic` codes `valkyr_stun`, `valkyr_slow`,
 `valkyr_rescue`, `defile_drop`, `platform_dodge`, `partial_step` and
 `no_safe_path`, and any `lk_mechanic_inactive` line. On the second winter, no
 bot should circle its spot or walk back and forth beside a puddle, or stand
-in the winter beside one, and none should drop through the platform (far
-below Z 840). The rules are in `LichKingMechanicsPolicy.h` and run
+in the winter beside one, none should drop through the platform (far
+below Z 840) or step down the stairs past its edge, and none should stop or
+pace by the throne stairs. The rules are in `LichKingMechanicsPolicy.h` and run
 in `tests/lich_king_mechanics_test.cpp`, including the winter moves round
 leftover puddles (in 900 random layouts round the frost spots, about 1,100
 with the puddles on the ring between a bot and its spot, and all 2,197 of
 the reviewer's blocked ring walks for a tank and a non-tank, every walk on a
 floor without an edge reaches its spot or the point standing in for it, and
 none enters a puddle) and on a model of the rebuilt platform's floor (from
-the reviewer's collision model: on it 7,049 of those 8,788 ring walks reach
-and the rest hold outside the winter, and the reviewer's wide and realistic
-layouts, 6,000 and 3,000 per role, end with no step on the void, no puddle
-entered, nobody held inside the winter and 7 and 4 loops in all, every one
-on the entrance stairs),
+the reviewer's collision model, as the core finds a move's ground: on it
+7,049 of those 8,788 ring walks reach and the rest hold outside the winter,
+and of the reviewer's wide layouts, 6,000 per role, 5,637, 5,635 and 5,647
+reach and the rest hold outside the winter, while all 3,000 of the
+realistic ones reach for every role, with no loop, no step off the floor,
+no puddle entered and nobody held within 45 yards),
 a simulated 20-member stack (with the disc nobody is within 10 yards
 as the puddle lands; without it, 2 are) and modelled 25-man waves with
 scattered grabs (693k health, 90k raid damage, slows, no stuns, lost past
