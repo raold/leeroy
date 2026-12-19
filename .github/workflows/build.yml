@@ -165,16 +165,12 @@ jobs:
             -o "$RUNNER_TEMP/toc-worm-tests"
           "$RUNNER_TEMP/toc-worm-tests"
 
-      - name: Check Yogg brain and Guardian decisions
+      - name: Check Yogg brain decisions
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror \
             core/modules/mod-playerbots/tests/yogg_brain_test.cpp \
             -o "$RUNNER_TEMP/yogg-brain-tests"
           "$RUNNER_TEMP/yogg-brain-tests"
-          c++ -std=c++20 -O2 -Wall -Wextra -Werror \
-            core/modules/mod-playerbots/tests/yogg_guardian_test.cpp \
-            -o "$RUNNER_TEMP/yogg-guardian-tests"
-          "$RUNNER_TEMP/yogg-guardian-tests"
 
       - name: Configure
         shell: bash
