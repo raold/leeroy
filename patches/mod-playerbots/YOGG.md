@@ -80,3 +80,66 @@ healer reserves, traversal order, sanity thresholds, every Brain/door/cast gate,
 real add entries, slow/invalid-speed exit budgets, and gaze facing around the
 full circle. Local validation also syntax-checks the modified production C++
 against the configured core headers with MSVC, without changing the live build.
+
+## Guardians next to Sara (patch 0087)
+
+In phase 1 Sara takes damage only from Shadow Nova (65719): a Guardian of
+Yogg-Saron casts it as it dies, 25,000 to Sara if she is within 15 yards of its
+centre (measured flat, no combat reach). She has 199,999 health, so eight
+Guardians must die next to her before she changes. Every timed Guardian comes
+from a cloud at least 20 yards from her. Stock bots attacked each Guardian
+where it spawned, and the tanks moved to her only when every Guardian was on a
+tank, which after a spawn is almost never.
+
+Patch 0087 applies while Yogg-Saron's encounter is in progress and Sara is
+alive and still friendly (it ends when she changes). It needs no switch.
+
+- **Hold fire.** A non-tank bot never starts or keeps attacking a Guardian
+  more than 10 yards from Sara (the 15-yard nova less a 5-yard margin). Such a
+  Guardian is left out of its damage, debuff and AoE targets, every action
+  aimed at it is dropped, and a bot already on it stops: its melee swing, a
+  cast or channel at it, its current target, and any pet or guardian on it
+  (the pet comes back to it). Healers keep healing.
+- **Walk it in.** A non-tank that a Guardian attacks walks to Sara (until it is
+  within 3 yards) so the Guardian follows it in. Not for a bot on combat
+  `stay`.
+- **Tank pickups.** The bot tanks split the loose Guardians (those whose target
+  is not a tank), nearest pair first, each tank a different one. A tank attacks
+  its own; its class taunt follows from the stock `lose aggro` trigger. Each
+  tank leaves the Guardians another tank holds or picks up out of its own tank
+  target. A tank that holds a Guardian and has no pickup to make walks back to
+  Sara's spot (within 2 yards).
+- **The skull.** The main tank puts the skull on the living Guardian inside
+  10 yards nearest Sara, and keeps it there while that Guardian stays inside.
+  A skull on a Guardian outside 10 yards is taken off.
+
+The radii fit the Guardian's reach: a Guardian stands at most 6.8 yards (its
+4-yard combat reach, a player's 1.5 and the 4/3-yard melee allowance) from the
+member it hits, so one on a tank at the spot or on a member who walked in is
+inside 10 yards.
+
+**Log:** `yogg_guardian_died instance=<id> dist_to_sara=<yd> in_range=<0|1>`,
+once per Guardian death in phase 1. `in_range=1` means its nova reached Sara
+(within 15 yards). The distance is where its corpse lies, or where it was last
+seen alive if the corpse is already gone. The view of the room that feeds it is
+rebuilt at most every 250 ms by any bot tank in the room.
+
+**Acceptance at the next Yogg-Saron pull:** Sara changes, and
+`yogg_guardian_died` shows `in_range=1` for at least eight of the deaths before
+she does.
+
+**Limits:** a member's or pet's swing can still land on a far Guardian in the
+tick before the bot stops it. The AoE check covers stock AoE triggers (the
+attacker count round the current target); a class trigger that counts enemies
+its own way can still fire. Ranged bots that walk in may step away again for
+their range while the Guardian is still on them; the walk-in repeats until a
+tank takes it. Every Guardian that dies next to Sara also hits the members
+within 15 yards of it with its own Shadow Nova (62714/65209); melee and the
+tanks take it, as in the stock fight. Nothing here is proven in game yet.
+
+**Tests:** `tests/yogg_guardian_test.cpp` (CI: `-Wall -Wextra -Werror`) covers
+the radii against the cloud spawns and the Guardian's reach, who may attack a
+Guardian, the walk-in and tank-spot rules, the pickup split (ties, input order,
+3000 random rooms: no Guardian twice, min(tanks, loose) pickups, the nearest pair
+always taken), the skull, and the death watch (corpse, gone, never seen alive,
+the reset between pulls, the clock wrap).
