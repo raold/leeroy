@@ -190,6 +190,28 @@ async def test_countdown_uses_tick_and_never_sleeps_in_ready(setup, monkeypatch)
     assert [s[2] for s in ports.said] == ["pulling in 5", "go"]
 
 
+@_run_async
+async def test_pre_pull_calls_are_marked_and_the_fights_calls_are_not(setup, monkeypatch):
+    """[talk] fight_silence (talk/fight.py): the marks, the soulstone, the countdown and its go,
+    the pre-pull call and a brief's lines are said before the pull, so native's combat fence (a
+    bot's combat flag sticks in dungeons) never refuses them, and their once-only receipts are
+    never spent on a refusal; the lust, in the fight, keeps the fence."""
+    from leeroy_mind.raidlead import callouts
+    ports, run, calls = setup
+    await calls.on_start(run)
+    await calls.on_ready(run)
+    await advance(ports, 5)
+    await calls.tick()
+    await calls.on_dc_status(dc(ports))
+    calls.briefs = True
+    monkeypatch.setattr(callouts, "boss_brief", lambda context: "spores: stack\nthen burn")
+    await calls.on_dc_status(dc(ports, "Rotface", 36627))
+    assert ports.pre_pull == ["kill skull first, then x", "ss on Member107", "pulling in 5", "go",
+                              "festergut: ranged spread, stack on gas spores", "spores: stack", "then burn"]
+    await calls.on_boss(boss(ports, run))
+    assert ports.said[-1][2] == "lust now" and "lust now" not in ports.pre_pull
+
+
 @pytest.mark.parametrize("stop", ["end", "logout", "closed", "late", "engaged"])
 @_run_async
 async def test_countdown_drops_when_stale_or_raid_has_ended(setup, stop):

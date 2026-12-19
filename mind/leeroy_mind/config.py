@@ -28,6 +28,7 @@ selfies = 3                    # 0-10, member photos in your DMs and guild chann
 aware = true                   # include a bounded card of visible observations in talk
 realism = true                 # bounded member typing, small bursts and rare corrections
 combat_quiet = true            # native drops ambient game chat during ordinary combat too
+fight_silence = true           # owner ruling 2026-12-19: nothing in party, raid or raid warning while his group fights
 texture = true                 # members type like people: apostrophes, run-ons, shorthand and slips some of the time
 dm_own_time = false            # owner ruling 2026-11-25: off. Members answer his Discord DMs when their presence says they'd see them
 discord_words = 90             # 0-200: most words in a member's Discord channel message (0: one short line, as in game)
@@ -144,6 +145,7 @@ class TalkCfg:
     aware: bool = True
     realism: bool = True
     combat_quiet: bool = True
+    fight_silence: bool = True  # [talk] fight_silence; talk/fight.py (anything but true: off)
     texture: bool = True  # [talk] texture; talk/style.py texture_of
     dm_own_time: bool = False  # owner ruling 2026-11-25: off
     discord_words: int = 90  # [talk] discord_words; talk/discord_length.py
@@ -282,6 +284,7 @@ _RULES = {
         "aware": (lambda v: type(v) is bool, "a boolean"),
         "realism": (lambda v: type(v) is bool, "a boolean"),
         "combat_quiet": (lambda v: type(v) is bool, "a boolean"),
+        "fight_silence": (lambda v: type(v) is bool, "a boolean"),
         "texture": (lambda v: type(v) is bool, "a boolean"),
         "dm_own_time": (lambda v: type(v) is bool, "a boolean"),
         "chattiness": (lambda v: _int_in(v, 0, 10), "an integer 0-10"),
@@ -398,7 +401,7 @@ def _build(data: dict, source: str) -> MindConfig:
                                 "want=%s default=%s", want, defaults[section][key])
                 v = defaults[section][key]
             if (section == "talk" and key in ("intent", "situation", "shape", "invites", "lead",
-                                              "episodes", "restraint")
+                                              "episodes", "restraint", "fight_silence")
                     and type(v) is not bool):
                 if (key, repr(v)) not in _WARNED:  # off, logged once (each login reads it again)
                     _WARNED.add((key, repr(v)))

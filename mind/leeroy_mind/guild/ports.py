@@ -250,23 +250,28 @@ class LivePorts:
                 run=self.run_for_speech() if channel == "raid" else None)
 
     async def say(self, guid, channel, text, *, kind=TurnKind.CALLOUT, to_guid=0, before_transport=None,
-                  window_exempt=False):
+                  window_exempt=False, pre_pull=False):
         """A fixed line through the talk pipeline's template path. `before_transport` (the raid
         lead's boss briefs): a barrier checked right before the line is sent, which also makes
-        it go out exactly as given, typed and unstyled (talk/pipeline.py TurnMeta)."""
+        it go out exactly as given, typed and unstyled (talk/pipeline.py TurnMeta). `pre_pull`: a
+        line said before the pull by construction, never fenced by native (talk/fight.py)."""
         if not self.enabled:
             return False
         run = self.run_for_speech() if channel == "raid" else None
         exact = {} if before_transport is None else {"before_transport": before_transport}
         if window_exempt:
             exact["window_exempt"] = True
+        if pre_pull:
+            exact["pre_pull"] = True
         return await self._speak_owned(
             self.app.engine.say_as(guid, channel, text, kind=kind, to_guid=to_guid, **exact), run, False)
 
-    async def speak(self, turn, run):
+    async def speak(self, turn, run, **marks):
+        """A proposed turn, with its source's marks (GuildTurnSource.add: owed, pre_pull)."""
         if not self.enabled:
             return []
-        return await self._speak_owned(self.app.engine.speak(turn, why="source:GuildTurnSource"), run, [])
+        return await self._speak_owned(self.app.engine.speak(turn, why="source:GuildTurnSource", **marks),
+                                       run, [])
 
     async def _speak_owned(self, speech, run, cancelled):
         task = asyncio.create_task(speech)
@@ -501,7 +506,7 @@ class GuildPorts(Protocol):
                 *, kind: TurnKind = TurnKind.CALLOUT) -> None: ...
     async def say(self, guid: int, channel: str, text: str, *,
                   kind=TurnKind.CALLOUT, to_guid=0, before_transport=None,
-                  window_exempt=False) -> bool: ...
+                  window_exempt=False, pre_pull=False) -> bool: ...
     def set_lead(self, guid: int | None) -> None: ...
     async def remember(self, c: MemoryCandidate): ...
     async def loot_lost(self, guid: int, item_name: str): ...

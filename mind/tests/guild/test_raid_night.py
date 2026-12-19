@@ -274,6 +274,7 @@ async def test_inside_ready_dc_order_and_listener_isolation(setup):
     await night.tick()
     assert controls(ports, "ready_check")[-1].leader_guid == 101
     assert ports.said[-1] == (101, "raid", "ready check")
+    assert ports.pre_pull == ["ready check"]  # before the pull: native's combat fence never refuses it
     assert heard == [("start", False), ("ready", 77)]
     await advance(ports, 20)
     await night.tick()

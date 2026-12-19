@@ -41,9 +41,11 @@ def seed(store):
 class Source:
     def __init__(self):
         self.turns = []
+        self.marks = []  # (turn, owed, pre_pull) as the raid lead marked each (talk/fight.py)
 
-    def add(self, turn, *, run=None):
+    def add(self, turn, *, run=None, owed=False, pre_pull=False):
         self.turns.append(turn)
+        self.marks.append((turn, owed, pre_pull))
 
 
 class Ports:
@@ -51,7 +53,7 @@ class Ports:
 
     def __init__(self, clock):
         self.clock = clock
-        self.sent, self.said, self.exact = [], [], []
+        self.sent, self.said, self.exact, self.pre_pull = [], [], [], []
         self.wire = WireContract()
         self.acks = deque()  # (ok, error) per send; default ok
         self.jobs = deque()  # Job, a callable(cmd) -> Job, or None (no terminal)
@@ -75,7 +77,9 @@ class Ports:
         result = script(cmd) if callable(script) else script
         return None if result is None else replace(result, id=cmd_id)
 
-    async def say(self, guid, channel, text, *, kind=None, to_guid=0, before_transport=None):
+    async def say(self, guid, channel, text, *, kind=None, to_guid=0, before_transport=None, pre_pull=False):
+        if pre_pull:
+            self.pre_pull.append(text)
         if before_transport is not None:  # an exact line (the boss briefs): its barrier decides
             self.exact.append(text)
             if before_transport() is not True:

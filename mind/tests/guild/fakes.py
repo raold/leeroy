@@ -57,6 +57,7 @@ class FakePorts:
         self.said = []
         self.exact = []
         self.exempt = []
+        self.pre_pull = []  # lines marked said before the pull (talk/fight.py)
         self.memories = []
         self.lost = []
         self.leads = []
@@ -115,7 +116,7 @@ class FakePorts:
     def propose(self, guid, channel, instruction, *, kind=TurnKind.CALLOUT):
         self.proposed.append((guid, channel, instruction, kind))
 
-    async def say(self, guid, channel, text, *, before_transport=None, window_exempt=False):
+    async def say(self, guid, channel, text, *, before_transport=None, window_exempt=False, pre_pull=False):
         if before_transport is not None:  # an exact line (the boss briefs): its barrier decides
             self.exact.append(text)
             if before_transport() is not True:
@@ -123,6 +124,8 @@ class FakePorts:
         self.said.append((guid, channel, text))
         if window_exempt:
             self.exempt.append(text)
+        if pre_pull:
+            self.pre_pull.append(text)
         return True
 
     def set_lead(self, guid):
