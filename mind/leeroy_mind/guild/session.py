@@ -244,7 +244,7 @@ class RaidSession:
                 return  # the raid's queue keeps a line whose acknowledgement failed: already claimed
             claimed = self.loot.on_human_chat(ev.text)
             self._heard = ev
-            await self.loot.note_claims(claimed)
+            await self.loot.note_claims(claimed, whispered=ev.channel == "whisper")
 
     async def tick(self):
         if not self._closing:

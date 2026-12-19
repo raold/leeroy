@@ -13,7 +13,8 @@ master, these claim:
 A linked item claims its own slot, so on a boss with several drops each link finds its item; two
 links claim both. A claim word alone takes the oldest drop he has not claimed yet; said again within
 5 seconds it is the same claim, unless a new drop was called meanwhile. The loot master answers each
-new claim once in raid chat (`{item}: noted`).
+new claim once (`{item}: noted`): in raid chat, or by whisper when he whispered the claim. A
+whispered claim is private: the raid hears nothing of it, only the hand-out once the window closes.
 
 A number without a claim word is about the drop he claimed last: `need [link]`, then `10 dkp`, is one
 claim with a number, and so is `10 dkp for [link]` raised to `20 dkp for [link]` with two copies on

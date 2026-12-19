@@ -188,9 +188,50 @@ def test_the_loot_master_answers_each_claim_once_in_raid_chat(fake, clock):
         for text in ("need", "10 dkp", f"20 dkp for {link(50001)}", "grats", f"need {link(59999)}"):
             await session.on_chat(said_by_him(text))  # said twice, a number, talk, not a drop
         assert len(noted(fake)) == 2
-        await clock.advance(6, step=6)
-        await session.on_chat(said_by_him("mine", "whisper", 104))  # whispered: still said to the raid
-        assert noted(fake)[2:] == [(104, "raid", "Testblade 50002: noted")]
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("channel", ["raid", "party", "guild"])
+def test_a_claim_others_read_is_answered_in_raid_chat(fake, channel):
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001))
+        await session.on_chat(said_by_him("need", channel))
+        assert noted(fake) == [(104, "raid", "Testblade: noted")] and fake.whispered == []
+    asyncio.run(go())
+
+
+def test_a_whispered_claim_is_answered_by_whisper_and_the_raid_hears_only_the_award(fake, clock):
+    """His whisper to the loot master is private (Codex P1 on #640)."""
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001, 50002))
+        before = list(fake.said)
+        whispered = said_by_him(f"10 dkp for {link(50001)}", "whisper", 104)
+        for line in (whispered, whispered, said_by_him(f"20 dkp for {link(50001)}", "whisper", 104),
+                     said_by_him(f"need {link(59999)}", "whisper", 104), said_by_him("grats", "whisper", 104)):
+            await session.on_chat(line)  # claimed, handled again, raised, not a drop, talk
+        assert fake.said == [*before, (104, "whisper", "Testblade: noted")]
+        assert fake.whispered == [(104, 1, "Testblade: noted")]
+        assert "Testblade: noted" in fake.exempt and "Testblade: noted" in fake.exact  # typed, as his was
+        await session.on_chat(said_by_him("need"))  # said again in raid chat: the same claim, no echo of it
+        assert len(noted(fake)) == 1
+        await clock.advance(WINDOW, step=WINDOW)
+        await session.tick()
+        raid = [text for _, channel, text in fake.said[len(before):] if channel == "raid"]
+        assert raid[0] == "Testblade -> Testy, 80 dkp" and not any("noted" in text for text in raid)
+    asyncio.run(go())
+
+
+def test_each_claim_is_answered_where_he_made_it(fake, clock):
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001, 50002, 50003))
+        await session.on_chat(said_by_him(f"need {link(50001)}", "whisper", 104))
+        await session.on_chat(said_by_him(f"need {link(50002)}"))
+        await session.on_chat(said_by_him(f"need {link(50003)}", "whisper", 104))
+        assert noted(fake) == [(104, "whisper", "Testblade: noted"), (104, "raid", "Testblade 50002: noted"),
+                               (104, "whisper", "Testblade 50003: noted")]
     asyncio.run(go())
 
 

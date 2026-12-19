@@ -369,10 +369,16 @@ class LootMaster:
                 _put(self.ports.conn, key, row)
         return claimed
 
-    async def note_claims(self, names):
-        """One line for each drop he just claimed, so he knows it was heard."""
+    async def note_claims(self, names, *, whispered=False):
+        """One line for each drop he just claimed, so he knows it was heard: in raid chat, or only
+        to him when he whispered the claim. His whisper is private; the award is the raid's."""
         for name in names:
-            await self.ports.say(self.ctx.plan.loot_guid, "raid", template("loot_noted", item=name), window_exempt=True)
+            line = template("loot_noted", item=name)
+            if whispered:  # the barrier keeps it typed, as his claim was, with the loot master on voice
+                await self.ports.say(self.ctx.plan.loot_guid, "whisper", line, to_guid=self.ports.human_guid,
+                                     before_transport=lambda: True, window_exempt=True)
+            else:
+                await self.ports.say(self.ctx.plan.loot_guid, "raid", line, window_exempt=True)
 
     async def _finish(self, key, record):
         result = Award(**record["award"])
