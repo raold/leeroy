@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("hypothesis", reason='Hypothesis comes with the test extra: pip install -e ".[test]"')
 
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from leeroy_mind.discord.channels import is_officer_channel, is_private, is_public
 from leeroy_mind.groups.audience import GroupSource, parse_readers
@@ -56,6 +56,8 @@ def test_a_scoped_memory_reaches_only_its_own_audience(m, turn_channel, to_guid)
 
 
 @given(channels, GUIDS, GUIDS, GUIDS, channels, GUIDS, readers, readers)
+@example(channel="gdm:1", frm=1, to=1, speaker=1, turn_channel="dm:x", to_guid=2,
+         source_readers="[1,2]", current=frozenset())  # a malformed DM passed as anyone's (2026-12-19)
 def test_a_private_or_restricted_line_never_reaches_a_public_turn(channel, frm, to, speaker, turn_channel,
                                                                   to_guid, source_readers, current):
     """whisper_ok, for any line, turn and reader sets (captured and current):
