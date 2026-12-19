@@ -238,6 +238,18 @@ struct HazardHoldClock
 };
 // A held answer at `now`: how long the member has held so far.
 std::uint64_t HazardHoldFor(HazardHoldClock& clock, std::uint64_t now);
+// The straight rays from one spot that the navmesh cut short (the core's raycast path came back
+// PATHFIND_INCOMPLETE: it met a wall or a ledge before the point). Every farther point along such a ray meets the
+// same boundary, so it is refused without a path check of its own and the per-answer budget reaches the step-aside
+// spots (2026-12-19: from a bot against a ledge, all six checks went to one ray toward him).
+struct HazardCutRay
+{
+    float ux = 0, uy = 0, yards = 0; // its direction from the spot, and how far out the refused point lay
+};
+// The path check from `from` to `to` came back cut short (nothing for a `to` on `from` itself).
+void HazardNoteCutRay(std::vector<HazardCutRay>& cut, HazardPoint from, HazardPoint to);
+// `to` lies on a ray from `from` that was cut short, at least as far out as the point refused on it.
+bool HazardOnCutRay(std::vector<HazardCutRay> const& cut, HazardPoint from, HazardPoint to);
 
 // The exit also guards a bot from moving npcs whoever moves it: in a dungeon-clear run follow never asks the follow
 // spot (dungeon-clear holds, rests, rezzes and glides his group itself), and a bot parked in a slime's lane met each

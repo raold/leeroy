@@ -871,6 +871,48 @@ LEEROY_TEST(Hazard_ABotOnlyTheNavmeshRefusesFollowsTheCoresOwnPath)
     CHECK(why == HazardLegReason::Shut);
 }
 
+// A ray the navmesh cut short refuses every farther point along it without a check of its own, so the six checks
+// an answer gets reach the step-aside spots; nearer points and other directions still get theirs.
+LEEROY_TEST(Hazard_ARayCutShortRefusesItsFartherPointsUnchecked)
+{
+    HazardPoint const at{10, 5, 0};
+    std::vector<HazardCutRay> cut;
+    CHECK(!HazardOnCutRay(cut, at, {6, 5, 0}));
+    HazardNoteCutRay(cut, at, at); // the bot's own spot cuts nothing
+    CHECK(cut.empty());
+    HazardNoteCutRay(cut, at, {6, 5, 0}); // 4 yards west, cut short
+    CHECK(HazardOnCutRay(cut, at, {6, 5, 0}));
+    for (float x = 5.0f; x > -30.0f; x -= 1.0f)
+        CHECK(HazardOnCutRay(cut, at, {x, 5, 0}));
+    CHECK(!HazardOnCutRay(cut, at, {7, 5, 0}));  // nearer: the boundary may lie beyond it
+    CHECK(!HazardOnCutRay(cut, at, {6, 7, 0}));  // another direction
+    CHECK(!HazardOnCutRay(cut, at, {14, 5, 0})); // the other way
+    // A leg's points, as HazardMovingLeg makes them: one cut 4 yards out covers the rest of the leg.
+    HazardPoint const goal{-20, -25, 3};
+    float const length = std::hypot(goal.x - at.x, goal.y - at.y);
+    auto const along = [&](float yards)
+    {
+        float const part = yards / length;
+        return HazardPoint{at.x + (goal.x - at.x) * part, at.y + (goal.y - at.y) * part, at.z + (goal.z - at.z) * part};
+    };
+    std::vector<HazardCutRay> leg;
+    HazardNoteCutRay(leg, at, along(4.0f));
+    for (float yards = 5.0f; yards <= length; yards += 1.0f)
+        CHECK(HazardOnCutRay(leg, at, along(yards)));
+    CHECK(!HazardOnCutRay(leg, at, along(3.5f)));
+    // The step-aside rings (AsideSpots): ring 2 cut in one direction covers rings 4 to 10 in it, and no other.
+    float const angle = 2.0f * 3.14159265f * 3.0f / 16.0f;
+    auto const ring = [&](float yards, float a)
+    { return HazardPoint{at.x + yards * std::cos(a), at.y + yards * std::sin(a), at.z}; };
+    std::vector<HazardCutRay> aside;
+    HazardNoteCutRay(aside, at, ring(2.0f, angle));
+    for (float yards : {4.0f, 6.0f, 8.0f, 10.0f})
+    {
+        CHECK(HazardOnCutRay(aside, at, ring(yards, angle)));
+        CHECK(!HazardOnCutRay(aside, at, ring(yards, angle + 2.0f * 3.14159265f / 16.0f)));
+    }
+}
+
 // A hold is timed from its first held answer; one more than kHazardHoldGapMs after the last begins a fresh hold.
 LEEROY_TEST(Hazard_AHoldIsTimedFromItsFirstHeldAnswer)
 {

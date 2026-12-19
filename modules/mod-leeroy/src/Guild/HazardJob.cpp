@@ -134,6 +134,8 @@ struct PoisonRoutes
     // The waits that held the bot's own spot, by why (HazardLegReason), and the answers that gave the walk back to
     // follow's own path because only the navmesh refused it (HazardLegReason::Refused with no leg).
     std::uint64_t heldShut = 0, heldRefused = 0, heldThreat = 0, yielded = 0;
+    // Candidates refused with no path check: farther along a ray the navmesh already cut short (HazardOnCutRay).
+    std::uint64_t raySkipped = 0;
 };
 
 struct PoisonWindow
@@ -199,6 +201,7 @@ void NotePoisonRoutes(MapKey key, PoisonRoutes const& routes, std::uint32_t guid
     total.heldRefused += routes.heldRefused;
     total.heldThreat += routes.heldThreat;
     total.yielded += routes.yielded;
+    total.raySkipped += routes.raySkipped;
     total.attempts += routes.attempts;
     total.pathRejected += routes.pathRejected;
     total.endRejected += routes.endRejected;
@@ -918,12 +921,12 @@ void Summarise(std::uint64_t windowMs, OfflineFighters const& offline)
             counts.allHitEvents, OfflineMembersIn(key, offline));
         auto const& routes = counts.routes;
         if (routes.attempts || routes.waits || routes.yielded)
-            LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={} held_refused={} held_shut={} held_threat={} hold_max_ms={} held_members={} hold_at={},{},{} yielded={}",
+            LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={} held_refused={} held_shut={} held_threat={} hold_max_ms={} held_members={} hold_at={},{},{} yielded={} ray_skipped={}",
                 key.first, key.second, routes.attempts, routes.pathRejected, routes.endRejected,
                 routes.collisionRejected, routes.budgetRejected, routes.waits, routes.rejectedTypes,
                 routes.maxHeightErrorMm, routes.heldRefused, routes.heldShut, routes.heldThreat, counts.holdMaxMs, counts.heldMembers.size(),
                 std::lround(counts.holdAt.x), std::lround(counts.holdAt.y), std::lround(counts.holdAt.z),
-                routes.yielded);
+                routes.yielded, routes.raySkipped);
     }
     if (overflow)
         LOG_WARN("module.leeroy", "living_poison_overflow window_ms={} unrecorded_updates={}", windowMs, overflow);
@@ -1217,10 +1220,16 @@ public:
         // Near a moving npc, short legs (or a wait), so follow plans again from each fresh pass.
         unsigned pathChecks = 0;
         PoisonRoutes routes;
+        std::vector<HazardCutRay> cut; // the rays from `at` the navmesh cut short
         auto const reachable = [&](HazardPoint const& candidate)
         {
             if (std::hypot(candidate.x - at.x, candidate.y - at.y) < 0.01f)
                 return true; // waiting does not need a new route
+            if (HazardOnCutRay(cut, at, candidate))
+            {
+                ++routes.raySkipped; // the same boundary cuts it short: no check of its own
+                return false;
+            }
             if (++pathChecks > kCandidates)
             {
                 ++routes.budgetRejected;
@@ -1235,6 +1244,8 @@ public:
             {
                 ++routes.pathRejected;
                 routes.rejectedTypes |= path.GetPathType();
+                if (path.GetPathType() & PATHFIND_INCOMPLETE)
+                    HazardNoteCutRay(cut, at, candidate);
                 return false;
             }
             // The core's raycast branch normalizes its path points but does not
