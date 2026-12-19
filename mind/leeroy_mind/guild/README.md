@@ -53,6 +53,38 @@ persisted proof charges once, even after raid closure or a mind/server restart.
 Recovery continues when new receipt awards are disabled. Outstanding bids remain
 held across later raids; a persisted rejection releases them without a charge.
 
+A proven rejection names its reason: native acks `loot_receipt_rejected:<reason>` once the
+receipt row reads back as rejected, and the mind settles the slot at once, with the reason as its
+`error` and in `guild_loot_give_refused ... code=`. The row keeps the state alone, so a later
+`get_loot_receipt` (and an older native) answers the plain `loot_receipt_rejected`. Any other
+answer is unproven: the slot is held, with native's code as its `error`. The reasons:
+
+| Reason | Why native refused |
+|---|---|
+| `not_master_loot` | the group is on another loot method |
+| `no_loot_master` | the group's master looter is offline, elsewhere or not one of the guild |
+| `no_source` | the corpse or chest is gone, changed, or not one whose loot can be handed out |
+| `no_item` | the slot is empty or holds another item |
+| `not_eligible` | the winner is not one of the guild |
+| `offline`, `not_ready`, `not_in_group` | the winner is offline, not on the map yet, or not in the raid that owns the loot |
+| `not_allowed` | the winner or the master looter has no right to this loot |
+| `on_a_roll` | the item is being rolled for or a roll has settled it |
+| `unique`, `bags_full`, `cannot_store` | the winner cannot hold it |
+| `admission_changed` | the bridge, owner or guild changed while the reservation was written |
+
+Chests are handed out like corpses. The core opens every chest with its skinning loot type, which
+native refused as `no_source` until 2026-12-19: no chest item on record had been handed out.
+
+## Loot off master loot
+
+The raid's leader picks the loot method and the mind never overrides it. `loot_drop` carries
+`master_loot`, whether the loot's own group is on master loot. While it is false the loot master
+calls no bids and charges nothing, and says once in raid chat that loot is off master loot and that
+setting it back brings bids back (`guild_loot_off_master raid=`). The next drop on master loot
+calls bids again, and a later switch is said again. A switch while bids are open settles them as
+`not_master_loot`, with the same single line. A native that does not send `master_loot` gets its
+bids called as before.
+
 A reservation interrupted by a server crash, a missing row or a database failure
 does **not** prove an award. Such records remain uncertain for operator review;
 they are neither re-granted nor charged. In particular, a live inventory change

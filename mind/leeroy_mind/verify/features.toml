@@ -96,11 +96,11 @@ example = '{"ts": "2026-11-23T20:01:02.123-05:00", "level": "WARNING", "event": 
 [[feature.evidence]]
 id = "give_refused"
 kind = "failed"
-what = "the game refused a give or the item was gone (guild_loot_give_refused)"
+what = "the game refused a give or the item was gone (guild_loot_give_refused; code: why)"
 log = "mind"
 token = "guild_loot_give_refused "
-pattern = '^guild_loot_give_refused raid=\d+ item=\d+ command=\S+ attempt=\d+ gone=(?:True|False)'
-example = '{"ts": "2026-11-23T20:01:02.123-05:00", "level": "INFO", "event": "log", "msg": "guild_loot_give_refused raid=24 item=50274 command=guild-loot-24-0123456789abcdef01234567 attempt=1 gone=True"}'
+pattern = '^guild_loot_give_refused raid=\d+ item=\d+ command=\S+ attempt=\d+ gone=(?:True|False)(?: code=(?P<code>[A-Za-z][A-Za-z0-9_]*))?'
+example = '{"ts": "2026-11-23T20:01:02.123-05:00", "level": "INFO", "event": "log", "msg": "guild_loot_give_refused raid=24 item=50274 command=guild-loot-24-0123456789abcdef01234567 attempt=1 gone=True code=no_item"}'
 
 [[feature.evidence]]
 id = "unsettled"
