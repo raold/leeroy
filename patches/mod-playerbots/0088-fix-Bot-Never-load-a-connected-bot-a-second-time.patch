@@ -1,0 +1,63 @@
+From 21c65b5ac615c17e280cf3b3346414e0fbff588b Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:15:08 -0500
+Subject: [PATCH 88/88] fix(Bot): Never load a connected bot a second time
+
+AddPlayerBot refused a connected bot only while it was in the world. A
+bot that logs in inside a raid without its group is teleported out at
+once, so it is connected but out of the world until its teleport is
+acknowledged, and that waits for OnBotLogin, a queued operation of which
+at most 100 run per tick. When more than 100 bots finish loading in one
+tick, the rest are not in playerBots yet, so a scheduler asks for them
+again, and those on their way out of an instance were loaded a second
+time.
+
+OnBotLogin ignores the second Player but nothing removes it, and
+ObjectAccessor returns the newest Player of a guid. The first one queued
+for a battleground, the invite found the second, which has no queue
+slot, and InviteGroupToBG's queueSlot assert stopped the server.
+
+Now any connected bot is refused, the rule AddPlayerBotOperation::IsValid
+already uses. The caller needs no retry: the first login registers the
+bot. A refusal of a bot that is out of the world logs bot_add_refused
+guid= reason=out_of_world skipped=, at most once a minute.
+---
+ src/Bot/PlayerbotMgr.cpp | 24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/src/Bot/PlayerbotMgr.cpp b/src/Bot/PlayerbotMgr.cpp
+index b7fb7669..3ac7b8b1 100644
+--- a/src/Bot/PlayerbotMgr.cpp
++++ b/src/Bot/PlayerbotMgr.cpp
+@@ -94,10 +94,28 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
+     if (botLoading.find(playerGuid) != botLoading.end())
+         return;
+ 
+-    // has bot already been added?
+-    Player* bot = ObjectAccessor::FindConnectedPlayer(playerGuid);
+-    if (bot && bot->IsInWorld())
++    // Has the bot already been added? A connected bot counts even when it is out of the world: one that logs in
++    // inside an instance without its group is being teleported out before OnBotLogin registers it. Loading it
++    // again leaves two Players with one guid, and ObjectAccessor returns the new one, which nothing updates.
++    if (Player* bot = ObjectAccessor::FindConnectedPlayer(playerGuid))
++    {
++        if (!bot->IsInWorld())
++        {
++            static uint32 lastLog = 0;
++            static uint32 skipped = 0;
++            if (lastLog && GetMSTimeDiffToNow(lastLog) < MINUTE * IN_MILLISECONDS)
++                ++skipped;
++            else
++            {
++                LOG_INFO("playerbots", "bot_add_refused guid={} reason=out_of_world skipped={}",
++                         playerGuid.GetCounter(), skipped);
++                lastLog = getMSTime();
++                skipped = 0;
++            }
++        }
++
+         return;
++    }
+ 
+     uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(playerGuid);
+     if (!accountId)

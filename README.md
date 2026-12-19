@@ -423,6 +423,12 @@ output in `patches/`:
   of their group, and never logged out to meet the online bot count. A pinned
   bot revives in place, skips playerbots' canned status and hello whispers,
   and stays out of random bot arena teams. mod-leeroy pins the guild with it.
+- **No second login for a connected bot** (playerbots patch 0088): a bot that
+  logs in inside a raid without its group is teleported straight out, and while
+  it was out of the world the login scheduler could load it again. The server
+  then held two copies of one character, and a battleground invite that reached
+  the wrong copy stopped it. A connected bot is now always refused; refusing one
+  that is out of the world logs `bot_add_refused`, at most once a minute.
 - **Random bots give up trips they never finish** (playerbots patch 0070): a
   random bot heading for a grind spot or a camp (RPG `GO_GRIND`/`GO_CAMP`)
   picks something else to do after 15 minutes, or at its third death since it
