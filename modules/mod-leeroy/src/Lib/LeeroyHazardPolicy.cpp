@@ -216,6 +216,28 @@ bool MovingComes(HazardPoint p, std::vector<HazardZone> const& zones, float reac
         });
 }
 
+// The zones as they will be `seconds` from now: each moving npc that far on along its walk (Approach's model), led
+// from there as HazardLeadZone leads it; one that stands still, or a zone that stays, unchanged.
+std::vector<HazardZone> ZonesAfter(std::vector<HazardZone> const& zones, float seconds)
+{
+    std::vector<HazardZone> later = zones;
+    for (HazardZone& zone : later)
+    {
+        float const speed = std::hypot(zone.vx, zone.vy);
+        if (!zone.moving || !(speed > 0.0f))
+            continue;
+        float const moved = std::min(seconds, zone.until);
+        zone.px += zone.vx * moved;
+        zone.py += zone.vy * moved;
+        zone.until -= moved;
+        float const travel = speed * std::min(zone.until, kHazardLeadSeconds);
+        zone.x = zone.px + zone.vx / speed * travel / 2.0f;
+        zone.y = zone.py + zone.vy / speed * travel / 2.0f;
+        zone.radius = zone.core + travel / 2.0f;
+    }
+    return later;
+}
+
 // The step-aside search: spots in rings round `at` out to kHazardAsideYards where a bot may wait (HazardStandClear)
 // and `walk` allows, nearest ring first and in it nearest `toward`.
 template <class Walk>
@@ -644,26 +666,39 @@ bool HazardOnCutRay(std::vector<HazardCutRay> const& cut, HazardPoint from, Haza
         { return dx * ray.ux + dy * ray.uy >= ray.yards - 0.01f && std::fabs(dx * ray.uy - dy * ray.ux) < 0.05f; });
 }
 
-bool HazardMovingThreat(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+bool HazardMovingThreat(HazardPoint at, std::vector<HazardPoint> const& path, std::vector<HazardZone> const& zones,
     float reach)
 {
     if (!MovingComes(at, zones, reach))
         return false;
-    if (!heading)
-        return true;
-    // Another mover walks it off in time: the walk reaches a spot to wait on (as a leg across a lane runs on to one,
-    // HazardMovingLeg) before it meets anything.
-    float const length = std::min(Distance2d(at, heading->x, heading->y), kHazardMovingNearYards);
-    float const total = Distance2d(at, heading->x, heading->y);
-    for (float along = 1.0f; along <= length + 0.001f; along += 1.0f)
+    // Another mover walks it off in time: the walk, along its path as the path bends, reaches a spot to wait on (as a
+    // leg across a lane runs on to one, HazardMovingLeg) before it meets anything. Each yard of path out to
+    // kHazardMovingNearYards; each piece judged as a walk from its start, with the npcs where they will be once the bot
+    // gets there.
+    HazardPoint from = at;
+    float walked = 0.0f;
+    float mark = 1.0f;
+    for (HazardPoint const& point : path)
     {
-        float const part = std::min(along, length) / total;
-        HazardPoint const end{at.x + (heading->x - at.x) * part, at.y + (heading->y - at.y) * part,
-            at.z + (heading->z - at.z) * part};
-        if (!WalkClear(at, end, zones, reach))
+        float const piece = Distance2d(from, point.x, point.y);
+        if (!(piece > 0.001f))
+            continue;
+        std::vector<HazardZone> const then = walked > 0.0f ? ZonesAfter(zones, walked / kHazardWalkSpeed) : zones;
+        float const last = std::min(walked + piece, kHazardMovingNearYards);
+        for (; mark <= last + 0.001f; mark += 1.0f)
+        {
+            float const part = (std::min(mark, last) - walked) / piece;
+            HazardPoint const end{from.x + (point.x - from.x) * part, from.y + (point.y - from.y) * part,
+                from.z + (point.z - from.z) * part};
+            if (!WalkClear(from, end, then, reach))
+                return true;
+            if (HazardStandClear(end, then, reach))
+                return false;
+        }
+        if (walked + piece >= kHazardMovingNearYards || !WalkClear(from, point, then, reach))
             return true;
-        if (HazardStandClear(end, zones, reach))
-            return false;
+        walked += piece;
+        from = point;
     }
     return true;
 }
@@ -899,10 +934,10 @@ HazardExitState HazardExitStateForCast(std::optional<HazardExitAnswer> const& an
     return HazardExitStateAt(answer, at, now > elapsed ? now - elapsed : 0);
 }
 
-bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+bool HazardWakeHeld(HazardPoint at, std::vector<HazardPoint> const& path, std::vector<HazardZone> const& zones,
     float reach, HazardExitState exit)
 {
-    return exit != HazardExitState::None && HazardMovingThreat(at, heading, zones, reach);
+    return exit != HazardExitState::None && HazardMovingThreat(at, path, zones, reach);
 }
 
 bool HazardWakeCounts(HazardWakeFacts const& facts)
