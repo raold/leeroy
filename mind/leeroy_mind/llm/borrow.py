@@ -10,7 +10,7 @@ from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from .client import LLMError
+from .client import GpuPaused, LLMError
 
 # A scheduler job can lend its slot while admission waits, then rejoin the normal
 # priority queue. Direct client callers have no scheduler slot to lend.
@@ -78,7 +78,9 @@ class BorrowGate:
         self._ready.set()
 
     def fail(self, code='live_reload_failed'):
-        self._error = LiveReloadFailed(code)
+        # A pause met here is the pause, not a model that failed to load: the borrow's cleanup can
+        # wake a waiting request before PauseGate.drain() reaches it, and only GpuPaused is waited out.
+        self._error = GpuPaused('The GPU is paused.') if code == 'gpu_paused' else LiveReloadFailed(code)
         self._ready.set()  # wake waiters with an explicit failure, never false readiness
 
     async def wait(self, *, recover=None):
