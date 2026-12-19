@@ -918,6 +918,30 @@ pattern = '^dc_boss_contact entry=\d+ '
 example = '2026-12-12 22:29:00 dc_boss_contact entry=36855 boss="Lady Deathwhisper" contact=Tankbot dist=14.6 tank=Tankbot target=none room_trash=0 pull_phase=0 members=2 dead=0 fighting=2 | Tankbot 80/31 f 15; Healbot 100/53 i 25;'
 
 [[feature]]
+id = "dc_stranded_anchor"
+name = "Dungeon-clear's stranded rescue never sends the party down to a tank under the floor"
+prs = [628]
+note = "DungeonClear.log is not read, so both rows are observed only. First proof, planned after the core move (#628's body): an armed offline icc-deathwhisper run whose leader tank is teleported to the 12-17 stop under the floor (-135.7, 2217.8, -98.8) logs one anchor_back and no fan-out; a dead-tank variant one anchor_held; the controls (ToC wipe, ICC, Ulduar, Naxx) neither."
+
+[[feature.evidence]]
+id = "anchor_back"
+kind = "observed"
+what = "the stranded rescue refused to send the party down to a tank far below it and brought the tank back up to them instead (dc_stranded_anchor_refused recovered=1)"
+log = "playerbots"
+token = "dc_stranded_anchor_refused "
+pattern = '^dc_stranded_anchor_refused map=\d+ instance=\d+ anchor=\d+ alive=1 anchor_z=-?\d+\.\d party_z=-?\d+\.\d movers=\d+ others=\d+ recovered=1 target=\d+'
+example = "2026-12-17 04:38:51 dc_stranded_anchor_refused map=631 instance=2 anchor=3812 alive=1 anchor_z=-96.4 party_z=35.2 movers=9 others=9 recovered=1 target=3815"
+
+[[feature.evidence]]
+id = "anchor_held"
+kind = "observed"
+what = "the stranded rescue refused to send the party down to a dead or human anchor far below it and moved nobody (dc_stranded_anchor_refused recovered=0)"
+log = "playerbots"
+token = "dc_stranded_anchor_refused "
+pattern = '^dc_stranded_anchor_refused map=\d+ instance=\d+ anchor=\d+ alive=[01] anchor_z=-?\d+\.\d party_z=-?\d+\.\d movers=\d+ others=\d+ recovered=0 target=0'
+example = "2026-12-17 04:38:51 dc_stranded_anchor_refused map=631 instance=2 anchor=3812 alive=0 anchor_z=-96.4 party_z=35.2 movers=4 others=4 recovered=0 target=0"
+
+[[feature]]
 id = "offline_ulduar"
 name = "Offline raids in Ulduar (Flame Leviathan passed)"
 prs = [397]
