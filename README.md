@@ -473,6 +473,24 @@ output in `patches/`:
   topping up at 85% (`AlmostFullHealth`). Healers now top up raiders with it in
   that gap only, spread across healers and within their focus list and mana
   floor, below every ordinary party heal ([details](patches/mod-playerbots/LICH_KING.md#heroic-infest-patch-0085)).
+- **Lich King's phase 2: Defile and the Val'kyrs** (playerbots patch 0086):
+  bots with a stay or passive order used to drop out of the Lich King
+  mechanics silently, so nobody ran out of Defile or attacked a Val'kyr. Now
+  every bot dodges (real players and self-bots are still left out); a combat
+  stay or passive only gives up its attack and heal slots, and
+  `lk_mechanic_inactive` logs who is left out and why. All rescuers focus one
+  Val'kyr, the savable one with the least time to spare (else the one nearest
+  the center), until it dies, and stun or slow any carrier in reach. While
+  Defile is cast, the raid keeps off its target and stops stacking, a refused
+  dodge is retried, the target runs one line out, and a boxed-in bot steps out
+  as far as it can. A phase-2 puddle no longer holds the second winter's
+  escape, and a bot whose winter spot or way a puddle covers goes to the
+  nearest clear place, or walks round the puddle, instead of circling, looping
+  or standing in the winter. Every winter step, its end and each yard of its
+  line, keeps to the platform's own floor, where the bot would otherwise drop
+  through the platform or down the stairs past its edge; a ring walk goes the
+  long way round the throne stairs, and a walk round a puddle that runs out of
+  floor holds outside the winter ([details](patches/mod-playerbots/LICH_KING.md#phase-2-defile-and-the-valkyrs-patch-0086)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,
   a healer on the dragon
