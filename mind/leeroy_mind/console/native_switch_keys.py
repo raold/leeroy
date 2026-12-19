@@ -19,6 +19,10 @@ Leeroy.DayPlans.Enable
 Leeroy.Decisions.BankMail.Enable
 Leeroy.Decisions.BankRestock.Enable
 Leeroy.Enable
+Leeroy.Etiquette.Enable
+Leeroy.Etiquette.Marks
+Leeroy.Etiquette.PullTimer
+Leeroy.Etiquette.ReadyCheck
 Leeroy.ExcludeFromOllamaChat
 Leeroy.GroupRez.Enable
 Leeroy.GuildAdd.FollowRoster
