@@ -1,7 +1,8 @@
-From c4e2d2791e2e9680e344dbeba30734d9188efe02 Mon Sep 17 00:00:00 2001
+From 3dfc8f017b408cd78186e3a65b35f2740b0c1933 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 14:59:52 -0500
-Subject: [PATCH] Keep protected equipment in place during capped gear passes
+Subject: [PATCH] Keep protected equipment in place during capped gear
+ passes
 
 ---
  .../Factory/PlayerbotEquipmentProtection.h    | 31 ++++++++++
@@ -50,18 +51,18 @@ index 00000000..39e4ea2b
 +
 +#endif
 diff --git a/src/Bot/Factory/PlayerbotFactory.cpp b/src/Bot/Factory/PlayerbotFactory.cpp
-index 59e40d23..634226c6 100644
+index 254cc05f..4443ff7d 100644
 --- a/src/Bot/Factory/PlayerbotFactory.cpp
 +++ b/src/Bot/Factory/PlayerbotFactory.cpp
-@@ -5,6 +5,7 @@
-  */
+@@ -6,6 +6,7 @@
  
  #include "PlayerbotFactory.h"
+ #include "SpellHistory.h"
 +#include "PlayerbotEquipmentProtection.h"
  #include "PlayerbotsDatabase.h"
  #include "AccountMgr.h"
  #include "AiFactory.h"
-@@ -2340,8 +2341,12 @@ void Shuffle(std::vector<uint32>& items)
+@@ -2341,8 +2342,12 @@ void Shuffle(std::vector<uint32>& items)
  //     }
  // }
  
@@ -75,7 +76,7 @@ index 59e40d23..634226c6 100644
      if (level < 5)
      {
          // original items
-@@ -2420,7 +2425,8 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
+@@ -2421,7 +2426,8 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
  
      for (int32 slot : initSlotsOrder)
      {
@@ -85,7 +86,7 @@ index 59e40d23..634226c6 100644
              continue;
  
          if (level < 50 && (slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2))
-@@ -2535,6 +2541,9 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
+@@ -2536,6 +2542,9 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
                              continue;
  
                          ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
@@ -95,7 +96,7 @@ index 59e40d23..634226c6 100644
                          // disable next expansion gear
                          if (sPlayerbotAIConfig.LimitGearExpansion && bot->GetLevel() <= 60 && itemId >= 23728)
                              continue;
-@@ -2598,6 +2607,9 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
+@@ -2599,6 +2608,9 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
              int32 newItemProp = ids[index].second;
  
              ItemTemplate const* proto = sObjectMgr->GetItemTemplate(newItemId);
@@ -105,7 +106,7 @@ index 59e40d23..634226c6 100644
  
              float cur_score = calculator.CalculateItem(newItemId, newItemProp, slot);
  
-@@ -2679,7 +2691,8 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
+@@ -2680,7 +2692,8 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
      {
          for (int32 slot : initSlotsOrder)
          {
@@ -115,7 +116,7 @@ index 59e40d23..634226c6 100644
                  continue;
  
              if (level < 50 && (slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2))
-@@ -2719,6 +2732,9 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
+@@ -2720,6 +2733,9 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
                  int32 newItemProp = ids[index].second;
  
                  ItemTemplate const* proto = sObjectMgr->GetItemTemplate(newItemId);
@@ -125,7 +126,7 @@ index 59e40d23..634226c6 100644
  
                  float cur_score = calculator.CalculateItem(newItemId, newItemProp, slot);
  
-@@ -4080,18 +4096,18 @@ void PlayerbotFactory::DestroyEquippedGear(Player* bot)
+@@ -4081,18 +4097,18 @@ void PlayerbotFactory::DestroyEquippedGear(Player* bot)
  }
  
  void PlayerbotFactory::AutoGear(Player* bot, uint32 itemQuality, uint32 ilvl, bool incremental, bool secondChance,
@@ -147,7 +148,7 @@ index 59e40d23..634226c6 100644
      bot->DurabilityRepairAll(false, 1.0f, false);
  }
  
-@@ -5262,10 +5278,27 @@ void PlayerbotFactory::ApplyEnchantTemplate(uint8 spec)
+@@ -5263,10 +5279,27 @@ void PlayerbotFactory::ApplyEnchantTemplate(uint8 spec)
      // const SpellItemEnchantmentEntry* a = sSpellItemEnchantmentStore.LookupEntry(1);
  }
  
@@ -176,7 +177,7 @@ index 59e40d23..634226c6 100644
      int requiredActive = 2;
      std::vector<uint32> availableGems;
      for (uint32 const& enchantGem : enchantGemIdCache)
-@@ -5305,7 +5338,8 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
+@@ -5306,7 +5339,8 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
      StatsWeightCalculator calculator(bot);
      for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
      {
@@ -279,6 +280,3 @@ index 00000000..922a95e0
 +    std::cout << checks << " equipment protection checks, " << failures << " failures\n";
 +    return failures ? 1 : 0;
 +}
--- 
-2.56.0.windows.2
-

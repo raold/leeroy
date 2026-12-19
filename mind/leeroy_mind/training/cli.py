@@ -100,10 +100,29 @@ def _spell_book(root):
     return load_spellbook(folder) if folder is not None else None
 
 
+def _book_in(folder):
+    from .spells import load_spellbook
+    return load_spellbook(folder)
+
+
+def _positive(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
 def _last(value):
     number = int(value)
     if not 1 <= number <= 1000:
         raise argparse.ArgumentTypeError("--last takes 1 to 1000 pulls")
+    return number
+
+
+def _days(value):
+    number = int(value)
+    if not 1 <= number <= 365:
+        raise argparse.ArgumentTypeError("--since takes 1 to 365 days")
     return number
 
 
@@ -120,7 +139,7 @@ def training_main(argv=None):
     _add_data_dir(parser)
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("status", "gate", "rescore", "report", "spells", "cards", "lessons", "voicecheck",
-                 "trials", "rollback", "stock", "lab", "lab-clear", "hurt", "debrief"):
+                 "trials", "rollback", "stock", "lab", "lab-clear", "hurt", "fixes", "debrief"):
         sub = subs.add_parser(name)
         _add_data_dir(sub, after_action=True)
         if name == "gate":
@@ -138,11 +157,35 @@ def training_main(argv=None):
             sub.add_argument("--context")
             sub.add_argument("--last", type=_last)
             sub.add_argument("--kind", action="append", choices=("his", "offline", "benchmark"))
+        elif name == "fixes":
+            sub.add_argument("--since", type=_days, help="only pulls from the last N days")
+            sub.add_argument("--no-logs", action="store_true", help="skip the native logs' responder activations")
+            sub.add_argument("--native-log-dir", type=Path, help="directory containing Server.log and its rotations")
         elif name == "debrief":
             sub.add_argument("--raid", type=int, help="saved raid ID; defaults to latest completed raid")
             sub.add_argument("--native-log-dir", type=Path, help="directory containing Server.log and its rotations")
             sub.add_argument("--log-timezone", help="IANA zone for imported native logs; defaults to this host's local time")
+            sub.add_argument("--propose", action="store_true",
+                             help="write a reviewable playbook diff and rationale for the raid (never applied)")
+            sub.add_argument("--combat-log", type=Path, help="combat log of the raid; default: telemetry/combatlogs by date")
+            sub.add_argument("--proposals-dir", type=Path, help="default: <data dir>/raidplay/proposals")
+            sub.add_argument("--min-episodes", type=_positive, help="members caught before a lever may change (default 10)")
+            sub.add_argument("--min-members", type=_positive, help="distinct members among them (default 5)")
+            sub.add_argument("--min-casts", type=_positive, help="casts of the mechanic, across at least 2 pulls (default 3)")
+            sub.add_argument("--dbc-dir", type=Path, help="client DBC folder (spell radii); default from mind.toml")
     args = parser.parse_args(argv)
+    if args.command == "debrief" and not args.propose:
+        given = [flag for flag, value in (("--combat-log", args.combat_log), ("--proposals-dir", args.proposals_dir),
+                 ("--min-episodes", args.min_episodes), ("--min-members", args.min_members),
+                 ("--min-casts", args.min_casts), ("--dbc-dir", args.dbc_dir)) if value is not None]
+        if given:
+            parser.error(f"{', '.join(given)} only work with --propose")
+    if args.command == "debrief" and args.combat_log is not None:
+        from .propose import check_log_path
+        try:
+            check_log_path(args.combat_log)
+        except (OSError, ValueError) as error:
+            parser.error(f"--combat-log: {error}")
     root = _root(args)
     write = args.command in {"rescore", "rollback", "stock", "lab-clear"} or args.command == "gate" and args.reset
     try:
@@ -194,12 +237,22 @@ def training_main(argv=None):
                               "pending_cleanup": conn.execute("SELECT count(*) FROM tg_applied WHERE undone IS NULL").fetchone()[0]}
                 elif args.command == "debrief":
                     from .debrief import raid_debrief
-                    deadline = time.monotonic() + 8
+                    deadline = time.monotonic() + (120 if args.propose else 8)
                     conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-                    result = raid_debrief(conn, data=root,
-                        native_dir=args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo",
-                        raid_id=args.raid, deadline=deadline,
-                        tz=ZoneInfo(args.log_timezone) if args.log_timezone else None)
+                    if args.propose:
+                        from .propose import debrief_proposals
+                        result = debrief_proposals(
+                            conn, root=root, native_dir=args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo",
+                            raid_id=args.raid, combat_log=args.combat_log, deadline=deadline,
+                            out_dir=args.proposals_dir or root / "raidplay" / "proposals",
+                            tz=ZoneInfo(args.log_timezone) if args.log_timezone else None,
+                            min_episodes=args.min_episodes or 10, min_members=args.min_members or 5, min_casts=args.min_casts or 3,
+                            book=_book_in(args.dbc_dir) if args.dbc_dir else _spell_book(root))
+                    else:
+                        result = raid_debrief(conn, data=root,
+                            native_dir=args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo",
+                            raid_id=args.raid, deadline=deadline,
+                            tz=ZoneInfo(args.log_timezone) if args.log_timezone else None)
                 elif args.command == "hurt":
                     from leeroy_mind.console.views import names
                     from .hurt import KINDS, SpellNames, hurt_report, stored_names
@@ -207,6 +260,19 @@ def training_main(argv=None):
                     book = _spell_book(root)
                     result = hurt_report(conn, context=context, last=args.last, kinds=args.kind or KINDS,
                                          spells=SpellNames(book, stored_names(conn)), names=names(conn))
+                elif args.command == "fixes":
+                    from .fixes import fixes_report, responder_counts
+                    from .hurt import SpellNames, stored_names
+                    since = int((time.time() - args.since * 86400) * 1000) if args.since else None
+                    responses = coverage = None
+                    if not args.no_logs:
+                        responses, coverage = responder_counts(
+                            conn, args.native_log_dir or root.parent / "build" / "bin" / "RelWithDebInfo", root,
+                            since_ms=since)
+                    result = fixes_report(conn, since_ms=since, spells=SpellNames(_spell_book(root), stored_names(conn)),
+                                          responses=responses)
+                    if coverage is not None:
+                        result["logs"] = coverage
                 elif args.command == "cards":
                     result = cards_view(conn, args.context)
                 elif args.command == "lessons":
@@ -223,7 +289,8 @@ def training_main(argv=None):
                     result = {"loaded": sorted(book.loaded), "spells": {name: sorted(book.ids(name)) for name in names}}
                 else:
                     week = args.week if args.command == "report" else _week()
-                    result = training_section(conn, week, now=SystemClock().now(), names=lambda guid: str(guid))
+                    result = training_section(conn, week, now=SystemClock().now(), names=lambda guid: str(guid),
+                                              gate_max_ms=load_training_config(root / "mind.toml").gate_max_ms)
                     if args.command == "status":
                         result["checklist"] = [
                             f"[{'x' if item['done'] else ' '}] {item['label']}"

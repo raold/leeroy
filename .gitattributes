@@ -2,3 +2,5 @@
 * text=auto eol=lf
 *.woff2 binary
 *.ttf binary
+# Patch files are byte-exact: a patch to an upstream CRLF file (mod-ollama-chat's handler) must keep its CRs.
+patches/**/*.patch -text

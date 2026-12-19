@@ -12,6 +12,9 @@ from leeroy_mind.training.score import (
 from .test_tg_store import context, record
 
 
+LONG = 21000  # a 20-second pull: under TRIVIAL_S a pull carries no signal and gets no score
+
+
 def scored(ident, score=0.0, **changes):
     return dict(id=str(ident), score=score, complete=1, scoreable=1, outcome="killed",
                 map=631, boss_id=0, start_ms=1000, end_ms=301000, champion=0, score_basis="deaths_time",
@@ -98,7 +101,7 @@ def test_bootstrap_is_seeded_and_brackets():
 
 
 def test_score_pull_persists_independent_observations_and_is_idempotent(fake):
-    rec, ctx = record(), context()
+    rec, ctx = record(end=LONG), context()
     store.put_pull(fake.conn, rec, ctx, {101: "tank"}, received=10)
     result = SimpleNamespace(failures=(), causes=("unknown",), failed_mechanics=0)
     assert asyncio.run(score_pull(fake, rec, ctx, result)) == -8
@@ -142,7 +145,7 @@ def test_statistical_helpers_never_mix_score_bases():
     (False, -8, "deaths_time"), (True, -14, "mechanics_deaths_time"),
 ])
 def test_partial_mechanics_are_stored_but_not_penalized(fake, complete, expected, basis):
-    rec, ctx = record(), context()
+    rec, ctx = record(end=LONG), context()
     store.put_pull(fake.conn, rec, ctx, {101: "tank"}, received=10)
     result = SimpleNamespace(failures=(), causes=("unknown",), failed_mechanics=3,
                              complete=complete, coverage=() if complete else ("positions_missing",), version=1)
@@ -173,7 +176,7 @@ def test_score_reference_uses_prior_same_basis_champion_pulls(fake):
 
 
 def test_new_check_version_resets_score_and_recomputes_basis(fake):
-    rec, ctx = record(), context()
+    rec, ctx = record(end=LONG), context()
     store.put_pull(fake.conn, rec, ctx, {101: "tank"}, received=10)
     partial = SimpleNamespace(failures=(), causes=("unknown",), failed_mechanics=3,
                               complete=False, coverage=("positions_missing",), version=1)
@@ -183,3 +186,87 @@ def test_new_check_version_resets_score_and_recomputes_basis(fake):
     assert asyncio.run(score_pull(fake, rec, ctx, full)) == -14
     assert asyncio.run(score_pull(fake, rec, ctx, partial)) == -14
     assert store.pull_rows(fake.conn)[0]["score_basis"] == "mechanics_deaths_time"
+
+
+@pytest.mark.parametrize("duration_s, damage, reason", [
+    (9.9, {1: 0, 2: 100}, "short"), (float("nan"), {}, "short"), (10, {1: 990, 2: 10}, "carried"),
+    (300, {1: 989, 2: 11}, None), (300, {2: 100}, None), (300, {}, None), (300, {1: 0, 2: 0}, None)])
+def test_trivial_reason(duration_s, damage, reason):
+    from leeroy_mind.training.score import trivial_reason
+    assert trivial_reason("killed", 0, duration_s, damage, owner=1) == reason
+    assert trivial_reason("killed", 0, 300, {1: 990, 2: 10}, owner=0) is None  # no known owner, nobody carried it
+
+
+# PM ruling 2026-12-05: only a deathless kill can be trivial. The live pulls that pinned it (his
+# share of requested boss damage, recorded deaths, seconds) are not trivial; the 1-3 s H25 kills are.
+@pytest.mark.parametrize("pull, outcome, deaths, seconds, damage, reason", [
+    ("H25 Lich King wipe", "wiped", 30, 71.0, {1: 999_900, 2: 100}, None),
+    ("Thorim 10 kill", "killed", 9, 603.8, {1: 999_600, 2: 400}, None),
+    ("Yogg-Saron 10 kill", "killed", 4, 197.8, {1: 1_000_000}, None),
+    ("H25 Marrowgar kill", "killed", 0, 1.5, {1: 999_900, 2: 100}, "short"),
+    ("H25 Lana'thel kill", "killed", 0, 1.7, {1: 1_000_000}, "short"),
+    ("Mimiron 10 kill", "killed", 0, 130.9, {1: 1_000_000}, "carried"),
+    ("H25 Saurfang wipe", "wiped", 0, 0.9, {1: 97_590, 2: 2_410}, None),
+    ("a short kill with only his death", "killed", 1, 2.0, {1: 1_000_000}, None)])
+def test_a_wipe_or_any_death_is_never_trivial(pull, outcome, deaths, seconds, damage, reason):
+    from leeroy_mind.training.score import trivial_reason
+    assert trivial_reason(outcome, deaths, seconds, damage, owner=1) == reason, pull
+
+
+def test_his_carried_pulls_with_deaths_keep_their_score(fake):
+    # He did all the boss damage (owner 101), but a member died: a 20 s kill scores -8, a wipe -100.
+    with fake.conn:
+        fake.conn.execute("INSERT INTO meta(key,value) VALUES ('human_guid','101')")
+    result = SimpleNamespace(failures=(), causes=("unknown",), failed_mechanics=0)
+    for ident, outcome, expected in (("1000-77-0", "killed", -8), ("3000-77-0", "wiped", -100)):
+        rec, ctx = record(ident, outcome=outcome, end=LONG), context()
+        store.put_pull(fake.conn, rec, ctx, {101: "tank"}, received=10)
+        assert asyncio.run(score_pull(fake, rec, ctx, result)) == expected
+    assert {r["score_basis"] for r in store.pull_rows(fake.conn)} == {"deaths_time"}
+
+
+def _deathless(rec):
+    rec.deaths = ()
+    rec.header = dataclasses.replace(rec.header, deaths=0)
+    return rec
+
+
+def test_a_trivial_pull_keeps_its_checks_but_gets_no_score_and_no_farm(fake, monkeypatch):
+    # Three of his carried kills with no death: no score, basis "trivial", so they cannot make the boss farm.
+    from leeroy_mind.training.score import TRIVIAL_BASIS
+    from leeroy_mind.training.service import rescore_stored
+    with fake.conn:
+        fake.conn.execute("INSERT INTO meta(key,value) VALUES ('human_guid','101')")
+    result = SimpleNamespace(failures=(), causes=(), failed_mechanics=0)
+    for i in range(3):
+        rec, ctx = _deathless(record(f"{1000 + i * 1000}-77-0", end=LONG + i * 1000)), context()
+        rec.header = dataclasses.replace(rec.header, start_ms=1000 + i * 1000)
+        store.put_pull(fake.conn, rec, ctx, {101: "tank"}, received=10 + i)
+        assert asyncio.run(score_pull(fake, rec, ctx, result)) is None
+    rows = store.pull_rows(fake.conn)
+    assert {(r["score"], r["score_basis"]) for r in rows} == {(None, TRIVIAL_BASIS)}
+    assert all(r["checks_version"] >= 1 for r in rows)
+    # Settled: a trivial pull at the current version is neither checked nor scored again, by
+    # score_pull or by the pass at mind start (both would have to reach these to do so).
+    from leeroy_mind.training import service
+
+    def never(*args, **kwargs):
+        raise AssertionError("a settled trivial pull was checked again")
+    monkeypatch.setattr(store, "set_checks", never)
+    assert asyncio.run(score_pull(fake, rec, ctx, result)) is None
+    fake.cfg = dataclasses.replace(fake.cfg, playbooks=False)
+
+    class Book:
+        def ids(self, name):
+            return frozenset()
+    with fake.conn:
+        fake.conn.execute("UPDATE tg_pull SET checks_version=99")
+    monkeypatch.setattr(service, "run_checks", never)
+    assert asyncio.run(rescore_stored(fake, Book())) == 0
+    monkeypatch.undo()
+    # Every farm reader takes scored rows only (_scored_rows: experiments, report; listener and
+    # coach test score is not None), so three trivial kills are no farm.
+    from leeroy_mind.training.score import _scored_rows
+    assert _scored_rows(store.pull_rows(fake.conn)) == []
+    with pytest.raises(ValueError):
+        store.set_score(fake.conn, rows[0]["id"], -8, basis=TRIVIAL_BASIS)

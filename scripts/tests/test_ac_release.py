@@ -352,6 +352,17 @@ exit "${FAIL_CONSOLE:-0}"
         self.assertEqual((self.root / ".superpowers/live-build.lock").read_text(), "someone else")
         self.original()
 
+    def test_refuses_while_a_gpu_run_is_active(self):
+        active = self.db.parent / "gputrain/active.json"
+        self.write(active, json.dumps({"id": "rehearsal-1", "state": "RUNNING"}))
+        for args in ((self.single,), ("--dry-run", self.single), ("--allow-scripts", self.single)):
+            output = self.run_release(*args, rc=1)
+            self.assertIn("FAIL: a GPU run is active (mind-data/gputrain/active.json)", output)
+        self.assertEqual(self.actions(), "")
+        self.assertEqual(json.loads(active.read_text()), {"id": "rehearsal-1", "state": "RUNNING"})
+        self.assertFalse((self.db.parent / "snapshots").exists())
+        self.original()
+
     def test_commits_and_paths(self):
         self.run_release("does-not-exist", rc=1)
         self.write(self.root / "mind/local.py", "local\n")

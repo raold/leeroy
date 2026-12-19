@@ -1,4 +1,4 @@
-From 99e34705e08b473e8cc8122beecc67e6e86b0dcc Mon Sep 17 00:00:00 2001
+From b95672b74b81e30ec7f1f3541a6ba53e2b1d422a Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 07:47:32 -0500
 Subject: [PATCH 4/4] Recover Anubarak after wipes and admit the heroic ToC
@@ -14,7 +14,7 @@ Subject: [PATCH 4/4] Recover Anubarak after wipes and admit the heroic ToC
  6 files changed, 107 insertions(+), 3 deletions(-)
 
 diff --git a/README.md b/README.md
-index b514ba6..bced14e 100644
+index 17e0ff1..c623054 100644
 --- a/README.md
 +++ b/README.md
 @@ -136,6 +136,20 @@ itself takes a raid past him once he is dead. He is never fought or credited, an
@@ -39,7 +39,7 @@ index b514ba6..bced14e 100644
  never fire on a normal run. If an event cannot complete (for example, a scripted
  NPC the party let die), the run either stalls for the player or skips the step,
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 1d5bba8..e931b1a 100644
+index 6236e10..69dfde3 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 @@ -5225,6 +5225,7 @@ namespace DcTrialOfTheCrusader
@@ -213,6 +213,3 @@ index f492631..2761ef3 100644
 +    EXPECT_EQ(DcTocRaid::ClickAchievement(2, 34816, true), 0u);
 +    EXPECT_EQ(DcTocRaid::ClickAchievement(3, 35909, false), 0u);
 +}
--- 
-2.56.0.windows.2
-

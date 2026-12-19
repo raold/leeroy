@@ -236,6 +236,8 @@ if ((!lock_owned)) && [[ -e $release_lock ]]; then bad 'another release holds th
 if ((native || allow_scripts)); then
     if [[ -e $build_lock ]]; then bad "build lock exists: $build_lock"; else ok 'no native build lock'; fi
 fi
+# A GPU run (mind gputrain) holds the GPU and the guild's pause until its receipt clears this file.
+if [[ -e $data/gputrain/active.json ]]; then bad 'a GPU run is active (mind-data/gputrain/active.json)'; else ok 'no GPU run active'; fi
 main_tip=$(git rev-parse --verify 'origin/main^{commit}') || exit 1
 for commit in "${commits[@]}"; do
     if [[ $commit == -* ]] || ! sha=$(git rev-parse --verify "$commit^{commit}" 2>/dev/null) || \

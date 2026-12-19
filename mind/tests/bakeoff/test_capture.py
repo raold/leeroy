@@ -74,6 +74,32 @@ def test_on_keeps_the_exact_request_of_the_sent_turn(rig):
     assert row["ts"] == pytest.approx(line["ts"], abs=1)
 
 
+def test_the_composition_time_is_kept_in_the_shape(rig):
+    """What the prompt could have known is what happened before it was composed: its time, from
+    the instruction hooks just before composing, goes into the row's shape as `composed`."""
+    rig.engine.bakeoff_capture = True
+    capture.stamp_compositions(rig.engine, rig.clock)
+    rig.script("yeah i'm around tonight")
+    heard = rig.clock.now()
+    rig.whisper_from_him(102, "you around tonight?")
+    rig.run()
+    [row] = rows(rig.store)
+    shape = json.loads(row["shape"])
+    assert set(shape) == {"max_lines", "words", "two_lines", "composed"}
+    assert heard <= shape["composed"] <= row["ts"]
+    assert rig.engine.bakeoff_composed  # by turn id, a bounded few
+
+
+def test_the_composition_stamp_never_changes_the_instruction_and_keeps_a_few():
+    hooks, clock = [], SimpleNamespace(now=lambda: 50.0)
+    engine = SimpleNamespace(add_instruction_hook=hooks.append)
+    capture.stamp_compositions(engine, clock)
+    [stamp] = hooks
+    for i in range(capture.COMPOSED_KEPT + 5):
+        assert stamp(None, TurnMeta(f"t{i}"), "say hi") == "say hi"
+    assert len(engine.bakeoff_composed) == capture.COMPOSED_KEPT and "t0" not in engine.bakeoff_composed
+
+
 def test_a_retried_turn_keeps_the_sent_request_and_the_first_one(rig):
     """A first silence in answer to his whisper is asked again with a hint: the hinted retry is
     the sent request (attempt 1 of 2 calls), and the first request, without the hint, is kept
@@ -247,17 +273,19 @@ OFF = "[bakeoff]\ncapture = false\n"
 
 def _app(store, clock, tmp_path, text):
     (tmp_path / "mind.toml").write_text(text)
-    return SimpleNamespace(data_dir=tmp_path, store=store, clock=clock, engine=SimpleNamespace(),
-                           night_runner=Runner())
+    hooks = []
+    return SimpleNamespace(data_dir=tmp_path, store=store, clock=clock, night_runner=Runner(),
+                           engine=SimpleNamespace(add_instruction_hook=hooks.append, hooks=hooks))
 
 
 def test_attach_reads_the_switch_prunes_and_adds_the_night_prune_only_when_needed(store, clock, tmp_path):
     app = _app(store, clock, tmp_path, OFF)
     capture.attach(app)
     assert app.engine.bakeoff_capture is False and app.night_runner.stages == []
+    assert app.engine.hooks == []  # off: no composition stamp either
     app = _app(store, clock, tmp_path, "[bakeoff]\ncapture = true\n")
     capture.attach(app)
-    assert app.engine.bakeoff_capture is True
+    assert app.engine.bakeoff_capture is True and len(app.engine.hooks) == 1
     assert [s[:3] for s in app.night_runner.stages] == [("bakeoff", "threads", None)]
     turn = Turn(TurnKind.REPLY_HUMAN, 101, "guild", max_lines=1)
     with store.transaction():

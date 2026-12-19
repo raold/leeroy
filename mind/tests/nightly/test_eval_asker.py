@@ -290,3 +290,25 @@ def test_a_copy_that_cannot_be_deleted_is_logged_and_kept(h, monkeypatch, caplog
     asker = run(go())
     assert asker.path.exists()
     assert "eval_scratch_kept: error=PermissionError" in caplog.text
+
+
+def test_a_scratch_asker_leaves_the_live_circle_installed(h, caplog):
+    """His close circle (talk/circle.py) is the live mind's: the weekly eval's scratch engine,
+    over a copy it closes, never replaces it, so the DM openers' circle keeps answering after
+    the night and nothing logs talk_circle_failed (Task 17 review)."""
+    from leeroy_mind.talk import circle
+    live = circle.CircleCache(h.store, lambda: IDENT.guid, 2)
+    circle.install(live)
+    now = h.clock.now()
+    assert circle.current(now) == frozenset({101, 102})
+
+    async def go():
+        asker = await opened(h)
+        try:
+            assert circle._CACHE is live
+        finally:
+            await asker.aclose()
+    run(go())
+    assert circle._CACHE is live
+    assert circle.current(now + 600) == frozenset({101, 102})
+    assert "talk_circle_failed" not in caplog.text

@@ -368,7 +368,8 @@ full rule); no switch, no migration, no native rebuild.
   her own time (`own_time`), a group DM's pacing (`group_pacing`), a selfie request still being
   made (`photo_request`), his voice note still being transcribed (`voice_note`).
 - **Never owed:** his bot commands and raid orders, emotes, addon pastes (one answer per paste
-  burst already) and DBM/BigWigs/AFK auto-whispers; a line nobody with a persona can hear (an
+  burst, a second 35% of the time or always when his own share is 95% or more: `pastes.parse_burst`,
+  `pastes.meaning` gives each answerer her own rank and share; his rows show as one `pastes.summary` line) and DBM/BigWigs/AFK auto-whispers; a line nobody with a persona can hear (an
   empty voice room, a whisper to someone offline or outside the cast: `owed_given_up
   reason=nobody_present|target_offline`); game lines from before a mind restart.
 - **His talk first** (review-327 P2-2). A whisper or opener that starts a conversation with him

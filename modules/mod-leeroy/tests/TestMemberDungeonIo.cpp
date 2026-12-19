@@ -117,7 +117,8 @@ struct ReceiptDatabase
 int64 receiptClock=1000000;
 int64 NowUnixMs() { return receiptClock; }
 struct { struct { uint32 Realm=1; } Id; } realm;
-struct LeeroyCommandResult { bool ok=false; std::string error; bool deferred=false; };
+struct LeeroyCommandResult { bool ok=false; std::string error; bool deferred=false;
+    std::vector<std::pair<std::uint32_t,std::string>> unavailable={}; };
 enum class HighGuid { Player };
 struct ObjectGuid
 {

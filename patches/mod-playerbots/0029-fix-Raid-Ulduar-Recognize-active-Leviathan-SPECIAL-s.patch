@@ -1,4 +1,4 @@
-From 8b82d3c1e683119e68c0c581d70de8d490d4a422 Mon Sep 17 00:00:00 2001
+From 55bd7ffc2a597eb644c5257ace6934642d3d4307 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Tue, 24 Nov 2026 23:42:30 -0500
 Subject: [PATCH 29/63] fix(Raid/Ulduar): Recognize active Leviathan SPECIAL
@@ -13,10 +13,10 @@ as an active encounter.
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/Ai/Raid/RaidVehicleActions.cpp b/src/Ai/Raid/RaidVehicleActions.cpp
-index baf18dbd..8d674f0c 100644
+index 254c9bc7..ff003595 100644
 --- a/src/Ai/Raid/RaidVehicleActions.cpp
 +++ b/src/Ai/Raid/RaidVehicleActions.cpp
-@@ -191,7 +191,12 @@ bool LeviathanRaid(PlayerbotAI* ai, bool boarding)
+@@ -194,7 +194,12 @@ bool LeviathanRaid(PlayerbotAI* ai, bool boarding)
          return false;
      Player* bot = ai->GetBot();
      InstanceScript* instance = bot->GetInstanceScript();

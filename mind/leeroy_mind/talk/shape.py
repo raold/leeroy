@@ -39,7 +39,14 @@ if TYPE_CHECKING:
     from leeroy_mind.personas.schema import Typing
     from leeroy_mind.talk.intent import Intent
 
-LATE_SHAPE_S = 120.0  # a game answer this late since his line is LATE, not drawn
+# A game answer this late since his line is LATE, not drawn, unless she was there (PRESENT_S).
+# KEEP FAST (owner, 2026-12-05; round 1 Task 16): absence is claimed only when she really was
+# away, so a wait of a few minutes says nothing of it (it was 120 s). Wording only: no delay
+# reads it
+LATE_SHAPE_S = 600.0
+# Her own line in the conversation this recently before her answer: she was there, so a wait
+# (`waited`, a game `late_by`) is no absence (the speech panel's S7 counts by the same span)
+PRESENT_S = 1800.0
 ONE_WORD_NUM_PREDICT = 24
 DISCORD_SHORT_WORDS = CHANNEL_BANDS[1][1]  # a quick line on Discord (20 words)
 # A short line, a question or a late reply where a word or two is never her shape (an answer
@@ -168,7 +175,7 @@ class ShapeContext:
     # his line asks for content ([talk] coherence_length; Pipeline._shape): CONTENT_WORDS
     content: bool = False
     # her DM answer waited for her own time (discord/owntime.py) owntime.LATE_OWN_S or more:
-    # LATE, its excuse where she was when he wrote (Pipeline._waited_own_time)
+    # LATE, its excuse where she was when he wrote (Pipeline._waited_own_time), unless `present`
     waited: bool = False
     # his line asks her for something (talk.asking.asks): a short line of his still gets the
     # middle cap (dm_words_for)
@@ -177,6 +184,10 @@ class ShapeContext:
     # "clipped, three to seven words"); None without one. It only moves the word draw of her own
     # line and her habit in a DM's mirror: never the shape's odds, MIN_LINE_WORDS or the caps
     voice_words: tuple[int, int] | None = None
+    # she wrote in this conversation within PRESENT_S before her answer (Pipeline._present_recently,
+    # read only when a wait would make it LATE): the wait was no absence, so it is not LATE; a
+    # step-away (`away`) still is
+    present: bool = False
 
 
 @dataclass(frozen=True)
@@ -348,13 +359,20 @@ def resized(shape: Shape, ctx: ShapeContext, rng) -> ShapeDraw:
     return _sized(shape, ctx, rng)
 
 
+def late_wait(ctx: ShapeContext) -> bool:
+    """Her answer waited long enough to be LATE, unless she was there (`ctx.present`): for her
+    own time (`ctx.waited`), or in game or a whisper LATE_SHAPE_S or more after his line."""
+    return ctx.waited or (ctx.family in GAME_FAMILIES and ctx.late_by >= LATE_SHAPE_S)
+
+
 def draw_shape(ctx: ShapeContext, rng) -> ShapeDraw:
-    """The reply's shape, words, lines and num_predict for `ctx`, drawn with `rng`. A game or
-    whisper answer LATE_SHAPE_S after his line is LATE (not drawn), as is an answer that waited
-    out a time she stepped away (`ctx.away`, a DM's too) or for her own time (`ctx.waited`); a
-    DM with `dm_mirror` 0 is today's DM
-    (a paragraph of up to `dm_words`, not drawn)."""
-    if ctx.away or ctx.waited or (ctx.family in GAME_FAMILIES and ctx.late_by >= LATE_SHAPE_S):
+    """The reply's shape, words, lines and num_predict for `ctx`, drawn with `rng`. An answer
+    that waited out a time she stepped away (`ctx.away`, a DM's too) is LATE (not drawn), as is
+    one that waited (late_wait: for her own time, or a game or whisper answer LATE_SHAPE_S after
+    his line) while she was not there (`ctx.present`: her own line in the conversation within
+    PRESENT_S); a DM with `dm_mirror` 0 is today's DM (a paragraph of up to `dm_words`, not
+    drawn)."""
+    if ctx.away or (late_wait(ctx) and not ctx.present):
         return _sized(Shape.LATE, ctx, rng)
     if ctx.family == "dm" and ctx.dm_words > 0 and ctx.dm_mirror <= 0:
         return ShapeDraw(Shape.PARAGRAPH, ctx.dm_words, 1, num_predict(ctx.dm_words))
@@ -456,30 +474,37 @@ def short_cap(his_words: int, asks: bool = False) -> int:
     return SHORT_CAP if his_words <= SHORT_HIS and not asks else MID_CAP
 
 
+DM_HABIT_SCALE = 1.5
+MIRROR_MU = -0.1
+MIRROR_SIGMA = 0.4
+HIS_ELASTICITY = 0.6
+LONG_REPLY_P = 0.1
+
+
 def dm_words_for(his_words: int, typing: Typing, dm_mirror: int, dm_words: int, rng, *,
                  asks: bool = False, habit: tuple[int, int] | None = None) -> int:
-    """A DM's words: his message's length (mirrored) leading and her habit (her typing's longest
-    line) tempering it, as a distribution within the owner's `dm_words` cap, pulled from the cap
-    toward that target by `dm_mirror` (0 returns `dm_words`: today's; 10 follows the target
-    alone) and spread by a lognormal factor that grows with the dial (none at 0). A long message
-    of his (40 words or more) gets the full cap a quarter of the time. At mirror 5, with her line
-    (3, 8): his 3 words get a median of about 33, his 28 about 74, his 120 about 141; p90/p10 for
-    one message is about 1.7 (review of #331, replacing the plan's sqrt(mirrored * habit)).
-    His short lines cap her (short_cap; `asks`: his line asks her for something): a draw over the
-    cap is drawn again in its upper third, never under 3 words.
+    """A DM's words: her habit (her typing's line length, DM_HABIT_SCALE times a draw within it)
+    blended with his length scaled by a lognormal (MIRROR_MU, MIRROR_SIGMA, so a little under his
+    on the median), as a geometric mix whose weight on his length is HIS_ELASTICITY * the dial
+    (`dm_mirror` 0-10; 0 returns `dm_words`: today's). She matches or undershoots him instead of
+    inflating (round 1 task 15; before it the median DM ran 2x his and the p90 was 96 words).
+    A long line of his (40 words or more) gets a reply of half to all his length with
+    probability LONG_REPLY_P. A line of his that asks (`asks`) is sized as at least MID_HIS words, so
+    a short question is not answered as short as a short statement. Always within [3, dm_words]. His short lines cap her (short_cap;
+    `asks`: his line asks her for something): a draw over the cap is drawn again in its upper
+    third, never under 3 words.
     `habit`: her voice sheet's line length in place of her typing's (the same draws)."""
     if dm_mirror <= 0 or dm_words <= 0:
         return dm_words
     m = min(dm_mirror, 10) / 10
-    wpl = habit or typing.words_per_line
-    lo, hi = min(wpl), max(wpl)
-    mirrored = _clamp(max(his_words, 0) * rng.uniform(0.7, 1.8), max(3, lo), dm_words)
-    habit = _clamp(hi * rng.uniform(1.0, 3.0), 3, dm_words)
-    target = mirrored ** 0.75 * habit ** 0.25  # his length leads; her habit tempers it
-    words = dm_words ** (1 - m) * target ** m
-    words = round(words * rng.lognormvariate(0.0, 0.35 * m))  # a real spread, none at m = 0
-    if his_words >= 40 and rng.random() < 0.25:
-        words = dm_words
+    lo, hi = habit or typing.words_per_line
+    her = rng.uniform(lo, hi) * DM_HABIT_SCALE
+    base = max(his_words, MID_HIS) if asks else max(his_words, 1)  # a question gets room to answer
+    mirrored = base * rng.lognormvariate(MIRROR_MU, MIRROR_SIGMA)
+    e = HIS_ELASTICITY * m
+    words = round(mirrored ** e * max(her, 1.0) ** (1 - e))
+    if his_words >= 40 and rng.random() < LONG_REPLY_P:
+        words = rng.randint(his_words // 2, his_words)
     words = int(_clamp(words, 3, dm_words))
     cap = min(short_cap(his_words, asks), dm_words)
     if cap and words > cap:

@@ -78,6 +78,7 @@ class ActionQueue:
         self._cleanup_wanted = set(); self._probe_ids = set(); self._probe_at = 0.0
         self._native_start = None  # adopted connection identity and its native started_ms
         self._restart_retry_at = None
+        self.receipt_held = lambda command_id: False  # the Realm's: whether a receipt of it waits for the lock
         self._wake = asyncio.Event(); self._running = False
         self._context()
 
@@ -176,7 +177,8 @@ class ActionQueue:
         c = self._context()
         if self.closed or not _live(c) or not _same(entry.context, c): return
         try:
-            result = entry.callback(transition.result_ok, transition.reason, transition.value)
+            with self.store.lock_wait(None):  # the configured wait, even inside a replayed receipt's bound
+                result = entry.callback(transition.result_ok, transition.reason, transition.value)
             # Async callbacks would be outside the synchronous commit boundary.
             if asyncio.iscoroutine(result):
                 result.close(); log.warning("realm_action_callback_failed")
@@ -264,9 +266,10 @@ class ActionQueue:
         if times is not None: times.append(now)
         self._pending.pop(cmd.id, None)
 
-    def on_ack(self, cmd, ack):
+    # Receipts take `now`: when the Realm's receipt hold applies one again, the time it arrived.
+    def on_ack(self, cmd, ack, now=None):
         if not self.owns_command(cmd) or ack.id != cmd.id: return False
-        transition = self.store.observe_ack(ack, now=self.clock.now())
+        transition = self.store.observe_ack(ack, now=self.clock.now() if now is None else now)
         record = self.store.get(cmd.id)
         if transition.matched and record.role != "root": self._entries.pop(cmd.id, None)
         if transition.matched and not ack.ok and ack.error == "realm_off":
@@ -281,23 +284,23 @@ class ActionQueue:
         self._restart_release(record)
         return matched
 
-    def on_send_error(self, cmd, safe_type):
+    def on_send_error(self, cmd, safe_type, now=None):
         if not self.owns_command(cmd): return False
-        transition = self.store.observe_send_error(cmd.id, safe_type, now=self.clock.now())
+        transition = self.store.observe_send_error(cmd.id, safe_type, now=self.clock.now() if now is None else now)
         if transition.matched and self.store.get(cmd.id).role != "root": self._entries.pop(cmd.id, None)
         self._probe_ids.discard(cmd.id)
         matched = self._after(transition)
         self._restart_release(self.store.get(cmd.id))
         return matched
 
-    def on_realm_job(self, ev):
-        return self._after(self.store.observe_realm_job(ev, now=self.clock.now()))
+    def on_realm_job(self, ev, now=None):
+        return self._after(self.store.observe_realm_job(ev, now=self.clock.now() if now is None else now))
 
-    def on_job(self, ev):
-        return self._after(self.store.observe_bot_job(ev, now=self.clock.now()))
+    def on_job(self, ev, now=None):
+        return self._after(self.store.observe_bot_job(ev, now=self.clock.now() if now is None else now))
 
-    def on_realm_pvp(self, ev):
-        return self._after(self.store.observe_pvp(ev, now=self.clock.now()))
+    def on_realm_pvp(self, ev, now=None):
+        return self._after(self.store.observe_pvp(ev, now=self.clock.now() if now is None else now))
 
     def on_hello(self, ev):
         c = self._context()
@@ -442,9 +445,11 @@ class ActionQueue:
         try:
             ack = await self.send(cmd)
             # Adapters may return the same ACK after their settlement callback;
-            # duplicate evidence is idempotent. A missing barrier never sends.
+            # duplicate evidence is idempotent. A missing barrier never sends. Only a transport the
+            # callback left in flight needs it, and not while the Realm keeps that ACK for the lock.
             record = self.store.get(cmd.id)
-            if record.transport_state != "not_entered" and ack is not None: self.on_ack(cmd, ack)
+            if record.transport_state == "inflight" and ack is not None and not self.receipt_held(cmd.id):
+                self.on_ack(cmd, ack)
             elif record.state == "prepared": self._after(self.store.predispatch_failed(cmd.id, reason="barrier_missing", now=self.clock.now()))
         except asyncio.CancelledError:
             # The actual shielded transport may still be active. Only callbacks

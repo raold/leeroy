@@ -96,7 +96,7 @@ def day(app):
 
 def test_attached_with_selfies_on_without_the_booth(app):
     assert not hasattr(app, "selfie_booth")
-    assert app.arbiter._preempt == app.selfie_manual.preempt
+    assert app.arbiter._preempt == app.gpu_runs.preempt and app.gpu_runs._prior == app.selfie_manual.preempt
     assert app.selfie_manual._prior == app.night_scheduler.cancel_run
     assert app.night_scheduler.image_work() is False
 

@@ -1,4 +1,4 @@
-From 4f45cd28b6f865ddb14d06636097366145127208 Mon Sep 17 00:00:00 2001
+From 18710695bc568300e09a5fd70b363d1b1dfa0c47 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 02:00:02 -0500
 Subject: [PATCH 64/64] fix(Raids/Malygos): Keep drake flight legs clear of
@@ -11,10 +11,10 @@ Subject: [PATCH 64/64] fix(Raids/Malygos): Keep drake flight legs clear of
  3 files changed, 132 insertions(+), 11 deletions(-)
 
 diff --git a/src/Ai/Raid/RaidVehicleActions.cpp b/src/Ai/Raid/RaidVehicleActions.cpp
-index 684ed39f..6d3931ac 100644
+index 600f45a6..294c43e7 100644
 --- a/src/Ai/Raid/RaidVehicleActions.cpp
 +++ b/src/Ai/Raid/RaidVehicleActions.cpp
-@@ -86,7 +86,8 @@ bool MoveDrake(PlayerbotAI* ai)
+@@ -89,7 +89,8 @@ bool MoveDrake(PlayerbotAI* ai)
              fields.push_back(At(field));
      Point const centre = At(boss);
      Point destination = centre;
@@ -24,7 +24,7 @@ index 684ed39f..6d3931ac 100644
      // Follow the human's drake when it is in a safe, castable part of the ring.
      // Without a human master (offline raid), every bot computes the same anchor.
      for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-@@ -97,21 +98,27 @@ bool MoveDrake(PlayerbotAI* ai)
+@@ -100,21 +101,27 @@ bool MoveDrake(PlayerbotAI* ai)
          Unit* anchor = member->GetVehicleBase();
          if (anchor && anchor->IsAlive() && anchor->GetEntry() == 30161 && SafeDrakePoint(At(anchor), centre, fields))
          {

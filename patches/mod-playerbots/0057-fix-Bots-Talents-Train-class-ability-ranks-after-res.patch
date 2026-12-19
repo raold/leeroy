@@ -1,4 +1,4 @@
-From 3e589ad9d7971b08a51a8bed6e6737e2faee57f5 Mon Sep 17 00:00:00 2001
+From 489da76bd86a2e5e50b4661ba3c918521bcc635e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 19:57:46 -0500
 Subject: [PATCH 57/63] fix(Bots/Talents): Train class ability ranks after
@@ -10,10 +10,10 @@ Subject: [PATCH 57/63] fix(Bots/Talents): Train class ability ranks after
  2 files changed, 30 insertions(+), 17 deletions(-)
 
 diff --git a/src/Bot/Factory/PlayerbotFactory.cpp b/src/Bot/Factory/PlayerbotFactory.cpp
-index 634226c6..fef933d1 100644
+index 4443ff7d..5e9a5c8c 100644
 --- a/src/Bot/Factory/PlayerbotFactory.cpp
 +++ b/src/Bot/Factory/PlayerbotFactory.cpp
-@@ -42,6 +42,7 @@
+@@ -43,6 +43,7 @@
  #include "Trainer.h"
  #include "World.h"
  #include <array>
@@ -21,7 +21,7 @@ index 634226c6..fef933d1 100644
  #include <unordered_set>
  #include <utility>
  
-@@ -50,6 +51,8 @@
+@@ -51,6 +52,8 @@
  
  namespace
  {
@@ -30,7 +30,7 @@ index 634226c6..fef933d1 100644
      // WotLK Eternal Belt Buckle mechanics
      constexpr uint32 ITEM_ETERNAL_BELT_BUCKLE = 41611;  // Eternal Belt Buckle (consumable)
      constexpr uint32 ENCHANT_SOCKET_BELT = 3729;        // "Socket Belt" -> adds 1 prismatic socket
-@@ -1886,6 +1889,8 @@ void PlayerbotFactory::InitTalentsBySpecNo(Player* bot, int specNo, bool reset)
+@@ -1887,6 +1890,8 @@ void PlayerbotFactory::InitTalentsBySpecNo(Player* bot, int specNo, bool reset)
          bot->SetCanDualWield(true);
      }
  
@@ -39,7 +39,7 @@ index 634226c6..fef933d1 100644
      bot->SendTalentsInfoData(false);
      sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), "specNo", (uint32)specNo + 1);
  }
-@@ -1951,6 +1956,7 @@ void PlayerbotFactory::InitTalentsByParsedSpecLink(Player* bot, std::vector<std:
+@@ -1952,6 +1957,7 @@ void PlayerbotFactory::InitTalentsByParsedSpecLink(Player* bot, std::vector<std:
              break;
          }
      }
@@ -47,7 +47,7 @@ index 634226c6..fef933d1 100644
      bot->SendTalentsInfoData(false);
  }
  
-@@ -3563,33 +3569,40 @@ void PlayerbotFactory::SetRandomSkill(uint16 id)
+@@ -3564,33 +3570,40 @@ void PlayerbotFactory::SetRandomSkill(uint16 id)
      bot->SetSkill(id, step, value, maxValue);
  }
  

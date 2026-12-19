@@ -165,7 +165,7 @@ class ForgetReceipts:
     def _settle(self, attempt, outcome, members):
         if not self._current(attempt) or not self._released(attempt.command.origin_id):
             return
-        with self.store.conn:
+        with self.store.write_unit():
             self.store.conn.execute("INSERT INTO meta(key,value) VALUES (?,?)", (
                 FORGOTTEN_RECEIPT + attempt.command.origin_id,
                 json.dumps({"outcome": outcome, "members": members, "at": self.clock.now()}, sort_keys=True)))

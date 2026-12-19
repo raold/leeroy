@@ -280,7 +280,7 @@ def make_rig(store, clock, data_dir, *, reply: str = "fair enough", script=None,
              situation: bool = False, romance_realism: bool = False, shape: bool = False,
              dm_mirror: int = 5, coherence: bool = False,
              coherence_length: bool = False, wow_grounding: bool = False,
-             wow_topic: bool = False) -> Rig:
+             wow_topic: bool = False, episodes: bool = False, restraint: bool = False) -> Rig:
     """A fresh engine over `store` (the test cast is seeded if the store has no personas).
     The FakeLLM answers `reply` unless a `script` is given; `send` replaces the recording
     send; `library` (a FakeLibrary) gives the engine the library's facts; `dial` is the
@@ -305,9 +305,12 @@ def make_rig(store, clock, data_dir, *, reply: str = "fair enough", script=None,
     the ones it was written for (tests/test_wow_grounding_pipeline.py and the WoW golden,
     golden_wow.json, cover it). `wow_topic`: [talk] wow_topic (talk/wowtopic.py), on by default
     in mind.toml but off here unless a test asks, likewise (tests/test_wow_topic_pipeline.py and
-    the WoW golden cover it). Every other switch that defaults on since 2026-11-25 is off here, in
-    the config and in a mind.toml the rig writes when `data_dir` has none (tests/shipped_off.py),
-    so every test's turns are the ones it was written for."""
+    the WoW golden cover it). `episodes` and `restraint`: [talk] episodes (the "What just happened"
+    block, talk/episodes.py) and [talk] restraint (talk/restraint.py), on by default in code but off
+    here unless a test asks, likewise (tests/test_happened_pipeline.py covers them). Every other
+    switch that defaults on since 2026-11-25 is off here, in the config and in a mind.toml the rig
+    writes when `data_dir` has none (tests/shipped_off.py), so every test's turns are the ones it
+    was written for."""
     if not (data_dir / "mind.toml").exists():
         data_dir.mkdir(parents=True, exist_ok=True)
         (data_dir / "mind.toml").write_text(off(), encoding="utf-8")
@@ -324,6 +327,7 @@ def make_rig(store, clock, data_dir, *, reply: str = "fair enough", script=None,
                                        dm_mirror=dm_mirror, coherence=coherence,
                                        coherence_length=coherence_length,
                                        wow_grounding=wow_grounding, wow_topic=wow_topic,
+                                       episodes=episodes, restraint=restraint,
                                        aware=False, realism=False, combat_quiet=False,
                                        texture=False, recall_diversity=False),
                   romance=RomanceCfg(dial, jealousy, activities=False, realism=romance_realism),

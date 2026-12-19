@@ -1141,6 +1141,23 @@ def test_event_memories_are_written_off_the_dispatcher(tmp_path, clock):
     run(main())
 
 
+def test_bg_score_is_remembered_by_the_member_who_played(tmp_path, clock):
+    async def main():
+        row = {"team": "horde", "hk": 8, "honor": 100, "damage": 0, "healing": 0, "objectives": [2, 0]}
+        events = [hello(HUMAN), CAST,
+                  {"type": "bg_join", "instance_id": 9, "bg_type": 3, "guid": 101, "team": "horde"},
+                  {"type": "bg_score", "instance_id": 9, "bg_type": 3, "map": 529, "duration_ms": 298000,
+                   "winner": "horde", "alliance": 0, "horde": 1600,
+                   "rows": [{"guid": HUMAN, "kb": 69, "deaths": 0, **row},
+                            {"guid": 101, "kb": 3, "deaths": 0, **row}]}]
+        async with running(tmp_path, clock, events=events) as h:
+            await h.wait(lambda: any("Arathi Basin" in t for _, t, _ in h.memories()))
+            owner, text, evidence = next(m for m in h.memories() if "Arathi Basin" in m[1])
+            assert owner == 101 and evidence[0].startswith("event:")
+            assert text.startswith(f"I played Arathi Basin with {NICK}: we won 1600-0 in 4:58, a shutout.")
+    run(main())
+
+
 def test_writer_screens_the_owners_real_name(tmp_path, clock):
     async def main():
         async with running(tmp_path, clock, events=[hello(HUMAN), CAST]) as h:
@@ -1919,4 +1936,20 @@ def test_his_game_question_is_answered_with_the_librarys_facts(tmp_path, clock):
             assert all("Facts you know" in p or "already answered that" in p for p in talk)
             assert not any("http" in p for p in talk)
             assert h.says()
+    run(main())
+
+
+def test_a_live_owner_flag_event_is_stored_or_counted_through_the_real_dispatch(tmp_path, clock):
+    async def main():
+        async with running(tmp_path, clock, events=[hello(HUMAN), CAST]) as h:
+            await h.wait(lambda: h.app.world.online)
+            await h.bridge.push(chat("invented line", channel="guild", from_guid=102, from_name="Belra"))
+            await h.wait(lambda: h.count("chat_line") == 1)
+            await h.bridge.push({"type": "owner_flag", "guid": 0})
+            await h.wait(lambda: h.count("owner_flag") == 1)
+            assert h.rows("SELECT guid, family, source FROM owner_flag")[0]["guid"] == 102
+            await h.advance(200)  # nothing recent left to mark
+            await h.bridge.push({"type": "owner_flag", "guid": 0})
+            await h.wait(lambda: h.count("owner_flag_unmatched") == 1)
+            assert h.count("owner_flag") == 1 and h.count("game_event WHERE type='owner_flag'") == 0
     run(main())

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 import json
+import logging
 import re
 from uuid import uuid4
 
@@ -16,10 +17,11 @@ from leeroy_mind.realm.actions import ActionRejected
 from leeroy_mind.realm.action_store import ActionCapacity, ActionUnavailable
 from leeroy_mind.realm.protocol import DayBegin, DayRevoke, DayState, DayStatus, Duel, RealmMove, RpgStatus
 from leeroy_mind.server.state import pulled_into_play, tie_kind
-from .dayplan import holidays, slots_for
+from .dayplan import AWAY_MAX, holidays, slots_for
+
+log = logging.getLogger(__name__)
 
 HANDOFF_SECONDS = 30
-AWAY_MAX = 20
 FEATURE = "day_plan_handoff_v1"
 STATUS = {"city": "wander npc", "inn": "rest", "holiday": "wander npc",
           "camp": "idle", "questing": "wander npc", "gathering": "do gather"}
@@ -365,7 +367,7 @@ class DayRun:
             if not self.context_valid():
                 why = "native_unavailable"
             elif occupied + len(guids) > AWAY_MAX:
-                why = "away_cap"
+                return  # Full right now: the row stays unclaimed and tick retries it until its slot ends.
             else:
                 try:
                     holders = self.realm.bodies.holders_of(guids)
@@ -521,10 +523,14 @@ class DayRun:
                 return
             result = self.realm.action_store.get(ident)
             if result is None or disposition(result) == "skipped":
+                log.warning("day_action_failed plan=%d kind=%s state=%s code=%s", plan, kind,
+                            result.state if result else "none",
+                            check_refusal(None, result.result_reason) if result else "none")
                 self.close(plan, "skipped", "action_refused")
                 return
             if disposition(result) == "pending":
                 if result.state in ("unknown","conflict"):
+                    log.warning("day_action_unproved plan=%d kind=%s state=%s", plan, kind, result.state)
                     self.close(plan,"skipped","action_unproved")
                 return
             if ident not in json.loads(permit["succeeded"]):
@@ -550,9 +556,11 @@ class DayRun:
             self.conn.execute("UPDATE day_plan SET status='skipped',reason='expired' WHERE status='planned' "
                               "AND action_ref IS NULL AND ends<=?", (now,))
         for r in self.conn.execute("SELECT * FROM day_plan WHERE status='planned' AND action_ref IS NULL "
-                                   "AND starts<=? AND ends>? ORDER BY starts,id LIMIT 40", (now,now)).fetchall():
+                                   "AND starts<=? AND ends>? ORDER BY starts,id LIMIT 400", (now,now)).fetchall():
             occupied = self.conn.execute("SELECT count(*) FROM day_plan d JOIN day_permit p ON "
                                          "d.action_ref='day:'||p.plan WHERE p.state!='closed'").fetchone()[0]
+            if occupied >= AWAY_MAX and r["activity"] != "offline":
+                continue  # Waits for a place to free up, without starving the offline rows behind it.
             self.start(r,now,occupied)
 
     async def shutdown(self):
@@ -615,7 +623,10 @@ class DayRun:
                 except TimeoutError:
                     pass
 
+            unavailable = ()  # an offline start's check names every unavailable roster member (Ack.unavailable)
+
             async def control(check):
+                nonlocal unavailable
                 if not current():
                     raise ActionRejected("day_takeover_expired")
                 def verify_permits():
@@ -638,6 +649,7 @@ class DayRun:
                     # The admission check could have revoked its permits. No original write was entered.
                     verify_permits()
                     raise ActionRejected("day_check_unknown")
+                unavailable = () if ack.ok else getattr(ack, "unavailable", ())
                 return "" if ack.ok else check_refusal(check, ack.error)
 
             # The opening row is committed before its spawned DayBegin reaches the writer. Only
@@ -669,7 +681,9 @@ class DayRun:
                         check = replace(check, id=uuid4().hex)
                         refusal = await control(check)
                 if refusal:
-                    raise ActionRejected(refusal)
+                    rejected = ActionRejected(refusal)
+                    rejected.unavailable = unavailable
+                    raise rejected
                 for p in active:
                     self.close(p["plan"], "preempted", reason, notify=False)
                 command = replace(command, day_prepared=check.id)

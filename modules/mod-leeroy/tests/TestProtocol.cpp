@@ -15,7 +15,7 @@ LEEROY_TEST(Protocol_HelloShape)
     CHECK_EQ(j["guild_id"], 21); CHECK_EQ(j["human_guid"], 0);
     CHECK(j["features"].is_array());
     CHECK(j["features"] == json::array({"item_links", "playstyle", "raidlead", "mechanics", "regear",
-        "dummy_party_on_arrival", "invites", "lead", "mechanics_nearest", "mechanics_naxx", "mechanics_cast_radius", "combat_quiet", "playstyle_table"}));
+        "dummy_party_on_arrival", "invites", "lead", "mechanics_nearest", "mechanics_naxx", "mechanics_cast_radius", "combat_quiet", "playstyle_table", "owner_move"}));
     auto stockOnly = json::parse(EncodeHello(1, 21, 0, 0, {}, false, false, true))["features"];
     auto expected = j["features"];
     expected.push_back("bank_stock_target");
@@ -32,14 +32,14 @@ LEEROY_TEST(Protocol_HelloAppendsTheBuildsOwnFeaturesOnce)
 {
     auto j = json::parse(EncodeHello(1700000000000, 21, 0, 0, {"dc_toc", "dc_ulduar", "regear", "", "dc_toc"}));
     CHECK(j["features"] == json::array({"item_links", "playstyle", "raidlead", "mechanics", "regear",
-        "dummy_party_on_arrival", "invites", "lead", "mechanics_nearest", "mechanics_naxx", "mechanics_cast_radius", "combat_quiet", "playstyle_table", "dc_toc", "dc_ulduar"}));
+        "dummy_party_on_arrival", "invites", "lead", "mechanics_nearest", "mechanics_naxx", "mechanics_cast_radius", "combat_quiet", "playstyle_table", "owner_move", "dc_toc", "dc_ulduar"}));
     auto day = json::parse(EncodeHello(1700000000000, 21, 0, 0, {"dc_toc", "dc_ulduar", "day_plan_handoff_v1"}));
     j["features"].push_back("day_plan_handoff_v1");
     CHECK(day == j);
     CHECK(!j.contains("started_ms"));
     auto combined = json::parse(EncodeHello(1, 21, 0, 0, {"dc_toc", "dc_ulduar"}, true, true, true));
     CHECK(combined["features"] == json::array({"item_links", "playstyle", "raidlead", "mechanics", "regear",
-        "dummy_party_on_arrival", "invites", "lead", "mechanics_nearest", "mechanics_naxx", "mechanics_cast_radius", "combat_quiet", "playstyle_table", "bank_stock_target",
+        "dummy_party_on_arrival", "invites", "lead", "mechanics_nearest", "mechanics_naxx", "mechanics_cast_radius", "combat_quiet", "playstyle_table", "owner_move", "bank_stock_target",
         "member_bank_mail", "training_enabled", "dc_toc", "dc_ulduar"}));
 }
 
@@ -71,6 +71,11 @@ LEEROY_TEST(Protocol_EventShapes)
     CHECK_EQ(json::parse(EncodeLogin(1, false, 7, true))["type"], "logout");
     auto a = json::parse(EncodeAck(1, "c1", true, ""));
     CHECK_EQ(a["id"], "c1"); CHECK_EQ(a["ok"], true); CHECK_EQ(a["error"], "");
+    CHECK(!a.contains("unavailable"));
+    CHECK_EQ(EncodeAck(1, "c1", false, "busy", {}), EncodeAck(1, "c1", false, "busy")); // An empty list: the plain ack.
+    auto r = json::parse(EncodeAck(1, "c2", false, "in_instance:3112", {{3112, "in_instance"}, {1101, "dead"}}));
+    CHECK_EQ(r["error"], "in_instance:3112");
+    CHECK_EQ(r["unavailable"], json::parse(R"([{"guid":3112,"code":"in_instance"},{"guid":1101,"code":"dead"}])"));
     CHECK_EQ(json::parse(EncodePong(1, "p"))["id"], "p");
     CHECK_EQ(json::parse(EncodeDcStatus(1, 9, true, false, "STATUS\tx"))["payload"], "STATUS\tx");
     auto dc = json::parse(EncodeDcStatus(1, 9, false, false, ""));   // a run's edge has no addon payload

@@ -1,4 +1,4 @@
-From c183b9fa8e7d8bad2df2c92c2350ba52a7a56066 Mon Sep 17 00:00:00 2001
+From 880ed3f3dec90b38f59afc91c47fa0bda58231e7 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 31 Oct 2026 13:18:19 -0400
 Subject: [PATCH 08/12] Keep pinned bots from whispering canned status lines
@@ -29,10 +29,10 @@ index 0ec911dd..d386be9c 100644
      return true;
  }
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 96baaf89..774ccbcf 100644
+index e33cb364..fbf9f37b 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
-@@ -532,12 +532,16 @@ void PlayerbotAI::UpdateAIGroupMaster()
+@@ -545,12 +545,16 @@ void PlayerbotAI::UpdateAIGroupMaster()
              {
                  botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
  

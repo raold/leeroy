@@ -61,6 +61,12 @@ def test_register_is_idempotent_and_never_shadows_guild():
 def test_command_defaults_and_explicit_invalid_minimum_remain_distinct():
     tg.register()
     assert tg.Telemetry("a", False).watch == ()
+    # A mind that reads member headings and heights says so; an older native ignores the field.
+    assert tg.Telemetry("a", False).member_pose is True
+    assert json.loads(encode_command(tg.Telemetry("a", True, (69291,)), 0))["member_pose"] is True
+    old = message("pull_track_member")
+    assert parse_event(json.dumps(old)).zs == ()
+    assert parse_event(json.dumps(old | {"o": [157, 600], "zs": [4012, 4013]})).zs == (4012, 4013)
     assert tg.GetVocab("a").probes == ()
     assert tg.DcSetting("a", 101, "clear").key == ""
     assert json.loads(encode_command(tg.GetRivals("a"), 0))["max"] == 200

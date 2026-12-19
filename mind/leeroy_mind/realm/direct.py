@@ -230,6 +230,7 @@ class DirectLedger:
         """
         self._own_unit()
         with self._store.transaction():
+            self._store.write_first()
             row = self._row(cmd)
             if row is None:
                 raise DirectRefused("not_owned")
@@ -245,7 +246,10 @@ class DirectLedger:
     def on_ack(self, cmd, ack) -> bool:
         """Settle a dispatched intent from its native ack, also while disabled; True if it did."""
         self._own_unit()
+        if self._row(cmd) is None:
+            return False
         with self._store.transaction():
+            self._store.write_first()  # see ActionStore.write_unit: a read first cannot wait for the lock
             row = self._row(cmd)
             if (row is None or type(ack) is not Ack or ack.id != cmd.id
                     or type(ack.ok) is not bool or type(ack.error) is not str):
@@ -316,7 +320,10 @@ class DirectLedger:
         self._own_unit()
         if type(ev) is not RealmJob or ev.pvp_owner != "":
             return False
+        if self._store.conn.execute("SELECT 1 FROM realm_direct WHERE command_id=?", (ev.id,)).fetchone() is None:
+            return False
         with self._store.transaction():
+            self._store.write_first()
             row = self._store.conn.execute(
                 f"SELECT {_COLUMNS} FROM realm_direct WHERE command_id=?", (ev.id,)).fetchone()
             if row is None or row["kind"] != ev.kind or not row["expects_job"] or row["dispatched_ms"] is None:
@@ -353,7 +360,10 @@ class DirectLedger:
     def on_send_error(self, cmd, error_type) -> bool:
         """A failed transport is final: refused when nothing was written, otherwise unknown."""
         self._own_unit()
+        if self._row(cmd) is None:
+            return False
         with self._store.transaction():
+            self._store.write_first()
             row = self._row(cmd)
             if row is None or row["state"] != "dispatched":
                 return False
@@ -366,7 +376,11 @@ class DirectLedger:
     def abandon_unsent(self, cmd) -> bool:
         """Close an intent whose send never reached the barrier (cancelled, disabled, failed)."""
         self._own_unit()
+        row = self._row(cmd)
+        if row is None or row["state"] != "prepared":
+            return False  # nothing to close: no lock to take
         with self._store.transaction():
+            self._store.write_first()
             row = self._row(cmd)
             if row is None or row["state"] != "prepared":
                 return False

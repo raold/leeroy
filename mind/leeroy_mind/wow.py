@@ -92,12 +92,19 @@ ENCOUNTER_MEMBERS: dict[str, tuple[str, ...]] = {
 
 
 def boss_name(map_id: int, boss_id: int, given: str = "") -> str:
-    """A non-empty name from the bridge wins, then the table, then a generic phrase."""
+    """A non-empty name from the bridge wins, then the raids' table, then the dungeons', then a
+    generic phrase."""
     given = (given or "").strip()
-    return given or BOSS_NAMES.get((map_id, boss_id)) or "the boss"
+    return (given or BOSS_NAMES.get((map_id, boss_id)) or DUNGEON_BOSS_NAMES.get((map_id, boss_id))
+            or "the boss")
 
 
 RAID_MAPS = frozenset(m for m, _ in BOSS_NAMES)
+
+# The open world: the four continents and Ebon Hold. Every other map is an instance (a dungeon or
+# a raid of any expansion, the Wrath ones boss tables leave out among them), or a battleground,
+# whose zone id is the same in every copy of it.
+OPEN_WORLD = frozenset({0, 1, 530, 571, 609})
 
 # The Wrath 5-man dungeons, named as prose ("in the Nexus").
 DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Stratholme",
@@ -139,6 +146,14 @@ DUNGEON_BOSS_NAMES: dict[tuple[int, int], str] = {
         "the Grand Champions", "the Argent Champion", "the Black Knight"))},
     (668, 0): "Falric", (668, 1): "Marwyn",
 }
+
+# The continents, and every map named: a card's or an episode's place, perception's yardstick
+CONTINENTS = {0: "Eastern Kingdoms", 1: "Kalimdor", 530: "Outland", 571: "Northrend"}
+MAP_NAMES = {**CONTINENTS, **RAID_INSTANCES, **DUNGEONS}
+
+# A death row and the Realm's pvp_kill of the same victim this close together (mind seconds) are
+# one death: the kill is its cause (the awareness card's death line, the episodes' her deaths).
+PVP_DEATH_S = 2.0
 
 # The zones whose AreaTable entry has AREA_FLAG_CAPITAL (0x100), the core's in-city rule, in this
 # server's DBC: Undercity, Stormwind, Ironforge, Orgrimmar, Thunder Bluff, Darnassus, Silvermoon,

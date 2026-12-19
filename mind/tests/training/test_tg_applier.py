@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -12,9 +13,10 @@ from leeroy_mind.training import store as ts
 from leeroy_mind.training.applier import Applier, ApplierState
 from leeroy_mind.training.cards import CLASSES, LEVERS, Card, Directive, Targets
 from leeroy_mind.training.config import TrainingConfig
+from leeroy_mind.training.experiments import Experimenter
 from leeroy_mind.training.levers import MemberInfo
 from leeroy_mind.training.protocol import CustomStrategy, DcKey, DcSetting
-from leeroy_mind.training.vocab import ClassVocab, Vocab
+from leeroy_mind.training.vocab import ClassVocab, Vocab, suspend_missing
 from leeroy_mind.testing.wire import port_method
 
 
@@ -903,3 +905,102 @@ def test_resume_held_requires_a_confirmed_hold_and_retains_uncertain_resume(fake
         assert fake.applier.cleanup_pending(RUN)
         assert not await fake.applier.resume_held(101)
     run(exercise())
+
+
+# mod-playerbots #3063 removed the "mana save level" value. State journaled before the move may still name it.
+RETIRED = "mana save level"
+
+
+def journal_retired_value(fake, guid=103):
+    """A journal row as the old lever left it: `value mana save level 2`, undone by `restore mana save level`."""
+    assert fake.applier  # the row is written through the real applier, then given the retired lever's wire
+    row, = [r for r in fake.open() if json.loads(r["command"])["wire"]["data"]["guids"] == [guid]]
+    envelope, inverse = json.loads(row["command"]), json.loads(row["inverse"])
+    envelope["wire"]["data"]["param"] = f"{RETIRED} 2"
+    inverse["data"]["param"] = RETIRED
+    with fake.conn:
+        fake.conn.execute("UPDATE tg_applied SET command=?, inverse=? WHERE id=?",
+                          (json.dumps(envelope), json.dumps(inverse), row["id"]))
+    return row["id"]
+
+
+def skipped(caplog):
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("training_retired_lever_skipped")]
+
+
+def test_journaled_retired_value_is_closed_without_a_restore(fake, caplog):
+    async def exercise():
+        assert await fake.apply(card(Directive("formation", "circle")), members={103: MEMBERS[103]})
+        ident = journal_retired_value(fake)
+        before = len(fake.sent)
+        with caplog.at_level(logging.INFO, logger="leeroy_mind.training.applier"):
+            assert await fake.applier.revert(RUN, "boss") == 1
+        assert fake.sent[before:] == [] and not fake.open()
+        assert skipped(caplog) == [f"training_retired_lever_skipped row={ident}"]
+        assert not any(RETIRED in getattr(c, "param", "") for c in fake.sent[before:])
+        assert await fake.apply(card(Directive("threat", "+")), members={102: MEMBERS[102]})
+    run(exercise())
+
+
+def test_restart_closes_old_retired_journal_and_keeps_other_old_receipts(fake, caplog):
+    async def exercise():
+        assert await fake.apply(card(Directive("formation", "circle")), members={103: MEMBERS[103]})
+        assert await fake.apply(card(Directive("threat", "+"), context="631:1:0"), members={102: MEMBERS[102]})
+        ident = journal_retired_value(fake)
+        fake.state = replace(fake.state, session_key="session:2", instance_id=88)
+        restarted = Applier(fake, fake, state_provider=fake.snapshot)
+        before = len(fake.sent)
+        with caplog.at_level(logging.INFO, logger="leeroy_mind.training.applier"):
+            assert await restarted.replay_on_hello() == 1
+        assert fake.sent[before:] == []
+        # Only the retired receipt closes: the old session's threat receipt still waits for a proven restore.
+        remaining, = fake.open()
+        assert remaining["id"] != ident and json.loads(remaining["inverse"])["data"]["param"] == "threat"
+        assert skipped(caplog) == [f"training_retired_lever_skipped row={ident}"]
+        assert not fake.unscoreable
+    run(exercise())
+
+
+def test_stored_card_naming_a_retired_lever_is_never_sent(fake, caplog):
+    async def exercise():
+        stored = card(Directive(RETIRED, 2, Targets(roles=("healer",))), status="champion")
+        stored = replace(stored, id=ts.put_card(fake.conn, stored))
+        with caplog.at_level(logging.INFO, logger="leeroy_mind.training.applier"):
+            assert not await fake.apply(stored)
+        assert not fake.sent and not fake.open()
+        assert skipped(caplog) == [f"training_retired_lever_skipped card={stored.id}"]
+    run(exercise())
+
+
+def test_rollback_onto_a_retired_lever_card_never_sends_it(fake):
+    async def exercise():
+        old = ts.put_card(fake.conn, card(Directive(RETIRED, 2, Targets(roles=("healer",))), status="retired"))
+        new = ts.put_card(fake.conn, card(Directive("formation", "circle"), version=2, prev_champion=old))
+        experimenter = Experimenter(SimpleNamespace(conn=fake.conn, clock=fake.clock), fake.cfg)
+        assert await experimenter.rollback(CTX)
+        champion = Card.from_row(ts.champion(fake.conn, CTX))
+        assert champion.id == old and champion.prev_champion == new
+        assert not await fake.apply(champion)
+        assert not fake.sent and not fake.open()
+        # The next complete vocabulary check suspends it, so the context falls back to stock.
+        assert suspend_missing(fake.conn, vocabulary(), ts=fake.clock.now()) == [old]
+        assert ts.champion(fake.conn, CTX) is None
+    run(exercise())
+
+
+def test_standing_setup_skips_a_retired_value_and_applies_the_rest(fake, caplog):
+    async def exercise():
+        ident = ts.put_setup(fake.conn, dict(guid=103, since=1, toggles=["-save mana"],
+                                             vals={RETIRED: 2, "formation": "near"}))
+        with caplog.at_level(logging.INFO, logger="leeroy_mind.training.applier"):
+            assert await fake.applier.apply_standing([103], run_key=RUN) == 1
+        assert [(c.action, c.param) for c in fake.sent] == [("co", "-save mana"), ("value", "formation near")]
+        assert skipped(caplog) == [f"training_retired_lever_skipped setup={ident}"]
+    run(exercise())
+
+
+def test_standing_conflicts_ignores_a_retired_value(fake):
+    ts.put_setup(fake.conn, dict(guid=103, since=1, toggles=[], vals={RETIRED: 2}))
+    assert not fake.applier.standing_conflicts(RUN, {103: MEMBERS[103]}, {"formation"})
+    ts.put_setup(fake.conn, dict(guid=103, since=2, toggles=[], vals={RETIRED: 2, "formation": "near"}))
+    assert fake.applier.standing_conflicts(RUN, {103: MEMBERS[103]}, {"formation"})

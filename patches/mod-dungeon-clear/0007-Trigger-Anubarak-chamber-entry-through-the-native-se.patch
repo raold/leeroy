@@ -1,5 +1,5 @@
 From 707f1021f3d2df52e5b915c9e34e03782a42b7ea Mon Sep 17 00:00:00 2001
-From: raold <oldham@hey.com>
+From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 13:19:43 -0500
 Subject: [PATCH 7/7] Trigger Anubarak chamber entry through the native session
  handler

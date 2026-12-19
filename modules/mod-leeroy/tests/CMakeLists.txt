@@ -12,6 +12,32 @@ file(GLOB LEEROY_LIB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../s
 
 add_executable(leeroy_tests ${LEEROY_TEST_SOURCES} ${LEEROY_LIB_SOURCES})
 
+# Compile the actual Mimiron reconciliation against a strict persistence fake.
+set(completion_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyRaidCompletion.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${completion_source}")
+file(READ "${completion_source}" completion_text)
+string(FIND "${completion_text}" "namespace Leeroy::RaidCompletion" completion_begin)
+string(SUBSTRING "${completion_text}" ${completion_begin} -1 completion_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/RaidCompletion.inc" "${completion_body}")
+
+# Compile the actual PvP standing service against strict database, player and script fakes. Only the core
+# boundary above its namespace (player lookups, the steady clock) and its includes are replaced.
+set(standing_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/PvpStanding.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${standing_source}")
+file(READ "${standing_source}" standing_text)
+string(FIND "${standing_text}" "namespace Leeroy::Guild" standing_begin)
+string(FIND "${standing_text}" "void AddSC_leeroy_pvp_standing()" standing_end)
+math(EXPR standing_size "${standing_end}-${standing_begin}")
+string(SUBSTRING "${standing_text}" ${standing_begin} ${standing_size} standing_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/PvpStanding.inc" "${standing_body}")
+# Compile the actual instance-map feed against fakes that refuse reads of players on another map.
+set(instance_map_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyInstanceMap.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${instance_map_source}")
+file(READ "${instance_map_source}" instance_map_text)
+string(FIND "${instance_map_text}" "namespace Leeroy::InstanceMap" instance_map_begin)
+string(SUBSTRING "${instance_map_text}" ${instance_map_begin} -1 instance_map_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/InstanceMap.inc" "${instance_map_body}")
+
 # Exercise the actual damage hook with strict unit/ownership boundaries.
 set(hazard_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/HazardJob.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hazard_source}")
@@ -21,6 +47,16 @@ string(FIND "${hazard_text}" "// Map threads: each member's last answer" hazard_
 math(EXPR hazard_size "${hazard_end}-${hazard_begin}")
 string(SUBSTRING "${hazard_text}" ${hazard_begin} ${hazard_size} hazard_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/HazardTelemetry.inc" "${hazard_body}")
+
+# Exercise the actual per-connection table admission, including its capacity and reset.
+set(mechanic_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/MechanicJob.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mechanic_source}")
+file(READ "${mechanic_source}" mechanic_text)
+string(FIND "${mechanic_text}" "void RegisterMechanicsHandler()" mechanic_begin)
+string(SUBSTRING "${mechanic_text}" ${mechanic_begin} -1 mechanic_tail)
+string(FIND "${mechanic_tail}" "\nnamespace" mechanic_size)
+string(SUBSTRING "${mechanic_tail}" 0 ${mechanic_size} mechanic_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MechanicTables.inc" "${mechanic_body}")
 
 # Exercise the production loot receipt adapter with delayed database/bridge boundaries.
 set(loot_receipt_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/LootReceipts.cpp")

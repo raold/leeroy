@@ -520,7 +520,7 @@ def test_discord_shapes_say_their_medium(store, clock, tmp_path, monkeypatch, si
 
 # -- late answers --------------------------------------------------------------------------------
 
-def _late(r, block, where, *, minutes=5, guid=102):
+def _late(r, block, where, *, minutes=11, guid=102):
     """His whisper, then `minutes` before her answer starts, as Task 7 plans it: heard_at his
     line's time, life_presence her game presence then."""
     w = said(r, "you still around", channel="whisper", to_guid=guid)
@@ -535,7 +535,7 @@ def _late(r, block, where, *, minutes=5, guid=102):
 
 def test_a_late_answer_says_where_she_was_as_right_now_does(store, clock, tmp_path):
     """review-340: still at work, she says so in the present, under "You're at work"; asleep
-    then, she was. Under two minutes late nothing is said."""
+    then, she was. Under ten minutes late (LATE_SHAPE_S) nothing is said."""
     r = rig_of(store, clock, tmp_path, shape=True, situation=True, availability=6)
     try:
         turn, meta = _late(r, Block.WORK, Where.AT_WORK)
@@ -547,8 +547,76 @@ def test_a_late_answer_says_where_she_was_as_right_now_does(store, clock, tmp_pa
         turn, meta = _late(r, Block.ASLEEP, Where.ASLEEP)
         user = composed(r, turn, meta).messages[-1]["content"]
         assert "You're only now seeing this (you were asleep)" in user
-        turn, meta = _late(r, Block.WORK, Where.AT_WORK, minutes=1)
+        turn, meta = _late(r, Block.WORK, Where.AT_WORK, minutes=9)
         assert drawn(r, turn, meta).shape is not Shape.LATE
+    finally:
+        r.close()
+
+
+
+# -- Task 16: absence only when she was away (KEEP FAST) -------------------------------------------
+
+def _hers(r, text, channel, to_guid=0, guid=102):
+    return said(r, text, guid=guid, name="Belra", channel=channel, to_guid=to_guid)
+
+
+def test_present_recently_reads_her_own_line_in_this_conversation_only(store, clock, tmp_path):
+    """Her own line on the turn's channel within PRESENT_S before now; in a whisper only one to
+    the same person (their pair). Another pair, another member's whisper with him, another
+    channel and an older line are none of it."""
+    from leeroy_mind.talk.shape import PRESENT_S
+    r = rig_of(store, clock, tmp_path, shape=True)
+    try:
+        meta = TurnMeta(r.engine._new_id())
+        whisper = Turn(TurnKind.REPLY_HUMAN, 102, "whisper", to_guid=HUMAN, addressee=HUMAN)
+        guild = Turn(TurnKind.REPLY_HUMAN, 102, "guild", addressee=HUMAN)
+        dm = Turn(TurnKind.REPLY_HUMAN, 102, "dm:102", to_guid=HUMAN, addressee=HUMAN)
+        present = lambda t: r.engine._present_recently(t, meta, r.clock.now())
+        _hers(r, "one sec", "whisper", to_guid=103)  # her whisper to another member
+        _hers(r, "lol same", "whisper", to_guid=HUMAN, guid=103)  # another member's with him
+        _hers(r, "gg", "party")
+        said(r, "you there?", channel="whisper", to_guid=102)  # his line, not hers
+        assert not any(map(present, (whisper, guild, dm)))
+        _hers(r, "back in a sec", "whisper", to_guid=HUMAN)
+        _hers(r, "pulling now", "guild")
+        assert present(whisper) and present(guild) and not present(dm)
+        _hers(r, "ok", "dm:102", to_guid=HUMAN)
+        assert present(dm)
+        r.run(PRESENT_S + 1, step=60)
+        assert not any(map(present, (whisper, guild, dm)))
+    finally:
+        r.close()
+
+
+def test_a_late_whisper_is_late_only_when_she_was_not_there(store, clock, tmp_path):
+    """Ten minutes or more after his whisper her answer is LATE, unless she wrote in their whisper
+    within PRESENT_S: then the wait was no absence and she is not told to say she is only now
+    seeing it (KEEP FAST). Under ten minutes it is never LATE."""
+    r = rig_of(store, clock, tmp_path, shape=True, situation=True, availability=6)
+    try:
+        turn, meta = _late(r, Block.WORK, Where.AT_WORK, minutes=11)
+        assert drawn(r, turn, meta).shape is Shape.LATE and not meta.shape_ctx.present
+        _hers(r, "ok one sec", "whisper", to_guid=HUMAN)
+        turn, meta = _late(r, Block.WORK, Where.AT_WORK, minutes=11)
+        got = drawn(r, turn, meta)
+        assert got is not None and got.shape is not Shape.LATE and meta.shape_ctx.present
+        user = composed(r, turn, meta).messages[-1]["content"]
+        assert "only now seeing" not in user
+        r.run(1801, step=60)
+        turn, meta = _late(r, Block.WORK, Where.AT_WORK, minutes=9)
+        assert drawn(r, turn, meta).shape is not Shape.LATE
+    finally:
+        r.close()
+
+
+def test_a_step_away_is_late_even_when_she_wrote_before_it(store, clock, tmp_path, monkeypatch):
+    """Her brb in their whisper is her own line, but she really was away: LATE stays."""
+    r = rig_of(store, clock, tmp_path, shape=True, situation=True, availability=6)
+    try:
+        _hers(r, "brb", "whisper", to_guid=HUMAN)
+        monkeypatch.setattr(type(r.engine), "_waited_away", lambda self, turn, meta, now: True)
+        turn, meta = _late(r, Block.WORK, Where.AT_WORK, minutes=2)
+        assert drawn(r, turn, meta).shape is Shape.LATE and meta.shape_ctx.away
     finally:
         r.close()
 
@@ -571,9 +639,17 @@ def test_a_late_answer_to_several_lines_says_these(store, clock, tmp_path):
         r.close()
 
 
-def test_a_late_answer_asleep_at_night(store, clock, tmp_path):
+@pytest.mark.parametrize("late_s", [None, 120.0])
+def test_a_late_answer_asleep_at_night(store, clock, tmp_path, monkeypatch, late_s):
     """The rig's cast is asleep at 22:00: his whisper is answered late (Task 7), and when that
-    is two minutes or more after his line, the answer says she only now sees it."""
+    is LATE_SHAPE_S or more after his line, the answer says she only now sees it. The rig's wait
+    is about three minutes: at today's ten (KEEP FAST, round 1 Task 16) she says nothing of it;
+    at the old two minutes (`late_s`) the same wait still says she was asleep."""
+    if late_s is not None:
+        from leeroy_mind.talk import shape as shape_mod
+        monkeypatch.setattr(shape_mod, "LATE_SHAPE_S", late_s)
+    from leeroy_mind.talk.shape import LATE_SHAPE_S
+
     async def main():
         r = rig_of(store, clock, tmp_path, shape=True, situation=True, availability=6)
         r.script("sorry, dozed off on the sofa")
@@ -587,9 +663,12 @@ def test_a_late_answer_asleep_at_night(store, clock, tmp_path):
             says = [t for t, s in r.sent.timed_says() if t >= t0 and s.guid == 101]
             if says:
                 seen.append((says[0] - t0, last_user(line_calls(r)[-1])))
-        assert any("You're only now seeing this (you were asleep)" in u for _, u in seen)
-        for after, user in seen:  # composed two minutes or more after his line, said later
-            assert after >= 120 or "only now seeing" not in user
+        assert seen
+        late = any("You're only now seeing this (you were asleep)" in u for _, u in seen)
+        assert late is (late_s is not None)
+        limit = late_s or LATE_SHAPE_S
+        for after, user in seen:  # composed `limit` or more after his line, said later
+            assert after >= limit or "only now seeing" not in user
         r.close()
     asyncio.run(main())
 

@@ -164,7 +164,7 @@ def test_every_want_maps_onto_a_sample_kind():
 
 @pytest.mark.parametrize("want,kind", [
     ("tease", "tease"), ("gossip", "tease"), ("vent", "tired"), ("deflect", "tired"),
-    ("boundary", "annoyed"), ("share", "answer"), ("ask", "answer"), ("react", "answer"),
+    ("boundary", "annoyed"), ("disagree", "annoyed"), ("share", "answer"), ("ask", "answer"), ("react", "answer"),
     ("small_talk", "answer"), ("logistics", "answer"), ("", "answer"), ("unknown", "answer")])
 def test_the_first_sample_is_the_wants(want, kind):
     s = sheet()

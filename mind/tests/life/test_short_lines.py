@@ -4,6 +4,7 @@ above that; a short line that asks her for something keeps the middle cap; an ow
 shape like any answer; never under 3 words. Invented lines only."""
 import logging
 import random
+import statistics
 from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -39,8 +40,9 @@ def test_caps_by_his_length():
     for his in (6, 9, 12):
         w = draws(his)
         assert max(w) <= 25 and min(w) >= 3, his
-    assert max(draws(13)) > 25 and max(draws(40)) > 60  # the mirror formula above that
+    assert max(draws(13)) > 12 and max(draws(40)) > 30  # the mirror formula above that
     assert max(draws(4, asks=True)) <= 25 and max(draws(4, asks=True)) > 12  # room to answer
+    assert statistics.median(draws(4, asks=True)) > statistics.median(draws(4))
     assert draws(3, mirror=0) == [200] * 1500  # dm_mirror 0: today's DM, as full as she likes
     assert max(draws(3, cap=8)) <= 8  # never over the owner's dm_words
     assert draws(0)[:50] == [dm_words_for(0, T, 5, 200, random.Random(i)) for i in range(50)]

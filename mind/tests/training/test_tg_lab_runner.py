@@ -798,3 +798,12 @@ def test_eligibility_over_a_live_sized_journal_reads_it_once(fake, lab, monkeypa
     assert groups == {(8, 1): sorted(set(CAST) - held)[:4]}
     assert len(reads) == 1 and len(decoded) <= rows  # one read and decode, not one per member
     assert elapsed < 1.0  # one holder() per member took about 7 s on this journal
+
+
+def test_desired_setups_skip_a_retired_lever(fake):
+    # mod-playerbots #3063 removed "mana save level": a setup holding only it holds nothing.
+    store.put_setup(fake.conn, dict(guid=101, since=1, toggles=[], vals={"mana save level": 2}))
+    store.put_setup(fake.conn, dict(guid=102, since=1, toggles=[], vals={"mana save level": 2, "formation": "near"}))
+    store.put_setup(fake.conn, dict(guid=103, since=1, toggles=["-save mana"], vals={"mana save level": 1}))
+    store.put_setup(fake.conn, dict(guid=104, since=1, toggles=[], vals={}))
+    assert module.desired_setups(fake.conn, {101, 102, 103, 104}) == {102, 103}

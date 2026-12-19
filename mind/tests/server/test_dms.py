@@ -57,9 +57,9 @@ async def due(opener,clock):
 def test_at_most_dms_per_day_and_restart_preserves_cap(store,clock,monkeypatch):
     async def go():
         opener,_,calls = fixture(store,clock,monkeypatch)
-        for _ in range(8):
+        for _ in range(7):  # the planner's two an hour (round 1, Task 17), all before midnight
             await due(opener,clock)
-            await clock.advance(121,step=121)
+            await clock.advance(1801,step=1801)
         assert len(calls)==3
         assert len({turn.speaker for turn,_ in calls})==3
         assert records.counts(store,clock.local().date().isoformat())['dms']==3
@@ -383,7 +383,7 @@ def test_human_answer_cancels_pending_opener_without_stopping_the_ticker(store,c
         opener.app.engine.speak_meta = original
         await due(opener,clock)
         assert not calls  # his new conversation gets at least the quiet interval
-        await clock.advance(601,step=601)
+        await clock.advance(2401,step=2401)  # past her WHISPER_GAP_S (round 1, Task 17)
         assert not captured[0].still_valid()  # its old admission never revives
         await due(opener,clock)
         assert len(calls)==1

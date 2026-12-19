@@ -20,7 +20,10 @@ and a one-word name such as "hearthstone" only in brackets. A name the library a
 place, an NPC or a holiday ("the black knight", "feast of winter veil": Library.not_item_names)
 is never one unbracketed. Bracketed mentions take the MAX_LINKS slots first, then unbracketed
 ones, left to right. A bracketed span that names no item, or one past the slots, loses its
-brackets: in WoW chat a bracket reads as a link, and a dead one would mislead. A junk name
+brackets: in WoW chat a bracket reads as a link, and a dead one would mislead. A stage direction
+that names no item ("[moans softly]", restraint.stage_bracket) keeps them, so the restraint
+post-pass run on the line next ([talk] restraint) takes it whole rather than leave its words; any
+other bracket, a boss, a place or a label ("[heigan]", "[soft voice]"), keeps its words. A junk name
 (Deprecated, Monster -, [PH]: the library's own rule; a test item), a boss's, a raid's or a dungeon's name, a
 class or a race is no item here, bracketed or not.
 
@@ -240,17 +243,23 @@ class ItemLinker:
 
     def canonical(self, text: str, level: int) -> str:
         """`text` with its item mentions as "[Name]" (the item table's name), at most MAX_LINKS;
-        other bracketed spans without their brackets. Unchanged but defused with no item table."""
+        other bracketed spans without their brackets, but a true stage direction that names no
+        item ("[moans softly]": restraint.stage_bracket), which keeps them so restraint, run on the
+        line next, takes it whole. Unchanged but defused with no item table."""
+        from leeroy_mind.talk.restraint import stage_bracket
         text = defuse(text)
         if not self.ready():
             return text
         edits: list[tuple[int, int, str]] = []
         links = 0
         for m in _BRACKET.finditer(text):
-            ref = self.resolve(m.group(1), level) if links < MAX_LINKS else None
+            named = self.resolve(m.group(1), level)
+            ref = named if links < MAX_LINKS else None
             if ref is not None:
                 links += 1
-            edits.append((m.start(), m.end(), f"[{ref.name}]" if ref else m.group(1).strip()))
+            kept = named is None and stage_bracket(m.group(0))
+            edits.append((m.start(), m.end(),
+                          f"[{ref.name}]" if ref else m.group(0) if kept else m.group(1).strip()))
         if links < MAX_LINKS and self._free:
             edits += self._free_mentions(text, [(a, b) for a, b, _ in edits], level,
                                          MAX_LINKS - links)

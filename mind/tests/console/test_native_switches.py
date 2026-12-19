@@ -92,7 +92,8 @@ def test_file_and_deadline_budgets_are_not_bypassed(tmp_path):
 def test_all_literal_leeroy_boolean_switches_are_catalogued():
     root = Path(__file__).resolve().parents[3]
     found = {key for path in (root / "modules/mod-leeroy/src").rglob("*.cpp")
-             for key in re.findall(r'GetOption<bool>\s*\(\s*"(Leeroy\.[A-Za-z0-9_.]+)"', path.read_text())}
+             for key in re.findall(r'(?:GetOption<bool>|BoolSwitch)\s*\(\s*"(Leeroy\.[A-Za-z0-9_.]+)"',
+                                        path.read_text())}
     assert found and found == LEEROY
     assert {"Playerbots.Enabled", "Playerbots.AutoAvoidAoe", "Playerbots.RaidVehicleSupport",
             "Playerbots.RaidVehicleDiagnostics", "Playerbots.LichKingMechanics",

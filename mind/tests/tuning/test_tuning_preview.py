@@ -143,7 +143,7 @@ def test_the_preview_says_how_long_a_dm_answer_runs(tmp_path):
             short, long = r["world"]
             assert "5-word" in short["what"] and "40-word" in long["what"]
             assert short["before"] < long["before"] < 200  # 5, the default: his length leads
-            assert short["after"] < short["before"] and long["after"] < long["before"]
+            assert short["after"] < short["before"] and long["after"] > long["before"]  # round 1 task 15: the dial leans toward his length
             r = await app.tuning.handle(_args("world", "", "dm_mirror", 0))
             assert [x["after"] for x in r["world"]] == [200, 200]  # as full as she likes
             assert app.llm.calls == []

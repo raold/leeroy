@@ -1,8 +1,8 @@
-From d312a60a67631843769910ea63fb40c926bf72a2 Mon Sep 17 00:00:00 2001
+From 15a9cb38bf2c86bd5020100a1546b20080207c4c Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 22:10:46 -0500
-Subject: [PATCH] Split Valithria's adds between the tanks and kill them in
- order
+Subject: [PATCH] Split Valithria's adds between the tanks and kill them
+ in order
 
 Playerbots.ValithriaAdds and Playerbots.ValithriaPortalTurns (both default 1).
 
@@ -582,7 +582,7 @@ index 60eef5c3..fe89127b 100644
  
          Position gsbLastStarPos;
 diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
-index b08011d7..258ba7f6 100644
+index bd95f24c..392b347a 100644
 --- a/src/Ai/Raid/ICC/ICCShared.cpp
 +++ b/src/Ai/Raid/ICC/ICCShared.cpp
 @@ -7,6 +7,8 @@

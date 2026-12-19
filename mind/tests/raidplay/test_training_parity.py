@@ -191,10 +191,10 @@ def test_naxx_is_scored_only_with_playbooks_on():
     book = Book("Mortal Wound")
     tank = _member(1101, debuffs=(p.DebuffTotal(spell=1, count=1, max_stack=8),))
     off = run_checks(_record(533, 2, tank), {1101: "tank"}, book)
-    assert off.version == CHECKS_VERSION == 1
+    assert off.version == CHECKS_VERSION == 3
     assert "mechanics:generic_only" in off.coverage and not off.failures
     on = run_checks(_record(533, 2, tank), {1101: "tank"}, book, playbooks=True)
-    assert on.version == PLAYBOOK_CHECKS_VERSION == 2
+    assert on.version == PLAYBOOK_CHECKS_VERSION == 4
     assert "mechanics:generic_only" not in on.coverage
     assert [(f.kind, f.key, f.guid, f.count) for f in on.failures] == [("debuff", "Mortal Wound", 1101, 3)]
     assert run_checks(_record(533, 2, tank), {1101: "tank"}, book, playbooks=True).failed_mechanics == 1
@@ -206,7 +206,7 @@ def test_an_icc_pull_scores_the_same_with_playbooks_on():
     off = run_checks(_record(631, 0, m), {1101: "ranged"}, book)
     on = run_checks(_record(631, 0, m), {1101: "ranged"}, book, playbooks=True)
     assert (off.failures, off.coverage, off.failed_mechanics) == (on.failures, on.coverage, on.failed_mechanics)
-    assert off.failures and off.version == 1 and on.version == 2
+    assert off.failures and off.version == CHECKS_VERSION and on.version == PLAYBOOK_CHECKS_VERSION
 
 
 def test_the_switch_is_on_by_default():

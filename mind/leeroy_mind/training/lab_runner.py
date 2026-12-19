@@ -22,6 +22,7 @@ from leeroy_mind.guild.protocol import Job, JobSkip
 from leeroy_mind.protocol import Ack, Hello
 
 from . import store
+from .cards import live_vals
 from .lab import _DAMAGE_SPECS, halving_rounds, paired_score, propose
 from .protocol import CustomStrategy, DummyCleanup, DummyResult, DummyTrial
 from .vocab import ClassVocab, refresh
@@ -115,7 +116,7 @@ def desired_setups(conn, guids):
             continue
         try:
             if (row["rotation"] is not None or row["premade"] is not None
-                    or json.loads(row["toggles"]) or json.loads(row["vals"])):
+                    or json.loads(row["toggles"]) or live_vals(json.loads(row["vals"]))):
                 desired.add(guid)
         except (ValueError, TypeError):
             desired.add(guid)

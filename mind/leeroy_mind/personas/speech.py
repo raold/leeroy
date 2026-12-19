@@ -13,7 +13,7 @@ lines (talk/prompt.py PromptParts.voice; personas/card.py leaves those out for h
   third topic, the rest of its never-words, then words and a topic down to four and one
   (fitted says what a turn keeps); what is left is cut at a word.
 - pick_samples: which samples a turn shows. The first by the turn's want (WANT_SAMPLE: the
-  twelve wants of talk.intent onto the five kinds), the second a seeded draw among the others,
+  thirteen wants of talk.intent onto the five kinds), the second a seeded draw among the others,
   so the same line is not shown every turn. A flirt sample is shown only on a turn that is
   his; one she already sent word for word is never shown again.
 - speech_errors: the schema's checks (validate_persona): the sample kinds, flirt only for a
@@ -54,12 +54,12 @@ RECIPE_TAG = "sheet-1"  # learn.recipe.voice_used: `voice.sheet-1` on lines whos
 VOICE_HEAD = "Your voice:"  # how the block opens
 SAMPLES_HEAD = "How you sound, not lines to reuse (never copy one; say new things this way):"
 
-# The twelve wants (talk.intent.Intent codes) onto the five sample kinds; "flirt" reads as
+# The thirteen wants (talk.intent.Intent codes) onto the five sample kinds; "flirt" reads as
 # "warm" for a member whose sheet has that instead (_kind_for).
 WANT_SAMPLE = {
     "vent": "tired", "share": "answer", "ask": "answer", "tease": "tease", "flirt": "flirt",
     "reassure_seek": "flirt", "gossip": "tease", "deflect": "tired", "small_talk": "answer",
-    "react": "answer", "boundary": "annoyed", "logistics": "answer",
+    "react": "answer", "boundary": "annoyed", "logistics": "answer", "disagree": "annoyed",
 }
 DEFAULT_KIND = "answer"
 ORDER = SAMPLE_KINDS  # a fixed order keeps a seeded draw stable

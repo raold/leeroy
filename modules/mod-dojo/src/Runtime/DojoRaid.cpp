@@ -5,9 +5,11 @@
 #include "DojoLead.h"
 #include "DojoVehicle.h"
 #include "DojoYogg.h"
+#include "DojoPoison.h"
 
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
+#include "DojoCooldowns.h"
 #include "DojoRuntime.h"
 #include "AccountMgr.h"
 #include "AllSpellScript.h"
@@ -341,7 +343,7 @@ struct RaidRun
             p->GiveLevel(80);
             p->InitTalentForLevel();
             p->RemoveAllAuras();
-            p->RemoveAllSpellCooldown();
+            Dojo::Cooldowns::ClearAll(p);
             p->SetMaxHealth(100000);
             p->SetFullHealth();
             p->SetMaxPower(POWER_MANA, 30000);
@@ -1143,7 +1145,7 @@ struct EncounterRun
             if (!p->HasAchieved(4530)) p->CompletedAchievement(frozenThrone);
         for (Difficulty d : {RAID_DIFFICULTY_10MAN_NORMAL, RAID_DIFFICULTY_10MAN_HEROIC})
             sInstanceSaveMgr->PlayerUnbindInstance(p->GetGUID(), 631, d, true, p);
-        p->RemoveAllSpellCooldown();
+        Dojo::Cooldowns::ClearAll(p);
         p->SetFullHealth();
         if (p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
         p->SetDungeonDifficulty(DUNGEON_DIFFICULTY_NORMAL);
@@ -2044,6 +2046,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_lead();
     AddSC_dojo_vehicle();
     AddSC_dojo_yogg();
+    AddSC_dojo_poison();
 }
 #else
 void AddSC_dojo_raid() { }

@@ -354,6 +354,30 @@ def test_nothing_is_rescued_while_he_is_offline_or_the_gpu_is_paused(store, cloc
     run(main())
 
 
+def test_his_whisper_while_a_gpu_run_holds_the_gate_is_held_then_answered(store, clock, tmp_path, caplog):
+    """A late CLI-mode GPU run holds the model gate beside any pause (PauseGate.hold, owner ruling
+    2026-12-08): his whisper meanwhile is held, never dropped, and answered once the hold lifts."""
+    from leeroy_mind.llm.pause import PauseGate
+    caplog.set_level(logging.INFO)
+
+    async def main():
+        r = make_rig(store, clock, tmp_path, script=numbered("back now {n}"))
+        gate = PauseGate()
+        gate.hold(True)
+        r.engine.scheduler.gpu_gate = gate
+        w = _watch(r)
+        await _tick(r, w, owed.START_GRACE_S)
+        await r.human("you there?", channel="whisper", to_guid=102)
+        await _tick(r, w, 240)
+        assert r.sent.says() == [] and not gate.own and r.llm.calls == []
+        assert any("owed_held" in m and "reason=gpu_paused" in m for m in caplog.messages)
+        assert not any("owed_given_up" in m for m in caplog.messages)
+        gate.hold(False)                                    # the run gave the GPU back
+        await _tick(r, w, 120)
+        assert [(s.channel, s.guid) for s in r.sent.says()] == [("whisper", 102)]
+    run(main())
+
+
 def test_a_line_nobody_can_hear_is_let_go_but_a_held_one_never_is(store, clock, tmp_path,
                                                                    caplog):
     """A whisper to someone offline is let go (`target_offline`); a held message is never given

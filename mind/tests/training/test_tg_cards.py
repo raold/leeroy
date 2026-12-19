@@ -9,8 +9,8 @@ from leeroy_mind.human import HumanIdentity
 from leeroy_mind.storage.rows import pack_vec
 from leeroy_mind.training import protocol as p, store as ts
 from leeroy_mind.training.cards import (
-    CLASSES, LEVERS, Card, Directive, Targets, describe, nearest, stock_card,
-    validate_card, validate_directive,
+    CLASSES, LEVERS, RETIRED_LEVERS, Card, Directive, Targets, describe, directive_vocab_missing, live_vals,
+    nearest, stock_card, validate_card, validate_directive,
 )
 from leeroy_mind.training.vocab import (
     GENERIC_TRIGGERS, ClassVocab, Vocab, VocabCollector, refresh, suspend_missing,
@@ -60,11 +60,14 @@ def test_stock_card_is_p1ds_plan():
     (Directive("threat", "-"), "bad_value"),
     (Directive("save mana", "+"), "bad_value"),
     (Directive("save mana", "-", Targets(roles=("ranged",))), "bad_targets"),
-    (Directive("mana save level", 3), "bad_value"),
+    (Directive("mana save level", 3), "unknown_lever"),
     (Directive("wait for attack time", 11), "bad_value"),
     (Directive("PartyMaxSpread", 160), "bad_value"),
     (Directive("PartyMaxSpread", True), "bad_value"),
-    (Directive("mana save level", "1"), "bad_value"),
+    (Directive("mana save level", "1"), "unknown_lever"),
+    (Directive("wait for attack time", "1"), "bad_value"),
+    (Directive("mana save level", 1, Targets(roles=("healer",))), "unknown_lever"),
+    (Directive("mana save level", 2, Targets(roles=("healer",))), "unknown_lever"),
     (Directive("lust_at", 19), "bad_value"),
     (Directive("lust_at", 21), "bad_value"),
     (Directive("formation", "circle;anything"), "bad_value"),
@@ -87,7 +90,8 @@ def test_validator_drops_forbidden_and_out_of_range(directive, reason):
 
 
 def test_exact_levers_and_bounds():
-    assert len(LEVERS) == 26
+    assert len(LEVERS) == 25
+    assert not RETIRED_LEVERS & LEVERS.keys()
     assert {n for n, lever in LEVERS.items() if lever.kind == "strategy"} == {
         "threat", "dps aoe", "save mana"}
     assert not LEVERS["PartyMaxSpread"].pooled
@@ -97,7 +101,8 @@ def test_exact_levers_and_bounds():
             continue
         for value in lever.values:
             assert validate_directive(Directive(name, value), vocabulary()) is None
-    assert validate_directive(Directive("mana save level", True), vocabulary()) == "bad_value"
+    assert validate_directive(Directive("wait for attack time", True), vocabulary()) == "bad_value"
+    assert validate_directive(Directive("mana save level", True), vocabulary()) == "unknown_lever"
 
 
 @pytest.mark.parametrize("call", ["Samplecast on bombs", "Samplecast, bombs", "samplecaller: stack",
@@ -142,6 +147,26 @@ def test_missing_vocab_suspends_cards(store):
     row = store.conn.execute("SELECT status,changed FROM tg_card WHERE id=?", (ident,)).fetchone()
     assert tuple(row) == ("suspended", 5)
     assert suspend_missing(store.conn, vocab, ts=6) == []
+
+
+def test_stored_cards_naming_a_retired_lever_are_suspended(store):
+    # Cards recorded before mod-playerbots #3063 removed "mana save level"; a complete vocabulary proves it gone.
+    retired = Directive("mana save level", 2, Targets(roles=("healer",)))
+    assert directive_vocab_missing(retired, vocabulary(), rotations={})
+    assert not directive_vocab_missing(retired, vocabulary(complete=False), rotations={})
+    champion = ts.put_card(store.conn, card(retired, status="champion"))
+    candidate = ts.put_card(store.conn, card(retired, status="candidate", context="631:1:1"))
+    keep = ts.put_card(store.conn, card(Directive("threat", "+"), status="champion", context="631:2:1"))
+    assert suspend_missing(store.conn, vocabulary(), ts=5) == [champion, candidate]
+    status = dict(store.conn.execute("SELECT id,status FROM tg_card").fetchall())
+    assert status == {champion: "suspended", candidate: "suspended", keep: "champion"}
+
+
+def test_live_vals_skips_retired_levers_only():
+    assert live_vals({"mana save level": 2, "wait for attack time": 6}) == {"wait for attack time": 6}
+    assert live_vals({"mana save level": 1}) == {}
+    assert live_vals({"formation": "near"}) == {"formation": "near"}
+    assert live_vals(["mana save level"]) == ["mana save level"]  # malformed state stays malformed
 
 
 def test_incomplete_vocabulary_never_suspends(store):

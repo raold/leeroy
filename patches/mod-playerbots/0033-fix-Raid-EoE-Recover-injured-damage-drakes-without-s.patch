@@ -1,4 +1,4 @@
-From 2259db4be899e98414bbd2d9f446b3be0364e026 Mon Sep 17 00:00:00 2001
+From 67ab74a8701f7d38ea604cd38297099286dd0815 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 15:53:45 -0500
 Subject: [PATCH 33/63] fix(Raid/EoE): Recover injured damage drakes without
@@ -11,10 +11,10 @@ Subject: [PATCH 33/63] fix(Raid/EoE): Recover injured damage drakes without
  3 files changed, 41 insertions(+), 1 deletion(-)
 
 diff --git a/src/Ai/Raid/RaidVehicleActions.cpp b/src/Ai/Raid/RaidVehicleActions.cpp
-index 8d674f0c..684ed39f 100644
+index ff003595..600f45a6 100644
 --- a/src/Ai/Raid/RaidVehicleActions.cpp
 +++ b/src/Ai/Raid/RaidVehicleActions.cpp
-@@ -163,7 +163,10 @@ bool CastDrake(PlayerbotAI* ai)
+@@ -166,7 +166,10 @@ bool CastDrake(PlayerbotAI* ai)
      if (Aura* dot = boss->GetAura(56092, drake->GetGUID()))
          facts.dotMs = dot->GetDuration();
      if (Aura* hot = drake->GetAura(57090, drake->GetGUID()))

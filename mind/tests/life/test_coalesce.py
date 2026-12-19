@@ -93,9 +93,11 @@ def test_a_coalesced_whisper_answers_the_question_not_only_the_newest(store, clo
         assert ('He wrote 2 lines you haven\'t answered yet: "what trinkets do you run for '
                 'tanking these days" / "?". Answer every one of them in this reply, his question '
                 "first.") in user
-        # the turn is weighed as an answer to his question: answer-first, with room for it
+        # the turn is weighed as an answer to his question: answer-first. Answered within the
+        # game cap (minutes), it is not LATE (KEEP FAST, round 1 Task 16: LATE_SHAPE_S went from
+        # two minutes to ten, and every answer here said "only now seeing these")
         assert "Answer his question first, plainly" in user
-        assert "about 12 words" in user or "only now seeing these" in user
+        assert "One short line, about" in user and "only now seeing" not in user
         assert first.id != second.id and "trinkets" not in caplog.text
         r.close()
     asyncio.run(main())

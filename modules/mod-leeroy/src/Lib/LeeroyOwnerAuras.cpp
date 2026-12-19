@@ -60,6 +60,7 @@ char const* OwnerAuraSpellName(OwnerAuraSpell check)
         case OwnerAuraSpell::Ok: return "ok";
         case OwnerAuraSpell::Unknown: return "unknown_spell";
         case OwnerAuraSpell::NotAnAura: return "not_an_aura";
+        case OwnerAuraSpell::Reserved: return "reserved";
     }
     return "unknown_spell";
 }
@@ -177,5 +178,10 @@ bool OwnerAuraPass::Due(std::uint32_t diffMs, bool woken)
     _sinceMs = 0;
     _woken = false;
     return true;
+}
+
+bool OwnerAuraMakePermanent(std::int32_t maxDurationMs)
+{
+    return maxDurationMs > 0;
 }
 }

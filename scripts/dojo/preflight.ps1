@@ -11,13 +11,24 @@ per check: the live install it must stay away from, source, core, playerbots,
 build, runtime and data roots, module linkage and folder-name rules (each
 module's .cmake and script loader follow its folder name; mod-dojo ships with
 Dojo.Enable = 0), the training marker, the
-provenance manifest, database targets, asset availability, requested and
-configured ports and toolchains. It refuses rather than passes whenever it
+provenance manifest, database targets (including the playerbots harness's
+runtime/secrets/test_env when it exists), asset availability, requested and
+configured ports and toolchains, and that runtime/bin/configs (where core
+#28351 reads module configs on Windows), when present, links to the training
+configs. It refuses rather than passes whenever it
 cannot positively identify the live install and its database targets. It never
 connects to a database, starts a server or changes a file, except with
 -WriteProvenance, which records the baseline commits and dirty-file
 fingerprints the layout's checkouts derive from, and only inside the data root
-once every live-install and root check has passed. Database passwords and users
+once every live-install and root check has passed.
+
+A layout for a core move names the upstream commits its candidate is built on
+in "bases" ({"core": sha, "playerbots": sha}, either or both): a candidate
+rebased onto a newer upstream does not descend from the live checkouts.
+-WriteProvenance records each named base beside the live baseline, after
+checking that the isolated checkout descends from it; from then on the isolated
+checkout must descend from the recorded base instead of the live head, and the
+layout must keep naming the same base. The live baseline is still recorded. Database passwords and users
 are never printed. The only programs it runs are git (rev-parse, remote, status,
 merge-base, with fsmonitor off), and cmake, Python and vswhere for their
 versions.
@@ -321,6 +332,25 @@ foreach ($name in $rootNames) {
     $roots[$name] = ConvertTo-DojoPath $raw
     $resolved[$name] = Resolve-DojoPath $raw
 }
+# A core-move candidate's upstream bases, which stand in for the live heads as its baseline.
+$bases = [ordered]@{}
+$basesRaw = Get-DojoValue $DojoLayout 'bases'
+if ($null -ne $basesRaw) {
+    if ($basesRaw -isnot [System.Collections.IDictionary] -or $basesRaw.Count -eq 0) {
+        Add-DojoCheck 'FAIL' 'bases' 'layout "bases" must name core and/or playerbots commits'
+    } else {
+        foreach ($name in $basesRaw.Keys) {
+            $sha = [string] $basesRaw[$name]
+            if ($name -notin 'core', 'playerbots') {
+                Add-DojoCheck 'FAIL' 'bases' "layout bases may name only core and playerbots, not '$name'"
+            } elseif ($sha -notmatch '^[0-9a-f]{40}$') {
+                Add-DojoCheck 'FAIL' "base $name" "'$sha' is not a full commit id"
+            } else {
+                $bases[$name] = $sha
+            }
+        }
+    }
+}
 $configsRaw = Get-DojoValue $DojoLayout 'roots.configs' $(if ($roots.runtime) { "$($roots.runtime)/configs" } else { $null })
 $configs = Resolve-DojoPath $configsRaw
 
@@ -461,6 +491,26 @@ if ($WriteProvenance) {
             playerbots = Get-DojoRepoState $resolved.playerbots
         }
     }
+    if ($bases.Count -gt 0) {
+        $candidate = [ordered]@{}
+        foreach ($name in $bases.Keys) {
+            $root = $resolved[$name]
+            $ok = $root -and (Test-Path -LiteralPath $root) -and (Test-DojoGitRoot $root)
+            if ($ok) {
+                Invoke-DojoGit -C $root merge-base --is-ancestor $bases[$name] HEAD 2>$null
+                $ok = $LASTEXITCODE -eq 0
+            }
+            if (-not $ok) {
+                Add-DojoCheck 'FAIL' "base $name" "the isolated $name checkout does not descend from $($bases[$name].Substring(0, 12))"
+                Add-DojoCheck 'FAIL' 'provenance' 'not written: every layout base must be an ancestor of its isolated checkout'
+                Write-DojoReport 0
+                exit 1
+            }
+            $live = $manifest.baseline[$name]
+            $candidate[$name] = [ordered]@{ head = $bases[$name]; live_head = if ($live.Contains('head')) { $live.head } else { $null } }
+        }
+        $manifest.candidate_bases = $candidate
+    }
     $dir = Split-Path -Parent $provenancePath
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $tmp = "$provenancePath.tmp"
@@ -473,6 +523,11 @@ if ($WriteProvenance) {
                 elseif (-not $s.git) { "not a git checkout ($($s.path))" }
                 else { "$($s.branch) $($s.head.Substring(0, 12)), $($s.dirty_count) dirty ($($s.path))" }
             Add-DojoCheck 'ok' "provenance $group $name" $detail
+        }
+    }
+    if ($manifest.Contains('candidate_bases')) {
+        foreach ($name in $manifest.candidate_bases.Keys) {
+            Add-DojoCheck 'ok' "provenance base $name" "$($manifest.candidate_bases[$name].head.Substring(0, 12)) in place of the live head"
         }
     }
     Add-DojoCheck 'ok' 'provenance' "wrote $provenancePath"
@@ -549,6 +604,23 @@ if ($configs) {
             } else {
                 Add-DojoCheck 'ok' 'config TempDir' $temp
             }
+        }
+    }
+}
+# Core #28351 (36f812e9e): on Windows a worldserver reads its module configs from <exe dir>/configs/, not configs/
+# beside the working directory. The staged exe is in <runtime>/bin, so provisioning links <runtime>/bin/configs to the
+# training configs; anything else there would hand that core module configs (the playerbots database among them) that
+# none of the checks above or below ever read.
+if ($resolved.runtime -and $configs) {
+    $exeConfigs = "$($resolved.runtime)/bin/configs"
+    if (-not (Test-Path -LiteralPath $exeConfigs)) {
+        Add-DojoCheck 'note' 'config beside the exe' "$exeConfigs not linked yet (realm provision and world-start link it)"
+    } else {
+        $exeTarget = Resolve-DojoPath $exeConfigs
+        if (-not (Test-DojoLink $exeConfigs) -or -not (Test-DojoSame $exeTarget $configs)) {
+            Add-DojoCheck 'FAIL' 'config beside the exe' "$exeConfigs resolves to $exeTarget, not a link to the training configs $configs"
+        } else {
+            Add-DojoCheck 'ok' 'config beside the exe' "$exeConfigs -> $configs"
         }
     }
 }
@@ -797,6 +869,12 @@ if ($provenance -isnot [System.Collections.IDictionary] -or (Get-DojoValue $prov
     Add-DojoCheck 'ok' 'provenance' "$provenancePath recorded $created"
     foreach ($name in 'core', 'playerbots') {
         $base = Get-DojoValue $provenance "baseline.$name.head"
+        $candidateBase = Get-DojoValue $provenance "candidate_bases.$name.head"
+        if ($candidateBase -cne $(if ($bases.Contains($name)) { $bases[$name] } else { $null })) {
+            Add-DojoCheck 'FAIL' "baseline $name" 'the layout bases and the provenance manifest disagree; write the provenance again'
+            continue
+        }
+        if ($candidateBase) { $base = $candidateBase }
         $root = $resolved[$name]
         if (-not $base) {
             Add-DojoCheck 'FAIL' "baseline $name" 'the manifest records no baseline commit'
@@ -809,7 +887,7 @@ if ($provenance -isnot [System.Collections.IDictionary] -or (Get-DojoValue $prov
             }
             Invoke-DojoGit -C $root merge-base --is-ancestor $base HEAD 2>$null
             switch ($LASTEXITCODE) {
-                0 { Add-DojoCheck 'ok' "baseline $name" "HEAD descends from $($base.Substring(0, 12))" }
+                0 { Add-DojoCheck 'ok' "baseline $name" "HEAD descends from $($base.Substring(0, 12))$(if ($candidateBase) { ' (layout base, not the live head)' })" }
                 1 { Add-DojoCheck 'FAIL' "baseline $name" "HEAD does not descend from the recorded baseline $($base.Substring(0, 12))" }
                 default { Add-DojoCheck 'FAIL' "baseline $name" "baseline $($base.Substring(0, 12)) is not in $root" }
             }
@@ -962,6 +1040,69 @@ if ($server -isnot [System.Collections.IDictionary]) {
     }
 }
 
+# --- the playerbots integration-test harness: its test_env (AC_* overrides for the harness run) may name only the
+# dojo instance's three harness schemas (<layout schema>_pbtest) and the reviewed run settings ---
+
+$testEnv = if ($resolved.runtime) { "$($resolved.runtime)/secrets/test_env" } else { $null }
+if ($testEnv -and (Test-Path -LiteralPath $testEnv -PathType Leaf)) {
+    $harnessDb = [ordered]@{ AC_LOGIN_DATABASE_INFO = 'auth'; AC_CHARACTER_DATABASE_INFO = 'characters'; AC_PLAYERBOTS_DATABASE_INFO = 'playerbots' }
+    $harnessProblems = [System.Collections.Generic.List[string]]::new()
+    $harnessSeen = @{}
+    foreach ($line in [System.IO.File]::ReadAllLines($testEnv)) {
+        $l = $line.Trim()
+        if (-not $l -or $l.StartsWith('#')) { continue }
+        # A line without '=' or a key not shaped like an environment variable is refused without echoing it: a
+        # hand-edited line can be a whole host;port;user;password;schema string.
+        $key, $value = $l.Split('=', 2)
+        if ($null -eq $value) {
+            $harnessProblems.Add("a line without '=' (not KEY=VALUE)")
+            continue
+        }
+        $key = $key.Trim()
+        $value = $value.Trim()
+        if ($key -cnotmatch '^[A-Z][A-Z0-9_]{0,63}$') {
+            $harnessProblems.Add('a key that is not an environment variable name')
+            continue
+        }
+        $harnessSeen[$key] = $true
+        $n = 0
+        if ($harnessDb.Contains($key)) {
+            $kind = $harnessDb[$key]
+            $t = ConvertFrom-DojoDbInfo $value "harness $key"
+            $want = "$(Get-DojoValue $DojoLayout "database.schemas.$kind" '')_pbtest"
+            if ($null -eq $t) {
+                $harnessProblems.Add("$key cannot be read as host;port;user;password;schema over TCP loopback")
+                continue
+            }
+            $endpoint = '{0}:{1}' -f (Get-DojoHostKey $t.host), $t.port
+            $where = "$($t.host):$($t.port)/$($t.schema)"
+            if (-not (Test-DojoLoopback $t.host)) { $harnessProblems.Add("$key $where is not on loopback") }
+            if ($t.port -ne $dbPort) { $harnessProblems.Add("$key $where is not the dojo instance's port $dbPort") }
+            if ($liveSchemas.ContainsKey("$endpoint/$($t.schema)".ToLowerInvariant())) { $harnessProblems.Add("$key $where is a writable live database target") }
+            if ($liveSchemaNames.ContainsKey($t.schema.ToLowerInvariant()) -or $t.schema -like 'acore_*') { $harnessProblems.Add("$key $where reuses a live schema name") }
+            if ($t.user -and $liveUsers.ContainsKey("$endpoint/$($t.user)")) { $harnessProblems.Add("$key $where uses the live server's database user") }
+            if ($t.schema -cne $want) { $harnessProblems.Add("$key $where is not the harness schema $want") }
+        } elseif ($key -eq 'AC_UPDATES_ENABLE_DATABASES') {
+            if (-not [int]::TryParse($value, [ref] $n) -or $n -lt 0 -or ($n -band 4)) {
+                $harnessProblems.Add("$key '$value' would update the shared world schema (or is not a mask)")
+            }
+        } elseif ($key -eq 'AC_PLAYERBOTS_ADD_CLASS_ACCOUNT_POOL_SIZE') {
+            if (-not [int]::TryParse($value, [ref] $n) -or $n -lt 1 -or $n -gt 1000) { $harnessProblems.Add("$key '$value' is not 1-1000") }
+        } else {
+            $harnessProblems.Add("$key is not a reviewed harness setting (ports, paths and other overrides stay in the training configs)")
+        }
+    }
+    # A missing key falls back to the training config: the dojo's own schemas, and world updates.
+    foreach ($key in @($harnessDb.Keys) + 'AC_UPDATES_ENABLE_DATABASES') {
+        if (-not $harnessSeen.ContainsKey($key)) { $harnessProblems.Add("$key is missing, so the harness run would fall back to the training config") }
+    }
+    if ($harnessProblems.Count -gt 0) {
+        foreach ($p in $harnessProblems) { Add-DojoCheck 'FAIL' 'harness test_env' $p }
+    } else {
+        Add-DojoCheck 'ok' 'harness test_env' "$testEnv ($($harnessSeen.Count) settings; harness schemas on 127.0.0.1:$dbPort only)"
+    }
+}
+
 # --- assets ---
 
 $assets = Resolve-DojoPath (Get-DojoValue $DojoLayout 'assets')
@@ -991,6 +1132,11 @@ foreach ($conf in @($liveConf, (Read-DojoConf "$($prod.configs)/authserver.conf"
         if ($conf.ContainsKey($key) -and [int]::TryParse($conf[$key], [ref] $n)) { $livePorts[$n] = "live $key" }
     }
 }
+# The live guild bridge (mod-leeroy, compiled default 7878) is a production port too.
+$liveLeeroy = Read-DojoConf "$($prod.configs)/modules/mod_leeroy.conf"
+$liveBridge = 0
+if (-not ($liveLeeroy.ContainsKey('Leeroy.Bridge.Port') -and [int]::TryParse($liveLeeroy['Leeroy.Bridge.Port'], [ref] $liveBridge))) { $liveBridge = 7878 }
+if (-not $livePorts.ContainsKey($liveBridge)) { $livePorts[$liveBridge] = 'live Leeroy.Bridge.Port' }
 $listening = @{}
 try {
     foreach ($listener in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
@@ -1059,6 +1205,25 @@ foreach ($entry in $configPorts) {
         Add-DojoCheck 'ok' "config $key" $shown
     }
     $bound[$n] = $key
+}
+# mod-leeroy's compiled defaults are Leeroy.Enable on and its guild bridge on 127.0.0.1:7878, the live bridge's port.
+# A training mod_leeroy.conf that leaves the bridge on must put it on loopback, on no live port (the live install's
+# own mod_leeroy.conf included). A missing file is not judged here: whether the staged worldserver carries mod-leeroy
+# is in its build receipts, which the jobs that start it check.
+$trainingLeeroy = if ($configsUsable) { Read-DojoConf "$configs/modules/mod_leeroy.conf" } else { @{} }
+if ($trainingLeeroy.Count -gt 0 -and $trainingLeeroy['Leeroy.Enable'] -ne '0') {
+    $bridgeHost = if ($trainingLeeroy.ContainsKey('Leeroy.Bridge.Host')) { $trainingLeeroy['Leeroy.Bridge.Host'] } else { '127.0.0.1' }
+    $bridgeText = if ($trainingLeeroy.ContainsKey('Leeroy.Bridge.Port')) { $trainingLeeroy['Leeroy.Bridge.Port'] } else { '7878' }
+    $n = 0
+    if (-not (Test-DojoLoopback $bridgeHost)) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $bridgeHost, not loopback"
+    } elseif (-not [int]::TryParse($bridgeText, [ref] $n) -or $n -lt 1 -or $n -gt 65535) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on, and '$bridgeText' is not a port (mod-leeroy then uses 7878)"
+    } elseif ($livePorts.ContainsKey($n)) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $($bridgeHost):$n, a production port ($($livePorts[$n]))"
+    } else {
+        Add-DojoCheck 'ok' 'config Leeroy.Bridge' "mod_leeroy.conf bridge on at $($bridgeHost):$n"
+    }
 }
 
 # --- toolchains (reported, never required here) ---

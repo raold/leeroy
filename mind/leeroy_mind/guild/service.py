@@ -319,8 +319,11 @@ class GuildLife:
             return
         now = self.app.clock.now()
         # Active remote jobs need prompt bookkeeping, loot windows and terminal
-        # release. Only the search for a new offline run is on a 60s schedule.
-        if self.offline.active or now - self._last_offline >= 60:
+        # release. Only the search for a new offline run is on a 60s schedule, and
+        # it wakes once when a refused start's retry falls due (RETRY_S means 60 s).
+        retry = self.offline.retry_at()
+        if (self.offline.active or now - self._last_offline >= 60
+                or retry is not None and self._last_offline < retry <= now):
             self._last_offline = now
             if self.offline.active or self._available() and not self.raid_night.active:
                 await self.offline.tick()

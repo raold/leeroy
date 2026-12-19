@@ -1,4 +1,4 @@
-From bafd02fe51b727f3a9baa757698a46ba431515be Mon Sep 17 00:00:00 2001
+From 3f394aa36ecdd1ea28b185a94a701910bf7f9c8e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 29 Oct 2026 23:14:14 -0400
 Subject: [PATCH 06/12] Let other modules pin random bots
@@ -10,7 +10,7 @@ SetPinnedBots keeps chosen random bots online regardless of bot_count and skips 
  2 files changed, 145 insertions(+)
 
 diff --git a/src/Bot/RandomPlayerbotMgr.cpp b/src/Bot/RandomPlayerbotMgr.cpp
-index ef0676ee..aae41629 100644
+index 5c745d49..845ff5a7 100644
 --- a/src/Bot/RandomPlayerbotMgr.cpp
 +++ b/src/Bot/RandomPlayerbotMgr.cpp
 @@ -360,6 +360,9 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)

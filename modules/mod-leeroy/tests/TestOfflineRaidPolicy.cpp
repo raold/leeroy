@@ -645,18 +645,21 @@ LEEROY_TEST(OfflineRaid_RouteStallOutOfEveryFightStopsTheRunAsUnreachable)
     CHECK(stall.Observe(DcPhase::Stalled, false, OfflineDcHoldStopMs - 1).empty());
     CHECK_EQ(stall.Observe(DcPhase::Stalled, false, 1), "dc_unreachable");
     CHECK_EQ(std::string(OfflineDcUnreachable), "dc_unreachable");
-    // Dungeon-clear moving again clears its stall reason: on resets the clock, as a fight does.
-    for (std::optional<bool> reset : {std::optional<bool>(true), std::optional<bool>()})
-    {
-        DcHold hold;
-        CHECK(hold.Observe(DcPhase::Stalled, false, OfflineDcHoldStopMs - 1).empty());
-        CHECK(hold.Observe(DcPhase::Stalled, reset, 1000).empty());
-        CHECK_EQ(hold.heldMs, 0u);
-    }
+    // An engaged boss resets the clock; an unreadable encounter neither counts nor resets it.
+    DcHold fight;
+    CHECK(fight.Observe(DcPhase::Stalled, false, OfflineDcHoldStopMs - 1).empty());
+    CHECK(fight.Observe(DcPhase::Stalled, true, 1000).empty());
+    CHECK_EQ(fight.heldMs, 0u);
+    DcHold unread;
+    CHECK(unread.Observe(DcPhase::Stalled, false, OfflineDcHoldStopMs - 1).empty());
+    CHECK(unread.Observe(DcPhase::Stalled, std::nullopt, 60000).empty());
+    CHECK_EQ(unread.heldMs, OfflineDcHoldStopMs - 1);
+    // Dungeon-clear moving again clears its stall reason, but the time held before the same boss stays.
     DcHold moved;
     CHECK(moved.Observe(DcPhase::Stalled, false, OfflineDcHoldStopMs - 1).empty());
     CHECK(moved.Observe(DcPhase::On, false, 1000).empty());
-    CHECK_EQ(moved.heldMs, 0u);
+    CHECK_EQ(moved.heldMs, OfflineDcHoldStopMs - 1);
+    CHECK_EQ(moved.Observe(DcPhase::Stalled, false, 1), "dc_unreachable");
 }
 
 LEEROY_TEST(OfflineRaid_DoorHoldOutOfEveryFightStopsTheRunByName)
@@ -675,20 +678,164 @@ LEEROY_TEST(OfflineRaid_DoorHoldOutOfEveryFightStopsTheRunByName)
     CHECK_EQ(saturated.heldMs, maximum);
 }
 
-LEEROY_TEST(OfflineRaid_HoldClockRestartsInAFightUnreadableEncounterOrAnyOtherPhase)
+LEEROY_TEST(OfflineRaid_HoldClockRestartsOnlyAtRealProgressAFightOrANewTarget)
 {
-    struct Reset { DcPhase phase; std::optional<bool> engaged; };
-    for (auto const& reset : {Reset{DcPhase::Door, true}, Reset{DcPhase::Door, std::nullopt},
-        Reset{DcPhase::Paused, true}, Reset{DcPhase::On, false}, Reset{DcPhase::Off, false},
-        Reset{DcPhase::Unknown, false}})
+    constexpr std::uint32_t gluth = 15932, thaddius = 15928;
+    // An engaged boss, a new progress mark (a boss engaged, killed or wiped) or a new target restart it.
+    struct Reset { DcPhase phase; std::optional<bool> engaged; std::uint32_t target; std::int64_t mark; };
+    for (auto const& reset : {Reset{DcPhase::Door, true, gluth, 1}, Reset{DcPhase::Paused, true, gluth, 1},
+        Reset{DcPhase::On, false, 0, 2}, Reset{DcPhase::Door, false, gluth, 2},
+        Reset{DcPhase::Stalled, false, thaddius, 1}})
     {
         DcHold hold;
-        CHECK(hold.Observe(DcPhase::Door, false, OfflineDcHoldStopMs - 1).empty());
-        CHECK(hold.Observe(reset.phase, reset.engaged, 1000).empty());
-        CHECK_EQ(hold.heldMs, 0u);
-        CHECK(hold.Observe(DcPhase::Door, false, OfflineDcHoldStopMs - 1).empty());
-        CHECK_EQ(hold.Observe(DcPhase::Door, false, 1), "dc_door_blocked");
+        CHECK(hold.Observe(DcPhase::Door, false, OfflineDcHoldStopMs - 1, gluth, 1).empty());
+        CHECK(hold.Observe(reset.phase, reset.engaged, 1000, reset.target, reset.mark).empty());
+        CHECK(hold.heldMs <= 1000u);
+        CHECK(hold.Observe(DcPhase::Door, false, OfflineDcHoldStopMs - 1 - hold.heldMs, 0, reset.mark).empty());
+        CHECK_EQ(hold.Observe(DcPhase::Door, false, 1, 0, reset.mark), "dc_door_blocked");
     }
+    // Any other phase, an unread target (0) or an unreadable encounter for the same target keeps it.
+    struct Keep { DcPhase phase; std::optional<bool> engaged; std::uint32_t target; };
+    for (auto const& keep : {Keep{DcPhase::On, false, 0}, Keep{DcPhase::Off, false, 0},
+        Keep{DcPhase::Unknown, false, 0}, Keep{DcPhase::Door, std::nullopt, gluth}, Keep{DcPhase::On, false, gluth}})
+    {
+        DcHold hold;
+        CHECK(hold.Observe(DcPhase::Door, false, OfflineDcHoldStopMs - 1, gluth, 1).empty());
+        CHECK(hold.Observe(keep.phase, keep.engaged, 60000, keep.target, 1).empty());
+        CHECK_EQ(hold.heldMs, OfflineDcHoldStopMs - 1);
+        CHECK_EQ(hold.Observe(DcPhase::Door, false, 1, 0, 1), "dc_door_blocked");
+    }
+}
+
+namespace
+{
+// One second of a run at a time, as the job's Running ticks feed the hold: the phase, a boss engaged or not, the
+// target (read only while held, as the glue does) and the progress mark (the last boss engage, kill or wipe).
+struct HoldReplay
+{
+    DcHold hold;
+    std::int64_t mark = 1;
+    std::uint32_t seconds = 0;
+    std::string stop;
+    void Progress() { ++mark; }
+    void Run(DcPhase phase, std::uint32_t target, std::uint32_t forSeconds, bool engaged = false)
+    {
+        for (std::uint32_t i = 0; i < forSeconds && stop.empty(); ++i, ++seconds)
+        {
+            bool const holding = phase == DcPhase::Door || phase == DcPhase::Paused || phase == DcPhase::Stalled;
+            stop = hold.Observe(phase, engaged, 1000, holding ? target : 0, mark);
+        }
+    }
+};
+}
+
+LEEROY_TEST(OfflineRaid_HoldReplaysRaid34StalledBeforeGluthThenHeldAtHisDoor)
+{
+    // 2026-11-27, Naxx 10: Grobbulus killed 02:32:49, stalled before Gluth 02:50:26 ("the route dead-ends short of
+    // it"), the reason cleared 02:54:26, then held at his door until native's dc_door_blocked at 02:59:35. The reset
+    // on leaving the stall cost 4 minutes: counted together, the 5 held minutes end at 02:55:35.
+    constexpr std::uint32_t gluth = 15932;
+    HoldReplay run;
+    run.Run(DcPhase::On, gluth, 17 * 60 + 37);         // 02:32:49 -> 02:50:26, en route and fighting trash
+    run.Run(DcPhase::Stalled, gluth, 240);             // 02:50:26 -> 02:54:26
+    run.Run(DcPhase::On, gluth, 9);                    // 02:54:26 -> 02:54:35
+    std::uint32_t const doorFrom = run.seconds;
+    run.Run(DcPhase::Door, gluth, 300);                // 02:54:35 -> 02:59:35
+    CHECK_EQ(run.stop, "dc_door_blocked");
+    CHECK_EQ(run.seconds - doorFrom, 60u);             // 02:55:35, four minutes before the old stop
+}
+
+LEEROY_TEST(OfflineRaid_HoldReplaysRaid42WithoutAFalseStopAtItsPostKillBlips)
+{
+    // 2026-11-30, Naxx 10 (raid 42), from Server.log dc_phase lines and the mind's boss and dc_status events.
+    // Maexxna died 01:32:28 and dungeon-clear read stalled for that one tick; Noth was engaged 01:43:51. Noth died
+    // 01:45:37, stalled 0 s at 01:45:38; Heigan engaged 01:51:35. Then 7 more bosses; Grobbulus died 02:39:10, and
+    // Gluth (unreachable) was the target from then on: on, en route and fighting trash, until "Stuck off the route
+    // to Gluth" 03:00:10-03:00:33, then on ("Stuck; replanning the route") until native no_progress at 03:09:10.
+    constexpr std::uint32_t maexxna = 15952, noth = 15954, heigan = 15936, gluth = 15932;
+    HoldReplay run;
+    run.Run(DcPhase::On, maexxna, 60, true);           // the Maexxna fight
+    run.Progress();                                    // 01:32:28 killed
+    run.Run(DcPhase::Stalled, maexxna, 1);             // the post-kill blip
+    run.Run(DcPhase::On, noth, 11 * 60 + 22);          // 01:32:29 -> 01:43:51, an 11-minute walk: no stop
+    run.Progress();                                    // Noth engaged
+    run.Run(DcPhase::On, noth, 106, true);
+    run.Progress();                                    // 01:45:37 killed
+    run.Run(DcPhase::Stalled, noth, 1);
+    run.Run(DcPhase::On, heigan, 5 * 60 + 57);         // 01:45:38 -> 01:51:35
+    run.Progress();                                    // Heigan engaged
+    CHECK(run.stop.empty());
+    run.Progress();                                    // ... Grobbulus killed 02:39:10
+    run.Run(DcPhase::On, gluth, 21 * 60);              // 02:39:10 -> 03:00:10
+    run.Run(DcPhase::Stalled, gluth, 23);              // 03:00:10 -> 03:00:33
+    run.Run(DcPhase::On, gluth, 8 * 60 + 37);          // 03:00:33 -> 03:09:10
+    // Only 23 s of that half hour were held: the hold never had 5 minutes to count, so the native no_progress
+    // stop (30 minutes after the last kill) stays what ends a run that wanders "on" before an unreachable boss.
+    CHECK(run.stop.empty());
+    CHECK_EQ(run.hold.heldMs, 23000u);
+}
+
+LEEROY_TEST(OfflineRaid_HoldReplaysRaid32StallThatRecoveredAndKilledIgnis)
+{
+    // 2026-11-26, Ulduar 10: "Can't path to Ignis: no navigable route" 00:03:20-00:04:13, then trash, then Ignis
+    // engaged 00:08:36 and killed. Counting wall time from the first stall would have stopped it at 00:08:20.
+    constexpr std::uint32_t ignis = 33118;
+    HoldReplay run;
+    run.Run(DcPhase::Stalled, ignis, 53);
+    run.Run(DcPhase::On, ignis, 4 * 60 + 23);
+    CHECK(run.stop.empty());
+    run.Progress();
+    run.Run(DcPhase::On, ignis, 193, true);
+    CHECK(run.stop.empty());
+    CHECK_EQ(run.hold.heldMs, 0u);
+}
+
+LEEROY_TEST(OfflineRaid_AStallFlappingBeforeOneBossEndsAfterFiveHeldMinutes)
+{
+    constexpr std::uint32_t gluth = 15932;
+    HoldReplay run;
+    for (int flap = 0; flap < 20 && run.stop.empty(); ++flap)
+    {
+        run.Run(DcPhase::Stalled, gluth, 40);
+        run.Run(DcPhase::On, gluth, 20);
+    }
+    CHECK_EQ(run.stop, "dc_unreachable");
+    CHECK_EQ(run.seconds, 7u * 60 + 20);               // 7 flaps of 40 s held and 20 s on, then 20 s of the 8th
+}
+
+LEEROY_TEST(OfflineRaid_EveryUnavailableBodyIsNamedInTheStartsOrder)
+{
+    // The start's own order: the Realm, its group's Realm owner, a dummy trial, his come_to_me stay, not the cast's,
+    // in or bound for a dungeon, then the body's state.
+    OfflineBodyFacts all{7, true, true, true, true, true, true, "dead"};
+    CHECK_EQ(OfflineBodyCode(all), "busy:realm_owner");
+    all.realmOwner = false;
+    CHECK_EQ(OfflineBodyCode(all), "busy:realm_group");
+    all.realmGroup = false;
+    CHECK_EQ(OfflineBodyCode(all), "busy");
+    all.dummyTrial = false;
+    CHECK_EQ(OfflineBodyCode(all), "busy:string");
+    all.stringStay = false;
+    CHECK_EQ(OfflineBodyCode(all), "not_cast");
+    all.notCast = false;
+    CHECK_EQ(OfflineBodyCode(all), "in_instance");
+    all.inInstance = false;
+    CHECK_EQ(OfflineBodyCode(all), "dead");
+    all.unusable.clear();
+    CHECK(OfflineBodyCode(all).empty());
+    // 2026-11-29: six of his ICC group refused one a quarter hour; now one refusal names them all, with the rest.
+    std::vector<OfflineBodyFacts> roster;
+    for (std::uint32_t guid : {3112u, 1349u, 2534u, 363u, 251u, 1305u})
+        roster.push_back({guid, false, false, false, false, false, true, "in_instance"});
+    roster.push_back({2367, false, false, false, false, false, false, ""});
+    roster.push_back({1101, false, false, false, false, false, false, "in_combat"});
+    roster.push_back({1146, false, false, false, false, false, false, "dead"});
+    roster.push_back({3112, false, false, false, false, false, true, "in_instance"});  // listed twice: once
+    auto const listed = OfflineUnavailable(roster);
+    std::vector<std::pair<std::uint32_t, std::string>> const expected = {{3112, "in_instance"}, {1349, "in_instance"},
+        {2534, "in_instance"}, {363, "in_instance"}, {251, "in_instance"}, {1305, "in_instance"},
+        {1101, "in_combat"}, {1146, "dead"}};
+    CHECK(listed == expected);
 }
 
 LEEROY_TEST(OfflineRaid_NaxxGothikHorsemenSapphironAndKelThuzadAreOutOfDungeonClearsReach)

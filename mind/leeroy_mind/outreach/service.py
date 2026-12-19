@@ -11,6 +11,7 @@ from leeroy_mind.discord.channels import channel_id, is_discord, is_group
 from leeroy_mind.llm.scheduler import Priority
 from leeroy_mind.logs import log
 from leeroy_mind.storage.rows import cosine, unpack_vec
+from leeroy_mind.talk import circle
 from . import store as records
 from .sources import source_alive, source_embedding
 
@@ -124,7 +125,13 @@ class Outreach:
         return None
 
     def has_ready(self, guid, via):
-        """Whether an opener to him from this member would have something of hers to carry."""
+        """Whether an opener to him from this member would have something of hers to carry. Only
+        a member of his close circle may open one (talk/circle.py), so anyone outside it has
+        nothing ready: the DM openers, which narrow to members with an item before the planner
+        draws, then fall back to the circle's own members instead of passing the slot."""
+        ring = circle.current(self.app.clock.now())
+        if ring is not None and guid not in ring:
+            return False
         return self.select(guid, via) is not None
 
     # -- folded into an answer -------------------------------------------------------------------

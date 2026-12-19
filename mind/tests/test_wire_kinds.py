@@ -20,6 +20,7 @@ from leeroy_mind.lead import protocol as lead
 from leeroy_mind.raidlead import protocol as raidlead
 from leeroy_mind.raidplay import respond as raidplay
 from leeroy_mind.realm import protocol as realm
+from leeroy_mind.telemetry import protocol as telemetry
 from leeroy_mind.testing import wire
 from leeroy_mind.testing.fake_bridge import FakeBridge
 from leeroy_mind.training import protocol as training
@@ -34,6 +35,8 @@ FIXTURE_TESTS = {
     "realm_protocol.jsonl": "TestRealmCommands.cpp",
     "training_protocol.jsonl": "TestTrainingProtocol.cpp",
     "owner_say_protocol.jsonl": "TestOwnerSay.cpp",
+    "owner_move_protocol.jsonl": "TestOwnerMove.cpp",
+    "perception_protocol.jsonl": "TestBattleground.cpp",  # events only: test_protocol_perception.py
     "day_protocol.jsonl": None,
 }
 # Kinds whose handlers parse inline in game code (Realm/DayPlans.cpp), with no parser a native test can
@@ -50,6 +53,7 @@ REGISTRARS = {
     "leeroy_mind.world.protocol": world.register,
     "leeroy_mind.owner_say": owner_say.register,
     "leeroy_mind.raidplay.respond": raidplay.register,
+    "leeroy_mind.telemetry.protocol": telemetry.register,
 }
 # Sent with BridgeClient's own m<n> id; every other kind keeps the identity its sender built
 # (guild, realm and training ports, godmode, invites, lead, raid lead and playstyle all send

@@ -138,6 +138,19 @@ def test_hazard_diagnostics_reject_unrecognised_text_and_overflow(sample, suffix
     assert 'private_payload' not in json.dumps(result)
 
 
+def test_hazard_minutes_carry_escapes_interrupts_and_real_holds_woken(sample):
+    _, root = sample
+    # wake_members counts only real holds a pass ended (seated, an interrupted cast, a long wait): it trails the escapes
+    lines = [native(START+40, "hazards_minute aware=9 zones=6 spot_members=0 detour_members=0 exit_members=0 "
+                              "escape_members=8 interrupt_members=1 wake_members=2"),
+             native(START+100, "hazards_minute aware=9 zones=2 spot_members=1 detour_members=2 exit_members=3")]
+    (root/"native"/"Server.log").write_text("".join(lines), encoding="utf-8")
+    [h] = [h for h in report(sample)["hazards"] if h["event"] == "hazards_minute"]
+    assert h["records"] == 2
+    assert h["maxima"] == dict(aware=9, zones=6, spot_members=1, detour_members=2, exit_members=3,
+                               escape_members=8, interrupt_members=1, wake_members=2)
+
+
 def test_rotations_mind_native_bound_stop_short_full_wipe_and_terminal(sample):
     fake, root = sample
     fake.conn.execute("DELETE FROM meta WHERE key='guild:offline:owned'")

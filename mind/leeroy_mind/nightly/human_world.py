@@ -275,14 +275,22 @@ def _learning(ctx, record):
                 called=ctx.ident.called) == record["arm"])
 
 
+def _saved_plan(ctx):
+    """The night's durable plan, or None: one keyed read, cheap enough for the loop."""
+    saved = ctx.store.get_meta(_PREFIX + "inputs:" + ctx.night)
+    if saved is None:
+        return None
+    plan = json.loads(saved)
+    if plan["window"] != list(ctx.window):
+        raise ValueError("human-world window changed on resume")
+    return plan
+
+
 def _input_plan(ctx):
-    """Read the durable plan, or preview it without writing during budget planning."""
-    key = _PREFIX + "inputs:" + ctx.night
-    saved = ctx.store.get_meta(key)
-    if saved is not None:
-        plan = json.loads(saved)
-        if plan["window"] != list(ctx.window):
-            raise ValueError("human-world window changed on resume")
+    """Read the durable plan, or preview it without writing. It walks the provenance graph
+    of every reaction, so it runs only on a worker's read (nightly.reads.read_context)."""
+    plan = _saved_plan(ctx)
+    if plan is not None:
         return plan
     facts = []
     for memory in his_life_facts(ctx.store, ctx.window, ctx.human, limit=ctx.settings.follow_facts):
@@ -299,19 +307,27 @@ def _input_plan(ctx):
     return {"window": list(ctx.window), "facts": facts, "reactions": observed}
 
 
-def _inputs(ctx):
+def _inputs(ctx, plan):
+    """Freeze `plan`, read off the loop at the stage's start, unless a concurrent attempt's
+    durable plan was stored meanwhile: that one wins."""
+    saved = _saved_plan(ctx)
+    if saved is not None:
+        return saved
     key = _PREFIX + "inputs:" + ctx.night
-    plan = _input_plan(ctx)
-    if ctx.store.get_meta(key) is not None:
-        return plan
     if not ctx.commit(STAGE, "inputs", lambda store: store.set_meta(key, json.dumps(plan))):
         return None
     return plan
 
 
-def count_follow(ctx):
+# plan_night's reads for both counters, done once a plan off the loop (prepare_counts): every
+# probe of its degrade steps reuses them. Each value is a count, or the exception its counter
+# raises, so a counter still fails alone and is logged as one.
+COUNTS = "human_world:counts"
+
+
+def _follow_count(ctx, plan):
     count = 0
-    for fact in _input_plan(ctx)["facts"]:
+    for fact in plan["facts"]:
         if ctx.done(STAGE, "follow:" + fact["root"]):
             continue
         state = _follow_state(ctx, fact)
@@ -320,14 +336,56 @@ def count_follow(ctx):
     return count
 
 
+def _learning_count(ctx, plan):
+    # Current-night bandit rows do not exist until the stage runs. Count the potentially
+    # usable bids now; insufficient cumulative rates can only make this estimate smaller.
+    return sum(_learning(ctx, r) and public_sources(ctx.store, r["refs"]) is not None
+               for r in plan["reactions"])
+
+
+def _count_reads(ctx):
+    try:
+        plan = _input_plan(ctx)
+    except Exception as e:
+        return {"follow": e, "profile": e}
+    out = {}
+    for name, fn in (("follow", _follow_count), ("profile", _learning_count)):
+        if name == "profile" and (ctx.settings.profile_per_night <= 0 or ctx.done(STAGE, "profile")):
+            out[name] = 0  # count_profile answers 0 itself; the plan only lowers the setting
+            continue
+        try:
+            out[name] = fn(ctx, plan)
+        except Exception as e:
+            out[name] = e
+    return out
+
+
+async def prepare_counts(ctx):
+    from leeroy_mind.nightly.reads import read_context
+    try:
+        ctx._memo[COUNTS] = await read_context(ctx, _count_reads)
+    except Exception as e:
+        ctx._memo[COUNTS] = {"follow": e, "profile": e}
+
+
+def _counted(ctx, name):
+    counts = ctx._memo.get(COUNTS)
+    if counts is None:
+        counts = _count_reads(ctx)  # a direct caller outside plan_night: read in place
+    value = counts[name]
+    if isinstance(value, Exception):
+        raise value.with_traceback(None)
+    return value
+
+
+def count_follow(ctx):
+    return _counted(ctx, "follow")
+
+
 def count_profile(ctx):
     if ctx.settings.profile_per_night <= 0 or ctx.done(STAGE, "profile"):
         return 0
-    # Current-night bandit rows do not exist until the stage runs. Count the potentially
-    # usable bids now; insufficient cumulative rates can only make this estimate smaller.
-    records = _input_plan(ctx)["reactions"]
-    return int(sum(_learning(ctx, r) and public_sources(ctx.store, r["refs"]) is not None
-                   for r in records) >= 10)
+    return int(_counted(ctx, "profile") >= 10)
 
 
 def _eligible(ctx):
@@ -603,7 +661,8 @@ async def _profile(ctx, records):
 
 
 async def stage_human_world(ctx):
-    plan = _inputs(ctx)
+    from leeroy_mind.nightly.reads import read_context
+    plan = _inputs(ctx, await read_context(ctx, _input_plan))
     if plan is None:
         return
     if not ctx.done(STAGE, "follow_done"):

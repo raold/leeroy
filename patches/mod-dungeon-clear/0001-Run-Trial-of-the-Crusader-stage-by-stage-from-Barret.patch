@@ -1,4 +1,4 @@
-From 2408ca1dd7bfd444be8c8916796661ead2fe3564 Mon Sep 17 00:00:00 2001
+From f7a97467e18cf89dfc9f3a1fa3286fa80ce4dbdb Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 21:06:41 -0500
 Subject: [PATCH 1/2] Run Trial of the Crusader stage by stage from Barrett
@@ -84,10 +84,10 @@ index ffe7190..faeeb43 100644
  never fire on a normal run. If an event cannot complete (for example, a scripted
  NPC the party let die), the run either stalls for the player or skips the step,
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
-index a46866f..8cca0d1 100644
+index 2a9a450..a07b943 100644
 --- a/mod-dungeon-clear.cmake
 +++ b/mod-dungeon-clear.cmake
-@@ -121,6 +121,7 @@ if (BUILD_TESTING)
+@@ -122,6 +122,7 @@ if (BUILD_TESTING)
              "${MOD_PATH}/t/TestHallsOfReflection.cpp"
              "${MOD_PATH}/t/TestCullingOfStratholme.cpp"
              "${MOD_PATH}/t/TestTrialOfTheChampion.cpp"

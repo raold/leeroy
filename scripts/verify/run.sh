@@ -34,6 +34,8 @@
 #   VERIFY_PYTHON       python with the mind's dependencies (default: the live mind venv; --ci: python3)
 #   VERIFY_JOBS         concurrent cl.exe (default 4)
 #   VERIFY_UPSTREAM_PLAYERBOTS, VERIFY_UPSTREAM_DUNGEON_CLEAR, VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION   --ci clone sources
+#   VERIFY_UPSTREAM_PLAYERBOTS_REF, VERIFY_UPSTREAM_DUNGEON_CLEAR_REF, VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF
+#                       --ci commit to apply each series on (the live install's upstream base); unset: the branch tip
 
 set -uo pipefail
 
@@ -239,20 +241,33 @@ for m in json.load(open(sys.argv[1], encoding="utf-8"))["modules"]:
 }
 
 check_patches_upstream() {
-    local module url branch series clone n failed=0
+    local module url ref branch series clone n failed=0
     for module in mod-playerbots mod-dungeon-clear mod-individual-progression; do
         series="$repo/patches/$module"
         compgen -G "$series/*.patch" >/dev/null || continue
         case "$module" in
-            mod-playerbots) url="${VERIFY_UPSTREAM_PLAYERBOTS:-https://github.com/mod-playerbots/mod-playerbots.git}" ;;
-            mod-dungeon-clear) url="${VERIFY_UPSTREAM_DUNGEON_CLEAR:-https://github.com/jrad7/mod-dungeon-clear.git}" ;;
-            mod-individual-progression) url="${VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION:-https://github.com/ZhengPeiRu21/mod-individual-progression.git}" ;;
+            mod-playerbots) url="${VERIFY_UPSTREAM_PLAYERBOTS:-https://github.com/mod-playerbots/mod-playerbots.git}"
+                ref="${VERIFY_UPSTREAM_PLAYERBOTS_REF:-}" ;;
+            mod-dungeon-clear) url="${VERIFY_UPSTREAM_DUNGEON_CLEAR:-https://github.com/jrad7/mod-dungeon-clear.git}"
+                ref="${VERIFY_UPSTREAM_DUNGEON_CLEAR_REF:-}" ;;
+            mod-individual-progression) url="${VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION:-https://github.com/ZhengPeiRu21/mod-individual-progression.git}"
+                ref="${VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF:-}" ;;
         esac
         branch=master
         clone="$scratch/upstream/$module"
         if ! git clone --quiet --filter=blob:none --branch "$branch" "$url" "$clone" 2>/dev/null; then
             report skip patches "$module: upstream clone failed"
             continue
+        fi
+        if [[ -n $ref ]]; then
+            # A pinned base (the live install's): a PR's series must apply to what ships. Drift against the upstream
+            # tip is the nightly `patches` workflow's job.
+            if ! git -C "$clone" checkout --quiet "$ref" 2>/dev/null; then
+                report FAIL patches "$module: pinned upstream base $ref not found"
+                failed=1
+                continue
+            fi
+            branch="base ${ref:0:8}"
         fi
         n="$(find "$series" -maxdepth 1 -name '*.patch' | wc -l | tr -d ' ')"
         if ! git -C "$clone" -c user.name=verify -c user.email=verify@example.invalid am --quiet --3way "$series"/*.patch >"$scratch/am.log" 2>&1; then

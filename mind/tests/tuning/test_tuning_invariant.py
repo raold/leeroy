@@ -15,7 +15,28 @@ else." (the first answer to his "anyone know what gear a tank should chase first
 pushback "what are you talking about?" keeps its own "Answer him plainly"); golden_beat.json
 because `use` is described as only for an item that bears directly on his last line, and can
 only be null when nothing is offered. golden_romance.json ([romance] realism) moved the same way
-as golden_prompts.json (26 hints gone, 1 answer first). No other wording moved."""
+as golden_prompts.json (26 hints gone, 1 answer first). No other wording moved.
+
+Re-recorded on 2026-12-09 for round 1 task 15 (no tuning involved): in golden_core.json and
+golden_voice.json ("core") the DM shape-line word count in 2 prompts each moved 19 -> 13, because
+`dm_words_for` now mirrors his length without inflating it (13, not 12: a line of his that asks is
+sized as at least MID_HIS words). Nothing else moved.
+
+Round 1 task 19 (2026-12-09, restraint's asides, vocatives and hedges steps) re-recorded nothing:
+the sent lines of golden_core.json, golden_voice.json's "core" and golden_wow.json (restraint on)
+hold no stage direction, vocative or filler hedge, so none moved.
+
+Re-recorded on 2026-12-09 for round 1 task 20 (no tuning involved): golden_core.json and golden_voice.json (both
+"plain" and "core"). In every prompt of the situation mode ("core": golden_core.json's 30 and golden_voice.json's
+"core" 30) the system rules gain OWN_LIFE_RULE ("Your own life ... comes up only when he asks or it's what
+you're talking about.") before the nothing-rule; in golden_voice.json the replies of a member with a sheet lose the
+"Unasked, you bring up" line (18 prompts of "plain", 13 of "core"), because only an opener, a whisper
+or a flirt of hers (or a turn that initiates) shows it, and this scenario has none for a voiced member. golden_prompts,
+golden_beat, golden_romance and golden_wow did not move (no situation rules, no voice sheet). Nothing else moved.
+
+Round 1 task 21 (members may disagree with each other) re-records nothing: Intent.DISAGREE is drawn only on a
+CONTINUE turn between members, and this scenario holds no CONTINUE turn (its 25 "You want to:" lines are answers to him,
+REPLY_HUMAN, and one WHISPER of hers to him), so no seeded want draw moved. golden_core.json and golden_beat.json are byte-identical to task 20's."""
 import pytest
 
 from conftest import seed_test_cast

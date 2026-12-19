@@ -110,6 +110,7 @@ struct TrainingTap::Impl
     std::unordered_map<std::uint64_t, std::vector<uint32>> registered;
     std::atomic<bool> telemetry{false}, training{false}, mindArmed{false}, turnedOff{false}, running{false};
     std::atomic<std::uint64_t> epoch{0}, trainingEpoch{0}, lastFullLog{0};
+    PoseGate pose;
     std::mutex mutex;
     std::condition_variable condition;
     std::deque<Work> work;
@@ -247,7 +248,10 @@ struct TrainingTap::Impl
             {
                 if (item.publish && item.epoch == epoch.load() && running.load())
                 {
-                    auto lines = item.table ? EncodePull(*item.table, NowUnixMs()) : item.job();
+                    // Member headings only for the mind connected now, if it asked for them on its connection.
+                    auto const& bridge = LeeroyModule::Instance().Bridge();
+                    bool const memberPose = pose.Allows(bridge.Connected(), bridge.ConnectionSerial());
+                    auto lines = item.table ? EncodePull(*item.table, NowUnixMs(), memberPose) : item.job();
                     for (auto& line : lines)
                     {
                         if (item.epoch != epoch.load() || !running.load()) break;
@@ -304,6 +308,11 @@ void TrainingTap::LoadConfig()
 void TrainingTap::SetMindArmed(bool on)
 {
     if (_impl->mindArmed.exchange(on) && !on) _impl->epoch.fetch_add(1);
+}
+
+void TrainingTap::SetMemberPose(bool on, std::uint64_t connectionSerial)
+{
+    _impl->pose.Set(on, connectionSerial);
 }
 
 void TrainingTap::SetWatch(std::vector<uint32> const& watch)
@@ -612,7 +621,8 @@ void TrainingTap::Tick(uint32 /*diff*/)
                 slot.table->Sample(member, second,
                     Coordinate(player->GetPositionX()), Coordinate(player->GetPositionY()),
                     Percent(player->GetHealth(), player->GetMaxHealth()),
-                    Percent(player->GetPower(player->getPowerType()), player->GetMaxPower(player->getPowerType())));
+                    Percent(player->GetPower(player->getPowerType()), player->GetMaxPower(player->getPowerType())),
+                    Coordinate(player->GetPositionZ()), static_cast<int16>(std::round(player->GetOrientation() * 100)));
             }
             auto boss = slot.boss.IsEmpty() ? nullptr : map->GetCreature(slot.boss);
             if (boss)

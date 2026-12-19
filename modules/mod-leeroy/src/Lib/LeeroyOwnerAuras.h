@@ -31,7 +31,8 @@ struct OwnerAuraList
 // "6560, 1234" -> 6560, 1234. Blank means none; an id written twice counts once.
 OwnerAuraList ParseOwnerAuras(std::string_view text);
 
-enum class OwnerAuraSpell { Ok, Unknown, NotAnAura };
+// Reserved: a spell another keeper owns (Leeroy.Owner.InstantBolts' carrier), never kept from a list.
+enum class OwnerAuraSpell { Ok, Unknown, NotAnAura, Reserved };
 char const* OwnerAuraSpellName(OwnerAuraSpell check);
 
 struct OwnerAuraChecked
@@ -87,6 +88,11 @@ std::vector<std::uint32_t> OwnerPetAurasToApply(std::vector<std::uint32_t> const
 
 // The units a pet pass visits: his controlled pet first, then each guardian once (0 is no unit).
 std::vector<std::uint64_t> OwnerPetTargets(std::uint64_t pet, std::vector<std::uint64_t> const& guardians);
+
+// A kept aura that has a finite duration (milliseconds, as Aura::GetMaxDuration) is made permanent after it is put on,
+// so a short proc never expires and is never re-added (and re-announced to his client) on a timer. -1 is already
+// permanent; 0 or less than -1 is not a duration to extend.
+bool OwnerAuraMakePermanent(std::int32_t maxDurationMs);
 
 enum class OwnerAuraWhy { Unknown, Dispelled, Death, Expired, Cancelled };
 char const* OwnerAuraWhyName(OwnerAuraWhy why);

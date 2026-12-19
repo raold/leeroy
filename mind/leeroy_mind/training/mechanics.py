@@ -55,6 +55,15 @@ def no_behind(playbooks: bool = False) -> frozenset[tuple[int, int]]:
                      if b.no_behind_since is not None and b.no_behind_since <= _version(playbooks))
 
 
+@functools.cache
+def no_tank_phases(playbooks: bool = False) -> dict[tuple[int, int], tuple[raidplay.Phase, ...]]:
+    """Bosses with a playbook phase marked no_tank, with all their phases in order (scored only with
+    [training] playbooks, like the playbooks' other additions)."""
+    if not playbooks:
+        return {}
+    return {b.key: b.phases for b in raidplay.load().bosses() if any(p.no_tank for p in b.phases)}
+
+
 def watch_names(playbooks: bool = False) -> tuple[str, ...]:
     return tuple(sorted({name for rows in boss_mechanics(playbooks).values() for row in rows
                          if row.kind == "buff" for name in row.names}))

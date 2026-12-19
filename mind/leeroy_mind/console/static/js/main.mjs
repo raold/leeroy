@@ -30,6 +30,7 @@ import { currentRoute, showTab } from "./tabs.mjs";
 import { ReconnectingStream } from "./eventstream.mjs";
 import "./freshness.mjs";
 import "./gpu.mjs";
+import "./gpurun.mjs";
 import "./render.mjs";
 import "./help.mjs";
 import "./unread.mjs";

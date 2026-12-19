@@ -190,12 +190,38 @@ def test_a_work_line_needs_a_workplace(store, clock, tmp_path, monkeypatch):
     r.close()
 
 
+def test_a_dm_answer_that_waited_under_the_cap_claims_no_absence(store, tmp_path, caplog,
+                                                                monkeypatch):
+    """KEEP FAST (round 1 Task 16): the same DM waits as long as before, but a wait the cap
+    allows is past no LATE_OWN_S, so her answer is not LATE and no note says she is only now
+    seeing it."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(owntime, "CAP_SPAN", (0.9, 1.0))
+    r = rig_for(store, at(2026, 11, 18, 12), tmp_path,  # a Wednesday noon: at work
+                script=numbered("ah {n}, not yet"), shape=True)
+    set_life(r)
+    talk = talk_for(r)
+    mid = post(r, "dm:101", "did you see the patch notes")
+    posted = r.clock.now()
+    hand(r, talk, mid)
+    assert "discord_dm_later: guid=101" in caplog.text
+    _run(r, talk, 140)
+    got = answers(r, "dm:101", mid)
+    assert len(got) == 1 and 0.9 * 75 <= got[0]["ts"] - posted <= 140
+    user = line_calls(r)[-1]["messages"][-1]["content"]
+    assert "talk_shape: guid=101" in caplog.text and "shape=late" not in caplog.text
+    assert "only now seeing" not in user and "ago while you were" not in user
+    r.close()
+
+
 def test_a_dm_answer_that_waited_for_her_own_time_is_late_and_says_where_she_was(
         store, tmp_path, caplog, monkeypatch):
     """[talk] shape on, [life] availability 6, the cap 75 s: his DM at noon on a workday waits
-    under the cap and her answer's shape is LATE with her day's excuse, once; the own-time late
-    note is left out (one excuse in the prompt)."""
+    under the cap and, past LATE_OWN_S, her answer's shape is LATE with her day's excuse, once;
+    the own-time late note is left out (one excuse in the prompt). The cap's waits are past no
+    LATE_OWN_S since round 1 Task 16: its old 45 s keeps the mechanism in view."""
     caplog.set_level(logging.INFO)
+    monkeypatch.setattr(owntime, "LATE_OWN_S", 45.0)
     monkeypatch.setattr(owntime, "CAP_SPAN", (0.9, 1.0))  # the wait is over LATE_OWN_S
     r = rig_for(store, at(2026, 11, 18, 12), tmp_path,  # a Wednesday noon: at work
                 script=numbered("ah {n}, not yet"), shape=True)
@@ -219,7 +245,9 @@ def test_a_dm_answer_that_waited_for_her_own_time_is_late_and_says_where_she_was
 
 def test_without_shapes_her_waited_dm_answer_carries_the_late_note(store, tmp_path, caplog,
                                                                     monkeypatch):
+    """Past LATE_OWN_S (its old 45 s, which the cap's waits pass: see above) the note says it."""
     caplog.set_level(logging.INFO)
+    monkeypatch.setattr(owntime, "LATE_OWN_S", 45.0)
     monkeypatch.setattr(owntime, "CAP_SPAN", (0.9, 1.0))
     r = rig_for(store, at(2026, 11, 18, 12), tmp_path, script=numbered("ah {n}, not yet"))
     set_life(r)
@@ -231,4 +259,98 @@ def test_without_shapes_her_waited_dm_answer_carries_the_late_note(store, tmp_pa
     user = line_calls(r)[-1]["messages"][-1]["content"]
     assert "ago while you were at work; you are only now seeing it" in user
     assert "You're only now seeing this" not in user
+    r.close()
+
+
+# -- Task 16 pre-review: her absence claim follows the note her prompt was given ----------------
+
+def _own_time_answer(r, mid, guid=101):
+    """Her DM answer to his post `mid`, queued when her own time came (discord.talk's tick)."""
+    from leeroy_mind.discord.transport import DiscordTarget
+    turn = Turn(TurnKind.REPLY_HUMAN, guid, f"dm:{guid}", to_guid=HUMAN, addressee=HUMAN)
+    meta = TurnMeta(r.engine._new_id(), answers_human=True, why="discord:reply", own_time=True,
+                    discord=DiscordTarget(reply_to=mid, thread=None))
+    return turn, meta
+
+
+def _speak(r, turn, meta, seconds=200):
+    import asyncio
+
+    async def go():
+        task = asyncio.create_task(r.engine._speak(turn, meta))
+        for _ in range(seconds):
+            if task.done():
+                break
+            await r.advance(1)
+            await asyncio.sleep(0.002)
+        return task.result()
+    return r.sync(go())
+
+
+def _wait(r, seconds):
+    async def go():
+        await r.advance(seconds)
+    r.sync(go())
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_a_shapeless_dm_answer_keeps_a_true_absence_and_drops_a_false_one(store, tmp_path,
+                                                                         present):
+    """[talk] shape off, restraint on: her answer waited ten minutes for her own time. With no
+    line of hers in their DM meanwhile, the late note says she is only now seeing it and her
+    "just saw this" stays (Turn.late_note, the note her prompt was given). With her own DM line
+    five minutes before, she was there: no note, and the claim goes, never the rest."""
+    from leeroy_mind.protocol import Chat
+    r = rig_for(store, at(2026, 11, 18, 12), tmp_path, script=numbered("just saw this, yeah {n}"),
+                restraint=True)
+    set_life(r)
+    talk_for(r)
+    mid = post(r, "dm:101", "did you see the patch notes")
+    _wait(r, owntime.LATE_OWN_S + 100 - (300 if present else 0))
+    if present:
+        r.store.insert_chat_line(Chat(ts=0, channel="dm:101", from_guid=101, from_name="Arkon",
+                                      to_guid=HUMAN, text="one sec", map=0, zone=0),
+                                 session_id=None, origin="mind", ts=r.clock.now())
+        _wait(r, 300)
+    turn, meta = _own_time_answer(r, mid)
+    assert _speak(r, turn, meta)
+    user = line_calls(r)[-1]["messages"][-1]["content"]
+    sent = " ".join(m["text"] for m in answers(r, "dm:101", mid))
+    assert turn.shape is None and turn.late_note is (not present)
+    assert ("you are only now seeing it" in user) is (not present)
+    assert ("just saw this" in sent.casefold()) is (not present)
+    assert "yeah" in sent
+    r.close()
+
+
+def test_a_carried_dm_answer_carries_its_late_note(store, clock, tmp_path):
+    """A carried DM's CARRY_TEXT is its excuse (he logged off before she saw his whisper): the
+    turn records it, so restraint keeps her saying she is only now seeing it."""
+    r = rig(store, clock, tmp_path)
+    try:
+        w = said(r, "you still around", to_guid=102)
+        turn, _ = r.engine.life.carry_turn(102, w.id, delay=0.0)
+        assert turn.late_note and "before you saw it" in turn.instruction
+    finally:
+        r.close()
+
+
+def test_a_shapeless_step_away_answer_within_the_cap_keeps_her_claim(store, tmp_path,
+                                                                    monkeypatch):
+    """Fix round 1: her answer to his DM waited out a time she stepped away (_waited_away) and
+    comes a minute after his post, within the cap. The step-away note is said from
+    owntime.AWAY_LATE_S (45 s), so her "just got back" stays (Turn.late_note)."""
+    r = rig_for(store, at(2026, 11, 18, 12), tmp_path, script=numbered("just got back, yeah {n}"),
+                restraint=True)
+    set_life(r)
+    talk_for(r)
+    mid = post(r, "dm:101", "did you see the patch notes")
+    _wait(r, 60)
+    monkeypatch.setattr(type(r.engine), "_waited_away", lambda self, turn, meta, now: True)
+    turn, meta = _own_time_answer(r, mid)
+    assert _speak(r, turn, meta)
+    user = line_calls(r)[-1]["messages"][-1]["content"]
+    sent = " ".join(m["text"] for m in answers(r, "dm:101", mid))
+    assert turn.shape is None and turn.late_note
+    assert "while you were away" in user and "just got back" in sent.casefold()
     r.close()

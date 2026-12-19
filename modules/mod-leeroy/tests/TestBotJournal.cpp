@@ -80,10 +80,10 @@ LEEROY_TEST(Training_JournalPreservesEachEngineAndUnknownUnownedStrategy)
 LEEROY_TEST(Training_ValueJournalAndStrategyReset)
 {
     BotJournal journal;
-    journal.NoteValue("mana save level", "1");
-    journal.NoteValue("mana save level", "2");
-    CHECK(journal.RestoreValue("mana save level") == std::optional<std::string>("1"));
-    CHECK(journal.RestoreValue("mana save level") == std::optional<std::string>("1"));
+    journal.NoteValue("wait for attack time", "1");
+    journal.NoteValue("wait for attack time", "2");
+    CHECK(journal.RestoreValue("wait for attack time") == std::optional<std::string>("1"));
+    CHECK(journal.RestoreValue("wait for attack time") == std::optional<std::string>("10"));
     CHECK(StockValue("wait for attack time") == std::optional<std::string>("10"));
     CHECK(StockValue("focus heal targets") == std::optional<std::string>(""));
     CHECK(StockValue("formation") == std::optional<std::string>("chaos"));
@@ -95,6 +95,26 @@ LEEROY_TEST(Training_ValueJournalAndStrategyReset)
     CHECK(journal.Strategies().empty());
     CHECK(journal.Values() == std::vector<std::string>({"wait for attack time"}));
     CHECK(journal.RestoreValue("wait for attack time") == std::optional<std::string>("4"));
+    CHECK(journal.Empty());
+}
+
+LEEROY_TEST(Training_RetiredValueIsNeverJournaledOrRestored)
+{
+    // mod-playerbots #3063 removed "mana save level": no snapshot, no stock fallback, nothing to write back.
+    CHECK(RetiredValue("mana save level"));
+    CHECK(!RetiredValue("wait for attack time"));
+    CHECK(!StockValue("mana save level"));
+    BotJournal journal;
+    journal.NoteValue("mana save level", "2");
+    CHECK(journal.Empty());
+    CHECK(journal.Values().empty());
+    CHECK(!journal.RestoreValue("mana save level"));
+    journal.NoteValue("formation", "arrow");
+    journal.NoteValue("mana save level", "1");
+    CHECK(journal.Values() == std::vector<std::string>({"formation"}));
+    CHECK(!journal.RestoreValue("mana save level"));
+    CHECK(journal.Values() == std::vector<std::string>({"formation"}));
+    CHECK(journal.RestoreValue("formation") == std::optional<std::string>("arrow"));
     CHECK(journal.Empty());
 }
 

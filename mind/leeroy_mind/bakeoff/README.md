@@ -28,7 +28,9 @@ tab lists it in the switchboard. With it on, the talk pipeline stores each **sen
   (`first_messages`, `first_options`, `first_reply`, ...): the request before any retry hint;
 - the turn kind, the talk channel, the speaker's guid, the line ids it became (`refs`:
   `c:<chat_line>` or `d:<discord_message>`, every line of a burst), the shape (lines, a Discord
-  turn's length band) and the time.
+  turn's length band, and `composed`: when its prompt was composed, stamped by an instruction
+  hook just before composing; rows from before 2026-12-06 have none) and the time
+  (when its first line was recorded).
 
 A turn keeps each model call it makes (the first always, then the latest, at most 8). When its
 line is recorded, the call whose reply shares the most words with the sent line is the sent one (a

@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from leeroy_mind.wow import BOSS_NAMES, boss_name, is_raid_fight
 
+from .config import TrainingConfig
+from .gate import gate_passed
 from .score import strategy_id
 from .score import SCORE_BASES, _duration, _finite, _scored_rows, bootstrap_diff, is_farm, pull_score
 
@@ -568,8 +570,12 @@ def _mean_interval(values, seed):
     return mean, [low, high]
 
 
-def training_section(conn, week: str, *, now: float, names: Callable[[int], str]) -> dict:
+def training_section(conn, week: str, *, now: float, names: Callable[[int], str],
+                     gate_max_ms: float | None = None) -> dict:
     """Report UTC ISO-week pulls against a disjoint first-28-receipt-day baseline.
+
+    The overhead milestone uses the gate's own rule (``gate.gate_passed``) against
+    ``gate_max_ms``, the configured limit (the default configuration's when not given).
 
     Pull time chooses the reporting week. Receipt time bounds the baseline and
     observation-age milestones: importing an old backlog cannot age the system.
@@ -646,14 +652,12 @@ def training_section(conn, week: str, *, now: float, names: Callable[[int], str]
     receipts = [r["received"] for r in rows]
     four_weeks = bool(since is not None and receipts and now - since >= BASELINE_SECONDS
                       and max(receipts) - min(receipts) >= BASELINE_SECONDS)
-    gate_ok = bool(gate and gate.get("phase") == "passed"
-                   and type(gate.get("verdict_ms")) in (int, float) and _finite(gate.get("verdict_ms"))
-                   and gate["verdict_ms"] <= 1.0)
+    gate_ok = gate_passed(gate, TrainingConfig().gate_max_ms if gate_max_ms is None else gate_max_ms)
     result.update(since=since, gate=_safe(gate), contexts=contexts[:MAX_ROWS],
                   nothing_improved=sorted({r["boss"] for r in contexts if r["change"] == "no change"})[:MAX_ROWS])
     if len(contexts) > MAX_ROWS:
         result["evidence"]["truncated"].append("contexts")
-    result["done_when"].update(four_weeks=four_weeks, gate_within_1ms=gate_ok and gate["verdict_ms"] >= 0)
+    result["done_when"].update(four_weeks=four_weeks, gate_within_1ms=gate_ok)
     optional = (
         (_trials, (rows, cutoff), ("trials", "promotions")),
         (_cards_and_rotations, (cutoff,), ("rollbacks", "suspended", "rotations")),

@@ -16,6 +16,9 @@ namespace Leeroy::Training
 enum class Engine : std::uint8_t { Combat, NonCombat };
 std::vector<std::string_view> SiblingGroup(std::string_view strategy);
 std::optional<std::string> StockValue(std::string_view value);
+// A value the playerbots core no longer has (mod-playerbots #3063 removed "mana save level"). A journal never
+// notes one and a restore skips it, so nothing is ever written back to a bot.
+bool RetiredValue(std::string_view value);
 
 // World-thread journal. Snapshot before mutation. The pure restore methods consume their entries only
 // after calculating all changes successfully. A runtime caller must restore from a copy and keep the

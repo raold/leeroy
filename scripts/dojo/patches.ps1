@@ -7,15 +7,17 @@ Verifies, or applies, the dojo's mod-playerbots patch series in the isolated pla
 
 .DESCRIPTION
 The dojo's own changes to mod-playerbots (the external-controller hook of plan
-Task 6) ship in this repository as a reviewed patch series,
+Task 6, then upstream's integration-test harness, PRs #2595 and #2596) ship in
+this repository as a reviewed patch series,
 patches/dojo/mod-playerbots/*.patch, exported with git format-patch from the
 isolated checkout's commits on top of its provenance baseline. They never go
 into patches/mod-playerbots/, which scripts/ac-snapshot.sh owns.
 
 Verification compares the series with the layout's roots.playerbots: the
 checkout's tracked files must be clean, and its commits since the playerbots
-baseline in the provenance manifest must be exactly the uninstalled production
-patches followed by the dojo series, in order, by
+baseline in the provenance manifest (or the candidate's recorded upstream base,
+for a core move) must be exactly the uninstalled production patches followed by
+the dojo series, in order, by
 stable patch id (git patch-id --stable, which ignores line numbers and
 whitespace). -Apply first applies the missing tail of the series with
 git am --3way when the checkout's commits are a prefix of it, so a fresh
@@ -130,7 +132,14 @@ try {
     $playerbots = Get-DojoFull $DojoLayout.roots.playerbots
     $provenancePath = if ($DojoLayout.Contains('provenance')) { [string] $DojoLayout.provenance } else { "$($DojoLayout.roots.data)/manifests/provenance.json" }
     $provenance = Get-Content -LiteralPath $provenancePath -Raw | ConvertFrom-Json -AsHashtable
-    $baseline = [string] $provenance.baseline.playerbots.head
+    # A core-move candidate records the upstream playerbots commit it is built on (preflight's layout "bases");
+    # its series then counts from there, not from the live head it no longer descends from.
+    $candidateBases = if ($provenance.Contains('candidate_bases')) { $provenance.candidate_bases } else { $null }
+    $baseline = if ($candidateBases -is [System.Collections.IDictionary] -and $candidateBases.Contains('playerbots')) {
+        [string] $candidateBases.playerbots.head
+    } else {
+        [string] $provenance.baseline.playerbots.head
+    }
 } catch {
     $result.problems.Add("cannot read the layout or its provenance manifest: $($_.Exception.Message)")
     Stop-DojoPatches 2
@@ -316,6 +325,57 @@ $result.gate = $gate
 if ($gate -ne 'ok') {
     $result.problems.Add("the external-control gate in PlayerbotAI::UpdateAI is $gate (it must follow the fall information and precede the cheats, UpdateAIReaction and UpdateAIInternal)")
     Stop-DojoPatches 1
+}
+# The isolated mod-dungeon-clear clone is only checked, never applied: its last N commits (N = the source's
+# patches/mod-dungeon-clear series, the candidate's own when the source is a candidate) must match the series by
+# stable patch id, in order. The series has no recorded base, so a clone shorter than the series, or one with an
+# extra commit, shows as a difference at the first position that disagrees.
+$result.dungeonclear = $null
+$modules = @(if ($DojoLayout.Contains('modules')) { $DojoLayout.modules })
+if ($DojoLayout.roots.Contains('dungeonclear') -and 'mod-dungeon-clear' -in $modules) {
+    $dc = Get-DojoFull $DojoLayout.roots.dungeonclear
+    $dcDir = "$source/patches/mod-dungeon-clear"
+    $dcFiles = @(if (Test-Path -LiteralPath $dcDir -PathType Container) {
+            Get-ChildItem -LiteralPath $dcDir -Filter '*.patch' -File | Sort-Object Name
+        })
+    $dcReport = [ordered]@{ path = $dc; series = @(); commits = @() }
+    $result.dungeonclear = $dcReport
+    if ($dcFiles.Count -eq 0) {
+        $result.problems.Add("no dungeon-clear patch series in $dcDir")
+        Stop-DojoPatches 1
+    }
+    $dcStatus = Invoke-DojoGit $dc @('status', '--porcelain', '--untracked-files=no')
+    if ($dcStatus.code -ne 0) {
+        $result.problems.Add("$dc is not a git checkout")
+        Stop-DojoPatches 1
+    }
+    if ($dcStatus.text.Trim()) {
+        $result.problems.Add("$dc has uncommitted changes to tracked files; the series is what builds")
+        Stop-DojoPatches 1
+    }
+    $dcIds = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in $dcFiles) {
+        $id = Get-DojoPatchId $dc $f.FullName
+        if (-not $id) { $result.problems.Add("$($f.Name) is not a patch git can read") }
+        $dcIds.Add([string] $id)
+        $dcReport.series += [ordered]@{ file = $f.Name; patch_id = $id }
+    }
+    if ($result.problems.Count -gt 0) { Stop-DojoPatches 1 }
+    $dcCommits = @((Invoke-DojoGit $dc @('rev-list', '--first-parent', '--reverse', "--max-count=$($dcIds.Count)", 'HEAD')).text -split "`n" | Where-Object { $_ })
+    for ($i = 0; $i -lt $dcIds.Count; $i++) {
+        $commit = if ($i -lt $dcCommits.Count) { $dcCommits[$i] } else { '' }
+        $got = if ($commit) { Get-DojoCommitPatchId $dc $commit 3 } else { $null }
+        if ($commit -and $got -cne $dcIds[$i]) {
+            $short = Get-DojoCommitPatchId $dc $commit 1
+            if ($short -ceq $dcIds[$i]) { $got = $short }
+        }
+        $dcReport.commits += [ordered]@{ commit = $commit; patch_id = $got }
+        if ($got -cne $dcIds[$i]) {
+            $shown = if ($got) { $got } else { 'none (the clone has fewer commits than the series)' }
+            $result.problems.Add("$dc differs from $dcDir at $($dcFiles[$i].Name): series patch id $($dcIds[$i]), clone commit $(if ($commit) { $commit.Substring(0, 12) } else { 'none' }) has $shown; the dojo's dungeon-clear clone must carry exactly the series, in order")
+            Stop-DojoPatches 1
+        }
+    }
 }
 $result.ok = $true
 $result.head = (Invoke-DojoGit $playerbots @('rev-parse', 'HEAD')).text.Trim()

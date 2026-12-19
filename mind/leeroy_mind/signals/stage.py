@@ -1,12 +1,14 @@
 """Bounded historical screening, not a claim about a live guard having run."""
 from dataclasses import replace
 import sqlite3
+from types import SimpleNamespace
 
 from leeroy_mind.eval.talk import unawareness
 from leeroy_mind.guards import Draft, GuardStores, GuardsCfg, load_guards_config, review
 from leeroy_mind.claims.config import load_claims_config
 from leeroy_mind.config import ConfigError
 from leeroy_mind.nightly.budget import register_counter
+from leeroy_mind.storage.reads import read
 from . import store as S
 
 PER_NIGHT = 200
@@ -78,22 +80,29 @@ def screen_row(conn, row, *, guards, claims, facts, context, parent, vectors):
     return tuple(kinds)
 
 
+def _initial(store, human, window):
+    conn = store.conn
+    if not S.available(conn):
+        return None
+    try:
+        facts = unawareness.load_facts(conn)
+    except sqlite3.OperationalError:
+        facts = None
+    rows = {str(row['id']): row for row in _rows(conn, SimpleNamespace(human=human, window=window))}
+    return facts, rows
+
+
 async def stage_signals(ctx):
-    conn = ctx.store.conn
     config_path = ctx.settings.data_dir / 'mind.toml'
     guards = load_guards_config(config_path)
     try:
         claims = load_claims_config(config_path).enabled
     except ConfigError:
         claims = False
-    with ctx.store.transaction():
-        if not S.available(conn):
-            return
-        try:
-            facts = unawareness.load_facts(conn)
-        except sqlite3.OperationalError:
-            facts = None
-        rows = {str(row['id']): row for row in _rows(conn, ctx)}
+    initial = await read(ctx.store, _initial, ctx.human, ctx.window)
+    if initial is None:
+        return
+    facts, rows = initial
 
     async def one(unit):
         try:
@@ -106,8 +115,7 @@ async def stage_signals(ctx):
             # adjacency must not invent a conversation or a private source relationship.
             # Complete every read snapshot before yielding to embeddings: Capture has
             # its own WAL writer and may commit while this coroutine is suspended.
-            with ctx.store.transaction():
-                context, parent = context_for(conn,row)
+            context, parent = await read(ctx.store, lambda store: context_for(store.conn, row))
             vectors = {}
             if claims or guards.semantic_enabled:
                 selected = [row, *(context if parent else [])]
@@ -115,9 +123,9 @@ async def stage_signals(ctx):
                 if len(embedded) != len(selected):
                     raise ValueError('signal_embedding_count')
                 vectors = {r['id']: vector for r, vector in zip(selected, embedded, strict=True)}
-            with ctx.store.transaction():
-                kinds = screen_row(conn,row,guards=guards,claims=claims,facts=facts,
-                                   context=context,parent=parent,vectors=vectors)
+            kinds = await read(ctx.store, lambda store: screen_row(
+                store.conn,row,guards=guards,claims=claims,facts=facts,
+                context=context,parent=parent,vectors=vectors))
 
             def write(store):
                 try:

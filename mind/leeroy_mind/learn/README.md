@@ -267,7 +267,11 @@ are excluded before the night's batch limit, so they cannot crowd out other cred
 
 `choose(conn, guid, Context(..., settings=cfg))` returns family-to-id choices.
 The caller owns its transaction, and captures the choice IDs and `context.key`
-in the generation's recipe Snapshot. Disabled/frozen choices return stable control
+in the generation's recipe Snapshot. A live turn's unit (`apply.prepare`) takes the write lock
+first (`Store.write_first()`): `choose` reads, then seeds the arms, and a read-first write is
+refused at once, not waited for, while another connection (the signals' capture thread, writing
+its observation of the very line being answered) holds the lock; that killed the reply
+(CI 2026-12-05). Disabled/frozen choices return stable control
 IDs without writes or randomness, even on an old schema. Enabled choices reserve
 an attempted turn, so cancellation cannot inflate the exploration allowance.
 No more than floor(turns/5) choices per member explore an unqualified arm. Other

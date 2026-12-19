@@ -88,6 +88,37 @@ def test_cast_logout_zone_and_idle():
     assert w.human_idle(1000.0 + 301, idle_s=300)
 
 
+def test_zone_with_map_updates_the_continent():
+    w = make_world()
+    w.apply(Zone(1, 101, 1637, "Orgrimmar", map=1), 0.0)
+    assert w.place_of(101) == (1637, 1, True)
+    assert w.members[101].map == 1
+
+
+def test_a_zone_without_its_map_leaves_the_map_stale_until_one_is_seen():
+    """place_of says whether her map was seen at least as late as her zone: a zone event from an
+    older native carries no map, so the cast's continent no longer goes with the zone. Order
+    decides, not the clock: one second holds many events."""
+    w = make_world()
+    assert w.place_of(101) == (10, 0, True)  # the cast's own observation
+    w.apply(Zone(1, 101, 1637, "Orgrimmar"), 1.0)
+    assert w.place_of(101) == (1637, 0, False)
+    w.apply(Death(2, 101, 1, 0), 1.0)
+    assert w.place_of(101) == (1637, 1, True)
+    w.apply(Zone(3, 101, 14, "Durotar"), 1.0)
+    assert w.place_of(101) == (14, 1, False)
+    w.apply(Chat(ts=0, channel="discord:general", from_guid=101, from_name="x", to_guid=0,
+                 text="hi", map=0, zone=0), 2.0)
+    assert w.place_of(101) == (14, 1, False)  # a Discord line says nothing of where she is
+    w.apply(Chat(ts=0, channel="guild", from_guid=101, from_name="x", to_guid=0, text="hi",
+                 map=1, zone=14), 2.0)
+    assert w.place_of(101) == (14, 1, True)
+    w.apply(Zone(4, 101, 1637, "Orgrimmar"), 3.0)
+    w.apply(Cast(ts=0, members=(mem(101, zone=12),)), 3.0)  # a push carries both
+    assert w.place_of(101) == (12, 0, True)
+    assert w.place_of(999) == (0, -1, False)  # nobody the world knows
+
+
 def test_afk_events():
     w = make_world()
     w.apply(Zone(ts=0, guid=HUMAN, zone_id=10, zone_name="z"), 100.0)
@@ -192,3 +223,96 @@ def test_an_offline_ack_takes_her_out_until_she_shows_up_again():
     w.mark_offline(103, 1300.0)
     w.apply(AfkEvent(ts=0, guid=HUMAN, on=True), 1301.0)  # his events are not hers
     assert 103 not in w.online
+
+
+def out_tail(rows, n):
+    return [r.text for r in rows[-n:]]
+
+
+def test_recent_visible_collapses_his_paste_rows():
+    w = make_world()
+    w.human_called = "Rabbi"
+    texts = ["Details!: Damage Done for Trash Cleanup [0:16 EF]", "1. Qanyu ..... 5.13M (327.4k, 91.8%)",
+             "2. Belra ..... 168.7K (10.8k, 3.0%)"]
+    w.add_line(row("guild", 101, "morning", i=1, ts=1.0), 1.0)
+    for i, t in enumerate(texts, 2):
+        w.add_line(row("guild", HUMAN, t, i=i, ts=2.0 + i), 2.0 + i)
+    w.add_line(row("guild", 101, "nice", i=9, ts=9.0), 9.0)
+    w.add_line(row("guild", HUMAN, "<Food>: Belra", i=10, ts=10.0), 10.0)
+    w.add_line(row("guild", HUMAN, "good run tonight", i=11, ts=11.0), 11.0)
+    w.add_line(row("guild", HUMAN, "{rt8} Combat starts in 5", i=12, ts=12.0), 12.0)
+    w.add_line(row("guild", 101, "1. Belra ..... 168.7K (10.8k, 3.0%)", i=13, ts=13.0), 13.0)
+    out = w.recent_visible(101)
+    assert [r.text for r in out] == [
+        "morning", "(Rabbi pasted his damage meter: Details, Trash Cleanup, 0:16, 2 rows)", "nice",
+        "(Rabbi pasted a buff check: 1 check)", "good run tonight", "{rt8} Combat starts in 5",
+        "1. Belra ..... 168.7K (10.8k, 3.0%)"]  # his typed and DBM lines, and a member's rows, stay
+    assert [r.text for r in w.recent_visible(101, 3)] == out_tail(out, 3)
+    assert [r.text for r in w.recent_visible(101, channel="guild", keep=lambda r: r.from_guid == 101)] == [
+        "morning", "nice", "1. Belra ..... 168.7K (10.8k, 3.0%)"]
+
+
+def paste_world():
+    w = make_world()
+    w.human_called = "Rabbi"
+    return w
+
+
+def put(w, text, ts, i, channel="guild", to_guid=0):
+    w.add_line(row(channel, HUMAN, text, i=i, ts=ts, to_guid=to_guid), ts)
+
+
+def test_two_meters_with_their_own_heads_stay_two_summaries_with_their_own_time():
+    w = paste_world()
+    put(w, "Details!: Damage Done for Boss One [0:16 EF]", 100.0, 1)
+    put(w, "1. Qanyu ..... 5.13M (327.4k, 91.8%)", 100.3, 2)
+    put(w, "Details!: Healing Done for Boss Two [1:30 EF]", 299.0, 3)
+    put(w, "1. Belra ..... 1.13M (27.4k, 61.8%)", 299.3, 4)
+    out = w.recent_visible(101)
+    assert [(r.text, r.ts) for r in out] == [
+        ("(Rabbi pasted his damage meter: Details, Boss One, 0:16, 1 row)", 100.3),
+        ("(Rabbi pasted his healing meter: Details, Boss Two, 1:30, 1 row)", 299.3)]
+
+
+def test_a_new_head_splits_even_seconds_apart():
+    w = paste_world()
+    for i, (t, ts) in enumerate([("Details!: Damage Done for A [0:16 EF]", 10.0), ("1. Qanyu 5 (3.0k, 50.0%)", 10.3),
+                                 ("Details!: Healing Done for B [0:16 EF]", 11.0), ("1. Qanyu 5 (3.0k, 50.0%)", 11.3)]):
+        put(w, t, ts, i + 1)
+    assert len(w.recent_visible(101)) == 2
+
+
+def test_pastes_in_two_channels_or_to_two_people_are_two_summaries():
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1, channel="guild")
+    put(w, "2. Belra 4 (2.0k, 40.0%)", 10.3, 2, channel="guild")
+    put(w, "1. Coros 5 (3.0k, 50.0%)", 20.0, 3, channel="whisper", to_guid=101)
+    assert [r.channel for r in w.recent_visible(101)] == ["guild", "whisper"]
+
+
+def test_a_headless_burst_with_a_short_gap_is_one_summary_and_a_long_gap_splits():
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1)
+    put(w, "2. Belra 4 (2.0k, 40.0%)", 50.0, 2)  # 40 s later: still one burst
+    assert [r.text for r in w.recent_visible(101)] == ["(Rabbi pasted his meter: 2 rows)"]
+    put(w, "3. Coros 3 (1.0k, 30.0%)", 111.0, 3)  # 61 s after the last: its own
+    assert len(w.recent_visible(101)) == 2
+
+
+def test_a_change_of_recipient_splits_a_run():
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1, to_guid=0)
+    put(w, "2. Belra 4 (2.0k, 40.0%)", 10.3, 2, to_guid=7)
+    assert len(w.recent_visible(101)) == 2
+
+
+def test_a_change_of_channel_alone_or_of_kind_splits_a_run():
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1, channel="guild")
+    put(w, "2. Belra 4 (2.0k, 40.0%)", 10.3, 2, channel="officer")
+    assert [r.channel for r in w.recent_visible(102)] == ["guild", "officer"]
+    w = paste_world()
+    put(w, "1. Qanyu 5 (3.0k, 50.0%)", 10.0, 1)
+    put(w, " <Food>: Belra", 10.3, 2)
+    assert [r.text for r in w.recent_visible(101)] == ["(Rabbi pasted his meter: 1 row)",
+                                                        "(Rabbi pasted a buff check: 1 check)"]

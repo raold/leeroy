@@ -34,6 +34,15 @@ struct LeeroyConfig
     bool castGuard = true;
     bool queueFence = true;
     bool castArenaTeamsLeave = true;
+    bool pvpStandingEnable = true;
+    uint32 pvpStandingMinKills = 15;
+    uint32 pvpStandingWindowDays = 7;
+    uint32 pvpStandingResetHour = 6;
+    uint32 pvpStandingBotHonorPercent = 33;
+    bool instanceMapEnable = true;
+    uint32 instanceMapIntervalMs = 500;
+    bool battlegroundEnable = true;
+    uint32 battlegroundUpdateMs = 5000;   // 0: out of range, no bg_update
     std::string realmPlacesFile = "leeroy_places.csv";
     std::string realmItemsFile = "leeroy_items.csv";
 };
@@ -51,6 +60,10 @@ public:
     uint32 GuildId() const { return _guildId.load(); }
     uint32 HumanGuid() const { return _humanGuid.load(); }
     bool ExcludeFromOllama() const { return _excludeFromOllama.load(); }
+    bool InstanceMapEnabled() const { return _instanceMapEnabled.load(); }       // any thread
+    uint32 InstanceMapIntervalMs() const { return _instanceMapIntervalMs.load(); }
+    bool BattlegroundEnabled() const { return _battlegroundEnabled.load(); }          // any thread
+    uint32 BattlegroundUpdateMs() const { return _battlegroundUpdateMs.load(); }      // any thread; 0: no bg_update
 
     LeeroyCastRegistry& Cast() { return _cast; }
     Leeroy::Bridge& Bridge() { return _bridge; }
@@ -74,6 +87,10 @@ private:
     std::atomic<uint32> _guildId{21};
     std::atomic<uint32> _humanGuid{1};
     std::atomic<bool> _excludeFromOllama{true};
+    std::atomic<bool> _instanceMapEnabled{true};
+    std::atomic<uint32> _instanceMapIntervalMs{500};
+    std::atomic<bool> _battlegroundEnabled{true};
+    std::atomic<uint32> _battlegroundUpdateMs{5000};
     LeeroyCastRegistry _cast;
     Leeroy::Bridge _bridge;
 };

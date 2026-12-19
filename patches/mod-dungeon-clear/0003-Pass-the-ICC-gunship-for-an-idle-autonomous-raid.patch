@@ -1,4 +1,4 @@
-From 827505403b38dd32e530f7edaa58731de6c7980f Mon Sep 17 00:00:00 2001
+From 2da78d225add6a7324fd8ac87ffcca56f26ca377 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 07:47:55 -0500
 Subject: [PATCH 3/3] Pass the ICC gunship for an idle autonomous raid
@@ -22,10 +22,10 @@ Subject: [PATCH 3/3] Pass the ICC gunship for an idle autonomous raid
  create mode 100644 t/TestIcecrown.cpp
 
 diff --git a/README.md b/README.md
-index bced14e..c623054 100644
+index b514ba6..17e0ff1 100644
 --- a/README.md
 +++ b/README.md
-@@ -219,3 +219,18 @@ handed to testers without shell access.
+@@ -205,3 +205,18 @@ handed to testers without shell access.
  ## License
  
  AGPL-3.0-or-later (inherited from mod-playerbots). See `LICENSE`.
@@ -45,10 +45,10 @@ index bced14e..c623054 100644
 +A fresh instance or its normal reset is needed to play gunship after this pass;
 +the automatic pass never resets a saved instance. Mixed/human raids are unchanged.
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
-index 46f9cec..fcba3e6 100644
+index f71eb37..1b54cf5 100644
 --- a/mod-dungeon-clear.cmake
 +++ b/mod-dungeon-clear.cmake
-@@ -123,6 +123,7 @@ if (BUILD_TESTING)
+@@ -124,6 +124,7 @@ if (BUILD_TESTING)
              "${MOD_PATH}/t/TestTrialOfTheChampion.cpp"
              "${MOD_PATH}/t/TestTrialOfTheCrusader.cpp"
              "${MOD_PATH}/t/TestUlduar.cpp"
@@ -69,10 +69,10 @@ index 3dd4605..9a62ebf 100644
              RegisterKarazhanEvents(t);
              return t;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index e931b1a..69dfde3 100644
+index 1d5bba8..6236e10 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-@@ -5416,6 +5416,7 @@ namespace DcUlduar
+@@ -5415,6 +5415,7 @@ namespace DcUlduar
  // Ulduar (603) — TWO events: the Leviathan pass (conditional) and Razorscale's
  // commander (anchored). See UlduarEvents.cpp.
  void RegisterUlduarEvents(std::vector<DungeonEvent>& out);
@@ -433,6 +433,3 @@ index 23a504d..a5dfdbe 100755
  
  echo "----------------------------------------------------------"
  echo "Tests completed successfully!"
--- 
-2.56.0.windows.2
-

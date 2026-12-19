@@ -155,6 +155,15 @@ def test_http_admin_methods_headers_timeouts_and_reads(monkeypatch):
     assert default.timeouts == [30.0, 30.0, 120.0]
 
 
+def test_http_admin_loaded_rows_carry_size(monkeypatch):
+    capture_urlopen(monkeypatch, ps={"models": [
+        {"name": "a:1", "size": 19_000_000_000, "size_vram": 18_000_000_000},
+        {"name": "b:1", "size_vram": 5}, {"name": "c:1", "size": "big"}, {"name": "d:1", "size": True}]})
+    rows = run(HttpOllamaAdmin("http://localhost:11434").loaded())
+    assert rows[0] == {"name": "a:1", "size": 19_000_000_000, "size_vram": 18_000_000_000}
+    assert [r["size"] for r in rows[1:]] == [0, 0, 0] and rows[1]["size_vram"] == 5
+
+
 def test_http_admin_preload_options_ride_along_only_when_given(monkeypatch):
     sent = capture_urlopen(monkeypatch)
     a = HttpOllamaAdmin("http://localhost:11434")

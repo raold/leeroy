@@ -28,6 +28,9 @@ _I64, _U32 = (1 << 63) - 1, (1 << 32) - 1
 _ID = re.compile(r"(0|[1-9][0-9]{0,18})-(0|[1-9][0-9]{0,9})-(0|[1-9][0-9]{0,9})\Z")
 _CONTEXT = re.compile(r"(0|[1-9][0-9]{0,9}):(0|[1-9][0-9]{0,9}):([0-3])\Z")
 _ARRAYS = ("xs", "ys", "o", "hp", "power", "target")
+# A member's pose: headings (o) and heights (zs), sent only to a mind that asked for them, so a
+# member track has each for every second or not at all; the boss has headings and never heights.
+_POSE = ("o", "zs")
 
 
 def _int(value, low=0, high=_I64):
@@ -156,20 +159,22 @@ def _death_ok(d):
 
 def _track_ok(t):
     if not (_int(t.ts) and _int(t.who, 0, _U32) and _int(t.entry, 0, _U32)
-            and _int(t.from_s, 0, MAX_SECONDS - 1) and all(type(getattr(t, k)) is tuple for k in _ARRAYS)
+            and _int(t.from_s, 0, MAX_SECONDS - 1) and all(type(getattr(t, k)) is tuple for k in (*_ARRAYS, "zs"))
             and type(t.casts) is tuple and len(t.casts) <= 64):
         return False
     n = len(t.xs)
     if n > 600 or t.from_s + n > MAX_SECONDS or len(t.ys) != n or len(t.hp) != n:
         return False
     if t.who:
-        if t.entry or len(t.power) != n or t.o or t.target or t.casts or not n:
+        if (t.entry or len(t.power) != n or any(len(getattr(t, k)) not in (0, n) for k in _POSE)
+                or t.target or t.casts or not n):
             return False
-    elif len(t.o) != n or len(t.target) != n or t.power or not n and (not t.casts or t.from_s):
+    elif len(t.o) != n or len(t.target) != n or t.power or t.zs or not n and (not t.casts or t.from_s):
         return False
     bounds = {"xs": (-(1 << 31), (1 << 31) - 1), "ys": (-(1 << 31), (1 << 31) - 1),
-              "o": (-(1 << 15), (1 << 15) - 1), "hp": (0, 100), "power": (0, 100), "target": (0, _U32)}
-    if any(not _int(value, *bounds[key]) for key in _ARRAYS for value in getattr(t, key)):
+              "o": (-(1 << 15), (1 << 15) - 1), "hp": (0, 100), "power": (0, 100), "target": (0, _U32),
+              "zs": (-(1 << 31), (1 << 31) - 1)}
+    if any(not _int(value, *bounds[key]) for key in (*_ARRAYS, "zs") for value in getattr(t, key)):
         return False
     return all(type(c) is p.TrackCast and _int(c.spell, 1, _U32)
                and _int(c.at_s, 0, MAX_SECONDS) for c in t.casts)
@@ -285,7 +290,8 @@ class PullAssembler:
         for key in sorted(parts.tracks):
             t = parts.tracks[key]
             owner = (t.who, t.entry)
-            data = tracks.setdefault(owner, {"at_s": [], **{k: [] for k in _ARRAYS}})
+            data = tracks.setdefault(owner, {"at_s": [], **{k: [] for k in _ARRAYS},
+                                             **({"zs": []} if t.who else {})})
             times = list(range(t.from_s, t.from_s + len(t.xs)))
             if (t.who and t.who not in parts.members or not t.who and t.entry != h.boss_entry
                     or times and times[-1] * 1000 >= duration
@@ -297,11 +303,22 @@ class PullAssembler:
             data["at_s"].extend(times)
             for name in _ARRAYS:
                 data[name].extend(getattr(t, name))
+            if t.who:
+                data["zs"].extend(t.zs)
             if t.casts:
                 cast_chunks += 1
                 casts.extend(t.casts)
         if cast_chunks > 1 or len(casts) > 64 or any(c.at_s * 1000 > duration for c in casts):
             complete = False
+        for (who, _), data in tracks.items():
+            # A pose some chunks lack is dropped, never misaligned with at_s; none at all keeps
+            # the shape older natives stored.
+            if who:
+                for name in _POSE:
+                    if len(data[name]) != len(data["at_s"]):
+                        data[name] = []
+                if not data["zs"]:
+                    del data["zs"]
         return PullRecord(h, members, deaths, tracks, tuple(sorted(casts, key=lambda c: (c.at_s, c.spell))), complete)
 
 

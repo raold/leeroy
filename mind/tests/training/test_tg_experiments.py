@@ -98,6 +98,29 @@ def test_trials_open_only_on_farm_and_actual_28_day_receipts(fake, experiment):
     assert asyncio.run(exp.open_trials()) == 0
 
 
+@pytest.mark.parametrize("verdict, ready", [(.5, True), (-0.4, True), (-17.0, True), (1.0, True),
+                                            (1.5, False), (float("nan"), False), (None, False), (True, False)])
+def test_ready_uses_the_gates_own_rule_whatever_the_sign(fake, experiment, verdict, ready):
+    # The gate passes any finite mean at most gate_max_ms (gate.verdict_passes); a passed gate
+    # with a negative mean must open trials as surely as the applier acts on it.
+    exp, _ = experiment
+    meta(fake, "tg_gate", {"phase": "passed", "verdict_ms": verdict})
+    assert exp.ready() is ready
+
+
+def test_a_negative_mean_passes_the_gate_and_then_experiments(fake, experiment):
+    from leeroy_mind.training.gate import gate_passed, verdict_passes
+    exp, _ = experiment
+    assert verdict_passes(-0.4, 1.0) and verdict_passes(1.0, 1.0) and not verdict_passes(1.01, 1.0)
+    assert not verdict_passes(float("inf"), 1.0) and not verdict_passes(True, 1.0) and not verdict_passes(None, 1.0)
+    saved = {"phase": "passed", "raids": 12, "verdict_ms": -0.4}
+    assert gate_passed(saved, fake.cfg.gate_max_ms)
+    meta(fake, "tg_gate", saved)
+    assert exp.ready()
+    meta(fake, "tg_gate", {**saved, "phase": "failed"})
+    assert not exp.ready()
+
+
 def test_nonfarm_does_not_open(fake, experiment):
     exp, _ = experiment
     candidate(fake)

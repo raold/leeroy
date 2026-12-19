@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import conf, mysql, srp6
-from .layout import Layout, LayoutError, norm, under
+from .layout import Layout, LayoutError, norm, same, under
 
 RULES = "scripts/dojo/training-rules.json"
 # E-cores 16-23 of the 14900KS (Windows lists P-core threads first): the training worker stays off the cores the
@@ -71,6 +71,35 @@ def stage_binaries(layout: Layout, log=print) -> dict:
     return receipt
 
 
+def link_exe_configs(layout: Layout, log=print) -> str:
+    """Core #28351 (36f812e9e) reads module configs on Windows from <exe dir>/configs/ instead of configs/ beside the
+    working directory. The staged exe is in bin/ and the worldserver runs from the instance, so bin/configs becomes a
+    link (a junction on Windows) to the instance's configs/: the new core finds them there, an older core still reads
+    configs/ from the instance, and both read the one copy the preflight checks. Idempotent; refuses anything else at
+    bin/configs and a configs folder in the live install. Returns 'linked' or 'kept'."""
+    target = layout.configs
+    if not target.is_dir():
+        raise LayoutError(f"no {norm(target)}; run realm provision first")
+    resolved = norm(os.path.realpath(target))
+    for key in ("configs", "build"):  # as the preflight's config target check
+        area = layout.production.get(key)
+        if isinstance(area, str) and area and under(resolved, norm(os.path.realpath(area))):
+            raise LayoutError(f"refusing to link {norm(layout.bin / 'configs')} to {resolved}, inside the live {key}")
+    link = layout.bin / "configs"
+    if link.is_symlink() or link.is_junction() or link.exists():
+        if (link.is_symlink() or link.is_junction()) and same(norm(os.path.realpath(link)), resolved):
+            return "kept"
+        raise LayoutError(f"{norm(link)} exists and is not a link to {norm(target)}; move it away, then provision")
+    layout.bin.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+    log(f"linked {norm(link)} -> {norm(target)} (module configs beside the exe, core #28351)")
+    return "linked"
+
+
 def db_info(layout: Layout, kind: str, password: str) -> str:
     return f"{layout.host};{layout.db_port};{layout.db_user};{password};{layout.schemas[kind]}"
 
@@ -118,11 +147,12 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
         dist_text = dist_path.read_text(encoding="utf-8")
         if name == "worldserver.conf":
             # Module loggers are valid core logging registrations, but do not
-            # appear in the core .dist. Add only these two reviewed slots;
+            # appear in the core .dist. Add only these reviewed slots;
             # conf.render still refuses every other missing override.
             present = conf.parse(dist_text)
-            for key in ("Appender.DungeonClear", "Logger.playerbots.dungeonclear"):
-                if key not in present:
+            for key in ("Appender.DungeonClear", "Logger.playerbots.dungeonclear",
+                        "Appender.WormRoute", "Logger.playerbots.toc_worm"):
+                if key not in present and key in file_rules.training:
                     dist_text = dist_text.rstrip() + f'\n{key} = ""\n'
         overrides = dict(file_rules.training)
         overrides.update(values[name])
@@ -174,6 +204,7 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
     mysql.restrict_to_owner(layout.tmp)
     note = mysql.restrict_to_owner(layout.configs)
     log(f"wrote {len(written)} training configs into {norm(layout.configs)} ({note})")
+    link_exe_configs(layout, log=log)
     return written
 
 

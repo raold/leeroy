@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from weakref import WeakValueDictionary
 
 from leeroy_mind.awareness import CardContext, CardSources, ContextItem, card
+from leeroy_mind.awareness.card import GAME_CHANNELS
 from leeroy_mind.bond.policy import eligible as bond_eligible
 from leeroy_mind.tuning.effective import dials_of
 from leeroy_mind.console.feed import read as read_only
@@ -235,8 +236,10 @@ class LiveReview:
             raw, to = turn.channel, turn.to_guid
         member = e.world.members.get(turn.speaker)
         readers = tuple(e.world.audience(raw,from_guid=turn.speaker,to_guid=to,zone=getattr(member,"zone",0)))
+        # place_of: her (zone, map, map current) captured here, as a plain lookup of a copy
         world = SimpleNamespace(members=dict(e.world.members),online=frozenset(e.world.online),
-                                group=e.world.group,human_guid=e.world.human_guid)
+                                group=e.world.group,human_guid=e.world.human_guid,
+                                place_of={turn.speaker: e.world.place_of(turn.speaker)}.get)
         app = getattr(e, 'server_app', None)
         server = app is not None and app.server is not None
         state_inputs = None
@@ -406,15 +409,23 @@ class LiveReview:
         # her bench and raid counts only where the talk is about raids and rosters
         planning = (not (e._coherent() and e._core_on()) or "raid" in raw or "officer" in raw or bool(
             _PLANNING.search(" ".join(h.text for h in history[-3:]))))
+        # a game turn's Chat shows its channel's lines already: its card repeats none of them, and
+        # keeps only her Discord DM's photo lines (history's "Earlier in your Discord DM"), which
+        # no Chat shows
+        game = raw in GAME_CHANNELS
+        # [talk] episodes: a game turn's "What just happened" block (Pipeline._compose_prompt, on
+        # the same channels) says her episodes, so the card leaves them out (CardContext.recent)
+        episodes = getattr(getattr(e.cfg, "talk", None), "episodes", False) is True
         context = CardContext(channel=raw, to_guid=to, readers=readers, purpose=purpose,
             attendance=planning, day_plans=getattr(getattr(e.cfg, 'life', None), 'day_plans', False),
-            thread=tuple(item(h) for h in history[-8:]), reply_to=parent, pins=pins,
+            thread=tuple(item(h) for h in [h for h in history if not game or h.channel == "dm"][-8:]),
+            reply_to=None if game else parent, pins=pins,
             discord_events=tuple(events[-4:]), now=now,names=names,
             romance_activities=bond[0] and not is_group(raw), jealousy=0 if is_group(raw) else bond[1], server=observed.server,
             here=here, self_line=self_line, holidays=getattr(e, 'culture_calendar', False),
             intents=intents, decisions=bool(getattr(e, 'decisions_enabled', False)),
             decision_kinds=getattr(e, 'decisions_kinds', None),
-            grounded=bool(getattr(meta, 'wow_grounded', False)))
+            grounded=bool(getattr(meta, 'wow_grounded', False)), recent=not (game and episodes))
         observation = card(CardSources(conn,world=observed.world),turn.speaker,context=context)
         def clean(text):
             if not close:

@@ -13,10 +13,11 @@
   it (judge.public).
 
 Left out everywhere: spoken lines (voice rooms; a whisper the voice service voiced, `voice_line`;
-his push-to-talk transcribed into a whisper, `voice_heard`; Discord voice notes), addon pastes
-(Recount and the like, his only), deleted and bot messages, and chat_line's mirror of Discord rows
-(the Discord store is the source for those). His lines are origin "human" from his guid; a
-member's are origin "mind". Read only: every query is a SELECT."""
+his push-to-talk transcribed into a whisper, `voice_heard`; Discord voice notes), machine text
+(addon pastes, boss-mod announces and GM commands: talk.pastes.machine_kind), deleted and bot
+messages, and chat_line's mirror of Discord rows (the Discord store is the source for those).
+His lines are origin "human" from his guid; a member's are origin "mind". Read only: every query
+is a SELECT."""
 import json
 import re
 import sqlite3

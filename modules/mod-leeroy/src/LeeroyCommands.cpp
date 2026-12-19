@@ -66,7 +66,7 @@ std::string ExecuteExtension(Leeroy::Command const& cmd, std::int64_t now)
         commandSerial = cmd.connectionSerial;
         LeeroyCommandResult const result = it->second(cmd.raw);
         if (result.deferred) return {};
-        return Leeroy::EncodeAck(now, cmd.id, result.ok, result.error);
+        return Leeroy::EncodeAck(now, cmd.id, result.ok, result.error, result.unavailable);
     }
     catch (std::exception const& e)
     {

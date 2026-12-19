@@ -1,10 +1,12 @@
-"""One process-wide admission gate for the owner's persisted GPU pause."""
+"""One process-wide admission gate for the owner's persisted GPU pause, also closed while a GPU run
+of another process still holds the GPU (`held`: gputrain's late CLI-mode run)."""
 import asyncio
 
 
 class PauseGate:
     def __init__(self, paused=False):
-        self.paused = paused
+        self.own = paused   # GpuControl's pause: his Free GPU, or a GPU run's own pause
+        self.held = False   # another process's GPU run still holds the GPU, whatever the pause
         self._ready = asyncio.Event()
         if not paused:
             self._ready.set()
@@ -12,9 +14,27 @@ class PauseGate:
         self._pause_cancelled = set()
         self._lingering = set()
 
+    @property
+    def paused(self):
+        """Closed: model requests are refused (GpuPaused) and wait() waits."""
+        return self.own or self.held
+
+    @paused.setter
+    def paused(self, value):
+        self.own = value
+
     def set(self, paused):
-        self.paused = paused
-        (self._ready.clear if paused else self._ready.set)()
+        self.own = paused
+        self._sync()
+
+    def hold(self, held):
+        """Closes the gate while another process's GPU run holds the GPU (independent of the pause:
+        ending the pause leaves it closed), and opens it again, unless a pause stands, once it does not."""
+        self.held = bool(held)
+        self._sync()
+
+    def _sync(self):
+        (self._ready.clear if self.paused else self._ready.set)()
 
     def check(self):
         if self.paused:

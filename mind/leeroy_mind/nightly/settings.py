@@ -95,7 +95,8 @@ class NightlySettings:
     questions_min_new: int = 0
     profile_per_night: int = 1
     interview_members: int = 8
-    turing_windows: int = 8  # [turing] windows: blind-judge calls a night (turing.night)
+    turing_pairs: int = 40  # [turing] pairs: forced-choice test pairs a night (turing.night)
+    turing_baseline_pairs: int = 40  # the one-time baseline's pairs (turing.night; budget may cut)
 
 
 def load_life(path: Path) -> int:
@@ -148,7 +149,7 @@ def load_settings(cfg: MindConfig, data_dir: Path, *, culture=None) -> NightlySe
         romance_activities=cfg.romance.activities,
         member_romance=load_drama_config(data_dir / "mind.toml").member_romance,
         drama_threads=load_drama_config(data_dir / "mind.toml").threads,
-        turing_windows=load_turing(data_dir / "mind.toml").windows)
+        turing_pairs=load_turing(data_dir / "mind.toml").pairs)
 
 
 def _at_six(day: date, tz: tzinfo) -> float:

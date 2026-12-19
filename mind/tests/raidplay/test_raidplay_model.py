@@ -223,3 +223,32 @@ def test_cover_and_growing_cloud_areas_have_distinct_geometry():
                         ("los", 'area = "caster_reach"')):
         with pytest.raises(PlaybookError):
             load_files(_doc(kind=kind, extra=extra))
+
+
+def _phases(text):
+    return {"toc.toml": _doc()["toc.toml"].replace(b'phase = [{ id = "main", name = "Main" }]', text.encode())}
+
+
+def test_a_no_tank_phase_must_be_placed_by_the_data():
+    # Placed: the first phase or one with hp_below/after, followed by none or by one with hp_below/after.
+    ok = load_files(_phases('phase = [{ id = "up", name = "Up", no_tank = true }, '
+                            '{ id = "down", name = "Down", after = 60 }]'))
+    assert [p.no_tank for p in ok.boss(649, 4).phases] == [True, False]
+    last = load_files(_phases('phase = [{ id = "a", name = "A" }, { id = "b", name = "B", hp_below = 30, no_tank = true }]'))
+    assert last.boss(649, 4).phases[1].no_tank
+    for text in ('phase = [{ id = "a", name = "A", no_tank = true }, { id = "b", name = "B" }]',
+                 'phase = [{ id = "a", name = "A" }, { id = "b", name = "B", no_tank = true }, '
+                 '{ id = "c", name = "C", after = 9 }]',
+                 'phase = [{ id = "a", name = "A", no_tank = true }, '
+                 '{ id = "b", name = "B", after = { "10" = 5 } }]'):
+        with pytest.raises(PlaybookError, match="no_tank needs a phase the data places"):
+            load_files(_phases(text))
+    with pytest.raises(PlaybookError, match="no_tank must be a boolean"):
+        load_files(_phases('phase = [{ id = "a", name = "A", no_tank = 1 }]'))
+
+
+def test_kelthuzad_phase_one_is_the_only_no_tank_phase():
+    # He sits non-attackable on his throne until 228 s (boss_kelthuzad.cpp); no other phase's
+    # span is placed by the data (Deathwhisper's barrier and Thorim's arena end at no time or mark).
+    marked = [(b.key, p.id) for b in raidplay.load().bosses() for p in b.phases if p.no_tank]
+    assert marked == [((533, 14), "adds")]

@@ -10,6 +10,10 @@ own savepoint of the line's transaction; a failure is logged by its code and swa
 is never slowed, changed or lost by it (only SQLite's own rollback of the whole transaction is
 raised again, as it would be without capture).
 
+When the capture is on, each live turn's composition time (the engine's instruction hooks run
+just before it composes) is kept by turn id and written into the row's shape as `composed`: the
+perception harness counts only what happened before it as what the prompt could have known.
+
 Rows older than RETENTION_S are deleted: at the mind's start whatever the switch says, and each
 night by the model-free stage `bakeoff`, which is attached while the switch is on or captured rows
 remain. Logs carry ids and counts only."""
@@ -26,6 +30,7 @@ RETENTION_S = 14 * 86400
 STAGE = "bakeoff"
 AFTER = "threads"
 KEPT = 8  # the model calls a generation keeps for its line: the first, then the latest
+COMPOSED_KEPT = 256  # composition times kept by turn id until their lines are recorded
 _log = logging.getLogger("leeroy_mind")
 
 
@@ -122,11 +127,16 @@ def _think(req: dict):
 
 
 def record(conn: sqlite3.Connection, sent: dict, first: dict | None, *, calls: int, ts: float,
-           line_id: int, discord_id: int | None, guid: int, channel: str, kind: str) -> int:
+           line_id: int, discord_id: int | None, guid: int, channel: str, kind: str,
+           composed: float | None = None) -> int:
     """One captured turn, its first line's ref in refs: the sent call, and the generation's first
-    call when that is another one. The new row's id."""
+    call when that is another one; `composed`, when its prompt was composed, in its shape. The new
+    row's id."""
     ref = f"d:{discord_id}" if discord_id is not None else f"c:{line_id}"
     f = first or {}
+    shape = dict(sent["shape"])
+    if composed is not None and composed <= ts:
+        shape["composed"] = composed
     cur = conn.execute(
         "INSERT INTO bakeoff_turn(ts, line_id, discord_id, refs, guid, channel, kind, calls, attempt, "
         "beat, want, model, think, options, messages, reply, done_reason, first_model, first_think, "
@@ -141,7 +151,7 @@ def record(conn: sqlite3.Connection, sent: dict, first: dict | None, *, calls: i
          json.dumps(f["options"]) if first else None,
          json.dumps(f["messages"], ensure_ascii=False) if first else None,
          (f.get("reply") or "") if first else None, f.get("done_reason"),
-         json.dumps(sent["shape"])))
+         json.dumps(shape)))
     return cur.lastrowid
 
 
@@ -184,7 +194,8 @@ def on_record(pipeline, turn, meta, *, line_id: int, discord_id: int | None, now
                 meta.bakeoff_row = None if sent is None else record(
                     store.conn, sent, first, calls=requests[-1]["index"] + 1, ts=now,
                     line_id=line_id, discord_id=discord_id, guid=turn.speaker,
-                    channel=turn.channel, kind=turn.kind.value)
+                    channel=turn.channel, kind=turn.kind.value,
+                    composed=getattr(pipeline, "bakeoff_composed", {}).get(meta.turn_id))
             else:
                 add_ref(store.conn, row, line_id=line_id, discord_id=discord_id)
     except Exception as e:  # capture must never cost the turn its line
@@ -194,6 +205,21 @@ def on_record(pipeline, turn, meta, *, line_id: int, discord_id: int | None, now
         meta.bakeoff_row = None
     finally:
         meta.bakeoff_requests.clear()
+
+
+def stamp_compositions(engine, clock) -> None:
+    """Keep each live turn's composition time by turn id (COMPOSED_KEPT at most, the oldest
+    dropped first) in `engine.bakeoff_composed`, for on_record. The stamp is an instruction hook:
+    those run just before a turn composes. It never changes the instruction."""
+    composed: dict[str, float] = {}
+    engine.bakeoff_composed = composed
+
+    def stamp(turn, meta, instruction: str) -> str:
+        composed[meta.turn_id] = clock.now()
+        while len(composed) > COMPOSED_KEPT:
+            del composed[next(iter(composed))]
+        return instruction
+    engine.add_instruction_hook(stamp)
 
 
 async def stage_bakeoff(ctx) -> None:
@@ -209,10 +235,13 @@ async def stage_bakeoff(ctx) -> None:
 
 
 def attach(app):
-    """At the mind's start: read the switch, prune, and add the nightly prune while there is
-    anything to prune. The talk engine reads `bakeoff_capture`."""
+    """At the mind's start: read the switch (on: stamp each turn's composition time), prune, and
+    add the nightly prune while there is anything to prune. The talk engine reads
+    `bakeoff_capture`."""
     cfg = load(app.data_dir / "mind.toml")
     app.engine.bakeoff_capture = cfg.capture
+    if cfg.capture:
+        stamp_compositions(app.engine, app.clock)
     try:
         with app.store.transaction():
             gone = prune(app.store.conn, now=app.clock.now())

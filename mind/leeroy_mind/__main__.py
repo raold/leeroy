@@ -1630,6 +1630,9 @@ def main(argv: list[str] | None = None, *, make_llm=None) -> int:
     if argv and argv[0] == "training":
         from .training.cli import training_main
         return training_main(argv[1:])
+    if argv and argv[0] == "telemetry":
+        from .telemetry.cli import telemetry_main
+        return telemetry_main(argv[1:])
     if argv and argv[0] == "realm":
         from .realm.cli import realm_main
         return realm_main(argv[1:])
@@ -1700,6 +1703,7 @@ def main(argv: list[str] | None = None, *, make_llm=None) -> int:
     parser = argparse.ArgumentParser(prog="leeroy_mind")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("training", help="training ledger, gate, reports and spell checks")
+    sub.add_parser("telemetry", help="telemetry move: what the owner movement tap has kept in move.db")
     sub.add_parser("realm", help="realm status and titles, the data steps, and release of a stuck root "
                    "with the mind stopped")
     sub.add_parser("tuning", help="the owner's persona dials: status, history, and undo or "

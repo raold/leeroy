@@ -27,6 +27,7 @@ from leeroy_mind.discord.store import DiscordRefused
 from leeroy_mind.logs import log as log_event
 from leeroy_mind.memory.privacy import DONT_TELL_RE
 from leeroy_mind.protocol import Chat
+from leeroy_mind.signals import flags
 
 LINE_KEY = "discord:line:{}"  # meta: his post's id -> the id of its chat line
 
@@ -41,6 +42,7 @@ WORDS = {
     "deleted": "That message was deleted.",
     "not_yours": "That message isn't yours.",
     "not_emoji": "That isn't a single emoji.",
+    "not_a_member_line": "The bot flag is for a member's message.",
     "too_many": "That message has 20 different reactions already.",
     "too_many_pins": "That channel has 50 pinned messages already.",
     "exists": "That message already has a thread.",
@@ -217,7 +219,14 @@ class DiscordDesk:
             thread = dstore.open_thread(store, message, name=args["name"], now=now)
             self._his_action()
             return {"ok": True, "id": thread}
-        if action == "react":
+        if action == "react" and args["emoji"] in flags.BOT_EMOJI:
+            self._flag_bot(message, me, now)
+            self._his_action()
+            return {"ok": True, "flagged": True}
+        if action == "unreact" and args["emoji"] in flags.BOT_EMOJI:
+            with store.transaction():
+                flags.unflag(store.conn, ref=f"d:{message}")
+        elif action == "react":
             from leeroy_mind.culture.config import app_emoji
             dstore.react(store, message, member=me, emoji=args["emoji"], now=now, custom=app_emoji(app))
             self._signal_reactions(message, me)
@@ -268,6 +277,21 @@ class DiscordDesk:
                             negative="react_negative" in kinds)
         except Exception as e:
             log_event("discord_signal_failed", level=logging.WARNING, error=type(e).__name__)
+
+    def _flag_bot(self, message: int, me: int, now: float) -> None:
+        """His 🤖 on a member's message is a bot-moment flag, never a reaction row: only a
+        live message by someone else counts (Discord reactions here are only ever his)."""
+        store = self.app.store
+        row = store.conn.execute(
+            "SELECT channel, author, deleted FROM discord_message WHERE id = ?", (message,)).fetchone()
+        if row is None or row[2] is not None or row[1] == me or row[1] <= 0:
+            raise DiscordRefused("not_a_member_line")
+        channel, author = row[0], row[1]
+        family = "private" if layout.dm_peer(channel) is not None else "discord"
+        with store.transaction():
+            flags.flag(store.conn, ref=f"d:{message}", guid=author, family=family,
+                       source="discord", now=now)
+        log_event("owner_flag", source="discord", guid=author)
 
     def _spawn_photo(self, work, *, memory=None) -> None:
         task = asyncio.create_task(work, name='discord-photo')

@@ -61,6 +61,7 @@ from leeroy_mind.nightly.budget import register_counter
 from leeroy_mind.nightly.ground import LEAVES_RE
 from leeroy_mind.nightly.llm import ReflectionError, schema, system_prompt
 from leeroy_mind.nightly.runner import NightContext
+from leeroy_mind.nightly.reads import read_context
 from leeroy_mind.personas.screens import names_real_name
 from leeroy_mind.storage.rows import MemoryRow
 from leeroy_mind.talk.filters import find_tells, is_silence, repair
@@ -862,7 +863,10 @@ async def stage_realm(ctx: NightContext, *, live: Callable[[], bool] | None = No
                    + ([] if night.guild > 0 else ["guild_name_missing"]))
         log("realm_night_unready", level=logging.WARNING, night=ctx.night,
             reason=",".join(reasons or ["blocklist_unreadable"]))
-    await ctx.map_units(STAGE, plan_units(ctx, night), night.run)
+    units = await read_context(ctx, plan_units)
+    if (live is not None and not live()) or not realm_enabled(ctx):
+        return
+    await ctx.map_units(STAGE, units, night.run)
 
 
 def attach(realm):

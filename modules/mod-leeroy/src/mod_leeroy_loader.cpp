@@ -7,6 +7,11 @@ void AddSC_leeroy_guild_life();
 void AddSC_leeroy_training();
 void AddSC_leeroy_realm();
 void AddSC_leeroy_queue_fence();
+void AddSC_leeroy_raid_completion();
+void AddSC_leeroy_pvp_standing();
+void AddSC_leeroy_instance_map();
+void AddSC_leeroy_owner_move();
+void AddSC_leeroy_owner_flag();
 
 void Addmod_leeroyScripts()
 {
@@ -17,4 +22,9 @@ void Addmod_leeroyScripts()
     AddSC_leeroy_training();
     AddSC_leeroy_realm();
     AddSC_leeroy_queue_fence();
+    AddSC_leeroy_raid_completion();
+    AddSC_leeroy_pvp_standing();
+    AddSC_leeroy_instance_map();
+    AddSC_leeroy_owner_move();
+    AddSC_leeroy_owner_flag();
 }

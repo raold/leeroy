@@ -71,8 +71,17 @@ jobs:
         if: ${{ !cancelled() && steps.plan.conclusion == 'success' && contains(steps.plan.outputs.checks, 'identifiers') }}
         run: bash "$RUNNER" --ci --only identifiers "$BASE" | tee -a "$RUNNER_TEMP/verify.txt"
 
-      - name: Patch series on upstream, with the pin guard
+      # The series must apply to the live install's own upstream bases (the same pins as build.yml), since that is what
+      # a release applies them to. The check against the newest upstream tips is not here: it runs nightly as the job
+      # `upstream-tip` in patches.yml and opens an issue, so an upstream change cannot freeze merges. Bump these pins
+      # with build.yml's pins after `ac-update.sh` moves the live checkouts:
+      #   git -C azerothcore-wotlk/modules/<module> merge-base HEAD origin/master
+      - name: Patch series on the live install's bases, with the pin guard
         if: ${{ !cancelled() && steps.plan.conclusion == 'success' && contains(steps.plan.outputs.checks, 'patches') }}
+        env:
+          VERIFY_UPSTREAM_PLAYERBOTS_REF: 43b4ac6485330712854280fb476ba8fbf5188350
+          VERIFY_UPSTREAM_DUNGEON_CLEAR_REF: 92b250f98829f3334f29fe9f68fef7e21f7d141e
+          VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF: 6075543c588d60af6a543bb6892839d1fe2c8e44
         run: bash "$RUNNER" --ci --only patches "$BASE" | tee -a "$RUNNER_TEMP/verify.txt"
 
       - name: Migrations on a fixture database at the base's schema

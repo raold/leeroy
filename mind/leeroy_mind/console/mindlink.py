@@ -55,11 +55,14 @@ class MindLink:
             raise LinkError("the mind is not listening where control.json says")
         return record
 
-    def call(self, pids, op: str, args: dict | None = None, *, timeout: float = STATUS_S) -> dict:
-        """The endpoint's answer to one request; LinkError when it cannot be had."""
+    def call(self, pids, op: str, args: dict | None = None, *, timeout: float = STATUS_S,
+             by: str | None = None) -> dict:
+        """The endpoint's answer to one request; LinkError when it cannot be had. `by` (a gpu_run
+        request only) names who asks: the GPU run CLI sends "cli"."""
         record = self.locate(pids)
+        extra = {} if by is None else {"by": by}
         try:
-            return self._request(record["port"], record["key"], op, args, timeout=timeout)
+            return self._request(record["port"], record["key"], op, args, timeout=timeout, **extra)
         except (OSError, ValueError) as e:
             raise LinkError(f"the control endpoint did not answer ({type(e).__name__})",
                             unanswered=True) from None

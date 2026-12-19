@@ -30,6 +30,9 @@ What it looks at:
 - the Realm on in mind.toml with a screen that cannot be ready (realm/blocklist.txt unavailable, or
   no cached guild name: a FAIL), the newest weekly evaluation incomplete, no secret probe ever
   recorded while secrets exist, and offline raids blocked on each of the last 3 days (notes);
+- GPU runs (gputrain): a FAIL while a run's live model is marked not restored
+  (restore_failed.json) or a run held the GPU with its detector blind (detector_blind.json),
+  each named by its code; a note while a run is under way (active.json);
 - his messages of the last 24 h that no member answered within 5 minutes (talk/owed.py's
   count: a note from one, a FAIL from OWNER_UNANSWERED_FAIL), by medium, counts only; with
   [life] availability above 0 (meta life:availability) within her day's bounds instead.
@@ -1305,6 +1308,7 @@ def _activity(root: Path, data: Path, now: float, open_log=None) -> list[Check]:
                 _guarded("offline-days", _offline_days, conn, now),
                 _guarded("training-lab", _training_lab, conn, now),
                 _guarded("gpu-pause", _gpu_pause, conn, now),
+                _guarded("gpu-run", _gpu_run, data),
                 _guarded("owner-replies", _owner_replies, conn, now),
                 _guarded("regear", _regear, conn, now),
                 _guarded("conversation-lab", _conversation_lab, conn, data, now),
@@ -1454,6 +1458,75 @@ def _gpu_pause(conn, now):
         text += (f'; the night has not run since {_when(last)}' if last is not None
                  else '; no night has finished yet')
     return Check('gpu-pause', NOTE, text)
+
+
+def _gpu_run(data: Path) -> Check:
+    """GPU runs (gputrain): a FAIL while gputrain/attach_failed.json says GPU runs could not start in
+    this mind (code attach_failed; the next start that attaches them removes it), while
+    gputrain/restore_failed.json says a run's live model was not restored (code restore_failed, with the code the marker names) and while
+    gputrain/detector_blind.json says a run held the GPU with its foreign detector blind (code
+    detector_blind: the next clean preflight or the console's clear ends it), while
+    gputrain/ollama_blind.json says a run held the GPU while Ollama's /api/ps did not answer (code
+    ollama_blind), while gputrain/receipt_unreadable.json says a crashed run left a receipt a start
+    could not read (code receipt_unreadable) or could not save in full (code replay_failed) and while gputrain/unload_unconfirmed.json says a run handed the GPU back without
+    confirming its own models were unloaded (code unload_unconfirmed; the console's clear ends both);
+    while gputrain/active.json exists but cannot be read, and while gputrain/active_unreadable.json says one
+    was moved aside (code active_unreadable: a run's receipt may be missing; the console's clear ends it);
+    a note while gputrain/active.json says a run is under way. Reads only: ids and codes, never more."""
+    from .gputrain.ledger import (ACTIVE, ACTIVE_UNREADABLE, ATTACH_FAILED, DETECTOR_BLIND, RECEIPT_UNREADABLE,
+                                  RESTORE_FAILED, read_active, read_marker)
+    from .gputrain.plan import ID_RE
+    from .gputrain.runner import OLLAMA_BLIND, UNLOAD_UNCONFIRMED, State
+    fails = []
+    if read_marker(data, ATTACH_FAILED) is not None:
+        fails.append("GPU runs could not start in this mind (attach_failed): no run can go, and the gpu_run op "
+                     "that clears markers is off, until a mind start attaches them, which removes this")
+    restore = read_marker(data, RESTORE_FAILED)
+    if restore is not None:
+        fails.append(f"live model not restored after GPU run {restore['id'] or '?'} "
+                     f"(restore_failed: {restore['code'] or 'unknown'})")
+    blind = read_marker(data, DETECTOR_BLIND)
+    if blind is not None:
+        fails.append(f"GPU run {blind['id'] or '?'} held the GPU with the detector blind (detector_blind); "
+                     "a clean preflight or the console's clear ends it")
+    ps_blind = read_marker(data, OLLAMA_BLIND)
+    if ps_blind is not None:
+        fails.append(f"GPU run {ps_blind['id'] or '?'} held the GPU while Ollama's model list could not be read "
+                     "(ollama_blind); the console's clear ends it")
+    unreadable = read_marker(data, RECEIPT_UNREADABLE)
+    if unreadable is not None and unreadable["code"] == "replay_failed":
+        fails.append(f"GPU run {unreadable['id'] or '?'} has a receipt a start could not save in full "
+                     "(replay_failed): its active.json stays, so every go is refused (run_active) and "
+                     "ac-release.sh refuses; check mind.db and gputrain/ledger.jsonl are writable (see "
+                     "gpu_run_recovered in the log), then restart the mind: a save that succeeds ends this")
+    elif unreadable is not None:
+        fails.append(f"GPU run {unreadable['id'] or '?'} left a receipt.json a start could not read "
+                     "(receipt_unreadable); its active.json stays until the file is fixed, then the console's "
+                     "clear ends it")
+    unconfirmed = read_marker(data, UNLOAD_UNCONFIRMED)
+    if unconfirmed is not None:
+        fails.append(f"GPU run {unconfirmed['id'] or '?'} handed the GPU back without confirming its own models "
+                     "were unloaded (unload_unconfirmed); check `ollama ps`, then the console's clear ends it")
+    if read_marker(data, ACTIVE_UNREADABLE) is not None:
+        fails.append("an active.json that could not be read was moved aside (active_unreadable: "
+                     "gputrain/active.json.unreadable-*): a run's receipt may be missing; check gputrain/runs and "
+                     "the ledger, then the console's clear ends it")
+    active = read_active(data) if (data / ACTIVE).exists() else None
+    if active is None and (data / ACTIVE).exists():
+        fails.append("gputrain/active.json cannot be read: every go is refused (run_active) and ac-release.sh "
+                     "refuses until a mind start, or a go while no CLI-mode run holds gputrain/cli.lock, moves "
+                     "it aside")
+    note = None
+    if active is not None:
+        run_id, state = active.get("id"), active.get("state")
+        run_id = run_id if isinstance(run_id, str) and re.fullmatch(ID_RE, run_id) else "?"
+        state = state if state in {s.value for s in State} else "?"
+        note = f"GPU run {run_id} active ({state})"
+    if fails:
+        return Check("gpu-run", FAIL, "; ".join(fails + ([note] if note else [])))
+    if note:
+        return Check("gpu-run", NOTE, note)
+    return Check("gpu-run", OK, "GPU runs: none active")
 
 
 def _guarded(name: str, check, *args):

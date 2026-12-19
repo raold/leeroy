@@ -1,0 +1,9 @@
+## Interface: 30300
+## Title: Aura Browser
+## Notes: Browse helpful auras, click one to put it on your target (or you), tick Auto to keep it up. GM accounts (.aura over the addon command channel). /auras
+## SavedVariables: AuraBrowserDB
+## SavedVariablesPerCharacter: AuraBrowserCharDB
+AuraData.lua
+Picks.lua
+Core.lua
+AuraBrowser.lua

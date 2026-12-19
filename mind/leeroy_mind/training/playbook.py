@@ -10,7 +10,6 @@ RULES = (
     ("avoid", "spread", Directive("PartyMaxSpread", 125), "ranged spread wider"),
     ("avoid", "melee", Directive("BossEngageRangeFloor", 120), "we pull it from further out"),
     ("aggro", "", Directive("wait for attack time", 6), "dps wait longer on the pull"),
-    ("healer_oom", "", Directive("mana save level", 2, Targets(roles=("healer",))), "healers save mana"),
     ("tank_range", "", Directive("HealRepositionMaxRange", 75), "healers stay close to the tanks"),
     ("adds", "", Directive("dps aoe", "+", Targets(roles=("ranged",))), "ranged on the adds"),
     ("raid_damage", "lust_at > 0", Directive("lust_at", 0), "lust on the pull"),

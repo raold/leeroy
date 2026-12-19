@@ -23,10 +23,11 @@ from leeroy_mind.wow import is_raid_fight
 
 from .score import strategy_id
 from . import store
-from .cards import CLASSES, LEVERS
+from .cards import CLASSES, LEVERS, live_vals
+from .gate import gate_passed
 from .ledger import combat_role
 from .levers import MemberInfo
-from .score import is_farm
+from .score import is_farm, owner_guid, trivial_reason
 
 
 HEALING_BASIS = "effective_gain_with_pre_absorb_raw"
@@ -60,8 +61,11 @@ def _week_bounds(week, tz):
 
 
 def _guild_pulls(conn, now):
-    """Exact completed guild receipts, including historical raid identity."""
+    """Exact completed guild receipts, including historical raid identity. Trivial pulls
+    (score.trivial_reason, from the pull's own facts) carry no signal: they count toward no farm
+    status and no healer's HPS (a 0.014 s kill would divide healing by 0.014 s)."""
     raids = {r["raid_id"]: r for r in conn.execute("SELECT * FROM guild_raid")}
+    owner = owner_guid(conn)
     result = []
     for row in store.pull_rows(conn):
         r = dict(row)
@@ -92,6 +96,10 @@ def _guild_pulls(conn, now):
             continue
         members = [dict(m) for m in conn.execute("SELECT * FROM tg_member WHERE pull=?", (r["id"],))]
         if type(r["members"]) is not int or len(members) != r["members"] or not members:
+            continue
+        deaths = conn.execute("SELECT count(*) FROM tg_death WHERE pull=?", (r["id"],)).fetchone()[0]
+        if trivial_reason(r["outcome"], deaths, (r["end_ms"] - r["start_ms"]) / 1000,
+                          {m["guid"]: m["damage_boss"] for m in members}, owner):
             continue
         r["member_rows"] = members
         result.append(r)
@@ -272,6 +280,7 @@ def _setup(guid, raw, policy, ports):
         vals = json.loads(vals) if isinstance(vals, str) else vals
         if not isinstance(toggles, (tuple, list)) or not isinstance(vals, Mapping):
             return None
+        vals = live_vals(vals)
         if any(type(t) is not str or len(t) < 2 or t[1:] not in LEVERS
                or LEVERS[t[1:]].kind != "strategy" or t[0] not in LEVERS[t[1:]].values
                or policy.role not in LEVERS[t[1:]].roles for t in toggles):
@@ -474,8 +483,7 @@ def _admitted(ports, applier, week, schedule):
         gate = json.loads(gate[0]) if gate else None
     except (TypeError, ValueError):
         return None
-    if (not isinstance(gate, dict) or gate.get("phase") != "passed"
-            or not _number(gate.get("verdict_ms")) or not 0 <= gate["verdict_ms"] <= ports.cfg.gate_max_ms):
+    if not gate_passed(gate, ports.cfg.gate_max_ms):
         return None
     return proof
 

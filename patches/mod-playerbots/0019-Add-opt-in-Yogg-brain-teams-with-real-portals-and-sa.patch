@@ -1,8 +1,8 @@
-From def4834c2b9d265929685f692d78dde8e1b8338c Mon Sep 17 00:00:00 2001
+From 2f78c24cd1fcf02f122cbcfe79deeb6abc243bc2 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 14:48:49 -0500
-Subject: [PATCH] Add opt-in Yogg brain teams with real portals and sanity
- guards
+Subject: [PATCH] Add opt-in Yogg brain teams with real portals and
+ sanity guards
 
 ---
  conf/playerbots.conf.dist                 |   5 +
@@ -26,10 +26,10 @@ Subject: [PATCH] Add opt-in Yogg brain teams with real portals and sanity
  create mode 100644 tests/yogg_brain_test.cpp
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index 41196a64..771b82b5 100644
+index ddecd633..dc6ccd3c 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
-@@ -498,6 +498,11 @@ Playerbots.RaidVehicleSupport = 0
+@@ -502,6 +502,11 @@ Playerbots.LichKingMechanics = 0
  # Default: 1 (enabled)
  Playerbots.AutoAvoidAoe = 1
  
@@ -42,10 +42,10 @@ index 41196a64..771b82b5 100644
  Playerbots.MaxAoeAvoidRadius = 15.0
  
 diff --git a/src/Ai/Base/Strategy/ReactionStrategy.cpp b/src/Ai/Base/Strategy/ReactionStrategy.cpp
-index c44f1915..f6f70110 100644
+index 2923cc88..9adf7dd2 100644
 --- a/src/Ai/Base/Strategy/ReactionStrategy.cpp
 +++ b/src/Ai/Base/Strategy/ReactionStrategy.cpp
-@@ -28,4 +28,9 @@ void ReactionStrategy::InitReactionTriggers(std::vector<TriggerNode*>& triggers)
+@@ -33,4 +33,9 @@ void ReactionStrategy::InitReactionTriggers(std::vector<TriggerNode*>& triggers)
              }
          )
      );
@@ -75,7 +75,7 @@ index a9a1a7f6..5f59b21f 100644
          creators["flame leviathan enter vehicle"] = &RaidUlduarActionContext::flame_leviathan_enter_vehicle;
          creators["razorscale avoid devouring flames"] = &RaidUlduarActionContext::razorscale_avoid_devouring_flames;
 diff --git a/src/Ai/Raid/Uld/UldActions.cpp b/src/Ai/Raid/Uld/UldActions.cpp
-index 29ec319a..096093f3 100644
+index 310b45b4..af6d0044 100644
 --- a/src/Ai/Raid/Uld/UldActions.cpp
 +++ b/src/Ai/Raid/Uld/UldActions.cpp
 @@ -2634,6 +2634,8 @@ bool VezaxMarkOfTheFacelessAction::Execute(Event /*event*/)
@@ -297,7 +297,7 @@ index a9988966..e1ebc412 100644
          creators["flame leviathan vehicle near"] = &RaidUlduarTriggerContext::flame_leviathan_vehicle_near;
          creators["razorscale flying alone"] = &RaidUlduarTriggerContext::razorscale_flying_alone;
 diff --git a/src/Ai/Raid/Uld/UldTriggers.cpp b/src/Ai/Raid/Uld/UldTriggers.cpp
-index 63d6ce4b..9ca86885 100644
+index 3a90c831..e9dd3097 100644
 --- a/src/Ai/Raid/Uld/UldTriggers.cpp
 +++ b/src/Ai/Raid/Uld/UldTriggers.cpp
 @@ -1747,6 +1747,8 @@ Unit* YoggSaronTrigger::GetNextIllusionRoomRtiTarget()
@@ -991,7 +991,7 @@ index 00000000..7d6c8e2f
 +}
 +#endif
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index 91aa89ec..d3dd9a7f 100644
+index 3bfe9feb..dfd016be 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
 @@ -168,6 +168,7 @@ bool PlayerbotAIConfig::Initialize()
@@ -1003,10 +1003,10 @@ index 91aa89ec..d3dd9a7f 100644
      LoadSet<std::set<uint32>>(sConfigMgr->GetOption<std::string>("Playerbots.AoeAvoidSpellWhitelist", "50759,57491,13810,29946"),
                                AoeAvoidSpellWhitelist);
 diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
-index 0ca1ae02..7cf868b1 100644
+index 14a12b6c..5256993e 100644
 --- a/src/PlayerbotAIConfig.h
 +++ b/src/PlayerbotAIConfig.h
-@@ -129,6 +129,7 @@ public:
+@@ -130,6 +130,7 @@ public:
      bool ForceRebuffOnReadyCheck;
      uint32 ForceRebuffMarginSecs;
      bool AutoAvoidAoe;

@@ -4,7 +4,7 @@ import { S, roomName } from "../state.mjs";
 import { feedbackButtons } from "./feedback.mjs";
 import { face, faceButton } from "../faces.mjs";
 import { currentView, openView } from "./feedview.mjs";
-import { botName, channelOf, groupMessages, memberGroups, memberStatus, mentionsHim, presenceDot, quoteOf, reactionBar, viewOfChannel, voiceSeats } from "./discord.mjs";
+import { botName, channelOf, groupMessages, memberGroups, memberStatus, mentionsHim, presenceDot, quoteOf, reactActionFor, reactionBar, viewOfChannel, voiceSeats } from "./discord.mjs";
 import { DISCORD, discordBusy, discordReason, mutateDiscord, refreshDiscord, saveDiscordRead, watchDiscord } from "./discordstate.mjs";
 import { CUSTOM_PICKER, PICKER, customSegments, customUrl, isCustom, isOneEmoji } from "./emoji.mjs";
 import { photoBox, photoDraft, photoPreparing, clearPhoto, preparePhoto, renderPhotoDraft, retainVideos, setupPhotoComposer, videoBox } from "./photoview.mjs";
@@ -194,7 +194,14 @@ function messageRow(item, data) {
       b.dataset.action = r.mine ? "unreact" : "react-emoji"; b.dataset.emoji = r.emoji;
       b.dataset.message = m.id; b.dataset.focus = m.id + ":" + r.emoji;
       b.disabled = !!groupReason(currentView()) || !!discordReason() || discordBusy; reactions.appendChild(b);
-    }); content.appendChild(reactions);
+    });
+    if (m.bot_flagged) {
+      var flag = button("\u{1F916} Flagged (private) - remove", "dc-reaction"); flag.setAttribute("aria-pressed", "true");
+      flag.dataset.action = "unreact"; flag.dataset.emoji = "\u{1F916}"; flag.dataset.message = m.id;
+      flag.dataset.focus = m.id + ":bot-flag"; flag.disabled = !!groupReason(currentView()) || !!discordReason() || discordBusy;
+      reactions.appendChild(flag);
+    }
+    content.appendChild(reactions);
     var actions = el("div", "dc-message-actions");
     [["reply", "Reply"], ["react", "React"], [m.pinned ? "unpin" : "pin", m.pinned ? "Unpin" : "Pin"], ["thread", "Thread"]]
       .concat(mine ? [["edit", "Edit"], ["delete", "Delete"]] : []).forEach(function (a) {
@@ -367,7 +374,7 @@ function submitDialog(emoji) {
   if (mode === "emoji") { insertEmoji(value); return; }
   if (mode === "react" && (!isOneEmoji(value, DISCORD.custom_emoji) || Array.from(value).length > 16)) { $("dc-dialog-error").textContent = "Choose or paste one emoji."; return; }
   if (mode === "thread" && (!value.trim() || Array.from(value.trim()).length > 60)) { $("dc-dialog-error").textContent = "Use a thread name of 1 to 60 characters."; return; }
-  var body = { action: mode, message: m.id };
+  var body = { action: mode === "react" ? reactActionFor(m, value) : mode, message: m.id };
   if (mode === "react") { body.emoji = value; } if (mode === "edit") { body.text = value; } if (mode === "thread") { body.name = value; }
   $("dc-dialog-submit").disabled = true;
   mutateDiscord(body).then(function (j) { $("dc-dialog").close(); if (mode === "thread") { chooseThread(j.id); } })

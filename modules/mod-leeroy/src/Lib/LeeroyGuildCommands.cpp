@@ -362,14 +362,27 @@ std::optional<PlayStyleTableCmd> ParsePlayStyleTable(json const& j, std::string&
     {
         auto const guid = item.is_object() ? item.find("guid") : item.end();
         auto const param = item.is_object() ? item.find("param") : item.end();
+        auto const skill = item.is_object() ? item.find("skill") : item.end();
         std::optional<PlayStyle::Request> request;
         if (param != item.end() && param->is_string())
             request = PlayStyle::Parse(param->get_ref<std::string const&>());
+        // An optional persona skill, advisory: a word native does not know (or a value that is no word) counts as none
+        // and is counted, never a reason to refuse the styles it rides with.
+        PlayStyle::Skill persona = PlayStyle::Skill::Unknown;
+        if (skill != item.end())
+        {
+            std::optional<PlayStyle::Skill> const read =
+                skill->is_string() ? PlayStyle::ParseSkill(skill->get_ref<std::string const&>()) : std::nullopt;
+            if (read)
+                persona = *read;
+            else
+                ++out.unknownSkills;
+        }
         f.Require(guid != item.end() && Unsigned(*guid, 1, kU32Max) && request
             && seen.insert(guid->get<std::uint32_t>()).second, "styles");
         if (f.Failed())
             return std::nullopt;
-        out.styles.push_back({guid->get<std::uint32_t>(), *request});
+        out.styles.push_back({guid->get<std::uint32_t>(), *request, persona});
     }
     return f.Result(std::move(out));
 }
@@ -436,9 +449,8 @@ bool BotValueParamAllowed(std::string_view param)
         return !value.empty() && result.ec == std::errc{} && result.ptr == value.data() + value.size()
             && parsed >= low && parsed <= high;
     };
-    constexpr std::string_view mana = "mana save level ", wait = "wait for attack time ";
+    constexpr std::string_view wait = "wait for attack time ";
     constexpr std::string_view targets = "focus heal targets ", formation = "formation ";
-    if (param.starts_with(mana)) return number(param.substr(mana.size()), 1, 2);
     if (param.starts_with(wait)) return number(param.substr(wait.size()), 0, 10);
     if (param.starts_with(formation)) return Contains(kFormations, param.substr(formation.size()));
     if (!param.starts_with(targets))

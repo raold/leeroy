@@ -37,7 +37,7 @@ GATE = """    if (IsExternallyControlled())
 
 
 @unittest.skipUnless(PWSH and GIT, "needs pwsh and git")
-class PatchesTest(unittest.TestCase):
+class PatchesBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="dojo-patches-"))
         self.pb = self.tmp / "playerbots"
@@ -86,6 +86,10 @@ class PatchesTest(unittest.TestCase):
                                 timeout=120, env=env)
         return result.returncode, json.loads(result.stdout)
 
+
+
+@unittest.skipUnless(PWSH and GIT, "needs pwsh and git")
+class PatchesTest(PatchesBase):
     def test_the_series_matches(self):
         code, report = self.run_script()
         self.assertEqual(code, 0, report)
@@ -241,6 +245,51 @@ class PatchesTest(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertIn("not an ordered prefix", " ".join(report["problems"]))
 
+    def core_move_candidate(self):
+        """Live carries a local commit on the old upstream; the candidate is the series rebased onto upstream."""
+        self.production_candidate()
+        candidate_head = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "-b", "live", self.baseline)
+        (self.pb / "live.txt").write_text("installed on the old upstream\n", encoding="utf-8")
+        self.git("add", "live.txt")
+        self.git("commit", "-q", "-m", "live local commit")
+        live = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "master")
+        self.git("reset", "-q", "--hard", candidate_head)
+        self.set_provenance_baseline(live)
+        return live
+
+    def set_candidate_base(self, commit):
+        path = Path(json.loads(self.layout.read_text())["provenance"])
+        data = json.loads(path.read_text())
+        data["candidate_bases"] = {"playerbots": {"head": commit, "live_head": data["baseline"]["playerbots"]["head"]}}
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_a_core_move_candidate_is_refused_against_the_live_head(self):
+        self.core_move_candidate()
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        self.assertIn("does not descend from the baseline", " ".join(report["problems"]))
+
+    def test_a_core_move_candidate_counts_from_its_recorded_upstream_base(self):
+        self.core_move_candidate()
+        self.set_candidate_base(self.baseline)
+        code, report = self.run_script()
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["baseline"], self.baseline)
+        self.assertFalse(report["production"][0]["installed"])
+        self.assertEqual(len(report["series"]), 2)
+
+    def test_a_core_move_candidate_still_needs_exactly_the_series(self):
+        self.core_move_candidate()
+        self.set_candidate_base(self.baseline)
+        (self.pb / "extra.txt").write_text("unreviewed\n", encoding="utf-8")
+        self.git("add", "extra.txt")
+        self.git("commit", "-q", "-m", "extra")
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        self.assertIn("are not the 2 patches", " ".join(report["problems"]))
+
     def test_merge_commits_are_refused(self):
         self.git("checkout", "-q", "-b", "side", self.baseline)
         (self.pb / "side.txt").write_text("unreviewed side branch\n", encoding="utf-8")
@@ -275,6 +324,102 @@ class PatchesTest(unittest.TestCase):
         code, report = self.run_script()
         self.assertEqual(code, 0, report)
         self.assertTrue(report["production"][0]["installed"])
+
+
+@unittest.skipUnless(PWSH and GIT, "needs pwsh and git")
+class DungeonClearCheckTest(PatchesBase):
+    """The dungeon-clear clone is checked against patches/mod-dungeon-clear, never applied."""
+
+    def setUp(self):
+        super().setUp()
+        self.dc = self.tmp / "dc"
+        self.dc.mkdir()
+        self.git("init", "-q", "-b", "master", repo=self.dc)
+        (self.dc / "dc.txt").write_text("a\nb\nc\n", encoding="utf-8", newline="\n")
+        self.git("add", "-A", repo=self.dc)
+        self.git("commit", "-q", "-m", "upstream", repo=self.dc)
+        self.dc_base = self.git("rev-parse", "HEAD", repo=self.dc).strip()
+        for n in (1, 2, 3):
+            (self.dc / f"p{n}.txt").write_text(f"patch {n}\n", encoding="utf-8", newline="\n")
+            self.git("add", "-A", repo=self.dc)
+            self.git("commit", "-q", "-m", f"dc patch {n}", repo=self.dc)
+        series = self.source / "patches" / "mod-dungeon-clear"
+        series.mkdir(parents=True)
+        self.git("format-patch", "--quiet", "--no-signature", "-o", str(series), f"{self.dc_base}..HEAD", repo=self.dc)
+        layout = json.loads(self.layout.read_text())
+        layout["roots"]["dungeonclear"] = str(self.dc)
+        layout["modules"] = ["mod-dungeon-clear"]
+        self.layout.write_text(json.dumps(layout), encoding="utf-8")
+        self.series_dir = series
+
+    def test_a_matching_clone_passes(self):
+        code, report = self.run_script()
+        self.assertEqual(code, 0, report)
+        self.assertEqual(len(report["dungeonclear"]["series"]), 3)
+        self.assertEqual([p["patch_id"] for p in report["dungeonclear"]["series"]],
+                         [c["patch_id"] for c in report["dungeonclear"]["commits"]])
+
+    def test_without_the_module_nothing_is_checked(self):
+        layout = json.loads(self.layout.read_text())
+        layout["modules"] = []
+        self.layout.write_text(json.dumps(layout), encoding="utf-8")
+        self.git("reset", "-q", "--hard", "HEAD~1", repo=self.dc)
+        code, report = self.run_script()
+        self.assertEqual(code, 0, report)
+        self.assertIsNone(report["dungeonclear"])
+
+    def test_a_changed_patch_is_named_with_both_ids(self):
+        second = sorted(self.series_dir.glob("*.patch"))[1]
+        second.write_text(second.read_text().replace("+patch 2", "+patch two, newer"), encoding="utf-8")
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        text = " ".join(report["problems"])
+        self.assertIn(second.name, text)
+        self.assertNotIn(sorted(self.series_dir.glob("*.patch"))[0].name, text)
+        self.assertEqual(text.count("series patch id "), 1)
+        clone_id = report["dungeonclear"]["commits"][1]["patch_id"]
+        self.assertIn(clone_id, text)
+
+    def test_a_clone_with_fewer_commits_is_refused(self):
+        self.git("reset", "-q", "--hard", "HEAD~1", repo=self.dc)
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        self.assertIn("differs from", " ".join(report["problems"]))
+        self.assertIn(sorted(self.series_dir.glob("*.patch"))[0].name, " ".join(report["problems"]))
+
+    def test_a_clone_with_an_extra_commit_is_refused(self):
+        (self.dc / "extra.txt").write_text("x\n", encoding="utf-8")
+        self.git("add", "-A", repo=self.dc)
+        self.git("commit", "-q", "-m", "extra", repo=self.dc)
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        self.assertIn("differs from", " ".join(report["problems"]))
+
+    def test_a_candidate_series_with_extra_patches_expects_them_in_the_clone(self):
+        (self.dc / "p4.txt").write_text("patch 4\n", encoding="utf-8")
+        self.git("add", "-A", repo=self.dc)
+        self.git("commit", "-q", "-m", "dc patch 4", repo=self.dc)
+        for p in self.series_dir.glob("*.patch"):
+            p.unlink()
+        self.git("format-patch", "--quiet", "--no-signature", "-o", str(self.series_dir), f"{self.dc_base}..HEAD", repo=self.dc)
+        code, report = self.run_script()
+        self.assertEqual(code, 0, report)
+        self.assertEqual(len(report["dungeonclear"]["series"]), 4)
+        self.git("reset", "-q", "--hard", "HEAD~1", repo=self.dc)
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+
+    def test_uncommitted_changes_in_the_clone_are_refused(self):
+        (self.dc / "p1.txt").write_text("dirty\n", encoding="utf-8")
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        self.assertIn("uncommitted changes", " ".join(report["problems"]))
+
+    def test_a_missing_series_is_refused(self):
+        shutil.rmtree(self.series_dir)
+        code, report = self.run_script()
+        self.assertEqual(code, 1, report)
+        self.assertIn("no dungeon-clear patch series", " ".join(report["problems"]))
 
 
 if __name__ == "__main__":

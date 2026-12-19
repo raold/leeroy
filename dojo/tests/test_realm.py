@@ -236,6 +236,22 @@ class RulesTest(unittest.TestCase):
             for key, entry in spec["training"].items():
                 self.assertTrue(entry["why"], key)
 
+    def test_pve_corpse_reclaim_delay_is_live_s_and_the_stock_one_is_refused(self):
+        """Core #28716 holds a rez accept for the corpse-reclaim delay; the dojo runs live's PvE 0 so a rez gate sees
+        what live sees. PvP stays at its stock value, and a config left at the stock PvE 1 no longer passes."""
+        world_rules = conf.load_rules(RULES)["worldserver.conf"]
+        self.assertEqual(world_rules.training["Death.CorpseReclaimDelay.PvE"], "0")
+        self.assertNotIn("Death.CorpseReclaimDelay.PvP", world_rules.training)
+        self.assertNotIn("Death.CorpseReclaimDelay.PvP", world_rules.ordinary)
+        dist = {**world_rules.ordinary, **world_rules.training,  # the core's .dist: both delays on
+                "Death.CorpseReclaimDelay.PvP": "1", "Death.CorpseReclaimDelay.PvE": "1"}
+        rendered = {**dist, **world_rules.training, **dict.fromkeys(world_rules.isolation, "")}
+        self.assertEqual(conf.check(world_rules, rendered, dist), [])
+        self.assertIn("Death.CorpseReclaimDelay.PvE is '1', not the training '0'",
+                      conf.check(world_rules, {**rendered, "Death.CorpseReclaimDelay.PvE": "1"}, dist))
+        self.assertIn("Death.CorpseReclaimDelay.PvP is '0', not the stock '1'",
+                      conf.check(world_rules, {**rendered, "Death.CorpseReclaimDelay.PvP": "0"}, dist))
+
     def test_render_and_check(self):
         rules = conf.FileRules("w.conf", "w.conf.dist", frozenset({"Port"}), {"Threads": "0", "Cheats": ""},
                                {"Rate": "1"})
@@ -285,7 +301,8 @@ class LogProvisionTest(unittest.TestCase):
             rules_file.parent.mkdir(parents=True)
             rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
             rules = conf.load_rules(rules_file)["worldserver.conf"]
-            logging_keys = {"Appender.DungeonClear", "Logger.playerbots.dungeonclear"}
+            logging_keys = {"Appender.DungeonClear", "Logger.playerbots.dungeonclear",
+                            "Appender.WormRoute", "Logger.playerbots.toc_worm"}
             values = {**dict.fromkeys(rules.isolation, ""), **rules.ordinary,
                       **{k: v for k, v in rules.training.items() if k not in logging_keys}}
             original = "".join(f'{key} = "{value}"\n' for key, value in values.items())
@@ -302,11 +319,21 @@ class LogProvisionTest(unittest.TestCase):
                     actual = conf.parse(text)
                     self.assertEqual(actual["Appender.DungeonClear"], "2,4,1,DungeonClear.log")
                     self.assertEqual(actual["Logger.playerbots.dungeonclear"], "4,DungeonClear")
+                    # AzerothCore LogCommon.h: ERROR=2, INFO=4, DEBUG=5.
+                    self.assertEqual(actual["Appender.WormRoute"], "2,5,1,WormRoutes.log,w")
+                    self.assertEqual(actual["Logger.playerbots.toc_worm"], "5,WormRoute")
+                    self.assertEqual(actual["Logger.playerbots"], "4,Console Playerbots")
                     self.assertEqual(conf.check(rules, actual, conf.parse(original)), [])
                     for key in logging_keys:
                         self.assertEqual(text.count(key + " ="), 1)
                     bad = {**actual, "Appender.DungeonClear": "2,4,0,DungeonClear.log"}
                     self.assertTrue(conf.check(rules, bad, conf.parse(original)))
+                    for key, value in (("Logger.playerbots", "2,Console Playerbots"),
+                                       ("Logger.playerbots.toc_worm", "5,Console"),
+                                       ("Logger.playerbots.toc_worm", "2,WormRoute"),
+                                       ("Appender.WormRoute", "2,2,1,WormRoutes.log,w"),
+                                       ("Logger.unreviewed", "2,WormRoute")):
+                        self.assertTrue(conf.check(rules, {**actual, key: value}, conf.parse(original)))
                 dist.write_text("\n".join(line for line in original.splitlines()
                                           if not line.startswith("BindIP =")), encoding="utf-8")
                 with self.assertRaisesRegex(conf.ConfError, "BindIP"):
@@ -492,6 +519,120 @@ class SideEffectsTest(unittest.TestCase):
                             ("bots", self.snap(counts={"arena_team": 0, "random_bot_accounts": 50}))):
             with self.subTest(name):
                 self.assertFalse(acceptance.compare(self.snap(), after)["ok"])
+
+
+def unlink_dir(link: Path) -> None:
+    """A junction or directory symlink, never its target's contents."""
+    if link.is_symlink() or link.is_junction():
+        os.rmdir(link) if os.name == "nt" else os.unlink(link)
+
+
+class ExeConfigsTest(unittest.TestCase):
+    """Core #28351 reads module configs from <exe dir>/configs/ on Windows; older cores read configs/ beside the working
+    directory (the instance). Provision and every start link bin/configs to the instance's configs, so both read one
+    copy."""
+
+    def setUp(self):
+        self.s = Synthetic()
+        self.lay = self.s.load()
+        self.link = self.lay.bin / "configs"
+        self.addCleanup(self.s.close)
+        self.addCleanup(unlink_dir, self.link)
+        (self.lay.configs / "modules").mkdir(parents=True)
+        (self.lay.configs / "worldserver.conf").write_text("WorldServerPort = 18085\n", encoding="utf-8")
+        (self.lay.configs / "modules" / "playerbots.conf").write_text("PlayerbotsDatabaseInfo = \"dojo\"\n",
+                                                                       encoding="utf-8")
+
+    def assert_both_cores_read_one_copy(self):
+        module = Path("modules") / "playerbots.conf"
+        new_core = self.lay.bin / "configs" / module      # boost::dll::program_location().parent_path() / "configs/"
+        old_core = self.lay.runtime / "configs" / module  # "configs/" from the cwd, which world.start sets to the runtime
+        self.assertTrue(new_core.is_file())
+        self.assertTrue(os.path.samefile(new_core, old_core))
+        self.assertTrue(self.link.is_symlink() or self.link.is_junction())
+        self.assertTrue(layout.same(layout.norm(os.path.realpath(self.link)),
+                                    layout.norm(os.path.realpath(self.lay.configs))))
+
+    def test_links_once_then_keeps_the_link(self):
+        logged = []
+        self.assertEqual(provision.link_exe_configs(self.lay, log=logged.append), "linked")
+        self.assert_both_cores_read_one_copy()
+        self.assertEqual(provision.link_exe_configs(self.lay, log=logged.append), "kept")
+        self.assert_both_cores_read_one_copy()
+        self.assertEqual(len(logged), 1)
+        self.assertIn("#28351", logged[0])
+
+    def test_write_configs_links_for_the_new_core_and_keeps_the_old_path(self):
+        rules_file = Path(self.lay.roots["source"]) / provision.RULES
+        rules_file.parent.mkdir(parents=True)
+        rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
+        rules = conf.load_rules(rules_file)["worldserver.conf"]
+        dist = self.lay.build_bin / "configs" / rules.dist
+        dist.parent.mkdir(parents=True)
+        dist.write_text("".join(f'{key} = "{value}"\n' for key, value in
+                                {**dict.fromkeys(rules.isolation, ""), **rules.ordinary, **rules.training}.items()),
+                        encoding="utf-8")
+        with mock.patch.object(mysql, "read_client_cnf", return_value={"password": "fixture-only"}), \
+                mock.patch.object(mysql, "restrict_to_owner", return_value="fixture ACL"):
+            for _ in range(2):
+                provision.write_configs(self.lay, only={"worldserver.conf"}, log=lambda _: None)
+                self.assert_both_cores_read_one_copy()
+                self.assertEqual((self.lay.bin / "configs" / "worldserver.conf").read_text(encoding="utf-8"),
+                                 (self.lay.configs / "worldserver.conf").read_text(encoding="utf-8"))
+
+    def test_refuses_what_is_not_a_link_to_the_instance_configs(self):
+        self.lay.bin.mkdir(parents=True)
+        self.link.mkdir()
+        (self.link / "worldserver.conf").write_text("a stale copy\n", encoding="utf-8")
+        with self.assertRaisesRegex(layout.LayoutError, "is not a link"):
+            provision.link_exe_configs(self.lay, log=lambda _: None)
+        self.assertEqual((self.link / "worldserver.conf").read_text(encoding="utf-8"), "a stale copy\n")
+        shutil.rmtree(self.link)
+        elsewhere = self.s.live_configs
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(elsewhere), str(self.link))
+        else:
+            os.symlink(elsewhere, self.link, target_is_directory=True)
+        with self.assertRaisesRegex(layout.LayoutError, "is not a link"):
+            provision.link_exe_configs(self.lay, log=lambda _: None)
+
+    def test_refuses_a_missing_or_live_configs_folder(self):
+        shutil.rmtree(self.lay.configs)
+        with self.assertRaisesRegex(layout.LayoutError, "run realm provision first"):
+            provision.link_exe_configs(self.lay, log=lambda _: None)
+        self.assertFalse(self.link.exists())
+        live = self.s.load(roots__runtime=(self.s.live_configs.parent / "rt").as_posix())
+        live.configs.mkdir(parents=True)
+        with self.assertRaisesRegex(layout.LayoutError, "inside the live"):
+            provision.link_exe_configs(live, log=lambda _: None)
+        self.assertFalse((live.bin / "configs").exists())
+
+    def test_world_start_and_dry_run_link_before_the_worldserver_runs(self):
+        self.lay.bin.mkdir(parents=True)
+        (self.lay.bin / "worldserver.exe").write_bytes(b"staged")
+        seen = []
+
+        def spawned(args, cwd, **_):
+            seen.append((Path(cwd), (self.lay.bin / "configs" / "modules" / "playerbots.conf").is_file()))
+            return 4242
+        with mock.patch.object(world, "preflight", return_value={"ok": True}), \
+                mock.patch.object(world, "_require_mysql"), mock.patch.object(world, "_ports_free"), \
+                mock.patch.object(mysql, "spawn_detached", side_effect=spawned), \
+                mock.patch.object(mysql, "port_listening", return_value=True), \
+                mock.patch.object(world, "ra"):
+            self.assertEqual(world.start(self.lay, log=lambda _: None), 4242)
+        self.assertEqual(seen, [(self.lay.runtime, True)])
+        unlink_dir(self.link)
+
+        def ran(args, cwd, **_):
+            seen.append((Path(cwd), (self.lay.bin / "configs" / "modules" / "playerbots.conf").is_file()))
+            return mock.Mock(returncode=0)
+        with mock.patch.object(world, "preflight", return_value={"ok": True}), \
+                mock.patch.object(world, "_require_mysql"), mock.patch.object(world, "_ports_free"), \
+                mock.patch.object(world.subprocess, "run", side_effect=ran):
+            world.dry_run(self.lay, log=lambda _: None)
+        self.assertEqual(seen[1], (self.lay.runtime, True))
 
 
 class GrantsTest(unittest.TestCase):

@@ -1064,6 +1064,7 @@ class Pipeline:
         """Who the human is: character name and rank from the stored roster, nickname, real
         name and pronouns from the config. Task 17 calls it from hello and login."""
         self.human = human_identity(self.cfg, self.store, guid)
+        self.world.human_called = self.human.called
 
     def _new_id(self) -> str:
         """A turn id no earlier run of the mind used: its run's nonce, then its number. Stored
@@ -1134,7 +1135,7 @@ class Pipeline:
                                     apart=apart)
 
     def _voice(self, turn: Turn, meta: TurnMeta, p: Persona, *, live: bool, hooks: bool = True,
-               fresh_says: bool = False) -> tuple[list[str], str]:
+               fresh_says: bool = False, her_life: bool = False) -> tuple[list[str], str]:
         """Her voice sheet for this turn (personas/speech.py; ([], "") without one): the sample
         lines it shows and the block that goes just before the instruction. How she is with him
         only on a turn that is his, her stance only where only he reads and only while her
@@ -1145,12 +1146,18 @@ class Pipeline:
         recipe is tagged `voice.sheet-1` (learn.recipe.voice_used). Without `hooks` ([talk]
         wow_topic's hold) the topics she brings up unasked are left out; with `fresh_says` (a WoW
         turn) so are her own words she used in one of her last SAYS_RECENT lines (speech.unused),
-        so a tic of hers is not handed back to her on every raid line."""
+        so a tic of hers is not handed back to her on every raid line. The topics she brings up
+        unasked are also left out of a turn that does not start the conversation (a reply, a
+        continuation), unless `her_life`: his line asks about her life or the channel is hers
+        (#irl)."""
         speech = getattr(p, "speech", None)
         if speech is None:
             return [], ""
         from leeroy_mind.personas.speech import (RECIPE_TAG, pick_samples, stance_current,
                                                  unused, voice_block)
+        # her own life comes up only when a turn starts the conversation (round 1, task 20)
+        hooks = hooks and (her_life or meta.initiates
+                           or turn.kind in (TurnKind.OPEN, TurnKind.WHISPER, TurnKind.FLIRT))
         if not hooks or fresh_says:
             said = [text for _, _, text in self._own_of(turn.speaker)][-SAYS_RECENT:]
             speech = replace(speech, brings_up=speech.brings_up if hooks else (),
@@ -2283,14 +2290,36 @@ class Pipeline:
     def _waited_own_time(self, turn: Turn, meta: TurnMeta, now: float) -> bool:
         """Her answer waited for her own time (TurnMeta.own_time: discord.talk's tick queued it
         when her moment came) and his post is owntime.LATE_OWN_S old or more: she says where she
-        was. With [life] dm_wait_cap_s the wait is short, so this, not owntime.LATE_S, decides
-        (self-play audit, 2026-11-17: 4 of 7 late first answers said nothing of the gap)."""
+        was (the LATE shape, or the late note), unless she wrote in this conversation meanwhile
+        (_present_recently). KEEP FAST (round 1 Task 16): LATE_OWN_S is ten minutes, past every
+        wait [life] dm_wait_cap_s allows, so a capped answer never says it; only a longer wait
+        (no cap, or a group DM line that does not name her) does (self-play audit, 2026-11-17:
+        4 of 7 late first answers said nothing of the gap)."""
         if not meta.own_time or meta.discord is None or not meta.discord.reply_to:
             return False
         from leeroy_mind.discord.owntime import LATE_OWN_S
         row = self.store.conn.execute("SELECT ts FROM discord_message WHERE id = ?",
                                       (meta.discord.reply_to,)).fetchone()
         return row is not None and now - row[0] >= LATE_OWN_S
+
+    def _present_recently(self, turn: Turn, meta: TurnMeta, now: float) -> bool:
+        """She wrote in this conversation within talk.shape.PRESENT_S before `now`: a line of her
+        own (origin mind) on the turn's channel (the game channel, her DM or group DM, a Discord
+        channel), in a whisper only one to the turn's addressee (their pair), so another member's
+        private conversation is never read. Her wait before this answer was then no absence
+        (KEEP FAST, round 1 Task 16; the speech panel's S7). The window ends at `now`, not at his
+        post, as S7 counts. One read of her own lines through the chat_line_fingerprint index,
+        made only where it decides something: when a wait would make the answer LATE (_shape),
+        and for a DM or group DM answer's late note with her own time on (discord.talk's answer
+        hook, instruction_noted)."""
+        from leeroy_mind.talk.shape import PRESENT_S
+        pair = " AND to_guid = ?" if turn.channel == "whisper" else ""
+        row = self.store.conn.execute(
+            "SELECT 1 FROM chat_line WHERE origin = 'mind' AND from_guid = ? AND ts >= ? "
+            "AND ts <= ? AND channel = ?" + pair + " LIMIT 1",
+            (turn.speaker, now - PRESENT_S, now, turn.channel,
+             *((turn.to_guid,) if pair else ()))).fetchone()
+        return row is not None
 
     def _shape(self, turn: Turn, meta: TurnMeta, p: Persona, now: float, talk) -> None:
         family = _family(turn.channel)
@@ -2320,6 +2349,11 @@ class Pipeline:
             his_asks=meta.covers_ask or asks(self._his_line(turn, meta),
                                              buried=self._coherent()),
             voice_words=_voice_words(p))
+        from leeroy_mind.talk.shape import late_wait
+        if not ctx.away and late_wait(ctx):
+            # a wait is no absence when she wrote in this conversation meanwhile: not LATE
+            # (KEEP FAST); a step-away still is
+            ctx = replace(ctx, present=self._present_recently(turn, meta, now))
         local = self.clock.local()
         trigger = turn.trigger_line or (meta.discord.reply_to if meta.discord is not None
                                         else 0) or 0
@@ -3085,8 +3119,11 @@ class Pipeline:
         hold = wow_hold or bool(held_to and held_to not in channel_topics.HER_LIFE)
         # a member with a voice sheet shows it by the instruction, with its own samples, in
         # place of the generator's sample lines (and of the card's trait sentences: _card)
+        her_life = (wowtopic.asks_life(trigger or his)
+                    or (isinstance(turn.channel, str) and turn.channel.startswith("discord:")
+                        and channel_id(turn.channel) in channel_topics.HER_LIFE))
         samples, voice = (self._voice(turn, meta, p, live=live, hooks=not hold,
-                                      fresh_says=topic_on)
+                                      fresh_says=topic_on, her_life=her_life)
                           if getattr(p, "speech", None) is not None else (select_samples(p), ""))
         # the facts go to the first answer only: a second recited the same table (rehearsal 2)
         facts = (await self.facts.for_line(meta.facts_line)
@@ -3251,6 +3288,29 @@ class Pipeline:
                 log.warning("awareness_card_failed guid=%d",turn.speaker)
                 if meta.review_required:
                     raise ValueError("awareness_unavailable") from None
+        # [talk] episodes: what she just saw with him (talk/episodes.py), on the game's channels
+        # and whispers (the card's GAME_CHANNELS, whose card then leaves those out), never Discord
+        # or a voice room; the last section before "Right now:" and the instruction. What it
+        # says is what restraint lets her lines claim (Turn.facts), never claim support below.
+        from leeroy_mind.awareness.card import GAME_CHANNELS as EPISODE_CHANNELS
+        if getattr(self.cfg.talk, "episodes", False) is True and turn.channel in EPISODE_CHANNELS:
+            from leeroy_mind.talk import episodes
+            g = self.world.group
+            try:
+                parts.happened = episodes.happened(
+                    self.store.conn, guid=turn.speaker, human=hg, now=now, names=names,
+                    called=human.called,
+                    group=frozenset((*g.members, g.leader_guid)) if g is not None else frozenset(),
+                    zone=self.world.place_of(turn.speaker)[0], trigger=his,
+                    his_name=human.character_name)  # his addon's rows name his character
+            except Exception:
+                log.warning("talk_happened_failed guid=%d", turn.speaker)
+            if parts.happened:
+                log.info("talk_happened: guid=%d facts=%d", turn.speaker, len(parts.happened))
+            turn.facts = tuple(parts.happened)
+        if ground is not None:  # its "what just happened comes first" only above a block
+            ground = ground.for_block(bool(parts.happened))
+            parts.wow = ground.sections()
         trimmed = trim_to_budget(redact_for(parts, human, bool(real)),
                                  budget=self._prompt_budget(turn) - (
                                      self._block_reserve(turn, meta) if live else 0))
@@ -5408,7 +5468,22 @@ class Pipeline:
         asks for, which her lines then have room for: the length rule already chose the cut.
         `plain` ([talk] coherence): her brb or back line, typed without slips or an emoticon. The
         line breaks a model burst keeps and a kept draft's split are the length rule's ([talk]
-        coherence_length)."""
+        coherence_length). [talk] restraint: the words go through talk/restraint.py's post-pass
+        first (never a `plain` line's), held to what she saw (Turn.facts) and to whether she was
+        away (a LATE shape or her prompt's late note, Turn.late_note)."""
+        if getattr(self.cfg.talk, "restraint", False) is True and not plain:
+            from leeroy_mind.awareness.card import GAME_CHANNELS
+            from leeroy_mind.talk.restraint import RestraintCtx, restrain
+            h = self.human
+            # she was away when her prompt said so: a LATE shape, or the late note her answer's
+            # instruction carried (Turn.late_note): the claim it asked for stays
+            late = turn.late_note or (turn.shape is not None and turn.shape.shape is Shape.LATE)
+            text = restrain(text, RestraintCtx(
+                private=is_private(turn.channel), to_him=self._aimed_at_him(turn),
+                late=late, facts=turn.facts,
+                his_names=tuple(dict.fromkeys(n for n in (h.called, h.character_name, h.nickname,
+                                                          h.real_name) if n and n.strip())),
+                seed=f"{turn.speaker}:{turn.channel}:{text}", game=turn.channel in GAME_CHANNELS))
         discord = is_discord(turn.channel)
         words = self._discord_words(turn)
         phase = day_phase(self.clock.local())
@@ -5458,7 +5533,8 @@ class Pipeline:
                                            if g != self.human.guid])), game=not discord,
                                cap=cap,
                                max_chars=DISCORD_MAX_TEXT if discord else None,
-                               texture=self.cfg.talk.texture and not plain)
+                               texture=self.cfg.talk.texture and not plain,
+                               private=is_private(turn.channel))
         out = out[:max(1, most)]
         if discord and out:
             slipped = next((s for s in reversed(out) if s.slip), Styled("", ""))

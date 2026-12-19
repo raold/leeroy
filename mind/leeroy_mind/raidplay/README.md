@@ -113,7 +113,13 @@ Per boss: `index`, `name` (must equal `wow.BOSS_NAMES`), `slug`, `creatures`, `s
 or a per-difficulty table), optional `call` and `lust` (the stock pre-pull call) and `heroic_call`
 (the call on heroic when it must differ), and
 `melee_behind = false` with `no_behind_since` for bosses whose melee are not scored for standing
-behind the boss.
+behind the boss. A phase may say `no_tank = true` when nobody can tank the boss or stand behind it
+then; the training checks leave its seconds out of `behind` and `aggro` (with `[training]
+playbooks`). It is allowed only where the data places the phase: the first phase or one with
+`hp_below` or `after`, followed by no phase or by one with `hp_below` or `after` (loading refuses
+it otherwise). Today only Kel'Thuzad's phase one carries it (non-attackable on his throne until
+228 s). Lady Deathwhisper's barrier and Thorim's arena phase are untanked too, but the data has no
+time or health mark for their end, so they are not marked.
 
 Per mechanic (`[[boss.mechanic]]`):
 
@@ -322,7 +328,9 @@ so scoring is byte-for-byte what it was (`tests/raidplay/test_training_parity.py
 `training rescore` and `training spells check`) scores every check of every covered raid
 (checks version 2: the Naxxramas rows and the new no-behind bosses Heigan, Thaddius, Gothik and
 the Four Horsemen). Stored pulls checked under version 1 are rechecked once at the next mind
-start.
+start. These are the data's `since` versions; the checks version a pull stores is 3 without and 4
+with the playbooks since the behind and aggro checks leave out untanked seconds (2026-12; 1 and 2
+before), so every stored pull is rechecked once after that release.
 
 What it changes today: nothing in any stored or new score. The checker turns `avoid` and `adds`
 rows into coverage notes, not failures. The new rows that can record a failure (Gluth's Mortal

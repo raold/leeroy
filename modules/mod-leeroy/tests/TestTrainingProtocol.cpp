@@ -154,15 +154,19 @@ LEEROY_TEST(Training_BotDoTierTwoPreservesSurvivalRules)
         CHECK(BotDoParamAllowed("co", text));
     for (auto text : {"+save mana", "-threat", "-dps aoe", "+custom::frost", "-avoid aoe"})
         CHECK(!BotDoParamAllowed("co", text));
-    for (auto text : {"focus heal targets 1101,1102,1103", "mana save level 2", "formation circle",
+    for (auto text : {"focus heal targets 1101,1102,1103", "formation circle",
         "wait for attack time 0", "wait for attack time 10"})
         CHECK(BotDoParamAllowed("value", text));
     for (auto text : {"focus heal targets 1,2,3,4,5,6", "focus heal targets 1,1", "focus heal targets 0",
         "focus heal targets 4294967296", "focus heal targets 1,01", "mana save level 3", "mana save level 0",
         "formation diamond", "wait for attack time -1", "wait for attack time 10x", "wait for attack time 11"})
         CHECK(!BotDoParamAllowed("value", text));
-    for (auto text : {"dps aoe", "custom::tg_dk_frost_v1", "formation", "*", "mana save level"})
+    // mod-playerbots #3063 removed this value: every former level is refused, and so is its restore.
+    for (auto text : {"mana save level 1", "mana save level 2"})
+        CHECK(!BotDoParamAllowed("value", text));
+    for (auto text : {"dps aoe", "custom::tg_dk_frost_v1", "formation", "*", "wait for attack time"})
         CHECK(BotDoParamAllowed("restore", text));
+    CHECK(!BotDoParamAllowed("restore", "mana save level"));
     CHECK(!BotDoParamAllowed("restore", "boost"));
     CHECK(!BotDoParamAllowed("restore", "avoid aoe"));
     CHECK(!BotDoParamAllowed("do", "value"));
@@ -170,14 +174,18 @@ LEEROY_TEST(Training_BotDoTierTwoPreservesSurvivalRules)
     CHECK(!IsTierTwo("co", "+behind"));
     CHECK(IsTierTwo("co", "+behind,+threat"));
     CHECK(IsTierTwo("nc", "-save mana"));
-    CHECK(IsTierTwo("value", "mana save level 2"));
+    CHECK(IsTierTwo("value", "wait for attack time 2"));
     CHECK(IsTierTwo("restore", "threat"));
 }
 
 LEEROY_TEST(Training_SwitchOffGateAllowsOnlyScopedUndo)
 {
     CHECK(!TierTwoAllowed(false, "co", "+threat"));
-    CHECK(!TierTwoAllowed(false, "value", "mana save level 2"));
+    CHECK(!TierTwoAllowed(false, "value", "wait for attack time 2"));
+    CHECK(TierTwoAllowed(true, "value", "wait for attack time 2"));
+    CHECK(!TierTwoAllowed(true, "value", "mana save level 2"));
+    CHECK(!TierTwoAllowed(false, "restore", "mana save level"));
+    CHECK(!TierTwoAllowed(true, "restore", "mana save level"));
     CHECK(TierTwoAllowed(false, "restore", "dps aoe"));
     CHECK(TierTwoAllowed(false, "restore", "*"));
     CHECK(TierTwoAllowed(false, "co", "-custom::tg_a_v1,-custom::tg_b_v2"));
@@ -241,4 +249,19 @@ LEEROY_TEST(Training_ListLimitsAndFirstFailure)
     CHECK_EQ(error, "bad field: record");
     auto onlyProbe = ParseGetVocab(json::parse(R"({"probes":[4294967295]})"), error);
     CHECK(onlyProbe && onlyProbe->classes.empty());
+}
+
+LEEROY_TEST(Training_TelemetryMemberPoseIsTheMindsOptIn)
+{
+    std::string error;
+    auto plain = ParseTelemetry(json::parse(R"({"record":true})"), error);
+    CHECK(plain && !plain->memberPose);
+    auto pose = ParseTelemetry(Message("telemetry_on"), error);
+    CHECK(pose && pose->memberPose);
+    auto off = Message("telemetry_on");
+    off["member_pose"] = false;
+    auto parsed = ParseTelemetry(off, error);
+    CHECK(parsed && !parsed->memberPose);
+    Reject("telemetry_on", "member_pose", 1);
+    Reject("telemetry_on", "member_pose", nullptr);
 }

@@ -37,7 +37,9 @@ DAY_S = 86400
 #              talk candidates, 14 days by default
 #   death      awards and culture origins read deaths on raid maps (kept for ever, see
 #              KEEP_DEATH_MAPS); the others are read by the awareness card's recent window only
-KEEP_DAYS = {"pvp_flag": 1, "resurrect": 7, "pvp_kill": 14, "zone": 30, "death": 30}
+#   bg_update  the running scoreboard; the store keeps only each battleground's newest
+#              (Store.insert_game_event), so this is a backstop; the finished match is bg_score (kept)
+KEEP_DAYS = {"pvp_flag": 1, "resurrect": 7, "pvp_kill": 14, "zone": 30, "death": 30, "bg_update": 2}
 FACT_POLICY = "pvp_result_v1"
 FACT_DAYS = 30      # the Realm night takes up facts a week old at most; four times that
 FACT_KEEP = 50      # a guild's prompt shows its newest 5 known facts; ten times that

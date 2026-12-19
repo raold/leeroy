@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 
@@ -92,7 +93,6 @@ LEVERS: dict[str, Lever] = {
     "save mana": Lever("strategy", ("-",), ("healer",), True),
     "formation": Lever("value", tuple("arrow circle chaos line near far melee queue shield".split()),
                        ("ranged", "healer"), False),
-    "mana save level": Lever("value", (1, 2), ("healer",), True),
     "wait for attack time": Lever("value", tuple(range(11)), ("melee", "ranged"), True),
     "focus tanks": Lever("value", ("on",), ("healer",), True),
     "lust_at": Lever("call", (0, *range(20, 101, 5)), (), False),
@@ -107,6 +107,19 @@ for _key in ("PartyMaxSpread", "PullCombatSpread", "CombatRegroupDistance",
     LEVERS[_key] = Lever("dc", tuple(range(50, 151)), (), _key not in {
         "PartyMaxSpread", "PullCombatSpread", "CombatRegroupDistance",
         "BossEngageRangeFloor", "BossEngageRangeCap"})
+
+
+# Levers the playerbots core no longer has; mod-playerbots #3063 removed "mana save level" and
+# nothing replaced it. A stored card, setup or journal row may still name one: it is skipped,
+# never sent.
+RETIRED_LEVERS = frozenset({"mana save level"})
+
+
+def live_vals(vals):
+    """A stored setup's values without retired levers; anything but a mapping is returned as is."""
+    if not isinstance(vals, Mapping):
+        return vals
+    return {k: v for k, v in vals.items() if k not in RETIRED_LEVERS}
 
 
 def stock_card(context: str) -> Card:

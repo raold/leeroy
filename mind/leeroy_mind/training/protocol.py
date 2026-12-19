@@ -19,6 +19,9 @@ class Telemetry:
     id: str
     record: bool
     watch: tuple[int, ...] = ()
+    # This mind reads member headings and heights (pull_track o and zs); an older native ignores it,
+    # and native fills them only for a mind that says so (an older mind refuses a member heading).
+    member_pose: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +287,9 @@ class PullTrack:
     power: tuple[int, ...]
     target: tuple[int, ...]
     casts: tuple[TrackCast, ...]
+    # A member's heights (x10 yards), with its headings in `o`, from a native that the arming mind
+    # asked for them (Telemetry.member_pose); empty from an older native and for the boss.
+    zs: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

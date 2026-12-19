@@ -22,7 +22,9 @@ namespace Leeroy::Guild
 
 inline constexpr std::size_t kMechanicMaxRules = 64;  // per map and difficulty
 inline constexpr std::size_t kMechanicMaxSpells = 16; // per rule
-inline constexpr std::size_t kMechanicMaxTables = 16; // map and difficulty pairs held at once
+// A connection receives every covered map/difficulty at hello, not just the active raid.
+// Reserve all nine Wrath raid maps at all four supported difficulties; the shipped feed already has 18.
+inline constexpr std::size_t kMechanicMaxTables = 9 * 4;
 inline constexpr std::size_t kMechanicMaxIdBytes = 64;
 inline constexpr float kMechanicMaxYards = 100.0f;
 inline constexpr float kMechanicMaxDurationSeconds = 120.0f;
@@ -235,10 +237,21 @@ using MechanicSightFn = std::function<bool(HazardPoint)>;
 bool MechanicIceCover(HazardPoint boss, HazardPoint block, HazardPoint at, float width, float range);
 std::vector<HazardPoint> MechanicIceSpots(HazardPoint boss, std::vector<HazardPoint> const& blocks, float range);
 
+// A bound bot at `at` stands in an area it must leave: a duty's leave area (avoid_ground, move_out_cone) or a known
+// ground hazard. False with no duties, and for what a spread, run-out, stack or hide asks: those stand in no area.
+// MechanicKept fails wherever this holds; the humanizer's spacing reads it as the bot leaving an area (SpaceOrder).
+bool MechanicStandsIn(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardZone> const& hazards,
+    float reach);
 // The bot at `at` keeps every duty and stands in none of the known ground hazards: it need not move. `others`: the
 // other members on its map.
 bool MechanicKept(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardPoint> const& others,
     std::vector<HazardZone> const& hazards, float reach, MechanicSightFn const& hidden);
+// The spot keeps every duty with kMechanicMarginYards to spare and lies clear of the known ground hazards: the test
+// every spot MechanicSpots offers passes (the sight test apart). A spot the humanizer makes from an offered one (its
+// turned copy when every spot is crowded, or a profile's precision moving it) is put first only if it passes this
+// again, so it keeps the whole margin.
+bool MechanicSpotKeeps(HazardPoint at, std::vector<MechanicDuty> const& duties, std::vector<HazardPoint> const& others,
+    std::vector<HazardZone> const& hazards, float reach);
 // Spots that keep every duty with kMechanicMarginYards to spare and lie clear of the known ground hazards, nearest
 // the bot first (spreading: away from the others' middle between equals); at most `limit`, none farther than
 // kMechanicMaxShiftYards. Empty when the bot keeps them already or nothing near does.

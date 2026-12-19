@@ -49,6 +49,7 @@ bool DojoStopOffline(std::string const& id);
 bool DojoConfigureNaxxPass(std::string const& id, bool suppress);
 bool DojoPrimeNaxxStates(std::string const& id);
 bool DojoPrimeTocStates(std::string const& id);
+bool DojoPrimeIccStates(std::string const& id);
 #endif
 }
 

@@ -1,4 +1,4 @@
-From 0d99a86367455a3649564833d8f199d07a8bcb37 Mon Sep 17 00:00:00 2001
+From 15088bd15d23b2301eca5257a3fc25e96d697ab4 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 14:39:59 -0500
 Subject: [PATCH] Handle Lich King mechanics with real casts and movement
@@ -106,7 +106,7 @@ index 80aad005..2d11a86a 100644
  {
  public:
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
-index f67715a9..cd0b2878 100644
+index da10cb12..abd93329 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 @@ -166,13 +166,15 @@ static bool CastAoeTaunt(PlayerbotAI* botAI, Player* bot)
@@ -764,10 +764,10 @@ index 1075f1b2..8aa5dc20 100644
      static Trigger* icc_lich_king_necrotic_plague(PlayerbotAI* botAI) { return new IccLichKingNecroticPlagueTrigger(botAI); }
      static Trigger* icc_lich_king_winter(PlayerbotAI* botAI) { return new IccLichKingWinterTrigger(botAI); }
 diff --git a/src/Ai/Raid/ICC/ICCTriggers.cpp b/src/Ai/Raid/ICC/ICCTriggers.cpp
-index fcb59ca7..262ea90c 100644
+index a0292aad..ddd07958 100644
 --- a/src/Ai/Raid/ICC/ICCTriggers.cpp
 +++ b/src/Ai/Raid/ICC/ICCTriggers.cpp
-@@ -979,6 +979,19 @@ bool IccSindragosaFrostBombTrigger::IsActive()
+@@ -989,6 +989,19 @@ bool IccSindragosaFrostBombTrigger::IsActive()
  
  //LK
  
@@ -1126,6 +1126,3 @@ index 00000000..692fc093
 +    std::cout << checks << " checks, " << failures << " failures\n";
 +    return failures ? 1 : 0;
 +}
--- 
-2.56.0.windows.2
-

@@ -13,6 +13,9 @@
 !/references.bib
 !/scripts/
 !/modules/
+# instance_maps.py output drawn from Blizzard data, if ever aimed at the addon's source folder.
+/modules/mod-leeroy/addon/InstanceMapM/MapData.lua
+/modules/mod-leeroy/addon/InstanceMapM/Maps/
 !/config/
 !/patches/
 !/mind/

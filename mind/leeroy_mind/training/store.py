@@ -225,11 +225,14 @@ def set_score(conn, pull_id, score, *, basis="unknown"):
     # requested_pre_ai and unknown are not actual damage or taken-health loss.
     if score is not None and not _finite(score):
         raise ValueError("score must be finite")
-    if basis not in {"unknown", "deaths_time", "mechanics_deaths_time"}:
+    # "trivial": a pull that carries no signal (score.trivial_reason) and so has no score.
+    if basis not in {"unknown", "deaths_time", "mechanics_deaths_time", "trivial"}:
         raise ValueError("unknown score basis")
+    if basis == "trivial" and score is not None:
+        raise ValueError("a trivial pull has no score")
     with conn:
         conn.execute("UPDATE tg_pull SET score=?,score_basis=? WHERE id=? AND scoreable=1",
-                     (score, basis if score is not None else "unknown", pull_id))
+                     (score, basis if score is not None or basis == "trivial" else "unknown", pull_id))
 
 
 def prune_tracks(conn, before_ms):

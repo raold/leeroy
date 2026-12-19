@@ -1063,7 +1063,8 @@ creatures = [15990]
 script = "boss_kelthuzad.cpp"
 enrage = 900
 phase = [
-  { id = "adds", name = "Phase one: the alcoves' adds" },
+  # He sits non-attackable on his throne until 228 s (boss_kelthuzad.cpp EVENT_PHASE_2): nobody tanks him.
+  { id = "adds", name = "Phase one: the alcoves' adds", no_tank = true },
   { id = "kelthuzad", name = "Phase two: Kel'Thuzad", after = 228 },
   { id = "guardians", name = "Phase three: Guardians of Icecrown", hp_below = 45 },
 ]

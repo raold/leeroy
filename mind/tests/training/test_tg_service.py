@@ -8,6 +8,7 @@ import pytest
 
 from leeroy_mind.protocol import Ack, DcStatus
 from leeroy_mind.training import service
+from leeroy_mind.training.checks import CHECKS_VERSION
 from leeroy_mind.training.listener import TrainingListener
 from leeroy_mind.training.ports import EventWaiter, LivePorts
 from leeroy_mind.training.protocol import GetStats, ServerStats, TG_EVENT_TYPES
@@ -91,7 +92,7 @@ async def test_checks_and_score_precede_downstream_and_rescore_restores(fake):
     assert row["checks_version"] == 0 and row["score"] is None
     assert await service.rescore_stored(fake, SpellBook()) == 1
     row = fake.conn.execute("SELECT * FROM tg_pull").fetchone()
-    assert row["checks_version"] == 1 and row["score"] is not None and row["score_basis"] == "deaths_time"
+    assert row["checks_version"] == CHECKS_VERSION and row["score"] is not None and row["score_basis"] == "deaths_time"
     ground._book = SpellBook()
     seen = []
     async def after(rec, ctx):
@@ -100,7 +101,7 @@ async def test_checks_and_score_precede_downstream_and_rescore_restores(fake):
     h = header(fake, start=h.start_ms + 100_000)
     await ground.ledger.on_event(member(h))
     await ground.ledger.on_event(h)
-    assert seen[0]["checks_version"] == 1 and seen[0]["score"] is not None
+    assert seen[0]["checks_version"] == CHECKS_VERSION and seen[0]["score"] is not None
 
 
 @_run_async

@@ -1402,3 +1402,105 @@ def test_his_vote_counts_once(store, clock, tmp_path):
     assert wrong == {"ok": False, "error": "There is no such poll."}
     assert polls.tally(store.conn, poll) == {"dkp": 1, "loot_council": 0}
     assert polls.voters_of(polls.get_poll(store.conn, poll)) == {1, 102, 104}
+
+
+# -- gpu_run ---------------------------------------------------------------------------------------
+
+def test_the_gpu_run_op_in_its_one_strict_form():
+    assert "gpu_run" in endpoint.OPS
+    assert parse_request(line(v=1, key=KEY, op="gpu_run", args={"action": "status"}), KEY) == (
+        "gpu_run", {"action": "status"})
+    go = {"action": "go", "id": "rehearsal-1", "digest": "ab" * 32}
+    assert parse_request(line(v=1, key=KEY, op="gpu_run", args=go), KEY) == ("gpu_run", go)
+    with pytest.raises(BadRequest, match="gpu_run needs args"):
+        parse_request(line(v=1, key=KEY, op="gpu_run"), KEY)
+    for bad in ({"action": "go", "id": "rehearsal-1"}, {"action": "status", "id": "x"}, {"action": "run"}):
+        with pytest.raises(BadRequest) as refused:
+            parse_request(line(v=1, key=KEY, op="gpu_run", args=bad), KEY)
+        assert not isinstance(refused.value, Forbidden)
+
+
+def _gpu_run_app(tmp_path):
+    from selfies.fakes import known_offline, mind_app
+    from leeroy_mind.gputrain.plan import Phase, Plan, dump
+    data = tmp_path / "mind-data"
+    data.mkdir()
+    app = known_offline(mind_app(data))
+    plan = Plan(id="rehearsal-1", track="rehearsal", purpose="rehearse the run protocol", prepared=1.0e9,
+                inputs=(), phases=(Phase("hold", "exclusive", 15.0, 0.0, (sys.executable, "-c", "pass")),),
+                disk_gib=1.0, ram_gib=1.0, checks=("kill within 5 s on login",))
+    path = data / "gputrain" / "plans" / "rehearsal-1.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(dump(plan), encoding="utf-8")
+    return app
+
+
+def test_go_with_a_stale_digest_is_refused_plan_changed(tmp_path):                       # Review Focus 5
+    async def go():
+        app = _gpu_run_app(tmp_path)
+        try:
+            ep = ControlEndpoint(app, ControlCfg(), key=KEY)
+            reply, after = await ep._answer(line(v=1, key=KEY, op="gpu_run", args={
+                "action": "go", "id": "rehearsal-1", "digest": "0" * 64}))
+            assert after is None and reply["ok"] is False and reply["error"] == "plan_changed"
+            assert reply["message"] == "This plan changed after your go: it needs a new go."
+            assert not app.gpu.paused and app.gpu_runs._task is None
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_a_gpu_run_request_may_name_who_said_go_and_nothing_else_may():
+    go = {"action": "go", "id": "rehearsal-1", "digest": "ab" * 32}
+    assert endpoint.parse_call(line(v=1, key=KEY, op="gpu_run", args=go, by="cli"), KEY) == ("gpu_run", go, "cli")
+    assert endpoint.parse_call(line(v=1, key=KEY, op="gpu_run", args=go), KEY) == ("gpu_run", go, None)
+    assert parse_request(line(v=1, key=KEY, op="gpu_run", args=go, by="cli"), KEY) == ("gpu_run", go)
+    assert json.loads(endpoint.request_line(KEY, "gpu_run", go, by="cli"))["by"] == "cli"
+    assert "by" not in json.loads(endpoint.request_line(KEY, "gpu_run", go))
+    for bad in (line(v=1, key=KEY, op="gpu_run", args=go, by="claude"),
+                line(v=1, key=KEY, op="gpu_run", args=go, by=None),
+                line(v=1, key=KEY, op="status", by="cli")):
+        with pytest.raises(BadRequest, match="by is console or cli"):
+            parse_request(bad, KEY)
+
+
+def test_a_go_the_cli_sends_is_recorded_as_the_clis(tmp_path):
+    async def go():
+        app = _gpu_run_app(tmp_path)
+        seen = []
+
+        async def action(args, *, by="console"):
+            seen.append((args, by))
+            return {"ok": True, "started": True, "id": args.get("id")}
+        try:
+            app.gpu_runs.action = action
+            ep = ControlEndpoint(app, ControlCfg(), key=KEY)
+            go_args = {"action": "go", "id": "rehearsal-1", "digest": "ab" * 32}
+            await ep._answer(line(v=1, key=KEY, op="gpu_run", args=go_args, by="cli"))
+            await ep._answer(line(v=1, key=KEY, op="gpu_run", args=go_args))
+            assert seen == [(go_args, "cli"), (go_args, "console")]
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_gpu_run_op_needs_control(tmp_path, caplog):
+    async def go():
+        app = _gpu_run_app(tmp_path)
+        try:
+            status = line(v=1, key=KEY, op="gpu_run", args={"action": "status"})
+            reply, _ = await ControlEndpoint(app, ControlCfg(), key=KEY)._answer(status)
+            assert reply["ok"] and reply["id"] is None
+            reply, _ = await ControlEndpoint(app, ControlCfg(enabled=False), key=KEY)._answer(status)
+            assert (reply["ok"], reply["error"]) == (False, "mind_unavailable")
+            runs, app.gpu_runs = app.gpu_runs, None  # an attach that failed
+            reply, _ = await ControlEndpoint(app, ControlCfg(), key=KEY)._answer(status)
+            assert reply["error"] == "mind_unavailable"
+            app.gpu_runs = runs
+        finally:
+            await app.stop()
+        reply, _ = await ControlEndpoint(app, ControlCfg(), key=KEY)._answer(status)
+        assert reply["error"] == "mind_unavailable"  # stopping
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert "control_request: op=gpu_run action=status outcome=ok" in caplog.text

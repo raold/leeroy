@@ -1,8 +1,14 @@
-# leeroy
+<p align="center">
+  <img src=".github/assets/logo.svg" width="96" alt="Leeroy" />
+</p>
 
-[![ci](https://github.com/raold/leeroy/actions/workflows/ci.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/ci.yml)
-[![patches](https://github.com/raold/leeroy/actions/workflows/patches.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/patches.yml)
-[![build](https://github.com/raold/leeroy/actions/workflows/build.yml/badge.svg)](https://github.com/raold/leeroy/actions/workflows/build.yml)
+<h1 align="center">leeroy</h1>
+
+<p align="center">
+  <a href="https://github.com/raold/leeroy/actions/workflows/ci.yml"><img src="https://github.com/raold/leeroy/actions/workflows/ci.yml/badge.svg" alt="ci" /></a>
+  <a href="https://github.com/raold/leeroy/actions/workflows/patches.yml"><img src="https://github.com/raold/leeroy/actions/workflows/patches.yml/badge.svg" alt="patches" /></a>
+  <a href="https://github.com/raold/leeroy/actions/workflows/build.yml"><img src="https://github.com/raold/leeroy/actions/workflows/build.yml/badge.svg" alt="build" /></a>
+</p>
 
 A single-player World of Warcraft 3.3.5a (Wrath of the Lich King) server: one
 human, a world full of [playerbots](https://github.com/mod-playerbots/mod-playerbots),
@@ -43,6 +49,9 @@ What the player sees:
   composition, forms and summons the raid, and a raid leader calls each boss.
   Loot goes through master loot and DKP. `.playerbots bot add10` fills his
   group from the guild rather than with strangers.
+- **PvP ranks**: players and bots alike hold vanilla's ranks again, from their
+  standing in their faction on the last week's honor, so "HK: <rank>" after a
+  kill names the victim's real rank.
 - **Voice rooms**: members speak aloud, each in a voice of her own, and he
   answers with push-to-talk.
 - **The guild's Discord**, a private server inside the console: members talk
@@ -258,6 +267,7 @@ It also renders members' voice notes for Discord DMs and transcribes the ones
 he records back. Playback keeps each engine's native sound. Every voice is a blend of synthetic
 stock voices, none cloned from a real person.
 
+Off by default (owner, 2026-11-30): start it from the console or with `ac-voice.sh start`.
 With `[voice] autostart = true` in `mind.toml` the mind starts it, and starts it
 again whenever it has been unreachable for a minute (then 2, 5, 10 and every 30
 minutes while it stays down; `voice_relaunched` in the mind's log). A stop asked
@@ -413,6 +423,20 @@ output in `patches/`:
   of their group, and never logged out to meet the online bot count. A pinned
   bot revives in place, skips playerbots' canned status and hello whispers,
   and stays out of random bot arena teams. mod-leeroy pins the guild with it.
+- **Random bots give up trips they never finish** (playerbots patch 0070): a
+  random bot heading for a grind spot or a camp (RPG `GO_GRIND`/`GO_CAMP`)
+  picks something else to do after 15 minutes, or at its third death since it
+  set out. Those trips used to end only on arrival; since upstream #3032 stopped
+  the stuck teleport in combat, bots bound for Ymirheim kept fighting and dying
+  at Icecrown's Vrykul Central graveyard until a restart, and the pile grew the
+  world tick by about 15 ms an hour.
+- **PvP fights don't pause the travel stuck clock** (playerbots patch 0071):
+  upstream #3032 paused a random bot's 90-second stuck clock in every fight,
+  so bots spawn-camping each other at a contested graveyard never reached the
+  stuck teleport, the one exit that also works for bots in a battleground
+  queue. About 200 piled up at the Storm Peaks' Foot Steppes graveyard. Now
+  only a fight with mobs pauses the clock; a trip caught in a PvP loop
+  teleports to its destination as it did before #3032.
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
   install so a bot's follow position, and its way out of a ground effect,
   avoid known hazards. mod-leeroy installs it for the player's group only.
@@ -433,6 +457,40 @@ output in `patches/`:
   movement. It disables the existing LK teleport, instant-kill and free-aura
   shortcuts. The default is `0`; see the [supervised checks and limitations](patches/mod-playerbots/LICH_KING.md)
   before enabling it after a native release.
+- **Lich King's Remorseless Winter** (playerbots patch 0084): the winter hits
+  everyone within 45 yards of the Lich King every second. Non-tank bots used to
+  wait 4 seconds at a staging spot 29-38 yards from him while he cast it, so
+  the first tick always found them there. Now a non-tank inside 45 yards plus
+  its reach plus 1.5 yards walks straight out at once (or straight for its
+  winter spot when that costs at most a yard more), starting when he turns to
+  walk to the center. Every winter move, a tank's too, goes around the radius
+  instead of through it (tanks keep out of the damage line only), plague
+  carriers skip horrors inside it, and until the second winter rebuilds the
+  outer ring nobody walks past the central platform's edge. It applies with
+  `Playerbots.LichKingMechanics` on or off ([details](patches/mod-playerbots/LICH_KING.md#remorseless-winter-patch-0084)).
+- **Lich King's heroic Infest** (playerbots patch 0085): heroic Infest stays
+  on a raider until its tick finds them above 90% health, but healer bots stop
+  topping up at 85% (`AlmostFullHealth`). Healers now top up raiders with it in
+  that gap only, spread across healers and within their focus list and mana
+  floor, below every ordinary party heal ([details](patches/mod-playerbots/LICH_KING.md#heroic-infest-patch-0085)).
+- **Lich King's phase 2: Defile and the Val'kyrs** (playerbots patch 0086):
+  bots with a stay or passive order used to drop out of the Lich King
+  mechanics silently, so nobody ran out of Defile or attacked a Val'kyr. Now
+  every bot dodges (real players and self-bots are still left out); a combat
+  stay or passive only gives up its attack and heal slots, and
+  `lk_mechanic_inactive` logs who is left out and why. All rescuers focus one
+  Val'kyr, the savable one with the least time to spare (else the one nearest
+  the center), until it dies, and stun or slow any carrier in reach. While
+  Defile is cast, the raid keeps off its target and stops stacking, a refused
+  dodge is retried, the target runs one line out, and a boxed-in bot steps out
+  as far as it can. A phase-2 puddle no longer holds the second winter's
+  escape, and a bot whose winter spot or way a puddle covers goes to the
+  nearest clear place, or walks round the puddle, instead of circling, looping
+  or standing in the winter. Every winter step, its end and each yard of its
+  line, keeps to the platform's own floor, where the bot would otherwise drop
+  through the platform or down the stairs past its edge; a ring walk goes the
+  long way round the throne stairs, and a walk round a puddle that runs out of
+  floor holds outside the winter ([details](patches/mod-playerbots/LICH_KING.md#phase-2-defile-and-the-valkyrs-patch-0086)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,
   a healer on the dragon
@@ -508,7 +566,9 @@ output in `patches/`:
   and limits: `patches/mod-playerbots/TOC_WORMS.md`.
 - **Speaker filter** (mod-ollama-chat): lets another module keep chosen bots
   out of the LLM chat, so the guild speaks only through its own mind. A queued
-  reply asks the filter again before it is delivered.
+  reply asks the filter again before it is delivered, and the LLM autopilot
+  never enrolls a bot the filter keeps silent. Its automatic picks (random
+  percent, alt bots) also skip bots in a guild with a human member.
 - **Trial of the Crusader** (mod-dungeon-clear): the tank runs the raid stage by
   stage from Barrett Ramsey's gossip, pulls the faction champions and the twins,
   and takes the bots down into Anub'arak's chamber when the floor breaks.
@@ -547,7 +607,7 @@ Apply them to a checkout of each module with
 | `patches/mod-playerbots/` | Local playerbots commits, as `git format-patch` output |
 | `patches/mod-ollama-chat/` | Local mod-ollama-chat commits, same format |
 | `patches/mod-dungeon-clear/` | Local mod-dungeon-clear commits, same format |
-| `patches/mod-individual-progression/` | Local mod-individual-progression commit (level 80 and above enter WotLK Onyxia), same format |
+| `patches/mod-individual-progression/` | Local mod-individual-progression commits (level 80 and above enter WotLK Onyxia; `IndividualProgression.VanillaPvpRanks.Enable` turns its kill-count PvP rank titles off, so mod-leeroy's weekly standing owns them), same format |
 | `patches/dojo/mod-playerbots/` | The dojo's own playerbots commit (an external-controller hook), applied on top of the local commits in the dojo's isolated checkout only |
 | `modules/mod-leeroy/` | The guild module and its bridge, with unit tests and a smoke test in `tools/` |
 | `modules/mod-dojo/` | The dojo's native module, built only into the dojo's isolated core (the CI build compiles its disabled variant) |
@@ -678,9 +738,9 @@ temporary repositories, synthetic databases and stub services.
 | Workflow | When | What |
 |---|---|---|
 | `ci` | main pushes and pull requests | shellcheck on `scripts/`, gitleaks over each push's and pull request's commits, the mod-leeroy and mod-dojo unit tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice and selfie Python 3.12 suites, the dojo's suite and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
-| `patches` | patch changes, nightly | applies the patches to the newest upstream mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check), to mod-ollama-chat, and to mod-dungeon-clear (plus its lints); a nightly failure opens a `patch-drift` issue |
+| `patches` | patch changes, nightly | applies the patches to the newest upstream mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check), to mod-ollama-chat, and to mod-dungeon-clear (plus its lints); a nightly failure opens a `patch-drift` issue; the nightly-only `upstream-tip` job also runs `scripts/verify/run.sh`'s patch check (pin guard included) on the newest upstream tips of mod-playerbots, mod-dungeon-clear and mod-individual-progression, and opens its own issue |
 | `build` | patch or module changes, weekly | compiles the fork core with the patched playerbots, patched mod-dungeon-clear, mod-leeroy and mod-dojo's disabled variant (clang, `-Werror`, ccache), then runs dungeon-clear's suites for the raids its patches add |
-| `verify` | pull requests | observe mode: the portable parts of `scripts/verify/run.sh` (macro names, the patch series on upstream with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; it reports in the job summary and fails nothing yet |
+| `verify` | pull requests | observe mode: the portable parts of `scripts/verify/run.sh` (macro names, the patch series on the live install's pinned upstream bases with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; it reports in the job summary and fails nothing yet |
 | `release` | `v*` tag | GitHub release with the patches, modules, configs and scripts |
 
 There is no deploy job: the server runs on one PC and is updated with the
@@ -733,9 +793,13 @@ section, what it is planned for. The main threads:
 
 ## License
 
-GPL-2.0, matching AzerothCore and mod-playerbots, except the separate `voice/`
-service and `selfie/` worker, which are GPL-3.0-or-later under [voice/LICENSE](voice/LICENSE)
-and [selfie/LICENSE](selfie/LICENSE). Two bundled data sets keep their own permissive licences:
+GPL-2.0, matching AzerothCore and mod-playerbots, with two exceptions:
+- The mind (`mind/`) is GPL-2.0-or-later. It is a separate program that talks to the server over a socket, so it can
+  take GPL-3.0 and Apache-2.0 code.
+- The separate `voice/` service and `selfie/` worker are GPL-3.0-or-later, under
+  [voice/LICENSE](voice/LICENSE) and [selfie/LICENSE](selfie/LICENSE).
+
+Two bundled data sets keep their own permissive licences:
 the console's fonts (SIL OFL, `mind/leeroy_mind/console/static/fonts/OFL-*.txt`) and the everyday
 English word list the slang filter reads, a selection from SCOWL
 ([mind/leeroy_mind/talk/data/SCOWL-Copyright.txt](mind/leeroy_mind/talk/data/SCOWL-Copyright.txt)).

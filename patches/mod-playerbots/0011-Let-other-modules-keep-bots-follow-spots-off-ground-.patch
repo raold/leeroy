@@ -1,4 +1,4 @@
-From ac53ff1779b340b9f879aefa4c01747b78e8c710 Mon Sep 17 00:00:00 2001
+From 114750613310642f6b2225886b49c913ebd9bbc2 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 07:15:24 -0500
 Subject: [PATCH 11/12] Let other modules keep bots' follow spots off ground
@@ -66,18 +66,18 @@ index be44fd89..0e718e74 100644
      }
      if (botAI->HasStrategy("master fishing", BOT_STATE_NON_COMBAT))
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index fb58255f..e1ce1eb3 100644
+index af4a55d2..86521283 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -20,6 +20,7 @@
+@@ -21,6 +21,7 @@
  #include "PathGenerator.h"
  #include "PlayerbotAI.h"
  #include "PlayerbotAIConfig.h"
 +#include "PlayerbotHazardFilter.h"
+ #include "PlayerbotRepository.h"
  #include "Playerbots.h"
  #include "Position.h"
- #include "PositionValue.h"
-@@ -1827,7 +1828,14 @@ bool AvoidAoeAction::isUseful()
+@@ -1878,7 +1879,14 @@ bool AvoidAoeAction::isUseful()
  
      GuidVector traps = AI_VALUE(GuidVector, "nearest trap with damage");
      GuidVector triggers = AI_VALUE(GuidVector, "possible triggers");
@@ -93,7 +93,7 @@ index fb58255f..e1ce1eb3 100644
  }
  
  bool AvoidAoeAction::Execute(Event /*event*/)
-@@ -1847,9 +1855,26 @@ bool AvoidAoeAction::Execute(Event /*event*/)
+@@ -1898,9 +1906,26 @@ bool AvoidAoeAction::Execute(Event /*event*/)
      {
          return true;
      }
@@ -117,14 +117,14 @@ index fb58255f..e1ce1eb3 100644
 +    return MoveTo(bot->GetMapId(), x, y, z, false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
 +}
 +
- bool AvoidAoeAction::AvoidAuraWithDynamicObj()
+ namespace
  {
-     Aura* aura = AI_VALUE(Aura*, "area debuff");
+ constexpr float AREA_EXIT_MARGIN = 1.5f;
 diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
-index 0eec0c88..ffaf6aae 100644
+index c60528d3..f69e1544 100644
 --- a/src/Ai/Base/Actions/MovementActions.h
 +++ b/src/Ai/Base/Actions/MovementActions.h
-@@ -117,6 +117,7 @@ protected:
+@@ -124,6 +124,7 @@ protected:
      bool AvoidAuraWithDynamicObj();
      bool AvoidGameObjectWithDamage();
      bool AvoidUnitWithDamageAura();

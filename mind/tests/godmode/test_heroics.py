@@ -1,6 +1,8 @@
 """The consent and receipt journal works across message delivery and process restart."""
 
+import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -155,6 +157,7 @@ class Rig:
         app.raid = SimpleNamespace(phase=lambda now: "idle")
         app.engine.register_source = lambda source: None
         app.arbiter = None
+        app.server = SimpleNamespace(engine=SimpleNamespace(_blocked=lambda now: None))  # the engine is posting
         app.writer = MemoryWriter(store, None, clock)
         app.guild = install(app, armory=SimpleNamespace(available=False))
         self.realm = app.realm = attach_realm(app)
@@ -674,3 +677,130 @@ def test_initial_receipt_failure_stays_sent_until_deferred_ack_or_absence(tmp_pa
         assert rig.h.row(rig.ident)["returned"] and not heroics.holds(store.conn)
 
     asyncio.run(go())
+
+
+def test_offer_window_is_three_hours():
+    assert heroics.WINDOW >= 3 * 3600 and heroics.MAX_OFFERS == 3
+
+
+def test_server_posting_needs_the_engine_and_a_quiet_window_not_about_to_open():
+    from types import SimpleNamespace
+    from datetime import datetime, time
+    quiet = (time(3), time(8))
+    clock = lambda h: SimpleNamespace(local=lambda: datetime(2026, 11, 29, h, 0))
+    def app(blocked, hour):
+        engine = SimpleNamespace(_blocked=lambda now: blocked, config=SimpleNamespace(quiet_window=quiet))
+        return SimpleNamespace(server=SimpleNamespace(engine=engine), clock=clock(hour))
+    assert heroics.server_posting(app(None, 12), NOW)
+    assert not heroics.server_posting(app("window", 12), NOW)
+    assert not heroics.server_posting(app(None, 1), NOW)  # 03:00 falls inside a 3 h offer window from 01:00
+    assert heroics.server_posting(app(None, 23), NOW)  # 23:00 + 3 h = 02:00, before the quiet window
+    assert not heroics.server_posting(SimpleNamespace(server=None), NOW)
+
+
+def _offers(store):
+    return [(r["day"], json.loads(r["roster"])) for r in
+            store.conn.execute("SELECT day,roster FROM member_heroic ORDER BY created")]
+
+
+def test_tick_makes_no_offer_while_the_engine_is_held(tmp_path, store, clock):
+    import asyncio
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        rig.app.server.engine._blocked = lambda now: "window"
+        await rig.connect()
+        await rig.h.tick()
+        assert _offers(store) == []
+        rig.app.server.engine._blocked = lambda now: None
+        await rig.h.tick()
+        assert len(_offers(store)) == 1
+    asyncio.run(go())
+
+
+def test_tick_makes_no_offer_when_the_quiet_window_opens_inside_the_offer_window(tmp_path, store, clock):
+    import asyncio
+    from datetime import time
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        rig.app.server.engine.config = SimpleNamespace(quiet_window=(time(22), time(23, 59)))  # clock is 20:00
+        await rig.connect()
+        await rig.h.tick()
+        assert _offers(store) == []
+        rig.app.server.engine.config = SimpleNamespace(quiet_window=(time(3), time(8)))
+        await rig.h.tick()
+        assert len(_offers(store)) == 1
+    asyncio.run(go())
+
+
+def test_tick_offers_only_to_a_party_that_is_on_discord(tmp_path, store, clock, monkeypatch):
+    import asyncio
+    from leeroy_mind.discord import presence as discord_presence
+    here = set()
+    real = discord_presence.presence_of
+    def fake(p, **kw):
+        return SimpleNamespace(state="online" if p.guid in here else "offline")
+    monkeypatch.setattr(discord_presence, "presence_of", fake)
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        await rig.connect()
+        await rig.h.tick()
+        assert _offers(store) == []  # everyone is asleep: the midnight offer that used to be wasted
+        here.update({11, 12, 13, 14, 16, 17})
+        rig.h.offer_at = 0
+        await rig.h.tick()
+        (day, party), = _offers(store)
+        assert party == [11, 12, 13, 14, 16]  # 15 is not here: the party is drawn from those who are
+    asyncio.run(go())
+
+
+def test_tick_retries_as_day_hash_two_after_a_lapse(tmp_path, store, clock):
+    import asyncio
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        await rig.connect()
+        await rig.h.tick()
+        (first, _), = _offers(store)
+        clock._t += heroics.WINDOW + 1
+        rig.h.offer_at = 0
+        await rig.h.tick()  # the first lapses; the retry is not due yet
+        assert [d for d, _ in _offers(store)] == [first]
+        clock._t += heroics.RETRY_GAP + 1
+        await rig.h.tick()
+        assert [d for d, _ in _offers(store)] == [first, first + "#2"]
+    asyncio.run(go())
+
+
+def test_three_tries_a_day_spaced_after_each_lapse_and_none_after_a_run(store):
+    group = propose(store)
+    day = "2026-11-29"
+    assert heroics.offer_day(store.conn, 3, 1, day, NOW) == day
+    first = heroics.offer(store, group, day=day, now=NOW, guild=3, human=1)
+    assert first and heroics.offer_day(store.conn, 3, 1, day, NOW + 10) is None  # still open
+    store.conn.execute("UPDATE member_heroic SET phase='talk_only',reason='expired' WHERE id=?", (first,))
+    lapse = NOW + heroics.WINDOW
+    assert heroics.offer_day(store.conn, 3, 1, day, lapse) is None  # too soon after the lapse
+    later = lapse + heroics.RETRY_GAP
+    assert heroics.offer_day(store.conn, 3, 1, day, later) == day + "#2"
+    assert heroics.offer(store, group, day=day + "#2", now=later, guild=3, human=1)
+    store.conn.execute("UPDATE member_heroic SET phase='talk_only' WHERE day=?", (day + "#2",))
+    later += heroics.WINDOW + heroics.RETRY_GAP
+    assert heroics.offer_day(store.conn, 3, 1, day, later) == day + "#3"
+    assert heroics.offer(store, group, day=day + "#3", now=later, guild=3, human=1)
+    store.conn.execute("UPDATE member_heroic SET phase='talk_only' WHERE day=?", (day + "#3",))
+    assert heroics.offer_day(store.conn, 3, 1, day, later + 10 * heroics.WINDOW) is None  # three made
+    assert heroics.offer_day(store.conn, 3, 1, "2026-11-30", later) == "2026-11-30"
+    ran = heroics.offer(store, group, day="2026-12-01", now=NOW, guild=3, human=1)
+    store.conn.execute("UPDATE member_heroic SET phase='terminal',sent=? WHERE id=?", (NOW, ran))
+    assert heroics.offer_day(store.conn, 3, 1, "2026-12-01", NOW + 10 * heroics.WINDOW) is None
+
+
+def test_roster_rotates_toward_members_not_asked_lately(store):
+    cast = {g: m for g, m in roster().items()}
+    cast.update({g: replace(cast[g - 10], guid=g, name=f"Member{g}") for g in (21, 22, 23, 24, 25)})
+    states = {g: heroics.Candidate(True) for g in cast}
+    first = heroics.propose_group(store.conn, cast, states, now=NOW)["members"]
+    assert first == [11, 12, 13, 14, 15]
+    heroics.offer(store, {"map": 602, "members": first, "roles": {}, "bench": []}, day="d1", now=NOW, guild=3, human=1)
+    asked = heroics.recently_asked(store.conn, 3, 1)
+    second = heroics.propose_group(store.conn, cast, states, now=NOW, recent=asked)["members"]
+    assert not set(second) & set(first) and set(second) <= set(cast)
