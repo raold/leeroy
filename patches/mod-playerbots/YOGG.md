@@ -104,11 +104,11 @@ alive and still friendly (it ends when she changes). It needs no switch.
   within 3 yards) so the Guardian follows it in. Not for a bot on combat
   `stay`.
 - **Walk back out.** A ranged bot or healer that walked a Guardian in goes back
-  out once no Guardian attacks it (a tank took it, or it died): to where it
-  walked in from, or, if that was nearer, to 27 yards from Sara on the same
-  bearing. At 27 yards it is past the nova of a Guardian anywhere inside the
-  10-yard kill radius, by 2 yards. After that its normal positioning applies.
-  A melee bot stays: its place is in melee.
+  out once no Guardian attacks it (a tank took it, or it died): to 28 yards from
+  Sara on the bearing it came in on, never farther (the outer cloud rings and
+  heal range). At 27 yards it is past the nova of a Guardian anywhere inside
+  the 10-yard kill radius, by 2 yards. After that its normal positioning
+  applies. A melee bot stays: its place is in melee.
 - **Tank pickups.** A Guardian is loose once it attacks a member who is not a
   tank (not in its first, passive second). The bot tanks that hold no Guardian
   split the loose Guardians, nearest pair first, each tank a different one; a
@@ -118,6 +118,12 @@ alive and still friendly (it ends when she changes). It needs no switch.
   to the spot (within 2 yards) when it is farther. A free tank's tank target
   leaves out the Guardians other tanks hold and every loose Guardian but its
   own.
+- **Spot taunts.** A loose Guardian already inside 10 yards that no free tank
+  picks up (every tank holds one, or there are more loose Guardians than free
+  tanks) is taunted by the holding tank nearest it, from where it stands: the
+  class taunt (Taunt, Hand of Reckoning, Dark Command, Growl) cast at it, with
+  no move and no change of target. The Guardian then comes to the tank on the
+  spot, and the member it chased walks back out.
 - **The skull.** The main tank puts the skull on the living Guardian inside
   10 yards nearest Sara, and keeps it there while that Guardian stays inside.
   A skull on a Guardian outside 10 yards is taken off.
@@ -133,7 +139,8 @@ inside 10 yards.
   yards). The distance is where its corpse lies, or where it was last seen alive
   (at most 250 ms before) if the corpse is already gone.
 - `yogg_sara_transformed instance=<id> deaths=<n> in_range_deaths=<n>`, once,
-  when Sara changes. The death whose nova changed her happens inside the
+  when Sara changes (read from her own faction, not from how she looks to one
+  bot: an insane, charmed bot sees her differently). The death whose nova changed her happens inside the
   Guardian's own update, so phase 1 is over before any bot sees it: it is logged
   just before this line, as gone at its last place.
 - Any bot in the room feeds the record, at most every 250 ms per instance.
@@ -150,9 +157,12 @@ inside 10 yards.
   target); a class trigger that counts enemies its own way can still fire.
 - Every Guardian that dies next to Sara also hits members within 15 yards of it
   with its own Shadow Nova (62714/65209, 25,000-27,500 in 25-player): tanks and
-  melee take it, as in the stock fight. A walker takes it too when its Guardian
-  dies on it before a tank takes it, which is likelier when every bot tank
-  already holds one (none is free to take it).
+  melee take it, as in the stock fight. A walker near the centre is within
+  about 12 yards of every Guardian that dies on the spot, so until a tank takes
+  its Guardian and it has walked out, it takes the nova of each one that dies
+  then, its own included. A spot taunt usually ends that within seconds, but
+  only the one assigned tank tries it, and not while its taunt is on cooldown
+  (8-10 s).
 - A ranged bot that walked in may step away again for its range while the
   Guardian is still on it; the walk-in repeats until a tank takes it.
 - A walk to or from the centre can pass within 6 yards of a cloud, which spawns
@@ -162,9 +172,12 @@ inside 10 yards.
 **Tests:** `tests/yogg_guardian_test.cpp` (CI: `-Wall -Wextra -Werror`) covers
 the radii against the cloud spawns and the Guardian's reach, who may attack a
 Guardian, the walk-in, the walk-out (who, how far, the bearing, 2000 random
-starts), the tank spot, what counts as loose, the pickup split (holding tanks
-never sent, ties, input order, 3000 random rooms: no Guardian twice,
-min(free tanks, loose) pickups, the nearest free pair always taken), the skull,
+starts, always 28 yards), the tank spot, what counts as loose, the pickup split
+(holding tanks never sent, ties, input order, 3000 random rooms: no Guardian
+twice, min(free tanks, loose) pickups, the nearest free pair always taken), the
+spot taunts (9 yards taunted, 10.01 and more not, a free tank first, the
+leftover of a mixed room; in the random rooms: holding tanks only, inside 10
+yards only, never a picked-up Guardian), the skull,
 and the death record (corpse, gone, never seen alive, the reset between pulls,
 the clock wrap, and the death that changes Sara: reported once, without the
 reset, with the pull's counts).
