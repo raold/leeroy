@@ -568,11 +568,14 @@ output in `patches/`:
   damage only from the Shadow Nova a dying Guardian of Yogg-Saron casts 15
   yards round it, and it takes eight; every timed Guardian spawns at least 20
   yards from her. Bots killed them where they spawned, so she never changed.
-  Now no damage dealer, healer or pet attacks a Guardian more than 10 yards
-  from her, a non-tank a Guardian attacks walks to her so it follows, the tanks
-  split the loose Guardians (nearest first) and hold theirs on her spot, and
-  the main tank puts the skull on the Guardian inside 10 yards nearest her.
-  Each Guardian death logs `yogg_guardian_died` with its distance from her
+  Now bots and their pets stop attacking a Guardian more than 10 yards from
+  her (damage already on it, such as a DoT, still runs), a non-tank a Guardian
+  attacks walks to her so it follows, and a ranged bot or healer that walked
+  one in goes back out once a tank has it. A tank that holds a Guardian stays
+  on her spot; the tanks that hold none split the loose Guardians, nearest
+  first. The main tank puts the skull on the Guardian inside 10 yards nearest
+  her. Each Guardian death logs `yogg_guardian_died` with its distance from
+  her, and `yogg_sara_transformed` counts them when she changes
   ([details](patches/mod-playerbots/YOGG.md#guardians-next-to-sara-patch-0087)).
 - **Speaker filter** (mod-ollama-chat): lets another module keep chosen bots
   out of the LLM chat, so the guild speaks only through its own mind. A queued
