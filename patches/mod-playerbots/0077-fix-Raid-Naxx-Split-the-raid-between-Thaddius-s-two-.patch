@@ -1,0 +1,149 @@
+From fea3a1f6c052cac41b5688536a8d8b856f6375b4 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:42:33 -0500
+Subject: [PATCH 77/77] fix(Raid/Naxx): Split the raid between Thaddius's two
+ pets
+
+In Thaddius's first phase every bot attacked the pet nearest to it, and the
+tanks and ranged went to that pet's platform. A raid that starts together
+therefore went to one pet. The other pet was left on whoever it chose, so it
+could be dragged off its platform, where the Tesla Coils shock the raid, and
+the strategy's own rule that the two pets die together had nothing to balance.
+Any tank whose target was on someone else taunted it, so after Magnetic Pull
+swapped the pet tanks each one taunted the other's pet back.
+
+Each bot now has a pet (ThaddiusBossHelper::GetAssignedPet). The pet on a bot
+is its pet, so a pet tank keeps whatever Magnetic Pull gives it. Otherwise the
+main tank takes Feugen, the first assist tank Stalagg, and everyone else goes
+by raid slot (even slots Feugen, odd slots Stalagg), so each platform has its
+healers and damage. Once one pet is down everyone takes the other, as before.
+The attack action, its tank and ranged spots, and its range (now 150 yd, as
+the platforms are about 120 yd apart) follow the assigned pet. The lose-aggro
+taunt now fires only for a pet that is on a non-tank.
+
+This is adapted from GetAssignedPet and the taunt rule in
+coopscollectionbiz-debug/mod-playerbots (branch release/vanilla-1, GPL-2.0,
+described in mod-playerbots discussion #3072), which their all-bot Naxxramas 40
+clears use for the same fight. The slot split itself is theirs; the pure
+ThaddiusFightsStalagg decision and its test are ours.
+---
+ .../Raid/Naxx/Action/NaxxActions_Thaddius.cpp |  7 +--
+ src/Ai/Raid/Naxx/NaxxBossHelper.h             | 44 ++++++++++++++-----
+ src/Ai/Raid/Naxx/NaxxTriggers.h               |  7 ++-
+ 3 files changed, 42 insertions(+), 16 deletions(-)
+
+diff --git a/src/Ai/Raid/Naxx/Action/NaxxActions_Thaddius.cpp b/src/Ai/Raid/Naxx/Action/NaxxActions_Thaddius.cpp
+index 2247bbb7..70973f2b 100644
+--- a/src/Ai/Raid/Naxx/Action/NaxxActions_Thaddius.cpp
++++ b/src/Ai/Raid/Naxx/Action/NaxxActions_Thaddius.cpp
+@@ -17,8 +17,9 @@ bool ThaddiusAttackNearestPetAction::isUseful()
+     if (!helper.IsPhasePet())
+         return false;
+ 
+-    Unit* target = helper.GetNearestPet();
+-    if (!target || !bot->IsWithinDistInMap(target, 50.0f))
++    // The assigned pet may be the far one: the two platforms are about 120 yd apart.
++    Unit* target = helper.GetAssignedPet();
++    if (!target || !bot->IsWithinDistInMap(target, 150.0f))
+         return false;
+ 
+     return true;
+@@ -26,7 +27,7 @@ bool ThaddiusAttackNearestPetAction::isUseful()
+ 
+ bool ThaddiusAttackNearestPetAction::Execute(Event /*event*/)
+ {
+-    Unit* target = helper.GetNearestPet();
++    Unit* target = helper.GetAssignedPet();
+     if (!target || !bot->IsWithinLOSInMap(target))
+         return MoveTo(target, 0, MovementPriority::MOVEMENT_COMBAT);
+ 
+diff --git a/src/Ai/Raid/Naxx/NaxxBossHelper.h b/src/Ai/Raid/Naxx/NaxxBossHelper.h
+index d2b63da2..d2b00279 100644
+--- a/src/Ai/Raid/Naxx/NaxxBossHelper.h
++++ b/src/Ai/Raid/Naxx/NaxxBossHelper.h
+@@ -551,6 +551,24 @@ protected:
+     uint32 _combat_start_ms = 0;
+     int posToGo = 0;
+ };
++// Thaddius's pet phase: each pet is fought on its own platform by its own half of the raid. A pet dragged off its
++// platform leaves its Tesla Coil's reach and the coils shock the raid, and the pets must die close together.
++// The pet on a bot is that bot's pet: Magnetic Pull swaps the two pet tanks between the platforms. Otherwise the
++// main tank takes Feugen, the first assist tank Stalagg, and everyone else goes by raid slot.
++inline bool ThaddiusFightsStalagg(bool feugenOnBot, bool stalaggOnBot, bool mainTank, bool firstAssistTank,
++                                  int32 groupSlot)
++{
++    if (feugenOnBot)
++        return false;
++    if (stalaggOnBot)
++        return true;
++    if (mainTank)
++        return false;
++    if (firstAssistTank)
++        return true;
++    return groupSlot >= 0 && groupSlot % 2 == 1;
++}
++
+ class ThaddiusBossHelper : public AiObject
+ {
+ public:
+@@ -591,28 +609,30 @@ public:
+         return _unit && _unit->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE);
+     }
+     bool IsPhaseThaddius() { return !IsPhasePet() && !IsPhaseTransition(); }
+-    Unit* GetNearestPet()
++    // The pet this bot fights: its half of the raid's while both are up, else the one left.
++    Unit* GetAssignedPet()
+     {
+-        Unit* unit = nullptr;
+-        if (IsPetActive(feugen))
+-            unit = feugen;
+-
+-        if (IsPetActive(stalagg) &&
+-            (!IsPetActive(feugen) || bot->GetDistance(stalagg) < bot->GetDistance(feugen)))
+-            unit = stalagg;
+-
+-        return unit;
++        bool const feugenUp = IsPetActive(feugen);
++        bool const stalaggUp = IsPetActive(stalagg);
++        if (!feugenUp || !stalaggUp)
++            return feugenUp ? feugen : (stalaggUp ? stalagg : nullptr);
++
++        return ThaddiusFightsStalagg(feugen->GetVictim() == bot, stalagg->GetVictim() == bot,
++                                     PlayerbotAI::IsMainTank(bot), PlayerbotAI::IsAssistTankOfIndex(bot, 0),
++                                     botAI->GetGroupSlotIndex(bot))
++                   ? stalagg
++                   : feugen;
+     }
+     std::pair<float, float> PetPhaseGetPosForTank()
+     {
+-        if (GetNearestPet() == feugen)
++        if (GetAssignedPet() == feugen)
+             return tankPosFeugen;
+ 
+         return tankPosStalagg;
+     }
+     std::pair<float, float> PetPhaseGetPosForRanged()
+     {
+-        if (GetNearestPet() == feugen)
++        if (GetAssignedPet() == feugen)
+             return rangedPosFeugen;
+ 
+         return rangedPosStalagg;
+diff --git a/src/Ai/Raid/Naxx/NaxxTriggers.h b/src/Ai/Raid/Naxx/NaxxTriggers.h
+index 89391e34..1f2eb62c 100644
+--- a/src/Ai/Raid/Naxx/NaxxTriggers.h
++++ b/src/Ai/Raid/Naxx/NaxxTriggers.h
+@@ -173,7 +173,12 @@ public:
+     virtual bool IsActive()
+     {
+         Unit* target = AI_VALUE(Unit*, "current target");
+-        return ThaddiusPhasePetTrigger::IsActive() && PlayerbotAI::IsTank(bot) && target && target->GetVictim() != bot;
++        if (!ThaddiusPhasePetTrigger::IsActive() || !PlayerbotAI::IsTank(bot) || !target || target->GetVictim() == bot)
++            return false;
++
++        // A pet on the other pet tank stays there (Magnetic Pull swaps them): taunt only a pet that is on a non-tank.
++        Unit* victim = target->GetVictim();
++        return !victim || !victim->IsPlayer() || !PlayerbotAI::IsTank(victim->ToPlayer());
+     }
+ };
+ 

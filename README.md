@@ -437,6 +437,14 @@ output in `patches/`:
   queue. About 200 piled up at the Storm Peaks' Foot Steppes graveyard. Now
   only a fight with mobs pauses the clock; a trip caught in a PvP loop
   teleports to its destination as it did before #3032.
+- **Raid quick wins** (playerbots patches 0074-0077): `avoid aoe` checks every
+  damaging trigger NPC instead of stopping at the first selectable or
+  whitelisted one; a bot with Mutating Injection never takes a spot inside a
+  Grobbulus cloud; with the Lich King mechanics on, a Vile or Wicked Spirit is
+  dodged only once it is armed; and Thaddius's pet phase splits the raid
+  between Feugen and Stalagg, each pet tank keeping the pet Magnetic Pull gives
+  it. The ideas come from hiafi, coopscollectionbiz-debug and lathcf (credited
+  in each patch).
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
   install so a bot's follow position, and its way out of a ground effect,
   avoid known hazards. mod-leeroy installs it for the player's group only.

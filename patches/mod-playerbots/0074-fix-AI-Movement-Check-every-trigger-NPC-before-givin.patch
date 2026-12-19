@@ -1,0 +1,67 @@
+From 55934249e68c37e37d6ac8f96a6ee87a06701291 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:33:50 -0500
+Subject: [PATCH 74/77] fix(AI/Movement): Check every trigger NPC before giving
+ up an avoid aoe dodge
+
+AvoidAoeAction's third case walks the cached "possible triggers" list (the
+unselectable NPCs whose periodic aura triggers school damage). It returned
+false at the first unit that was no longer unselectable, and at the first
+aura whose damage spell is in AoeAvoidSpellWhitelist. Either one ended the
+whole scan, so a bot standing in a fire NPC's area stayed in it whenever the
+list held such a unit before the fire: an add that turned selectable after the
+list was cached, or a whitelisted effect such as Flame Wreath. The case also
+returned false after a successful flee, so the engine treated the dodge as
+failed and went on to other actions in the same tick.
+
+Now the scan skips only that unit or that aura and checks the rest, and a
+flee that sets out returns true. Nothing else changes: the radius checks,
+the whitelist itself and FleePosition's one-second interval are as before.
+
+The idea comes from hiafi's mod-boss-mechanics work (hiafi/mod-playerbots,
+branch fix/dungeon-mechanics-m0), which found these early returns; this is
+our own change, written for this series. Its other change there, setting
+lastMoveTimer after every flee, is not taken: here isUseful's lastMoveTimer
+gate also holds the hazard filter's exit (case 4), which must keep its tick.
+---
+ src/Ai/Base/Actions/MovementActions.cpp | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index 4a53b66d..652af0e6 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -2152,9 +2152,11 @@ bool AvoidAoeAction::AvoidUnitWithDamageAura()
+         {
+             continue;
+         }
++        // The trigger list is cached, so a unit in it may have turned selectable since. Skip that unit only: the
++        // ground effects after it still have to be checked.
+         if (!unit->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
+         {
+-            return false;
++            continue;
+         }
+         Unit::AuraEffectList const& aurasPeriodicTriggerSpell =
+             unit->GetAuraEffectsByType(SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+@@ -2172,9 +2174,10 @@ bool AvoidAoeAction::AvoidUnitWithDamageAura()
+                     sSpellMgr->GetSpellInfo(spellInfo->Effects[aurEff->GetEffIndex()].TriggerSpell);
+                 if (!triggerSpellInfo)
+                     continue;
++                // A whitelisted effect is one to stand still in; it does not hide the other effects around the bot.
+                 if (sPlayerbotAIConfig.AoeAvoidSpellWhitelist.find(triggerSpellInfo->Id) !=
+                     sPlayerbotAIConfig.AoeAvoidSpellWhitelist.end())
+-                    return false;
++                    continue;
+                 for (int j = 0; j < MAX_SPELL_EFFECTS; j++)
+                 {
+                     if (triggerSpellInfo->Effects[j].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
+@@ -2199,6 +2202,8 @@ bool AvoidAoeAction::AvoidUnitWithDamageAura()
+                                     << " Radius " << radius << " - [Unit Trigger]";
+                                 bot->Say(out.str(), LANG_UNIVERSAL);
+                             }
++                            // The bot is moving out: report it, so no other action replaces the move this tick.
++                            return true;
+                         }
+                     }
+                 }

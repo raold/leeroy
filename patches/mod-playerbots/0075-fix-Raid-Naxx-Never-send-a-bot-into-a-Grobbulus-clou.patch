@@ -1,0 +1,132 @@
+From 501746a0c87a8037e3f5f96efe3342c221d70741 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:38:50 -0500
+Subject: [PATCH 75/77] fix(Raid/Naxx): Never send a bot into a Grobbulus cloud
+
+A ranged bot with Mutating Injection goes 24 yards behind Grobbulus and a
+melee one 18 yards away from him, so that the cloud the injection leaves
+lands away from the raid. Both moves went to one fixed spot whatever stood
+there. Grobbulus Clouds stay where they were dropped and grow by 15 yards a
+minute with no cap, so after a few injections and a lap of the kite that
+spot is often inside an old cloud: the bot walked into it, avoid aoe moved it
+out, and the injection move sent it straight back.
+
+Both moves now measure their spot against every Grobbulus Cloud in the room
+(entry 16363, read once per move), using the reach the poison really has:
+the cloud's current combat reach plus the bot's own, and a yard and a half to
+spare. If a cloud covers the spot they take the nearest turn to either side
+of it, up to 67.5 degrees, at the same distance from the boss. If every spot
+is covered the bot stays where it is rather than walk into a cloud. Only the
+destination is checked, not the path to it.
+
+The rule "never move a bot into a Poison Cloud" comes from the all-bot
+Naxxramas clears of coopscollectionbiz-debug (mod-playerbots discussion
+#3072, GPL-2.0 fork), where a forced stand-behind move walked ranged into old
+clouds. This implementation is our own.
+---
+ .../Naxx/Action/NaxxActions_Grobbulus.cpp     | 75 +++++++++++++++----
+ 1 file changed, 62 insertions(+), 13 deletions(-)
+
+diff --git a/src/Ai/Raid/Naxx/Action/NaxxActions_Grobbulus.cpp b/src/Ai/Raid/Naxx/Action/NaxxActions_Grobbulus.cpp
+index 734db858..3fa8b838 100644
+--- a/src/Ai/Raid/Naxx/Action/NaxxActions_Grobbulus.cpp
++++ b/src/Ai/Raid/Naxx/Action/NaxxActions_Grobbulus.cpp
+@@ -4,23 +4,71 @@
+  * or (at your option) any later version.
+  */
+ 
++#include "EncounterHelpers.h"
+ #include "NaxxActions.h"
+ #include "Playerbots.h"
+ 
++// Poison hits whoever is within a cloud's combat reach plus their own (spell_grobbulus_poison), and that reach grows
++// by 15 yd a minute with no cap (boss_grobbulus_poison_cloud), so it is read at every check.
++static bool IsClearOfGrobbulusClouds(Player* bot, GuidVector const& clouds, float x, float y)
++{
++    static constexpr float CLOUD_MARGIN = 1.5f;
++    for (ObjectGuid const& guid : clouds)
++    {
++        Creature* cloud = ObjectAccessor::GetCreature(*bot, guid);
++        if (cloud && cloud->IsAlive() &&
++            cloud->GetExactDist2d(x, y) < cloud->GetCombatReach() + bot->GetCombatReach() + CLOUD_MARGIN)
++            return false;
++    }
++    return true;
++}
++
++// The spot distance yards from the boss along angle, or else the nearest turn to either side of it that no
++// Grobbulus Cloud covers. Clouds stay where they were dropped, so old ones from the kite and from earlier
++// injections can cover the spot a bot is sent to. With every spot covered there is none: never walk into a cloud.
++static bool FindClearGrobbulusSpot(Player* bot, Unit* boss, float angle, float distance, float& x, float& y)
++{
++    static constexpr uint32 NPC_GROBBULUS_CLOUD = 16363;
++    // The tank kites at 35 yd around the room centre, and an injected bot drops its cloud 24 yd from the boss.
++    static constexpr float CLOUD_SEARCH_RADIUS = 70.0f;
++    static constexpr float TURNS[] = {0.0f,
++                                      static_cast<float>(M_PI) / 8,
++                                      -static_cast<float>(M_PI) / 8,
++                                      static_cast<float>(M_PI) / 4,
++                                      -static_cast<float>(M_PI) / 4,
++                                      static_cast<float>(M_PI) * 3 / 8,
++                                      -static_cast<float>(M_PI) * 3 / 8};
++    Position const roomCenter(3281.23f, -3310.38f, bot->GetPositionZ());
++    GuidVector const clouds =
++        EncounterHelpers::FindCreatureGuidsAround(bot, roomCenter, CLOUD_SEARCH_RADIUS, {NPC_GROBBULUS_CLOUD});
++    for (float turn : TURNS)
++    {
++        float const spotX = boss->GetPositionX() + std::cos(angle + turn) * distance;
++        float const spotY = boss->GetPositionY() + std::sin(angle + turn) * distance;
++        if (!IsClearOfGrobbulusClouds(bot, clouds, spotX, spotY))
++            continue;
++
++        x = spotX;
++        y = spotY;
++        return true;
++    }
++    return false;
++}
++
+ bool GrobbulusGoBehindAction::Execute(Event /*event*/)
+ {
+     Unit* boss = AI_VALUE(Unit*, "boss target");
+     if (!boss)
+         return false;
+ 
+-    // Position* pos = boss->GetPosition();
+-    float orientation = boss->GetOrientation() + M_PI + delta_angle;
+-    float x = boss->GetPositionX();
+-    float y = boss->GetPositionY();
+-    float z = boss->GetPositionZ();
+-    float rx = x + cos(orientation) * distance;
+-    float ry = y + sin(orientation) * distance;
+-    return MoveTo(bot->GetMapId(), rx, ry, z, false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
++    float const behind = boss->GetOrientation() + static_cast<float>(M_PI) + delta_angle;
++    float rx = 0.0f;
++    float ry = 0.0f;
++    if (!FindClearGrobbulusSpot(bot, boss, behind, distance, rx, ry))
++        return false;
++
++    return MoveTo(bot->GetMapId(), rx, ry, boss->GetPositionZ(), false, false, false, false,
++                  MovementPriority::MOVEMENT_COMBAT);
+ }
+ 
+ bool GrobbulusMoveAwayAction::Execute(Event /*event*/)
+@@ -33,12 +81,13 @@ bool GrobbulusMoveAwayAction::Execute(Event /*event*/)
+     if (currentDistance >= distance)
+         return false;
+ 
+-    const float angle = boss->GetAngle(bot);
+-    const float x = boss->GetPositionX() + cos(angle) * distance;
+-    const float y = boss->GetPositionY() + sin(angle) * distance;
+-    const float z = bot->GetPositionZ();
++    float x = 0.0f;
++    float y = 0.0f;
++    if (!FindClearGrobbulusSpot(bot, boss, boss->GetAngle(bot), distance, x, y))
++        return false;
+ 
+-    return MoveTo(bot->GetMapId(), x, y, z, false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
++    return MoveTo(bot->GetMapId(), x, y, bot->GetPositionZ(), false, false, false, false,
++                  MovementPriority::MOVEMENT_COMBAT);
+ }
+ 
+ uint32 GrobbulusRotateAction::GetCurrWaypoint()
