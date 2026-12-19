@@ -1,17 +1,23 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+#include "LeeroyHazardPolicy.h"
 #include "TestHarness.h"
 #include <algorithm>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace
 {
 using uint32 = std::uint32_t;
 using MapKey = std::pair<uint32, uint32>;
+using Leeroy::Guild::HazardHoldClock;
+using Leeroy::Guild::HazardHoldFor;
+using Leeroy::Guild::HazardPoint;
 enum { UNITHOOK_ON_DAMAGE = 1, CHEAT_GOD = 2 };
 struct Guid
 {
@@ -46,10 +52,15 @@ std::mutex snapshotLock;
 
 #include "HazardTelemetry.inc"
 
+std::uint64_t testNowMs = 0;
+std::uint64_t NowMs() { return testNowMs; }
+
 void ResetPoison()
 {
     poisonWindows.clear();
     poisonOverflow = 0;
+    followHolds.clear();
+    testNowMs = 0;
     auto current = std::make_shared<Snapshot>();
     current->aware.emplace(17, MapKey{533, 1});
     snapshot = current;
@@ -97,11 +108,11 @@ LEEROY_TEST(HazardTelemetry_BoundsInstancesWithoutSilentlyDroppingUpdates)
 LEEROY_TEST(HazardTelemetry_AggregatesRouteFailuresWithoutCountingOtherMapsOrEmptyCalls)
 {
     ResetPoison();
-    NotePoisonRoutes({533, 1}, {});
-    NotePoisonRoutes({603, 1}, {1, 1});
+    NotePoisonRoutes({533, 1}, {}, 17, std::nullopt);
+    NotePoisonRoutes({603, 1}, {1, 1}, 17, std::nullopt);
     CHECK(poisonWindows.empty());
-    NotePoisonRoutes({533, 1}, {6, 1, 2, 1, 3, 1, 8, 500});
-    NotePoisonRoutes({533, 1}, {2, 1, 0, 1, 0, 0, 4, 250});
+    NotePoisonRoutes({533, 1}, {6, 1, 2, 1, 3, 1, 8, 500}, 17, std::nullopt);
+    NotePoisonRoutes({533, 1}, {2, 1, 0, 1, 0, 0, 4, 250}, 17, std::nullopt);
     auto const& total = poisonWindows.at({533, 1});
     CHECK_EQ(total.hitEvents, 0u);
     CHECK_EQ(total.routes.attempts, 8u);
@@ -112,4 +123,35 @@ LEEROY_TEST(HazardTelemetry_AggregatesRouteFailuresWithoutCountingOtherMapsOrEmp
     CHECK_EQ(total.routes.waits, 1u);
     CHECK_EQ(total.routes.rejectedTypes, 12u);
     CHECK_EQ(total.routes.maxHeightErrorMm, 500u);
+}
+
+LEEROY_TEST(HazardTelemetry_TimesEachMembersHoldAndDropsItOnAnAnswerThatDoesNotHold)
+{
+    ResetPoison();
+    PoisonRoutes held{}; held.waits = 1; held.heldRefused = 1;
+    PoisonRoutes leg{}; leg.attempts = 1;
+    testNowMs = 1000;
+    NotePoisonRoutes({533, 1}, held, 17, HazardPoint{3165.f, -3172.f, 294.f});
+    testNowMs = 2500;
+    NotePoisonRoutes({533, 1}, held, 17, HazardPoint{3166.f, -3173.f, 294.f});
+    // Within the hold's gap, so only the answer that walked on ends it: the next hold starts over.
+    testNowMs = 3000;
+    NotePoisonRoutes({533, 1}, leg, 17, std::nullopt);
+    testNowMs = 4000;
+    NotePoisonRoutes({533, 1}, held, 17, HazardPoint{3167.f, -3174.f, 294.f});
+    testNowMs = 4500;
+    NotePoisonRoutes({533, 1}, held, 18, HazardPoint{3160.f, -3170.f, 294.f});
+    NotePoisonRoutes({603, 1}, held, 19, HazardPoint{});
+    auto const& window = poisonWindows.at({533, 1});
+    CHECK_EQ(poisonWindows.size(), 1u);
+    CHECK_EQ(window.holdMaxMs, 1500u);
+    CHECK_EQ(window.holdAt.x, 3166.f);
+    CHECK_EQ(window.holdAt.y, -3173.f);
+    CHECK_EQ(window.heldMembers.size(), 2u);
+    CHECK(window.heldMembers.count(17) && window.heldMembers.count(18));
+    CHECK_EQ(window.routes.heldRefused, 4u);
+    CHECK_EQ(window.routes.waits, 4u);
+    CHECK_EQ(window.routes.attempts, 1u);
+    CHECK_EQ(followHolds.size(), 2u);
+    CHECK_EQ(followHolds.count(19), 0u);
 }

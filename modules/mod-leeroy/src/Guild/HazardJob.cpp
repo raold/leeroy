@@ -130,6 +130,8 @@ struct PoisonRoutes
 {
     std::uint64_t attempts = 0, pathRejected = 0, endRejected = 0, collisionRejected = 0, budgetRejected = 0, waits = 0;
     std::uint32_t rejectedTypes = 0, maxHeightErrorMm = 0;
+    // The waits that held the bot's own spot, by why (HazardLegReason).
+    std::uint64_t heldShut = 0, heldRefused = 0, heldThreat = 0;
 };
 
 struct PoisonWindow
@@ -138,11 +140,19 @@ struct PoisonWindow
     std::uint64_t botSamples = 0;
     std::uint64_t hazardSamples = 0;
     PoisonRoutes routes;
+    // The longest hold a member was in (HazardHoldFor), where it stood, and every member held in the window.
+    std::uint64_t holdMaxMs = 0;
+    HazardPoint holdAt;
+    std::unordered_set<std::uint32_t> heldMembers;
 };
 std::mutex poisonLock;
 std::map<MapKey, PoisonWindow> poisonWindows;
 std::uint64_t poisonOverflow = 0;
 constexpr std::size_t kPoisonWindows = 64;
+// Each member's hold under way in the Living Poison hall, by guid (poisonLock held): gone with its next answer that
+// does not hold, and in Summarise once it has not held for a minute (a member gone from the hall).
+std::unordered_map<std::uint32_t, HazardHoldClock> followHolds;
+constexpr std::uint64_t kHoldForgetMs = 60000;
 
 PoisonWindow* PoisonCounter(MapKey key) // poisonLock held
 {
@@ -156,13 +166,35 @@ PoisonWindow* PoisonCounter(MapKey key) // poisonLock held
     return &poisonWindows[key];
 }
 
-void NotePoisonRoutes(MapKey key, PoisonRoutes const& routes)
+std::uint64_t NowMs();
+
+// One follow answer's routes; `held`: it held the bot `guid` on its own spot there.
+void NotePoisonRoutes(MapKey key, PoisonRoutes const& routes, std::uint32_t guid, std::optional<HazardPoint> held)
 {
-    if (key.first != 533 || (!routes.attempts && !routes.waits)) return;
+    if (key.first != 533) return;
+    std::uint64_t const now = NowMs();
     std::lock_guard<std::mutex> lock(poisonLock);
+    std::uint64_t heldMs = 0;
+    if (held)
+        heldMs = HazardHoldFor(followHolds[guid], now);
+    else
+        followHolds.erase(guid);
+    if (!routes.attempts && !routes.waits) return;
     auto* counter = PoisonCounter(key);
     if (!counter) return;
+    if (held)
+    {
+        counter->heldMembers.insert(guid);
+        if (heldMs >= counter->holdMaxMs)
+        {
+            counter->holdMaxMs = heldMs;
+            counter->holdAt = *held;
+        }
+    }
     auto& total = counter->routes;
+    total.heldShut += routes.heldShut;
+    total.heldRefused += routes.heldRefused;
+    total.heldThreat += routes.heldThreat;
     total.attempts += routes.attempts;
     total.pathRejected += routes.pathRejected;
     total.endRejected += routes.endRejected;
@@ -856,9 +888,11 @@ void Summarise(std::uint64_t windowMs)
     std::map<MapKey, PoisonWindow> poison;
     std::uint64_t overflow = 0;
     {
+        std::uint64_t const now = NowMs();
         std::lock_guard<std::mutex> lock(poisonLock);
         poison.swap(poisonWindows);
         overflow = std::exchange(poisonOverflow, 0);
+        std::erase_if(followHolds, [now](auto const& hold) { return now > hold.second.lastMs + kHoldForgetMs; });
     }
     for (auto const& [key, counts] : poison)
     {
@@ -866,9 +900,11 @@ void Summarise(std::uint64_t windowMs)
             key.first, key.second, windowMs, counts.hitEvents, counts.botSamples, counts.hazardSamples);
         auto const& routes = counts.routes;
         if (routes.attempts || routes.waits)
-            LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={}",
+            LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={} held_refused={} held_shut={} held_threat={} hold_max_ms={} held_members={} hold_at={},{},{}",
                 key.first, key.second, routes.attempts, routes.pathRejected, routes.endRejected,
-                routes.collisionRejected, routes.budgetRejected, routes.waits, routes.rejectedTypes, routes.maxHeightErrorMm);
+                routes.collisionRejected, routes.budgetRejected, routes.waits, routes.rejectedTypes,
+                routes.maxHeightErrorMm, routes.heldRefused, routes.heldShut, routes.heldThreat, counts.holdMaxMs, counts.heldMembers.size(),
+                std::lround(counts.holdAt.x), std::lround(counts.holdAt.y), std::lround(counts.holdAt.z));
     }
     if (overflow)
         LOG_WARN("module.leeroy", "living_poison_overflow window_ms={} unrecorded_updates={}", windowMs, overflow);
@@ -1205,13 +1241,28 @@ public:
             if (!clear) ++routes.collisionRejected;
             return clear;
         };
-        if (auto const leg = HazardMovingLeg(at, goal.answer, waypoint, *zones, reach, step, std::cref(reachable)))
+        HazardLegReason why = HazardLegReason::None;
+        std::optional<HazardPoint> held;
+        if (auto const leg =
+                HazardMovingLeg(at, goal.answer, waypoint, *zones, reach, step, std::cref(reachable), &why))
         {
             target = *leg;
             changed = true;
-            if (std::hypot(target.x - at.x, target.y - at.y) < 0.01f) ++routes.waits;
+            if (std::hypot(target.x - at.x, target.y - at.y) < 0.01f)
+            {
+                ++routes.waits;
+                switch (why)
+                {
+                    case HazardLegReason::Shut: ++routes.heldShut; break;
+                    case HazardLegReason::Refused: ++routes.heldRefused; break;
+                    case HazardLegReason::Threat: ++routes.heldThreat; break;
+                    case HazardLegReason::None: break;
+                }
+                if (why != HazardLegReason::None)
+                    held = at;
+            }
         }
-        NotePoisonRoutes(KeyOf(bot), routes);
+        NotePoisonRoutes(KeyOf(bot), routes, guid, held);
         if (!changed)
             return false;
         x = target.x;

@@ -1083,7 +1083,12 @@ training state or pending bot command leaves the body to its owner (nothing adde
   path/endpoint/collision refusals, exhausted candidate budgets and requested waits for the same instance
   window; these are planning decisions, not proof the bot stopped or avoided damage. Endpoint diagnostics
   retain the maximum height discrepancy in millimetres and rejected path-type flags. Hazard geometry is
-  evaluated outside the shared memo and snapshot locks.
+  evaluated outside the shared memo and snapshot locks. The waits that held a bot on its own spot are counted by
+  why (`HazardLegReason`): `held_refused` (only the navmesh refused a walk that is clear), `held_shut` (a slime shuts
+  the walk) and `held_threat` (a slime comes onto the spot and no reachable step aside was found). `hold_max_ms` is
+  the longest one member held (held answers no more than 2 s apart are one hold, `HazardHoldFor`), `held_members`
+  how many members held at all, and `hold_at=x,y,z` where the longest hold stood, in whole yards (`0,0,0` when
+  none held).
 
 **Larger hazards (measured, 2026-11-14).** From the live `Spell.dbc`/`SpellRadius.dbc` and the core's raid
 scripts and world SQL for Naxxramas, Ulduar, Trial of the Crusader, Icecrown Citadel, the Obsidian Sanctum, the

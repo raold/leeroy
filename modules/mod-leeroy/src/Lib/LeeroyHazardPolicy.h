@@ -210,10 +210,31 @@ bool HazardFirstCrossingMoves(HazardPoint from, HazardPoint goal, std::vector<Ha
 // to. nullopt when no moving zone is near, when the bot stands in a zone (the exit's job), when a zone that stays
 // shuts the way (follow as before), or when no spot to wait on is in reach. With
 // a reachability filter, candidates must pass it; failure holds the current spot
-// instead of returning an unchecked follow goal.
+// instead of returning an unchecked follow goal. `reason`, when given, says why it held (HazardLegReason).
+// Why HazardMovingLeg answered the bot's own spot (a hold): Shut, a moving npc shuts the straight walk before any
+// spot to stand on; Refused, only the reachability filter refused a spot the walk reaches clear; Threat, a moving npc
+// comes onto the bot's spot and no reachable step aside was found (the exit's guard moves it). None: anything else.
+enum class HazardLegReason : std::uint8_t
+{
+    None,
+    Shut,
+    Refused,
+    Threat,
+};
 std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std::optional<HazardPoint> waypoint,
     std::vector<HazardZone> const& zones, float reach, float minLeg,
-    std::function<bool(HazardPoint const&)> const& reachable = {});
+    std::function<bool(HazardPoint const&)> const& reachable = {}, HazardLegReason* reason = nullptr);
+// How long a member has held its own spot (a HazardMovingLeg hold), for the routes line: held answers are one hold
+// while they come no more than kHazardHoldGapMs apart (follow asks a few times a second; a member its AI kept busy
+// longer starts a fresh one). The caller drops the clock on an answer that does not hold.
+inline constexpr std::uint64_t kHazardHoldGapMs = 2000;
+struct HazardHoldClock
+{
+    bool started = false;
+    std::uint64_t startMs = 0, lastMs = 0;
+};
+// A held answer at `now`: how long the member has held so far.
+std::uint64_t HazardHoldFor(HazardHoldClock& clock, std::uint64_t now);
 
 // The exit also guards a bot from moving npcs whoever moves it: in a dungeon-clear run follow never asks the follow
 // spot (dungeon-clear holds, rests, rezzes and glides his group itself), and a bot parked in a slime's lane met each
