@@ -331,8 +331,8 @@ stacking held the raid in one place for the puddle.
     entrance-stair sector (about 145-215 degrees) earlier; a walk round a
     puddle on the ring reaches that far. Every winter step and its whole line,
     every yard, now needs ground no more than 15 yards below the platform,
-    found the way the move's own end is found (from 2 yards above the height
-    the move is sent at): the direct and final moves, the orbit and arc steps,
+    looked for as the core looks for a winter move's end (from 2 yards above
+    the platform): the direct and final moves, the orbit and arc steps,
     the probes, the nudge, the last-resort step and the exits out of the
     winter. Stairs below the platform stay walkable. Known limit: from about
     160 to 200 degrees the stairs rise from the floor's edge, about 48.5 yards
