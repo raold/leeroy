@@ -99,3 +99,7 @@ def test_all_literal_leeroy_boolean_switches_are_catalogued():
             "Playerbots.RaidVehicleDiagnostics", "Playerbots.LichKingMechanics",
             "Playerbots.YoggBrainSupport"} <= PLAYERBOTS
     assert "Playerbots.MinRandomBots" not in PLAYERBOTS
+    # Playerbots patches 0078-0081 read their switches through RaidBrainSwitch, not GetOption<bool>.
+    assert {"Playerbots.RaidBrainRetarget", "Playerbots.RaidBrainInterrupts", "Playerbots.RaidBrainCooldowns",
+            "Playerbots.RaidBrainBloodlust"} <= PLAYERBOTS
+    assert "Playerbots.RaidBrainKickMinMs" not in PLAYERBOTS

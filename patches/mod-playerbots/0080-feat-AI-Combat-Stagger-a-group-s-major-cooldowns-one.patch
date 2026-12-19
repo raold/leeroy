@@ -1,0 +1,311 @@
+From 4058867ecc82d44e1b032bf5eafa788a8fed086f Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 12:09:29 -0500
+Subject: [PATCH 80/81] feat(AI/Combat): Stagger a group's major cooldowns one
+ member at a time
+
+Boost triggers (class cooldowns such as Arcane Power, Icy Veins or Rapid
+Fire, Bloodlust and Heroism, and through "generic boost" the racials and
+on-use trinkets) fire in the first tick their conditions hold. Those
+conditions are the same for the whole group (the fight's balance), so every
+bot fired in the same tick. In an ICC 25 combat log of 2026-12-12, 35.7% of
+490 bot cooldown uses fell within 50 ms of another bot's (1.7% by chance),
+in 36 bursts of 3-7 bots, most of them about 4.5 s into a boss pull.
+
+Now, against creatures and in a group, a boost trigger also waits for the
+bot's slot in its group's cooldown channel. The bot's episode begins when it
+first wants a boost after wait for attack lets it go; its slot is up to
+0.4 s later, and at least 0.15 s after the previous member's slot. While the
+bot keeps wanting boosts (a hard fight), later ones are never held again, so
+its own cooldowns still stack and none is skipped; a want after 10 s without
+one begins a new episode. A 25-player raid's first boosts spread over about
+3 s instead of one tick. Boosts against players and bots outside a group are
+unchanged.
+
+The channel is one small table keyed by the group's GUID under one lock;
+each bot reserves one slot per episode, never per tick. The bot keeps its
+own clock, which Reset clears.
+
+Playerbots.RaidBrainCooldowns (default 1) switches it; 0 is stock.
+
+The idea of cooldown channels that keep a minimum gap comes from BINNAH's
+RaidCoordinator design (BINNAH/mod-playerbots, branch solo-raid); this is
+our own code, written for this series, with nothing taken from that branch.
+---
+ conf/playerbots.conf.dist               |  9 ++++++
+ src/Ai/Base/Trigger/GenericTriggers.cpp |  7 +++--
+ src/Ai/Base/Util/RaidBrain.cpp          | 27 ++++++++++++++++
+ src/Ai/Base/Util/RaidBrain.h            |  5 +++
+ src/Ai/Base/Util/RaidBrainClaims.cpp    | 22 +++++++++++++
+ src/Ai/Base/Util/RaidBrainClaims.h      |  3 ++
+ src/Ai/Base/Util/RaidBrainPolicy.h      | 41 +++++++++++++++++++++++++
+ src/Bot/PlayerbotAI.cpp                 |  1 +
+ src/Bot/PlayerbotAI.h                   |  2 ++
+ src/PlayerbotAIConfig.cpp               |  1 +
+ src/PlayerbotAIConfig.h                 |  1 +
+ 11 files changed, 117 insertions(+), 2 deletions(-)
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index f70c09f9..bd212894 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -563,6 +563,15 @@ Playerbots.RaidBrainInterrupts = 1
+ Playerbots.RaidBrainKickMinMs = 300
+ Playerbots.RaidBrainKickMaxMs = 800
+ 
++# Raid brain: major cooldowns. A grouped bot's boosts against creatures (class cooldowns such as Arcane Power, Icy
++# Veins or Rapid Fire, Bloodlust and Heroism, racials and on-use trinkets) wait for the bot's slot in its group's
++# cooldown channel. The slot comes up to 0.4 s after the bot first wants a boost (on a pull, once wait for attack lets
++# it go, or when a fight turns hard), and at least 0.15 s after the previous member's, so the group's first boosts
++# spread over a few seconds instead of all landing in one tick (36% of the bots' cooldowns fell within 50 ms of
++# another bot's in an ICC 25 log). Later boosts are never held while the bot keeps wanting them; nothing is skipped.
++# Boosts against players are unchanged. 0, or a value that is not a boolean, restores stock. Default: 1.
++Playerbots.RaidBrainCooldowns = 1
++
+ # Enable auto avoid aoe strategy
+ # Default: 1 (enabled)
+ Playerbots.AutoAvoidAoe = 1
+diff --git a/src/Ai/Base/Trigger/GenericTriggers.cpp b/src/Ai/Base/Trigger/GenericTriggers.cpp
+index fa7c73f7..7e90b531 100644
+--- a/src/Ai/Base/Trigger/GenericTriggers.cpp
++++ b/src/Ai/Base/Trigger/GenericTriggers.cpp
+@@ -329,7 +329,9 @@ bool BoostTrigger::IsActive()
+     if (target && target->ToPlayer())
+         return true;
+ 
+-    return AI_VALUE(uint8, "balance") <= balance;
++    // Against creatures a group's boosts go one member at a time, not all in the tick the fight turns hard.
++    return AI_VALUE(uint8, "balance") <= balance &&
++           (!sPlayerbotAIConfig.RaidBrainCooldowns || RaidBrain::BoostReady(botAI));
+ }
+ 
+ bool GenericBoostTrigger::IsActive()
+@@ -338,7 +340,8 @@ bool GenericBoostTrigger::IsActive()
+     if (target && target->ToPlayer())
+         return true;
+ 
+-    return AI_VALUE(uint8, "balance") <= balance;
++    return AI_VALUE(uint8, "balance") <= balance &&
++           (!sPlayerbotAIConfig.RaidBrainCooldowns || RaidBrain::BoostReady(botAI));
+ }
+ 
+ bool HealerShouldAttackTrigger::IsActive()
+diff --git a/src/Ai/Base/Util/RaidBrain.cpp b/src/Ai/Base/Util/RaidBrain.cpp
+index 6db3771a..fa66eda2 100644
+--- a/src/Ai/Base/Util/RaidBrain.cpp
++++ b/src/Ai/Base/Util/RaidBrain.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "RaidBrain.h"
+ 
++#include "Group.h"
+ #include "Player.h"
+ #include "PlayerbotAI.h"
+ #include "PlayerbotAIConfig.h"
+@@ -16,6 +17,7 @@
+ #include "SpellMgr.h"
+ #include "Timer.h"
+ #include "Unit.h"
++#include "WaitForAttackStrategy.h"
+ 
+ #include <algorithm>
+ 
+@@ -136,4 +138,29 @@ bool KickStillWanted(PlayerbotAI* botAI, Unit* target, uint32 spellId)
+     return PeekKick(Scope(target), target->GetGUID().GetRawValue(), cast.spellId, now - cast.elapsedMs,
+                     botAI->GetBot()->GetGUID().GetRawValue(), now) != Holder::Other;
+ }
++
++bool BoostReady(PlayerbotAI* botAI)
++{
++    Group* group = botAI->GetBot()->GetGroup();
++    if (!group)
++        return true;
++
++    BoostClock& clock = botAI->boostClock;
++    uint32 const now = getMSTime();
++    if (WaitForAttackStrategy::ShouldWait(botAI))
++    {
++        // The opening hold of a fight holds the episode back until it ends; a reaction to a kill is part of one.
++        RaidBrain::FightClock const& fight = botAI->fightClock;
++        if (!fight.retargetUntilMs || !Before(now, fight.retargetUntilMs))
++            clock = BoostClock();
++
++        return false;
++    }
++
++    if (BoostEpisodeStarts(clock, now))
++        clock.readyMs = ReserveBoost(group->GetGUID().GetRawValue(), now + urand(0, BOOST_JITTER_MS), now);
++
++    clock.seenMs = Stamp(now);
++    return !Before(now, clock.readyMs);
++}
+ }  // namespace RaidBrain
+diff --git a/src/Ai/Base/Util/RaidBrain.h b/src/Ai/Base/Util/RaidBrain.h
+index c181415c..e1413efc 100644
+--- a/src/Ai/Base/Util/RaidBrain.h
++++ b/src/Ai/Base/Util/RaidBrain.h
+@@ -35,6 +35,11 @@ bool KickNow(PlayerbotAI* botAI, Unit* target, std::string const& spell, KickMem
+ // A queued spell with an interrupt effect, when it is about to run: the target still casts something it stops, and no
+ // other bot holds that cast. A kick queued for a cast that ended no longer lands on a target that casts nothing.
+ bool KickStillWanted(PlayerbotAI* botAI, Unit* target, uint32 spellId);
++
++// A boost trigger whose own conditions hold, in a group: true once this bot's slot in the group's cooldown channel has
++// come. Its episode begins when it first wants a boost after wait for attack let it go; the slot is up to 0.4 s later,
++// and at least 0.15 s after the previous member's.
++bool BoostReady(PlayerbotAI* botAI);
+ }  // namespace RaidBrain
+ 
+ #endif
+diff --git a/src/Ai/Base/Util/RaidBrainClaims.cpp b/src/Ai/Base/Util/RaidBrainClaims.cpp
+index f9a63897..13dc947f 100644
+--- a/src/Ai/Base/Util/RaidBrainClaims.cpp
++++ b/src/Ai/Base/Util/RaidBrainClaims.cpp
+@@ -35,6 +35,11 @@ constexpr std::size_t KICK_PRUNE_AT = 512;
+ std::mutex kickLock;
+ std::unordered_map<CasterKey, RaidBrain::KickClaim, CasterKeyHash> kickClaims;
+ 
++constexpr std::size_t BOOST_PRUNE_AT = 256;
++
++std::mutex boostLock;
++std::unordered_map<std::uint64_t, RaidBrain::BoostChannel> boostChannels;
++
+ void PruneKicks(std::uint32_t now)
+ {
+     for (auto it = kickClaims.begin(); it != kickClaims.end();)
+@@ -79,4 +84,21 @@ std::size_t KickClaimsKept()
+     std::lock_guard<std::mutex> guard(kickLock);
+     return kickClaims.size();
+ }
++
++std::uint32_t ReserveBoost(std::uint64_t group, std::uint32_t desired, std::uint32_t now)
++{
++    std::lock_guard<std::mutex> guard(boostLock);
++    if (boostChannels.size() >= BOOST_PRUNE_AT && boostChannels.find(group) == boostChannels.end())
++    {
++        for (auto it = boostChannels.begin(); it != boostChannels.end();)
++        {
++            if (Before(now, it->second.lastMs + BOOST_CHANNEL_KEEP_MS))
++                ++it;
++            else
++                it = boostChannels.erase(it);
++        }
++    }
++
++    return TakeBoostSlot(boostChannels[group], desired, now);
++}
+ }  // namespace RaidBrain
+diff --git a/src/Ai/Base/Util/RaidBrainClaims.h b/src/Ai/Base/Util/RaidBrainClaims.h
+index 6f3b1955..4b3164ec 100644
+--- a/src/Ai/Base/Util/RaidBrainClaims.h
++++ b/src/Ai/Base/Util/RaidBrainClaims.h
+@@ -27,6 +27,9 @@ bool ClaimKick(std::uint64_t scope, std::uint64_t caster, std::uint32_t spellId,
+ 
+ // The number of casters with a claim kept, for the tests.
+ std::size_t KickClaimsKept();
++
++// The slot in the group's cooldown channel for a member that wants to boost at `desired` (TakeBoostSlot's rules).
++std::uint32_t ReserveBoost(std::uint64_t group, std::uint32_t desired, std::uint32_t now);
+ }  // namespace RaidBrain
+ 
+ #endif
+diff --git a/src/Ai/Base/Util/RaidBrainPolicy.h b/src/Ai/Base/Util/RaidBrainPolicy.h
+index 88e1b64c..d5235efb 100644
+--- a/src/Ai/Base/Util/RaidBrainPolicy.h
++++ b/src/Ai/Base/Util/RaidBrainPolicy.h
+@@ -200,6 +200,47 @@ inline bool TakeKick(KickClaim& claim, std::uint32_t spellId, std::uint32_t star
+ 
+     return true;
+ }
++
++// ---- Major cooldowns: staggered across the group, a little later for each bot, never skipped
++
++// No boost wanted for this long, the next want begins a new episode (a pull, or a fight turning hard).
++constexpr std::uint32_t BOOST_EPISODE_GAP_MS = 10000;
++// Two group members' first boosts of an episode are at least this far apart.
++constexpr std::uint32_t BOOST_GAP_MS = 150;
++// A bot's first boost of an episode comes up to this much after it wanted one, before the group's spacing.
++constexpr std::uint32_t BOOST_JITTER_MS = 400;
++// A group's channel unused for this long starts over.
++constexpr std::uint32_t BOOST_CHANNEL_KEEP_MS = 30000;
++
++// One bot's boosts: when it last wanted one, and when its episode's boosts may go.
++struct BoostClock
++{
++    std::uint32_t seenMs = 0;
++    std::uint32_t readyMs = 0;
++};
++
++inline bool BoostEpisodeStarts(BoostClock const& clock, std::uint32_t now)
++{
++    return !clock.seenMs || Elapsed(clock.seenMs, now) > BOOST_EPISODE_GAP_MS;
++}
++
++// A group's cooldown channel: the slot of the last member that began an episode.
++struct BoostChannel
++{
++    std::uint32_t lastMs = 0;
++};
++
++// The slot for a member that wants to boost at `desired`: then, or BOOST_GAP_MS after the previous member's slot.
++inline std::uint32_t TakeBoostSlot(BoostChannel& channel, std::uint32_t desired, std::uint32_t now)
++{
++    std::uint32_t slot = desired;
++    if (channel.lastMs && Before(now, channel.lastMs + BOOST_CHANNEL_KEEP_MS) &&
++        Before(desired, channel.lastMs + BOOST_GAP_MS))
++        slot = channel.lastMs + BOOST_GAP_MS;
++
++    channel.lastMs = Stamp(slot);
++    return slot;
++}
+ }  // namespace RaidBrain
+ 
+ #endif
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index 3c05f494..97625b2d 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -980,6 +980,7 @@ void PlayerbotAI::Reset(bool full)
+     currentState = BOT_STATE_NON_COMBAT;
+     nextAICheckDelay = 0;
+     fightClock = RaidBrain::FightClock();
++    boostClock = RaidBrain::BoostClock();
+     if (reactionEngine)
+         reactionEngine->ResetReactions();
+     whispers.clear();
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index 917af4ba..5a4d00e9 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -646,6 +646,8 @@ public:
+     ForceRebuffState forceRebuff;
+     // Wait for attack holds once per fight, not again after every kill (Playerbots.RaidBrainRetarget).
+     RaidBrain::FightClock fightClock;
++    // Its boosts wait for its slot in the group's cooldown channel (Playerbots.RaidBrainCooldowns).
++    RaidBrain::BoostClock boostClock;
+ 
+     // Schedules a callback to run once after <delayMs> milliseconds.
+     void AddTimedEvent(std::function<void()> callback, uint32 delayMs);
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index a69818d4..337db130 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -346,6 +346,7 @@ bool PlayerbotAIConfig::Initialize()
+     RaidBrainKickMinMs = sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainKickMinMs", 300);
+     RaidBrainKickMaxMs =
+         std::max(RaidBrainKickMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainKickMaxMs", 800));
++    RaidBrainCooldowns = RaidBrainSwitch("Playerbots.RaidBrainCooldowns", true);
+ 
+     //////////////////////////// Professions
+     ClassMatchingProfessionChance =
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 2aa4d087..38fa2d44 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -119,6 +119,7 @@ public:
+     uint32 RaidBrainRetargetMinMs, RaidBrainRetargetMaxMs;
+     bool RaidBrainInterrupts;
+     uint32 RaidBrainKickMinMs, RaidBrainKickMaxMs;
++    bool RaidBrainCooldowns;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
+     bool RandomBotGuildNearby, RandomBotInvitePlayer, InviteChat;
+     uint32 GlobalCoolDown, ReactDelay, MaxWaitForMove, DisableMoveSplinePath, MaxMovementSearchTime, ExpireActionTime,

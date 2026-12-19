@@ -1,0 +1,329 @@
+From 1d5a6198acc48c408e39e3ec02642bd1aea75952 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 12:38:07 -0500
+Subject: [PATCH 78/81] fix(AI/Combat): Hold a damage dealer for wait for
+ attack once per fight
+
+Wait for attack keeps a bot's hands off a fresh pull so the tank gets
+aggro first; RaidHabits gives every damage dealer in a raid led by a human
+a 4 s hold. Stock arms it on every entry into the combat engine and clears
+it on every exit, and a bot leaves that engine after each kill ("invalid
+target" drops the dead target and switches to non-combat). So every switch
+to the next target waited the whole hold again. In an ICC 25 combat log of
+2026-12-12, damage dealers took 4.3 s (p10 3.4 s) from a kill to their next
+action on another target that was already engaged; tanks and healers, who
+have no hold, took 1.1-1.5 s, and the human 0.7 s. The bots were silent the
+whole time: no swing, no cast.
+
+Stock's clock is time(nullptr), so every bot that started in the same
+second was released on the same tick of the wall clock. That is where most
+of the log's cooldown bursts come from: 36% of the bots' cooldowns fell
+within 50 ms of another bot's, most at pull + 4 s.
+
+Now the bot keeps a fight clock in milliseconds. The fight starts at its
+first entry into the combat engine and goes on when it drops a target while
+its group still has a living attacker (a fresh "attackers"), so the next
+entry within 5 s continues it. The opening hold keeps stock's length, the
+wait time less up to a second, but each bot ends it at its own drawn point
+of that second. After a kill the bot takes its next target at once and is
+held only for a reaction drawn between RaidBrainRetargetMinMs and
+RaidBrainRetargetMaxMs (300-900 ms), then acts. Bots without wait for
+attack are unchanged.
+
+Playerbots.RaidBrainRetarget (default 1) switches it; 0 is stock. The raid
+brain's switches are read so that a value the core does not read as a
+boolean means off (GetOption<bool> would fall back to the default, on);
+an unset key takes the default.
+
+The problem was found in the owner's ICC 25 combat log; the fix is our own,
+part of this series' raid brain.
+---
+ conf/playerbots.conf.dist                     | 11 +++
+ .../Base/Strategy/WaitForAttackStrategy.cpp   |  3 +
+ src/Ai/Base/Util/RaidBrainPolicy.h            | 92 +++++++++++++++++++
+ src/Bot/PlayerbotAI.cpp                       | 24 +++++
+ src/Bot/PlayerbotAI.h                         |  4 +
+ src/PlayerbotAIConfig.cpp                     | 23 +++++
+ src/PlayerbotAIConfig.h                       |  2 +
+ 7 files changed, 159 insertions(+)
+ create mode 100644 src/Ai/Base/Util/RaidBrainPolicy.h
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index e76af3ea..51edf6d9 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -539,6 +539,17 @@ Playerbots.RaidVehicleSupport = 0
+ # Experimental, opt-in after a supervised pull. Disables LK teleport/instant-kill/free-aura shortcuts.
+ Playerbots.LichKingMechanics = 0
+ 
++# Raid brain: wait for attack holds a damage dealer once per fight, not again after every kill. Stock re-arms the
++# hold each time the bot enters the combat engine, which it leaves after every kill, so every switch to the next
++# target waited the whole hold (4 s in a raid that sets it). The fight lasts while the bot's group still has attackers
++# when the bot drops a target. Each bot's opening hold ends at its own moment of the last second, not all on the same
++# tick of the wall clock. After a kill the bot takes the next target at once and acts after a reaction drawn between
++# RaidBrainRetargetMinMs and RaidBrainRetargetMaxMs. Bots without wait for attack are unchanged. 0 restores stock,
++# and so does a value that is not a boolean (each RaidBrain switch reads one as off). Default: 1.
++Playerbots.RaidBrainRetarget = 1
++Playerbots.RaidBrainRetargetMinMs = 300
++Playerbots.RaidBrainRetargetMaxMs = 900
++
+ # Enable auto avoid aoe strategy
+ # Default: 1 (enabled)
+ Playerbots.AutoAvoidAoe = 1
+diff --git a/src/Ai/Base/Strategy/WaitForAttackStrategy.cpp b/src/Ai/Base/Strategy/WaitForAttackStrategy.cpp
+index 0adcc699..fddc8f36 100644
+--- a/src/Ai/Base/Strategy/WaitForAttackStrategy.cpp
++++ b/src/Ai/Base/Strategy/WaitForAttackStrategy.cpp
+@@ -43,6 +43,9 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* botAI)
+ 
+             if (botAI->GetState() == BOT_STATE_COMBAT)
+             {
++                if (sPlayerbotAIConfig.RaidBrainRetarget)
++                    return RaidBrain::Holding(botAI->fightClock, getMSTime(), GetWaitTime(botAI));
++
+                 if (combatStartTime == 0)
+                 {
+                     combatStartTime = time(nullptr);
+diff --git a/src/Ai/Base/Util/RaidBrainPolicy.h b/src/Ai/Base/Util/RaidBrainPolicy.h
+new file mode 100644
+index 00000000..a0d83082
+--- /dev/null
++++ b/src/Ai/Base/Util/RaidBrainPolicy.h
+@@ -0,0 +1,92 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_RAIDBRAINPOLICY_H
++#define PLAYERBOTS_RAIDBRAINPOLICY_H
++
++#include <cstdint>
++
++// The raid brain's rules, free of game types so that host tests compile them exactly as they ship. Times are
++// getMSTime() milliseconds: compare them only through Elapsed() and Before(), which survive the 32-bit wrap.
++namespace RaidBrain
++{
++inline std::uint32_t Elapsed(std::uint32_t from, std::uint32_t now) { return now - from; }
++
++inline bool Before(std::uint32_t now, std::uint32_t until) { return static_cast<std::int32_t>(until - now) > 0; }
++
++// A time stamp that is never 0, which the clocks below keep for "unset".
++inline std::uint32_t Stamp(std::uint32_t now) { return now ? now : 1; }
++
++// ---- The wait-for-attack hold and the retarget after a kill
++
++// Out of the combat engine for longer than this, a bot's next entry starts a new fight.
++constexpr std::uint32_t FIGHT_GAP_MS = 5000;
++// The opening hold ends at its own point of the last second of the wait time for each bot, as stock's whole-second
++// clock did for all bots at once.
++constexpr std::uint32_t HOLD_SPREAD_MS = 1000;
++
++// One bot's fight. Stock re-arms wait for attack on every entry into the combat engine, and a bot leaves that engine
++// after each kill ("drop target"), so every retarget waited the whole hold again. The fight starts on the first entry
++// and lasts while the bot's group still has attackers when the bot drops a target.
++struct FightClock
++{
++    std::uint32_t startMs = 0;          // when the fight began; 0: no fight
++    std::uint32_t leftMs = 0;           // when the bot left the combat engine with the fight going on; 0: it has not
++    std::uint32_t holdOffsetMs = 0;     // how much sooner than the whole wait time this bot's opening hold ends
++    std::uint32_t retargetUntilMs = 0;  // the bot's reaction to a kill lasts until then; 0: none
++};
++
++// On entering the combat engine. holdOffset (0 to HOLD_SPREAD_MS - 1) and reaction (ms) are this bot's draws.
++inline void EnterCombat(FightClock& clock, std::uint32_t now, std::uint32_t holdOffset, std::uint32_t reaction)
++{
++    bool const continues = clock.startMs && clock.leftMs && Elapsed(clock.leftMs, now) <= FIGHT_GAP_MS;
++    clock.leftMs = 0;
++    if (continues)
++    {
++        clock.retargetUntilMs = Stamp(now + reaction);
++        return;
++    }
++
++    clock.startMs = Stamp(now);
++    clock.holdOffsetMs = holdOffset < HOLD_SPREAD_MS ? holdOffset : HOLD_SPREAD_MS - 1;
++    clock.retargetUntilMs = 0;
++}
++
++// On leaving the combat engine: the fight goes on only while the group still has attackers.
++inline void LeaveCombat(FightClock& clock, std::uint32_t now, bool groupFights)
++{
++    if (clock.startMs && groupFights)
++    {
++        clock.leftMs = Stamp(now);
++        clock.retargetUntilMs = 0;
++        return;
++    }
++
++    clock = FightClock();
++}
++
++// Whether wait for attack still holds the bot: its opening hold of the fight, or its reaction to a kill. A wait time of
++// 0 holds neither. A clock that never started (the switch or the strategy turned on mid-fight) starts now with the
++// whole wait time, as stock does.
++inline bool Holding(FightClock& clock, std::uint32_t now, std::uint32_t waitSeconds)
++{
++    if (!clock.startMs)
++    {
++        clock.startMs = Stamp(now);
++        clock.holdOffsetMs = 0;
++    }
++
++    if (!waitSeconds)
++        return false;
++
++    if (clock.retargetUntilMs && Before(now, clock.retargetUntilMs))
++        return true;
++
++    return Elapsed(clock.startMs, now) < waitSeconds * 1000u - clock.holdOffsetMs;
++}
++}  // namespace RaidBrain
++
++#endif
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index 5db55a3c..6fc2f43d 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -978,6 +978,7 @@ void PlayerbotAI::Reset(bool full)
+     currentEngine = engines[BOT_STATE_NON_COMBAT];
+     currentState = BOT_STATE_NON_COMBAT;
+     nextAICheckDelay = 0;
++    fightClock = RaidBrain::FightClock();
+     if (reactionEngine)
+         reactionEngine->ResetReactions();
+     whispers.clear();
+@@ -1579,6 +1580,11 @@ void PlayerbotAI::ChangeEngineOnCombat()
+     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
+         aiObjectContext->GetValue<time_t>("combat start time")->Set(time(nullptr));
+ 
++    if (sPlayerbotAIConfig.RaidBrainRetarget && HasStrategy("wait for attack", BOT_STATE_COMBAT))
++        RaidBrain::EnterCombat(
++            fightClock, getMSTime(), urand(0, RaidBrain::HOLD_SPREAD_MS - 1),
++            urand(sPlayerbotAIConfig.RaidBrainRetargetMinMs, sPlayerbotAIConfig.RaidBrainRetargetMaxMs));
++
+     if (HasStrategy("stay", BOT_STATE_COMBAT))
+     {
+         aiObjectContext->GetValue<PositionInfo>("pos", "stay")
+@@ -1591,12 +1597,30 @@ void PlayerbotAI::ChangeEngineOnNonCombat()
+     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
+         aiObjectContext->GetValue<time_t>("combat start time")->Set(0);
+ 
++    if (sPlayerbotAIConfig.RaidBrainRetarget && HasStrategy("wait for attack", BOT_STATE_COMBAT))
++        RaidBrain::LeaveCombat(fightClock, getMSTime(), fightClock.startMs && GroupHasLivingAttacker());
++
+     if (HasStrategy("stay", BOT_STATE_NON_COMBAT))
+     {
+         aiObjectContext->GetValue<PositionInfo>("pos", "stay")->Reset();
+     }
+ }
+ 
++// Asked once when the bot drops a target, never per tick: a fresh "attackers" (the attackers of the whole group).
++bool PlayerbotAI::GroupHasLivingAttacker()
++{
++    Value<GuidVector>* attackers = aiObjectContext->GetValue<GuidVector>("attackers");
++    attackers->Reset();
++    for (ObjectGuid const guid : attackers->Get())
++    {
++        Unit* unit = GetUnit(guid);
++        if (unit && unit->IsAlive())
++            return true;
++    }
++
++    return false;
++}
++
+ void PlayerbotAI::DoNextAction(bool min)
+ {
+     if (!bot->IsInWorld() || bot->IsBeingTeleported() || (GetMaster() && GetMaster()->IsBeingTeleported()))
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index 48e98121..917af4ba 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -21,6 +21,7 @@
+ #include "PlayerbotAIConfig.h"
+ #include "PlayerbotSecurity.h"
+ #include "PlayerbotTextMgr.h"
++#include "RaidBrainPolicy.h"
+ #include "SpellAuras.h"
+ #include "SpellHistory.h"
+ #include "Util.h"
+@@ -422,6 +423,7 @@ public:
+     void ChangeEngine(BotState type);
+     void ChangeEngineOnCombat();
+     void ChangeEngineOnNonCombat();
++    bool GroupHasLivingAttacker();
+     void DoNextAction(bool minimal = false);
+     virtual bool DoSpecificAction(std::string const name, Event event = Event(), bool silent = false,
+                                   std::string const qualifier = "");
+@@ -642,6 +644,8 @@ public:
+     std::unordered_set<uint32> lowPriorityQuest;
+     time_t bgReleaseAttemptTime = 0;
+     ForceRebuffState forceRebuff;
++    // Wait for attack holds once per fight, not again after every kill (Playerbots.RaidBrainRetarget).
++    RaidBrain::FightClock fightClock;
+ 
+     // Schedules a callback to run once after <delayMs> milliseconds.
+     void AddTimedEvent(std::function<void()> callback, uint32 delayMs);
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 04aab3e1..76debead 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -15,6 +15,7 @@
+ #include "RandomItemMgr.h"
+ #include "RandomPlayerbotFactory.h"
+ #include "RandomPlayerbotMgr.h"
++#include "StringConvert.h"
+ #include "Talentspec.h"
+ #include "TravelMgr.h"
+ #include <algorithm>
+@@ -78,6 +79,22 @@ static void ParseLevelMgrExcludeNames(std::string const& csv, std::vector<std::s
+     }
+ }
+ 
++// A raid brain switch: an unset key takes its default, and a value the core does not read as a boolean means off.
++// GetOption<bool> would fall back to the default, on, for such a value.
++static bool RaidBrainSwitch(char const* key, bool def)
++{
++    static std::string const unset = "\n";
++    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
++    if (raw == unset)
++        return def;
++
++    Optional<bool> const value = Acore::StringTo<bool>(raw);
++    if (!value)
++        LOG_ERROR("playerbots", "{} is not a boolean, so the switch is off", key);
++
++    return value.value_or(false);
++}
++
+ bool PlayerbotAIConfig::Initialize()
+ {
+     LOG_INFO("server.loading", "Initializing mod-playerbots, based on AI Playerbots by ike3 and the original Playerbots by blueboy");
+@@ -320,6 +337,12 @@ bool PlayerbotAIConfig::Initialize()
+     RaidVehicleSupport = sConfigMgr->GetOption<bool>("Playerbots.RaidVehicleSupport", false);
+     LichKingMechanics = sConfigMgr->GetOption<bool>("Playerbots.LichKingMechanics", false);
+ 
++    //////////////////////////// Raid brain
++    RaidBrainRetarget = RaidBrainSwitch("Playerbots.RaidBrainRetarget", true);
++    RaidBrainRetargetMinMs = sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainRetargetMinMs", 300);
++    RaidBrainRetargetMaxMs =
++        std::max(RaidBrainRetargetMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainRetargetMaxMs", 900));
++
+     //////////////////////////// Professions
+     ClassMatchingProfessionChance =
+         std::min<uint32>(100, sConfigMgr->GetOption<uint32>("Playerbots.ClassMatchingProfessionChance", 30));
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 18a4c25a..6b9b7347 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -115,6 +115,8 @@ public:
+     bool TocWormSupport;
+     bool RaidVehicleSupport;
+     bool LichKingMechanics;
++    bool RaidBrainRetarget;
++    uint32 RaidBrainRetargetMinMs, RaidBrainRetargetMaxMs;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
+     bool RandomBotGuildNearby, RandomBotInvitePlayer, InviteChat;
+     uint32 GlobalCoolDown, ReactDelay, MaxWaitForMove, DisableMoveSplinePath, MaxMovementSearchTime, ExpireActionTime,

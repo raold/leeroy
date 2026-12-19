@@ -1,0 +1,671 @@
+From 5662e1dd374edf3028a8cf67ce083aff67d14112 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 12:06:29 -0500
+Subject: [PATCH 79/81] feat(AI/Combat): Interrupt only casts a kick can stop,
+ one bot per cast
+
+IsInterruptableSpellCasting judged only the bot's own spell, never the
+target's cast: any cast, and even a missile already in flight, looked
+interruptible. Every bot with an interrupt fired it in the same tick, and a
+queued kick still ran after the cast had ended. In an ICC 25 combat log of
+2026-12-12, kicks landed a median 0.21 s into the cast; six casts drew 3-7
+kicks each, five of them casts nothing can stop (Blood Nova, Whirlwind,
+Deathwhisper's Shadow Bolt, Disrupting Shout); and 37% of the bots' 75
+kicks hit a target that was casting nothing.
+
+Now, behind Playerbots.RaidBrainInterrupts (default 1; 0 is stock):
+- A cast is interruptible as Spell::EffectInterruptCast reads it: a cast
+  with a cast time still preparing or a channel under way, whose prevention
+  type is silence and, for an interrupt effect, with its own interrupt flag
+  (InterruptFlags, or ChannelInterruptFlags for a channel). A silence aura
+  needs only the prevention type. A target immune to the effect is skipped.
+  The set of the bots' own spells is stock's: interrupt effects and
+  silences.
+- One bot per cast. A small claim table, shared by all map threads under
+  one lock, keys a caster by GUID and instance and holds the cast (spell and
+  start) for one bot. The first bot whose reaction has passed and that can
+  cast its interrupt now takes it; the others hold theirs. A claimer that
+  has not stopped the cast within 1.5 s lets the next bot take it, never
+  itself again: the backup comes only after a miss.
+- Each bot reacts after a delay drawn per cast between RaidBrainKickMinMs
+  and RaidBrainKickMaxMs (300-800 ms), at once when less than 0.4 s of the
+  cast is left.
+- A queued spell with an interrupt effect runs only while the cast it was
+  meant for lasts and no other bot holds it.
+
+The trigger stays O(1): a lookup and, once the reaction has passed and
+nobody holds the cast, CanCastSpell and one write.
+
+The idea of claim slots, one bot taking each interrupt, comes from BINNAH's
+RaidCoordinator design (BINNAH/mod-playerbots, branch solo-raid); this is
+our own code, written for this series, with nothing taken from that branch.
+---
+ conf/playerbots.conf.dist                   |  13 ++
+ src/Ai/Base/Actions/GenericSpellActions.cpp |  12 ++
+ src/Ai/Base/Actions/GenericSpellActions.h   |   3 +
+ src/Ai/Base/Trigger/GenericTriggers.cpp     |   7 +-
+ src/Ai/Base/Trigger/GenericTriggers.h       |   4 +
+ src/Ai/Base/Util/RaidBrain.cpp              | 139 ++++++++++++++++++++
+ src/Ai/Base/Util/RaidBrain.h                |  40 ++++++
+ src/Ai/Base/Util/RaidBrainClaims.cpp        |  82 ++++++++++++
+ src/Ai/Base/Util/RaidBrainClaims.h          |  32 +++++
+ src/Ai/Base/Util/RaidBrainPolicy.h          | 113 ++++++++++++++++
+ src/Bot/PlayerbotAI.cpp                     |   8 ++
+ src/PlayerbotAIConfig.cpp                   |   4 +
+ src/PlayerbotAIConfig.h                     |   2 +
+ 13 files changed, 458 insertions(+), 1 deletion(-)
+ create mode 100644 src/Ai/Base/Util/RaidBrain.cpp
+ create mode 100644 src/Ai/Base/Util/RaidBrain.h
+ create mode 100644 src/Ai/Base/Util/RaidBrainClaims.cpp
+ create mode 100644 src/Ai/Base/Util/RaidBrainClaims.h
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index 51edf6d9..f70c09f9 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -550,6 +550,19 @@ Playerbots.RaidBrainRetarget = 1
+ Playerbots.RaidBrainRetargetMinMs = 300
+ Playerbots.RaidBrainRetargetMaxMs = 900
+ 
++# Raid brain: interrupts. A bot interrupts only a cast its spell can stop now: a cast with a cast time still under
++# way or a channel (not a missile already in flight), one whose prevention type is silence and, for an interrupt
++# effect (Kick, Pummel, Shield Bash, Mind Freeze, Wind Shear, Counterspell, Spell Lock), one with its own interrupt
++# flag, on a target not immune to the effect. Stock judged only the bot's own spell, so 3-7 bots kicked casts nothing
++# can stop (Blood Nova, Whirlwind) and 37% of kicks hit a target that was casting nothing. One bot takes each cast:
++# the first whose reaction (drawn between RaidBrainKickMinMs and RaidBrainKickMaxMs, shortened when the cast would end
++# first) has passed and that can cast its interrupt now claims it, and the others hold theirs. When the claimer has
++# not stopped the cast within 1.5 s, the next bot may. A queued interrupt runs only while its cast lasts and no other
++# bot holds it. 0, or a value that is not a boolean, restores stock. Default: 1.
++Playerbots.RaidBrainInterrupts = 1
++Playerbots.RaidBrainKickMinMs = 300
++Playerbots.RaidBrainKickMaxMs = 800
++
+ # Enable auto avoid aoe strategy
+ # Default: 1 (enabled)
+ Playerbots.AutoAvoidAoe = 1
+diff --git a/src/Ai/Base/Actions/GenericSpellActions.cpp b/src/Ai/Base/Actions/GenericSpellActions.cpp
+index 2d916de2..0411fc02 100644
+--- a/src/Ai/Base/Actions/GenericSpellActions.cpp
++++ b/src/Ai/Base/Actions/GenericSpellActions.cpp
+@@ -15,6 +15,7 @@
+ #include "Player.h"
+ #include "PlayerbotAI.h"
+ #include "Playerbots.h"
++#include "RaidBrain.h"
+ #include "ServerFacade.h"
+ #include "WorldPacket.h"
+ #include <ctime>
+@@ -208,6 +209,17 @@ bool CastSpellAction::isUseful()
+     if (!spellTarget || !spellTarget->IsInWorld() || spellTarget->GetMapId() != bot->GetMapId())
+         return false;
+ 
++    // A queued interrupt runs only while its cast lasts and no other bot holds it (stock kicked whatever was left).
++    if (sPlayerbotAIConfig.RaidBrainInterrupts && interruptEffect != 0)
++    {
++        uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
++        if (spellId && interruptEffect < 0)
++            interruptEffect = RaidBrain::HasInterruptEffect(sSpellMgr->GetSpellInfo(spellId)) ? 1 : 0;
++
++        if (interruptEffect > 0 && !RaidBrain::KickStillWanted(botAI, spellTarget, spellId))
++            return false;
++    }
++
+     // float combatReach = bot->GetCombatReach() + target->GetCombatReach();
+     // if (!PlayerbotAI::IsRanged(bot))
+     //     combatReach += 4.0f / 3.0f;
+diff --git a/src/Ai/Base/Actions/GenericSpellActions.h b/src/Ai/Base/Actions/GenericSpellActions.h
+index 2cb3e252..46f9c09d 100644
+--- a/src/Ai/Base/Actions/GenericSpellActions.h
++++ b/src/Ai/Base/Actions/GenericSpellActions.h
+@@ -38,6 +38,9 @@ public:
+ protected:
+     std::string spell;
+     float range;
++
++private:
++    int8 interruptEffect = -1;  // whether the spell has an interrupt effect: -1 not known yet, 0 no, 1 yes
+ };
+ 
+ // A knockback scatters what the tank is holding, so a bot in a dungeon or raid leaves it out of its rotation, unless
+diff --git a/src/Ai/Base/Trigger/GenericTriggers.cpp b/src/Ai/Base/Trigger/GenericTriggers.cpp
+index 4241a65d..fa7c73f7 100644
+--- a/src/Ai/Base/Trigger/GenericTriggers.cpp
++++ b/src/Ai/Base/Trigger/GenericTriggers.cpp
+@@ -17,6 +17,7 @@
+ #include "PlayerbotMechanicGuard.h"
+ #include "Playerbots.h"
+ #include "PositionValue.h"
++#include "RaidBrain.h"
+ #include "SharedDefines.h"
+ #include "TargetValue.h"
+ #include "TemporarySummon.h"
+@@ -374,7 +375,11 @@ bool ItemCountTrigger::IsActive() { return AI_VALUE2(uint32, "item count", item)
+ 
+ bool InterruptSpellTrigger::IsActive()
+ {
+-    return SpellTrigger::IsActive() && botAI->IsInterruptableSpellCasting(GetTarget(), getName());
++    if (!SpellTrigger::IsActive() || !botAI->IsInterruptableSpellCasting(GetTarget(), getName()))
++        return false;
++
++    // One bot per cast, after its own reaction (stock sent every bot with a kick at once).
++    return !sPlayerbotAIConfig.RaidBrainInterrupts || RaidBrain::KickNow(botAI, GetTarget(), spell, kickMemo);
+ }
+ 
+ bool DeflectSpellTrigger::IsActive()
+diff --git a/src/Ai/Base/Trigger/GenericTriggers.h b/src/Ai/Base/Trigger/GenericTriggers.h
+index 743551d0..6d25b9cc 100644
+--- a/src/Ai/Base/Trigger/GenericTriggers.h
++++ b/src/Ai/Base/Trigger/GenericTriggers.h
+@@ -9,6 +9,7 @@
+ 
+ #include "HealthTriggers.h"
+ #include "Player.h"
++#include "RaidBrainPolicy.h"
+ #include "RangeTriggers.h"
+ #include "Trigger.h"
+ #include <utility>
+@@ -200,6 +201,9 @@ public:
+     InterruptSpellTrigger(PlayerbotAI* botAI, std::string const spell) : SpellTrigger(botAI, spell) {}
+ 
+     bool IsActive() override;
++
++private:
++    RaidBrain::KickMemo kickMemo;  // the reaction drawn for the cast this bot watches (Playerbots.RaidBrainInterrupts)
+ };
+ 
+ class DeflectSpellTrigger : public SpellTrigger
+diff --git a/src/Ai/Base/Util/RaidBrain.cpp b/src/Ai/Base/Util/RaidBrain.cpp
+new file mode 100644
+index 00000000..6db3771a
+--- /dev/null
++++ b/src/Ai/Base/Util/RaidBrain.cpp
+@@ -0,0 +1,139 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "RaidBrain.h"
++
++#include "Player.h"
++#include "PlayerbotAI.h"
++#include "PlayerbotAIConfig.h"
++#include "Playerbots.h"
++#include "RaidBrainClaims.h"
++#include "Spell.h"
++#include "SpellInfo.h"
++#include "SpellMgr.h"
++#include "Timer.h"
++#include "Unit.h"
++
++#include <algorithm>
++
++namespace
++{
++std::uint64_t Scope(Unit const* unit)
++{
++    return (static_cast<std::uint64_t>(unit->GetMapId()) << 32) | unit->GetInstanceId();
++}
++
++RaidBrain::StopKind EffectStops(SpellEffectInfo const& effect)
++{
++    if (effect.Effect == SPELL_EFFECT_INTERRUPT_CAST)
++        return RaidBrain::StopKind::Interrupt;
++
++    if (effect.Effect == SPELL_EFFECT_APPLY_AURA && effect.ApplyAuraName == SPELL_AURA_MOD_SILENCE)
++        return RaidBrain::StopKind::Silence;
++
++    return RaidBrain::StopKind::None;
++}
++}  // namespace
++
++namespace RaidBrain
++{
++bool HasInterruptEffect(SpellInfo const* ours)
++{
++    if (!ours)
++        return false;
++
++    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
++    {
++        if (ours->Effects[i].Effect == SPELL_EFFECT_INTERRUPT_CAST)
++            return true;
++    }
++
++    return false;
++}
++
++bool StoppableCast(Unit* target, SpellInfo const* ours, CastState& cast)
++{
++    cast = CastState();
++    if (!target || !ours)
++        return false;
++
++    // As Spell::EffectInterruptCast reads them: a cast with a cast time still preparing, or a channel under way.
++    for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
++    {
++        Spell* spell = target->GetCurrentSpell(type);
++        if (!spell || !spell->GetSpellInfo())
++            continue;
++
++        uint32 const state = spell->getState();
++        if (state != SPELL_STATE_CASTING && (state != SPELL_STATE_PREPARING || spell->GetCastTime() <= 0))
++            continue;
++
++        SpellInfo const* info = spell->GetSpellInfo();
++        CastState read;
++        read.active = true;
++        read.channeled = type == CURRENT_CHANNELED_SPELL;
++        read.silenceable = info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE;
++        read.interruptible = read.channeled ? (info->ChannelInterruptFlags & CHANNEL_INTERRUPT_FLAG_INTERRUPT) != 0
++                                            : (info->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT) != 0;
++        read.spellId = info->Id;
++        int32 const left = std::max(0, spell->GetCastTimeRemaining());
++        int32 const total = state == SPELL_STATE_PREPARING ? spell->GetCastTime() : info->GetMaxDuration();
++        read.remainingMs = static_cast<uint32>(left);
++        read.elapsedMs = static_cast<uint32>(std::max(0, total - left));
++
++        for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
++        {
++            StopKind const kind = EffectStops(ours->Effects[i]);
++            if (kind != StopKind::None && Stops(kind, read) && !target->IsImmunedToSpellEffect(ours, i))
++            {
++                cast = read;
++                return true;
++            }
++        }
++    }
++
++    return false;
++}
++
++bool KickNow(PlayerbotAI* botAI, Unit* target, std::string const& spell, KickMemo& memo)
++{
++    uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
++    CastState cast;
++    if (!target || !StoppableCast(target, sSpellMgr->GetSpellInfo(spellId), cast))
++        return false;
++
++    uint32 const now = getMSTime();
++    std::uint64_t const caster = target->GetGUID().GetRawValue();
++    if (!Watches(memo, caster, cast.spellId, now - cast.elapsedMs))
++        memo = KickMemo{caster, cast.spellId, now - cast.elapsedMs,
++                        urand(sPlayerbotAIConfig.RaidBrainKickMinMs, sPlayerbotAIConfig.RaidBrainKickMaxMs)};
++
++    if (!KickDue(cast, memo.reactionMs))
++        return false;
++
++    std::uint64_t const scope = Scope(target);
++    std::uint64_t const bot = botAI->GetBot()->GetGUID().GetRawValue();
++    if (PeekKick(scope, caster, memo.spellId, memo.startMs, bot, now) == Holder::Other)
++        return false;
++
++    // Only a bot that can kick now takes the cast, so the others wait for a claimer that is in range and ready.
++    if (!botAI->CanCastSpell(spell, target))
++        return false;
++
++    return ClaimKick(scope, caster, memo.spellId, memo.startMs, bot, now);
++}
++
++bool KickStillWanted(PlayerbotAI* botAI, Unit* target, uint32 spellId)
++{
++    CastState cast;
++    if (!target || !StoppableCast(target, sSpellMgr->GetSpellInfo(spellId), cast))
++        return false;
++
++    uint32 const now = getMSTime();
++    return PeekKick(Scope(target), target->GetGUID().GetRawValue(), cast.spellId, now - cast.elapsedMs,
++                    botAI->GetBot()->GetGUID().GetRawValue(), now) != Holder::Other;
++}
++}  // namespace RaidBrain
+diff --git a/src/Ai/Base/Util/RaidBrain.h b/src/Ai/Base/Util/RaidBrain.h
+new file mode 100644
+index 00000000..c181415c
+--- /dev/null
++++ b/src/Ai/Base/Util/RaidBrain.h
+@@ -0,0 +1,40 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_RAIDBRAIN_H
++#define PLAYERBOTS_RAIDBRAIN_H
++
++#include "Define.h"
++#include "RaidBrainPolicy.h"
++
++#include <string>
++
++class PlayerbotAI;
++class SpellInfo;
++class Unit;
++
++// The raid brain's game side: it reads casts and auras, and the policy (RaidBrainPolicy.h) and the shared claims
++// (RaidBrainClaims.h) decide. Every call here runs on the bot's map thread, never per tick for every bot.
++namespace RaidBrain
++{
++// Whether the spell has an interrupt effect (Kick, Pummel, Shield Bash, Mind Freeze, Wind Shear, Counterspell, Spell
++// Lock): a spell used for nothing but stopping casts.
++bool HasInterruptEffect(SpellInfo const* ours);
++
++// The cast the target is making now that `ours` would stop, unless the target is immune to that effect. Fills `cast`.
++bool StoppableCast(Unit* target, SpellInfo const* ours, CastState& cast);
++
++// The interrupt trigger, once the target casts something the spell stops: true when this bot is the one to stop that
++// cast now. Its reaction (Playerbots.RaidBrainKickMinMs to MaxMs, capped by the time the cast has left) has passed, no
++// other bot holds the cast, it can cast the spell, and it has taken the cast's claim.
++bool KickNow(PlayerbotAI* botAI, Unit* target, std::string const& spell, KickMemo& memo);
++
++// A queued spell with an interrupt effect, when it is about to run: the target still casts something it stops, and no
++// other bot holds that cast. A kick queued for a cast that ended no longer lands on a target that casts nothing.
++bool KickStillWanted(PlayerbotAI* botAI, Unit* target, uint32 spellId);
++}  // namespace RaidBrain
++
++#endif
+diff --git a/src/Ai/Base/Util/RaidBrainClaims.cpp b/src/Ai/Base/Util/RaidBrainClaims.cpp
+new file mode 100644
+index 00000000..f9a63897
+--- /dev/null
++++ b/src/Ai/Base/Util/RaidBrainClaims.cpp
+@@ -0,0 +1,82 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "RaidBrainClaims.h"
++
++#include <functional>
++#include <mutex>
++#include <unordered_map>
++
++namespace
++{
++struct CasterKey
++{
++    std::uint64_t scope;
++    std::uint64_t caster;
++
++    bool operator==(CasterKey const& other) const { return scope == other.scope && caster == other.caster; }
++};
++
++struct CasterKeyHash
++{
++    std::size_t operator()(CasterKey const& key) const
++    {
++        return std::hash<std::uint64_t>()(key.caster ^ (key.scope * 0x9E3779B97F4A7C15ull));
++    }
++};
++
++// Claims are kept this long past their deadline, then pruned once the table has grown.
++constexpr std::uint32_t KICK_KEEP_MS = 10000;
++constexpr std::size_t KICK_PRUNE_AT = 512;
++
++std::mutex kickLock;
++std::unordered_map<CasterKey, RaidBrain::KickClaim, CasterKeyHash> kickClaims;
++
++void PruneKicks(std::uint32_t now)
++{
++    for (auto it = kickClaims.begin(); it != kickClaims.end();)
++    {
++        if (RaidBrain::Before(now, it->second.untilMs + KICK_KEEP_MS))
++            ++it;
++        else
++            it = kickClaims.erase(it);
++    }
++}
++}  // namespace
++
++namespace RaidBrain
++{
++Holder PeekKick(std::uint64_t scope, std::uint64_t caster, std::uint32_t spellId, std::uint32_t startMs,
++                std::uint64_t bot, std::uint32_t now)
++{
++    std::lock_guard<std::mutex> guard(kickLock);
++    auto const it = kickClaims.find(CasterKey{scope, caster});
++    return KickHolder(it == kickClaims.end() ? nullptr : &it->second, spellId, startMs, bot, now);
++}
++
++bool ClaimKick(std::uint64_t scope, std::uint64_t caster, std::uint32_t spellId, std::uint32_t startMs,
++               std::uint64_t bot, std::uint32_t now)
++{
++    std::lock_guard<std::mutex> guard(kickLock);
++    CasterKey const key{scope, caster};
++    auto it = kickClaims.find(key);
++    if (it == kickClaims.end())
++    {
++        if (kickClaims.size() >= KICK_PRUNE_AT)
++            PruneKicks(now);
++
++        it = kickClaims.emplace(key, KickClaim()).first;
++    }
++
++    return TakeKick(it->second, spellId, startMs, bot, now);
++}
++
++std::size_t KickClaimsKept()
++{
++    std::lock_guard<std::mutex> guard(kickLock);
++    return kickClaims.size();
++}
++}  // namespace RaidBrain
+diff --git a/src/Ai/Base/Util/RaidBrainClaims.h b/src/Ai/Base/Util/RaidBrainClaims.h
+new file mode 100644
+index 00000000..6f3b1955
+--- /dev/null
++++ b/src/Ai/Base/Util/RaidBrainClaims.h
+@@ -0,0 +1,32 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_RAIDBRAINCLAIMS_H
++#define PLAYERBOTS_RAIDBRAINCLAIMS_H
++
++#include "RaidBrainPolicy.h"
++
++#include <cstddef>
++#include <cstdint>
++
++// The raid brain's shared claims, one table for the whole server. Bots of one group can update on different map
++// threads, so every call takes the table's lock for a lookup and at most one write: O(1), no game types, no database.
++// A scope keeps apart casters with the same GUID on different instances: (map id << 32) | instance id.
++namespace RaidBrain
++{
++// Who holds the claim on this caster's cast now.
++Holder PeekKick(std::uint64_t scope, std::uint64_t caster, std::uint32_t spellId, std::uint32_t startMs,
++                std::uint64_t bot, std::uint32_t now);
++
++// Takes the cast for the bot (TakeKick's rules); true when the bot holds it.
++bool ClaimKick(std::uint64_t scope, std::uint64_t caster, std::uint32_t spellId, std::uint32_t startMs,
++               std::uint64_t bot, std::uint32_t now);
++
++// The number of casters with a claim kept, for the tests.
++std::size_t KickClaimsKept();
++}  // namespace RaidBrain
++
++#endif
+diff --git a/src/Ai/Base/Util/RaidBrainPolicy.h b/src/Ai/Base/Util/RaidBrainPolicy.h
+index a0d83082..88e1b64c 100644
+--- a/src/Ai/Base/Util/RaidBrainPolicy.h
++++ b/src/Ai/Base/Util/RaidBrainPolicy.h
+@@ -87,6 +87,119 @@ inline bool Holding(FightClock& clock, std::uint32_t now, std::uint32_t waitSeco
+ 
+     return Elapsed(clock.startMs, now) < waitSeconds * 1000u - clock.holdOffsetMs;
+ }
++
++// ---- Interrupts: only casts a kick can stop, one bot per cast, after a human reaction
++
++// How a bot's interrupt spell stops a cast: an interrupt effect (Kick, Counterspell, ...) or a silence (Silencing
++// Shot, Strangulate, ...). Stuns are left out, as stock's check left them out.
++enum class StopKind : std::uint8_t
++{
++    None,
++    Interrupt,
++    Silence
++};
++
++// A cast as the target is making it now.
++struct CastState
++{
++    bool active = false;  // a cast with a cast time, or a channel, under way; a missile in flight is not
++    bool channeled = false;
++    bool silenceable = false;    // its prevention type is silence
++    bool interruptible = false;  // its own interrupt flag: InterruptFlags, or ChannelInterruptFlags for a channel
++    std::uint32_t spellId = 0;
++    std::uint32_t elapsedMs = 0;
++    std::uint32_t remainingMs = 0;
++};
++
++// Whether a stop of this kind ends the cast: Spell::EffectInterruptCast needs a silenceable cast with its interrupt
++// flag, a silence (AuraEffect::HandleAuraModSilence) any silenceable cast. In the ICC log 5 of the 6 casts that drew
++// 3-7 kicks could not be stopped at all (Blood Nova, Whirlwind, Deathwhisper's Shadow Bolt).
++inline bool Stops(StopKind kind, CastState const& cast)
++{
++    if (!cast.active || !cast.silenceable)
++        return false;
++
++    return kind == StopKind::Silence || (kind == StopKind::Interrupt && cast.interruptible);
++}
++
++// A cast with this little left is kicked at once, whatever the reaction.
++constexpr std::uint32_t KICK_MARGIN_MS = 400;
++// A bot that claimed a cast and has not stopped it by then lets another bot take it (a backup only after a miss).
++constexpr std::uint32_t KICK_CLAIM_MS = 1500;
++// Two readings of one cast's start agree within this: a player's cast pushed back twice reads up to 1 s later.
++constexpr std::uint32_t SAME_CAST_MS = 1000;
++
++// The bot kicks once its reaction has passed, or at once when the cast would end first.
++inline bool KickDue(CastState const& cast, std::uint32_t reactionMs)
++{
++    return cast.elapsedMs >= reactionMs || cast.remainingMs <= KICK_MARGIN_MS;
++}
++
++inline bool SameCast(std::uint32_t spellA, std::uint32_t startA, std::uint32_t spellB, std::uint32_t startB)
++{
++    return spellA == spellB && (Elapsed(startA, startB) <= SAME_CAST_MS || Elapsed(startB, startA) <= SAME_CAST_MS);
++}
++
++// The reaction a bot drew for the cast it watches; a new cast draws again.
++struct KickMemo
++{
++    std::uint64_t caster = 0;
++    std::uint32_t spellId = 0;
++    std::uint32_t startMs = 0;
++    std::uint32_t reactionMs = 0;
++};
++
++inline bool Watches(KickMemo const& memo, std::uint64_t caster, std::uint32_t spellId, std::uint32_t startMs)
++{
++    return memo.caster && memo.caster == caster && SameCast(memo.spellId, memo.startMs, spellId, startMs);
++}
++
++// A caster's claim: which bot stops which cast, until when.
++struct KickClaim
++{
++    std::uint32_t spellId = 0;
++    std::uint32_t startMs = 0;
++    std::uint64_t claimer = 0;
++    std::uint32_t untilMs = 0;
++};
++
++enum class Holder : std::uint8_t
++{
++    None,
++    Self,
++    Other
++};
++
++inline Holder KickHolder(KickClaim const* claim, std::uint32_t spellId, std::uint32_t startMs, std::uint64_t bot,
++                         std::uint32_t now)
++{
++    if (!claim || !claim->claimer || !SameCast(claim->spellId, claim->startMs, spellId, startMs) ||
++        !Before(now, claim->untilMs))
++        return Holder::None;
++
++    return claim->claimer == bot ? Holder::Self : Holder::Other;
++}
++
++// Takes the cast for the bot unless another bot holds it. Its own claim keeps its deadline, so a claimer that cannot
++// kick blocks the others for KICK_CLAIM_MS at most, and once that ran out the cast goes to another bot (the backup
++// after a miss), never back to it. Returns true when the bot holds it.
++inline bool TakeKick(KickClaim& claim, std::uint32_t spellId, std::uint32_t startMs, std::uint64_t bot,
++                     std::uint32_t now)
++{
++    Holder const holder = KickHolder(&claim, spellId, startMs, bot, now);
++    if (holder == Holder::Other)
++        return false;
++
++    if (holder == Holder::None)
++    {
++        if (claim.claimer == bot && SameCast(claim.spellId, claim.startMs, spellId, startMs))
++            return false;
++
++        claim = KickClaim{spellId, startMs, bot, Stamp(now + KICK_CLAIM_MS)};
++    }
++
++    return true;
++}
+ }  // namespace RaidBrain
+ 
+ #endif
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index 6fc2f43d..3c05f494 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -42,6 +42,7 @@
+ #include "PositionValue.h"
+ #include "RBAC.h"
+ #include "RaceMgr.h"
++#include "RaidBrain.h"
+ #include "RandomPlayerbotMgr.h"
+ #include "ReactionEngine.h"
+ #include "SayAction.h"
+@@ -4503,6 +4504,13 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string const sp
+     if (!spellInfo)
+         return false;
+ 
++    // Stock judges only the bot's own spell: any cast, and a missile already in flight, looked interruptible.
++    if (sPlayerbotAIConfig.RaidBrainInterrupts)
++    {
++        RaidBrain::CastState cast;
++        return RaidBrain::StoppableCast(target, spellInfo, cast);
++    }
++
+     for (uint8 i = EFFECT_0; i <= EFFECT_2; i++)
+     {
+         if ((spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT) &&
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 76debead..a69818d4 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -342,6 +342,10 @@ bool PlayerbotAIConfig::Initialize()
+     RaidBrainRetargetMinMs = sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainRetargetMinMs", 300);
+     RaidBrainRetargetMaxMs =
+         std::max(RaidBrainRetargetMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainRetargetMaxMs", 900));
++    RaidBrainInterrupts = RaidBrainSwitch("Playerbots.RaidBrainInterrupts", true);
++    RaidBrainKickMinMs = sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainKickMinMs", 300);
++    RaidBrainKickMaxMs =
++        std::max(RaidBrainKickMinMs, sConfigMgr->GetOption<uint32>("Playerbots.RaidBrainKickMaxMs", 800));
+ 
+     //////////////////////////// Professions
+     ClassMatchingProfessionChance =
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 6b9b7347..2aa4d087 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -117,6 +117,8 @@ public:
+     bool LichKingMechanics;
+     bool RaidBrainRetarget;
+     uint32 RaidBrainRetargetMinMs, RaidBrainRetargetMaxMs;
++    bool RaidBrainInterrupts;
++    uint32 RaidBrainKickMinMs, RaidBrainKickMaxMs;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
+     bool RandomBotGuildNearby, RandomBotInvitePlayer, InviteChat;
+     uint32 GlobalCoolDown, ReactDelay, MaxWaitForMove, DisableMoveSplinePath, MaxMovementSearchTime, ExpireActionTime,
