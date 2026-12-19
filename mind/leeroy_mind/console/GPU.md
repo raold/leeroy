@@ -11,7 +11,12 @@ Reactions, edits, timers, voice connection changes and the quiet window do not
 resume it. A cold Discord answer waits for the live model to load.
 
 While paused, autonomous conversations, DM openers, banter and model requests
-stop. Queued extraction waits, including work interrupted during a request.
+stop. Queued extraction waits, including work interrupted during a request and work
+that was waiting for a photo to hand the GPU back when the pause came: a pause never
+ends the extraction loop (which would stop the mind), and no thread is lost. After
+Resume each waiting thread asks for the live model again before its next try. When
+the live model fails to reload with no pause in force, extraction logs
+`extraction_admission_failed` once and asks again every 5 seconds.
 The pause first asks a running night, photo booth pass and Render selfies run
 ([RENDER.md](RENDER.md)) to stop, as your login does, and only then closes the model gate. The night resumes later as an
 interrupted run without spending another attempt, and the booth records a
