@@ -551,16 +551,26 @@ The fixture records:
 
 The case ends 3 s after every living member is near him, or 20 s after his stop. Pure accounting in
 `DojoPoisonGeometry.h` (`LeadHeld`, `LeadSample`, `LeadNear`) with native tests. The verdict also reads mod-leeroy's
-own `living_poison_routes` lines for the instance (`hold_max_ms` and the held, yielded and skipped counts), where the
-build logs them. It is plumbing if:
+own `living_poison_routes` lines for the instance: the refused paths and their types (`path_rejected`,
+`rejected_types`), which every build logs, and `hold_max_ms` with the held, yielded and skipped counts, which newer
+builds log. It is plumbing if:
 - he never set out or never reached his stop;
 - fewer than 5 members stood against the ledge (the run met no navmesh refusal);
+- mod-leeroy's own lines show no navmesh refusal: no path cut short (`PATHFIND_INCOMPLETE`, 4, in `rejected_types`)
+  and no walk given back (`yielded`). On a build that logs `yielded`, its moving leg must also have held a member or
+  given a walk back. The fixture's probe is one raycast toward his stop as he sets out, while the filter tests each
+  member's formation spot all the way, so only the filter's own lines prove the run met the hold (review r1 I3);
 - or the lanes' rules are not met (a slime seen, `living_poison_minute` windows).
 
 It fails the candidate on:
 - any hit or death;
 - any member held more than 3 s in a row, by the fixture or by mod-leeroy's own `hold_max_ms`;
 - any member not within 10 yards of him within 15 s of his stop.
+
+The gate is a red baseline and then the candidate:
+- `poison-acceptance --case lead-cross --baseline --runs 1` on a build without the fix (fc56544b) passes only if every
+  run met the hold (no plumbing problem) and failed on a hold or on reaching him (`lead_red`; a hit alone is no red);
+- then `poison-acceptance --case lead-cross` (3/3) on the candidate.
 
 The case is written but has not run yet: its first receipts come at an owner-offline window.
 

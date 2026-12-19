@@ -37,7 +37,11 @@ no slime blows up on him. It passes with:
   it, and mod-leeroy's own `living_poison_routes hold_max_ms` when the build logs it;
 - every member within 10 yards of him within 15 s of his stop.
 The run measured something only if at least LEAD_MIN_LEDGE members stood against the ledge when he set out (their
-straight raycast 4 yards toward his stop came back cut short) and he reached his stop.
+straight raycast 4 yards toward his stop came back cut short), he reached his stop, and mod-leeroy's own routes lines
+show the navmesh refusal: a path the navmesh cut short (`PATHFIND_INCOMPLETE` in `rejected_types`, with
+`path_rejected`) or a walk given back (`yielded`); on a build that logs `yielded`, its moving leg also held a member or
+gave a walk back. The gate is a red baseline (`gate(baseline=True)`: a build without the fix, fc56544b, fails on a
+hold or on reaching him) and then 3/3 passes on the candidate.
 """
 import json
 import math
@@ -81,9 +85,14 @@ LEAD_MIN_LEDGE = 5
 LEAD_HOLD_LIMIT_MS = 3000
 LEAD_NEAR_YARDS = 10.0
 LEAD_NEAR_WITHIN_MS = 15000
-# mod-leeroy's per-minute `living_poison_routes` fields that the lead-cross case reads (newer builds only): the longest
-# hold is a maximum over the windows, the rest are sums.
-ROUTE_SUMS = ("held_refused", "held_shut", "held_threat", "yielded", "ray_skipped")
+# mod-leeroy's per-minute `living_poison_routes` fields that the lead-cross case reads: the longest hold is a maximum
+# over the windows, the rejected path types an OR, the rest are sums. `path_rejected` and `rejected_types` are logged by
+# every build; the hold, yield and skip counts by newer builds only.
+ROUTE_SUMS = ("path_rejected", "held_refused", "held_shut", "held_threat", "yielded", "yielded_shut", "ray_skipped")
+ROUTE_KEYS = ("routes_windows", "hold_max_ms", "rejected_types") + ROUTE_SUMS
+# The core's PathType bit for a path the navmesh cut short (PathGenerator.h's PATHFIND_INCOMPLETE): in `rejected_types`,
+# a candidate the filter refused because a wall or a ledge stopped the straight walk before it.
+PATHFIND_INCOMPLETE = 0x04
 REZ_CASES = ("rez", "rez-solo")
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
 # with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
@@ -192,8 +201,15 @@ def log_counts(text, instance):
         values = [int(f[key]) for f in routes if f.get(key, "").isdigit()]
         return combine(values) if values else None
 
+    def either(values):
+        found = 0
+        for value in values:
+            found |= value
+        return found
+
     return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
                 routes_windows=len(routes), hold_max_ms=route("hold_max_ms", max),
+                rejected_types=route("rejected_types", either),
                 **{key: route(key, sum) for key in ROUTE_SUMS},
                 bot_samples=sum(w["bot_samples"] for w in windows),
                 hazard_samples=sum(w["hazard_samples"] for w in windows),
@@ -491,6 +507,35 @@ def lead_summary(lead):
                               near_ms=m["near_ms"]) for m in members])
 
 
+def lead_evidence_problems(counts):
+    """Why mod-leeroy's own routes lines do not show that the lead met the ledge's hold (none: they do). Any build logs a
+    path the navmesh cut short; a build with the fix gives such a walk back (`yielded`), and a build that logs the holds
+    must show its moving leg acting."""
+    counts = counts or {}
+    if not counts.get("routes_windows"):
+        return ["mod-leeroy logged no living_poison_routes for the measured instance: the hazard filter planned no leg"]
+    cut = (counts.get("path_rejected") or 0) > 0 and (counts.get("rejected_types") or 0) & PATHFIND_INCOMPLETE
+    if not cut and not counts.get("yielded"):
+        return ["mod-leeroy's routes show no navmesh refusal (no path cut short, no walk given back): the run never "
+                "met the ledge's hold"]
+    if counts.get("yielded") is not None and not sum(counts.get(key) or 0 for key in
+                                                     ("yielded", "held_refused", "held_shut", "held_threat")):
+        return ["mod-leeroy's moving leg never held a member or gave a walk back: the run never met the ledge's hold"]
+    return []
+
+
+def lead_red(record):
+    """A lead-cross run that met the ledge's hold and failed on it, the red baseline's receipt: it stopped cleanly, has
+    no plumbing problem, and a member was held over the limit (by the fixture or by mod-leeroy's own log) or did not
+    come near him in time. A hit or a death alone is no red: the baseline is about the hold."""
+    measured = record.get("measured") or {}
+    lead = measured.get("lead") or {}
+    held = (measured.get("routes") or {}).get("hold_max_ms")
+    return (record.get("stopped") is True and not record.get("error") and not record.get("plumbing_problems")
+            and bool(lead.get("held_over_limit") or lead.get("not_near")
+                     or (type(held) is int and held > LEAD_HOLD_LIMIT_MS)))
+
+
 def verdict(o, counts, *, token, case):
     """Plumbing problems mean the run measured nothing; behaviour problems are the candidate's failures."""
     plumbing, behavior = [], []
@@ -531,8 +576,7 @@ def verdict(o, counts, *, token, case):
                         follow=follow_summary(o["follow"], _tick(o))
                         if case == "follow" and follow_valid(o.get("follow")) else None,
                         lead=lead_summary(o["lead"]) if case == "lead-cross" and lead_valid(o.get("lead")) else None,
-                        routes={key: (counts or {}).get(key) for key in ("routes_windows", "hold_max_ms") + ROUTE_SUMS}
-                        if case == "lead-cross" else None,
+                        routes={key: (counts or {}).get(key) for key in ROUTE_KEYS} if case == "lead-cross" else None,
                         group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
                         if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
@@ -634,6 +678,9 @@ def verdict(o, counts, *, token, case):
             if lead["ledge_members"] < LEAD_MIN_LEDGE:
                 plumbing.append(f"{lead['ledge_members']} of 9 members stood against the ledge when he set out (needs "
                                 f"{LEAD_MIN_LEDGE}): the run met no navmesh refusal")
+        # mod-leeroy's own evidence that the run met the hold: the fixture's probe is one raycast toward his stop as he
+        # sets out, while the filter tests each member's formation spot all the way.
+        plumbing += lead_evidence_problems(counts)
     if case == "rest" and (not o["rest_latched"] or o["first_rest_samples"] < LATCH_SAMPLES):
         plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
     elif case == "rest" and o["first_rest_ms"] < REST_MIN_MS:
@@ -857,25 +904,36 @@ def run(layout, *, case, profile=False, log=print):
     return report
 
 
-def gate(layout, *, case, runs=MIN_RUNS, log=print):
-    """A case passes only if every one of its runs passes, and at least MIN_RUNS ran: one crossing can pass by luck."""
+def gate(layout, *, case, runs=MIN_RUNS, baseline=False, log=print):
+    """A case passes only if every one of its runs passes, and at least MIN_RUNS ran: one crossing can pass by luck.
+    With `baseline` (lead-cross only, on a build without the fix) it is the red receipt instead: it passes only if every
+    run met the ledge's hold and failed on it (lead_red); one run is enough."""
     if case not in CASES or type(runs) is not int or not 1 <= runs <= 100:
         raise LayoutError("choose a Living Poison case and 1-100 runs")
+    if baseline and case != "lead-cross":
+        raise LayoutError("a red baseline is for lead-cross only")
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-poisongate-{case}-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(kind="dojo-poison-gate", format=1, case=case, requested_runs=runs, ok=False, out=str(out), runs=[])
+    report = dict(kind="dojo-poison-gate", format=1, case=case, requested_runs=runs, ok=False, out=str(out), runs=[],
+                  baseline=baseline)
     try:
         for index in range(1, runs + 1):
             log(f"poison {case}: run {index}/{runs}")
             child = run(layout, case=case, log=log)
             report["runs"].append(dict(index=index, out=child["out"], ok=child["ok"], stopped=child["stopped"],
                                        problems=child.get("problems", []), measured=child.get("measured"),
+                                       plumbing_problems=child.get("plumbing_problems", []),
+                                       behavior_problems=child.get("behavior_problems", []),
                                        error=child.get("error")))
             if not child["stopped"] or child.get("error"):
                 break  # infrastructure failure: the realm is not known to be clean
     finally:
-        report["sample_only"] = runs < MIN_RUNS
-        report["ok"] = (len(report["runs"]) == runs and runs >= MIN_RUNS and all(r["ok"] for r in report["runs"]))
+        report["sample_only"] = runs < MIN_RUNS and not baseline
+        if baseline:
+            report["red_runs"] = sum(1 for r in report["runs"] if lead_red(r))
+            report["ok"] = len(report["runs"]) == runs and report["red_runs"] == runs
+        else:
+            report["ok"] = (len(report["runs"]) == runs and runs >= MIN_RUNS and all(r["ok"] for r in report["runs"]))
         report["passed_runs"] = sum(1 for r in report["runs"] if r["ok"])
         if case in REZ_CASES:
             report["group_rez_exercised_runs"] = sum(1 for r in report["runs"] if (r.get("measured") or {}).get("group_rez_exercised"))

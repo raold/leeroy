@@ -1177,7 +1177,10 @@ class FollowRunTest(unittest.TestCase):
 
 ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_rejected=12 end_rejected=0 collision_rejected=0 "
           "budget_rejected=0 waits=6 rejected_types=4 max_height_error_mm=310 held_refused=0 held_shut=4 held_threat=2 "
-          "hold_max_ms={hold} held_members=3 hold_at=3165,-3172,294 yielded=30 ray_skipped=55\n")
+          "hold_max_ms={hold} held_members=3 hold_at=3165,-3172,294 yielded=30 yielded_shut=6 ray_skipped=55\n")
+# The routes line of a build from before the hold counters (fc56544b, the red baseline): its refusals only.
+OLDER_ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_rejected=12 end_rejected=0 "
+                "collision_rejected=0 budget_rejected=0 waits=6 rejected_types=4 max_height_error_mm=310\n")
 
 
 def lead_member(i, ledge=True, hold=900, near=4000):
@@ -1214,10 +1217,12 @@ class LeadCrossTest(unittest.TestCase):
         summary = result["measured"]["lead"]
         self.assertEqual((summary["ledge_members"], summary["hold_max_ms"], summary["held_over_limit"],
                           summary["near_max_ms"], summary["not_near"]), (9, 900, 0, 4000, 0))
-        self.assertEqual(result["measured"]["routes"], dict(routes_windows=1, hold_max_ms=1800, held_refused=0,
-                                                            held_shut=4, held_threat=2, yielded=30, ray_skipped=55))
-        # A build from before the counters logs no routes fields: nothing to read, and the fixture's own rule stands.
-        older = self.judge(lead_observation(), text=LOG)
+        self.assertEqual(result["measured"]["routes"], dict(
+            routes_windows=1, hold_max_ms=1800, rejected_types=4, path_rejected=12, held_refused=0, held_shut=4,
+            held_threat=2, yielded=30, yielded_shut=6, ray_skipped=55))
+        # A build from before the counters logs only its refusals: the cut-short paths are the evidence, and the
+        # fixture's own hold rule stands.
+        older = self.judge(lead_observation(), text=LOG + OLDER_ROUTES)
         self.assertTrue(older["ok"], older["problems"])
         self.assertIsNone(older["measured"]["routes"]["hold_max_ms"])
 
@@ -1267,6 +1272,28 @@ class LeadCrossTest(unittest.TestCase):
         windowless = self.judge(lead_observation(), text="")
         self.assertTrue(any("never logged living_poison_minute" in p for p in windowless["plumbing_problems"]))
 
+    def test_a_run_mod_leeroy_saw_no_navmesh_refusal_in_is_plumbing(self):
+        # Review r1 I3: the fixture's ledge probe is one raycast toward his stop as he sets out; the filter tests each
+        # member's formation spot as he runs, so only its own lines prove the run met the hold.
+        fixed = ROUTES.format(hold=1800)
+        cases = ((LOG, "logged no living_poison_routes"),
+                 (LOG + OLDER_ROUTES.replace("rejected_types=4", "rejected_types=8"), "show no navmesh refusal"),
+                 (LOG + OLDER_ROUTES.replace("path_rejected=12", "path_rejected=0"), "show no navmesh refusal"),
+                 (LOG + fixed.replace("rejected_types=4", "rejected_types=8").replace("yielded=30", "yielded=0"),
+                  "show no navmesh refusal"),
+                 (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
+                  .replace("yielded=30", "yielded=0"), "never held a member or gave a walk back"))
+        for text, words in cases:
+            result = self.judge(lead_observation(), text=text)
+            self.assertFalse(result["ok"])
+            self.assertTrue(any(words in p for p in result["plumbing_problems"]), (words, result["plumbing_problems"]))
+        # Either kind of evidence is enough: a walk given back with no cut-short path counted, or a combat hold.
+        given = LOG + fixed.replace("path_rejected=12", "path_rejected=0")
+        self.assertTrue(self.judge(lead_observation(), text=given)["ok"])
+        combat = (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
+                  .replace("yielded=30", "yielded=0").replace("held_refused=0", "held_refused=3"))
+        self.assertTrue(self.judge(lead_observation(), text=combat)["ok"])
+
     def test_an_inconsistent_lead_block_is_invalid(self):
         self.assertTrue(poison.lead_valid(lead_block()))
         for broken in (
@@ -1292,9 +1319,13 @@ class LeadCrossTest(unittest.TestCase):
                 + ROUTES.format(hold=9000).replace("map=533", "map=649"))
         found = poison.log_counts(text, 7)
         self.assertEqual((found["routes_windows"], found["hold_max_ms"], found["held_shut"], found["yielded"],
-                          found["ray_skipped"]), (2, 2600, 8, 60, 110))
+                          found["yielded_shut"], found["ray_skipped"], found["path_rejected"]), (2, 2600, 8, 60, 12, 110, 24))
+        self.assertEqual(found["rejected_types"], 4)
+        mixed = poison.log_counts(OLDER_ROUTES + OLDER_ROUTES.replace("rejected_types=4", "rejected_types=8"), 7)
+        self.assertEqual((mixed["rejected_types"], mixed["path_rejected"], mixed["yielded"]), (12, 24, None))
         none = poison.log_counts(LOG, 7)
-        self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"]), (0, None, None))
+        self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"], none["rejected_types"]),
+                         (0, None, None, None))
 
     def test_the_native_fixture_leads_from_the_ledge_with_no_clear(self):
         source = NativeSourceTest.source
@@ -1323,6 +1354,50 @@ class LeadCrossTest(unittest.TestCase):
                                                                        poison.LEAD_NEAR_WITHIN_MS), geometry)
         self.assertIn("LeadNearYards = %g.f;" % poison.LEAD_NEAR_YARDS, geometry)
         self.assertIn("inline constexpr std::array<WalkPoint, 9> LedgeSpots", geometry)
+
+
+class LeadCrossBaselineTest(unittest.TestCase):
+    """The red baseline (review r1 I3): on a build without the fix (fc56544b) lead-cross must meet the ledge's hold and
+    fail on it, before 3/3 passes on the candidate count."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.layout = SimpleNamespace(data=Path(self.temp.name))
+
+    @staticmethod
+    def record(o, text=LOG + OLDER_ROUTES):
+        return dict(out="o", stopped=True, error=None,
+                    **poison.verdict(o, poison.log_counts(text, 7), token="run", case="lead-cross"))
+
+    def held(self):
+        members = [lead_member(i) for i in range(9)]
+        members[4] = lead_member(4, hold=45000, near=-1)
+        return lead_observation(lead=lead_block(members))
+
+    def test_only_a_run_that_met_the_hold_and_failed_on_it_is_red(self):
+        self.assertTrue(poison.lead_red(self.record(self.held())))
+        far = [lead_member(i, near=20000) for i in range(9)]
+        self.assertTrue(poison.lead_red(self.record(lead_observation(lead=lead_block(far)))))
+        self.assertTrue(poison.lead_red(self.record(lead_observation(), text=LOG + ROUTES.format(hold=3400))))
+        self.assertFalse(poison.lead_red(self.record(lead_observation())))                   # it passed
+        self.assertFalse(poison.lead_red(self.record(lead_observation(poison_hit_events=1))))  # a hit is no hold
+        self.assertFalse(poison.lead_red(self.record(self.held(), text=LOG)))                 # no refusal: plumbing
+        stuck = dict(self.record(self.held()), stopped=False)
+        self.assertFalse(poison.lead_red(stuck))
+
+    def test_the_baseline_gate_passes_only_when_every_run_is_red(self):
+        def gate(records, runs):
+            with patch.object(poison, "run", side_effect=list(records)):
+                return poison.gate(self.layout, case="lead-cross", runs=runs, baseline=True, log=lambda _: None)
+        red = self.record(self.held())
+        report = gate([red], 1)
+        self.assertEqual((report["ok"], report["red_runs"], report["sample_only"], report["baseline"]),
+                         (True, 1, False, True))
+        self.assertEqual(report["runs"][0]["plumbing_problems"], [])
+        self.assertFalse(gate([red, self.record(lead_observation())], 2)["ok"])
+        with self.assertRaises(LayoutError):
+            poison.gate(self.layout, case="follow", runs=1, baseline=True)
 
 
 class LeadCrossRunTest(unittest.TestCase):
