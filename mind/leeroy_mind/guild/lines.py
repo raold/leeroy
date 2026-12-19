@@ -29,6 +29,7 @@ TEMPLATES = {
     "loot_award": "{item} -> {winner}, {paid:g} dkp",
     "loot_award_close": "{item} -> {winner}, {paid:g} dkp. close one, {runner_up} bid {runner_bid:g}",
     "loot_award_council": "{item} -> {winner}, loot council",
+    "loot_noted": "{item}: noted",
     "loot_unclaimed": "{item}: no takers",
     "loot_give_failed": "{item}: couldn't hand that out ({error})",
     "loot_give_unknown": "{item}: lost track of that hand-out, checking again",

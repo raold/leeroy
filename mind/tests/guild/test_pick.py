@@ -1,3 +1,4 @@
+import time
 from dataclasses import FrozenInstanceError
 
 import pytest
@@ -284,3 +285,22 @@ def test_catalog_and_results_are_immutable_slotted_values():
     assert not hasattr(result, "__dict__")
     with pytest.raises(FrozenInstanceError):
         result.size = 10
+
+
+@pytest.mark.parametrize("text,word", [
+    ("need", True), ("mine", True), ("i'll take it", True), ("can i have it?", True), ("me pls", True),
+    ("need {}", True), ("{} mine", True), ("i want {} for 100dkp", True), ("can i get {}?", True),
+    ("10 dkp", False), ("bid 50", False), ("i bit 10 dkp", False),
+    ("{}", False), ("10 dkp for {}", False), ("bid 50 on {}", False), ("{} 50 dkp", False),
+])
+def test_a_claim_knows_whether_he_used_a_claim_word(text, word):
+    assert claim(text.replace("{}", link(50001, "Need Mine"))).word is word
+
+
+def test_a_long_run_of_links_is_read_at_once():
+    """Review r1, M1: each added link doubled the time (24 took over 3 s)."""
+    links = " ".join("|cffa335ee|Hitem:1:0|h[x]|h|r" for _ in range(24))
+    started = time.perf_counter()
+    assert claim("need " + links + " x") is None
+    assert time.perf_counter() - started < 0.5
+    assert claim("need " + links) == Claim((1,))

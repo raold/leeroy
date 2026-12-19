@@ -5,7 +5,7 @@ Unknown surrounding prose, contradictory raid choices and negated requests are
 left for ordinary conversation instead of causing a guild action.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 
 from .raids import CATALOG
@@ -43,9 +43,11 @@ class LeadOnly:
 
 @dataclass(frozen=True, slots=True)
 class Claim:
-    """His call for a drop: the items he linked (none: whichever is next) and the number he named."""
+    """His call for a drop: the items he linked (none: whichever is next), the number he named, and
+    whether he used a claim word ("need"), which asks for one more drop where a number may not."""
     items: tuple[int, ...] = ()
     bid: int | None = None
+    word: bool = field(default=False, compare=False)
 
 
 _ALIASES = {alias: raid.key for raid in CATALOG.values() for alias in raid.aliases}
@@ -69,7 +71,7 @@ _FILLER = re.compile(r"\b(?:i|we|you|should|please|pls|tonight|today|now|guys|al
 # so nothing in an item's name can make or break a claim.
 _LINK = re.compile(r"\|c[0-9a-f]{8}\|hitem:(\d{1,9})(?::[^|\]]*)?\|h\[[^\]|]*\]\|h\|r")
 _ITEM = "\ue000"
-_ITEMS = rf"{_ITEM}(?:\s*(?:,|&|\+|and)?\s*{_ITEM})*"
+_ITEMS = rf"{_ITEM}(?:(?: ?(?:,|&|\+|and) ?| )?{_ITEM})*"  # one way to read each space, so never slow
 _DKP = r"[1-9]\d{0,5}"
 _CLAIM = re.compile(r"(?:mine|need|me pls|gimme|(?:i )?(?:need|want) (?:it|that)|i'?ll take (?:it|that)"
                     r"|can i (?:have|get) (?:it|that)"
@@ -79,6 +81,7 @@ _CLAIM_LINKED = re.compile(
     rf"|(?:i )?(?:bid|bit) {_DKP}(?: ?dkp)?(?: for| on)?|{_DKP} ?dkp(?: for| on)?|{_DKP} (?:for|on))[\s,:]*)?"
     + _ITEMS +
     rf"(?:[\s,:]*(?:need|mine|me pls|pls|please|(?:for |bid ){_DKP}(?: ?dkp)?|{_DKP} ?dkp))?")
+_CLAIM_WORD = re.compile(r"\b(?:need|want|mine|gimme|me pls|i'?ll take|can i)\b")
 _END = re.compile(r"(?:call(?:ing)? it|that'?s it for tonight|done for tonight|i'?m out|gn(?: all)?)")
 
 
@@ -172,7 +175,9 @@ def claim(text: str) -> Claim | None:
     if (_CLAIM_LINKED if items else _CLAIM).fullmatch(words) is None:
         return None
     numbers = re.findall(r"\d+", words)
-    return Claim(items, int(numbers[0]) if numbers else None) if len(numbers) < 2 else None
+    if len(numbers) > 1:
+        return None
+    return Claim(items, int(numbers[0]) if numbers else None, _CLAIM_WORD.search(words) is not None)
 
 
 def is_end(text: str) -> bool:

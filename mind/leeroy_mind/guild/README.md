@@ -11,7 +11,14 @@ master, these claim:
 - a claim word alone: `need`, `mine`, `gimme`, `i'll take it`, `can i have it?`.
 
 A linked item claims its own slot, so on a boss with several drops each link finds its item; two
-links claim both. Without a link the claim takes the oldest drop he has not claimed yet. Only a
+links claim both. A claim word alone takes the oldest drop he has not claimed yet; said again within
+5 seconds it is the same claim, unless a new drop was called meanwhile. The loot master answers each
+new claim once in raid chat (`{item}: noted`).
+
+A number without a claim word is about the drop he claimed last: `need [link]`, then `10 dkp`, is one
+claim with a number, and so is `10 dkp for [link]` raised to `20 dkp for [link]` with two copies on
+the corpse. It claims a drop only when he holds no open claim, or when he links an item he has not
+claimed. A second copy takes a claim word (`need [link]` again). Only a
 whole short line counts (`guild/pick.py`, `claim`): "I need a break", "grats on [link]", a
 question ("need [link]?") and a quoted line claim nothing. Each claim logs `guild_loot_claim
 raid= item= open= matched=`, ids and counts only.

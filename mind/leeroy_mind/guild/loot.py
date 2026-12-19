@@ -36,6 +36,7 @@ _LOCKS: WeakValueDictionary = WeakValueDictionary()
 # copy: a give that went through left its slot looted, so the second answers `no_item`.
 RETRY_AFTER_S = 30
 MAX_ATTEMPT = 1
+REPEAT_S = 5  # a bare claim this soon after his last claim is him saying it twice
 
 # The core distributes currency tokens per eligible player. Keep the known Wrath
 # raid currencies out even if a template lookup failed or an older server sent them.
@@ -331,30 +332,47 @@ class LootMaster:
                 if inserted:
                     await self.ports.say(self.ctx.plan.loot_guid, "raid", template("loot_call", item=record["name"]), window_exempt=True)
 
-    def on_human_chat(self, text):
+    def on_human_chat(self, text) -> list[str]:
         """His claim: a linked item picks its own open slot, a bare claim the oldest he has not
-        claimed. He pays the list price; a number he names is kept on the slot (`human_bid`)."""
+        claimed. A number without a claim word is about the drop he claimed last (of the item, when
+        he links one) and claims only when he holds none. He pays the list price; the number is kept
+        on the slot (`human_bid`). Returns the names of the drops he newly claimed."""
         if not self._active() or not self.ctx.plan.human_in_raid or (called := claim(text)) is None:
-            return
-        now = self.ports.clock.now()
-        pending = sorted(((key, row) for key, row in self._records() if row["state"] == "pending" and now < row["due"]),
+            return []
+        now, records, claimed = self.ports.clock.now(), self._records(), []
+        pending = sorted(((key, row) for key, row in records if row["state"] == "pending" and now < row["due"]),
                          key=lambda pair: (pair[1]["received"], pair[1]["ordinal"]))
+        last = max((row.get("claimed_at", 0) for _, row in records), default=0)
+        # "need", said twice to be sure, is one claim; a drop called since is still his to claim
+        again = called.word and not called.items and now - last < REPEAT_S
         for item in called.items or (None,):
             slots = [(key, row) for key, row in pending if item is None or row["item_id"] == item]
-            found = next((slot for slot in slots if not slot[1]["human_claimed"]), None)
-            if found is None and slots and called.bid is not None:
-                found = slots[0]  # his again: only the number is new
+            his = max((slot for slot in slots if slot[1]["human_claimed"]), default=None,
+                      key=lambda pair: (pair[1].get("claimed_at", 0), pair[1]["ordinal"]))
+            free = next((slot for slot in slots if not slot[1]["human_claimed"]
+                         and not (again and slot[1]["received"] <= last)), None)
+            found = free if called.word or his is None else his
+            if found is None and (again or called.bid is not None):
+                found = his
             # Ids and counts only: a claim that matched no open slot is the one worth finding later
             log.info("guild_loot_claim raid=%d item=%d open=%d matched=%s", self.ctx.raid_id,
                      found[1]["item_id"] if found else item or 0, len(pending), found is not None)
             if found is None:
                 continue
             key, row = found
-            row["human_claimed"] = True
+            if not row["human_claimed"]:
+                row.update(human_claimed=True, claimed_at=now)
+                claimed.append(row["name"])
             if called.bid is not None:
                 row["human_bid"] = called.bid
             with self.ports.conn:
                 _put(self.ports.conn, key, row)
+        return claimed
+
+    async def note_claims(self, names):
+        """One line for each drop he just claimed, so he knows it was heard."""
+        for name in names:
+            await self.ports.say(self.ctx.plan.loot_guid, "raid", template("loot_noted", item=name), window_exempt=True)
 
     async def _finish(self, key, record):
         result = Award(**record["award"])

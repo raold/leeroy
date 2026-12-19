@@ -75,20 +75,25 @@ def test_a_linked_item_picks_its_own_slot_of_a_boss_with_several_drops(fake, clo
     asyncio.run(go())
 
 
-def test_bare_claims_take_the_oldest_slot_he_has_not_claimed(fake):
+def test_bare_claims_take_the_oldest_slot_he_has_not_claimed(fake, clock):
     async def go():
         session = await opened(fake)
         await session.on_loot_drop(boss(50001, 50002, 50003))
         session.loot.on_human_chat(link(50001))
+        await clock.advance(6, step=6)
         session.loot.on_human_chat("need")
         assert [claimed for _, claimed, _ in slots(session)] == [True, True, False]
-        session.loot.on_human_chat("50 dkp")
+        session.loot.on_human_chat("50 dkp")  # about the drop he claimed last, not a third one
+        assert slots(session) == [(50001, True, None), (50002, True, 50), (50003, False, None)]
+        await clock.advance(6, step=6)
+        session.loot.on_human_chat("mine")
+        await clock.advance(6, step=6)
         session.loot.on_human_chat("mine")  # nothing is left to claim
-        assert slots(session) == [(50001, True, None), (50002, True, None), (50003, True, 50)]
+        assert slots(session) == [(50001, True, None), (50002, True, 50), (50003, True, None)]
     asyncio.run(go())
 
 
-def test_two_of_one_item_are_two_claims_and_a_new_number_replaces_the_old(fake):
+def test_two_of_one_item_are_two_claims_and_a_new_number_goes_on_the_last(fake):
     async def go():
         session = await opened(fake)
         await session.on_loot_drop(boss(50001, 50001))
@@ -97,7 +102,116 @@ def test_two_of_one_item_are_two_claims_and_a_new_number_replaces_the_old(fake):
         session.loot.on_human_chat(f"need {link(50001)}")
         assert [claimed for _, claimed, _ in slots(session)] == [True, True]
         session.loot.on_human_chat(f"20 dkp for {link(50001)}")
-        assert slots(session) == [(50001, True, 20), (50001, True, None)]
+        assert slots(session) == [(50001, True, None), (50001, True, 20)]
+    asyncio.run(go())
+
+
+def test_a_number_on_its_own_line_belongs_to_the_claim_before_it(fake, clock):
+    """Review r1, I1 A: "need [A]", then "10 dkp", used to buy him B as well."""
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001, 50002, 50003))
+        session.loot.on_human_chat(f"need {link(50001)}")
+        await clock.advance(1, step=1)
+        session.loot.on_human_chat("10 dkp")
+        assert slots(session) == [(50001, True, 10), (50002, False, None), (50003, False, None)]
+        await clock.advance(WINDOW, step=WINDOW)
+        await session.tick()
+        assert {cmd.item_id: cmd.to_guid for cmd in gives(fake)} == {50001: 1, 50002: 105, 50003: 105}
+    asyncio.run(go())
+
+
+def test_a_raised_number_never_buys_the_second_copy(fake, clock):
+    """Review r1, I1 B: two copies of a token, "10 dkp for [it]", then "20 dkp for [it]"."""
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001, 50001))
+        session.loot.on_human_chat(f"10 dkp for {link(50001)}")
+        await clock.advance(3, step=3)
+        session.loot.on_human_chat(f"20 dkp for {link(50001)}")
+        assert slots(session) == [(50001, True, 20), (50001, False, None)]
+        await clock.advance(1, step=1)
+        session.loot.on_human_chat(link(50001))  # its link alone, again: the same claim
+        assert slots(session) == [(50001, True, 20), (50001, False, None)]
+        await clock.advance(WINDOW, step=WINDOW)
+        await session.tick()
+        assert [cmd.to_guid for cmd in gives(fake)] == [1, 105]
+    asyncio.run(go())
+
+
+def test_a_number_with_a_link_goes_to_that_item(fake, clock):
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001, 50002, 50003))
+        session.loot.on_human_chat("10 dkp")  # no open claim of his yet: this is one
+        await clock.advance(1, step=1)
+        session.loot.on_human_chat(f"bid 30 {link(50002)}")  # an item he has not claimed
+        await clock.advance(1, step=1)
+        session.loot.on_human_chat(f"20 dkp for {link(50001)}")  # not the one he claimed last
+        assert slots(session) == [(50001, True, 20), (50002, True, 30), (50003, False, None)]
+    asyncio.run(go())
+
+
+def test_need_said_twice_is_one_claim_unless_a_drop_came_between(fake, clock):
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001, 50002))
+        assert session.loot.on_human_chat("need") == ["Testblade"]
+        await clock.advance(2, step=2)
+        assert session.loot.on_human_chat("need") == []
+        assert [claimed for _, claimed, _ in slots(session)] == [True, False]
+        await session.on_loot_drop(boss(50003, source=36612))
+        await clock.advance(1, step=1)
+        session.loot.on_human_chat("mine")  # for the drop just called
+        assert [claimed for _, claimed, _ in slots(session)] == [True, False, True]
+        await clock.advance(5, step=5)
+        session.loot.on_human_chat("need")
+        assert [claimed for _, claimed, _ in slots(session)] == [True, True, True]
+    asyncio.run(go())
+
+
+def said_by_him(text, channel="raid", to=0):
+    return Chat(0, channel, 1, "Human", to, text, 631, 0)
+
+
+def noted(fake):
+    return [line for line in fake.said if line[2].endswith(": noted")]
+
+
+def test_the_loot_master_answers_each_claim_once_in_raid_chat(fake, clock):
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001, 50002, 50003))
+        await session.on_chat(said_by_him(f"need {link(50001)} and {link(50003)}"))
+        assert noted(fake) == [(104, "raid", "Testblade: noted"), (104, "raid", "Testblade 50003: noted")]
+        assert "Testblade: noted" in fake.exempt  # never held back with the raid's chatter
+        for text in ("need", "10 dkp", f"20 dkp for {link(50001)}", "grats", f"need {link(59999)}"):
+            await session.on_chat(said_by_him(text))  # said twice, a number, talk, not a drop
+        assert len(noted(fake)) == 2
+        await clock.advance(6, step=6)
+        await session.on_chat(said_by_him("mine", "whisper", 104))  # whispered: still said to the raid
+        assert noted(fake)[2:] == [(104, "raid", "Testblade 50002: noted")]
+    asyncio.run(go())
+
+
+def test_a_claim_line_handled_again_claims_nothing_more(fake, monkeypatch):
+    """The raid's queue keeps a line whose handling raised and hands it over again."""
+    async def go():
+        session = await opened(fake)
+        await session.on_loot_drop(boss(50001, 50001))
+        say = fake.say
+
+        async def down(*_args, **_kw):
+            raise ConnectionError("invented")
+        line = said_by_him(f"need {link(50001)}")
+        monkeypatch.setattr(fake, "say", down)
+        with pytest.raises(ConnectionError):
+            await session.on_chat(line)
+        monkeypatch.setattr(fake, "say", say)
+        await session.on_chat(line)
+        assert [claimed for _, claimed, _ in slots(session)] == [True, False]
+        await session.on_chat(said_by_him(f"need {link(50001)}"))  # a new line asks for the other copy
+        assert [claimed for _, claimed, _ in slots(session)] == [True, True]
     asyncio.run(go())
 
 
