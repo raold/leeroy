@@ -112,11 +112,13 @@ struct LootSourceLedger
 };
 unsigned transfers = 0;
 bool eligible = true;
+std::string refusal = "bags_full";
 LeeroyCommandResult TransferLoot(Json const&, CharacterDatabaseTransaction tx,
                                 std::optional<LootSourceObservation> expected)
 {
-    if (!eligible || !expected || expected->generation != LootSourceLedger::Instance().source->generation)
-        return {false, "not_eligible"};
+    if (!expected || expected->generation != LootSourceLedger::Instance().source->generation)
+        return {false, "no_source"};
+    if (!eligible) return {false, refusal};
     ++transfers;
     tx->Append("SAVE_INVENTORY");
     return {true, {}};
@@ -244,10 +246,35 @@ LEEROY_TEST(LootReceiptOwnerAndSourceAreCheckedAfterDatabaseWait)
     Fresh(); CHECK(BeginLootReceipt(Command()).deferred); Commit(); Row(1); Row(0);
     LeeroyModule::Instance().owner = 2;
     Commit(); Row(1, 0); CHECK_EQ(transfers, 0u); Commit(); Row(1, 2);
-    CHECK_EQ(Reply()["error"].get<std::string>(), "loot_receipt_rejected");
+    CHECK_EQ(Reply()["error"].get<std::string>(), "loot_receipt_rejected:admission_changed");
     Fresh(); CHECK(BeginLootReceipt(Command()).deferred); Commit(); Row(1); Row(0);
     LootSourceLedger::Instance().source->generation = 101;
     Commit(); Row(1, 0); CHECK_EQ(transfers, 0u);
+}
+
+LEEROY_TEST(LootReceiptRejectionSaysWhyOnlyOnceItIsProven)
+{
+    for (std::string const code : {"bags_full", "not_master_loot", "busy:realm_owner"})
+    {
+        Fresh(); eligible = false; refusal = code;
+        Reserved(); CHECK_EQ(transfers, 0u);
+        CHECK(CharacterDatabase.writes.front()->tx->statements.front().find("SET state=2") != std::string::npos);
+        auto const payload = pending.begin()->second.payload;
+        CHECK(LeeroyModule::Instance().bridge.replies.empty());
+        Commit(); CHECK(LeeroyModule::Instance().bridge.replies.empty()); // The row decides, not the refusal.
+        Row(1, 2); CHECK(Reply()["ok"] == false);
+        CHECK_EQ(Reply()["error"].get<std::string>(), "loot_receipt_rejected:" + code);
+        // The row keeps the state alone: a later proof answers without the reason.
+        auto status = Command("proof-1"); status["give_id"] = "give-1";
+        CHECK(GetLootReceipt(status).deferred); Row(1, 2, payload);
+        CHECK_EQ(Reply()["error"].get<std::string>(), "loot_receipt_rejected");
+    }
+}
+
+LEEROY_TEST(LootReceiptUnprovenRejectionStaysPending)
+{
+    Fresh(); eligible = false; Reserved(); Commit(false); Row(1, 0);
+    CHECK_EQ(Reply()["error"].get<std::string>(), "loot_receipt_pending");
 }
 
 LEEROY_TEST(LootReceiptDisabledStillAllowsReadOnlyProof)

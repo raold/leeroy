@@ -175,6 +175,7 @@ struct LootDropEvent
 {
     std::uint32_t map = 0, instanceId = 0, sourceEntry = 0;
     std::vector<LootItem> items;
+    std::optional<bool> masterLoot{};   // The loot's own group is on master loot; empty: it has no group.
 };
 
 // Compact, invalid UTF-8 replaced (error_handler_t::replace), never throws.

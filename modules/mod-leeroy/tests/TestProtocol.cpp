@@ -66,6 +66,9 @@ LEEROY_TEST(Protocol_EventShapes)
     CHECK_EQ(b["state"], "killed"); CHECK_EQ(b["boss_name"], "Lord Marrowgar"); CHECK_EQ(b["members"], json({2, 3}));
     auto l = json::parse(EncodeLootDrop(1, {631, 9, 36597, {{50274, "Shadowfrost Shard", 4, 2}}}));
     CHECK_EQ(l["source_entry"], 36597); CHECK_EQ(l["items"][0]["item_id"], 50274); CHECK_EQ(l["items"][0]["index"], 2);
+    CHECK(!l.contains("master_loot")); // No group on the source: not said.
+    for (bool master : {false, true})
+        CHECK_EQ(json::parse(EncodeLootDrop(1, {631, 9, 36597, {}, master}))["master_loot"], master);
     CHECK_EQ(json::parse(EncodeLootWon(1, 7, 50274, "x", LootMethod::Greed))["method"], "greed");
     CHECK_EQ(json::parse(EncodeBgEnd(1, 2, BgWinner::None, {7}))["winner"], "none");
     CHECK_EQ(json::parse(EncodeLogin(1, false, 7, true))["type"], "logout");

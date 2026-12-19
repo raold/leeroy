@@ -24,10 +24,12 @@ INSTRUCTIONS = {
 TEMPLATES = {
     "ready_check": "ready check",
     "dkp_kill": "+{amount:g} dkp to {count} for {boss}",
-    "loot_call": "{item}: bids to me",
+    "loot_call": "{item}: bids to me. link it or say need",
+    "loot_rolls": "loot's off master loot, so no dkp bids for now. set it back and i'll take them again",
     "loot_award": "{item} -> {winner}, {paid:g} dkp",
     "loot_award_close": "{item} -> {winner}, {paid:g} dkp. close one, {runner_up} bid {runner_bid:g}",
     "loot_award_council": "{item} -> {winner}, loot council",
+    "loot_noted": "{item}: noted",
     "loot_unclaimed": "{item}: no takers",
     "loot_give_failed": "{item}: couldn't hand that out ({error})",
     "loot_give_unknown": "{item}: lost track of that hand-out, checking again",

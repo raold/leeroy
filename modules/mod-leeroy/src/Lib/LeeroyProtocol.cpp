@@ -462,6 +462,8 @@ std::string EncodeLootDrop(std::int64_t ts, LootDropEvent const& e)
     j["instance_id"] = e.instanceId;
     j["source_entry"] = e.sourceEntry;
     j["items"] = std::move(items);
+    if (e.masterLoot)
+        j["master_loot"] = *e.masterLoot;
     return DumpLine(j);
 }
 

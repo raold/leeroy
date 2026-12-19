@@ -155,6 +155,8 @@ class LootDrop:
     instance_id: int
     source_entry: int
     items: tuple[LootItem, ...]
+    # Whether the group whose drop it is hands loot out through a master looter; None: an older native
+    master_loot: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

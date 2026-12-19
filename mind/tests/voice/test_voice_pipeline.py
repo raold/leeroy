@@ -3,6 +3,7 @@ the same as in phase 1 when voice is off or down. The invented cast only."""
 import asyncio
 import json
 import logging
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,8 @@ from conftest import HUMAN, TEST_CAST, mem, run
 from engine_rig import REAL, RAID, engine_clock, make_rig, numbered, save_member
 from leeroy_mind.app import MindApp
 from leeroy_mind.config import load_config
+from leeroy_mind.guild.loot import LootMaster
+from leeroy_mind.guild.ports import LivePorts
 from leeroy_mind.llm.scheduler import Priority
 from leeroy_mind.memory.threads import ThreadTracker
 from leeroy_mind.personas.schema import Bit
@@ -436,6 +439,31 @@ def test_voice_whisper(vrig):
     assert s.expires_ms == int(v.lines()[0]["ts"] * 1000) + 30000
     assert (v.lines()[0]["channel"], v.lines()[0]["to_guid"]) == ("whisper", HUMAN)
     assert voice_lines(v)[0]["room"] == "whisper"
+
+
+@pytest.mark.parametrize("whispered", [True, False])
+def test_the_loot_masters_answer_to_a_whispered_claim_is_typed_to_him_alone(vrig, whispered):
+    """With both of them in the raid's voice room (Codex P1 on #640)."""
+    v = vrig
+    app = SimpleNamespace(engine=v.engine, clock=v.clock, store=v.store, human_guid=HUMAN)
+    master = SimpleNamespace(ports=LivePorts(app), ctx=SimpleNamespace(plan=SimpleNamespace(loot_guid=102)))
+
+    async def go():
+        await v.event(Group(ts=0, leader_guid=102, raid=True, members=RAID))
+        v.seat(102, "raid")
+        v.him("raid")
+        task = asyncio.create_task(LootMaster.note_claims(master, ["Testblade"], whispered=whispered))
+        await v.advance(40)
+        assert task.done() and task.exception() is None
+        await v.engine._cancel_all()
+    run(go())
+    sent = [(s.channel, s.to_guid, s.text) for s in v.sent.says()]
+    spoken = [(s.channel, s.text) for s in v.speaks()]
+    if whispered:
+        assert (sent, spoken) == ([("whisper", HUMAN, "Testblade: noted")], [])
+        assert [(r["channel"], r["to_guid"]) for r in v.lines()] == [("whisper", HUMAN)]
+    else:
+        assert (sent, spoken) == ([], [("raid", "Testblade: noted")])
 
 
 def test_typed_whisper_reply(vrig):

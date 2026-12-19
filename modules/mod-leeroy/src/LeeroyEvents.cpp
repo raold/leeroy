@@ -15,6 +15,7 @@
 #include "BattlegroundWS.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "GameObject.h"
 #include "Group.h"
 #include "Guild.h"
 #include "InstanceScript.h"
@@ -194,7 +195,8 @@ bool AnyTrackedOnMap(Map const* map)
 // Once per source: epic-or-better items in a dungeon, each with its master-loot slot (its position in loot.items).
 // Heard when the looter or anyone else on the map is tracked: in the human's raids the kill credit often goes to an
 // addclass bot outside the cast.
-void PublishLootDrop(Map const* map, ObjectGuid source, uint32 sourceEntry, Loot const& loot, uint32 looterGuid)
+void PublishLootDrop(Map const* map, ObjectGuid source, uint32 sourceEntry, Loot const& loot, uint32 looterGuid,
+    Group const* group)
 {
     LeeroyModule& module = LeeroyModule::Instance();
     if (!map || !map->IsDungeon() || !module.Enabled())
@@ -224,6 +226,8 @@ void PublishLootDrop(Map const* map, ObjectGuid source, uint32 sourceEntry, Loot
     e.instanceId = map->GetInstanceId();
     e.sourceEntry = sourceEntry;
     e.items = std::move(items);
+    if (group)
+        e.masterLoot = group->GetLootMethod() == MASTER_LOOT;
     module.Publish(Leeroy::EncodeLootDrop(Leeroy::NowUnixMs(), e), false);
 }
 
@@ -578,15 +582,19 @@ public:
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
     {
         if (killed)
-            PublishLootDrop(killed->GetMap(), killed->GetGUID(), killed->GetEntry(), killed->loot, LowGuid(player));
+            PublishLootDrop(killed->GetMap(), killed->GetGUID(), killed->GetEntry(), killed->loot, LowGuid(player),
+                killed->GetLootRecipientGroup());
     }
 
     // Player::SendLoot (Player.cpp:8383), after the loot is filled. Creatures are published at kill time, so only
     // game objects (chests) count here; the source memory keeps it to the first open.
     void OnPlayerBeforeSendLoot(Player* player, ObjectGuid lootGuid, Loot* loot) override
     {
-        if (loot && lootGuid.IsGameObject())
-            PublishLootDrop(player->GetMap(), lootGuid, lootGuid.GetEntry(), *loot, LowGuid(player));
+        if (!loot || !lootGuid.IsGameObject())
+            return;
+        GameObject const* object = player->GetMap()->GetGameObject(lootGuid);
+        PublishLootDrop(player->GetMap(), lootGuid, lootGuid.GetEntry(), *loot, LowGuid(player),
+            object ? object->GetLootRecipientGroup() : nullptr);
     }
 };
 

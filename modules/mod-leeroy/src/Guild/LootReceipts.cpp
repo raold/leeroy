@@ -36,6 +36,7 @@ struct Pending
 {
     Json message;
     std::string id, replyId, payload, where;
+    std::string refusal;    // Why the give was refused; said only once the row proves it.
     uint64 serial = 0;
     uint32 owner = 0, guild = 0;
     bool status = false;
@@ -188,7 +189,8 @@ std::optional<LeeroyCommandResult> Advance(Pending& p)
     if (count && (count != 1 || fields[1].Get<std::string>() != p.payload || state > 2))
         return LeeroyCommandResult{false, "loot_receipt_conflict"};
     if (count && state == 1) return LeeroyCommandResult{true, {}};
-    if (count && state == 2) return LeeroyCommandResult{false, "loot_receipt_rejected"};
+    if (count && state == 2)
+        return LeeroyCommandResult{false, "loot_receipt_rejected" + (p.refusal.empty() ? "" : ":" + p.refusal)};
     if (p.phase == Phase::Lookup)
     {
         if (count || p.status)
@@ -212,13 +214,14 @@ std::optional<LeeroyCommandResult> Advance(Pending& p)
 
     auto& module = LeeroyModule::Instance();
     auto transaction = CharacterDatabase.BeginTransaction();
-    LeeroyCommandResult result{false, "not_eligible"};
+    LeeroyCommandResult result{false, p.source ? "admission_changed" : "no_source"};
     // Capture identity/source at admission, then revalidate after the database wait.
     // Keep no Player/Map pointer across that wait. A disconnected caller cannot start a late give.
     if (p.source && module.Enabled() && module.Config().lootReceipts && p.owner == module.HumanGuid()
         && p.guild == module.GuildId() && module.Bridge().Connected()
         && p.serial == module.Bridge().ConnectionSerial())
         result = TransferLoot(p.message, transaction, p.source);
+    if (!result.ok) p.refusal = result.error;
     transaction->Append("UPDATE leeroy_loot_give_receipt SET state=" + std::string(result.ok ? "1" : "2")
         + " WHERE " + p.where + " AND state=0 AND payload=X'" + Hex(p.payload) + "'");
     Write(p, transaction);
