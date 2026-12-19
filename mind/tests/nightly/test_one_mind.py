@@ -9,6 +9,7 @@ import pytest
 
 from conftest import run
 from leeroy_mind.discord.channels import is_officer_channel, is_restricted
+from leeroy_mind.groups.audience import GroupSource
 from leeroy_mind.memory.privacy import OFFICERS as OFFICER_SCOPE, backfill_officer_scopes, derive_scope
 from leeroy_mind.memory.recall import OFFICERS_TAIL, PRIVATE_TAIL, format_memory, hidden_ok, scope_ok, whisper_ok
 from nightly.test_night_discord_privacy import DM, GENERAL, OFFICER_AUDIENCE, OFFICERS, put, recall
@@ -55,6 +56,17 @@ def test_officer_channels_are_one_audience():
     assert hidden_ok({"discord:no-such-channel"}, "discord:no-such-channel")
     assert not hidden_ok({"discord:no-such-channel"}, OFFICERS)
     assert not hidden_ok({"officer", "discord:no-such-channel"}, "officer")
+
+
+@pytest.mark.parametrize("channel,ok", [
+    ("whisper", True), ("dm:102", True), ("dm:1", True),
+    ("dm:103", False),  # another member's DM
+    ("dm:x", False), ("dm:", False), ("dm:None", False), ("dm:-102", False),  # nobody's
+])
+def test_a_group_dms_line_reaches_only_a_pair_turn_whose_member_is_known(channel, ok):
+    assert whisper_ok("gdm:1", 1, 0, speaker=102, turn_channel=channel, to_guid=1,
+                      source_readers=(1, 102, 103)) is ok
+    assert hidden_ok({GroupSource("gdm:1", frozenset({1, 102, 103}))}, channel, speaker=102, to_guid=1) is ok
 
 
 class _M:
