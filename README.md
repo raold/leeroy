@@ -564,6 +564,21 @@ output in `patches/`:
   responder, which runs for his group and offline raids. Nothing removes an
   aura or teleports anyone. `0` turns the cure and spacing actions off. Notes
   and limits: `patches/mod-playerbots/TOC_WORMS.md`.
+- **Yogg-Saron's Guardians** (playerbots patch 0087): in phase 1 Sara takes
+  damage only from the Shadow Nova a dying Guardian of Yogg-Saron casts 15
+  yards round it, and it takes eight; every timed Guardian spawns at least 20
+  yards from her. Bots killed them where they spawned, so she never changed.
+  Now damage dealers, healers and their pets stop attacking a Guardian more
+  than 10 yards from her (damage already on it, such as a DoT, still runs;
+  tanks still fetch them), a non-tank a Guardian attacks walks to her so it
+  follows, and a ranged bot or healer that walked one in goes back out to 28
+  yards once a tank has it. A tank that holds a Guardian stays on her spot;
+  the tanks that hold none split the loose Guardians, nearest first, and when
+  none is free, the holding tank nearest a loose Guardian inside 10 yards
+  taunts it from where it stands. The main tank puts the skull on the Guardian
+  inside 10 yards nearest her. Each Guardian death logs `yogg_guardian_died`
+  with its distance from her, and `yogg_sara_transformed` counts them when she
+  changes ([details](patches/mod-playerbots/YOGG.md#guardians-next-to-sara-patch-0087)).
 - **Speaker filter** (mod-ollama-chat): lets another module keep chosen bots
   out of the LLM chat, so the guild speaks only through its own mind. A queued
   reply asks the filter again before it is delivered, and the LLM autopilot

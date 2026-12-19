@@ -1,0 +1,1640 @@
+From e301d49c853b956ba704dfc0341a5136bf0d3f98 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:58:48 -0500
+Subject: [PATCH 87/87] fix(Raid/Uld): Kill the Guardians of Yogg-Saron next to
+ Sara in phase 1
+
+Sara takes damage only from the Shadow Nova (65719, 15 yd) of a dying
+Guardian, and every timed Guardian spawns at least 20 yd from her. Bots
+killed them where they spawned, so Sara never transformed.
+
+In phase 1 (Sara alive and still FACTION_FRIENDLY):
+- non-tanks (and their pets) do not start or keep attacking a Guardian
+  more than 10 yd from Sara (target exclusions, a multiplier and a hold
+  action); a non-tank a Guardian attacks walks to within 3 yd of Sara,
+  and a ranged bot or healer that walked one in walks back out to 28 yd
+  on the bearing it came in on once no Guardian attacks it;
+- a tank that holds a Guardian stays on Sara's spot and targets only its
+  own; the tanks that hold none split the loose Guardians (those attacking
+  a non-tank), nearest pair first, and attack theirs (the class taunt
+  follows from "lose aggro"); a loose Guardian already inside 10 yd that
+  no free tank takes is taunted from the spot by the nearest holding tank
+  (its class taunt only: no move, no target change); the old "every
+  Guardian on a tank" gate is gone;
+- the main tank puts the skull on the Guardian inside 10 yd nearest Sara;
+- each Guardian death is logged once: yogg_guardian_died instance=
+  dist_to_sara= in_range=. The nova that transforms Sara comes from a
+  Guardian that dies inside its own update, so that death is logged once
+  she has left FACTION_FRIENDLY, followed by yogg_sara_transformed
+  instance= deaths= in_range_deaths=.
+
+Pure rules in YoggGuardianPolicy.h, tested in tests/yogg_guardian_test.cpp.
+---
+ src/Ai/Raid/Uld/UldActionContext.h      |   4 +
+ src/Ai/Raid/Uld/UldActions.cpp          |  11 +
+ src/Ai/Raid/Uld/UldStrategy.cpp         |  19 +
+ src/Ai/Raid/Uld/UldStrategy.h           |   2 +
+ src/Ai/Raid/Uld/UldTriggerContext.h     |   4 +
+ src/Ai/Raid/Uld/UldTriggers.cpp         |  16 +
+ src/Ai/Raid/Uld/YoggGuardianActions.cpp | 518 ++++++++++++++++++++++++
+ src/Ai/Raid/Uld/YoggGuardianActions.h   | 109 +++++
+ src/Ai/Raid/Uld/YoggGuardianPolicy.h    | 335 +++++++++++++++
+ tests/yogg_guardian_test.cpp            | 437 ++++++++++++++++++++
+ 10 files changed, 1455 insertions(+)
+ create mode 100644 src/Ai/Raid/Uld/YoggGuardianActions.cpp
+ create mode 100644 src/Ai/Raid/Uld/YoggGuardianActions.h
+ create mode 100644 src/Ai/Raid/Uld/YoggGuardianPolicy.h
+ create mode 100644 tests/yogg_guardian_test.cpp
+
+diff --git a/src/Ai/Raid/Uld/UldActionContext.h b/src/Ai/Raid/Uld/UldActionContext.h
+index 5f59b21f..a872f305 100644
+--- a/src/Ai/Raid/Uld/UldActionContext.h
++++ b/src/Ai/Raid/Uld/UldActionContext.h
+@@ -12,6 +12,7 @@
+ #include "NamedObjectContext.h"
+ #include "UldActions.h"
+ #include "YoggBrainActions.h"
++#include "YoggGuardianActions.h"
+ 
+ class RaidUlduarActionContext : public NamedObjectContext<Action>
+ {
+@@ -19,6 +20,9 @@ public:
+     RaidUlduarActionContext()
+     {
+         creators["yogg brain support"] = [](PlayerbotAI* ai) -> Action* { return new YoggBrainAction(ai); };
++        creators["yogg-saron guardian hold action"] = [](PlayerbotAI* ai) -> Action* { return new YoggGuardianHoldAction(ai); };
++        creators["yogg-saron guardian pickup action"] = [](PlayerbotAI* ai) -> Action* { return new YoggGuardianPickupAction(ai); };
++        creators["yogg-saron guardian taunt action"] = [](PlayerbotAI* ai) -> Action* { return new YoggGuardianTauntAction(ai); };
+         creators["flame leviathan vehicle"] = &RaidUlduarActionContext::flame_leviathan_vehicle;
+         creators["flame leviathan enter vehicle"] = &RaidUlduarActionContext::flame_leviathan_enter_vehicle;
+         creators["razorscale avoid devouring flames"] = &RaidUlduarActionContext::razorscale_avoid_devouring_flames;
+diff --git a/src/Ai/Raid/Uld/UldActions.cpp b/src/Ai/Raid/Uld/UldActions.cpp
+index 07d0bac5..6f72285a 100644
+--- a/src/Ai/Raid/Uld/UldActions.cpp
++++ b/src/Ai/Raid/Uld/UldActions.cpp
+@@ -34,6 +34,7 @@
+ #include "Unit.h"
+ #include "Vehicle.h"
+ #include "YoggBrainActions.h"
++#include "YoggGuardianActions.h"
+ 
+ namespace
+ {
+@@ -2692,6 +2693,16 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
+     if (!group)
+         return false;
+ 
++    if (Creature* sara = YoggPhaseOneSara(bot))
++    {
++        ObjectGuid const current = group->GetTargetIcon(RtiTargetValue::skullIndex);
++        std::optional<ObjectGuid> const skull = YoggGuardianSkull(bot, sara, current);
++        if (!skull || *skull == current)
++            return false;
++        group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), *skull);
++        return true;
++    }
++
+     YoggSaronTrigger yoggSaronTrigger(botAI);
+     if (yoggSaronTrigger.IsPhase2())
+     {
+diff --git a/src/Ai/Raid/Uld/UldStrategy.cpp b/src/Ai/Raid/Uld/UldStrategy.cpp
+index f37a3251..43ac4454 100644
+--- a/src/Ai/Raid/Uld/UldStrategy.cpp
++++ b/src/Ai/Raid/Uld/UldStrategy.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "UldStrategy.h"
+ #include "YoggBrainActions.h"
++#include "YoggGuardianActions.h"
+ 
+ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+ {
+@@ -271,6 +272,18 @@ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+         "yogg-saron guardian positioning trigger",
+         { NextAction("yogg-saron guardian positioning action", ACTION_RAID) }));
+ 
++    triggers.push_back(new TriggerNode(
++        "yogg-saron guardian pickup trigger",
++        { NextAction("yogg-saron guardian pickup action", ACTION_RAID + 1) }));
++
++    triggers.push_back(new TriggerNode(
++        "yogg-saron guardian taunt trigger",
++        { NextAction("yogg-saron guardian taunt action", ACTION_RAID + 2) }));
++
++    triggers.push_back(new TriggerNode(
++        "yogg-saron guardian hold trigger",
++        { NextAction("yogg-saron guardian hold action", ACTION_RAID + 1) }));
++
+     triggers.push_back(new TriggerNode(
+         "yogg-saron sanity trigger",
+         { NextAction("yogg-saron sanity action", ACTION_RAID + 1) }));
+@@ -327,4 +340,10 @@ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+ void RaidUlduarStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
+ {
+     multipliers.push_back(new YoggBrainMultiplier(botAI));
++    multipliers.push_back(new YoggGuardianHoldMultiplier(botAI));
++}
++
++void RaidUlduarStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type)
++{
++    AppendYoggGuardianExclusions(botAI, exclusions, type);
+ }
+diff --git a/src/Ai/Raid/Uld/UldStrategy.h b/src/Ai/Raid/Uld/UldStrategy.h
+index 8a2b60b5..afb4cfe5 100644
+--- a/src/Ai/Raid/Uld/UldStrategy.h
++++ b/src/Ai/Raid/Uld/UldStrategy.h
+@@ -16,6 +16,8 @@ public:
+     virtual std::string const getName() override { return "ulduar"; }
+     void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
+     virtual void InitTriggers(std::vector<TriggerNode*>& triggers) override;
++    void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
++    bool HasTargetExclusions() const override { return true; }
+ };
+ 
+ #endif
+diff --git a/src/Ai/Raid/Uld/UldTriggerContext.h b/src/Ai/Raid/Uld/UldTriggerContext.h
+index e1ebc412..919a2d88 100644
+--- a/src/Ai/Raid/Uld/UldTriggerContext.h
++++ b/src/Ai/Raid/Uld/UldTriggerContext.h
+@@ -11,6 +11,7 @@
+ #include "NamedObjectContext.h"
+ #include "UldTriggers.h"
+ #include "YoggBrainActions.h"
++#include "YoggGuardianActions.h"
+ 
+ class RaidUlduarTriggerContext : public NamedObjectContext<Trigger>
+ {
+@@ -19,6 +20,9 @@ public:
+     {
+         creators["yogg brain support"] = [](PlayerbotAI* ai) -> Trigger* { return new YoggBrainTrigger(ai); };
+         creators["yogg brain emergency"] = [](PlayerbotAI* ai) -> Trigger* { return new YoggBrainEmergencyTrigger(ai); };
++        creators["yogg-saron guardian hold trigger"] = [](PlayerbotAI* ai) -> Trigger* { return new YoggGuardianHoldTrigger(ai); };
++        creators["yogg-saron guardian pickup trigger"] = [](PlayerbotAI* ai) -> Trigger* { return new YoggGuardianPickupTrigger(ai); };
++        creators["yogg-saron guardian taunt trigger"] = [](PlayerbotAI* ai) -> Trigger* { return new YoggGuardianTauntTrigger(ai); };
+         creators["flame leviathan on vehicle"] = &RaidUlduarTriggerContext::flame_leviathan_on_vehicle;
+         creators["flame leviathan vehicle near"] = &RaidUlduarTriggerContext::flame_leviathan_vehicle_near;
+         creators["razorscale flying alone"] = &RaidUlduarTriggerContext::razorscale_flying_alone;
+diff --git a/src/Ai/Raid/Uld/UldTriggers.cpp b/src/Ai/Raid/Uld/UldTriggers.cpp
+index b064527b..37d44c61 100644
+--- a/src/Ai/Raid/Uld/UldTriggers.cpp
++++ b/src/Ai/Raid/Uld/UldTriggers.cpp
+@@ -21,6 +21,7 @@
+ #include "UldScripts.h"
+ #include "Vehicle.h"
+ #include "YoggBrainActions.h"
++#include "YoggGuardianActions.h"
+ 
+ const std::vector<uint32> availableVehicles = {NPC_VEHICLE_CHOPPER, NPC_SALVAGED_DEMOLISHER,
+                                                NPC_SALVAGED_DEMOLISHER_TURRET, NPC_SALVAGED_SIEGE_ENGINE,
+@@ -1771,6 +1772,10 @@ bool YoggSaronOminousCloudCheatTrigger::IsActive()
+ 
+ bool YoggSaronGuardianPositioningTrigger::IsActive()
+ {
++    // Phase 1: a tank that holds a Guardian takes it to Sara's spot and stays there.
++    if (Creature* sara = YoggPhaseOneSara(bot))
++        return YoggGuardianHoldsSpot(bot, sara);
++
+     if (!GetSaraIfAlive())
+         return false;
+ 
+@@ -1834,6 +1839,17 @@ bool YoggSaronMaladyOfTheMindTrigger::IsActive()
+ 
+ bool YoggSaronMarkTargetTrigger::IsActive()
+ {
++    // Phase 1: the skull goes on the Guardian inside the kill radius, so damage goes where its nova reaches Sara.
++    if (Creature* sara = YoggPhaseOneSara(bot))
++    {
++        Group* group = bot->GetGroup();
++        if (!group || !PlayerbotAI::IsBotMainTank(bot))
++            return false;
++        ObjectGuid const current = group->GetTargetIcon(RtiTargetValue::skullIndex);
++        std::optional<ObjectGuid> const skull = YoggGuardianSkull(bot, sara, current);
++        return skull && *skull != current;
++    }
++
+     if (!IsYoggSaronFight())
+         return false;
+ 
+diff --git a/src/Ai/Raid/Uld/YoggGuardianActions.cpp b/src/Ai/Raid/Uld/YoggGuardianActions.cpp
+new file mode 100644
+index 00000000..e2a0822e
+--- /dev/null
++++ b/src/Ai/Raid/Uld/YoggGuardianActions.cpp
+@@ -0,0 +1,518 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "YoggGuardianActions.h"
++
++#include <algorithm>
++#include <list>
++#include <map>
++#include <mutex>
++#include <vector>
++
++#include "Creature.h"
++#include "Group.h"
++#include "InstanceScript.h"
++#include "Log.h"
++#include "MotionMaster.h"
++#include "Pet.h"
++#include "Player.h"
++#include "PlayerbotAI.h"
++#include "Playerbots.h"
++#include "SharedDefines.h"
++#include "Spell.h"
++#include "Timer.h"
++#include "UldBossHelper.h"
++
++namespace
++{
++constexpr uint32 YOGG_BOSS_ID = 12;        // BOSS_YOGGSARON (ulduar.h)
++constexpr uint32 YOGG_DATA_SARA = 760;     // DATA_SARA (ulduar.h)
++constexpr float YOGG_ROOM_RANGE = 100.0f;  // From Sara: the Guardian search and the tank roster.
++constexpr float YOGG_ROOM_MIN_Z = 300.0f;  // The brain room is below this.
++constexpr uint32 YOGG_VIEW_REFRESH_MS = 250;
++constexpr uint32 YOGG_STATE_EXPIRY_MS = 60 * 60 * 1000;
++
++struct GuardianView
++{
++    ObjectGuid guid;
++    float x, y, dist;
++    bool alive, onTank;
++    ObjectGuid victim;
++};
++
++struct TankView
++{
++    ObjectGuid guid;
++    float x, y;
++};
++
++struct RoomView
++{
++    std::vector<GuardianView> guardians;
++    std::vector<TankView> tanks;
++};
++
++struct InstanceState
++{
++    uint32 builtMs = 0;
++    bool built = false;
++    RoomView view;
++    YoggGuardians::Watch watch;
++};
++
++// One entry per instance, written only by the bots of that instance (one map thread); the lock covers the container.
++std::mutex stateMutex;
++std::map<uint32, InstanceState> states;
++
++bool OnTank(Unit* victim)
++{
++    Player* player = victim ? victim->ToPlayer() : nullptr;
++    return player && PlayerbotAI::IsTank(player);
++}
++
++bool IsYoggGuardian(Unit* unit) { return unit && unit->IsCreature() && unit->GetEntry() == NPC_GUARDIAN_OF_YS; }
++
++bool GuardianOn(Player* bot)
++{
++    for (Unit* attacker : bot->getAttackers())
++        if (IsYoggGuardian(attacker) && attacker->IsAlive() && attacker->GetVictim() == bot)
++            return true;
++    return false;
++}
++
++RoomView BuildView(Player* bot, Creature* sara)
++{
++    RoomView view;
++    std::list<Creature*> found;
++    sara->GetCreatureListWithEntryInGrid(found, NPC_GUARDIAN_OF_YS, YOGG_ROOM_RANGE);
++    for (Creature* guardian : found)
++    {
++        if (!guardian->IsInWorld())
++            continue;
++        Unit* victim = guardian->IsAlive() ? guardian->GetVictim() : nullptr;
++        view.guardians.push_back({guardian->GetGUID(), guardian->GetPositionX(), guardian->GetPositionY(),
++                                  guardian->GetExactDist2d(sara), guardian->IsAlive(), OnTank(victim),
++                                  victim ? victim->GetGUID() : ObjectGuid::Empty});
++    }
++    Group* group = bot->GetGroup();
++    if (!group)
++        return view;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (!member || !member->IsInWorld() || !member->IsAlive() || member->GetMap() != bot->GetMap() ||
++            member->GetVehicle() || !GET_PLAYERBOT_AI(member) || IsSelfBot(member) || !PlayerbotAI::IsTank(member) ||
++            member->GetExactDist2d(sara) > YOGG_ROOM_RANGE)
++            continue;
++        view.tanks.push_back({member->GetGUID(), member->GetPositionX(), member->GetPositionY()});
++    }
++    return view;
++}
++
++// Rebuilds the room view of this instance and feeds the yogg_guardian_died watch. In phase 1 it rebuilds at most every
++// YOGG_VIEW_REFRESH_MS. Once Sara has changed (`transformed`), it rebuilds one last time: the nova that changed her
++// came from a Guardian that died inside its own update, so no phase-1 rebuild saw that death.
++void RefreshRoom(Player* bot, Creature* sara, bool transformed)
++{
++    uint32 const instance = bot->GetInstanceId();
++    {
++        std::lock_guard lock(stateMutex);
++        auto const it = states.find(instance);
++        if (transformed)
++        {
++            if (it == states.end() || it->second.watch.Transformed())
++                return;
++        }
++        else if (it != states.end() && it->second.built &&
++                 getMSTimeDiff(it->second.builtMs, getMSTime()) < YOGG_VIEW_REFRESH_MS)
++            return;
++    }
++    RoomView view = BuildView(bot, sara);
++    std::vector<YoggGuardians::Sighting> seen;
++    for (GuardianView const& guardian : view.guardians)
++        seen.push_back({guardian.guid.GetRawValue(), guardian.dist, guardian.alive});
++    std::vector<YoggGuardians::Death> deaths;
++    bool marker = false;
++    unsigned total = 0;
++    unsigned inRange = 0;
++    {
++        std::lock_guard lock(stateMutex);
++        // Read the clock under the lock: every stamp below is then no later than this one.
++        uint32 const now = getMSTime();
++        if (!states.contains(instance))
++            std::erase_if(states, [now](auto const& entry)
++                          { return getMSTimeDiff(entry.second.builtMs, now) > YOGG_STATE_EXPIRY_MS; });
++        InstanceState& state = states[instance];
++        if (transformed)
++        {
++            std::optional<std::vector<YoggGuardians::Death>> last = state.watch.Transform(seen, now);
++            if (!last)
++                return;
++            deaths = std::move(*last);
++            marker = true;
++            total = state.watch.Deaths();
++            inRange = state.watch.InRangeDeaths();
++        }
++        else
++            deaths = state.watch.Update(seen, now);
++        state.view = std::move(view);
++        state.builtMs = now;
++        state.built = true;
++    }
++    for (YoggGuardians::Death const& death : deaths)
++        LOG_INFO("playerbots", "yogg_guardian_died instance={} dist_to_sara={:.1f} in_range={}", instance,
++                 death.distToSara, death.inRange ? 1 : 0);
++    if (marker)
++        LOG_INFO("playerbots", "yogg_sara_transformed instance={} deaths={} in_range_deaths={}", instance, total,
++                 inRange);
++}
++
++RoomView SharedRoomView(Player* bot, Creature* sara)
++{
++    RefreshRoom(bot, sara, false);
++    std::lock_guard lock(stateMutex);
++    auto const it = states.find(bot->GetInstanceId());
++    return it != states.end() ? it->second.view : RoomView{};
++}
++
++bool WalksIn(PlayerbotAI* botAI, Creature* sara)
++{
++    Player* bot = botAI->GetBot();
++    if (botAI->HasStrategy("stay", BOT_STATE_COMBAT))
++        return false;
++    return YoggGuardians::ShouldWalkIn(YoggGuardianRole(bot), GuardianOn(bot), bot->GetExactDist2d(sara));
++}
++
++YoggGuardianHoldAction* HoldActionOf(AiObjectContext* context)
++{
++    return dynamic_cast<YoggGuardianHoldAction*>(context->GetAction("yogg-saron guardian hold action"));
++}
++
++// Sara's own state, not her reaction to the bot: a charmed (insane) bot takes its charmer's faction.
++bool SaraTransformed(Creature* sara) { return sara->GetFaction() != FACTION_FRIENDLY; }
++
++// The bot tanks and the loose Guardians of the view, in the policy's terms.
++void PickupInputs(RoomView const& view, std::vector<YoggGuardians::TankSpot>& tanks,
++                  std::vector<YoggGuardians::Spot>& loose, std::vector<ObjectGuid>& looseGuids)
++{
++    for (TankView const& tank : view.tanks)
++    {
++        bool const holding = std::any_of(view.guardians.begin(), view.guardians.end(),
++                                         [&tank](GuardianView const& g) { return g.alive && g.victim == tank.guid; });
++        tanks.push_back({tank.guid.GetRawValue(), tank.x, tank.y, holding});
++    }
++    for (GuardianView const& guardian : view.guardians)
++    {
++        if (!YoggGuardians::IsLoose(guardian.alive, !guardian.victim.IsEmpty(), guardian.onTank))
++            continue;
++        loose.push_back({guardian.guid.GetRawValue(), guardian.x, guardian.y});
++        looseGuids.push_back(guardian.guid);
++    }
++}
++
++// The live Guardian behind a view index, if it is still loose.
++Creature* StillLoose(Player* bot, ObjectGuid guid)
++{
++    Creature* guardian = bot->GetMap()->GetCreature(guid);
++    Unit* victim = guardian && guardian->IsAlive() ? guardian->GetVictim() : nullptr;
++    return victim && !OnTank(victim) ? guardian : nullptr;
++}
++
++char const* TauntSpellOf(Player* bot)
++{
++    switch (bot->getClass())
++    {
++        case CLASS_WARRIOR:
++            return "taunt";
++        case CLASS_PALADIN:
++            return "hand of reckoning";
++        case CLASS_DEATH_KNIGHT:
++            return "dark command";
++        case CLASS_DRUID:
++            return "growl";
++        default:
++            return nullptr;
++    }
++}
++}  // namespace
++
++Creature* YoggEncounterSara(Player* bot)
++{
++    if (!bot || !bot->IsInWorld() || bot->GetMapId() != ULDUAR_MAP_ID || bot->GetPositionZ() < YOGG_ROOM_MIN_Z)
++        return nullptr;
++    InstanceScript* instance = bot->GetInstanceScript();
++    if (!instance || instance->GetBossState(YOGG_BOSS_ID) != IN_PROGRESS)
++        return nullptr;
++    Creature* sara = instance->GetCreature(YOGG_DATA_SARA);
++    if (!sara || !sara->IsInWorld() || !sara->IsAlive() || !sara->IsVisible() ||
++        bot->GetExactDist2d(sara) > YOGG_ROOM_RANGE)
++        return nullptr;
++    return sara;
++}
++
++Creature* YoggPhaseOneSara(Player* bot)
++{
++    Creature* sara = YoggEncounterSara(bot);
++    // Sara keeps FACTION_FRIENDLY until the transform sets FACTION_MONSTER_2: then phase 2 has begun.
++    return sara && !SaraTransformed(sara) ? sara : nullptr;
++}
++
++void YoggGuardianWatchTick(Player* bot)
++{
++    if (Creature* sara = YoggEncounterSara(bot))
++        RefreshRoom(bot, sara, SaraTransformed(sara));
++}
++
++YoggGuardians::Role YoggGuardianRole(Player* bot)
++{
++    if (PlayerbotAI::IsTank(bot))
++        return YoggGuardians::Role::Tank;
++    return PlayerbotAI::IsHeal(bot) ? YoggGuardians::Role::Healer : YoggGuardians::Role::Dps;
++}
++
++bool YoggGuardianForbidden(Player* bot, Creature* sara, Unit* target)
++{
++    if (!sara || !IsYoggGuardian(target) || !target->IsAlive())
++        return false;
++    return !YoggGuardians::ShouldAttackGuardian(YoggGuardianRole(bot), target->GetExactDist2d(sara),
++                                                target->GetVictim() == bot);
++}
++
++Unit* YoggGuardianPickup(Player* bot, Creature* sara)
++{
++    // A tank that holds a Guardian never leaves the spot (the view can be a refresh behind its taunt).
++    if (!PlayerbotAI::IsTank(bot) || GuardianOn(bot))
++        return nullptr;
++    std::vector<YoggGuardians::TankSpot> tanks;
++    std::vector<YoggGuardians::Spot> loose;
++    std::vector<ObjectGuid> looseGuids;
++    PickupInputs(SharedRoomView(bot, sara), tanks, loose, looseGuids);
++    std::optional<std::size_t> const pick = YoggGuardians::PickupFor(tanks, loose, bot->GetGUID().GetRawValue());
++    return pick ? StillLoose(bot, looseGuids[*pick]) : nullptr;
++}
++
++Unit* YoggGuardianSpotTaunt(Player* bot, Creature* sara)
++{
++    if (!PlayerbotAI::IsTank(bot) || !GuardianOn(bot))
++        return nullptr;
++    std::vector<YoggGuardians::TankSpot> tanks;
++    std::vector<YoggGuardians::Spot> loose;
++    std::vector<ObjectGuid> looseGuids;
++    PickupInputs(SharedRoomView(bot, sara), tanks, loose, looseGuids);
++    std::optional<std::size_t> const pick = YoggGuardians::SpotTauntFor(
++        tanks, loose, {sara->GetPositionX(), sara->GetPositionY()}, bot->GetGUID().GetRawValue());
++    Creature* guardian = pick ? StillLoose(bot, looseGuids[*pick]) : nullptr;
++    return guardian && YoggGuardians::InKillRadius(guardian->GetExactDist2d(sara)) ? guardian : nullptr;
++}
++
++bool YoggGuardianHoldsSpot(Player* bot, Creature* sara)
++{
++    return PlayerbotAI::IsTank(bot) && YoggGuardians::ShouldHoldSpot(GuardianOn(bot), bot->GetExactDist2d(sara));
++}
++
++std::optional<ObjectGuid> YoggGuardianSkull(Player* bot, Creature* sara, ObjectGuid currentSkull)
++{
++    RoomView const view = SharedRoomView(bot, sara);
++    std::vector<YoggGuardians::Guardian> guardians;
++    for (GuardianView const& guardian : view.guardians)
++        guardians.push_back({guardian.guid.GetRawValue(), guardian.dist, guardian.alive});
++    if (std::optional<std::size_t> const pick = YoggGuardians::SkullPick(guardians, currentSkull.GetRawValue()))
++        return view.guardians[*pick].guid;
++    // A living Guardian that SkullPick passed over is outside the kill radius: take the skull off it.
++    for (GuardianView const& guardian : view.guardians)
++        if (currentSkull && guardian.guid == currentSkull && guardian.alive)
++            return ObjectGuid::Empty;
++    return std::nullopt;
++}
++
++void AppendYoggGuardianExclusions(PlayerbotAI* botAI, GuidSet& exclusions, TargetValueExclusionType type)
++{
++    Player* bot = botAI->GetBot();
++    if (bot->GetMapId() != ULDUAR_MAP_ID)
++        return;
++    Creature* sara = YoggPhaseOneSara(bot);
++    if (!sara)
++        return;
++    if (!PlayerbotAI::IsTank(bot))
++    {
++        for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get())
++            if (YoggGuardianForbidden(bot, sara, botAI->GetUnit(guid)))
++                exclusions.insert(guid);
++        // A raid mark is a target even when it is not on the attacker list.
++        if (Group* group = bot->GetGroup())
++            for (uint8 icon = 0; icon < TARGETICONCOUNT; ++icon)
++                if (ObjectGuid const guid = group->GetTargetIcon(icon))
++                    if (YoggGuardianForbidden(bot, sara, botAI->GetUnit(guid)))
++                        exclusions.insert(guid);
++        return;
++    }
++    if (type != TargetValueExclusionType::TankTarget)
++        return;
++    RoomView const view = SharedRoomView(bot, sara);
++    // A tank that holds a Guardian keeps to its own, so the stock tank target never walks it off the spot.
++    if (GuardianOn(bot))
++    {
++        for (GuardianView const& guardian : view.guardians)
++            if (guardian.alive && guardian.victim != bot->GetGUID())
++                exclusions.insert(guardian.guid);
++        return;
++    }
++    // Any other tank leaves other tanks their Guardians, and takes no loose Guardian but its own pickup.
++    Unit* pickup = YoggGuardianPickup(bot, sara);
++    for (GuardianView const& guardian : view.guardians)
++    {
++        if (!guardian.alive || (pickup && guardian.guid == pickup->GetGUID()))
++            continue;
++        if ((guardian.onTank && guardian.victim != bot->GetGUID()) ||
++            YoggGuardians::IsLoose(guardian.alive, !guardian.victim.IsEmpty(), guardian.onTank))
++            exclusions.insert(guardian.guid);
++    }
++}
++
++bool YoggGuardianHoldTrigger::IsActive()
++{
++    YoggGuardianWatchTick(bot);
++    YoggGuardianHoldAction* hold = HoldActionOf(context);
++    Creature* sara = YoggPhaseOneSara(bot);
++    if (!sara)
++    {
++        // Phase 1 is over (or not begun): the next pull starts with no walk-in remembered.
++        if (hold)
++            hold->Forget();
++        return false;
++    }
++    if (PlayerbotAI::IsTank(bot))
++        return false;
++    if (YoggGuardianForbidden(bot, sara, AI_VALUE(Unit*, "current target")) ||
++        YoggGuardianForbidden(bot, sara, bot->GetVictim()))
++        return true;
++    for (Unit* minion : bot->m_Controlled)
++        if (minion && minion->IsAlive() && YoggGuardianForbidden(bot, sara, minion->GetVictim()))
++            return true;
++    return WalksIn(botAI, sara) || (hold && hold->WalksOut(sara));
++}
++
++bool YoggGuardianHoldAction::WalksOut(Creature* sara)
++{
++    if (!_walkedIn)
++        return false;
++    bool const targeted = GuardianOn(bot);
++    if (YoggGuardians::ShouldWalkOut(YoggGuardianRole(bot), PlayerbotAI::IsRanged(bot), true, targeted,
++                                     bot->GetExactDist2d(sara)))
++        return true;
++    // Out past WalkOutRadius, or a melee member, which stays in melee: the walk-in is over.
++    if (!targeted)
++        _walkedIn = false;
++    return false;
++}
++
++bool YoggGuardianHoldAction::Execute(Event /*event*/)
++{
++    Creature* sara = YoggPhaseOneSara(bot);
++    if (!sara)
++        return false;
++    bool acted = false;
++    if (YoggGuardianForbidden(bot, sara, bot->GetVictim()))
++    {
++        bot->AttackStop();
++        acted = true;
++    }
++    for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
++    {
++        Spell* spell = bot->GetCurrentSpell(type);
++        if (spell && YoggGuardianForbidden(bot, sara, spell->m_targets.GetUnitTarget()))
++        {
++            bot->InterruptSpell(type, false);
++            acted = true;
++        }
++    }
++    if (YoggGuardianForbidden(bot, sara, AI_VALUE(Unit*, "current target")))
++    {
++        context->GetValue<Unit*>("current target")->Set(nullptr);
++        bot->SetTarget(ObjectGuid::Empty);
++        bot->SetSelection(ObjectGuid::Empty);
++        acted = true;
++    }
++    std::vector<Unit*> const minions(bot->m_Controlled.begin(), bot->m_Controlled.end());
++    for (Unit* minion : minions)
++    {
++        if (!minion || !minion->IsAlive() || !YoggGuardianForbidden(bot, sara, minion->GetVictim()))
++            continue;
++        if (minion == bot->GetPet())
++            botAI->PetFollow();
++        else
++        {
++            minion->AttackStop();
++            minion->InterruptNonMeleeSpells(false);
++            minion->GetMotionMaster()->MoveFollow(bot, PET_FOLLOW_DIST, minion->GetFollowAngle());
++        }
++        acted = true;
++    }
++    if (WalksIn(botAI, sara))
++    {
++        if (!_walkedIn)
++        {
++            _walkedIn = true;
++            _walkStart = bot->GetPosition();
++        }
++        // Sara is rooted on her spawn point in phase 1, which is ULDUAR_YOGG_SARON_MIDDLE.
++        if (MoveTo(bot->GetMapId(), ULDUAR_YOGG_SARON_MIDDLE.GetPositionX(), ULDUAR_YOGG_SARON_MIDDLE.GetPositionY(),
++                   ULDUAR_YOGG_SARON_MIDDLE.GetPositionZ(), false, false, false, true,
++                   MovementPriority::MOVEMENT_FORCED, true, false))
++            acted = true;
++    }
++    else if (WalksOut(sara))
++    {
++        // Out of every later Guardian's own nova, the way it came in.
++        YoggGuardians::Point const to = YoggGuardians::WalkOutPoint(
++            {sara->GetPositionX(), sara->GetPositionY()}, {_walkStart.GetPositionX(), _walkStart.GetPositionY()});
++        if (MoveTo(bot->GetMapId(), to.x, to.y, _walkStart.GetPositionZ(), false, false, false, true,
++                   MovementPriority::MOVEMENT_FORCED, true, false))
++            acted = true;
++    }
++    return acted;
++}
++
++bool YoggGuardianTauntTrigger::IsActive()
++{
++    Creature* sara = YoggPhaseOneSara(bot);
++    return sara && TauntSpellOf(bot) && YoggGuardianSpotTaunt(bot, sara);
++}
++
++bool YoggGuardianTauntAction::Execute(Event /*event*/)
++{
++    Creature* sara = YoggPhaseOneSara(bot);
++    Unit* guardian = sara ? YoggGuardianSpotTaunt(bot, sara) : nullptr;
++    char const* spell = TauntSpellOf(bot);
++    // A cast only: no Attack(), no target change, no move, so the tank stays on the spot with its own Guardians.
++    return guardian && spell && botAI->CanCastSpell(spell, guardian) && botAI->CastSpell(spell, guardian);
++}
++
++bool YoggGuardianPickupTrigger::IsActive()
++{
++    Creature* sara = YoggPhaseOneSara(bot);
++    if (!sara || !PlayerbotAI::IsTank(bot))
++        return false;
++    Unit* pickup = YoggGuardianPickup(bot, sara);
++    return pickup && AI_VALUE(Unit*, "current target") != pickup;
++}
++
++bool YoggGuardianPickupAction::Execute(Event /*event*/)
++{
++    Creature* sara = YoggPhaseOneSara(bot);
++    Unit* pickup = sara ? YoggGuardianPickup(bot, sara) : nullptr;
++    return pickup && Attack(pickup);
++}
++
++float YoggGuardianHoldMultiplier::GetValue(Action* action)
++{
++    if (!action || bot->GetMapId() != ULDUAR_MAP_ID)
++        return 1.0f;
++    Creature* sara = YoggPhaseOneSara(bot);
++    if (!sara || PlayerbotAI::IsTank(bot))
++        return 1.0f;
++    return YoggGuardianForbidden(bot, sara, action->GetTarget()) ? 0.0f : 1.0f;
++}
+diff --git a/src/Ai/Raid/Uld/YoggGuardianActions.h b/src/Ai/Raid/Uld/YoggGuardianActions.h
+new file mode 100644
+index 00000000..30fd1572
+--- /dev/null
++++ b/src/Ai/Raid/Uld/YoggGuardianActions.h
+@@ -0,0 +1,109 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++#ifndef PLAYERBOTS_YOGGGUARDIANACTIONS_H
++#define PLAYERBOTS_YOGGGUARDIANACTIONS_H
++
++#include <optional>
++
++#include "AttackAction.h"
++#include "Multiplier.h"
++#include "ObjectGuid.h"
++#include "Strategy.h"
++#include "Trigger.h"
++#include "YoggGuardianPolicy.h"
++
++class Creature;
++class Player;
++class PlayerbotAI;
++class Unit;
++
++// Sara while the encounter is in progress, she is alive and the bot is in the room, whatever her faction. Null
++// otherwise.
++Creature* YoggEncounterSara(Player* bot);
++// Sara while the phase-1 rules apply: YoggEncounterSara, and still friendly (not transformed).
++Creature* YoggPhaseOneSara(Player* bot);
++// Feeds the yogg_guardian_died watch from any bot in the room: in phase 1, at most every 250 ms per instance; once Sara
++// has changed, one last time, for the death that changed her, then yogg_sara_transformed.
++void YoggGuardianWatchTick(Player* bot);
++YoggGuardians::Role YoggGuardianRole(Player* bot);
++// A Guardian of Yogg-Saron this bot must not attack now (YoggGuardians::ShouldAttackGuardian).
++bool YoggGuardianForbidden(Player* bot, Creature* sara, Unit* target);
++// The loose Guardian this tank picks up (YoggGuardians::AssignPickups), or null. Never one for a tank that holds one.
++Unit* YoggGuardianPickup(Player* bot, Creature* sara);
++// The loose Guardian inside the kill radius this tank, which holds one, taunts from the spot when no free tank picks
++// it up (YoggGuardians::AssignSpotTaunts), or null.
++Unit* YoggGuardianSpotTaunt(Player* bot, Creature* sara);
++// A tank that holds a Guardian goes back to Sara's spot.
++bool YoggGuardianHoldsSpot(Player* bot, Creature* sara);
++// The skull for phase 1: a Guardian, Empty to clear a skull on a Guardian outside the kill radius, or nullopt to leave
++// it. Each call also feeds the yogg_guardian_died watch.
++std::optional<ObjectGuid> YoggGuardianSkull(Player* bot, Creature* sara, ObjectGuid currentSkull);
++// Non-tanks: every Guardian outside the kill radius. Tanks (tank target only): a tank that holds a Guardian, every
++// Guardian not on it; any other tank, the Guardians another tank holds or picks up.
++void AppendYoggGuardianExclusions(PlayerbotAI* botAI, GuidSet& exclusions, TargetValueExclusionType type);
++
++// A non-tank stops attacking (it and its pets) a Guardian outside the kill radius, walks a Guardian that attacks it in
++// to Sara, and (ranged and healers) walks back out once no Guardian attacks it.
++class YoggGuardianHoldTrigger : public Trigger
++{
++public:
++    YoggGuardianHoldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "yogg-saron guardian hold trigger") {}
++    bool IsActive() override;
++};
++
++class YoggGuardianHoldAction : public MovementAction
++{
++public:
++    YoggGuardianHoldAction(PlayerbotAI* botAI) : MovementAction(botAI, "yogg-saron guardian hold action") {}
++    bool Execute(Event event) override;
++    bool WalksOut(Creature* sara);
++    void Forget() { _walkedIn = false; }
++
++private:
++    bool _walkedIn = false;
++    Position _walkStart;
++};
++
++// A tank that holds a Guardian taunts a loose one inside the kill radius from where it stands, when no free tank takes
++// it: its class taunt only.
++class YoggGuardianTauntTrigger : public Trigger
++{
++public:
++    YoggGuardianTauntTrigger(PlayerbotAI* botAI) : Trigger(botAI, "yogg-saron guardian taunt trigger") {}
++    bool IsActive() override;
++};
++
++class YoggGuardianTauntAction : public Action
++{
++public:
++    YoggGuardianTauntAction(PlayerbotAI* botAI) : Action(botAI, "yogg-saron guardian taunt action") {}
++    bool Execute(Event event) override;
++};
++
++// A tank attacks the loose Guardian it is assigned; its class taunt follows from "lose aggro".
++class YoggGuardianPickupTrigger : public Trigger
++{
++public:
++    YoggGuardianPickupTrigger(PlayerbotAI* botAI) : Trigger(botAI, "yogg-saron guardian pickup trigger") {}
++    bool IsActive() override;
++};
++
++class YoggGuardianPickupAction : public AttackAction
++{
++public:
++    YoggGuardianPickupAction(PlayerbotAI* botAI) : AttackAction(botAI, "yogg-saron guardian pickup action") {}
++    bool Execute(Event event) override;
++};
++
++// Non-tanks: no action against a Guardian outside the kill radius.
++class YoggGuardianHoldMultiplier : public Multiplier
++{
++public:
++    YoggGuardianHoldMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "yogg-saron guardian hold") {}
++    float GetValue(Action* action) override;
++};
++
++#endif
+diff --git a/src/Ai/Raid/Uld/YoggGuardianPolicy.h b/src/Ai/Raid/Uld/YoggGuardianPolicy.h
+new file mode 100644
+index 00000000..4d9ef8b4
+--- /dev/null
++++ b/src/Ai/Raid/Uld/YoggGuardianPolicy.h
+@@ -0,0 +1,335 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++#ifndef PLAYERBOTS_YOGGGUARDIANPOLICY_H
++#define PLAYERBOTS_YOGGGUARDIANPOLICY_H
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <map>
++#include <optional>
++#include <set>
++#include <vector>
++
++// Yogg-Saron phase 1: Sara takes damage only from the Shadow Nova (65719) a Guardian of Yogg-Saron casts as it dies,
++// 25000 within 15 yd. She has 199999 health, so eight Guardians must die next to her before she transforms. Guardians
++// spawn from clouds at least 20 yd from her. These are the pure rules for bringing them in and killing them there.
++namespace YoggGuardians
++{
++// 65719's radius (Spell.dbc radius index 18). The core measures an entry target that is not a player in 2D from the
++// dying Guardian's centre and adds no combat reach for a creature caster (Spell.cpp, WorldObjectSpellAreaTargetCheck).
++inline constexpr float NovaRadius = 15.0f;
++// Non-tanks damage a Guardian only this far inside the nova, so one that moves while it dies still reaches Sara.
++inline constexpr float KillMargin = 5.0f;
++inline constexpr float KillRadius = NovaRadius - KillMargin;
++// The farthest a Guardian's centre stands from the member it hits: its combat reach (4, model 28465), a player's
++// (1.5) and the core's 4/3 yd melee allowance.
++inline constexpr float MeleeGap = 4.0f + 1.5f + 4.0f / 3.0f;
++// A tank that holds a Guardian stands this close to Sara's spot, so its Guardians stay inside the kill radius.
++inline constexpr float TankSpotRadius = 2.0f;
++// A non-tank a Guardian is attacking walks this close to Sara, so the Guardian that follows it is inside the kill
++// radius too.
++inline constexpr float WalkInRadius = 3.0f;
++// A ranged member or healer that walked a Guardian in goes back out this far from Sara once no Guardian attacks it:
++// past the nova (15 yd round a Guardian anywhere inside the kill radius) by a margin.
++inline constexpr float NovaClearMargin = 2.0f;
++inline constexpr float WalkOutRadius = KillRadius + NovaRadius + NovaClearMargin;
++// It aims a yard past WalkOutRadius, so it is out when the move ends, and no farther: the cloud rings and heal range.
++inline constexpr float WalkOutAim = WalkOutRadius + 1.0f;
++// A watch that has not been fed for this long belongs to an earlier pull (or phase 1 ended): start it again.
++inline constexpr std::uint32_t WatchResetMs = 5000;
++
++enum class Role
++{
++    Tank,
++    Healer,
++    Dps
++};
++
++// NaN never counts as inside.
++inline bool InKillRadius(float distToSara) { return distToSara <= KillRadius; }
++inline bool NovaReaches(float distToSara) { return distToSara <= NovaRadius; }
++
++// Whether a member may start or keep attacking a Guardian. Tanks always may (picking one up, or holding it). Every
++// other role only inside the kill radius. A Guardian that attacks the member does not widen that: the member walks it
++// in (ShouldWalkIn) instead of fighting it where it spawned.
++inline bool ShouldAttackGuardian(Role role, float guardianDistToSara, [[maybe_unused]] bool guardianTargetsSelf)
++{
++    return role == Role::Tank || InKillRadius(guardianDistToSara);
++}
++
++// A non-tank that a Guardian is attacking walks to Sara.
++inline bool ShouldWalkIn(Role role, bool targetedByGuardian, float selfDistToSara)
++{
++    return role != Role::Tank && targetedByGuardian && selfDistToSara > WalkInRadius;
++}
++
++// A ranged member or healer that walked a Guardian in goes back out once no Guardian attacks it (a tank took it, or it
++// died). A melee member stays: its place is in melee, as before.
++inline bool ShouldWalkOut(Role role, bool ranged, bool walkedIn, bool targetedByGuardian, float selfDistToSara)
++{
++    return walkedIn && !targetedByGuardian && (role == Role::Healer || (role == Role::Dps && ranged)) &&
++           selfDistToSara < WalkOutRadius;
++}
++
++struct Point
++{
++    float x, y;
++};
++
++// Where a walker goes back out to: WalkOutAim from Sara, on the bearing of the place it walked in from.
++inline Point WalkOutPoint(Point sara, Point start)
++{
++    float dx = start.x - sara.x;
++    float dy = start.y - sara.y;
++    float distance = std::hypot(dx, dy);
++    if (!(distance > 0.1f))
++    {
++        dx = 1.0f;
++        dy = 0.0f;
++        distance = 1.0f;
++    }
++    return {sara.x + dx / distance * WalkOutAim, sara.y + dy / distance * WalkOutAim};
++}
++
++// A tank that holds a Guardian stays on Sara's spot: it never leaves it for a pickup.
++inline bool ShouldHoldSpot(bool holdsGuardian, float distToSpot)
++{
++    return holdsGuardian && distToSpot > TankSpotRadius;
++}
++
++struct Spot
++{
++    std::uint64_t guid;
++    float x, y;
++};
++
++struct TankSpot
++{
++    std::uint64_t guid;
++    float x, y;
++    bool holding;  // a Guardian attacks this tank
++};
++
++// A Guardian is loose once it has a victim that is not a tank. In its first second it has none: not loose yet.
++inline bool IsLoose(bool alive, bool hasVictim, bool victimIsTank) { return alive && hasVictim && !victimIsTank; }
++
++namespace Detail
++{
++// Pairs eligible tanks with different eligible Guardians, nearest pair first, ties to the lower tank GUID, then the
++// lower Guardian GUID, so every tank that runs it on the same view gets the same answer.
++inline std::vector<std::optional<std::size_t>> PairNearest(std::vector<TankSpot> const& tanks,
++                                                           std::vector<Spot> const& loose,
++                                                           std::vector<bool> const& tankOk,
++                                                           std::vector<bool> const& guardianOk)
++{
++    struct Pair
++    {
++        float distance;
++        std::uint64_t tankGuid, guardianGuid;
++        std::size_t tank, guardian;
++    };
++    std::vector<Pair> pairs;
++    for (std::size_t t = 0; t < tanks.size(); ++t)
++        for (std::size_t g = 0; g < loose.size() && tankOk[t]; ++g)
++        {
++            float const distance = std::hypot(tanks[t].x - loose[g].x, tanks[t].y - loose[g].y);
++            if (guardianOk[g] && std::isfinite(distance))
++                pairs.push_back({distance, tanks[t].guid, loose[g].guid, t, g});
++        }
++    std::sort(pairs.begin(), pairs.end(),
++              [](Pair const& a, Pair const& b)
++              {
++                  if (a.distance != b.distance)
++                      return a.distance < b.distance;
++                  if (a.tankGuid != b.tankGuid)
++                      return a.tankGuid < b.tankGuid;
++                  return a.guardianGuid < b.guardianGuid;
++              });
++    std::vector<std::optional<std::size_t>> result(tanks.size());
++    std::vector<bool> taken(loose.size(), false);
++    for (Pair const& pair : pairs)
++    {
++        if (result[pair.tank] || taken[pair.guardian])
++            continue;
++        result[pair.tank] = pair.guardian;
++        taken[pair.guardian] = true;
++    }
++    return result;
++}
++
++inline std::optional<std::size_t> Of(std::vector<TankSpot> const& tanks,
++                                     std::vector<std::optional<std::size_t>> const& all, std::uint64_t tank)
++{
++    for (std::size_t t = 0; t < tanks.size(); ++t)
++        if (tanks[t].guid == tank)
++            return all[t];
++    return std::nullopt;
++}
++}  // namespace Detail
++
++// Tank pickups: every tank that holds no Guardian takes a different loose Guardian (Detail::PairNearest). Result:
++// per tank (same order), the index of its Guardian in `loose`, if any; never one for a tank that holds one.
++inline std::vector<std::optional<std::size_t>> AssignPickups(std::vector<TankSpot> const& tanks,
++                                                             std::vector<Spot> const& loose)
++{
++    std::vector<bool> tankOk(tanks.size());
++    for (std::size_t t = 0; t < tanks.size(); ++t)
++        tankOk[t] = !tanks[t].holding;
++    return Detail::PairNearest(tanks, loose, tankOk, std::vector<bool>(loose.size(), true));
++}
++
++inline std::optional<std::size_t> PickupFor(std::vector<TankSpot> const& tanks, std::vector<Spot> const& loose,
++                                            std::uint64_t tank)
++{
++    return Detail::Of(tanks, AssignPickups(tanks, loose), tank);
++}
++
++// Spot taunts: a loose Guardian already inside the kill radius that no free tank picks up is taunted by the nearest
++// tank that holds one, from where it stands (it does not move or change its target). Same pairing as the pickups.
++// Result: per tank, the index in `loose` of the Guardian it taunts; only ever for a tank that holds one.
++inline std::vector<std::optional<std::size_t>> AssignSpotTaunts(std::vector<TankSpot> const& tanks,
++                                                                std::vector<Spot> const& loose, Point sara)
++{
++    std::vector<std::optional<std::size_t>> const pickups = AssignPickups(tanks, loose);
++    std::vector<bool> tankOk(tanks.size());
++    for (std::size_t t = 0; t < tanks.size(); ++t)
++        tankOk[t] = tanks[t].holding;
++    std::vector<bool> guardianOk(loose.size());
++    for (std::size_t g = 0; g < loose.size(); ++g)
++        guardianOk[g] = InKillRadius(std::hypot(loose[g].x - sara.x, loose[g].y - sara.y));
++    for (std::optional<std::size_t> const& pickup : pickups)
++        if (pickup)
++            guardianOk[*pickup] = false;
++    return Detail::PairNearest(tanks, loose, tankOk, guardianOk);
++}
++
++inline std::optional<std::size_t> SpotTauntFor(std::vector<TankSpot> const& tanks, std::vector<Spot> const& loose,
++                                               Point sara, std::uint64_t tank)
++{
++    return Detail::Of(tanks, AssignSpotTaunts(tanks, loose, sara), tank);
++}
++
++struct Guardian
++{
++    std::uint64_t guid;
++    float distToSara;
++    bool alive;
++};
++
++// The phase-1 skull: the living Guardian inside the kill radius nearest Sara (lower GUID on a tie). The current skull
++// stays while it is still a living Guardian inside the radius, so damage is not split by a near tie.
++inline std::optional<std::size_t> SkullPick(std::vector<Guardian> const& guardians, std::uint64_t currentSkull)
++{
++    std::optional<std::size_t> best;
++    for (std::size_t i = 0; i < guardians.size(); ++i)
++    {
++        Guardian const& g = guardians[i];
++        if (!g.alive || !InKillRadius(g.distToSara))
++            continue;
++        if (currentSkull && g.guid == currentSkull)
++            return i;
++        if (!best || g.distToSara < guardians[*best].distToSara ||
++            (g.distToSara == guardians[*best].distToSara && g.guid < guardians[*best].guid))
++            best = i;
++    }
++    return best;
++}
++
++struct Sighting
++{
++    std::uint64_t guid;
++    float distToSara;
++    bool alive;
++};
++
++struct Death
++{
++    std::uint64_t guid;
++    float distToSara;
++    bool inRange;  // NovaReaches: whether its nova reached Sara
++    bool corpse;   // seen dead (exact place) rather than gone (last place it was seen alive)
++};
++
++// The record of the Guardians seen alive, for yogg_guardian_died. Each Guardian seen alive is reported once: when it is
++// seen dead, or when it is no longer seen at all. The nova of the last one changes Sara inside the Guardian's own
++// update, so phase 1 is over before any bot sees that death: Transform reports it, once a pull.
++class Watch
++{
++public:
++    std::vector<Death> Update(std::vector<Sighting> const& seen, std::uint32_t nowMs)
++    {
++        if (fed && nowMs - lastMs > WatchResetMs)
++        {
++            alive.clear();
++            deathCount = 0;
++            inRangeCount = 0;
++            transformed = false;
++        }
++        return Apply(seen, nowMs);
++    }
++    // Sara has changed: the update that reports the deciding death, without the pull reset. Nothing after the first.
++    std::optional<std::vector<Death>> Transform(std::vector<Sighting> const& seen, std::uint32_t nowMs)
++    {
++        if (!fed || transformed)
++            return std::nullopt;
++        transformed = true;
++        return Apply(seen, nowMs);
++    }
++    std::uint32_t LastMs() const { return lastMs; }
++    std::size_t Tracked() const { return alive.size(); }
++    unsigned Deaths() const { return deathCount; }
++    unsigned InRangeDeaths() const { return inRangeCount; }
++    bool Transformed() const { return transformed; }
++
++private:
++    std::vector<Death> Apply(std::vector<Sighting> const& seen, std::uint32_t nowMs)
++    {
++        std::vector<Death> deaths;
++        fed = true;
++        lastMs = nowMs;
++        std::set<std::uint64_t> present;
++        for (Sighting const& s : seen)
++        {
++            present.insert(s.guid);
++            auto const tracked = alive.find(s.guid);
++            if (s.alive)
++                alive[s.guid] = s.distToSara;
++            else if (tracked != alive.end())
++            {
++                deaths.push_back({s.guid, s.distToSara, NovaReaches(s.distToSara), true});
++                alive.erase(tracked);
++            }
++        }
++        for (auto it = alive.begin(); it != alive.end();)
++        {
++            if (present.count(it->first))
++            {
++                ++it;
++                continue;
++            }
++            deaths.push_back({it->first, it->second, NovaReaches(it->second), false});
++            it = alive.erase(it);
++        }
++        for (Death const& death : deaths)
++        {
++            ++deathCount;
++            inRangeCount += death.inRange ? 1 : 0;
++        }
++        return deaths;
++    }
++
++    std::map<std::uint64_t, float> alive;
++    std::uint32_t lastMs = 0;
++    unsigned deathCount = 0;
++    unsigned inRangeCount = 0;
++    bool fed = false;
++    bool transformed = false;
++};
++}  // namespace YoggGuardians
++
++#endif
+diff --git a/tests/yogg_guardian_test.cpp b/tests/yogg_guardian_test.cpp
+new file mode 100644
+index 00000000..edcee318
+--- /dev/null
++++ b/tests/yogg_guardian_test.cpp
+@@ -0,0 +1,437 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <iostream>
++#include <limits>
++#include <numeric>
++#include <vector>
++
++#include "../src/Ai/Raid/Uld/YoggGuardianPolicy.h"
++
++namespace
++{
++int checks = 0, failures = 0;
++void Check(bool result, int line)
++{
++    ++checks;
++    if (!result)
++    {
++        ++failures;
++        std::cerr << "Failed at line " << line << '\n';
++    }
++}
++}  // namespace
++#define CHECK(expr) Check(static_cast<bool>(expr), __LINE__)
++
++namespace
++{
++using namespace YoggGuardians;
++float const NaN = std::numeric_limits<float>::quiet_NaN();
++// Distances from Sara of her six cloud spawns (creature_summon_groups, summoner 33134). InformCloud wakes only the
++// clouds at least 20 yd away; a member within 6 yd of the 15.3 yd cloud wakes it too.
++float const CloudRadii[] = {15.3f, 20.9f, 27.4f, 41.4f, 48.4f, 54.2f};
++
++// A small fixed generator, so the property checks are the same on every run.
++struct Lcg
++{
++    std::uint32_t state;
++    float Next(float lo, float hi)
++    {
++        state = state * 1664525u + 1013904223u;
++        return lo + (hi - lo) * float(state >> 8) / float(1u << 24);
++    }
++};
++
++float Dist(TankSpot const& a, Spot const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
++}  // namespace
++
++int main()
++{
++    using namespace YoggGuardians;
++    // The radii: the nova reaches 15 yd; non-tanks damage a Guardian only inside 10.
++    CHECK(NovaRadius == 15.0f);
++    CHECK(KillRadius == 10.0f);
++    CHECK(KillMargin == 5.0f);
++    CHECK(std::abs(MeleeGap - 6.8333f) < 0.001f);
++    // A Guardian on a tank at its spot, or on a member who walked in, is inside the kill radius.
++    CHECK(TankSpotRadius + MeleeGap < KillRadius);
++    CHECK(WalkInRadius + MeleeGap < KillRadius);
++    CHECK(WalkInRadius <= 5.0f);
++    // A walker back out at WalkOutRadius is past the nova of a Guardian anywhere inside the kill radius, by the margin.
++    CHECK(WalkOutRadius == 27.0f);
++    CHECK(WalkOutRadius - KillRadius >= NovaRadius + NovaClearMargin);
++    for (int b = 0; b < 72; ++b)
++        for (float r : {0.0f, 2.0f, 5.0f, 8.83f, 10.0f})
++        {
++            float const angle = float(b) * 0.0872665f;
++            float const gx = r * std::cos(angle * 3.0f), gy = r * std::sin(angle * 3.0f);
++            float const wx = WalkOutRadius * std::cos(angle), wy = WalkOutRadius * std::sin(angle);
++            CHECK(std::hypot(wx - gx, wy - gy) >= NovaRadius + NovaClearMargin - 0.001f);
++        }
++    // Every cloud is outside the kill radius: no Guardian may die where it spawns.
++    for (float radius : CloudRadii)
++        CHECK(!InKillRadius(radius));
++    CHECK(NovaReaches(15.0f) && !NovaReaches(15.01f) && !NovaReaches(NaN));
++    CHECK(InKillRadius(10.0f) && !InKillRadius(10.01f) && !InKillRadius(NaN));
++
++    // Who may attack a Guardian: tanks always; everyone else only inside the kill radius, whoever it attacks.
++    for (bool self : {false, true})
++    {
++        for (float d : {0.0f, 5.0f, 9.99f, 10.0f, 10.01f, 15.0f, 20.0f, 54.2f, NaN})
++            CHECK(ShouldAttackGuardian(Role::Tank, d, self));
++        for (Role role : {Role::Healer, Role::Dps})
++        {
++            for (float d : {0.0f, 5.0f, 9.99f, 10.0f})
++                CHECK(ShouldAttackGuardian(role, d, self));
++            for (float d : {10.01f, 12.0f, 15.0f, 20.0f, 54.2f, NaN})
++                CHECK(!ShouldAttackGuardian(role, d, self));
++            for (float radius : CloudRadii)
++                CHECK(!ShouldAttackGuardian(role, radius, self));
++        }
++    }
++
++    // Walking a Guardian in: only a non-tank it attacks, and only until it is within 3 yd of Sara.
++    for (Role role : {Role::Healer, Role::Dps})
++    {
++        CHECK(ShouldWalkIn(role, true, 54.2f));
++        CHECK(ShouldWalkIn(role, true, 3.01f));
++        CHECK(!ShouldWalkIn(role, true, 3.0f));
++        CHECK(!ShouldWalkIn(role, true, 0.0f));
++        CHECK(!ShouldWalkIn(role, true, NaN));
++        CHECK(!ShouldWalkIn(role, false, 40.0f));
++    }
++    CHECK(!ShouldWalkIn(Role::Tank, true, 40.0f));
++
++    // Walking back out: a ranged member or healer that walked one in, once no Guardian attacks it, until 27 yd.
++    for (bool ranged : {false, true})
++    {
++        CHECK(ShouldWalkOut(Role::Healer, ranged, true, false, 0.0f));
++        CHECK(ShouldWalkOut(Role::Healer, ranged, true, false, 26.9f));
++        CHECK(!ShouldWalkOut(Role::Healer, ranged, true, false, 27.0f));
++        CHECK(!ShouldWalkOut(Role::Healer, ranged, true, true, 2.0f));    // still attacked: it stays walked in
++        CHECK(!ShouldWalkOut(Role::Healer, ranged, false, false, 2.0f));  // never walked one in
++        CHECK(!ShouldWalkOut(Role::Healer, ranged, true, false, NaN));
++        CHECK(!ShouldWalkOut(Role::Tank, ranged, true, false, 2.0f));
++    }
++    CHECK(ShouldWalkOut(Role::Dps, true, true, false, 2.0f));
++    CHECK(!ShouldWalkOut(Role::Dps, false, true, false, 2.0f));  // melee stays in melee
++    // Where it goes: 28 yd from Sara (a yard past 27), on the bearing it came in on, however far it came from, so it
++    // does not walk back out to the far cloud rings or out of heal range.
++    CHECK(WalkOutAim == WalkOutRadius + 1.0f);
++    {
++        Point const sara = {1980.28f, -25.5868f};
++        Point to = WalkOutPoint(sara, {sara.x + 54.2f, sara.y});
++        CHECK(std::abs(to.x - (sara.x + 28.0f)) < 0.01f && std::abs(to.y - sara.y) < 0.01f);
++        to = WalkOutPoint(sara, {sara.x + 10.0f, sara.y});
++        CHECK(std::abs(to.x - (sara.x + 28.0f)) < 0.01f && std::abs(to.y - sara.y) < 0.01f);
++        for (Point start : {sara, Point{NaN, sara.y}, Point{sara.x + 0.05f, sara.y}})
++        {
++            to = WalkOutPoint(sara, start);
++            CHECK(std::abs(std::hypot(to.x - sara.x, to.y - sara.y) - WalkOutAim) < 0.01f);
++        }
++        Lcg rng{777u};
++        for (int i = 0; i < 2000; ++i)
++        {
++            Point const start = {sara.x + rng.Next(-60.0f, 60.0f), sara.y + rng.Next(-60.0f, 60.0f)};
++            float const from = std::hypot(start.x - sara.x, start.y - sara.y);
++            to = WalkOutPoint(sara, start);
++            float const out = std::hypot(to.x - sara.x, to.y - sara.y);
++            CHECK(std::abs(out - WalkOutAim) < 0.01f);
++            CHECK(!ShouldWalkOut(Role::Healer, true, true, false, out));
++            if (from > 0.1f)
++            {
++                // Same bearing: no sideways component, same side.
++                float const cross = (start.x - sara.x) * (to.y - sara.y) - (start.y - sara.y) * (to.x - sara.x);
++                float const dot = (start.x - sara.x) * (to.x - sara.x) + (start.y - sara.y) * (to.y - sara.y);
++                CHECK(std::abs(cross) <= 0.01f * from * out + 0.01f);
++                CHECK(dot > 0.0f);
++            }
++        }
++        // A whole walk: in from 30 yd while attacked, then out once a tank has it.
++        CHECK(ShouldWalkIn(Role::Healer, true, 30.0f) && !ShouldWalkIn(Role::Healer, true, 2.5f));
++        CHECK(!ShouldWalkOut(Role::Healer, true, true, true, 2.5f));
++        CHECK(ShouldWalkOut(Role::Healer, true, true, false, 2.5f));
++        to = WalkOutPoint(sara, {sara.x, sara.y - 30.0f});
++        CHECK(std::abs(to.x - sara.x) < 0.01f && std::abs(to.y - (sara.y - 28.0f)) < 0.01f);
++        CHECK(!ShouldWalkOut(Role::Healer, true, true, false, 30.0f));
++    }
++
++    // The tank's spot: with a Guardian, beyond 2 yd.
++    CHECK(ShouldHoldSpot(true, 2.01f));
++    CHECK(ShouldHoldSpot(true, 30.0f));
++    CHECK(!ShouldHoldSpot(true, 2.0f));
++    CHECK(!ShouldHoldSpot(false, 30.0f));
++    CHECK(!ShouldHoldSpot(true, NaN));
++
++    // Loose: a living Guardian with a victim that is not a tank. Not in its first, passive second.
++    CHECK(IsLoose(true, true, false));
++    CHECK(!IsLoose(true, false, false));
++    CHECK(!IsLoose(true, true, true));
++    CHECK(!IsLoose(false, true, false));
++
++    // Pickups. One tank takes the nearer loose Guardian.
++    {
++        std::vector<TankSpot> const tanks = {{1, 0.0f, 0.0f, false}};
++        std::vector<Spot> const loose = {{100, 30.0f, 0.0f}, {101, 0.0f, 20.0f}};
++        CHECK(PickupFor(tanks, loose, 1) == std::optional<std::size_t>(1));
++        CHECK(!PickupFor(tanks, loose, 2));
++        CHECK(!PickupFor(tanks, {}, 1));
++        CHECK(!PickupFor({}, loose, 1));
++    }
++    // Two tanks take different Guardians, the nearest pair first: B's nearest is A's nearest too, so B takes the other.
++    {
++        std::vector<TankSpot> const tanks = {{1, 0.0f, 0.0f, false}, {2, 10.0f, 0.0f, false}};
++        std::vector<Spot> const loose = {{100, 4.0f, 0.0f}, {101, 30.0f, 0.0f}};
++        CHECK(PickupFor(tanks, loose, 1) == std::optional<std::size_t>(0));
++        CHECK(PickupFor(tanks, loose, 2) == std::optional<std::size_t>(1));
++    }
++    // One loose Guardian, two tanks: the nearer tank takes it, the other none.
++    {
++        std::vector<TankSpot> const tanks = {{1, 0.0f, 0.0f, false}, {2, 25.0f, 0.0f, false}};
++        std::vector<Spot> const loose = {{100, 20.0f, 0.0f}};
++        CHECK(!PickupFor(tanks, loose, 1));
++        CHECK(PickupFor(tanks, loose, 2) == std::optional<std::size_t>(0));
++    }
++    // A tank that holds a Guardian is never sent, however near: the free tank goes, even from across the room.
++    {
++        std::vector<TankSpot> const tanks = {{1, 19.0f, 0.0f, true}, {2, -40.0f, 0.0f, false}};
++        std::vector<Spot> const loose = {{100, 20.0f, 0.0f}};
++        CHECK(!PickupFor(tanks, loose, 1));
++        CHECK(PickupFor(tanks, loose, 2) == std::optional<std::size_t>(0));
++        std::vector<TankSpot> const holding = {{1, 0.0f, 0.0f, true}, {2, 1.0f, 0.0f, true}};
++        CHECK(!PickupFor(holding, loose, 1) && !PickupFor(holding, loose, 2));
++    }
++    // Spot taunts. Every tank holds one: the holding tank nearest a loose Guardian inside 10 yd taunts it from where it
++    // stands; at 10.01 yd or more, nobody does; a free tank still takes it first.
++    {
++        Point const sara = {0.0f, 0.0f};
++        std::vector<TankSpot> const holding = {{1, 1.0f, 0.0f, true}, {2, -1.0f, 0.0f, true}};
++        std::vector<Spot> const at9 = {{100, 9.0f, 0.0f}};
++        CHECK(SpotTauntFor(holding, at9, sara, 1) == std::optional<std::size_t>(0));
++        CHECK(!SpotTauntFor(holding, at9, sara, 2));
++        CHECK(!PickupFor(holding, at9, 1) && !PickupFor(holding, at9, 2));
++        for (float d : {10.01f, 12.0f, 20.9f, 54.2f})
++        {
++            std::vector<Spot> const outside = {{100, -d, 0.0f}};
++            CHECK(!SpotTauntFor(holding, outside, sara, 1) && !SpotTauntFor(holding, outside, sara, 2));
++        }
++        CHECK(!SpotTauntFor(holding, {Spot{100, NaN, 0.0f}}, sara, 1));
++        // A free tank, even across the room, takes it; no spot taunt.
++        std::vector<TankSpot> const withFree = {{1, 1.0f, 0.0f, true}, {2, -40.0f, 0.0f, false}};
++        CHECK(PickupFor(withFree, at9, 2) == std::optional<std::size_t>(0));
++        CHECK(!SpotTauntFor(withFree, at9, sara, 1) && !SpotTauntFor(withFree, at9, sara, 2));
++        // More loose than free tanks: the free tank takes the nearer pair; the one left inside 10 yd is taunted.
++        std::vector<TankSpot> const mixed = {{1, 1.0f, 0.0f, true}, {2, -1.0f, 0.0f, true}, {3, 30.0f, 0.0f, false}};
++        std::vector<Spot> const two = {{100, 8.0f, 0.0f}, {101, -6.0f, 0.0f}};
++        CHECK(PickupFor(mixed, two, 3) == std::optional<std::size_t>(0));
++        CHECK(SpotTauntFor(mixed, two, sara, 2) == std::optional<std::size_t>(1));
++        CHECK(!SpotTauntFor(mixed, two, sara, 1) && !SpotTauntFor(mixed, two, sara, 3));
++        // A free tank never spot-taunts, even with no pickup of its own.
++        std::vector<TankSpot> const freeOnly = {{3, 0.0f, 0.0f, false}, {4, 0.5f, 0.0f, false}};
++        CHECK(!SpotTauntFor(freeOnly, at9, sara, 3) && !SpotTauntFor(freeOnly, at9, sara, 4));
++    }
++    // Ties go to the lower tank GUID, then to the lower Guardian GUID, whatever the input order.
++    {
++        std::vector<TankSpot> tanks = {{7, 0.0f, 10.0f, false}, {3, 0.0f, -10.0f, false}};
++        std::vector<Spot> const loose = {{100, 0.0f, 0.0f}};
++        CHECK(PickupFor(tanks, loose, 3) == std::optional<std::size_t>(0));
++        CHECK(!PickupFor(tanks, loose, 7));
++        std::vector<Spot> const two = {{205, 10.0f, 0.0f}, {201, -10.0f, 0.0f}};
++        std::vector<TankSpot> const one = {{9, 0.0f, 0.0f, false}};
++        CHECK(PickupFor(one, two, 9) == std::optional<std::size_t>(1));
++    }
++    // A Guardian with no position is never assigned.
++    {
++        std::vector<TankSpot> const tanks = {{1, 0.0f, 0.0f, false}};
++        std::vector<Spot> const loose = {{100, NaN, 0.0f}, {101, 40.0f, 0.0f}};
++        CHECK(PickupFor(tanks, loose, 1) == std::optional<std::size_t>(1));
++        CHECK(!PickupFor(tanks, {{100, NaN, NaN}}, 1));
++    }
++    // Properties over many rooms (up to 4 tanks, some holding a Guardian, 6 loose Guardians, 55 yd room): no holding
++    // tank sent, no Guardian twice, min(free tanks, loose) pickups, the nearest free pair always taken, and every tank
++    // gets the same answer whatever the input order.
++    {
++        Lcg rng{12345u};
++        for (int room = 0; room < 3000; ++room)
++        {
++            std::size_t const tankCount = 1 + room % 4;
++            std::size_t const looseCount = room % 7;
++            std::vector<TankSpot> tanks;
++            std::vector<Spot> loose;
++            std::size_t freeCount = 0;
++            for (std::size_t t = 0; t < tankCount; ++t)
++            {
++                bool const holding = rng.Next(0.0f, 1.0f) < 0.4f;
++                freeCount += holding ? 0 : 1;
++                tanks.push_back({10 + t, rng.Next(-55.0f, 55.0f), rng.Next(-55.0f, 55.0f), holding});
++            }
++            for (std::size_t g = 0; g < looseCount; ++g)
++                loose.push_back({1000 + g, rng.Next(-55.0f, 55.0f), rng.Next(-55.0f, 55.0f)});
++            std::vector<std::optional<std::size_t>> const all = AssignPickups(tanks, loose);
++            CHECK(all.size() == tankCount);
++            std::vector<int> used(looseCount, 0);
++            std::size_t assigned = 0;
++            for (std::size_t t = 0; t < tankCount; ++t)
++                CHECK(!tanks[t].holding || !all[t]);
++            for (auto const& pick : all)
++                if (pick)
++                {
++                    CHECK(*pick < looseCount);
++                    ++used[*pick];
++                    ++assigned;
++                }
++            CHECK(std::all_of(used.begin(), used.end(), [](int n) { return n <= 1; }));
++            CHECK(assigned == std::min(freeCount, looseCount));
++            if (looseCount && freeCount)
++            {
++                float best = std::numeric_limits<float>::infinity();
++                std::size_t bestTank = 0, bestGuardian = 0;
++                for (std::size_t t = 0; t < tankCount; ++t)
++                    for (std::size_t g = 0; g < looseCount; ++g)
++                        if (!tanks[t].holding && Dist(tanks[t], loose[g]) < best)
++                        {
++                            best = Dist(tanks[t], loose[g]);
++                            bestTank = t;
++                            bestGuardian = g;
++                        }
++                CHECK(all[bestTank] == std::optional<std::size_t>(bestGuardian));
++            }
++            // Spot taunts (Sara at the room's centre): holding tanks only, inside 10 yd only, never a picked-up
++            // Guardian, no Guardian twice.
++            std::vector<std::optional<std::size_t>> const taunts = AssignSpotTaunts(tanks, loose, {0.0f, 0.0f});
++            std::vector<int> taunted(looseCount, 0);
++            for (std::size_t t = 0; t < tankCount; ++t)
++                if (taunts[t])
++                {
++                    CHECK(tanks[t].holding);
++                    CHECK(InKillRadius(std::hypot(loose[*taunts[t]].x, loose[*taunts[t]].y)));
++                    CHECK(used[*taunts[t]] == 0);
++                    ++taunted[*taunts[t]];
++                }
++            CHECK(std::all_of(taunted.begin(), taunted.end(), [](int n) { return n <= 1; }));
++            std::vector<TankSpot> reversedTanks(tanks.rbegin(), tanks.rend());
++            std::vector<Spot> reversedLoose(loose.rbegin(), loose.rend());
++            for (TankSpot const& tank : tanks)
++            {
++                std::optional<std::size_t> const a = PickupFor(tanks, loose, tank.guid);
++                std::optional<std::size_t> const b = PickupFor(reversedTanks, reversedLoose, tank.guid);
++                CHECK(a.has_value() == b.has_value());
++                if (a && b)
++                    CHECK(loose[*a].guid == reversedLoose[*b].guid);
++            }
++        }
++    }
++
++    // The phase-1 skull.
++    {
++        CHECK(!SkullPick({}, 0));
++        std::vector<Guardian> const outside = {{1, 20.9f, true}, {2, 10.01f, true}};
++        CHECK(!SkullPick(outside, 0));
++        CHECK(!SkullPick(outside, 2));
++        // The living Guardian inside, nearest Sara; the dead and the NaN are passed over.
++        std::vector<Guardian> const room = {
++            {1, 20.9f, true}, {2, 6.0f, true}, {3, 3.0f, false}, {4, 8.0f, true}, {5, NaN, true}};
++        CHECK(SkullPick(room, 0) == std::optional<std::size_t>(1));
++        // The current skull stays while it is inside, even with a nearer one.
++        CHECK(SkullPick(room, 4) == std::optional<std::size_t>(3));
++        // It moves on when its Guardian is outside or dead.
++        CHECK(SkullPick(room, 1) == std::optional<std::size_t>(1));
++        CHECK(SkullPick(room, 3) == std::optional<std::size_t>(1));
++        CHECK(SkullPick(room, 99) == std::optional<std::size_t>(1));
++        // At the edge: 10 is inside, a tie goes to the lower GUID.
++        std::vector<Guardian> const edge = {{9, 10.0f, true}, {8, 10.0f, true}, {7, 10.01f, true}};
++        CHECK(SkullPick(edge, 0) == std::optional<std::size_t>(1));
++        CHECK(SkullPick(edge, 9) == std::optional<std::size_t>(0));
++        CHECK(SkullPick(edge, 7) == std::optional<std::size_t>(1));
++    }
++
++    // The yogg_guardian_died watch.
++    {
++        Watch watch;
++        CHECK(watch.Update({{1, 30.0f, true}, {2, 40.0f, true}}, 1000).empty());
++        CHECK(watch.Tracked() == 2);
++        CHECK(watch.Update({{1, 12.0f, true}, {2, 9.0f, true}}, 1250).empty());
++        // Seen dead: one line, at the corpse.
++        std::vector<Death> deaths = watch.Update({{1, 14.9f, false}, {2, 8.0f, true}}, 1500);
++        CHECK(deaths.size() == 1);
++        CHECK(deaths.size() == 1 && deaths[0].guid == 1 && deaths[0].distToSara == 14.9f && deaths[0].inRange &&
++              deaths[0].corpse);
++        // The corpse again: nothing.
++        CHECK(watch.Update({{1, 14.9f, false}, {2, 8.0f, true}}, 1750).empty());
++        // Gone: one line, at the last place it was seen alive.
++        deaths = watch.Update({{1, 14.9f, false}}, 2000);
++        CHECK(deaths.size() == 1 && deaths[0].guid == 2 && deaths[0].distToSara == 8.0f && deaths[0].inRange &&
++              !deaths[0].corpse);
++        CHECK(watch.Tracked() == 0);
++        // A Guardian never seen alive is not reported.
++        CHECK(watch.Update({{3, 5.0f, false}}, 2250).empty());
++        // Out of range: a death past 15 yd reads in_range=0.
++        CHECK(watch.Update({{4, 30.0f, true}}, 2500).empty());
++        deaths = watch.Update({{4, 15.01f, false}}, 2750);
++        CHECK(deaths.size() == 1 && !deaths[0].inRange);
++        // A gap longer than WatchResetMs is a new pull: the old Guardians are dropped without a line.
++        CHECK(watch.Update({{5, 30.0f, true}}, 3000).empty());
++        CHECK(watch.Update({}, 3000 + WatchResetMs + 1).empty());
++        CHECK(watch.Tracked() == 0);
++        // A gap of exactly WatchResetMs keeps them.
++        CHECK(watch.Update({{6, 30.0f, true}}, 10000).empty());
++        deaths = watch.Update({}, 10000 + WatchResetMs);
++        CHECK(deaths.size() == 1 && deaths[0].guid == 6);
++        // getMSTime wraps: a short step across the wrap is no gap.
++        Watch wrap;
++        CHECK(wrap.Update({{7, 9.0f, true}}, std::numeric_limits<std::uint32_t>::max() - 100).empty());
++        deaths = wrap.Update({{7, 9.0f, false}}, 150);
++        CHECK(deaths.size() == 1 && deaths[0].inRange);
++        // Several at once, each once.
++        Watch many;
++        CHECK(many.Update({{1, 5.0f, true}, {2, 6.0f, true}, {3, 25.0f, true}}, 0).empty());
++        deaths = many.Update({{1, 5.0f, false}}, 100);
++        CHECK(deaths.size() == 3);
++        CHECK(std::count_if(deaths.begin(), deaths.end(), [](Death const& d) { return d.inRange; }) == 2);
++        CHECK(many.Update({{1, 5.0f, false}}, 200).empty());
++        CHECK(many.Deaths() == 3 && many.InRangeDeaths() == 2);
++
++        // The death that changes Sara: its nova changes her inside its own update, so phase 1 is over before any bot
++        // sees it. Transform reports it (gone, at the last place seen), once, without the pull reset.
++        Watch pull;
++        unsigned logged = 0;
++        for (std::uint64_t g = 1; g <= 7; ++g)
++        {
++            CHECK(pull.Update({{g, 30.0f, true}}, std::uint32_t(g * 1000)).empty());
++            CHECK(pull.Update({{g, 6.0f, true}}, std::uint32_t(g * 1000 + 250)).empty());
++            logged += unsigned(pull.Update({{g, 6.0f, false}}, std::uint32_t(g * 1000 + 500)).size());
++        }
++        CHECK(logged == 7 && pull.InRangeDeaths() == 7);
++        CHECK(pull.Update({{8, 4.0f, true}, {9, 35.0f, true}}, 8000).empty());
++        CHECK(!pull.Transformed());
++        // Sara changed 9 s later (no feed in between): no reset, the 8th is reported, the living 9th is not.
++        std::optional<std::vector<Death>> last = pull.Transform({{9, 33.0f, true}}, 17000);
++        CHECK(last.has_value());
++        CHECK(last && last->size() == 1 && (*last)[0].guid == 8 && (*last)[0].distToSara == 4.0f &&
++              (*last)[0].inRange && !(*last)[0].corpse);
++        CHECK(pull.Deaths() == 8 && pull.InRangeDeaths() == 8 && pull.Transformed());
++        // Once only.
++        CHECK(!pull.Transform({}, 17250));
++        // A flush after the last sighting reports every Guardian still tracked.
++        Watch flush;
++        CHECK(flush.Update({{1, 3.0f, true}, {2, 9.0f, true}, {3, 20.0f, true}}, 100).empty());
++        last = flush.Transform({}, 300);
++        CHECK(last && last->size() == 3 && flush.InRangeDeaths() == 2);
++        // Never fed: nothing to report, no line.
++        Watch idle;
++        CHECK(!idle.Transform({}, 100));
++        // The next pull (a gap of more than WatchResetMs) starts the counts and the transform again.
++        CHECK(pull.Update({{20, 40.0f, true}}, 17250 + WatchResetMs + 1).empty());
++        CHECK(pull.Deaths() == 0 && pull.InRangeDeaths() == 0 && !pull.Transformed());
++        last = pull.Transform({}, 30000);
++        CHECK(last && last->size() == 1 && !(*last)[0].inRange && pull.Deaths() == 1);
++    }
++
++    std::cout << checks << " checks, " << failures << " failures\n";
++    return failures ? 1 : 0;
++}
