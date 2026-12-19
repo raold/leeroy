@@ -132,7 +132,8 @@ from leeroy_mind.talk.prompt import (DM_BUDGET, LIVE_BUDGET, PromptParts, chat_l
                                      said_hi_text, select_samples, situation_length,
                                      situation_rules, trim_to_budget)
 from leeroy_mind.talk.questions import game_question
-from leeroy_mind.talk.raid import RaidState
+from leeroy_mind.talk import fight
+from leeroy_mind.talk.raid import RaidPhase, RaidState
 from leeroy_mind.talk.romance import turn_band
 from leeroy_mind.talk.romance import (FULL_DIAL, NO_BRAKES_DIAL, dial_for, dm_explicit,
                                       explicit_whisper, flirt_chance, forward, his_heat,
@@ -3776,6 +3777,10 @@ class Pipeline:
                 return self._drop(turn, meta, "scope_changed")
             turn.deadline += self.clock.now() - started  # the wait is not its own time
             self._mark_borrow(meta, reset=True)
+        if fight.silenced(self, turn, meta, self.clock.now()) and owes_him(self, turn, meta):
+            await self._fight_hold(turn, meta)  # his answer waits out his group's fight
+            if not _scope_valid(meta):
+                return self._drop(turn, meta, "scope_changed")
         why = self._blocked(turn, meta, self.clock.now(), first=True)
         if why:
             return self._drop(turn, meta, why)
@@ -3945,6 +3950,9 @@ class Pipeline:
                     for skipped in lines[i:]:
                         self._drop(turn,meta,"realism_busy",memory_ids,text=skipped.line)
                     break
+                if fight.silenced(self, turn, meta, self.clock.now()) and owes_him(self, turn, meta):
+                    self._phase(turn, None)  # typed before the pull: said after the fight
+                    await self._fight_hold(turn, meta)
                 meta.words = s.plain
                 meta.realism_followup = bool(i and plan)
                 why = await self._send_line(turn, meta, p, s.line, memory_ids, first=i == 0)
@@ -4421,6 +4429,8 @@ class Pipeline:
         the log is a line said; there is no await between the two. `text` goes to Comms.deliver
         and to the log as two arguments: what he hears may come to differ from what is kept."""
         text = " ".join(text.split())
+        if fight.silenced(self, turn, meta, self.clock.now()) and owes_him(self, turn, meta):
+            await self._fight_hold(turn, meta)  # composed before the pull: spoken after the fight
         async with self._timed_send_lock(meta):
             why = self._blocked(turn, meta, self.clock.now(), first=True, deadline=False)
             if why:
@@ -4534,6 +4544,8 @@ class Pipeline:
                 return "expired"
         if not self.raid.allows(g, turn.kind, now):
             return "raid"
+        if fight.silenced(self, turn, meta, now):  # [talk] fight_silence: his group is fighting
+            return fight.FIGHT_SILENCE
         # a conversation starter he spoke after, while an answer to him is on its way, is
         # dropped: his talk comes first (review-327 P2-2); a whisper the game set off (a kill,
         # his loot) never is
@@ -4557,6 +4569,21 @@ class Pipeline:
                 and not guards.chain_open(self._chain_key(self._turn_base(turn), now))):
             return "chain"
         return None
+
+    async def _fight_hold(self, turn: Turn, meta: TurnMeta) -> None:
+        """An answer he is owed waits out his group's boss fight and the wipe silence after it
+        (talk/fight.py), polled on the clock, fight.HOLD_MAX_S at most, before it is composed:
+        what it answers stays answered, later. The wait is not its own time."""
+        started = self.clock.now()
+        with self.timing.span(meta.timing_trace, "hold"):
+            while (_scope_valid(meta) and self.clock.now() - started < fight.HOLD_MAX_S
+                   and (fight.silenced(self, turn, meta, self.clock.now())
+                        or self.raid.phase(self.clock.now()) is RaidPhase.WIPE_SILENCE)):
+                await self.clock.sleep(fight.HOLD_POLL_S)
+        waited = self.clock.now() - started
+        turn.deadline += waited
+        self._mark_borrow(meta, reset=True)
+        fight.logged_hold(turn, meta, waited)
 
     def _life_on(self) -> bool:
         life = getattr(self, "life", None)
@@ -5644,12 +5671,15 @@ class Pipeline:
             TurnKind.REPLY_HUMAN, TurnKind.CALLOUT, TurnKind.URGENT}
         if quiet and not self.native_combat_quiet:
             return 'combat_quiet_unavailable'
+        # [talk] fight_silence: a group callout is fenced too, for trash the mind cannot see
+        fight_quiet = not quiet and fight.native_quiet(self.cfg, turn, meta, self.native_combat_quiet)
         try:
             self.timing.typed_send(meta.timing_trace)
             with self.timing.span(meta.timing_trace, "bridge_ack"):
                 ack = await self.send(Say(id="", guid=turn.speaker, channel=turn.channel,
                                           text=self._wire_items(turn, meta, text),
-                                          to_guid=turn.to_guid, quiet_in_combat=quiet))
+                                          to_guid=turn.to_guid,
+                                          quiet_in_combat=quiet or fight_quiet))
         except (AckTimeout, ConnectionLost) as e:
             # The bridge may still have said it: its echo can confirm it (is_echo).
             why = _CAMEL.sub("_", type(e).__name__).lower()
@@ -5665,6 +5695,8 @@ class Pipeline:
         if not ack.ok:
             if ack.error == "offline":
                 self.world.mark_offline(turn.speaker, self.clock.now())
+            if fight_quiet and ack.error == "combat_quiet":
+                fight.logged_drop(turn, meta, layer="combat")
             return ack.error or "refused"
         self.timing.typed_ack(meta.timing_trace)
         try:
@@ -6032,6 +6064,8 @@ class Pipeline:
         log.info("say_dropped: guid=%d kind=%s channel=%s reason=%s trigger=%s why=%s "
                  "llm_s=%s", turn.speaker, turn.kind, turn.channel, reason,
                  turn.trigger_line or "-", meta.why or "-", _secs(meta.llm_s))
+        if reason == fight.FIGHT_SILENCE:
+            fight.logged_drop(turn, meta, layer="encounter")
         if meta.said == 0:
             self._turn_dropped(turn, meta)
         return []

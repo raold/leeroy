@@ -16,6 +16,7 @@ SWITCHES = (
     ('claims','enabled','Claims','',True), ('talk','realism','Typing realism','',True),
     ('talk','texture','Typing texture','',True),
     ('talk','combat_quiet','Quiet ambient game chat during combat','native combat_quiet feature; native rebuild',True),
+    ('talk','fight_silence','No party or raid chat during his fights (answers to him wait)','',True),
     ('talk','recall_diversity','Recall diversity','',True),
     ('talk','think_private','Private beat before answers to him','',True),
     ('talk','coherence','Conversations hold together (read at start and at his login)','',True),

@@ -49,7 +49,9 @@ Three layers, cheapest first:
    A rescue the model failed (INFRA_DROPS) takes no backoff, and every backoff resets on the
    next line the guild sends.
 
-Deliberate silences are held, never dropped: the watchdog waits and answers just after them,
+Deliberate silences are held, never dropped. With [talk] fight_silence an answer in his group's
+fight is held in the pipeline itself and said right after it (talk/fight.py, `say_held_fight`).
+Otherwise the watchdog waits and answers just after them,
 logging `owed_held` once per reason: his raid's boss fight and wipe silence (RaidState.allows),
 a /say whose hearers are all dead, a Free GPU pause, the live model away (the app's silent
 latch: every line is refused then, MindApp._send), his whisper's member being AFK (answered

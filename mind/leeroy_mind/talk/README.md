@@ -24,6 +24,44 @@ Gunship rocket-pack equip whisper at its source.
 
 Run `python -m pytest -q tests/test_combat_quiet.py` for the fake-only checks.
 
+# Quiet fights
+
+`[talk] fight_silence = true` (default true; anything but true is off; read at mind start and each
+login; Ops: **No party or raid chat during his fights**) follows the owner's ruling of 2026-12-19:
+the bots know what to do and say nothing in a fight. While his group is in a boss fight, nothing
+the mind sends goes to party, raid or raid warning, typed or moved into a voice room, and nothing
+is spoken in the raid voice rooms: the raid lead's callouts, orders, acks and refusals, guild
+life's calls (marks, soulstone, lust, brez), the training voice lead's urgent callouts, banter,
+openers and reactions. The actions behind the calls still happen. Code: `talk/fight.py`.
+
+- **The fight** is `RaidState.fighting`: his raid in COMBAT, or a boss of any instance (a
+  dungeon's too, which the raid rules never see) engaged and not yet killed or wiped with someone of
+  his group inside. It comes from native's `boss` events as they arrive (SetBossState: IN_PROGRESS
+  engaged, DONE killed, IN_PROGRESS to NOT_STARTED or FAIL wiped), so it is as fresh as the
+  bridge; a fight whose end was lost counts 20 minutes at most.
+- **Where it is checked**: `Pipeline._blocked`, before a line is composed and again before each
+  fragment is sent, so a pull mid-line ends the rest. The drop reason is `fight_silence`, after
+  the raid rules' own `raid`.
+- **His answer waits**: an answer he is owed (`owes_him`) is held before it is composed, or
+  before its fragment if it was typed before the pull, and said once the fight and the wipe
+  silence after it are over, its deadline moved on by the wait (25 minutes at most). His raid
+  orders and addon pastes are not owed, so their acks end like any other line.
+- **Trash**: the mind sees no combat outside boss fights. With native's `combat_quiet` feature,
+  group callouts and urgent turns also carry `quiet_in_combat`, so native refuses them while the
+  speaker or he is in combat; `[talk] combat_quiet` already marks the ambient kinds. Not the loot
+  master's or DKP officer's lines (their auction runs across trash pulls), not post-fight lines
+  and never his answers. Without the native feature only boss fights are silent.
+- **Stays**: pre-pull lines (ready check, countdown, briefs) and post-fight lines (kill cheer,
+  gz, wipe debrief), which are said outside the fight. Whispers, say/yell and Discord are
+  untouched.
+- **Logs**: `say_held_fight guid= kind= channel= source= waited_s=` once per held answer;
+  `say_dropped_fight guid= kind= channel= source= layer=encounter|combat` once per line ended
+  (beside `say_dropped reason=fight_silence|combat_quiet`). Codes only, never a text.
+- **Rollback**: `fight_silence = false` restores the raid rules as they were; no migration, no
+  native change. Older code ignores the key with an unknown-key warning.
+
+Run `python -m pytest -q tests/test_fight_silence.py` for the fake-only checks.
+
 # Optional typing cadence
 
 `[talk] realism = true` enables bounded cadence for generated typed member turns.
