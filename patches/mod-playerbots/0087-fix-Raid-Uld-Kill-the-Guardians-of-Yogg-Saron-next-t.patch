@@ -1,4 +1,4 @@
-From bc1f16ff8bef81af90a5aafcdecc8bad6c85633d Mon Sep 17 00:00:00 2001
+From dd1b02232bd523ff8aef4a1e1448ab23d8a12c90 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 11:58:48 -0500
 Subject: [PATCH 87/87] fix(Raid/Uld): Kill the Guardians of Yogg-Saron next to
@@ -202,7 +202,7 @@ index b064527b..27bb97c3 100644
  
 diff --git a/src/Ai/Raid/Uld/YoggGuardianActions.cpp b/src/Ai/Raid/Uld/YoggGuardianActions.cpp
 new file mode 100644
-index 00000000..d46f7492
+index 00000000..a7ad044a
 --- /dev/null
 +++ b/src/Ai/Raid/Uld/YoggGuardianActions.cpp
 @@ -0,0 +1,369 @@
@@ -279,12 +279,12 @@ index 00000000..d46f7492
 +    return player && PlayerbotAI::IsTank(player);
 +}
 +
-+bool IsGuardian(Unit* unit) { return unit && unit->IsCreature() && unit->GetEntry() == NPC_GUARDIAN_OF_YS; }
++bool IsYoggGuardian(Unit* unit) { return unit && unit->IsCreature() && unit->GetEntry() == NPC_GUARDIAN_OF_YS; }
 +
 +bool GuardianOn(Player* bot)
 +{
 +    for (Unit* attacker : bot->getAttackers())
-+        if (IsGuardian(attacker) && attacker->IsAlive() && attacker->GetVictim() == bot)
++        if (IsYoggGuardian(attacker) && attacker->IsAlive() && attacker->GetVictim() == bot)
 +            return true;
 +    return false;
 +}
@@ -320,7 +320,7 @@ index 00000000..d46f7492
 +
 +// The room as the bots of one instance see it, rebuilt at most every YOGG_VIEW_REFRESH_MS. A rebuild feeds the
 +// yogg_guardian_died watch, so each Guardian death is logged once, whichever bot asks.
-+RoomView View(Player* bot, Creature* sara)
++RoomView SharedRoomView(Player* bot, Creature* sara)
 +{
 +    uint32 const now = getMSTime();
 +    uint32 const instance = bot->GetInstanceId();
@@ -385,7 +385,7 @@ index 00000000..d46f7492
 +
 +bool YoggGuardianForbidden(Player* bot, Creature* sara, Unit* target)
 +{
-+    if (!sara || !IsGuardian(target) || !target->IsAlive())
++    if (!sara || !IsYoggGuardian(target) || !target->IsAlive())
 +        return false;
 +    return !YoggGuardians::ShouldAttackGuardian(YoggGuardianRole(bot), target->GetExactDist2d(sara),
 +                                                target->GetVictim() == bot);
@@ -395,7 +395,7 @@ index 00000000..d46f7492
 +{
 +    if (!PlayerbotAI::IsTank(bot))
 +        return nullptr;
-+    RoomView const view = View(bot, sara);
++    RoomView const view = SharedRoomView(bot, sara);
 +    std::vector<YoggGuardians::Spot> tanks;
 +    std::vector<YoggGuardians::Spot> loose;
 +    std::vector<ObjectGuid> looseGuids;
@@ -424,7 +424,7 @@ index 00000000..d46f7492
 +
 +std::optional<ObjectGuid> YoggGuardianSkull(Player* bot, Creature* sara, ObjectGuid currentSkull)
 +{
-+    RoomView const view = View(bot, sara);
++    RoomView const view = SharedRoomView(bot, sara);
 +    std::vector<YoggGuardians::Guardian> guardians;
 +    for (GuardianView const& guardian : view.guardians)
 +        guardians.push_back({guardian.guid.GetRawValue(), guardian.dist, guardian.alive});
@@ -461,7 +461,7 @@ index 00000000..d46f7492
 +    if (type != TargetValueExclusionType::TankTarget)
 +        return;
 +    // Leave other tanks their Guardians, and the loose Guardians they pick up.
-+    RoomView const view = View(bot, sara);
++    RoomView const view = SharedRoomView(bot, sara);
 +    std::vector<YoggGuardians::Spot> tanks;
 +    std::vector<YoggGuardians::Spot> loose;
 +    std::vector<ObjectGuid> looseGuids;
@@ -568,10 +568,10 @@ index 00000000..d46f7492
 +
 +float YoggGuardianHoldMultiplier::GetValue(Action* action)
 +{
-+    if (!action || bot->GetMapId() != ULDUAR_MAP_ID || PlayerbotAI::IsTank(bot))
++    if (!action || bot->GetMapId() != ULDUAR_MAP_ID)
 +        return 1.0f;
 +    Creature* sara = YoggPhaseOneSara(bot);
-+    if (!sara)
++    if (!sara || PlayerbotAI::IsTank(bot))
 +        return 1.0f;
 +    return YoggGuardianForbidden(bot, sara, action->GetTarget()) ? 0.0f : 1.0f;
 +}
