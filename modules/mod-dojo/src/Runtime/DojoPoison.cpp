@@ -264,8 +264,9 @@ struct Trial
     uint64 walkTicks = 0, walkCombatTicks = 0;
     // lead-cross: whether he set out, when he stopped (observe ms, -1: not yet), his walks and when the last began,
     // how many members stood against the ledge when he set out, and each member's: against it then, its holds, where it
-    // stood last tick, where its hold under way and its longest began, and when it came near him after his stop (ms
-    // after it, -1: never).
+    // stood last tick, where its hold under way and its longest began, when it came near him after his stop (ms
+    // after it, -1: never), and how long, since he set out, stock follow wanted it on while the navmesh cut short the
+    // straight walk toward his stop.
     bool leadSetOut = false;
     int32 leadStopMs = -1;
     uint32 leadMoves = 0, leadMoveMs = 0, ledgeMembers = 0;
@@ -273,6 +274,7 @@ struct Trial
     std::array<Dojo::Poison::LeadHold, Names.size()> leadHolds{};
     std::array<std::array<float, 2>, Names.size()> leadLast{}, leadRunFrom{}, leadHoldAt{};
     std::array<int32, Names.size()> leadNear{};
+    std::array<uint32, Names.size()> leadCutMs{};
 
     Player* Actor(std::size_t i) const
     {
@@ -332,7 +334,7 @@ struct Trial
         followMoving = {}; followLost = {};
         walkTicks = walkCombatTicks = 0;
         leadSetOut = false; leadStopMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0; ledgeAt = {}; leadHolds = {};
-        leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1);
+        leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1); leadCutMs = {};
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
         Phase("login");
@@ -1070,6 +1072,10 @@ struct Trial
             leadLast[i] = {p->GetPositionX(), p->GetPositionY()};
             FollowTick const now = FollowNow(p, false);
             bool const moving = !p->movespline->Finalized() || step > LeadStillYards;
+            // The navmesh's refusal met in the lead itself, not in the settle before it (review r1fix M11): stock
+            // follow wants the member on, and the filter's straight candidate toward his stop is cut short.
+            if (now.away && AgainstLedge(p))
+                leadCutMs[i] += diff;
             if (LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff))
                 leadRunFrom[i] = leadLast[i];
             if (leadHolds[i].runMs && leadHolds[i].runMs == leadHolds[i].maxMs)
@@ -1279,7 +1285,8 @@ struct Trial
         json leadMembers = json::array();
         for (std::size_t i = 0; i < actors.size(); ++i)
             leadMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"ledge", ledgeAt[i]},
-                {"hold_max_ms", leadHolds[i].maxMs}, {"hold_at", leadHoldAt[i]}, {"near_ms", leadNear[i]}});
+                {"hold_max_ms", leadHolds[i].maxMs}, {"hold_at", leadHoldAt[i]}, {"near_ms", leadNear[i]},
+                {"cut_ms", leadCutMs[i]}});
         json leadJson = {{"set_out", leadSetOut}, {"stop_ms", leadStopMs}, {"moves", leadMoves},
             {"ledge_members", ledgeMembers}, {"stop", {Dojo::Poison::LedgeStop.x, Dojo::Poison::LedgeStop.y}},
             {"probe_yards", Dojo::Poison::LedgeProbeYards}, {"hold_limit_ms", Dojo::Poison::LeadHoldLimitMs},

@@ -548,18 +548,23 @@ The fixture records:
 - Each member's longest hold (`hold_max_ms`) and where it began. A tick is held when the member neither has a spline
   nor moved since the last tick, while stock follow's own test wants it to move and nothing keeps it busy.
 - When each member first came within 10 yards of him after his stop (`near_ms`).
+- How long after he set out stock follow wanted each member on while the navmesh cut short the straight walk toward
+  his stop (`cut_ms`): the probe that counts the ledge members at his set-out, taken every tick of the lead.
 
 The case ends 3 s after every living member is near him, or 20 s after his stop. Pure accounting in
 `DojoPoisonGeometry.h` (`LeadHeld`, `LeadSample`, `LeadNear`) with native tests. The verdict also reads mod-leeroy's
 own `living_poison_routes` lines for the instance: the refused paths and their types (`path_rejected`,
-`rejected_types`), which every build logs, and `hold_max_ms` with the held, yielded and skipped counts, which newer
-builds log. It is plumbing if:
+`rejected_types`) and the filter's holds (`waits`), which every build logs, and `hold_max_ms` with the held, yielded
+and skipped counts, which newer builds log. It is plumbing if:
 - he never set out or never reached his stop;
 - fewer than 5 members stood against the ledge (the run met no navmesh refusal);
+- no member's `cut_ms` is above 0: the lead itself never met a navmesh refusal. mod-leeroy's routes lines are per
+  minute from its job's start, so they also count the 1 s settle before he sets out, when the formation behind him
+  already lies toward the edge; only the fixture's count scopes the refusal to the lead (review r1fix M11);
 - mod-leeroy's own lines show no navmesh refusal: no path cut short (`PATHFIND_INCOMPLETE`, 4, in `rejected_types`)
   and no walk given back (`yielded`). On a build that logs `yielded`, its moving leg must also have held a member or
-  given a walk back. The fixture's probe is one raycast toward his stop as he sets out, while the filter tests each
-  member's formation spot all the way, so only the filter's own lines prove the run met the hold (review r1 I3);
+  given a walk back. The fixture probes toward his stop only, while the filter tests each member's formation spot,
+  so the filter's own lines must show the refusal too (review r1 I3);
 - or the lanes' rules are not met (a slime seen, `living_poison_minute` windows).
 
 It fails the candidate on:
@@ -568,9 +573,21 @@ It fails the candidate on:
 - any member not within 10 yards of him within 15 s of his stop.
 
 The gate is a red baseline and then the candidate:
-- `poison-acceptance --case lead-cross --baseline --runs 1` on a build without the fix (fc56544b) passes only if every
-  run met the hold (no plumbing problem) and failed on a hold or on reaching him (`lead_red`; a hit alone is no red);
-- then `poison-acceptance --case lead-cross` (3/3) on the candidate.
+- `poison-acceptance --case lead-cross --baseline --runs 1` on the baseline build passes only if every run is red
+  (`lead_red`):
+  - it met the hold: no plumbing problem, so a member's `cut_ms` is above 0 and mod-leeroy's lines show the refusal;
+  - no member died (a dead member is never near him, so a death is never red);
+  - mod-leeroy's filter held members itself (`waits` above 0), so the stillness is the filter's and not playerbots'
+    own;
+  - and it failed on a hold over the limit or on reaching him. A hit alone is no red.
+- then `poison-acceptance --case lead-cross` (3/3) on the candidate;
+- and, since the fix changes how the exit judges every walk under way (the rest of its path, review r1fix N1),
+  `cross`, `rest`, `rez` and `rez-solo` at 3/3 each, 0 hits, on the same candidate.
+
+fc56544b's own `mod-dojo` has no lead-cross fixture, so the baseline build is this case's `mod-dojo` and `dojo/`
+with `modules/mod-leeroy` exactly as at fc56544b, committed as one local commit (record its hash with the receipt).
+It compiles, since `RaidHabits` is there already. Its playerbots is the candidate's: the production series, then
+the dojo's own.
 
 The case is written but has not run yet: its first receipts come at an owner-offline window.
 

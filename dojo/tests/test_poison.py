@@ -1183,13 +1183,15 @@ OLDER_ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_reject
                 "collision_rejected=0 budget_rejected=0 waits=6 rejected_types=4 max_height_error_mm=310\n")
 
 
-def lead_member(i, ledge=True, hold=900, near=4000):
-    return dict(slot=i, guid=100 + i, ledge=ledge, hold_max_ms=hold, hold_at=[3165.0, -3172.0], near_ms=near)
+def lead_member(i, ledge=True, hold=900, near=4000, cut=600):
+    return dict(slot=i, guid=100 + i, ledge=ledge, hold_max_ms=hold, hold_at=[3165.0, -3172.0], near_ms=near,
+                cut_ms=cut)
 
 
 def lead_block(members=None, **changes):
     """The native lead block of a clean run: he set out from the ledge with every member against it, walked once to
-    his stop, and every member stood near him 4 s after it, none held longer than 0.9 s."""
+    his stop, and every member stood near him 4 s after it, none held longer than 0.9 s; after he set out, the navmesh
+    cut short a walk stock follow wanted for 0.6 s of each member's lead."""
     members = members if members is not None else [lead_member(i) for i in range(9)]
     block = dict(set_out=True, stop_ms=21000, moves=1, ledge_members=sum(m["ledge"] for m in members),
                  stop=[3050.0, -3136.0], probe_yards=4.0, hold_limit_ms=3000, near_yards=10.0, near_within_ms=15000,
@@ -1216,10 +1218,11 @@ class LeadCrossTest(unittest.TestCase):
         self.assertTrue(result["ok"], result["problems"])
         summary = result["measured"]["lead"]
         self.assertEqual((summary["ledge_members"], summary["hold_max_ms"], summary["held_over_limit"],
-                          summary["near_max_ms"], summary["not_near"]), (9, 900, 0, 4000, 0))
+                          summary["near_max_ms"], summary["not_near"], summary["cut_ms"], summary["cut_members"]),
+                         (9, 900, 0, 4000, 0, 5400, 9))
         self.assertEqual(result["measured"]["routes"], dict(
-            routes_windows=1, hold_max_ms=1800, rejected_types=4, path_rejected=12, held_refused=0, held_shut=4,
-            held_threat=2, yielded=30, yielded_shut=6, ray_skipped=55))
+            routes_windows=1, hold_max_ms=1800, rejected_types=4, path_rejected=12, waits=6, held_refused=0,
+            held_shut=4, held_threat=2, yielded=30, yielded_shut=6, ray_skipped=55))
         # A build from before the counters logs only its refusals: the cut-short paths are the evidence, and the
         # fixture's own hold rule stands.
         older = self.judge(lead_observation(), text=LOG + OLDER_ROUTES)
@@ -1261,7 +1264,9 @@ class LeadCrossTest(unittest.TestCase):
         cases = ((dict(lead=lead_block(few)), "4 of 9 members stood against the ledge"),
                  (dict(lead=lead_block([lead_member(i, near=-1) for i in range(9)], stop_ms=-1, moves=3)),
                   "never reached his stop"),
-                 (dict(lead=lead_block([lead_member(i, ledge=False, near=-1) for i in range(9)], set_out=False,
+                 (dict(lead=lead_block([lead_member(i, cut=0) for i in range(9)])),
+                  "no member met a navmesh refusal after he set out"),
+                 (dict(lead=lead_block([lead_member(i, ledge=False, near=-1, cut=0) for i in range(9)], set_out=False,
                                        stop_ms=-1, moves=0)), "never set out"),
                  (dict(slime_seen_samples=0), "no Living Poison slime"),
                  (dict(lead=None), "invalid lead"))
@@ -1273,8 +1278,8 @@ class LeadCrossTest(unittest.TestCase):
         self.assertTrue(any("never logged living_poison_minute" in p for p in windowless["plumbing_problems"]))
 
     def test_a_run_mod_leeroy_saw_no_navmesh_refusal_in_is_plumbing(self):
-        # Review r1 I3: the fixture's ledge probe is one raycast toward his stop as he sets out; the filter tests each
-        # member's formation spot as he runs, so only its own lines prove the run met the hold.
+        # Review r1 I3: the fixture probes toward his stop only; the filter tests each member's formation spot as he
+        # runs, so its own lines must show the refusal too.
         fixed = ROUTES.format(hold=1800)
         cases = ((LOG, "logged no living_poison_routes"),
                  (LOG + OLDER_ROUTES.replace("rejected_types=4", "rejected_types=8"), "show no navmesh refusal"),
@@ -1306,6 +1311,8 @@ class LeadCrossTest(unittest.TestCase):
                 lambda b: b["members"][2].update(near_ms=-2),
                 lambda b: b["members"][3].update(hold_at=[1.0]),
                 lambda b: b["members"][4].update(ledge="yes"),
+                lambda b: b["members"][5].update(cut_ms=-1),
+                lambda b: b["members"][6].update(cut_ms=0.5),
                 lambda b: b.update(stop_ms=-1),                            # near before his stop
                 lambda b: b.update(set_out=False),                         # walks and a stop with no set-out
                 lambda b: b.update(moves=True)):
@@ -1319,7 +1326,8 @@ class LeadCrossTest(unittest.TestCase):
                 + ROUTES.format(hold=9000).replace("map=533", "map=649"))
         found = poison.log_counts(text, 7)
         self.assertEqual((found["routes_windows"], found["hold_max_ms"], found["held_shut"], found["yielded"],
-                          found["yielded_shut"], found["ray_skipped"], found["path_rejected"]), (2, 2600, 8, 60, 12, 110, 24))
+                          found["yielded_shut"], found["ray_skipped"], found["path_rejected"], found["waits"]),
+                         (2, 2600, 8, 60, 12, 110, 24, 12))
         self.assertEqual(found["rejected_types"], 4)
         mixed = poison.log_counts(OLDER_ROUTES + OLDER_ROUTES.replace("rejected_types=4", "rejected_types=8"), 7)
         self.assertEqual((mixed["rejected_types"], mixed["path_rejected"], mixed["yielded"]), (12, 24, None))
@@ -1347,6 +1355,10 @@ class LeadCrossTest(unittest.TestCase):
         self.assertIn("(path.GetPathType() & PATHFIND_INCOMPLETE) != 0", source)
         # A hold: no move while stock follow's own test wants one and nothing keeps it busy.
         self.assertIn("LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff)", source)
+        # The refusal in the lead itself (review r1fix M11): each tick after he set out, stock follow wanting the
+        # member on and the straight walk toward his stop cut short.
+        self.assertIn("if (now.away && AgainstLedge(p))\n                leadCutMs[i] += diff;", source)
+        self.assertIn('{"cut_ms", leadCutMs[i]}', source)
         self.assertIn("LeadNear(leadNear[i], observeMs - uint32(leadStopMs), p->GetExactDist2d(human));", source)
         self.assertIn('{"lead", leadJson}', source)
         # The native limits are the verdict's.
@@ -1383,8 +1395,26 @@ class LeadCrossBaselineTest(unittest.TestCase):
         self.assertFalse(poison.lead_red(self.record(lead_observation())))                   # it passed
         self.assertFalse(poison.lead_red(self.record(lead_observation(poison_hit_events=1))))  # a hit is no hold
         self.assertFalse(poison.lead_red(self.record(self.held(), text=LOG)))                 # no refusal: plumbing
+        uncut = [lead_member(i, cut=0) for i in range(9)]
+        uncut[4] = lead_member(4, hold=45000, near=-1, cut=0)
+        self.assertFalse(poison.lead_red(self.record(lead_observation(lead=lead_block(uncut)))))  # only the settle
+        self.assertFalse(poison.lead_red(self.record(self.held(), text=LOG + OLDER_ROUTES.replace("waits=6", "waits=0"))))
         stuck = dict(self.record(self.held()), stopped=False)
         self.assertFalse(poison.lead_red(stuck))
+
+    def test_a_death_is_never_red(self):
+        # Review r1fix M8: a dead member never comes near him, so `not_near` alone would make a death red.
+        members = [lead_member(i) for i in range(9)]
+        members[3] = lead_member(3, near=-1)
+        death = [dict(slot=3, killer_entry=16029, at_ms=9000, by_living_poison=False)]
+        record = self.record(lead_observation(lead=lead_block(members), deaths=death))
+        self.assertEqual((record["measured"]["lead"]["not_near"], record["measured"]["member_deaths"]), (1, 1))
+        self.assertFalse(poison.lead_red(record))
+        # Not even with a hold over the limit beside it: the run is no clean receipt of the hold.
+        held = self.held()
+        held["deaths"] = death
+        self.assertFalse(poison.lead_red(self.record(held)))
+        self.assertTrue(poison.lead_red(self.record(self.held())))
 
     def test_the_baseline_gate_passes_only_when_every_run_is_red(self):
         def gate(records, runs):
