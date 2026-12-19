@@ -1084,20 +1084,25 @@ training state or pending bot command leaves the body to its owner (nothing adde
   yards of its point in the plane; its height is the navmesh's own floor there, which the spot then takes (the
   candidate's height is a straight line between the bot and its goal). A hold is for a slime, never for the
   navmesh (2026-12-19): where the walk is clear and only the navmesh refuses it, and no slime comes onto the bot's
-  spot, the filter gives the walk back to follow's own core path, guarded each tick as before (counted as
-  `yielded`); only a bot in a slime's way with no reachable step aside is held on its current position instead of
-  an unchecked follow goal. From a spot against a wall every straight leg toward him hits it, and before this the
-  bot stood still while any slime was within 20 yards. `living_poison_routes` reports attempted routes,
-  path/endpoint/collision refusals, exhausted candidate budgets and requested waits for the same instance window;
-  these are planning decisions, not proof the bot stopped or avoided damage. Endpoint diagnostics retain the
-  largest gap, in millimetres, between a candidate's straight-line height and the navmesh's floor at a walk's end,
-  and the rejected path-type flags. Hazard geometry is evaluated outside the shared memo and snapshot locks. The
-  waits that held a bot on its own spot are counted by why (`HazardLegReason`): `held_refused` (only the navmesh
-  refused a walk that is clear), `held_shut` (a slime shuts the walk) and `held_threat` (a slime comes onto the
-  spot and no reachable step aside was found). `hold_max_ms` is the longest one member held (held answers no more
-  than 2 s apart are one hold, `HazardHoldFor`), `held_members` how many members held at all, `hold_at=x,y,z`
-  where the longest hold stood, in whole yards (`0,0,0` when none held), and `yielded` the answers that gave the
-  walk back to follow's own path. `held_refused` stays 0 now.
+  spot, out of combat the filter gives the walk back to follow's own core path (counted as `yielded`), guarded
+  each tick by the exit, which judges the walk by the spline's segment under way, never the path's final end (the
+  core's path bends round the edge, and the straight line to its end can leave clear while the bot walks on into a
+  slime); in combat it holds instead (counted as `held_refused`), since follow records that path at the escape's
+  own priority and a long one would keep the escape waiting for it up to 5 s; only a bot in a slime's way with no
+  reachable step aside is held on its current position instead of an unchecked follow goal. From a spot against a
+  wall every straight leg toward him hits it, and before this the bot stood still while any slime was within 20
+  yards. `living_poison_routes` reports attempted routes, path/endpoint/collision refusals, exhausted candidate
+  budgets and requested waits for the same instance window; these are planning decisions, not proof the bot
+  stopped or avoided damage. Endpoint diagnostics retain the largest gap, in millimetres, between a candidate's
+  straight-line height and the navmesh's floor at a walk's end, and the rejected path-type flags. Hazard geometry
+  is evaluated outside the shared memo and snapshot locks. The waits that held a bot on its own spot are counted
+  by why (`HazardLegReason`): `held_refused` (in combat, only the navmesh refused a walk that is clear),
+  `held_shut` (a slime shuts the walk) and `held_threat` (a slime comes onto the spot and no reachable step aside
+  was found). `hold_max_ms` is the longest one member held (held answers no more than 2 s apart are one hold,
+  `HazardHoldFor`), `held_members` how many members held at all, `hold_at=x,y,z` where the longest hold stood, in
+  whole yards (`0,0,0` when none held), and `yielded` the answers that gave the walk back to follow's own path, of
+  them `yielded_shut` those where a slime crosses the straight walk farther on (a mixed yield: only the exit's
+  guard carries the core's path past it).
 
 **Larger hazards (measured, 2026-11-14).** From the live `Spell.dbc`/`SpellRadius.dbc` and the core's raid
 scripts and world SQL for Naxxramas, Ulduar, Trial of the Crusader, Icecrown Citadel, the Obsidian Sanctum, the

@@ -858,13 +858,14 @@ LEEROY_TEST(Hazard_ABotOnlyTheNavmeshRefusesFollowsTheCoresOwnPath)
     CHECK(!HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f, refuse, &why).has_value());
     CHECK(why == HazardLegReason::Refused);
     // Toward the lane, where the first leg ends clear short of it but the navmesh refuses it: the slime farther on
-    // does not hold a bot no slime comes near.
+    // does not hold a bot no slime comes near. It is a mixed yield (RefusedShut): the straight walk meets the slime
+    // farther on, and only the exit's guard carries the core's path past it.
     HazardPoint const wide{14, 0, 0}, across{-30, 0, 0};
     CHECK(HazardStandClear(wide, zones, reach));
     auto const leg = HazardMovingLeg(wide, across, std::nullopt, zones, reach, 3.5f);
     CHECK(leg.has_value() && Dist(*leg, wide) > 1.0f);
     CHECK(!HazardMovingLeg(wide, across, std::nullopt, zones, reach, 3.5f, refuse, &why).has_value());
-    CHECK(why == HazardLegReason::Refused);
+    CHECK(why == HazardLegReason::RefusedShut);
     // A slime that shuts the walk before any spot to stand on still holds it.
     auto const shut = HazardMovingLeg(back, across, std::nullopt, zones, reach, 3.5f, refuse, &why);
     CHECK(shut.has_value() && Dist(*shut, back) < 0.01f);
@@ -911,6 +912,46 @@ LEEROY_TEST(Hazard_ARayCutShortRefusesItsFartherPointsUnchecked)
         CHECK(HazardOnCutRay(aside, at, ring(yards, angle)));
         CHECK(!HazardOnCutRay(aside, at, ring(yards, angle + 2.0f * 3.14159265f / 16.0f)));
     }
+}
+
+// In combat a navmesh refusal holds the bot (review r1 I2): follow records its path at the escape's own priority, so
+// a long core path would keep the exit's escape waiting for it (playerbots' MaxWaitForMove, up to 5 s).
+LEEROY_TEST(Hazard_InCombatTheNavmeshHoldsABotItWouldGiveBackOutOfCombat)
+{
+    float const reach = 1.5f;
+    HazardZone const slime = HazardLeadZone({0, 3, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f);
+    std::vector<HazardZone> const zones{slime};
+    auto const refuse = [](HazardPoint const&) { return false; };
+    HazardLegReason why = HazardLegReason::None;
+    HazardPoint const back{9, 0, 0}, away{40, 0, 0}, wide{14, 0, 0}, across{-30, 0, 0};
+    auto const pure = HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f, refuse, &why, false);
+    CHECK(pure.has_value() && Dist(*pure, back) < 0.01f);
+    CHECK(why == HazardLegReason::Refused);
+    auto const mixed = HazardMovingLeg(wide, across, std::nullopt, zones, reach, 3.5f, refuse, &why, false);
+    CHECK(mixed.has_value() && Dist(*mixed, wide) < 0.01f);
+    CHECK(why == HazardLegReason::RefusedShut);
+    // A leg the navmesh allows is a leg in combat too, and a slime's shut walk holds as ever.
+    auto const leg = HazardMovingLeg(back, away, std::nullopt, zones, reach, 3.5f, {}, &why, false);
+    CHECK(leg.has_value() && Dist(*leg, back) > 1.0f);
+    CHECK(why == HazardLegReason::None);
+    auto const shut = HazardMovingLeg(back, across, std::nullopt, zones, reach, 3.5f, refuse, &why, false);
+    CHECK(shut.has_value() && Dist(*shut, back) < 0.01f);
+    CHECK(why == HazardLegReason::Shut);
+}
+
+// The exit judges the walk under way, never the path's final end (review r1 I1): a yielded follow path bends round a
+// ledge, and the straight line to its end can leave the lane clear while the segment under way runs on into the
+// slime. HazardJob takes `heading` from the spline's current segment (CurrentDestination).
+LEEROY_TEST(Hazard_AThreatIsJudgedOnTheSegmentUnderWayNotThePathsEnd)
+{
+    float const reach = 1.5f;
+    HazardZone const slime = HazardLeadZone({0, 10, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // walking south
+    std::vector<HazardZone> const zones{slime};
+    HazardPoint const parked{0, 0, 0};
+    // The path runs up the lane toward the slime, then bends off it to its end beside the lane.
+    HazardPoint const segmentEnd{0, 3, 0}, pathEnd{6, 0, 0};
+    CHECK(!HazardMovingThreat(parked, pathEnd, zones, reach)); // by its end the threat would stand down
+    CHECK(HazardMovingThreat(parked, segmentEnd, zones, reach)); // by the walk under way it does not
 }
 
 // A hold is timed from its first held answer; one more than kHazardHoldGapMs after the last begins a fresh hold.

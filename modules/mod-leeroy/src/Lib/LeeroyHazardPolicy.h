@@ -210,23 +210,29 @@ bool HazardFirstCrossingMoves(HazardPoint from, HazardPoint goal, std::vector<Ha
 // to. nullopt when no moving zone is near, when the bot stands in a zone (the exit's job), when a zone that stays
 // shuts the way (follow as before), or when no spot to wait on is in reach. With a reachability filter, candidates
 // must pass it. A hold is for a moving npc, never for the navmesh: where only the filter refused a spot the walk
-// reaches clear and the bot may stand where it is, nullopt (follow walks the core's own path, guarded each tick); a
-// bot in a moving npc's way with no reachable step aside holds its spot instead of an unchecked follow goal.
-// `reason`, when given, says why it held or gave the walk back (HazardLegReason).
+// reaches clear and the bot may stand where it is, nullopt (follow walks the core's own path, guarded each tick by
+// the exit, HazardMovingThreat on the segment under way); with `yieldRefused` false (in combat, where follow's long
+// path would keep the exit's escape waiting up to 5 s) it holds its spot instead. A bot in a moving npc's way with no
+// reachable step aside holds its spot instead of an unchecked follow goal. `reason`, when given, says why it held or
+// gave the walk back (HazardLegReason).
 // Why HazardMovingLeg answered the bot's own spot (a hold) or nullopt for the navmesh: Shut, a moving npc shuts the
 // straight walk before any spot to stand on (a hold); Refused, only the reachability filter refused a spot the walk
-// reaches clear (nullopt); Threat, a moving npc comes onto the bot's spot and no reachable step aside was found (a
-// hold: the exit's guard moves it). None: anything else.
+// reaches clear (nullopt, or a hold with `yieldRefused` false); RefusedShut, as Refused, and a moving npc shuts the
+// straight walk farther on (a mixed yield: only the exit's guard carries the core's path past it); Threat, a moving
+// npc comes onto the bot's spot and no reachable step aside was found (a hold: the exit's guard moves it). None:
+// anything else.
 enum class HazardLegReason : std::uint8_t
 {
     None,
     Shut,
     Refused,
+    RefusedShut,
     Threat,
 };
 std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std::optional<HazardPoint> waypoint,
     std::vector<HazardZone> const& zones, float reach, float minLeg,
-    std::function<bool(HazardPoint const&)> const& reachable = {}, HazardLegReason* reason = nullptr);
+    std::function<bool(HazardPoint const&)> const& reachable = {}, HazardLegReason* reason = nullptr,
+    bool yieldRefused = true);
 // How long a member has held its own spot (a HazardMovingLeg hold), for the routes line: held answers are one hold
 // while they come no more than kHazardHoldGapMs apart (follow asks a few times a second; a member its AI kept busy
 // longer starts a fresh one). The caller drops the clock on an answer that does not hold.
@@ -255,7 +261,9 @@ bool HazardOnCutRay(std::vector<HazardCutRay> const& cut, HazardPoint from, Haza
 // spot (dungeon-clear holds, rests, rezzes and glides his group itself), and a bot parked in a slime's lane met each
 // slime there. A moving npc will come onto the bot's spot (HazardStandClear's test: its own radius plus the bot's
 // reach plus kHazardMarginYards within kHazardStandSeconds), and the walk the bot is on (to `heading`, another
-// mover's) does not reach a spot to wait on, within kHazardMovingNearYards, before it meets anything.
+// mover's) does not reach a spot to wait on, within kHazardMovingNearYards, before it meets anything. `heading` is the
+// end of the segment under way, never the path's final end: the core's path bends (round a ledge, say), and the
+// straight line to its end can leave clear while the bot walks on into a slime.
 bool HazardMovingThreat(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
     float reach);
 // A spot to leave such a threat, or a moving npc's zone, for: one to wait on (HazardStandClear) that no moving npc
