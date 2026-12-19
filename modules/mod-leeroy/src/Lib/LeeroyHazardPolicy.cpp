@@ -620,6 +620,23 @@ std::uint64_t HazardHoldFor(HazardHoldClock& clock, std::uint64_t now)
     return now > clock.startMs ? now - clock.startMs : 0;
 }
 
+void HazardNoteCutRay(std::vector<HazardCutRay>& cut, HazardPoint from, HazardPoint to)
+{
+    float const yards = Distance2d(from, to.x, to.y);
+    if (yards > 0.01f)
+        cut.push_back({(to.x - from.x) / yards, (to.y - from.y) / yards, yards});
+}
+
+bool HazardOnCutRay(std::vector<HazardCutRay> const& cut, HazardPoint from, HazardPoint to)
+{
+    float const dx = to.x - from.x;
+    float const dy = to.y - from.y;
+    // Along the ray at least as far as its refused point, and off its line by no more than rounding (the leg's
+    // points and the step-aside rings are exact multiples of one direction).
+    return std::any_of(cut.begin(), cut.end(), [&](HazardCutRay const& ray)
+        { return dx * ray.ux + dy * ray.uy >= ray.yards - 0.01f && std::fabs(dx * ray.uy - dy * ray.ux) < 0.05f; });
+}
+
 bool HazardMovingThreat(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
     float reach)
 {

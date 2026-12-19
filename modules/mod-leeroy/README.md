@@ -1078,7 +1078,9 @@ training state or pending bot command leaves the body to its owner (nothing adde
   drain every 60 seconds of world time and at shutdown, with the actual interval recorded. At most 64 instance
   windows are retained; `living_poison_overflow ... unrecorded_updates=` makes any loss explicit.
   Near moving hazards, at most six navmesh raycasts check candidate legs/step-aside spots per answer, with
-  dynamic collision checks and no incomplete/direct-path fallback. A hold is for a slime, never for the navmesh
+  dynamic collision checks and no incomplete/direct-path fallback. A ray the navmesh cut short (the core's raycast
+  came back `INCOMPLETE`: a wall or ledge before the point) refuses its farther points without a check of their
+  own (`HazardOnCutRay`, counted as `ray_skipped`), so the six reach the step-aside spots. A hold is for a slime, never for the navmesh
   (2026-12-19): where the walk is clear and only the navmesh refuses it, and no slime comes onto the bot's spot,
   the filter gives the walk back to follow's own core path, guarded each tick as before (counted as `yielded`);
   only a bot in a slime's way with no reachable step aside is held on its current position instead of an
