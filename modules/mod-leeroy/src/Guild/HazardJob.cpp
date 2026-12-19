@@ -131,9 +131,10 @@ struct PoisonRoutes
 {
     std::uint64_t attempts = 0, pathRejected = 0, endRejected = 0, collisionRejected = 0, budgetRejected = 0, waits = 0;
     std::uint32_t rejectedTypes = 0, maxHeightErrorMm = 0;
-    // The waits that held the bot's own spot, by why (HazardLegReason), and the answers that gave the walk back to
-    // follow's own path because only the navmesh refused it (HazardLegReason::Refused with no leg).
-    std::uint64_t heldShut = 0, heldRefused = 0, heldThreat = 0, yielded = 0;
+    // The waits that held the bot's own spot, by why (HazardLegReason; in combat a navmesh refusal holds too), and the
+    // answers that gave the walk back to follow's own path because only the navmesh refused it (Refused or
+    // RefusedShut with no leg), of them those where a moving npc shut the straight walk farther on (RefusedShut).
+    std::uint64_t heldShut = 0, heldRefused = 0, heldThreat = 0, yielded = 0, yieldedShut = 0;
     // Candidates refused with no path check: farther along a ray the navmesh already cut short (HazardOnCutRay).
     std::uint64_t raySkipped = 0;
 };
@@ -201,6 +202,7 @@ void NotePoisonRoutes(MapKey key, PoisonRoutes const& routes, std::uint32_t guid
     total.heldRefused += routes.heldRefused;
     total.heldThreat += routes.heldThreat;
     total.yielded += routes.yielded;
+    total.yieldedShut += routes.yieldedShut;
     total.raySkipped += routes.raySkipped;
     total.attempts += routes.attempts;
     total.pathRejected += routes.pathRejected;
@@ -764,20 +766,24 @@ struct GuardView
     std::optional<HazardPoint> heading;
     std::vector<HazardZone> zones;
 };
+// The walk the bot is on, for HazardMovingThreat: the end of its spline's segment under way. The core's path bends
+// (round a ledge, say), so the straight line to its final end can leave clear while the bot walks on into a slime.
+std::optional<HazardPoint> WalkUnderWay(Player* bot)
+{
+    if (!bot->isMoving() || !bot->movespline || bot->movespline->Finalized())
+        return std::nullopt;
+    G3D::Vector3 const next = bot->movespline->CurrentDestination();
+    return HazardPoint{next.x, next.y, next.z};
+}
+
 std::optional<GuardView> GuardViewOf(std::shared_ptr<Snapshot const> const& current, Player* bot)
 {
     if (MovingZonesFor(current, bot).empty())
         return std::nullopt;
     auto const member = current->aware.find(bot->GetGUID().GetCounter());
     auto const zones = current->zones.find(member->second);
-    GuardView view{PointOf(bot), std::nullopt,
+    return GuardView{PointOf(bot), WalkUnderWay(bot),
         HazardZonesFor(zones->second, bot->GetPhaseMask(), current->tanks.contains(member->first))};
-    if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
-    {
-        G3D::Vector3 const end = bot->movespline->FinalDestination();
-        view.heading = HazardPoint{end.x, end.y, end.z};
-    }
-    return view;
 }
 
 // The exit's last answer for the bot, if it has one (map threads write it, the world thread reads it between them).
@@ -921,12 +927,12 @@ void Summarise(std::uint64_t windowMs, OfflineFighters const& offline)
             counts.allHitEvents, OfflineMembersIn(key, offline));
         auto const& routes = counts.routes;
         if (routes.attempts || routes.waits || routes.yielded)
-            LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={} held_refused={} held_shut={} held_threat={} hold_max_ms={} held_members={} hold_at={},{},{} yielded={} ray_skipped={}",
+            LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={} held_refused={} held_shut={} held_threat={} hold_max_ms={} held_members={} hold_at={},{},{} yielded={} yielded_shut={} ray_skipped={}",
                 key.first, key.second, routes.attempts, routes.pathRejected, routes.endRejected,
                 routes.collisionRejected, routes.budgetRejected, routes.waits, routes.rejectedTypes,
                 routes.maxHeightErrorMm, routes.heldRefused, routes.heldShut, routes.heldThreat, counts.holdMaxMs, counts.heldMembers.size(),
                 std::lround(counts.holdAt.x), std::lround(counts.holdAt.y), std::lround(counts.holdAt.z),
-                routes.yielded, routes.raySkipped);
+                routes.yielded, routes.yieldedShut, routes.raySkipped);
     }
     if (overflow)
         LOG_WARN("module.leeroy", "living_poison_overflow window_ms={} unrecorded_updates={}", windowMs, overflow);
@@ -1287,8 +1293,11 @@ public:
         };
         HazardLegReason why = HazardLegReason::None;
         std::optional<HazardPoint> held;
-        if (auto const leg =
-                HazardMovingLeg(at, goal.answer, waypoint, *zones, reach, step, std::cref(reachable), &why))
+        // Only out of combat does a navmesh refusal give the walk back: in combat follow's long path would keep the
+        // exit's escape waiting for it.
+        bool const mayYield = ai->GetState() == BOT_STATE_NON_COMBAT;
+        if (auto const leg = HazardMovingLeg(
+                at, goal.answer, waypoint, *zones, reach, step, std::cref(reachable), &why, mayYield))
         {
             target = *leg;
             changed = true;
@@ -1300,7 +1309,8 @@ public:
                 switch (why)
                 {
                     case HazardLegReason::Shut: ++routes.heldShut; break;
-                    case HazardLegReason::Refused: ++routes.heldRefused; break;
+                    case HazardLegReason::Refused:
+                    case HazardLegReason::RefusedShut: ++routes.heldRefused; break;
                     case HazardLegReason::Threat: ++routes.heldThreat; break;
                     case HazardLegReason::None: break;
                 }
@@ -1308,8 +1318,12 @@ public:
                     held = at;
             }
         }
-        else if (why == HazardLegReason::Refused)
+        else if (why == HazardLegReason::Refused || why == HazardLegReason::RefusedShut)
+        {
             ++routes.yielded;
+            if (why == HazardLegReason::RefusedShut)
+                ++routes.yieldedShut;
+        }
         NotePoisonRoutes(KeyOf(bot), routes, guid, held);
         if (!changed)
             return false;
@@ -1335,12 +1349,12 @@ public:
         for (HazardZone const& zone : *zones)
             if (InHazard(at, zone, reach))
                 standing.push_back(zone);
-        // A moving npc coming onto the bot's spot, unless another mover's walk (not this exit's own) leaves in time.
-        std::optional<HazardPoint> heading;
-        if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
+        // A moving npc coming onto the bot's spot, unless another mover's walk (not this exit's own, which ends where
+        // the exit sent it) leaves in time along the segment under way.
+        std::optional<HazardPoint> heading = WalkUnderWay(bot);
+        if (heading)
         {
             G3D::Vector3 const end = bot->movespline->FinalDestination();
-            heading = HazardPoint{end.x, end.y, end.z};
             std::lock_guard<std::mutex> lock(memoLock);
             if (auto const exit = exitMemo.find(guid); exit != exitMemo.end() && exit->second.moved
                 && std::hypot(exit->second.answer.x - end.x, exit->second.answer.y - end.y) < 2.0f)

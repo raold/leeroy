@@ -545,7 +545,7 @@ bool HazardStandClear(HazardPoint p, std::vector<HazardZone> const& zones, float
 
 std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std::optional<HazardPoint> waypoint,
     std::vector<HazardZone> const& zones, float reach, float minLeg,
-    std::function<bool(HazardPoint const&)> const& reachable, HazardLegReason* reason)
+    std::function<bool(HazardPoint const&)> const& reachable, HazardLegReason* reason, bool yieldRefused)
 {
     auto const why = [reason](HazardLegReason value)
     {
@@ -565,13 +565,17 @@ std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std
     // npc's path in one walk instead of stopping in it; only while the walk there meets nothing.
     float const length = Distance2d(at, to.x, to.y);
     bool refused = false; // the walk reached a spot to stand on clear, and only `reachable` refused it
+    bool shut = false;    // a moving npc shuts the straight walk before its end
     for (float along = std::min(std::max(kHazardMovingLegYards, minLeg), length);; along += 1.0f)
     {
         along = std::min(along, length);
         float const part = length > 0.001f ? along / length : 1.0f;
         HazardPoint const end{at.x + (to.x - at.x) * part, at.y + (to.y - at.y) * part, at.z + (to.z - at.z) * part};
         if (!WalkClear(at, end, zones, reach))
+        {
+            shut = true;
             break;
+        }
         if (HazardStandClear(end, zones, reach))
         {
             if (!reachable || reachable(end))
@@ -588,10 +592,13 @@ std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std
         // Only the navmesh refused a spot the walk reaches clear, and no slime comes onto this one: a wall holds the
         // bot, not a slime (from a spot against a ledge every straight leg toward him hits it). Follow walks the
         // core's own path, guarded each tick (HazardMovingThreat and the escape): a hold is for a moving npc, never
-        // for the navmesh.
+        // for the navmesh. In combat follow records that path at the escape's own priority, and a long one keeps the
+        // escape waiting for it (playerbots' MaxWaitForMove, up to 5 s): there the bot holds.
         if (refused)
         {
-            why(HazardLegReason::Refused);
+            why(shut ? HazardLegReason::RefusedShut : HazardLegReason::Refused);
+            if (!yieldRefused)
+                return at;
             return std::nullopt;
         }
         why(HazardLegReason::Shut);
