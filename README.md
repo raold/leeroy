@@ -486,7 +486,9 @@ output in `patches/`:
   as far as it can. A phase-2 puddle no longer holds the second winter's
   escape, and a bot whose winter spot or way a puddle covers goes to the
   nearest clear place, or walks round the puddle, instead of circling, looping
-  or standing in the winter ([details](patches/mod-playerbots/LICH_KING.md#phase-2-defile-and-the-valkyrs-patch-0086)).
+  or standing in the winter. No winter step leaves the platform's floor, where
+  the bot would drop through it; a walk round a puddle that runs out of floor
+  holds outside the winter ([details](patches/mod-playerbots/LICH_KING.md#phase-2-defile-and-the-valkyrs-patch-0086)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,
   a healer on the dragon
