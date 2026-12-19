@@ -202,3 +202,14 @@ LEEROY_TEST(HazardTelemetry_TimesEachMembersHoldAndDropsItOnAnAnswerThatDoesNotH
     CHECK_EQ(followHolds.size(), 2u);
     CHECK_EQ(followHolds.count(19), 0u);
 }
+
+// A walk given back to follow's own path is counted though the answer tried no route and waited none.
+LEEROY_TEST(HazardTelemetry_CountsAWalkGivenBackWithNoRouteOrWait)
+{
+    ResetPoison();
+    PoisonRoutes yielded{}; yielded.yielded = 1;
+    NotePoisonRoutes({533, 1}, yielded, 17, std::nullopt);
+    auto const& window = poisonWindows.at({533, 1});
+    CHECK_EQ(window.routes.yielded, 1u);
+    CHECK_EQ(window.routes.attempts, 0u);
+}

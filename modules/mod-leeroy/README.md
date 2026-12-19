@@ -1153,8 +1153,12 @@ training state or pending bot command leaves the body to its owner (nothing adde
   drain every 60 seconds of world time and at shutdown, with the actual interval recorded. At most 64 instance
   windows are retained; `living_poison_overflow ... unrecorded_updates=` makes any loss explicit.
   Near moving hazards, at most six navmesh raycasts check candidate legs/step-aside spots per answer, with
-  dynamic collision checks and no incomplete/direct-path fallback. If none is reachable, the filter returns
-  the current position instead of an unchecked follow goal. `living_poison_routes` reports attempted routes,
+  dynamic collision checks and no incomplete/direct-path fallback. A hold is for a slime, never for the navmesh
+  (2026-12-19): where the walk is clear and only the navmesh refuses it, and no slime comes onto the bot's spot,
+  the filter gives the walk back to follow's own core path, guarded each tick as before (counted as `yielded`);
+  only a bot in a slime's way with no reachable step aside is held on its current position instead of an
+  unchecked follow goal. From a spot against a wall every straight leg toward him hits it, and before this the
+  bot stood still while any slime was within 20 yards. `living_poison_routes` reports attempted routes,
   path/endpoint/collision refusals, exhausted candidate budgets and requested waits for the same instance
   window; these are planning decisions, not proof the bot stopped or avoided damage. Endpoint diagnostics
   retain the maximum height discrepancy in millimetres and rejected path-type flags. Hazard geometry is
@@ -1162,8 +1166,8 @@ training state or pending bot command leaves the body to its owner (nothing adde
   why (`HazardLegReason`): `held_refused` (only the navmesh refused a walk that is clear), `held_shut` (a slime shuts
   the walk) and `held_threat` (a slime comes onto the spot and no reachable step aside was found). `hold_max_ms` is
   the longest one member held (held answers no more than 2 s apart are one hold, `HazardHoldFor`), `held_members`
-  how many members held at all, and `hold_at=x,y,z` where the longest hold stood, in whole yards (`0,0,0` when
-  none held).
+  how many members held at all, `hold_at=x,y,z` where the longest hold stood, in whole yards (`0,0,0` when none
+  held), and `yielded` the answers that gave the walk back to follow's own path. `held_refused` stays 0 now.
 
 **Larger hazards (measured, 2026-11-14).** From the live `Spell.dbc`/`SpellRadius.dbc` and the core's raid
 scripts and world SQL for Naxxramas, Ulduar, Trial of the Crusader, Icecrown Citadel, the Obsidian Sanctum, the

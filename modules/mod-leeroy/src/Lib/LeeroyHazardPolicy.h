@@ -208,12 +208,15 @@ bool HazardFirstCrossingMoves(HazardPoint from, HazardPoint goal, std::vector<Ha
 // kHazardMovingLegYards but never shorter than `minLeg` (HazardDetourStep: a nearer spot would stop follow), when
 // the walk is clear; else the bot's own spot to wait, if HazardStandClear, or the nearest such spot to step aside
 // to. nullopt when no moving zone is near, when the bot stands in a zone (the exit's job), when a zone that stays
-// shuts the way (follow as before), or when no spot to wait on is in reach. With
-// a reachability filter, candidates must pass it; failure holds the current spot
-// instead of returning an unchecked follow goal. `reason`, when given, says why it held (HazardLegReason).
-// Why HazardMovingLeg answered the bot's own spot (a hold): Shut, a moving npc shuts the straight walk before any
-// spot to stand on; Refused, only the reachability filter refused a spot the walk reaches clear; Threat, a moving npc
-// comes onto the bot's spot and no reachable step aside was found (the exit's guard moves it). None: anything else.
+// shuts the way (follow as before), or when no spot to wait on is in reach. With a reachability filter, candidates
+// must pass it. A hold is for a moving npc, never for the navmesh: where only the filter refused a spot the walk
+// reaches clear and the bot may stand where it is, nullopt (follow walks the core's own path, guarded each tick); a
+// bot in a moving npc's way with no reachable step aside holds its spot instead of an unchecked follow goal.
+// `reason`, when given, says why it held or gave the walk back (HazardLegReason).
+// Why HazardMovingLeg answered the bot's own spot (a hold) or nullopt for the navmesh: Shut, a moving npc shuts the
+// straight walk before any spot to stand on (a hold); Refused, only the reachability filter refused a spot the walk
+// reaches clear (nullopt); Threat, a moving npc comes onto the bot's spot and no reachable step aside was found (a
+// hold: the exit's guard moves it). None: anything else.
 enum class HazardLegReason : std::uint8_t
 {
     None,
