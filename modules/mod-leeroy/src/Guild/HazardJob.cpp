@@ -379,13 +379,18 @@ struct HazardScanner
     }
 
     // `ageMs`: how long the object has been a hazard, where the core exposes it.
-    void Note(WorldObject const* object, float radius, bool held = false, std::optional<std::uint32_t> ageMs = {})
+    void Note(WorldObject const* object, float radius, std::uint32_t spell, HazardKind kind, bool held = false,
+        std::optional<std::uint32_t> ageMs = {})
     {
         if (!(radius > 0.0f) || !seen.insert(object->GetGUID()).second)
             return;
         std::uint64_t const id = object->GetGUID().GetRawValue();
-        zones.push_back({object->GetPositionX(), object->GetPositionY(), object->GetPositionZ(), radius, id,
-            object->GetPhaseMask(), held, false});
+        HazardZone zone{object->GetPositionX(), object->GetPositionY(), object->GetPositionZ(), radius, id,
+            object->GetPhaseMask(), held, false};
+        zone.spell = spell;
+        zone.entry = object->GetEntry();
+        zone.kind = kind;
+        zones.push_back(zone);
         if (!ages)
             return;
         if (lastAges)
@@ -407,9 +412,11 @@ struct HazardScanner
     void NoteProximity(Creature const* unit, ProximityHazardRule const& rule)
     {
         float blast = 0.0f;
+        std::uint32_t measuredSpell = rule.blast;
         if (SpellInfo const* info = rule.blast ? sSpellMgr->GetSpellInfo(rule.blast) : nullptr)
         {
             info = sSpellMgr->GetSpellForDifficultyFromSpell(info, unit);
+            measuredSpell = info->Id;
             for (std::uint8_t i = 0; i < MAX_SPELL_EFFECTS; ++i)
                 blast = std::max(blast, info->Effects[i].CalcRadius());
         }
@@ -425,8 +432,12 @@ struct HazardScanner
             next = HazardPoint{point.x, point.y, point.z};
             speed = spline->Velocity();
         }
-        HazardZone const led = HazardLeadZone({unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ(), radius,
-            unit->GetGUID().GetRawValue(), unit->GetPhaseMask(), false, false}, next, speed);
+        HazardZone zone{unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ(), radius,
+            unit->GetGUID().GetRawValue(), unit->GetPhaseMask(), false, false};
+        zone.spell = measuredSpell; // 0: a proximity trigger alone, identified by its entry
+        zone.entry = unit->GetEntry();
+        zone.kind = HazardKind::Proximity;
+        HazardZone const led = HazardLeadZone(zone, next, speed);
         zones.push_back(rule.walks ? HazardHaltedZone(led) : led); // at its path's end it is still a mover
     }
 
@@ -445,7 +456,7 @@ struct HazardScanner
             std::uint32_t const age = Humanizer::StampAgeMs(area->GetUInt32Value(DYNAMICOBJECT_CASTTIME),
                 static_cast<std::uint32_t>(GameTime::GetGameTimeMS().count()));
             Note(area, HazardAvoidRadius(Ids(info->Id), area->GetRadius(), 0.0f, stockCap,
-                whitelist.contains(info->Id)), false, age);
+                whitelist.contains(info->Id)), info->Id, HazardKind::Dynamic, false, age);
         }
     }
 
@@ -466,7 +477,8 @@ struct HazardScanner
             if (!spell || spell->IsPositive() || !PeriodicDamageTrap(spell))
                 continue;
             float const radius = static_cast<float>(info->trap.diameter) / 2.0f + trap->GetCombatReach();
-            Note(trap, HazardAvoidRadius(Ids(spell->Id), radius, 0.0f, stockCap, whitelist.contains(spell->Id)));
+            Note(trap, HazardAvoidRadius(Ids(spell->Id), radius, 0.0f, stockCap, whitelist.contains(spell->Id)),
+                spell->Id, HazardKind::Trap);
         }
     }
 
@@ -486,6 +498,7 @@ struct HazardScanner
             // (HeldAuraHazard), which tanks stand in.
             bool const trigger = unit->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
             float radius = 0.0f;
+            std::uint32_t measuredSpell = 0;
             // Its age: the oldest of the damaging auras whose duration the core keeps (a permanent one has none). Not
             // its spawn, which the core does not keep to the ms: Grobbulus's cloud is harmless and unseen until its
             // aura lands a second after it appears.
@@ -508,16 +521,21 @@ struct HazardScanner
                             float const spellRadius = damage->Effects[j].CalcRadius();
                             float const reach = unit->GetCombatReach();
                             bool const whitelisted = whitelist.contains(damage->Id);
-                            radius = std::max(radius, trigger
+                            float const measured = trigger
                                 ? HazardTriggerZoneRadius(ids, spellRadius, reach, stockCap, whitelisted)
-                                : HazardHeldAuraRadius(ids, spellRadius, reach, whitelisted));
+                                : HazardHeldAuraRadius(ids, spellRadius, reach, whitelisted);
+                            if (measured > radius || (measured == radius && damage->Id < measuredSpell))
+                            {
+                                radius = measured;
+                                measuredSpell = damage->Id; // the spell defining this object's outer boundary
+                            }
                             if (auto const lasted = Humanizer::AuraAgeMs(effect->GetBase()->GetMaxDuration(),
                                     effect->GetBase()->GetDuration()))
                                 age = std::max(age.value_or(0), *lasted);
                             break;
                         }
                 }
-            Note(unit, radius, !trigger, age);
+            Note(unit, radius, measuredSpell, trigger ? HazardKind::Trigger : HazardKind::HeldAura, !trigger, age);
         }
     }
 
@@ -1250,14 +1268,15 @@ public:
         bool const threat = HazardMovingThreat(at, heading, *zones, reach);
         if (standing.empty() && !threat)
         {
-            std::optional<std::uint64_t> const clearAt = HumanizerDelayOn() ? std::optional(NowMs()) : std::nullopt;
+            std::uint64_t const clearAt = NowMs();
+            bool const anchor = HumanizerDelayOn();
             std::lock_guard<std::mutex> lock(memoLock);
             exitMemo.erase(guid);
             exitDelays.erase(guid);
-            if (clearAt)
-                exitClear[guid] = *clearAt; // the humanizer's anchor: a zone known by now it would walk into later
-            if (auto const guard = exitGuards.find(guid); guard != exitGuards.end())
-                guard->second.standing.clear(); // stood clear: whatever it steps into next is an entry
+            if (anchor)
+                exitClear[guid] = clearAt; // the humanizer's anchor: a zone known by now it would walk into later
+            // Stood clear: whatever it steps into next is an entry, unless that zone grew over it meanwhile.
+            NoteHazardPosition(exitGuards[guid], *zones, at, reach, clearAt);
             return false;
         }
         std::uint64_t const now = NowMs();
@@ -1281,9 +1300,10 @@ public:
             std::lock_guard<std::mutex> lock(memoLock);
             auto const found = exitMemo.find(guid);
             // Entries count per zone, into a zone it did not stand in at its last answer and never into one that
-            // moves (it walked onto the bot); an exit planned again inside the same zones counts nothing. A moving
-            // npc coming for it overrides a yield to the zones that stay, for its escape only (HazardExitPlanFor).
-            HazardEntry const entry = NoteHazardZoneEntry(exitGuards[guid], standing, now);
+            // moves or grew over it (it came onto the bot); an exit planned again inside the same zones counts nothing.
+            // A moving npc coming for it overrides a yield to the zones that stay, for its escape only
+            // (HazardExitPlanFor).
+            HazardEntry const entry = NoteHazardPosition(exitGuards[guid], *zones, at, reach, now);
             HazardExitPlan const plan = HazardExitPlanFor(entry, threat);
             yieldStarts = entry == HazardEntry::YieldStarts;
             escapeOnly = plan == HazardExitPlan::EscapeOnly;
@@ -1299,7 +1319,22 @@ public:
                 goal = spot->second.answer;
         }
         if (yieldStarts)
-            LOG_INFO("module.leeroy", "hazard_exit_yield guid={} zones={}", guid, standing.size());
+        {
+            // One yield record, with bounded detail records for overlapping hazards. Never count each
+            // overlap as a separate loop failure. All fields are ids, counts or fixed kind codes.
+            std::sort(standing.begin(), standing.end(), [](auto const& a, auto const& b) { return a.id < b.id; });
+            std::size_t const details = std::min<std::size_t>(standing.size(), 8);
+            auto const& first = standing.front();
+            LOG_INFO("module.leeroy", "hazard_exit_yield guid={} zones={} map={} instance={} spell={} kind={} entry={} hazard={} details={}",
+                guid, standing.size(), bot->GetMapId(), bot->GetInstanceId(), first.spell,
+                HazardKindCode(first.kind), first.entry, first.id, details);
+            for (std::size_t i = 1; i < details; ++i)
+            {
+                auto const& zone = standing[i];
+                LOG_INFO("module.leeroy", "hazard_exit_zone guid={} map={} instance={} spell={} kind={} entry={} hazard={}",
+                    guid, bot->GetMapId(), bot->GetInstanceId(), zone.spell, HazardKindCode(zone.kind), zone.entry, zone.id);
+            }
+        }
         if (yielded)
             return false;
         // Near a moving npc the exit escapes as the step aside does: to a spot to wait on, by a walk it never meets.
