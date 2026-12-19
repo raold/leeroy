@@ -46,7 +46,10 @@ openers and reactions. The actions behind the calls still happen. Code: `talk/fi
   (`Pipeline._fight_waits`, `_fight_hold`) before it is composed, before a fragment typed before
   the pull, and at the send lock when the pull lands while it waits for it; it is said once the
   fight is over and the raid rules let it (the wipe silence, and the debrief, which belongs to the
-  lead and officers), its deadline moved on by the wait (25 minutes in all at most). The raid
+  lead and officers), its deadline moved on by the wait (25 minutes in all at most). The pull's
+  own cancel (`Reactions._on_boss` -> `Pipeline._cancel_refused`, which ends the turns the raid
+  rules refuse in a fight, such as a member's reply) spares it: an answer already composing or
+  typing when the boss engages waits like the rest. The raid
   lead's answers to his questions are owed too: a line it claims never reaches talk or the owed
   watch, so `RaidLeadService` marks its answer (the plan, a brief's answer around its lines, asking
   him to say an order again) through `GuildTurnSource.add(owed=True)`. His raid orders and addon
@@ -72,6 +75,7 @@ openers and reactions. The actions behind the calls still happen. Code: `talk/fi
 - **Stays**: pre-pull lines and post-fight lines (kill cheer, gz, wipe debrief), which are said
   outside the fight. Whispers, say/yell and Discord are untouched.
 - **Logs**: `say_held_fight guid= kind= channel= source= waited_s=` once per held answer;
+  `say_spared_pull guid= kind= channel=` once per answer the pull's cancel spared;
   `say_dropped_fight guid= kind= channel= source= layer=encounter|combat` once per line ended
   (beside `say_dropped reason=fight_silence|combat_quiet`). Codes only, never a text.
 - **Rollback**: `fight_silence = false` restores the raid rules as they were; no migration, no

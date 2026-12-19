@@ -434,6 +434,67 @@ def test_two_raid_lead_answers_in_one_fight_are_both_said_after_it_in_order(stor
     run(main())
 
 
+# -- the pull's cancel (review of #638) -----------------------------------------------------------
+
+
+def test_a_members_answer_in_flight_at_a_raid_pull_is_held_not_cancelled(store, tmp_path, caplog):
+    """The pull's cancel (Reactions._on_boss -> Pipeline._cancel_refused) ended a member's answer
+    to him that was already composed and typing, since the raid rules refuse a member's reply in
+    a fight. With the switch it is spared, waits out the fight and is said after the kill, composed
+    once."""
+    caplog.set_level(logging.INFO)
+    clock = engine_clock()
+
+    async def main():
+        r = quiet(make_rig(store, clock, tmp_path, script=lambda m, msgs: "ready when you are"))
+        await r.event(Group(ts=0, leader_guid=102, raid=True, members=RAID))
+        await r.human("coros you ready?", channel="raid")
+        for _ in range(40):  # until it is composed and typing
+            await r.advance(0.5, step=0.1)
+            if r.chat_calls():
+                break
+        assert r.chat_calls() and r.sent.says() == []
+        assert [t.speaker for t in r.engine.pending_turns()] == [103]  # Coros: no officer, no lead
+        composed = len(r.chat_calls())
+        await r.event(boss("engaged"))
+        await r.advance(120)
+        assert r.sent.says() == [] and len(r.chat_calls()) == composed
+        await r.event(boss("killed"))
+        killed_at = clock.now()
+        await r.advance(60)
+        rows = [u for u in r.utterances() if u["guid"] == 103 and u["kind"] == "reply_human"]
+        assert [u["dropped"] for u in rows] == [None]
+        at = [t for t, s in r.sent.timed_says() if s.guid == 103 and s.text == rows[0]["text"]]
+        assert at and at[0] >= killed_at
+        spared = [m for m in caplog.messages if m.startswith("say_spared_pull")]
+        held = [m for m in caplog.messages if m.startswith("say_held_fight")]
+        assert len(spared) == 1 and "guid=103" in spared[0]
+        assert len(held) == 1 and "guid=103" in held[0]
+    run(main())
+
+
+def test_a_pull_still_cancels_a_line_he_is_not_owed(store, tmp_path, caplog):
+    """Only an answer he is owed is spared: the raid's own planned chatter ends at the pull as
+    before."""
+    caplog.set_level(logging.INFO)
+    clock = engine_clock()
+
+    async def main():
+        r = quiet(make_rig(store, clock, tmp_path))
+        await r.event(Group(ts=0, leader_guid=102, raid=True, members=RAID))
+        for _ in range(200):  # trash: the budget plans a raid-channel line within 150 s
+            await r.advance(1)
+            await r.engine.tick(clock.now())
+            if r.engine.pending_turns():
+                break
+        assert r.engine.pending_turns() and r.sent.says() == []
+        await r.event(boss("engaged"))
+        assert r.engine.pending_turns() == []
+        await r.advance(5)
+        assert not [m for m in caplog.messages if m.startswith("say_spared_pull")]
+    run(main())
+
+
 @pytest.mark.parametrize("pre_pull", [True, False])
 def test_a_pre_pull_line_goes_out_while_a_combat_flag_says_in_combat(store, tmp_path, pre_pull):
     """A bot's combat flag sticks in dungeons, and native's fence reads it: a line marked pre-pull

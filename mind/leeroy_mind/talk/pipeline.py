@@ -1525,10 +1525,16 @@ class Pipeline:
 
     def _cancel_refused(self, now: float) -> None:
         """A fight just started: cancel each pending turn the raid rules now refuse (that turn,
-        not the rest of its job)."""
+        not the rest of its job). With [talk] fight_silence an answer he is owed is spared: it
+        waits for the fight's end (_fight_waits, _fight_hold) and is said after it."""
         for task in list(self._tasks):
             turn = self._current.get(task)
             if turn is not None and not self.raid.allows(turn.speaker, turn.kind, now):
+                meta = next((m for t, m in self._job_items.get(task, ()) if t is turn), None)
+                if meta is not None and self._fight_waits(turn, meta):
+                    log.info("say_spared_pull: guid=%d kind=%s channel=%s", turn.speaker, turn.kind,
+                             turn.channel)
+                    continue
                 self._cancelling[task] = turn
                 task.cancel()
                 del self._current[task]  # not pending any more, even before it unwinds
