@@ -36,6 +36,12 @@ HazardHold Hold(bool journaled, bool present, bool sameLife = true)
 
 float Dist(HazardPoint a, HazardPoint b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
+// A straight walk to `end` as HazardMovingThreat reads a walk: a path of that one point, or none.
+std::vector<HazardPoint> WalkTo(std::optional<HazardPoint> end)
+{
+    return end ? std::vector<HazardPoint>{*end} : std::vector<HazardPoint>{};
+}
+
 HazardSpellIds Ids(std::uint32_t spell, std::uint32_t base = 0, std::uint32_t auraBaseTrigger = 0)
 {
     return {spell, base, auraBaseTrigger};
@@ -939,19 +945,50 @@ LEEROY_TEST(Hazard_InCombatTheNavmeshHoldsABotItWouldGiveBackOutOfCombat)
     CHECK(why == HazardLegReason::Shut);
 }
 
-// The exit judges the walk under way, never the path's final end (review r1 I1): a yielded follow path bends round a
-// ledge, and the straight line to its end can leave the lane clear while the segment under way runs on into the
-// slime. HazardJob takes `heading` from the spline's current segment (CurrentDestination).
-LEEROY_TEST(Hazard_AThreatIsJudgedOnTheSegmentUnderWayNotThePathsEnd)
+// The exit judges the walk along the path under way, never the straight line to its final end (review r1 I1): a
+// yielded follow path bends round a ledge, and that line can leave the lane clear while the path runs on into the
+// slime. HazardJob takes the path from the spline's points still ahead (WalkUnderWay).
+LEEROY_TEST(Hazard_AThreatIsJudgedAlongThePathUnderWayNotTheLineToItsEnd)
 {
     float const reach = 1.5f;
     HazardZone const slime = HazardLeadZone({0, 10, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // walking south
     std::vector<HazardZone> const zones{slime};
     HazardPoint const parked{0, 0, 0};
     // The path runs up the lane toward the slime, then bends off it to its end beside the lane.
-    HazardPoint const segmentEnd{0, 3, 0}, pathEnd{6, 0, 0};
-    CHECK(!HazardMovingThreat(parked, pathEnd, zones, reach)); // by its end the threat would stand down
-    CHECK(HazardMovingThreat(parked, segmentEnd, zones, reach)); // by the walk under way it does not
+    std::vector<HazardPoint> const bent{{0, 6, 0}, {8, 6, 0}};
+    CHECK(!HazardMovingThreat(parked, WalkTo(bent.back()), zones, reach)); // the line to its end would stand down
+    CHECK(HazardMovingThreat(parked, bent, zones, reach)); // the path itself walks up the lane to meet it
+}
+
+// The core lays a path point every 4 yards or so (review r1fix N1): a walk across a lane is judged on the whole
+// crossing, out to kHazardMovingNearYards, not on the step under way, which ends mid-lane. Each later step is judged
+// with the slime where it will be when the bot gets there.
+LEEROY_TEST(Hazard_AWalkAcrossALaneIsJudgedOnTheWholeCrossingNotTheStepUnderWay)
+{
+    float const reach = 1.5f;
+    HazardPoint const west{-3, 0, 0}; // inside the lane's margin, west of its line
+    std::vector<HazardPoint> const across{{1, 0, 0}, {5, 0, 0}, {9, 0, 0}};
+    HazardZone const coming = HazardLeadZone({0, 8, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f);
+    CHECK(HazardMovingThreat(west, WalkTo(across.front()), {coming}, reach)); // the step alone ends in the lane
+    CHECK(!HazardMovingThreat(west, across, {coming}, reach)); // the crossing reaches the far side first
+    // Nearer, the slime reaches the crossing's second step by the time the bot does: the crossing is no way out.
+    HazardZone const close = HazardLeadZone({0, 6.5f, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f);
+    CHECK(HazardMovingThreat(west, across, {close}, reach));
+}
+
+// A path heading away from the slime stands the threat down once it reaches a spot to wait on, though the step under
+// way ends inside the lane's margin; one heading up the lane to meet it does not.
+LEEROY_TEST(Hazard_APathHeadingAwayFromASlimeIsNoThreat)
+{
+    float const reach = 1.5f;
+    HazardZone const slime = HazardLeadZone({0, 10, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // walking south
+    std::vector<HazardZone> const zones{slime};
+    HazardPoint const parked{0, 0, 0};
+    std::vector<HazardPoint> const away{{2, 0, 0}, {6, 0, 0}, {10, 0, 0}};
+    CHECK(HazardMovingThreat(parked, WalkTo(away.front()), zones, reach));
+    CHECK(!HazardMovingThreat(parked, away, zones, reach));
+    std::vector<HazardPoint> const toward{{0, 3, 0}, {0, 7, 0}};
+    CHECK(HazardMovingThreat(parked, toward, zones, reach));
 }
 
 // A hold is timed from its first held answer; one more than kHazardHoldGapMs after the last begins a fresh hold.
@@ -1289,7 +1326,7 @@ HallRun DojoHall(float start, bool aware, bool movingRules, bool chaos = false, 
             std::optional<HazardPoint> heading = bot.dest;
             if (heading && leave && Dist(*heading, *leave) < 2.0f)
                 heading.reset();
-            bool const threat = withGuard && HazardMovingThreat(bot.at, heading, zones, reach);
+            bool const threat = withGuard && HazardMovingThreat(bot.at, WalkTo(heading), zones, reach);
             bool const moving = threat
                 || std::any_of(inside.begin(), inside.end(), [](HazardZone const& z) { return z.moving; });
             bool avoided = false;
@@ -1379,19 +1416,20 @@ LEEROY_TEST(Hazard_AMovingNpcComingOntoAHeldBotIsAThreatBeforeItArrives)
     std::vector<HazardZone> const zones{slime};
     HazardPoint const parked{0, 0, 0};
     CHECK(!HazardAt(parked, zones, reach).has_value()); // the released exit does nothing yet
-    CHECK(HazardMovingThreat(parked, std::nullopt, zones, reach));
-    CHECK(!HazardMovingThreat({5, 0, 0}, std::nullopt, zones, reach)); // beside the lane, past the margin
+    CHECK(HazardMovingThreat(parked, {}, zones, reach));
+    CHECK(!HazardMovingThreat({5, 0, 0}, {}, zones, reach)); // beside the lane, past the margin
     HazardZone const distant = HazardLeadZone({0, 20, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f);
-    CHECK(!HazardMovingThreat(parked, std::nullopt, {distant}, reach)); // more than 2 s away
+    CHECK(!HazardMovingThreat(parked, {}, {distant}, reach)); // more than 2 s away
     HazardZone gone = slime;
     gone.y = -10.0f;
     gone.py = -11.25f; // past the bot, going away
-    CHECK(!HazardMovingThreat(parked, std::nullopt, {gone}, reach));
-    CHECK(!HazardMovingThreat(parked, HazardPoint{6, 0, 0}, zones, reach)); // another mover walks it off in time
-    CHECK(HazardMovingThreat(parked, HazardPoint{0, 3, 0}, zones, reach)); // up the lane to meet it: no
-    CHECK(HazardMovingThreat({6, 0, 0}, HazardPoint{0, 0, 0}, zones, reach) == false); // its spot is clear
+    CHECK(!HazardMovingThreat(parked, {}, {gone}, reach));
+    // Another mover walks it off in time.
+    CHECK(!HazardMovingThreat(parked, WalkTo(HazardPoint{6, 0, 0}), zones, reach));
+    CHECK(HazardMovingThreat(parked, WalkTo(HazardPoint{0, 3, 0}), zones, reach)); // up the lane to meet it: no
+    CHECK(HazardMovingThreat({6, 0, 0}, WalkTo(HazardPoint{0, 0, 0}), zones, reach) == false); // its spot is clear
     // Only npcs that move: a zone that stays is the exit's as before.
-    CHECK(!HazardMovingThreat(parked, std::nullopt, {{0, 3, 0, 1.5f, 2}}, reach));
+    CHECK(!HazardMovingThreat(parked, {}, {{0, 3, 0, 1.5f, 2}}, reach));
 }
 
 // Out of a slime's lane, never ahead of it: the released exit stepped "straight out" of its led circle, which on
@@ -1492,7 +1530,7 @@ std::optional<HazardPoint> ExitFor(Held& bot, std::vector<HazardZone> const& zon
     std::optional<HazardPoint> heading = bot.dest;
     if (heading && bot.memo && bot.moved && Dist(bot.answer, *heading) < 2.0f)
         heading.reset(); // the exit's own walk
-    bool const threat = guardRules && HazardMovingThreat(bot.at, heading, zones, reach);
+    bool const threat = guardRules && HazardMovingThreat(bot.at, WalkTo(heading), zones, reach);
     if (inside.empty() && !threat)
     {
         bot.memo = false;
@@ -1762,14 +1800,14 @@ RestRun DcRest(int lane, float walked, float start, bool guardRules, bool keepTi
         }
         // ReleaseThreatenedWalkers, each world tick: a held walker a moving npc threatens is let go.
         for (Held& bot : party)
-            if (t < bot.heldUntil && HazardMovingThreat(bot.at, bot.dest, zones, 1.5f))
+            if (t < bot.heldUntil && HazardMovingThreat(bot.at, WalkTo(bot.dest), zones, 1.5f))
                 bot.heldUntil = -1.0f;
         // WakeHeldMembers, each pass: a member whose AI an action holds is woken when the exit would move it.
         if (eatRule == 2 && tick % 10 == 0)
             for (Held& bot : party)
             {
                 HazardExitState const exit = ExitStateOf(bot, now);
-                if (bot.alive && t < bot.eatUntil && HazardWakeHeld(bot.at, bot.dest, zones, 1.5f, exit))
+                if (bot.alive && t < bot.eatUntil && HazardWakeHeld(bot.at, WalkTo(bot.dest), zones, 1.5f, exit))
                     bot.eatUntil = -1.0f;
             }
         if (tick % 2 == 0)
@@ -1918,7 +1956,7 @@ ApproachRun RezApproach(int lane, float walked, float start, bool holdRule)
                     rezzer.heldUntil = t + 1.5f;
             }
         }
-        if (holdRule && t < rezzer.heldUntil && HazardMovingThreat(rezzer.at, rezzer.dest, zones, reach))
+        if (holdRule && t < rezzer.heldUntil && HazardMovingThreat(rezzer.at, WalkTo(rezzer.dest), zones, reach))
             rezzer.heldUntil = -1.0f;
         if (tick % 2 == 0 && rezzer.castEnd < 0.0f && t >= rezzer.heldUntil)
             AiTurn(rezzer, zones, version, now, t, goal, true, true);
@@ -2050,25 +2088,26 @@ LEEROY_TEST(Hazard_AHeldBotIsWokenOnlyWhenTheExitWouldMoveIt)
     HazardPoint const at{0, 0, 0};
     HazardZone const coming = HazardLeadZone({0, 12, 0, 1.5f, 1}, HazardPoint{0, -40, 0}, 2.5f); // ~4 s away
     HazardZone const close = HazardLeadZone({0, 7, 0, 1.5f, 2}, HazardPoint{0, -40, 0}, 2.5f);   // within 2 s
-    CHECK(!HazardWakeHeld(at, std::nullopt, {coming}, reach, HazardExitState::Unknown)); // not yet: let it eat
-    CHECK(HazardWakeHeld(at, std::nullopt, {close}, reach, HazardExitState::Unknown));
-    CHECK(HazardWakeHeld(at, std::nullopt, {close}, reach, HazardExitState::Moves));
-    CHECK(!HazardWakeHeld(at, std::nullopt, {close}, reach, HazardExitState::None)); // no way out from here
-    CHECK(!HazardWakeHeld({8, 0, 0}, std::nullopt, {close}, reach, HazardExitState::Unknown)); // beside the lane
-    CHECK(!HazardWakeHeld(at, std::nullopt, {}, reach, HazardExitState::Unknown));
+    CHECK(!HazardWakeHeld(at, {}, {coming}, reach, HazardExitState::Unknown)); // not yet: let it eat
+    CHECK(HazardWakeHeld(at, {}, {close}, reach, HazardExitState::Unknown));
+    CHECK(HazardWakeHeld(at, {}, {close}, reach, HazardExitState::Moves));
+    CHECK(!HazardWakeHeld(at, {}, {close}, reach, HazardExitState::None)); // no way out from here
+    CHECK(!HazardWakeHeld({8, 0, 0}, {}, {close}, reach, HazardExitState::Unknown)); // beside the lane
+    CHECK(!HazardWakeHeld(at, {}, {}, reach, HazardExitState::Unknown));
     HazardZone const pool{0, 0, 0, 3.0f, 3}; // a zone that stays: the stock exit's, not this guard's
-    CHECK(!HazardWakeHeld(at, std::nullopt, {pool}, reach, HazardExitState::Unknown));
+    CHECK(!HazardWakeHeld(at, {}, {pool}, reach, HazardExitState::Unknown));
     // Held on a walk (another mover's, a walk-in group rez holds its AI for): its own walk takes it off first when it
     // runs across the lane to a spot to wait on, not when it runs up the lane at the slime or stops in it.
-    CHECK(!HazardWakeHeld(at, HazardPoint{8, 0, 0}, {close}, reach, HazardExitState::Unknown));
-    CHECK(HazardWakeHeld(at, HazardPoint{0, 10, 0}, {close}, reach, HazardExitState::Unknown));
-    CHECK(HazardWakeHeld(at, HazardPoint{0, -1, 0}, {close}, reach, HazardExitState::Unknown));
+    CHECK(!HazardWakeHeld(at, WalkTo(HazardPoint{8, 0, 0}), {close}, reach, HazardExitState::Unknown));
+    CHECK(HazardWakeHeld(at, WalkTo(HazardPoint{0, 10, 0}), {close}, reach, HazardExitState::Unknown));
+    CHECK(HazardWakeHeld(at, WalkTo(HazardPoint{0, -1, 0}), {close}, reach, HazardExitState::Unknown));
     // The wake reads every zone that concerns the bot, as the exit does (HazardThreatenedFor's view): the same walk
     // across the lane, ending in a zone that stays beside it, reaches no spot to wait on, so the bot is woken; judged
     // on the moving zones alone (above) it was left held.
     HazardZone const bank{10, 0, 0, 3.0f, 4};
-    CHECK(HazardWakeHeld(at, HazardPoint{8, 0, 0}, {close, bank}, reach, HazardExitState::Unknown));
-    CHECK(!HazardWakeHeld(at, HazardPoint{0, -1, 0}, {close}, reach, HazardExitState::None)); // no way out: never
+    CHECK(HazardWakeHeld(at, WalkTo(HazardPoint{8, 0, 0}), {close, bank}, reach, HazardExitState::Unknown));
+    // No way out: never.
+    CHECK(!HazardWakeHeld(at, WalkTo(HazardPoint{0, -1, 0}), {close}, reach, HazardExitState::None));
 }
 
 // The pass reads the exit's last answer between the bot's own updates. A held bot asks the exit nothing, so its
@@ -2093,7 +2132,7 @@ LEEROY_TEST(Hazard_ANoWayOutAnswerStandsOnlyBriefly)
     CHECK(HazardExitStateAt(moves, HazardPoint{0, 0.6f, 0}, asked) == HazardExitState::Unknown);
     // A fresh "no way out" stops the wake and a cast's interrupt (they would only loop); one from 2.5 s ago does not.
     auto const wake = [&](std::uint64_t now)
-    { return HazardWakeHeld(at, std::nullopt, {close}, reach, HazardExitStateAt(none, at, now)); };
+    { return HazardWakeHeld(at, {}, {close}, reach, HazardExitStateAt(none, at, now)); };
     auto const cut = [&](std::uint64_t now)
     {
         return HazardInterruptCast(at, {close}, reach, HazardCast::Preparing, 3.0f, HazardExitStateAt(none, at, now));
@@ -2329,7 +2368,7 @@ HallRez RezInTheHall(int lane, float walked, float aside, float start, bool spot
             ++version;
         }
         for (Held& bot : rezzers) // ReleaseThreatenedWalkers
-            if (t < bot.heldUntil && HazardMovingThreat(bot.at, bot.dest, zones, 1.5f))
+            if (t < bot.heldUntil && HazardMovingThreat(bot.at, WalkTo(bot.dest), zones, 1.5f))
                 bot.heldUntil = -1.0f;
         if (casting >= 0)
         {

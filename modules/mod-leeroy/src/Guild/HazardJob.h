@@ -34,8 +34,8 @@ std::vector<HazardZone> ScanHazardZones(Player* reference, std::vector<HazardPoi
 // their lanes (HazardLaneBands, HazardRezSpots).
 std::vector<HazardBlaster> HazardBlastersNear(Player* bot);
 // World thread, from the last pass, for a member it found aware (false otherwise): the exit's guard would move it
-// (HazardMovingThreat, its walk's end as the heading). A playerbot cannot move while a module holds its AI:
-// GroupRezJob keeps no walker's AI held once it is threatened, and leaves the exit to move it.
+// (HazardMovingThreat along the rest of the path it is on, as the exit judges it). A playerbot cannot move while a
+// module holds its AI: GroupRezJob keeps no walker's AI held once it is threatened, and leaves the exit to move it.
 bool HazardThreatenedFor(Player* bot);
 // World thread, whatever Leeroy.Hazards.Enable says: the owner whose group this job serves (Leeroy.HumanGuid while
 // the module is on, else 0; the dojo's synthetic leader in its training binary), and whether a body of his group is

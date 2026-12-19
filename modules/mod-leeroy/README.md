@@ -986,9 +986,10 @@ training state or pending bot command leaves the body to its owner (nothing adde
   Living Poison lanes end and each slime walked onto them, its 5-yard blast catching several (28 hits, 9 deaths
   between 04:52 and 05:00, 23 of the hits in the last minute). So the exit also answers when a moving npc will come
   onto the bot's spot, within its own radius, the bot's reach and 1.5 yards in the next 2 s, and the walk another
-  mover has the bot on does not reach a spot to wait on first (`HazardMovingThreat`; the bot's own movement's end,
-  unless it is the exit's own walk). Near a moving npc, in its zone or so threatened, it escapes as the step aside
-  does (`HazardEscapeSpots`): rings of 2 yards out to 10, to a spot no npc comes near for the rest of its walk, by a
+  mover has the bot on does not reach a spot to wait on first (`HazardMovingThreat`; along the bot's own path, point
+  by point out to 20 yards, unless it is the exit's own walk). Near a moving npc, in its zone or so threatened, it
+  escapes as the step aside does (`HazardEscapeSpots`): rings of 2 yards out to 10, to a spot no npc comes near for
+  the rest of its walk, by a
   walk that crosses no zone it is not in and never comes nearer a moving npc than its radius plus the bot's reach (or,
   a bot already that near, than it is now), not "straight out" down a lane ahead of the slime; navmesh-checked by the
   same test, 12 candidates, and when walls clip every one of the strict ones, the other tier; the escape under way is
@@ -1085,9 +1086,11 @@ training state or pending bot command leaves the body to its owner (nothing adde
   candidate's height is a straight line between the bot and its goal). A hold is for a slime, never for the
   navmesh (2026-12-19): where the walk is clear and only the navmesh refuses it, and no slime comes onto the bot's
   spot, out of combat the filter gives the walk back to follow's own core path (counted as `yielded`), guarded
-  each tick by the exit, which judges the walk by the spline's segment under way, never the path's final end (the
-  core's path bends round the edge, and the straight line to its end can leave clear while the bot walks on into a
-  slime); in combat it holds instead (counted as `held_refused`), since follow records that path at the escape's
+  each tick by the exit, which judges the walk along the spline's points still ahead, out to 20 yards, each piece
+  with the slimes where they will be when the bot gets there: never by the straight line to the path's end (the
+  core's path bends round the edge, and that line can leave clear while the bot walks on into a slime), nor by the
+  segment under way alone (the core lays a point every 4 yards or so, so that ends mid-lane on a walk across one,
+  2026-12-19 review r1fix N1); in combat it holds instead (counted as `held_refused`), since follow records that path at the escape's
   own priority and a long one would keep the escape waiting for it up to 5 s; only a bot in a slime's way with no
   reachable step aside is held on its current position instead of an unchecked follow goal. From a spot against a
   wall every straight leg toward him hits it, and before this the bot stood still while any slime was within 20

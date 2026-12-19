@@ -742,23 +742,35 @@ std::vector<HazardZone> MovingZonesFor(std::shared_ptr<Snapshot const> const& cu
     return out;
 }
 
-// What the exit's guard judges a bot by, from one published snapshot: where it stands, the end of the walk it is on
+// What the exit's guard judges a bot by, from one published snapshot: where it stands, the rest of the walk it is on
 // (another mover's, if any) and every zone that concerns it (its phases, its tank reading), moving or not, as the exit
 // reads them; none when no moving zone concerns it.
 struct GuardView
 {
     HazardPoint at;
-    std::optional<HazardPoint> heading;
+    std::vector<HazardPoint> path;
     std::vector<HazardZone> zones;
 };
-// The walk the bot is on, for HazardMovingThreat: the end of its spline's segment under way. The core's path bends
-// (round a ledge, say), so the straight line to its final end can leave clear while the bot walks on into a slime.
-std::optional<HazardPoint> WalkUnderWay(Player* bot)
+// The walk the bot is on, for HazardMovingThreat: its spline's points still ahead, from the end of the segment under
+// way, until they run kHazardMovingNearYards past the bot (empty when it is not walking). The core's path bends (round
+// a ledge, say), so the straight line to its final end can leave clear while the bot walks on into a slime; and it
+// lays a point every 4 yards or so, so the segment under way alone ends mid-lane on a walk across one.
+std::vector<HazardPoint> WalkUnderWay(Player* bot)
 {
-    if (!bot->isMoving() || !bot->movespline || bot->movespline->Finalized())
-        return std::nullopt;
-    G3D::Vector3 const next = bot->movespline->CurrentDestination();
-    return HazardPoint{next.x, next.y, next.z};
+    std::vector<HazardPoint> path;
+    if (!bot->isMoving() || !bot->movespline || !bot->movespline->Initialized() || bot->movespline->Finalized())
+        return path;
+    Movement::MoveSpline::MySpline const& spline = bot->movespline->_Spline();
+    HazardPoint from = PointOf(bot);
+    float yards = 0.0f;
+    for (int i = bot->movespline->_currentSplineIdx() + 1; i <= spline.last() && yards < kHazardMovingNearYards; ++i)
+    {
+        G3D::Vector3 const& point = spline.getPoint(i);
+        path.push_back({point.x, point.y, point.z});
+        yards += std::hypot(point.x - from.x, point.y - from.y);
+        from = path.back();
+    }
+    return path;
 }
 
 std::optional<GuardView> GuardViewOf(std::shared_ptr<Snapshot const> const& current, Player* bot)
@@ -866,7 +878,7 @@ void WakeHeldMembers(std::vector<Player*> const& aware)
         if (!ai || !ai->IsActionDurationActive() || !bot->IsAlive())
             continue;
         std::optional<GuardView> const view = GuardViewOf(current, bot);
-        if (!view || !HazardWakeHeld(view->at, view->heading, view->zones, bot->GetCombatReach(),
+        if (!view || !HazardWakeHeld(view->at, view->path, view->zones, bot->GetCombatReach(),
                 ExitStateAt(bot, view->at)))
             continue;
         HazardWakeFacts const held = WakeFactsOf(bot, ai, false);
@@ -1334,17 +1346,17 @@ public:
             if (InHazard(at, zone, reach))
                 standing.push_back(zone);
         // A moving npc coming onto the bot's spot, unless another mover's walk (not this exit's own, which ends where
-        // the exit sent it) leaves in time along the segment under way.
-        std::optional<HazardPoint> heading = WalkUnderWay(bot);
-        if (heading)
+        // the exit sent it) leaves in time along the path under way.
+        std::vector<HazardPoint> path = WalkUnderWay(bot);
+        if (!path.empty())
         {
             G3D::Vector3 const end = bot->movespline->FinalDestination();
             std::lock_guard<std::mutex> lock(memoLock);
             if (auto const exit = exitMemo.find(guid); exit != exitMemo.end() && exit->second.moved
                 && std::hypot(exit->second.answer.x - end.x, exit->second.answer.y - end.y) < 2.0f)
-                heading.reset();
+                path.clear();
         }
-        bool const threat = HazardMovingThreat(at, heading, *zones, reach);
+        bool const threat = HazardMovingThreat(at, path, *zones, reach);
         if (standing.empty() && !threat)
         {
             std::optional<std::uint64_t> const clearAt = HumanizerDelayOn() ? std::optional(NowMs()) : std::nullopt;
@@ -1613,7 +1625,7 @@ bool HazardThreatenedFor(Player* bot)
         current = snapshot;
     }
     std::optional<GuardView> const view = GuardViewOf(current, bot);
-    return view && HazardMovingThreat(view->at, view->heading, view->zones, bot->GetCombatReach());
+    return view && HazardMovingThreat(view->at, view->path, view->zones, bot->GetCombatReach());
 }
 
 std::uint32_t HazardContextOwner()
