@@ -39,7 +39,8 @@ def add_parser(sub) -> None:
     yogg.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     poison = cmds.add_parser("poison-acceptance",
                              help="a dungeon-clear-led party in Naxxramas' Living Poison hall: crossing, resting or a rez in its lanes")
-    poison.add_argument("--case", required=True, choices=("cross", "rest", "rez", "rez-solo", "clouds", "follow"))
+    poison.add_argument("--case", required=True,
+                        choices=("cross", "rest", "rez", "rez-solo", "clouds", "follow", "lead-cross"))
     poison.add_argument("--runs", type=int, default=3, help="consecutive runs of the case (default 3); it passes only if all pass, and fewer than 3 is a sample, never a pass")
     humanizer = cmds.add_parser("humanizer-ab",
                                 help="paired runs of a case with mod-leeroy's humanizer off (measuring) and on, judged "

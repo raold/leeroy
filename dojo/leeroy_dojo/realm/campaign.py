@@ -22,6 +22,7 @@ GATES = {
     "poison-rest": ("poison", ("rest",)),
     "poison-rez": ("poison", ("rez",)),
     "poison-rez-solo": ("poison", ("rez-solo",)),
+    "poison-lead-cross": ("poison", ("lead-cross",)),
 }
 
 

@@ -226,6 +226,69 @@ DOJO_TEST(the_follow_walk_stays_beyond_the_hazard_scan_of_every_lane)
     CHECK(std::fabs(LaneYards(3158.8f, -3174.2f, LaneHeads[2], LaneEnds[2]) - 10.f) < 0.01f);
 }
 
+DOJO_TEST(the_ledge_stands_in_reach_of_lane_three_off_every_walk_and_his_stop_beyond_the_scan)
+{
+    // Lane 3's slimes engage the filter's moving leg (20 yards) for every member, and no member stands in a walk or
+    // on its end, where a slime would blow up at the start (1.5 yards; the blast is 5).
+    for (WalkPoint const& spot : LedgeSpots)
+    {
+        CHECK(LaneYards(spot.x, spot.y, LaneHeads[2], LaneEnds[2]) < 20.f);
+        for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
+            CHECK(LaneYards(spot.x, spot.y, LaneHeads[lane], LaneEnds[lane]) >= 7.f);
+        CHECK(std::hypot(spot.x - LedgeOwner.x, spot.y - LedgeOwner.y) < 10.f); // with him when he sets out
+    }
+    // Members a yard apart along the edge, from its end nearest the lane.
+    for (std::size_t i = 1; i < LedgeSpots.size(); ++i)
+    {
+        float const apart = std::hypot(LedgeSpots[i].x - LedgeSpots[i - 1].x, LedgeSpots[i].y - LedgeSpots[i - 1].y);
+        CHECK(apart > 1.f && apart < 1.6f);
+        CHECK(LaneYards(LedgeSpots[i].x, LedgeSpots[i].y, LaneHeads[2], LaneEnds[2])
+            > LaneYards(LedgeSpots[i - 1].x, LedgeSpots[i - 1].y, LaneHeads[2], LaneEnds[2]));
+    }
+    // His stop: the hazard job's scan (70 yards) holds no slime there, so the party ends out of every lane's reach.
+    for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
+        CHECK(LaneYards(LedgeStop.x, LedgeStop.y, LaneHeads[lane], LaneEnds[lane]) >= 70.f);
+    // The walk from the ledge to his stop crosses the lanes: the stop lies past every lane's walk from the ledge.
+    for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
+        CHECK(LedgeStop.x < LaneEnds[lane].x && LedgeOwner.x > LaneEnds[lane].x);
+}
+
+DOJO_TEST(a_hold_runs_from_its_first_still_tick_and_any_move_or_busy_tick_ends_it)
+{
+    CHECK(LeadHeld(false, true, 0));
+    CHECK(!LeadHeld(true, true, 0));                   // moving
+    CHECK(!LeadHeld(false, false, 0));                 // at its formation spot: nothing to follow
+    CHECK(!LeadHeld(false, true, BusyCasting));        // a cast keeps it, not the filter
+    LeadHold hold;
+    CHECK(LeadSample(hold, true, 100));                // begins
+    CHECK(!LeadSample(hold, true, 120));
+    CHECK(hold.runMs == 220 && hold.maxMs == 220);
+    CHECK(!LeadSample(hold, false, 100));              // a move ends it
+    CHECK(hold.runMs == 0 && hold.maxMs == 220);
+    CHECK(LeadSample(hold, true, 100));                // a new hold
+    for (int i = 0; i < 30; ++i)
+        LeadSample(hold, true, 100);
+    CHECK(hold.runMs == 3100 && hold.maxMs == 3100 && hold.maxMs > LeadHoldLimitMs);
+    LeadSample(hold, false, 100);
+    LeadSample(hold, true, 50);
+    CHECK(hold.runMs == 50 && hold.maxMs == 3100);     // the longest stays
+}
+
+DOJO_TEST(a_member_is_near_him_from_its_first_tick_within_ten_yards_after_his_stop)
+{
+    std::int32_t nearMs = -1;
+    LeadNear(nearMs, 0, 25.f);
+    LeadNear(nearMs, 4000, 10.5f);
+    CHECK(nearMs == -1);
+    LeadNear(nearMs, 6200, 9.9f);
+    CHECK(nearMs == 6200);
+    LeadNear(nearMs, 9000, 3.f);                       // the first time stays
+    CHECK(nearMs == 6200);
+    std::int32_t already = -1;
+    LeadNear(already, 0, LeadNearYards);               // with him when he stops
+    CHECK(already == 0 && std::uint32_t(already) <= LeadNearWithinMs);
+}
+
 DOJO_TEST(the_walk_goes_out_to_the_last_point_and_back_in_legs_of_about_fifteen_yards)
 {
     std::array<std::size_t, WalkLegs> targets{};

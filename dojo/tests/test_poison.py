@@ -684,7 +684,9 @@ class RezSoloTest(unittest.TestCase):
 
 class CampaignWiringTest(unittest.TestCase):
     def test_the_three_cases_are_campaign_gates_that_recheck_the_saved_verdict(self):
-        self.assertTrue({"poison-cross", "poison-rest", "poison-rez", "poison-rez-solo"} <= set(campaign.GATES))
+        self.assertTrue({"poison-cross", "poison-rest", "poison-rez", "poison-rez-solo", "poison-lead-cross"}
+                        <= set(campaign.GATES))
+        self.assertEqual(campaign.GATES["poison-lead-cross"], ("poison", ("lead-cross",)))
         self.assertEqual(campaign.GATES["poison-rez-solo"], ("poison", ("rez-solo",)))
         source = dict(revisions={"source": "c"})
         o = observation("rez", token="t")
@@ -1001,7 +1003,8 @@ class FollowTest(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('how != "follow"', source)
         # His addN habits (stock follow under him, the arrow formation), never the filled raid's `-follow`.
-        self.assertIn('if (scenario == "follow") Leeroy::Guild::RaidHabits(p, human);', source)
+        self.assertIn('if (scenario == "follow" || scenario == "lead-cross") Leeroy::Guild::RaidHabits(p, human);',
+                      source)
         self.assertIn('#include "Guild/RaidAssembly.h"', source)
         # No clear in this case, and the owner walks by the server's own movement, not a teleport.
         follow_branch = source[source.index('if (scenario == "follow")\n'):source.index("DungeonClear(human, true);")]
@@ -1170,6 +1173,177 @@ class FollowRunTest(unittest.TestCase):
         self.assertTrue(report["ok"], report.get("problems"))
         self.mocks["feed"].assert_not_called()
         self.assertTrue(any(c == "dojo poison start dojo-x follow" for c in self.client.sent))
+
+
+ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_rejected=12 end_rejected=0 collision_rejected=0 "
+          "budget_rejected=0 waits=6 rejected_types=4 max_height_error_mm=310 held_refused=0 held_shut=4 held_threat=2 "
+          "hold_max_ms={hold} held_members=3 hold_at=3165,-3172,294 yielded=30 ray_skipped=55\n")
+
+
+def lead_member(i, ledge=True, hold=900, near=4000):
+    return dict(slot=i, guid=100 + i, ledge=ledge, hold_max_ms=hold, hold_at=[3165.0, -3172.0], near_ms=near)
+
+
+def lead_block(members=None, **changes):
+    """The native lead block of a clean run: he set out from the ledge with every member against it, walked once to
+    his stop, and every member stood near him 4 s after it, none held longer than 0.9 s."""
+    members = members if members is not None else [lead_member(i) for i in range(9)]
+    block = dict(set_out=True, stop_ms=21000, moves=1, ledge_members=sum(m["ledge"] for m in members),
+                 stop=[3050.0, -3136.0], probe_yards=4.0, hold_limit_ms=3000, near_yards=10.0, near_within_ms=15000,
+                 members=members)
+    block.update(changes)
+    return block
+
+
+def lead_observation(token="run", **changes):
+    o = observation("lead-cross", token=token)
+    o.update(lead=lead_block())
+    o.update(changes)
+    return o
+
+
+class LeadCrossTest(unittest.TestCase):
+    """The owner's own lead from the hall's ledge across the lanes' ends: a hold is for a slime, never the navmesh."""
+
+    def judge(self, o, text=LOG + ROUTES.format(hold=1800)):
+        return poison.verdict(o, poison.log_counts(text, 7), token="run", case="lead-cross")
+
+    def test_a_clean_lead_passes_and_reports_the_filter_s_own_holds(self):
+        result = self.judge(lead_observation())
+        self.assertTrue(result["ok"], result["problems"])
+        summary = result["measured"]["lead"]
+        self.assertEqual((summary["ledge_members"], summary["hold_max_ms"], summary["held_over_limit"],
+                          summary["near_max_ms"], summary["not_near"]), (9, 900, 0, 4000, 0))
+        self.assertEqual(result["measured"]["routes"], dict(routes_windows=1, hold_max_ms=1800, held_refused=0,
+                                                            held_shut=4, held_threat=2, yielded=30, ray_skipped=55))
+        # A build from before the counters logs no routes fields: nothing to read, and the fixture's own rule stands.
+        older = self.judge(lead_observation(), text=LOG)
+        self.assertTrue(older["ok"], older["problems"])
+        self.assertIsNone(older["measured"]["routes"]["hold_max_ms"])
+
+    def test_a_member_held_over_three_seconds_fails_the_candidate(self):
+        members = [lead_member(i) for i in range(9)]
+        members[4] = lead_member(4, hold=3001)
+        result = self.judge(lead_observation(lead=lead_block(members)))
+        self.assertEqual(result["plumbing_problems"], [])
+        self.assertTrue(any("1 members stood still" in p and "3001 ms" in p for p in result["behavior_problems"]),
+                        result["behavior_problems"])
+        self.assertTrue(self.judge(lead_observation(lead=lead_block([lead_member(i, hold=3000) for i in range(9)])))["ok"])
+        # mod-leeroy's own count of a filter hold fails it too, whatever the fixture saw.
+        filtered = self.judge(lead_observation(), text=LOG + ROUTES.format(hold=3400))
+        self.assertTrue(any("hazard filter held a member 3400 ms" in p for p in filtered["behavior_problems"]),
+                        filtered["behavior_problems"])
+
+    def test_every_member_must_come_near_him_within_fifteen_seconds_of_his_stop(self):
+        members = [lead_member(i) for i in range(9)]
+        members[2] = lead_member(2, near=15001)
+        members[7] = lead_member(7, near=-1)
+        result = self.judge(lead_observation(lead=lead_block(members)))
+        self.assertEqual(result["plumbing_problems"], [])
+        self.assertIn("2 members were not within 10 yards of him within 15 s of his stop", result["behavior_problems"])
+        self.assertIsNone(result["measured"]["lead"]["near_max_ms"])
+        edge = [lead_member(i, near=15000) for i in range(9)]
+        self.assertTrue(self.judge(lead_observation(lead=lead_block(edge)))["ok"])
+
+    def test_a_hit_or_a_death_fails_the_lead(self):
+        hit = self.judge(lead_observation(poison_hit_events=1))
+        self.assertIn("a member took Living Poison damage", hit["behavior_problems"])
+        died = self.judge(lead_observation(deaths=[dict(slot=3, killer_entry=16027, at_ms=9000, by_living_poison=True)]))
+        self.assertIn("a member died to the Living Poison", died["behavior_problems"])
+
+    def test_a_run_that_met_no_ledge_or_never_reached_his_stop_is_plumbing(self):
+        few = [lead_member(i, ledge=i < 4) for i in range(9)]
+        cases = ((dict(lead=lead_block(few)), "4 of 9 members stood against the ledge"),
+                 (dict(lead=lead_block([lead_member(i, near=-1) for i in range(9)], stop_ms=-1, moves=3)),
+                  "never reached his stop"),
+                 (dict(lead=lead_block([lead_member(i, ledge=False, near=-1) for i in range(9)], set_out=False,
+                                       stop_ms=-1, moves=0)), "never set out"),
+                 (dict(slime_seen_samples=0), "no Living Poison slime"),
+                 (dict(lead=None), "invalid lead"))
+        for changes, words in cases:
+            result = self.judge(lead_observation(**changes))
+            self.assertFalse(result["ok"])
+            self.assertTrue(any(words in p for p in result["plumbing_problems"]), (words, result["plumbing_problems"]))
+        windowless = self.judge(lead_observation(), text="")
+        self.assertTrue(any("never logged living_poison_minute" in p for p in windowless["plumbing_problems"]))
+
+    def test_an_inconsistent_lead_block_is_invalid(self):
+        self.assertTrue(poison.lead_valid(lead_block()))
+        for broken in (
+                lambda b: b.update(ledge_members=8),                       # the count disagrees with the rows
+                lambda b: b.update(hold_limit_ms=5000),                    # the native limit drifted from the verdict's
+                lambda b: b.update(near_yards=12.0),
+                lambda b: b["members"].pop(),
+                lambda b: b["members"][0].update(slot=4),
+                lambda b: b["members"][1].update(hold_max_ms=-5),
+                lambda b: b["members"][2].update(near_ms=-2),
+                lambda b: b["members"][3].update(hold_at=[1.0]),
+                lambda b: b["members"][4].update(ledge="yes"),
+                lambda b: b.update(stop_ms=-1),                            # near before his stop
+                lambda b: b.update(set_out=False),                         # walks and a stop with no set-out
+                lambda b: b.update(moves=True)):
+            block = lead_block()
+            broken(block)
+            self.assertFalse(poison.lead_valid(block), broken)
+
+    def test_routes_lines_count_only_the_measured_instance(self):
+        text = (ROUTES.format(hold=1200) + ROUTES.format(hold=2600)
+                + ROUTES.format(hold=9000).replace("instance=7", "instance=8")
+                + ROUTES.format(hold=9000).replace("map=533", "map=649"))
+        found = poison.log_counts(text, 7)
+        self.assertEqual((found["routes_windows"], found["hold_max_ms"], found["held_shut"], found["yielded"],
+                          found["ray_skipped"]), (2, 2600, 8, 60, 110))
+        none = poison.log_counts(LOG, 7)
+        self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"]), (0, None, None))
+
+    def test_the_native_fixture_leads_from_the_ledge_with_no_clear(self):
+        source = NativeSourceTest.source
+        geometry = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(
+            encoding="utf-8")
+        self.assertIn('&& how != "lead-cross")', source)
+        # His addN habits, no clear: the arrive branch sets the party down and leaves before `dc on`.
+        branch = source[source.index('if (scenario == "lead-cross")\n'):source.index("DungeonClear(human, true);")]
+        self.assertIn("PlaceLedge(human);", branch)
+        self.assertIn('Phase("ledge");', branch)
+        self.assertNotIn('DungeonClear(human, true)', source[source.index("void LeadTick"):source.index(
+            "void FollowOwner")])
+        # He is unattackable for the case and restored at cleanup; he walks by the server's own movement.
+        self.assertIn("human->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE);", source)
+        self.assertIn('if (scenario == "lead-cross") human->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE);', source)
+        self.assertIn("MovePoint(0, LedgeStop.x, LedgeStop.y, LedgeStop.z, FORCED_MOVEMENT_RUN);", source)
+        # Against the ledge as the filter meets it: a straight navmesh raycast cut short.
+        self.assertIn("path.SetUseRaycast(true);", source)
+        self.assertIn("(path.GetPathType() & PATHFIND_INCOMPLETE) != 0", source)
+        # A hold: no move while stock follow's own test wants one and nothing keeps it busy.
+        self.assertIn("LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff)", source)
+        self.assertIn("LeadNear(leadNear[i], observeMs - uint32(leadStopMs), p->GetExactDist2d(human));", source)
+        self.assertIn('{"lead", leadJson}', source)
+        # The native limits are the verdict's.
+        self.assertIn("LeadHoldLimitMs = %d, LeadNearWithinMs = %d;" % (poison.LEAD_HOLD_LIMIT_MS,
+                                                                       poison.LEAD_NEAR_WITHIN_MS), geometry)
+        self.assertIn("LeadNearYards = %g.f;" % poison.LEAD_NEAR_YARDS, geometry)
+        self.assertIn("inline constexpr std::array<WalkPoint, 9> LedgeSpots", geometry)
+
+
+class LeadCrossRunTest(unittest.TestCase):
+    setUp, start, stop, retain, ra = RunTest.setUp, RunTest.start, RunTest.stop, RunTest.retain, RunTest.ra
+
+    def test_the_lead_case_runs_with_the_mechanic_feed_and_without_smart_rest(self):
+        seen = {}
+
+        def start(layout, log=print):
+            seen["dc"] = (self.root / "configs/modules/mod_dungeon_clear.conf").read_text(encoding="utf-8")
+            self.start(layout)
+        self.mocks["start"].side_effect = start
+        self.log_text = LOG + ROUTES.format(hold=1500)
+        self.client = FakeClient([lead_observation(token="dojo-x")])
+        with patch.object(poison.uuid, "uuid4", return_value=SimpleNamespace(hex="x")):
+            report = poison.run(self.layout, case="lead-cross", log=lambda _: None)
+        self.assertTrue(report["ok"], report.get("problems"))
+        self.mocks["feed"].assert_called_once()
+        self.assertTrue(any(c == "dojo poison start dojo-x lead-cross" for c in self.client.sent))
+        self.assertIn("SmartRest = 0", seen["dc"])
+        self.assertEqual(report["log_counts"]["hold_max_ms"], 1500)
 
 
 if __name__ == "__main__":

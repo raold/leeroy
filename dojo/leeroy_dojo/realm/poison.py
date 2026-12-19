@@ -26,6 +26,18 @@ tick stock follow's own test turned true before it: its formation spot beyond th
 spot came back inside the stop and stayed (`arrived`: nothing to follow), with what kept the member busy and the casts
 it began in its hold (follow_start). It passes with no death and members following every leg (at most 2% of the timed
 starts never moved); the humanizer A/B (`humanizer-ab --case poison-follow`) reads the rest.
+
+`lead-cross` is the owner's own lead across the lanes, the hold the 2026-12-19 report found. The hazard filter held his
+party at the hall's ledge while slimes walked, because the navmesh cut every straight leg toward him. Here the members
+take his addN habits with no clear and stand a yard off the edge of the trench south-east of the lanes' ends, with lane
+3's slimes within 20 yards. He walks from beside them across the lanes' ends to (3050, -3136). He is unattackable, so
+no slime blows up on him. It passes with:
+- no hit and no death;
+- no member held for more than 3 s in a row: standing still while stock follow wanted it to move, as the fixture sees
+  it, and mod-leeroy's own `living_poison_routes hold_max_ms` when the build logs it;
+- every member within 10 yards of him within 15 s of his stop.
+The run measured something only if at least LEAD_MIN_LEDGE members stood against the ledge when he set out (their
+straight raycast 4 yards toward his stop came back cut short) and he reached his stop.
 """
 import json
 import math
@@ -39,7 +51,7 @@ from .layout import LayoutError, read_conf
 from .mechanics import MechanicConnection
 from .ra import RaError
 
-CASES = ("cross", "rest", "rez", "rez-solo", "clouds", "follow")
+CASES = ("cross", "rest", "rez", "rez-solo", "clouds", "follow", "lead-cross")
 # The clouds case: DojoPoison.cpp's CloudRounds rounds of one cloud under each of the 9 members. The observation must
 # show every round placed (8 members alive at least), the cloud's poison seen, no summon refused and at most
 # CLOUD_MAX_UNSTARTED clouds whose poison never began. The fight is a covariate (combat and dummy shares), not a gate:
@@ -60,6 +72,18 @@ STAYED_MS = 7000
 # cloud).
 FOLLOW_LEGS = 8
 FOLLOW_STILL_SHARE = 0.02
+# The lead-cross case (DojoPoison.cpp's LeadTick, DojoPoisonGeometry.h's Lead* rules):
+# - at least LEAD_MIN_LEDGE of the 9 members stand against the ledge when he sets out, else the run met no navmesh
+#   refusal and measured nothing;
+# - no member is held longer than LEAD_HOLD_LIMIT_MS in a row;
+# - every member comes within LEAD_NEAR_YARDS of him within LEAD_NEAR_WITHIN_MS of his stop.
+LEAD_MIN_LEDGE = 5
+LEAD_HOLD_LIMIT_MS = 3000
+LEAD_NEAR_YARDS = 10.0
+LEAD_NEAR_WITHIN_MS = 15000
+# mod-leeroy's per-minute `living_poison_routes` fields that the lead-cross case reads (newer builds only): the longest
+# hold is a maximum over the windows, the rest are sums.
+ROUTE_SUMS = ("held_refused", "held_shut", "held_threat", "yielded", "ray_skipped")
 REZ_CASES = ("rez", "rez-solo")
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
 # with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
@@ -120,7 +144,7 @@ def finished_in_window(crossed_ms, leader_ms, window_ms=CROSS_WINDOW_MS):
 def log_counts(text, instance):
     """What mod-leeroy's own log says about the measured instance: only counts and codes are read. Also which native rez
     starts were group rez's own (GROUP_REZ_CAST's pairing above)."""
-    windows, blocked, refused, group_rez, logged, unpaired, spots = [], {}, {}, [], [], 0, []
+    windows, blocked, refused, group_rez, logged, unpaired, spots, routes = [], {}, {}, [], [], 0, [], []
     starts = []  # (line index, fields) of the native rez starts not yet claimed
     for index, line in enumerate(text.splitlines()):
         if "living_poison_minute" in line:
@@ -131,6 +155,10 @@ def log_counts(text, instance):
                                         bot_samples=int(f["bot_samples"]), hazard_samples=int(f["hazard_samples"])))
             except (KeyError, ValueError):
                 continue
+        elif "living_poison_routes" in line:
+            f = _fields(line)
+            if f.get("map") == "533" and f.get("instance", "").isdigit() and int(f["instance"]) == instance:
+                routes.append(f)
         elif "group_rez_blocked" in line:
             reason = _fields(line).get("reason")
             if reason:
@@ -160,7 +188,13 @@ def log_counts(text, instance):
                     break
             else:
                 unpaired += 1
+    def route(key, combine):
+        values = [int(f[key]) for f in routes if f.get(key, "").isdigit()]
+        return combine(values) if values else None
+
     return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
+                routes_windows=len(routes), hold_max_ms=route("hold_max_ms", max),
+                **{key: route(key, sum) for key in ROUTE_SUMS},
                 bot_samples=sum(w["bot_samples"] for w in windows),
                 hazard_samples=sum(w["hazard_samples"] for w in windows),
                 group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez),
@@ -411,6 +445,52 @@ def follow_outcome(summary):
     return []
 
 
+def lead_valid(lead):
+    """The native lead block: his set-out, stop and walks, the members against the ledge, and one row per member that
+    agrees with them. Its limits must be the verdict's own."""
+    if not isinstance(lead, dict) or type(lead.get("set_out")) is not bool:
+        return False
+    if any(type(lead.get(key)) is not int for key in ("stop_ms", "moves", "ledge_members", "hold_limit_ms",
+                                                         "near_within_ms")):
+        return False
+    if (lead["hold_limit_ms"] != LEAD_HOLD_LIMIT_MS or lead["near_within_ms"] != LEAD_NEAR_WITHIN_MS
+            or type(lead.get("near_yards")) not in (int, float) or lead["near_yards"] != LEAD_NEAR_YARDS):
+        return False
+    members = lead.get("members")
+    if not isinstance(members, list) or len(members) != 9:
+        return False
+    for m in members:
+        if (not isinstance(m, dict) or type(m.get("slot")) is not int or type(m.get("ledge")) is not bool
+                or type(m.get("hold_max_ms")) is not int or m["hold_max_ms"] < 0
+                or type(m.get("near_ms")) is not int or m["near_ms"] < -1):
+            return False
+        at = m.get("hold_at")
+        if not isinstance(at, list) or len(at) != 2 or any(type(v) not in (int, float) for v in at):
+            return False
+    if sorted(m["slot"] for m in members) != list(range(9)):
+        return False
+    if lead["ledge_members"] != sum(m["ledge"] for m in members) or lead["stop_ms"] < -1 or lead["moves"] < 0:
+        return False
+    if not lead["set_out"] and (lead["moves"] or lead["stop_ms"] >= 0 or lead["ledge_members"]):
+        return False
+    # Near is counted from his stop only.
+    return lead["stop_ms"] >= 0 or all(m["near_ms"] == -1 for m in members)
+
+
+def lead_summary(lead):
+    """The lead-cross case's readout: his stop and walks, the ledge count, the longest hold and the members over the
+    limit, and when each member came near him after his stop (never: -1)."""
+    members = sorted(lead["members"], key=lambda m: m["slot"])
+    near = [m["near_ms"] for m in members]
+    return dict(stop_ms=lead["stop_ms"], moves=lead["moves"], ledge_members=lead["ledge_members"],
+                hold_max_ms=max(m["hold_max_ms"] for m in members),
+                held_over_limit=sum(1 for m in members if m["hold_max_ms"] > LEAD_HOLD_LIMIT_MS),
+                near_max_ms=max(near) if min(near) >= 0 else None,
+                not_near=sum(1 for n in near if n < 0 or n > LEAD_NEAR_WITHIN_MS),
+                members=[dict(slot=m["slot"], ledge=m["ledge"], hold_max_ms=m["hold_max_ms"], hold_at=m["hold_at"],
+                              near_ms=m["near_ms"]) for m in members])
+
+
 def verdict(o, counts, *, token, case):
     """Plumbing problems mean the run measured nothing; behaviour problems are the candidate's failures."""
     plumbing, behavior = [], []
@@ -450,6 +530,9 @@ def verdict(o, counts, *, token, case):
                         if case == "clouds" and clouds_valid(o.get("clouds")) else None,
                         follow=follow_summary(o["follow"], _tick(o))
                         if case == "follow" and follow_valid(o.get("follow")) else None,
+                        lead=lead_summary(o["lead"]) if case == "lead-cross" and lead_valid(o.get("lead")) else None,
+                        routes={key: (counts or {}).get(key) for key in ("routes_windows", "hold_max_ms") + ROUTE_SUMS}
+                        if case == "lead-cross" else None,
                         group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
                         if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
@@ -538,6 +621,19 @@ def verdict(o, counts, *, token, case):
             plumbing.append("mod-leeroy never logged living_poison_minute for the measured instance")
         elif not counts.get("hazard_samples") or not counts.get("bot_samples"):
             plumbing.append("hazard-aware bots never sampled a Living Poison: the owner's group was not aware")
+    if case == "lead-cross":
+        # The case's own evidence that it met the hold: his walk from the ledge to his stop, with members against it.
+        lead = o.get("lead")
+        if not lead_valid(lead):
+            plumbing.append("invalid lead")
+        else:
+            if not lead["set_out"]:
+                plumbing.append("the owner never set out from the ledge")
+            elif lead["stop_ms"] < 0:
+                plumbing.append("the owner never reached his stop")
+            if lead["ledge_members"] < LEAD_MIN_LEDGE:
+                plumbing.append(f"{lead['ledge_members']} of 9 members stood against the ledge when he set out (needs "
+                                f"{LEAD_MIN_LEDGE}): the run met no navmesh refusal")
     if case == "rest" and (not o["rest_latched"] or o["first_rest_samples"] < LATCH_SAMPLES):
         plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
     elif case == "rest" and o["first_rest_ms"] < REST_MIN_MS:
@@ -581,6 +677,18 @@ def verdict(o, counts, *, token, case):
                             f"{summary['exposures']} exposures (over {CLOUD_STAYED_SHARE:.0%})")
     if case == "follow":
         behavior += follow_outcome(follow_summary(o["follow"], _tick(o)))
+    if case == "lead-cross":
+        summary = lead_summary(o["lead"])
+        if summary["held_over_limit"]:
+            behavior.append(f"{summary['held_over_limit']} members stood still while stock follow wanted them to move "
+                            f"for over {LEAD_HOLD_LIMIT_MS // 1000} s in a row (longest {summary['hold_max_ms']} ms)")
+        held = (counts or {}).get("hold_max_ms")
+        if type(held) is int and held > LEAD_HOLD_LIMIT_MS:
+            behavior.append(f"mod-leeroy's hazard filter held a member {held} ms in a row (over "
+                            f"{LEAD_HOLD_LIMIT_MS // 1000} s)")
+        if summary["not_near"]:
+            behavior.append(f"{summary['not_near']} members were not within {LEAD_NEAR_YARDS:g} yards of him within "
+                            f"{LEAD_NEAR_WITHIN_MS // 1000} s of his stop")
     if case == "rest":
         if park_samples < 100 or in_park / park_samples < PARK_FRACTION:
             behavior.append("the party did not stay within 12 yards of where it latched its rest while the rest held")

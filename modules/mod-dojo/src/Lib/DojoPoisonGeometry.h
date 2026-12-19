@@ -245,6 +245,58 @@ inline float LaneYards(float x, float y, WalkPoint head, WalkPoint end)
     return std::hypot(x - (head.x + vx * t), y - (head.y + vy * t));
 }
 
+// The `lead-cross` case (DojoPoison.cpp): the owner leads his addN party (stock follow under him, no clear) from the
+// hall's ledge across the lanes' ends to his stop, as live on 2026-12-19, when his party stood at the ledge while the
+// slimes walked. The trench the lanes walk into runs south-east from lane 3's end. Its north-east edge is reachable
+// floor from which every straight line toward his stop leaves the navmesh within a few yards (the core's raycast comes
+// back PATHFIND_INCOMPLETE), and lane 3's slimes come within 20 yards of it (kHazardMovingNearYards: the hazard
+// filter's moving leg engages). The spots come from the live navmesh tile (5332637.mmtile). Each member stands a yard
+// off the edge, where that line is cut at 2 to 2.5 yards, 7.6 to 17.1 yards from lane 3's walk. The owner stands 3
+// yards farther from the edge. The stop is on the hall's floor, beyond the hazard job's 70-yard scan of every lane.
+inline constexpr std::array<WalkPoint, 9> LedgeSpots{{{3163.0f, -3170.5f, 294.06f}, {3163.8f, -3171.3f, 294.06f},
+    {3164.8f, -3172.1f, 294.06f}, {3165.8f, -3172.9f, 294.06f}, {3166.5f, -3173.7f, 294.06f},
+    {3167.5f, -3174.5f, 294.06f}, {3168.5f, -3175.3f, 294.06f}, {3169.2f, -3176.1f, 294.06f},
+    {3170.2f, -3176.9f, 294.06f}}};
+inline constexpr WalkPoint LedgeOwner{3169.5f, -3173.7f, 294.06f};
+inline constexpr WalkPoint LedgeStop{3050.f, -3136.f, 294.24f};
+// The hazard leg's first candidate lies this far toward the goal (kHazardMovingLegYards). A member whose straight
+// raycast that far toward his stop is cut short stands against the ledge, where the filter held it before 2026-12-19.
+inline constexpr float LedgeProbeYards = 4.f;
+// The pass: no member is held more than LeadHoldLimitMs in a row, and every member comes within LeadNearYards of him
+// within LeadNearWithinMs of his stop.
+inline constexpr std::uint32_t LeadHoldLimitMs = 3000, LeadNearWithinMs = 15000;
+inline constexpr float LeadNearYards = 10.f;
+// A living member's tick is held when it does not move while stock follow's own test wants it to (its formation spot
+// beyond the stop: FollowAway) and nothing keeps it busy (a cast, a channel, a drink).
+inline constexpr bool LeadHeld(bool moving, bool away, std::uint8_t busy)
+{
+    return !moving && away && busy == 0;
+}
+// A member's holds: the one under way and the longest, each from its first held tick (that tick's interval counts).
+struct LeadHold
+{
+    std::uint32_t runMs = 0, maxMs = 0;
+};
+// One tick. True when it begins a hold (where the member stands then is the caller's to keep).
+inline bool LeadSample(LeadHold& hold, bool held, std::uint32_t diffMs)
+{
+    if (!held)
+    {
+        hold.runMs = 0;
+        return false;
+    }
+    bool const began = hold.runMs == 0;
+    hold.runMs += diffMs;
+    hold.maxMs = std::max(hold.maxMs, hold.runMs);
+    return began;
+}
+// After his stop: the first time a member stands within LeadNearYards of him, in ms after the stop (-1: not yet).
+inline void LeadNear(std::int32_t& nearMs, std::uint32_t sinceStopMs, float yards)
+{
+    if (nearMs < 0 && yards <= LeadNearYards)
+        nearMs = std::int32_t(sinceStopMs);
+}
+
 // What keeps a member from following at a moment, as bits: seated (stock playerbots' drink and eat sit it down),
 // drinking (a drink's regeneration aura, which ends when it stands), casting a cast-time spell, channelling. Any of
 // them makes a start busy: the AI runs no action while a cast is being prepared, follow is not useful in a channel, and
