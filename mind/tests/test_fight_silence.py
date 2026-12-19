@@ -392,6 +392,48 @@ def test_a_pull_at_the_send_lock_holds_his_answer_instead_of_ending_it(store, tm
     run(main())
 
 
+def test_two_raid_lead_answers_in_one_fight_are_both_said_after_it_in_order(store, tmp_path, caplog):
+    """Guild life's speech lane is one task (GuildLife.speech_tick: take a row, speak it): while
+    her answer to his first question waits out the fight, her answer to his second waits behind
+    it in GuildTurnSource. Its queue wait is not its own time, so both are said after the kill, in
+    order, and nothing ends."""
+    from leeroy_mind.guild.service import GuildTurnSource
+    caplog.set_level(logging.INFO)
+    clock = engine_clock()
+
+    async def main():
+        r = quiet(make_rig(store, clock, tmp_path, script=numbered("adds first, then the boss {n}")))
+        await r.event(Group(ts=0, leader_guid=HUMAN, raid=False, members=PARTY))
+        fights(r, boss("engaged", map=UK, members=PARTY))
+        source = GuildTurnSource(SimpleNamespace(human_guid=HUMAN, clock=clock))
+
+        async def lane():
+            while True:
+                row = source.take_scoped(clock.now())
+                if row is None:
+                    await clock.sleep(1)
+                    continue
+                _, turn, _, marks = row
+                await r.engine.speak(turn, why="source:GuildTurnSource", **marks)
+
+        task = asyncio.create_task(lane())
+        source.add(lead_answer(clock, 101, "party", his_line(r, "what's the plan?", "party")), owed=True)
+        await r.advance(60)
+        source.add(lead_answer(clock, 102, "party", his_line(r, "and the adds?", "party")), owed=True)
+        await r.advance(240)  # far past the second answer's 30 s
+        assert r.sent.says() == []
+        fights(r, boss("killed", map=UK, members=PARTY))
+        killed_at = clock.now()
+        await r.advance(120)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        said = r.sent.timed_says()
+        assert [s.guid for _, s in said] == [101, 102] and said[0][0] >= killed_at
+        assert dropped(r) == [] and not [m for m in caplog.messages if m.startswith("guild_speech_expired")]
+    run(main())
+
+
 @pytest.mark.parametrize("pre_pull", [True, False])
 def test_a_pre_pull_line_goes_out_while_a_combat_flag_says_in_combat(store, tmp_path, pre_pull):
     """A bot's combat flag sticks in dungeons, and native's fence reads it: a line marked pre-pull

@@ -51,8 +51,12 @@ openers and reactions. The actions behind the calls still happen. Code: `talk/fi
   watch, so `RaidLeadService` marks its answer (the plan, a brief's answer around its lines, asking
   him to say an order again) through `GuildTurnSource.add(owed=True)`. His raid orders and addon
   pastes are not owed, so their acks end like any other line; the order is still carried out.
-  While a raid lead answer waits, guild life's one speech lane waits with it (its turns behind are
-  group lines the fight ends anyway).
+  While a raid lead answer waits, guild life's one speech lane (`GuildLife.speech_tick`) waits
+  with it. Another answer he is owed queued behind it keeps the time it waited in the queue (25
+  minutes at most) and is said after it, in order. Other turns behind it keep their own 20-30 s
+  deadline: most are party or raid lines the fight ends anyway, but a guild-chat proposal that
+  falls in the window (a lab result, a raid call) is lost too. Every turn that ends in the lane
+  unsaid logs `guild_speech_expired guid= kind= owed= where=queue|lane|owner`.
 - **Trash**: the mind sees no combat outside boss fights. With native's `combat_quiet` feature,
   group callouts and urgent turns also carry `quiet_in_combat`, so native refuses them while the
   speaker or he is in combat; `[talk] combat_quiet` already marks the ambient kinds. Not the loot

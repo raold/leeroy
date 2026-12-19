@@ -8,6 +8,7 @@ import sqlite3
 
 from leeroy_mind.llm.client import GpuPaused
 from leeroy_mind.protocol import Hello, Login, Logout
+from leeroy_mind.talk.fight import HOLD_MAX_S
 
 from .calls import CallGap, RaidCalls
 from .config import load_guild_config
@@ -20,6 +21,13 @@ from .roster import Roster
 
 
 log = logging.getLogger(__name__)
+
+
+def _expired(turn, marks, where):
+    """A lane turn ended unsaid: its deadline passed (or its owner changed) before it was spoken.
+    Ids and codes, never its instruction."""
+    log.info("guild_speech_expired: guid=%d kind=%s owed=%d where=%s", turn.speaker, turn.kind,
+             int(bool(marks.get("owed"))), where)
 
 
 def _where(error) -> str:
@@ -47,17 +55,23 @@ class GuildTurnSource:
         """`owed`: an answer to a question of his; `pre_pull`: a line said before the pull by
         construction (Pipeline.speak's keywords, talk/fight.py). The managed lane keeps them."""
         marks = {k: True for k, v in (("owed", owed), ("pre_pull", pre_pull)) if v}
-        self._turns.append((self.app.human_guid, turn, run, marks))
+        self._turns.append((self.app.human_guid, turn, run, marks, self.app.clock.now()))
 
     def take(self, now):
         row = self.take_scoped(now)
         return row[1] if row is not None else None
 
     def take_scoped(self, now):
+        """The next turn still due. An answer he is owed keeps the time it waited here (the lane
+        is one task, and a fight can hold the answer ahead of it: Pipeline._fight_hold's rule, the
+        wait is not its own time), fight.HOLD_MAX_S at most; a turn that ends here is logged."""
         while self._turns:
-            owner, turn, run, marks = self._turns.popleft()
+            owner, turn, run, marks, added = self._turns.popleft()
+            if marks.get("owed"):
+                turn.deadline += min(max(0.0, now - added), HOLD_MAX_S)
             if owner == self.app.human_guid and now < turn.deadline:
                 return owner, turn, run, marks
+            _expired(turn, marks, "queue" if owner == self.app.human_guid else "owner")
         return None
 
     async def propose(self, now):
@@ -389,6 +403,8 @@ class GuildLife:
             if (not self._ready() or owner != self.ports.human_guid
                     or online != self.ports.human_online() or self.app.clock.now() >= turn.deadline
                     or run is not None and run is not self.ports.run_for_speech()):
+                if self.app.clock.now() >= turn.deadline:
+                    _expired(turn, marks, "lane")
                 return
             await self.ports.speak(turn, run, **marks)
         finally:

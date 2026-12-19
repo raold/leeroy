@@ -361,6 +361,47 @@ def test_a_turns_marks_reach_the_pipeline(app):
     asyncio.run(go())
 
 
+def test_an_owed_turn_behind_a_held_one_keeps_its_time_and_one_that_ends_is_logged(app, caplog):
+    """The lane is one task: while a fight holds her first answer to him (Pipeline._fight_hold,
+    faked here), the rows behind it wait. An owed one keeps the time it waited and is said next;
+    an unowed one whose 30 s passed ends, logged with ids and codes only."""
+    import logging
+    from leeroy_mind.talk.turns import Turn
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        service = ready(app)
+        service.source.managed = True
+        app.arbiter = SimpleNamespace(acquire_live=AsyncMock(), release_live=AsyncMock())
+        fight_over, spoken = asyncio.Event(), []
+
+        async def speak(turn, *, why, **marks):
+            spoken.append((turn.instruction, marks))
+            if turn.instruction == "the plan":
+                await fight_over.wait()
+            return ["said"]
+        app.engine.speak = speak
+
+        def turn(text):
+            return Turn(kind=TurnKind.REPLY_HUMAN, speaker=101, channel="party", instruction=text,
+                        deadline=app.clock.now() + 30)
+        service.source.add(turn("the plan"), owed=True)
+        held = asyncio.create_task(service.speech_tick())
+        await asyncio.sleep(0)
+        await app.clock.advance(60, step=60)
+        service.source.add(turn("say that again?"), owed=True)
+        service.source.add(turn("an order's ack"))
+        await app.clock.advance(240, step=240)
+        fight_over.set()
+        await held
+        await service.speech_tick()
+        await service.speech_tick()
+        assert spoken == [("the plan", {"owed": True}), ("say that again?", {"owed": True})]
+        lines = [m for m in caplog.messages if m.startswith("guild_speech_expired")]
+        assert lines == ["guild_speech_expired: guid=101 kind=%s owed=0 where=queue" % TurnKind.REPLY_HUMAN]
+    asyncio.run(go())
+
+
 def test_offline_speech_login_during_admission_drops_stale_turn_and_releases(app):
     async def go():
         service = ready(app)
