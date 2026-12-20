@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Writes the items of a later dungeon as rows for this server: one batch file in, one SQL file out.
 
-    python modules/mod-leeroy/tools/level90_items.py <batch.json> --source <folder>            write the SQL
-    python modules/mod-leeroy/tools/level90_items.py <batch.json> --source <folder> --check    exit 1 if it is out of date
+    python modules/mod-leeroy/tools/level90_items.py <batch.json> --source <folder>
+
+With --check it writes nothing and exits 1 if the SQL is out of date.
 
 An item keeps its real id, name and item level. Its stats, damage and armour follow our own curve, because the source's
 grow much faster than the rating tables here; 3.3.5 also has no Mastery, and Intellect gives no Spell Power. It looks
@@ -326,7 +327,8 @@ def read_sql(text):
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     for table, columns in (("item_template", TEMPLATE_COLUMNS), ("item_dbc", DBC_COLUMNS)):
-        db.execute(f"CREATE TABLE `{table}` ({', '.join(f'`{c}`' for c in columns)}, PRIMARY KEY (`{next(iter(columns))}`))")
+        names = ", ".join(f"`{c}`" for c in columns)
+        db.execute(f"CREATE TABLE `{table}` ({names}, PRIMARY KEY (`{next(iter(columns))}`))")
     db.executescript(text)
     out = tuple({row[0]: dict(row) for row in db.execute(f"SELECT * FROM `{table}`")}
                 for table in ("item_template", "item_dbc"))

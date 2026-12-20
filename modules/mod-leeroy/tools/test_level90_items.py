@@ -61,7 +61,8 @@ class Rules(unittest.TestCase):
         self.assertEqual((290, 539), items.weapon_damage("caster one-hand", 308, 2300, 925, 1719))
         self.assertEqual((669, 1243), items.weapon_damage("ranged", 308, 2900, 1573, 2922))
         self.assertEqual((653, 1213), items.weapon_damage("wand", 308, 1800, 362, 673))
-        self.assertEqual([1367, 3008, 202, 403], [items.armour(*key, 308) for key in ((3, 1), (4, 5), (1, 16), (1, 20))])
+        pieces = ((3, 1), (4, 5), (1, 16), (1, 20))  # mail helm, plate chest, cloak, robe
+        self.assertEqual([1367, 3008, 202, 403], [items.armour(*piece, 308) for piece in pieces])
         self.assertEqual((10108, 283), (items.armour(6, 14, 308), items.block(308)))
         self.assertEqual(0, items.armour(0, 11, 308), "a ring has none")
 
@@ -191,7 +192,8 @@ class Rows(unittest.TestCase):
 
     def test_taken_ids_are_refused(self):
         rows = {900001: {"name": "Made-up Ring"}}
-        self.assertEqual([], items.clashes(rows, [("item_template", 900001, "Made-up Ring"), ("item_template", 5, "X")]))
+        own, other = ("item_template", 900001, "Made-up Ring"), ("item_template", 5, "X")
+        self.assertEqual([], items.clashes(rows, [own, other]))
         self.assertEqual(["900001 Made-up Ring: item_template has it as Sword of Others"],
                          items.clashes(rows, [("item_template", 900001, "Sword of Others")]))
         for place in ("server Item.dbc", "client Item.dbc"):
@@ -323,16 +325,32 @@ class BlackrockCaverns(unittest.TestCase):
 
     def test_every_row_is_a_level_78_rare_that_binds(self):
         for row in self.templates.values():
-            self.assertEqual((308, 78, 3, 1), tuple(row[c] for c in ("ItemLevel", "RequiredLevel", "Quality", "bonding")),
-                             row["name"])
+            columns = ("ItemLevel", "RequiredLevel", "Quality", "bonding")
+            self.assertEqual((308, 78, 3, 1), tuple(row[c] for c in columns), row["name"])
             self.assertEqual((-1, -1), (row["AllowableClass"], row["AllowableRace"]), row["name"])
 
     def test_both_trinkets_have_their_spell(self):
-        self.assertEqual({55266: (65025, 1), 55787: (60490, 1)},
-                         {i: (r["spellid_1"], r["spelltrigger_1"]) for i, r in self.templates.items() if r["spellid_1"]})
+        spells = {i: (r["spellid_1"], r["spelltrigger_1"]) for i, r in self.templates.items() if r["spellid_1"]}
+        self.assertEqual({55266: (65025, 1), 55787: (60490, 1)}, spells)
 
     def test_the_sql_can_run_twice(self):
         self.assertEqual((self.templates, self.dbc), items.read_sql(self.sql + self.sql))
+
+    def test_the_file_is_what_the_generator_writes(self):
+        self.assertEqual(self.sql, items.write_sql(self.batch, "blackrock_caverns.json", self.templates, self.dbc))
+
+    def test_damage_and_armour_follow_the_curve(self):
+        for i, row in self.templates.items():
+            slot, caster = row["InventoryType"], self.entries[i]["role"] == "caster"
+            if row["class"] == 4:
+                self.assertEqual(items.armour(row["subclass"], slot, 308), row["armor"], row["name"])
+                self.assertEqual(283 if row["subclass"] == 6 else 0, row["block"], row["name"])
+                self.assertEqual((0, 0), (row["dmg_min1"], row["dmg_max1"]), row["name"])
+                continue
+            kind = {13: "one-hand", 21: "caster one-hand", 15: "ranged", 26: "wand" if caster else "ranged"}[slot]
+            dps = (row["dmg_min1"] + row["dmg_max1"]) / 2 * 1000 / row["delay"]
+            self.assertAlmostEqual(items.WEAPON_DPS[kind] * items.budget(308) / 371, dps, delta=0.6, msg=row["name"])
+            self.assertEqual((0, 0), (row["armor"], row["block"]), row["name"])
 
     def test_it_only_writes_the_two_tables(self):
         statements = [s for s in self.sql.split(";\n") if s.strip()]
