@@ -109,6 +109,11 @@ When he leads a group built with `.playerbots bot addN` into a raid instance, th
 
 ## Offline raid admission
 
+Members who went past level 80 with him keep that level, so an offline Wrath raid takes level-80 members
+first (`level_80_first` in `comp.py`): a member past 80 gets a seat, the tank's or the loot officer's job, or
+an earlier place on the bench only when no level-80 member of the role is left. Guild rank, bench streak and
+attendance decide within each of the two. His own raid nights and posted lineups pick as before.
+
 An offline raid start refused for roster members, or a setup that could not use them, is replanned from the
 bench a minute later (`RETRY_S`) without every member native named: the refusal's own guid, the ack's
 `unavailable` list (native lists every unavailable roster member at once; a start checked by a day-plan

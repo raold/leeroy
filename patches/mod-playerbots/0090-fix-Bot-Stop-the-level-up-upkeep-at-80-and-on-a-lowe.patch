@@ -1,0 +1,49 @@
+From f5ce7ddd0cd8110fc897c1831df40f6b3cd73244 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 10:23:46 -0500
+Subject: [PATCH] fix(Bot): Stop the level-up upkeep at 80 and on a lowered
+ level
+
+Past 80 there is nothing to learn and no talent build to follow, and the
+upkeep would equip over what the bot has won. SMSG_LEVELUP_INFO is also
+sent when a level is lowered, which is no level-up.
+---
+ .../AutoMaintenanceOnLevelupAction.cpp        | 24 ++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/src/Ai/Base/Actions/AutoMaintenanceOnLevelupAction.cpp b/src/Ai/Base/Actions/AutoMaintenanceOnLevelupAction.cpp
+index 5c21535e..175100c6 100644
+--- a/src/Ai/Base/Actions/AutoMaintenanceOnLevelupAction.cpp
++++ b/src/Ai/Base/Actions/AutoMaintenanceOnLevelupAction.cpp
+@@ -12,8 +12,30 @@
+ #include "SharedDefines.h"
+ #include "SpellMgr.h"
+ 
+-bool AutoMaintenanceOnLevelupAction::Execute(Event /*event*/)
++bool AutoMaintenanceOnLevelupAction::Execute(Event event)
+ {
++    // Past 80 there is nothing to learn and no talent build to follow, and the upkeep would equip over what was won
++    if (bot->GetLevel() > DEFAULT_MAX_LEVEL)
++        return false;
++
++    // SMSG_LEVELUP_INFO is also sent when a level is lowered: the base stats at its end then add up to a loss.
++    // Not its health: a warrior's base health drops on the way to level 11
++    WorldPacket p(event.getPacket());
++    std::size_t const statsAt = (2 + MAX_POWERS) * sizeof(uint32);
++    if (p.size() >= statsAt + MAX_STATS * sizeof(uint32))
++    {
++        p.rpos(statsAt);
++        int32 gained = 0;
++        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
++        {
++            int32 stat;
++            p >> stat;
++            gained += stat;
++        }
++        if (gained < 0)
++            return false;
++    }
++
+     AutoPickTalents();
+     AutoLearnSpell();
+     AutoTeleportForLevel();

@@ -72,11 +72,15 @@ inline std::string_view GearUpFencedSkipReason(GearUpState const& state, std::st
     return fence;
 }
 
-// A regear adds who the member is and his presence (his login ends the job) before those.
+// A regear's ilvl ends at 300: past this level it would destroy whatever a member has won there.
+inline constexpr std::uint32_t kRegearTopLevel = 80;
+
+// A regear adds who the member is, her level and his presence (his login ends the job) before those.
 inline std::string_view RegearSkipReason(RegearTarget const& target, bool ownerOnline, GearUpState const& state,
     std::string_view fence)
 {
     if (auto refusal = RegearRefusal(target); !refusal.empty()) return refusal;
+    if (target.level > kRegearTopLevel) return "above_80";
     if (ownerOnline) return "owner_online";
     return GearUpFencedSkipReason(state, fence);
 }

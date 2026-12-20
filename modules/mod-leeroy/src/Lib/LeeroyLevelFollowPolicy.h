@@ -36,10 +36,13 @@ enum class LevelLift : std::uint8_t { None, Unrecorded, Lifted };
 template <typename Record, typename Give>
 LevelLift LiftToHisLevel(LevelFollowState const& state, Record&& record, Give&& give)
 {
-    (void)state;
-    (void)record;
-    (void)give;
-    return LevelLift::None;
+    auto const target = LevelFollowTarget(state);
+    if (!target)
+        return LevelLift::None;
+    if (!record(state.level, target))
+        return LevelLift::Unrecorded;
+    give(target);
+    return LevelLift::Lifted;
 }
 
 // The operator's command that puts an old level back.

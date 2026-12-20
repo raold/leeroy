@@ -423,6 +423,12 @@ output in `patches/`:
   of their group, and never logged out to meet the online bot count. A pinned
   bot revives in place, skips playerbots' canned status and hello whispers,
   and stays out of random bot arena teams. mod-leeroy pins the guild with it.
+- **No level-up upkeep past 80** (playerbots patch 0090): when a bot levels up,
+  playerbots picks its talents, purges its consumables and equips upgrades. Past
+  level 80 that stops, as there is nothing to learn and it could equip over what
+  the bot has won. It also stops when a level is lowered, which used to count as
+  a level-up. mod-leeroy raises his group to his level on the maps past 80 and
+  relies on it ([details](modules/mod-leeroy/README.md)).
 - **No second login for a connected bot** (playerbots patch 0088): a bot that
   logs in inside a raid without its group is teleported straight out, and while
   it was out of the world the login scheduler could load it again. The server

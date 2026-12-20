@@ -82,6 +82,7 @@ std::string SkipFor(uint32 guid, GearJob const& job, Player* bot)
     target.human = guid == job.human || guid == HumanGuid();
     target.cast = IsCast(guid);
     target.randomAccount = Realm::IsOnRandomBotAccount(guid);
+    target.level = bot ? bot->GetLevel() : 0;
     return std::string(RegearSkipReason(target, FindOnline(job.human) != nullptr, StateFor(guid, job, bot), fence));
 }
 
@@ -265,7 +266,8 @@ LeeroyCommandResult HandleGearUp(nlohmann::json const& message)
         return {false, "owner_online"};
     // IsCast is level-80-only. Gear-up must also accept under-level members of this same owned guild; a regear takes
     // only the cast's bots. Validate who each member is before queuing; a non-bot never reaches a factory. A member a
-    // Realm lease or a training fence holds is skipped by the tick (SkipFor), never a reason to refuse the batch.
+    // Realm lease or a training fence holds is skipped by the tick (SkipFor), never a reason to refuse the batch; so
+    // is one above level 80, whom a regear never touches.
     for (uint32 guid : command->guids)
     {
         if (command->regear)

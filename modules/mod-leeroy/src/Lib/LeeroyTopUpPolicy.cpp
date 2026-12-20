@@ -28,6 +28,7 @@ std::uint32_t TopUpMissing(std::uint32_t have, std::uint32_t target)
 
 std::uint32_t TopUpFoodFloor(std::uint32_t level)
 {
+    level = std::min<std::uint32_t>(level, 80);
     return level > 9 ? level - 9 : 0;
 }
 

@@ -252,6 +252,18 @@ Leeroy.Lead.Enable = 1
 Leeroy.InstanceMap.Enable = 1
 Leeroy.InstanceMap.IntervalMs = 500
 
+# His group follows his level on the maps past level 80: while the owner's character (Leeroy.HumanGuid) is on one of
+# Maps, each member of his guild in his group and in the same copy of that map who is below his level is raised to it,
+# and again whenever he levels up there. Nobody is ever lowered, nor raised past the server's MaxPlayerLevel; a random
+# bot outside his guild, a rival and a character on a player's account are left alone. It waits until she is alive
+# and out of combat. She keeps the level, her gear and her talents everywhere afterwards. Each member's old level is
+# kept in the characters database (leeroy_level_journal); the GM command ".leeroy level list" shows them and
+# ".leeroy level restore <name|all>" puts them back. Needs playerbots patch 0090, which keeps the bots' level-up upkeep
+# off her gear and talents past 80. Maps is a list of map ids split by commas or spaces: 960 is Temple of the Jade
+# Serpent, 645 Blackrock Caverns. Both apply on .reload config; 0 raises nobody (the commands still work).
+Leeroy.LevelFollow.Enable = 1
+Leeroy.LevelFollow.Maps = "960,645"
+
 # Pin every cast member as an online random bot.
 Leeroy.BringCastOnline = 1
 
