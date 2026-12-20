@@ -12,6 +12,7 @@ void AddSC_leeroy_pvp_standing();
 void AddSC_leeroy_instance_map();
 void AddSC_leeroy_owner_move();
 void AddSC_leeroy_owner_flag();
+void AddSC_leeroy_arena_signup();
 
 void Addmod_leeroyScripts()
 {
@@ -27,4 +28,6 @@ void Addmod_leeroyScripts()
     AddSC_leeroy_instance_map();
     AddSC_leeroy_owner_move();
     AddSC_leeroy_owner_flag();
+    // After the realm and queue fences, which must see these packets first: hooks run in this order.
+    AddSC_leeroy_arena_signup();
 }

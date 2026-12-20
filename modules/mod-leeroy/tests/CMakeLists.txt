@@ -38,6 +38,16 @@ string(FIND "${instance_map_text}" "namespace Leeroy::InstanceMap" instance_map_
 string(SUBSTRING "${instance_map_text}" ${instance_map_begin} -1 instance_map_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/InstanceMap.inc" "${instance_map_body}")
 
+# Run the actual arena sign-up packet hook against a fake world, opcode table and handler.
+set(arena_signup_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyArenaSignup.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${arena_signup_source}")
+file(READ "${arena_signup_source}" arena_signup_text)
+string(FIND "${arena_signup_text}" "namespace\n{" arena_signup_begin)
+string(FIND "${arena_signup_text}" "void AddSC_leeroy_arena_signup()" arena_signup_end)
+math(EXPR arena_signup_size "${arena_signup_end}-${arena_signup_begin}")
+string(SUBSTRING "${arena_signup_text}" ${arena_signup_begin} ${arena_signup_size} arena_signup_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ArenaSignup.inc" "${arena_signup_body}")
+
 # Exercise the actual damage hook with strict unit/ownership boundaries.
 set(hazard_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/HazardJob.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hazard_source}")
@@ -171,6 +181,7 @@ endif()
 
 target_compile_definitions(leeroy_tests PRIVATE BOOST_ASIO_NO_DEPRECATED)
 target_compile_definitions(leeroy_tests PRIVATE LEEROY_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+target_compile_definitions(leeroy_tests PRIVATE LEEROY_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/../src")
 
 find_package(Threads REQUIRED)
 target_link_libraries(leeroy_tests PRIVATE Threads::Threads)

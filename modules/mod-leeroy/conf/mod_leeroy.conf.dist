@@ -274,6 +274,12 @@ Leeroy.ExcludeFromOllamaChat = 1
 # Applies on .reload config; 0 disables both refusal and safe queue withdrawal.
 Leeroy.QueueFence.Enable = 1
 
+# With MaxPlayerLevel above 80 the core lets nobody below it buy, offer or sign an arena charter or be invited to an
+# arena team, which shuts out every level-80 bot. 1 keeps the floor for those at 80; 79 and below are refused as
+# before. Nothing changes while MaxPlayerLevel is 80 or less. Bots sign only with playerbots patch 0091. Ratings are
+# never touched. Applies on .reload config; 0 leaves the core's rule alone.
+Leeroy.ArenaSignup.Enable = 1
+
 # Vanilla PvP ranks by standing, for players and bots alike: the honor each character earns (as the core awards it)
 # and its honorable kills are recorded per character and day, and once a day when the clock passes ResetHour (local
 # server time) and at start each faction is ranked on the last WindowDays days before today plus today so far with

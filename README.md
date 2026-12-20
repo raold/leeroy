@@ -422,6 +422,10 @@ output in `patches/`:
   equipment up to the server's `MaxPlayerLevel`, and quest rewards above 80
   count too. Both stopped at 80. Ammo, potions, food and trade goods still do,
   and level-80 bots pick from the same items as before.
+- **Bots sign arena charters under a higher level cap** (playerbots patch 0091):
+  a bot's charter signature now goes past the server's packet scripts, as a
+  client's does. mod-leeroy uses them to let level 80 sign up for arena teams
+  while `MaxPlayerLevel` is above 80 ([details](modules/mod-leeroy/README.md)).
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen
   random bots permanent and online, never re-rolled, teleported or pulled out
   of their group, and never logged out to meet the online bot count. A pinned
