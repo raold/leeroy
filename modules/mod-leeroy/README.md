@@ -2169,3 +2169,43 @@ file no longer drops `pvpdifficulty_dbc`, only its own rows 1 to 113, so Slavery
 it runs again. Those two were added to the live database by hand and are in no SQL file: a new database has no Slavery
 Valley bracket. `data/sql/db-world/leeroy_level90_brackets.sql` widens row 115 where it exists. It runs once, so an SQL
 file that adds the row later must give it a maximum of 90 itself. `scripts/tests/test_pvp_brackets.py` runs all of it.
+
+# Cataclysm dungeon scripts (`src/Dungeons`)
+
+Scripts for Cataclysm's 5-mans, ported from the Cataclysm Preservation Project (GPL-2.0-or-later, based on TrinityCore).
+The maps, creatures and spells they need are local data and not in this repo, so without them the scripts do nothing:
+they are bound by name to rows of `acore_world`. **Until those rows are installed, every worldserver start logs one
+`Script named '...' is not assigned in the database` error per script.** That is expected.
+
+- **`CppCompat.h`** holds what CPP's core has and ours does not. Use it for the next dungeon. Its `Appearing` runs
+  CPP's `JustAppeared()` once in each life (`src/Lib/LeeroyCppAppear.h`): our core calls both `InitializeAI()` and
+  `JustRespawned()` for a creature that enters the world.
+- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy` and are unit-tested.
+
+**Blackrock Caverns** (map 645, `src/Dungeons/BlackrockCaverns`), normal mode. Where it differs from CPP on purpose:
+
+- The Torturer, Sadist, Mad Prisoner and Crazed Mage cast their spells at an enemy. CPP casts them at the creature itself,
+  which an enemy-only spell refuses, and never handles the Sadist's own events. Their two thrown spells look for somebody
+  5 to 15 (10) yards away. The Crazed Mage keeps the Mad Prisoner's spells: no source names its own.
+- Trash stops channelling when it is pulled. The 4.3.4 interrupt flag that did this does not exist in 3.3.5a.
+- The instance decides when Raz the Crazed appears. Our core resets a boss on every wipe, and CPP's Rom'ogg would call
+  another Raz each time.
+- The quest triggers and the shortcut portals are left out.
+- A boss calls its helpers (Corla's zealots, Beauty's puppies, Obsidius's shadows) once when it appears, not at each
+  reset: our core also resets a boss as it leaves after a wipe.
+- Corla's beam hits the player nearest to her source in it (1.5 yards either side of the line to the zealot), else the
+  zealot. Our core has no 4.3.4 cone for it.
+- Obsidius can be fought once the seven wardens around him are dead, or once Raz has reached him. CPP counts the deaths
+  and forgets them at each reset, so one wipe or a restart locked him for good. He looks a second after he appears,
+  and again at each warden's death.
+- Karsh throws Burning Metal at whoever he fights when his armour cools, instead of the lava spouts 3.3.5a cannot show.
+  It cools only in the fight, not at his death or as he leaves.
+- Beauty's puppies never call her in on normal, also after a wipe (CPP sets that once; our core clears it after every
+  fight). A Magma Spit taken off when the fight ends does not splash.
+- A boss that wins or dies takes its lasting auras off the players (`Leeroy::Brc::PlayerAuras`).
+- Left out: the heroic achievements with Crepuscular Veil, and the sounds and spell visuals 3.3.5a does not have. The
+  heroic branches are ported but nothing reaches them.
+
+**The encounter record.** Each pull, wipe and kill logs one line, with players alive and player deaths since the pull:
+`brc_encounter boss=romogg|corla|karsh|beauty|obsidius event=engage|wipe|done ms= alive= deaths=`. A boss finished by a
+command has `ms=0`.
