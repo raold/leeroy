@@ -117,9 +117,9 @@ struct Player
         SaveToDB(transaction, create, logout);
         CharacterDatabase.CommitTransaction(transaction);
     }
-} member;
+} her;
 
-Player* FindOnline(std::uint32_t guid) { return guid == member.guid ? &member : nullptr; }
+Player* FindOnline(std::uint32_t guid) { return guid == her.guid ? &her : nullptr; }
 Player* FollowedHuman() { return nullptr; }
 bool WithHim(Player*, Player*) { return false; }
 bool EnsureJournal() { return true; }
@@ -161,7 +161,7 @@ void Lifted(std::uint64_t ts)
 {
     stored = {};
     CharacterDatabase.queue.clear();
-    member = {};
+    her = {};
     stored.level[42] = 85;
     stored.journal[42] = {80, 85, ts};
 }
@@ -173,7 +173,7 @@ LEEROY_TEST(LevelFollowRestore_ACrashBeforeTheSaveKeepsTheRecordOfHerOldLevel)
 {
     Lifted(1000);
     CHECK_EQ(Restore(ReadJournal().at(0)), "");
-    CHECK_EQ(member.level, 80u);
+    CHECK_EQ(her.level, 80u);
     CharacterDatabase.Crash();
     CHECK_EQ(stored.level.at(42), 85u);
     CHECK_EQ(stored.journal.count(42), 1u);

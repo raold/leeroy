@@ -828,7 +828,8 @@ five members a pass.
 - **Putting levels back.** `.leeroy level list` and `.leeroy level restore <name|all>` (GM 2 and above, also in the
   console and over SOAP). A member still with him on a listed map is refused (`with_him`), as the rule
   would lift her again; so is one who is offline, dead, in combat or teleporting. Gear that needs the
-  higher level stays on until her next login, when the core mails it to her.
+  higher level stays on until her next login, when the core mails it to her. Her journal row goes in the same
+  transaction as her save, so a crash in between keeps it.
 - **Elsewhere she keeps the level.** Offline Wrath raids take level-80 members first
   (`mind/leeroy_mind/guild/README.md`), the regear skips her, and the food top-up gives her what a level-80
   member gets. Member heroics still take level-80 members only.
@@ -836,7 +837,8 @@ five members a pass.
   either on, a lifted member can lose hers.
 - **Logs.** `level_follow_lifted guid= from= to= map=`, `level_follow_restored guid= from= to=`,
   `level_follow_unrecorded guid= from= to=`, `level_follow_journal_unreadable`,
-  `level_follow_refused guid= level=` (another module's hook refused it; asked again after a reload).
+  `level_follow_refused guid= level=` (another module's hook refused it; asked again after a reload),
+  `level_follow_invalid reason=switch_not_boolean` (`Enable` holds no boolean: off).
 
 # The raid lead (his orders to his own group)
 

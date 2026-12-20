@@ -2,6 +2,7 @@
 #include "LevelFollow.h"
 #include "GuildPorts.h"
 #include "LeeroyLevelFollowPolicy.h"
+#include "LeeroySwitch.h"
 #include "Realm/RealmPorts.h"
 
 #include "CharacterCache.h"
@@ -18,6 +19,7 @@
 #include "QueryResult.h"
 #include "World.h"
 
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -47,6 +49,7 @@ constexpr char const* kCreateJournal =
 struct JournalRow
 {
     std::uint32_t guid = 0, oldLevel = 0, newLevel = 0;
+    std::uint64_t liftedTs = 0;
 };
 
 // World thread only.
@@ -97,15 +100,25 @@ std::vector<JournalRow> ReadJournal()
     if (!EnsureJournal())
         return rows;
     if (auto result = CharacterDatabase.Query(
-            "SELECT `guid`, `old_level`, `new_level` FROM `leeroy_level_journal` ORDER BY `guid`"))
+            "SELECT `guid`, `old_level`, `new_level`, `lifted_ts` FROM `leeroy_level_journal` ORDER BY `guid`"))
     {
         do
         {
             Field const* fields = result->Fetch();
-            rows.push_back({fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint8>()});
+            rows.push_back({fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint8>(),
+                fields[3].Get<uint64>()});
         } while (result->NextRow());
     }
     return rows;
+}
+
+// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
+// take `def` for it. A config value never holds a line break, so one stands for an unset key.
+SwitchValue BoolSwitch(char const* key, bool def)
+{
+    static std::string const unset = "\n";
+    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
+    return ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
 }
 
 // The owner while the rule can apply to his group: in the world, grouped, on a listed map.
@@ -152,15 +165,18 @@ std::string Restore(JournalRow const& row)
     auto const refusal = LevelRestoreRefusal(state);
     if (!refusal.empty() && refusal != "not_above")
         return std::string(refusal);
+    if (refusal.empty() && !SetLevelTo(member, row.oldLevel))
+        return "refused";
+    // Her save and the end of its record commit together, later and off this thread: a crash before that keeps the
+    // record. A lift in between writes a newer one, which this must not take away.
+    auto transaction = CharacterDatabase.BeginTransaction();
+    member->SaveToDB(transaction, false, false);
+    transaction->Append("DELETE FROM `leeroy_level_journal` WHERE `guid` = {} AND `lifted_ts` = {}", row.guid,
+        row.liftedTs);
+    CharacterDatabase.CommitTransaction(transaction);
     if (refusal.empty())
-    {
-        if (!SetLevelTo(member, row.oldLevel))
-            return "refused";
-        member->SaveToDB(false, false); // before the only record of her old level goes
         LOG_INFO("module.leeroy", "level_follow_restored guid={} from={} to={}", row.guid, state.level,
             row.oldLevel);
-    }
-    CharacterDatabase.DirectExecute("DELETE FROM `leeroy_level_journal` WHERE `guid` = {}", row.guid);
     return {};
 }
 
@@ -249,7 +265,10 @@ public:
 
 void ReloadLevelFollow()
 {
-    enabled = sConfigMgr->GetOption<bool>("Leeroy.LevelFollow.Enable", true);
+    SwitchValue const value = BoolSwitch("Leeroy.LevelFollow.Enable", true);
+    enabled = value.on;
+    if (value.invalid)
+        LOG_WARN("module.leeroy", "level_follow_invalid reason=switch_not_boolean");
     auto parsed = ParseLevelFollowMaps(sConfigMgr->GetOption<std::string>("Leeroy.LevelFollow.Maps", "960,645"));
     if (parsed.bad)
         LOG_WARN("module.leeroy", "Leeroy.LevelFollow.Maps: {} entries are no map id and were left out", parsed.bad);
