@@ -142,6 +142,18 @@ LEEROY_TEST(regear_refuses_a_member_above_level_80)
     CHECK_EQ(RegearSkipReason(target, false, Ready(), ""), "owner");
 }
 
+// Back at 80 after a lift, she still has what she won at the higher level.
+LEEROY_TEST(regear_refuses_a_member_with_gear_above_her_level)
+{
+    auto target = CastBot();
+    target.level = target.gearLevel = 80;
+    CHECK(RegearSkipReason(target, false, Ready(), "").empty());
+    target.gearLevel = 85;
+    CHECK_EQ(RegearSkipReason(target, false, Ready(), ""), "gear_above_level");
+    target.level = 85;
+    CHECK_EQ(RegearSkipReason(target, false, Ready(), ""), "above_80");
+}
+
 LEEROY_TEST(regear_strips_only_items_above_the_cap_and_refills_emptied_slots)
 {
     std::uint32_t const cap = 245;

@@ -54,6 +54,7 @@ struct RegearTarget
 {
     bool human = false, cast = false, randomAccount = false;
     std::uint32_t level = 0;
+    std::uint32_t gearLevel = 0; // the highest level any weapon or armour she wears or carries asks for
 };
 
 inline std::string_view RegearRefusal(RegearTarget const& t)

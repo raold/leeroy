@@ -377,6 +377,19 @@ async def test_members_lifted_past_80_are_dropped(cast):
 
 
 @_run_async
+async def test_members_with_gear_above_their_level_are_dropped(cast):
+    roster = await regearing(cast)
+    await roster.maybe_regear()
+    command = regears(cast)[-1]
+    await roster.on_job(done(command, guids=(), skipped=[JobSkip(102, "gear_above_level")]
+                             + [JobSkip(g, "in_combat") for g in command.guids if g != 102]))
+    assert state(cast)["dropped"] == [102] and "102" not in state(cast)["wait"]
+    await advance(cast, REGEAR_WAIT)
+    await roster.maybe_regear()
+    assert 102 not in regears(cast)[-1].guids
+
+
+@_run_async
 async def test_a_running_regear_holds_only_the_members_it_has_not_reached(cast):
     cast.members[106] = member(106, "Fern", 4, 1, level=70)  # under 80: gear-up's, never the regear's
     cast.personas[106] = persona(106, "Fern")
