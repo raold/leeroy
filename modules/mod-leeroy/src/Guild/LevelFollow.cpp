@@ -5,6 +5,7 @@
 #include "LeeroySwitch.h"
 #include "Realm/RealmPorts.h"
 
+#include "AiFactory.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
@@ -15,6 +16,7 @@
 #include "Map.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "QueryResult.h"
 #include "World.h"
@@ -34,6 +36,7 @@ namespace
 {
 constexpr std::uint32_t kPassMs = 1000, kLiftsPerPass = 5;
 constexpr std::uint64_t kJournalRetryMs = 60000;
+constexpr std::uint32_t kThickHide = 16931, kCatTemplate = 3; // how playerbots tells a bear from a cat
 
 // Created by the module on first use, not by the core's updater: while nobody is lifted the characters DB stays
 // exactly as it was. One row per lifted member, with the level she had before her first lift.
@@ -76,39 +79,61 @@ bool EnsureJournal()
     return journalReady;
 }
 
-// Her first old level stays; only the new one moves with each lift.
-bool RecordLift(std::uint32_t guid, std::uint32_t from, std::uint32_t to)
+// Her first old level stays; only the new one moves with each lift. Gives the record's time, 0 when there is none.
+std::uint64_t RecordLift(std::uint32_t guid, std::uint32_t from, std::uint32_t to)
 {
     if (!EnsureJournal())
-        return false;
+        return 0;
+    std::uint64_t const now = NowUnixMs();
     CharacterDatabase.DirectExecute("INSERT INTO `leeroy_level_journal` "
         "(`guid`, `old_level`, `new_level`, `lifted_ts`) VALUES ({}, {}, {}, {}) "
         "ON DUPLICATE KEY UPDATE `new_level` = {}, `lifted_ts` = {}",
-        guid, from, to, NowUnixMs(), to, NowUnixMs());
+        guid, from, to, now, to, now);
     auto const stored = CharacterDatabase.Query(
         "SELECT `old_level`, `new_level` FROM `leeroy_level_journal` WHERE `guid` = {}", guid);
     if (stored && stored->Fetch()[1].Get<uint8>() == to)
-        return true;
+        return now;
     LOG_ERROR("module.leeroy", "level_follow_unrecorded guid={} from={} to={}", guid, from, to);
     journalReady = false; // tried again in a minute
-    return false;
+    return 0;
 }
 
-std::vector<JournalRow> ReadJournal()
+// The lift of that record did not happen. An earlier lift keeps its record, at the level she still has; without one
+// the record goes. Her save commits with it, as in Restore.
+void RecordRefusal(Player* member, std::uint64_t liftedTs)
 {
-    std::vector<JournalRow> rows;
+    std::uint32_t const guid = member->GetGUID().GetCounter();
+    auto transaction = CharacterDatabase.BeginTransaction();
+    member->SaveToDB(transaction, false, false);
+    transaction->Append("UPDATE `leeroy_level_journal` SET `new_level` = {} WHERE `guid` = {} AND `lifted_ts` = {}",
+        std::uint32_t(member->GetLevel()), guid, liftedTs);
+    transaction->Append("DELETE FROM `leeroy_level_journal` WHERE `guid` = {} AND `lifted_ts` = {} "
+        "AND `old_level` = `new_level`", guid, liftedTs);
+    CharacterDatabase.CommitTransaction(transaction);
+}
+
+// Nothing when the journal cannot be read. The join has a row even for an empty table, so no result is a failed read.
+std::optional<std::vector<JournalRow>> ReadJournal()
+{
     if (!EnsureJournal())
-        return rows;
-    if (auto result = CharacterDatabase.Query(
-            "SELECT `guid`, `old_level`, `new_level`, `lifted_ts` FROM `leeroy_level_journal` ORDER BY `guid`"))
+        return std::nullopt;
+    auto const result = CharacterDatabase.Query(
+        "SELECT j.`guid`, j.`old_level`, j.`new_level`, j.`lifted_ts` FROM (SELECT 1) AS one "
+        "LEFT JOIN `leeroy_level_journal` AS j ON TRUE ORDER BY j.`guid`");
+    if (!result)
     {
-        do
-        {
-            Field const* fields = result->Fetch();
+        LOG_ERROR("module.leeroy", "level_follow_journal_unreadable");
+        journalReady = false; // tried again in a minute
+        return std::nullopt;
+    }
+    std::vector<JournalRow> rows;
+    do
+    {
+        Field const* fields = result->Fetch();
+        if (!fields[0].IsNull())
             rows.push_back({fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint8>(),
                 fields[3].Get<uint64>()});
-        } while (result->NextRow());
-    }
+    } while (result->NextRow());
     return rows;
 }
 
@@ -147,6 +172,26 @@ bool SetLevelTo(Player* member, std::uint32_t level)
     return true;
 }
 
+std::uint32_t TalentsSpent(Player* member)
+{
+    std::uint32_t spent = 0;
+    for (auto const& [tab, points] : AiFactory::GetPlayerSpecTabs(member))
+        spent += points;
+    return spent;
+}
+
+// The template playerbots has for the tree she put most points in. None without talents, nor on a player's account,
+// where the player picks them.
+std::optional<std::uint32_t> TalentTemplate(Player* member)
+{
+    if (!Realm::IsOnRandomBotAccount(member->GetGUID().GetCounter()) || !TalentsSpent(member))
+        return std::nullopt;
+    std::uint32_t tree = AiFactory::GetPlayerSpecTab(member);
+    if (member->getClass() == CLASS_DRUID && tree == DRUID_TAB_FERAL && !member->HasAura(kThickHide))
+        tree = kCatTemplate;
+    return sPlayerbotAIConfig.RandomClassSpecIndex[member->getClass()][tree];
+}
+
 // Empty when her old level is back.
 std::string Restore(JournalRow const& row)
 {
@@ -165,8 +210,21 @@ std::string Restore(JournalRow const& row)
     auto const refusal = LevelRestoreRefusal(state);
     if (!refusal.empty() && refusal != "not_above")
         return std::string(refusal);
-    if (refusal.empty() && !SetLevelTo(member, row.oldLevel))
-        return "refused";
+    if (refusal.empty())
+    {
+        // With more talents spent than the old level has, the core takes them all. The template is read before that:
+        // without talents playerbots picks a tree at random, and it does not refill them itself past a lowered level.
+        auto const talents = TalentTemplate(member);
+        if (!SetLevelTo(member, row.oldLevel))
+            return "refused";
+        if (talents && !TalentsSpent(member))
+        {
+            PlayerbotFactory::InitTalentsBySpecNo(member, static_cast<int>(*talents), true);
+            if (member->GetFreeTalentPoints())
+                PlayerbotFactory(member, member->GetLevel()).InitTalentsTree(true);
+            LOG_INFO("module.leeroy", "level_follow_talents guid={} spec={}", row.guid, *talents);
+        }
+    }
     // Her save and the end of its record commit together, later and off this thread: a crash before that keeps the
     // record. A lift in between writes a newer one, which this must not take away.
     auto transaction = CharacterDatabase.BeginTransaction();
@@ -214,21 +272,21 @@ public:
     static bool HandleList(ChatHandler* handler)
     {
         auto const rows = ReadJournal();
-        if (!journalReady)
+        if (!rows)
         {
             handler->SendErrorMessage("The level journal cannot be read now.");
             return false;
         }
-        for (auto const& row : rows)
+        for (auto const& row : *rows)
             handler->PSendSysMessage("{}: {} -> {}", NameOf(row.guid), row.oldLevel, row.newLevel);
-        handler->PSendSysMessage("{} lifted member(s).", rows.size());
+        handler->PSendSysMessage("{} lifted member(s).", rows->size());
         return true;
     }
 
     static bool HandleRestore(ChatHandler* handler, std::string who)
     {
         auto const rows = ReadJournal();
-        if (!journalReady)
+        if (!rows)
         {
             handler->SendErrorMessage("The level journal cannot be read now.");
             return false;
@@ -238,7 +296,7 @@ public:
         if (!all && normalizePlayerName(who))
             only = sCharacterCache->GetCharacterGuidByName(who).GetCounter();
         std::uint32_t found = 0, restored = 0;
-        for (auto const& row : rows)
+        for (auto const& row : *rows)
         {
             if (!all && row.guid != only)
                 continue;
@@ -269,6 +327,11 @@ void ReloadLevelFollow()
     enabled = value.on;
     if (value.invalid)
         LOG_WARN("module.leeroy", "level_follow_invalid reason=switch_not_boolean");
+    // Playerbots' level reset rerolls a bot it finds above its top level, 80 at most. Its own settings may load after
+    // this module, so they are read from the file.
+    if (enabled && sConfigMgr->GetOption<bool>("Playerbots.ResetBotLevel.Enabled", false, false)
+        && !sConfigMgr->GetOption<bool>("Playerbots.ResetBotLevel.IgnoreGuildBotsWithRealPlayers", false, false))
+        LOG_WARN("module.leeroy", "level_follow_conflict key=Playerbots.ResetBotLevel.Enabled");
     auto parsed = ParseLevelFollowMaps(sConfigMgr->GetOption<std::string>("Leeroy.LevelFollow.Maps", "960,645"));
     if (parsed.bad)
         LOG_WARN("module.leeroy", "Leeroy.LevelFollow.Maps: {} entries are no map id and were left out", parsed.bad);
@@ -311,8 +374,9 @@ void TickLevelFollow(std::uint32_t diffMs)
         state.humanLevel = human->GetLevel();
         state.cap = cap;
         bool given = false;
+        std::uint64_t liftedTs = 0;
         auto const lift = LiftToHisLevel(state,
-            [guid](std::uint32_t from, std::uint32_t to) { return RecordLift(guid, from, to); },
+            [guid, &liftedTs](std::uint32_t from, std::uint32_t to) { return liftedTs = RecordLift(guid, from, to); },
             [member, &given](std::uint32_t to) { given = SetLevelTo(member, to); });
         if (lift == LevelLift::Unrecorded)
             return; // the journal is down: nobody's level changes until it is back
@@ -325,6 +389,7 @@ void TickLevelFollow(std::uint32_t diffMs)
         else
         {
             refused.insert(guid);
+            RecordRefusal(member, liftedTs);
             LOG_WARN("module.leeroy", "level_follow_refused guid={} level={}", guid, state.level);
         }
     }

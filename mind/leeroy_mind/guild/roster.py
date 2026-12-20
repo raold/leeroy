@@ -50,7 +50,8 @@ REGEAR_TRIES = 3           # regeared out of bounds (or failed) this often: give
 REGEAR_BELOW = 20          # a regeared average may land this far under the target
 REGEAR_ABOVE = 6           # and no further above it (a slot kept above the cap adds about 1)
 REGEAR_DEADLINE = 3 * 86400  # members still pending this long after the start are given up, reported
-REGEAR_DROP = frozenset({"owner", "not_cast", "not_bot", "above_80"})  # native's refusals of who a member is
+# Native's refusals of who a member is. gear_above_level: back at 80 with what she won past it, which a regear destroys.
+REGEAR_DROP = frozenset({"owner", "not_cast", "not_bot", "above_80", "gear_above_level"})
 _LOCKS = WeakValueDictionary()
 
 

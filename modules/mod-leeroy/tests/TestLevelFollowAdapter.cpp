@@ -48,11 +48,11 @@ std::string Fill(std::string text, First const& first, Rest const&... rest)
 }
 
 struct Journal { std::uint32_t oldLevel = 0, newLevel = 0; std::uint64_t liftedTs = 0; };
-struct Stored
+struct Saved
 {
     std::map<std::uint32_t, Journal> journal;
     std::map<std::uint32_t, std::uint32_t> level, talents;
-} stored;
+} saved;
 
 // The statements LevelFollow.cpp writes, and no other.
 void Run(std::string const& sql)
@@ -64,13 +64,13 @@ void Run(std::string const& sql)
     if (std::sscanf(sql.c_str(), "INSERT INTO `leeroy_level_journal` (`guid`, `old_level`, `new_level`, `lifted_ts`) "
             "VALUES (%u, %u, %u, %llu)", &guid, &from, &to, &ts) == 4)
     {
-        auto const [row, fresh] = stored.journal.try_emplace(guid, Journal{from, to, ts});
+        auto const [row, fresh] = saved.journal.try_emplace(guid, Journal{from, to, ts});
         if (!fresh)
             row->second.newLevel = to, row->second.liftedTs = ts;
     }
     else if (std::sscanf(sql.c_str(), "DELETE FROM `leeroy_level_journal` WHERE `guid` = %u AND `lifted_ts` = %llu",
             &guid, &ts) == 2)
-        std::erase_if(stored.journal, [&](auto const& row)
+        std::erase_if(saved.journal, [&](auto const& row)
         {
             return row.first == guid && row.second.liftedTs == ts
                 && (sql.find("AND `old_level` = `new_level`") == std::string::npos
@@ -79,8 +79,8 @@ void Run(std::string const& sql)
     else if (std::sscanf(sql.c_str(), "UPDATE `leeroy_level_journal` SET `new_level` = %u WHERE `guid` = %u "
             "AND `lifted_ts` = %llu", &to, &guid, &ts) == 3)
     {
-        auto const row = stored.journal.find(guid);
-        if (row != stored.journal.end() && row->second.liftedTs == ts)
+        auto const row = saved.journal.find(guid);
+        if (row != saved.journal.end() && row->second.liftedTs == ts)
             row->second.newLevel = to;
     }
     else
@@ -129,16 +129,16 @@ struct FakeDatabase
         auto result = std::make_unique<Result>();
         unsigned guid = 0;
         if (text.starts_with("SELECT COUNT(*)"))
-            result->rows.push_back({{stored.journal.size()}});
+            result->rows.push_back({{saved.journal.size()}});
         else if (std::sscanf(text.c_str(), "SELECT `old_level`, `new_level` FROM `leeroy_level_journal` "
                 "WHERE `guid` = %u", &guid) == 1)
         {
-            if (auto const row = stored.journal.find(guid); row != stored.journal.end())
+            if (auto const row = saved.journal.find(guid); row != saved.journal.end())
                 result->rows.push_back({{row->second.oldLevel}, {row->second.newLevel}});
         }
         else
         {
-            for (auto const& [id, row] : stored.journal)
+            for (auto const& [id, row] : saved.journal)
                 result->rows.push_back({{id}, {row.oldLevel}, {row.newLevel}, {row.liftedTs}});
             if (result->rows.empty() && text.find("LEFT JOIN `leeroy_level_journal`") != std::string::npos)
                 result->rows.push_back({{}, {}, {}, {}});
@@ -213,8 +213,8 @@ struct Player
     {
         transaction->steps.push_back([id = guid, now = level, spent = Spent()]
         {
-            stored.level[id] = now;
-            stored.talents[id] = spent;
+            saved.level[id] = now;
+            saved.talents[id] = spent;
         });
     }
 } him, her;
@@ -316,7 +316,10 @@ struct ChatHandler
     void SendErrorMessage(std::string const& text) { errors.push_back(text); }
 };
 bool normalizePlayerName(std::string const&) { return true; }
-struct FakeCharacterCache { Guid GetCharacterGuidByName(std::string const&) const { return {her.guid}; } } characterCache;
+struct FakeCharacterCache
+{
+    Guid GetCharacterGuidByName(std::string const&) const { return {her.guid}; }
+} characterCache;
 FakeCharacterCache* const sCharacterCache = &characterCache;
 std::string NameOf(std::uint32_t guid) { return std::to_string(guid); }
 
@@ -332,7 +335,7 @@ struct Commands
 // Both at 80, in one group on a listed map, with a cap of 90. Tests change what they are about.
 void Start()
 {
-    stored = {};
+    saved = {};
     CharacterDatabase = {};
     him = {};
     her = {};
@@ -358,8 +361,8 @@ void Lifted()
     Start();
     her.group = nullptr;
     her.level = 85;
-    stored.level[42] = 85;
-    stored.journal[42] = {80, 85, 1000};
+    saved.level[42] = 85;
+    saved.journal[42] = {80, 85, 1000};
 }
 
 std::string RestoreAll()
@@ -378,8 +381,8 @@ LEEROY_TEST(LevelFollowRestore_ACrashBeforeTheSaveKeepsTheRecordOfHerOldLevel)
     CHECK_EQ(RestoreAll(), "42: back to 80.");
     CHECK_EQ(her.level, 80u);
     CharacterDatabase.Crash();
-    CHECK_EQ(stored.level.at(42), 85u);
-    CHECK_EQ(stored.journal.count(42), 1u);
+    CHECK_EQ(saved.level.at(42), 85u);
+    CHECK_EQ(saved.journal.count(42), 1u);
 }
 
 LEEROY_TEST(LevelFollowRestore_OnceTheSaveIsInTheRecordIsGone)
@@ -387,8 +390,8 @@ LEEROY_TEST(LevelFollowRestore_OnceTheSaveIsInTheRecordIsGone)
     Lifted();
     CHECK_EQ(RestoreAll(), "42: back to 80.");
     CharacterDatabase.Work();
-    CHECK_EQ(stored.level.at(42), 80u);
-    CHECK_EQ(stored.journal.count(42), 0u);
+    CHECK_EQ(saved.level.at(42), 80u);
+    CHECK_EQ(saved.journal.count(42), 0u);
 }
 
 // Asked twice before the first save is in: she is back at 80 in the game, but not yet in the database.
@@ -398,20 +401,20 @@ LEEROY_TEST(LevelFollowRestore_AskingAgainDoesNotDropTheRecordEarly)
     CHECK_EQ(RestoreAll(), "42: back to 80.");
     CHECK_EQ(RestoreAll(), "42: back to 80.");
     CharacterDatabase.Crash();
-    CHECK_EQ(stored.level.at(42), 85u);
-    CHECK_EQ(stored.journal.count(42), 1u);
+    CHECK_EQ(saved.level.at(42), 85u);
+    CHECK_EQ(saved.journal.count(42), 1u);
 }
 
 LEEROY_TEST(LevelFollowRestore_ALiftBeforeTheSaveKeepsItsOwnRecord)
 {
     Lifted();
     CHECK_EQ(RestoreAll(), "42: back to 80.");
-    stored.journal.at(42).liftedTs = 2000;      // RecordLift writes at once, with the same old level
+    saved.journal.at(42).liftedTs = 2000;      // RecordLift writes at once, with the same old level
     CharacterDatabase.Work();
-    CHECK_EQ(stored.journal.count(42), 1u);
+    CHECK_EQ(saved.journal.count(42), 1u);
 }
 
-// "maintenance" at 85 spends the five points past 80 as well, and the core wipes a build the lower level cannot pay for.
+// "maintenance" at 85 spends the five points past 80 too, and the core wipes a build the lower level cannot pay for.
 LEEROY_TEST(LevelFollowRestore_ABuildSpentPast80ComesBackAsThatTreesTemplate)
 {
     Lifted();
@@ -421,7 +424,7 @@ LEEROY_TEST(LevelFollowRestore_ABuildSpentPast80ComesBackAsThatTreesTemplate)
     CHECK_EQ(her.build, 12);
     CHECK_EQ(her.GetFreeTalentPoints(), 0u);
     CharacterDatabase.Work();
-    CHECK_EQ(stored.talents.at(42), 71u);
+    CHECK_EQ(saved.talents.at(42), 71u);
 }
 
 LEEROY_TEST(LevelFollowRestore_ADruidComesBackAsTheCatOrTheBearSheWas)
@@ -462,7 +465,7 @@ LEEROY_TEST(LevelFollowCommands_AFailedReadIsNotAnEmptyJournal)
     CHECK(Commands::HandleList(&handler));
     CHECK(handler.lines == std::vector<std::string>({"42: 80 -> 85", "1 lifted member(s)."}));
 
-    stored.journal.clear();
+    saved.journal.clear();
     handler = {};
     CHECK(Commands::HandleList(&handler));
     CHECK(handler.lines == std::vector<std::string>({"0 lifted member(s)."}));
@@ -488,8 +491,8 @@ LEEROY_TEST(LevelFollowTick_LiftsAMemberOfHisGuildsCastAndRecordsHerOldLevel)
     him.level = 85;
     TickLevelFollow(1000);
     CHECK_EQ(her.level, 85u);
-    CHECK_EQ(stored.journal.at(42).oldLevel, 80u);
-    CHECK_EQ(stored.journal.at(42).newLevel, 85u);
+    CHECK_EQ(saved.journal.at(42).oldLevel, 80u);
+    CHECK_EQ(saved.journal.at(42).newLevel, 85u);
     CHECK_EQ(him.level, 85u);
 }
 
@@ -517,10 +520,10 @@ LEEROY_TEST(LevelFollowTick_ReadsWhoSheIsAndWhatSheIsDoingFromTheGame)
         him.level = 85;
         one.change();
         TickLevelFollow(1000);
-        if (her.level != 80 || !stored.journal.empty())
+        if (her.level != 80 || !saved.journal.empty())
             std::printf("    lifted: %s\n", one.what);
         CHECK_EQ(her.level, 80u);
-        CHECK(stored.journal.empty());
+        CHECK(saved.journal.empty());
     }
 }
 
@@ -532,7 +535,7 @@ LEEROY_TEST(LevelFollowTick_ARefusedLevelLeavesNoRecord)
     TickLevelFollow(1000);
     CharacterDatabase.Work();
     CHECK_EQ(her.level, 80u);
-    CHECK(stored.journal.empty());
+    CHECK(saved.journal.empty());
 }
 
 LEEROY_TEST(LevelFollowTick_ARefusedSecondLiftKeepsTheRecordOfTheFirst)
@@ -541,11 +544,11 @@ LEEROY_TEST(LevelFollowTick_ARefusedSecondLiftKeepsTheRecordOfTheFirst)
     him.level = 85;
     her.level = 83;
     her.levelRefused = true;
-    stored.journal[42] = {80, 83, 500};
+    saved.journal[42] = {80, 83, 500};
     TickLevelFollow(1000);
     CharacterDatabase.Work();
-    CHECK_EQ(stored.journal.at(42).oldLevel, 80u);
-    CHECK_EQ(stored.journal.at(42).newLevel, 83u);
+    CHECK_EQ(saved.journal.at(42).oldLevel, 80u);
+    CHECK_EQ(saved.journal.at(42).newLevel, 83u);
 }
 
 LEEROY_TEST(LevelFollowReload_OnlyAReadableValueOrNoValueTurnsItOn)

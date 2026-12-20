@@ -82,6 +82,7 @@ inline std::string_view RegearSkipReason(RegearTarget const& target, bool ownerO
 {
     if (auto refusal = RegearRefusal(target); !refusal.empty()) return refusal;
     if (target.level > kRegearTopLevel) return "above_80";
+    if (target.gearLevel > target.level) return "gear_above_level"; // won there, before her old level came back
     if (ownerOnline) return "owner_online";
     return GearUpFencedSkipReason(state, fence);
 }
