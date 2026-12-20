@@ -1,0 +1,4 @@
+## Interface: 30300
+## Title: Leeroy UI Fixes
+## Notes: Small guards for Blizzard UI errors seen on this server (2026-11-29).
+LeeroyFixes.lua
