@@ -2113,6 +2113,32 @@ member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`b
 
 **Native rebuild required.** Add both keys to the live `mod_leeroy.conf`, then run `scripts/ac-snapshot.sh`.
 
+# Levels 81-90 in the client
+
+## The Dungeon Finder and Raid Browser above 83
+
+Northrend's dungeons, heroics, raids and the two random Lich King entries end at level 80 or 83 in `LFGDungeons.dbc`.
+`data/sql/db-world/leeroy_level90_lfg.sql` ends those 54 at 90 through `lfgdungeons_dbc`. Nothing else in them changes.
+
+- **It acts at the next worldserver start, whatever the level cap is:** the finder compares with the character's own
+  level. It only gives entries back to characters above 80.
+- **The client needs the same maximum levels** in its own `LFGDungeons.dbc`, or it hides the entries. That patch is
+  built from this file and stays local, because the rest of the table is Blizzard's.
+- **Change it** in `tools/level90_lfg.py <LFGDungeons.dbc>`; `--check` says whether the committed files are current.
+- **Undo it** with the worldserver stopped: remove the file from `data/sql/db-world/`, then run
+  `data/rollback/leeroy_level90_lfg_rollback.sql` on `acore_world` by hand.
+
+## The client's XP bar
+
+Blizzard's UI has the level cap written in and hides the XP bar at 80. The client addon `addon/LeeroyFixes` raises that
+cap to 90. (It also guards the Dungeon Finder against a `UNIT_AURA` event without a unit.)
+
+- **Install it together with the server's `MaxPlayerLevel = 90`, not before.** With the cap still at 80, every level-80
+  character would get an XP bar that never fills. Copy `LeeroyFixes.toc` and `LeeroyFixes.lua` into
+  `Interface/AddOns/LeeroyFixes` with the client closed.
+- **Undo it** by putting the earlier two files back.
+- **Tests:** `lua5.1 modules/mod-leeroy/addon/LeeroyFixes/tests/test_fixes.lua`, with the client's globals stubbed.
+
 # Level data for 81-90
 
 `data/sql/db-world/leeroy_level90_data.sql` gives `acore_world` the rows a level cap of 90 needs: XP per level,
