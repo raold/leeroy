@@ -212,8 +212,7 @@ jobs:
         run: |
           cmake -S core -B build -DBUILD_TESTING=ON > configure-tests.log
           cmake --build build --target dungeon_clear_tests -j "$(nproc)"
-          ./build/dungeon_clear_tests \
-            --gtest_filter='TrialOfTheCrusader*:Ulduar*:Icecrown*:DungeonEventIntegrityTest*:BossRoster*:DcEncounterChests*:TrialOfTheChampion*:DcRaidRezTest*:BossContactSnapshot*:DcSettingsRegistryTest*:DcStrandedAnchorTest*:BlackrockCaverns*'
+          timeout 45m ./build/dungeon_clear_tests --gtest_filter='*' --gtest_brief=1
 
       - name: ccache stats
         if: always()
