@@ -76,6 +76,8 @@ foreach(method GetAmmo GetRandomPotion GetRandomFood GetRandomTrade NormalizeLev
     extract_method("${items}" "uint32 RandomItemMgr::${method}(" Equip${method})
 endforeach()
 extract_method("${items}" "void RandomItemMgr::BuildCacheEquipNew()" EquipBuildCacheEquipNew)
+# Patch 0091: a bot's charter signature goes past the packet scripts first; no other packet of its does.
+extract_method("${bot}/PlayerbotMgr.cpp" "void PlayerbotHolder::HandleBotPackets(" BotHandlePackets)
 add_executable(rocket_pack_test RocketPack.cpp)
 target_include_directories(rocket_pack_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(hazard_exit_tick_test HazardExitTick.cpp)
@@ -89,6 +91,8 @@ target_include_directories(add_bot_connected_test PRIVATE "${CMAKE_CURRENT_BINAR
 add_executable(equipment_level_cap_test EquipmentLevelCap.cpp)
 target_include_directories(equipment_level_cap_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 set_target_properties(equipment_level_cap_test PROPERTIES CXX_STANDARD 20)  # unordered_set::contains
+add_executable(bot_petition_sign_test BotPetitionSign.cpp)
+target_include_directories(bot_petition_sign_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -96,3 +100,4 @@ add_test(NAME rpg_travel_give_up_test COMMAND rpg_travel_give_up_test)
 add_test(NAME rpg_pvp_stuck_test COMMAND rpg_pvp_stuck_test)
 add_test(NAME add_bot_connected_test COMMAND add_bot_connected_test)
 add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
+add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
