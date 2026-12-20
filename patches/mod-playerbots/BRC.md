@@ -27,7 +27,7 @@ the three holds above applies; target picking (`AttackAction`) and `AvoidAoeActi
 
 ## Limits and open questions (dojo)
 
-None of this has run in game. The dojo checklist for Task 9:
+None of this has run in game. The checklist for the dojo gates (plan Task 10):
 
 - Rom'ogg: do bots hit the chain and not Rom'ogg while rooted; does anyone stand in The
   Skullcracker; does the held `dps assist` leave a bot idle after the chain dies (it should
