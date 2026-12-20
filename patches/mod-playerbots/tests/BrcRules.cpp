@@ -32,6 +32,15 @@ int main()
     check(EnterBeam(0), "takes the beam with no stacks");
     check(!EnterBeam(1) && !EnterBeam(69) && !EnterBeam(70), "takes the beam at 0 stacks only");
 
+    // Out of the beams, it stays where it stepped until the aura is gone: its stacks never fall while it lasts, and
+    // stock movement could walk it back through a beam.
+    check(WaitOutEvolution(70, true, true), "a holder that stepped aside at 70 stacks stays aside");
+    check(WaitOutEvolution(85, false, false), "anyone at 70 stacks or more stays out");
+    check(WaitOutEvolution(12, true, false), "a holder kept from its post waits there for the aura to go");
+    check(!WaitOutEvolution(12, true, true), "a holder near its post goes back on");
+    check(!WaitOutEvolution(0, true, false), "a holder with no stacks walks back to its post");
+    check(!WaitOutEvolution(69, false, false), "a bot without a post moves freely below 70 stacks");
+
     // One damage dealer per zealot, ranged first, the same answer whatever order the group comes in.
     Posts const two = BeamPosts({ 20, 10 }, { { 3, false }, { 2, true }, { 1, false } });
     check(two == (Posts{ { 10, 2 }, { 20, 1 } }), "two zealots and three dealers: two posts, ranged first");

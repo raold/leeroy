@@ -1,4 +1,4 @@
-From e2f775ad6b7bfd1fa8d9033620f3813e520d6257 Mon Sep 17 00:00:00 2001
+From 7f6489bd68b119b6c082e2c09d50e0cbda3e27d0 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 16:03:53 -0500
 Subject: [PATCH] feat(Dungeon/BRC): Add a strategy for Blackrock Caverns
@@ -33,19 +33,19 @@ still run. The pure rules live in BRCRules.h for the patch tests.
  src/Ai/Dungeon/BRC/BRCActions.h               |  74 ++++
  src/Ai/Dungeon/BRC/BRCMultipliers.cpp         |  35 ++
  src/Ai/Dungeon/BRC/BRCMultipliers.h           |  28 ++
- src/Ai/Dungeon/BRC/BRCRules.h                 |  81 +++++
+ src/Ai/Dungeon/BRC/BRCRules.h                 |  88 +++++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp            |  50 +++
  src/Ai/Dungeon/BRC/BRCStrategy.h              |  23 ++
  src/Ai/Dungeon/BRC/BRCTriggerContext.h        |  37 ++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp            | 324 ++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.h              | 119 +++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp            | 338 ++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h              | 121 +++++++
  src/Ai/Dungeon/CataDungeonActionContext.h     |  12 +
  src/Ai/Dungeon/CataDungeonTriggerContext.h    |  12 +
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
  src/Bot/PlayerbotAI.cpp                       |   5 +-
- 17 files changed, 969 insertions(+), 1 deletion(-)
+ 17 files changed, 992 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCActionContext.h
  create mode 100644 src/Ai/Dungeon/BRC/BRCActions.cpp
  create mode 100644 src/Ai/Dungeon/BRC/BRCActions.h
@@ -317,7 +317,7 @@ index 00000000..38beace1
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
 new file mode 100644
-index 00000000..1427920e
+index 00000000..b3c7683c
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
 @@ -0,0 +1,35 @@
@@ -352,7 +352,7 @@ index 00000000..1427920e
 +    if (dynamic_cast<BrcMovementAction*>(action) || dynamic_cast<AttackAction*>(action) ||
 +        dynamic_cast<AvoidAoeAction*>(action) || bot->GetMapId() != BRC_MAP_ID)
 +        return 1.0f;
-+    if (BrcSkullcrackerComing(bot) || BrcHoldsBeamPost(bot) || BrcTanksKarsh(bot))
++    if (BrcSkullcrackerComing(bot) || BrcHoldsBeamPost(bot) || BrcWaitsOutEvolution(bot) || BrcTanksKarsh(bot))
 +        return 0.0f;
 +    return 1.0f;
 +}
@@ -392,10 +392,10 @@ index 00000000..a4f3681d
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
 new file mode 100644
-index 00000000..e26a0c3c
+index 00000000..a7b53e1b
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,88 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -445,6 +445,13 @@ index 00000000..e26a0c3c
 +
 +// Back into the beam only once the aura is gone: its stacks never fall while it lasts.
 +inline bool EnterBeam(int ownStacks) { return ownStacks == 0; }
++
++// Until the aura is gone the bot stays where it stepped, or stock movement could walk it back through a beam: anyone at
++// 70 stacks, and a post holder kept away from its post.
++inline bool WaitOutEvolution(int ownStacks, bool holdsPost, bool nearPost)
++{
++    return LeaveBeam(ownStacks) || (holdsPost && !nearPost && !EnterBeam(ownStacks));
++}
 +
 +// One damage dealer per zealot: ranged ones first, then by guid; zealots by guid. Every bot works out the same pairs.
 +inline std::vector<std::pair<std::uint64_t, std::uint64_t>> BeamPosts(std::vector<std::uint64_t> zealots,
@@ -607,10 +614,10 @@ index 00000000..4e8201a0
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 new file mode 100644
-index 00000000..506378c2
+index 00000000..12277d7c
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,338 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -839,6 +846,20 @@ index 00000000..506378c2
 +    return PostOf(bot, corla, mine) && bot->GetExactDist2d(PostPosition(mine)) <= POST_NEAR;
 +}
 +
++bool BrcWaitsOutEvolution(Player* bot)
++{
++    Creature* corla = BrcEngagedBoss(bot, NPC_CORLA_HERALD_OF_TWILIGHT);
++    if (!corla)
++        return false;
++    int const stacks = StacksOf(bot, SPELL_EVOLUTION);
++    if (BrcRules::EnterBeam(stacks))
++        return false;
++    Beam mine{};
++    bool const holdsPost = PostOf(bot, corla, mine);
++    bool const nearPost = holdsPost && bot->GetExactDist2d(PostPosition(mine)) <= POST_NEAR;
++    return BrcRules::WaitOutEvolution(stacks, holdsPost, nearPost);
++}
++
 +bool BrcTanksKarsh(Player* bot)
 +{
 +    if (!PlayerbotAI::IsTank(bot))
@@ -937,10 +958,10 @@ index 00000000..506378c2
 +bool BrcObsidiusShadowTrigger::IsActive() { return BrcShadowOnBot(bot); }
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
 new file mode 100644
-index 00000000..64fef206
+index 00000000..bc023b9b
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,121 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -999,6 +1020,8 @@ index 00000000..64fef206
 +bool BrcBeamMove(Player* bot, Position& to);
 +// Corla: the bot holds a beam post now and must stay on it.
 +bool BrcHoldsBeamPost(Player* bot);
++// Corla: the bot stays out of the beams where it stands until its Evolution is gone.
++bool BrcWaitsOutEvolution(Player* bot);
 +// Karsh: where his tank must take him, if anywhere: into the lava or out to 15 yd.
 +bool BrcKarshTankMove(Player* bot, Position& to);
 +// Karsh: the bot is the tank he fights.
