@@ -1851,10 +1851,10 @@ below are refused as before. While the cap is 80 or less nothing changes.
   messages stay the core's. The guard (`Lib/LeeroyArenaSignupPolicy.h`) puts the cap back on every way out, a malformed
   packet's exception included.
 - **Threads.** The cap is the whole server's, so it may only be lowered while nothing else can read it. The core runs
-  these four handlers on the world thread, while the map threads are idle. A packet it handles anywhere else is left
-  alone.
-- **Order.** It is registered last. The Realm's PvP fence and the queue fence may refuse one of these packets, and
-  hooks run in the order they were registered.
+  these four handlers on the world thread, while the map threads are idle. The hook remembers the thread of the first
+  world update and leaves a packet alone on any other, so a sign-up handled there is refused by the core as before.
+- **Order.** It is registered after the Realm's PvP fence and the queue fence. Either may refuse one of these packets,
+  and hooks run in the order they were registered.
 - **Bots.** A bot's packets skip this hook. Playerbots patch 0091 sends its charter signature through it, and only that:
   the Realm's fence would refuse a held bot's way out of a battleground. An invite needs no patch.
 - **Ratings** are never written here. A new team starts at the core's start rating.

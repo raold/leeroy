@@ -28,6 +28,6 @@ void Addmod_leeroyScripts()
     AddSC_leeroy_instance_map();
     AddSC_leeroy_owner_move();
     AddSC_leeroy_owner_flag();
-    // Last: it handles a packet itself, so the realm and queue fences must see it first (hooks run in this order).
+    // After the realm and queue fences, which must see these packets first: hooks run in this order.
     AddSC_leeroy_arena_signup();
 }
