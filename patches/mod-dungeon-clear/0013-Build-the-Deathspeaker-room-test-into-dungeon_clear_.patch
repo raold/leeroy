@@ -1,0 +1,25 @@
+From 284cefd433495b228ce3c219ce797a8bbc9ec1e5 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:27:14 -0500
+Subject: [PATCH 13/13] Build the Deathspeaker room test into
+ dungeon_clear_tests
+
+The test target lists its t/ files by name, and t/TestIcecrownRoom.cpp,
+which pins Deathwhisper's room-trash row (Deathspeakers before the
+boss), was never added, so no build compiled it.
+---
+ mod-dungeon-clear.cmake | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 1b54cf5..b072ef2 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -125,6 +125,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestTrialOfTheCrusader.cpp"
+             "${MOD_PATH}/t/TestUlduar.cpp"
+             "${MOD_PATH}/t/TestIcecrown.cpp"
++            "${MOD_PATH}/t/TestIcecrownRoom.cpp"
+             "${MOD_PATH}/t/TestOculus.cpp"
+             "${MOD_PATH}/t/TestGundrak.cpp"
+             "${MOD_PATH}/t/TestBlackwingLair.cpp"
