@@ -1838,6 +1838,28 @@ playstyle_table dropped styles=N why=mind|off`, and at most once a minute, when 
 the styled count moved, `mod-leeroy: playstyle_table styles= styled= tried= applied=
 refused=<code=n,...>`; counts and codes only. **Native rebuild required.**
 
+# Arena sign-up at level 80 (`Leeroy.ArenaSignup.Enable`)
+
+The core lets nobody below `MaxPlayerLevel` buy, offer or sign an arena charter or be invited to an arena team. With
+the cap above 80 that shuts out every level-80 bot. With `Leeroy.ArenaSignup.Enable` (default 1, `.reload config`; a
+value that is no boolean is off and logs `arena_signup_invalid`) the floor for those four stays at 80, and 79 and
+below are refused as before. While the cap is 80 or less nothing changes.
+
+- **How.** `LeeroyArenaSignup.cpp` takes the four packets (`CMSG_PETITION_BUY`, `CMSG_PETITION_SIGN`,
+  `CMSG_OFFER_PETITION`, `CMSG_ARENA_TEAM_INVITE`) in `CanPacketReceive`, reads the cap as 80 for that one call, runs the
+  core's own handler on a copy and returns false, so the core does not run it again. Names, money, signatures and
+  messages stay the core's. The guard (`Lib/LeeroyArenaSignupPolicy.h`) puts the cap back on every way out, a malformed
+  packet's exception included.
+- **Threads.** The cap is the whole server's, so it may only be lowered while nothing else can read it. The core runs
+  these four handlers on the world thread, while the map threads are idle. A packet it handles anywhere else is left
+  alone.
+- **Order.** It is registered last. The Realm's PvP fence and the queue fence may refuse one of these packets, and
+  hooks run in the order they were registered.
+- **Bots.** A bot's packets skip this hook. Playerbots patch 0091 sends its charter signature through it, and only that:
+  the Realm's fence would refuse a held bot's way out of a battleground. An invite needs no patch.
+- **Ratings** are never written here. A new team starts at the core's start rating.
+- **Tests.** `TestArenaSignup.cpp` runs the real hook; `patches/mod-playerbots/tests/BotPetitionSign.cpp` the bots' line.
+
 # Vanilla PvP ranks by standing (`Leeroy.PvpStanding.Enable`)
 
 The "HK: <rank>" line after an honorable kill is the victim's rank (`SMSG_PVP_CREDIT`), and no bot ever had

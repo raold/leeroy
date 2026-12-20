@@ -85,6 +85,10 @@ void LeeroyModule::LoadConfig(bool /*reload*/)
     cfg.realmAnnounce = sConfigMgr->GetOption<bool>("Leeroy.Realm.Announce", true);
     cfg.castGuard = sConfigMgr->GetOption<bool>("Leeroy.CastGuard", true);
     cfg.queueFence = sConfigMgr->GetOption<bool>("Leeroy.QueueFence.Enable", true);
+    Leeroy::SwitchValue const arenaSignup = BoolSwitch("Leeroy.ArenaSignup.Enable", true);
+    if (arenaSignup.invalid)
+        LOG_WARN("module.leeroy", "arena_signup_invalid reason=switch_not_boolean");
+    cfg.arenaSignup = arenaSignup.on;
     cfg.castArenaTeamsLeave = sConfigMgr->GetOption<bool>("Leeroy.CastArenaTeams.Leave", true);
     cfg.pvpStandingEnable = sConfigMgr->GetOption<bool>("Leeroy.PvpStanding.Enable", true);
     cfg.pvpStandingMinKills = ClampedOption("Leeroy.PvpStanding.MinKills", 15, 1, 1000);

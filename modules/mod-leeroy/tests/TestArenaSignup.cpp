@@ -65,12 +65,15 @@ struct ClientOpcodeHandler
         if (malformed)
             throw std::out_of_range("read past the end of the packet");
     }
-} handler;
-struct FakeTable { ClientOpcodeHandler const* operator[](OpcodeClient) const { return &handler; } } opcodeTable;
+} coreHandler;
+struct FakeTable { ClientOpcodeHandler const* operator[](OpcodeClient) const { return &coreHandler; } } opcodeTable;
 
 struct ServerScript
 {
-    ServerScript(char const*, std::vector<int> hooks) { CHECK(hooks == std::vector<int>{SERVERHOOK_CAN_PACKET_RECEIVE}); }
+    ServerScript(char const*, std::vector<int> hooks)
+    {
+        CHECK(hooks == std::vector<int>{SERVERHOOK_CAN_PACKET_RECEIVE});
+    }
     virtual ~ServerScript() = default;
     virtual bool CanPacketReceive(WorldSession*, WorldPacket const&) { return true; }
 };
@@ -85,7 +88,7 @@ void Reset(std::uint32_t cap)
     world = {};
     world.cap = cap;
     module_ = {};
-    handler = {};
+    coreHandler = {};
 }
 
 // True: the core goes on to handle the packet itself.
@@ -96,7 +99,7 @@ bool Receive(OpcodeClient opcode)
     ArenaSignupScript script;
     bool const passed = script.CanPacketReceive(&session, packet);
     CHECK_EQ(packet.position, 0);
-    CHECK(handler.caps.empty() || handler.session == &session);
+    CHECK(coreHandler.caps.empty() || coreHandler.session == &session);
     return passed;
 }
 }
@@ -108,7 +111,7 @@ LEEROY_TEST(ArenaSignup_TheFourPacketsRunOnceWithTheFloorAt80)
         {
             Reset(cap);
             CHECK(!Receive(opcode));
-            CHECK(handler.caps == std::vector<std::uint32_t>{80});
+            CHECK(coreHandler.caps == std::vector<std::uint32_t>{80});
             CHECK_EQ(world.cap, cap);
         }
 }
@@ -118,7 +121,7 @@ LEEROY_TEST(ArenaSignup_AMalformedPacketThrowsToTheCoreWithTheCapRestored)
     for (auto opcode : kSignups)
     {
         Reset(90);
-        handler.malformed = true;
+        coreHandler.malformed = true;
         bool thrown = false;
         try { Receive(opcode); } catch (std::out_of_range const&) { thrown = true; }
         CHECK(thrown);
@@ -150,7 +153,7 @@ LEEROY_TEST(ArenaSignup_AtACapOf80OrLessTheCoreDecidesAlone)
         {
             Reset(cap);
             CHECK(Receive(opcode));
-            CHECK(handler.caps.empty());
+            CHECK(coreHandler.caps.empty());
             CHECK_EQ(world.writes, 0);
         }
 }
@@ -162,7 +165,7 @@ LEEROY_TEST(ArenaSignup_TheSwitchAndTheModuleTurnItOff)
         Reset(90);
         (byModule ? module_.enabled : module_.settings.arenaSignup) = false;
         CHECK(Receive(CMSG_PETITION_SIGN));
-        CHECK(handler.caps.empty());
+        CHECK(coreHandler.caps.empty());
         CHECK_EQ(world.writes, 0);
     }
 }
@@ -174,7 +177,7 @@ LEEROY_TEST(ArenaSignup_AnyOtherPacketReadsNoSetting)
     {
         Reset(90);
         CHECK(Receive(opcode));
-        CHECK(handler.caps.empty());
+        CHECK(coreHandler.caps.empty());
         CHECK_EQ(world.reads + world.writes + module_.reads, 0);
     }
 }
@@ -185,14 +188,14 @@ LEEROY_TEST(ArenaSignup_APacketOffTheWorldThreadIsLeftAlone)
     for (auto place : {PROCESS_INPLACE, PROCESS_THREADSAFE})
     {
         Reset(90);
-        handler.ProcessingPlace = place;
+        coreHandler.ProcessingPlace = place;
         CHECK(Receive(CMSG_ARENA_TEAM_INVITE));
-        CHECK(handler.caps.empty());
+        CHECK(coreHandler.caps.empty());
         CHECK_EQ(world.reads + world.writes + module_.reads, 0);
     }
 }
 
-// It handles the packet itself, so the two fences that may refuse one must have seen it first (hooks run in this order).
+// It handles the packet itself, so the two fences that may refuse one must see it first (hooks run in this order).
 LEEROY_TEST(ArenaSignup_IsRegisteredAfterTheRealmAndQueueFences)
 {
     std::ifstream file(LEEROY_SOURCE "/mod_leeroy_loader.cpp");

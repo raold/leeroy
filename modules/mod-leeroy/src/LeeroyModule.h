@@ -33,6 +33,7 @@ struct LeeroyConfig
     bool realmAnnounce = true;
     bool castGuard = true;
     bool queueFence = true;
+    bool arenaSignup = true;
     bool castArenaTeamsLeave = true;
     bool pvpStandingEnable = true;
     uint32 pvpStandingMinKills = 15;

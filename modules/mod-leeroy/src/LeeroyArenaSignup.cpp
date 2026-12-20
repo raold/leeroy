@@ -10,11 +10,37 @@
 
 namespace
 {
+static_assert(Leeroy::kArenaSignupOpcodes == std::array<std::uint16_t, 4>{
+    CMSG_PETITION_BUY, CMSG_PETITION_SIGN, CMSG_OFFER_PETITION, CMSG_ARENA_TEAM_INVITE});
+
 class ArenaSignupScript final : public ServerScript
 {
 public:
     ArenaSignupScript() : ServerScript("LeeroyArenaSignup", {SERVERHOOK_CAN_PACKET_RECEIVE}) { }
-    bool CanPacketReceive(WorldSession*, WorldPacket const&) override { return true; }
+
+    // False when the core's own handler has run here already, with the cap read as 80.
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
+    {
+        // The opcode comes first: this hook also runs on map threads, which must read none of the settings below.
+        if (!Leeroy::IsArenaSignup(packet.GetOpcode()))
+            return true;
+        auto const* handler = opcodeTable[static_cast<OpcodeClient>(packet.GetOpcode())];
+        // The cap is the whole server's. Lowering it is safe only because the core runs these four handlers on the
+        // world thread, while no map thread is running; if that ever changes, the cap stays as it is.
+        if (!handler || handler->ProcessingPlace != PROCESS_THREADUNSAFE)
+            return true;
+        auto& module = LeeroyModule::Instance();
+        if (!module.Enabled() || !module.Config().arenaSignup)
+            return true;
+        std::uint32_t const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+        if (cap <= Leeroy::kArenaSignupFloor)
+            return true;
+        WorldPacket copy(packet);
+        Leeroy::ScopedLevelCap const lowered(cap, Leeroy::kArenaSignupFloor,
+            [](std::uint32_t level) { sWorld->setIntConfig(CONFIG_MAX_PLAYER_LEVEL, level); });
+        handler->Call(session, copy);
+        return false;
+    }
 };
 }
 

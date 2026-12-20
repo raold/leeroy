@@ -94,7 +94,8 @@ int main()
           "a signature a script has dealt with must not reach the core again, and the next packet must");
     check(scripts.shown == Packets{CMSG_PETITION_SIGN}, "the scripts must see the signature once, and nothing else");
 
-    check(run(true, {CMSG_PETITION_SIGN}) == Packets{CMSG_PETITION_SIGN}, "a signature no script takes goes to the core");
+    check(run(true, {CMSG_PETITION_SIGN}) == Packets{CMSG_PETITION_SIGN},
+          "a signature no script takes goes to the core");
     check(scripts.shown == Packets{CMSG_PETITION_SIGN}, "the scripts must see every signature");
 
     // mod-leeroy's Realm fence refuses these for a bot it holds; a bot must still be able to leave a finished

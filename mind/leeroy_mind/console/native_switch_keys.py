@@ -10,6 +10,7 @@ This is a key catalogue, not evidence of the running binary or its defaults.
 """
 
 LEEROY = frozenset("""
+Leeroy.ArenaSignup.Enable
 Leeroy.Battleground.Enable
 Leeroy.BringCastOnline
 Leeroy.CastArenaTeams.Leave
