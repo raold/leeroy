@@ -426,6 +426,13 @@ output in `patches/`:
   a bot's charter signature now goes past the server's packet scripts, as a
   client's does. mod-leeroy uses them to let level 80 sign up for arena teams
   while `MaxPlayerLevel` is above 80 ([details](modules/mod-leeroy/README.md)).
+- **Blackrock Caverns** (playerbots patch 0092): a `cata-brc` strategy for the
+  Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts. Damage
+  dealers break Rom'ogg's Chains of Woe and run from The Skullcracker, bot
+  damage dealers hold Corla's beams and step out at 70 stacks of Evolution,
+  Karsh's tank walks him through the lava to heat his armour, ranged bots
+  spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
+  shadows ([details](patches/mod-playerbots/BRC.md)).
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen
   random bots permanent and online, never re-rolled, teleported or pulled out
   of their group, and never logged out to meet the online bot count. A pinned

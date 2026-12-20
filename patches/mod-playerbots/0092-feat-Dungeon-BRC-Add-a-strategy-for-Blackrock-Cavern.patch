@@ -1,0 +1,1185 @@
+From e2f775ad6b7bfd1fa8d9033620f3813e520d6257 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:03:53 -0500
+Subject: [PATCH] feat(Dungeon/BRC): Add a strategy for Blackrock Caverns
+
+Blackrock Caverns (map 645) is ported from Cataclysm and mod-leeroy
+scripts its bosses. The new cata-brc strategy runs on map 645:
+
+- Rom'ogg: damage dealers attack the nearest Chains of Woe (40447). It
+  never enters combat, so no attacker list holds it, and dps assist no
+  longer pulls them back to Rom'ogg while one lives. A bot free to move
+  runs to 17 yd while he casts The Skullcracker (75543); a rooted one
+  keeps hitting the chain.
+- Corla: bot damage dealers, ranged first, each take one zealot's beam,
+  standing 3 yd in front of the zealot on the line to its source. At 70
+  stacks of Evolution (75697) a bot steps out of any beam, and it steps
+  back on only once the aura is gone.
+- Karsh: his tank takes him into the lava until his armour has 5 stacks,
+  then out to 15 yd, and back in when under 5 s of it are left. Everyone
+  else keeps 6 yd from the lava.
+- Beauty: ranged bots and healers keep 8 yd apart. Runty, and pups not
+  in combat, are never targets.
+- Obsidius: his shadows (40817) are never targets, and a bot a shadow
+  follows walks away from it, staying within 30 yd of a healer. He is
+  immune until his wardens die, so bots kill the wardens first anyway.
+
+Stock moves are held while a bot keeps its beam post, tanks Karsh or
+must run from The Skullcracker; picking a target and leaving an AoE
+still run. The pure rules live in BRCRules.h for the patch tests.
+---
+ src/Ai/Dungeon/BRC/BRCActionContext.h         |  37 ++
+ src/Ai/Dungeon/BRC/BRCActions.cpp             | 126 +++++++
+ src/Ai/Dungeon/BRC/BRCActions.h               |  74 ++++
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp         |  35 ++
+ src/Ai/Dungeon/BRC/BRCMultipliers.h           |  28 ++
+ src/Ai/Dungeon/BRC/BRCRules.h                 |  81 +++++
+ src/Ai/Dungeon/BRC/BRCStrategy.cpp            |  50 +++
+ src/Ai/Dungeon/BRC/BRCStrategy.h              |  23 ++
+ src/Ai/Dungeon/BRC/BRCTriggerContext.h        |  37 ++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp            | 324 ++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h              | 119 +++++++
+ src/Ai/Dungeon/CataDungeonActionContext.h     |  12 +
+ src/Ai/Dungeon/CataDungeonTriggerContext.h    |  12 +
+ src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
+ src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
+ src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
+ src/Bot/PlayerbotAI.cpp                       |   5 +-
+ 17 files changed, 969 insertions(+), 1 deletion(-)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCActionContext.h
+ create mode 100644 src/Ai/Dungeon/BRC/BRCActions.cpp
+ create mode 100644 src/Ai/Dungeon/BRC/BRCActions.h
+ create mode 100644 src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+ create mode 100644 src/Ai/Dungeon/BRC/BRCMultipliers.h
+ create mode 100644 src/Ai/Dungeon/BRC/BRCRules.h
+ create mode 100644 src/Ai/Dungeon/BRC/BRCStrategy.cpp
+ create mode 100644 src/Ai/Dungeon/BRC/BRCStrategy.h
+ create mode 100644 src/Ai/Dungeon/BRC/BRCTriggerContext.h
+ create mode 100644 src/Ai/Dungeon/BRC/BRCTriggers.cpp
+ create mode 100644 src/Ai/Dungeon/BRC/BRCTriggers.h
+ create mode 100644 src/Ai/Dungeon/CataDungeonActionContext.h
+ create mode 100644 src/Ai/Dungeon/CataDungeonTriggerContext.h
+
+diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
+new file mode 100644
+index 00000000..e67013dd
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCActionContext.h
+@@ -0,0 +1,37 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCACTIONCONTEXT_H
++#define PLAYERBOTS_BRCACTIONCONTEXT_H
++
++#include "BRCActions.h"
++#include "NamedObjectContext.h"
++
++class CataDungeonBrcActionContext : public NamedObjectContext<Action>
++{
++public:
++    CataDungeonBrcActionContext()
++    {
++        creators["brc attack chains of woe"] = &CataDungeonBrcActionContext::attack_chains_of_woe;
++        creators["brc skullcracker run"] = &CataDungeonBrcActionContext::skullcracker_run;
++        creators["brc corla beam"] = &CataDungeonBrcActionContext::corla_beam;
++        creators["brc karsh tank"] = &CataDungeonBrcActionContext::karsh_tank;
++        creators["brc karsh lava"] = &CataDungeonBrcActionContext::karsh_lava;
++        creators["brc beauty spread"] = &CataDungeonBrcActionContext::beauty_spread;
++        creators["brc obsidius shadow"] = &CataDungeonBrcActionContext::obsidius_shadow;
++    }
++
++private:
++    static Action* attack_chains_of_woe(PlayerbotAI* botAI) { return new BrcAttackChainsOfWoeAction(botAI); }
++    static Action* skullcracker_run(PlayerbotAI* botAI) { return new BrcSkullcrackerRunAction(botAI); }
++    static Action* corla_beam(PlayerbotAI* botAI) { return new BrcCorlaBeamAction(botAI); }
++    static Action* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankAction(botAI); }
++    static Action* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaAction(botAI); }
++    static Action* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadAction(botAI); }
++    static Action* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowAction(botAI); }
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+new file mode 100644
+index 00000000..e8c6abee
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -0,0 +1,126 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "BRCActions.h"
++
++#include <cmath>
++
++#include "BRCTriggers.h"
++#include "Group.h"
++#include "Playerbots.h"
++
++namespace
++{
++float const SKULLCRACKER_RUN = 17.0f;  // a yard past the 16 the trigger asks for
++float const LAVA_RUN = 8.0f;
++float const BEAUTY_SPREAD = 8.0f;
++float const SHADOW_RUN = 12.0f;
++float const HEALER_REACH = 30.0f;
++
++// Whether a spot keeps the bot within a healer's reach; a healer, or a group without one, needs nobody.
++bool NearAHealer(Player* bot, float x, float y)
++{
++    if (PlayerbotAI::IsHeal(bot))
++        return true;
++    Group* group = bot->GetGroup();
++    if (!group)
++        return true;
++    bool anyHealer = false;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (!member || member == bot || !member->IsAlive() || member->GetMapId() != bot->GetMapId() ||
++            !PlayerbotAI::IsHeal(member))
++            continue;
++        anyHealer = true;
++        if (member->GetExactDist2d(x, y) <= HEALER_REACH)
++            return true;
++    }
++    return !anyHealer;
++}
++}  // namespace
++
++bool BrcMovementAction::MoveToSpot(Position const& to)
++{
++    float x = to.GetPositionX();
++    float y = to.GetPositionY();
++    float z = to.GetPositionZ();
++    if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
++                                                        bot->GetPositionZ(), x, y, z))
++        return false;
++    return MoveTo(bot->GetMapId(), x, y, z, false, false, false, true, MovementPriority::MOVEMENT_COMBAT);
++}
++
++bool BrcMovementAction::StepOutOf(Position const& center, float radius)
++{
++    float const current = bot->GetExactDist2d(center);
++    if (current >= radius)
++        return false;
++    float const away = center.GetAngle(bot);
++    float const step = radius - current;
++    for (float delta : { 0.0f, float(M_PI / 8), float(-M_PI / 8), float(M_PI / 4), float(-M_PI / 4),
++                         float(M_PI / 2), float(-M_PI / 2) })
++    {
++        Position const to(bot->GetPositionX() + std::cos(away + delta) * step,
++                          bot->GetPositionY() + std::sin(away + delta) * step, bot->GetPositionZ());
++        if (to.GetExactDist2d(center) >= radius - 0.5f && MoveToSpot(to))
++            return true;
++    }
++    return false;
++}
++
++bool BrcAttackChainsOfWoeAction::Execute(Event /*event*/)
++{
++    Unit* chain = BrcChainToKill(bot);
++    return chain && Attack(chain);
++}
++
++bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
++{
++    Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
++    if (!romogg || !BrcSkullcrackerDanger(bot))
++        return false;
++    return StepOutOf(romogg->GetPosition(), SKULLCRACKER_RUN) || MoveAway(romogg, SKULLCRACKER_RUN);
++}
++
++bool BrcCorlaBeamAction::Execute(Event /*event*/)
++{
++    Position to;
++    return BrcBeamMove(bot, to) && MoveToSpot(to);
++}
++
++bool BrcKarshTankAction::Execute(Event /*event*/)
++{
++    Position to;
++    return BrcKarshTankMove(bot, to) && MoveToSpot(to);
++}
++
++bool BrcKarshLavaAction::Execute(Event /*event*/)
++{
++    return BrcTooCloseToLava(bot) && StepOutOf(KARSH_LAVA, LAVA_RUN);
++}
++
++bool BrcBeautySpreadAction::Execute(Event /*event*/)
++{
++    return BrcBeautyCrowded(bot) && MoveFromGroup(BEAUTY_SPREAD);
++}
++
++bool BrcObsidiusShadowAction::Execute(Event /*event*/)
++{
++    Unit* shadow = BrcShadowOnBot(bot);
++    if (!shadow)
++        return false;
++    float const away = shadow->GetAngle(bot);
++    float const step = SHADOW_RUN - bot->GetExactDist2d(shadow);
++    for (float delta : { 0.0f, float(M_PI / 4), float(-M_PI / 4), float(M_PI / 2), float(-M_PI / 2) })
++    {
++        float const x = bot->GetPositionX() + std::cos(away + delta) * step;
++        float const y = bot->GetPositionY() + std::sin(away + delta) * step;
++        if (NearAHealer(bot, x, y) && MoveToSpot(Position(x, y, bot->GetPositionZ())))
++            return true;
++    }
++    return false;
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
+new file mode 100644
+index 00000000..38beace1
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCActions.h
+@@ -0,0 +1,74 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCACTIONS_H
++#define PLAYERBOTS_BRCACTIONS_H
++
++#include "AttackAction.h"
++#include "MovementActions.h"
++
++// Every Blackrock Caverns move; BrcPositionMultiplier lets these through and holds the stock ones.
++class BrcMovementAction : public MovementAction
++{
++public:
++    BrcMovementAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
++
++protected:
++    bool MoveToSpot(Position const& to);
++    // Out of a circle, away from its middle, trying a few bearings around the straight line.
++    bool StepOutOf(Position const& center, float radius);
++};
++
++class BrcAttackChainsOfWoeAction : public AttackAction
++{
++public:
++    BrcAttackChainsOfWoeAction(PlayerbotAI* botAI) : AttackAction(botAI, "brc attack chains of woe") {}
++    bool Execute(Event event) override;
++};
++
++class BrcSkullcrackerRunAction : public BrcMovementAction
++{
++public:
++    BrcSkullcrackerRunAction(PlayerbotAI* botAI) : BrcMovementAction(botAI, "brc skullcracker run") {}
++    bool Execute(Event event) override;
++};
++
++class BrcCorlaBeamAction : public BrcMovementAction
++{
++public:
++    BrcCorlaBeamAction(PlayerbotAI* botAI) : BrcMovementAction(botAI, "brc corla beam") {}
++    bool Execute(Event event) override;
++};
++
++class BrcKarshTankAction : public BrcMovementAction
++{
++public:
++    BrcKarshTankAction(PlayerbotAI* botAI) : BrcMovementAction(botAI, "brc karsh tank") {}
++    bool Execute(Event event) override;
++};
++
++class BrcKarshLavaAction : public BrcMovementAction
++{
++public:
++    BrcKarshLavaAction(PlayerbotAI* botAI) : BrcMovementAction(botAI, "brc karsh lava") {}
++    bool Execute(Event event) override;
++};
++
++class BrcBeautySpreadAction : public BrcMovementAction
++{
++public:
++    BrcBeautySpreadAction(PlayerbotAI* botAI) : BrcMovementAction(botAI, "brc beauty spread") {}
++    bool Execute(Event event) override;
++};
++
++class BrcObsidiusShadowAction : public BrcMovementAction
++{
++public:
++    BrcObsidiusShadowAction(PlayerbotAI* botAI) : BrcMovementAction(botAI, "brc obsidius shadow") {}
++    bool Execute(Event event) override;
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+new file mode 100644
+index 00000000..1427920e
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+@@ -0,0 +1,35 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "BRCMultipliers.h"
++
++#include "AttackAction.h"
++#include "BRCActions.h"
++#include "BRCTriggers.h"
++#include "ChooseTargetActions.h"
++#include "MovementActions.h"
++#include "Playerbots.h"
++#include "ReachTargetActions.h"
++
++float BrcChainsOfWoeMultiplier::GetValue(Action* action)
++{
++    if (!dynamic_cast<DpsAssistAction*>(action))
++        return 1.0f;
++    return BrcChainToKill(bot) ? 0.0f : 1.0f;
++}
++
++float BrcPositionMultiplier::GetValue(Action* action)
++{
++    if (!dynamic_cast<MovementAction*>(action) && !dynamic_cast<CastReachTargetSpellAction*>(action))
++        return 1.0f;
++    // Picking a target is an AttackAction, and stepping out of fire still comes first.
++    if (dynamic_cast<BrcMovementAction*>(action) || dynamic_cast<AttackAction*>(action) ||
++        dynamic_cast<AvoidAoeAction*>(action) || bot->GetMapId() != BRC_MAP_ID)
++        return 1.0f;
++    if (BrcSkullcrackerComing(bot) || BrcHoldsBeamPost(bot) || BrcTanksKarsh(bot))
++        return 0.0f;
++    return 1.0f;
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.h b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+new file mode 100644
+index 00000000..a4f3681d
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+@@ -0,0 +1,28 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCMULTIPLIERS_H
++#define PLAYERBOTS_BRCMULTIPLIERS_H
++
++#include "Multiplier.h"
++
++// Rom'ogg: no damage dealer is called back to him while it should be breaking Chains of Woe.
++class BrcChainsOfWoeMultiplier : public Multiplier
++{
++public:
++    BrcChainsOfWoeMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "brc chains of woe") {}
++    float GetValue(Action* action) override;
++};
++
++// No stock move takes a bot off a place it must keep: a beam post, Karsh's lava route, or out of The Skullcracker.
++class BrcPositionMultiplier : public Multiplier
++{
++public:
++    BrcPositionMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "brc position") {}
++    float GetValue(Action* action) override;
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
+new file mode 100644
+index 00000000..e26a0c3c
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCRules.h
+@@ -0,0 +1,81 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCRULES_H
++#define PLAYERBOTS_BRCRULES_H
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <utility>
++#include <vector>
++
++// Blackrock Caverns' decisions that need no game objects, so a plain C++ test can check them.
++namespace BrcRules
++{
++// Corla: a stack of Evolution every 0.4 s in her beam, and 100 stacks turn a player against the party.
++constexpr int BEAM_LEAVE_STACKS = 70;
++// The post is this far in front of the zealot, on the line to its beam's source.
++constexpr float BEAM_POST_DISTANCE = 3.0f;
++// Karsh: the tank keeps 5 stacks of Superheated Quicksilver Armor on him, and takes him back to the lava with 5 s left.
++constexpr int KARSH_HELD_STACKS = 5;
++constexpr int KARSH_REFRESH_MS = 5000;
++
++struct Point
++{
++    float x;
++    float y;
++};
++
++struct BeamCandidate
++{
++    std::uint64_t guid;
++    bool ranged;
++};
++
++enum class LavaStep
++{
++    Enter,
++    Hold
++};
++
++inline bool LeaveBeam(int ownStacks) { return ownStacks >= BEAM_LEAVE_STACKS; }
++
++// Back into the beam only once the aura is gone: its stacks never fall while it lasts.
++inline bool EnterBeam(int ownStacks) { return ownStacks == 0; }
++
++// One damage dealer per zealot: ranged ones first, then by guid; zealots by guid. Every bot works out the same pairs.
++inline std::vector<std::pair<std::uint64_t, std::uint64_t>> BeamPosts(std::vector<std::uint64_t> zealots,
++                                                                     std::vector<BeamCandidate> dealers)
++{
++    std::sort(zealots.begin(), zealots.end());
++    std::sort(dealers.begin(), dealers.end(), [](BeamCandidate const& a, BeamCandidate const& b)
++              { return a.ranged != b.ranged ? a.ranged : a.guid < b.guid; });
++
++    std::vector<std::pair<std::uint64_t, std::uint64_t>> posts;
++    for (std::size_t i = 0; i < zealots.size() && i < dealers.size(); ++i)
++        posts.emplace_back(zealots[i], dealers[i].guid);
++    return posts;
++}
++
++inline Point BeamPost(Point source, Point zealot)
++{
++    float const dx = source.x - zealot.x;
++    float const dy = source.y - zealot.y;
++    float const length = std::hypot(dx, dy);
++    if (length <= BEAM_POST_DISTANCE)
++        return source;
++    return { zealot.x + dx / length * BEAM_POST_DISTANCE, zealot.y + dy / length * BEAM_POST_DISTANCE };
++}
++
++inline LavaStep KarshStep(int stacks, int msLeft)
++{
++    return stacks < KARSH_HELD_STACKS || msLeft < KARSH_REFRESH_MS ? LavaStep::Enter : LavaStep::Hold;
++}
++}  // namespace BrcRules
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+new file mode 100644
+index 00000000..f7c507a9
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+@@ -0,0 +1,50 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "BRCStrategy.h"
++
++#include <list>
++
++#include "BRCMultipliers.h"
++#include "BRCTriggers.h"
++#include "Playerbots.h"
++
++void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
++{
++    triggers.push_back(new TriggerNode("brc skullcracker", { NextAction("brc skullcracker run", ACTION_EMERGENCY + 5) }));
++    triggers.push_back(new TriggerNode("brc obsidius shadow", { NextAction("brc obsidius shadow", ACTION_RAID + 3) }));
++    triggers.push_back(
++        new TriggerNode("brc chains of woe", { NextAction("brc attack chains of woe", ACTION_RAID + 2) }));
++    triggers.push_back(new TriggerNode("brc corla beam", { NextAction("brc corla beam", ACTION_RAID + 1) }));
++    triggers.push_back(new TriggerNode("brc karsh tank", { NextAction("brc karsh tank", ACTION_RAID + 1) }));
++    triggers.push_back(new TriggerNode("brc karsh lava", { NextAction("brc karsh lava", ACTION_RAID + 1) }));
++    triggers.push_back(new TriggerNode("brc beauty spread", { NextAction("brc beauty spread", ACTION_RAID) }));
++}
++
++void CataDungeonBrcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
++{
++    multipliers.push_back(new BrcChainsOfWoeMultiplier(botAI));
++    multipliers.push_back(new BrcPositionMultiplier(botAI));
++}
++
++// Never a target: Obsidius' shadows (they absorb everything and turn on whoever hits them), Runty, and Beauty's other
++// pups while they are not fighting, since on normal each can be pulled alone.
++void CataDungeonBrcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType /*type*/)
++{
++    Player* bot = botAI->GetBot();
++    if (bot->GetMapId() != BRC_MAP_ID)
++        return;
++    for (uint32 entry : { uint32(NPC_SHADOW_OF_OBSIDIUS), uint32(NPC_RUNTY), uint32(NPC_LUCKY), uint32(NPC_SPOT),
++                          uint32(NPC_BUSTER) })
++    {
++        std::list<Creature*> found;
++        bot->GetCreatureListWithEntryInGrid(found, entry, 100.0f);
++        bool const always = entry == NPC_SHADOW_OF_OBSIDIUS || entry == NPC_RUNTY;
++        for (Creature* creature : found)
++            if (creature->IsAlive() && (always || !creature->IsInCombat()))
++                exclusions.insert(creature->GetGUID());
++    }
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.h b/src/Ai/Dungeon/BRC/BRCStrategy.h
+new file mode 100644
+index 00000000..fb0a19d9
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.h
+@@ -0,0 +1,23 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCSTRATEGY_H
++#define PLAYERBOTS_BRCSTRATEGY_H
++
++#include "Strategy.h"
++
++class CataDungeonBrcStrategy : public Strategy
++{
++public:
++    CataDungeonBrcStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
++    std::string const getName() override { return "cata-brc"; }
++    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
++    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
++    bool HasTargetExclusions() const override { return true; }
++    void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggerContext.h b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+new file mode 100644
+index 00000000..4e8201a0
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+@@ -0,0 +1,37 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCTRIGGERCONTEXT_H
++#define PLAYERBOTS_BRCTRIGGERCONTEXT_H
++
++#include "BRCTriggers.h"
++#include "NamedObjectContext.h"
++
++class CataDungeonBrcTriggerContext : public NamedObjectContext<Trigger>
++{
++public:
++    CataDungeonBrcTriggerContext()
++    {
++        creators["brc chains of woe"] = &CataDungeonBrcTriggerContext::chains_of_woe;
++        creators["brc skullcracker"] = &CataDungeonBrcTriggerContext::skullcracker;
++        creators["brc corla beam"] = &CataDungeonBrcTriggerContext::corla_beam;
++        creators["brc karsh tank"] = &CataDungeonBrcTriggerContext::karsh_tank;
++        creators["brc karsh lava"] = &CataDungeonBrcTriggerContext::karsh_lava;
++        creators["brc beauty spread"] = &CataDungeonBrcTriggerContext::beauty_spread;
++        creators["brc obsidius shadow"] = &CataDungeonBrcTriggerContext::obsidius_shadow;
++    }
++
++private:
++    static Trigger* chains_of_woe(PlayerbotAI* botAI) { return new BrcChainsOfWoeTrigger(botAI); }
++    static Trigger* skullcracker(PlayerbotAI* botAI) { return new BrcSkullcrackerTrigger(botAI); }
++    static Trigger* corla_beam(PlayerbotAI* botAI) { return new BrcCorlaBeamTrigger(botAI); }
++    static Trigger* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankTrigger(botAI); }
++    static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
++    static Trigger* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadTrigger(botAI); }
++    static Trigger* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowTrigger(botAI); }
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+new file mode 100644
+index 00000000..506378c2
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -0,0 +1,324 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "BRCTriggers.h"
++
++#include <algorithm>
++#include <cmath>
++#include <list>
++#include <vector>
++
++#include "BRCRules.h"
++#include "Group.h"
++#include "Playerbots.h"
++
++namespace
++{
++float const BOSS_RANGE = 100.0f;
++float const CHAIN_RANGE = 40.0f;
++float const SKULLCRACKER_SAFE = 16.0f;  // the blast reaches 12 yd
++float const ZEALOT_RANGE = 60.0f;
++float const STALKER_RANGE = 100.0f;     // as mod-leeroy's Corla picks a beam's source
++float const BEAM_HALF_WIDTH = 1.5f;     // as mod-leeroy's Corla: Leeroy::Brc::BeamHalfWidth
++float const POST_REACHED = 1.0f;
++float const POST_NEAR = 6.0f;           // farther than this, the bot has left its post
++float const BEAM_STEP_ASIDE = 4.0f;
++float const KARSH_HEATS = 5.0f;
++float const KARSH_SPOT_BEYOND = 2.0f;   // the tank stands past the middle, so Karsh stops in it
++float const KARSH_SPOT_REACHED = 1.5f;
++float const KARSH_HOLD = 15.0f;
++float const KARSH_HOLD_MIN = 13.0f;
++float const LAVA_KEEP_AWAY = 6.0f;
++float const BEAUTY_SPREAD = 8.0f;
++float const SHADOW_CLOSE = 10.0f;
++float const SHADOW_SEARCH = 40.0f;
++
++bool Rooted(Player* bot) { return bot->HasUnitState(UNIT_STATE_ROOT) || bot->HasAuraType(SPELL_AURA_MOD_ROOT); }
++
++int StacksOf(Unit* unit, uint32 spellId)
++{
++    Aura* aura = unit->GetAura(spellId);
++    return aura ? aura->GetStackAmount() : 0;
++}
++
++struct Beam
++{
++    Creature* zealot;
++    Position source;
++};
++
++std::vector<Beam> Beams(Creature* corla)
++{
++    std::list<Creature*> zealots;
++    corla->GetCreatureListWithEntryInGrid(zealots, NPC_TWILIGHT_ZEALOT, ZEALOT_RANGE);
++    std::vector<Beam> beams;
++    for (Creature* zealot : zealots)
++    {
++        if (!zealot->IsAlive())
++            continue;
++        if (Creature* source = zealot->FindNearestCreature(NPC_BRC_INVISIBLE_STALKER, STALKER_RANGE))
++            beams.push_back({ zealot, source->GetPosition() });
++    }
++    return beams;
++}
++
++// How far the bot stands from a beam's line, or a negative number when it is not beside the beam at all.
++float Aside(Player* bot, Beam const& beam)
++{
++    float const dx = beam.zealot->GetPositionX() - beam.source.GetPositionX();
++    float const dy = beam.zealot->GetPositionY() - beam.source.GetPositionY();
++    float const length = std::hypot(dx, dy);
++    float const px = bot->GetPositionX() - beam.source.GetPositionX();
++    float const py = bot->GetPositionY() - beam.source.GetPositionY();
++    float const along = length > 0.0f ? (px * dx + py * dy) / length : 0.0f;
++    if (along <= 0.0f || along >= length)
++        return -1.0f;
++    return std::fabs(px * dy - py * dx) / length;
++}
++
++// The beam this bot holds a post on, if Corla fights and it was given one.
++bool PostOf(Player* bot, Creature* corla, Beam& mine)
++{
++    Group* group = bot->GetGroup();
++    if (!group)
++        return false;
++    std::vector<Beam> const beams = Beams(corla);
++    std::vector<uint64> zealots;
++    for (Beam const& beam : beams)
++        zealots.push_back(beam.zealot->GetGUID().GetRawValue());
++    // Bots only: a player is never given a post. Never a tank or a healer.
++    std::vector<BrcRules::BeamCandidate> dealers;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (!member || !member->IsAlive() || member->GetMapId() != bot->GetMapId() || !GET_PLAYERBOT_AI(member))
++            continue;
++        if (PlayerbotAI::IsTank(member) || PlayerbotAI::IsHeal(member))
++            continue;
++        dealers.push_back({ member->GetGUID().GetRawValue(), PlayerbotAI::IsRanged(member) });
++    }
++    uint64 const self = bot->GetGUID().GetRawValue();
++    for (auto const& [zealot, dealer] : BrcRules::BeamPosts(zealots, dealers))
++    {
++        if (dealer != self)
++            continue;
++        for (Beam const& beam : beams)
++            if (beam.zealot->GetGUID().GetRawValue() == zealot)
++            {
++                mine = beam;
++                return true;
++            }
++    }
++    return false;
++}
++
++Position PostPosition(Beam const& beam)
++{
++    BrcRules::Point const post = BrcRules::BeamPost({ beam.source.GetPositionX(), beam.source.GetPositionY() },
++                                                    { beam.zealot->GetPositionX(), beam.zealot->GetPositionY() });
++    return Position(post.x, post.y, beam.zealot->GetPositionZ());
++}
++
++// Out of a beam, sideways from its line, on the side the bot already stands.
++Position StepAside(Player* bot, Beam const& beam)
++{
++    float const dx = beam.zealot->GetPositionX() - beam.source.GetPositionX();
++    float const dy = beam.zealot->GetPositionY() - beam.source.GetPositionY();
++    float const length = std::max(std::hypot(dx, dy), 0.01f);
++    float const px = bot->GetPositionX() - beam.source.GetPositionX();
++    float const py = bot->GetPositionY() - beam.source.GetPositionY();
++    float const side = (dx * py - dy * px) >= 0.0f ? 1.0f : -1.0f;
++    float const nx = -dy / length * side;
++    float const ny = dx / length * side;
++    float const aside = std::fabs(px * dy - py * dx) / length;
++    float const step = BEAM_STEP_ASIDE - aside;
++    return Position(bot->GetPositionX() + nx * step, bot->GetPositionY() + ny * step, bot->GetPositionZ());
++}
++
++Position Toward(Position const& from, Position const& to, float distance)
++{
++    float const angle = from.GetAngle(&to);
++    return Position(from.GetPositionX() + std::cos(angle) * distance, from.GetPositionY() + std::sin(angle) * distance,
++                    from.GetPositionZ());
++}
++}  // namespace
++
++Creature* BrcEngagedBoss(Player* bot, uint32 entry)
++{
++    if (bot->GetMapId() != BRC_MAP_ID)
++        return nullptr;
++    Creature* boss = bot->FindNearestCreature(entry, BOSS_RANGE);
++    return boss && boss->IsInCombat() ? boss : nullptr;
++}
++
++Unit* BrcChainToKill(Player* bot)
++{
++    if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
++        return nullptr;
++    Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
++    if (!romogg)
++        return nullptr;
++    Creature* chain = bot->FindNearestCreature(NPC_CHAINS_OF_WOE, CHAIN_RANGE);
++    if (!chain)
++        return nullptr;
++    // While The Skullcracker comes, a free bot runs instead; only a ranged one already out of the blast keeps shooting.
++    if (romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) && !Rooted(bot) &&
++        !(PlayerbotAI::IsRanged(bot) && bot->GetExactDist2d(romogg) >= SKULLCRACKER_SAFE))
++        return nullptr;
++    return chain;
++}
++
++bool BrcSkullcrackerComing(Player* bot)
++{
++    Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
++    return romogg && romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) && !Rooted(bot);
++}
++
++bool BrcSkullcrackerDanger(Player* bot)
++{
++    Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
++    return romogg && BrcSkullcrackerComing(bot) && bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
++}
++
++bool BrcBeamMove(Player* bot, Position& to)
++{
++    Creature* corla = BrcEngagedBoss(bot, NPC_CORLA_HERALD_OF_TWILIGHT);
++    if (!corla)
++        return false;
++    int const stacks = StacksOf(bot, SPELL_EVOLUTION);
++    // Anyone at 70 stacks gets out of whichever beam it stands in.
++    if (BrcRules::LeaveBeam(stacks))
++    {
++        for (Beam const& beam : Beams(corla))
++        {
++            float const aside = Aside(bot, beam);
++            if (aside >= 0.0f && aside <= BEAM_HALF_WIDTH + 0.5f)
++            {
++                to = StepAside(bot, beam);
++                return true;
++            }
++        }
++        return false;
++    }
++    Beam mine{};
++    if (!PostOf(bot, corla, mine))
++        return false;
++    Position const post = PostPosition(mine);
++    float const distance = bot->GetExactDist2d(post);
++    if (distance <= POST_REACHED)
++        return false;
++    // Near its post it steps back on; one that left goes back only once the aura is gone.
++    if (distance > POST_NEAR && !BrcRules::EnterBeam(stacks))
++        return false;
++    to = post;
++    return true;
++}
++
++bool BrcHoldsBeamPost(Player* bot)
++{
++    Creature* corla = BrcEngagedBoss(bot, NPC_CORLA_HERALD_OF_TWILIGHT);
++    if (!corla || BrcRules::LeaveBeam(StacksOf(bot, SPELL_EVOLUTION)))
++        return false;
++    Beam mine{};
++    return PostOf(bot, corla, mine) && bot->GetExactDist2d(PostPosition(mine)) <= POST_NEAR;
++}
++
++bool BrcTanksKarsh(Player* bot)
++{
++    if (!PlayerbotAI::IsTank(bot))
++        return false;
++    Creature* karsh = BrcEngagedBoss(bot, NPC_KARSH_STEELBENDER);
++    return karsh && karsh->GetVictim() == bot;
++}
++
++bool BrcKarshTankMove(Player* bot, Position& to)
++{
++    if (!BrcTanksKarsh(bot))
++        return false;
++    Creature* karsh = BrcEngagedBoss(bot, NPC_KARSH_STEELBENDER);
++    Aura* armor = karsh->GetAura(SPELL_SUPERHEATED_QUICKSILVER_ARMOR);
++    int const stacks = armor ? armor->GetStackAmount() : 0;
++    int const msLeft = armor ? armor->GetDuration() : 0;
++    if (BrcRules::KarshStep(stacks, msLeft) == BrcRules::LavaStep::Enter)
++    {
++        Position spot = KARSH_LAVA;
++        if (karsh->GetExactDist2d(KARSH_LAVA) > 0.5f)
++            spot = Toward(KARSH_LAVA, Position(2 * KARSH_LAVA.GetPositionX() - karsh->GetPositionX(),
++                                               2 * KARSH_LAVA.GetPositionY() - karsh->GetPositionY(),
++                                               KARSH_LAVA.GetPositionZ()), KARSH_SPOT_BEYOND);
++        if (bot->GetExactDist2d(spot) <= KARSH_SPOT_REACHED || karsh->GetExactDist2d(KARSH_LAVA) <= KARSH_HEATS - 1.0f)
++            return false;
++        to = spot;
++        return true;
++    }
++    if (bot->GetExactDist2d(KARSH_LAVA) >= KARSH_HOLD_MIN)
++        return false;
++    // Out along the side the tank is already on.
++    Position const side = bot->GetExactDist2d(KARSH_LAVA) > 0.5f ? bot->GetPosition() : karsh->GetPosition();
++    to = Toward(KARSH_LAVA, side, KARSH_HOLD);
++    return true;
++}
++
++bool BrcTooCloseToLava(Player* bot)
++{
++    return !PlayerbotAI::IsTank(bot) && BrcEngagedBoss(bot, NPC_KARSH_STEELBENDER) &&
++           bot->GetExactDist2d(KARSH_LAVA) < LAVA_KEEP_AWAY;
++}
++
++bool BrcBeautyCrowded(Player* bot)
++{
++    if (PlayerbotAI::IsTank(bot) || !(PlayerbotAI::IsRanged(bot) || PlayerbotAI::IsHeal(bot)))
++        return false;
++    Group* group = bot->GetGroup();
++    if (!group || !BrcEngagedBoss(bot, NPC_BEAUTY))
++        return false;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (member && member != bot && member->IsAlive() && member->GetMapId() == bot->GetMapId() &&
++            bot->GetExactDist2d(member) < BEAUTY_SPREAD)
++            return true;
++    }
++    return false;
++}
++
++Unit* BrcShadowOnBot(Player* bot)
++{
++    if (!BrcEngagedBoss(bot, NPC_ASCENDANT_LORD_OBSIDIUS))
++        return nullptr;
++    std::list<Creature*> shadows;
++    bot->GetCreatureListWithEntryInGrid(shadows, NPC_SHADOW_OF_OBSIDIUS, SHADOW_SEARCH);
++    for (Creature* shadow : shadows)
++        if (shadow->IsAlive() && shadow->GetVictim() == bot && bot->GetExactDist2d(shadow) < SHADOW_CLOSE)
++            return shadow;
++    return nullptr;
++}
++
++bool BrcChainsOfWoeTrigger::IsActive()
++{
++    Unit* chain = BrcChainToKill(bot);
++    return chain && AI_VALUE(Unit*, "current target") != chain;
++}
++
++bool BrcSkullcrackerTrigger::IsActive() { return BrcSkullcrackerDanger(bot); }
++
++bool BrcCorlaBeamTrigger::IsActive()
++{
++    Position to;
++    return BrcBeamMove(bot, to);
++}
++
++bool BrcKarshTankTrigger::IsActive()
++{
++    Position to;
++    return BrcKarshTankMove(bot, to);
++}
++
++bool BrcKarshLavaTrigger::IsActive() { return BrcTooCloseToLava(bot); }
++
++bool BrcBeautySpreadTrigger::IsActive() { return BrcBeautyCrowded(bot); }
++
++bool BrcObsidiusShadowTrigger::IsActive() { return BrcShadowOnBot(bot); }
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+new file mode 100644
+index 00000000..64fef206
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -0,0 +1,119 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCTRIGGERS_H
++#define PLAYERBOTS_BRCTRIGGERS_H
++
++#include "Position.h"
++#include "Trigger.h"
++
++class Creature;
++class Player;
++class Unit;
++
++// Blackrock Caverns (map 645), ported from Cataclysm. Its scripts are mod-leeroy's.
++enum BlackrockCavernsIds : uint32
++{
++    BRC_MAP_ID                          = 645,
++
++    NPC_ROMOGG_BONECRUSHER              = 39665,
++    NPC_CHAINS_OF_WOE                   = 40447,
++    SPELL_THE_SKULLCRACKER              = 75543,
++
++    NPC_CORLA_HERALD_OF_TWILIGHT        = 39679,
++    NPC_TWILIGHT_ZEALOT                 = 50284,
++    NPC_BRC_INVISIBLE_STALKER           = 39842,
++    SPELL_EVOLUTION                     = 75697,
++
++    NPC_KARSH_STEELBENDER               = 39698,
++    SPELL_SUPERHEATED_QUICKSILVER_ARMOR = 75846,
++
++    NPC_BEAUTY                          = 39700,
++    NPC_LUCKY                           = 40008,
++    NPC_SPOT                            = 40011,
++    NPC_BUSTER                          = 40013,
++    NPC_RUNTY                           = 40015,
++
++    NPC_ASCENDANT_LORD_OBSIDIUS         = 39705,
++    NPC_SHADOW_OF_OBSIDIUS              = 40817,
++};
++
++// The middle of Karsh's lava: within 5 yd of it his armour heats.
++Position const KARSH_LAVA = Position(237.2951f, 784.7761f, 95.99241f);
++
++// A boss of this dungeon, alive and fighting within reach of the bot.
++Creature* BrcEngagedBoss(Player* bot, uint32 entry);
++// Rom'ogg: the Chains of Woe a damage dealer should attack now. They never enter combat, so no attacker list has them.
++Unit* BrcChainToKill(Player* bot);
++// Rom'ogg is casting The Skullcracker and the bot is free to move.
++bool BrcSkullcrackerComing(Player* bot);
++// ... and the bot is inside its blast.
++bool BrcSkullcrackerDanger(Player* bot);
++// Corla: where the bot must walk for her beams, if anywhere: to its post, back onto it, or out of a beam at 70 stacks.
++bool BrcBeamMove(Player* bot, Position& to);
++// Corla: the bot holds a beam post now and must stay on it.
++bool BrcHoldsBeamPost(Player* bot);
++// Karsh: where his tank must take him, if anywhere: into the lava or out to 15 yd.
++bool BrcKarshTankMove(Player* bot, Position& to);
++// Karsh: the bot is the tank he fights.
++bool BrcTanksKarsh(Player* bot);
++// Karsh: a bot other than his tank is too close to the lava.
++bool BrcTooCloseToLava(Player* bot);
++// Beauty: a ranged bot or healer has somebody within 8 yd.
++bool BrcBeautyCrowded(Player* bot);
++// Obsidius: a shadow that follows the bot and is close to it.
++Unit* BrcShadowOnBot(Player* bot);
++
++class BrcChainsOfWoeTrigger : public Trigger
++{
++public:
++    BrcChainsOfWoeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc chains of woe") {}
++    bool IsActive() override;
++};
++
++class BrcSkullcrackerTrigger : public Trigger
++{
++public:
++    BrcSkullcrackerTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc skullcracker") {}
++    bool IsActive() override;
++};
++
++class BrcCorlaBeamTrigger : public Trigger
++{
++public:
++    BrcCorlaBeamTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc corla beam") {}
++    bool IsActive() override;
++};
++
++class BrcKarshTankTrigger : public Trigger
++{
++public:
++    BrcKarshTankTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc karsh tank") {}
++    bool IsActive() override;
++};
++
++class BrcKarshLavaTrigger : public Trigger
++{
++public:
++    BrcKarshLavaTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc karsh lava") {}
++    bool IsActive() override;
++};
++
++class BrcBeautySpreadTrigger : public Trigger
++{
++public:
++    BrcBeautySpreadTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc beauty spread") {}
++    bool IsActive() override;
++};
++
++class BrcObsidiusShadowTrigger : public Trigger
++{
++public:
++    BrcObsidiusShadowTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc obsidius shadow") {}
++    bool IsActive() override;
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/CataDungeonActionContext.h b/src/Ai/Dungeon/CataDungeonActionContext.h
+new file mode 100644
+index 00000000..765e3d5b
+--- /dev/null
++++ b/src/Ai/Dungeon/CataDungeonActionContext.h
+@@ -0,0 +1,12 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_CATADUNGEONACTIONCONTEXT_H
++#define PLAYERBOTS_CATADUNGEONACTIONCONTEXT_H
++
++#include "BRCActionContext.h"
++
++#endif
+diff --git a/src/Ai/Dungeon/CataDungeonTriggerContext.h b/src/Ai/Dungeon/CataDungeonTriggerContext.h
+new file mode 100644
+index 00000000..4a635602
+--- /dev/null
++++ b/src/Ai/Dungeon/CataDungeonTriggerContext.h
+@@ -0,0 +1,12 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_CATADUNGEONTRIGGERCONTEXT_H
++#define PLAYERBOTS_CATADUNGEONTRIGGERCONTEXT_H
++
++#include "BRCTriggerContext.h"
++
++#endif
+diff --git a/src/Ai/Dungeon/DungeonStrategyContext.h b/src/Ai/Dungeon/DungeonStrategyContext.h
+index 74db0ff3..37de64b0 100644
+--- a/src/Ai/Dungeon/DungeonStrategyContext.h
++++ b/src/Ai/Dungeon/DungeonStrategyContext.h
+@@ -10,6 +10,7 @@
+ #include "ACStrategy.h"
+ #include "AKStrategy.h"
+ #include "ANStrategy.h"
++#include "BRCStrategy.h"
+ #include "CoSStrategy.h"
+ #include "DTKStrategy.h"
+ #include "FoSStrategy.h"
+@@ -63,6 +64,7 @@ public:
+         creators["wotlk-toc"] = &DungeonStrategyContext::wotlk_toc;     // Trial of the Champion
+         creators["wotlk-pos"] = &DungeonStrategyContext::wotlk_pos;     // Pit of Saron
+         creators["wotlk-fos"] = &DungeonStrategyContext::wotlk_fos;     // The Forge of Souls
++        creators["cata-brc"] = &DungeonStrategyContext::cata_brc;       // Blackrock Caverns (Cataclysm)
+     }
+ 
+ private:
+@@ -88,6 +90,7 @@ private:
+     static Strategy* wotlk_fos(PlayerbotAI* botAI) { return new WotlkDungeonFoSStrategy(botAI); }
+     static Strategy* wotlk_pos(PlayerbotAI* botAI) { return new WotlkDungeonPoSStrategy(botAI); }
+     static Strategy* wotlk_toc(PlayerbotAI* botAI) { return new WotlkDungeonToCStrategy(botAI); }
++    static Strategy* cata_brc(PlayerbotAI* botAI) { return new CataDungeonBrcStrategy(botAI); }
+ };
+ 
+ #endif
+diff --git a/src/Bot/Engine/BuildSharedActionContexts.cpp b/src/Bot/Engine/BuildSharedActionContexts.cpp
+index 9b8c1c25..b1474b04 100644
+--- a/src/Bot/Engine/BuildSharedActionContexts.cpp
++++ b/src/Bot/Engine/BuildSharedActionContexts.cpp
+@@ -10,6 +10,7 @@
+ #include "Aq40ActionContext.h"
+ #include "BTActionContext.h"
+ #include "BWLActionContext.h"
++#include "CataDungeonActionContext.h"
+ #include "ChatActionContext.h"
+ #include "EoEActionContext.h"
+ #include "GruulActionContext.h"
+@@ -84,4 +85,5 @@ void AiObjectContext::BuildSharedActionContexts(
+     actionContexts.Add(new WotlkDungeonFoSActionContext());
+     actionContexts.Add(new WotlkDungeonPoSActionContext());
+     actionContexts.Add(new WotlkDungeonToCActionContext());
++    actionContexts.Add(new CataDungeonBrcActionContext());
+ }
+diff --git a/src/Bot/Engine/BuildSharedTriggerContexts.cpp b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
+index 5554862f..28488813 100644
+--- a/src/Bot/Engine/BuildSharedTriggerContexts.cpp
++++ b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
+@@ -9,6 +9,7 @@
+ #include "Aq40TriggerContext.h"
+ #include "BTTriggerContext.h"
+ #include "BWLTriggerContext.h"
++#include "CataDungeonTriggerContext.h"
+ #include "ChatTriggerContext.h"
+ #include "EoETriggerContext.h"
+ #include "GruulTriggerContext.h"
+@@ -84,4 +85,5 @@ void AiObjectContext::BuildSharedTriggerContexts(
+     triggerContexts.Add(new WotlkDungeonFoSTriggerContext());
+     triggerContexts.Add(new WotlkDungeonPoSTriggerContext());
+     triggerContexts.Add(new WotlkDungeonToCTriggerContext());
++    triggerContexts.Add(new CataDungeonBrcTriggerContext());
+ }
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index eeb25272..2b8327ff 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -1778,7 +1778,7 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
+ {
+     static const std::vector<std::string> allInstanceStrategies =
+     {
+-        "aq20", "aq40", "blacktemple", "bwl", "gruulslair", "hyjal", "icc", "karazhan", "magtheridon",
++        "aq20", "aq40", "blacktemple", "bwl", "cata-brc", "gruulslair", "hyjal", "icc", "karazhan", "magtheridon",
+         "maraudon", "moltencore", "naxx", "onyxia", "rs", "ssc", "sunwell", "tbc-ac", "tbc-mech", "tbc-mgt",
+         "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos",
+         "wotlk-dtk", "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex",
+@@ -1918,6 +1918,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
+         case 632:
+             strategyName = "wotlk-fos";  // The Forge of Souls
+             break;
++        case 645:
++            strategyName = "cata-brc";  // Blackrock Caverns, ported from Cataclysm
++            break;
+         case 649:
+             strategyName = "toc";  // Trial of the Crusader
+             break;
