@@ -556,6 +556,9 @@ The fixture records:
 - When each member first came within 10 yards of him after his stop (`near_ms`).
 - How long in the lead stock follow wanted each member on while the navmesh cut short the leg toward its follow spot
   (`cut_ms`): the probe that counts the ledge members, taken every tick of the lead.
+- Each member's `track` of the lead's first 15 s, one sample a second: where it stands, whether a spline runs and
+  where it goes, its motion type, what keeps it busy (FollowBusy's bits) and stock follow's test (`away`). It is for
+  reading what moved or held the party and plays no part in the verdict.
 
 The case ends 3 s after every living member is near him, or 20 s after his stop. Pure accounting in
 `DojoPoisonGeometry.h` (`LeadHeld`, `LeadSample`, `LeadNear`) with native tests. The verdict also reads mod-leeroy's

@@ -1183,9 +1183,15 @@ OLDER_ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_reject
                 "collision_rejected=0 budget_rejected=0 waits=6 rejected_types=4 max_height_error_mm=310\n")
 
 
+def lead_track():
+    """A member's first two samples in the lead: at rest on its clamp while follow wants it on, then a walk round."""
+    return [dict(ms=50, at=[3113.3, -3162.3], spline=False, dest=None, motion=0, busy=0, away=True),
+            dict(ms=1050, at=[3112.1, -3163.0], spline=True, dest=[3097.0, -3173.0], motion=8, busy=0, away=True)]
+
+
 def lead_member(i, ledge=True, hold=900, near=4000, cut=600):
     return dict(slot=i, guid=100 + i, ledge=ledge, hold_max_ms=hold, hold_at=[3165.0, -3172.0], near_ms=near,
-                cut_ms=cut)
+                cut_ms=cut, track=lead_track())
 
 
 def lead_block(members=None, **changes):
@@ -1221,6 +1227,8 @@ class LeadCrossTest(unittest.TestCase):
         self.assertEqual((summary["ledge_members"], summary["hold_max_ms"], summary["held_over_limit"],
                           summary["near_max_ms"], summary["not_near"], summary["cut_ms"], summary["cut_members"]),
                          (9, 900, 0, 4000, 0, 5400, 9))
+        # Each member's track of the lead's first 15 s reaches the report as the fixture took it.
+        self.assertEqual([m["track"] for m in summary["members"]], [lead_track()] * 9)
         self.assertEqual(result["measured"]["routes"], dict(
             routes_windows=1, hold_max_ms=1800, rejected_types=4, path_rejected=12, waits=6, held_refused=0,
             held_shut=4, held_threat=2, yielded=30, yielded_shut=6, ray_skipped=55))
@@ -1324,7 +1332,22 @@ class LeadCrossTest(unittest.TestCase):
                 lambda b: b.update(walk_ms=10000.0),
                 lambda b: b.update(walk_ms=22000),                         # his stop before his walk
                 lambda b: b.update(moves=0, walk_ms=-1),                   # a stop with no walk
-                lambda b: b.pop("walk_ms")):
+                lambda b: b.pop("walk_ms"),
+                lambda b: b["members"][7].pop("track"),
+                lambda b: b["members"][7].update(track={}),
+                # 17 samples, one a second from 0 to 16 s: more than the track's 16
+                lambda b: b["members"][7].update(track=[dict(lead_track()[0], ms=1000 * k) for k in range(17)]),
+                lambda b: b["members"][8]["track"][1].update(ms=50),        # not after the sample before
+                lambda b: b["members"][8]["track"][1].update(ms=16001),     # past the track's window
+                lambda b: b["members"][8]["track"][0].update(ms=50.0),
+                lambda b: b["members"][8]["track"][1].update(dest=None),    # a spline with no destination
+                lambda b: b["members"][8]["track"][0].update(dest=[3100.0, -3170.0]),  # a destination, no spline
+                lambda b: b["members"][8]["track"][1].update(dest=[3097.0]),
+                lambda b: b["members"][8]["track"][0].update(busy=16),      # FollowBusy has four bits
+                lambda b: b["members"][8]["track"][0].update(away=1),
+                lambda b: b["members"][8]["track"][0].update(at=[3113.3]),
+                lambda b: b["members"][8]["track"][0].update(motion=-1),
+                lambda b: b["members"][8]["track"][0].pop("spline")):
             block = lead_block()
             broken(block)
             self.assertFalse(poison.lead_valid(block), broken)
@@ -1343,6 +1366,24 @@ class LeadCrossTest(unittest.TestCase):
         none = poison.log_counts(LOG, 7)
         self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"], none["rejected_types"]),
                          (0, None, None, None))
+
+    def test_the_native_lead_block_tracks_each_member_each_second_of_the_lead_s_first_15_s(self):
+        source = NativeSourceTest.source
+        self.assertEqual((poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS), (15000, 1000))
+        self.assertIn("LeadTrackMs = %d, LeadTrackEveryMs = %d;" % (poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS),
+                      source)
+        tick = source[source.index("void LeadTick(Player* human, uint32 diff)"):source.index(
+            "// The owner walks with his party")]
+        # One sample a second while the window lasts, taken from the tick's own view of the member.
+        self.assertIn("bool const track = leadTrackNextMs <= LeadTrackMs && observeMs >= leadTrackNextMs;", tick)
+        self.assertIn("if (track)" + chr(10) + "            leadTrackNextMs += LeadTrackEveryMs;", tick)
+        for field in ('{"ms", observeMs}', '{"at", {p->GetPositionX(), p->GetPositionY()}}', '{"spline", spline}',
+                      "p->movespline->FinalDestination()",
+                      '{"motion", int(p->GetMotionMaster()->GetCurrentMovementGeneratorType())}',
+                      '{"busy", now.busy}', '{"away", now.away}'):
+            self.assertIn(field, tick)
+        self.assertIn('{"track", leadTrack[i]}', source)
+        self.assertIn("leadTrack.fill(json::array()); leadTrackNextMs = 0;", source)
 
     def test_the_native_fixture_clamps_the_party_to_the_ledge_and_he_stands_across_it_before_he_walks(self):
         source = NativeSourceTest.source

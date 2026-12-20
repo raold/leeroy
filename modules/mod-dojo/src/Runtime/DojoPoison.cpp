@@ -125,6 +125,8 @@ constexpr float LegArrivalYards = 2.f;
 // - when each member first came within LeadNearYards of him after his stop.
 // It ends LeadNearEndMs after every living member is near him, or LeadAfterStopMs after his stop.
 constexpr uint32 LeadDeadlineMs = 90000, LeadAfterStopMs = 20000, LeadNearEndMs = 3000;
+// Each member's track of the lead, for reading what moves or holds it: one sample a second for its first 15 s.
+constexpr uint32 LeadTrackMs = 15000, LeadTrackEveryMs = 1000;
 constexpr uint32 LeadMoveTries = 3, LeadMoveGraceMs = 1000;
 constexpr float LeadStillYards = 0.05f; // a member with no spline that moved less than this in a tick did not move
 constexpr float LedgeClampYards = 1.5f; // a member stands on its clamp within this
@@ -278,6 +280,9 @@ struct Trial
     std::array<std::array<float, 2>, Names.size()> leadLast{}, leadRunFrom{}, leadHoldAt{};
     std::array<int32, Names.size()> leadNear{};
     std::array<uint32, Names.size()> leadCutMs{};
+    // Each member's track (LeadTrackMs) and when its next sample is due (observe ms).
+    std::array<json, Names.size()> leadTrack{};
+    uint32 leadTrackNextMs = 0;
 
     Player* Actor(std::size_t i) const
     {
@@ -339,6 +344,7 @@ struct Trial
         leadSetOut = false; leadStopMs = leadWalkMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0; ledgeAt = {};
         ledgeClamp = {}; leadHolds = {};
         leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1); leadCutMs = {};
+        leadTrack.fill(json::array()); leadTrackNextMs = 0;
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
         Phase("login");
@@ -1104,6 +1110,7 @@ struct Trial
         if (!human->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE))
             human->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE);
         bool everyone = true;
+        bool const track = leadTrackNextMs <= LeadTrackMs && observeMs >= leadTrackNextMs;
         for (std::size_t i = 0; i < actors.size(); ++i)
         {
             auto* p = Actor(i);
@@ -1116,6 +1123,22 @@ struct Trial
             leadLast[i] = {p->GetPositionX(), p->GetPositionY()};
             FollowTick const now = FollowNow(p, false);
             bool const moving = !p->movespline->Finalized() || step > LeadStillYards;
+            if (track)
+            {
+                // Where it stands, its spline and where that goes, its motion type, what keeps it busy and stock
+                // follow's test, as this tick sees them.
+                bool const spline = !p->movespline->Finalized();
+                json dest = nullptr;
+                if (spline)
+                {
+                    auto const to = p->movespline->FinalDestination();
+                    dest = {to.x, to.y};
+                }
+                leadTrack[i].push_back({{"ms", observeMs}, {"at", {p->GetPositionX(), p->GetPositionY()}},
+                    {"spline", spline}, {"dest", dest},
+                    {"motion", int(p->GetMotionMaster()->GetCurrentMovementGeneratorType())},
+                    {"busy", now.busy}, {"away", now.away}});
+            }
             // The navmesh's refusal met in the lead itself (review r1fix M11): stock follow wants the member on, and
             // the filter's straight candidate toward its follow spot is cut short.
             if (now.away && AgainstLedge(p))
@@ -1128,6 +1151,8 @@ struct Trial
                 LeadNear(leadNear[i], observeMs - uint32(leadStopMs), p->GetExactDist2d(human));
             everyone = everyone && leadNear[i] >= 0;
         }
+        if (track)
+            leadTrackNextMs += LeadTrackEveryMs;
         if (leadStopMs < 0)
         {
             if (observeMs > LeadDeadlineMs) { Fail("lead_owner_timeout"); return; }
@@ -1335,7 +1360,7 @@ struct Trial
         for (std::size_t i = 0; i < actors.size(); ++i)
             leadMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"ledge", ledgeAt[i]},
                 {"hold_max_ms", leadHolds[i].maxMs}, {"hold_at", leadHoldAt[i]}, {"near_ms", leadNear[i]},
-                {"cut_ms", leadCutMs[i]}});
+                {"cut_ms", leadCutMs[i]}, {"track", leadTrack[i]}});
         json leadJson = {{"set_out", leadSetOut}, {"stop_ms", leadStopMs}, {"moves", leadMoves}, {"walk_ms", leadWalkMs},
             {"ledge_members", ledgeMembers}, {"stop", {Dojo::Poison::LedgeStop.x, Dojo::Poison::LedgeStop.y}},
             {"probe_yards", Dojo::Poison::LedgeProbeYards}, {"hold_limit_ms", Dojo::Poison::LeadHoldLimitMs},

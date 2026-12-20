@@ -87,6 +87,11 @@ FOLLOW_STILL_SHARE = 0.02
 LEAD_MIN_LEDGE = 5
 # He stands across the trench this long before he walks (DojoPoisonGeometry.h, LeadStandMs).
 LEAD_STAND_MS = 10000
+# Each member's track of the lead: one sample a second for its first 15 s (DojoPoison.cpp, LeadTrackMs), the
+# fixture's own view of the member at that tick (where it stands, its spline and where it goes, its motion type,
+# FollowBusy's bits and stock follow's test). For reading what moved or held the party, never for the verdict.
+LEAD_TRACK_MS = 15000
+LEAD_TRACK_EVERY_MS = 1000
 LEAD_HOLD_LIMIT_MS = 3000
 LEAD_NEAR_YARDS = 10.0
 LEAD_NEAR_WITHIN_MS = 15000
@@ -468,6 +473,34 @@ def follow_outcome(summary):
     return []
 
 
+def lead_track_valid(track):
+    """A member's track: at most one sample a second over the window, in time order, each whole and consistent (a
+    destination exactly while a spline runs)."""
+    if not isinstance(track, list) or len(track) > LEAD_TRACK_MS // LEAD_TRACK_EVERY_MS + 1:
+        return False
+    last = -1
+    for sample in track:
+        if not isinstance(sample, dict) or type(sample.get("ms")) is not int or not last < sample["ms"] <= (
+                LEAD_TRACK_MS + LEAD_TRACK_EVERY_MS):
+            return False
+        last = sample["ms"]
+        at, dest = sample.get("at"), sample.get("dest")
+        if not isinstance(at, list) or len(at) != 2 or any(type(v) not in (int, float) for v in at):
+            return False
+        if type(sample.get("spline")) is not bool or type(sample.get("away")) is not bool:
+            return False
+        if type(sample.get("busy")) is not int or not 0 <= sample["busy"] <= 15:
+            return False
+        if type(sample.get("motion")) is not int or sample["motion"] < 0:
+            return False
+        if sample["spline"] != (dest is not None):
+            return False
+        if dest is not None and (not isinstance(dest, list) or len(dest) != 2
+                                 or any(type(v) not in (int, float) for v in dest)):
+            return False
+    return True
+
+
 def lead_valid(lead):
     """The native lead block: his set-out, stop and walks, the members against the ledge, and one row per member that
     agrees with them. Its limits must be the verdict's own."""
@@ -491,6 +524,8 @@ def lead_valid(lead):
         at = m.get("hold_at")
         if not isinstance(at, list) or len(at) != 2 or any(type(v) not in (int, float) for v in at):
             return False
+        if not lead_track_valid(m.get("track")):
+            return False
     if sorted(m["slot"] for m in members) != list(range(9)):
         return False
     if lead["ledge_members"] != sum(m["ledge"] for m in members) or lead["stop_ms"] < -1 or lead["moves"] < 0:
@@ -512,7 +547,7 @@ def lead_summary(lead):
     """The lead-cross case's readout: when he walked, his stop and walks, the ledge count, the longest hold and the
     members over the limit, when each member came near him after his stop (never: -1), and how long in the lead the
     navmesh cut short the leg toward a member's follow spot while stock follow wanted it on (`cut_ms`, each member's
-    and their sum)."""
+    and their sum), and each member's track of the lead's first 15 s."""
     members = sorted(lead["members"], key=lambda m: m["slot"])
     near = [m["near_ms"] for m in members]
     return dict(walk_ms=lead["walk_ms"], stop_ms=lead["stop_ms"], moves=lead["moves"], ledge_members=lead["ledge_members"],
@@ -522,7 +557,7 @@ def lead_summary(lead):
                 not_near=sum(1 for n in near if n < 0 or n > LEAD_NEAR_WITHIN_MS),
                 cut_ms=sum(m["cut_ms"] for m in members), cut_members=sum(1 for m in members if m["cut_ms"]),
                 members=[dict(slot=m["slot"], ledge=m["ledge"], hold_max_ms=m["hold_max_ms"], hold_at=m["hold_at"],
-                              near_ms=m["near_ms"], cut_ms=m["cut_ms"]) for m in members])
+                              near_ms=m["near_ms"], cut_ms=m["cut_ms"], track=m["track"]) for m in members])
 
 
 def lead_evidence_problems(counts):
