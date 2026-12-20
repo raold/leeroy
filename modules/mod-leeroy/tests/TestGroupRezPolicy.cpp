@@ -425,3 +425,71 @@ LEEROY_TEST(GroupRez_NoRezBeginsWhereAMovingNpcArrivesFirst)
     CHECK(d.step == GroupRezStep::Cast);
     CHECK_EQ(d.caster, 7u);
 }
+
+LEEROY_TEST(GroupRez_HoldsTheBodyWhileItHoldsARezzerForIt)
+{
+    GroupRezClaims claims;
+    CHECK(!GroupRezClaimed(claims, 10, 0));
+    // A cast, a walk-in or a drink asked for the body: held until the next pass is well due, for that body only.
+    for (GroupRezStep const step : {GroupRezStep::Cast, GroupRezStep::Approach, GroupRezStep::Drink})
+    {
+        claims.clear();
+        NoteGroupRezClaim(claims, 10, step, false, false, 1000);
+        CHECK(GroupRezClaimed(claims, 10, 1000));
+        CHECK(GroupRezClaimed(claims, 10, 1000 + kGroupRezClaimMs - 1));
+        CHECK(!GroupRezClaimed(claims, 10, 1000 + kGroupRezClaimMs));
+        CHECK(!GroupRezClaimed(claims, 11, 1000));
+    }
+    // No rezzer for it (nothing to do, blocked, released): no hold.
+    claims.clear();
+    NoteGroupRezClaim(claims, 10, GroupRezStep::None, false, false, 1000);
+    NoteGroupRezClaim(claims, 10, GroupRezStep::Release, false, false, 1000);
+    CHECK(!GroupRezClaimed(claims, 10, 1000));
+    // A rez under way on it holds it as well, whoever began it: no second rez races the first.
+    NoteGroupRezClaim(claims, 10, GroupRezStep::None, true, false, 1000);
+    CHECK(GroupRezClaimed(claims, 10, 1000 + kGroupRezClaimMs - 1));
+}
+
+LEEROY_TEST(GroupRez_ACastRefusedForAMomentHoldsTheBodyThroughThePassOver)
+{
+    // Final gate rez run 1: group rez's cast met the caster's global cooldown (NOT_READY) and passed it over for 3 s;
+    // the same caster's own playerbots resurrect started when the cooldown ended. The hold spans the pass-over and the
+    // pass after it.
+    GroupRezClaims claims;
+    NoteGroupRezClaim(claims, 10, GroupRezStep::Cast, false, true, 1000);
+    CHECK(GroupRezClaimed(claims, 10, 1000 + kGroupRezRetryMs));
+    CHECK(GroupRezClaimed(claims, 10, 1000 + kGroupRezRetryMs + kGroupRezClaimMs - 1));
+    CHECK(!GroupRezClaimed(claims, 10, 1000 + kGroupRezRetryMs + kGroupRezClaimMs));
+    // A later pass never shortens a hold.
+    NoteGroupRezClaim(claims, 10, GroupRezStep::Approach, false, false, 2000);
+    CHECK(GroupRezClaimed(claims, 10, 1000 + kGroupRezRetryMs + kGroupRezClaimMs - 1));
+    PruneGroupRezClaims(claims, 1000 + kGroupRezRetryMs + kGroupRezClaimMs - 1);
+    CHECK_EQ(claims.size(), std::size_t{1});
+    PruneGroupRezClaims(claims, 1000 + kGroupRezRetryMs + kGroupRezClaimMs);
+    CHECK(claims.empty());
+}
+
+LEEROY_TEST(GroupRez_AnotherRezDefersToAHeldBodyAndNeverStartsInALane)
+{
+    // Stop-rule rez run 2: group rez refused caster 6 for a slime (in range, walking on to a spot out of the lanes),
+    // then caster 6's own playerbots resurrect started in the lane. The body is held, so that start is refused.
+    GroupRezMemory m;
+    auto lane = Rezzer(6, 5.0f);
+    lane.hazard = true;
+    auto const d = Decide(Bot(), false, {lane}, m, 0);
+    CHECK(d.step == GroupRezStep::Approach && d.block == GroupRezBlock::Hazard && d.caster == 6u);
+    GroupRezClaims claims;
+    NoteGroupRezClaim(claims, 10, d.step, false, false, 0);
+    CHECK(DecideRezStart(GroupRezClaimed(claims, 10, 500), true, false) == RezStartVerdict::Claimed);
+    // A held body refuses every other rez, handled or not, wherever its caster stands.
+    CHECK(DecideRezStart(true, false, false) == RezStartVerdict::Claimed);
+    CHECK(DecideRezStart(true, true, true) == RezStartVerdict::Claimed);
+    // Not held: a bot the filter handles never starts where group rez's own start rule refuses its spot...
+    CHECK(DecideRezStart(false, true, true) == RezStartVerdict::Hazard);
+    CHECK(DecideRezStart(false, true, false) == RezStartVerdict::Allow);
+    // ...and every other bot rezzes as before, slime or not.
+    CHECK(DecideRezStart(false, false, true) == RezStartVerdict::Allow);
+    CHECK_EQ(std::string(RezStartVerdictCode(RezStartVerdict::Claimed)), std::string("claimed"));
+    CHECK_EQ(std::string(RezStartVerdictCode(RezStartVerdict::Hazard)), std::string("hazard"));
+    CHECK_EQ(std::string(RezStartVerdictCode(RezStartVerdict::Allow)), std::string("allow"));
+}
