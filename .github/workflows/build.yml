@@ -4,8 +4,8 @@ name: build
 # module, using the warning flags upstream playerbots CI uses, and the module set
 # the live server runs: mod-leeroy with all three integrations on (patched
 # mod-ollama-chat, patched mod-dungeon-clear, mod-transmog) and mod-dojo's disabled
-# variant, then builds and runs the dungeon-clear suites for the raids its local
-# patches add. PCH is off so ccache can carry most of the work between runs.
+# variant, then builds and runs dungeon-clear's gtest suites, upstream's and its
+# local patches'. PCH is off so ccache can carry most of the work between runs.
 # Not a required check: it is path-filtered and a cold build takes over an hour.
 
 on:
@@ -204,15 +204,22 @@ jobs:
       - name: Build
         run: cmake --build build -j "$(nproc)" -- -k
 
-      # Dungeon-clear's own gtest suites for what patches/mod-dungeon-clear adds (the two raids' kernels and data) and the
-      # registry lints every authored event and roster row must pass. Configuring with BUILD_TESTING after the build adds
-      # only the test target (its coverage flags reach the root directory, not the modules already built).
-      - name: Build and run the dungeon-clear raid tests
+      # Every gtest suite dungeon_clear_tests compiles: upstream's and those patches/mod-dungeon-clear adds (the raids'
+      # kernels and data, Blackrock Caverns' rows, the registry lints every authored event and roster row must pass),
+      # about 2200 tests in 15 s. Route probes that need sliced mmaps skip themselves. Configuring with BUILD_TESTING
+      # after the build adds only the test target (its coverage flags reach the root directory, not the modules
+      # already built).
+      - name: Build and run the dungeon-clear tests
         run: |
           cmake -S core -B build -DBUILD_TESTING=ON > configure-tests.log
           cmake --build build --target dungeon_clear_tests -j "$(nproc)"
-          ./build/dungeon_clear_tests \
-            --gtest_filter='TrialOfTheCrusader*:Ulduar*:Icecrown*:DungeonEventIntegrityTest*:BossRoster*:DcEncounterChests*:TrialOfTheChampion*:DcRaidRezTest*:BossContactSnapshot*:DcSettingsRegistryTest*:DcStrandedAnchorTest*'
+          # The one exclusion is upstream's own contradiction, not ours to fix:
+          # PitOfSaronRouteProbe.TheArmStagingPointIsClearOfGateOne wants the ARM staging point 60 yd clear of
+          # areatrigger 5578, while DungeonEventTables.h (line 3264 at the pin 92b250f) puts it on that trigger's rim
+          # on purpose ("THE TRADE IS THAT THIS POINT IS INSIDE AREATRIGGER 5578"). Test and header are the same at
+          # the pin and at upstream's tip dced92d, and none of patches/mod-dungeon-clear touches Pit of Saron.
+          ./build/dungeon_clear_tests --gtest_brief=1 \
+            --gtest_filter='*:-PitOfSaronRouteProbe.TheArmStagingPointIsClearOfGateOne'
 
       - name: ccache stats
         if: always()
