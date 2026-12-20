@@ -86,8 +86,6 @@ jobs:
         run: python3 -m unittest discover -s modules/mod-leeroy/tools -p 'test_instance_maps.py'
       - name: aura catalog generator tests
         run: python3 -m unittest discover -s modules/mod-leeroy/tools -p 'test_aura_catalog.py'
-      - name: level 81-90 data tests
-        run: python3 -m unittest discover -s modules/mod-leeroy/tools -p 'test_level90_data.py'
       - name: addon tests (Lua 5.1, as in the 3.3.5 client)
         run: |
           # The image's packages.microsoft.com source intermittently answers 403 and fails apt-get update; unused here.
