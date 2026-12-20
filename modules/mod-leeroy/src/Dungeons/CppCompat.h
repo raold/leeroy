@@ -7,6 +7,8 @@
 #include "CreatureAI.h"
 #include "Duration.h"
 #include "LeeroyCppAppear.h"
+#include "LeeroyCppInterrupt.h"
+#include "Log.h"
 #include "ScriptedCreature.h"
 
 // What the Cataclysm Preservation Project's core has and ours does not, for scripts ported from it.
@@ -43,10 +45,22 @@ inline void DespawnAtEvade(Creature* creature)
         creature->DespawnOnEvade(30s);
 }
 
-// CPP's MakeInterruptable().
+// CPP's MakeInterruptable(). A template interrupt immunity can't be lifted by a script: that is a data error, logged
+// each time it stops a cast from becoming interruptible.
 inline void MakeInterruptible(Creature* creature, bool interruptible)
 {
-    creature->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_INTERRUPT, !interruptible);
+    switch (InterruptToggle(interruptible, creature->HasMechanicTemplateImmunity(1ULL << MECHANIC_INTERRUPT)))
+    {
+        case InterruptStep::Apply:
+            creature->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_INTERRUPT, true);
+            break;
+        case InterruptStep::Lift:
+            creature->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_INTERRUPT, false);
+            break;
+        case InterruptStep::TemplateBlocks:
+            LOG_ERROR("module.leeroy", "cpp_interrupt_template_immune entry={}", creature->GetEntry());
+            break;
+    }
 }
 
 // CPP's AttackStartEvent: a creature that rises before it fights.

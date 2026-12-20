@@ -24,6 +24,7 @@
 #include "CreatureScript.h"
 #include "../CppCompat.h"
 #include "InstanceScript.h"
+#include "LeeroyBrcPolicy.h"
 #include "Map.h"
 #include "MoveSpline.h"
 #include "Player.h"
@@ -34,8 +35,10 @@
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <list>
 
 namespace Leeroy::Brc
 {
@@ -168,7 +171,6 @@ struct npc_twilight_flame_caller : public TrashAI
 
     void Idle() override
     {
-        _summons.DespawnAll();
         // Where it spawned, not where it stands: it also resets where it evades.
         float x, y, z;
         me->GetRespawnPosition(x, y, z);
@@ -176,6 +178,18 @@ struct npc_twilight_flame_caller : public TrashAI
         for (FlameCallerPost const& post : FlameCallerPosts)
             if (std::abs(post.x - x) < 1.0f && std::abs(post.y - y) < 1.0f)
                 _post = &post;
+
+        // A caller whose grid unloaded alone left its cyclones at the post. Those go first, then its own.
+        if (_post)
+        {
+            std::list<Creature*> cyclones;
+            me->GetCreatureListWithEntryInGrid(cyclones, NPC_FIRE_CYCLONE, 100.0f);
+            for (Creature* cyclone : cyclones)
+                if (std::find(_summons.begin(), _summons.end(), cyclone->GetGUID()) == _summons.end() &&
+                    CycloneOfPost({ cyclone->GetPositionX(), cyclone->GetPositionY() }, { _post->x, _post->y }))
+                    cyclone->DespawnOrUnsummon();
+        }
+        _summons.DespawnAll();
 
         if (!_post)
             return;

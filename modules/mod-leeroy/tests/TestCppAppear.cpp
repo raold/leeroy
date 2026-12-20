@@ -22,12 +22,11 @@ unsigned Appearances(std::initializer_list<AiHook> hooks, bool summon)
 // CPP's JustAppeared() comes once in each.
 LEEROY_TEST(CppAppear_OncePerLife)
 {
-    // A spawn entering the world: InitializeAI(), then JustRespawned() on its first update.
+    // A spawn entering the world, or a respawn that rolls another entry and so builds a new AI first: InitializeAI(),
+    // then JustRespawned() on its first update.
     CHECK_EQ(Appearances({ AiHook::InitializeAI, AiHook::JustRespawned }, false), 1u);
-    // The same spawn after a respawn.
+    // The same spawn after a plain respawn.
     CHECK_EQ(Appearances({ AiHook::JustRespawned }, false), 1u);
-    // A respawn that rolls another entry builds a new AI first.
-    CHECK_EQ(Appearances({ AiHook::InitializeAI, AiHook::JustRespawned }, false), 1u);
     // A temporary summon: InitializeAI() only; its first update skips JustRespawned().
     CHECK_EQ(Appearances({ AiHook::InitializeAI }, true), 1u);
 }

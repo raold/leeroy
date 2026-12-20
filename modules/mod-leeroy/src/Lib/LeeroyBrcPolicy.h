@@ -52,6 +52,10 @@ bool ObsidiusLocked(unsigned livingWardens, std::uint32_t razArea);
 
 // The auras a boss can leave on players, to take off when the fight ends. By the boss's number in the instance.
 std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
+
+// A flame caller's three fire cyclones stand within 32 yards of its post, and the other post's are 58 yards or more
+// away: whether a cyclone is one of this post's, such as one left behind when the caller's grid unloaded alone.
+bool CycloneOfPost(Point cyclone, Point post);
 }
 
 #endif

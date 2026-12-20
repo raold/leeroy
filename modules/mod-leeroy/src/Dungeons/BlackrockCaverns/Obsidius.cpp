@@ -56,6 +56,7 @@ enum ObsidiusSpells
     SPELL_TWILIGHT_CORRUPTION = 76188,
     SPELL_THUNDERCLAP = 76186, // heroic
     SPELL_TRANSFORMATION = 76196,
+    SPELL_CREPUSCULAR_VEIL = 76189, // a shadow's hits stack it on players (76190); the instance takes it off them
 
     // He and his shadows stand stunned in it until his wardens are dead.
     SPELL_SHADOWY_CORRUPTION = 75054
@@ -99,12 +100,19 @@ struct boss_ascendant_lord_obsidius : public Cpp::Appearing<CavernsBossAI>
         for (uint8 i = 0; i < (IsHeroic() ? 3 : 2); ++i)
             DoSummon(NPC_SHADOW_OF_OBSIDIUS, ShadowPositions[i], 0, TEMPSUMMON_MANUAL_DESPAWN);
 
-        // A moment later, because his wardens may load after him.
-        me->m_Events.AddEventAtOffset([this]()
+        // A moment later, because his wardens may load after him. The event outlives no creature, but it may
+        // outlive this AI.
+        me->m_Events.AddEventAtOffset([obsidius = me]()
         {
-            if (!ObsidiusLocked(LivingWardens(), instance->GetData(DATA_RAZ_LAST_AREA_INDEX)))
-                Free();
+            if (auto* ai = dynamic_cast<boss_ascendant_lord_obsidius*>(obsidius->AI()))
+                ai->FreeIfUnlocked();
         }, 1s);
+    }
+
+    void FreeIfUnlocked()
+    {
+        if (!ObsidiusLocked(LivingWardens(), instance->GetData(DATA_RAZ_LAST_AREA_INDEX)))
+            Free();
     }
 
     void SetData(uint32 type, uint32 /*data*/) override

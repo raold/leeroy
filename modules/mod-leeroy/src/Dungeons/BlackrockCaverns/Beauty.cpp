@@ -134,13 +134,12 @@ struct npc_beauty_puppy : public ScriptedAI
 {
     using ScriptedAI::ScriptedAI;
 
-    // CPP sets this once, in the constructor. Our core clears it each time a fight ends, so a puppy pulled after a
-    // wipe would call her in.
+    // CPP keeps a puppy from calling for help (SetNoCallAssistance in its constructor); here its template's
+    // CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE does, as the core clears the other whenever a fight or a target ends.
+    // As a summon in an instance it never calls periodically either (Creature::CanPeriodicallyCallForAssistance).
     void Reset() override
     {
         events.Reset();
-        if (!IsHeroic())
-            me->SetNoCallAssistance(true);
     }
 
     void JustEngagedWith(Unit* /*who*/) override

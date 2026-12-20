@@ -4,6 +4,13 @@
 #include "TestHarness.h"
 
 #include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <regex>
+#include <set>
+#include <string>
+#include <utility>
 #include <vector>
 
 using namespace Leeroy::Brc;
@@ -92,14 +99,56 @@ LEEROY_TEST(BrcPolicy_ObsidiusWaitsForHisWardens)
     CHECK(!ObsidiusLocked(3, 2)); // Raz reached him and killed his guards
 }
 
-// What a boss leaves on players when they die with a mechanic in flight.
-LEEROY_TEST(BrcPolicy_EveryBossAuraOnPlayersIsListed)
+// What a boss leaves on players when they die with a mechanic in flight, checked against the boss's own script
+// rather than a copy of the table: each aura is a spell that script declares, and none is one its creatures only cast
+// on themselves. Lava Drool is the exception: cast on the puppy, its pool burns the players in it.
+LEEROY_TEST(BrcPolicy_PlayerAurasComeFromTheBossScripts)
 {
-    using Auras = std::vector<std::uint32_t>;
-    CHECK(PlayerAuras(0) == (Auras{ 75441, 82192 }));
-    CHECK(PlayerAuras(1) == (Auras{ 75697, 75732, 75823 }));
-    CHECK(PlayerAuras(2).empty());
-    CHECK(PlayerAuras(3) == (Auras{ 76031, 76628 }));
-    CHECK(PlayerAuras(4) == (Auras{ 76188, 76189 }));
+    std::pair<std::uint32_t, char const*> const bosses[] = {
+        { 0, "Romogg.cpp" }, { 1, "Corla.cpp" }, { 2, "Karsh.cpp" }, { 3, "Beauty.cpp" }, { 4, "Obsidius.cpp" }
+    };
+    std::uint32_t const poolAroundCaster = 76628;
+    std::regex const declaration(R"((SPELL_\w+)\s*=\s*(\d+))");
+    std::regex const selfCast(R"(DoCastSelf\((SPELL_\w+))");
+    std::string problems;
+    for (auto const& [boss, file] : bosses)
+    {
+        std::ifstream in(std::string(LEEROY_SOURCE "/Dungeons/BlackrockCaverns/") + file);
+        std::string const text{std::istreambuf_iterator<char>(in), {}};
+        CHECK(!text.empty());
+        std::map<std::string, std::uint32_t> declared;
+        for (std::sregex_iterator it(text.begin(), text.end(), declaration), end; it != end; ++it)
+            declared[(*it)[1].str()] = static_cast<std::uint32_t>(std::stoul((*it)[2].str()));
+        std::set<std::uint32_t> ids, onSelf;
+        for (auto const& [name, id] : declared)
+            ids.insert(id);
+        for (std::sregex_iterator it(text.begin(), text.end(), selfCast), end; it != end; ++it)
+            if (auto found = declared.find((*it)[1].str()); found != declared.end())
+                onSelf.insert(found->second);
+        for (std::uint32_t aura : PlayerAuras(boss))
+        {
+            if (!ids.count(aura))
+                problems += std::string(file) + " does not declare " + std::to_string(aura) + "; ";
+            if (onSelf.count(aura) && aura != poolAroundCaster)
+                problems += std::string(file) + " casts " + std::to_string(aura) + " on its own creature; ";
+        }
+    }
+    CHECK_EQ(problems, std::string());
     CHECK(PlayerAuras(5).empty());
+    CHECK(PlayerAuras(99).empty());
+}
+
+// The flame callers' two posts and their cyclones, as Trash.cpp places them. A caller clears the fire cyclones left at
+// its own post, never the other post's.
+LEEROY_TEST(BrcPolicy_ACallerClearsOnlyTheCyclonesOfItsPost)
+{
+    Point const posts[] = { { 172.762f, 1086.17f }, { 247.519f, 1081.44f } };
+    Point const cyclones[2][3] = {
+        { { 162.5990f, 1085.321f }, { 170.5469f, 1063.403f }, { 191.2326f, 1100.160f } },
+        { { 228.0816f, 1106.000f }, { 252.8351f, 1095.127f }, { 253.6476f, 1070.226f } }
+    };
+    for (int post = 0; post < 2; ++post)
+        for (int other = 0; other < 2; ++other)
+            for (Point const& cyclone : cyclones[other])
+                CHECK_EQ(CycloneOfPost(cyclone, posts[post]), post == other);
 }

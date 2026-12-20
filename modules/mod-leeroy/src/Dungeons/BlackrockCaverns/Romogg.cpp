@@ -52,7 +52,8 @@ enum RomoggSpells
     SPELL_WOUNDING_STRIKE = 75571,
 
     SPELL_CHAINS_OF_WOE_TELEPORT = 75437,
-    SPELL_CHAINS_OF_WOE_CHANNELED = 75441
+    SPELL_CHAINS_OF_WOE_CHANNELED = 75441, // on the chain itself; each second it roots the players in reach:
+    SPELL_CHAINS_OF_WOE_ROOT = 82192       // what the instance takes off them when the fight ends
 };
 
 enum RomoggEvents

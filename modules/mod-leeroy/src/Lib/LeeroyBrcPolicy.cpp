@@ -76,10 +76,18 @@ bool ObsidiusLocked(unsigned livingWardens, std::uint32_t razArea)
     return livingWardens > 0 && razArea < 2;
 }
 
+bool CycloneOfPost(Point cyclone, Point post)
+{
+    float const reach = 40.0f;
+    float const dx = cyclone.x - post.x;
+    float const dy = cyclone.y - post.y;
+    return dx * dx + dy * dy <= reach * reach;
+}
+
 std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss)
 {
     static std::array<std::vector<std::uint32_t>, 6> const auras = { {
-        { 75441, 82192 },        // Rom'ogg: Chains of Woe
+        { 82192 },               // Rom'ogg: Chains of Woe's root
         { 75697, 75732, 75823 }, // Corla: Evolution, Twilight Evolution, Dark Command
         {},                      // Karsh
         { 76031, 76628 },        // Beauty: Magma Spit, Lava Drool
