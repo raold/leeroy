@@ -2059,3 +2059,14 @@ itself at its next start, as it does every `.sql` under a module's `data/sql/`. 
 - **At cap 80** the XP, class and pet rows are ignored and no spawned creature is above 83. The crit rows do act at
   once: the core looks crit and dodge per Agility up by the character's own level, so a druid, shaman, warlock, priest
   or hunter already above 80 drops to the rate its level 80 row implies.
+
+## The client's XP bar
+
+Blizzard's UI has the level cap written in and hides the XP bar at 80. The client addon `addon/LeeroyFixes` raises that
+cap to 90. (It also guards the Dungeon Finder against a `UNIT_AURA` event without a unit.)
+
+- **Install it together with the server's `MaxPlayerLevel = 90`, not before.** With the cap still at 80, every level-80
+  character would get an XP bar that never fills. Copy `LeeroyFixes.toc` and `LeeroyFixes.lua` into
+  `Interface/AddOns/LeeroyFixes` with the client closed.
+- **Undo it** by putting the earlier two files back.
+- **Tests:** `lua5.1 modules/mod-leeroy/addon/LeeroyFixes/tests/test_fixes.lua`, with the client's globals stubbed.

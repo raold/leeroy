@@ -1,4 +1,5 @@
--- Leeroy UI Fixes: small guards for Blizzard UI errors seen on this server.
+-- This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+-- Leeroy UI Fixes: small corrections to Blizzard's UI for this server.
 --
 -- 1. The client sometimes fires UNIT_AURA with no unit. The Dungeon Finder's cooldown frames
 --    (LFDFrame.lua) handle it with strsub(arg1, 1, 5) and raise "bad argument #1 to 'strsub'".
@@ -28,3 +29,12 @@ if #guarded > 0 then
 		end
 	end)
 end
+
+-- 2. Blizzard's UI has the level cap written in (ReputationFrame.lua) and hides the XP bar from there on. This server's
+--    cap is 90. The bar redraws itself at a level-up, but not for a changed cap, so do that once at login.
+MAX_PLAYER_LEVEL_TABLE[2] = math.max(MAX_PLAYER_LEVEL_TABLE[2], 90)
+MAX_PLAYER_LEVEL = MAX_PLAYER_LEVEL_TABLE[GetAccountExpansionLevel()]
+
+local login = CreateFrame("Frame")
+login:RegisterEvent("PLAYER_LOGIN")
+login:SetScript("OnEvent", function() ReputationWatchBar_Update() end)
