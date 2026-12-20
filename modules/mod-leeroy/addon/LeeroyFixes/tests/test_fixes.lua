@@ -56,7 +56,10 @@ local function load(opts)
     CreateFrame = frame
     GetAccountExpansionLevel = function() return opts.expansion or 2 end
     MAX_PLAYER_LEVEL_TABLE = { [0] = 60, [1] = 70, [2] = opts.wrathCap or 80 }
-    MAX_PLAYER_LEVEL = MAX_PLAYER_LEVEL_TABLE[GetAccountExpansionLevel()]
+    MAX_PLAYER_LEVEL = MAX_PLAYER_LEVEL_TABLE[GetAccountExpansionLevel()] or 80
+    if opts.noWrathEntry then
+        MAX_PLAYER_LEVEL_TABLE[2] = nil
+    end
     ReputationWatchBar_Update = function()
         ui.barUpdates = ui.barUpdates + 1
         ui.capAtUpdate = MAX_PLAYER_LEVEL
@@ -94,6 +97,25 @@ test("the bar is redrawn once, at login, with the new cap", function()
     eq(ui.capAtUpdate, 90, "cap when redrawn")
     ui.fire("PLAYER_LEVEL_UP", 84)
     eq(ui.barUpdates, 1, "Blizzard's own bar handles a level-up")
+end)
+
+test("an expansion the table doesn't list keeps the client's cap", function()
+    load({ expansion = 3 })
+    eq(MAX_PLAYER_LEVEL, 80, "cap")
+    eq(MAX_PLAYER_LEVEL_TABLE[2], 90, "table")
+end)
+
+test("a table without a Wrath entry gets one", function()
+    load({ noWrathEntry = true })
+    eq(MAX_PLAYER_LEVEL_TABLE[2], 90, "table")
+    eq(MAX_PLAYER_LEVEL, 90, "cap")
+end)
+
+test("login raises nothing when the bar's function is missing", function()
+    local ui = load({})
+    ReputationWatchBar_Update = nil
+    ui.fire("PLAYER_LOGIN")
+    eq(ui.barUpdates, 0, "updates")
 end)
 
 -- ------------------------------------------------------------------ UNIT_AURA
