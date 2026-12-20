@@ -1,0 +1,132 @@
+From 241b3e0fe6e2b0c08d7c8dc07dc5feb860f7475a Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 11:18:00 -0500
+Subject: [PATCH] Let levels 80 to 90 share one PvP bracket
+
+With a level cap above 80, a level-85 player was in another arena bracket than a level-80 one, and above 85 the core
+refused the port into a battleground. The brackets that began at 85 move to 91 instead of going away, so that the rows
+of PvpDifficulty.dbc with the same IDs stay hidden.
+
+The file no longer drops the table. It replaces its own 113 rows, so a battleground that another module added keeps its
+brackets when the file runs again.
+---
+ data/sql/world/base/pvp_brackets.sql | 42 +++++++++++++++-------------
+ 1 file changed, 23 insertions(+), 19 deletions(-)
+
+diff --git a/data/sql/world/base/pvp_brackets.sql b/data/sql/world/base/pvp_brackets.sql
+index d46c148..c6533f8 100644
+--- a/data/sql/world/base/pvp_brackets.sql
++++ b/data/sql/world/base/pvp_brackets.sql
+@@ -2,9 +2,11 @@
+     Due to significant power progression differences after level 60 and level 70,
+     this will modify PvP brackets to place players at these levels into lower brackets,
+     rather than grouping them with higher level players with much higher progression
++
++    Levels 80 to 90 share one bracket. The brackets that began at 85 are out of reach at 91 rather than deleted:
++    without a row here, the row of PvpDifficulty.dbc with the same ID applies, which is another bracket.
+ */
+ 
+-DROP TABLE IF EXISTS `pvpdifficulty_dbc`;
+ CREATE TABLE IF NOT EXISTS `pvpdifficulty_dbc` (
+   `ID` int NOT NULL DEFAULT '0',
+   `MapID` int NOT NULL DEFAULT '0',
+@@ -15,11 +17,13 @@ CREATE TABLE IF NOT EXISTS `pvpdifficulty_dbc` (
+   PRIMARY KEY (`ID`)
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+ 
++-- Only the rows below: another module may keep its own battleground in this table.
++DELETE FROM `pvpdifficulty_dbc` WHERE `ID` BETWEEN 1 AND 113;
+ INSERT INTO `pvpdifficulty_dbc` (`ID`, `MapID`, `RangeIndex`, `MinLevel`, `MaxLevel`, `Difficulty`) VALUES
+ (1,   30,  0, 51, 60, 0), -- Alterac Valley
+ (2,   30,  1, 61, 70, 1),
+ (3,   30,  2, 71, 79, 2),
+-(4,   30,  3, 80, 85, 3),
++(4,   30,  3, 80, 90, 3),
+ (5,  489,  0, 10, 19, 0), -- Warsong Gulch
+ (6,  489,  1, 20, 29, 0),
+ (7,  489,  2, 30, 39, 0),
+@@ -29,7 +33,7 @@ INSERT INTO `pvpdifficulty_dbc` (`ID`, `MapID`, `RangeIndex`, `MinLevel`, `MaxLe
+ (11, 489,  6, 61, 69, 0),
+ (12, 489,  7, 70, 70, 0),
+ (13, 489,  8, 71, 79, 0),
+-(14, 489,  9, 80, 85, 0),
++(14, 489,  9, 80, 90, 0),
+ (15, 529,  0, 20, 29, 0), -- Arathi Basin
+ (16, 529,  1, 30, 39, 0),
+ (17, 529,  2, 40, 49, 0),
+@@ -38,7 +42,7 @@ INSERT INTO `pvpdifficulty_dbc` (`ID`, `MapID`, `RangeIndex`, `MinLevel`, `MaxLe
+ (20, 529,  5, 61, 69, 0),
+ (21, 529,  6, 70, 70, 0),
+ (22, 529,  7, 71, 79, 0),
+-(23, 529,  8, 80, 85, 0),
++(23, 529,  8, 80, 90, 0),
+ (24, 559,  0, 10, 14, 0), -- Nagrand Arena
+ (25, 559,  1, 15, 19, 0),
+ (26, 559,  2, 20, 24, 0),
+@@ -53,8 +57,8 @@ INSERT INTO `pvpdifficulty_dbc` (`ID`, `MapID`, `RangeIndex`, `MinLevel`, `MaxLe
+ (35, 559, 11, 65, 70, 0),
+ (36, 559, 12, 71, 74, 0),
+ (37, 559, 13, 75, 79, 0),
+-(38, 559, 14, 80, 84, 0),
+-(39, 559, 15, 85, 89, 0),
++(38, 559, 14, 80, 90, 0),
++(39, 559, 15, 91, 91, 0),
+ (40, 562,  0, 10, 14, 0), -- Blade's Edge Arena
+ (41, 562,  1, 15, 19, 0),
+ (42, 562,  2, 20, 24, 0),
+@@ -69,12 +73,12 @@ INSERT INTO `pvpdifficulty_dbc` (`ID`, `MapID`, `RangeIndex`, `MinLevel`, `MaxLe
+ (51, 562, 11, 65, 70, 0),
+ (52, 562, 12, 71, 74, 0),
+ (53, 562, 13, 75, 79, 0),
+-(54, 562, 14, 80, 84, 0),
+-(55, 562, 15, 85, 89, 0),
++(54, 562, 14, 80, 90, 0),
++(55, 562, 15, 91, 91, 0),
+ (56, 566,  0, 61, 69, 0), -- Eye of the Storm
+ (57, 566,  1, 70, 70, 0),
+ (58, 566,  2, 71, 79, 0),
+-(59, 566,  3, 80, 85, 0),
++(59, 566,  3, 80, 90, 0),
+ (60, 572,  0, 10, 14, 0), -- Ruins of Lordaeron
+ (61, 572,  1, 15, 19, 0),
+ (62, 572,  2, 20, 24, 0),
+@@ -89,11 +93,11 @@ INSERT INTO `pvpdifficulty_dbc` (`ID`, `MapID`, `RangeIndex`, `MinLevel`, `MaxLe
+ (71, 572, 11, 65, 70, 0),
+ (72, 572, 12, 71, 74, 0),
+ (73, 572, 13, 75, 79, 0),
+-(74, 572, 14, 80, 84, 0),
+-(75, 572, 15, 85, 89, 0),
++(74, 572, 14, 80, 90, 0),
++(75, 572, 15, 91, 91, 0),
+ (76, 607,  0, 71, 79, 0), -- Strand of the Ancients
+-(77, 607,  1, 80, 84, 1),
+-(78, 607,  2, 85, 85, 2),
++(77, 607,  1, 80, 90, 1),
++(78, 607,  2, 91, 91, 2),
+ (79, 617,  0, 10, 14, 0), -- Dalaran Sewers
+ (80, 617,  1, 15, 19, 0),
+ (81, 617,  2, 20, 24, 0),
+@@ -108,8 +112,8 @@ INSERT INTO `pvpdifficulty_dbc` (`ID`, `MapID`, `RangeIndex`, `MinLevel`, `MaxLe
+ (90, 617, 11, 65, 70, 0),
+ (91, 617, 12, 71, 74, 0),
+ (92, 617, 13, 75, 79, 0),
+-(93, 617, 14, 80, 84, 0),
+-(94, 617, 15, 85, 89, 0),
++(93, 617, 14, 80, 90, 0),
++(94, 617, 15, 91, 91, 0),
+ (95, 618,  0, 10, 14, 0), -- The Ring of Valor
+ (96, 618,  1, 15, 19, 0),
+ (97, 618,  2, 20, 24, 0),
+@@ -124,8 +128,8 @@ INSERT INTO `pvpdifficulty_dbc` (`ID`, `MapID`, `RangeIndex`, `MinLevel`, `MaxLe
+ (106, 618, 11, 65, 70, 0),
+ (107, 618, 12, 71, 74, 0),
+ (108, 618, 13, 75, 79, 0),
+-(109, 618, 14, 80, 84, 0),
+-(110, 618, 15, 85, 89, 0),
++(109, 618, 14, 80, 90, 0),
++(110, 618, 15, 91, 91, 0),
+ (111, 628,  0, 71, 79, 0), -- Isle of Conquest
+-(112, 628,  1, 80, 84, 1),
+-(113, 628,  2, 85, 89, 2);
++(112, 628,  1, 80, 90, 1),
++(113, 628,  2, 91, 91, 2);
