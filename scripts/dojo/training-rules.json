@@ -89,5 +89,15 @@
       },
       "ordinary": {}
     }
+  },
+  "overlays": {
+    "brc-foundation": {
+      "about": "Phase 0 of the Blackrock Caverns gate, the level 90 foundation's boot test: the realm boots at the cap the owner's realm moves to. A layout opts in with \"rules_overlay\": \"brc-foundation\"; mod-dojo still refuses to arm a scenario at any cap but 80.",
+      "files": {
+        "worldserver.conf": {
+          "MaxPlayerLevel": {"value": "90", "why": "boot at the level 90 cap: the level 81-90 data, regen, gear, lift and bracket checks"}
+        }
+      }
+    }
   }
 }

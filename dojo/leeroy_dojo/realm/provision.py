@@ -134,7 +134,7 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
     """Writes the instance's training configs from the dojo build's .dist files and checks each against the rules."""
     if "world" not in layout.ports or "ra" not in layout.ports:
         raise LayoutError("the layout needs ports.world and ports.ra")
-    rules = conf.load_rules(rules_path(layout))
+    rules = conf.load_rules(rules_path(layout), layout.rules_overlay)
     values = isolation_values(layout, manifest)
     dist_dir = layout.build_bin / "configs"
     written = []

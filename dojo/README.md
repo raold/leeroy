@@ -1358,6 +1358,18 @@ so no compiled-in default can differ unseen. The preflight enforces the rules
 before any start, and the armed worker checks the effective values again
 (rates, expansion, level cap, arena preparation, map threads, bot cheat mask,
 world buffs, random-bot settings) and refuses its scenario if any differs.
+
+A layout may opt into one named overlay from the rules file's `overlays`
+section with `"rules_overlay": "<name>"`: a reviewed exception where each key
+has its own value and reason, held to that value instead of its stock or
+training one. `provision` writes it and the preflight checks it like any
+training value. An unknown name, a key without a value and a reason, a file
+the rules do not cover and an isolation key are all refused, and every overlay
+in the file is checked on each load whether a layout names it or not.
+`brc-foundation` (`MaxPlayerLevel = 90`) is the level 90 foundation's boot
+test, the first phase of the Blackrock Caverns gate. The armed worker still
+refuses a scenario at any cap but 80. A layout that switches overlays needs
+`provision --configs-only` before its next start.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
 
