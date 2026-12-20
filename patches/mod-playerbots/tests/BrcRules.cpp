@@ -21,7 +21,8 @@ void check(bool pass, char const* what)
 bool same(float a, float b) { return std::fabs(a - b) < 0.01f; }
 
 using namespace BrcRules;
-using Posts = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
+
+bool at(Point p, float x, float y) { return same(p.x, x) && same(p.y, y); }
 }  // namespace
 
 int main()
@@ -34,19 +35,58 @@ int main()
 
     // Out of the beams, it stays where it stepped until the aura is gone: its stacks never fall while it lasts, and
     // stock movement could walk it back through a beam.
-    check(WaitOutEvolution(70, true, true), "a holder that stepped aside at 70 stacks stays aside");
-    check(WaitOutEvolution(85, false, false), "anyone at 70 stacks or more stays out");
-    check(WaitOutEvolution(12, true, false), "a holder kept from its post waits there for the aura to go");
-    check(!WaitOutEvolution(12, true, true), "a holder near its post goes back on");
-    check(!WaitOutEvolution(0, true, false), "a holder with no stacks walks back to its post");
-    check(!WaitOutEvolution(69, false, false), "a bot without a post moves freely below 70 stacks");
+    check(WaitOutEvolution(70, true, true, false), "a holder that stepped aside at 70 stacks stays aside");
+    check(WaitOutEvolution(85, false, false, false), "anyone at 70 stacks or more stays out");
+    check(WaitOutEvolution(12, true, false, false), "a holder kept from its post waits there for the aura to go");
+    check(!WaitOutEvolution(12, true, true, false), "a holder near its post goes back on");
+    check(!WaitOutEvolution(0, true, false, false), "a holder with no stacks walks back to its post");
+    check(!WaitOutEvolution(69, false, false, false), "a bot without a post moves freely below 70 stacks");
+    // In a beam with nowhere free beside it, the hold lets go: stock movement may find the way out its own steps could
+    // not, before 100 stacks turn it against the party.
+    check(!WaitOutEvolution(80, false, false, true), "a bot stuck in a beam at 80 stacks is not held");
+    check(!WaitOutEvolution(70, true, true, true), "a stuck post holder is not held either");
 
-    // One damage dealer per zealot, ranged first, the same answer whatever order the group comes in.
-    Posts const two = BeamPosts({ 20, 10 }, { { 3, false }, { 2, true }, { 1, false } });
-    check(two == (Posts{ { 10, 2 }, { 20, 1 } }), "two zealots and three dealers: two posts, ranged first");
-    check(BeamPosts({ 10, 20 }, { { 1, false }, { 3, false }, { 2, true } }) == two, "the posts ignore input order");
-    check(BeamPosts({ 10, 20 }, { { 7, false } }) == (Posts{ { 10, 7 } }), "two zealots and one dealer: one post");
-    check(BeamPosts({}, { { 7, true } }).empty() && BeamPosts({ 10 }, {}).empty(), "nothing to pair, no post");
+    // One damage dealer per beam post, ranged first, then by guid. The posts are the zealots' fixed spots (where Corla
+    // summons them; the middle one kneels on heroic only), so a zealot that evolves moves nobody else to another beam.
+    std::vector<Point> const spots = { { 10.0f, 0.0f }, { -10.0f, 0.0f }, { 0.0f, -4.0f } };
+    std::vector<BeamCandidate> const group = { { 3, false }, { 2, true }, { 1, false } };
+    std::vector<Point> const normal = { { -9.9f, 0.2f }, { 10.2f, 0.1f } };
+    check(PostZealot(2, group, spots, normal) == 1, "the ranged dealer takes the first spot's zealot");
+    check(PostZealot(1, group, spots, normal) == 0, "the next dealer by guid takes the second spot's zealot");
+    check(PostZealot(3, group, spots, normal) == -1, "normal mode: nobody kneels on the middle spot, no third post");
+    std::vector<BeamCandidate> const shuffled = { { 1, false }, { 3, false }, { 2, true } };
+    std::vector<Point> const swapped = { normal[1], normal[0] };
+    check(PostZealot(2, shuffled, spots, swapped) == 0 && PostZealot(1, shuffled, spots, swapped) == 1,
+          "the posts ignore the order the group and the zealots come in");
+    std::vector<Point> const evolved = { normal[0] };
+    check(PostZealot(2, group, spots, evolved) == -1, "the first spot's zealot evolved: its dealer has no post");
+    check(PostZealot(1, group, spots, evolved) == 0, "and the second spot's dealer keeps its own beam");
+    std::vector<Point> const heroic = { normal[0], normal[1], { 0.1f, -4.2f } };
+    check(PostZealot(3, group, spots, heroic) == 2, "heroic: the third dealer takes the middle zealot");
+    check(PostZealot(7, group, spots, normal) == -1, "a bot that is not a dealer has no post");
+    check(PostZealot(2, {}, spots, normal) == -1 && PostZealot(2, group, spots, {}) == -1, "nothing to pair, no post");
+
+    // Out of a beam: straight out on the bot's own side, straight out on the other, then slanted out 22.5 and 45
+    // degrees each way, own side first. Every spot is 4 yards from the beam's line.
+    std::vector<Point> const out = BeamEscapes({ 0.0f, 0.0f }, { 0.0f, 10.0f }, { 0.5f, 5.0f });
+    check(out.size() == 10, "ten spots out of a beam");
+    check(at(out[0], 4.0f, 5.0f), "first straight out on the bot's own side");
+    check(at(out[1], -4.0f, 5.0f), "then straight out on the other side");
+    check(at(out[2], 4.0f, 6.45f) && at(out[3], 4.0f, 3.55f), "then 22.5 degrees each way on its own side");
+    check(at(out[4], 4.0f, 8.5f) && at(out[5], 4.0f, 1.5f), "then 45 degrees each way on its own side");
+    check(at(out[6], -4.0f, 6.86f) && at(out[7], -4.0f, 3.14f), "then 22.5 degrees each way on the other side");
+    check(at(out[8], -4.0f, 9.5f) && at(out[9], -4.0f, 0.5f), "then 45 degrees each way on the other side");
+    check(at(BeamEscapes({ 0.0f, 0.0f }, { 0.0f, 10.0f }, { -0.5f, 5.0f })[0], -4.0f, 5.0f),
+          "a bot on the other side steps out on that side first");
+
+    // The first free spot wins; none free means the bot is stuck.
+    std::vector<Point> const three = { { 1.0f, 0.0f }, { 2.0f, 0.0f }, { 3.0f, 0.0f } };
+    check(FirstFree(three, [](Point p) { return p.x > 2.5f; }) == 2, "walls on the first two: the third spot");
+    check(FirstFree(three, [](Point) { return true; }) == 0, "nothing in the way: the first spot");
+    check(FirstFree(three, [](Point) { return false; }) == -1, "nothing free: stuck");
+    // A navmesh wall cuts a move short without failing it, so a spot is free only if the way there ends near it.
+    check(Reaches({ 4.0f, 5.0f }, { 4.5f, 5.6f }), "a way that ends 0.8 yards off reaches the spot");
+    check(!Reaches({ 4.0f, 5.0f }, { 2.9f, 5.0f }), "a way cut 1.1 yards short does not");
 
     // The post: 3 yards in front of the zealot, on the line to its beam's source.
     Point const post = BeamPost({ 0.0f, 0.0f }, { 0.0f, 10.0f });
@@ -63,6 +103,30 @@ int main()
     check(KarshStep(5, 4999) == LavaStep::Enter, "enters again at 4,999 ms");
     check(KarshStep(5, 5000) == LavaStep::Hold, "holds at 5,000 ms");
     check(KarshStep(9, 4000) == LavaStep::Enter, "more stacks still need a refresh");
+
+    // Into the lava: 2 yards past the middle away from him, then the middle, then 2 yards out turned 45 and 90 degrees
+    // each way. Wherever the tank stands, he stops inside the 5 yards that heat his armour.
+    std::vector<Point> const in = KarshLavaSpots({ 0.0f, 0.0f }, { 10.0f, 0.0f });
+    check(in.size() == 6, "six spots to take him into the lava");
+    check(at(in[0], -2.0f, 0.0f) && at(in[1], 0.0f, 0.0f), "first past the middle away from him, then the middle");
+    check(at(in[2], -1.41f, -1.41f) && at(in[3], -1.41f, 1.41f), "then turned 45 degrees each way");
+    check(at(in[4], 0.0f, -2.0f) && at(in[5], 0.0f, 2.0f), "then turned 90 degrees each way");
+
+    // Out of it: 15 yards from the middle on the tank's own side, then turned 45, 90, 135 and 180 degrees, then the
+    // same bearings at 18 yards. Every one is past the 13 yards that end the walk.
+    std::vector<Point> const hold = KarshHoldSpots({ 0.0f, 0.0f }, { 3.0f, 0.0f });
+    check(hold.size() == 16, "sixteen spots to hold him out");
+    check(at(hold[0], 15.0f, 0.0f), "first 15 yards out on the tank's own side");
+    check(at(hold[1], 10.61f, 10.61f) && at(hold[2], 10.61f, -10.61f), "then turned 45 degrees each way");
+    check(at(hold[3], 0.0f, 15.0f) && at(hold[4], 0.0f, -15.0f), "then 90 degrees each way");
+    check(at(hold[5], -10.61f, 10.61f) && at(hold[6], -10.61f, -10.61f), "then 135 degrees each way");
+    check(at(hold[7], -15.0f, 0.0f), "then the far side");
+    check(at(hold[8], 18.0f, 0.0f) && at(hold[15], -18.0f, 0.0f), "then the same bearings at 18 yards");
+
+    // His tank keeps every stock move held while it has somewhere to take him, and lets go when nothing is free.
+    check(HoldsKarsh(true, MovePlan::Stay) && HoldsKarsh(true, MovePlan::Go), "his tank in place or walking: held");
+    check(!HoldsKarsh(true, MovePlan::Stuck), "his tank with nowhere free to go: stock tanking resumes");
+    check(!HoldsKarsh(false, MovePlan::Go), "a bot he is not attacking is never held for him");
 
     std::cout << "brc rules: ok\n";
     return 0;
