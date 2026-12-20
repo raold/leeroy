@@ -2045,3 +2045,17 @@ member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`b
   the core's class: game code in `namespace Leeroy` that means the class writes `::Battleground` (none does today).
 
 **Native rebuild required.** Add both keys to the live `mod_leeroy.conf`, then run `scripts/ac-snapshot.sh`.
+
+# Level data for 81-90
+
+`data/sql/db-world/leeroy_level90_data.sql` gives `acore_world` the rows a level cap of 90 needs: XP per level,
+class and pet stats, creature stats for 84-93, and the spirit regen and melee crit rates. The worldserver applies it by
+itself at its next start, as it does every `.sql` under a module's `data/sql/`. It does not raise the cap.
+
+- **Change it** in `tools/level90_data.py` and run that; it needs no database. `--check` says whether the committed
+  files are current. It grows every value from `tools/level90_seeds.json`, the rows up to 80 (creatures: 83).
+- **Undo it** with the worldserver stopped: remove the file from `data/sql/db-world/`, then run
+  `data/rollback/leeroy_level90_data_rollback.sql` on `acore_world` by hand.
+- **At cap 80** the XP, class and pet rows are ignored and no spawned creature is above 83. The crit rows do act at
+  once: the core looks crit and dodge per Agility up by the character's own level, so a druid, shaman, warlock, priest
+  or hunter already above 80 drops to the rate its level 80 row implies.
