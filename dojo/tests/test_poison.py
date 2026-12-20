@@ -31,7 +31,8 @@ def observation(case="cross", token="run"):
                 deaths=[], bodies=[], members=members, corridor_cleared=40, setup_boss_states=[3 if i in poison.SETUP_DONE else 0 for i in range(15)],
                 setup_completed_mask=poison.SETUP_MASK, rest_latched=case == "rest", rest_latch_ms=3000, latched_samples=900,
                 first_rest_ms=25000 if case == "rest" else 0, first_rest_samples=900 if case == "rest" else 0,
-                patchwerk_dead=True)
+                patchwerk_dead=True, solo=dict(dc_off=case in ("rez", "rez-solo"), rezzer_yards=0.0,
+                                               stock_rez_reach=57.0, body=[3151.5, -3147.0], party=[3201.0, -3190.0]))
 
 
 REZ_START = "dojo_poison_rez_start id={id} caster_guid=4 body_guid=10 spell=48950 caster_unsafe={unsafe}\n"
@@ -148,7 +149,7 @@ class VerdictTest(unittest.TestCase):
                 self.assertTrue(result["plumbing_problems"])
 
     def test_a_hit_fails_every_case(self):
-        for case in ("cross", "rest", "rez"):
+        for case in ("cross", "rest", "rez", "rez-dc"):
             with self.subTest(case=case):
                 self.assertTrue(self.judge(case)["ok"])
                 self.assertFalse(self.judge(case, poison_hit_events=1)["ok"])
@@ -209,6 +210,28 @@ class VerdictTest(unittest.TestCase):
         clear = dict(unsafe, caster_unsafe=False)
         self.assertTrue(self.judge("rez", log=group, rez_starts=[clear])["ok"])
 
+    def test_the_rez_case_runs_with_the_clear_off_once_the_body_lies(self):
+        # dungeon-clear's own rez reaches the body first while it leads: the run then says nothing of group rez's start.
+        self.assertIs(self.judge("rez")["measured"]["dc_off"], True)
+        for solo in (dict(dc_off=False), {}, None):
+            with self.subTest(solo=solo):
+                result = self.judge("rez", solo=solo)
+                self.assertFalse(result["ok"])
+                self.assertIn("dungeon-clear was still on once the body lay: its own rez could race group rez",
+                              result["plumbing_problems"])
+
+    def test_rez_dc_is_outcome_only(self):
+        # The old rez case, dungeon-clear leading throughout: the body raised and no slime hit, whoever cast. It does
+        # not gate group rez's start check, so an unsafe group rez start there is counted, not failed.
+        unsafe = dict(id=1, caster=2, target=7, spell=48950, at_ms=5000, cast_ms=8183, caster_unsafe=True, body_reached=True)
+        group = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1) + "group_rez_cast guid=4 body=10 spell=48950\n", 7)
+        result = self.judge("rez-dc", log=group, rez_starts=[unsafe], rez_starts_unsafe=1, solo=dict(dc_off=False))
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual(result["measured"]["group_rez_unsafe_starts"], 1)
+        self.assertIsNone(result["measured"]["dc_off"])
+        self.assertFalse(self.judge("rez-dc", raised=0)["ok"])
+        self.assertFalse(self.judge("rez-dc", poison_hit_events=1)["ok"])
+
     def test_the_gate_and_campaign_lines_say_whether_group_rez_was_exercised(self):
         def runs(*flags):
             return dict(runs=[dict(measured=dict(group_rez_exercised=f)) for f in flags])
@@ -217,6 +240,9 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(poison.group_rez_note(runs(True, False, True) | dict(group_rez_exercised_runs=2)),
                          "; group rez start check: exercised in 2/3 runs")
         self.assertEqual(poison.group_rez_note(dict(runs=[])), "")
+        self.assertEqual(poison.group_rez_note(runs(True, False, False) | dict(group_rez_exercised_runs=1,
+                                                                            group_rez_exercised_needed=2)),
+                         "; group rez start check: exercised in 1/3 runs, at least 2 needed")
 
     def test_a_refused_prepare_alone_is_not_an_unsafe_start(self):
         refused = poison.log_counts(LOG + "group_rez_cast_refused guid=4 body=10 result=67\n", 7)
@@ -651,7 +677,9 @@ class RezSoloTest(unittest.TestCase):
         result = self.judge(log=log, rez_starts=[dict(SOLO_START), other])
         self.assertIn("a rez cast that was not group rez's started (dungeon-clear's or playerbots' own): group rez was not alone", result["plumbing_problems"])
 
-    def test_the_plain_rez_case_still_needs_no_group_rez_start(self):
+    def test_a_rez_run_without_a_group_rez_cast_passes_unexercised(self):
+        # Playerbots' own rez can reach the body first with the party this near: the run passes, and the set counts
+        # it as not exercised (gate: at least two thirds of the runs must be).
         result = poison.verdict(observation("rez"), counts(), token="run", case="rez")
         self.assertTrue(result["ok"])
         self.assertIs(result["measured"]["group_rez_exercised"], False)
@@ -672,6 +700,38 @@ class RezSoloTest(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(report["group_rez_exercised_runs"], 3)
 
+    def test_the_rez_set_passes_only_with_two_thirds_of_its_runs_exercised(self):
+        def gate(case, exercised):
+            with tempfile.TemporaryDirectory() as folder:
+                layout = SimpleNamespace(data=Path(folder))
+                (layout.data / "runs").mkdir()
+                results = iter([dict(ok=True, stopped=True, out="a", measured=dict(group_rez_exercised=e)) for e in exercised])
+                with patch.object(poison, "run", lambda layout, *, case, log=print: next(results)):
+                    return poison.gate(layout, case=case, runs=len(exercised), log=lambda *_: None)
+        self.assertEqual([poison.rez_exercised_needed(n) for n in (3, 4, 5, 6, 9)], [2, 3, 4, 4, 6])
+        self.assertTrue(gate("rez", [True, False, True])["ok"])
+        short = gate("rez", [True, False, False])
+        self.assertFalse(short["ok"])
+        self.assertEqual((short["group_rez_exercised_runs"], short["group_rez_exercised_needed"]), (1, 2))
+        self.assertTrue(gate("rez", [True, True, False, True, False, True])["ok"])
+        self.assertFalse(gate("rez", [True, True, False, True, False, False])["ok"])
+        # rez-dc gates no start check; rez-solo holds every run to a cast on its own (behaviour, per run).
+        dc = gate("rez-dc", [False, False, False])
+        self.assertTrue(dc["ok"])
+        self.assertNotIn("group_rez_exercised_runs", dc)
+        self.assertNotIn("group_rez_exercised_needed", gate("rez-solo", [True, True, True]))
+
+    def test_the_native_fixture_switches_the_clear_off_once_the_rez_body_lies_and_rez_dc_keeps_it(self):
+        source = NativeSourceTest.source
+        self.assertIn('how != "rez-dc"', source)
+        primed = source[source.index('else if (state == "primed")'):source.index('else if (state == "stage")')]
+        rez = primed[primed.index('scenario == "rez" || scenario == "rez-dc"'):primed.index('scenario == "rez-solo"')]
+        self.assertLess(rez.index("p->KillPlayer();"), rez.index("DungeonClear(human, false);"))
+        self.assertIn('if (scenario == "rez")', rez)
+        self.assertIn("soloDcOff = Leader() == nullptr;", rez)
+        self.assertIn('(scenario == "rez" || scenario == "rez-dc" || scenario == "rez-solo")', source)
+        self.assertIn("cross|rest|rez|rez-dc|rez-solo|clouds", source)
+
     def test_the_native_fixture_stages_the_solo_body_and_switches_the_clear_off(self):
         source = NativeSourceTest.source
         self.assertIn('how != "rez-solo"', source)
@@ -689,6 +749,7 @@ class CampaignWiringTest(unittest.TestCase):
                         <= set(campaign.GATES))
         self.assertEqual(campaign.GATES["poison-lead-cross"], ("poison", ("lead-cross",)))
         self.assertEqual(campaign.GATES["poison-rez-solo"], ("poison", ("rez-solo",)))
+        self.assertEqual(campaign.GATES["poison-rez-dc"], ("poison", ("rez-dc",)))
         source = dict(revisions={"source": "c"})
         o = observation("rez", token="t")
         checked = poison.verdict(o, counts(), token="t", case="rez")
@@ -704,6 +765,41 @@ class CampaignWiringTest(unittest.TestCase):
         self.assertTrue(wrong_source[0])
         missing = campaign._assess(dict(child, cases=[]), "poison-rez", source)
         self.assertTrue(missing[0])
+
+    def test_a_rez_campaign_needs_two_thirds_of_its_runs_exercised(self):
+        source = dict(revisions={"source": "c"})
+        started = dict(id=1, caster=2, target=7, spell=48950, at_ms=5000, cast_ms=8183, caster_unsafe=False, body_reached=True)
+        group = LOG + REZ_START.format(id=1, unsafe=0) + "group_rez_cast guid=4 body=10 spell=48950\n"
+
+        def campaign_of(exercised):
+            flags, made = iter(exercised), []
+            with tempfile.TemporaryDirectory() as folder:
+                layout = SimpleNamespace(data=Path(folder))
+
+                def child(layout, gate, log):
+                    flag = next(flags)
+                    made.append(flag)
+                    o = observation("rez", token=f"t{len(made)}")
+                    o.update(rez_starts=[dict(started)] if flag else [])
+                    found = poison.log_counts(group if flag else LOG, 7)
+                    checked = poison.verdict(o, found, token=o["token"], case="rez")
+                    out = layout.data / "runs" / f"child-{len(made)}"
+                    out.mkdir(parents=True)
+                    report = json.loads(json.dumps(dict(checked, kind="dojo-poison-acceptance", format=1, stopped=True,
+                                                        source=source, log_counts=found, out=str(out),
+                                                        cases=[dict(name="rez", observation=o)])))
+                    (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
+                    return report
+                with (patch.object(campaign.world, "running", return_value=False),
+                      patch.object(campaign.raids, "provenance", return_value=source),
+                      patch.object(campaign, "_execute", side_effect=child)):
+                    return campaign.run(layout, gate="poison-rez", runs=len(exercised), log=lambda _: None)
+        passed = campaign_of([True, False, True])
+        self.assertTrue(passed["ok"], passed["plumbing_problems"] + passed["behavior_problems"])
+        short = campaign_of([True, False, False])
+        self.assertFalse(short["ok"])
+        self.assertIn("group rez cast in 1 of 3 runs, under the 2 needed: the rez case did not exercise its start check",
+                      short["plumbing_problems"])
 
 
 def with_moves(member, moves=None):

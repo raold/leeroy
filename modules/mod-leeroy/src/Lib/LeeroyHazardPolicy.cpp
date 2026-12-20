@@ -838,6 +838,17 @@ HazardScanCounts HazardCountScan(HazardPoint at, std::vector<HazardBlaster> cons
     return counts;
 }
 
+HazardSampleStep HazardSampleNext(std::uint64_t now, std::uint64_t lineMs, std::uint64_t scanMs, std::uint32_t movingZones)
+{
+    if (lineMs && now - lineMs < kHazardSampleLineMs)
+        return HazardSampleStep::Wait;
+    if (movingZones)
+        return HazardSampleStep::Log;
+    if (scanMs && now - scanMs < kHazardSampleScanMs)
+        return HazardSampleStep::Wait;
+    return HazardSampleStep::Scan;
+}
+
 std::vector<HazardPoint> HazardRezSpots(HazardPoint rezzer, HazardPoint body, float range,
     std::vector<HazardLaneBand> const& bands, std::size_t limit)
 {

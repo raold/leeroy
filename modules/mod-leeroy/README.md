@@ -1060,9 +1060,11 @@ training state or pending bot command leaves the body to its owner (nothing adde
   body= blasters= walkers= lane_walkers= refused= blast= band= beyond= phase= friendly= standing=` comes from the scan
   the start was judged on, at a cast where that scan met an npc of the proximity list and at each refusal for a slime,
   once a minute per reason. In Naxxramas, `hazard_follow_scan bot= owner_led= aware= zones= moving= near_moving=
-  blasters= walkers= lane_walkers= beyond= phase= friendly= standing=` comes once a minute for one of his members: the
-  last pass's zones that concern it (the moving ones, and those within 20 yards on its floor, the moving leg's
-  condition) beside a blaster scan made then. `beyond`, `phase`, `friendly` and `standing` count the proximity npcs a
+  blasters= walkers= lane_walkers= beyond= phase= friendly= standing=` comes at most once a minute for one of his
+  members, the first time a slime is around it (a moving zone in its snapshot, or a fresh scan, at most one every 2 s,
+  that finds a slime it kept or passed over for phase, friendliness or standing): the last pass's zones that concern
+  it (the moving ones, and those within 20 yards on its floor, the moving leg's condition) beside a blaster scan made
+  then. `beyond`, `phase`, `friendly` and `standing` count the proximity npcs a
   scan passed over, by why. Counts only.
   A replay of the dungeon-clear
   rest (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a

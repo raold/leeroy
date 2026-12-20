@@ -58,7 +58,7 @@ from .layout import LayoutError, read_conf
 from .mechanics import MechanicConnection
 from .ra import RaError
 
-CASES = ("cross", "rest", "rez", "rez-solo", "clouds", "follow", "lead-cross")
+CASES = ("cross", "rest", "rez", "rez-dc", "rez-solo", "clouds", "follow", "lead-cross")
 # The clouds case: DojoPoison.cpp's CloudRounds rounds of one cloud under each of the 9 members. The observation must
 # show every round placed (8 members alive at least), the cloud's poison seen, no summon refused and at most
 # CLOUD_MAX_UNSTARTED clouds whose poison never began. The fight is a covariate (combat and dummy shares), not a gate:
@@ -105,7 +105,28 @@ ROUTE_KEYS = ("routes_windows", "hold_max_ms", "rejected_types") + ROUTE_SUMS
 # The core's PathType bit for a path the navmesh cut short (PathGenerator.h's PATHFIND_INCOMPLETE): in `rejected_types`,
 # a candidate the filter refused because a wall or a ledge stopped the straight walk before it.
 PATHFIND_INCOMPLETE = 0x04
-REZ_CASES = ("rez", "rez-solo")
+REZ_CASES = ("rez", "rez-dc", "rez-solo")
+# The cases that gate group rez's start check. `rez` switches dungeon-clear off once the body lies, so its own rez cannot
+# reach the body first; playerbots' own rez still can with the party this near, so a `rez` set passes only if group rez
+# started a cast in at least two thirds of its runs (rez_exercised_needed). `rez-solo` holds every run to one. `rez-dc`
+# keeps dungeon-clear leading throughout and is outcome-only: the body raised and no slime hit, whoever cast.
+START_CASES = ("rez", "rez-solo")
+
+
+def rez_exercised_needed(runs):
+    """The `rez` runs in which group rez must start a cast for the set to pass: two thirds, rounded up."""
+    return (2 * runs + 2) // 3
+
+
+def exercise_problems(case, exercised, runs):
+    """The set's problem when too few `rez` runs exercised group rez's start check (the gate and the campaign)."""
+    needed = rez_exercised_needed(runs)
+    if case != "rez" or exercised >= needed:
+        return []
+    return [f"group rez cast in {exercised} of {runs} runs, under the {needed} needed: the rez case did not exercise "
+            "its start check"]
+
+
 # rez-solo: the body must be up within this long after it fell. #544's dc-off hall replay raises every body within 12 s
 # with its rezzers starting beside it; here the nearest rezzer starts about 66 yards away, and taking the whole of that
 # at the 7 yd/s run speed adds 10 s (a cast spot can lie past the body). Two lane waves (a slime every 5 s per head)
@@ -630,6 +651,7 @@ def verdict(o, counts, *, token, case):
                         group_rez_walked_yards=[s.get("walked_yards") for s in group_starts] if group_starts is not None else None,
                         group_rez_caster_body_yards=[s.get("caster_body_yards") for s in group_starts] if group_starts is not None else None,
                         solo=o.get("solo") if case == "rez-solo" else None,
+                        dc_off=o["solo"].get("dc_off") if case == "rez" and isinstance(o.get("solo"), dict) else None,
                         clouds=clouds_summary(o["clouds"])
                         if case == "clouds" and clouds_valid(o.get("clouds")) else None,
                         follow=follow_summary(o["follow"], _tick(o))
@@ -748,11 +770,12 @@ def verdict(o, counts, *, token, case):
         plumbing.append("Smart Rest never latched the party: the rest case was not exercised")
     elif case == "rest" and o["first_rest_ms"] < REST_MIN_MS:
         plumbing.append(f"the first rest held under {REST_MIN_MS // 1000} s: the rest case was not exercised")
-    if case == "rez-solo":
+    if case in START_CASES:
         solo = o.get("solo") if isinstance(o.get("solo"), dict) else {}
-        reach, nearest = solo.get("stock_rez_reach"), solo.get("rezzer_yards")
         if solo.get("dc_off") is not True:
             plumbing.append("dungeon-clear was still on once the body lay: its own rez could race group rez")
+    if case == "rez-solo":
+        reach, nearest = solo.get("stock_rez_reach"), solo.get("rezzer_yards")
         if type(reach) not in (int, float) or type(nearest) not in (int, float) or not nearest > reach:
             plumbing.append("a rezzer stood within playerbots' own rez reach of the body when it fell")
         if starts is not None and group_starts is not None and len(starts) != len(group_starts):
@@ -808,7 +831,7 @@ def verdict(o, counts, *, token, case):
         # working; dungeon-clear's and playerbots' own rez casts are counted and judged by the 0-hit bar only.
         if o["raised"] < 1:
             behavior.append("the dead member's body was never raised")
-        if any(s["caster_unsafe"] for s in group_starts):
+        if case in START_CASES and any(s["caster_unsafe"] for s in group_starts):
             behavior.append("a group rez cast started with its caster in a slime's blast path for its cast time")
     if case == "rez-solo":
         # Only group rez can raise this body: it must start a cast, and the body must be up in time.
@@ -839,8 +862,9 @@ def group_rez_note(report):
     exercised = report.get("group_rez_exercised_runs")
     if exercised is None:
         return ""
-    return (f"; group rez start check: exercised in {exercised}/{len(report.get('runs') or [])} runs" if exercised
-            else "; group rez start check: not exercised")
+    needed = report.get("group_rez_exercised_needed")
+    return ((f"; group rez start check: exercised in {exercised}/{len(report.get('runs') or [])} runs" if exercised
+             else "; group rez start check: not exercised") + (f", at least {needed} needed" if needed else ""))
 
 
 def parse_status(reply):
@@ -998,7 +1022,10 @@ def gate(layout, *, case, runs=MIN_RUNS, baseline=False, log=print):
         else:
             report["ok"] = (len(report["runs"]) == runs and runs >= MIN_RUNS and all(r["ok"] for r in report["runs"]))
         report["passed_runs"] = sum(1 for r in report["runs"] if r["ok"])
-        if case in REZ_CASES:
+        if case in START_CASES:
             report["group_rez_exercised_runs"] = sum(1 for r in report["runs"] if (r.get("measured") or {}).get("group_rez_exercised"))
+        if case == "rez":
+            report["group_rez_exercised_needed"] = rez_exercised_needed(runs)
+            report["ok"] = report["ok"] and not exercise_problems(case, report["group_rez_exercised_runs"], runs)
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

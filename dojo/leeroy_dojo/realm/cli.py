@@ -40,7 +40,7 @@ def add_parser(sub) -> None:
     poison = cmds.add_parser("poison-acceptance",
                              help="a dungeon-clear-led party in Naxxramas' Living Poison hall: crossing, resting or a rez in its lanes")
     poison.add_argument("--case", required=True,
-                        choices=("cross", "rest", "rez", "rez-solo", "clouds", "follow", "lead-cross"))
+                        choices=("cross", "rest", "rez", "rez-dc", "rez-solo", "clouds", "follow", "lead-cross"))
     poison.add_argument("--runs", type=int, default=3, help="consecutive runs of the case (default 3); it passes only if all pass, and fewer than 3 is a sample, never a pass")
     poison.add_argument("--baseline", action="store_true",
                         help="lead-cross only, on a build without the fix: the red receipt, passed only if every run "

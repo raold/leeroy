@@ -340,6 +340,13 @@ struct HazardScanCounts
     bool blast = false, band = false;
 };
 HazardScanCounts HazardCountScan(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
+// When follow's scan line (HazardJob.cpp, map 533) samples: at most one line every kHazardSampleLineMs, taken the first
+// time a slime is around the member. `Log` when its snapshot holds a moving zone; otherwise `Scan`, a fresh blaster scan
+// at most once every kHazardSampleScanMs, logged only if it finds one; `Wait` else. `lineMs`/`scanMs`: the last line's
+// and the last scan's time, 0 for never.
+inline constexpr std::uint64_t kHazardSampleLineMs = 60000, kHazardSampleScanMs = 2000;
+enum class HazardSampleStep { Wait, Scan, Log };
+HazardSampleStep HazardSampleNext(std::uint64_t now, std::uint64_t lineMs, std::uint64_t scanMs, std::uint32_t movingZones);
 // Where a rezzer so refused walks to cast from instead of the body: spots on a kHazardRezGridYards grid round the
 // body, within `range` of it (the rez spell's range less a margin) and out of every band, the nearest the rezzer in
 // each of kHazardRezSectors sectors round the body (so the job's navmesh and sight checks try every side, not one

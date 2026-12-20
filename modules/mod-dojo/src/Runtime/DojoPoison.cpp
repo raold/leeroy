@@ -60,7 +60,7 @@ namespace
 // to Grobbulus, the owner's live failure (2026-12-05: dungeon-clear's target was Grobbulus, then Gluth, at each slime
 // contact). Everything up to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the next boss is
 // Grobbulus, beyond the hall. `cross` starts between the first two lane heads, so the clear walks the lanes' whole length;
-// `rest` and `rez` start halfway down it, where the party parks. `clouds` is the humanizer's urgent case, away from the
+// `rest`, `rez` and `rez-dc` start halfway down it, where the party parks. `clouds` is the humanizer's urgent case, away from the
 // lanes (see CloudRounds); `follow` is its follow case, farther still (see WalkFirstMs). `lead-cross` is the
 // owner's own lead with his party clamped against the trench's ledge and him across it (see LeadStandMs).
 constexpr float CrossX = 3141.f, CrossY = -3121.f, CrossZ = 293.4f;  // between the first two lane heads, 8+ yards from both
@@ -227,7 +227,8 @@ struct Trial
     uint32 raised = 0, rezUnsafe = 0, raisedMs = 0, latchedSamples = 0, nextTrailMs = 0, wipedMs = 0, corridorCleared = 0;
     uint32 rezAttempts = 0, nextRezId = 1;
     bool patchwerkDead = false;
-    // rez-solo: every member's spot when the body fell, the nearest other rezzer to the body then, and dc off.
+    // rez and rez-solo: dc off once the body lay; rez-solo also: every member's spot when the body fell and the
+    // nearest other rezzer to the body then.
     std::array<std::array<float, 2>, Names.size()> fellAt{};
     float soloRezzerYards = 0.f;
     bool soloDcOff = false;
@@ -305,7 +306,7 @@ struct Trial
         if (Dojo::State().plan.state != Dojo::RuntimeState::Armed || Dojo::State().manifest) return "fixture_not_armed";
         if (id.empty() || id.size() > 64 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
             return "invalid_token";
-        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-solo" && how != "clouds" && how != "follow"
+        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-dc" && how != "rez-solo" && how != "clouds" && how != "follow"
             && how != "lead-cross")
             return "invalid_case";
         uint32 const account = AccountMgr::GetId("RNDBOTDOJO");
@@ -579,10 +580,17 @@ struct Trial
                 for (std::size_t i = 0; i < actors.size(); ++i)
                     if (auto* p = Actor(i); p && p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA) / 20);
             }
-            else if (scenario == "rez")
+            else if (scenario == "rez" || scenario == "rez-dc")
             {
                 auto* p = Actor(Victim);
                 if (p) { wasDead[Victim] = false; p->KillPlayer(); }
+                // rez: dungeon-clear's own rez is switched off with the clear once the body lies, as in rez-solo, so it
+                // cannot reach the body before group rez. rez-dc keeps the clear leading throughout (outcome only).
+                if (scenario == "rez")
+                {
+                    DungeonClear(human, false);
+                    soloDcOff = Leader() == nullptr;
+                }
             }
             else if (scenario == "rez-solo")
             {
@@ -1281,7 +1289,7 @@ struct Trial
                 Phase("cleanup");
         }
         else if (scenario == "rest" && observeMs >= 120000) Phase("cleanup");
-        else if ((scenario == "rez" || scenario == "rez-solo") && (observeMs >= 200000 || (raised && observeMs > raisedMs + 8000
+        else if ((scenario == "rez" || scenario == "rez-dc" || scenario == "rez-solo") && (observeMs >= 200000 || (raised && observeMs > raisedMs + 8000
                 && std::none_of(wasDead, wasDead + Names.size(), [](bool d) { return d; })))) Phase("cleanup");
     }
 
@@ -1404,7 +1412,7 @@ public:
         std::istringstream in{std::string(args)};
         std::string token, how, extra; in >> token >> how >> extra;
         if (!extra.empty())
-            h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-solo|clouds|follow|lead-cross");
+            h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-dc|rez-solo|clouds|follow|lead-cross");
         else h->SendSysMessage("dojo poison: " + trial.Start(token, how));
         return true;
     }
