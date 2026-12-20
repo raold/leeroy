@@ -134,5 +134,25 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
 
 // True when group_rez_blocked for this reason is due (once per kGroupRezBlockLogMs); records it.
 bool GroupRezBlockLogDue(std::map<GroupRezBlock, std::uint64_t>& logged, GroupRezBlock block, std::uint64_t now);
+
+// Group rez holds a body while it holds a rezzer for it, so no other rez (playerbots' own resurrect, dungeon-clear's)
+// races it: a pass (each second) and a margin.
+inline constexpr std::uint64_t kGroupRezClaimMs = 2500;
+// Held bodies -> until when.
+using GroupRezClaims = std::map<std::uint32_t, std::uint64_t>;
+// After this pass's decision for a body: a rezzer chosen for it (a cast, a walk-in, a drink) or a rez under way on it
+// holds it for kGroupRezClaimMs; a cast refused for a moment (the global cooldown, a cast in progress, moving) holds it
+// through that rezzer's pass-over (kGroupRezRetryMs) as well. Never shortens a hold.
+void NoteGroupRezClaim(GroupRezClaims& claims, std::uint32_t body, GroupRezStep step, bool underWay,
+    bool transientRefusal, std::uint64_t now);
+bool GroupRezClaimed(GroupRezClaims const& claims, std::uint32_t body, std::uint64_t now);
+void PruneGroupRezClaims(GroupRezClaims& claims, std::uint64_t now);
+
+// A rez another system is about to start (playerbots' own resurrect, dungeon-clear's): refused while group rez holds
+// the body, whoever casts; else, for a bot the hazard filter handles (his group's, a running offline raid's), where
+// group rez's own start rule refuses the caster's spot (HazardRezStartRefused). Every other rez starts as before.
+enum class RezStartVerdict : std::uint8_t { Allow, Claimed, Hazard };
+RezStartVerdict DecideRezStart(bool claimed, bool handled, bool hazardRefused);
+char const* RezStartVerdictCode(RezStartVerdict verdict);
 }
 #endif
