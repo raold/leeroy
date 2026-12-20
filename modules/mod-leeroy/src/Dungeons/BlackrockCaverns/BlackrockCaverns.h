@@ -1,0 +1,72 @@
+// This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+// Ported from the Cataclysm Preservation Project's blackrock_caverns.h, based on TrinityCore; GPL-2.0-or-later.
+
+#ifndef MOD_LEEROY_BLACKROCK_CAVERNS_H
+#define MOD_LEEROY_BLACKROCK_CAVERNS_H
+
+#include "CreatureAIImpl.h"
+#include "Define.h"
+
+namespace Leeroy::Brc
+{
+inline constexpr char const* ScriptName = "instance_blackrock_caverns";
+inline constexpr uint32 MapId = 645;
+
+// The bosses' numbers are their bits in dungeonencounter_dbc and instance_encounters.
+enum BossId : uint32
+{
+    DATA_ROMOGG_BONECRUSHER = 0,
+    DATA_CORLA_HERALD_OF_TWILIGHT = 1,
+    DATA_KARSH_STEELBENDER = 2,
+    DATA_BEAUTY = 3,
+    DATA_ASCENDANT_LORD_OBSIDIUS = 4,
+    ENCOUNTER_COUNT = 5
+};
+
+enum DataId : uint32
+{
+    DATA_RAZ_THE_CRAZED = 5,
+    // Read: where Raz is (RazAreaId). Written: where he should be; the instance decides whether he goes there.
+    DATA_RAZ_LAST_AREA_INDEX = 6
+};
+
+enum RazAreaId : uint32
+{
+    RAZ_AREA_INDEX_ROMOGG = 0,
+    RAZ_AREA_INDEX_CORLA = 1,
+    RAZ_AREA_INDEX_OBSIDIUS = 2
+};
+
+enum ActionId : int32
+{
+    ACTION_BREAK_OUT_OF_PRISON = 0
+};
+
+enum CreatureId : uint32
+{
+    BOSS_ROMOGG_BONECRUSHER = 39665,
+    BOSS_CORLA_HERALD_OF_TWILIGHT = 39679,
+    BOSS_KARSH_STEELBENDER = 39698,
+    BOSS_BEAUTY = 39700,
+    BOSS_ASCENDANT_LORD_OBSIDIUS = 39705,
+
+    NPC_RAZ_THE_CRAZED = 39670,
+    NPC_FIRE_CYCLONE = 40164,
+    NPC_QUAKE = 40401,
+    NPC_ANGERED_EARTH = 50376,  // heroic
+    NPC_BOUND_FLAMES = 50417    // heroic
+};
+
+template <class AI, class T>
+inline AI* GetBlackrockCavernsAI(T* obj)
+{
+    return GetInstanceAI<AI>(obj, ScriptName);
+}
+
+#define RegisterBlackrockCavernsCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetBlackrockCavernsAI)
+
+void RegisterInstance();
+void RegisterTrash();
+}
+
+#endif
