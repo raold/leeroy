@@ -7,6 +7,7 @@
 #include "GearUpJob.h"
 #include "TopUpJob.h"
 #include "DeathLoopJob.h"
+#include "LevelFollow.h"
 #include "GroupRezJob.h"
 #include "OwnerAuras.h"
 #include "HazardJob.h"
@@ -41,6 +42,7 @@ public:
     {
         Leeroy::PlayStyle::Reload();
         Leeroy::Guild::ReloadDeathLoop();
+        Leeroy::Guild::ReloadLevelFollow();
         Leeroy::Guild::ReloadGroupRez();
         Leeroy::Guild::ReloadOwnerAuras();
         Leeroy::Guild::ReloadHazards();
@@ -84,6 +86,7 @@ public:
         Leeroy::Guild::TickRaidLead();
         Leeroy::Guild::TickTopUp(diff);
         Leeroy::Guild::TickDeathLoop(diff);
+        Leeroy::Guild::TickLevelFollow(diff);
         Leeroy::Guild::TickGroupRez(diff);
         Leeroy::Guild::TickOwnerAuras(diff);
         Leeroy::Guild::TickHazards(diff);
@@ -148,6 +151,7 @@ void AddSC_leeroy_guild_life()
     new LeeroyGuildWorldScript();
     new LeeroyGuildPlayerScript();
     Leeroy::Guild::AddGuildAddScripts();
+    Leeroy::Guild::AddLevelFollowScripts();
     Leeroy::Guild::AddMechanicScripts();
     Leeroy::Guild::AddHazardScripts();
     Leeroy::Guild::AddOwnerAuraScripts();

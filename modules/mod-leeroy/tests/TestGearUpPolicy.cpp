@@ -128,6 +128,32 @@ LEEROY_TEST(regear_skips_for_identity_then_his_presence_then_body_then_fences)
     CHECK(RegearSkipReason(CastBot(), false, Ready(), "").empty());
 }
 
+// The regear's range ends at item level 300, so past 80 it would destroy whatever she has won there.
+LEEROY_TEST(regear_refuses_a_member_above_level_80)
+{
+    auto target = CastBot();
+    target.level = 80;
+    CHECK(RegearSkipReason(target, false, Ready(), "").empty());
+    target.level = 81;
+    CHECK_EQ(RegearSkipReason(target, false, Ready(), ""), "above_80");
+    target.level = 90;
+    CHECK_EQ(RegearSkipReason(target, false, Ready(), ""), "above_80");
+    target.human = true;
+    CHECK_EQ(RegearSkipReason(target, false, Ready(), ""), "owner");
+}
+
+// Back at 80 after a lift, she still has what she won at the higher level.
+LEEROY_TEST(regear_refuses_a_member_with_gear_above_her_level)
+{
+    auto target = CastBot();
+    target.level = target.gearLevel = 80;
+    CHECK(RegearSkipReason(target, false, Ready(), "").empty());
+    target.gearLevel = 85;
+    CHECK_EQ(RegearSkipReason(target, false, Ready(), ""), "gear_above_level");
+    target.level = 85;
+    CHECK_EQ(RegearSkipReason(target, false, Ready(), ""), "above_80");
+}
+
 LEEROY_TEST(regear_strips_only_items_above_the_cap_and_refills_emptied_slots)
 {
     std::uint32_t const cap = 245;

@@ -773,6 +773,9 @@ Shirt and tabard are never touched. Only the cast's bots (pure policy `RegearRef
 (`owner:<guid>`), anyone outside the cast (`not_cast:<guid>`) or a character on a player's account
 (`not_bot:<guid>`) refuses the whole command before anything moves. A regear while he is online is
 refused `owner_online`, and his login mid-job ends it `owner_online`. Members log `regear_member`.
+A member above level 80 is never regeared, since what she has won there is above any cap the regear
+has: she is skipped with `above_80`, and the rest of the batch goes on. So is a member back at 80 who still
+wears or carries weapons or armour above her level (`gear_above_level`): the regear would destroy them.
 
 Fences, in every mode (`SkipFor`): each member is checked just before it is touched. It is skipped
 for the body checks (grouped, battleground or queue, instance, teleport, dead, combat, flight,
@@ -784,14 +787,14 @@ rebuild required.**
 The mind sends the regear once per value of `[guild] regear_to` (0 = never), meta
 `guild:regear:<ilvl>`, only in gear-up's windows (he has been offline 10 minutes, no raid night or
 offline raid).
-- **Who and when.** The cast's members at 80 and above at its start (145 live). Theorycrafters go to
+- **Who and when.** The cast's members at level 80 at its start (145 live). Theorycrafters go to
   `theorycrafter_ilvl` when that is higher. Batches of 40, two minutes apart.
 - **Landing.** A member lands when its average is within 20 under and 6 over its target; its
   `geared`/`tc_geared` flags are replaced.
 - **Retries.** Skipped members wait 30 minutes. Three landings out of bounds (or failures) give a
   member up and clear its `geared` flag, so gear-up revisits it by its average. Members still
-  pending three days after the start are given up and reported. Members who leave the cast are
-  dropped. With nobody eligible the regear is done at once.
+  pending three days after the start are given up and reported. Members who leave the cast or go
+  past level 80 are dropped. With nobody eligible the regear is done at once.
 - **Gear-up meanwhile.** It goes on for everyone the regear is not still holding.
 - **Receipts.** Ordinary gear-ups take a floor of ilvl - 20 and no ceiling, since kept loot can lift
   the average. An older native keeps the old floors.
@@ -803,6 +806,48 @@ offline raid).
 - **Logs.** `regear_started`, `regear_batch`, `regear_member`, `regear_out_of_bounds`,
   `regear_dropped`, `regear_gave_up reason=tries|deadline`, `regear_batch_done`,
   `regear_done ilvl= guids= avg= gave_up= dropped= kept=`.
+
+# His group follows his level (`Leeroy.LevelFollow.*`)
+
+While he is on a listed map past level 80, the guild members in his group are raised to his level, and
+again whenever he levels up there. `Leeroy.LevelFollow.Enable` (default 1) and `Leeroy.LevelFollow.Maps`
+(default `"960,645"`) apply on `.reload config`. Pure policy is `Lib/LeeroyLevelFollowPolicy.*` (unit tests
+`TestLevelFollowPolicy.cpp`); the world-thread side is `Guild/LevelFollow.cpp`, once a second and at most
+five members a pass. `TestLevelFollowAdapter.cpp` runs that file's rule, journal, restore and commands.
+
+- **Who.** The cast only (level 80 and above, in his guild), in his group and in the same copy of the
+  map. Never a random bot outside his guild, a rival, a character on a player's account or anyone a
+  person plays.
+- **What.** `Player::GiveLevel` to his level, up to the server's `MaxPlayerLevel`, then weapon and defence
+  skills to the new level's maximum. Never lower, and nothing is re-rolled. `GiveLevel` fills health and
+  mana, so it waits until she is alive, out of combat and not teleporting.
+- **The upkeep is held off.** Playerbots answers a level-up by picking talents, purging consumables and
+  equipping upgrades. Playerbots patch 0090 stops that past 80, and when a level is lowered. Without
+  the patch a lifted member could lose what she won to the upkeep's own picks.
+- **Journal.** Her level before the first lift goes into `leeroy_level_journal` (characters database, made on
+  first use) and is read back before anything changes. Without that receipt nobody is lifted.
+- **Putting levels back.** `.leeroy level list` and `.leeroy level restore <name|all>` (GM 2 and above, also in the
+  console and over SOAP). A member still with him on a listed map is refused (`with_him`), as the rule
+  would lift her again; so is one who is offline, dead, in combat or teleporting. Gear that needs the
+  higher level stays on until her next login, when the core mails it to her. Her journal row goes in the same
+  transaction as her save, so a crash in between keeps it.
+- **Her talents on the way back.** A build that spent points past 80 (`maintenance` does) costs more than level 80
+  has, and the core then takes every talent. A bot on a random-bot account gets playerbots' template for the tree
+  she was in, so a tank stays a tank, but a build of her own is not rebuilt. One that still fits is left alone.
+  Only the active spec is looked at.
+- **Regear after a restore.** She keeps what she won past 80, and the regear skips her while she wears or carries it
+  (`gear_above_level`). Once it is in the bank or the mail, the regear treats her as any level-80 member.
+- **Elsewhere she keeps the level.** Offline Wrath raids take level-80 members first
+  (`mind/leeroy_mind/guild/README.md`), the regear skips her, and the food top-up gives her what a level-80
+  member gets. Member heroics still take level-80 members only.
+- **Keep off.** Playerbots' `ResetBotLevel` and `LevelBrackets` change bots' levels by their own rules; with
+  either on, a lifted member can lose hers. A reload warns about `ResetBotLevel.Enabled`, unless
+  `ResetBotLevel.IgnoreGuildBotsWithRealPlayers` spares his guild.
+- **Logs.** `level_follow_lifted guid= from= to= map=`, `level_follow_restored guid= from= to=`,
+  `level_follow_talents guid= spec=` (the template she got back), `level_follow_conflict key=`,
+  `level_follow_unrecorded guid= from= to=`, `level_follow_journal_unreadable`,
+  `level_follow_refused guid= level=` (another module's hook refused it, and no record is kept; asked again after a reload),
+  `level_follow_invalid reason=switch_not_boolean` (`Enable` holds no boolean: off).
 
 # The raid lead (his orders to his own group)
 

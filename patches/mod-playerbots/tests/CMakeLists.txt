@@ -31,6 +31,9 @@ extract_method("${icc}/Action/ICCActions_GSB.cpp" "Item* IccGunshipRocketPackSet
 extract_method("${icc}/Action/ICCActions_GSB.cpp" "bool IccGunshipRocketPackSetupAction::EquipRocketPack()" Equip)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "bool AvoidAoeAction::AvoidFilteredHazard()"
     AvoidFilteredHazard)
+# Patch 0090: the level-up upkeep stops at 80, and a lowered level is no level-up.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/AutoMaintenanceOnLevelupAction.cpp"
+    "bool AutoMaintenanceOnLevelupAction::Execute(" LevelUpExecute)
 # Patch 0070: GO_GRIND/GO_CAMP end at a time or death limit, not only on arrival.
 set(rpg "${PLAYERBOTS_SOURCE}/src/Ai/World/Rpg")
 extract_method("${rpg}/NewRpgInfo.h" "struct NewRpgInfo" RpgInfo)
@@ -80,6 +83,8 @@ add_executable(rocket_pack_test RocketPack.cpp)
 target_include_directories(rocket_pack_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(hazard_exit_tick_test HazardExitTick.cpp)
 target_include_directories(hazard_exit_tick_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(level_up_upkeep_test LevelUpUpkeep.cpp)
+target_include_directories(level_up_upkeep_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(rpg_travel_give_up_test RpgTravelGiveUp.cpp)
 target_include_directories(rpg_travel_give_up_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(rpg_pvp_stuck_test RpgPvpStuck.cpp)
@@ -92,6 +97,7 @@ set_target_properties(equipment_level_cap_test PROPERTIES CXX_STANDARD 20)  # un
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
+add_test(NAME level_up_upkeep_test COMMAND level_up_upkeep_test)
 add_test(NAME rpg_travel_give_up_test COMMAND rpg_travel_give_up_test)
 add_test(NAME rpg_pvp_stuck_test COMMAND rpg_pvp_stuck_test)
 add_test(NAME add_bot_connected_test COMMAND add_bot_connected_test)

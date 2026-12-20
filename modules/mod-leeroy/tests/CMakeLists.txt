@@ -58,6 +58,26 @@ string(FIND "${mechanic_tail}" "\nnamespace" mechanic_size)
 string(SUBSTRING "${mechanic_tail}" 0 ${mechanic_size} mechanic_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MechanicTables.inc" "${mechanic_body}")
 
+# Run the real journal, restore, commands and tick: everything in LevelFollow.cpp but the command table. The database
+# commits its transactions later, as the core's does.
+set(level_follow_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/LevelFollow.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${level_follow_source}")
+file(READ "${level_follow_source}" level_follow_text)
+foreach(part Rule Commands)
+    if(part STREQUAL "Rule")
+        set(part_start "constexpr std::uint32_t kPassMs")
+        set(part_end "std::string NameOf(")
+    else()
+        set(part_start "static bool HandleList(")
+        set(part_end "void AddLevelFollowScripts()")
+    endif()
+    string(FIND "${level_follow_text}" "${part_start}" part_begin)
+    string(FIND "${level_follow_text}" "${part_end}" part_finish)
+    math(EXPR part_size "${part_finish}-${part_begin}")
+    string(SUBSTRING "${level_follow_text}" ${part_begin} ${part_size} part_body)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/LevelFollow${part}.inc" "${part_body}")
+endforeach()
+
 # Exercise the production loot receipt adapter with delayed database/bridge boundaries.
 set(loot_receipt_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/LootReceipts.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${loot_receipt_source}")

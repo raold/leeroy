@@ -467,9 +467,11 @@ class OfflineRaids:
                                      bench_streaks(self.ports.conn, cast),
                                      attendance_counts(self.ports.conn, cast, self.ports.clock.now() - 30 * 86400),
                                      set(self.ports.away()) | set(saved) | set(busy))
-        leads = choose_leads(candidates, requested=None, human_leads=False, human_guid=self.ports.human_guid)
+        # A member lifted past 80 with him keeps her level; a Wrath raid takes her only for want of a level 80.
+        leads = choose_leads(candidates, requested=None, human_leads=False, human_guid=self.ports.human_guid,
+                             level_80_first=True)
         comp = select_comp(size, candidates, must_include=[leads.tank_guid, leads.loot_guid],
-                           human_in_raid=False, seed=self.rng.getrandbits(64))
+                           human_in_raid=False, seed=self.rng.getrandbits(64), level_80_first=True)
         if len(comp.members) < size * 4 // 5:
             raise ValueError("too few available participants")
         return RaidPlan(raid.key, size, heroic, True, leads.tank_guid, leads.tank_guid,

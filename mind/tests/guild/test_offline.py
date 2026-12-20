@@ -963,3 +963,25 @@ async def test_native_kills_never_count_more_than_the_maps_fights(setup):
     await controller.tick()
     stored = ports.conn.execute("SELECT kills FROM guild_raid WHERE raid_id=?", (raid_id,)).fetchone()[0]
     assert stored == raid_fights(CATALOG[key].map_id) < 20
+
+
+@_run_async
+async def test_a_wrath_raid_takes_level_80_members_before_lifted_ones(setup):
+    ports, _, _ = setup
+    lifted = {101, 102, 120}  # the standing raid lead tank, the healing officer, the warlock officer
+    for guid in lifted:
+        ports.members[guid] = replace(ports.members[guid], level=85)
+    await start(setup)
+    sent = ports.sent[-1]
+    assert len({sent.leader_guid, *sent.members}) == 25
+    assert not {sent.leader_guid, *sent.members} & lifted
+
+
+@_run_async
+async def test_a_wrath_raid_still_runs_with_lifted_members_when_it_needs_them(setup):
+    ports, _, _ = setup
+    for guid in ports.members:
+        if guid != ports.human_guid:
+            ports.members[guid] = replace(ports.members[guid], level=85)
+    await start(setup)
+    assert len({ports.sent[-1].leader_guid, *ports.sent[-1].members}) == 25

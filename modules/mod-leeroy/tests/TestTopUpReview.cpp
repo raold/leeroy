@@ -28,3 +28,13 @@ LEEROY_TEST(Guild_TopUpPartialFoodSuccessLeavesOnlyDrinkForTheNextPass)
     CHECK(TopUpFoodCategories(true, false, 1000) == std::vector<std::uint32_t>({59}));
     CHECK(TopUpFoodCategories(true, true, 1000).empty());
 }
+
+// The best food and drink in the game needs level 75 to 80, so a member past 80 still looks from 71.
+LEEROY_TEST(Guild_TopUpKeepsTheBestFoodInReachPast80)
+{
+    CHECK_EQ(TopUpFoodFloor(80), 71u);
+    for (std::uint32_t level = 81; level <= 90; ++level)
+        CHECK_EQ(TopUpFoodFloor(level), 71u);
+    CHECK_EQ(TopUpFoodFloor(75), 66u);
+    CHECK_EQ(TopUpFoodFloor(5), 0u);
+}
