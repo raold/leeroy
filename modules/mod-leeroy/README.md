@@ -1125,6 +1125,15 @@ training state or pending bot command leaves the body to its owner (nothing adde
   unreachable (with no path, it waits and casts once its spot is clear), and a walker whose AI the walk-in holds is let
   go, every world tick, the moment a moving npc threatens it (`HazardThreatenedFor`), for the exit to step it aside;
   left free near a lane regardless (round 1), follow took the walk back each tick and the rezzer never came into range.
+  Two scan lines say what these checks had to go on (2026-12-20: in 18 dojo rez runs group rez refused a start for a
+  slime once, though its lane bands refuse every spot by the middle lane). `group_rez_scan reason=cast|hazard caster=
+  body= blasters= walkers= lane_walkers= refused= blast= band= beyond= phase= friendly= standing=` comes from the scan
+  the start was judged on, at a cast where that scan met an npc of the proximity list and at each refusal for a slime,
+  once a minute per reason. In Naxxramas, `hazard_follow_scan bot= owner_led= aware= zones= moving= near_moving=
+  blasters= walkers= lane_walkers= beyond= phase= friendly= standing=` comes once a minute for one of his members: the
+  last pass's zones that concern it (the moving ones, and those within 20 yards on its floor, the moving leg's
+  condition) beside a blaster scan made then. `beyond`, `phase`, `friendly` and `standing` count the proximity npcs a
+  scan passed over, by why. Counts only.
   A replay of the dungeon-clear
   rest (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a
   rezzer and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught;
