@@ -1031,9 +1031,10 @@ training state or pending bot command leaves the body to its owner (nothing adde
   Living Poison lanes end and each slime walked onto them, its 5-yard blast catching several (28 hits, 9 deaths
   between 04:52 and 05:00, 23 of the hits in the last minute). So the exit also answers when a moving npc will come
   onto the bot's spot, within its own radius, the bot's reach and 1.5 yards in the next 2 s, and the walk another
-  mover has the bot on does not reach a spot to wait on first (`HazardMovingThreat`; the bot's own movement's end,
-  unless it is the exit's own walk). Near a moving npc, in its zone or so threatened, it escapes as the step aside
-  does (`HazardEscapeSpots`): rings of 2 yards out to 10, to a spot no npc comes near for the rest of its walk, by a
+  mover has the bot on does not reach a spot to wait on first (`HazardMovingThreat`; along the bot's own path, point
+  by point out to 20 yards, unless it is the exit's own walk). Near a moving npc, in its zone or so threatened, it
+  escapes as the step aside does (`HazardEscapeSpots`): rings of 2 yards out to 10, to a spot no npc comes near for
+  the rest of its walk, by a
   walk that crosses no zone it is not in and never comes nearer a moving npc than its radius plus the bot's reach (or,
   a bot already that near, than it is now), not "straight out" down a lane ahead of the slime; navmesh-checked by the
   same test, 12 candidates, and when walls clip every one of the strict ones, the other tier; the escape under way is
@@ -1099,6 +1100,17 @@ training state or pending bot command leaves the body to its owner (nothing adde
   unreachable (with no path, it waits and casts once its spot is clear), and a walker whose AI the walk-in holds is let
   go, every world tick, the moment a moving npc threatens it (`HazardThreatenedFor`), for the exit to step it aside;
   left free near a lane regardless (round 1), follow took the walk back each tick and the rezzer never came into range.
+  Two scan lines say what these checks had to go on (2026-12-20: in 18 dojo rez runs group rez refused a start for a
+  slime once, though its lane bands refuse every spot by the middle lane). `group_rez_scan reason=cast|hazard caster=
+  body= blasters= walkers= lane_walkers= refused= blast= band= beyond= phase= friendly= standing=` comes from the scan
+  the start was judged on, at a cast where that scan met an npc of the proximity list and at each refusal for a slime,
+  once a minute per reason. In Naxxramas, `hazard_follow_scan bot= owner_led= aware= zones= moving= near_moving=
+  blasters= walkers= lane_walkers= beyond= phase= friendly= standing=` comes at most once a minute for one of his
+  members, the first time a slime is around it (a moving zone in its snapshot, or a fresh scan, at most one every 2 s,
+  that finds a slime it kept or passed over for phase, friendliness or standing): the last pass's zones that concern
+  it (the moving ones, and those within 20 yards on its floor, the moving leg's condition) beside a blaster scan made
+  then. `beyond`, `phase`, `friendly` and `standing` count the proximity npcs a
+  scan passed over, by why. Counts only.
   A replay of the dungeon-clear
   rest (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a
   rezzer and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught;
@@ -1122,13 +1134,34 @@ training state or pending bot command leaves the body to its owner (nothing adde
   sampled by the existing 500 ms hazard scan; a zero without exposure does not prove a safe crossing. Counters
   drain every 60 seconds of world time and at shutdown, with the actual interval recorded. At most 64 instance
   windows are retained; `living_poison_overflow ... unrecorded_updates=` makes any loss explicit.
-  Near moving hazards, at most six navmesh raycasts check candidate legs/step-aside spots per answer, with
-  dynamic collision checks and no incomplete/direct-path fallback. If none is reachable, the filter returns
-  the current position instead of an unchecked follow goal. `living_poison_routes` reports attempted routes,
-  path/endpoint/collision refusals, exhausted candidate budgets and requested waits for the same instance
-  window; these are planning decisions, not proof the bot stopped or avoided damage. Endpoint diagnostics
-  retain the maximum height discrepancy in millimetres and rejected path-type flags. Hazard geometry is
-  evaluated outside the shared memo and snapshot locks.
+  Near moving hazards, at most six navmesh raycasts check candidate legs/step-aside spots per answer, with dynamic
+  collision checks and no incomplete/direct-path fallback. A ray the navmesh cut short (the core's raycast came
+  back `INCOMPLETE`: a wall or ledge before the point) refuses its farther points without a check of their own
+  (`HazardOnCutRay`, counted as `ray_skipped`), so the six reach the step-aside spots. A walk must end within 0.25
+  yards of its point in the plane; its height is the navmesh's own floor there, which the spot then takes (the
+  candidate's height is a straight line between the bot and its goal). A hold is for a slime, never for the
+  navmesh (2026-12-19): where the walk is clear and only the navmesh refuses it, and no slime comes onto the bot's
+  spot, out of combat the filter gives the walk back to follow's own core path (counted as `yielded`), guarded
+  each tick by the exit, which judges the walk along the spline's points still ahead, out to 20 yards, each piece
+  with the slimes where they will be when the bot gets there: never by the straight line to the path's end (the
+  core's path bends round the edge, and that line can leave clear while the bot walks on into a slime), nor by the
+  segment under way alone (the core lays a point every 4 yards or so, so that ends mid-lane on a walk across one,
+  2026-12-19 review r1fix N1); in combat it holds instead (counted as `held_refused`), since follow records that path at the escape's
+  own priority and a long one would keep the escape waiting for it up to 5 s; only a bot in a slime's way with no
+  reachable step aside is held on its current position instead of an unchecked follow goal. From a spot against a
+  wall every straight leg toward him hits it, and before this the bot stood still while any slime was within 20
+  yards. `living_poison_routes` reports attempted routes, path/endpoint/collision refusals, exhausted candidate
+  budgets and requested waits for the same instance window; these are planning decisions, not proof the bot
+  stopped or avoided damage. Endpoint diagnostics retain the largest gap, in millimetres, between a candidate's
+  straight-line height and the navmesh's floor at a walk's end, and the rejected path-type flags. Hazard geometry
+  is evaluated outside the shared memo and snapshot locks. The waits that held a bot on its own spot are counted
+  by why (`HazardLegReason`): `held_refused` (in combat, only the navmesh refused a walk that is clear),
+  `held_shut` (a slime shuts the walk) and `held_threat` (a slime comes onto the spot and no reachable step aside
+  was found). `hold_max_ms` is the longest one member held (held answers no more than 2 s apart are one hold,
+  `HazardHoldFor`), `held_members` how many members held at all, `hold_at=x,y,z` where the longest hold stood, in
+  whole yards (`0,0,0` when none held), and `yielded` the answers that gave the walk back to follow's own path, of
+  them `yielded_shut` those where a slime crosses the straight walk farther on (a mixed yield: only the exit's
+  guard carries the core's path past it).
 
 **Larger hazards (measured, 2026-11-14).** From the live `Spell.dbc`/`SpellRadius.dbc` and the core's raid
 scripts and world SQL for Naxxramas, Ulduar, Trial of the Crusader, Icecrown Citadel, the Obsidian Sanctum, the

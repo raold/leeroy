@@ -28,6 +28,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,7 @@ std::set<std::pair<std::uint32_t, std::uint32_t>> approachesLogged; // (body, re
 std::set<std::pair<std::uint32_t, std::uint32_t>> drinksLogged;     // (body, rezzer)
 std::map<std::pair<std::uint32_t, int>, std::uint64_t> refusalsLogged; // (rezzer, result) -> when
 std::map<std::uint32_t, std::uint64_t> combatClearsLogged;           // rezzer -> when
+std::uint64_t scanCastLoggedMs = 0, scanHazardLoggedMs = 0;          // group_rez_scan, by reason
 
 std::uint64_t NowMs()
 {
@@ -341,6 +343,7 @@ void Forget()
     drinksLogged.clear();
     refusalsLogged.clear();
     combatClearsLogged.clear();
+    scanCastLoggedMs = scanHazardLoggedMs = 0;
 }
 
 struct Rezzer
@@ -413,12 +416,37 @@ void TickGroupRez(std::uint32_t diffMs)
     auto const now = NowMs();
     // One scan a rezzer a pass, at the moment of asking (HazardBlastersNear): what may come for it where it stands.
     std::map<std::uint32_t, std::vector<HazardBlaster>> scans;
+    std::map<std::uint32_t, HazardScanSkips> skipped;
     auto const scanOf = [&](Player* rezzer) -> std::vector<HazardBlaster> const&
     {
-        auto const [found, fresh] = scans.try_emplace(rezzer->GetGUID().GetCounter());
+        std::uint32_t const id = rezzer->GetGUID().GetCounter();
+        auto const [found, fresh] = scans.try_emplace(id);
         if (fresh)
-            found->second = HazardBlastersNear(rezzer);
+            found->second = HazardBlastersNear(rezzer, &skipped[id]);
         return found->second;
+    };
+    // What that scan held when group rez began a cast (only where it saw an npc of the proximity list) or refused one
+    // for a slime, once a minute each (counts only): the counts the start check read (HazardCountScan) and the npcs
+    // the scan passed over, by why. Follow logs the same counts (`hazard_follow_scan`).
+    auto const noteScan = [&](char const* reason, std::uint64_t& logged, Player* rezzer, Player* body,
+                              SpellInfo const* info)
+    {
+        std::vector<HazardBlaster> const& npcs = scanOf(rezzer);
+        HazardScanSkips const& skips = skipped[rezzer->GetGUID().GetCounter()];
+        bool const hazard = std::string_view(reason) == "hazard";
+        if (!hazard && npcs.empty() && !skips.beyond && !skips.phase && !skips.friendly && !skips.standing)
+            return;
+        if (logged && now - logged < kGroupRezBlockLogMs)
+            return;
+        logged = now;
+        HazardScanCounts const counts = HazardCountScan(PointOf(rezzer), npcs, rezzer->GetCombatReach(),
+            static_cast<float>(info->CalcCastTime(rezzer)) / 1000.0f + kHazardEscapeAfterCast);
+        LOG_INFO("module.leeroy",
+            "group_rez_scan reason={} caster={} body={} blasters={} walkers={} lane_walkers={} refused={} blast={} "
+            "band={} beyond={} phase={} friendly={} standing={}",
+            reason, rezzer->GetGUID().GetCounter(), body->GetGUID().GetCounter(), counts.blasters, counts.walkers,
+            counts.laneWalkers, (counts.blast || counts.band) ? 1 : 0, counts.blast ? 1 : 0, counts.band ? 1 : 0,
+            skips.beyond, skips.phase, skips.friendly, skips.standing);
     };
     std::set<std::uint32_t> lying, used;
     std::set<std::uint32_t> walkingOn; // rezzers in range walking on past a slime, on no approach clock
@@ -509,6 +537,8 @@ void TickGroupRez(std::uint32_t diffMs)
                 std::optional<HazardPoint> const spot = decision.block == GroupRezBlock::Hazard
                     ? CastSpot(rezzer.player, body, rezzer.info->GetMaxRange(true), scanOf(rezzer.player), aimed)
                     : std::nullopt;
+                if (decision.block == GroupRezBlock::Hazard)
+                    noteScan("hazard", scanHazardLoggedMs, rezzer.player, body, rezzer.info);
                 bool const path = Approach(rezzer.player, body, rezzer.info->GetMaxRange(true), spot);
                 if (spot && spotsLogged.emplace(guid, decision.caster).second)
                     LOG_INFO("module.leeroy", "group_rez_spot guid={} body={} yards={}", decision.caster, guid,
@@ -541,6 +571,7 @@ void TickGroupRez(std::uint32_t diffMs)
             case GroupRezStep::Cast:
             {
                 Rezzer const& rezzer = *byGuid.at(decision.caster);
+                noteScan("cast", scanCastLoggedMs, rezzer.player, body, rezzer.info);
                 auto const result = StartRez(rezzer.player, body, rezzer.spell);
                 used.insert(decision.caster);
                 walkingTo.erase(decision.caster);

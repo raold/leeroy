@@ -21,7 +21,9 @@ GATES = {
     "poison-cross": ("poison", ("cross",)),
     "poison-rest": ("poison", ("rest",)),
     "poison-rez": ("poison", ("rez",)),
+    "poison-rez-dc": ("poison", ("rez-dc",)),
     "poison-rez-solo": ("poison", ("rez-solo",)),
+    "poison-lead-cross": ("poison", ("lead-cross",)),
 }
 
 
@@ -179,6 +181,8 @@ def run(layout, *, gate, runs=3, log=print):
                     break
                 report["illusion_counts"][str(illusion)] += 1
             (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if gate == "poison-rez" and len(report["runs"]) == runs:
+            plumbing.extend(poison.exercise_problems("rez", report.get("group_rez_exercised_runs", 0), runs))
         if gate == "yogg" and not all(report["illusion_counts"].values()):
             plumbing.append("all three native Yogg rooms must be covered")
         report["ok"] = len(report["runs"]) == runs and not plumbing and not behavior

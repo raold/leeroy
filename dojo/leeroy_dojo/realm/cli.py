@@ -39,8 +39,12 @@ def add_parser(sub) -> None:
     yogg.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     poison = cmds.add_parser("poison-acceptance",
                              help="a dungeon-clear-led party in Naxxramas' Living Poison hall: crossing, resting or a rez in its lanes")
-    poison.add_argument("--case", required=True, choices=("cross", "rest", "rez", "rez-solo", "clouds", "follow"))
+    poison.add_argument("--case", required=True,
+                        choices=("cross", "rest", "rez", "rez-dc", "rez-solo", "clouds", "follow", "lead-cross"))
     poison.add_argument("--runs", type=int, default=3, help="consecutive runs of the case (default 3); it passes only if all pass, and fewer than 3 is a sample, never a pass")
+    poison.add_argument("--baseline", action="store_true",
+                        help="lead-cross only, on a build without the fix: the red receipt, passed only if every run "
+                             "met the ledge's hold and failed on it (one run is enough)")
     humanizer = cmds.add_parser("humanizer-ab",
                                 help="paired runs of a case with mod-leeroy's humanizer off (measuring) and on, judged "
                                      "against its kill and success criteria")
@@ -226,10 +230,15 @@ def run(args: argparse.Namespace) -> int:
             return 0 if report["ok"] else 1
         elif command == "poison-acceptance":
             from .poison import gate as gate_poison, group_rez_note
-            report = gate_poison(layout, case=args.case, runs=args.runs)
-            print(f"Living Poison {args.case}: {report['passed_runs']}/{args.runs} runs passed"
-                  + (" (a sample, not a pass)" if report["sample_only"] else "")
-                  + f"; {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report) + f" ({report['out']})")
+            report = gate_poison(layout, case=args.case, runs=args.runs, baseline=args.baseline)
+            if args.baseline:
+                print(f"Living Poison {args.case} red baseline: {report['red_runs']}/{args.runs} runs met the ledge's "
+                      f"hold and failed on it; {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            else:
+                print(f"Living Poison {args.case}: {report['passed_runs']}/{args.runs} runs passed"
+                      + (" (a sample, not a pass)" if report["sample_only"] else "")
+                      + f"; {'passed' if report['ok'] else 'NOT passed'}" + group_rez_note(report)
+                      + f" ({report['out']})")
             return 0 if report["ok"] else 1
         elif command == "humanizer-ab":
             from .humanizer import run as run_humanizer, summary_line
