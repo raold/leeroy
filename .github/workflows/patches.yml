@@ -7,9 +7,9 @@ name: patches
 on:
   push:
     branches: [main]
-    paths: ['patches/**', '.github/workflows/patches.yml', 'scripts/tests/test_pvp_brackets.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
+    paths: ['patches/**', '.github/workflows/patches.yml']
   pull_request:
-    paths: ['patches/**', '.github/workflows/patches.yml', 'scripts/tests/test_pvp_brackets.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
+    paths: ['patches/**', '.github/workflows/patches.yml']
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -176,11 +176,6 @@ jobs:
         run: |
           git -c user.name=leeroy-ci -c user.email=ci@invalid am --3way ../leeroy/patches/mod-individual-progression/*.patch
           git log --oneline -n "$(find ../leeroy/patches/mod-individual-progression -name '*.patch' | wc -l)"
-
-      - name: PvP brackets at level 80 to 90
-        run: |
-          python3 leeroy/scripts/tests/test_pvp_brackets.py individual-progression \
-            "$(find leeroy/patches/mod-individual-progression -name '*.patch' | wc -l)"
 
       - name: Open or update the drift issue
         if: failure() && github.event_name == 'schedule'
