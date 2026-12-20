@@ -1,4 +1,4 @@
-From a37b0f37b0fd374c4911e47638918f110f3e7681 Mon Sep 17 00:00:00 2001
+From c156302d2972cc3f0f96627c3b98790f9e7192d0 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 17:01:20 -0500
 Subject: [PATCH 12/12] Run Blackrock Caverns: its gear, its level and
@@ -10,9 +10,13 @@ Classic values), so dungeon-clear has to be told what it is:
 
 - Test runs: a "brc" registry row at level 82, normal only. A Cata gear
   tier (cap 85; dungeon gear 232 at 80 to 333 at 85; at the cap the
-  ladder is 245, 264 and 308, the gear the dungeon drops). The run level,
-  `level=` or the row's, is capped at the server's MaxPlayerLevel instead
-  of a fixed 80 (DcTestGearTiers::RunLevel), in both run starts.
+  ladder is 245, 264 and 308, the gear its normal mode drops; 333 is the
+  later level-85 dungeons'). The run level, `level=` or the row's, is
+  capped at the server's MaxPlayerLevel instead of a fixed 80
+  (DcTestGearTiers::RunLevelOf), in both run starts, the lab and the
+  `.dc test gear` preview, so the preview shows the run's own ladder.
+  The registry's level check is per expansion: 85 for a Cataclysm row,
+  80 for the rest.
 - Ascendant Lord Obsidius is immune until the seven Twilight Element
   Wardens 14-33yd from him are dead. A conditional event, shaped like
   the Arcatraz Eredar room, arrives in his room, sweeps it for wardens
@@ -25,24 +29,28 @@ Classic values), so dungeon-clear has to be told what it is:
   Obsidius among his wardens. The boxes leave out the Conflagrations and
   Bellows Slaves around the forge and the trash at each door.
 
-Tests: BlackrockCaverns.* (gear, level, never targets, rooms, wardens),
+Tests: BlackrockCaverns.* (gear, level, run level, never targets, rooms,
+wardens) and DcTestDungeonRegistryTest's level check,
 built into dungeon_clear_tests.
 ---
  mod-dungeon-clear.cmake                       |   2 +
- .../Data/DcNeverTargetRegistry.cpp            |  12 +++
+ .../Data/DcNeverTargetRegistry.cpp            |  12 ++
  .../Data/DungeonEventRegistry.cpp             |   1 +
- .../Data/Events/BlackrockCavernsEvents.cpp    |  74 +++++++++++++
+ .../Data/Events/BlackrockCavernsEvents.cpp    |  74 +++++++++++
  .../Data/Events/DungeonEventTables.h          |   1 +
- .../Data/FightInPlaceRegistry.cpp             |  20 ++++
+ .../Data/FightInPlaceRegistry.cpp             |  20 +++
+ src/DungeonClearCommand.cpp                   |   5 +-
+ src/Lab/DcLabManager.cpp                      |   6 +-
  src/TestRun/DcTestDungeonRegistry.cpp         |   5 +
- src/TestRun/DcTestGearTiers.cpp               |  18 ++++
- src/TestRun/DcTestGearTiers.h                 |  12 ++-
- src/TestRun/DcTestRunJob.cpp                  |   6 +-
- src/TestRun/DcTestRunManager.cpp              |   6 +-
- t/TestBlackrockCaverns.cpp                    | 100 ++++++++++++++++++
- t/TestBlackrockCavernsEvents.cpp              |  55 ++++++++++
+ src/TestRun/DcTestGearTiers.cpp               |  25 ++++
+ src/TestRun/DcTestGearTiers.h                 |  20 ++-
+ src/TestRun/DcTestRunJob.cpp                  |   5 +-
+ src/TestRun/DcTestRunManager.cpp              |   5 +-
+ t/TestBlackrockCaverns.cpp                    | 117 ++++++++++++++++++
+ t/TestBlackrockCavernsEvents.cpp              |  55 ++++++++
+ t/TestTestDungeonRegistry.cpp                 |   7 +-
  t/TestTestGearTiers.cpp                       |   5 +-
- 14 files changed, 310 insertions(+), 7 deletions(-)
+ 17 files changed, 355 insertions(+), 10 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/BlackrockCavernsEvents.cpp
  create mode 100644 t/TestBlackrockCaverns.cpp
  create mode 100644 t/TestBlackrockCavernsEvents.cpp
@@ -218,6 +226,53 @@ index 120a935..554b47a 100644
      };
  }
  
+diff --git a/src/DungeonClearCommand.cpp b/src/DungeonClearCommand.cpp
+index e3a2da4..5d385a3 100644
+--- a/src/DungeonClearCommand.cpp
++++ b/src/DungeonClearCommand.cpp
+@@ -22,6 +22,7 @@
+ #include "ObjectMgr.h"
+ #include "Player.h"
+ #include "StringFormat.h"
++#include "World.h"
+ 
+ #include <algorithm>
+ #include <cctype>
+@@ -1203,7 +1204,9 @@ public:
+             return true;
+         }
+ 
+-        uint32 const level = heroic ? row->heroicLevel : row->recommendedLevel;
++        // The level the run will start at, so the ladder shown is the one it gets.
++        uint32 const level =
++            DcTestGearTiers::RunLevelOf(*row, heroic, 0, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+         handler->SendSysMessage(Acore::StringFormat(
+             "{}{} at level {} — ilvl= choices (server default is {}):", row->name,
+             heroic ? " heroic" : "", level,
+diff --git a/src/Lab/DcLabManager.cpp b/src/Lab/DcLabManager.cpp
+index b03be32..888f3f0 100644
+--- a/src/Lab/DcLabManager.cpp
++++ b/src/Lab/DcLabManager.cpp
+@@ -17,6 +17,7 @@
+ #include "ObjectAccessor.h"
+ #include "Player.h"
+ #include "StringFormat.h"
++#include "World.h"
+ #include "WorldSession.h"
+ 
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
+@@ -206,7 +207,10 @@ void DcLabManager::Launch(std::string const& key, Player* gm)
+     DcLabScenario::Scenario const& sc = head.scenario;
+     DcTestDungeonRegistry::Row const* row = RowFor(sc);
+     std::string const token = row ? row->token : "";
+-    uint32 const level = sc.level ? sc.level : (sc.heroic && row ? row->heroicLevel : row ? row->recommendedLevel : 0);
++    // The level the run will start at, so its roster is drawn for that level.
++    uint32 const level =
++        row ? DcTestGearTiers::RunLevelOf(*row, sc.heroic, sc.level, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
++            : sc.level;
+ 
+     std::vector<DcTestComp::Slot> comp;
+     std::string err;
 diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
 index 05045e5..957b3b7 100644
 --- a/src/TestRun/DcTestDungeonRegistry.cpp
@@ -235,7 +290,7 @@ index 05045e5..957b3b7 100644
              // --- RAIDS (raid-support Plan D/E). Entrances are the world-DB
              // areatrigger targets (MC 2886, BWL 3726, Gruul 4535, Kara 4131); no heroic
 diff --git a/src/TestRun/DcTestGearTiers.cpp b/src/TestRun/DcTestGearTiers.cpp
-index b178708..787424e 100644
+index b178708..8f2a74d 100644
 --- a/src/TestRun/DcTestGearTiers.cpp
 +++ b/src/TestRun/DcTestGearTiers.cpp
 @@ -22,6 +22,7 @@ namespace DcTestGearTiers
@@ -246,12 +301,13 @@ index b178708..787424e 100644
              }
              return 60;
          }
-@@ -79,6 +80,14 @@ namespace DcTestGearTiers
+@@ -79,6 +80,15 @@ namespace DcTestGearTiers
                          {264, "Tier 10 25-man (264)"},
                          {290, "Phase 4 — ICC heroic (290)"},
                      };
 +                // A party arrives in Wrath's raid gear; the last step is the
-+                // gear Blackrock Caverns itself drops.
++                // gear Blackrock Caverns normal itself drops (308). The 333
++                // anchor of DungeonGearIlvl is the later level-85 dungeons'.
 +                case Expansion::Cata:
 +                    return {
 +                        {245, "Phase 2 — Ulduar (245)"},
@@ -261,7 +317,7 @@ index b178708..787424e 100644
              }
              return {};
          }
-@@ -98,7 +107,10 @@ namespace DcTestGearTiers
+@@ -98,7 +108,10 @@ namespace DcTestGearTiers
              {269, 532, 540, 542, 543, 545, 546, 547, 552, 553, 554, 555, 556, 557, 558, 560, 565, 585};
          static std::set<std::uint32_t> const wotlk =
              {249, 574, 575, 576, 578, 595, 599, 600, 601, 602, 604, 608, 619, 632, 650, 658, 668};
@@ -272,7 +328,7 @@ index b178708..787424e 100644
          if (tbc.count(mapId))
              return Expansion::Tbc;
          if (wotlk.count(mapId))
-@@ -113,6 +125,7 @@ namespace DcTestGearTiers
+@@ -113,6 +126,7 @@ namespace DcTestGearTiers
              case Expansion::Classic: return Lerp(10, 15, 60, 65, runLevel);
              case Expansion::Tbc:     return Lerp(58, 65, 70, 115, runLevel);
              case Expansion::Wotlk:   return Lerp(70, 138, 80, 187, runLevel);
@@ -280,7 +336,7 @@ index b178708..787424e 100644
          }
          return 0;
      }
-@@ -153,6 +166,11 @@ namespace DcTestGearTiers
+@@ -153,6 +167,17 @@ namespace DcTestGearTiers
          return out;
      }
  
@@ -289,14 +345,29 @@ index b178708..787424e 100644
 +        return std::min(asked, serverCap);
 +    }
 +
++    std::uint32_t RunLevelOf(DcTestDungeonRegistry::Row const& row, bool heroic, std::uint32_t asked,
++                             std::uint32_t serverCap)
++    {
++        return RunLevel(asked ? asked : (heroic ? row.heroicLevel : row.recommendedLevel), serverCap);
++    }
++
      Resolved Resolve(Spec const& spec, std::int32_t confIlvl, std::int32_t confQuality)
      {
          Resolved out;
 diff --git a/src/TestRun/DcTestGearTiers.h b/src/TestRun/DcTestGearTiers.h
-index 241f9ac..f1ffff9 100644
+index 241f9ac..9b49092 100644
 --- a/src/TestRun/DcTestGearTiers.h
 +++ b/src/TestRun/DcTestGearTiers.h
-@@ -38,12 +38,15 @@ namespace DcTestGearTiers
+@@ -10,6 +10,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "TestRun/DcTestDungeonRegistry.h"
++
+ // Per-run gear ceiling for `.dc test` runs: which item-level caps are worth
+ // offering for a given dungeon, and how a per-run choice resolves against the
+ // server-wide playerbots settings.
+@@ -38,12 +40,15 @@ namespace DcTestGearTiers
          Classic,
          Tbc,
          Wotlk,
@@ -314,15 +385,16 @@ index 241f9ac..f1ffff9 100644
      Expansion ExpansionOf(std::uint32_t mapId);
  
      // Item level of the gear a party of `runLevel` would be wearing in that
-@@ -55,6 +58,7 @@ namespace DcTestGearTiers
+@@ -55,6 +60,8 @@ namespace DcTestGearTiers
      //   Classic  level 10 -> ilvl 15   .. level 60 -> ilvl 65   (i.e. level + 5)
      //   TBC      level 58 -> ilvl 65   .. level 70 -> ilvl 115  (heroic-dungeon gear)
      //   WotLK    level 70 -> ilvl 138  .. level 80 -> ilvl 187  (normal-dungeon gear)
-+    //   Cata     level 80 -> ilvl 232  .. level 85 -> ilvl 333  (Wrath's best to Cataclysm's dungeon gear)
++    //   Cata     level 80 -> ilvl 232  .. level 85 -> ilvl 333  (Wrath's best to the later level-85 dungeons' gear;
++    //            Blackrock Caverns, a level-80 dungeon, drops 308, which tops its ladder at the cap)
      std::uint32_t DungeonGearIlvl(Expansion exp, std::uint32_t runLevel);
  
      // The ceilings worth offering for a run of `mapId` at `runLevel`.
-@@ -70,6 +74,10 @@ namespace DcTestGearTiers
+@@ -70,6 +77,15 @@ namespace DcTestGearTiers
      // choices the caller adds, not ceilings.
      std::vector<Choice> Ladder(std::uint32_t mapId, std::uint32_t runLevel);
  
@@ -330,28 +402,32 @@ index 241f9ac..f1ffff9 100644
 +    // its row's), never above the server's MaxPlayerLevel.
 +    std::uint32_t RunLevel(std::uint32_t asked, std::uint32_t serverCap);
 +
++    // The same for a row: `asked` (`level=`, 0 for none), else the row's heroic or normal level, capped as above.
++    // Both run starts, the lab and `.dc test gear` take it, so the gear preview matches the run.
++    std::uint32_t RunLevelOf(DcTestDungeonRegistry::Row const& row, bool heroic, std::uint32_t asked,
++                             std::uint32_t serverCap);
++
      // What a run asks for. Both fields are overrides: 0 = "whatever the server
      // is configured for", which is what every run did before this existed.
      struct Spec
 diff --git a/src/TestRun/DcTestRunJob.cpp b/src/TestRun/DcTestRunJob.cpp
-index 7ef7227..227deca 100644
+index 7ef7227..616bc04 100644
 --- a/src/TestRun/DcTestRunJob.cpp
 +++ b/src/TestRun/DcTestRunJob.cpp
-@@ -312,8 +312,10 @@ std::unique_ptr<DcTestRunJob> DcTestRunJob::Create(Player* gm, DcTestDungeonRegi
+@@ -312,8 +312,9 @@ std::unique_ptr<DcTestRunJob> DcTestRunJob::Create(Player* gm, DcTestDungeonRegi
      if (seed == 0)
          seed = rand32() | 1u;
  
 -    uint32 const level = levelOverride ? std::min<uint32>(levelOverride, 80u)
 -                                       : (heroic ? row.heroicLevel : row.recommendedLevel);
 +    // Never above the realm's level cap: 80 on a stock realm, more where it was raised for Cataclysm's dungeons.
-+    uint32 const level = DcTestGearTiers::RunLevel(levelOverride ? levelOverride
-+                                                                 : (heroic ? row.heroicLevel : row.recommendedLevel),
-+                                                   sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
++    uint32 const level =
++        DcTestGearTiers::RunLevelOf(row, heroic, levelOverride, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
  
      // Death knights are a Wrath class whose kit starts at 55, so they are on
      // the table only for a WotLK row — and only when the run's LEVEL actually
 diff --git a/src/TestRun/DcTestRunManager.cpp b/src/TestRun/DcTestRunManager.cpp
-index f48a6cf..81f41e1 100644
+index f48a6cf..37bf720 100644
 --- a/src/TestRun/DcTestRunManager.cpp
 +++ b/src/TestRun/DcTestRunManager.cpp
 @@ -18,6 +18,7 @@
@@ -362,24 +438,23 @@ index f48a6cf..81f41e1 100644
  
  #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
  
-@@ -155,8 +156,9 @@ bool DcTestRunManager::StartLab(Player* gm, std::string const& dungeonToken, uin
+@@ -155,8 +156,8 @@ bool DcTestRunManager::StartLab(Player* gm, std::string const& dungeonToken, uin
      if (maxConcurrent != 0 && _runs.size() >= maxConcurrent)
          return fail(StartErr::CapHit, "max concurrent test runs reached (" + std::to_string(maxConcurrent) + ")");
  
 -    uint32 const level = levelOverride ? std::min<uint32>(levelOverride, 80u)
 -                                       : (heroic ? row->heroicLevel : row->recommendedLevel);
-+    uint32 const level = DcTestGearTiers::RunLevel(levelOverride ? levelOverride
-+                                                                 : (heroic ? row->heroicLevel : row->recommendedLevel),
-+                                                   sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
++    uint32 const level =
++        DcTestGearTiers::RunLevelOf(*row, heroic, levelOverride, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
      std::string err;
      std::unique_ptr<DcTestRunJob> job =
          DcTestRunJob::CreateLab(gm, *row, level, seed, heroic, gear, comp, std::move(driver), _reservedGuids, &err);
 diff --git a/t/TestBlackrockCaverns.cpp b/t/TestBlackrockCaverns.cpp
 new file mode 100644
-index 0000000..2411b2d
+index 0000000..d491805
 --- /dev/null
 +++ b/t/TestBlackrockCaverns.cpp
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,117 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -393,6 +468,7 @@ index 0000000..2411b2d
 +
 +#include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
 +#include "Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.h"
++#include "TestRun/DcTestDungeonRegistry.h"
 +#include "TestRun/DcTestGearTiers.h"
 +
 +// Blackrock Caverns (map 645), a Cataclysm dungeon ported to this 3.3.5 core. Its Map.dbc row says expansion 2 (any
@@ -480,6 +556,22 @@ index 0000000..2411b2d
 +    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 209.9f, 1133.0f));
 +    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(0, 246.2f, 789.7f));
 +}
++
++// `.dc test gear`, the lab and both run starts take one level, so the preview never shows gear for a level the run
++// will not have: `level=` or the row's own, never above the server's MaxPlayerLevel.
++TEST(BlackrockCaverns, PreviewAndRunStartAtTheSameLevel)
++{
++    DcTestDungeonRegistry::Row const brc{ "brc", "Blackrock Caverns", 645, 209.90f, 1133.02f, 205.57f, 4.677f, 82, "" };
++    DcTestDungeonRegistry::Row const uk{ "uk", "Utgarde Keep", 574, 153.79f, -86.55f, 12.55f, 0.304f, 70, "", 80 };
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(brc, false, 0, 80), 80u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(brc, false, 0, 85), 82u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(brc, false, 84, 85), 84u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(brc, false, 90, 85), 85u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(uk, false, 0, 80), 70u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(uk, true, 0, 80), 80u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(uk, true, 75, 80), 75u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(uk, true, 0, 70), 70u);
++}
 diff --git a/t/TestBlackrockCavernsEvents.cpp b/t/TestBlackrockCavernsEvents.cpp
 new file mode 100644
 index 0000000..2b95d02
@@ -541,6 +633,31 @@ index 0000000..2b95d02
 +    EXPECT_GE(backstop->radius, farthestWarden);
 +    EXPECT_LT(backstop->radius, nextWarden);
 +}
+diff --git a/t/TestTestDungeonRegistry.cpp b/t/TestTestDungeonRegistry.cpp
+index 0d3d679..c06b22f 100644
+--- a/t/TestTestDungeonRegistry.cpp
++++ b/t/TestTestDungeonRegistry.cpp
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "TestRun/DcTestDungeonRegistry.h"
++#include "TestRun/DcTestGearTiers.h"
+ 
+ using DcTestDungeonRegistry::All;
+ using DcTestDungeonRegistry::Find;
+@@ -31,7 +32,11 @@ TEST(DcTestDungeonRegistryTest, EveryRowIsPlausible)
+     {
+         EXPECT_NE(row.mapId, 0u) << row.token;
+         EXPECT_GT(row.recommendedLevel, 0u) << row.token;
+-        EXPECT_LE(row.recommendedLevel, 80u) << row.token;
++        // A Cataclysm port runs up to 85 (Blackrock Caverns at 82); every other row stays within 80. Each expansion's
++        // own cap is pinned by the gear-tier test.
++        std::uint32_t const cap =
++            DcTestGearTiers::ExpansionOf(row.mapId) == DcTestGearTiers::Expansion::Cata ? 85u : 80u;
++        EXPECT_LE(row.recommendedLevel, cap) << row.token;
+         EXPECT_STRNE(row.name, "") << row.token;
+         // Entrance must be a real point, not a zero-initialized placeholder.
+         EXPECT_TRUE(row.x != 0.f || row.y != 0.f) << row.token;
 diff --git a/t/TestTestGearTiers.cpp b/t/TestTestGearTiers.cpp
 index 174dbc3..cd29560 100644
 --- a/t/TestTestGearTiers.cpp
@@ -557,3 +674,6 @@ index 174dbc3..cd29560 100644
          if (row.heroicLevel)
          {
              EXPECT_NE(exp, Expansion::Classic) << row.token;
+-- 
+2.56.0.windows.2
+
