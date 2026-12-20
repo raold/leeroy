@@ -572,6 +572,13 @@ struct BlastScanner
 {
     Player* bot;
     std::vector<HazardBlaster>& npcs;
+    HazardScanSkips* skips = nullptr;
+
+    void Skip(std::uint32_t HazardScanSkips::*why) const
+    {
+        if (skips)
+            ++(skips->*why);
+    }
 
     static float RadiusOf(std::uint32_t spellId, Creature const* unit)
     {
@@ -590,16 +597,33 @@ struct BlastScanner
         for (auto itr = m.begin(); itr != m.end(); ++itr)
         {
             Creature* unit = itr->GetSource();
-            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->GetExactDist2d(bot) > kScanYards
-                || !(unit->GetPhaseMask() & bot->GetPhaseMask()) || bot->IsFriendlyTo(unit))
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive())
                 continue;
             auto const rule = ProximityHazardFor(unit->GetEntry());
             if (!rule)
                 continue;
+            if (unit->GetExactDist2d(bot) > kScanYards)
+            {
+                Skip(&HazardScanSkips::beyond);
+                continue;
+            }
+            if (!(unit->GetPhaseMask() & bot->GetPhaseMask()))
+            {
+                Skip(&HazardScanSkips::phase);
+                continue;
+            }
+            if (bot->IsFriendlyTo(unit))
+            {
+                Skip(&HazardScanSkips::friendly);
+                continue;
+            }
             Movement::MoveSpline const* spline = unit->movespline;
             bool const walking = spline && spline->Initialized() && !spline->Finalized();
             if (!walking && !rule->walks)
+            {
+                Skip(&HazardScanSkips::standing);
                 continue;
+            }
             float const burst = HazardBurstRadius(*rule, RadiusOf(rule->burst, unit), RadiusOf(rule->blast, unit),
                 unit->GetCombatReach());
             std::optional<HazardPoint> next;
@@ -1018,6 +1042,69 @@ std::vector<HazardZone> const* ZonesFor(Player* bot, PlayerbotAI*& ai, std::shar
     return own.empty() ? nullptr : &own;
 }
 
+// Map threads, once a minute, in Naxxramas (map 533), for a member the last pass made aware or one his bots follow:
+// what follow's hazard filter had to go on there, beside what a scan made at that moment holds (counts only). The
+// zones from the last pass that concern it, the moving ones, and those within kHazardMovingNearYards on its floor (the
+// moving leg's condition, HazardMovingLeg); then a blaster scan round it (HazardBlastersNear): the npcs it kept,
+// walking and lane walkers among them, and the ones it passed over, by why. Group rez logs the same scan counts at a
+// cast (`group_rez_scan`), so one run shows whether both miss the slimes.
+std::atomic<std::uint64_t> followScanLoggedMs{0};
+constexpr std::uint64_t kScanLineMs = 60000;
+
+void NoteFollowScan(Player* bot, PlayerbotAI* ai)
+{
+    std::uint64_t const now = NowMs();
+    std::uint64_t last = followScanLoggedMs.load(std::memory_order_relaxed);
+    if (last && now - last < kScanLineMs)
+        return;
+    std::uint32_t const guid = bot->GetGUID().GetCounter();
+    Player* master = ai ? ai->GetMaster() : nullptr;
+    std::uint32_t const owner = awareMaster.load(std::memory_order_relaxed);
+    bool const ownerLed = master && owner && master->GetGUID().GetCounter() == owner;
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    bool aware = false;
+    std::uint32_t zones = 0, moving = 0, nearMoving = 0;
+    HazardPoint const at = PointOf(bot);
+    if (current)
+    {
+        auto const member = current->aware.find(guid);
+        if (member != current->aware.end() && member->second == KeyOf(bot))
+        {
+            aware = true;
+            bool const tank = current->tanks.contains(guid);
+            if (auto const found = current->zones.find(member->second); found != current->zones.end())
+                for (HazardZone const& zone : found->second)
+                {
+                    if (!HazardApplies(zone, bot->GetPhaseMask(), tank))
+                        continue;
+                    ++zones;
+                    if (!zone.moving)
+                        continue;
+                    ++moving;
+                    if (std::fabs(zone.z - at.z) <= kHazardHeightYards
+                        && std::hypot(zone.x - at.x, zone.y - at.y) <= kHazardMovingNearYards)
+                        ++nearMoving;
+                }
+        }
+    }
+    if (!aware && !ownerLed)
+        return; // not one of his members
+    if (!followScanLoggedMs.compare_exchange_strong(last, now, std::memory_order_relaxed))
+        return; // another map thread logged this minute
+    HazardScanSkips skips;
+    std::vector<HazardBlaster> const npcs = HazardBlastersNear(bot, &skips);
+    HazardScanCounts const counts = HazardCountScan(at, npcs, bot->GetCombatReach(), 0.0f);
+    LOG_INFO("module.leeroy",
+        "hazard_follow_scan bot={} owner_led={} aware={} zones={} moving={} near_moving={} blasters={} walkers={} "
+        "lane_walkers={} beyond={} phase={} friendly={} standing={}",
+        guid, ownerLed ? 1 : 0, aware ? 1 : 0, zones, moving, nearMoving, counts.blasters, counts.walkers,
+        counts.laneWalkers, skips.beyond, skips.phase, skips.friendly, skips.standing);
+}
+
 // The first candidate the navmesh reaches from `from` that lands clear, no farther than the maximum shift and,
 // for a detour, at least `minShift` away along a straight line that stays out of every zone.
 bool FirstReachable(Player* bot, HazardPoint from, std::vector<HazardPoint> const& candidates,
@@ -1163,6 +1250,8 @@ public:
         std::vector<HazardZone> own;
         std::uint64_t selection = 0;
         std::vector<HazardZone> const* zones = ZonesFor(bot, ai, hold, own, selection);
+        if (bot->GetMapId() == 533)
+            NoteFollowScan(bot, ai);
         // The humanizer's normal delay: a start from rest waits its draw where it stands, unless a hazard concerns it
         // (the zones' own legs, waits and step-asides come first).
         if (HumanizerDelayOn() && FollowWaits(bot, ai, zones, HazardPoint{x, y, z}))
@@ -1606,13 +1695,13 @@ void TickHazards(std::uint32_t diffMs)
     InterruptHeldCasts(aware);
 }
 
-std::vector<HazardBlaster> HazardBlastersNear(Player* bot)
+std::vector<HazardBlaster> HazardBlastersNear(Player* bot, HazardScanSkips* skips)
 {
     std::vector<HazardBlaster> npcs;
     Map* map = bot && bot->IsInWorld() ? bot->GetMap() : nullptr;
     if (!map || !ContextEnabled())
         return npcs;
-    BlastScanner scanner{bot, npcs};
+    BlastScanner scanner{bot, npcs, skips};
     Cell::VisitObjects(bot->GetPositionX(), bot->GetPositionY(), map, scanner, kScanYards);
     return npcs;
 }

@@ -44,6 +44,7 @@
 #include <map>
 #include <cmath>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -1497,9 +1498,19 @@ public:
         std::list<Creature*> slimes;
         body->GetCreatureListWithEntryInGrid(slimes, LivingPoison, 60.f);
         player->GetCreatureListWithEntryInGrid(slimes, LivingPoison, 60.f);
+        // The distinct live slimes it judged by, and how many were walking: the count to set beside group rez's own
+        // scan line (`group_rez_scan`) for the same cast. Each round both bodies, so a slime may be listed twice.
+        std::set<ObjectGuid> counted;
+        uint32 slimesSeen = 0, slimesWalking = 0;
         for (Creature* slime : slimes)
         {
             if (!slime->IsAlive()) continue;
+            if (counted.insert(slime->GetGUID()).second)
+            {
+                ++slimesSeen;
+                if (slime->movespline && slime->movespline->Initialized() && !slime->movespline->Finalized())
+                    ++slimesWalking;
+            }
             float dx = slime->GetPositionX(), dy = slime->GetPositionY(), dz = 0.f;
             if (!slime->GetMotionMaster()->GetDestination(dx, dy, dz)) { dx = slime->GetPositionX(); dy = slime->GetPositionY(); }
             auto const atBody = Dojo::Poison::Threat(body->GetPositionX(), body->GetPositionY(), slime->GetPositionX(),
@@ -1517,8 +1528,9 @@ public:
         start.casterBodyYards = player->GetExactDist2d(body);
         trial.rezStarts.push_back(start);
         if (start.casterUnsafe) ++trial.rezUnsafe;
-        LOG_INFO("module.dojo", "dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={}", start.id,
-            player->GetGUID().GetCounter(), body->GetGUID().GetCounter(), info->Id, start.casterUnsafe ? 1 : 0);
+        LOG_INFO("module.dojo", "dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={} slimes={} walking={}",
+            start.id, player->GetGUID().GetCounter(), body->GetGUID().GetCounter(), info->Id, start.casterUnsafe ? 1 : 0,
+            slimesSeen, slimesWalking);
     }
 };
 }

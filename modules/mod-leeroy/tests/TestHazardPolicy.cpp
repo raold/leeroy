@@ -2232,6 +2232,48 @@ LEEROY_TEST(Hazard_ARezCasterKeepsOutOfASlimesBlastNotJustItsTrigger)
     CHECK(!HazardBlastComes({7.0f, -20, 0}, {halted}, reach, cast));
 }
 
+// Group rez's and follow's scan lines (2026-12-20): in 18 dojo rez runs group rez refused a start for a slime once,
+// though its lane bands refuse every spot by the middle lane, so the line counts what the scan held when it decided.
+LEEROY_TEST(Hazard_AScanIsCountedAsTheRezStartReadsIt)
+{
+    float const reach = 1.5f;
+    float const cast = 10.0f + kHazardEscapeAfterCast;
+    float const burst = HazardBurstRadius(*ProximityHazardFor(16027), 5.0f, 0.0f, 1.0f);
+    HazardScanCounts const none = HazardCountScan({0, 0, 0}, {}, reach, cast);
+    CHECK_EQ(none.blasters, 0u);
+    CHECK_EQ(none.walkers, 0u);
+    CHECK_EQ(none.laneWalkers, 0u);
+    CHECK(!none.blast);
+    CHECK(!none.band);
+    // A slime walking its lane down the y axis, one standing at the lane's end, and a walker on no lane (a cloud that
+    // circles): three blasters, two walking, one of them on a lane.
+    std::vector<HazardBlaster> const npcs{
+        {{0, 20, 0}, 0.0f, -2.5f, 16.0f, burst, true},
+        {{0, -20, 0}, 0.0f, 0.0f, 0.0f, burst, true},
+        {{40, 40, 0}, 1.0f, 0.0f, 5.0f, burst, false},
+    };
+    HazardScanCounts const by = HazardCountScan({4.7f, 0, 0}, npcs, reach, cast);
+    CHECK_EQ(by.blasters, 3u);
+    CHECK_EQ(by.walkers, 2u);
+    CHECK_EQ(by.laneWalkers, 1u);
+    CHECK(by.blast);
+    CHECK(by.band);
+    // Behind the walker, past its blast within the cast but on its lane: refused for the band alone.
+    HazardScanCounts const behind = HazardCountScan({0, 50, 0}, npcs, reach, cast);
+    CHECK(!behind.blast);
+    CHECK(behind.band);
+    HazardScanCounts const clear = HazardCountScan({20, 0, 0}, npcs, reach, cast);
+    CHECK(!clear.blast);
+    CHECK(!clear.band);
+    // The two halves are HazardRezStartRefused's answer, everywhere.
+    for (float x = -30.0f; x <= 30.0f; x += 1.5f)
+        for (float y = -30.0f; y <= 60.0f; y += 1.5f)
+        {
+            HazardScanCounts const at = HazardCountScan({x, y, 0}, npcs, reach, cast);
+            CHECK_EQ(at.blast || at.band, HazardRezStartRefused({x, y, 0}, npcs, reach, cast));
+        }
+}
+
 // Dojo 072354: group rez began the tank's 10 s Redemption 20.2 yards down the middle lane, 2.5 yards off its line; the
 // slime that reached it spawned at the lane's head 0.08 s before the cast, after the last pass (one every 0.5 s), so
 // the snapshot the start was judged on did not hold it. The start is judged on a scan made at that moment.

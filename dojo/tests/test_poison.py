@@ -527,7 +527,8 @@ class NativeSourceTest(unittest.TestCase):
         self.assertNotIn("spell->GetCastTime()", self.source)
         # Judged at the caster only; the start line the verdict attributes by.
         self.assertIn("start.casterUnsafe = start.casterUnsafe || atCaster.reaches;", self.source)
-        self.assertIn('"dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={}"', self.source)
+        self.assertIn('"dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={} slimes={} walking={}"',
+                      self.source)
 
 
 SOLO = dict(dc_off=True, rezzer_yards=66.0, stock_rez_reach=57.0, body=[3151.5, -3147.0], party=[3201.0, -3190.0])

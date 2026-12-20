@@ -27,12 +27,18 @@ void DojoHazardOwner(std::uint32_t guid);
 // anchor on the reference's map, measured as it measures them, in every phase (each zone keeps its phase mask:
 // HazardZonesFor gives one body its share). The mechanic responder keeps its spots clear of them.
 std::vector<HazardZone> ScanHazardZones(Player* reference, std::vector<HazardPoint> const& anchors);
-// World thread, read-only, while the job is on (none otherwise): the walking npcs on the proximity list round the bot,
-// in its phases, each with what it catches when set off (HazardBlaster), from a scan at the moment of asking, not the
-// last pass (up to half a second old, it missed a slime that spawned since). A playerbot cannot move while it casts:
-// GroupRezJob begins no rez where one comes (HazardBlastComes), and walks a rezzer refused for that to a spot out of
-// their lanes (HazardLaneBands, HazardRezSpots).
-std::vector<HazardBlaster> HazardBlastersNear(Player* bot);
+// The npcs on the proximity list a blaster scan passed over, by why, for the scan lines (counts only): beyond its
+// reach (in a cell it visits), in none of the bot's phases, friendly to the bot, or standing still with no lane.
+struct HazardScanSkips
+{
+    std::uint32_t beyond = 0, phase = 0, friendly = 0, standing = 0;
+};
+// World thread, or the bot's own map thread, read-only, while the job is on (none otherwise): the walking npcs on the
+// proximity list round the bot, in its phases, each with what it catches when set off (HazardBlaster), from a scan at
+// the moment of asking, not the last pass (up to half a second old, it missed a slime that spawned since). A playerbot
+// cannot move while it casts: GroupRezJob begins no rez where one comes (HazardBlastComes), and walks a rezzer refused
+// for that to a spot out of their lanes (HazardLaneBands, HazardRezSpots). `skips`, if given, counts the rest.
+std::vector<HazardBlaster> HazardBlastersNear(Player* bot, HazardScanSkips* skips = nullptr);
 // World thread, from the last pass, for a member it found aware (false otherwise): the exit's guard would move it
 // (HazardMovingThreat along the rest of the path it is on, as the exit judges it). A playerbot cannot move while a
 // module holds its AI: GroupRezJob keeps no walker's AI held once it is threatened, and leaves the exit to move it.

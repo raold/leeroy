@@ -331,6 +331,15 @@ bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands
 // that spawns after the scan, on a stretch of its lane now empty behind the caster, would pass it within its blast).
 // Every cast spot (HazardRezSpots) is out of the bands, so a rezzer refused for a band always has somewhere to go.
 bool HazardRezStartRefused(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
+// What one scan of such npcs holds for a spot, for group rez's and follow's scan lines (counts only): every npc it
+// kept, those walking (a velocity and time left on it), the lane walkers among those, and the two halves of
+// HazardRezStartRefused's answer there (`blast`: HazardBlastComes; `band`: in a lane walker's band).
+struct HazardScanCounts
+{
+    std::uint32_t blasters = 0, walkers = 0, laneWalkers = 0;
+    bool blast = false, band = false;
+};
+HazardScanCounts HazardCountScan(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
 // Where a rezzer so refused walks to cast from instead of the body: spots on a kHazardRezGridYards grid round the
 // body, within `range` of it (the rez spell's range less a margin) and out of every band, the nearest the rezzer in
 // each of kHazardRezSectors sectors round the body (so the job's navmesh and sight checks try every side, not one

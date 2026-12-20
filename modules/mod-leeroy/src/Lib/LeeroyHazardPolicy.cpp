@@ -820,6 +820,24 @@ bool HazardRezStartRefused(HazardPoint at, std::vector<HazardBlaster> const& npc
     return HazardBlastComes(at, npcs, reach, seconds) || !HazardOutOfBands(at, HazardLaneBands(npcs, reach));
 }
 
+HazardScanCounts HazardCountScan(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds)
+{
+    HazardScanCounts counts;
+    for (HazardBlaster const& npc : npcs)
+    {
+        ++counts.blasters;
+        if (npc.until > 0.0f && std::hypot(npc.vx, npc.vy) > 0.0001f)
+        {
+            ++counts.walkers;
+            if (npc.lane)
+                ++counts.laneWalkers;
+        }
+    }
+    counts.blast = HazardBlastComes(at, npcs, reach, seconds);
+    counts.band = !HazardOutOfBands(at, HazardLaneBands(npcs, reach));
+    return counts;
+}
+
 std::vector<HazardPoint> HazardRezSpots(HazardPoint rezzer, HazardPoint body, float range,
     std::vector<HazardLaneBand> const& bands, std::size_t limit)
 {
