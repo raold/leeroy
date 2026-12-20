@@ -23,7 +23,8 @@ def database():
     db = sqlite3.connect(":memory:")
     columns = ", ".join(f"`{c}`" for c in lfg.COLUMNS)
     db.execute(f"CREATE TABLE `lfgdungeons_dbc` ({columns}, PRIMARY KEY (`ID`))")
-    db.executemany("INSERT INTO `lfgdungeons_dbc` (`ID`, `Name_Lang_enUS`, `MinLevel`, `MaxLevel`) VALUES (?, ?, ?, ?)", OTHERS)
+    db.executemany("INSERT INTO `lfgdungeons_dbc` (`ID`, `Name_Lang_enUS`, `MinLevel`, `MaxLevel`)"
+                   " VALUES (?, ?, ?, ?)", OTHERS)
     return db
 
 
@@ -125,8 +126,9 @@ class Dbc(unittest.TestCase):
         return f.name
 
     def test_a_row_is_read_by_column(self):
-        want = dungeon(ID=218, Name_Lang_enUS="Ahn'kahet", MinLevel=71, MaxLevel=80, Target_Level=75, Target_Level_Min=73,
-                       Target_Level_Max=75, MapID=619, Difficulty=0, Flags=3, TypeID=1, ExpansionLevel=2, Group_Id=4)
+        want = dungeon(ID=218, Name_Lang_enUS="Ahn'kahet", MinLevel=71, MaxLevel=80, Target_Level=75,
+                       Target_Level_Min=73, Target_Level_Max=75, MapID=619, Difficulty=0, Flags=3, TypeID=1,
+                       ExpansionLevel=2, Group_Id=4)
         self.assertEqual([want], lfg.read_dbc(self.write()))
 
     def test_another_layout_is_refused(self):
