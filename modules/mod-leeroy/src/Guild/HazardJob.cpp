@@ -1063,16 +1063,17 @@ std::vector<HazardZone> const* ZonesFor(Player* bot, PlayerbotAI*& ai, std::shar
 // zones from the last pass that concern it, the moving ones, and those within kHazardMovingNearYards on its floor (the
 // moving leg's condition, HazardMovingLeg); then a blaster scan round it (HazardBlastersNear): the npcs it kept,
 // walking and lane walkers among them, and the ones it passed over, by why. Group rez logs the same scan counts at a
-// cast (`group_rez_scan`), so one run shows whether both miss the slimes.
-std::atomic<std::uint64_t> followScanLoggedMs{0};
-constexpr std::uint64_t kScanLineMs = 60000;
+// cast (`group_rez_scan`), so one run shows whether both miss the slimes. It samples the first time a slime is around
+// (HazardSampleNext): a moving zone in the snapshot, or a fresh scan that finds one, kept or passed over for its phase,
+// friendliness or standing (not `beyond`: those lie past kScanYards in a visited cell).
+std::atomic<std::uint64_t> followScanLoggedMs{0}, followScanProbedMs{0};
 
 void NoteFollowScan(Player* bot, PlayerbotAI* ai)
 {
     std::uint64_t const now = NowMs();
     std::uint64_t last = followScanLoggedMs.load(std::memory_order_relaxed);
-    if (last && now - last < kScanLineMs)
-        return;
+    if (last && now - last < kHazardSampleLineMs)
+        return; // this minute's line is spent
     std::uint32_t const guid = bot->GetGUID().GetCounter();
     Player* master = ai ? ai->GetMaster() : nullptr;
     std::uint32_t const owner = awareMaster.load(std::memory_order_relaxed);
@@ -1109,10 +1110,24 @@ void NoteFollowScan(Player* bot, PlayerbotAI* ai)
     }
     if (!aware && !ownerLed)
         return; // not one of his members
+    std::uint64_t probed = followScanProbedMs.load(std::memory_order_relaxed);
+    HazardSampleStep const step = HazardSampleNext(now, last, probed, moving);
+    if (step == HazardSampleStep::Wait)
+        return;
+    HazardScanSkips skips;
+    std::vector<HazardBlaster> npcs;
+    if (step == HazardSampleStep::Scan)
+    {
+        if (!followScanProbedMs.compare_exchange_strong(probed, now, std::memory_order_relaxed))
+            return; // another map thread scanned just now
+        npcs = HazardBlastersNear(bot, &skips);
+        if (npcs.empty() && !skips.phase && !skips.friendly && !skips.standing)
+            return; // no slime around yet
+    }
     if (!followScanLoggedMs.compare_exchange_strong(last, now, std::memory_order_relaxed))
         return; // another map thread logged this minute
-    HazardScanSkips skips;
-    std::vector<HazardBlaster> const npcs = HazardBlastersNear(bot, &skips);
+    if (step == HazardSampleStep::Log)
+        npcs = HazardBlastersNear(bot, &skips);
     HazardScanCounts const counts = HazardCountScan(at, npcs, bot->GetCombatReach(), 0.0f);
     LOG_INFO("module.leeroy",
         "hazard_follow_scan bot={} owner_led={} aware={} zones={} moving={} near_moving={} blasters={} walkers={} "

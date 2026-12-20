@@ -2274,6 +2274,23 @@ LEEROY_TEST(Hazard_AScanIsCountedAsTheRezStartReadsIt)
         }
 }
 
+// Dojo lead-cross 2026-12-20: the follow scan line spent its one line a minute at the first follow call, in the setup,
+// before any slime was near. It samples the first time a slime is around the member instead.
+LEEROY_TEST(Hazard_TheFollowScanLineSamplesWhenASlimeIsAround)
+{
+    // A moving zone in the member's snapshot: the line, whatever the scan clock says.
+    CHECK(HazardSampleNext(1000, 0, 0, 1) == HazardSampleStep::Log);
+    CHECK(HazardSampleNext(1500, 0, 1000, 2) == HazardSampleStep::Log);
+    // None: a fresh scan (logged only if it finds a blaster), at most one every kHazardSampleScanMs.
+    CHECK(HazardSampleNext(1000, 0, 0, 0) == HazardSampleStep::Scan);
+    CHECK(HazardSampleNext(1000 + kHazardSampleScanMs - 1, 0, 1000, 0) == HazardSampleStep::Wait);
+    CHECK(HazardSampleNext(1000 + kHazardSampleScanMs, 0, 1000, 0) == HazardSampleStep::Scan);
+    // A line logged: nothing more for kHazardSampleLineMs, moving zone or not.
+    CHECK(HazardSampleNext(1000 + kHazardSampleLineMs - 1, 1000, 0, 3) == HazardSampleStep::Wait);
+    CHECK(HazardSampleNext(1000 + kHazardSampleLineMs - 1, 1000, 0, 0) == HazardSampleStep::Wait);
+    CHECK(HazardSampleNext(1000 + kHazardSampleLineMs, 1000, 0, 3) == HazardSampleStep::Log);
+}
+
 // Dojo 072354: group rez began the tank's 10 s Redemption 20.2 yards down the middle lane, 2.5 yards off its line; the
 // slime that reached it spawned at the lane's head 0.08 s before the cast, after the last pass (one every 0.5 s), so
 // the snapshot the start was judged on did not hold it. The start is judged on a scan made at that moment.
