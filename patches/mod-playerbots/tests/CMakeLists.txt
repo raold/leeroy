@@ -98,6 +98,14 @@ target_include_directories(equipment_level_cap_test PRIVATE "${CMAKE_CURRENT_BIN
 set_target_properties(equipment_level_cap_test PROPERTIES CXX_STANDARD 20)  # unordered_set::contains
 add_executable(bot_petition_sign_test BotPetitionSign.cpp)
 target_include_directories(bot_petition_sign_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0092: Blackrock Caverns' bot rules live in their own header.
+add_executable(brc_rules_test BrcRules.cpp)
+target_include_directories(brc_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+# ... and the position multiplier holds stock moves on what its triggers say.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
+    "float BrcPositionMultiplier::GetValue(Action* action)" BrcPositionMultiplier)
+add_executable(brc_position_multiplier_test BrcPositionMultiplier.cpp)
+target_include_directories(brc_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -107,3 +115,5 @@ add_test(NAME rpg_pvp_stuck_test COMMAND rpg_pvp_stuck_test)
 add_test(NAME add_bot_connected_test COMMAND add_bot_connected_test)
 add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
 add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
+add_test(NAME brc_rules_test COMMAND brc_rules_test)
+add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
