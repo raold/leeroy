@@ -1,0 +1,679 @@
+From c156302d2972cc3f0f96627c3b98790f9e7192d0 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:01:20 -0500
+Subject: [PATCH 12/12] Run Blackrock Caverns: its gear, its level and
+ Obsidius' wardens
+
+Blackrock Caverns (map 645) is a Cataclysm dungeon ported onto this 3.3.5
+core. Its Map.dbc row says expansion 2 (any other value drops kill XP to
+Classic values), so dungeon-clear has to be told what it is:
+
+- Test runs: a "brc" registry row at level 82, normal only. A Cata gear
+  tier (cap 85; dungeon gear 232 at 80 to 333 at 85; at the cap the
+  ladder is 245, 264 and 308, the gear its normal mode drops; 333 is the
+  later level-85 dungeons'). The run level, `level=` or the row's, is
+  capped at the server's MaxPlayerLevel instead of a fixed 80
+  (DcTestGearTiers::RunLevelOf), in both run starts, the lab and the
+  `.dc test gear` preview, so the preview shows the run's own ladder.
+  The registry's level check is per expansion: 85 for a Cataclysm row,
+  80 for the rest.
+- Ascendant Lord Obsidius is immune until the seven Twilight Element
+  Wardens 14-33yd from him are dead. A conditional event, shaped like
+  the Arcatraz Eredar room, arrives in his room, sweeps it for wardens
+  only, then catches any the sweep could not see by entry. The pull
+  stands down in his room only (36yd), so the Earth Ragers at the door
+  are still pulled.
+- Never targets: Obsidius' Shadows (nothing hurts one) and the hostile,
+  unselectable Channel Targets.
+- Fought where they stand: Karsh at his lava, Corla among her zealots,
+  Obsidius among his wardens. The boxes leave out the Conflagrations and
+  Bellows Slaves around the forge and the trash at each door.
+
+Tests: BlackrockCaverns.* (gear, level, run level, never targets, rooms,
+wardens) and DcTestDungeonRegistryTest's level check,
+built into dungeon_clear_tests.
+---
+ mod-dungeon-clear.cmake                       |   2 +
+ .../Data/DcNeverTargetRegistry.cpp            |  12 ++
+ .../Data/DungeonEventRegistry.cpp             |   1 +
+ .../Data/Events/BlackrockCavernsEvents.cpp    |  74 +++++++++++
+ .../Data/Events/DungeonEventTables.h          |   1 +
+ .../Data/FightInPlaceRegistry.cpp             |  20 +++
+ src/DungeonClearCommand.cpp                   |   5 +-
+ src/Lab/DcLabManager.cpp                      |   6 +-
+ src/TestRun/DcTestDungeonRegistry.cpp         |   5 +
+ src/TestRun/DcTestGearTiers.cpp               |  25 ++++
+ src/TestRun/DcTestGearTiers.h                 |  20 ++-
+ src/TestRun/DcTestRunJob.cpp                  |   5 +-
+ src/TestRun/DcTestRunManager.cpp              |   5 +-
+ t/TestBlackrockCaverns.cpp                    | 117 ++++++++++++++++++
+ t/TestBlackrockCavernsEvents.cpp              |  55 ++++++++
+ t/TestTestDungeonRegistry.cpp                 |   7 +-
+ t/TestTestGearTiers.cpp                       |   5 +-
+ 17 files changed, 355 insertions(+), 10 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/BlackrockCavernsEvents.cpp
+ create mode 100644 t/TestBlackrockCaverns.cpp
+ create mode 100644 t/TestBlackrockCavernsEvents.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 1b54cf5..43b6980 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -158,6 +158,8 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestTestRunVerdict.cpp"
+             "${MOD_PATH}/t/TestTestDungeonRegistry.cpp"
+             "${MOD_PATH}/t/TestTestGearTiers.cpp"
++            "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
++            "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
+             "${MOD_PATH}/t/TestTestRunRecord.cpp"
+             "${MOD_PATH}/t/TestTestRunSelect.cpp"
+             "${MOD_PATH}/t/TestWatchHop.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+index 861d67e..f833ec1 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+@@ -376,6 +376,18 @@ namespace
+         // is the cheap insurance that the stadium hold never sends the tank up a
+         // wall at him. Rend beside him stays a target: he is the bit-11 kill.
+         { 229, 10162 },  // Upper Blackrock Spire — Lord Victor Nefarius (balcony, unreachable)
++
++        // --- Blackrock Caverns (645): Ascendant Lord Obsidius' shadows --------
++        //
++        // Class 1. Obsidius' three Shadows (40817) become attackable when he is
++        // freed, but their aura (76164) absorbs all damage: nothing ever kills
++        // one. The bots keep away from them; the clear must not go looking.
++        { 645, 40817 },  // Blackrock Caverns — Shadow of Obsidius (absorbs all damage)
++
++        // Class 1. Six Channel Targets (40343) stand along the upper caverns:
++        // hostile (faction 14) triggers, NOT_SELECTABLE, which the targeting
++        // filter should already drop. Insurance, as for Nefarius above.
++        { 645, 40343 },  // Blackrock Caverns — Channel Target (hostile trigger, not selectable)
+     };
+ }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
+index 9a62ebf..e7ed557 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
+@@ -619,6 +619,7 @@ namespace
+             RegisterIcecrownEvents(t);
+             RegisterOculusEvents(t);
+             RegisterKarazhanEvents(t);
++            RegisterBlackrockCavernsEvents(t);
+             return t;
+         }();
+         return kEvents;
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/BlackrockCavernsEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/BlackrockCavernsEvents.cpp
+new file mode 100644
+index 0000000..8cf70a8
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/BlackrockCavernsEvents.cpp
+@@ -0,0 +1,74 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
++
++#include "Creature.h"
++#include "Player.h"
++
++// --- Blackrock Caverns (map 645) — Ascendant Lord Obsidius' wardens --------
++// Obsidius (39705) spawns IMMUNE_TO_PC, stunned by Shadowy Corruption, and is
++// freed only when the seven Twilight Element Wardens (40017) around him are dead
++// (mod-leeroy's Obsidius script counts the living ones within 60yd). Without this
++// event the tank walks up to a boss nothing can attack and the run stalls.
++//
++// The Eredar room's shape (ArcatrazEvents.cpp): DUE while he lives and a warden
++// does within 60yd of him, which also gates it to his room (the bot must see him
++// within grid range); the tank arrives at the room's edge, sweeps his floor for
++// wardens only, then a by-entry backstop catches any warden the sweep's targeting
++// filter hid. Required and Persistent: a wipe resumes at the sweep. The panel
++// shows it before him, and the pull stands down only inside his room, so the
++// Defiled Earth Ragers at the door (40.5yd) are still pulled as trash.
++//
++// Spawn data (from the Blackrock Caverns creature rows): his seven wardens stand
++// 14-33yd from him at his height; the next warden is 69yd away and 5yd higher.
++
++namespace
++{
++    constexpr uint32 MAP_ID = 645;
++    constexpr uint32 EVENT_OBSIDIUS_WARDENS = 1;
++    constexpr uint32 NPC_ASCENDANT_LORD_OBSIDIUS = 39705;
++    constexpr uint32 NPC_TWILIGHT_ELEMENT_WARDEN = 40017;
++
++    // Where he stands: he does not move while his wardens live.
++    constexpr float OBSIDIUS_X = 331.71f;
++    constexpr float OBSIDIUS_Y = 554.49f;
++    constexpr float OBSIDIUS_Z = 66.09f;
++
++    constexpr float WARDEN_RADIUS = 60.0f;    // as his script counts them
++    constexpr float WARDEN_ZBAND = 8.0f;      // his floor
++    constexpr float ARRIVE_RADIUS = 36.0f;    // the room's edge, past the Earth Ragers' door
++    constexpr float HOLD_RADIUS = 36.0f;      // his room, not the door at 40.5yd
++    constexpr float BACKSTOP_RADIUS = 40.0f;  // from the sweep's centre: past 33yd, short of 69yd
++    constexpr float SCAN = 100.0f;
++    // Far past any real fight: a Failed step stalls for the human rather than
++    // walking on with the room half cleared (the Arcatraz reasoning).
++    constexpr uint32 TIMEOUT_MS = 480000;
++
++    bool BrcObsidiusWardensAlive(Player* bot, AiObjectContext* /*context*/)
++    {
++        if (!bot)
++            return false;
++        Creature* obsidius = bot->FindNearestCreature(NPC_ASCENDANT_LORD_OBSIDIUS, SCAN, /*alive*/ true);
++        return obsidius &&
++               obsidius->FindNearestCreature(NPC_TWILIGHT_ELEMENT_WARDEN, WARDEN_RADIUS, /*alive*/ true) != nullptr;
++    }
++}
++
++void RegisterBlackrockCavernsEvents(std::vector<DungeonEvent>& out)
++{
++    out.push_back(EventBuilder(MAP_ID, EVENT_OBSIDIUS_WARDENS, "Free Obsidius (his wardens)")
++                      .Conditional(&BrcObsidiusWardensAlive)
++                      .Persistent()
++                      .PanelBeforeBoss(NPC_ASCENDANT_LORD_OBSIDIUS)
++                      .SummonHoldRadius(HOLD_RADIUS)
++                      .MoveTo(OBSIDIUS_X, OBSIDIUS_Y, OBSIDIUS_Z, ARRIVE_RADIUS)
++                      .ClearRadius(OBSIDIUS_X, OBSIDIUS_Y, OBSIDIUS_Z, WARDEN_RADIUS, WARDEN_ZBAND)
++                          .OnlyEntries({ NPC_TWILIGHT_ELEMENT_WARDEN })
++                          .Timeout(TIMEOUT_MS)
++                      .KillCreatureEngage(NPC_TWILIGHT_ELEMENT_WARDEN, /*count (doc; "any alive")*/ 7, BACKSTOP_RADIUS)
++                          .Timeout(TIMEOUT_MS)
++                      .Build());
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+index 89cca9b..41572ba 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+@@ -695,6 +695,7 @@ void RegisterMechanarEvents(std::vector<DungeonEvent>& out);
+ void RegisterShatteredHallsEvents(std::vector<DungeonEvent>& out);
+ void RegisterSteamvaultEvents(std::vector<DungeonEvent>& out);
+ void RegisterArcatrazEvents(std::vector<DungeonEvent>& out);
++void RegisterBlackrockCavernsEvents(std::vector<DungeonEvent>& out);
+ void RegisterSethekkHallsEvents(std::vector<DungeonEvent>& out);
+ void RegisterBlackMorassEvents(std::vector<DungeonEvent>& out);
+ // Everything in the Black Morass wave that DRAINS Medivh's shield rather than
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
+index 120a935..554b47a 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
+@@ -122,6 +122,26 @@ namespace
+         // and ranged hold the same gap. The hall holds nothing else to pull. The
+         // box is the hall between the Golem doors and the throne door.
+         { 230, 1340.0f, 1420.0f, -705.0f, -562.0f },
++        // Blackrock Caverns (645), from its creature rows. Karsh Steelbender's
++        // armour hardens only while he stands within 5yd of the lava in the
++        // middle of his forge (237.3, 784.8), and his tank brings him back to
++        // it; a pull-to-camp would drag him out of the forge instead. The box is
++        // just him and the lava: the two Conflagrations 23yd from him and the
++        // Bellows Slaves along the walls stay outside it, pulled out as ever, so
++        // nobody fights them on top of him. Inside are only 39842 triggers and
++        // NOT_SELECTABLE Quicksilver.
++        { 645, 228.0f, 262.0f, 770.0f, 806.0f },
++        // Corla, Herald of Twilight, channels on the three zealots her script
++        // summons within 10yd of her, and the bots hold beam posts beside them.
++        // Dragged out, she would leave her zealots and their beams behind. The
++        // box is +/- 20yd of her: the Evolved Twilight Zealot 34yd off stays
++        // pullable.
++        { 645, 553.0f, 594.0f, 967.0f, 1008.0f },
++        // Ascendant Lord Obsidius stands immune (IMMUNE_TO_PC) among his seven
++        // Twilight Element Wardens, 14-33yd from him, until they are dead
++        // (BlackrockCavernsEvents.cpp clears them first). They are fought in
++        // his room; the Defiled Earth Ragers at the door (x 291) are outside.
++        { 645, 296.0f, 370.0f, 519.0f, 591.0f },
+     };
+ }
+ 
+diff --git a/src/DungeonClearCommand.cpp b/src/DungeonClearCommand.cpp
+index e3a2da4..5d385a3 100644
+--- a/src/DungeonClearCommand.cpp
++++ b/src/DungeonClearCommand.cpp
+@@ -22,6 +22,7 @@
+ #include "ObjectMgr.h"
+ #include "Player.h"
+ #include "StringFormat.h"
++#include "World.h"
+ 
+ #include <algorithm>
+ #include <cctype>
+@@ -1203,7 +1204,9 @@ public:
+             return true;
+         }
+ 
+-        uint32 const level = heroic ? row->heroicLevel : row->recommendedLevel;
++        // The level the run will start at, so the ladder shown is the one it gets.
++        uint32 const level =
++            DcTestGearTiers::RunLevelOf(*row, heroic, 0, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+         handler->SendSysMessage(Acore::StringFormat(
+             "{}{} at level {} — ilvl= choices (server default is {}):", row->name,
+             heroic ? " heroic" : "", level,
+diff --git a/src/Lab/DcLabManager.cpp b/src/Lab/DcLabManager.cpp
+index b03be32..888f3f0 100644
+--- a/src/Lab/DcLabManager.cpp
++++ b/src/Lab/DcLabManager.cpp
+@@ -17,6 +17,7 @@
+ #include "ObjectAccessor.h"
+ #include "Player.h"
+ #include "StringFormat.h"
++#include "World.h"
+ #include "WorldSession.h"
+ 
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
+@@ -206,7 +207,10 @@ void DcLabManager::Launch(std::string const& key, Player* gm)
+     DcLabScenario::Scenario const& sc = head.scenario;
+     DcTestDungeonRegistry::Row const* row = RowFor(sc);
+     std::string const token = row ? row->token : "";
+-    uint32 const level = sc.level ? sc.level : (sc.heroic && row ? row->heroicLevel : row ? row->recommendedLevel : 0);
++    // The level the run will start at, so its roster is drawn for that level.
++    uint32 const level =
++        row ? DcTestGearTiers::RunLevelOf(*row, sc.heroic, sc.level, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
++            : sc.level;
+ 
+     std::vector<DcTestComp::Slot> comp;
+     std::string err;
+diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
+index 05045e5..957b3b7 100644
+--- a/src/TestRun/DcTestDungeonRegistry.cpp
++++ b/src/TestRun/DcTestDungeonRegistry.cpp
+@@ -124,6 +124,11 @@ namespace DcTestDungeonRegistry
+             { "fos",             "The Forge of Souls",            632,  4922.86f,  2175.63f,  638.73f, 2.004f, 80, "", 80 },
+             { "pos",             "Pit of Saron",                  658,   435.74f,   212.41f,  528.71f, 6.256f, 80, "", 80 },
+             { "hor",             "Halls of Reflection",           668,  5239.01f,  1932.64f,  707.70f, 0.801f, 80, "", 80 },
++            // --- Cataclysm, ported to this core ---------------------------
++            // Blackrock Caverns' bosses are level 82 and its trash 80-81; a realm
++            // capped at 80 runs it at 80 (DcTestGearTiers::RunLevel). No heroic
++            // mode: the port is normal only.
++            { "brc",             "Blackrock Caverns",             645,   209.90f,  1133.02f,  205.57f, 4.677f, 82, "" },
+ 
+             // --- RAIDS (raid-support Plan D/E). Entrances are the world-DB
+             // areatrigger targets (MC 2886, BWL 3726, Gruul 4535, Kara 4131); no heroic
+diff --git a/src/TestRun/DcTestGearTiers.cpp b/src/TestRun/DcTestGearTiers.cpp
+index b178708..8f2a74d 100644
+--- a/src/TestRun/DcTestGearTiers.cpp
++++ b/src/TestRun/DcTestGearTiers.cpp
+@@ -22,6 +22,7 @@ namespace DcTestGearTiers
+                 case Expansion::Classic: return 60;
+                 case Expansion::Tbc:     return 70;
+                 case Expansion::Wotlk:   return 80;
++                case Expansion::Cata:    return 85;
+             }
+             return 60;
+         }
+@@ -79,6 +80,15 @@ namespace DcTestGearTiers
+                         {264, "Tier 10 25-man (264)"},
+                         {290, "Phase 4 — ICC heroic (290)"},
+                     };
++                // A party arrives in Wrath's raid gear; the last step is the
++                // gear Blackrock Caverns normal itself drops (308). The 333
++                // anchor of DungeonGearIlvl is the later level-85 dungeons'.
++                case Expansion::Cata:
++                    return {
++                        {245, "Phase 2 — Ulduar (245)"},
++                        {264, "Tier 10 25-man (264)"},
++                        {308, "Blackrock Caverns (308)"},
++                    };
+             }
+             return {};
+         }
+@@ -98,7 +108,10 @@ namespace DcTestGearTiers
+             {269, 532, 540, 542, 543, 545, 546, 547, 552, 553, 554, 555, 556, 557, 558, 560, 565, 585};
+         static std::set<std::uint32_t> const wotlk =
+             {249, 574, 575, 576, 578, 595, 599, 600, 601, 602, 604, 608, 619, 632, 650, 658, 668};
++        static std::set<std::uint32_t> const cata = {645};
+ 
++        if (cata.count(mapId))
++            return Expansion::Cata;
+         if (tbc.count(mapId))
+             return Expansion::Tbc;
+         if (wotlk.count(mapId))
+@@ -113,6 +126,7 @@ namespace DcTestGearTiers
+             case Expansion::Classic: return Lerp(10, 15, 60, 65, runLevel);
+             case Expansion::Tbc:     return Lerp(58, 65, 70, 115, runLevel);
+             case Expansion::Wotlk:   return Lerp(70, 138, 80, 187, runLevel);
++            case Expansion::Cata:    return Lerp(80, 232, 85, 333, runLevel);
+         }
+         return 0;
+     }
+@@ -153,6 +167,17 @@ namespace DcTestGearTiers
+         return out;
+     }
+ 
++    std::uint32_t RunLevel(std::uint32_t asked, std::uint32_t serverCap)
++    {
++        return std::min(asked, serverCap);
++    }
++
++    std::uint32_t RunLevelOf(DcTestDungeonRegistry::Row const& row, bool heroic, std::uint32_t asked,
++                             std::uint32_t serverCap)
++    {
++        return RunLevel(asked ? asked : (heroic ? row.heroicLevel : row.recommendedLevel), serverCap);
++    }
++
+     Resolved Resolve(Spec const& spec, std::int32_t confIlvl, std::int32_t confQuality)
+     {
+         Resolved out;
+diff --git a/src/TestRun/DcTestGearTiers.h b/src/TestRun/DcTestGearTiers.h
+index 241f9ac..9b49092 100644
+--- a/src/TestRun/DcTestGearTiers.h
++++ b/src/TestRun/DcTestGearTiers.h
+@@ -10,6 +10,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "TestRun/DcTestDungeonRegistry.h"
++
+ // Per-run gear ceiling for `.dc test` runs: which item-level caps are worth
+ // offering for a given dungeon, and how a per-run choice resolves against the
+ // server-wide playerbots settings.
+@@ -38,12 +40,15 @@ namespace DcTestGearTiers
+         Classic,
+         Tbc,
+         Wotlk,
++        // A Cataclysm dungeon ported onto this core (Blackrock Caverns, map 645). Its Map.dbc row says expansion 2,
++        // so only this kernel knows it.
++        Cata,
+     };
+ 
+     // Expansion a registry map belongs to. Hand-listed rather than read from
+     // MapEntry::Expansion so this stays a pure kernel; the lists are the same
+-    // map ids DcTestDungeonRegistry already enumerates, and 3.3.5 gains no new
+-    // dungeons.
++    // map ids DcTestDungeonRegistry already enumerates; the only dungeons 3.3.5
++    // gains are the Cataclysm ports listed there.
+     Expansion ExpansionOf(std::uint32_t mapId);
+ 
+     // Item level of the gear a party of `runLevel` would be wearing in that
+@@ -55,6 +60,8 @@ namespace DcTestGearTiers
+     //   Classic  level 10 -> ilvl 15   .. level 60 -> ilvl 65   (i.e. level + 5)
+     //   TBC      level 58 -> ilvl 65   .. level 70 -> ilvl 115  (heroic-dungeon gear)
+     //   WotLK    level 70 -> ilvl 138  .. level 80 -> ilvl 187  (normal-dungeon gear)
++    //   Cata     level 80 -> ilvl 232  .. level 85 -> ilvl 333  (Wrath's best to the later level-85 dungeons' gear;
++    //            Blackrock Caverns, a level-80 dungeon, drops 308, which tops its ladder at the cap)
+     std::uint32_t DungeonGearIlvl(Expansion exp, std::uint32_t runLevel);
+ 
+     // The ceilings worth offering for a run of `mapId` at `runLevel`.
+@@ -70,6 +77,15 @@ namespace DcTestGearTiers
+     // choices the caller adds, not ceilings.
+     std::vector<Choice> Ladder(std::uint32_t mapId, std::uint32_t runLevel);
+ 
++    // The level a run's bots are made at: the level it asked for (`level=`, or
++    // its row's), never above the server's MaxPlayerLevel.
++    std::uint32_t RunLevel(std::uint32_t asked, std::uint32_t serverCap);
++
++    // The same for a row: `asked` (`level=`, 0 for none), else the row's heroic or normal level, capped as above.
++    // Both run starts, the lab and `.dc test gear` take it, so the gear preview matches the run.
++    std::uint32_t RunLevelOf(DcTestDungeonRegistry::Row const& row, bool heroic, std::uint32_t asked,
++                             std::uint32_t serverCap);
++
+     // What a run asks for. Both fields are overrides: 0 = "whatever the server
+     // is configured for", which is what every run did before this existed.
+     struct Spec
+diff --git a/src/TestRun/DcTestRunJob.cpp b/src/TestRun/DcTestRunJob.cpp
+index 7ef7227..616bc04 100644
+--- a/src/TestRun/DcTestRunJob.cpp
++++ b/src/TestRun/DcTestRunJob.cpp
+@@ -312,8 +312,9 @@ std::unique_ptr<DcTestRunJob> DcTestRunJob::Create(Player* gm, DcTestDungeonRegi
+     if (seed == 0)
+         seed = rand32() | 1u;
+ 
+-    uint32 const level = levelOverride ? std::min<uint32>(levelOverride, 80u)
+-                                       : (heroic ? row.heroicLevel : row.recommendedLevel);
++    // Never above the realm's level cap: 80 on a stock realm, more where it was raised for Cataclysm's dungeons.
++    uint32 const level =
++        DcTestGearTiers::RunLevelOf(row, heroic, levelOverride, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+ 
+     // Death knights are a Wrath class whose kit starts at 55, so they are on
+     // the table only for a WotLK row — and only when the run's LEVEL actually
+diff --git a/src/TestRun/DcTestRunManager.cpp b/src/TestRun/DcTestRunManager.cpp
+index f48a6cf..37bf720 100644
+--- a/src/TestRun/DcTestRunManager.cpp
++++ b/src/TestRun/DcTestRunManager.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "Playerbots.h"
+ #include "PlayerbotMgr.h"
++#include "World.h"
+ 
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
+ 
+@@ -155,8 +156,8 @@ bool DcTestRunManager::StartLab(Player* gm, std::string const& dungeonToken, uin
+     if (maxConcurrent != 0 && _runs.size() >= maxConcurrent)
+         return fail(StartErr::CapHit, "max concurrent test runs reached (" + std::to_string(maxConcurrent) + ")");
+ 
+-    uint32 const level = levelOverride ? std::min<uint32>(levelOverride, 80u)
+-                                       : (heroic ? row->heroicLevel : row->recommendedLevel);
++    uint32 const level =
++        DcTestGearTiers::RunLevelOf(*row, heroic, levelOverride, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+     std::string err;
+     std::unique_ptr<DcTestRunJob> job =
+         DcTestRunJob::CreateLab(gm, *row, level, seed, heroic, gear, comp, std::move(driver), _reservedGuids, &err);
+diff --git a/t/TestBlackrockCaverns.cpp b/t/TestBlackrockCaverns.cpp
+new file mode 100644
+index 0000000..d491805
+--- /dev/null
++++ b/t/TestBlackrockCaverns.cpp
+@@ -0,0 +1,117 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.h"
++#include "TestRun/DcTestDungeonRegistry.h"
++#include "TestRun/DcTestGearTiers.h"
++
++// Blackrock Caverns (map 645), a Cataclysm dungeon ported to this 3.3.5 core. Its Map.dbc row says expansion 2 (any
++// other value drops kill XP to Classic values), so nothing reads it as Cataclysm content but these tables.
++namespace
++{
++    constexpr std::uint32_t BRC = 645;
++
++    std::vector<std::uint32_t> Ilvls(std::vector<DcTestGearTiers::Choice> const& choices)
++    {
++        std::vector<std::uint32_t> out;
++        for (DcTestGearTiers::Choice const& c : choices)
++            out.push_back(c.ilvl);
++        return out;
++    }
++}
++
++TEST(BlackrockCaverns, GearIsNotClassic)
++{
++    using namespace DcTestGearTiers;
++    EXPECT_EQ(ExpansionOf(BRC), Expansion::Cata);
++
++    // Cataclysm's dungeon gear, from Wrath's best at 80 to Cataclysm's dungeon blues at 85.
++    EXPECT_EQ(DungeonGearIlvl(Expansion::Cata, 80), 232u);
++    EXPECT_EQ(DungeonGearIlvl(Expansion::Cata, 82), 272u);
++    EXPECT_EQ(DungeonGearIlvl(Expansion::Cata, 85), 333u);
++
++    // At its own level, 82, it is a leveling dungeon: three steps around that gear.
++    std::vector<Choice> const leveling = Ladder(BRC, 82);
++    ASSERT_EQ(leveling.size(), 3u);
++    EXPECT_EQ(leveling[1].ilvl, 272u);
++
++    // At Cataclysm's cap the ladder runs from the gear a Wrath raider arrives in to the dungeon's own.
++    std::vector<Choice> const capped = Ladder(BRC, 85);
++    EXPECT_EQ(Ilvls(capped), (std::vector<std::uint32_t>{ 245, 264, 308 }));
++    ASSERT_FALSE(capped.empty());
++    EXPECT_NE(capped.back().label.find("Blackrock Caverns"), std::string::npos);
++}
++
++TEST(BlackrockCaverns, LevelIsNotCappedAt80)
++{
++    using DcTestGearTiers::RunLevel;
++    EXPECT_EQ(RunLevel(82, 90), 82u);  // its row's level on a realm capped at 90
++    EXPECT_EQ(RunLevel(82, 80), 80u);  // ... and on one capped at 80
++    EXPECT_EQ(RunLevel(88, 85), 85u);  // level=88 on a realm capped at 85
++    EXPECT_EQ(RunLevel(60, 80), 60u);
++}
++
++TEST(BlackrockCaverns, ShadowsAndChannelTargetsAreNeverTargets)
++{
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(BRC, 40817));   // Shadow of Obsidius: nothing hurts one
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(BRC, 40343));   // Channel Target, a hostile trigger
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(BRC, 40017));  // his wardens are the way to him
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(BRC, 39705));  // Obsidius himself
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(0, 40817));
++}
++
++TEST(BlackrockCaverns, KarshCorlaAndObsidiusFightWhereTheyStand)
++{
++    // Karsh by the lava that heats him, Corla among her three zealots, Obsidius among his seven wardens.
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 246.2f, 789.7f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 237.3f, 784.8f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 573.4f, 987.7f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 585.0f, 982.9f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 562.0f, 983.0f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 573.5f, 978.6f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 331.7f, 554.5f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 364.1f, 562.0f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 333.1f, 525.3f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(BRC, 334.8f, 585.0f));
++
++    // Still pulled as before: the two Conflagrations 23 yd from Karsh, which a fight on the spot could bring him into,
++    // the Bellows Slaves along the forge's wall, the Evolved Twilight Zealot 34 yd from Corla, the Defiled Earth Ragers
++    // at Obsidius' door, Rom'ogg's and Beauty's rooms, the entrance, and other maps.
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 224.9f, 799.3f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 251.4f, 813.4f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 198.2f, 754.0f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 201.0f, 824.6f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 295.0f, 783.5f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 260.2f, 739.0f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 597.4f, 963.5f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 291.3f, 556.9f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 214.9f, 949.1f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 102.9f, 584.0f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(BRC, 209.9f, 1133.0f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(0, 246.2f, 789.7f));
++}
++
++// `.dc test gear`, the lab and both run starts take one level, so the preview never shows gear for a level the run
++// will not have: `level=` or the row's own, never above the server's MaxPlayerLevel.
++TEST(BlackrockCaverns, PreviewAndRunStartAtTheSameLevel)
++{
++    DcTestDungeonRegistry::Row const brc{ "brc", "Blackrock Caverns", 645, 209.90f, 1133.02f, 205.57f, 4.677f, 82, "" };
++    DcTestDungeonRegistry::Row const uk{ "uk", "Utgarde Keep", 574, 153.79f, -86.55f, 12.55f, 0.304f, 70, "", 80 };
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(brc, false, 0, 80), 80u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(brc, false, 0, 85), 82u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(brc, false, 84, 85), 84u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(brc, false, 90, 85), 85u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(uk, false, 0, 80), 70u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(uk, true, 0, 80), 80u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(uk, true, 75, 80), 75u);
++    EXPECT_EQ(DcTestGearTiers::RunLevelOf(uk, true, 0, 70), 70u);
++}
+diff --git a/t/TestBlackrockCavernsEvents.cpp b/t/TestBlackrockCavernsEvents.cpp
+new file mode 100644
+index 0000000..2b95d02
+--- /dev/null
++++ b/t/TestBlackrockCavernsEvents.cpp
+@@ -0,0 +1,55 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
++
++// Ascendant Lord Obsidius (39705) is immune until the seven Twilight Element Wardens (40017) around him, 14 to 33 yd
++// off, are dead. The next warden stands 69 yd from him, and the Defiled Earth Ragers at his door 40.5 yd.
++TEST(BlackrockCaverns, WardensComeBeforeObsidius)
++{
++    float const obsidiusX = 331.71f;
++    float const obsidiusY = 554.49f;
++    float const farthestWarden = 33.2f;
++    float const nextWarden = 69.2f;
++    float const earthRagers = 40.5f;
++
++    DungeonEvent const* wardens = nullptr;
++    for (DungeonEvent const& ev : DungeonEventRegistry::AllEvents())
++        if (ev.mapId == 645 && ev.panelGatesBossEntry == 39705)
++            wardens = &ev;
++    ASSERT_NE(wardens, nullptr) << "no event comes before Obsidius";
++    EXPECT_EQ(wardens->activation, EventActivation::Conditional);
++    EXPECT_TRUE(static_cast<bool>(wardens->condition));
++    EXPECT_TRUE(wardens->required);
++    EXPECT_TRUE(wardens->persistent) << "the sweep spans combat gaps";
++    // The pull stands down in his room only, so the Earth Ragers at the door are pulled as trash.
++    EXPECT_GE(wardens->summonHoldRadius, farthestWarden);
++    EXPECT_LT(wardens->summonHoldRadius, earthRagers);
++
++    auto const begin = wardens->steps.begin();
++    auto const end = wardens->steps.end();
++    auto const sweep = std::find_if(begin, end, [](EventStep const& s) { return s.kind == EventStepKind::ClearRadius; });
++    ASSERT_NE(sweep, end) << "no sweep of his room";
++    EXPECT_EQ(sweep->entryFilter, (std::vector<uint32>{ 40017 }));
++    EXPECT_LT(std::hypot(sweep->x - obsidiusX, sweep->y - obsidiusY), 1.0f);
++    EXPECT_GE(sweep->radius, farthestWarden);
++    EXPECT_LT(sweep->radius, nextWarden);
++
++    EXPECT_NE(std::find_if(begin, sweep, [](EventStep const& s) { return s.kind == EventStepKind::MoveTo; }), sweep)
++        << "the tank arrives in his room before the sweep is judged";
++
++    // By entry, from the sweep's centre, for any warden the sweep could not see; never as far as the next one.
++    auto const backstop = std::find_if(sweep, end, [](EventStep const& s)
++                                       { return s.kind == EventStepKind::KillCreature && s.engage && s.creatureEntry == 40017; });
++    ASSERT_NE(backstop, end);
++    EXPECT_GE(backstop->radius, farthestWarden);
++    EXPECT_LT(backstop->radius, nextWarden);
++}
+diff --git a/t/TestTestDungeonRegistry.cpp b/t/TestTestDungeonRegistry.cpp
+index 0d3d679..c06b22f 100644
+--- a/t/TestTestDungeonRegistry.cpp
++++ b/t/TestTestDungeonRegistry.cpp
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "TestRun/DcTestDungeonRegistry.h"
++#include "TestRun/DcTestGearTiers.h"
+ 
+ using DcTestDungeonRegistry::All;
+ using DcTestDungeonRegistry::Find;
+@@ -31,7 +32,11 @@ TEST(DcTestDungeonRegistryTest, EveryRowIsPlausible)
+     {
+         EXPECT_NE(row.mapId, 0u) << row.token;
+         EXPECT_GT(row.recommendedLevel, 0u) << row.token;
+-        EXPECT_LE(row.recommendedLevel, 80u) << row.token;
++        // A Cataclysm port runs up to 85 (Blackrock Caverns at 82); every other row stays within 80. Each expansion's
++        // own cap is pinned by the gear-tier test.
++        std::uint32_t const cap =
++            DcTestGearTiers::ExpansionOf(row.mapId) == DcTestGearTiers::Expansion::Cata ? 85u : 80u;
++        EXPECT_LE(row.recommendedLevel, cap) << row.token;
+         EXPECT_STRNE(row.name, "") << row.token;
+         // Entrance must be a real point, not a zero-initialized placeholder.
+         EXPECT_TRUE(row.x != 0.f || row.y != 0.f) << row.token;
+diff --git a/t/TestTestGearTiers.cpp b/t/TestTestGearTiers.cpp
+index 174dbc3..cd29560 100644
+--- a/t/TestTestGearTiers.cpp
++++ b/t/TestTestGearTiers.cpp
+@@ -46,7 +46,10 @@ TEST(DcTestGearTiersTest, EveryRegistryRowIsClassified)
+     for (DcTestDungeonRegistry::Row const& row : DcTestDungeonRegistry::All())
+     {
+         Expansion const exp = ExpansionOf(row.mapId);
+-        std::uint32_t const cap = exp == Expansion::Classic ? 60 : (exp == Expansion::Tbc ? 70 : 80);
++        std::uint32_t const cap = exp == Expansion::Classic ? 60
++                                : exp == Expansion::Tbc   ? 70
++                                : exp == Expansion::Wotlk ? 80
++                                                          : 85;
+         if (row.heroicLevel)
+         {
+             EXPECT_NE(exp, Expansion::Classic) << row.token;
+-- 
+2.56.0.windows.2
+
