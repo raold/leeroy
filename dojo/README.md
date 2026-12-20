@@ -598,10 +598,14 @@ with `modules/mod-leeroy` exactly as at fc56544b, committed as one local commit 
 It compiles, since `RaidHabits` is there already. Its playerbots is the candidate's: the production series, then
 the dojo's own.
 
-The first layout (members against the ledge north-east of the trench, him beside them) ran twice on 2026-12-20 and
-met no hold: his path went round the trench's head, so the follow spots stayed on his trail and no leg was cut. This
-layout replaces it: the clamp puts the members where live's spot pickers put them, and he stands where only the long
-way round reaches him.
+It has not reproduced live's hold. The first layout (members against the ledge north-east of the trench, him beside
+them) ran twice on 2026-12-20 and met no hold: his path went round the trench's head, so the follow spots stayed on
+his trail and no leg was cut. This layout, with the clamp putting the members where live's spot pickers put them,
+ran four times the same day, each one plumbing: mod-leeroy logged no `living_poison_routes`, so its moving leg never
+engaged. The tracks show each member idle on its clamp for 1 to 3 s, then walking the long way round to its own
+unfiltered formation spot. The filter's snapshot did not see lane 1's slimes from the clamps, where live's did on
+2026-12-19, and why is still open. Until it is found, the fix is judged on `cross`, `rest`, `rez` and `rez-solo`,
+and on mod-leeroy's own hold counters live.
 
 The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
 
