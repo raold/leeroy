@@ -88,6 +88,8 @@ jobs:
         run: python3 -m unittest discover -s modules/mod-leeroy/tools -p 'test_aura_catalog.py'
       - name: level 81-90 data tests
         run: python3 -m unittest discover -s modules/mod-leeroy/tools -p 'test_level90_data.py'
+      - name: level 81-90 dungeon finder tests
+        run: python3 -m unittest discover -s modules/mod-leeroy/tools -p 'test_level90_lfg.py'
       - name: addon tests (Lua 5.1, as in the 3.3.5 client)
         run: |
           # The image's packages.microsoft.com source intermittently answers 403 and fails apt-get update; unused here.
@@ -96,6 +98,7 @@ jobs:
           sudo apt-get install -y lua5.1
           lua5.1 modules/mod-leeroy/addon/InstanceMapM/tests/test_core.lua
           lua5.1 modules/mod-leeroy/addon/AuraBrowser/tests/test_core.lua
+          lua5.1 modules/mod-leeroy/addon/LeeroyFixes/tests/test_fixes.lua
 
   mind:
     runs-on: ubuntu-latest
