@@ -418,6 +418,10 @@ output in `patches/`:
   hold a few seconds into a pull so the tank gets threat.
 - **Bots past level 80**: bots that take the level of a master above 80 get the
   level-80 premade talents instead of none.
+- **Equipment past level 80** (playerbots patch 0089): a bot above 80 is offered
+  equipment up to the server's `MaxPlayerLevel`, and quest rewards above 80
+  count too. Both stopped at 80. Ammo, potions, food and trade goods still do,
+  and level-80 bots pick from the same items as before.
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen
   random bots permanent and online, never re-rolled, teleported or pulled out
   of their group, and never logged out to meet the online bot count. A pinned
