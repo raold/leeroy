@@ -33,6 +33,7 @@ Leeroy.InstanceMap.Enable
 Leeroy.Invites.Enable
 Leeroy.KeepCast
 Leeroy.Lead.Enable
+Leeroy.LevelFollow.Enable
 Leeroy.LootReceipts.Enable
 Leeroy.Mechanics.Enable
 Leeroy.MemberDungeon.Enable
