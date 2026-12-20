@@ -261,3 +261,32 @@ def set_realm(layout: Layout, log=print) -> None:
     root.query(f"UPDATE realmlist SET name = {name}, address = '127.0.0.1', localAddress = '127.0.0.1', "
                f"port = {layout.ports['world']} WHERE id = 1;", database=layout.schemas["auth"])
     log(f"realm 1 is now {name[1:-1]} on 127.0.0.1:{layout.ports['world']}")
+
+
+LIVE_SCHEMA_REF = re.compile(r"`?acore_\w*`?\s*\.", re.IGNORECASE)
+USE_STATEMENT = re.compile(r"^\s*USE\s", re.IGNORECASE | re.MULTILINE)
+
+
+def load_sql(layout: Layout, path: Path, schema: str = "world", log=print) -> None:
+    """Loads one .sql file into one dojo schema as the restricted dojo user, once the server on the dojo port has
+    shown it is the dojo instance. A file that names a live schema or switches schema with USE is refused unread
+    by MySQL."""
+    path = Path(path)
+    if not path.is_file():
+        raise mysql.MysqlError(f"no file {norm(path)}")
+    if path.suffix.lower() != ".sql":
+        raise mysql.MysqlError(f"{path.name} is not a .sql file")
+    if schema not in layout.schemas:
+        raise mysql.MysqlError(f"{schema!r} is not a dojo schema kind ({', '.join(sorted(layout.schemas))})")
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise mysql.MysqlError(f"{path.name} is empty")
+    if LIVE_SCHEMA_REF.search(text):
+        raise mysql.MysqlError(f"{path.name} names a live acore_ schema")
+    if USE_STATEMENT.search(text):
+        raise mysql.MysqlError(f"{path.name} switches schema with USE; it loads into {layout.schemas[schema]} only")
+    client = mysql.Client(layout, layout.server.dojo_cnf)
+    mysql.verify_identity(layout, client)
+    client.query(text, database=layout.schemas[schema], timeout=1800)
+    log(f"loaded {path.name} ({len(text.encode('utf-8'))} bytes) into {layout.schemas[schema]}")
+
