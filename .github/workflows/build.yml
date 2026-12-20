@@ -206,16 +206,18 @@ jobs:
 
       # Every gtest suite dungeon_clear_tests compiles: upstream's and those patches/mod-dungeon-clear adds (the raids'
       # kernels and data, Blackrock Caverns' rows, the registry lints every authored event and roster row must pass),
-      # about 2200 tests in 15 s. Route probes that need sliced mmaps skip themselves. One upstream test is left out:
-      # PitOfSaronRouteProbe.TheArmStagingPointIsClearOfGateOne still wants the ARM staging point 60 yd clear of
-      # areatrigger 5578, but upstream moved that point onto the trigger's rim on purpose (see "THE TRADE IS THAT THIS
-      # POINT IS INSIDE AREATRIGGER 5578" in DungeonEventTables.h) and never updated the test. Configuring with
-      # BUILD_TESTING after the build adds only the test target (its coverage flags reach the root directory, not the
-      # modules already built).
+      # about 2200 tests in 15 s. Route probes that need sliced mmaps skip themselves. Configuring with BUILD_TESTING
+      # after the build adds only the test target (its coverage flags reach the root directory, not the modules
+      # already built).
       - name: Build and run the dungeon-clear tests
         run: |
           cmake -S core -B build -DBUILD_TESTING=ON > configure-tests.log
           cmake --build build --target dungeon_clear_tests -j "$(nproc)"
+          # The one exclusion is upstream's own contradiction, not ours to fix:
+          # PitOfSaronRouteProbe.TheArmStagingPointIsClearOfGateOne wants the ARM staging point 60 yd clear of
+          # areatrigger 5578, while DungeonEventTables.h (line 3264 at the pin 92b250f) puts it on that trigger's rim
+          # on purpose ("THE TRADE IS THAT THIS POINT IS INSIDE AREATRIGGER 5578"). Test and header are the same at
+          # the pin and at upstream's tip dced92d, and none of patches/mod-dungeon-clear touches Pit of Saron.
           ./build/dungeon_clear_tests --gtest_brief=1 \
             --gtest_filter='*:-PitOfSaronRouteProbe.TheArmStagingPointIsClearOfGateOne'
 
