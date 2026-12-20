@@ -2059,3 +2059,10 @@ itself at its next start, as it does every `.sql` under a module's `data/sql/`. 
 - **At cap 80** the XP, class and pet rows are ignored and no spawned creature is above 83. The crit rows do act at
   once: the core looks crit and dodge per Agility up by the character's own level, so a druid, shaman, warlock, priest
   or hunter already above 80 drops to the rate its level 80 row implies.
+
+**Battleground and arena brackets.** Levels 80 to 90 share one bracket on every map, so he can queue with a level-80
+group. The rows are mod-individual-progression's (`pvp_brackets.sql`, `patches/mod-individual-progression/0003`). That
+file no longer drops `pvpdifficulty_dbc`, only its own rows 1 to 113, so Slavery Valley's rows 114 and 115 survive when
+it runs again. Those two were added to the live database by hand and are in no SQL file: a new database has no Slavery
+Valley bracket. `data/sql/db-world/leeroy_level90_brackets.sql` widens row 115 where it exists. It runs once, so an SQL
+file that adds the row later must give it a maximum of 90 itself. `scripts/tests/test_pvp_brackets.py` runs all of it.

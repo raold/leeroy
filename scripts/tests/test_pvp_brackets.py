@@ -14,7 +14,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 BRACKETS = "data/sql/world/base/pvp_brackets.sql"
 VALLEY = ROOT / "modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql"
-MAPS = {30: "Alterac Valley", 489: "Warsong Gulch", 529: "Arathi Basin", 559: "Nagrand Arena", 562: "Blade's Edge Arena",
+MAPS = {30: "Alterac Valley", 489: "Warsong Gulch", 529: "Arathi Basin", 559: "Nagrand Arena",
+        562: "Blade's Edge Arena",
         566: "Eye of the Storm", 572: "Ruins of Lordaeron", 607: "Strand of the Ancients", 617: "Dalaran Sewers",
         618: "The Ring of Valor", 628: "Isle of Conquest"}
 SLAVERY_VALLEY = 801
@@ -83,6 +84,14 @@ class Brackets(unittest.TestCase):
             with self.subTest(map=map_id):
                 self.assertNotEqual(bracket(rows, map_id, 79), bracket(rows, map_id, 80))
 
+    def test_no_level_fits_two_brackets(self):
+        # The lookup takes the first that fits, so an overlap would leave the answer to the order of the rows.
+        rows = self.live()
+        for map_id in [*MAPS, SLAVERY_VALLEY]:
+            for level in range(10, 91):
+                fits = [i for i, (row_map, _, low, high) in rows.items() if row_map == map_id and low <= level <= high]
+                self.assertLessEqual(len(fits), 1, (map_id, level, fits))
+
     def test_nothing_changes_below_80(self):
         before, after = table(upstream(), BY_HAND), self.live()
         self.assertEqual({i: r for i, r in after.items() if r[2] < 80}, {i: r for i, r in before.items() if r[2] < 80})
@@ -98,7 +107,7 @@ class Brackets(unittest.TestCase):
         self.assertEqual(rows.get(115), (SLAVERY_VALLEY, 1, 80, 85))
 
     def test_the_order_and_a_second_run_make_no_difference(self):
-        self.assertEqual(table(upstream(), BY_HAND, valley(), patched()), table(upstream(), BY_HAND, patched(), valley()))
+        self.assertEqual(self.live(), table(upstream(), BY_HAND, patched(), valley()))
         self.assertEqual(self.live(), table(upstream(), BY_HAND, valley(), patched(), patched(), valley()))
 
     def test_a_new_database_gets_no_slavery_valley(self):
