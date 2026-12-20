@@ -3,6 +3,9 @@
 #include "LeeroyBrcPolicy.h"
 #include "TestHarness.h"
 
+#include <cstdint>
+#include <vector>
+
 using namespace Leeroy::Brc;
 
 LEEROY_TEST(BrcPolicy_EncounterLine)
@@ -46,4 +49,57 @@ LEEROY_TEST(BrcPolicy_SavedRazAreaOutOfRangeIsTheFirst)
     CHECK_EQ(RazArea(2), 2u);
     CHECK_EQ(RazArea(3), 0u);
     CHECK_EQ(RazArea(4294967295u), 0u);
+}
+
+// Corla's beam comes from far behind a kneeling zealot. Whoever stands in it nearest its source takes it for them.
+LEEROY_TEST(BrcPolicy_BeamHitsTheNearestPlayerInIt)
+{
+    Point const source{ 573.7f, 905.2f };
+    Point const zealot{ 585.0f, 982.9f };
+    Point const besideZealot{ 584.6f, 980.0f };
+    Point const fartherOut{ 584.1f, 976.5f };
+    CHECK(BeamTarget(source, zealot, { besideZealot }) == 0u);
+    CHECK(BeamTarget(source, zealot, { besideZealot, fartherOut }) == 1u);
+    CHECK(BeamTarget(source, zealot, { fartherOut, besideZealot }) == 0u);
+}
+
+LEEROY_TEST(BrcPolicy_PlayerBesideTheBeamIsIgnored)
+{
+    Point const source{ 0.0f, 0.0f };
+    Point const zealot{ 0.0f, 80.0f };
+    CHECK(BeamTarget(source, zealot, { { 1.4f, 76.0f } }) == 0u);
+    CHECK(!BeamTarget(source, zealot, { { 1.6f, 76.0f } }));
+    CHECK(!BeamTarget(source, zealot, { { -1.6f, 76.0f } }));
+    CHECK(BeamTarget(source, zealot, { { 1.6f, 70.0f }, { 0.0f, 76.0f } }) == 1u);
+}
+
+LEEROY_TEST(BrcPolicy_NobodyInTheBeamMeansTheZealot)
+{
+    Point const source{ 0.0f, 0.0f };
+    Point const zealot{ 0.0f, 80.0f };
+    CHECK(!BeamTarget(source, zealot, {}));
+    CHECK(!BeamTarget(source, zealot, { { 0.0f, 84.0f } })); // fighting Corla, on the zealot's other side
+    CHECK(!BeamTarget(source, zealot, { { 0.0f, -2.0f } })); // behind the source
+    CHECK(!BeamTarget(zealot, zealot, { { 0.0f, 80.0f } })); // no beam at all
+}
+
+// Obsidius can't be fought while a warden lives. Living ones are counted, so a wipe or a restart locks nobody out.
+LEEROY_TEST(BrcPolicy_ObsidiusWaitsForHisWardens)
+{
+    CHECK(ObsidiusLocked(7, 0));
+    CHECK(ObsidiusLocked(1, 1));
+    CHECK(!ObsidiusLocked(0, 0)); // dead before the last restart, with Raz still caged
+    CHECK(!ObsidiusLocked(3, 2)); // Raz reached him and killed his guards
+}
+
+// What a boss leaves on players when they die with a mechanic in flight.
+LEEROY_TEST(BrcPolicy_EveryBossAuraOnPlayersIsListed)
+{
+    using Auras = std::vector<std::uint32_t>;
+    CHECK(PlayerAuras(0) == (Auras{ 75441, 82192 }));
+    CHECK(PlayerAuras(1) == (Auras{ 75697, 75732, 75823 }));
+    CHECK(PlayerAuras(2).empty());
+    CHECK(PlayerAuras(3) == (Auras{ 76031, 76628 }));
+    CHECK(PlayerAuras(4) == (Auras{ 76188, 76189 }));
+    CHECK(PlayerAuras(5).empty());
 }

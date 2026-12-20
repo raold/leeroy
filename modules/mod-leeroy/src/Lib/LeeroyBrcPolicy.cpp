@@ -2,8 +2,17 @@
 
 #include "LeeroyBrcPolicy.h"
 
+#include <array>
+#include <cmath>
+
 namespace Leeroy::Brc
 {
+namespace
+{
+// How far from the middle of the beam a player still stands in it: about a player's own reach.
+constexpr float BeamHalfWidth = 1.5f;
+}
+
 std::string_view EncounterEvent(State from, State to)
 {
     if (from == to || from == State::Loading)
@@ -36,5 +45,47 @@ std::uint32_t RazArea(std::uint32_t saved)
 bool RazMayMove(std::uint32_t from, std::uint32_t to, bool bossDone)
 {
     return bossDone && to == from + 1 && to <= 2;
+}
+
+std::optional<std::size_t> BeamTarget(Point source, Point zealot, std::vector<Point> const& players)
+{
+    float const dx = zealot.x - source.x;
+    float const dy = zealot.y - source.y;
+    float const length = std::hypot(dx, dy);
+    if (length <= 0.0f)
+        return std::nullopt;
+
+    std::optional<std::size_t> found;
+    float nearest = length;
+    for (std::size_t i = 0; i < players.size(); ++i)
+    {
+        float const px = players[i].x - source.x;
+        float const py = players[i].y - source.y;
+        float const along = (px * dx + py * dy) / length;
+        float const aside = std::abs(px * dy - py * dx) / length;
+        if (along <= 0.0f || along >= nearest || aside > BeamHalfWidth)
+            continue;
+        nearest = along;
+        found = i;
+    }
+    return found;
+}
+
+bool ObsidiusLocked(unsigned livingWardens, std::uint32_t razArea)
+{
+    return livingWardens > 0 && razArea < 2;
+}
+
+std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss)
+{
+    static std::array<std::vector<std::uint32_t>, 6> const auras = { {
+        { 75441, 82192 },        // Rom'ogg: Chains of Woe
+        { 75697, 75732, 75823 }, // Corla: Evolution, Twilight Evolution, Dark Command
+        {},                      // Karsh
+        { 76031, 76628 },        // Beauty: Magma Spit, Lava Drool
+        { 76188, 76189 },        // Obsidius: Twilight Corruption, Crepuscular Veil
+        {}                       // no such boss
+    } };
+    return auras[boss < auras.size() ? boss : auras.size() - 1];
 }
 }

@@ -3,9 +3,12 @@
 #ifndef MOD_LEEROY_BRC_POLICY_H
 #define MOD_LEEROY_BRC_POLICY_H
 
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Blackrock Caverns (map 645): the decisions of its scripts that need no game objects.
 namespace Leeroy::Brc
@@ -32,6 +35,23 @@ std::uint32_t RazArea(std::uint32_t saved);
 
 // Raz goes on to the next area only, and only once the boss he passes there is dead.
 bool RazMayMove(std::uint32_t from, std::uint32_t to, bool bossDone);
+
+// A place on the floor.
+struct Point
+{
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+// Corla's beam runs from its source to a zealot: which of the players takes it for the zealot, as a place in
+// `players`. The one nearest the source of those standing in it; nobody means it reaches the zealot.
+std::optional<std::size_t> BeamTarget(Point source, Point zealot, std::vector<Point> const& players);
+
+// Obsidius can't be fought while one of his wardens lives and Raz has not come to him.
+bool ObsidiusLocked(unsigned livingWardens, std::uint32_t razArea);
+
+// The auras a boss can leave on players, to take off when the fight ends. By the boss's number in the instance.
+std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
 }
 
 #endif

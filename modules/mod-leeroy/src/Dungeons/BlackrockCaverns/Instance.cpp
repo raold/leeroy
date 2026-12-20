@@ -108,6 +108,11 @@ struct instance_blackrock_caverns : public InstanceScript
 
         Record(boss, EncounterEvent(from, StateOf(state)));
 
+        // A boss can die or win with a mechanic in flight: nobody stays held, changed or burning afterwards.
+        if (from == State::InProgress)
+            for (uint32 aura : PlayerAuras(boss))
+                DoRemoveAurasDueToSpellOnPlayers(aura);
+
         if (boss == DATA_ROMOGG_BONECRUSHER && state == DONE && GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_ROMOGG)
             if (Creature* raz = GetCreature(DATA_RAZ_THE_CRAZED))
                 if (raz->IsAIEnabled)
@@ -199,4 +204,9 @@ void AddSC_leeroy_blackrock_caverns()
 {
     Leeroy::Brc::RegisterInstance();
     Leeroy::Brc::RegisterTrash();
+    Leeroy::Brc::RegisterRomogg();
+    Leeroy::Brc::RegisterCorla();
+    Leeroy::Brc::RegisterKarsh();
+    Leeroy::Brc::RegisterBeauty();
+    Leeroy::Brc::RegisterObsidius();
 }

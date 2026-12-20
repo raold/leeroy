@@ -52,6 +52,15 @@ enum CreatureId : uint32
 
     NPC_RAZ_THE_CRAZED = 39670,
     NPC_FIRE_CYCLONE = 40164,
+    NPC_TWILIGHT_ZEALOT = 50284,
+    NPC_EVOLVED_TWILIGHT_ZEALOT = 39987,
+    NPC_LUCKY = 40008,
+    NPC_SPOT = 40011,
+    NPC_BUSTER = 40013,
+    NPC_RUNTY = 40015,
+    NPC_TWILIGHT_ELEMENT_WARDEN = 40017,
+    NPC_SHADOW_OF_OBSIDIUS = 40817,
+    NPC_INVISIBLE_STALKER = 39842,
     NPC_QUAKE = 40401,
     NPC_ANGERED_EARTH = 50376,  // heroic
     NPC_BOUND_FLAMES = 50417    // heroic
@@ -67,6 +76,11 @@ inline AI* GetBlackrockCavernsAI(T* obj)
 
 void RegisterInstance();
 void RegisterTrash();
+void RegisterRomogg();
+void RegisterCorla();
+void RegisterKarsh();
+void RegisterBeauty();
+void RegisterObsidius();
 }
 
 #endif
