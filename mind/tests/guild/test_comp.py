@@ -336,3 +336,53 @@ def test_select_does_not_mutate_candidates_required_list_or_targets():
     select(cands, required=required)
     assert cands == original and required == [101, 101]
     assert TARGETS == {10: (2, 3, 5), 25: (3, 6, 16)}
+
+
+def lifted(cands, guids, level=85):
+    return [replace(c, level=level) if c.guid in guids else c for c in cands]
+
+
+def test_candidates_keep_the_members_level():
+    members = [member(101, "Arkon", 1, 2), member(102, "Belra", 5, 0, level=85)]
+    result = candidates_from(members, {m.guid: persona(m.guid, m.name) for m in members}, {}, {}, set())
+    assert [(c.level, c.available) for c in result] == [(80, True), (85, True)]
+
+
+def test_level_80_members_are_picked_before_lifted_ones_whatever_their_rank():
+    cands = [replace(c, guild_role="officer", bench_streak=9) if c.level > 80 else c
+             for c in lifted(pool(4, 8, 20), {101, 105, 106, 113, 114, 115, 116})]
+    result = select_comp(25, cands, must_include=(), human_in_raid=False, seed=1, level_80_first=True)
+    assert Counter(result.roles.values()) == {"tank": 3, "healer": 6, "damage": 16}
+    assert not set(result.members) & {101, 105, 106, 113, 114, 115, 116}
+    assert set(result.bench) == {101, 105, 106, 113, 114, 115, 116}
+    # Every other raid picks as before: rank first.
+    assert {101, 105, 106} < set(select(cands, 25, human=False).members)
+
+
+def test_a_level_80_member_beats_a_lifted_one_of_a_rarer_class():
+    cands = pool(2, 3, 0) + [candidate(201 + i, cls=8) for i in range(5)] + [candidate(210, cls=9, level=85)]
+    result = select_comp(10, cands, must_include=(), human_in_raid=False, seed=1, level_80_first=True)
+    assert 210 not in result.members and {201, 202, 203, 204, 205} < set(result.members)
+
+
+def test_lifted_members_fill_the_seats_no_level_80_member_can_take():
+    cands = lifted(pool(2, 3, 5), {102, 106})
+    result = select_comp(10, cands, must_include=(), human_in_raid=False, seed=1, level_80_first=True)
+    assert len(result.members) == 10 and {102, 106} < set(result.members) and not result.shortfall
+
+
+def test_level_80_members_head_the_bench_that_fills_empty_seats():
+    cands = lifted(pool(2, 3, 9), {106, 107})
+    result = select_comp(10, cands, must_include=(), human_in_raid=False, seed=1, level_80_first=True)
+    assert len(result.bench) == 4 and set(result.bench[2:]) == {106, 107}
+
+
+def test_a_level_80_tank_and_loot_officer_lead_before_lifted_ones():
+    cands = [*lifted(lead_pool(), {101, 104}),
+             candidate(110, guild_role="officer", officer_title="Raid Lead, DKP", attended_30d=50)]
+    picked = leads(cands, level_80_first=True)
+    assert (picked.tank_guid, picked.loot_guid) == (107, 110)
+    assert leads(cands) == Leads(101, 101, 104)
+    # With nobody else to tank or hand out the loot, a lifted member still does.
+    alone = lifted(lead_pool(), {101, 104, 107})
+    assert leads(alone, level_80_first=True) == Leads(101, 101, 104)

@@ -82,8 +82,9 @@ async def finish(roster, command, avg=243):
 def test_regear_members_are_the_cast_only():
     members = [member(1, "Testmage", 8, 2), member(101, "Aster", 5, 1),
                replace(member(102, "Birch", 8, 2), rank=0), member(103, "Cedar", 1, 2, level=79),
-               member(104, "Dahl", 9, 2, online=False)]
-    # Never the owner (1), never a rank-0 row, never a member under 80; offline members still count.
+               member(104, "Dahl", 9, 2, online=False), member(105, "Ember", 11, 2, level=81)]
+    # Never the owner (1), a rank-0 row, a member under 80 or one past it, whose gear the regear would destroy;
+    # offline members still count.
     assert regear_members(members, 1) == [101, 104]
 
 
@@ -357,6 +358,22 @@ async def test_members_who_leave_the_cast_are_dropped(cast):
     await roster.maybe_regear()
     assert regears(cast)[-1].guids == (101, 102, 105)
     assert state(cast)["dropped"] == [103, 104]
+
+
+@_run_async
+async def test_members_lifted_past_80_are_dropped(cast):
+    roster = await regearing(cast)
+    await roster.maybe_regear()
+    command = regears(cast)[-1]
+    # Native refuses one it finds above 80; the other is seen at her new level before the next batch.
+    await roster.on_job(done(command, guids=(), skipped=[JobSkip(102, "above_80")]
+                             + [JobSkip(g, "in_combat") for g in command.guids if g != 102]))
+    assert state(cast)["dropped"] == [102] and "102" not in state(cast)["wait"]
+    cast.members[104] = replace(cast.members[104], level=85)
+    await advance(cast, REGEAR_WAIT)
+    await roster.maybe_regear()
+    assert regears(cast)[-1].guids == (101, 103, 105)
+    assert state(cast)["dropped"] == [102, 104]
 
 
 @_run_async

@@ -26,6 +26,11 @@ std::uint32_t TopUpMissing(std::uint32_t have, std::uint32_t target)
     return have < target ? target - have : 0;
 }
 
+std::uint32_t TopUpFoodFloor(std::uint32_t level)
+{
+    return level > 9 ? level - 9 : 0;
+}
+
 std::vector<std::uint32_t> TopUpFoodCategories(bool hasFood, bool hasDrink, std::uint32_t maxMana)
 {
     std::vector<std::uint32_t> categories;

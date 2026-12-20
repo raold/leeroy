@@ -53,6 +53,7 @@ inline bool GearUpExpired(std::chrono::steady_clock::time_point started,
 struct RegearTarget
 {
     bool human = false, cast = false, randomAccount = false;
+    std::uint32_t level = 0;
 };
 
 inline std::string_view RegearRefusal(RegearTarget const& t)

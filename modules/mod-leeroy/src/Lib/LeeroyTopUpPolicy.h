@@ -18,6 +18,8 @@ struct TopUpState
 bool TopUpAllowed(TopUpState const& state, std::uint64_t cooldownMs);
 std::vector<std::uint32_t> TopUpOrder(std::vector<std::uint32_t> members, std::uint32_t lastHandled);
 std::uint32_t TopUpMissing(std::uint32_t have, std::uint32_t target);
+// The lowest required level of the food and drink a member of this level is given.
+std::uint32_t TopUpFoodFloor(std::uint32_t level);
 // Spell categories used by ordinary food (11) and drink (59).
 std::vector<std::uint32_t> TopUpFoodCategories(bool hasFood, bool hasDrink, std::uint32_t maxMana);
 }
