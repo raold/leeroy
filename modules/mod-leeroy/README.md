@@ -2063,12 +2063,12 @@ itself at its next start, as it does every `.sql` under a module's `data/sql/`. 
 ## The Dungeon Finder and Raid Browser above 83
 
 Northrend's dungeons, heroics, raids and the two random Lich King entries end at level 80 or 83 in `LFGDungeons.dbc`.
-`data/sql/db-world/leeroy_level90_lfg.sql` ends those 54 at 90 through `lfgdungeons_dbc`, and changes nothing else in them.
+`data/sql/db-world/leeroy_level90_lfg.sql` ends those 54 at 90 through `lfgdungeons_dbc`. Nothing else in them changes.
 
 - **It acts at the next worldserver start, whatever the level cap is:** the finder compares with the character's own
   level. It only gives entries back to characters above 80.
-- **The client needs the same maximum levels** in its own `LFGDungeons.dbc`, or it hides the entries. That patch is built
-  from this file and stays local, because the rest of the table is Blizzard's.
+- **The client needs the same maximum levels** in its own `LFGDungeons.dbc`, or it hides the entries. That patch is
+  built from this file and stays local, because the rest of the table is Blizzard's.
 - **Change it** in `tools/level90_lfg.py <LFGDungeons.dbc>`; `--check` says whether the committed files are current.
 - **Undo it** with the worldserver stopped: remove the file from `data/sql/db-world/`, then run
   `data/rollback/leeroy_level90_lfg_rollback.sql` on `acore_world` by hand.
