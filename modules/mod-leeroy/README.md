@@ -2153,6 +2153,16 @@ itself at its next start, as it does every `.sql` under a module's `data/sql/`. 
   once: the core looks crit and dodge per Agility up by the character's own level, so a druid, shaman, warlock, priest
   or hunter already above 80 drops to the rate its level 80 row implies.
 
+**Items.** `leeroy_level90_items_<dungeon>.sql` holds a dungeon's items, first Blackrock Caverns' 29 normal-mode ones.
+They keep their real ids, names and item levels, but their stats, damage and armour follow our own curve
+(`tools/level90_items.py`), and each looks like a stock item. The rows alone drop nowhere: the dungeon needs loot rows.
+
+- **Add a dungeon** as a batch file in `tools/level90_items/` (bosses and their drops, each item's role and look), then
+  run the tool. It needs MoP Classic's own tables, which are not in this repo. It refuses what it has no rule for, such
+  as sockets, and any id already taken.
+- **The client** needs the same `item_dbc` rows in its own `Item.dbc`, or the items show as question marks.
+- **Never delete an item's rows** once somebody owns one. Stop the loot instead.
+
 **Battleground and arena brackets.** Levels 80 to 90 share one bracket on every map, so he can queue with a level-80
 group. The rows are mod-individual-progression's (`pvp_brackets.sql`, `patches/mod-individual-progression/0003`). That
 file no longer drops `pvpdifficulty_dbc`, only its own rows 1 to 113, so Slavery Valley's rows 114 and 115 survive when

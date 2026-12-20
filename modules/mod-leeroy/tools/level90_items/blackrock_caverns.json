@@ -1,0 +1,45 @@
+{
+ "name": "Blackrock Caverns",
+ "map": 645,
+ "bosses": [
+  {"entry": 39665, "name": "Rom'ogg Bonecrusher", "drops": 1, "items": [
+   {"id": 55278, "name": "Inquisition Robes", "role": "caster", "look": 37641},
+   {"id": 55279, "name": "Manacles of Pain", "role": "caster", "look": 37138},
+   {"id": 55776, "name": "Skullcracker Ring", "role": "agility", "look": 37151},
+   {"id": 55777, "name": "Torturer's Mercy", "role": "caster", "look": 37681},
+   {"id": 55778, "name": "Shield of the Iron Maiden", "role": "tank", "look": 37162}
+  ]},
+  {"entry": 39679, "name": "Corla, Herald of Twilight", "drops": 1, "items": [
+   {"id": 55263, "name": "Renouncer's Cowl", "role": "agility", "look": 37726},
+   {"id": 55264, "name": "Armbands of Change", "role": "caster", "look": 37634},
+   {"id": 55265, "name": "Signet of Transformation", "role": "strength", "look": 37186},
+   {"id": 55266, "name": "Grace of the Herald", "role": "agility", "look": 38081, "spell": 65025},
+   {"id": 55267, "name": "Corla's Baton", "role": "caster", "look": 37177}
+  ]},
+  {"entry": 39698, "name": "Karsh Steelbender", "drops": 1, "items": [
+   {"id": 55268, "name": "Bracers of Cooled Anger", "role": "strength", "look": 37217},
+   {"id": 55269, "name": "Heat Wave Leggings", "role": "caster", "look": 37818},
+   {"id": 55270, "name": "Burned Gatherings", "role": "tank", "look": 37728},
+   {"id": 55271, "name": "Quicksilver Amulet", "role": "caster", "look": 44682},
+   {"id": 55272, "name": "Steelbender's Masterpiece", "role": "agility", "look": 37181}
+  ]},
+  {"entry": 39700, "name": "Beauty", "drops": 1, "items": [
+   {"id": 55273, "name": "Beauty's Chew Toy", "role": "agility", "look": 37374},
+   {"id": 55274, "name": "Beauty's Plate", "role": "tank", "look": 37735},
+   {"id": 55275, "name": "Beauty's Silken Ribbon", "role": "caster", "look": 37680},
+   {"id": 55276, "name": "Kibble", "role": "caster", "look": 43382},
+   {"id": 55277, "name": "Beauty's Favorite Bone", "role": "caster", "look": 13030}
+  ]},
+  {"entry": 39705, "name": "Ascendant Lord Obsidius", "drops": 2, "items": [
+   {"id": 55779, "name": "Raz's Pauldrons", "role": "strength", "look": 37627},
+   {"id": 55780, "name": "Twitching Shadows", "role": "agility", "look": 43406},
+   {"id": 55781, "name": "Carrier Wave Pendant", "role": "tank", "look": 37646},
+   {"id": 55782, "name": "Amber Messenger", "role": "agility", "look": 37615},
+   {"id": 55784, "name": "Clutches of Dying Light", "role": "caster", "look": 37625},
+   {"id": 55785, "name": "Willowy Crown", "role": "caster", "look": 47217},
+   {"id": 55786, "name": "Kyrstel Mantle", "role": "caster", "look": 37691},
+   {"id": 55787, "name": "Witching Hourglass", "role": "caster", "look": 28034, "spell": 60490},
+   {"id": 55788, "name": "Crepuscular Shield", "role": "caster", "look": 37216}
+  ]}
+ ]
+}
