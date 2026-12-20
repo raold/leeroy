@@ -27,17 +27,20 @@ spot came back inside the stop and stayed (`arrived`: nothing to follow), with w
 it began in its hold (follow_start). It passes with no death and members following every leg (at most 2% of the timed
 starts never moved); the humanizer A/B (`humanizer-ab --case poison-follow`) reads the rest.
 
-`lead-cross` is the owner's own lead across the lanes, the hold the 2026-12-19 report found. The hazard filter held his
-party at the hall's ledge while slimes walked, because the navmesh cut every straight leg toward him. Here the members
-take his addN habits with no clear and stand a yard off the edge of the trench south-east of the lanes' ends, with lane
-3's slimes within 20 yards. He walks from beside them across the lanes' ends to (3050, -3136). He is unattackable, so
-no slime blows up on him. It passes with:
+`lead-cross` is the owner's own lead, the hold the 2026-12-19 report found. The hazard filter held his party at the
+hall's ledge while slimes walked: the spot pickers had clamped the bots onto it, and the navmesh cut every straight leg
+toward him. Here the members take his addN habits with no clear. He stands across the trench east of the lanes' ends,
+and each member stands where the core's own clamp (CheckCollisionAndGetValidCoords) from its start on the hall's floor
+toward him stops, against the trench's ledge, with lane 1's slimes within 20 yards. He stands there LEAD_STAND_MS, then
+walks to (3050, -3136); the walk round to him goes through the trench's south end. He is unattackable, so no slime blows
+up on him. It passes with:
 - no hit and no death;
 - no member held for more than 3 s in a row: standing still while stock follow wanted it to move, as the fixture sees
   it, and mod-leeroy's own `living_poison_routes hold_max_ms` when the build logs it;
 - every member within 10 yards of him within 15 s of his stop.
-The run measured something only if at least LEAD_MIN_LEDGE members stood against the ledge when he set out (their
-straight raycast 4 yards toward his stop came back cut short), he reached his stop, and mod-leeroy's own routes lines
+The run measured something only if at least LEAD_MIN_LEDGE members stood against the ledge when the lead began (their
+straight raycast 4 yards toward their own follow spot came back cut short), he stood LEAD_STAND_MS before he walked, he
+reached his stop, and mod-leeroy's own routes lines
 show the navmesh refusal: a path the navmesh cut short (`PATHFIND_INCOMPLETE` in `rejected_types`, with
 `path_rejected`) or a walk given back (`yielded`); on a build that logs `yielded`, its moving leg also held a member or
 gave a walk back. The gate is a red baseline (`gate(baseline=True)`: a build without the fix, fc56544b, fails on a
@@ -82,6 +85,8 @@ FOLLOW_STILL_SHARE = 0.02
 # - no member is held longer than LEAD_HOLD_LIMIT_MS in a row;
 # - every member comes within LEAD_NEAR_YARDS of him within LEAD_NEAR_WITHIN_MS of his stop.
 LEAD_MIN_LEDGE = 5
+# He stands across the trench this long before he walks (DojoPoisonGeometry.h, LeadStandMs).
+LEAD_STAND_MS = 10000
 LEAD_HOLD_LIMIT_MS = 3000
 LEAD_NEAR_YARDS = 10.0
 LEAD_NEAR_WITHIN_MS = 15000
@@ -468,7 +473,7 @@ def lead_valid(lead):
     agrees with them. Its limits must be the verdict's own."""
     if not isinstance(lead, dict) or type(lead.get("set_out")) is not bool:
         return False
-    if any(type(lead.get(key)) is not int for key in ("stop_ms", "moves", "ledge_members", "hold_limit_ms",
+    if any(type(lead.get(key)) is not int for key in ("stop_ms", "moves", "walk_ms", "ledge_members", "hold_limit_ms",
                                                          "near_within_ms")):
         return False
     if (lead["hold_limit_ms"] != LEAD_HOLD_LIMIT_MS or lead["near_within_ms"] != LEAD_NEAR_WITHIN_MS
@@ -492,19 +497,25 @@ def lead_valid(lead):
         return False
     if not lead["set_out"] and (lead["moves"] or lead["stop_ms"] >= 0 or lead["ledge_members"]):
         return False
-    # Near is counted from his stop only, and the navmesh's refusal from his set-out.
+    # He walks only after his stand, and stops only after he walked.
+    if (lead["moves"] == 0) != (lead["walk_ms"] == -1) or (lead["moves"] and lead["walk_ms"] < LEAD_STAND_MS):
+        return False
+    if lead["stop_ms"] >= 0 and (lead["moves"] == 0 or lead["stop_ms"] < lead["walk_ms"]):
+        return False
+    # Near is counted from his stop only, and the navmesh's refusal from the lead's start.
     if not lead["set_out"] and any(m["cut_ms"] for m in members):
         return False
     return lead["stop_ms"] >= 0 or all(m["near_ms"] == -1 for m in members)
 
 
 def lead_summary(lead):
-    """The lead-cross case's readout: his stop and walks, the ledge count, the longest hold and the members over the
-    limit, when each member came near him after his stop (never: -1), and how long after he set out the navmesh cut
-    short a walk stock follow wanted (`cut_ms`, each member's and their sum)."""
+    """The lead-cross case's readout: when he walked, his stop and walks, the ledge count, the longest hold and the
+    members over the limit, when each member came near him after his stop (never: -1), and how long in the lead the
+    navmesh cut short the leg toward a member's follow spot while stock follow wanted it on (`cut_ms`, each member's
+    and their sum)."""
     members = sorted(lead["members"], key=lambda m: m["slot"])
     near = [m["near_ms"] for m in members]
-    return dict(stop_ms=lead["stop_ms"], moves=lead["moves"], ledge_members=lead["ledge_members"],
+    return dict(walk_ms=lead["walk_ms"], stop_ms=lead["stop_ms"], moves=lead["moves"], ledge_members=lead["ledge_members"],
                 hold_max_ms=max(m["hold_max_ms"] for m in members),
                 held_over_limit=sum(1 for m in members if m["hold_max_ms"] > LEAD_HOLD_LIMIT_MS),
                 near_max_ms=max(near) if min(near) >= 0 else None,
@@ -533,7 +544,7 @@ def lead_evidence_problems(counts):
 
 def lead_red(record):
     """A lead-cross run that met the ledge's hold and failed on it, the red baseline's receipt: it stopped cleanly, has
-    no plumbing problem (so the navmesh cut a walk short after he set out, lead_summary's `cut_ms`), no member died,
+    no plumbing problem (so the navmesh cut a leg short in the lead, lead_summary's `cut_ms`), no member died,
     mod-leeroy's filter held members itself (`waits`), and a member was held over the limit (by the fixture or by
     mod-leeroy's own log) or did not come near him in time. A hit alone is no red, and a death makes none: a dead
     member never comes near him, and the baseline is about the hold. Stillness the filter never caused is no red
@@ -679,24 +690,24 @@ def verdict(o, counts, *, token, case):
         elif not counts.get("hazard_samples") or not counts.get("bot_samples"):
             plumbing.append("hazard-aware bots never sampled a Living Poison: the owner's group was not aware")
     if case == "lead-cross":
-        # The case's own evidence that it met the hold: his walk from the ledge to his stop, with members against it.
+        # The case's own evidence that it met the hold: members against the ledge, his stand across it, his stop.
         lead = o.get("lead")
         if not lead_valid(lead):
             plumbing.append("invalid lead")
         else:
             if not lead["set_out"]:
-                plumbing.append("the owner never set out from the ledge")
+                plumbing.append("the owner's lead never began (the party never stood on its clamps)")
             elif lead["stop_ms"] < 0:
                 plumbing.append("the owner never reached his stop")
             if lead["ledge_members"] < LEAD_MIN_LEDGE:
-                plumbing.append(f"{lead['ledge_members']} of 9 members stood against the ledge when he set out (needs "
+                plumbing.append(f"{lead['ledge_members']} of 9 members stood against the ledge when the lead began (needs "
                                 f"{LEAD_MIN_LEDGE}): the run met no navmesh refusal")
             if lead["set_out"] and not any(m["cut_ms"] for m in lead["members"]):
-                plumbing.append("no member met a navmesh refusal after he set out (stock follow wanting it on while "
-                                "the straight walk toward his stop was cut short): the lead never met the hold")
+                plumbing.append("no member met a navmesh refusal in the lead (stock follow wanting it on while the leg "
+                                "toward its follow spot was cut short): the lead never met the hold")
         # mod-leeroy's own evidence that the run met the hold. Its routes lines are per minute from the job's start, so
-        # they also count the settle before he sets out; the fixture's `cut_ms` above is what scopes the refusal to
-        # the lead.
+        # they also count the placing before the lead; the fixture's `cut_ms` above is what scopes the refusal to the
+        # lead.
         plumbing += lead_evidence_problems(counts)
     if case == "rest" and (not o["rest_latched"] or o["first_rest_samples"] < LATCH_SAMPLES):
         plumbing.append("Smart Rest never latched the party: the rest case was not exercised")

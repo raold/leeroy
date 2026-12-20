@@ -245,22 +245,42 @@ inline float LaneYards(float x, float y, WalkPoint head, WalkPoint end)
     return std::hypot(x - (head.x + vx * t), y - (head.y + vy * t));
 }
 
-// The `lead-cross` case (DojoPoison.cpp): the owner leads his addN party (stock follow under him, no clear) from the
-// hall's ledge across the lanes' ends to his stop, as live on 2026-12-19, when his party stood at the ledge while the
-// slimes walked. The trench the lanes walk into runs south-east from lane 3's end. Its north-east edge is reachable
-// floor from which every straight line toward his stop leaves the navmesh within a few yards (the core's raycast comes
-// back PATHFIND_INCOMPLETE), and lane 3's slimes come within 20 yards of it (kHazardMovingNearYards: the hazard
-// filter's moving leg engages). The spots come from the live navmesh tile (5332637.mmtile). Each member stands a yard
-// off the edge, where that line is cut at 2 to 2.5 yards, 7.6 to 17.1 yards from lane 3's walk. The owner stands 3
-// yards farther from the edge. The stop is on the hall's floor, beyond the hazard job's 70-yard scan of every lane.
-inline constexpr std::array<WalkPoint, 9> LedgeSpots{{{3163.0f, -3170.5f, 294.06f}, {3163.8f, -3171.3f, 294.06f},
-    {3164.8f, -3172.1f, 294.06f}, {3165.8f, -3172.9f, 294.06f}, {3166.5f, -3173.7f, 294.06f},
-    {3167.5f, -3174.5f, 294.06f}, {3168.5f, -3175.3f, 294.06f}, {3169.2f, -3176.1f, 294.06f},
-    {3170.2f, -3176.9f, 294.06f}}};
-inline constexpr WalkPoint LedgeOwner{3169.5f, -3173.7f, 294.06f};
+// The `lead-cross` case (DojoPoison.cpp): the owner leads his addN party (stock follow under him, no clear) while his
+// party stands against the hall's ledge, as live on 2026-12-19, when the hazard filter held it there while the slimes
+// walked. East of the lanes' ends a trench of liquid runs the length of the hall, level with the floor. South of about x
+// 3166 the navmesh does not join it to the floor in a straight line: every raycast from the floor across it comes back
+// PATHFIND_INCOMPLETE, while a walk to the floor beyond it goes round through the trench's south end (about 120 yards
+// for 26 to 28 in a straight line; the dojo's own tiles, read by a raycast as the core's, 2026-12-20). Live, the spot
+// pickers (Map::CheckCollisionAndGetValidCoords) clamped the bots onto that ledge, and from there every leg toward him
+// is cut at once. So each member starts on the floor west of the trench (LedgeStarts, one row 1.5 yards apart) and is
+// set down where the core's own clamp from there toward him stops; the clamps lie 9.5 to 18 yards from lane 1's walk,
+// so its slimes engage the filter's moving leg (20 yards). He stands across the trench (LedgeOwner) LeadStandMs, then
+// walks to his stop on the hall's floor, beyond the hazard job's 70-yard scan of every lane.
+inline constexpr std::array<WalkPoint, 9> LedgeStarts{{{3112.0f, -3150.f, 294.06f}, {3113.5f, -3150.f, 294.06f},
+    {3115.0f, -3150.f, 294.06f}, {3116.5f, -3150.f, 294.06f}, {3118.0f, -3150.f, 294.06f},
+    {3119.5f, -3150.f, 294.06f}, {3121.0f, -3150.f, 294.06f}, {3122.5f, -3150.f, 294.06f},
+    {3124.0f, -3150.f, 294.06f}}};
+inline constexpr WalkPoint LedgeOwner{3116.f, -3188.f, 294.06f};
 inline constexpr WalkPoint LedgeStop{3050.f, -3136.f, 294.24f};
+inline constexpr std::uint32_t LeadStandMs = 10000;
+// A clamp the case keeps: within the moving leg's reach of a lane's walk (kHazardMovingNearYards, 20), so the filter
+// answers follow there, and at least 7 yards off every walk, so no slime blows up on a member as it stands.
+inline constexpr float LedgeLaneReachYards = 20.f, LedgeLaneClearYards = 7.f;
+inline bool LedgeClampOk(float x, float y)
+{
+    bool reached = false;
+    for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
+    {
+        float const yards = LaneYards(x, y, LaneHeads[lane], LaneEnds[lane]);
+        if (yards < LedgeLaneClearYards)
+            return false;
+        reached = reached || yards < LedgeLaneReachYards;
+    }
+    return reached;
+}
 // The hazard leg's first candidate lies this far toward the goal (kHazardMovingLegYards). A member whose straight
-// raycast that far toward his stop is cut short stands against the ledge, where the filter held it before 2026-12-19.
+// raycast that far toward its own follow spot is cut short stands against the ledge, where the filter held it before
+// 2026-12-19.
 inline constexpr float LedgeProbeYards = 4.f;
 // The pass: no member is held more than LeadHoldLimitMs in a row, and every member comes within LeadNearYards of him
 // within LeadNearWithinMs of his stop.

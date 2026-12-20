@@ -226,31 +226,45 @@ DOJO_TEST(the_follow_walk_stays_beyond_the_hazard_scan_of_every_lane)
     CHECK(std::fabs(LaneYards(3158.8f, -3174.2f, LaneHeads[2], LaneEnds[2]) - 10.f) < 0.01f);
 }
 
-DOJO_TEST(the_ledge_stands_in_reach_of_lane_three_off_every_walk_and_his_stop_beyond_the_scan)
+DOJO_TEST(the_party_starts_in_a_row_on_the_floor_west_of_the_trench_and_he_stands_across_it)
 {
-    // Lane 3's slimes engage the filter's moving leg (20 yards) for every member, and no member stands in a walk or
-    // on its end, where a slime would blow up at the start (1.5 yards; the blast is 5).
-    for (WalkPoint const& spot : LedgeSpots)
+    // One row 1.5 yards apart on the hall's floor, west of the trench (its edge runs near y -3156 there), from which
+    // the core's clamp toward him stops on the trench's ledge; he stands on the floor east of it, within 45 yards in a
+    // straight line of every start, while the walk round through the trench's south end is about 120 yards.
+    for (std::size_t i = 0; i < LedgeStarts.size(); ++i)
     {
-        CHECK(LaneYards(spot.x, spot.y, LaneHeads[2], LaneEnds[2]) < 20.f);
-        for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
-            CHECK(LaneYards(spot.x, spot.y, LaneHeads[lane], LaneEnds[lane]) >= 7.f);
-        CHECK(std::hypot(spot.x - LedgeOwner.x, spot.y - LedgeOwner.y) < 10.f); // with him when he sets out
+        CHECK(LedgeStarts[i].y == LedgeStarts[0].y);
+        CHECK(LedgeStarts[i].y > -3155.f);
+        if (i)
+            CHECK(std::fabs(LedgeStarts[i].x - LedgeStarts[i - 1].x - 1.5f) < 0.01f);
+        CHECK(std::hypot(LedgeOwner.x - LedgeStarts[i].x, LedgeOwner.y - LedgeStarts[i].y) < 45.f);
     }
-    // Members a yard apart along the edge, from its end nearest the lane.
-    for (std::size_t i = 1; i < LedgeSpots.size(); ++i)
-    {
-        float const apart = std::hypot(LedgeSpots[i].x - LedgeSpots[i - 1].x, LedgeSpots[i].y - LedgeSpots[i - 1].y);
-        CHECK(apart > 1.f && apart < 1.6f);
-        CHECK(LaneYards(LedgeSpots[i].x, LedgeSpots[i].y, LaneHeads[2], LaneEnds[2])
-            > LaneYards(LedgeSpots[i - 1].x, LedgeSpots[i - 1].y, LaneHeads[2], LaneEnds[2]));
-    }
+    CHECK(LedgeOwner.y < -3177.f);
+    // He stands there at least 10 s before he walks (the ruling for the reworked case).
+    static_assert(LeadStandMs >= 10000);
     // His stop: the hazard job's scan (70 yards) holds no slime there, so the party ends out of every lane's reach.
     for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
         CHECK(LaneYards(LedgeStop.x, LedgeStop.y, LaneHeads[lane], LaneEnds[lane]) >= 70.f);
-    // The walk from the ledge to his stop crosses the lanes: the stop lies past every lane's walk from the ledge.
-    for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
-        CHECK(LedgeStop.x < LaneEnds[lane].x && LedgeOwner.x > LaneEnds[lane].x);
+}
+
+DOJO_TEST(a_clamp_is_kept_only_in_reach_of_a_lane_and_off_every_walk)
+{
+    // The clamps the dojo's navmesh gives for LedgeStarts toward LedgeOwner (a raycast as the core's, 2026-12-20): 9.5
+    // to 18 yards from lane 1's walk, so its slimes engage the filter's moving leg (20 yards) and none blows up on a
+    // member (1.5 yards; the blast is 5).
+    std::array<WalkPoint, 9> const clamps{{{3113.30f, -3162.31f, 293.71f}, {3114.30f, -3162.09f, 293.71f},
+        {3115.31f, -3161.89f, 293.71f}, {3116.35f, -3161.70f, 293.71f}, {3117.39f, -3161.50f, 293.71f},
+        {3118.46f, -3161.30f, 293.71f}, {3119.54f, -3161.10f, 293.71f}, {3120.64f, -3160.89f, 293.71f},
+        {3121.75f, -3160.68f, 293.71f}}};
+    for (WalkPoint const& c : clamps)
+        CHECK(LedgeClampOk(c.x, c.y));
+    CHECK(!LedgeClampOk(3112.f, -3175.f));   // no lane within 20 yards: no moving leg, no hold to measure
+    CHECK(!LedgeClampOk(3126.f, -3157.f));   // 4.3 yards from lane 1's end
+    CHECK(!LedgeClampOk(3146.f, -3162.f));   // 3.8 yards from lane 2's end
+    // Past lane 1's end along its walk: 7.2 yards is kept, 6.8 is not.
+    float const ux = (LaneEnds[0].x - LaneHeads[0].x) / 37.74f, uy = (LaneEnds[0].y - LaneHeads[0].y) / 37.74f;
+    CHECK(LedgeClampOk(LaneEnds[0].x + 7.2f * ux, LaneEnds[0].y + 7.2f * uy));
+    CHECK(!LedgeClampOk(LaneEnds[0].x + 6.8f * ux, LaneEnds[0].y + 6.8f * uy));
 }
 
 DOJO_TEST(a_hold_runs_from_its_first_still_tick_and_any_move_or_busy_tick_ends_it)

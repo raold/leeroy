@@ -1189,11 +1189,12 @@ def lead_member(i, ledge=True, hold=900, near=4000, cut=600):
 
 
 def lead_block(members=None, **changes):
-    """The native lead block of a clean run: he set out from the ledge with every member against it, walked once to
-    his stop, and every member stood near him 4 s after it, none held longer than 0.9 s; after he set out, the navmesh
-    cut short a walk stock follow wanted for 0.6 s of each member's lead."""
+    """The native lead block of a clean run: the lead began with every member clamped against the trench's ledge and
+    him across it, he stood there 10 s, walked once to his stop, and every member stood near him 4 s after it, none
+    held longer than 0.9 s; in the lead, the navmesh cut short the leg toward a member's follow spot while stock
+    follow wanted it on for 0.6 s of each member's lead."""
     members = members if members is not None else [lead_member(i) for i in range(9)]
-    block = dict(set_out=True, stop_ms=21000, moves=1, ledge_members=sum(m["ledge"] for m in members),
+    block = dict(set_out=True, stop_ms=21000, moves=1, walk_ms=10000, ledge_members=sum(m["ledge"] for m in members),
                  stop=[3050.0, -3136.0], probe_yards=4.0, hold_limit_ms=3000, near_yards=10.0, near_within_ms=15000,
                  members=members)
     block.update(changes)
@@ -1265,9 +1266,11 @@ class LeadCrossTest(unittest.TestCase):
                  (dict(lead=lead_block([lead_member(i, near=-1) for i in range(9)], stop_ms=-1, moves=3)),
                   "never reached his stop"),
                  (dict(lead=lead_block([lead_member(i, cut=0) for i in range(9)])),
-                  "no member met a navmesh refusal after he set out"),
+                  "no member met a navmesh refusal in the lead"),
                  (dict(lead=lead_block([lead_member(i, ledge=False, near=-1, cut=0) for i in range(9)], set_out=False,
-                                       stop_ms=-1, moves=0)), "never set out"),
+                                       stop_ms=-1, moves=0, walk_ms=-1)), "lead never began"),
+                 (dict(lead=lead_block([lead_member(i, near=-1) for i in range(9)], stop_ms=-1, moves=0, walk_ms=-1)),
+                  "never reached his stop"),
                  (dict(slime_seen_samples=0), "no Living Poison slime"),
                  (dict(lead=None), "invalid lead"))
         for changes, words in cases:
@@ -1314,8 +1317,14 @@ class LeadCrossTest(unittest.TestCase):
                 lambda b: b["members"][5].update(cut_ms=-1),
                 lambda b: b["members"][6].update(cut_ms=0.5),
                 lambda b: b.update(stop_ms=-1),                            # near before his stop
-                lambda b: b.update(set_out=False),                         # walks and a stop with no set-out
-                lambda b: b.update(moves=True)):
+                lambda b: b.update(set_out=False),                         # walks and a stop with no lead
+                lambda b: b.update(moves=True),
+                lambda b: b.update(walk_ms=9999),                          # he stood under LEAD_STAND_MS
+                lambda b: b.update(walk_ms=-1),                            # a walk with no time it began
+                lambda b: b.update(walk_ms=10000.0),
+                lambda b: b.update(walk_ms=22000),                         # his stop before his walk
+                lambda b: b.update(moves=0, walk_ms=-1),                   # a stop with no walk
+                lambda b: b.pop("walk_ms")):
             block = lead_block()
             broken(block)
             self.assertFalse(poison.lead_valid(block), broken)
@@ -1335,14 +1344,14 @@ class LeadCrossTest(unittest.TestCase):
         self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"], none["rejected_types"]),
                          (0, None, None, None))
 
-    def test_the_native_fixture_leads_from_the_ledge_with_no_clear(self):
+    def test_the_native_fixture_clamps_the_party_to_the_ledge_and_he_stands_across_it_before_he_walks(self):
         source = NativeSourceTest.source
         geometry = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(
             encoding="utf-8")
         self.assertIn('&& how != "lead-cross")', source)
         # His addN habits, no clear: the arrive branch sets the party down and leaves before `dc on`.
         branch = source[source.index('if (scenario == "lead-cross")\n'):source.index("DungeonClear(human, true);")]
-        self.assertIn("PlaceLedge(human);", branch)
+        self.assertIn("if (!PlaceLedge(human)) return;", branch)   # a failed clamp fails the run, never its phase
         self.assertIn('Phase("ledge");', branch)
         self.assertNotIn('DungeonClear(human, true)', source[source.index("void LeadTick"):source.index(
             "void FollowOwner")])
@@ -1350,13 +1359,29 @@ class LeadCrossTest(unittest.TestCase):
         self.assertIn("human->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE);", source)
         self.assertIn('if (scenario == "lead-cross") human->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE);', source)
         self.assertIn("MovePoint(0, LedgeStop.x, LedgeStop.y, LedgeStop.z, FORCED_MOVEMENT_RUN);", source)
-        # Against the ledge as the filter meets it: a straight navmesh raycast cut short.
-        self.assertIn("path.SetUseRaycast(true);", source)
-        self.assertIn("(path.GetPathType() & PATHFIND_INCOMPLETE) != 0", source)
+        # Each member stands where the core's own clamp puts it (live's spot pickers), from its start toward him across
+        # the trench, and the run fails if the clamp fails or lands out of the lanes' rule.
+        place = source[source.index("bool PlaceLedge(Player* human)"):source.index("static bool AgainstLedge")]
+        self.assertIn("->CheckCollisionAndGetValidCoords(p, start.x, start.y, start.z, x, y, z)", place)
+        self.assertIn('Fail("lead_clamp_failed")', place)
+        self.assertIn('if (!LedgeClampOk(x, y)) { Fail("lead_clamp_unsafe"); return false; }', place)
+        # He stands across the trench LeadStandMs before he walks; the lead and its counts begin with the stand.
+        tick = source[source.index("void LeadTick"):source.index("void FollowOwner")]
+        self.assertIn("if (observeMs < LeadStandMs) return;", tick)
+        self.assertIn("leadWalkMs = int32(observeMs);", source)
+        self.assertIn('{"walk_ms", leadWalkMs}', source)
+        # Against the ledge as the filter meets it: the leg toward the member's own follow spot (the filter's first
+        # candidate; the 2026-12-20 baseline runs probed toward his stop and missed it), a straight navmesh raycast
+        # cut short.
+        probe = source[source.index("static bool AgainstLedge"):source.index("void LeadBegin")]
+        self.assertIn("if (!FollowSpot(p, spot))", probe)
+        self.assertNotIn("LedgeStop", probe)
+        self.assertIn("path.SetUseRaycast(true);", probe)
+        self.assertIn("(path.GetPathType() & PATHFIND_INCOMPLETE) != 0", probe)
         # A hold: no move while stock follow's own test wants one and nothing keeps it busy.
         self.assertIn("LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff)", source)
-        # The refusal in the lead itself (review r1fix M11): each tick after he set out, stock follow wanting the
-        # member on and the straight walk toward his stop cut short.
+        # The refusal in the lead itself (review r1fix M11): each tick of the lead, stock follow wanting the member on
+        # and the leg toward its follow spot cut short.
         self.assertIn("if (now.away && AgainstLedge(p))\n                leadCutMs[i] += diff;", source)
         self.assertIn('{"cut_ms", leadCutMs[i]}', source)
         self.assertIn("LeadNear(leadNear[i], observeMs - uint32(leadStopMs), p->GetExactDist2d(human));", source)
@@ -1365,7 +1390,9 @@ class LeadCrossTest(unittest.TestCase):
         self.assertIn("LeadHoldLimitMs = %d, LeadNearWithinMs = %d;" % (poison.LEAD_HOLD_LIMIT_MS,
                                                                        poison.LEAD_NEAR_WITHIN_MS), geometry)
         self.assertIn("LeadNearYards = %g.f;" % poison.LEAD_NEAR_YARDS, geometry)
-        self.assertIn("inline constexpr std::array<WalkPoint, 9> LedgeSpots", geometry)
+        self.assertIn("inline constexpr std::array<WalkPoint, 9> LedgeStarts", geometry)
+        self.assertIn("LeadStandMs = %d;" % poison.LEAD_STAND_MS, geometry)
+        self.assertGreaterEqual(poison.LEAD_STAND_MS, 10000)
 
 
 class LeadCrossBaselineTest(unittest.TestCase):

@@ -60,8 +60,8 @@ namespace
 // contact). Everything up to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the next boss is
 // Grobbulus, beyond the hall. `cross` starts between the first two lane heads, so the clear walks the lanes' whole length;
 // `rest` and `rez` start halfway down it, where the party parks. `clouds` is the humanizer's urgent case, away from the
-// lanes (see CloudRounds); `follow` is its follow case, farther still (see WalkFirstMs). `lead-cross` is the owner's
-// own lead from the hall's ledge across the lanes' ends (see LeadSettleMs).
+// lanes (see CloudRounds); `follow` is its follow case, farther still (see WalkFirstMs). `lead-cross` is the
+// owner's own lead with his party clamped against the trench's ledge and him across it (see LeadStandMs).
 constexpr float CrossX = 3141.f, CrossY = -3121.f, CrossZ = 293.4f;  // between the first two lane heads, 8+ yards from both
 constexpr float DoorX = 3149.f, DoorY = -3142.f, DoorZ = 293.4f;
 constexpr float LaneEndY = -3162.f;
@@ -111,21 +111,23 @@ constexpr float DummyX = SoloX + 6.f, DummyY = SoloY - 2.5f;
 constexpr uint32 WalkFirstMs = 5000, WalkStopMs = 8000, LegDeadlineMs = 10000;
 constexpr float LegArrivalYards = 2.f;
 // `lead-cross`: the hazard filter's moving leg under the owner's own lead. On 2026-12-19 his party stood at the hall's
-// ledge while the slimes walked: the filter held each bot on its spot because the navmesh cut every straight leg
-// toward him. No clear: the members take his addN habits (as `follow`) and wait on the clear's way out of the hall
-// while the setup kills Patchwerk. Then they are set down along the ledge (DojoPoisonGeometry.h, LedgeSpots), with him
-// beside them facing away from it, so the formation behind him lies toward it. He is made unattackable for the case,
-// so no slime blows up on him: the real player dodges his own, and his party is what is judged. LeadSettleMs later he
-// sets out for his stop across the lanes' ends (MovePoint, as `follow`; a path cut short is walked on from where it
-// ended, LeadMoveTries walks in all). The case records:
-// - how many members stood against the ledge when he set out (a straight raycast LedgeProbeYards toward his stop cut
-//   short, as the filter's first candidate meets it);
+// ledge while the slimes walked: the spot pickers had clamped the bots onto it, and the filter held each bot on its
+// spot because the navmesh cut every straight leg toward him. No clear: the members take his addN habits (as
+// `follow`) and wait on the clear's way out of the hall while the setup kills Patchwerk. Then he is set down across the
+// trench (DojoPoisonGeometry.h, LedgeOwner) and each member where the core's own clamp from its start (LedgeStarts)
+// toward him stops, against the trench's ledge. He is made unattackable for the case, so no slime blows up on him: the
+// real player dodges his own, and his party is what is judged. The lead begins on the first tick every member stands on
+// its clamp: he stands LeadStandMs, then walks to his stop (MovePoint, as `follow`; a path cut short is walked on from
+// where it ended, LeadMoveTries walks in all). The case records:
+// - how many members stood against the ledge when the lead began (a straight raycast LedgeProbeYards toward the
+//   member's own follow spot cut short, as the filter's first candidate meets it);
 // - each member's longest hold (LeadHeld: no move while stock follow wants one and nothing keeps it busy);
 // - when each member first came within LeadNearYards of him after his stop.
 // It ends LeadNearEndMs after every living member is near him, or LeadAfterStopMs after his stop.
-constexpr uint32 LeadSettleMs = 1000, LeadDeadlineMs = 90000, LeadAfterStopMs = 20000, LeadNearEndMs = 3000;
+constexpr uint32 LeadDeadlineMs = 90000, LeadAfterStopMs = 20000, LeadNearEndMs = 3000;
 constexpr uint32 LeadMoveTries = 3, LeadMoveGraceMs = 1000;
 constexpr float LeadStillYards = 0.05f; // a member with no spline that moved less than this in a tick did not move
+constexpr float LedgeClampYards = 1.5f; // a member stands on its clamp within this
 
 // The members' attack on the dummy, as mod-leeroy's dummy trials start theirs: playerbots' own attack action.
 class DummyAttack : public AttackAction
@@ -262,13 +264,14 @@ struct Trial
     std::array<std::vector<uint32>, Names.size()> followMoves{};
     std::array<std::vector<FollowRecord>, Names.size()> followRecords{};
     uint64 walkTicks = 0, walkCombatTicks = 0;
-    // lead-cross: whether he set out, when he stopped (observe ms, -1: not yet), his walks and when the last began,
-    // how many members stood against the ledge when he set out, and each member's: against it then, its holds, where it
-    // stood last tick, where its hold under way and its longest began, when it came near him after his stop (ms
-    // after it, -1: never), and how long, since he set out, stock follow wanted it on while the navmesh cut short the
-    // straight walk toward his stop.
+    // lead-cross: whether the lead began, when he first walked and when he stopped (observe ms, -1: not yet), his walks
+    // and when the last began, how many members stood against the ledge when the lead began, and each member's: its
+    // clamp, against the ledge then, its holds, where it stood last tick, where its hold under way and its longest
+    // began, when it came near him after his stop (ms after it, -1: never), and how long, in the lead, stock follow
+    // wanted it on while the navmesh cut short the leg toward its follow spot.
     bool leadSetOut = false;
-    int32 leadStopMs = -1;
+    int32 leadStopMs = -1, leadWalkMs = -1;
+    std::array<std::array<float, 3>, Names.size()> ledgeClamp{};
     uint32 leadMoves = 0, leadMoveMs = 0, ledgeMembers = 0;
     std::array<bool, Names.size()> ledgeAt{};
     std::array<Dojo::Poison::LeadHold, Names.size()> leadHolds{};
@@ -333,7 +336,8 @@ struct Trial
         legSpline = {}; legIndex = {}; followStarts = {}; followMoved = {}; followStill = {}; followArrived = {};
         followMoving = {}; followLost = {};
         walkTicks = walkCombatTicks = 0;
-        leadSetOut = false; leadStopMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0; ledgeAt = {}; leadHolds = {};
+        leadSetOut = false; leadStopMs = leadWalkMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0; ledgeAt = {};
+        ledgeClamp = {}; leadHolds = {};
         leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1); leadCutMs = {};
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
@@ -489,8 +493,8 @@ struct Trial
             }
             if (scenario == "lead-cross")
             {
-                // No clear: with Patchwerk dead, the party is set down along the ledge, he beside it.
-                PlaceLedge(human);
+                // No clear: with Patchwerk dead, he is set down across the trench and the party against its ledge.
+                if (!PlaceLedge(human)) return;
                 Phase("ledge");
                 return;
             }
@@ -518,9 +522,9 @@ struct Trial
         }
         else if (state == "ledge")
         {
-            // He sets out once he and every member stand at the ledge, alive, LeadSettleMs after they were set down.
+            // The lead begins on the first tick he stands across the trench and every member on its clamp, alive: with
+            // him across it from the start, follow wants every member on at once, so there is no settle.
             if (phaseMs >= PlaceDeadlineMs) { Fail("lead_party_not_placed"); return; }
-            if (phaseMs < LeadSettleMs) return;
             auto const& owner = Dojo::Poison::LedgeOwner;
             if (!human || human->IsBeingTeleported() || human->GetExactDist2d(owner.x, owner.y) > LegArrivalYards)
                 return;
@@ -528,11 +532,11 @@ struct Trial
             {
                 auto* p = Actor(i);
                 if (!p || !p->IsAlive() || p->IsBeingTeleported() || p->GetInstanceId() != instance
-                    || p->GetExactDist2d(owner.x, owner.y) > PlacedYards)
+                    || p->GetExactDist2d(ledgeClamp[i][0], ledgeClamp[i][1]) > LedgeClampYards)
                     return;
             }
             ready = true; acted = true; observeMs = 0;
-            LeadSetOut(human);
+            LeadBegin();
             Phase("observe");
         }
         else if (state == "engage")
@@ -898,6 +902,21 @@ struct Trial
     // arm the humanizer's gate), lies farther from it than the formation's stop distance, measured as stock measures it
     // (WorldObject::GetDistance, from the member's edge). A formation that follows a named target has no spot: never
     // away.
+    // Stock follow's spot for a member: its formation's location under its master (none while the formation follows a
+    // named target, or on another map). Playerbots asks mod-leeroy's hazard filter about this spot.
+    static bool FollowSpot(Player* p, Position& spot)
+    {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+        Formation* formation = ai ? ai->GetAiObjectContext()->GetValue<Formation*>("formation")->Get() : nullptr;
+        if (!formation || !formation->GetTargetName().empty())
+            return false;
+        WorldLocation const loc = formation->GetLocation();
+        if (Formation::IsNullLocation(loc) || loc.GetMapId() != p->GetMapId())
+            return false;
+        spot.Relocate(loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ());
+        return true;
+    }
+
     static bool FollowAway(Player* p)
     {
         PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
@@ -1001,26 +1020,44 @@ struct Trial
         legStartMs = observeMs;
     }
 
-    // The lead-cross case: the members along the ledge, he beside them facing away from it (its edge's normal, toward
-    // the floor he stands on), so the formation behind him lies toward it, and unattackable.
-    void PlaceLedge(Player* human)
+    // The lead-cross case: he stands across the trench, unattackable, and each member where the core's own clamp from
+    // its start toward him stops (Map::CheckCollisionAndGetValidCoords, as live's spot pickers clamped them), facing
+    // him. False, with the run failed, when a member is off his map, a clamp fails, or one lands out of the lanes' rule.
+    bool PlaceLedge(Player* human)
     {
         using namespace Dojo::Poison;
-        float const facing = Position::NormalizeOrientation(std::atan2(LedgeSpots.back().x - LedgeSpots.front().x,
-            LedgeSpots.front().y - LedgeSpots.back().y));
         human->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE);
-        human->NearTeleportTo(LedgeOwner.x, LedgeOwner.y, LedgeOwner.z, facing);
+        float const rowX = (LedgeStarts.front().x + LedgeStarts.back().x) * 0.5f;
+        human->NearTeleportTo(LedgeOwner.x, LedgeOwner.y, LedgeOwner.z,
+            Position::NormalizeOrientation(std::atan2(LedgeStarts.front().y - LedgeOwner.y, rowX - LedgeOwner.x)));
         for (std::size_t i = 0; i < actors.size(); ++i)
-            if (auto* p = Actor(i))
-                p->NearTeleportTo(LedgeSpots[i].x, LedgeSpots[i].y, LedgeSpots[i].z, facing);
+        {
+            auto* p = Actor(i);
+            if (!p || p->GetMap() != human->GetMap()) { Fail("lead_party_not_placed"); return false; }
+            WalkPoint const& start = LedgeStarts[i];
+            float x = LedgeOwner.x, y = LedgeOwner.y, z = LedgeOwner.z;
+            if (!human->GetMap()->CheckCollisionAndGetValidCoords(p, start.x, start.y, start.z, x, y, z))
+            {
+                Fail("lead_clamp_failed");
+                return false;
+            }
+            if (!LedgeClampOk(x, y)) { Fail("lead_clamp_unsafe"); return false; }
+            ledgeClamp[i] = {x, y, z};
+            p->NearTeleportTo(x, y, z, Position::NormalizeOrientation(std::atan2(LedgeOwner.y - y, LedgeOwner.x - x)));
+        }
+        return true;
     }
 
-    // The hazard filter's first candidate toward his stop, checked as the filter checks it (a straight navmesh
-    // raycast): cut short (PATHFIND_INCOMPLETE), the member stands against the ledge.
+    // The hazard filter's first candidate, checked as the filter checks it: the leg LedgeProbeYards toward the
+    // member's own follow spot (the spot playerbots asks the hazard filter about), a straight navmesh raycast. Cut short
+    // (PATHFIND_INCOMPLETE), the member stands against the ledge. No follow spot, or one within the leg: it does not.
     static bool AgainstLedge(Player* p)
     {
         using namespace Dojo::Poison;
-        float const dx = LedgeStop.x - p->GetPositionX(), dy = LedgeStop.y - p->GetPositionY();
+        Position spot;
+        if (!FollowSpot(p, spot))
+            return false;
+        float const dx = spot.GetPositionX() - p->GetPositionX(), dy = spot.GetPositionY() - p->GetPositionY();
         float const yards = std::hypot(dx, dy);
         if (yards <= LedgeProbeYards)
             return false;
@@ -1031,11 +1068,10 @@ struct Trial
         return (path.GetPathType() & PATHFIND_INCOMPLETE) != 0;
     }
 
-    // He sets out for his stop: the members against the ledge are counted, and each member's last spot is where it
-    // stands.
-    void LeadSetOut(Player* human)
+    // The lead begins: the members against the ledge are counted, and each member's last spot is where it stands. He
+    // walks LeadStandMs later (LeadTick).
+    void LeadBegin()
     {
-        using namespace Dojo::Poison;
         ledgeMembers = 0;
         for (std::size_t i = 0; i < actors.size(); ++i)
             if (auto* p = Actor(i))
@@ -1044,15 +1080,23 @@ struct Trial
                 ledgeMembers += ledgeAt[i] ? 1 : 0;
                 leadLast[i] = {p->GetPositionX(), p->GetPositionY()};
             }
-        human->GetMotionMaster()->MovePoint(0, LedgeStop.x, LedgeStop.y, LedgeStop.z, FORCED_MOVEMENT_RUN);
         leadSetOut = true;
-        leadMoves = 1;
+    }
+
+    // He walks for his stop (the server's own movement), from where he stands.
+    void LeadWalk(Player* human)
+    {
+        using namespace Dojo::Poison;
+        human->GetMotionMaster()->MovePoint(0, LedgeStop.x, LedgeStop.y, LedgeStop.z, FORCED_MOVEMENT_RUN);
+        if (leadWalkMs < 0)
+            leadWalkMs = int32(observeMs);
+        ++leadMoves;
         leadMoveMs = observeMs;
     }
 
     // The lead-cross case's own tick, while it observes:
     // - each living member's hold (LeadHeld), where it began, and its first tick near him after his stop;
-    // - his walk watched to his stop, walked on from where it ended short;
+    // - his stand across the trench, then his walk watched to his stop, walked on from where it ended short;
     // - the end.
     void LeadTick(Player* human, uint32 diff)
     {
@@ -1072,8 +1116,8 @@ struct Trial
             leadLast[i] = {p->GetPositionX(), p->GetPositionY()};
             FollowTick const now = FollowNow(p, false);
             bool const moving = !p->movespline->Finalized() || step > LeadStillYards;
-            // The navmesh's refusal met in the lead itself, not in the settle before it (review r1fix M11): stock
-            // follow wants the member on, and the filter's straight candidate toward his stop is cut short.
+            // The navmesh's refusal met in the lead itself (review r1fix M11): stock follow wants the member on, and
+            // the filter's straight candidate toward its follow spot is cut short.
             if (now.away && AgainstLedge(p))
                 leadCutMs[i] += diff;
             if (LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff))
@@ -1087,6 +1131,13 @@ struct Trial
         if (leadStopMs < 0)
         {
             if (observeMs > LeadDeadlineMs) { Fail("lead_owner_timeout"); return; }
+            if (leadMoves == 0)
+            {
+                // He stands across the trench LeadStandMs before he walks.
+                if (observeMs < LeadStandMs) return;
+                LeadWalk(human);
+                return;
+            }
             // His spline starts on a later tick than the MovePoint that asks for it.
             if (observeMs < leadMoveMs + LeadMoveGraceMs || !human->movespline->Finalized())
                 return;
@@ -1097,9 +1148,7 @@ struct Trial
             }
             if (leadMoves >= LeadMoveTries) { Fail("lead_owner_unreached"); return; }
             // A path cut at the pathfinder's length limit ends short: on from where he stands.
-            human->GetMotionMaster()->MovePoint(0, LedgeStop.x, LedgeStop.y, LedgeStop.z, FORCED_MOVEMENT_RUN);
-            ++leadMoves;
-            leadMoveMs = observeMs;
+            LeadWalk(human);
             return;
         }
         uint32 const since = observeMs - uint32(leadStopMs);
@@ -1287,7 +1336,7 @@ struct Trial
             leadMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"ledge", ledgeAt[i]},
                 {"hold_max_ms", leadHolds[i].maxMs}, {"hold_at", leadHoldAt[i]}, {"near_ms", leadNear[i]},
                 {"cut_ms", leadCutMs[i]}});
-        json leadJson = {{"set_out", leadSetOut}, {"stop_ms", leadStopMs}, {"moves", leadMoves},
+        json leadJson = {{"set_out", leadSetOut}, {"stop_ms", leadStopMs}, {"moves", leadMoves}, {"walk_ms", leadWalkMs},
             {"ledge_members", ledgeMembers}, {"stop", {Dojo::Poison::LedgeStop.x, Dojo::Poison::LedgeStop.y}},
             {"probe_yards", Dojo::Poison::LedgeProbeYards}, {"hold_limit_ms", Dojo::Poison::LeadHoldLimitMs},
             {"near_yards", Dojo::Poison::LeadNearYards}, {"near_within_ms", Dojo::Poison::LeadNearWithinMs},
