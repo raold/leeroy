@@ -6,12 +6,25 @@
 #include "ServerScript.h"
 #include "World.h"
 #include "WorldPacket.h"
+#include "WorldScript.h"
 #include "WorldSession.h"
+
+#include <thread>
 
 namespace
 {
 static_assert(Leeroy::kArenaSignupOpcodes == std::array<std::uint16_t, 4>{
     CMSG_PETITION_BUY, CMSG_PETITION_SIGN, CMSG_OFFER_PETITION, CMSG_ARENA_TEAM_INVITE});
+
+std::thread::id worldThread;
+
+class ArenaSignupThread final : public WorldScript
+{
+public:
+    ArenaSignupThread() : WorldScript("LeeroyArenaSignupThread", {WORLDHOOK_ON_UPDATE}) { }
+
+    void OnUpdate(std::uint32_t) override { }
+};
 
 class ArenaSignupScript final : public ServerScript
 {
@@ -46,5 +59,6 @@ public:
 
 void AddSC_leeroy_arena_signup()
 {
+    new ArenaSignupThread();
     new ArenaSignupScript();
 }

@@ -7,6 +7,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Game boundaries only. The packet script comes from src/LeeroyArenaSignup.cpp.
@@ -22,6 +23,7 @@ constexpr OpcodeClient kSignups[] = {CMSG_PETITION_BUY, CMSG_PETITION_SIGN, CMSG
     CMSG_ARENA_TEAM_INVITE};
 enum PacketProcessing { PROCESS_INPLACE, PROCESS_THREADUNSAFE, PROCESS_THREADSAFE };
 enum ServerHook { SERVERHOOK_CAN_PACKET_RECEIVE };
+enum WorldHook { WORLDHOOK_ON_UPDATE };
 enum ServerConfigs { CONFIG_MAX_PLAYER_LEVEL };
 
 struct WorldPacket
@@ -77,6 +79,12 @@ struct ServerScript
     virtual ~ServerScript() = default;
     virtual bool CanPacketReceive(WorldSession*, WorldPacket const&) { return true; }
 };
+struct WorldScript
+{
+    WorldScript(char const*, std::vector<int> hooks) { CHECK(hooks == std::vector<int>{WORLDHOOK_ON_UPDATE}); }
+    virtual ~WorldScript() = default;
+    virtual void OnUpdate(std::uint32_t) { }
+};
 }
 
 #include "ArenaSignup.inc"
@@ -89,6 +97,13 @@ void Reset(std::uint32_t cap)
     world.cap = cap;
     module_ = {};
     coreHandler = {};
+    worldThread = {};
+    ArenaSignupThread().OnUpdate(50);       // this thread is the world's
+}
+
+void OnAnotherThread(void (*run)())
+{
+    std::thread(run).join();
 }
 
 // True: the core goes on to handle the packet itself.
@@ -193,6 +208,40 @@ LEEROY_TEST(ArenaSignup_APacketOffTheWorldThreadIsLeftAlone)
         CHECK(coreHandler.caps.empty());
         CHECK_EQ(world.reads + world.writes + module_.reads, 0);
     }
+}
+
+// Where the core means an opcode to run says nothing of who calls: a bot's packets could be drained on a map thread,
+// while other map threads read the cap.
+LEEROY_TEST(ArenaSignup_OnAnyOtherThreadTheCoreDecidesAlone)
+{
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        Reset(90);
+        OnAnotherThread([]
+        {
+            for (auto opcode : kSignups)
+                CHECK(Receive(opcode));
+        });
+        CHECK(coreHandler.caps.empty());
+        CHECK_EQ(world.reads + world.writes + module_.reads, 0);
+        CHECK(!Receive(CMSG_PETITION_SIGN));        // and the world thread still may
+    }
+}
+
+LEEROY_TEST(ArenaSignup_BeforeTheFirstWorldUpdateNoThreadMay)
+{
+    Reset(90);
+    worldThread = {};
+    CHECK(Receive(CMSG_PETITION_SIGN));
+    CHECK(coreHandler.caps.empty());
+    CHECK_EQ(world.writes, 0);
+}
+
+LEEROY_TEST(ArenaSignup_TheFirstWorldUpdateSettlesWhichThread)
+{
+    Reset(90);
+    OnAnotherThread([] { ArenaSignupThread().OnUpdate(50); });
+    CHECK(!Receive(CMSG_PETITION_SIGN));
 }
 
 // It handles the packet itself, so the two fences that may refuse one must see it first (hooks run in this order).
