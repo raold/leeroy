@@ -32,9 +32,13 @@ end
 
 -- 2. Blizzard's UI has the level cap written in (ReputationFrame.lua) and hides the XP bar from there on. This server's
 --    cap is 90. The bar redraws itself at a level-up, but not for a changed cap, so do that once at login.
-MAX_PLAYER_LEVEL_TABLE[2] = math.max(MAX_PLAYER_LEVEL_TABLE[2], 90)
-MAX_PLAYER_LEVEL = MAX_PLAYER_LEVEL_TABLE[GetAccountExpansionLevel()]
+MAX_PLAYER_LEVEL_TABLE[2] = math.max(MAX_PLAYER_LEVEL_TABLE[2] or 0, 90)
+MAX_PLAYER_LEVEL = MAX_PLAYER_LEVEL_TABLE[GetAccountExpansionLevel()] or MAX_PLAYER_LEVEL
 
 local login = CreateFrame("Frame")
 login:RegisterEvent("PLAYER_LOGIN")
-login:SetScript("OnEvent", function() ReputationWatchBar_Update() end)
+login:SetScript("OnEvent", function()
+	if ReputationWatchBar_Update then
+		ReputationWatchBar_Update()
+	end
+end)
