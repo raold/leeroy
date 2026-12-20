@@ -204,15 +204,16 @@ jobs:
       - name: Build
         run: cmake --build build -j "$(nproc)" -- -k
 
-      # Dungeon-clear's own gtest suites for what patches/mod-dungeon-clear adds (the two raids' kernels and data) and the
-      # registry lints every authored event and roster row must pass. Configuring with BUILD_TESTING after the build adds
-      # only the test target (its coverage flags reach the root directory, not the modules already built).
+      # Dungeon-clear's own gtest suites for what patches/mod-dungeon-clear adds (the raids' kernels and data, Blackrock
+      # Caverns' rows) and the registry lints every authored event and roster row must pass. Configuring with
+      # BUILD_TESTING after the build adds only the test target (its coverage flags reach the root directory, not the
+      # modules already built).
       - name: Build and run the dungeon-clear raid tests
         run: |
           cmake -S core -B build -DBUILD_TESTING=ON > configure-tests.log
           cmake --build build --target dungeon_clear_tests -j "$(nproc)"
           ./build/dungeon_clear_tests \
-            --gtest_filter='TrialOfTheCrusader*:Ulduar*:Icecrown*:DungeonEventIntegrityTest*:BossRoster*:DcEncounterChests*:TrialOfTheChampion*:DcRaidRezTest*:BossContactSnapshot*:DcSettingsRegistryTest*:DcStrandedAnchorTest*'
+            --gtest_filter='TrialOfTheCrusader*:Ulduar*:Icecrown*:DungeonEventIntegrityTest*:BossRoster*:DcEncounterChests*:TrialOfTheChampion*:DcRaidRezTest*:BossContactSnapshot*:DcSettingsRegistryTest*:DcStrandedAnchorTest*:BlackrockCaverns*'
 
       - name: ccache stats
         if: always()
