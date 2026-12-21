@@ -84,6 +84,7 @@ struct WorldObject : Position
                          (z - other->z) * (z - other->z));
     }
     Creature* FindNearestCreature(uint32 entry, float range) const;
+    bool IsWithinDistInMap(WorldObject const* other, float range) const { return GetExactDist(other) <= range; }
 };
 
 struct Unit : WorldObject
@@ -186,14 +187,16 @@ Unit* Ranked(Player*, WorldObject*, std::initializer_list<uint32> entries, float
 std::vector<LiveHazard> nearNeptulon;
 std::vector<LiveHazard> LiveHazards(Player*, WorldObject*, float) { return nearNeptulon; }
 #include "TottZonesOf.inc"
-#include "TottOzumatSeen.inc"
+#include "TottKeptCreature.inc"
+;
+#include "TottOzumatFight.inc"
 ;
 #include "TottOzumatSight.inc"
 ;
 std::mutex ozumatMutex;
-std::unordered_map<uint32, OzumatSeen> ozumatByInstance;
+std::unordered_map<uint32, OzumatFight> ozumatFights;
 std::unordered_map<uint64, OzumatSight> ozumatSight;
-#include "TottOzumatOf.inc"
+#include "TottKeptOrFound.inc"
 #include "TottSeesOzumat.inc"
 #include "TottOzumatRunning.inc"
 #include "TottForcedTarget.inc"

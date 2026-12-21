@@ -19,6 +19,10 @@ void check(bool pass, char const* what)
 
 bool same(float a, float b) { return std::fabs(a - b) < 0.01f; }
 
+// The core's melee range, which the I5 checks below model: both combat reaches and 4/3 yd, never under 5 yd
+// (Unit::GetMeleeRange). Production asks the core itself (IsWithinMeleeRange).
+float CoreMeleeRange(float reach, float targetReach) { return std::max(reach + targetReach + 4.0f / 3.0f, 5.0f); }
+
 using namespace TottRules;
 
 constexpr float DEGREE = 3.14159265f / 180.0f;
@@ -268,9 +272,9 @@ int main()
     // melee stand 86.6 yd from him (his window sits 43 yd above the floor), past the core's 82.8 yd melee range.
     Point const ozumat{ -111.39f, 933.09f, 273.88f };
     Point const thirdSapper{ -166.06f, 1005.38f, 230.48f };
-    float const meleeRange = MeleeRange(1.5f, 80.0f);
+    float const meleeRange = CoreMeleeRange(1.5f, 80.0f);
     check(same(meleeRange, 82.83f), "I5: a player's melee range to Ozumat: both reaches and 4/3");
-    check(same(MeleeRange(0.0f, 0.0f), 5.0f), "I5: never under the core's 5 yd");
+    check(same(CoreMeleeRange(0.0f, 0.0f), 5.0f), "I5: never under the core's 5 yd");
     Point const sapperSide = TowardNeptulon(thirdSapper, neptulon);
     check(Distance(sapperSide, ozumat) > 86.0f && Distance(sapperSide, ozumat) > meleeRange,
           "I5/R11: from the sapper's side of Neptulon, melee cannot reach him");

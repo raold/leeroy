@@ -165,9 +165,11 @@ add_executable(tott_steps_test TottSteps.cpp)
 target_include_directories(tott_steps_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
 # ... and the targets Ozumat's phases give, where a bot stands in phase 3, and the lookups of him under them.
-extract_method("${tott_triggers}" "struct OzumatSeen" TottOzumatSeen)
+extract_method("${tott_triggers}" "struct KeptCreature" TottKeptCreature)
+extract_method("${tott_triggers}" "struct OzumatFight" TottOzumatFight)
 extract_method("${tott_triggers}" "struct OzumatSight" TottOzumatSight)
-extract_method("${tott_triggers}" "Creature* OzumatOf(Player* bot, Creature* neptulon)" TottOzumatOf)
+extract_method("${tott_triggers}"
+    "Creature* KeptOrFound(Player* bot, KeptCreature& kept, WorldObject* from, uint32 entry)" TottKeptOrFound)
 extract_method("${tott_triggers}" "bool SeesOzumat(Player* bot, Creature* ozumat)" TottSeesOzumat)
 extract_method("${tott_triggers}"
     "Creature* OzumatRunning(Player* bot, TottRules::OzumatPhase& phase, Creature*& ozumat)" TottOzumatRunning)
