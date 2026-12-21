@@ -63,7 +63,7 @@ def mixed(bad: dict, count: int, **good):
 STIMULI = {
     "wipe": ["dojo_tott_stim name=wipe gossip_back_ms=31000 phase2=1"],
     "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1"],
-    "quickkill": [f"dojo_tott_stim name=quickkill boss={b} auras_left=0" for b in tott.BOSSES],
+    "quickkill": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=2000 auras_left=0" for b in tott.BOSSES],
     "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
     "xp": ["dojo_tott_stim name=xp level=81 gained=560000 needed=1704400"],
     "elevator": ["dojo_tott_stim name=elevator members=5 reached=5 slowest_ms=12000"],
@@ -104,7 +104,7 @@ class EveryGateTest(unittest.TestCase):
 class ClearsTest(unittest.TestCase):
     def test_nine_clears_of_ten_pass_and_eight_fail(self):
         for clears, want in ((10, "pass"), (9, "pass"), (8, "fail")):
-            runs = mixed({"mech": {"done_mask": 7}}, 10 - clears)
+            runs = mixed({"skip": ("ozumat",), "mech": {"done_mask": 7}}, 10 - clears)
             self.assertEqual(verdict("G2", set_82=runs), want, clears)
 
     def test_a_clear_is_the_instance_s_four_bosses_done_never_dc_s_count(self):
@@ -112,12 +112,14 @@ class ClearsTest(unittest.TestCase):
         self.assertEqual(verdict("G2", set_82=[run(killed=4) for _ in range(10)]), "pass")
         for mask in (0b0111, 0b1011, 0b1101, 0b1110):
             with self.subTest(mask=mask):
-                self.assertEqual(verdict("G2", set_82=mixed({"killed": 10, "mech": {"done_mask": mask}}, 2)), "fail")
+                skip = tuple(b for i, b in enumerate(tott.BOSSES) if not mask >> i & 1)
+                bad = {"killed": 10, "skip": skip, "mech": {"done_mask": mask}}
+                self.assertEqual(verdict("G2", set_82=mixed(bad, 2)), "fail")
 
     def test_three_of_five_clears_at_80(self):
         for clears, want in ((4, "pass"), (3, "pass"), (2, "fail")):
-            runs = [run(level=80) for _ in range(clears)] + [run(level=80, mech={"done_mask": 3})
-                                                             for _ in range(5 - clears)]
+            runs = [run(level=80) for _ in range(clears)] + [
+                run(level=80, skip=("ghursha", "ozumat"), mech={"done_mask": 3}) for _ in range(5 - clears)]
             self.assertEqual(verdict("G3", set_80=runs), want, clears)
 
     def test_a_clear_takes_at_most_3000_seconds(self):
@@ -128,13 +130,22 @@ class ClearsTest(unittest.TestCase):
     def test_a_steered_or_crashed_run_is_not_a_clear(self):
         for bad in (run(manual=True), run(crashed=True), run(crashed=True, record=None)):
             with self.subTest(bad=bad):
-                runs = [run() for _ in range(8)] + [bad, run(mech={"done_mask": 1})]
+                runs = [run() for _ in range(8)] + [bad, run(skip=("ulthok", "ghursha", "ozumat"),
+                                                              mech={"done_mask": 1})]
                 self.assertEqual(verdict("G2", set_82=runs), "fail")
 
     def test_a_run_without_its_mech_line_or_record_is_no_data(self):
         for bad in (run(mech=False), run(record=None), run(record={"bossesKilled": 10})):
             with self.subTest(bad=bad):
                 self.assertEqual(verdict("G2", set_82=[run() for _ in range(9)] + [bad]), "no data")
+
+    def test_known_misses_fail_whatever_a_run_without_a_reading_holds(self):
+        """PM 2026-12-21, #686 review r1 (g): two runs short of a clear and one unread leave 8 at most of the 9."""
+        lost = {"skip": ("ozumat",), "mech": {"done_mask": 7}}
+        runs = [run(mech=False)] + [run(**lost) for _ in range(2)] + [run() for _ in range(7)]
+        self.assertEqual(verdict("G2", set_82=runs), "fail")
+        runs = [run(mech=False)] + [run(**lost)] + [run() for _ in range(8)]
+        self.assertEqual(verdict("G2", set_82=runs), "no data")
 
 
 class FightLengthTest(unittest.TestCase):
@@ -149,6 +160,12 @@ class FightLengthTest(unittest.TestCase):
         """His first phase is fixed at 96 s: a kill under 110 s did not fight him."""
         self.assertEqual(verdict("G4", set_82=mixed({"kill_ms": {"ozumat": 109999}}, 1)), "fail")
         self.assertEqual(verdict("G4", set_82=mixed({"kill_ms": {"ozumat": 110000}}, 1)), "pass")
+
+    def test_the_windows_include_their_edges(self):
+        for boss, ms in (("nazjar", 120000), ("nazjar", 240000), ("ulthok", 50000), ("ulthok", 120000),
+                         ("ghursha", 70000), ("ghursha", 170000), ("ozumat", 140000), ("ozumat", 300000)):
+            with self.subTest(boss=boss, ms=ms):
+                self.assertEqual(verdict("G4", set_82=[run(kill_ms={boss: ms}) for _ in range(10)]), "pass")
 
     def test_no_kill_under_30_seconds(self):
         self.assertEqual(verdict("G4", set_82=mixed({"kill_ms": {"ulthok": 29999}}, 1)), "fail")
@@ -168,6 +185,21 @@ class NoDataTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 g = gates(mixed({"extra": [bad]}, 1))
                 self.assertIn("no data", {g[n].verdict for n in ("G2", "G4", "G6")}, bad)
+
+    def test_a_done_mask_that_disagrees_with_the_done_lines_is_no_data(self):
+        """#686 review r1 M5: a boss in the mask without its done line would count as cleared and drop out of every
+        kill bar's population."""
+        g = gates(mixed({"mech": {"done_mask": 7}}, 1))["G2"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertIn("done_mask", g.detail)
+        self.assertEqual(verdict("G2", set_82=mixed({"skip": ("ozumat",)}, 1)), "no data")
+
+    def test_an_ozumat_pull_without_its_fight_line_leaves_c4_without_data(self):
+        lost = ("tott_encounter boss=ozumat event=engage ms=0 alive=5 deaths=0",
+                "tott_encounter boss=ozumat event=wipe ms=40000 alive=0 deaths=5")
+        g = gates(mixed({"extra": lost}, 1))["C4"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertIn("run 1", g.detail)
 
     def test_a_set_of_the_wrong_size_is_no_data(self):
         for size in (9, 11, 0):
@@ -207,6 +239,7 @@ class MechanicsTest(unittest.TestCase):
         ("G7", {"fissure_streak_s_max": 2}, 10, "pass"),
         ("G7", {"erunak_release_pct": 51}, 1, "fail"), ("G7", {"erunak_release_pct": 0}, 1, "fail"),
         ("G7", {"erunak_release_pct": 50}, 10, "pass"), ("G7", {"erunak_friendly": 0}, 1, "fail"),
+        ("G7", {"erunak_release_pct": 45}, 10, "pass"), ("G7", {"erunak_release_pct": 44}, 1, "fail"),
         ("G7", {"absorb_heal_pct": "5.00"}, 2, "pass"), ("G7", {"absorb_heal_pct": "5.00"}, 3, "fail"),
         ("G7", {"enslave_ms_max": 20000}, 10, "pass"), ("G7", {"enslave_ms_max": 20001}, 1, "fail"),
         ("G7", {"agony_interrupts": 0}, 2, "pass"), ("G7", {"agony_interrupts": 0}, 3, "fail"),
@@ -255,6 +288,44 @@ class MechanicsTest(unittest.TestCase):
         g = gates(mixed({"mech": {"charm_after_ms_max": 2500}}, 1))["C5"]
         self.assertEqual(g.verdict, "fail")
 
+    def test_a_known_fail_beats_a_run_without_a_reading(self):
+        """PM 2026-12-21, #686 review r1 (g): the bar's verdict is fail, and the unread run is still named."""
+        unused = run(mech={"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0})
+        g = gates([unused, run(mech={"ulthok_after_defense_ms": 90000})] + [run() for _ in range(8)])["C2"]
+        self.assertEqual(g.verdict, "fail")
+        self.assertIn("run 1", g.detail)
+        shut = {**STIMULI, "sentries": ["dojo_tott_stim name=sentries door4_open=0 corruptions=0"]}
+        self.assertEqual(verdict("C3", set_82=mixed({"mech": {"corruptions_read": 0}}, 1), stimuli=shut), "fail")
+
+    def test_a_known_g7_fail_beats_an_unusable_run(self):
+        runs = [run(encounter=False)] + [run(mech={"geyser_hits": 1}) for _ in range(3)] + [run() for _ in range(6)]
+        self.assertEqual(verdict("G7", set_82=runs), "fail")
+        runs = [run(encounter=False)] + [run(mech={"geyser_hits": 1}) for _ in range(2)] + [run() for _ in range(7)]
+        self.assertEqual(verdict("G7", set_82=runs), "no data")
+
+    def test_g7_needs_the_kill_lines_its_readings_come_with(self):
+        """#686 review r1 I1: the observer writes every kill-pull reading with its kill line; without the line, a 0
+        would pass by absence."""
+        log = [line for line in lines() if not line.startswith("dojo_tott_fight boss=ulthok ")]
+        g = gates([run(log=log)] + [run() for _ in range(9)])["G7"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertIn("run 1", g.detail)
+
+    def test_every_enslave_counts_whether_or_not_ghursha_died(self):
+        """#686 review r1 I2: the Enslave bar is not bound to kills, and a run that wiped on him counts."""
+        lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "enslave_ms_max": 25000}}
+        self.assertEqual(verdict("G7", set_82=mixed(lost, 1)), "fail")
+
+    def test_c5_needs_a_run_that_reached_ghursha(self):
+        """#686 review r1 (d): with no Ghur'sha pull in any run there was nothing to stay charmed after."""
+        lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3}}
+        self.assertEqual(verdict("C5", set_82=mixed(lost, 10)), "no data")
+        self.assertEqual(verdict("C5", set_82=mixed(lost, 9)), "pass")
+
+    def test_c4_without_an_ozumat_kill_is_no_data(self):
+        lost = {"skip": ("ozumat",), "mech": {"done_mask": 7}}
+        self.assertEqual(verdict("C4", set_82=mixed(lost, 10)), "no data")
+
     def test_a_kill_bar_counts_only_runs_that_killed_the_boss(self):
         no_ghursha = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "erunak_friendly": 0}}
         self.assertEqual(verdict("G7", set_82=mixed(no_ghursha, 1)), "pass")
@@ -299,7 +370,27 @@ class OzumatReachTest(unittest.TestCase):
         self.assertEqual(verdict("G12", set_82=mixed({"mech": {"p3_dealers_hit": 2}}, 1)), "fail")
         self.assertEqual(verdict("G12", set_82=mixed({"mech": {"p3_ms": 90001}}, 1)), "fail")
         self.assertEqual(verdict("G12", set_82=mixed({"mech": {"p3_ms": 90000}}, 10)), "pass")
-        self.assertEqual(verdict("G12", set_82=mixed({"mech": {"p3_dealers": 0, "p3_dealers_hit": 0}}, 1)), "fail")
+        self.assertEqual(verdict("G12", set_82=mixed({"mech": {"p3_dealers": 0, "p3_dealers_hit": 0}}, 1)),
+                         "no data")
+
+    def test_a_kill_with_no_dealer_left_is_no_data_never_a_miss(self):
+        """#686 review r1 (b): with no living dealer at phase 3's last second, the reach was not read."""
+        none_left = {"mech": {"p3_dealers": 0, "p3_dealers_hit": 0}}
+        g = gates(mixed(none_left, 3))["G12"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertNotIn("O2", g.detail)
+        runs = [run(**none_left), run(mech={"p3_dealers_hit": 2})] + [run() for _ in range(8)]
+        self.assertEqual(verdict("G12", set_82=runs), "fail")
+
+    def test_g12_needs_the_kill_lines_its_readings_come_with(self):
+        log = [line for line in lines() if not line.startswith(("dojo_tott_fight boss=ozumat ", "dojo_tott_neptulon "))]
+        g = gates([run(log=log)] + [run() for _ in range(9)])["G12"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertIn("run 1", g.detail)
+
+    def test_without_an_ozumat_kill_g12_is_no_data(self):
+        lost = {"skip": ("ozumat",), "mech": {"done_mask": 7}}
+        self.assertEqual(verdict("G12", set_82=mixed(lost, 10)), "no data")
 
     def test_three_misses_in_ten_name_o2(self):
         two = gates(mixed({"mech": {"p3_dealers_hit": 1}}, 2))["G12"]
@@ -321,8 +412,34 @@ class StimulusTest(unittest.TestCase):
 
     def test_quick_kills_leave_no_aura(self):
         self.assertEqual(verdict("G9", stimuli={**STIMULI, "quickkill": STIMULI["quickkill"][:3]}), "no data")
-        bad = STIMULI["quickkill"] + ["dojo_tott_stim name=quickkill boss=ghursha auras_left=1"]
+        bad = STIMULI["quickkill"][:2] + ["dojo_tott_stim name=quickkill boss=ghursha kill_ms=2000 auras_left=1",
+                                          STIMULI["quickkill"][3]]
         self.assertEqual(verdict("G9", stimuli={**STIMULI, "quickkill": bad}), "fail")
+
+    def test_s3_is_one_quick_kill_of_each_boss_within_5_seconds(self):
+        """PM 2026-12-21: S3 is four runs, one a boss; #686 review r1 (c): a kill past 5 s of its pull (Ozumat's: of
+        phase 3) is no quick kill, so it reads nothing."""
+        def stim(*extra, ozumat="kill_ms=2000 auras_left=0"):
+            return {**STIMULI, "quickkill": STIMULI["quickkill"][:3] + [
+                f"dojo_tott_stim name=quickkill boss=ozumat {ozumat}", *extra]}
+        self.assertEqual(verdict("G9", stimuli=stim(ozumat="kill_ms=5000 auras_left=0")), "pass")
+        self.assertEqual(verdict("G9", stimuli=stim(ozumat="kill_ms=5001 auras_left=0")), "no data")
+        self.assertEqual(verdict("G9", stimuli=stim(ozumat="auras_left=0")), "no data")
+        again = "dojo_tott_stim name=quickkill boss=ulthok kill_ms=2000 auras_left=0"
+        g = gates(stimuli=stim(again))["G9"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertIn("5", g.detail)
+
+    def test_the_quick_kill_auras_are_the_plan_s(self):
+        """The plan's G9 row, as re-registered 2026-12-21."""
+        self.assertEqual(tott.QUICK_KILL_AURAS, (80564, 75992, 76026, 76094, 76207, 76213, 76230, 76155, 83561, 83608))
+
+    def test_a_known_fail_beats_a_missing_stimulus(self):
+        """PM 2026-12-21, #686 review r1 (g)."""
+        late = {"wipe": ["dojo_tott_stim name=wipe gossip_back_ms=60001 phase2=1"], "restart": []}
+        self.assertEqual(verdict("G8", stimuli={**STIMULI, **late}), "fail")
+        left = STIMULI["quickkill"][:2] + ["dojo_tott_stim name=quickkill boss=ghursha kill_ms=2000 auras_left=1"]
+        self.assertEqual(verdict("G9", stimuli={**STIMULI, "quickkill": left}), "fail")
 
     def test_xp_and_the_elevator(self):
         self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": ["dojo_tott_stim name=xp level=81 gained=100 "
