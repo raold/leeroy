@@ -1063,8 +1063,12 @@ mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observe
 formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or
 Karsh plan made in any 10 s, a change exactly 10 s earlier being outside) and the pull
 tracker (each boss's pulls numbered from 1, the tank's loss in percent of its maximum health
-per second of the pull). A rate below zero, not finite or too large is written `invalid`,
-so the judge reads no data. The shared fixture `modules/mod-dojo/tests/fixtures/brc_lines.jsonl`
+per second of the pull), and the boss watch, which turns each boss's encounter state, read on the map's
+update, into engage, wipe and kill (the first reading is the starting point, and a boss done without a pull
+it saw start is no event, never an invented fight). A rate below zero, not finite or too large is written
+`invalid`, so the judge reads no data. The pool and mech lines, which open and close a run's span, also
+name the instance (`instance=`): the runner pairs each span with the dc record of that `instanceId`, and
+the judge does not read the field. The shared fixture `modules/mod-dojo/tests/fixtures/brc_lines.jsonl`
 holds one case per line kind and stimulus: the native tests format each case byte for byte,
 and `dojo/tests/test_brc_lines_golden.py` reads each line back through the judge's own
 parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.

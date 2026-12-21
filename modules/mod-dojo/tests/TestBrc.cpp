@@ -47,10 +47,10 @@ std::string Format(nlohmann::json const& c)
         Mech mech;
         for (std::size_t i = 0; i < MechNames.size(); ++i)
             mech.values[i] = f.at(MechNames[i]).get<uint32_t>();
-        return FormatMech(mech);
+        return FormatMech(f.at("instance").get<uint32_t>(), mech);
     }
     if (kind == "pool")
-        return FormatPool({ f.at("pool").get<uint32_t>(), f.at("spawned").get<uint32_t>(), f.at("limit").get<uint32_t>(),
+        return FormatPool({ f.at("instance").get<uint32_t>(), f.at("pool").get<uint32_t>(), f.at("spawned").get<uint32_t>(), f.at("limit").get<uint32_t>(),
                             f.at("entries").get<std::vector<uint32_t>>() });
     if (kind == "flat")
         return FormatFlat(f.at("spell").get<uint32_t>(), f.at("amount").get<int32_t>());

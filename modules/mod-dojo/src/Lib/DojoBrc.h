@@ -99,10 +99,13 @@ struct Mech
     void Flag(MechId id, bool on) { values[std::size_t(id)] = on ? 1 : 0; }
 };
 
-std::string FormatMech(Mech const& mech);
+// The pool and mech lines open and close a run's span; both name the instance, which the runner pairs with the dc
+// record (the judge does not read it).
+std::string FormatMech(uint32_t instance, Mech const& mech);
 
 struct PoolLine
 {
+    uint32_t instance;
     uint32_t pool;
     uint32_t spawned;
     uint32_t limit;

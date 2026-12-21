@@ -12,11 +12,14 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         one engage per pull, one wipe per lost pull, at most one done per boss
     dojo_brc_fight boss=<boss> pull=<count, >= 1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate>
         one per boss pull; exactly one kill line for each boss with a done line, none for any other
-    dojo_brc_mech <every MECH_COUNTERS field>
+    dojo_brc_mech instance=<count> <every MECH_COUNTERS field>
         exactly once per run; FLAGS are flags, the rest counts (the *_s_max fields in whole seconds); a run with
         beam_left = 0 never tested Corla's beams, so C4 reads no data
-    dojo_brc_pool pool=<count> spawned=<count> limit=<count, >= 1> entries=<ids, one per spawned>
+    dojo_brc_pool instance=<count> pool=<count> spawned=<count> limit=<count, >= 1> entries=<ids, one per spawned>
         at least one per run, one per pool, at instance creation; every run reports the same pools
+        instance (pool and mech lines only) names the map 645 instance. A run's span is its first pool line through its
+        mech line, both naming one instance; the runner pairs it with the dc record of that instanceId. The judge does
+        not read the field.
     dojo_brc_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_brc_stim name=wipe|restart obsidius_attackable=<flag> engaged=<flag>

@@ -47,9 +47,9 @@ std::string FormatFight(FightLine const& line)
            " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond);
 }
 
-std::string FormatMech(Mech const& mech)
+std::string FormatMech(uint32_t instance, Mech const& mech)
 {
-    std::string out = "dojo_brc_mech";
+    std::string out = "dojo_brc_mech instance=" + std::to_string(instance);
     for (std::size_t i = 0; i < MechNames.size(); ++i)
         out += std::string(" ") + MechNames[i] + "=" + std::to_string(mech.values[i]);
     return out;
@@ -60,7 +60,8 @@ std::string FormatPool(PoolLine const& line)
     std::string entries;
     for (uint32_t entry : line.entries)
         entries += (entries.empty() ? "" : ",") + std::to_string(entry);
-    return "dojo_brc_pool pool=" + std::to_string(line.pool) + " spawned=" + std::to_string(line.spawned) +
+    return "dojo_brc_pool instance=" + std::to_string(line.instance) + " pool=" + std::to_string(line.pool) +
+           " spawned=" + std::to_string(line.spawned) +
            " limit=" + std::to_string(line.limit) + " entries=" + entries;
 }
 
