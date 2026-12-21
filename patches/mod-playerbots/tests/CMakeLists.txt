@@ -137,6 +137,24 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
 add_executable(tott_stops_magic_test TottStopsMagic.cpp)
 target_include_directories(tott_stops_magic_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the steps out of its hazards, with the hazard scan they rest on.
+set(tott_triggers "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp")
+extract_method("${tott_triggers}" "TottRules::Point PointOf(WorldObject const* object)" TottPointOf)
+extract_method("${tott_triggers}" "TottRules::Point PointOf(Position const& position)" TottPointOfPosition)
+extract_method("${tott_triggers}" "float SpellRadius(uint32 spellId)" TottSpellRadius)
+extract_method("${tott_triggers}" "uint32 SummonerEntry(Creature* creature)" TottSummonerEntry)
+extract_method("${tott_triggers}" "struct LiveHazard" TottLiveHazard)
+extract_method("${tott_triggers}" "std::vector<LiveHazard> LiveHazards(Player* bot, WorldObject* center, float range)"
+    TottLiveHazards)
+extract_method("${tott_triggers}" "std::vector<TottRules::Zone> ZonesOf(std::vector<LiveHazard> const& live)"
+    TottZonesOf)
+extract_method("${tott_triggers}" "bool TottSpotInMagmaSplash(Player* bot, Creature* erunak, Position const& spot)"
+    TottSpotInMagmaSplash)
+extract_method("${tott_triggers}"
+    "std::vector<Position> TottHazardSteps(Player* bot, Creature*& hazard, float& keepOut)" TottHazardSteps)
+add_executable(tott_steps_test TottSteps.cpp)
+target_include_directories(tott_steps_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -153,3 +171,4 @@ add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_tes
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
 add_test(NAME tott_elevator_test COMMAND tott_elevator_test)
 add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
+add_test(NAME tott_steps_test COMMAND tott_steps_test)
