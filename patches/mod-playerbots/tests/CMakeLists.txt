@@ -129,6 +129,12 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
 add_executable(tott_elevator_test TottElevator.cpp)
 target_include_directories(tott_elevator_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the magic a bot already has under way at Ghur'sha when Absorb Magic comes up.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "bool TottStopsMagic(Player* bot, bool stop)" TottStopsMagic)
+add_executable(tott_stops_magic_test TottStopsMagic.cpp)
+target_include_directories(tott_stops_magic_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -144,3 +150,4 @@ add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
 add_test(NAME tott_elevator_test COMMAND tott_elevator_test)
+add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
