@@ -358,6 +358,10 @@ class PlayerbotsSeriesTest(unittest.TestCase):
     # Upstream's integration-test harness, carried with its author for the dojo only (never patches/mod-playerbots).
     UPSTREAM = {"0002-feat-test-integration-test-framework-and-generic-sce.patch": "#2595",
                 "0003-feat-test-raid-and-dps-benchmark-scenarios.patch": "#2596"}
+    # The external-controller seam (0001), and, deliberately, 0005's Blackrock Caverns plan seam: a training-only
+    # observer hook for bots' beam and Karsh plans, inert without an observer, in the dojo series only. Nothing else.
+    SEAM = {"src/Bot/PlayerbotAI.cpp", "src/Bot/PlayerbotAI.h",
+            "src/Ai/Dungeon/BRC/BRCPlanHook.h", "src/Ai/Dungeon/BRC/BRCTriggers.cpp"}
 
     def test_the_series_is_ours_and_narrow(self):
         patches = self.patches()
@@ -382,12 +386,12 @@ class PlayerbotsSeriesTest(unittest.TestCase):
         return files
 
     def own_patch_problems(self, text: str) -> list[str]:
-        """Our patch is either the controller seam, or a fix inside the upstream harness: only files an upstream
+        """Our patch is either a seam (SEAM), or a fix inside the upstream harness: only files an upstream
         harness patch creates (each guarded whole by PLAYERBOTS_INTEGRATION_TESTS), no file added or deleted, the
         guard lines untouched. Never both, never anything else."""
         touched = set(re.findall(r"(?m)^diff --git a/(\S+) b/", text))
         if not (touched and all(t.startswith("src/Test/") for t in touched)):
-            outside = touched - {"src/Bot/PlayerbotAI.cpp", "src/Bot/PlayerbotAI.h"}
+            outside = touched - self.SEAM
             return [f"outside the controller seam: {sorted(outside)}"] if outside else []
         problems = []
         if not touched <= self.upstream_harness_files():
@@ -415,6 +419,19 @@ class PlayerbotsSeriesTest(unittest.TestCase):
             with self.subTest(case=label):
                 self.assertNotEqual(self.own_patch_problems(text), [])
         self.assertEqual(self.own_patch_problems(f"diff --git a/{known[0]} b/{known[0]}\n+int ok;\n"), [])
+
+    def test_the_brc_plan_seam_is_exactly_its_two_files(self):
+        """0005's Blackrock Caverns plan hook is a seam of two named files; nothing else in BRC rides on it."""
+        hook = ("diff --git a/src/Ai/Dungeon/BRC/BRCPlanHook.h b/src/Ai/Dungeon/BRC/BRCPlanHook.h\nnew file mode 100644\n"
+                "+int x;\ndiff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp\n+int y;\n")
+        self.assertEqual(self.own_patch_problems(hook), [])
+        known = sorted(self.upstream_harness_files())
+        for label, path in (("the strategy's rules", "src/Ai/Dungeon/BRC/BRCRules.h"),
+                            ("the strategy's actions", "src/Ai/Dungeon/BRC/BRCActions.cpp"),
+                            ("another dungeon", "src/Ai/Dungeon/Uldaman/UldamanTriggers.cpp"),
+                            ("an upstream harness file", known[0])):
+            with self.subTest(case=label):
+                self.assertNotEqual(self.own_patch_problems(hook + f"diff --git a/{path} b/{path}\n+int z;\n"), [])
 
     def test_the_upstream_harness_is_inert_unless_built_in(self):
         """#2595/#2596 keep upstream's author and touch only the harness; every compiled file and the one shared

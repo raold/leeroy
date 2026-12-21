@@ -1544,6 +1544,15 @@ It also checks the gate's place in `UpdateAI` on every run, as the pin
 guard check does. The nightly `patches` workflow applies the series on top of
 `patches/mod-playerbots` and runs the playerbots codestyle check.
 
+0005 is the Blackrock Caverns plan hook. Production patch 0092 decides each bot's Corla beam and Karsh tank moves as a
+plan (Stay, Go or Stuck) that its public queries reduce to yes or no. 0005 adds `BrcPlanHook::Plans()`
+(`src/Ai/Dungeon/BRC/BRCPlanHook.h`), which remembers each bot's last plan of each kind and calls the observer a caller
+sets with the plan before and after whenever one changes; `BRCTriggers.cpp` notes the plan at all four places it reads
+one. The first plan after an observer is set, or after `Clear()`, is no change, and with no observer nothing is
+remembered or called. The gate's C5 counts Go/Stuck changes from it. Its tests are in
+`patches/dojo/mod-playerbots/tests` (the tracker, and a check that all four reads are noted), built against a checkout
+with both series applied.
+
 ### The controller and its executor
 
 `src/Runtime/DojoExecutor.*` owns the scenario's two fixture actors, and only
