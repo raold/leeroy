@@ -248,6 +248,11 @@ bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster)
     return pending && (!memberDungeon || inRoster);
 }
 
+char const* TrainingCleanupSkipScope(bool, bool)
+{
+    return "all";
+}
+
 Decision Decide(OfflineRaidState const& state, OfflineRaidLimits const& limits)
 {
     if (state.humanOnline)

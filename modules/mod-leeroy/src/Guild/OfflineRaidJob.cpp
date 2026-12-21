@@ -1796,7 +1796,6 @@ bool Teardown(Job& job)
         {
             group->Disband(); // Disband deletes the Group; no pointer to it is used below.
             job.groupReleased = true;
-            job.disbandedAt = job.stageElapsed;
         }
     }
 
@@ -2089,7 +2088,6 @@ void ReturnStrayHeld(Job& job, bool reported, uint32 since)
         seen.pendingBind = player->HasPendingBind();
         auto const queue = sLFGMgr->GetState(player->GetGUID());
         seen.queued = queue != lfg::LFG_STATE_NONE && queue != lfg::LFG_STATE_RAIDBROWSER;
-        seen.returns = member.strayReturns;
         auto const body = StrayReturnFacts(seen);
         // Skipped bodies keep their retry clock: a busy one is tried again on the next tick.
         if (!ReturnHeldBody(Dungeon(job), reported, since, body))
@@ -2108,7 +2106,6 @@ void ReturnStrayHeld(Job& job, bool reported, uint32 since)
         member.returnIssued = player->TeleportTo(member.origin);
         // Not the teardown's 5 s: a body that keeps wandering must not cost a receipt write every few seconds.
         member.returnRetryAt = AdvanceElapsed(job.stageElapsed, 30000);
-        ++member.strayReturns; // At most StrayReturnLimit lines per body.
         LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_return guid={} issued={} returns={} after_ms={}",
             job.event.id, member.guid, member.returnIssued, member.strayReturns, since);
     }
@@ -2141,10 +2138,6 @@ bool ReleaseStuckSlot(Job& job)
     if (decision != SlotRelease::Release) return false;
     if (Dungeon(job))
     {
-        bool const pending = std::any_of(job.members.begin(), job.members.end(), [&job](Member const& member)
-            { return member.changed && !member.abandoned
-                && !DungeonHandbackRecorded(job.receipt.data, job.receipt.id, member.guid); });
-        if (HoldSlotForHandbacks(true, job.groupReleased, pending, job.stageElapsed - job.disbandedAt)) return false;
         auto next = job.receipt.data;
         next["slot"] = false;
         if (!SaveDungeonReceipt(job.receipt, next)) return false;
@@ -2437,7 +2430,6 @@ void TickOfflineRaid([[maybe_unused]] uint32 diffMs)
                     // proof can end its leader's registration (live: training_run_cleared=false). No training
                     // handle is admitted to a heroic: this restores at most the leader's DC run it adopted at start,
                     // as an ordinary raid's release does.
-                    job.releasing = true;
                     cleared = Training::ClearTrainingRun(leader, token);
                 }
                 if (!dungeon) lastFinishedOffline = id;
@@ -2748,11 +2740,8 @@ bool OfflineRaidCanClearTraining([[maybe_unused]] uint32 leader, [[maybe_unused]
     if (!(job.event.trainingRun.empty() || (receipt && !receipt->revoked && receipt->token == token))
         || job.guild != LeeroyModule::Instance().GuildId() || job.human != HumanGuid()) return false;
     PlayerbotAI* ai = player ? GET_PLAYERBOT_AI(player) : nullptr;
-    auto member = std::find_if(job.members.begin(), job.members.end(),
-        [leader](Member const& candidate) { return candidate.guid == leader; });
-    bool const atOriginInGroup = member != job.members.end() && AtOrigin(*member, player) && InJobGroup(job, player);
     return JobTrainingClearProved(Dungeon(job), job.releasing,
-        Driver(job) && ai && Identity(ai->GetMaster()) == job.driverBody.player, Present(job, player), atOriginInGroup);
+        Driver(job) && ai && Identity(ai->GetMaster()) == job.driverBody.player, Present(job, player), false);
 #else
     return false;
 #endif

@@ -925,6 +925,26 @@ LEEROY_TEST(MemberDungeonIoJournaledAbandonedBodyIsNeverFreed)
     CHECK(outstanding.contains(receipt.id));
 }
 
+// Review r2 (N3): one body abandoned but still in its group, the others proving that group in the copy. Recovery must
+// not authorize or disband the group: the abandoned body would leave it with nothing owed back to it.
+LEEROY_TEST(MemberDungeonIoAbandonedBodyInItsGroupBlocksTheRecoveryDisband)
+{
+    Fresh();auto data=Manifest();Fresh();
+    data.erase("recovery_authorized");data.erase("return_scope");
+    data["bodies"][0]["abandoned"]=true;
+    DungeonReceipt receipt{"test-start",15,data};Remember(receipt);
+    Group group;for(uint32 guid=101;guid<=105;++guid)group.slots.push_back({{guid}});
+    receiptGroups.active=&group;
+    CHECK(!RecoverBodies(receipt));
+    CHECK_EQ(CharacterDatabase.queries.size(),4u); // One snapshot read for each body not abandoned.
+    for(auto& query:CharacterDatabase.queries)
+    {
+        query->result=Result({"602","47","10","8","9","1","0","90","0"});query->ready=true; // In the copy, grouped.
+    }
+    CHECK(!RecoverBodies(receipt));
+    CHECK(!group.disbanded);CHECK(CharacterDatabase.transactions.empty());CHECK(!unverified.contains(receipt.id));
+}
+
 // The live row's shape: revision 19, unsettled, slot already given back, all five abandoned, none returned, no
 // recovery authorization. The first restart after this release settles it.
 LEEROY_TEST(MemberDungeonIoRestartSettlesAReceiptWhoseFiveWereAbandoned)

@@ -370,6 +370,8 @@ bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDri
 // Whether an offline job's pending training cleanup fences a body. A member heroic's fence is its own roster: no
 // other body carries its training state (live 2026-12-20: every cast body fenced busy:training_cleanup for 15 h).
 bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster);
+// What a pending training cleanup keeps the death-loop rescue from: a member heroic's five only, or every body.
+char const* TrainingCleanupSkipScope(bool controllerPending, bool rosterOnly);
 
 // Configuration may release the cast pins while a job is running. These checks also apply during setup/restarts,
 // before the running-only policy can meaningfully count members or inspect encounter state.
