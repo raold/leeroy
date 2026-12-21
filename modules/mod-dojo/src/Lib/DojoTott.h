@@ -11,9 +11,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Dojo::Tott
 {
@@ -30,6 +33,39 @@ inline constexpr std::size_t BossCount = 4;
 
 // S5: the level whose XP a clear is judged by, the judge's XP_LEVEL.
 inline constexpr uint32_t XpStimLevel = 81;
+
+// mod-leeroy's ThroneOfTheTides.h and its spells.
+namespace Id
+{
+inline constexpr uint32_t Map = 643;
+inline constexpr uint32_t ProgressData = 4;  // DATA_CURRENT_EVENT_PROGRESS: Progress, LeeroyTottPolicy.h
+inline constexpr uint32_t FirstInvaders = 1;
+inline constexpr uint32_t DefenseSystemUsed = 3;
+inline constexpr uint32_t UlthokArrived = 4;
+inline constexpr uint32_t Nazjar = 40586;
+inline constexpr uint32_t Ulthok = 40765;
+inline constexpr uint32_t Ghursha = 40788;
+inline constexpr uint32_t Ozumat = 44566;
+inline constexpr uint32_t Erunak = 40825;
+inline constexpr uint32_t Neptulon = 40792;
+inline constexpr uint32_t Sapper = 44752;      // Faceless Sapper
+inline constexpr uint32_t Sentry = 40925;      // Tainted Sentry
+inline constexpr uint32_t Corruption = 40923;  // Unstable Corruption
+inline constexpr uint32_t Door1 = 204338;
+inline constexpr uint32_t Door4 = 204341;
+inline constexpr uint32_t WaterspoutShield = 75683;
+inline constexpr uint32_t GeyserEruption = 75700;
+inline constexpr uint32_t ShockBlast = 76008;
+inline constexpr uint32_t FissureDamage = 76085;  // Dark Fissure's 1 s tick (76066 triggers it)
+inline constexpr uint32_t ErunakHeld = 76616;
+inline constexpr uint32_t Enslave = 76207;
+inline constexpr uint32_t AbsorbMagicHeal = 76308;
+inline constexpr uint32_t UnrelentingAgony = 76339;
+inline constexpr uint32_t TidalSurge = 76155;
+}  // namespace Id
+
+// The spells whose flat amounts the judge's C6 reports.
+inline constexpr std::array<uint32_t, 1> FlatSpells = { Id::TidalSurge };
 
 char const* BossName(Boss boss);
 std::optional<Boss> BossFromName(std::string_view name);
@@ -116,6 +152,137 @@ struct Mech
 std::string FormatMech(uint32_t instance, Mech const& mech);
 std::string FormatFlat(uint32_t spell, int32_t amount);
 std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed);
+
+using Dungeon::BossEvent;
+using Dungeon::Who;
+using Pulls = Dungeon::Pulls<Boss, BossCount>;
+using BossWatch = Dungeon::BossWatch<Boss, BossCount>;
+
+// What the runtime reads of the instance each second.
+struct Sample
+{
+    uint32_t progress = 0;  // the event progress (Id::ProgressData)
+    bool door1Open = false;
+    bool door4Open = false;
+    uint32_t erunakHealth = 0;  // 0 and 0 when he is not there
+    uint32_t erunakMaxHealth = 0;
+    bool erunakFriendly = false;
+    bool neptulonAlive = false;
+    uint32_t neptulonHealth = 0;
+    uint32_t neptulonMaxHealth = 0;
+    bool ozumatAttackable = false;  // phase 3: selectable
+    double ozumatReach = 0.0;
+    bool surgeAll = false;          // Tidal Surge on every living member
+    bool stalled = false;           // dungeon-clear's leader stalled
+    std::set<uint64_t> corruptions;  // the Unstable Corruptions alive
+    std::set<uint64_t> charmed;      // the players charmed
+    std::set<uint64_t> dealers;      // the damage dealers alive
+};
+
+// One map 643 instance's run, from its first player in to its last player out: its lines, ids and counts only. A
+// "kill pull" field starts afresh at that boss's engage and is kept at its kill; the rest cover the whole run.
+class Run
+{
+public:
+    explicit Run(uint32_t instance) : instance(instance) { }
+    uint32_t Instance() const { return instance; }
+
+    // Each second: the bosses' encounter states and the sample. Each pull that ends gives its fight line, an Ozumat
+    // pull then its Neptulon line. The bosses' events come first, then the sample is read: the second of a boss's done
+    // is not one of its pull's samples, since his done can despawn what the pull is judged by (Ozumat's Complete
+    // clears the surge and despawns Neptulon as it sets done). The first reading is the run's start: event progress
+    // already past the defense system or Ulthok's arrival then is not this run's.
+    std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
+    // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
+    void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
+    void Cast(uint32_t casterEntry, uint32_t spell);         // a cast that went off
+    void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick
+    void SpellHit(Who victim, uint32_t spell, uint64_t nowMs);  // a spell's hit on a unit, damage or not
+    void Heal(uint32_t targetEntry, uint32_t spell, uint32_t amount, uint32_t maxHealth);
+    void Damage(uint64_t attacker, uint32_t victimEntry);  // a player's damage, at least one point
+    // An aura applied or stacked (stacks: after it), with each aura effect's amount. A FLAT spell's first stack on a
+    // player gives a flat line for each amount not seen before; nothing else gives a line.
+    std::vector<std::string> AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
+                                         uint64_t nowMs);
+    void AuraRemoved(Who who, uint32_t spell, uint64_t nowMs);
+    void Died(Who who, uint64_t nowMs);
+    // S5: a player entering, with its level, that level's XP to the next and the level cap; its first entry stands.
+    // A player who entered at XpStimLevel below the cap gets an xp line at close, before the mech line, with the kill
+    // XP it was given here (before any rested bonus), even none. At the cap no XP can come, so no line: no data.
+    void Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap);
+    void XpGained(uint64_t player, uint32_t amount);
+    // The party has gone: each pull still open is lost. Their fight and Neptulon lines, the xp lines, then the mech
+    // line; nothing once closed.
+    std::vector<std::string> Close(uint64_t nowMs);
+    // The same, with the bosses' states and the sample as the instance has them when its last player leaves: read once
+    // more first, so a boss dead in the second before is a kill rather than a lost pull.
+    std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
+
+private:
+    // A kill pull's counts, started afresh at each engage.
+    struct PullCounts
+    {
+        uint32_t shields = 0;
+        uint32_t geyserHits = 0;
+        uint32_t shockKicks = 0;
+        uint32_t fissureMax = 0;
+        std::map<uint64_t, std::pair<uint64_t, uint32_t>> fissure;  // a player: its last tick and its streak
+        uint32_t releasePct = 0;
+        bool releasePending = false;
+        double absorbPct = 0.0;
+        uint32_t agonyKicks = 0;
+        uint32_t neptulonMinPct = 100;
+        bool neptulonAlive = false;
+        bool surgeAll = false;
+        uint32_t sappers = 0;
+        std::optional<uint64_t> phase3;  // its first sample
+        double reach = 0.0;
+        std::set<uint64_t> dealers;  // phase 3's last sample's
+        std::set<uint64_t> hitters;
+    };
+    bool Open(Boss boss) const { return open[static_cast<std::size_t>(boss)]; }
+    PullCounts& Of(Boss boss) { return counts[static_cast<std::size_t>(boss)]; }
+    void Engage(Boss boss, uint64_t nowMs);
+    std::vector<std::string> End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs);
+    void Read(Sample const& sample, uint64_t nowMs);
+    void CloseEnslaves(uint64_t nowMs);
+
+    uint32_t instance;
+    bool closed = false;
+    bool started = false;
+    BossWatch watch;
+    Pulls pulls;
+    Mech mech;
+    std::array<uint8_t, BossCount> lastStates{};
+    std::array<bool, BossCount> open{};
+    std::array<PullCounts, BossCount> counts{};
+    bool ulthokEngaged = false;
+    bool ulthokDone = false;
+    bool defenseBefore = false;  // past it at the first reading: not this run's
+    bool ulthokBefore = false;
+    std::optional<uint64_t> defenseAt;
+    bool ulthokSeen = false;
+    bool wasStalled = false;
+    uint32_t sentriesDead = 0;
+    std::optional<uint64_t> fourthSentryAt;
+    bool door4ShutBefore = false;
+    bool lastDoor4Open = false;
+    std::optional<uint64_t> door4OpenAt;
+    std::set<uint64_t> lastCorruptions;
+    bool read65 = false;
+    std::optional<uint64_t> charmFrom;  // Ghur'sha's death, wipe or evade
+    std::set<uint64_t> charmWatch;      // the players charmed then
+    std::map<uint64_t, uint64_t> enslaved;  // a player: when its Enslave began
+    std::set<std::pair<uint32_t, int32_t>> flats;
+    struct Entrant
+    {
+        uint32_t level;
+        uint32_t needed;
+        uint32_t cap;
+        uint64_t gained;
+    };
+    std::map<uint64_t, Entrant> entrants;
+};
 }  // namespace Dojo::Tott
 
 #endif
