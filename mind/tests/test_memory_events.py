@@ -348,6 +348,16 @@ def test_throne_of_the_tides_bosses_are_named():
     assert boss_name(643, 4) == "the boss"
 
 
+def test_blackrock_caverns_bosses_are_named():
+    """Map 645, the port's Blackrock Caverns: its instance script's five boss ids (mod-leeroy
+    BlackrockCaverns.h DATA_*) by name; Corla as players say her, with no comma inside a list of
+    kills. Raz the Crazed's ids (5, 6) are the script's data, not boss ids."""
+    assert [boss_name(645, i) for i in range(5)] == [
+        "Rom'ogg Bonecrusher", "Corla", "Karsh Steelbender", "Beauty", "Ascendant Lord Obsidius"]
+    assert DUNGEONS[645] == MAP_NAMES[645] == "Blackrock Caverns"
+    assert boss_name(645, 5) == boss_name(645, 6) == "the boss"
+
+
 def test_boss_table_covers_the_wotlk_raids():
     counts = {}
     for (m, _), name in BOSS_NAMES.items():
