@@ -1,6 +1,6 @@
-From 90201d2fba707f9a507028e213b7d78e7ea00e5b Mon Sep 17 00:00:00 2001
+From 811ae3e7956296a0346e4690e1f7ce86ffa87fae Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 14:19:07 -0500
+Date: Mon, 21 Dec 2026 14:26:25 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
  Ozumat
 
@@ -42,13 +42,13 @@ triggers a bot never sends. This makes the clear run it end to end.
  .../Overrides/BossRosterRegistry.cpp          |   1 +
  .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
  .../Overrides/ObjectiveHookRegistry.h         |   5 +
- .../Overrides/ThroneOfTheTidesDriver.cpp      | 135 +++++
+ .../Overrides/ThroneOfTheTidesDriver.cpp      | 136 +++++
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +-
  src/TestRun/DcTestGearTiers.cpp               |   9 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
  t/TestThroneOfTheTides.cpp                    | 152 ++++++
  t/TestThroneOfTheTidesEvents.cpp              | 513 ++++++++++++++++++
- 15 files changed, 1274 insertions(+), 7 deletions(-)
+ 15 files changed, 1275 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -619,10 +619,10 @@ index 0978b09..636fe83 100644
  #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
 new file mode 100644
-index 0000000..ae684db
+index 0000000..96b46cc
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,136 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -743,6 +743,7 @@ index 0000000..ae684db
 +                         bot->GetName(), inst->GetData(DATA_EVENT_PROGRESS));
 +                return ObjectiveArriveResult::Running;
 +            case DefenseSystemAction::Wait:
++            case DefenseSystemAction::UseAgain:
 +                break;
 +        }
 +        return ObjectiveArriveResult::Running;
