@@ -51,11 +51,13 @@ int main()
     check(Inside(At(crack, 200.0f, 6.5f), crack, KeepOut(6.0f, fissure->fallbackRadius)),
           "R3: a bot 6.5 yd from the fissure moves");
     check(!Inside(At(crack, 200.0f, 7.5f), crack, KeepOut(6.0f, fissure->fallbackRadius)), "R3: one 7.5 yd away stays");
-    Hazard const* shard = HazardOf(22515, 40825);
+    // Erunak's shards are World Triggers not immune to players (21252): one that is (22515) could hit nobody.
+    Hazard const* shard = HazardOf(21252, 40825);
     check(shard && shard->spell == 84945 && same(shard->fallbackRadius, 5.0f), "R5: an Earth Shard keeps out by 84945");
-    check(!HazardOf(22515, 0), "R5: the map's own 50 world triggers are no shards: only Erunak's are");
+    check(!HazardOf(21252, 0), "R5: the map's own 21252 triggers are no shards: only Erunak's are");
     check(HazardOf(40597, 0) == geyser, "only the world trigger needs its summoner: a geyser is a geyser");
-    check(!HazardOf(22515, 40788), "R5: nor one anybody else summons");
+    check(!HazardOf(21252, 40788), "R5: nor one anybody else summons");
+    check(!HazardOf(22515, 40825) && !HazardOf(22515, 0), "R5: a 22515 World Trigger is no shard");
     Hazard const* fog = HazardOf(40861, 40788);
     check(fog && fog->spell == 76230 && same(fog->fallbackRadius, 10.0f), "R7: Mind Fog keeps out by 76230");
     Hazard const* blight = HazardOf(44801, 0);
