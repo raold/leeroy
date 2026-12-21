@@ -307,3 +307,9 @@ def xp_lines(runs: list[Run], cap: int, tag: str, xp_level: int) -> tuple[list[s
 
 def summary(gates: list[Gate]) -> str:
     return "\n".join(f"{g.name} {g.verdict}: {g.detail}" for g in gates)
+
+
+def judge(dungeon: str, *args) -> list[Gate]:
+    """The dungeon's own judge (brc, tott) over its arguments; an unknown dungeon is a KeyError."""
+    from . import brc, tott
+    return {"brc": brc.judge, "tott": tott.judge}[dungeon](*args)
