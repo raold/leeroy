@@ -602,6 +602,42 @@ class PreflightTest(unittest.TestCase):
             code, report, _ = self.run_preflight(self.layout)
         self.assertIn("the .dist says", self.failures(report)["rules worldserver.conf"])
 
+    def test_a_layout_s_rules_overlay_admits_only_its_reviewed_values(self):
+        world = self.train_configs / "worldserver.conf"
+        text = world.read_text(encoding="utf-8")
+        at_90 = text.replace("MaxPlayerLevel = 80", "MaxPlayerLevel = 90")
+        self.assertNotEqual(at_90, text)
+        lifted = {**self.layout, "rules_overlay": "brc-foundation"}
+        with self.with_file(world, at_90):
+            code, report, output = self.run_preflight(self.layout)
+            self.assertEqual(code, 1)
+            self.assertIn("MaxPlayerLevel", self.failures(report).get("rules worldserver.conf", ""), output)
+            code, report, output = self.run_preflight(lifted)
+            self.assertEqual(self.failures(report), {}, output)
+            self.assertEqual(code, 0, output)
+            code, report, output = self.run_preflight({**self.layout, "rules_overlay": "nope"})
+            self.assertEqual(code, 1)
+            self.assertIn("nope", self.failures(report).get("rules overlay", ""), output)
+        code, report, output = self.run_preflight(lifted)
+        self.assertIn("MaxPlayerLevel", self.failures(report).get("rules worldserver.conf", ""), output)
+        rules = self.source / "scripts" / "dojo" / "training-rules.json"
+        original = json.loads(rules.read_text(encoding="utf-8"))
+        for name, edit, words in (
+                ("no reason", {"MaxPlayerLevel": {"value": "90"}}, "reason"),
+                ("isolation key", {"MaxPlayerLevel": {"value": "90", "why": "cap"},
+                                   "Ra.Port": {"value": "1", "why": "x"}}, "isolation"),
+                ("empty", {}, "no keys")):
+            data = json.loads(json.dumps(original))
+            data["overlays"]["brc-foundation"]["files"]["worldserver.conf"] = edit
+            with self.subTest(name), self.with_file(world, at_90), self.with_file(rules, json.dumps(data)):
+                code, report, output = self.run_preflight(lifted)
+                self.assertEqual(code, 1)
+                self.assertIn(words, self.failures(report).get("rules overlay", ""), output)
+        for bad in ("Two Words", 7):
+            with self.subTest(bad=bad):
+                code, report, output = self.run_preflight({**self.layout, "rules_overlay": bad})
+                self.assertIn("rules_overlay", self.failures(report).get("rules overlay", ""), output)
+
     def test_optional_stock_setting_is_checked_when_present(self):
         bot_conf = self.train_configs / "modules" / "playerbots.conf"
         bot_dist = self.dist_configs / "modules" / "playerbots.conf.dist"

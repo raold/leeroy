@@ -110,6 +110,10 @@ def add_parser(sub) -> None:
     prov.add_argument("--configs-only", action="store_true", help="rewrite the configs, keep the staged binaries")
     prov.add_argument("--only", action="append", help="write only this config (repeatable), e.g. worldserver.conf")
     cmds.add_parser("schema-build", help="build or update the dojo schemas with the core's auto-setup (dry run)")
+    load_sql = cmds.add_parser("sql-load", help="load one .sql file into a dojo schema as the restricted dojo user")
+    load_sql.add_argument("--file", type=Path, required=True)
+    load_sql.add_argument("--schema", default="world", help="the dojo schema kind: world (default), characters, auth "
+                          "or playerbots")
     acc = cmds.add_parser("accounts", help="create the RA admin and the fixture account; point realm 1 at the dojo")
     acc.add_argument("--fixture-account", default="DOJOFIXTURE")
     cmds.add_parser("world-start", help="start the dojo worldserver (preflight first) and wait for RA")
@@ -302,6 +306,8 @@ def run(args: argparse.Namespace) -> int:
             if not args.configs_only:
                 provision.stage_binaries(layout)
             provision.write_configs(layout, manifest, only=set(args.only) if args.only else None)
+        elif command == "sql-load":
+            provision.load_sql(layout, args.file, args.schema)
         elif command == "schema-build":
             return 0 if world.dry_run(layout) == 0 else 1
         elif command == "accounts":

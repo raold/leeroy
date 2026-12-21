@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 KEY_LINE = re.compile(r"^(\s*)([A-Za-z0-9_.]+)(\s*=\s*)(.*?)\s*$")
+OVERLAY_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
 class ConfError(Exception):
@@ -61,7 +62,9 @@ class FileRules:
     ordinary_if_present: dict[str, str] = field(default_factory=dict)
 
 
-def load_rules(path: Path) -> dict[str, FileRules]:
+def load_rules(path: Path, overlay: str | None = None) -> dict[str, FileRules]:
+    """The rules for each file; with an overlay's name, that overlay's keys held to its reviewed values instead.
+    Every overlay in the file is checked on every load, chosen or not."""
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("kind") != "leeroy-dojo-training-rules" or data.get("format") != 1:
         raise ConfError(f"{path} is not a dojo training rules file")
@@ -76,7 +79,44 @@ def load_rules(path: Path) -> dict[str, FileRules]:
         if overlap:
             raise ConfError(f"{name}: {', '.join(sorted(overlap))} listed twice in the rules")
         rules[name] = FileRules(name, spec["dist"], isolation, training, ordinary, optional)
+    overlays = load_overlays(data.get("overlays", {}), rules)
+    if overlay is None:
+        return rules
+    if overlay not in overlays:
+        raise ConfError(f"{path} has no overlay {overlay!r}")
+    for name, values in overlays[overlay].items():
+        base = rules[name]
+        rules[name] = FileRules(name, base.dist, base.isolation, {**base.training, **values},
+                                {k: v for k, v in base.ordinary.items() if k not in values},
+                                {k: v for k, v in base.ordinary_if_present.items() if k not in values})
     return rules
+
+
+def load_overlays(spec, rules: dict[str, FileRules]) -> dict[str, dict[str, dict[str, str]]]:
+    """Each overlay's values by file and key. An overlay is a reviewed exception a layout opts into by name: every
+    key names a file the rules cover, is not an isolation key (those are checked apart), and has a value and a
+    reason."""
+    if not isinstance(spec, dict):
+        raise ConfError("overlays must be an object")
+    overlays = {}
+    for oname, ospec in spec.items():
+        if not OVERLAY_NAME.match(oname):
+            raise ConfError(f"overlay name {oname!r} must be lower-case letters, digits and dashes")
+        files = ospec.get("files") if isinstance(ospec, dict) else None
+        if not isinstance(files, dict) or not files or not all(isinstance(v, dict) and v for v in files.values()):
+            raise ConfError(f"overlay {oname!r} has no keys for a file it names")
+        overlays[oname] = {}
+        for name, entries in files.items():
+            if name not in rules:
+                raise ConfError(f"overlay {oname!r} names {name}, which the rules do not cover")
+            for key, entry in entries.items():
+                if key in rules[name].isolation:
+                    raise ConfError(f"overlay {oname!r}: {key} in {name} is an isolation key, checked apart")
+                why = entry.get("why") if isinstance(entry, dict) else None
+                if not isinstance(entry, dict) or "value" not in entry or not isinstance(why, str) or not why.strip():
+                    raise ConfError(f"overlay {oname!r}: {key} in {name} needs a value and a reason")
+            overlays[oname][name] = {key: str(entry["value"]) for key, entry in entries.items()}
+    return overlays
 
 
 def check(rules: FileRules, conf: dict[str, str], dist: dict[str, str]) -> list[str]:

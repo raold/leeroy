@@ -632,6 +632,62 @@ $rules = $null
 if ($rulesPath -and (Test-Path -LiteralPath $rulesPath -PathType Leaf)) {
     try { $rules = Get-Content -LiteralPath $rulesPath -Raw | ConvertFrom-Json -AsHashtable } catch { $rules = $null }
 }
+# A layout may opt into one named overlay: reviewed exceptions to the rules, each key a value and a reason.
+$overlayValues = @{}
+$overlayName = Get-DojoValue $DojoLayout 'rules_overlay'
+if ($null -ne $overlayName) {
+    if ($overlayName -isnot [string] -or $overlayName -cnotmatch '^[a-z0-9][a-z0-9-]{0,62}$') {
+        Add-DojoCheck 'FAIL' 'rules overlay' 'layout rules_overlay must name one overlay in training-rules.json (lower-case letters, digits and dashes)'
+    } elseif ($rules -is [System.Collections.IDictionary]) {
+        $overlaysDefined = Get-DojoValue $rules 'overlays'
+        $overlaySpec = if ($overlaysDefined -is [System.Collections.IDictionary] -and $overlaysDefined.Contains($overlayName)) { $overlaysDefined[$overlayName] } else { $null }
+        if ($null -eq $overlaySpec) {
+            Add-DojoCheck 'FAIL' 'rules overlay' "training-rules.json has no overlay '$overlayName'"
+        } else {
+            $overlayProblems = [System.Collections.Generic.List[string]]::new()
+            $overlayFiles = if ($overlaySpec -is [System.Collections.IDictionary]) { Get-DojoValue $overlaySpec 'files' } else { $null }
+            $overlayFound = @{}
+            if ($overlayFiles -is [System.Collections.IDictionary]) {
+                foreach ($file in $overlayFiles.Keys) {
+                    $overlayEntries = $overlayFiles[$file]
+                    if (-not $rules.files.Contains($file)) {
+                        $overlayProblems.Add("overlay '$overlayName' names $file, which the rules do not cover")
+                        continue
+                    }
+                    if ($overlayEntries -isnot [System.Collections.IDictionary] -or $overlayEntries.Count -eq 0) {
+                        $overlayProblems.Add("overlay '$overlayName' has no keys for $file")
+                        continue
+                    }
+                    $fileSpec = $rules.files[$file]
+                    $fileIsolation = @(if ($fileSpec.Contains('isolation')) { $fileSpec.isolation } else { @() })
+                    foreach ($key in $overlayEntries.Keys) {
+                        $overlayEntry = $overlayEntries[$key]
+                        $overlayWhy = if ($overlayEntry -is [System.Collections.IDictionary]) { [string] (Get-DojoValue $overlayEntry 'why') } else { '' }
+                        if ($key -in $fileIsolation) {
+                            $overlayProblems.Add("overlay '$overlayName': $key in $file is an isolation key, checked apart")
+                        } elseif ($overlayEntry -isnot [System.Collections.IDictionary] -or -not $overlayEntry.Contains('value') -or [string]::IsNullOrWhiteSpace($overlayWhy)) {
+                            $overlayProblems.Add("overlay '$overlayName': $key in $file needs a value and a reason")
+                        } else {
+                            if (-not $overlayFound.Contains($file)) { $overlayFound[$file] = @{} }
+                            $overlayFound[$file][$key] = [string] $overlayEntry.value
+                        }
+                    }
+                }
+            }
+            if ($overlayFound.Count -eq 0 -and $overlayProblems.Count -eq 0) {
+                $overlayProblems.Add("overlay '$overlayName' has no keys")
+            }
+            if ($overlayProblems.Count -gt 0) {
+                foreach ($problem in $overlayProblems) { Add-DojoCheck 'FAIL' 'rules overlay' $problem }
+            } else {
+                $overlayValues = $overlayFound
+                $overlayNamed = @(foreach ($file in $overlayFound.Keys) { foreach ($key in $overlayFound[$file].Keys) { "$key ($file)" } }) -join ', '
+                Add-DojoCheck 'ok' 'rules overlay' "$overlayName holds $overlayNamed to its reviewed values"
+            }
+        }
+    }
+}
+
 if ($rules -isnot [System.Collections.IDictionary] -or (Get-DojoValue $rules 'kind') -ne 'leeroy-dojo-training-rules') {
     Add-DojoCheck 'FAIL' 'training rules' "cannot read $rulesPath"
 } elseif ($configsUsable) {
@@ -660,6 +716,15 @@ if ($rules -isnot [System.Collections.IDictionary] -or (Get-DojoValue $rules 'ki
                     $ordinary[$key] = $spec.ordinary_if_present[$key]
                 }
             }
+        }
+        if ($overlayValues.Contains($file)) {
+            $merged = @{}
+            foreach ($key in $training.Keys) { $merged[$key] = $training[$key] }
+            $kept = @{}
+            foreach ($key in $ordinary.Keys) { if (-not $overlayValues[$file].Contains($key)) { $kept[$key] = $ordinary[$key] } }
+            foreach ($key in $overlayValues[$file].Keys) { $merged[$key] = @{ value = $overlayValues[$file][$key] } }
+            $training = $merged
+            $ordinary = $kept
         }
         $isolation = @(if ($spec.Contains('isolation')) { $spec.isolation } else { @() })
         $problems = [System.Collections.Generic.List[string]]::new()

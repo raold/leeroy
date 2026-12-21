@@ -650,7 +650,7 @@ Apply them to a checkout of each module with
 | `patches/mod-ollama-chat/` | Local mod-ollama-chat commits, same format |
 | `patches/mod-dungeon-clear/` | Local mod-dungeon-clear commits, same format |
 | `patches/mod-individual-progression/` | Local mod-individual-progression commits (level 80 and above enter WotLK Onyxia; `IndividualProgression.VanillaPvpRanks.Enable` turns its kill-count PvP rank titles off, so mod-leeroy's weekly standing owns them; levels 80 to 90 share one battleground and arena bracket), same format |
-| `patches/dojo/mod-playerbots/` | The dojo's own playerbots commit (an external-controller hook), applied on top of the local commits in the dojo's isolated checkout only |
+| `patches/dojo/mod-playerbots/` | The dojo's own playerbots commits (an external-controller hook, upstream's integration-test harness, the Blackrock Caverns plan hook) and their tests, applied on top of the local commits in the dojo's isolated checkout only |
 | `modules/mod-leeroy/` | The guild module and its bridge, with unit tests and a smoke test in `tools/` |
 | `modules/mod-dojo/` | The dojo's native module, built only into the dojo's isolated core (the CI build compiles its disabled variant) |
 | `mind/` | The mind (`python -m leeroy_mind run`) and the guild console (`python -m leeroy_mind console`) |
@@ -726,6 +726,8 @@ service. `.github/` and `mind/tests/` are accepted, and conflicts in those paths
 take the version from the main tip captured at the start of the release. Runtime
 conflicts still refuse the release. Changes under `scripts/` require
 `--allow-scripts`; native modules, config and patches require `--native`.
+The dojo's paths (`patches/dojo/`, `modules/mod-dojo/`, `scripts/dojo/`) are
+refused whatever the flags, since the live branch carries no dojo.
 Both flags acquire the native-build lock, so scripts cannot be replaced during
 a separate native build.
 Commits already in the live branch and confirmed empty cherry-picks are skipped,

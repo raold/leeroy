@@ -1119,6 +1119,45 @@ CI tests the verdict contract and the ordinary disabled build. A green unit test
 job is **not** a running-world acceptance receipt: the private extracted game
 assets and dedicated realm are required to run this gate before a raid release.
 
+### Blackrock Caverns gate: the judge
+
+`realm/brc.py` judges the Blackrock Caverns dungeon gate from pre-registered bars: G1-G10
+(no error or warning line from the world's start to the first run names a Blackrock Caverns id; 9 of 10 dungeon-clear test runs at level 82
+clear within 45 minutes, with no crash and no hand on the wheel; 3 of 5 at level 80; each
+boss's median kill inside its window, 45-120 s for Karsh and 40-100 s for the others, and
+no kill under 30 s; deaths and wipes; the tank losing at least 2% of its health a second on
+three bosses; the mechanics bars; wipe and restart; quick kills; 30-36% of a level from a
+clear at 81) and the checklist C1-C9. `judge(set_82, set_80, stimuli, boot, ids)` takes
+each run's `dc_testruns.jsonl` record and the Server.log lines it wrote: mod-leeroy's
+`brc_encounter` and the training observer's `dojo_brc_fight`, `dojo_brc_mech`,
+`dojo_brc_flat`, `dojo_brc_pool` and `dojo_brc_stim` lines, whose fields and field types
+(counts, flags, rates) the module's docstring fixes. It fails closed: a set of the wrong
+size, a run missing or duplicating a line it must carry, a malformed field (a fraction
+where a count belongs, `nan`, a key twice on a line) or a bar over an empty population
+reads `no data`, never a pass. Ratio bars count over the registered ten runs, so a run
+that never reached the boss counts against them, and every stimulus line is judged and must
+name its own stimulus (the xp stimulus runs at level 81). G1 reads the boot log, which must
+reach `WORLD: World Initialized`, and its error and warning lines. A run whose beams never
+sent anyone away at 70 stacks leaves C4 without data. A
+crashed run without a record counts as a failed run. The flat-amount check (C6) is
+reported, not judged. Verdicts carry ids and counts only, never a log line's text or a
+raw value.
+
+mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observer: one
+formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or
+Karsh plan made in any 10 s, a change exactly 10 s earlier being outside) and the pull
+tracker (each boss's pulls numbered from 1, the tank's loss in percent of its maximum health
+per second of the pull), and the boss watch, which turns each boss's encounter state, read on the map's
+update, into engage, wipe and kill (the first reading is the starting point: a pull already under way then is
+ignored until it ends, so no pull starts mid-fight, and a boss done without a pull it saw start is no
+event, never an invented fight). A rate below zero, not finite or too large is written
+`invalid`, so the judge reads no data. The pool and mech lines, which open and close a run's span, also
+name the instance (`instance=`): the runner pairs each span with the dc record of that `instanceId`, and
+the judge does not read the field. The shared fixture `modules/mod-dojo/tests/fixtures/brc_lines.jsonl`
+holds one case per line kind and stimulus: the native tests format each case byte for byte,
+and `dojo/tests/test_brc_lines_golden.py` reads each line back through the judge's own
+parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
@@ -1423,6 +1462,7 @@ command line or a log.
 | `db-check` | the instance's identity and options, its schema set, its users, the restricted user's exact grants and four refusals (create a schema, read `mysql.user`, grant itself more, drop another schema's table) |
 | `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json` and links `bin/configs` to it (below); `--scenario` pins a manifest's hash in `mod_dojo.conf` |
 | `schema-build` | runs the staged worldserver with `--dry-run`: the core's own auto-setup builds and updates the dojo schemas from the dojo core's SQL (`SourceDirectory`), the playerbots module's included, then loads the world once and exits |
+| `sql-load --file <path> [--schema world]` | loads one `.sql` file into one dojo schema (world by default) as the restricted dojo user, once the server on the dojo port has shown it is the dojo instance; a file that names a live `acore_` schema or another dojo schema, switches schema with `USE` at any statement's start (after a `;`, a comment, or inside an executable `/*! */` comment), uses a mysql client command (`connect`, `source`, a backslash command) or leaves a quote or comment unterminated is refused before MySQL sees it; names inside strings and comments are not read. For rows the core's SQL does not carry, such as an installer's `--sql-out` file or another module's data |
 | `accounts` | creates the RA admin (gm level 3, password kept in `secrets/ra.json`) and the fixture account (its password discarded) and points realm 1 at the dojo world port |
 | `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment, `bin/configs` linked first), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
 | `acceptance --scenario <json>` | opens the training arena, verifies both actors, closes it and compares the fixture rows before and after (see below) |
@@ -1442,6 +1482,18 @@ so no compiled-in default can differ unseen. The preflight enforces the rules
 before any start, and the armed worker checks the effective values again
 (rates, expansion, level cap, arena preparation, map threads, bot cheat mask,
 world buffs, random-bot settings) and refuses its scenario if any differs.
+
+A layout may opt into one named overlay from the rules file's `overlays`
+section with `"rules_overlay": "<name>"`: a reviewed exception where each key
+has its own value and reason, held to that value instead of its stock or
+training one. `provision` writes it and the preflight checks it like any
+training value. An unknown name, a key without a value and a reason, a file
+the rules do not cover and an isolation key are all refused, and every overlay
+in the file is checked on each load whether a layout names it or not.
+`brc-foundation` (`MaxPlayerLevel = 90`) is the level 90 foundation's boot
+test, the first phase of the Blackrock Caverns gate. The armed worker still
+refuses a scenario at any cap but 80. A layout that switches overlays needs
+`provision --configs-only` before its next start.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
 
@@ -1575,6 +1627,15 @@ failure names the first differing patch with both ids.
 It also checks the gate's place in `UpdateAI` on every run, as the pin
 guard check does. The nightly `patches` workflow applies the series on top of
 `patches/mod-playerbots` and runs the playerbots codestyle check.
+
+0005 is the Blackrock Caverns plan hook. Production patch 0092 decides each bot's Corla beam and Karsh tank moves as a
+plan (Stay, Go or Stuck) that its public queries reduce to yes or no. 0005 adds `BrcPlanHook::Plans()`
+(`src/Ai/Dungeon/BRC/BRCPlanHook.h`), which remembers each bot's last plan of each kind and calls the observer a caller
+sets with the plan before and after whenever one changes; `BRCTriggers.cpp` notes the plan at all four places it reads
+one. The first plan after an observer is set, or after `Clear()`, is no change, and with no observer nothing is
+remembered or called. The gate's C5 counts Go/Stuck changes from it. Its tests are in
+`patches/dojo/mod-playerbots/tests` (the tracker, and a check that all four reads are noted), built against a checkout
+with both series applied.
 
 ### The controller and its executor
 

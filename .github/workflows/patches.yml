@@ -58,6 +58,13 @@ jobs:
           cmake --build patch-tests --parallel 2
           ctest --test-dir patch-tests --output-on-failure
 
+      # The dojo series' own tests (the Blackrock Caverns plan hook), against the checkout with both series applied.
+      - name: Dojo patch regression tests
+        run: |
+          cmake -S leeroy/patches/dojo/mod-playerbots/tests -B dojo-patch-tests -DPLAYERBOTS_SOURCE="$PWD/playerbots"
+          cmake --build dojo-patch-tests --parallel 2
+          ctest --test-dir dojo-patch-tests --output-on-failure
+
       - name: Open or update the drift issue
         if: failure() && github.event_name == 'schedule'
         env:

@@ -1,0 +1,169 @@
+From d98bddb037296a13218c57e4752faff1b0410bbb Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 20:05:15 -0500
+Subject: [PATCH] Tell a training observer when a bot's Blackrock Caverns plan
+ changes
+
+BrcPlanHook::Plans() remembers each bot's last Corla beam plan and Karsh
+tank plan (Stay, Go or Stuck) and calls the observer a caller sets, such
+as mod-dojo, with the plan before and after whenever one changes. The
+first plan a bot shows after an observer is set, or after Clear, is no
+change. BRCTriggers notes the plan at all four places it reads one.
+
+Inert until an observer is set: with none, Note returns before it
+remembers anything. The observer runs outside the tracker's lock, on
+the map thread that updated the bot.
+---
+ src/Ai/Dungeon/BRC/BRCPlanHook.h   | 81 ++++++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 17 +++++--
+ 2 files changed, 94 insertions(+), 4 deletions(-)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCPlanHook.h
+
+diff --git a/src/Ai/Dungeon/BRC/BRCPlanHook.h b/src/Ai/Dungeon/BRC/BRCPlanHook.h
+new file mode 100644
+index 00000000..c471eca8
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCPlanHook.h
+@@ -0,0 +1,81 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCPLANHOOK_H
++#define PLAYERBOTS_BRCPLANHOOK_H
++
++#include <cstdint>
++#include <map>
++#include <mutex>
++#include <utility>
++
++#include "BRCRules.h"
++
++// A training observer (mod-dojo) hears each time a bot's Corla beam or Karsh tank plan changes. Inert until an
++// observer is set.
++namespace BrcPlanHook
++{
++enum class Kind : uint8_t
++{
++    Beam,
++    Karsh
++};
++
++// Called outside the tracker's lock, on whichever map thread updated the bot.
++using Observer = void (*)(uint64_t bot, Kind kind, BrcRules::MovePlan from, BrcRules::MovePlan to);
++
++class Tracker
++{
++public:
++    // A new observer, or none, starts from no plans.
++    void SetObserver(Observer observer)
++    {
++        std::lock_guard<std::mutex> guard(mutex);
++        current = observer;
++        last.clear();
++    }
++
++    // Forgets every plan, as at the start of a run.
++    void Clear()
++    {
++        std::lock_guard<std::mutex> guard(mutex);
++        last.clear();
++    }
++
++    // A bot's first plan is remembered; a different one after it is a change the observer hears.
++    void Note(uint64_t bot, Kind kind, BrcRules::MovePlan plan)
++    {
++        Observer observer = nullptr;
++        BrcRules::MovePlan from = plan;
++        {
++            std::lock_guard<std::mutex> guard(mutex);
++            if (!current)
++                return;
++            auto it = last.try_emplace({ bot, kind }, plan).first;
++            if (it->second == plan)
++                return;
++            from = it->second;
++            it->second = plan;
++            observer = current;
++        }
++        observer(bot, kind, from, plan);
++    }
++
++private:
++    std::mutex mutex;
++    Observer current = nullptr;
++    std::map<std::pair<uint64_t, Kind>, BrcRules::MovePlan> last;
++};
++
++// The module's one tracker.
++inline Tracker& Plans()
++{
++    static Tracker tracker;
++    return tracker;
++}
++}  // namespace BrcPlanHook
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index b72dc862..5f6796fe 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -11,6 +11,7 @@
+ #include <list>
+ #include <vector>
+ 
++#include "BRCPlanHook.h"
+ #include "BRCRules.h"
+ #include "Group.h"
+ #include "Map.h"
+@@ -186,6 +187,13 @@ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
+         return BrcRules::MovePlan::Stuck;
+     return BrcRules::MovePlan::Go;
+ }
++
++// What a training observer hears of each plan read.
++BrcRules::MovePlan Noted(Player* bot, BrcPlanHook::Kind kind, BrcRules::MovePlan plan)
++{
++    BrcPlanHook::Plans().Note(bot->GetGUID().GetRawValue(), kind, plan);
++    return plan;
++}
+ }  // namespace
+ 
+ Creature* BrcEngagedBoss(Player* bot, uint32 entry)
+@@ -234,7 +242,7 @@ bool BrcBeamMove(Player* bot, Position& to)
+     std::vector<Beam> const beams = Beams(corla);
+     // Anyone at 70 stacks gets out of whichever beam it stands in.
+     if (BrcRules::LeaveBeam(stacks))
+-        return BeamEscape(bot, beams, to) == BrcRules::MovePlan::Go;
++        return Noted(bot, BrcPlanHook::Kind::Beam, BeamEscape(bot, beams, to)) == BrcRules::MovePlan::Go;
+     Beam mine{};
+     if (!PostOf(bot, beams, mine))
+         return false;
+@@ -271,7 +279,8 @@ bool BrcWaitsOutEvolution(Player* bot)
+     bool const holdsPost = PostOf(bot, beams, mine);
+     bool const nearPost = holdsPost && bot->GetExactDist2d(PostPosition(mine)) <= POST_NEAR;
+     Position to;
+-    bool const stuck = BrcRules::LeaveBeam(stacks) && BeamEscape(bot, beams, to) == BrcRules::MovePlan::Stuck;
++    bool const stuck = BrcRules::LeaveBeam(stacks) &&
++                       Noted(bot, BrcPlanHook::Kind::Beam, BeamEscape(bot, beams, to)) == BrcRules::MovePlan::Stuck;
+     return BrcRules::WaitOutEvolution(stacks, holdsPost, nearPost, stuck);
+ }
+ 
+@@ -281,13 +290,13 @@ bool BrcHoldsKarsh(Player* bot)
+     if (!karsh)
+         return false;
+     Position to;
+-    return BrcRules::HoldsKarsh(true, KarshTankPlan(bot, karsh, to));
++    return BrcRules::HoldsKarsh(true, Noted(bot, BrcPlanHook::Kind::Karsh, KarshTankPlan(bot, karsh, to)));
+ }
+ 
+ bool BrcKarshTankMove(Player* bot, Position& to)
+ {
+     Creature* karsh = KarshTankedBy(bot);
+-    return karsh && KarshTankPlan(bot, karsh, to) == BrcRules::MovePlan::Go;
++    return karsh && Noted(bot, BrcPlanHook::Kind::Karsh, KarshTankPlan(bot, karsh, to)) == BrcRules::MovePlan::Go;
+ }
+ 
+ bool BrcTooCloseToLava(Player* bot)
