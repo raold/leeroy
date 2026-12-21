@@ -18,11 +18,14 @@ LeeroyCommandResult HandleStopOfflineRaid(nlohmann::json const& message);
 // Reservations include requested members before grouping and survive unresolved teardown.
 bool OfflineRaidOwns(std::uint32_t guid);
 // The members a running offline raid (never a benchmark) holds in its group inside its instance, and its leader
-// (whose training DC job covers them): the mechanic responder's offline bodies. Empty in every other stage.
+// (whose training DC job covers them): the mechanic responder's offline bodies. Empty in every other stage. Its map
+// and instance are the raid's while it runs (0 otherwise), for the hazard tick's per-instance minute lines.
 struct OfflineFighters
 {
     std::uint32_t leader = 0;
     std::vector<std::uint32_t> guids;
+    std::uint32_t map = 0;
+    std::uint32_t instance = 0;
 };
 OfflineFighters OfflineRaidFighters();
 std::string AdmitTrainingRun(std::string const& handle, std::vector<std::uint32_t> const& guids,

@@ -1113,10 +1113,15 @@ training state or pending bot command leaves the body to its owner (nothing adde
   off and stalls no crossing. Moving npcs elsewhere (Yogg-Saron's Ominous Clouds) now move bots out of their way
   before they arrive, too.
 - Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
-  escape_members= interrupt_members= wake_members=` (escapes from moving npcs; casts they would have outlasted; members
-  whose real hold a pass ended: seated while its master is not, an interrupted cast, or held 5 s or more).
-- Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=`
-  for the hazard-aware bots of the owner's group, including zero-hit windows with observed poison. Counts come
+  escape_members= interrupt_members= wake_members= offline=` (escapes from moving npcs; casts they would have outlasted;
+  members whose real hold a pass ended: seated while its master is not, an interrupted cast, or held 5 s or more;
+  `offline=` is the running offline raid's fighters in its instance, whom the tick does not cover yet).
+- Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=
+  all_hit_events= offline_members=`. `hit_events` and the samples are for the hazard-aware bots of the owner's group,
+  including zero-hit windows with observed poison. `all_hit_events` counts every player hit in that instance, aware
+  or not (the owner and offline raid members included), so an instance where only uncovered players are hit gets its
+  own line with `bot_samples=0`. `offline_members` is how many of the running offline raid's fighters are in that
+  instance at the minute's end (0 elsewhere, and in the shutdown flush). Counts come
   from positive native damage events by creature 16027, before final health application; they are not damage
   totals or proof of a lethal hit. Fully absorbed/immune events and god-mode actors do not count. Exposure is
   sampled by the existing 500 ms hazard scan; a zero without exposure does not prove a safe crossing. Counters

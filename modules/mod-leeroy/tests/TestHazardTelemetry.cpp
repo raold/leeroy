@@ -41,6 +41,12 @@ struct UnitScript
     virtual void OnDamage(Unit*, Unit*, uint32&) { }
 };
 struct Snapshot { std::unordered_map<uint32, MapKey> aware; };
+struct OfflineFighters
+{
+    uint32 leader = 0;
+    std::vector<uint32> guids;
+    uint32 map = 0, instance = 0;
+};
 std::shared_ptr<Snapshot const> snapshot;
 std::mutex snapshotLock;
 
@@ -78,8 +84,48 @@ LEEROY_TEST(HazardTelemetry_CountsOnlyPositivePoisonEventsForTheObservedBotInsta
     bot.instance = 2; hook.OnDamage(&poison, &bot, damage); bot.instance = 1;
     bot.map = 603; hook.OnDamage(&poison, &bot, damage); bot.map = 533;
     snapshot.reset(); hook.OnDamage(&poison, &bot, damage);
-    CHECK_EQ(poisonWindows.size(), 1u);
+    CHECK_EQ(poisonWindows.size(), 2u); // the unaware hit in instance 2 opens that instance's window
     CHECK_EQ(poisonWindows.at({533, 1}).hitEvents, 1u);
+    CHECK_EQ(poisonWindows.at({533, 2}).hitEvents, 0u);
+}
+
+LEEROY_TEST(HazardTelemetry_CountsEveryPlayersPoisonHitAwareOrNot)
+{
+    ResetPoison();
+    HazardDamage hook;
+    Unit poison; poison.creature = true; poison.entry = 16027;
+    Unit bot; bot.player = true;
+    uint32 damage = 100;
+    hook.OnDamage(&poison, &bot, damage);                               // aware: both counts
+    bot.guid = 18; hook.OnDamage(&poison, &bot, damage); bot.guid = 17; // a member the hazard tick does not cover
+    bot.instance = 2; hook.OnDamage(&poison, &bot, damage); bot.instance = 1; // aware in another instance only
+    snapshot.reset(); hook.OnDamage(&poison, &bot, damage);             // before the first pass: still counted
+    damage = 0; hook.OnDamage(&poison, &bot, damage); damage = 100;
+    hook.OnDamage(nullptr, &bot, damage);
+    hook.OnDamage(&poison, nullptr, damage);
+    poison.entry = 1; hook.OnDamage(&poison, &bot, damage); poison.entry = 16027;
+    poison.creature = false; hook.OnDamage(&poison, &bot, damage); poison.creature = true;
+    bot.player = false; hook.OnDamage(&poison, &bot, damage); bot.player = true;
+    bot.god = true; hook.OnDamage(&poison, &bot, damage); bot.god = false;
+    bot.map = 603; hook.OnDamage(&poison, &bot, damage); bot.map = 533;
+    CHECK_EQ(poisonWindows.size(), 2u);
+    CHECK_EQ(poisonWindows.at({533, 1}).allHitEvents, 3u);
+    CHECK_EQ(poisonWindows.at({533, 1}).hitEvents, 1u);
+    CHECK_EQ(poisonWindows.at({533, 2}).allHitEvents, 1u);
+    CHECK_EQ(poisonWindows.at({533, 2}).hitEvents, 0u);
+    CHECK_EQ(damage, 100u); // observation never modifies damage
+}
+
+LEEROY_TEST(HazardTelemetry_OfflineMembersCountOnlyInTheRunningRaidsInstance)
+{
+    OfflineFighters fighters;
+    CHECK_EQ(OfflineMembersIn({533, 1}, fighters), 0u); // no offline raid running
+    fighters.guids = {21, 22, 23};
+    fighters.map = 533;
+    fighters.instance = 4;
+    CHECK_EQ(OfflineMembersIn({533, 4}, fighters), 3u);
+    CHECK_EQ(OfflineMembersIn({533, 1}, fighters), 0u);
+    CHECK_EQ(OfflineMembersIn({603, 4}, fighters), 0u);
 }
 
 LEEROY_TEST(HazardTelemetry_BoundsInstancesWithoutSilentlyDroppingUpdates)
@@ -104,6 +150,7 @@ LEEROY_TEST(HazardTelemetry_AggregatesRouteFailuresWithoutCountingOtherMapsOrEmp
     NotePoisonRoutes({533, 1}, {2, 1, 0, 1, 0, 0, 4, 250});
     auto const& total = poisonWindows.at({533, 1});
     CHECK_EQ(total.hitEvents, 0u);
+    CHECK_EQ(total.allHitEvents, 0u);
     CHECK_EQ(total.routes.attempts, 8u);
     CHECK_EQ(total.routes.pathRejected, 2u);
     CHECK_EQ(total.routes.endRejected, 2u);
