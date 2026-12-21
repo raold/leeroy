@@ -72,6 +72,21 @@ expected=(
 want=("${keep[@]:0:6}" 'M.Password = "<redacted>"')
 [ "$(cat "$AC_ROOT/config/modules/mod_ollama_chat.conf")" = "$(printf '%s\n' "${want[@]}")" ] || fail "non-private values changed"
 
+# A snapshot replaces only the exported series: the notes and tests kept beside it stay byte for byte, and a patch
+# the module no longer carries goes.
+pb="$AC_ROOT/patches/mod-playerbots"
+mkdir -p "$pb/tests/sub"
+printf 'add_executable(t t.cpp)\n' > "$pb/tests/CMakeLists.txt"
+printf 'int main() { return 0; }\n' > "$pb/tests/sub/TestNote.cpp"
+printf '# Notes\n' > "$pb/NOTES.md"
+printf 'stale\n' > "$pb/0099-stale.patch"
+kept=$(cd "$pb" && find . -type f ! -name '*.patch' | sort | xargs sha256sum)
+out=$(run) || { printf '%s\n' "$out" >&2; fail "snapshot refused a patches/ folder with notes and tests"; }
+[ "$(cd "$pb" && find . -type f ! -name '*.patch' | sort | xargs sha256sum)" = "$kept" ] \
+    || fail "the notes and tests beside the patches were not kept"
+[ ! -e "$pb/0099-stale.patch" ] || fail "a stale patch survived the snapshot"
+[ "$(cd "$pb" && ls -- *.patch)" = "0001-local.patch" ] || fail "the series is not the module's local commits"
+
 # A private address in patches/ makes the check fail, naming the file but not the address.
 r="$AC_ROOT/azerothcore-wotlk/modules/mod-playerbots"
 echo 'host = 192.168.77.88' > "$r/f"
