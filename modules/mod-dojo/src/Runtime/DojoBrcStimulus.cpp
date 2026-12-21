@@ -7,12 +7,13 @@
 //   wipe          S1: Obsidius' seven wardens killed, a pull, the fixture killed, Obsidius gone and back, a pull.
 //   restart-prep  S2: the wardens killed, then the fixture logged out inside, saved in that instance.
 //   restart       S2: after the worldserver restarted, the fixture back in that instance, then a pull.
-//   quickkill     S3: one boss killed two seconds into its pull, with each of its PlayerAuras put on the fixture, and the
-//                 boss's auras the fixture still has one second later.
+//   quickkill     S3: one boss killed two seconds into its pull, with each of its PlayerAuras on the fixture at the kill,
+//                 and the boss's auras the fixture still has one second later.
 //   puppy         S4: Lucky, one of Beauty's puppies, pulled alone from a spot no other hostile would see, a wipe, Lucky
 //                 home again, a second pull, and whether Beauty joined.
 // Each ends in one dojo_brc_stim line (restart-prep in none). A stimulus that cannot set its case up ends in a failure
-// and no line, so the judge calls it no data. Every stimulus but restart-prep then sends the fixture home to map 0 and
+// and no line, so the judge calls it no data (the calls are DojoBrcStim's PullFailure, ReturnFailure, KillFailure,
+// HomeFailure and PuppyPullFailure). Every stimulus but restart-prep then sends the fixture home to map 0 and
 // unbinds it from map 645, so the next one enters a fresh instance (the dojo raises AccountInstancesPerHour for this).
 #include "DojoBrc.h"
 #include "DojoBrcStim.h"
@@ -45,6 +46,7 @@
 #include <list>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -72,8 +74,10 @@ constexpr float WardenYards = 60.0f;    // Obsidius' own warden scan
 constexpr float StageYards = 35.0f;
 constexpr float WatchYards = 80.0f;
 constexpr float NearYards = 4.0f;
+constexpr float MeleeYards = 0.5f;      // past both reaches: inside melee range (both reaches + 4/3)
 constexpr float Pi = 3.14159265f;
-Position const Entrance(209.90f, 1133.02f, 205.57f, 4.677f);  // dungeon-clear's entrance
+constexpr uint32 LavaDrool = 76628;     // Beauty's puppies' pool: a persistent area aura, which AddAura cannot place
+constexpr std::array<uint32, 3> DroolCasters = { L::NPC_LUCKY, L::NPC_SPOT, L::NPC_BUSTER };
 Position const HomePoint(-8833.0f, 626.0f, 94.0f, 0.f);       // map 0: where the fixture's preparation leaves him
 
 constexpr std::array<uint32, Dojo::Brc::BossCount> BossEntries = { L::BOSS_ROMOGG_BONECRUSHER,
@@ -126,6 +130,8 @@ std::string DataRefusal()
     if (!instance || !instance->ScriptId || sObjectMgr->GetScriptName(instance->ScriptId) != L::ScriptName ||
         !ScriptRegistry<InstanceMapScript>::GetScriptById(instance->ScriptId))
         return "brc_script_unresolved";
+    if (!sObjectMgr->GetMapEntranceTrigger(L::MapId))
+        return "brc_entrance_missing";
     for (auto const& spawns : Table().bosses)
         if (spawns.size() != 1)
             return "brc_spawns_missing";
@@ -163,6 +169,14 @@ bool Engaged(Creature* boss, Map* map, Boss which)
     InstanceScript* script = ScriptOf(map);
     return boss && boss->IsAlive() &&
         (boss->IsEngaged() || (script && script->GetBossState(BossIndex(which)) == IN_PROGRESS));
+}
+
+// The wardens' grids, which Obsidius' own scan and the watchers' visits see only once loaded: one warden stands across a
+// grid line from him.
+void LoadWardens(Map* map)
+{
+    for (SpawnRef const& warden : Table().wardens)
+        map->LoadGrid(warden.second->posX, warden.second->posY);
 }
 
 unsigned LivingWardens(Creature* obsidius)
@@ -218,7 +232,7 @@ struct Trial
     // S1 and S2
     S::Spot stage{};
     std::string afterRevive;
-    bool wiped = false, gone = false, back = false, forced = false, attackable = false;
+    bool wiped = false, gone = false, back = false, forced = false, attackable = false, pressing = false, pressed = false;
     uint32 backMs = 0;
     // S3
     S::QuickKill clock;
@@ -238,7 +252,7 @@ struct Trial
         return true;
     }
     void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; }
-    void Fail(std::string const& why) { failure = why; Phase("cleanup"); }
+    void Fail(std::string_view why) { failure = std::string(why); Phase("cleanup"); }
     void Note(std::string const& note) { notes.push_back(note); }
     void Line(std::string const& line)
     {
@@ -273,7 +287,7 @@ struct Trial
         failure.clear(); lines.clear(); notes.clear();
         facts = json::object();
         elapsed = instance = backMs = pull = 0;
-        cleanup = wiped = gone = back = forced = attackable = false;
+        cleanup = wiped = gone = back = forced = attackable = pressing = pressed = false;
         clock = S::QuickKill();
         watch = S::PuppyWatch();
         lucky.Clear();
@@ -344,8 +358,11 @@ struct Trial
             sInstanceSaveMgr->PlayerUnbindInstance(player->GetGUID(), L::MapId, DUNGEON_DIFFICULTY_NORMAL, true, player);
             Note("unbound_old_instance");
         }
-        if (!player->TeleportTo(L::MapId, Entrance.GetPositionX(), Entrance.GetPositionY(), Entrance.GetPositionZ(),
-            Entrance.GetOrientation()))
+        // The world's own way in: map 645's entrance area trigger.
+        AreaTriggerTeleport const* entrance = sObjectMgr->GetMapEntranceTrigger(L::MapId);
+        if (!entrance) { Fail("brc_entrance_missing"); return; }
+        if (!player->TeleportTo(L::MapId, entrance->target_X, entrance->target_Y, entrance->target_Z,
+            entrance->target_Orientation))
         { Fail("entry_refused"); return; }
         Phase("enter");
     }
@@ -399,8 +416,7 @@ struct Trial
     {
         auto const& wardens = Table().wardens;
         Creature* obsidius = BossCreature(map, Boss::Obsidius);
-        for (SpawnRef const& warden : wardens)
-            map->LoadGrid(warden.second->posX, warden.second->posY);
+        LoadWardens(map);
         if (!obsidius || !obsidius->IsAlive()) { Fail("obsidius_missing"); return; }
         facts["wardens_spawned"] = wardens.size();
         facts["wardens_alive_before"] = LivingWardens(obsidius);
@@ -425,6 +441,7 @@ struct Trial
     void Stage(Player* player, Map* map)
     {
         Creature* obsidius = BossCreature(map, Boss::Obsidius);
+        LoadWardens(map);  // after a restart nothing has loaded them yet
         if (!obsidius) { Fail("obsidius_missing"); return; }
         std::vector<S::Candidate> const candidates = Candidates(obsidius, { StageYards, StageYards + 5.0f });
         std::optional<std::size_t> const chosen = S::PullSpot(candidates, Watchers(obsidius, player, {}));
@@ -452,14 +469,15 @@ struct Trial
         Phase("pull");
     }
 
-    // A pull by walking up to him; one he does not answer by proximity is pressed with the fixture's own melee.
+    // A pull by walking up to him. One he does not answer by proximity is pressed: the fixture steps inside his melee
+    // range, faces him and swings. It reads as forced only once a swing put them in combat or he engaged after it.
     void Pull(Player* player, Map* map)
     {
         Creature* obsidius = BossCreature(map, Boss::Obsidius);
         if (!obsidius) { Fail("obsidius_missing"); return; }
         if (First())
         {
-            forced = false;
+            pressing = pressed = false;
             float x, y, z;
             obsidius->GetNearPoint(player, x, y, z, player->GetCombatReach(), NearYards, obsidius->GetOrientation());
             player->NearTeleportTo(x, y, z, obsidius->GetAngle(x, y) + Pi);
@@ -467,21 +485,30 @@ struct Trial
         }
         bool const engaged = Engaged(obsidius, map, Boss::Obsidius);
         std::string const which = wiped ? "second_pull" : "first_pull";
+        if (pressed && (engaged || player->IsInCombatWith(obsidius)))
+            facts[which + "_forced"] = true;
         if (!engaged && phaseMs < S::EngageWaitMs)
         {
-            if (!forced && phaseMs >= ForceAfterMs)
+            if (!pressing && phaseMs >= ForceAfterMs)
             {
-                forced = true;
+                // No swing reaches him from the pull spot: in first, facing him.
+                pressing = true;
+                float x, y, z;
+                obsidius->GetNearPoint(player, x, y, z, player->GetCombatReach(), MeleeYards, obsidius->GetOrientation());
+                player->NearTeleportTo(x, y, z, obsidius->GetAngle(x, y) + Pi);
+            }
+            else if (pressing && !pressed)
+            {
                 player->SetFacingToObject(obsidius);
-                player->Attack(obsidius, true);
-                facts[which + "_forced"] = true;
+                pressed = player->Attack(obsidius, true);
             }
             return;
         }
         facts[which + "_engaged"] = engaged;
         facts[which + "_ms"] = phaseMs;
         player->AttackStop();
-        if (start.kind == S::Kind::Wipe && !wiped && engaged)
+        if (std::string_view why = S::PullFailure(start.kind, wiped, engaged); !why.empty()) { Fail(why); return; }
+        if (start.kind == S::Kind::Wipe && !wiped)
         {
             // The wipe: the fixture killed by him, so he wins the fight and leaves.
             Unit::Kill(obsidius, player);
@@ -490,13 +517,12 @@ struct Trial
             Phase("return");
             return;
         }
-        if (start.kind == S::Kind::Wipe && !wiped)
-            Note("first_pull_failed");
         Line(Dojo::Brc::FormatWipeStim(start.kind == S::Kind::Restart, attackable, engaged));
         Phase("cleanup");
     }
 
-    // He despawns at evade and stands at his post again 30 s later; then the fixture comes back to the staging spot.
+    // He despawns at evade and stands at his post again 30 s later; then the fixture comes back to the staging spot. A
+    // reset that did not complete ends the stimulus: the second pull would read the first fight.
     void Return(Player* player, Map* map)
     {
         Creature* obsidius = BossCreature(map, Boss::Obsidius);
@@ -508,14 +534,15 @@ struct Trial
             back = true;
             backMs = phaseMs;
         }
-        bool const ready = back && phaseMs >= backMs + AppearMs;
-        if (!ready && phaseMs < ReturnMs)
+        bool const settled = back && alive && phaseMs >= backMs + AppearMs;
+        bool const inFight = alive && (obsidius->IsInEvadeMode() || Engaged(obsidius, map, Boss::Obsidius));
+        std::string_view const why = S::ReturnFailure(gone, settled, inFight);
+        if (!why.empty() && phaseMs < ReturnMs)
             return;
         facts["obsidius_gone"] = gone;
         facts["obsidius_back"] = back;
-        if (!ready)
-            Note("obsidius_not_back");
-        Revive(player, stage, obsidius ? player->GetAngle(obsidius) : 0.f, "staged");
+        if (!why.empty()) { Fail(why); return; }
+        Revive(player, stage, player->GetAngle(obsidius), "staged");
     }
 
     // The body moved first, then raised there, so nothing beside where it fell sees him come up.
@@ -567,26 +594,61 @@ struct Trial
             return;
         }
         clock.Engaged(elapsed);
-        // Each of the boss's PlayerAuras on the fixture, cast by the boss, so the kill has every one to take away.
-        json auras = json::array();
-        for (uint32 spell : L::PlayerAuras(BossIndex(start.boss)))
-        {
-            Aura* aura = boss->AddAura(spell, player);
-            auras.push_back(json{ { "spell", spell }, { "landed", aura != nullptr && player->HasAura(spell) } });
-        }
-        facts["auras"] = auras;
+        std::vector<uint32> const& auras = L::PlayerAuras(BossIndex(start.boss));
+        if (std::find(auras.begin(), auras.end(), LavaDrool) != auras.end() && !Drool(player, boss))
+        { Fail("drool_caster_missing"); return; }
         Phase("kill");
     }
 
+    // Lava Drool lands as in her fight: a puppy of hers casts it, standing behind the fixture and facing him, so its pool
+    // (2 yd ahead of the caster, 5 yd across) takes him in at the next map update, well before the kill.
+    bool Drool(Player* player, Creature* beauty)
+    {
+        std::list<Creature*> puppies;
+        for (uint32 entry : DroolCasters)
+            beauty->GetCreatureListWithEntryInGrid(puppies, entry, 40.0f);
+        auto const found = std::find_if(puppies.begin(), puppies.end(), [](Creature* c) { return c->IsAlive(); });
+        if (found == puppies.end())
+            return false;
+        Creature* puppy = *found;
+        float x, y, z;
+        player->GetNearPoint(puppy, x, y, z, puppy->GetCombatReach(), MeleeYards, player->GetOrientation() + Pi);
+        puppy->NearTeleportTo(x, y, z, Position::NormalizeOrientation(player->GetAngle(x, y) + Pi));
+        facts["drool_caster"] = puppy->GetEntry();
+        facts["drool_cast_ok"] = puppy->CastSpell(puppy, LavaDrool, true) == SPELL_CAST_OK;
+        return true;
+    }
+
+    // The kill, in a tick that first puts each of the boss's PlayerAuras on the fixture, cast by the boss, so none can
+    // break, run out or move him before it, and the boss gets no update in between: Corla's 75732 charms him, and a
+    // charmed fixture is no enemy of hers, so on her next update she would leave her fight. Lava Drool is the puppy's,
+    // cast at the engage. No line unless the boss is still in its fight and every aura is on him.
     void Kill(Player* player, Map* map)
     {
         Creature* boss = BossCreature(map, start.boss);
-        if (!boss || !boss->IsAlive()) { Fail("boss_missing"); return; }
         if (!player->IsAlive()) { Fail("fixture_died"); return; }
+        S::KillMoment moment;
+        moment.bossInFight = boss && !boss->IsInEvadeMode() && Engaged(boss, map, start.boss);
+        if (!moment.bossInFight) { Fail(S::KillFailure(moment)); return; }
         player->SetFullHealth();
-        facts["charmed"] = player->IsCharmed();
         if (!clock.KillDue(elapsed))
             return;
+        std::vector<uint32> const& spells = L::PlayerAuras(BossIndex(start.boss));
+        for (uint32 spell : spells)
+            if (spell != LavaDrool)
+                boss->AddAura(spell, player);
+        json auras = json::array();
+        for (uint32 spell : spells)
+        {
+            bool const landed = player->HasAura(spell);
+            if (!landed)
+                moment.missing.push_back(spell);
+            auras.push_back(json{ { "spell", spell }, { "landed", landed } });
+        }
+        moment.charmed = player->IsCharmed();
+        facts["auras"] = auras;
+        facts["charmed"] = moment.charmed;
+        if (std::string_view why = S::KillFailure(moment); !why.empty()) { Fail(why); return; }
         Unit::Kill(player, boss);
         clock.Killed(elapsed);
         if (!clock.InTime()) { Fail("quick_kill_late"); return; }
@@ -663,15 +725,14 @@ struct Trial
         bool const answered = puppy->IsEngaged();
         if (!answered && phaseMs < AnswerMs)
             return;
-        watch.Pulled(answered);
         facts["pull" + std::to_string(pull) + "_answered"] = answered;
-        if (pull == 1 && answered)
+        if (std::string_view why = S::PuppyPullFailure(pull, answered); !why.empty()) { Fail(why); return; }
+        watch.Pulled(answered);
+        if (pull == 1)
         {
             Unit::Kill(puppy, player);  // the wipe
             Phase("puppy_home");
         }
-        else if (pull == 1)
-            Phase("quiet");
         else
             Phase("puppy_watch");
     }
@@ -681,11 +742,10 @@ struct Trial
         Creature* puppy = Lucky(map);
         if (!puppy || !puppy->IsAlive()) { Fail("lucky_missing"); return; }
         watch.SawBeauty(BeautyIn(map));
-        bool const home = !puppy->IsEngaged() && !puppy->IsInEvadeMode() && phaseMs >= AppearMs;
-        if (!home && phaseMs < PuppyHomeMs)
+        std::string_view const why = S::HomeFailure(puppy->IsEngaged(), puppy->IsInEvadeMode());
+        if ((!why.empty() || phaseMs < AppearMs) && phaseMs < PuppyHomeMs)
             return;
-        if (!home)
-            Note("lucky_not_home");
+        if (!why.empty()) { Fail(why); return; }  // the second pull would count the first fight still going
         Revive(player, spot, player->GetAngle(puppy), "quiet");
     }
 
@@ -740,8 +800,8 @@ struct Trial
         bool const home = player && !player->IsBeingTeleported() && player->GetMapId() == 0;
         if (!home && player && phaseMs < HomeMs)
             return;
-        if (player && !home)
-            Note("home_unfinished");
+        if (player && !home)  // left in map 645 and bound there: the next stimulus would fail for it
+            failure += failure.empty() ? "home_unfinished" : "; home_unfinished";
         if (player && home &&
             sInstanceSaveMgr->PlayerGetBoundInstance(player->GetGUID(), L::MapId, DUNGEON_DIFFICULTY_NORMAL))
             sInstanceSaveMgr->PlayerUnbindInstance(player->GetGUID(), L::MapId, DUNGEON_DIFFICULTY_NORMAL, true, player);
