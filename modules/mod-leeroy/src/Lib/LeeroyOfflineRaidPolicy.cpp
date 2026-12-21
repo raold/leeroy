@@ -207,7 +207,7 @@ SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t
 bool ReturnHeldBody(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body)
 {
     return memberDungeon && !body.placed && !body.trainingJournal && !body.otherOwner && !body.teleporting
-        && DecideSlotRelease(false, failedReported, sinceReportMs, 0) == SlotRelease::Release;
+        && !body.busy && DecideSlotRelease(false, failedReported, sinceReportMs, 0) == SlotRelease::Release;
 }
 
 bool StrayReturnsExhausted(bool, bool, std::uint32_t, HeldBody const&)
@@ -222,6 +222,8 @@ HeldBody StrayReturnFacts(StrayObservation const& seen)
     body.trainingJournal = seen.journal || seen.runTouched;
     body.otherOwner = seen.realmOwner || seen.dummyTrial || seen.trainingDc;
     body.teleporting = seen.teleporting;
+    // CanProjectDungeonBody's gates for a body someone else is dealing with.
+    body.busy = seen.combat || seen.pvp || seen.dealing || seen.pendingBind || seen.queued;
     body.returns = seen.returns;
     return body;
 }
