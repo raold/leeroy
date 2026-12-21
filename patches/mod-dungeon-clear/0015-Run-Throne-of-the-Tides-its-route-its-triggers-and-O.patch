@@ -1,6 +1,6 @@
-From 3d12ab14afe14f5e2ef5fcc92485be690b17c5f5 Mon Sep 17 00:00:00 2001
+From b1c8ff72127628146dfa6a21b0daf50e0bbd731e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 13:42:47 -0500
+Date: Mon, 21 Dec 2026 13:49:47 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
  Ozumat
 
@@ -36,19 +36,19 @@ triggers a bot never sends. This makes the clear run it end to end.
  mod-dungeon-clear.cmake                       |   2 +
  .../Data/DcNeverTargetRegistry.cpp            |  23 ++
  .../Data/DungeonEventRegistry.cpp             |   1 +
- .../Data/Events/DungeonEventTables.h          | 178 ++++++++++
- .../Data/Events/ThroneOfTheTidesEvents.cpp    | 176 ++++++++++
+ .../Data/Events/DungeonEventTables.h          | 205 +++++++++++
+ .../Data/Events/ThroneOfTheTidesEvents.cpp    | 201 +++++++++++
  .../Data/FightInPlaceRegistry.cpp             |  19 ++
  .../Overrides/BossRosterRegistry.cpp          |   1 +
  .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
  .../Overrides/ObjectiveHookRegistry.h         |   5 +
- .../Overrides/ThroneOfTheTidesDriver.cpp      | 104 ++++++
+ .../Overrides/ThroneOfTheTidesDriver.cpp      | 135 ++++++++
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +-
  src/TestRun/DcTestGearTiers.cpp               |   9 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
  t/TestThroneOfTheTides.cpp                    | 152 +++++++++
  t/TestThroneOfTheTidesEvents.cpp              | 319 ++++++++++++++++++
- 15 files changed, 991 insertions(+), 7 deletions(-)
+ 15 files changed, 1074 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -114,10 +114,10 @@ index e7ed557..c91f180 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 41572ba..287f4fa 100644
+index 41572ba..4265456 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-@@ -1925,6 +1925,179 @@ namespace DcUtgardePinnacle
+@@ -1925,6 +1925,206 @@ namespace DcUtgardePinnacle
  
  void RegisterUtgardePinnacleEvents(std::vector<DungeonEvent>& out);
  
@@ -146,6 +146,13 @@ index 41572ba..287f4fa 100644
 +    constexpr uint32 BIT_ULTHOK  = 1;
 +    constexpr uint32 BIT_GHURSHA = 2;
 +    constexpr uint32 BIT_OZUMAT  = 3;
++
++    // The instance script's boss-state slots (DATA_* in mod-leeroy's ThroneOfTheTides.h), which GetBossState reads.
++    // They equal the bits because mod-leeroy numbers them so; dc names the slot it reads all the same.
++    constexpr uint32 SLOT_NAZJAR  = 0;
++    constexpr uint32 SLOT_ULTHOK  = 1;
++    constexpr uint32 SLOT_GHURSHA = 2;
++    constexpr uint32 SLOT_OZUMAT  = 3;
 +
 +    // The instance's progress through its scripted steps
 +    // (GetData(DATA_CURRENT_EVENT_PROGRESS), slot 4 after the four bosses). It
@@ -176,6 +183,14 @@ index 41572ba..287f4fa 100644
 +    // takes it only from inside the trigger's volume, so the step that walks the
 +    // bot there must end inside it: within a sphere's radius, or within a box's
 +    // smallest half-extent.
++    //
++    // In a `.dc test` run the harness's relay (src/TestRun/DcTestAreaTriggers.cpp)
++    // also fires this map's scripted triggers, 5806, 5834, 5873, 6017, 6018 and
++    // 6646, as a bot enters them, so there the hooks are the backstop. The top
++    // landing is inside 5834's sphere: in a test run, and for a human leader,
++    // the gauntlet starts on arrival, and hook 71 then reads 2 and is done. The
++    // tentacles' knockbacks (6017, 6018) reach bots only through the relay: in
++    // dojo runs, never in a bot-only live run.
 +    constexpr uint32 AREATRIGGER_FIRST_INVADERS = 5806;  // sphere, radius 20
 +    constexpr float AT_FIRST_INVADERS_X = -463.24f;
 +    constexpr float AT_FIRST_INVADERS_Y = 804.91f;
@@ -214,7 +229,9 @@ index 41572ba..287f4fa 100644
 +    // --- the defense system and Ulthok -----------------------------------------
 +    //
 +    // Unselectable until Naz'jar is dead; using it sets the progress to 3, and
-+    // the instance makes it unselectable again at once. Ulthok then answers 5873:
++    // the instance makes it unselectable again at once. It spawns active, which
++    // a UseGameObject step reads as already used, so hook 73 uses it instead,
++    // until the progress reads 3. Ulthok then answers 5873:
 +    // he is summoned 80yd up, falls into his room immune to players, and roars
 +    // before he fights. The hook waits for that, at the trigger, 47yd from him.
 +    constexpr uint32 GO_DEFENSE_SYSTEM = 203199;
@@ -238,15 +255,18 @@ index 41572ba..287f4fa 100644
 +
 +    // --- the Tainted Sentries and door 4 ---------------------------------------
 +    //
-+    // Door 4 opens on the fourth sentry's death. They stand 62-77yd apart, and
++    // Door 4 opens on the fourth sentry's death. They stand 62-127yd apart, and
 +    // Unstable Corruptions respawn among them until it opens (never-targets:
 +    // fought only when they attack). The anchor is the sentry by the corruptions.
++    // The kill step searches around the bot, which stands at the sentry it has
++    // just killed, so its radius covers the farthest pair (the first sentry to
++    // the last two, 121 and 127yd); 40925 has these four spawns and no other.
 +    constexpr uint32 GO_DOOR_FOUR = 204341;
 +    constexpr float SENTRY_X = -296.35f;
 +    constexpr float SENTRY_Y = 949.97f;
 +    constexpr float SENTRY_Z = 236.45f;
 +    constexpr float SENTRY_ARRIVE = 8.0f;
-+    constexpr float SENTRY_RADIUS = 90.0f;  // the farthest sentry, 77yd, plus the arrival
++    constexpr float SENTRY_RADIUS = 135.0f;  // the farthest pair, 127yd, plus the bot's reach
 +    constexpr float DOOR_SEARCH = 150.0f;
 +
 +    // --- Neptulon and Ozumat -------------------------------------------------------
@@ -272,7 +292,7 @@ index 41572ba..287f4fa 100644
 +    constexpr uint32 DOOR_TIMEOUT_MS = 15000;           // it opens on the fourth death
 +
 +    // Event ids are per map. Hook ids are one flat space across every dungeon:
-+    // 69 is the highest before this map, which takes 70-72.
++    // 69 is the highest before this map, which takes 70-73.
 +    constexpr uint32 EVENT_FIRST_INVADERS  = 1;
 +    constexpr uint32 EVENT_ELEVATOR_UP     = 2;
 +    constexpr uint32 EVENT_GAUNTLET        = 3;
@@ -284,11 +304,18 @@ index 41572ba..287f4fa 100644
 +    constexpr uint32 HOOK_TOTT_FIRST_INVADERS = 70;
 +    constexpr uint32 HOOK_TOTT_GAUNTLET       = 71;
 +    constexpr uint32 HOOK_TOTT_ULTHOK         = 72;
++    constexpr uint32 HOOK_TOTT_DEFENSE_SYSTEM = 73;
 +
++    // Hook 73's verdict, pure so it is tested without a world: done once the
++    // progress reads 3 (the receipt of the use, which only moves forward), used
++    // while the console can be, and waited on while it cannot: absent, or
++    // unselectable until Naz'jar is dead.
 +    enum class DefenseSystemAction : uint8 { Wait, Use, Done };
-+    inline DefenseSystemAction DefenseSystemStep(uint32 /*progress*/, bool /*consoleFound*/, bool /*selectable*/)
++    inline DefenseSystemAction DefenseSystemStep(uint32 progress, bool consoleFound, bool selectable)
 +    {
-+        return DefenseSystemAction::Wait;  // red: the interface only
++        if (progress >= PROGRESS_DEFENSE_SYSTEM)
++            return DefenseSystemAction::Done;
++        return consoleFound && selectable ? DefenseSystemAction::Use : DefenseSystemAction::Wait;
 +    }
 +}
 +
@@ -297,7 +324,7 @@ index 41572ba..287f4fa 100644
  // --- Gundrak (map 604) ----------------------------------------------------
  // The numbers GundrakEvents.cpp authors and t/TestGundrak.cpp pins. Shared here
  // for the same reason DcDrakTharonKeep and DcVioletHold are: several of them are
-@@ -6242,6 +6415,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
+@@ -6242,6 +6442,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
  // spawn), skips Chess and Prince, and replaces Barnes and the Nightbane perch
  // with the event anchors that summon them. See KarazhanEvents.cpp.
  void RegisterKarazhanRoster(std::vector<BossRosterPatch>& t);
@@ -311,10 +338,10 @@ index 41572ba..287f4fa 100644
  // the derived roster is empty; see TrialOfTheCrusaderEvents.cpp.
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
 new file mode 100644
-index 0000000..c271d0d
+index 0000000..ac014cc
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,201 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -353,10 +380,19 @@ index 0000000..c271d0d
 +        if (bot->GetExactDist2d(NEPTULON_X, NEPTULON_Y) > NEPTULON_DUE_RANGE)
 +            return false;
 +        InstanceScript* inst = bot->GetInstanceScript();
-+        if (!inst || inst->GetBossState(BIT_OZUMAT) == DONE)
++        if (!inst || inst->GetBossState(SLOT_OZUMAT) == DONE)
 +            return false;
 +        Creature* neptulon = bot->FindNearestCreature(NPC_NEPTULON, NEPTULON_SCAN, /*alive*/ true);
 +        return neptulon && neptulon->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP);
++    }
++
++    // An objective is finished, for a run started mid-instance (`dc on` clears
++    // the arrival latch, and a world restart gives the bots fresh contexts),
++    // once the instance's own slot for the boss after it reads DONE.
++    DungeonBossInfo DoneWith(DungeonBossInfo objective, uint32 slot)
++    {
++        objective.doneBossStateIndex = static_cast<int32>(slot);
++        return objective;
 +    }
 +}
 +
@@ -393,14 +429,13 @@ index 0000000..c271d0d
 +                          .Timeout(GAUNTLET_TIMEOUT_MS)
 +                      .Build());
 +
-+    // The click is skipped once the progress reads 3: the instance makes the
-+    // defense system unselectable on its use, so a run resumed after it would
-+    // otherwise wait on a click the core swallows.
++    // Hook 73 uses the defense system: it spawns active, which a UseGameObject
++    // step reads as already used without clicking it. The hook is done once the
++    // progress reads 3 or more, so a run resumed after the use goes straight on.
 +    out.push_back(EventBuilder(MAP_ID, EVENT_DEFENSE_SYSTEM, "The defense system and Ulthok")
 +                      .Anchored(ORDER_DEFENSE_SYSTEM)
 +                      .Persistent()
-+                      .UseGO(GO_DEFENSE_SYSTEM, DEFENSE_SEARCH)
-+                          .SkipIfInstanceData(DATA_EVENT_PROGRESS, PROGRESS_DEFENSE_SYSTEM)
++                      .Custom(HOOK_TOTT_DEFENSE_SYSTEM)
 +                          .Timeout(DEFENSE_USE_TIMEOUT_MS)
 +                      .MoveTo(AT_ULTHOK_X, AT_ULTHOK_Y, AT_ULTHOK_Z, AT_ULTHOK_STEP)
 +                      .Custom(HOOK_TOTT_ULTHOK)
@@ -430,7 +465,11 @@ index 0000000..c271d0d
 +    // comes back. No WaitForSpawn: the party is in combat with his adds the whole
 +    // time, where the out-of-combat event rung never runs, and the boss anchor
 +    // after this row is what waits for him. Not DrivesInCombat, for the same
-+    // reason Nefarian's is not: DC's part is over once the fight starts.
++    // reason Nefarian's is not: DC's part is over once the fight starts. After
++    // Ozumat's last blow the zone-combat trigger is gone, and for up to 3
++    // seconds before his slot reads DONE a party with no adds left is out of
++    // combat: the engage-boss rung may start a walk toward his anchor, 43yd up,
++    // which is harmless, and his mask bit ends it.
 +    out.push_back(EventBuilder(MAP_ID, EVENT_START_OZUMAT, "Neptulon — start Ozumat")
 +                      .Conditional(&NeptulonOffersTheStart)
 +                      .Repeatable()
@@ -452,33 +491,46 @@ index 0000000..c271d0d
 +    // so they are added with their bits; Ozumat's is set by the script's credit,
 +    // which is how he counts with no death. An objective's encounterIndex is an
 +    // ordering hint only, so it stays 0 and the clear orders by orderOverride.
++    //
++    // Each objective is finished with the boss after it, read live from the
++    // instance's slot, never earlier: an objective read as finished while its
++    // event is under way drops the rest of it (the gauntlet's six at progress
++    // 2, the trigger that brings Ulthok at 3). Up the elevator
++    // goes with Ulthok, not Naz'jar: a party back downstairs after a wipe rides
++    // it again, and one already upstairs before Ulthok passes it with `dc skip`.
 +    p.add = {
-+        MakeObjective(OBJ(1), /*encounterIndex*/ 0, MAP_ID, "The first invaders",
-+                      AT_FIRST_INVADERS_X, AT_FIRST_INVADERS_Y, AT_FIRST_INVADERS_Z,
-+                      AT_ANCHOR_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
-+                      /*eventId*/ EVENT_FIRST_INVADERS, /*orderOverride*/ ORDER_FIRST_INVADERS),
-+        MakeObjective(OBJ(2), /*encounterIndex*/ 0, MAP_ID, "Up the elevator",
-+                      ELEVATOR_BOTTOM_X, ELEVATOR_BOTTOM_Y, ELEVATOR_BOTTOM_Z,
-+                      ELEVATOR_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
-+                      /*eventId*/ EVENT_ELEVATOR_UP, /*orderOverride*/ ORDER_ELEVATOR_UP),
-+        MakeObjective(OBJ(3), /*encounterIndex*/ 0, MAP_ID, "Naz'jar's gauntlet",
-+                      AT_GAUNTLET_X, AT_GAUNTLET_Y, AT_GAUNTLET_Z,
-+                      AT_ANCHOR_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
-+                      /*eventId*/ EVENT_GAUNTLET, /*orderOverride*/ ORDER_GAUNTLET),
-+        MakeObjective(OBJ(4), /*encounterIndex*/ 0, MAP_ID, "The defense system",
-+                      DEFENSE_X, DEFENSE_Y, DEFENSE_Z,
-+                      DEFENSE_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
-+                      /*eventId*/ EVENT_DEFENSE_SYSTEM, /*orderOverride*/ ORDER_DEFENSE_SYSTEM),
++        DoneWith(MakeObjective(OBJ(1), /*encounterIndex*/ 0, MAP_ID, "The first invaders",
++                               AT_FIRST_INVADERS_X, AT_FIRST_INVADERS_Y, AT_FIRST_INVADERS_Z,
++                               AT_ANCHOR_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
++                               /*eventId*/ EVENT_FIRST_INVADERS, /*orderOverride*/ ORDER_FIRST_INVADERS),
++                 SLOT_NAZJAR),
++        DoneWith(MakeObjective(OBJ(2), /*encounterIndex*/ 0, MAP_ID, "Up the elevator",
++                               ELEVATOR_BOTTOM_X, ELEVATOR_BOTTOM_Y, ELEVATOR_BOTTOM_Z,
++                               ELEVATOR_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
++                               /*eventId*/ EVENT_ELEVATOR_UP, /*orderOverride*/ ORDER_ELEVATOR_UP),
++                 SLOT_ULTHOK),
++        DoneWith(MakeObjective(OBJ(3), /*encounterIndex*/ 0, MAP_ID, "Naz'jar's gauntlet",
++                               AT_GAUNTLET_X, AT_GAUNTLET_Y, AT_GAUNTLET_Z,
++                               AT_ANCHOR_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
++                               /*eventId*/ EVENT_GAUNTLET, /*orderOverride*/ ORDER_GAUNTLET),
++                 SLOT_NAZJAR),
++        DoneWith(MakeObjective(OBJ(4), /*encounterIndex*/ 0, MAP_ID, "The defense system",
++                               DEFENSE_X, DEFENSE_Y, DEFENSE_Z,
++                               DEFENSE_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
++                               /*eventId*/ EVENT_DEFENSE_SYSTEM, /*orderOverride*/ ORDER_DEFENSE_SYSTEM),
++                 SLOT_ULTHOK),
 +        MakeBossWithBit(NPC_ULTHOK, MAP_ID, "Commander Ulthok", ULTHOK_X, ULTHOK_Y, ULTHOK_Z,
 +                        /*encounterIndex*/ BIT_ULTHOK, /*orderOverride*/ ORDER_ULTHOK),
-+        MakeObjective(OBJ(5), /*encounterIndex*/ 0, MAP_ID, "Down the elevator",
-+                      ELEVATOR_TOP_X, ELEVATOR_TOP_Y, ELEVATOR_TOP_Z,
-+                      ELEVATOR_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
-+                      /*eventId*/ EVENT_ELEVATOR_DOWN, /*orderOverride*/ ORDER_ELEVATOR_DOWN),
-+        MakeObjective(OBJ(6), /*encounterIndex*/ 0, MAP_ID, "The Tainted Sentries",
-+                      SENTRY_X, SENTRY_Y, SENTRY_Z,
-+                      SENTRY_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
-+                      /*eventId*/ EVENT_SENTRIES, /*orderOverride*/ ORDER_SENTRIES),
++        DoneWith(MakeObjective(OBJ(5), /*encounterIndex*/ 0, MAP_ID, "Down the elevator",
++                               ELEVATOR_TOP_X, ELEVATOR_TOP_Y, ELEVATOR_TOP_Z,
++                               ELEVATOR_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
++                               /*eventId*/ EVENT_ELEVATOR_DOWN, /*orderOverride*/ ORDER_ELEVATOR_DOWN),
++                 SLOT_GHURSHA),
++        DoneWith(MakeObjective(OBJ(6), /*encounterIndex*/ 0, MAP_ID, "The Tainted Sentries",
++                               SENTRY_X, SENTRY_Y, SENTRY_Z,
++                               SENTRY_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
++                               /*eventId*/ EVENT_SENTRIES, /*orderOverride*/ ORDER_SENTRIES),
++                 SLOT_OZUMAT),
 +        MakeBossWithBit(NPC_OZUMAT, MAP_ID, "Ozumat", NEPTULON_X, NEPTULON_Y, NEPTULON_Z,
 +                        /*encounterIndex*/ BIT_OZUMAT, /*orderOverride*/ ORDER_OZUMAT),
 +    };
@@ -561,10 +613,10 @@ index 0978b09..636fe83 100644
  #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
 new file mode 100644
-index 0000000..6fb9bf8
+index 0000000..ae684db
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,135 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -573,6 +625,7 @@ index 0000000..6fb9bf8
 +#include "ObjectiveHookRegistry.h"
 +
 +#include "Creature.h"
++#include "GameObject.h"
 +#include "InstanceScript.h"
 +#include "Log.h"
 +#include "Player.h"
@@ -582,17 +635,20 @@ index 0000000..6fb9bf8
 +#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
 +
-+// --- Throne of the Tides (map 643) — the three area triggers ---------------
++// --- Throne of the Tides (map 643) — three area triggers and the console ----
 +//
 +//   70  SendFirstInvaders  — forge 5806 until the progress reads 1
 +//   71  SendGauntlet       — forge 5834 until it reads 2
 +//   72  BringUlthok        — forge 5873 once it reads 3, then wait for Ulthok
++//   73  UseDefenseSystem   — use the defense system until it reads 3
 +//
-+// A bot never sends CMSG_AREATRIGGER, so each hook forges it through the bot's
-+// own session, as Utgarde Pinnacle's do; the core range-checks the bot against
-+// the trigger's volume and runs mod-leeroy's script for real. Each is done on
-+// the instance's own receipt, its event progress, which only moves forward, so
-+// a hook that runs again after its trigger has fired is done at once.
++// A bot never sends CMSG_AREATRIGGER, so each trigger hook forges it through the
++// bot's own session, as Utgarde Pinnacle's do; the core range-checks the bot
++// against the trigger's volume and runs mod-leeroy's script for real. In a
++// `.dc test` run the harness's relay fires the same triggers as a bot enters
++// them, and the hooks are the backstop (DungeonEventTables.h). Each hook is done
++// on the instance's own receipt, its event progress, which only moves forward,
++// so a hook that runs again after its step has happened is done at once.
 +
 +namespace
 +{
@@ -618,11 +674,11 @@ index 0000000..6fb9bf8
 +            return ObjectiveArriveResult::Done;
 +
 +        ForgeAreaTrigger(bot, triggerId);
-+        if (inst->GetData(DATA_EVENT_PROGRESS) >= progress)
++        if (uint32 const now = inst->GetData(DATA_EVENT_PROGRESS); now >= progress)
 +            LOG_INFO("playerbots.dungeonclear",
 +                     "[DC:{}] Throne of the Tides — areatrigger {} sent at ({:.1f},{:.1f},{:.1f}), progress {}",
 +                     bot->GetName(), triggerId, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
-+                     progress);
++                     now);
 +        return ObjectiveArriveResult::Running;
 +    }
 +
@@ -645,7 +701,7 @@ index 0000000..6fb9bf8
 +        InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
 +        if (!inst)
 +            return ObjectiveArriveResult::Running;
-+        if (inst->GetBossState(BIT_ULTHOK) == DONE)
++        if (inst->GetBossState(SLOT_ULTHOK) == DONE)
 +            return ObjectiveArriveResult::Done;
 +
 +        uint32 const progress = inst->GetData(DATA_EVENT_PROGRESS);
@@ -659,15 +715,42 @@ index 0000000..6fb9bf8
 +            return SendUntil(bot, AREATRIGGER_ULTHOK, PROGRESS_ULTHOK_ARRIVED);
 +        return ObjectiveArriveResult::Running;  // the defense system is not on: its step's timeout says so
 +    }
++
++    // The console is unselectable until Naz'jar is dead. Its use runs mod-leeroy's
++    // gossip script, which sets the progress to 3; the hook is done on that.
++    ObjectiveArriveResult UseDefenseSystem(Player* bot, AiObjectContext* /*context*/, DungeonBossInfo const& /*info*/)
++    {
++        InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
++        if (!inst)
++            return ObjectiveArriveResult::Running;
++
++        GameObject* console = bot->FindNearestGameObject(GO_DEFENSE_SYSTEM, DEFENSE_SEARCH);
++        uint32 const progress = inst->GetData(DATA_EVENT_PROGRESS);
++        switch (DefenseSystemStep(progress, console != nullptr,
++                                  console && !console->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE)))
++        {
++            case DefenseSystemAction::Done:
++                return ObjectiveArriveResult::Done;
++            case DefenseSystemAction::Use:
++                console->Use(bot);
++                LOG_INFO("playerbots.dungeonclear", "[DC:{}] Throne of the Tides — defense system used, progress {}",
++                         bot->GetName(), inst->GetData(DATA_EVENT_PROGRESS));
++                return ObjectiveArriveResult::Running;
++            case DefenseSystemAction::Wait:
++                break;
++        }
++        return ObjectiveArriveResult::Running;
++    }
 +}
 +
-+// Ids 70-72; 69 is the highest before them. Ids are one flat space across every
++// Ids 70-73; 69 is the highest before them. Ids are one flat space across every
 +// dungeon, and AddHook LOG_ERRORs a collision rather than silently dropping one.
 +void RegisterThroneOfTheTidesHooks(ObjectiveHookRegistry::HookTable& out)
 +{
 +    ObjectiveHookRegistry::AddHook(out, HOOK_TOTT_FIRST_INVADERS, &SendFirstInvaders);
 +    ObjectiveHookRegistry::AddHook(out, HOOK_TOTT_GAUNTLET,       &SendGauntlet);
 +    ObjectiveHookRegistry::AddHook(out, HOOK_TOTT_ULTHOK,         &BringUlthok);
++    ObjectiveHookRegistry::AddHook(out, HOOK_TOTT_DEFENSE_SYSTEM, &UseDefenseSystem);
 +}
 diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
 index 957b3b7..3fecb5f 100644
