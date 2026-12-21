@@ -6,7 +6,8 @@
 // The Blackrock Caverns gate's observer (plan D2): every map 645 instance gets the lines the judge
 // (dojo/leeroy_dojo/realm/brc.py) and the runner (realm/brc_runs.py) read. Its first player entering opens its run with
 // its pool lines (the pools roll in the map's constructor); its last player leaving closes it with the mech line, and a
-// party back in it afterwards opens a second span, which the runner calls no data. It reads the world and changes
+// party back in it afterwards opens a second span, which the runner calls no data. Each player entering is also noted
+// with its level, and the kill XP each is given counted, for S5's xp line at close. It reads the world and changes
 // nothing in it.
 #include "DojoBrc.h"
 #include "Ai/Dungeon/BRC/BRCPlanHook.h"
@@ -21,6 +22,7 @@
 #include "Map.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "PlayerScript.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "PoolMgr.h"
@@ -31,6 +33,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "UnitScript.h"
+#include "World.h"
 
 #include <list>
 #include <map>
@@ -246,12 +249,15 @@ public:
     BrcMaps() : AllMapScript("DojoBrcMaps", {ALLMAPHOOK_ON_DESTROY_MAP, ALLMAPHOOK_ON_MAP_UPDATE,
         ALLMAPHOOK_ON_PLAYER_ENTER_ALL, ALLMAPHOOK_ON_PLAYER_LEAVE_ALL}) { }
     // An instance nobody enters (made, then the player sent home) opens no span.
-    void OnPlayerEnterAll(Map* map, Player* /*player*/) override
+    void OnPlayerEnterAll(Map* map, Player* player) override
     {
         if (!Brc(map))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         Open(map);
+        if (Run* run = RunOf(map))
+            run->Entered(player->GetGUID().GetRawValue(), player->GetLevel(),
+                         sObjectMgr->GetXPForLevel(player->GetLevel()), sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
     }
     void OnPlayerLeaveAll(Map* map, Player* player) override
     {
@@ -370,6 +376,26 @@ public:
             run->Interrupted(caster->GetEntry(), spellInfo->Id);
     }
 };
+
+// S5: the kill XP each player in a run is given. The hook comes just before Player::GiveXP, which still drops the XP of
+// a dead player, one who gains none, a kill nobody tagged and a player at the cap; those are left out here too.
+class BrcXp : public PlayerScript
+{
+public:
+    BrcXp() : PlayerScript("DojoBrcXp", {PLAYERHOOK_ON_GIVE_EXP}) { }
+    void OnPlayerGiveXP(Player* player, uint32& amount, Unit* victim, uint8 xpSource) override
+    {
+        if (xpSource != XPSOURCE_KILL || !amount || !player || !Brc(player->FindMap()) || !player->IsAlive() ||
+            player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN) ||
+            player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+            return;
+        if (victim && victim->IsCreature() && !victim->ToCreature()->hasLootRecipient())
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(player->FindMap()))
+            run->XpGained(player->GetGUID().GetRawValue(), amount);
+    }
+};
 }  // namespace
 
 void AddSC_dojo_brc()
@@ -377,6 +403,7 @@ void AddSC_dojo_brc()
     new BrcMaps();
     new BrcUnits();
     new BrcSpells();
+    new BrcXp();
     BrcPlanHook::Plans().SetObserver(&OnPlan);
 }
 #else

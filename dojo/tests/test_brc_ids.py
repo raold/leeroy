@@ -82,6 +82,10 @@ class BrcIdsTest(unittest.TestCase):
     def test_the_flat_spells_are_the_judge_s(self):
         self.assertEqual(lib_flat_spells(), brc.FLAT_SPELLS)
 
+    def test_the_xp_level_is_the_judge_s(self):
+        found = re.findall(r"inline constexpr uint32_t XpStimLevel = (\d+);", LIB.read_text(encoding="utf-8"))
+        self.assertEqual([int(v) for v in found], [brc.XP_LEVEL])
+
     def test_the_boss_order_is_the_judge_s_and_the_instance_s_encounter_numbers(self):
         self.assertEqual(lib_bosses(), brc.BOSSES)
         header = source_text("BlackrockCaverns.h")

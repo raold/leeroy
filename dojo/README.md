@@ -1160,6 +1160,90 @@ one open run (with none or two open, a plan is nobody's), and `tank_released` co
 (the first plan a bot has is no change, as the hook defines it). A flat line is written once a run for each amount a
 FLAT spell's first stack on a player shows.
 
+The observer also writes S5's xp line when a run closes: one `dojo_brc_stim name=xp` for each player who entered the
+instance at level 81 (`Dojo::Brc::XpStimLevel`, which `test_brc_ids.py` checks against the judge's `XP_LEVEL`) below
+the cap, with `needed` that level's XP and `gained` the kill XP the core then gave that player (`OnPlayerGiveXP` with
+a kill source, counting only what `Player::GiveXP` keeps: not dead, no XP-gain flag off, under the cap, a victim
+with a loot recipient; the rested bonus is added after the hook and is not counted). A player's first entry stands,
+and a tally past the largest count is capped there. At a cap of 81 or less no line is written, and
+`brc.xp_lines(runs, cap)`, which takes the xp lines from a set's runs for the judge's `stimuli["xp"]`, refuses below
+cap 82 with the reason, so G10 reads no data, never a fail.
+
+### Blackrock Caverns gate: the stimuli
+
+`realm --layout <layout> brc-stim` runs the gate's in-world stimuli S1-S4 (G8, G9 and C8) on the OfflineAcceptance
+build with mod-leeroy off: its Blackrock Caverns scripts are registered whatever `Leeroy.Enable` says, and the human
+fixture, Dojomaster at level 80, goes in alone. It refuses the `brc-foundation-stim` overlay or a rendered
+`mod_leeroy.conf` that leaves mod-leeroy on, and a running world. It restores or prepares the synthetic checkpoint
+(the whole characters schema, so a run that died between restart-prep and restart leaves nothing behind), boots the
+world and runs each stimulus through the native `dojo brc start <stimulus> <token> [boss | instance]`, polling
+`dojo brc status` (one `dojo-brc {json}` line: `stimulus`, `token`, `state`, `failure`, `notes`, `lines`, `facts`,
+`elapsed_ms`, `cleanup`) to `done`: `wipe`, `quickkill` for each of `romogg`, `corla`, `karsh`, `beauty` and
+`obsidius`, `puppy`, then `restart-prep`. It stops and boots the world again and runs `restart <instance>`, the
+instance restart-prep reported in `facts.instance` (a restart-prep that failed is never restarted into: its cleanup
+unbound the fixture). Before each boot the live realm must read 0 players (`presence.owner_offline`, as the A/B
+wrappers ask); a player there refuses the run before any change, or stops it before the second boot. Each stimulus
+enters a fresh normal instance through map 645's entrance area trigger (`brc_entrance_missing` without one; any old
+bind on map 645 is dropped first, noted `unbound_old_instance`) and ends with the fixture home on map 0 and unbound,
+except restart-prep, which logs him out where he stands; a fixture not home in 30 s is the stimulus's failure
+`home_unfinished`. A failure inside a stimulus is kept and the next one runs; a refused start, a lost token, a stimulus
+past 300 s (`dojo brc abort`, then up to 60 s for its cleanup) or an unproved cleanup stops the run.
+`brc.stimulus_gates` judges the lines exactly as `judge()` does; the run passes only if G8, G9 and C8 pass, every
+stimulus ended clean with no failure (notes do not fail it) and the world stopped. G10 is S5's clear in the sets,
+above. Each stimulus's status trace and `report.json` are saved under `<data>/runs/*-brc-stim-*/`, and each session's
+native logs in its `before-restart/` and `after-restart/`, kept before the next boot rewrites `Server.log`.
+
+A setup that could not measure its bar ends in a failure and no line, so the judge reads no data, never a fail or a
+pass: `DojoBrcStim`'s `PullFailure`, `ReturnFailure`, `HomeFailure`, `PuppyPullFailure` and `KillFailure` make those
+calls, and its native tests pin them.
+
+- **Wardens.** Obsidius stays immune until his seven wardens are dead: each warden's own SmartAI death row sets data
+  on his spawn, and he frees himself when his 60 yd scan finds none alive. The stimulus loads his grid and every
+  warden's, then kills each warden (a self-kill runs the death row like any other). The instance keeps no warden
+  count, so the facts carry `wardens_spawned`, `wardens_alive_before`, `wardens_killed`, `wardens_alive_after`,
+  `obsidius_free_after_unlock` and `raz_area`: a death row that never landed reads as no warden alive with Obsidius
+  still not free, not as a silent G8 fail.
+- **S1 wipe and S2 restart.** From a spot 35-40 yd from Obsidius that he can reach and no hostile sees, the facts take
+  `wardens_alive`, `obsidius_free`, `raz_area` and `attackable` (`_after_wipe` the second time). The fixture steps up
+  beside him, 4 yd past both reaches; if Obsidius doesn't engage within 3 s, the fixture steps inside his melee range
+  (0.5 yd past both reaches), faces him and swings, and the pull waits up to 10 s (`first_pull_engaged`,
+  `first_pull_ms`). `first_pull_forced` is written only once that swing put them in combat or he engaged after it;
+  without it the reading is proximity's alone. The wipe kills the fixture by Obsidius' hand, waits for him to leave
+  and come back to his post (`obsidius_gone`, `obsidius_back`), revives the fixture at the staging spot and pulls
+  again; that second pull's
+  reading is the wipe line. Restart-prep kills the wardens and logs the fixture out bound to that instance; after the
+  world restart, `restart` checks that he is still bound there, logs him back in where he stood, loads the wardens'
+  grids (one warden stands across a grid line from Obsidius) and pulls once. A first wipe pull that never engaged ends
+  `first_pull_failed`, since there is no wipe to read after it, and a reset that did not complete in 45 s (Obsidius
+  gone at his evade, back, and in no fight) ends `obsidius_not_back`, since the second pull would read the first
+  fight; the second pull's and restart's readings are lines engaged or not.
+- **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
+  (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
+  first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
+  or move him first and the boss gets no update in between: Corla's 75732 Twilight Evolution charms him, a charmed
+  fixture is no enemy of hers, and on her next update she would evade and despawn. `auras` reports each one on him at
+  the kill or not, and `charmed` the charm. Beauty's 76628 Lava Drool is a persistent area aura, which `AddAura` cannot
+  place, so it lands as in her fight: at the engage one of her puppies (`drool_caster`, `drool_cast_ok`) stands behind
+  the fixture facing him and casts it, and its pool (2 yd ahead of the caster, 5 yd across) takes him in at the next
+  map update. A boss out of its fight before the kill ends `boss_left_before_kill` and an aura not on him at the kill
+  `aura_not_landed`, both with no line; a charmed fixture keeps his line. In the kill's tick he then leaves every pool
+  of a persistent area aura a creature cast, since a pool puts its aura back on whoever stands in it (Lava Drool's
+  within half a second): G9 counts what the kill leaves on a player standing in no live hazard. He stays if his spot
+  is at least each pool's radius plus 5 yd from its centre, else he is moved to the first such spot on the ground and
+  in sight on rings about him (`pools_at_kill`, `left_pool`); none ends `no_pool_exit` with no line. 1 s after the
+  kill the line counts each of that boss's auras each player in the instance still has; a 76628 still on him then is
+  a stuck aura. `pool_alive_at_count` and `in_pool_at_count` say whether a pool still stood then and whether he was in
+  one, reported, not judged. `boss_state_after` is the instance's encounter state then.
+- **S4 puppy.** Lucky is pulled to a spot 20-30 yd away that the fixture can reach and nothing else would see
+  (`spot_from_lucky`, `spot_from_beauty`); the first pull ends with the fixture killed, Lucky goes home, the fixture
+  is revived there and pulls again. Beauty must not join at any time across both pulls and the 10 s after; the line
+  counts the pulls Lucky answered (`pull1_answered`, `pull2_answered`), and is written only when he answered both: an
+  unanswered pull ends `puppy_pull1_unanswered` or `puppy_pull2_unanswered`, and Lucky not home, out of his fight and
+  done evading, within 20 s of the wipe ends `lucky_not_home`, so a second pull never counts the first fight still
+  going. Each pull is Lucky's own `AI()->AttackStart` on the fixture rather than the approved `EngageWithTarget`: for a
+  creature it engages through `EngageWithTarget` too, and adds only `CallAssistance`, which the puppies'
+  `CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE` blocks, so the reading is the same.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
@@ -1477,7 +1561,12 @@ SOAP off and no raised process priority for the worldserver, and live's
 `Death.CorpseReclaimDelay.PvE = 0` (core #28716 holds a rez accept for the
 delay, which live never has; PvP keeps the stock delay; an instance provisioned
 before that rule fails the preflight until `provision --configs-only --only
-worldserver.conf` rewrites its config); for playerbots,
+worldserver.conf` rewrites its config), and `AccountInstancesPerHour = 1000` (the core
+refuses a non-GM, such as the SEC_PLAYER fixture or a bot, a sixth new non-raid instance in
+an hour, stock 5; only a GM is let through, `MapMgr::PlayerCannotEnter`; a fixture enters a
+fresh Blackrock Caverns instance for every stimulus and clear; raid maps never count; an
+instance provisioned before that rule fails the preflight until the same `provision
+--configs-only --only worldserver.conf` rewrites its config); for playerbots,
 no random-bot population, accounts, guilds or arena teams, no queues and no
 cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every

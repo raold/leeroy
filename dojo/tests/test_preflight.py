@@ -581,6 +581,8 @@ class PreflightTest(unittest.TestCase):
             (world, world_text.replace("StockOnly = 7\n", ""), "rules worldserver.conf", "compiled-in default"),
             (world, world_text.replace('BindIP = "127.0.0.1"', 'BindIP = "0.0.0.0"'), "rules worldserver.conf", "BindIP"),
             (world, world_text.replace('Ra.IP = "127.0.0.1"', 'Ra.IP = "0.0.0.0"'), "rules worldserver.conf", "Ra.IP"),
+            (world, world_text.replace('AccountInstancesPerHour = "1000"', 'AccountInstancesPerHour = "5"'),
+             "rules worldserver.conf", "AccountInstancesPerHour"),
             (bots, bots_text.replace('Playerbots.BotCheats = ""', 'Playerbots.BotCheats = "food"'),
              "rules modules/playerbots.conf", "BotCheats"),
             (bots, bots_text.replace("Playerbots.MaxRandomBots = 0", "Playerbots.MaxRandomBots = 500"),
@@ -589,6 +591,7 @@ class PreflightTest(unittest.TestCase):
              "config TempDir", "not inside the dojo runtime"),
         ]
         for path, text, check, words in cases:
+            self.assertNotEqual(text, path.read_text(encoding="utf-8"), words)
             with self.subTest(words), self.with_file(path, text):
                 code, report, output = self.run_preflight(self.layout)
                 self.assertEqual(code, 1)

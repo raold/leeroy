@@ -58,6 +58,9 @@ inline constexpr uint32_t BeamLeaveStacks = 70;
 inline constexpr std::array<uint32_t, 4> FlatSpells = { 76478, 76512, 77568, 76561 };
 }  // namespace Id
 
+// S5 (G10): the level whose XP a clear is judged by, the judge's XP_LEVEL.
+inline constexpr uint32_t XpStimLevel = 81;
+
 char const* BossName(Boss boss);
 std::optional<Boss> BossFromName(std::string_view name);
 
@@ -269,6 +272,11 @@ public:
     // expired: it ran out, rather than being taken (at death, at 100 stacks, by a dispel).
     void AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, uint64_t nowMs);
     void PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs);
+    // S5: a player entering, with its level, that level's XP to the next and the level cap; its first entry stands. A
+    // player who entered at XpStimLevel below the cap gets an xp line at close, before the mech line, with the kill XP it
+    // was given here (before any rested bonus), even none. At the cap no XP can come, so no line: no data, not a fail.
+    void Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap);
+    void XpGained(uint64_t player, uint32_t amount);
     // The party has gone: each pull still open is lost and every beam clock stops. Their fight lines, then the mech
     // line; nothing once closed.
     std::vector<std::string> Close(uint64_t nowMs);
@@ -306,6 +314,14 @@ private:
     std::map<uint64_t, uint64_t> clocks;     // a player who left its beam at 70 stacks: when its Evolution ran out
     std::map<uint64_t, Stretch> stretches;   // a zealot feeding itself, nobody in its beam
     std::set<std::pair<uint32_t, int32_t>> flats;
+    struct Entrant
+    {
+        uint32_t level;
+        uint32_t needed;
+        uint32_t cap;
+        uint64_t gained;
+    };
+    std::map<uint64_t, Entrant> entrants;
 };
 }  // namespace Dojo::Brc
 
