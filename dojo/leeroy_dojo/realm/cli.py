@@ -37,6 +37,17 @@ def add_parser(sub) -> None:
     cmds.add_parser("brc-stim", help="the Blackrock Caverns gate's in-world stimuli (S1-S4: G8, G9, C8), mod-leeroy off")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
+    sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "
+                           "no-strand and switch-off controls, the led match, the 15v15 Arathi Basin cost baseline and the "
+                           "coordinate path probe")
+    sota.add_argument("--size", type=int, choices=(7, 15), default=15, help="players a side (default 15)")
+    sota.add_argument("--matches", type=int, default=3, help="positive matches, 0-10 (default 3)")
+    sota.add_argument("--no-negative", action="store_true", help="skip the no-strand control match")
+    sota.add_argument("--no-switch-control", action="store_true",
+                      help="skip the Playerbots.SotaTactics = 0 control match")
+    sota.add_argument("--no-led", action="store_true", help="skip the led match (Dojomaster leads one fixture)")
+    sota.add_argument("--no-ab-baseline", action="store_true", help="skip the 15v15 Arathi Basin cost baseline")
+    sota.add_argument("--probe", action="store_true", help="first probe every planner route on the navmesh")
     yogg = cmds.add_parser("yogg-acceptance", help="observe one real Yogg brain-team wave and its actual illusion")
     yogg.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     poison = cmds.add_parser("poison-acceptance",
@@ -238,6 +249,23 @@ def run(args: argparse.Namespace) -> int:
             from .vehicles import run as run_vehicles
             report = run_vehicles(layout, scenarios=tuple(args.scenario) if args.scenario else ("leviathan", "malygos"))
             print(f"Vehicle acceptance: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            return 0 if report["ok"] else 1
+        elif command == "sota-acceptance":
+            from .sota import run as run_sota
+            report = run_sota(layout, size=args.size, matches=args.matches, negative=not args.no_negative,
+                              ab_baseline=not args.no_ab_baseline, probe=args.probe,
+                              switch_off=not args.no_switch_control, led=not args.no_led)
+            for case in report["cases"]:
+                print(f"{'ok  ' if case['ok'] else 'FAIL'} {case['name']}")
+                for problem in case["problems"]:
+                    print(f"     {problem}")
+            for key in ("series", "pmon"):
+                verdict = report[key]
+                print(f"{key}: " + ("skipped" if verdict.get("skipped") else "ok" if verdict["ok"] else
+                                    "FAILED: " + "; ".join(verdict["problems"])))
+            if report.get("error"):
+                print(f"error: {report['error']}")
+            print(f"SotA acceptance: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             return 0 if report["ok"] else 1
         elif command == "yogg-acceptance":
             from .yogg import run as run_yogg

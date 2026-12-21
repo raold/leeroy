@@ -1,0 +1,2051 @@
+From dc957649b64337b2e2658b2c7d76ca7341795a30 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:14:15 -0500
+Subject: [PATCH 96/96] feat(Battleground/SotA): Play Strand of the Ancients
+ with the planner
+
+The strand strategy plays Strand of the Ancients with the planner, in
+a queued match and when a Random Battleground rolls the map. AiFactory
+adds it to both engines, with the battleground strategy in the
+non-combat one, and BGTactics::Execute returns false for the map
+instead of resetting the bot's strategies.
+
+New files, all under src/Ai/Base/Sota/:
+- SotaWorld reads the game into one planner snapshot per instance,
+  rebuilt when older than a second and shared by its bots. It keeps
+  the instance's round and region tracker, counts what the bots do for
+  a sota_minute log line, and finds boats, demolishers, cannons,
+  banners and the relic by their battleground slots.
+- SotaValues holds each bot's order (sota order), planned from the
+  shared snapshot and kept steady between plans, and its state (sota
+  state), which a round swap or a new match clears.
+- SotaTriggers fire on the cached order alone, so each is O(1).
+- SotaActions carry the order out. sota move walks or drives to the
+  order's spot without crossing an intact gate. sota use casts Opening
+  on a banner, or opens the relic with its lock spell. sota land
+  boards a boat in the warmup, jumps ashore at the dock, and teleports
+  an attacker still at sea to the beach spot the core uses for late
+  joiners. sota board and sota leave enter and leave demolishers and
+  cannons. sota hunt attacks a demolisher, and sota crew aims a cannon.
+- SotaStrategy binds the triggers to the actions. Its multiplier keeps
+  a hunter on its demolisher and keeps a driver's reach actions from
+  steering the demolisher off its way.
+- The Sota*Context headers register those names in their own contexts,
+  so each shared context file gains an include and one line.
+
+A bot follows its master, with the stock follow action out of combat
+("sota order follow"), when SotaWorld finds the master is a real
+player (HasGameClientMaster). That is read from the master, never the
+group: the core puts each side in one battleground raid, so a group
+rule would take every bot on his side off the objectives.
+
+UpdateAI's transport check leaves a bot alone while its order keeps it
+aboard a boat or jumps it ashore, so the check does not pull it off
+the boat mid-crossing or back onto the deck mid-jump.
+
+Playerbots.SotaTactics (default 1) switches all of this off: with 0,
+Strand of the Ancients gets neither the strand nor the battleground
+strategy, and bots keep the stock behaviour.
+
+Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
+
+mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd017) was reviewed as prior art; no code
+is taken from it.
+---
+ conf/playerbots.conf.dist                     |   8 +
+ src/Ai/Base/Actions/BattleGroundTactics.cpp   |   2 +
+ src/Ai/Base/Sota/SotaActionContext.h          |  37 +
+ src/Ai/Base/Sota/SotaActions.cpp              | 653 ++++++++++++++++++
+ src/Ai/Base/Sota/SotaActions.h                | 144 ++++
+ src/Ai/Base/Sota/SotaStrategy.cpp             |  69 ++
+ src/Ai/Base/Sota/SotaStrategy.h               |  26 +
+ src/Ai/Base/Sota/SotaStrategyContext.h        |  22 +
+ src/Ai/Base/Sota/SotaTriggerContext.h         |  31 +
+ src/Ai/Base/Sota/SotaTriggers.cpp             |  52 ++
+ src/Ai/Base/Sota/SotaTriggers.h               |  56 ++
+ src/Ai/Base/Sota/SotaValueContext.h           |  27 +
+ src/Ai/Base/Sota/SotaValues.cpp               |  47 ++
+ src/Ai/Base/Sota/SotaValues.h                 |  46 ++
+ src/Ai/Base/Sota/SotaWorld.cpp                | 404 +++++++++++
+ src/Ai/Base/Sota/SotaWorld.h                  |  47 ++
+ src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
+ .../Engine/BuildSharedStrategyContexts.cpp    |   2 +
+ src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
+ src/Bot/Engine/BuildSharedValueContexts.cpp   |   2 +
+ src/Bot/Factory/AiFactory.cpp                 |   6 +
+ src/Bot/PlayerbotAI.cpp                       |   3 +
+ src/PlayerbotAIConfig.cpp                     |   3 +
+ src/PlayerbotAIConfig.h                       |   1 +
+ src/Script/Playerbots.cpp                     |   5 +
+ 25 files changed, 1697 insertions(+)
+ create mode 100644 src/Ai/Base/Sota/SotaActionContext.h
+ create mode 100644 src/Ai/Base/Sota/SotaActions.cpp
+ create mode 100644 src/Ai/Base/Sota/SotaActions.h
+ create mode 100644 src/Ai/Base/Sota/SotaStrategy.cpp
+ create mode 100644 src/Ai/Base/Sota/SotaStrategy.h
+ create mode 100644 src/Ai/Base/Sota/SotaStrategyContext.h
+ create mode 100644 src/Ai/Base/Sota/SotaTriggerContext.h
+ create mode 100644 src/Ai/Base/Sota/SotaTriggers.cpp
+ create mode 100644 src/Ai/Base/Sota/SotaTriggers.h
+ create mode 100644 src/Ai/Base/Sota/SotaValueContext.h
+ create mode 100644 src/Ai/Base/Sota/SotaValues.cpp
+ create mode 100644 src/Ai/Base/Sota/SotaValues.h
+ create mode 100644 src/Ai/Base/Sota/SotaWorld.cpp
+ create mode 100644 src/Ai/Base/Sota/SotaWorld.h
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index e76af3ea..b040e2e0 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -1840,6 +1840,14 @@ Playerbots.PvpProhibitedAreaIds = "976,35,392,2268,4161,4010,4317,4312,3649,3887
+ # Improve reaction speeds in battlegrounds and arenas (may cause lag)
+ Playerbots.FastReactInBG = 1
+ 
++# Strand of the Ancients tactics: attackers land, drive demolishers at the gates and take the relic;
++# defenders man the cannons, hunt demolishers and fall back gate by gate.
++# Also applies when a Random Battleground rolls Strand of the Ancients.
++# 0 leaves bots in Strand of the Ancients on the stock behaviour, and so does any value that is
++# not 1, 0 or one of yes/no, on/off, true/false.
++# Default: 1 (enabled)
++Playerbots.SotaTactics = 1
++
+ #
+ #
+ ####################################################################################################
+diff --git a/src/Ai/Base/Actions/BattleGroundTactics.cpp b/src/Ai/Base/Actions/BattleGroundTactics.cpp
+index 18591b31..ab194aa8 100644
+--- a/src/Ai/Base/Actions/BattleGroundTactics.cpp
++++ b/src/Ai/Base/Actions/BattleGroundTactics.cpp
+@@ -1714,6 +1714,8 @@ bool BGTactics::Execute(Event /*event*/)
+             vFlagIds = &vFlagsIC;
+             break;
+         }
++        case BATTLEGROUND_SA:  // the strand strategy's sota actions play it
++            return false;
+         default:
+             // can't use this in this BG - no vPaths/vFlagIds (will crash server)
+             botAI->ResetStrategies();
+diff --git a/src/Ai/Base/Sota/SotaActionContext.h b/src/Ai/Base/Sota/SotaActionContext.h
+new file mode 100644
+index 00000000..e38259de
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaActionContext.h
+@@ -0,0 +1,37 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTAACTIONCONTEXT_H
++#define PLAYERBOTS_SOTAACTIONCONTEXT_H
++
++#include "NamedObjectContext.h"
++#include "SotaActions.h"
++
++class SotaActionContext : public NamedObjectContext<Action>
++{
++public:
++    SotaActionContext()
++    {
++        creators["sota move"] = &SotaActionContext::sota_move;
++        creators["sota use"] = &SotaActionContext::sota_use;
++        creators["sota land"] = &SotaActionContext::sota_land;
++        creators["sota board"] = &SotaActionContext::sota_board;
++        creators["sota leave"] = &SotaActionContext::sota_leave;
++        creators["sota hunt"] = &SotaActionContext::sota_hunt;
++        creators["sota crew"] = &SotaActionContext::sota_crew;
++    }
++
++private:
++    static Action* sota_move(PlayerbotAI* botAI) { return new SotaMoveAction(botAI); }
++    static Action* sota_use(PlayerbotAI* botAI) { return new SotaUseAction(botAI); }
++    static Action* sota_land(PlayerbotAI* botAI) { return new SotaLandAction(botAI); }
++    static Action* sota_board(PlayerbotAI* botAI) { return new SotaBoardAction(botAI); }
++    static Action* sota_leave(PlayerbotAI* botAI) { return new SotaLeaveAction(botAI); }
++    static Action* sota_hunt(PlayerbotAI* botAI) { return new SotaHuntAction(botAI); }
++    static Action* sota_crew(PlayerbotAI* botAI) { return new SotaCrewAction(botAI); }
++};
++
++#endif
+diff --git a/src/Ai/Base/Sota/SotaActions.cpp b/src/Ai/Base/Sota/SotaActions.cpp
+new file mode 100644
+index 00000000..f630ac05
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaActions.cpp
+@@ -0,0 +1,653 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "SotaActions.h"
++
++#include <array>
++#include <cstddef>
++#include <memory>
++#include <vector>
++
++#include "AreaDefines.h"
++#include "BattleGroundTactics.h"
++#include "Battleground.h"
++#include "Creature.h"
++#include "GameObject.h"
++#include "LastMovementValue.h"
++#include "Map.h"
++#include "MotionMaster.h"
++#include "MoveSpline.h"
++#include "PathGenerator.h"
++#include "Player.h"
++#include "Playerbots.h"
++#include "PositionValue.h"
++#include "SotaValues.h"
++#include "SotaWorld.h"
++#include "Spell.h"
++#include "SpellInfo.h"
++#include "SpellMgr.h"
++#include "Timer.h"
++#include "Transport.h"
++#include "Vehicle.h"
++#include "WorldPacket.h"
++#include "WorldSession.h"
++
++namespace
++{
++// The relic's lock (1634) is a quick-open lock, which a client opens by casting Opening 6247 at it.
++constexpr std::uint32_t SPELL_OPEN_RELIC = 6247;
++constexpr std::uint32_t RetryMs = 1000;    // a refused Opening is not tried again sooner
++constexpr std::uint32_t AimMs = 1000;      // the order's target is tested for line of sight at most this often
++constexpr std::uint32_t DriveOnMs = 1000;  // a vehicle stopped short of its spot is sent on at most this often
++constexpr std::uint32_t SightMs = 1000;    // a prey or a crew's fallback target is tested for line of sight this often
++constexpr std::size_t CrewSightTries = 3;  // a crew tests at most this many fallback targets a pick
++constexpr std::int8_t BoatSlots = 2;
++constexpr float DeckSearchUp = 5.0f;  // Weetermachine's search for the deck under a bot set on a boat
++constexpr float DeckSearchDown = 30.0f;
++constexpr float ShoreSearchUp = 20.0f;     // and for the ground under a jump step, from over the deck
++constexpr float ShoreJumpSpeedXY = 15.0f;  // and its jump ashore (MoveJump), faster and higher than a run's
++constexpr float ShoreJumpSpeedZ = 8.0f;
++constexpr float ShoreFacing = 3.78f;  // the core's late joiners face the gates (BattlegroundSA.cpp:588)
++static_assert(std::tuple_size<decltype(Sota::Snapshot::boats)>::value == std::size_t(BoatSlots), "two boats");
++static_assert(Sota::UnknownHeight == INVALID_HEIGHT, "Sota::UnknownHeight is the core's INVALID_HEIGHT");
++
++Sota::Vec3 PositionOf(WorldObject const* object)
++{
++    return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
++}
++
++// The intact gate the mover's navmesh path to `to` crosses, -1 for none: the navmesh is built without the gates.
++// Adapted from iCore (mod-playerbots PR #2956, SotaActions.cpp BuildInfantryPath and IsSotaGroundPathClear): test the
++// path the mover will follow, not the straight line.
++int Crossed(Unit* mover, Sota::Vec3 to, Sota::GateMask destroyed)
++{
++    PathGenerator path(mover);
++    path.CalculatePath(to.x, to.y, to.z, false);
++    std::vector<Sota::Vec3> points;
++    for (G3D::Vector3 const& point : path.GetPath())
++        points.push_back({point.x, point.y, point.z});
++    if (points.size() < 2)
++        points = {PositionOf(mover), to};
++    return Sota::FirstCrossedGate(points, destroyed, mover->GetObjectSize());
++}
++
++// As the stock "leave vehicle". The core deletes the SotA vehicles at a round swap, which leaves no seat to leave.
++void LeaveSeat(Player* bot)
++{
++    Vehicle* vehicle = bot->GetVehicle();
++    VehicleSeatEntry const* seat = vehicle ? vehicle->GetSeatForPassenger(bot) : nullptr;
++    if (!seat || !seat->CanEnterOrExit())
++        return;
++    WorldPacket packet;
++    bot->GetSession()->HandleRequestVehicleExit(packet);
++}
++}  // namespace
++
++bool SotaMoveAction::isUseful()
++{
++    if (!sPlayerbotAIConfig.SotaTactics)
++        return true;
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    if (order.swap)
++        return true;
++    if (order.act == Sota::Act::None)
++        return context->GetValue<PositionMap&>("position")->Get()["bg siege"].isSet();
++    if (!Sota::Walks(order.act))
++        return false;
++    Unit* mover = Mover();
++    // A Drive cached for up to a second after the vehicle is gone is not walked on foot.
++    if (order.act == Sota::Act::Drive && mover == bot)
++        return false;
++    Sota::Berth const berth = context->GetValue<SotaBotState>("sota state")->RefGet().keep.berth;
++    return !Sota::Arrived(order, PositionOf(mover), berth);
++}
++
++bool SotaMoveAction::Execute(Event /*event*/)
++{
++    SotaBotState& state = context->GetValue<SotaBotState>("sota state")->RefGet();
++    if (!sPlayerbotAIConfig.SotaTactics)
++        return Clear(state, true);
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    if (order.swap)
++        return Clear(state, false);
++
++    // Only a seated driver's Drive holds bg siege; no order holds nothing.
++    Unit* mover = Mover();
++    bool const driving = order.act == Sota::Act::Drive && mover != bot;
++    PositionMap& positions = context->GetValue<PositionMap&>("position")->Get();
++    if (driving && order.siege)
++        positions["bg siege"].Set(order.siegeAt.x, order.siegeAt.y, order.siegeAt.z, bot->GetMapId());
++    else
++        positions["bg siege"].Reset();
++    if (!Sota::Walks(order.act) || (order.act == Sota::Act::Drive && !driving))
++        return false;
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    std::shared_ptr<Sota::Snapshot const> const snapshot = bg ? SotaWorld::Get(bg) : nullptr;
++    if (!snapshot)
++        return false;
++
++    // A seated bot stays in combat while it sits (see BGTactics), so a driver fights only an enemy player in reach.
++    bool const fighting = bot->GetVehicle() ? AI_VALUE(Unit*, "enemy player target") != nullptr : bot->IsInCombat();
++    if (fighting && !Sota::Presses(order))
++    {
++        state.walk.progress = Sota::Progress();  // a fight is not being stuck
++        return false;
++    }
++
++    Sota::GateMask const destroyed = Sota::Destroyed(*snapshot);
++    Sota::Vec3 const at = PositionOf(mover);
++    std::uint32_t const now = getMSTime();
++    LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
++    Sota::Vec3 spot = order.dest;
++    Sota::Berth const berth = state.keep.berth;
++    bool exact = false;
++    if (driving)
++    {
++        spot = Sota::DriveSpot(order, at, destroyed, state.headway, now);
++        // A siege shot turns the vehicle to the gate, which ends its move short: drive on within a second, not after
++        // the wait the last move set.
++        if (mover->movespline->Finalized() && Sota::Dist2d(at, spot) > Sota::MoveReach &&
++            getMSTimeDiff(lastMove.msTime, now) >= DriveOnMs)
++            lastMove.clear();
++    }
++    else
++    {
++        Sota::Unstick const unstick = Sota::WalkHeadway(state.walk, at, order.dest, now);
++        if (unstick == Sota::Unstick::Repath)
++        {
++            lastMove.clear();
++            state.check.done = false;
++        }
++        exact = unstick == Sota::Unstick::Exact;
++        if (!exact && Sota::Spreads(order))
++            spot = Sota::Spread(order.dest, berth, destroyed);
++    }
++    bool const moved = Walk(*snapshot, order, spot, berth, exact, state);
++    bool const aimed = AimAt(order);
++    return moved || aimed;
++}
++
++Unit* SotaMoveAction::Mover()
++{
++    Vehicle* vehicle = bot->GetVehicle();
++    Unit* base = vehicle ? vehicle->GetBase() : nullptr;
++    VehicleSeatEntry const* seat = vehicle ? vehicle->GetSeatForPassenger(bot) : nullptr;
++    return base && seat && seat->CanControl() ? base : bot;
++}
++
++bool SotaMoveAction::Walk(Sota::Snapshot const& s, Sota::Order const& order, Sota::Vec3 spot, Sota::Berth berth,
++                          bool exact, SotaBotState& state)
++{
++    Unit* mover = Mover();
++    Sota::Vec3 const at = PositionOf(mover);
++    std::uint64_t const self = bot->GetGUID().GetRawValue();
++    Sota::Member const* me = nullptr;
++    for (Sota::Member const& m : s.members)
++    {
++        if (m.guid == self)
++        {
++            me = &m;
++            break;
++        }
++    }
++    Sota::Region const region = me ? Sota::RegionOfMember(*me) : Sota::RegionOf(at);
++    Sota::GateMask const destroyed = Sota::Destroyed(s);
++    bool const dropping = order.via == std::int8_t(Sota::Lane::West) || order.via == std::int8_t(Sota::Lane::East);
++    Sota::PathCheck& check = state.check;
++    std::uint32_t const now = getMSTime();
++    if (Sota::CheckDue(check, spot, region, now))
++    {
++        check.done = true;
++        check.spot = spot;
++        check.region = region;
++        check.atMs = now;
++        check.crossed = Crossed(mover, spot, destroyed);
++        check.dropBlocked = -1;
++        if (check.crossed >= 0 && dropping)
++            check.dropBlocked = Crossed(mover, Sota::MiddleDrop(Sota::Lane(order.via)).top, destroyed);
++    }
++    Sota::Region const to = check.crossed >= 0 ? Sota::RegionOf(order.dest) : Sota::Region::Unknown;
++    Sota::Leg const leg =
++        Sota::NextLeg(at, region, to, spot, check.crossed, order.via, check.dropBlocked, destroyed, berth, exact);
++    state.walk.held = leg.hold;  // a bot waiting at a hold point is not stuck (WalkHeadway)
++    if (!leg.jump)
++        return MoveTo(bot->GetMapId(), leg.to.x, leg.to.y, leg.to.z);
++    // Adapted from iCore (mod-playerbots PR #2956, SotaActions.cpp SotaDeployAction): the drop is a jump off the wall.
++    if (!JumpTo(bot->GetMapId(), leg.to.x, leg.to.y, leg.to.z))
++        return false;
++    check.done = false;  // below the wall the way on is checked afresh
++    return true;
++}
++
++bool SotaMoveAction::Clear(SotaBotState& state, bool switchedOff)
++{
++    state = SotaBotState();
++    PositionMap& positions = context->GetValue<PositionMap&>("position")->Get();
++    positions["bg siege"].Reset();
++    positions["bg objective"].Reset();
++    LeaveSeat(bot);
++    if (switchedOff)
++        botAI->ResetStrategies();  // at 0 the factory gives a SotA bot neither battleground nor strand: stock
++    else
++        context->GetValue<Sota::Order>("sota order")->Reset();  // plan again at once, with no attackers seen
++    return true;
++}
++
++// An escort's or relic guard's target, for a bot with nothing live to fight.
++bool SotaMoveAction::AimAt(Sota::Order const& order)
++{
++    if (!order.target)
++        return false;
++    Unit* current = AI_VALUE(Unit*, "current target");
++    if (current && current->IsAlive())
++        return false;
++    std::uint32_t const now = getMSTime();
++    if (_aimedMs && getMSTimeDiff(_aimedMs, now) < AimMs)
++        return false;
++    _aimedMs = now ? now : 1;
++    Unit* target = botAI->GetUnit(ObjectGuid(order.target));
++    if (!target || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !bot->IsWithinLOSInMap(target))
++        return false;
++    context->GetValue<Unit*>("current target")->Set(target);
++    return true;
++}
++
++bool SotaUseAction::isUseful()
++{
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    if (order.act != Sota::Act::Capture && order.act != Sota::Act::UseRelic)
++        return false;
++    if (_failedMs && getMSTimeDiff(_failedMs, getMSTime()) < RetryMs)
++        return false;
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    if (!bg)
++        return false;
++    if (order.act == Sota::Act::UseRelic)
++        return Sota::Dist2d(PositionOf(bot), Sota::RelicFloor) <= Sota::RelicReach && !Casting(SPELL_OPEN_RELIC);
++    GameObject* banner = BannerToTake(bg, order);
++    return banner && bot->GetExactDist(banner) <= Sota::CaptureReach && !Casting(SPELL_CAPTURE_BANNER);
++}
++
++// Opening at the banner (21651) or at the relic (6247), adapted from BGTactics::atFlag's Opening cast (ruling R2),
++// which stays untouched. The relic is opened as a client opens it: its lock's spell, at the GO.
++bool SotaUseAction::Execute(Event /*event*/)
++{
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    if (!bg)
++        return false;
++    bool const capture = order.act == Sota::Act::Capture;
++    std::uint32_t const spellId = capture ? SPELL_CAPTURE_BANNER : SPELL_OPEN_RELIC;
++    GameObject* target = nullptr;
++    if (capture)
++        target = BannerToTake(bg, order);
++    else if (order.act == Sota::Act::UseRelic)
++        target = SotaWorld::Relic(bg);
++    if (!target || !target->isSpawned() || Casting(spellId))
++        return false;
++    std::uint32_t const now = getMSTime();
++    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
++    // Spell::CheckRange measures a GO target against its model box: the relic floats 15 yd over the floor.
++    if (!spellInfo || !bot->CanUseBattlegroundObject(target) || !target->IsAtInteractDistance(bot, spellInfo))
++    {
++        _failedMs = now ? now : 1;
++        return false;
++    }
++    if (bot->IsMounted())
++        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
++    if (bot->IsInDisallowedMountForm())
++        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
++    bot->StopMoving();
++    Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
++    spell->m_targets.SetGOTarget(target);
++    if (spell->prepare(&spell->m_targets) != SPELL_CAST_OK)
++    {
++        _failedMs = now ? now : 1;
++        return false;
++    }
++    botAI->WaitForSpellCast(spell);
++    SotaWorld::Count(bg, capture ? Sota::Counter::OpeningCasts : Sota::Counter::RelicUses);
++    return true;
++}
++
++GameObject* SotaUseAction::BannerToTake(Battleground* bg, Sota::Order const& order)
++{
++    if (order.slot < 0 || order.slot > std::int8_t(Sota::Banner::Central))
++        return nullptr;
++    GameObject* banner = SotaWorld::BannerObject(bg, Sota::Banner(order.slot));
++    if (!banner || !banner->isSpawned() || banner->GetGoState() != GO_STATE_READY ||
++        Sota::BannerOwner(banner->GetEntry()) == order.attackers)
++        return nullptr;
++    return banner;
++}
++
++bool SotaUseAction::Casting(std::uint32_t spellId)
++{
++    for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
++    {
++        Spell* spell = bot->GetCurrentSpell(type);
++        if (spell && spell->m_spellInfo && spell->m_spellInfo->Id == spellId)
++            return true;
++    }
++    return false;
++}
++
++bool SotaLandAction::isUseful()
++{
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    if (order.act != Sota::Act::BoardBoat && order.act != Sota::Act::JumpAshore &&
++        order.act != Sota::Act::TeleportAshore)
++        return false;
++    if (!bot->IsAlive() || bot->IsBeingTeleported())
++        return false;
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    return bg && Sota::LandDue(order.act, Riding(bg), order.slot, PositionOf(bot));
++}
++
++bool SotaLandAction::Execute(Event /*event*/)
++{
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    if (!bg)
++        return false;
++    std::int8_t const riding = Riding(bg);
++    Sota::Vec3 const at = PositionOf(bot);
++    if (!Sota::LandDue(order.act, riding, order.slot, at))
++        return false;
++    GameObject* boat = SotaWorld::Boat(bg, order.act == Sota::Act::BoardBoat ? order.slot : riding);
++    switch (Sota::NextLandMove(order.act, at, boat ? PositionOf(boat) : at))
++    {
++        case Sota::LandMove::Board:
++            return BoardBoat(boat);
++        case Sota::LandMove::Approach:
++            return boat && MoveTo(boat);
++        case Sota::LandMove::Jump:
++            return JumpAshore(bg, order.dest);
++        case Sota::LandMove::Detach:
++            return LeaveBoat();
++        case Sota::LandMove::Teleport:
++            return TeleportAshore(bg, order.dest);
++        default:
++            return false;
++    }
++}
++
++std::int8_t SotaLandAction::Riding(Battleground* bg)
++{
++    Transport const* transport = bot->GetTransport();
++    if (!transport)
++        return -1;
++    for (std::int8_t slot = 0; slot < BoatSlots; ++slot)
++    {
++        GameObject* boat = SotaWorld::Boat(bg, slot);
++        if (boat && boat->GetGUID() == transport->GetGUID())
++            return slot;
++    }
++    return -1;
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp Board): a passenger at once, no hull ray, and set
++// down on the deck. UpdateAI's transport check then leaves it be (SotaWorld::HoldsBoatPassenger, ruling R11). Only
++// within Sota::BoatHullRange: a passenger rides at the offset it boarded at.
++bool SotaLandAction::BoardBoat(GameObject* go)
++{
++    StaticTransport* boat = go ? go->ToStaticTransport() : nullptr;
++    if (!boat)
++        return false;
++    if (Transport* other = bot->GetTransport())
++        other->RemovePassenger(bot, true);
++    bot->StopMoving();
++    bot->GetMotionMaster()->Clear();
++    boat->AddPassenger(bot, true);
++    // The core drops attackers over the deck with slow fall; the deck is the boat's model.
++    float const deck = boat->GetMap()->GetHeight(boat->GetPhaseMask(), bot->GetPositionX(), bot->GetPositionY(),
++                                                 bot->GetPositionZ() + DeckSearchUp, true, DeckSearchDown);
++    if (deck > boat->GetPositionZ() && deck < bot->GetPositionZ())
++        bot->m_movementInfo.transport.pos.m_positionZ -= bot->GetPositionZ() - deck;
++    return true;
++}
++
++// Adapted from Weetermachine (bot-tactics-upstream, BGStrand.cpp Ride): off the docked boat, a jump at its speeds to
++// the first dry ground toward the lane's shore, else the teleport to the late joiners' beach (ruling R9).
++bool SotaLandAction::JumpAshore(Battleground* bg, Sota::Vec3 shore)
++{
++    UpdateMovementState();
++    if (!IsMovingAllowed())
++        return false;
++    LeaveBoat();
++    Map* map = bot->GetMap();
++    Sota::Vec3 const at = PositionOf(bot);
++    for (Sota::Vec3 const& step : Sota::ShoreSteps(at, shore))
++    {
++        // The map's own height, without the dynamic objects: the boat's hull is not ground.
++        float const ground = map->GetHeight(step.x, step.y, at.z + ShoreSearchUp);
++        if (!Sota::DryGround(ground, map->GetWaterLevel(step.x, step.y)))
++            continue;
++        MotionMaster& motion = *bot->GetMotionMaster();
++        motion.Clear();
++        motion.MoveJump(step.x, step.y, ground, ShoreJumpSpeedXY, ShoreJumpSpeedZ);
++        AI_VALUE(LastMovement&, "last movement")
++            .Set(bot->GetMapId(), step.x, step.y, ground, bot->GetOrientation(), IN_MILLISECONDS,
++                 MovementPriority::MOVEMENT_NORMAL);
++        SotaWorld::Count(bg, Sota::Counter::LandedJump);
++        return true;
++    }
++    return TeleportAshore(bg, Sota::LateJoinSpot(bot->GetGUID().GetRawValue()));
++}
++
++// Off the boat, where the transport check sees to the bot again: a passenger far from its boat does not jump.
++bool SotaLandAction::LeaveBoat()
++{
++    Transport* boat = bot->GetTransport();
++    if (!boat)
++        return false;
++    boat->RemovePassenger(bot, true);
++    return true;
++}
++
++// Ruling R9: where the core puts an attacker who joins after the ships left. The bot leaves the boat first: TeleportTo
++// would too, but a refused teleport would keep it aboard and the order would come round every plan (Task 5 M5).
++bool SotaLandAction::TeleportAshore(Battleground* bg, Sota::Vec3 dest)
++{
++    LeaveBoat();
++    if (!bot->TeleportTo(MAP_STRAND_OF_THE_ANCIENTS, dest.x, dest.y, dest.z, ShoreFacing))
++        return false;
++    SotaWorld::Count(bg, Sota::Counter::LandedTeleport);
++    return true;
++}
++
++// Within Sota::BoardWalkRange of the order's dest; farther off sota move walks there by the closed-gate rule and the
++// middle-wall drops (the order's via).
++bool SotaBoardAction::isUseful()
++{
++    if (_failedMs && getMSTimeDiff(_failedMs, getMSTime()) < RetryMs)
++        return false;
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    if (order.act != Sota::Act::Board || !bot->IsAlive() || bot->GetVehicle())
++        return false;
++    Sota::Berth const berth = context->GetValue<SotaBotState>("sota state")->RefGet().keep.berth;
++    return Sota::Arrived(order, PositionOf(bot), berth) && SotaWorld::BattlegroundOf(bot);
++}
++
++bool SotaBoardAction::Execute(Event /*event*/)
++{
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    std::shared_ptr<Sota::Snapshot const> const snapshot = bg ? SotaWorld::Get(bg) : nullptr;
++    // Never a vehicle a real player of the bot's side sits in or stands by (Review Focus 2).
++    if (!snapshot || !Sota::Boardable(*snapshot, bot->GetGUID().GetRawValue(), order))
++        return Refuse();
++    Sota::Seat const seat = Sota::BoardSeat(order);
++    Creature* vehicle =
++        seat == Sota::Seat::Demolisher ? SotaWorld::Demolisher(bg, order.slot) : SotaWorld::Cannon(bg, order.slot);
++    Vehicle* kit = vehicle ? vehicle->GetVehicleKit() : nullptr;
++    // The snapshot is up to a second old: a vehicle killed, locked, driven or stood by since is left alone.
++    if (!kit || !vehicle->IsAlive() || vehicle->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) || !kit->HasEmptySeat(0) ||
++        !vehicle->IsFriendlyTo(bot) || SotaWorld::RealPlayerNear(bg, bot, vehicle))
++        return Refuse();
++    if (bot->GetExactDist2d(vehicle) > Sota::BoardWalkRange)
++        return MoveTo(vehicle);
++    bool const entered = EnterVehicle(vehicle, true);  // walks within reach first
++    if (!bot->IsOnVehicle(vehicle))
++        return entered || Refuse();
++    SotaWorld::Count(bg,
++                     seat == Sota::Seat::Demolisher ? Sota::Counter::BoardedDemolisher : Sota::Counter::BoardedCannon);
++    return true;
++}
++
++bool SotaBoardAction::Refuse()
++{
++    std::uint32_t const now = getMSTime();
++    _failedMs = now ? now : 1;
++    return false;
++}
++
++bool SotaLeaveAction::isUseful()
++{
++    return bot->GetVehicle() && context->GetValue<Sota::Order>("sota order")->Get().act == Sota::Act::Leave;
++}
++
++bool SotaLeaveAction::Execute(Event event)
++{
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    if (!bg || !LeaveVehicleAction::Execute(event))
++        return false;
++    SotaWorld::Count(bg, Sota::Counter::LeftVehicle);
++    return true;
++}
++
++bool SotaHuntAction::isUseful()
++{
++    if (_failedMs && getMSTimeDiff(_failedMs, getMSTime()) < RetryMs)
++        return false;
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    if (order.act != Sota::Act::Hunt || !order.target || !bot->IsAlive() || bot->GetVehicle())
++        return false;
++    Unit* prey = botAI->GetUnit(ObjectGuid(order.target));
++    if (!prey || !prey->IsAlive())
++        return false;
++    Sota::HuntCheck const& check = context->GetValue<SotaBotState>("sota state")->RefGet().hunt;
++    if (Sota::HuntCheckDue(check, order.target, PositionOf(prey), getMSTime()))
++        return true;
++    if (!Sota::HuntHolds(order, check))
++        return false;  // refused until its path is checked again
++    // On it already: the rotation and the stock reach actions fight it.
++    return AI_VALUE(Unit*, "current target") != prey || bot->GetVictim() != prey;
++}
++
++// Task 6 C3: the path to the prey, not only the straight line, is tested against the intact gates. A prey behind one
++// is left alone, as the planner leaves one the straight line reaches only through a gate.
++bool SotaHuntAction::Execute(Event /*event*/)
++{
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    std::shared_ptr<Sota::Snapshot const> const snapshot = bg ? SotaWorld::Get(bg) : nullptr;
++    Unit* prey = order.target ? botAI->GetUnit(ObjectGuid(order.target)) : nullptr;
++    if (!snapshot || !prey || !prey->IsAlive())
++        return false;
++    Sota::HuntCheck& check = context->GetValue<SotaBotState>("sota state")->RefGet().hunt;
++    Sota::Vec3 const spot = PositionOf(prey);
++    std::uint32_t const now = getMSTime();
++    if (Sota::HuntCheckDue(check, order.target, spot, now))
++    {
++        check.done = true;
++        check.target = order.target;
++        check.spot = spot;
++        check.atMs = now;
++        check.crossed = Crossed(bot, spot, Sota::Destroyed(*snapshot));
++    }
++    Unit* current = AI_VALUE(Unit*, "current target");
++    bool const sight = check.crossed < 0 && InSight(prey);
++    switch (Sota::NextHuntStep(check.crossed, bot->GetExactDist(prey), sight))
++    {
++        case Sota::HuntStep::Refuse:
++            if (current == prey)
++                context->GetValue<Unit*>("current target")->Set(nullptr);
++            return false;
++        case Sota::HuntStep::Close:
++            return MoveNear(prey);
++        case Sota::HuntStep::Strike:
++            break;
++    }
++    if (!Attack(prey))
++    {
++        _failedMs = now ? now : 1;  // its own line-of-sight test can disagree with InSight's for up to a second
++        return false;
++    }
++    if (current != prey)
++        SotaWorld::Count(bg, Sota::Counter::HuntTargets);
++    return true;
++}
++
++bool SotaHuntAction::InSight(Unit* prey)
++{
++    std::uint64_t const guid = prey->GetGUID().GetRawValue();
++    std::uint32_t const now = getMSTime();
++    if (guid != _sightOf || !_sightMs || getMSTimeDiff(_sightMs, now) >= SightMs)
++    {
++        _sightOf = guid;
++        _sightMs = now ? now : 1;
++        _sight = bot->IsWithinLOSInMap(prey);
++    }
++    return _sight;
++}
++
++bool SotaCrewAction::isUseful()
++{
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    if (order.act != Sota::Act::Crew || !bot->GetVehicle())
++        return false;
++    Unit* aim = Aim(order);
++    return aim && AI_VALUE(Unit*, "current target") != aim;
++}
++
++// Rocket Blast fires at "current target" (CastVehicleSpellAction).
++bool SotaCrewAction::Execute(Event /*event*/)
++{
++    Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++    Unit* aim = order.act == Sota::Act::Crew ? Aim(order) : nullptr;
++    if (!aim || AI_VALUE(Unit*, "current target") == aim)
++        return false;
++    context->GetValue<Unit*>("current target")->Set(aim);
++    botAI->ChangeEngine(BOT_STATE_COMBAT);
++    return true;
++}
++
++// The order's demolisher while it lives. Else, picked at most once a second, the first of Sota::CrewTargets the gun
++// has in sight (spec 4.5); else none, and the stock target stays.
++Unit* SotaCrewAction::Aim(Sota::Order const& order)
++{
++    if (order.target)
++    {
++        Unit* demolisher = botAI->GetUnit(ObjectGuid(order.target));
++        if (demolisher && demolisher->IsAlive())
++            return demolisher;
++    }
++    Unit* gun = bot->GetVehicleBase();
++    Battleground* bg = SotaWorld::BattlegroundOf(bot);
++    if (!gun || !bg)
++        return nullptr;
++    std::uint32_t const now = getMSTime();
++    if (!_pickedMs || getMSTimeDiff(_pickedMs, now) >= SightMs)
++    {
++        _pickedMs = now ? now : 1;
++        _picked = 0;
++        std::shared_ptr<Sota::Snapshot const> const snapshot = SotaWorld::Get(bg);
++        std::vector<std::uint64_t> const targets =
++            snapshot ? Sota::CrewTargets(*snapshot, PositionOf(gun)) : std::vector<std::uint64_t>();
++        for (std::size_t i = 0; i < targets.size() && i < CrewSightTries; ++i)
++        {
++            Unit* unit = botAI->GetUnit(ObjectGuid(targets[i]));
++            if (unit && unit->IsAlive() && bot->IsValidAttackTarget(unit) && gun->IsWithinLOSInMap(unit))
++            {
++                _picked = targets[i];
++                break;
++            }
++        }
++    }
++    Unit* picked = _picked ? botAI->GetUnit(ObjectGuid(_picked)) : nullptr;
++    return picked && picked->IsAlive() ? picked : nullptr;
++}
+diff --git a/src/Ai/Base/Sota/SotaActions.h b/src/Ai/Base/Sota/SotaActions.h
+new file mode 100644
+index 00000000..d56367e1
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaActions.h
+@@ -0,0 +1,144 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTAACTIONS_H
++#define PLAYERBOTS_SOTAACTIONS_H
++
++#include <cstdint>
++#include <string>
++
++#include "AttackAction.h"
++#include "MovementActions.h"
++#include "SotaPlan.h"
++#include "VehicleActions.h"
++
++class Battleground;
++class GameObject;
++class PlayerbotAI;
++class Unit;
++struct SotaBotState;
++
++// Walks (or drives) the planner's order: Move, Drive, Capture and UseRelic, never through an intact gate (spec 4.8).
++// It also clears the bot's SotA state at a round swap, and hands a bot back to the stock strategies when the switch
++// reads 0 mid-match.
++class SotaMoveAction : public MovementAction
++{
++public:
++    SotaMoveAction(PlayerbotAI* botAI, std::string const name = "sota move") : MovementAction(botAI, name) {}
++
++    bool isUseful() override;
++    bool Execute(Event event) override;
++
++protected:
++    Unit* Mover();  // the vehicle a bot drives, else the bot
++    // One leg toward spot by the closed-gate rule: round an intact gate the path crosses, down a middle-wall drop. The
++    // berth spreads the points it waits at; exact (a walker gave its berth up) keeps it only at a HoldPoint.
++    bool Walk(Sota::Snapshot const& s, Sota::Order const& order, Sota::Vec3 spot, Sota::Berth berth, bool exact,
++              SotaBotState& state);
++
++private:
++    bool Clear(SotaBotState& state, bool switchedOff);
++    bool AimAt(Sota::Order const& order);
++
++    std::uint32_t _aimedMs = 0;  // the last line-of-sight test for the order's target
++};
++
++// Casts Opening on the order's banner, or opens the relic, once the bot is in reach.
++class SotaUseAction : public MovementAction
++{
++public:
++    SotaUseAction(PlayerbotAI* botAI) : MovementAction(botAI, "sota use") {}
++
++    bool isUseful() override;
++    bool Execute(Event event) override;
++
++private:
++    GameObject* BannerToTake(Battleground* bg, Sota::Order const& order);
++    bool Casting(std::uint32_t spellId);
++
++    std::uint32_t _failedMs = 0;  // the last refused Opening, so a refused one is not tried every tick
++};
++
++// Boat work: boards the order's boat in the warmup, jumps ashore off a docked one, or teleports a passenger still at
++// sea to the beach (ruling R9).
++class SotaLandAction : public MovementAction
++{
++public:
++    SotaLandAction(PlayerbotAI* botAI) : MovementAction(botAI, "sota land") {}
++
++    bool isUseful() override;
++    bool Execute(Event event) override;
++
++private:
++    std::int8_t Riding(Battleground* bg);  // the slot of the boat the bot rides, -1 for none
++    bool BoardBoat(GameObject* go);
++    bool JumpAshore(Battleground* bg, Sota::Vec3 shore);
++    bool LeaveBoat();
++    bool TeleportAshore(Battleground* bg, Sota::Vec3 dest);
++};
++
++// Enters the order's demolisher (a driver's) or cannon (a crew's) once sota move has walked the bot within
++// Sota::BoardWalkRange of it.
++class SotaBoardAction : public EnterVehicleAction
++{
++public:
++    SotaBoardAction(PlayerbotAI* botAI) : EnterVehicleAction(botAI, "sota board") {}
++
++    bool isUseful() override;
++    bool Execute(Event event) override;
++
++private:
++    bool Refuse();
++
++    std::uint32_t _failedMs = 0;  // the last refused or failed entry, so it is not tried every tick
++};
++
++// Leaves the vehicle the planner takes the bot out of: another role dealt, a healer's seat, the relic phase.
++class SotaLeaveAction : public LeaveVehicleAction
++{
++public:
++    SotaLeaveAction(PlayerbotAI* botAI) : LeaveVehicleAction(botAI, "sota leave") {}
++
++    bool isUseful() override;
++    bool Execute(Event event) override;
++};
++
++// Attacks the order's demolisher, closing in on it first, unless the way to it crosses an intact gate (spec 4.8).
++class SotaHuntAction : public AttackAction
++{
++public:
++    SotaHuntAction(PlayerbotAI* botAI) : AttackAction(botAI, "sota hunt") {}
++
++    bool isUseful() override;
++    bool Execute(Event event) override;
++
++private:
++    bool InSight(Unit* prey);
++
++    std::uint64_t _sightOf = 0;  // the prey last tested for line of sight
++    std::uint32_t _sightMs = 0;
++    bool _sight = false;
++    std::uint32_t _failedMs = 0;  // the last refused Attack, so it is not tried every tick
++};
++
++// Aims a crew's cannon: the order's demolisher, else the densest group of attackers on foot, else any attacker in its
++// band (spec 4.5). With none, the stock target stays.
++class SotaCrewAction : public Action
++{
++public:
++    SotaCrewAction(PlayerbotAI* botAI) : Action(botAI, "sota crew") {}
++
++    bool isUseful() override;
++    bool Execute(Event event) override;
++
++private:
++    Unit* Aim(Sota::Order const& order);
++
++    std::uint64_t _picked = 0;  // the fallback target picked last
++    std::uint32_t _pickedMs = 0;
++};
++
++#endif
+diff --git a/src/Ai/Base/Sota/SotaStrategy.cpp b/src/Ai/Base/Sota/SotaStrategy.cpp
+new file mode 100644
+index 00000000..f205d3a8
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaStrategy.cpp
+@@ -0,0 +1,69 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "SotaStrategy.h"
++
++#include "AreaDefines.h"
++#include "AttackAction.h"
++#include "Multiplier.h"
++#include "Playerbots.h"
++#include "ReachTargetActions.h"
++#include "SotaActions.h"
++#include "SotaValues.h"
++
++namespace
++{
++// Spec 4.10: a hunter's other attack actions would drop its demolisher for the nearest player, and a driver's reach
++// actions would drive the demolisher off the way to its gate.
++class StrandMultiplier : public Multiplier
++{
++public:
++    StrandMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "strand tactics") {}
++
++    float GetValue(Action* action) override
++    {
++        if (bot->GetMapId() != MAP_STRAND_OF_THE_ANCIENTS)
++            return 1.0f;
++        Sota::Order const order = context->GetValue<Sota::Order>("sota order")->Get();
++        // A hunt the path check refused (an intact gate on the way) lets the stock fight go on.
++        if (order.act == Sota::Act::Hunt && dynamic_cast<AttackAction*>(action) &&
++            !dynamic_cast<SotaHuntAction*>(action) &&
++            Sota::HuntHolds(order, context->GetValue<SotaBotState>("sota state")->RefGet().hunt))
++            return 0.0f;
++        if (order.act == Sota::Act::Drive && dynamic_cast<ReachTargetAction*>(action))
++            return 0.0f;
++        return 1.0f;
++    }
++};
++}  // namespace
++
++// Strategy's own InitTriggers is empty, so there is no parent list to chain.
++void StrandStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
++{
++    // Every tick, warmups included ("bg waiting" is checked every 30 s, and a walk goes one leg at a time).
++    triggers.push_back(new TriggerNode("sota order move", {NextAction("sota move", ACTION_BG + 1.0f)}));
++    // Live, also with no order: a commanded bot lets go of bg siege.
++    triggers.push_back(new TriggerNode("bg active", {NextAction("sota move", ACTION_BG + 1.0f)}));
++    triggers.push_back(new TriggerNode("sota reset", {NextAction("sota move", ACTION_EMERGENCY + 6.0f)}));
++    triggers.push_back(new TriggerNode("sota urgent", {NextAction("sota move", ACTION_MOVE + 5.0f)}));
++    triggers.push_back(new TriggerNode("sota order land", {NextAction("sota land", ACTION_EMERGENCY + 5.0f)}));
++    triggers.push_back(new TriggerNode("sota order use", {NextAction("sota use", ACTION_EMERGENCY + 4.0f)}));
++    triggers.push_back(new TriggerNode("sota order leave", {NextAction("sota leave", ACTION_MOVE + 7.0f)}));
++    triggers.push_back(new TriggerNode("sota order board", {NextAction("sota board", ACTION_MOVE + 6.0f)}));
++    triggers.push_back(new TriggerNode("sota order hunt", {NextAction("sota hunt", ACTION_MOVE + 4.0f)}));
++    triggers.push_back(new TriggerNode("sota order crew", {NextAction("sota crew", ACTION_MOVE + 4.0f)}));
++    // PM ruling R-d: a bot whose master is a real player in the match follows him with the stock follow action, at the
++    // stock follow strategy's relevance, once it is ashore and out of any seat; it has no order then.
++    triggers.push_back(new TriggerNode("sota order follow", {NextAction("follow", 1.0f)}));
++    triggers.push_back(new TriggerNode(
++        "in vehicle", {NextAction("hurl boulder", ACTION_MOVE + 9.0f), NextAction("ram", ACTION_MOVE + 9.0f),
++                       NextAction("rocket blast", ACTION_MOVE + 9.0f)}));
++}
++
++void StrandStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
++{
++    multipliers.push_back(new StrandMultiplier(botAI));
++}
+diff --git a/src/Ai/Base/Sota/SotaStrategy.h b/src/Ai/Base/Sota/SotaStrategy.h
+new file mode 100644
+index 00000000..bb02cf35
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaStrategy.h
+@@ -0,0 +1,26 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTASTRATEGY_H
++#define PLAYERBOTS_SOTASTRATEGY_H
++
++#include "Strategy.h"
++
++class PlayerbotAI;
++
++// Strand of the Ancients: runs the planner's order ("sota order") through the sota actions, in both engines.
++class StrandStrategy : public Strategy
++{
++public:
++    StrandStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
++
++    uint32 GetType() const override { return STRATEGY_TYPE_GENERIC; }
++    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
++    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
++    std::string const getName() override { return "strand"; }
++};
++
++#endif
+diff --git a/src/Ai/Base/Sota/SotaStrategyContext.h b/src/Ai/Base/Sota/SotaStrategyContext.h
+new file mode 100644
+index 00000000..99c9e2a6
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaStrategyContext.h
+@@ -0,0 +1,22 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTASTRATEGYCONTEXT_H
++#define PLAYERBOTS_SOTASTRATEGYCONTEXT_H
++
++#include "NamedObjectContext.h"
++#include "SotaStrategy.h"
++
++class SotaStrategyContext : public NamedObjectContext<Strategy>
++{
++public:
++    SotaStrategyContext() { creators["strand"] = &SotaStrategyContext::strand; }
++
++private:
++    static Strategy* strand(PlayerbotAI* botAI) { return new StrandStrategy(botAI); }
++};
++
++#endif
+diff --git a/src/Ai/Base/Sota/SotaTriggerContext.h b/src/Ai/Base/Sota/SotaTriggerContext.h
+new file mode 100644
+index 00000000..4648a627
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaTriggerContext.h
+@@ -0,0 +1,31 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTATRIGGERCONTEXT_H
++#define PLAYERBOTS_SOTATRIGGERCONTEXT_H
++
++#include "NamedObjectContext.h"
++#include "SotaTriggers.h"
++
++class SotaTriggerContext : public NamedObjectContext<Trigger>
++{
++public:
++    SotaTriggerContext()
++    {
++        creators["sota urgent"] = &SotaOrderTrigger::Urgent;
++        creators["sota order move"] = &SotaOrderTrigger::Walk;
++        creators["sota order land"] = &SotaOrderTrigger::Land;
++        creators["sota order use"] = &SotaOrderTrigger::Use;
++        creators["sota order leave"] = &SotaOrderTrigger::Leave;
++        creators["sota order board"] = &SotaOrderTrigger::Board;
++        creators["sota order hunt"] = &SotaOrderTrigger::Hunt;
++        creators["sota order crew"] = &SotaOrderTrigger::Crew;
++        creators["sota reset"] = &SotaOrderTrigger::Clear;
++        creators["sota order follow"] = &SotaFollowTrigger::Create;
++    }
++};
++
++#endif
+diff --git a/src/Ai/Base/Sota/SotaTriggers.cpp b/src/Ai/Base/Sota/SotaTriggers.cpp
+new file mode 100644
+index 00000000..300435cd
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaTriggers.cpp
+@@ -0,0 +1,52 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "SotaTriggers.h"
++
++#include "Playerbots.h"
++
++namespace
++{
++bool IsUrgent(Sota::Order const& order) { return Sota::Presses(order); }
++bool IsWalk(Sota::Order const& order) { return Sota::Walks(order.act); }
++
++bool IsLand(Sota::Order const& order)
++{
++    return order.act == Sota::Act::BoardBoat || order.act == Sota::Act::JumpAshore ||
++           order.act == Sota::Act::TeleportAshore;
++}
++
++bool IsUse(Sota::Order const& order) { return order.act == Sota::Act::Capture || order.act == Sota::Act::UseRelic; }
++bool IsLeave(Sota::Order const& order) { return order.act == Sota::Act::Leave; }
++bool IsBoard(Sota::Order const& order) { return order.act == Sota::Act::Board; }
++bool IsHunt(Sota::Order const& order) { return order.act == Sota::Act::Hunt; }
++bool IsCrew(Sota::Order const& order) { return order.act == Sota::Act::Crew; }
++// Above combat, so a bot fighting at the swap still clears its state, and a config reload to 0 leaves nothing held.
++bool IsReset(Sota::Order const& order) { return order.swap || !sPlayerbotAIConfig.SotaTactics; }
++}  // namespace
++
++bool SotaOrderTrigger::IsActive() { return _predicate(context->GetValue<Sota::Order>("sota order")->Get()); }
++
++Trigger* SotaOrderTrigger::Urgent(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota urgent", &IsUrgent); }
++Trigger* SotaOrderTrigger::Walk(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota order move", &IsWalk); }
++Trigger* SotaOrderTrigger::Land(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota order land", &IsLand); }
++Trigger* SotaOrderTrigger::Use(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota order use", &IsUse); }
++Trigger* SotaOrderTrigger::Leave(PlayerbotAI* botAI)
++{
++    return new SotaOrderTrigger(botAI, "sota order leave", &IsLeave);
++}
++Trigger* SotaOrderTrigger::Board(PlayerbotAI* botAI)
++{
++    return new SotaOrderTrigger(botAI, "sota order board", &IsBoard);
++}
++Trigger* SotaOrderTrigger::Hunt(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota order hunt", &IsHunt); }
++Trigger* SotaOrderTrigger::Crew(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota order crew", &IsCrew); }
++Trigger* SotaOrderTrigger::Clear(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota reset", &IsReset); }
++
++bool SotaFollowTrigger::IsActive()
++{
++    return !bot->IsInCombat() && context->GetValue<Sota::Order>("sota order")->Get().follow;
++}
+diff --git a/src/Ai/Base/Sota/SotaTriggers.h b/src/Ai/Base/Sota/SotaTriggers.h
+new file mode 100644
+index 00000000..5ba99f1b
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaTriggers.h
+@@ -0,0 +1,56 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTATRIGGERS_H
++#define PLAYERBOTS_SOTATRIGGERS_H
++
++#include <string>
++
++#include "SotaPlan.h"
++#include "Trigger.h"
++
++class PlayerbotAI;
++
++// Fires on the cached "sota order" alone, so it stays O(1). The creators below register it under each name.
++class SotaOrderTrigger : public Trigger
++{
++public:
++    using Predicate = bool (*)(Sota::Order const& order);
++
++    SotaOrderTrigger(PlayerbotAI* botAI, std::string const name, Predicate predicate)
++        : Trigger(botAI, name), _predicate(predicate)
++    {
++    }
++
++    bool IsActive() override;
++
++    static Trigger* Urgent(PlayerbotAI* botAI);  // "sota urgent"
++    static Trigger* Walk(PlayerbotAI* botAI);    // "sota order move": Move, Drive, Capture or UseRelic, every tick
++    static Trigger* Land(PlayerbotAI* botAI);    // "sota order land"
++    static Trigger* Use(PlayerbotAI* botAI);     // "sota order use"
++    static Trigger* Leave(PlayerbotAI* botAI);   // "sota order leave"
++    static Trigger* Board(PlayerbotAI* botAI);   // "sota order board"
++    static Trigger* Hunt(PlayerbotAI* botAI);    // "sota order hunt"
++    static Trigger* Crew(PlayerbotAI* botAI);    // "sota order crew"
++    static Trigger* Clear(PlayerbotAI* botAI);   // "sota reset": a round swap, or the switch read 0 mid-match
++
++private:
++    Predicate _predicate;
++};
++
++// "sota order follow" (PM ruling R-d): a bot whose master is a real player follows him out of combat, as the stock
++// follow strategy does in the non-combat engine. Still O(1): the cached order and the bot's own combat flag.
++class SotaFollowTrigger : public Trigger
++{
++public:
++    SotaFollowTrigger(PlayerbotAI* botAI) : Trigger(botAI, "sota order follow") {}
++
++    bool IsActive() override;
++
++    static Trigger* Create(PlayerbotAI* botAI) { return new SotaFollowTrigger(botAI); }
++};
++
++#endif
+diff --git a/src/Ai/Base/Sota/SotaValueContext.h b/src/Ai/Base/Sota/SotaValueContext.h
+new file mode 100644
+index 00000000..95e3ce7a
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaValueContext.h
+@@ -0,0 +1,27 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTAVALUECONTEXT_H
++#define PLAYERBOTS_SOTAVALUECONTEXT_H
++
++#include "NamedObjectContext.h"
++#include "SotaValues.h"
++
++class SotaValueContext : public NamedObjectContext<UntypedValue>
++{
++public:
++    SotaValueContext()
++    {
++        creators["sota order"] = &SotaValueContext::sota_order;
++        creators["sota state"] = &SotaValueContext::sota_state;
++    }
++
++private:
++    static UntypedValue* sota_order(PlayerbotAI* botAI) { return new SotaOrderValue(botAI); }
++    static UntypedValue* sota_state(PlayerbotAI* botAI) { return new SotaStateValue(botAI); }
++};
++
++#endif
+diff --git a/src/Ai/Base/Sota/SotaValues.cpp b/src/Ai/Base/Sota/SotaValues.cpp
+new file mode 100644
+index 00000000..dc71332e
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaValues.cpp
+@@ -0,0 +1,47 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "SotaValues.h"
++
++#include <memory>
++
++#include "Battleground.h"
++#include "Player.h"
++#include "Playerbots.h"
++#include "SotaWorld.h"
++#include "Timer.h"
++
++Sota::Order SotaOrderValue::Calculate()
++{
++    // A config reload to 0 leaves strand on bots already in a match: they get no order.
++    if (!sPlayerbotAIConfig.SotaTactics)
++        return Sota::Order{};
++
++    // GetBattleground() is set before the far teleport into the battleground; read it from its own map only.
++    Battleground* bg = bot->GetBattleground();
++    if (!bg || bot->FindMap() != bg->FindBgMap())
++        return Sota::Order{};
++
++    // The value outlives the match: a bot's next match starts clean even when the attackers are the same side.
++    SotaBotState& state = context->GetValue<SotaBotState>("sota state")->RefGet();
++    if (bg->GetInstanceID() != _instanceId)
++    {
++        state = SotaBotState{};
++        _instanceId = bg->GetInstanceID();
++    }
++
++    std::shared_ptr<Sota::Snapshot const> snapshot = SotaWorld::Get(bg);
++    if (!snapshot)
++        return Sota::Order{};
++
++    Sota::Order const order = Sota::Plan(*snapshot, bot->GetGUID().GetRawValue(), state.attackersSeen);
++    // Every role records the attackers here. A swap passes through, so the executor clears the whole state first.
++    if (!order.swap)
++        state.attackersSeen = order.attackers;
++
++    // The planner is stateless: the order is kept steady here, so every trigger and action reads the same one.
++    return Sota::Steady(*snapshot, bot->GetGUID().GetRawValue(), order, state.keep, getMSTime());
++}
+diff --git a/src/Ai/Base/Sota/SotaValues.h b/src/Ai/Base/Sota/SotaValues.h
+new file mode 100644
+index 00000000..dbfa6e20
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaValues.h
+@@ -0,0 +1,46 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTAVALUES_H
++#define PLAYERBOTS_SOTAVALUES_H
++
++#include <cstdint>
++
++#include "SotaPlan.h"
++#include "Value.h"
++
++class PlayerbotAI;
++
++// One bot's Strand of the Ancients memory; a round swap or a new match clears all of it.
++struct SotaBotState
++{
++    Sota::Side attackersSeen = Sota::Side::None;
++    Sota::Headway headway;  // a driver's progress and stuck detour
++    Sota::Headway walk;     // a walker's progress and stuck recovery
++    Sota::PathCheck check;  // the closed-gate path check
++    Sota::Keep keep;        // the order acted on last, for Sota::Steady
++    Sota::HuntCheck hunt;   // a hunter's path check to its prey
++};
++
++class SotaStateValue : public ManualSetValue<SotaBotState>
++{
++public:
++    SotaStateValue(PlayerbotAI* botAI) : ManualSetValue<SotaBotState>(botAI, {}, "sota state") {}
++};
++
++// The planner's order for this bot, from the instance's shared snapshot; Order{} outside SotA.
++class SotaOrderValue : public CalculatedValue<Sota::Order>
++{
++public:
++    SotaOrderValue(PlayerbotAI* botAI) : CalculatedValue<Sota::Order>(botAI, "sota order", IN_MILLISECONDS) {}
++
++    Sota::Order Calculate() override;
++
++private:
++    std::uint32_t _instanceId = 0;  // the battleground "sota state" belongs to
++};
++
++#endif
+diff --git a/src/Ai/Base/Sota/SotaWorld.cpp b/src/Ai/Base/Sota/SotaWorld.cpp
+new file mode 100644
+index 00000000..9c3130e9
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaWorld.cpp
+@@ -0,0 +1,404 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "SotaWorld.h"
++
++#include <array>
++#include <cstddef>
++#include <mutex>
++#include <string>
++#include <tuple>
++#include <unordered_map>
++
++#include "AiObjectContext.h"
++#include "AreaDefines.h"
++#include "Battleground.h"
++#include "BattlegroundSA.h"
++#include "Creature.h"
++#include "GameObject.h"
++#include "Log.h"
++#include "Map.h"
++#include "MotionMaster.h"
++#include "PerfMonitor.h"
++#include "Player.h"
++#include "PlayerbotAI.h"
++#include "Playerbots.h"
++#include "SharedDefines.h"
++#include "Timer.h"
++#include "Transport.h"
++#include "Vehicle.h"
++
++static_assert(std::uint8_t(Sota::Gate::Green) == BG_SA_GREEN_GATE, "Sota::Gate follows BG_SA_Objects");
++static_assert(std::uint8_t(Sota::Gate::Yellow) == BG_SA_YELLOW_GATE, "Sota::Gate follows BG_SA_Objects");
++static_assert(std::uint8_t(Sota::Gate::Blue) == BG_SA_BLUE_GATE, "Sota::Gate follows BG_SA_Objects");
++static_assert(std::uint8_t(Sota::Gate::Red) == BG_SA_RED_GATE, "Sota::Gate follows BG_SA_Objects");
++static_assert(std::uint8_t(Sota::Gate::Purple) == BG_SA_PURPLE_GATE, "Sota::Gate follows BG_SA_Objects");
++static_assert(std::uint8_t(Sota::Gate::Chamber) == BG_SA_ANCIENT_GATE, "Sota::Gate follows BG_SA_Objects");
++static_assert(BG_SA_DEMOLISHER_8 - BG_SA_DEMOLISHER_1 + 1 == 8, "eight demolishers");
++static_assert(BG_SA_GUN_10 - BG_SA_GUN_1 + 1 == 10, "ten cannons");
++static_assert(std::tuple_size<decltype(Sota::Snapshot::demolishers)>::value == 8, "a demolisher per core slot");
++static_assert(std::tuple_size<decltype(Sota::Snapshot::cannons)>::value == 10, "a cannon per core slot");
++static_assert(std::tuple_size<decltype(Sota::Snapshot::boats)>::value == BG_SA_BOAT_TWO - BG_SA_BOAT_ONE + 1,
++              "a boat per core slot");
++
++namespace
++{
++constexpr std::uint32_t RebuildMs = 1000;
++constexpr std::uint32_t ForgetMs = 120000;  // an instance nobody asked about for this long is dropped
++constexpr std::uint32_t MinuteMs = 60000;
++constexpr std::int8_t BoatSlots = 2;
++constexpr std::int8_t DemolisherSlots = 8;
++constexpr std::int8_t CannonSlots = 10;
++
++// One instance's cache. It holds values only, never a pointer to a game object.
++struct Entry
++{
++    std::shared_ptr<Sota::Snapshot const> snapshot;
++    std::uint32_t builtMs = 0;
++    std::uint32_t usedMs = 0;
++    std::uint32_t lineMs = 0;  // the last minute line, or when the entry was made
++    bool endLogged = false;
++    Sota::Tracker tracker;
++    Sota::Counters counters;
++};
++
++std::mutex cacheLock;
++std::unordered_map<uint32, Entry> cache;  // by instance id, under cacheLock
++
++bool IsSota(Battleground* bg) { return bg && bg->GetBgTypeID(true) == BATTLEGROUND_SA && bg->FindBgMap(); }
++
++// GetBGObject and GetBGCreature log an error for every miss, so an empty slot (a workshop demolisher not spawned yet)
++// is not looked up, as the core itself does.
++GameObject* SlotObject(Battleground* bg, std::uint32_t type)
++{
++    if (!IsSota(bg) || type >= bg->BgObjects.size() || !bg->BgObjects[type])
++        return nullptr;
++    return bg->GetBGObject(type);
++}
++
++Creature* SlotCreature(Battleground* bg, std::uint32_t type)
++{
++    if (!IsSota(bg) || type >= bg->BgCreatures.size() || !bg->BgCreatures[type])
++        return nullptr;
++    return bg->GetBGCreature(type);
++}
++
++Entry& Touch(std::uint32_t id, std::uint32_t now)
++{
++    auto [it, made] = cache.try_emplace(id);
++    if (made)
++        it->second.lineMs = now;
++    it->second.usedMs = now;
++    return it->second;
++}
++
++void Prune(std::uint32_t keep, std::uint32_t now)
++{
++    for (auto it = cache.begin(); it != cache.end();)
++    {
++        if (it->first != keep && getMSTimeDiff(it->second.usedMs, now) > ForgetMs)
++            it = cache.erase(it);
++        else
++            ++it;
++    }
++}
++
++Sota::Side SideOf(TeamId team)
++{
++    if (team == TEAM_ALLIANCE)
++        return Sota::Side::Alliance;
++    if (team == TEAM_HORDE)
++        return Sota::Side::Horde;
++    return Sota::Side::None;
++}
++
++Sota::Phase PhaseOf(BattlegroundStatus status)
++{
++    switch (status)
++    {
++        case STATUS_IN_PROGRESS:
++            return Sota::Phase::Live;
++        case STATUS_WAIT_LEAVE:
++            return Sota::Phase::Ended;
++        default:
++            return Sota::Phase::Warmup;  // both warmups: ResetObjs sets STATUS_WAIT_JOIN again
++    }
++}
++
++// A bot is a PlayerbotAI without a person at a game client; a SelfBot has one.
++bool IsBot(Player* player) { return GET_PLAYERBOT_AI(player) && !IsSelfBot(player); }
++
++Sota::Kind KindOf(Player* player)
++{
++    if (PlayerbotAI::IsHeal(player))
++        return Sota::Kind::Healer;
++    if (PlayerbotAI::IsTank(player))
++        return Sota::Kind::Tank;
++    if (PlayerbotAI::IsRanged(player))
++        return Sota::Kind::Ranged;
++    return Sota::Kind::Melee;
++}
++
++Sota::Vec3 PosOf(WorldObject const* object)
++{
++    return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
++}
++
++void ReadVehicle(Creature* creature, Sota::VehicleState& vehicle)
++{
++    if (!creature || !creature->IsInWorld())
++        return;
++    vehicle.present = true;
++    vehicle.alive = creature->IsAlive();
++    vehicle.selectable = !creature->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
++    vehicle.guid = creature->GetGUID().GetRawValue();
++    vehicle.pos = PosOf(creature);
++    vehicle.healthPct = creature->GetHealthPct();
++    Vehicle* kit = creature->GetVehicleKit();
++    Unit* driver = kit ? kit->GetPassenger(0) : nullptr;
++    if (!driver)
++        return;
++    vehicle.occupant = driver->GetGUID().GetRawValue();
++    Player* player = driver->ToPlayer();
++    vehicle.occupantReal = player && !IsBot(player);
++}
++
++template <std::size_t N>
++std::int8_t SlotOf(std::array<Sota::VehicleState, N> const& vehicles, std::uint64_t guid)
++{
++    for (std::size_t i = 0; i < N; ++i)
++        if (vehicles[i].present && vehicles[i].guid == guid)
++            return static_cast<std::int8_t>(i);
++    return -1;
++}
++
++Sota::Member ReadMember(Player* player, Sota::Snapshot const& s, std::array<ObjectGuid, BoatSlots> const& boats)
++{
++    Sota::Member m;
++    m.guid = player->GetGUID().GetRawValue();
++    m.side = SideOf(player->GetBgTeamId());
++    m.kind = KindOf(player);
++    PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
++    m.bot = botAI && !IsSelfBot(player);
++    m.alive = player->IsAlive();
++    // The movement group's own commands (StrategyContext: stay, follow, guard, runaway) win over every SotA order and
++    // the SotA follow: strand never queues a move against them.
++    m.commanded = botAI && (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) ||
++                            botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) ||
++                            botAI->HasStrategy("guard", BOT_STATE_NON_COMBAT) ||
++                            botAI->HasStrategy("runaway", BOT_STATE_NON_COMBAT));
++    // PM ruling R-d: led by its master, never by its group. The core puts a whole side in one battleground raid, and a
++    // random bot there has no master. The planner checks that he is in this match (Sota::Led).
++    m.master = botAI && botAI->HasGameClientMaster() ? botAI->GetMaster()->GetGUID().GetRawValue() : 0;
++    m.pos = PosOf(player);
++    Unit* base = player->GetVehicleBase();
++    if (base && base->IsCreature())
++    {
++        std::uint64_t const vehicle = base->GetGUID().GetRawValue();
++        if (base->GetEntry() == NPC_DEMOLISHER_SA)
++        {
++            m.seat = Sota::Seat::Demolisher;
++            m.slot = SlotOf(s.demolishers, vehicle);
++        }
++        else if (base->GetEntry() == NPC_ANTI_PERSONNAL_CANNON)
++        {
++            m.seat = Sota::Seat::Cannon;
++            m.slot = SlotOf(s.cannons, vehicle);
++        }
++    }
++    if (Transport const* transport = player->GetTransport())
++        for (std::size_t i = 0; i < boats.size(); ++i)
++            if (!boats[i].IsEmpty() && boats[i] == transport->GetGUID())
++                m.boat = static_cast<std::int8_t>(i);
++    if (Unit const* victim = player->GetVictim())
++        m.victim = victim->GetGUID().GetRawValue();
++    Unit const* mover = base ? base : player;
++    m.falling = mover->IsFalling();
++    m.speed = mover->GetSpeed(MOVE_RUN);
++    return m;
++}
++
++void Build(Battleground* bg, Entry& entry, std::uint32_t now)
++{
++    auto s = std::make_shared<Sota::Snapshot>();
++    s->phase = PhaseOf(bg->GetStatus());
++    GameObject* relic = SotaWorld::Relic(bg);
++    s->attackers = Sota::AttackersFromRelicFaction(relic != nullptr, relic ? relic->GetFaction() : 0);
++    for (std::uint32_t i = 0; i < Sota::GateCount; ++i)
++    {
++        GameObject* gate = SlotObject(bg, BG_SA_GREEN_GATE + i);
++        if (!gate || gate->GetGoType() != GAMEOBJECT_TYPE_DESTRUCTIBLE_BUILDING)
++            continue;
++        s->gates[i].destroyed = gate->GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED;
++        s->gates[i].health = gate->GetGOValue()->Building.Health;
++        s->gates[i].maxHealth = gate->GetGOValue()->Building.MaxHealth;
++    }
++    for (std::uint32_t i = 0; i < s->banners.size(); ++i)
++        if (GameObject* banner = SotaWorld::BannerObject(bg, Sota::Banner(i)))
++            s->banners[i] = Sota::BannerOwner(banner->GetEntry());
++    for (std::uint32_t i = 0; i < s->demolishers.size(); ++i)
++        ReadVehicle(SlotCreature(bg, BG_SA_DEMOLISHER_1 + i), s->demolishers[i]);
++    for (std::uint32_t i = 0; i < s->cannons.size(); ++i)
++        ReadVehicle(SlotCreature(bg, BG_SA_GUN_1 + i), s->cannons[i]);
++    std::array<ObjectGuid, BoatSlots> boats;
++    for (std::uint32_t i = 0; i < s->boats.size(); ++i)
++    {
++        GameObject* boat = SlotObject(bg, BG_SA_BOAT_ONE + i);
++        if (!boat)
++            continue;
++        boats[i] = boat->GetGUID();
++        s->boats[i].present = true;
++        s->boats[i].pos = PosOf(boat);
++        if (StaticTransport const* ship = boat->ToStaticTransport())
++            s->boats[i].phase =
++                Sota::BoatPhaseOf(boat->GetGoState() != GO_STATE_READY, ship->GetPauseTime(), ship->GetPathProgress());
++    }
++    Map const* map = bg->FindBgMap();
++    for (auto const& pair : bg->GetPlayers())
++    {
++        Player* player = pair.second;
++        if (player && player->IsInWorld() && player->FindMap() == map)
++            s->members.push_back(ReadMember(player, *s, boats));
++    }
++    entry.tracker.Observe(*s, now);  // the round, live time and regions, once per snapshot
++    entry.snapshot = std::move(s);
++    entry.builtMs = now;
++}
++
++// Every minute, and once more when the match ends, the counters go to the log and start again.
++std::string MinuteLine(std::uint32_t id, Entry& entry, std::uint32_t now)
++{
++    bool const ended = entry.snapshot->phase == Sota::Phase::Ended;
++    if (entry.endLogged || (!ended && getMSTimeDiff(entry.lineMs, now) < MinuteMs))
++        return std::string();
++    std::string line = Sota::FormatMinute(id, *entry.snapshot, entry.counters);
++    entry.counters = Sota::Counters();
++    entry.lineMs = now;
++    entry.endLogged = ended;
++    return line;
++}
++}  // namespace
++
++namespace SotaWorld
++{
++void Forget(std::uint32_t instance)
++{
++    std::lock_guard<std::mutex> guard(cacheLock);
++    cache.erase(instance);
++}
++
++std::shared_ptr<Sota::Snapshot const> Get(Battleground* bg)
++{
++    if (!IsSota(bg))
++        return nullptr;
++    std::uint32_t const now = getMSTime();
++    std::uint32_t const id = bg->GetInstanceID();
++    std::shared_ptr<Sota::Snapshot const> snapshot;
++    std::string line;
++    {
++        std::lock_guard<std::mutex> guard(cacheLock);
++        Entry& entry = Touch(id, now);
++        if (entry.snapshot && getMSTimeDiff(entry.builtMs, now) < RebuildMs)
++            return entry.snapshot;
++        PerformanceData* perfData = nullptr;
++        if (PerfMonitor::IsEnabled())
++        {
++            static thread_local PerformanceData* data = sPerfMonitor.acquire(PERF_MON_VALUE, "sota snapshot");
++            perfData = data;
++        }
++        PerfMonitorScope scope(perfData);
++        Prune(id, now);
++        Build(bg, entry, now);
++        line = MinuteLine(id, entry, now);
++        snapshot = entry.snapshot;
++    }
++    if (!line.empty())
++        LOG_INFO("playerbots", "{}", line);
++    return snapshot;
++}
++
++Battleground* BattlegroundOf(Player* bot)
++{
++    Battleground* bg = bot ? bot->GetBattleground() : nullptr;
++    return bg && bot->FindMap() && bot->FindMap() == bg->FindBgMap() ? bg : nullptr;
++}
++
++void Count(Battleground* bg, Sota::Counter counter)
++{
++    if (!IsSota(bg) || counter >= Sota::Counter::Count)
++        return;
++    std::lock_guard<std::mutex> guard(cacheLock);
++    ++Touch(bg->GetInstanceID(), getMSTime()).counters.values[std::size_t(counter)];
++}
++
++bool HoldsBoatPassenger(Player* bot)
++{
++    if (!bot || bot->GetMapId() != MAP_STRAND_OF_THE_ANCIENTS)
++        return false;
++    Transport const* transport = bot->GetTransport();
++    // A jump off the deck starts over the hull, where the check would put the bot back aboard.
++    bool const jumping = bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == EFFECT_MOTION_TYPE;
++    if (!transport && !jumping)
++        return false;
++    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
++    Value<Sota::Order>* orderValue = botAI ? botAI->GetAiObjectContext()->GetValue<Sota::Order>("sota order") : nullptr;
++    if (!orderValue)
++        return false;
++    // The order as last planned: this runs before the engines. LazyGet plans only on the first read and after a swap
++    // reset, which is the same plan the strand triggers would run a step later.
++    Sota::Order const order = orderValue->LazyGet();
++    return Sota::KeepsAboard(sPlayerbotAIConfig.SotaTactics, botAI->HasStrategy("strand", BOT_STATE_NON_COMBAT),
++                             order.act, transport ? transport->GetEntry() : 0,
++                             transport ? bot->GetExactDist2d(transport) : 0.0f, jumping);
++}
++
++bool RealPlayerNear(Battleground* bg, Player* bot, WorldObject const* spot)
++{
++    if (!IsSota(bg) || !bot || !spot)
++        return false;
++    Map const* map = bg->FindBgMap();
++    for (auto const& pair : bg->GetPlayers())
++    {
++        Player* player = pair.second;
++        if (player && player != bot && player->IsInWorld() && player->FindMap() == map && player->IsAlive() &&
++            !IsBot(player) && player->GetBgTeamId() == bot->GetBgTeamId() &&
++            player->GetExactDist2d(spot) <= Sota::RealPlayerRadius)
++            return true;
++    }
++    return false;
++}
++
++GameObject* Boat(Battleground* bg, std::int8_t slot)
++{
++    return slot >= 0 && slot < BoatSlots ? SlotObject(bg, BG_SA_BOAT_ONE + slot) : nullptr;
++}
++
++Creature* Demolisher(Battleground* bg, std::int8_t slot)
++{
++    return slot >= 0 && slot < DemolisherSlots ? SlotCreature(bg, BG_SA_DEMOLISHER_1 + slot) : nullptr;
++}
++
++Creature* Cannon(Battleground* bg, std::int8_t slot)
++{
++    return slot >= 0 && slot < CannonSlots ? SlotCreature(bg, BG_SA_GUN_1 + slot) : nullptr;
++}
++
++GameObject* BannerObject(Battleground* bg, Sota::Banner banner)
++{
++    switch (banner)
++    {
++        case Sota::Banner::East:
++            return SlotObject(bg, BG_SA_RIGHT_FLAG);
++        case Sota::Banner::West:
++            return SlotObject(bg, BG_SA_LEFT_FLAG);
++        case Sota::Banner::Central:
++            return SlotObject(bg, BG_SA_CENTRAL_FLAG);
++    }
++    return nullptr;
++}
++
++GameObject* Relic(Battleground* bg) { return SlotObject(bg, BG_SA_TITAN_RELIC); }
++}  // namespace SotaWorld
+diff --git a/src/Ai/Base/Sota/SotaWorld.h b/src/Ai/Base/Sota/SotaWorld.h
+new file mode 100644
+index 00000000..a5853aaa
+--- /dev/null
++++ b/src/Ai/Base/Sota/SotaWorld.h
+@@ -0,0 +1,47 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SOTAWORLD_H
++#define PLAYERBOTS_SOTAWORLD_H
++
++#include <cstdint>
++#include <memory>
++
++#include "SotaPlan.h"
++
++class Battleground;
++class Creature;
++class GameObject;
++class Player;
++class WorldObject;
++
++// The game side of the Strand of the Ancients planner: one Snapshot per instance, shared by its bots. A battleground
++// that is not SotA gets nullptr, or nothing is counted.
++namespace SotaWorld
++{
++// Rebuilt when older than 1000 ms. Call it on bg's map thread.
++std::shared_ptr<Sota::Snapshot const> Get(Battleground* bg);
++// Drops the instance's snapshot, tracker and counters; the battleground's destroy hook calls it. A snapshot a bot
++// still holds lives on in its shared_ptr.
++void Forget(std::uint32_t instance);
++// The bot's battleground while the bot stands on its map, else nullptr: GetBattleground() is set before the far
++// teleport, and an order is cached for a second, so an action checks this before any other call here.
++Battleground* BattlegroundOf(Player* bot);
++void Count(Battleground* bg, Sota::Counter counter);
++// A bot strand holds for boat work aboard a SotA boat, or jumping ashore off one (Sota::KeepsAboard): UpdateAI's
++// transport check leaves it be (ruling R11). None while the switch is off or the bot has no strand (ruling F4).
++bool HoldsBoatPassenger(Player* bot);
++// A living real player of bot's side within Sota::RealPlayerRadius (2D) of spot, read now: the snapshot is up to a
++// second old (Review Focus 2).
++bool RealPlayerNear(Battleground* bg, Player* bot, WorldObject const* spot);
++GameObject* Boat(Battleground* bg, std::int8_t slot);             // BG_SA_BOAT_ONE + slot
++Creature* Demolisher(Battleground* bg, std::int8_t slot);         // BG_SA_DEMOLISHER_1 + slot
++Creature* Cannon(Battleground* bg, std::int8_t slot);             // BG_SA_GUN_1 + slot
++GameObject* BannerObject(Battleground* bg, Sota::Banner banner);  // RIGHT/LEFT/CENTRAL flag
++GameObject* Relic(Battleground* bg);
++}  // namespace SotaWorld
++
++#endif
+diff --git a/src/Bot/Engine/BuildSharedActionContexts.cpp b/src/Bot/Engine/BuildSharedActionContexts.cpp
+index b1474b04..481e4e79 100644
+--- a/src/Bot/Engine/BuildSharedActionContexts.cpp
++++ b/src/Bot/Engine/BuildSharedActionContexts.cpp
+@@ -26,6 +26,7 @@
+ #include "RaidTocStrategy.h"
+ #include "SSCActionContext.h"
+ #include "SWPActionContext.h"
++#include "SotaActionContext.h"
+ #include "TKActionContext.h"
+ #include "TbcDungeonActionContext.h"
+ #include "UldActionContext.h"
+@@ -39,6 +40,7 @@ void AiObjectContext::BuildSharedActionContexts(
+     SharedNamedObjectContextList<Action>& actionContexts)
+ {
+     actionContexts.Add(new ActionContext());
++    actionContexts.Add(new SotaActionContext());
+     actionContexts.Add(new ChatActionContext());
+     actionContexts.Add(new WorldPacketActionContext());
+     actionContexts.Add(new RaidAq20ActionContext());
+diff --git a/src/Bot/Engine/BuildSharedStrategyContexts.cpp b/src/Bot/Engine/BuildSharedStrategyContexts.cpp
+index d1d4b23d..d2fc34fd 100644
+--- a/src/Bot/Engine/BuildSharedStrategyContexts.cpp
++++ b/src/Bot/Engine/BuildSharedStrategyContexts.cpp
+@@ -7,11 +7,13 @@
+ #include "AiObjectContext.h"
+ #include "DungeonStrategyContext.h"
+ #include "RaidStrategyContext.h"
++#include "SotaStrategyContext.h"
+ #include "StrategyContext.h"
+ 
+ void AiObjectContext::BuildSharedStrategyContexts(SharedNamedObjectContextList<Strategy>& strategyContexts)
+ {
+     strategyContexts.Add(new StrategyContext());
++    strategyContexts.Add(new SotaStrategyContext());
+     strategyContexts.Add(new MovementStrategyContext());
+     strategyContexts.Add(new AssistStrategyContext());
+     strategyContexts.Add(new QuestStrategyContext());
+diff --git a/src/Bot/Engine/BuildSharedTriggerContexts.cpp b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
+index 28488813..51eca6fc 100644
+--- a/src/Bot/Engine/BuildSharedTriggerContexts.cpp
++++ b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
+@@ -25,6 +25,7 @@
+ #include "RaidTocStrategy.h"
+ #include "SSCTriggerContext.h"
+ #include "SWPTriggerContext.h"
++#include "SotaTriggerContext.h"
+ #include "TKTriggerContext.h"
+ #include "TbcDungeonTriggerContext.h"
+ #include "TriggerContext.h"
+@@ -39,6 +40,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
+     SharedNamedObjectContextList<Trigger>& triggerContexts)
+ {
+     triggerContexts.Add(new TriggerContext());
++    triggerContexts.Add(new SotaTriggerContext());
+     triggerContexts.Add(new ChatTriggerContext());
+     triggerContexts.Add(new WorldPacketTriggerContext());
+     triggerContexts.Add(new RaidAq20TriggerContext());
+diff --git a/src/Bot/Engine/BuildSharedValueContexts.cpp b/src/Bot/Engine/BuildSharedValueContexts.cpp
+index f2c17b77..aee51d21 100644
+--- a/src/Bot/Engine/BuildSharedValueContexts.cpp
++++ b/src/Bot/Engine/BuildSharedValueContexts.cpp
+@@ -17,6 +17,7 @@
+ #include "MgTValueContext.h"
+ #include "SSCValueContext.h"
+ #include "SWPValueContext.h"
++#include "SotaValueContext.h"
+ #include "TKValueContext.h"
+ #include "UBValueContext.h"
+ #include "ZAValueContext.h"
+@@ -26,6 +27,7 @@ void AiObjectContext::BuildSharedValueContexts(
+     SharedNamedObjectContextList<UntypedValue>& valueContexts)
+ {
+     valueContexts.Add(new ValueContext());
++    valueContexts.Add(new SotaValueContext());
+     valueContexts.Add(new RaidAq40ValueContext());
+     valueContexts.Add(new RaidBlackTempleValueContext());
+     valueContexts.Add(new RaidGruulsLairValueContext());
+diff --git a/src/Bot/Factory/AiFactory.cpp b/src/Bot/Factory/AiFactory.cpp
+index 1f66ef29..d640104e 100644
+--- a/src/Bot/Factory/AiFactory.cpp
++++ b/src/Bot/Factory/AiFactory.cpp
+@@ -483,6 +483,9 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
+         if (bgType == BATTLEGROUND_IC)
+             engine->addStrategy("isle", false);
+ 
++        if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)
++            engine->addStrategy("strand", false);
++
+         if (player->InArena())
+         {
+             engine->addStrategy("arena", false);
+@@ -700,6 +703,9 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
+         if (bgType == BATTLEGROUND_IC)
+             nonCombatEngine->addStrategy("isle", false);
+ 
++        if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)
++            nonCombatEngine->addStrategiesNoInit("battleground", "strand", nullptr);
++
+         if (player->InArena())
+         {
+             nonCombatEngine->addStrategy("arena", false);
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index 2b8327ff..5e036777 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -49,6 +49,7 @@
+ #include "ServerFacade.h"
+ #include "SharedDefines.h"
+ #include "SocialMgr.h"
++#include "SotaWorld.h"
+ #include "SpellAuraEffects.h"
+ #include "SpellInfo.h"
+ #include "SpellMgr.h"
+@@ -434,6 +435,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+     else
+         nextTransportCheck = 0;
+ 
++    if (!nextTransportCheck && SotaWorld::HoldsBoatPassenger(bot))
++        nextTransportCheck = 1000;
+     if (!nextTransportCheck)
+     {
+         nextTransportCheck = 1000;
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 04aab3e1..c05b4d3e 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -15,6 +15,7 @@
+ #include "RandomItemMgr.h"
+ #include "RandomPlayerbotFactory.h"
+ #include "RandomPlayerbotMgr.h"
++#include "SotaPlan.h"
+ #include "Talentspec.h"
+ #include "TravelMgr.h"
+ #include <algorithm>
+@@ -227,6 +228,8 @@ bool PlayerbotAIConfig::Initialize()
+                                            "3973,4085,4086,4087,4088,251"),
+         PvpProhibitedAreaIds);
+     FastReactInBG = sConfigMgr->GetOption<bool>("Playerbots.FastReactInBG", true);
++    // An unrecognised value switches SotA tactics off; a missing key keeps the compiled default, on.
++    SotaTactics = Sota::TacticsOn(sConfigMgr->GetOption<std::string>("Playerbots.SotaTactics", "1"));
+     LoadList<std::vector<uint32>>(
+         sConfigMgr->GetOption<std::string>("Playerbots.RandomBotQuestIds", "3802,5505,6502,7761,7848,10277,10285,11492,"
+                                            "13188,13189,24499,24511,24710,24712"),
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 18a4c25a..6591a0e9 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -321,6 +321,7 @@ public:
+     std::vector<uint32> PvpProhibitedZoneIds;
+     std::vector<uint32> PvpProhibitedAreaIds;
+     bool FastReactInBG;
++    bool SotaTactics;
+ 
+     bool RandomBotsWalkingRPG;
+     bool RandomBotsWalkingRPGInDoors;
+diff --git a/src/Script/Playerbots.cpp b/src/Script/Playerbots.cpp
+index 5023e268..2937aa01 100644
+--- a/src/Script/Playerbots.cpp
++++ b/src/Script/Playerbots.cpp
+@@ -32,6 +32,7 @@
+ #include "ScriptMgr.h"
+ #include "ServerScript.h"
+ #include "SessionScript.h"
++#include "SotaWorld.h"
+ #include "WorldScript.h"
+ #include "YoggBrainActions.h"
+ #include "cmath"
+@@ -591,6 +592,10 @@ class PlayerBotsBGScript : public BGScript
+ public:
+     PlayerBotsBGScript() : BGScript("PlayerBotsBGScript") {}
+ 
++    // The SotA cache entry goes with its battleground. Not at the end: the bots stay for the leave window, and their
++    // next lookup would make a fresh entry with zeroed counters and log a second end line.
++    void OnBattlegroundDestroy(Battleground* bg) override { SotaWorld::Forget(bg->GetInstanceID()); }
++
+     void OnBattlegroundStart(Battleground* bg) override
+     {
+         BGStrategyData data;

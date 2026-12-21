@@ -4,6 +4,7 @@
 #include "DojoHuman.h"
 #include "DojoLead.h"
 #include "DojoVehicle.h"
+#include "DojoSota.h"
 #include "DojoYogg.h"
 #include "DojoPoison.h"
 #include "DojoFoundStimulus.h"
@@ -2048,6 +2049,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_human();
     AddSC_dojo_lead();
     AddSC_dojo_vehicle();
+    AddSC_dojo_sota();
     AddSC_dojo_yogg();
     AddSC_dojo_poison();
     AddSC_dojo_found_stimulus();

@@ -31,15 +31,17 @@ def connected_players(layout):
 
 def owner_offline(layout, log=print, label="A/B"):
     """None when the live realm reads 0 players; else why the A/B stops. No answer is asked again every
-    GUARD_RETRY_S for up to GUARD_WAIT_S."""
+    GUARD_RETRY_S for up to GUARD_WAIT_S, and at most GUARD_WAIT_S // GUARD_RETRY_S + 2 times, so a clock that does
+    not move still ends it (#593 review r2, N6)."""
     started = _now()
-    while True:
+    for _ in range(GUARD_WAIT_S // GUARD_RETRY_S + 2):
         players = connected_players(layout)
         if players == 0:
             return None
         if players is not None:
             return "owner online"
         if _now() - started >= GUARD_WAIT_S:
-            return f"the live realm did not answer for {GUARD_WAIT_S // 60} min"
+            break
         log(f"{label}: the live realm gave no player count; asking again in {GUARD_RETRY_S} s")
         _sleep(GUARD_RETRY_S)
+    return f"the live realm did not answer for {GUARD_WAIT_S // 60} min"
