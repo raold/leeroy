@@ -315,14 +315,13 @@ bool AbandonLostMember(bool benchmark, bool lost, bool trainingJournal, std::uin
 // first found lost, and forgotten once it is held again.
 std::uint32_t LostFor(bool lost, std::uint32_t stageElapsedMs, std::optional<std::uint32_t>& lostSince);
 
-// A member heroic holds each body it has grouped but not yet sent where it stands, with the AI's own check delay
-// (live 87ab1cfe: a body still walking at grouping was more than 5 yd from its origin 1.5 s later, and its entry was
-// refused). A body in a fight, dead or being teleported is let go at once, and so is every held body once the job is
-// no longer setting up: a stop or a teardown never leaves an AI delayed.
+// A member heroic holds each body where it stands, with the AI's own check delay, from the tick Grouping records its
+// origin until it is sent (live 87ab1cfe: a body still walking at grouping was more than 5 yd from its origin 1.5 s
+// later, and its entry was refused). A body in a fight, dead, being teleported or riding (a taxi flight, a transport
+// or a vehicle, whose MotionMaster must not be cleared) is let go at once, and so is every held body once the job is
+// no longer setting up: a stop or a teardown never leaves an AI delayed past the job's next tick.
 inline constexpr std::uint32_t EntryHoldMs = 1000;
 enum class EntryHold { None, Hold, Release };
-// Review r1 M3: `riding` is a taxi flight, a transport or a vehicle; clearing its MotionMaster would end a flight in
-// mid-air, so such a body is never held, and let go if it was.
 EntryHold DecideEntryHold(bool memberDungeon, bool settingUp, bool sent, bool fighting, bool alive, bool teleporting,
     bool riding, bool held);
 // Review r1 I1: which bodies a heroic's setup holds. Its origin is recorded on Grouping's first tick, so a body is held

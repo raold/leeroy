@@ -208,25 +208,26 @@ std::uint32_t LostFor(bool lost, std::uint32_t stageElapsedMs, std::optional<std
 }
 
 EntryHold DecideEntryHold(bool memberDungeon, bool settingUp, bool sent, bool fighting, bool alive, bool teleporting,
-    bool, bool held)
+    bool riding, bool held)
 {
-    if (memberDungeon && settingUp && !sent && !fighting && alive && !teleporting) return EntryHold::Hold;
+    if (memberDungeon && settingUp && !sent && !fighting && alive && !teleporting && !riding) return EntryHold::Hold;
     return held ? EntryHold::Release : EntryHold::None;
 }
 
-bool EntryHoldOwns(bool controlled, bool inJobGroup, bool, bool)
+bool EntryHoldOwns(bool controlled, bool inJobGroup, bool touched, bool grouped)
 {
-    return controlled && inJobGroup;
+    return controlled && (inJobGroup || (!touched && !grouped));
 }
 
-bool EntryHoldStops(bool held, bool)
+bool EntryHoldStops(bool held, bool moving)
 {
-    return !held;
+    return !held || moving;
 }
 
-bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool, bool foreignMaster)
+bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool masterReleased,
+    bool foreignMaster)
 {
-    return !controlled || (grouped ? !inJobGroup : !groupReleased) || foreignMaster;
+    return !controlled || (grouped ? !inJobGroup : !(groupReleased || masterReleased)) || foreignMaster;
 }
 
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,

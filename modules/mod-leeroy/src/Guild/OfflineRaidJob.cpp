@@ -516,8 +516,9 @@ void Enter(Job& job, Stage stage)
 }
 
 // Live 87ab1cfe: a body still walking at grouping was more than 5 yd from its origin 1.5 s later, and its entry was
-// refused. A member heroic holds its grouped, unsent bodies where they stand until each is sent, and lets a body go
-// the moment it fights, dies or is on its way, and every body once setup ends, so no AI is ever left delayed.
+// refused. A member heroic holds its unsent bodies where they stand from the tick their origins are recorded, stops
+// again any it finds moving, and lets a body go the moment it fights, dies, rides or is on its way, and every body on
+// the job's first tick after setup ends, so no AI is ever left delayed.
 void KeepEntryHolds(Job& job)
 {
     if (!Dungeon(job)) return;
@@ -526,12 +527,15 @@ void KeepEntryHolds(Job& job)
     {
         Player* player = FindOnline(member.guid);
         PlayerbotAI* ai = player ? GET_PLAYERBOT_AI(player) : nullptr;
-        bool const ours = ai && member.masterAssigned && Controlled(job, player) && InJobGroup(job, player);
+        // Review r1 I1: from the tick Grouping records its origin, untouched and groupless as admission took it.
+        bool const ours = ai && EntryHoldOwns(Controlled(job, player), InJobGroup(job, player), member.changed,
+            player->GetGroup() != nullptr);
+        bool const riding = ours && (player->IsInFlight() || player->GetTransport() || player->GetVehicle());
         switch (DecideEntryHold(true, settingUp && ours, member.moved, ours && player->IsInCombat(),
-            ours && player->IsAlive(), ours && player->IsBeingTeleported(), false, member.entryHeld))
+            ours && player->IsAlive(), ours && player->IsBeingTeleported(), riding, member.entryHeld))
         {
             case EntryHold::Hold:
-                if (!member.entryHeld)
+                if (EntryHoldStops(member.entryHeld, player->isMoving()))
                 {
                     player->StopMoving();
                     player->GetMotionMaster()->Clear();
@@ -561,7 +565,6 @@ void Stop(Job& job, std::string reason, bool failed = false)
     job.trainingSealed = true;
     CleanupProofs().Seal(job.event.trainingRun);
     Enter(job, Stage::TearingDown);
-    KeepEntryHolds(job);
 }
 
 bool AwaitDungeonPersistence(Job& job)
@@ -2486,6 +2489,9 @@ void TickOfflineRaid([[maybe_unused]] uint32 diffMs)
         // Stopping an independently owned DC run is a safety action, not a new
         // group/return mutation. Database availability must never keep it fighting.
         if (job.stage == Stage::TearingDown) DisableOwnedRun(job);
+        // Review r1 M1, M4: renewed through a receipt wait, and released here once a stop (possibly from a bot's
+        // logout on its map thread) has ended setup.
+        KeepEntryHolds(job);
         if (!ready) return;
         ReassertMasters(job); // Group changes and handbacks still require persisted proof.
     }
