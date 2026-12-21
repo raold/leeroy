@@ -152,6 +152,9 @@ struct Member
     uint32 masterRepairs = 0;
     uint32 strayReturns = 0;
     bool strayExhausted = false;
+    bool entryHeld = false;              // its AI is held where it stands until it is sent (KeepEntryHolds)
+    bool removedByJob = false;           // the teardown took it out of the group itself (HandbackLost)
+    std::optional<uint32> lostSince{};   // the stage time it first failed the ownership proof (LostFor)
     OfflineRecall recall{};
 };
 
@@ -510,6 +513,47 @@ void Enter(Job& job, Stage stage)
         job.dcHold = {};
         job.shortMs = 0;
         job.fullWipe = {};
+    }
+}
+
+// Live 87ab1cfe: a body still walking at grouping was more than 5 yd from its origin 1.5 s later, and its entry was
+// refused. A member heroic holds its unsent bodies where they stand from the tick their origins are recorded, stops
+// again any it finds moving, and lets a body go the moment it fights, dies, rides or is on its way, and every body on
+// the job's first tick after setup ends, so no AI is ever left delayed.
+void KeepEntryHolds(Job& job)
+{
+    if (!Dungeon(job)) return;
+    // Review r2 N2: a stalled receipt write keeps the tick from reaching the stage's own SetupMs check; the holds end
+    // at that bound anyway.
+    bool const settingUp = (job.stage == Stage::Grouping || job.stage == Stage::Teleporting)
+        && job.stageElapsed < SetupMs;
+    for (Member& member : job.members)
+    {
+        Player* player = FindOnline(member.guid);
+        PlayerbotAI* ai = player ? GET_PLAYERBOT_AI(player) : nullptr;
+        // Review r1 I1: from the tick Grouping records its origin, untouched and groupless as admission took it.
+        bool const ours = ai && EntryHoldOwns(Controlled(job, player), InJobGroup(job, player), member.changed,
+            player->GetGroup() != nullptr);
+        bool const riding = ours && (player->IsInFlight() || player->GetTransport() || player->GetVehicle());
+        switch (DecideEntryHold(true, settingUp && ours, member.moved, ours && player->IsInCombat(),
+            ours && player->IsAlive(), ours && player->IsBeingTeleported(), riding, member.entryHeld))
+        {
+            case EntryHold::Hold:
+                if (EntryHoldStops(member.entryHeld, player->isMoving()))
+                {
+                    player->StopMoving();
+                    player->GetMotionMaster()->Clear();
+                }
+                ai->SetNextCheckDelay(EntryHoldMs);
+                member.entryHeld = true;
+                break;
+            case EntryHold::Release:
+                if (ai) ai->SetNextCheckDelay(0);
+                member.entryHeld = false;
+                break;
+            case EntryHold::None:
+                break;
+        }
     }
 }
 
@@ -1657,6 +1701,29 @@ bool RestoreWaitOverride(Job& job)
     return true;
 }
 
+// Review O1: a heroic that failed before its leader entered skipped the restore block, the only other place a lost
+// body is abandoned. A body that wandered off its origin, then lost our group (the core dissolves it as the others
+// leave) or its master, was held as handback_unproved forever. Abandon it after its own grace unless it carries a
+// journal: once its group is gone, recovery frees it (#679's rule for abandoned bodies). Our own disband, or our own
+// removal of the body, leaves it groupless without losing it.
+bool HandbackLost(Job& job, Member& member, Player* player)
+{
+    Group* now = player->GetGroup();
+    // Review r2 N1: a body that lost its AI is lost through Controlled; its master is never read.
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+    bool const foreign = ai && member.masterAssigned && !member.masterReleased
+        && Identity(ai->GetMaster()) != job.driverBody.player;
+    bool const lost = HandbackBodyLost(Controlled(job, player), now != nullptr, now && now->GetGUID() == job.group,
+        job.groupReleased, member.masterReleased, member.removedByJob, foreign);
+    auto const lostFor = LostFor(lost, job.stageElapsed, member.lostSince);
+    if (!AbandonLostMember(false, lost, Training::HasTrainingJournal(member.guid), lostFor)) return false;
+    CleanupFailure(job, member, "handback_lost", true);
+    member.finished = member.abandoned = true;
+    LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_abandoned guid={} reason=handback_lost", job.event.id,
+        member.guid);
+    return true;
+}
+
 bool Teardown(Job& job)
 {
     job.trainingSealed = true;
@@ -1701,11 +1768,14 @@ bool Teardown(Job& job)
                 }
             if (!member.masterAssigned || member.finished || (member.masterReleased && member.journalRestored)) continue;
             auto* player = FindOnline(member.guid);
-            if (!Controlled(job, player) || !player->GetGroup() || player->GetGroup()->GetGUID() != job.group
-                || Identity(GET_PLAYERBOT_AI(player)->GetMaster()) != job.driverBody.player)
+            bool const lost = !Controlled(job, player) || !player->GetGroup()
+                || player->GetGroup()->GetGUID() != job.group
+                || Identity(GET_PLAYERBOT_AI(player)->GetMaster()) != job.driverBody.player;
+            auto const lostFor = LostFor(lost, job.stageElapsed, member.lostSince); // Review O2: its own grace.
+            if (lost)
             {
                 CleanupFailure(job, member, "restore_ownership", true);
-                if (AbandonLostMember(Benchmark(job), true, Training::HasTrainingJournal(member.guid), job.stageElapsed))
+                if (AbandonLostMember(Benchmark(job), true, Training::HasTrainingJournal(member.guid), lostFor))
                 {
                     // Not ours to restore and nothing journaled on it: never touch it again,
                     // and let the members this job still holds finish their cleanup.
@@ -1824,6 +1894,8 @@ bool Teardown(Job& job)
                 CleanupFailure(job, member, "offline");
             continue;
         }
+        if (Dungeon(job) && HandbackLost(job, member, player))
+            continue;
         if (!Controlled(job, player) || (player->GetGroup() && player->GetGroup()->GetGUID() != job.group))
         {
             CleanupFailure(job, member, "ownership_changed");
@@ -1860,6 +1932,7 @@ bool Teardown(Job& job)
         {
             // An outsider joined our group: remove only this job's members, re-resolving after each removal.
             player->RemoveFromGroup();
+            member.removedByJob = true;
             if (player->GetGroup())
             {
                 if (job.stageElapsed >= CleanupMs)
@@ -2423,6 +2496,9 @@ void TickOfflineRaid([[maybe_unused]] uint32 diffMs)
         // Stopping an independently owned DC run is a safety action, not a new
         // group/return mutation. Database availability must never keep it fighting.
         if (job.stage == Stage::TearingDown) DisableOwnedRun(job);
+        // Review r1 M1, M4: renewed through a receipt wait, and released here once a stop (possibly from a bot's
+        // logout on its map thread) has ended setup.
+        KeepEntryHolds(job);
         if (!ready) return;
         ReassertMasters(job); // Group changes and handbacks still require persisted proof.
     }
@@ -2430,8 +2506,8 @@ void TickOfflineRaid([[maybe_unused]] uint32 diffMs)
     bool const alreadyTearingDown = job.stage == Stage::TearingDown;
     switch (job.stage)
     {
-        case Stage::Grouping: Grouping(job); break;
-        case Stage::Teleporting: Teleporting(job); break;
+        case Stage::Grouping: Grouping(job); KeepEntryHolds(job); break;
+        case Stage::Teleporting: Teleporting(job); KeepEntryHolds(job); break;
         case Stage::Starting: Starting(job); break;
         case Stage::Running: Running(job, diffMs); break;
         case Stage::Restarting: Restarting(job); break;
@@ -2773,7 +2849,8 @@ bool OfflineRaidCanClearTraining([[maybe_unused]] uint32 leader, [[maybe_unused]
     if (Benchmark(job)) return BenchmarkCanClearRun(leader, token);
     auto* player = FindOnline(leader);
     auto* receipt = CleanupProofs().Find(job.event.trainingRun);
-    if (!(job.event.trainingRun.empty() || (receipt && !receipt->revoked && receipt->token == token))
+    if (!(job.event.trainingRun.empty() || TrainingReceiptAccepted(receipt != nullptr, receipt && receipt->revoked,
+            receipt && receipt->token == token, Dungeon(job), job.releasing))
         || job.guild != LeeroyModule::Instance().GuildId() || job.human != HumanGuid()) return false;
     PlayerbotAI* ai = player ? GET_PLAYERBOT_AI(player) : nullptr;
     auto member = std::find_if(job.members.begin(), job.members.end(),
