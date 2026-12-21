@@ -96,6 +96,20 @@ inline constexpr float PullMargin = 8.0f;
 std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, std::vector<Watcher> const& watchers,
                                     float margin = PullMargin);
 
+// S3: after the kill the fixture leaves every pool a creature's persistent area aura left (Beauty's puppies' Lava
+// Drool), so G9 counts what the kill left on a player standing in no live hazard: a pool puts its aura back on whoever
+// stands in it. The exit is the first candidate reachable (ground and line of sight, as the runtime finds) at least
+// each pool's radius plus the margin from its centre, across the ground, height aside. The runtime's first candidate
+// is the fixture's own spot, so a fixture clear of every pool stays. None leaves no reading (no_pool_exit).
+struct Pool
+{
+    Spot at;
+    float radius = 0.0f;
+};
+inline constexpr float PoolMargin = 5.0f;
+std::optional<std::size_t> ExitSpot(std::vector<Candidate> const& candidates, std::vector<Pool> const& pools,
+                                    float margin = PoolMargin);
+
 // C8: the pulls the puppy answered, and whether Beauty stayed out at every look from the first pull on.
 class PuppyWatch
 {

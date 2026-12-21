@@ -1226,9 +1226,14 @@ calls, and its native tests pin them.
   place, so it lands as in her fight: at the engage one of her puppies (`drool_caster`, `drool_cast_ok`) stands behind
   the fixture facing him and casts it, and its pool (2 yd ahead of the caster, 5 yd across) takes him in at the next
   map update. A boss out of its fight before the kill ends `boss_left_before_kill` and an aura not on him at the kill
-  `aura_not_landed`, both with no line; a charmed fixture keeps his line. 1 s after the kill the line counts each of
-  that boss's auras each player in the instance still has. `boss_state_after` is the instance's encounter state
-  then.
+  `aura_not_landed`, both with no line; a charmed fixture keeps his line. In the kill's tick he then leaves every pool
+  of a persistent area aura a creature cast, since a pool puts its aura back on whoever stands in it (Lava Drool's
+  within half a second): G9 counts what the kill leaves on a player standing in no live hazard. He stays if his spot
+  is at least each pool's radius plus 5 yd from its centre, else he is moved to the first such spot on the ground and
+  in sight on rings about him (`pools_at_kill`, `left_pool`); none ends `no_pool_exit` with no line. 1 s after the
+  kill the line counts each of that boss's auras each player in the instance still has; a 76628 still on him then is
+  a stuck aura. `pool_alive_at_count` and `in_pool_at_count` say whether a pool still stood then and whether he was in
+  one, reported, not judged. `boss_state_after` is the instance's encounter state then.
 - **S4 puppy.** Lucky is pulled to a spot 20-30 yd away that the fixture can reach and nothing else would see
   (`spot_from_lucky`, `spot_from_beauty`); the first pull ends with the fixture killed, Lucky goes home, the fixture
   is revived there and pulls again. Beauty must not join at any time across both pulls and the 10 s after; the line

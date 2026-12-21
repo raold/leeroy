@@ -8,7 +8,8 @@
 //   restart-prep  S2: the wardens killed, then the fixture logged out inside, saved in that instance.
 //   restart       S2: after the worldserver restarted, the fixture back in that instance, then a pull.
 //   quickkill     S3: one boss killed two seconds into its pull, with each of its PlayerAuras on the fixture at the
-//                 kill, and the boss's auras the fixture still has one second later.
+//                 kill, the fixture then out of every creature's persistent area aura pool, and the boss's auras the
+//                 fixture still has one second later.
 //   puppy         S4: Lucky, one of Beauty's puppies, pulled alone from a spot no other hostile would see, a wipe, Lucky
 //                 home again, a second pull, and whether Beauty joined.
 // Each ends in one dojo_brc_stim line (restart-prep in none). A stimulus that cannot set its case up ends in a failure
@@ -26,6 +27,7 @@
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Creature.h"
+#include "DynamicObject.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "InstanceMapScript.h"
@@ -39,6 +41,9 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "TypeContainerVisitor.h"
 #include "WorldScript.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -200,8 +205,9 @@ std::vector<S::Watcher> Watchers(WorldObject* centre, Player* player, std::set<O
     return out;
 }
 
-// Spots on rings about `from` that `from` reaches along the navmesh in a near-straight line it can see down.
-std::vector<S::Candidate> Candidates(Creature* from, std::initializer_list<float> radii)
+// Spots on rings about `from` that `from` can see, on ground, and with `walk` reaches along the navmesh in a
+// near-straight line.
+std::vector<S::Candidate> Candidates(Unit* from, std::initializer_list<float> radii, bool walk = true)
 {
     std::vector<S::Candidate> out;
     Map* map = from->GetMap();
@@ -212,13 +218,54 @@ std::vector<S::Candidate> Candidates(Creature* from, std::initializer_list<float
             S::Candidate c{ { spot.x, spot.y, z }, false };
             if (z > INVALID_HEIGHT + 1.0f && from->IsWithinLOS(spot.x, spot.y, z + 2.0f))
             {
-                PathGenerator path(from);
-                c.reachable = path.CalculatePath(spot.x, spot.y, z, false) &&
-                    path.GetPathType() == PATHFIND_NORMAL && path.getPathLength() <= radius * 1.5f;
+                if (!walk)
+                    c.reachable = true;
+                else
+                {
+                    PathGenerator path(from);
+                    c.reachable = path.CalculatePath(spot.x, spot.y, z, false) &&
+                        path.GetPathType() == PATHFIND_NORMAL && path.getPathLength() <= radius * 1.5f;
+                }
             }
             out.push_back(c);
         }
     return out;
+}
+
+// The map's pools of a persistent area aura a creature cast (Beauty's puppies' Lava Drool, or any boss's or summon's),
+// as ExitSpot reads them.
+struct PoolWorker
+{
+    std::vector<S::Pool> pools;
+
+    void Visit(std::unordered_map<ObjectGuid, DynamicObject*>& objects)
+    {
+        for (auto const& [guid, pool] : objects)
+        {
+            if (!pool->IsInWorld() || !pool->GetCasterGUID().IsCreatureOrVehicle())
+                continue;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(pool->GetSpellId());
+            if (info && info->HasEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA))
+                pools.push_back({ { pool->GetPositionX(), pool->GetPositionY(), pool->GetPositionZ() },
+                                  pool->GetRadius() });
+        }
+    }
+
+    template<class T>
+    void Visit(std::unordered_map<ObjectGuid, T*>&) { }
+};
+
+std::vector<S::Pool> Pools(Map* map)
+{
+    PoolWorker worker;
+    TypeContainerVisitor<PoolWorker, MapStoredObjectTypesContainer> visitor(worker);
+    visitor.Visit(map->GetObjectsStore());
+    return worker.pools;
+}
+
+S::Candidate Here(Player* player)
+{
+    return { { player->GetPositionX(), player->GetPositionY(), player->GetPositionZ() }, true };
 }
 
 struct Trial
@@ -652,15 +699,49 @@ struct Trial
         facts["charmed"] = moment.charmed;
         if (std::string_view why = S::KillFailure(moment); !why.empty()) { Fail(why); return; }
         Unit::Kill(player, boss);
+        if (!LeavePools(player, map)) { Fail("no_pool_exit"); return; }
         clock.Killed(elapsed);
         if (!clock.InTime()) { Fail("quick_kill_late"); return; }
         Phase("sample");
     }
 
-    void Sample(Player* /*player*/, Map* map)
+    // Right after the kill the fixture stands in no creature's pool, so the count reads what the kill left and not
+    // what a live hazard puts back: his own spot when it is clear of every pool, else the first exit on rings about
+    // him. Found, he is near-teleported in the kill's tick; none, no reading.
+    bool LeavePools(Player* player, Map* map)
+    {
+        std::vector<S::Pool> const pools = Pools(map);
+        std::vector<S::Candidate> candidates{ Here(player) };
+        std::optional<std::size_t> chosen = S::ExitSpot(candidates, pools);
+        if (!chosen)
+        {
+            float reach = 0.0f;
+            for (S::Pool const& pool : pools)
+                reach = std::max(reach, pool.radius);
+            reach += S::PoolMargin;
+            for (S::Candidate const& c : Candidates(player, { reach + 2.0f, reach + 8.0f, reach + 14.0f }, false))
+                candidates.push_back(c);
+            chosen = S::ExitSpot(candidates, pools);
+        }
+        facts["pools_at_kill"] = pools.size();
+        facts["left_pool"] = chosen.value_or(0) > 0;
+        if (!chosen)
+            return false;
+        if (*chosen > 0)
+        {
+            S::Spot const& at = candidates[*chosen].at;
+            player->NearTeleportTo(at.x, at.y, at.z, player->GetOrientation());
+        }
+        return true;
+    }
+
+    void Sample(Player* player, Map* map)
     {
         if (!clock.SampleDue(elapsed))
             return;
+        std::vector<S::Pool> const pools = Pools(map);
+        facts["pool_alive_at_count"] = !pools.empty();
+        facts["in_pool_at_count"] = !S::ExitSpot({ Here(player) }, pools).has_value();
         std::vector<std::vector<uint32_t>> players;
         map->DoForAllPlayers([&](Player* p) {
             std::vector<uint32_t> held;

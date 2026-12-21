@@ -157,6 +157,39 @@ DOJO_TEST(BrcStimPullsAPuppyFromTheFirstReachableSpotNobodyElseWouldSee)
     CHECK(PullSpot({ { { 1.0f, 1.0f, 1.0f }, true } }, {}).has_value());
 }
 
+DOJO_TEST(BrcStimLeavesEveryPoolByItsRadiusPlusFive)
+{
+    std::vector<Pool> const pools{ { { 0.0f, 0.0f, 0.0f }, 5.0f }, { { 30.0f, 0.0f, 0.0f }, 8.0f } };
+    std::vector<Candidate> const candidates{
+        { { 2.0f, 0.0f, 0.0f }, true },    // in the first pool
+        { { 0.0f, 12.0f, 0.0f }, false },  // clear of both, but not reachable
+        { { 19.0f, 0.0f, 0.0f }, true },   // clear of the first, 11 yd from the second: inside its 8 + 5
+        { { 0.0f, 10.5f, 0.0f }, true },   // clear of both
+    };
+    CHECK_EQ(ExitSpot(candidates, pools).value_or(99), std::size_t(3));
+    // At least the radius plus five: 10 yd from the first pool is out, just under it is in.
+    CHECK(ExitSpot({ { { 10.0f, 0.0f, 0.0f }, true } }, { pools[0] }).has_value());
+    CHECK(!ExitSpot({ { { 9.9f, 0.0f, 0.0f }, true } }, { pools[0] }).has_value());
+    CHECK(ExitSpot({ { { 9.9f, 0.0f, 0.0f }, true } }, { pools[0] }, 4.0f).has_value());
+    // Across the ground: a spot above a pool is still in it.
+    CHECK(!ExitSpot({ { { 0.0f, 0.0f, 30.0f }, true } }, { pools[0] }).has_value());
+    // No pool: the first reachable candidate, which the runtime makes the fixture's own spot.
+    CHECK_EQ(ExitSpot({ { { 3.0f, 0.0f, 0.0f }, false }, { { 2.0f, 0.0f, 0.0f }, true } }, {}).value_or(99),
+             std::size_t(1));
+}
+
+DOJO_TEST(BrcStimFindsNoPoolExitWhenEverySpotIsInAPoolOrUnreachable)
+{
+    std::vector<Pool> const pools{ { { 0.0f, 0.0f, 0.0f }, 5.0f }, { { 20.0f, 0.0f, 0.0f }, 5.0f } };
+    std::vector<Candidate> const candidates{
+        { { 1.0f, 0.0f, 0.0f }, true },    // in the first pool
+        { { 12.0f, 0.0f, 0.0f }, true },   // clear of the first, in the second
+        { { 0.0f, 40.0f, 0.0f }, false },  // clear of both, but not reachable
+    };
+    CHECK(!ExitSpot(candidates, pools).has_value());
+    CHECK(!ExitSpot({}, pools).has_value());
+}
+
 DOJO_TEST(BrcStimKeepsBeautyOutOnlyIfSheNeverJoins)
 {
     PuppyWatch watch;

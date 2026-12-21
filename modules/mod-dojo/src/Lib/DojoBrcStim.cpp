@@ -185,6 +185,25 @@ std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, st
     return std::nullopt;
 }
 
+std::optional<std::size_t> ExitSpot(std::vector<Candidate> const& candidates, std::vector<Pool> const& pools,
+                                    float margin)
+{
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+    {
+        Candidate const& c = candidates[i];
+        if (!c.reachable)
+            continue;
+        bool const clear = std::all_of(pools.begin(), pools.end(), [&](Pool const& pool) {
+            double const dx = c.at.x - pool.at.x, dy = c.at.y - pool.at.y;
+            double const reach = static_cast<double>(pool.radius) + margin;
+            return dx * dx + dy * dy >= reach * reach;
+        });
+        if (clear)
+            return i;
+    }
+    return std::nullopt;
+}
+
 void PuppyWatch::Pulled(bool puppyEngaged)
 {
     if (puppyEngaged)
