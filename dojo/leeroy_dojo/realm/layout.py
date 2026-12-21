@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .conf import OVERLAY_NAME
+
 MARKER = "leeroy-dojo-training"
 INSTANCE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 SCHEMA_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
@@ -159,6 +161,7 @@ class Layout:
     live_ports: dict[int, str] = field(default_factory=dict)
     live_schemas: frozenset[str] = frozenset()
     protected: tuple[str, ...] = ()
+    rules_overlay: str | None = None
 
     @property
     def runtime(self) -> Path:
@@ -337,7 +340,11 @@ def load(path: str | os.PathLike) -> Layout:
     if len(used) != len(set(used)):
         raise LayoutError("the layout's ports must all differ")
     toolchain = {k: norm(v) for k, v in (data.get("toolchain") or {}).items() if isinstance(v, str)}
+    rules_overlay = data.get("rules_overlay")
+    if rules_overlay is not None and (not isinstance(rules_overlay, str) or not OVERLAY_NAME.match(rules_overlay)):
+        raise LayoutError(f"rules_overlay {rules_overlay!r} must name one overlay in training-rules.json "
+                          "(lower-case letters, digits and dashes)")
     return Layout(path=path, instance=instance, roots=roots, host=host, db_port=db_port, db_user=user,
                   schemas=schemas, server=server, ports=ports, assets=_abs(data.get("assets"), "assets"),
                   toolchain=toolchain, production=production, live_ports=live_ports, live_schemas=live_schemas,
-                  protected=protected)
+                  protected=protected, rules_overlay=rules_overlay)
