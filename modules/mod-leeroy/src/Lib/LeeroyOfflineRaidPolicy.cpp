@@ -210,6 +210,31 @@ bool ReturnHeldBody(bool memberDungeon, bool failedReported, std::uint32_t since
         && DecideSlotRelease(false, failedReported, sinceReportMs, 0) == SlotRelease::Release;
 }
 
+bool StrayReturnsExhausted(bool, bool, std::uint32_t, HeldBody const&)
+{
+    return false;
+}
+
+HeldBody StrayReturnFacts(StrayObservation const&)
+{
+    return {};
+}
+
+bool HoldSlotForHandbacks(bool, bool, bool, std::uint32_t)
+{
+    return false;
+}
+
+bool JobTrainingClearProved(bool, bool, bool masterIsDriver, bool inCopy, bool)
+{
+    return masterIsDriver && inCopy;
+}
+
+bool CleanupFencesBody(bool pending, bool, bool)
+{
+    return pending;
+}
+
 Decision Decide(OfflineRaidState const& state, OfflineRaidLimits const& limits)
 {
     if (state.humanOnline)

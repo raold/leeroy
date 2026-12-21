@@ -33,6 +33,8 @@ std::string AdmitTrainingRun(std::string const& handle, std::vector<std::uint32_
 LeeroyCommandResult HandleGetTrainingCleanup(nlohmann::json const&);
 bool RestoreOfflineTraining();
 bool OfflineTrainingCleanupPending();
+// Per body: a member heroic's pending cleanup fences only its own roster.
+bool OfflineTrainingCleanupFences(std::uint32_t guid);
 bool OfflineRaidCanClearTraining(std::uint32_t leader, std::uint64_t token);
 bool BenchmarkRunning();
 bool BenchmarkOwnsRun(std::uint32_t leader);

@@ -222,7 +222,8 @@ struct LeeroyModule
 Json EncodeEvent(int64,Json const& event){return event;}
 namespace Leeroy::Training
 {
-bool DummyTrialOwns(uint32){return false;} bool HasTrainingJournal(uint32){return false;}
+std::set<uint32> receiptJournals;
+bool DummyTrialOwns(uint32){return false;} bool HasTrainingJournal(uint32 g){return receiptJournals.contains(g);}
 bool TrainingDcOwns(uint32){return false;} bool TrainingCleanupPending(){return false;}
 }
 namespace Leeroy::Realm
@@ -258,6 +259,7 @@ void Fresh(bool ready=true)
     loaded=exists=ready;retry=0;receiptClock=1000000;
     CharacterDatabase.queries.clear();CharacterDatabase.transactions.clear();
     receiptConnected.clear();receiptGroups.active=nullptr;receiptLive.clear();receiptEnabled=true;
+    Leeroy::Training::receiptJournals.clear();
     LeeroyModule::Instance().replies={};
     LeeroyModule::Instance().events.clear();
 }
@@ -543,7 +545,7 @@ struct Job
     uint32 elapsed=0,stageElapsed=0,progressElapsed=0,mutations=0,teardownVisits=0;
     OfflineProgressClock noProgress;
     uint64 rewardToken=0,trainingToken=0;
-    bool trainingSealed=false,announced=false,pinsInstalled=false;
+    bool trainingSealed=false,trainingRestored=false,releasing=false,announced=false,pinsInstalled=false;
     bool dcIssued=false,ownsGroup=true,present=true;
     std::string terminalReason,terminalState;
     std::vector<uint32> bosses;
@@ -860,6 +862,120 @@ LEEROY_TEST(MemberDungeonIoRecoveryPublishesUnsettledFailureAfterDelayedVerifica
     CHECK_EQ(events.size(),1u);CHECK(events.at(0).at("returned")==false);
     CHECK_EQ(events.at(0).at("reason"),"cleanup_failed:world_restart");
     CHECK_EQ(events.at(0).at("revision"),16);
+}
+
+namespace
+{
+// A failed heroic's receipt in recovery whose first body was abandoned and whose others were handed back.
+Json AbandonedFirstBody()
+{
+    auto data=Manifest();data["recovery_ms"]=receiptClock;
+    data["bodies"][0]["abandoned"]=true;
+    for(uint32 i=1;i<5;++i)
+    {
+        data["bodies"][i]["returned"]=true;data["handbacks"][std::to_string(101+i)]="test-start";
+    }
+    return data;
+}
+}
+
+// Live 2026-12-21: heroic 87ab1cfe's five were abandoned when its group was disbanded under it, and recovery never
+// settled it: every cast body it named stayed fenced. Once its group is gone an abandoned body has nothing to return.
+LEEROY_TEST(MemberDungeonIoAbandonedUnjournaledBodySettlesOnceItsGroupIsGone)
+{
+    Fresh();auto data=AbandonedFirstBody();
+    DungeonReceipt receipt{"test-start",15,data};Remember(receipt);
+    CHECK(DungeonRecoveryConflicts({101},false));
+    TickDungeonRecovery(5000);
+    CHECK(unverified.contains(receipt.id));
+    if(!unverified.contains(receipt.id))return;
+    auto next=unverified.at(receipt.id).after;
+    CHECK(next.at("settled")==true);CHECK(next.at("slot")==false);
+    CHECK(next.at("bodies")==data.at("bodies"));
+    Commit();TickDungeonRecovery(5000);Row(receipt,next,16);TickDungeonRecovery(5000);
+    CHECK(!outstanding.contains(receipt.id));
+    CHECK(!DungeonRecoveryConflicts({101},false));CHECK(!DungeonRecoveryConflicts({105},false));
+    auto const& events=LeeroyModule::Instance().events;
+    CHECK_EQ(events.size(),1u);CHECK(events.at(0).at("returned")==true);
+}
+
+LEEROY_TEST(MemberDungeonIoAbandonedBodyStaysFencedWhileItsGroupExists)
+{
+    Fresh();auto data=Manifest();data["recovery_ms"]=receiptClock;
+    for(auto& body:data["bodies"])body["abandoned"]=true;
+    DungeonReceipt receipt{"test-start",15,data};Remember(receipt);
+    Group group;for(uint32 guid=101;guid<=105;++guid)group.slots.push_back({{guid}});
+    receiptGroups.active=&group;
+    TickDungeonRecovery(5000);TickDungeonRecovery(5000);
+    CHECK(!unverified.contains(receipt.id));CHECK(!group.disbanded);
+    CHECK(outstanding.contains(receipt.id));CHECK(DungeonRecoveryConflicts({101},false));
+    CHECK(LeeroyModule::Instance().events.empty());
+}
+
+LEEROY_TEST(MemberDungeonIoJournaledAbandonedBodyIsNeverFreed)
+{
+    Fresh();auto data=AbandonedFirstBody();
+    Leeroy::Training::receiptJournals.insert(101); // Only a restore in place may clear it.
+    DungeonReceipt receipt{"test-start",15,data};Remember(receipt);
+    TickDungeonRecovery(5000);TickDungeonRecovery(5000);
+    CHECK(!unverified.contains(receipt.id));
+    CHECK(outstanding.contains(receipt.id));CHECK(DungeonRecoveryConflicts({101},false));
+    receiptClock+=OfflineCleanupFailMs+1;TickDungeonRecovery(5000);
+    if(unverified.contains(receipt.id))CHECK(unverified.at(receipt.id).after.at("settled")==false);
+    CHECK(outstanding.contains(receipt.id));
+}
+
+// The live row's shape: revision 19, unsettled, slot already given back, all five abandoned, none returned, no
+// recovery authorization. The first restart after this release settles it.
+LEEROY_TEST(MemberDungeonIoRestartSettlesAReceiptWhoseFiveWereAbandoned)
+{
+    Fresh();auto data=Manifest();
+    data.erase("recovery_authorized");data.erase("return_scope");
+    data["effect"]="return_roster";data["actor"]=0;data["driver"]=3504;
+    data["terminal"]={{"type","job"},{"id","test-start"},{"kind","member_dungeon"},{"state","failed"},
+        {"reason","cleanup_failed:setup:teleporting:entry_refused"},{"guids",data["roster"]},{"instance_id",47},
+        {"kills",0},{"wipes",0}};
+    data["terminal_ms"]=receiptClock-60000;data["failure_verified_ms"]=receiptClock-50000;
+    data["recovery_ms"]=receiptClock-40000;data["slot"]=false;data["handbacks"]=Json::object();
+    for(auto& body:data["bodies"])
+    {
+        body["abandoned"]=true;body["returned"]=false;body["moved"]=body["guid"]==101;
+    }
+    Fresh(false);
+    CHECK(!Load());Answer(Result({"1"}));
+    CHECK(!Load());Answer(Result({"1"}));
+    CHECK(!Load());Answer(Result({"test-start","19",data.dump(),"0"}));
+    CHECK(Load());CHECK(outstanding.contains("test-start"));
+    for(uint32 guid=101;guid<=105;++guid)CHECK(DungeonRecoveryConflicts({guid},false));
+    TickDungeonRecovery(5000);
+    CHECK(unverified.contains("test-start"));
+    if(!unverified.contains("test-start"))return;
+    auto next=unverified.at("test-start").after;
+    CHECK(next.at("settled")==true);CHECK(next.at("slot")==false);
+    CHECK(next.at("terminal")==data.at("terminal"));CHECK(next.at("bodies")==data.at("bodies"));
+    Commit();TickDungeonRecovery(5000);Row({},next,20);TickDungeonRecovery(5000);
+    CHECK(!outstanding.contains("test-start"));
+    for(uint32 guid=101;guid<=105;++guid)CHECK(!DungeonRecoveryConflicts({guid},false));
+    auto const& events=LeeroyModule::Instance().events;
+    CHECK_EQ(events.size(),1u);
+    if(events.empty())return;
+    CHECK(events.at(0).at("returned")==true);CHECK_EQ(events.at(0).at("state"),"failed");
+    CHECK_EQ(events.at(0).at("reason"),"cleanup_failed:setup:teleporting:entry_refused");
+    CHECK_EQ(events.at(0).at("revision"),20);
+}
+
+// Live 2026-12-20: a failed heroic's pending training cleanup fenced every cast body busy:training_cleanup for 15 h.
+LEEROY_TEST(MemberDungeonIoFailedHeroicCleanupFencesOnlyItsFive)
+{
+    Fresh();
+    using namespace ReceiptRunnerTest;
+    active=std::make_unique<Job>();
+    active->stage=Stage::TearingDown;active->trainingSealed=true;active->event.trainingRun="tr_test_1";
+    active->event.guids={101,102,103,104,105};
+    for(uint32 guid=101;guid<=105;++guid)CHECK(ReceiptRunnerTest::OfflineTrainingCleanupFences(guid));
+    CHECK(!ReceiptRunnerTest::OfflineTrainingCleanupFences(106));CHECK(!ReceiptRunnerTest::OfflineTrainingCleanupFences(2000));
+    active->trainingRestored=true;CHECK(!ReceiptRunnerTest::OfflineTrainingCleanupFences(101));
+    active.reset();CHECK(!ReceiptRunnerTest::OfflineTrainingCleanupFences(101));
 }
 
 // Live 2026-12-20/21: heroic 87ab1cfe failed at setup and its cleanup never finished. Every .playerbots bot add25

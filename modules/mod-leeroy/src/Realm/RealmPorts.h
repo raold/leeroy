@@ -183,7 +183,7 @@ inline std::string NativeOwnershipReason(std::uint32_t guid)
 {
     if (Leeroy::Guild::OfflineRaidOwns(guid) || Leeroy::Training::DummyTrialOwns(guid))
         return "busy:training_owner";
-    if (Leeroy::Training::TrainingCleanupPending() || Leeroy::Guild::OfflineTrainingCleanupPending())
+    if (Leeroy::Training::TrainingCleanupPending() || Leeroy::Guild::OfflineTrainingCleanupFences(guid))
         return "busy:training_cleanup";
     if (Leeroy::Guild::HasPendingBotCommands({guid}) || Leeroy::Training::HasTrainingJournal(guid)
         || Leeroy::Training::TrainingDcOwns(guid))
