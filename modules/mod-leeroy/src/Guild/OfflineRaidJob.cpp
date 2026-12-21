@@ -2068,6 +2068,8 @@ uint32 HeldMembers(Job const& job)
 // the disband checkpoint that authorizes recovery, each handback, the settled receipt and the slot.
 void ReturnStrayHeld(Job& job, bool reported, uint32 since)
 {
+    // The job moves a body only while it still holds it: its driver and its own group, however incomplete.
+    if (!Driver(job) || !OwnsGroup(job, FindGroup(job), false)) return;
     for (Member& member : job.members)
     {
         Player* player = HeldPlayer(job, member);
