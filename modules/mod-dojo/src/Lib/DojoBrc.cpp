@@ -203,25 +203,38 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         if (event == BossEvent::Engage)
         {
             pulls.Engage(boss, nowMs);
-            if (boss == Boss::Romogg)
+            switch (boss)
             {
-                chainsUp.clear();
-                chainsDead.clear();
-            }
-            else if (boss == Boss::Obsidius)
-            {
-                transformations = 0;
-                if (!obsidiusEngaged)
-                {
-                    obsidiusEngaged = true;
-                    mech.Raise(MechId::WardensDeadAtEngage, wardensDead);
-                    mech.Flag(MechId::RazArea2, razArea == Id::RazAreaObsidius);
-                }
+                case Boss::Romogg:
+                    chainsUp.clear();
+                    chainsDead.clear();
+                    break;
+                case Boss::Corla:
+                    kicks = 0;
+                    beamHits = 0;
+                    break;
+                case Boss::Karsh:
+                    karshArmour = 0;
+                    karshStacks = 0;
+                    break;
+                case Boss::Obsidius:
+                    transformations = 0;
+                    if (!obsidiusEngaged)
+                    {
+                        obsidiusEngaged = true;
+                        mech.Raise(MechId::WardensDeadAtEngage, static_cast<uint32_t>(wardensDead.size()));
+                        mech.Flag(MechId::RazArea2, razArea == Id::RazAreaObsidius);
+                    }
+                    break;
+                default:
+                    break;
             }
             continue;
         }
         if (std::optional<FightLine> line = pulls.End(boss, event == BossEvent::Kill, nowMs))
             lines.push_back(FormatFight(*line));
+        if (event == BossEvent::Kill)
+            KeepKillPull(boss);
         if (boss == Boss::Corla)
             StopClocks(nowMs);
     }
@@ -230,10 +243,39 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
     return lines;
 }
 
-void Run::TankDamage(uint32_t damage, uint32_t maxHealth)
+bool OthersRemain(std::vector<Present> const& present, uint64_t leaving)
 {
+    return std::any_of(present.begin(), present.end(),
+                       [leaving](Present const& p) { return p.guid != leaving && p.inWorld; });
+}
+
+void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
+{
+    uint32_t const loss = std::min(damage, health);
     for (std::size_t i = 0; i < BossCount; ++i)
-        pulls.TankLoss(static_cast<Boss>(i), damage, maxHealth);
+        pulls.TankLoss(static_cast<Boss>(i), loss, maxHealth);
+}
+
+// A boss's kill pull: its own counters become the run's.
+void Run::KeepKillPull(Boss boss)
+{
+    switch (boss)
+    {
+        case Boss::Corla:
+            mech.Raise(MechId::DarkCommandInterrupts, kicks);
+            mech.Raise(MechId::BeamOnPlayer, beamHits);
+            break;
+        case Boss::Karsh:
+            mech.Raise(MechId::KarshArmour, karshArmour);
+            mech.Raise(MechId::KarshStacksMax, karshStacks);
+            break;
+        case Boss::Obsidius:
+            mech.Flag(MechId::Obsidius69, transformations >= 1);
+            mech.Flag(MechId::Obsidius34, transformations >= 2);
+            break;
+        default:
+            break;
+    }
 }
 
 void Run::Cast(uint32_t casterEntry, uint32_t spell)
@@ -241,19 +283,13 @@ void Run::Cast(uint32_t casterEntry, uint32_t spell)
     if (casterEntry == Id::Romogg && spell == Id::Skullcracker)
         mech.Add(MechId::SkullCasts);
     else if (casterEntry == Id::Obsidius && spell == Id::Transformation)
-    {
         ++transformations;
-        if (transformations == 1)
-            mech.Add(MechId::Obsidius69);
-        else if (transformations == 2)
-            mech.Add(MechId::Obsidius34);
-    }
 }
 
 void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
 {
     if (casterEntry == Id::Corla && spell == Id::DarkCommand)
-        mech.Add(MechId::DarkCommandInterrupts);
+        ++kicks;
 }
 
 void Run::SkullHit() { mech.Add(MechId::SkullHits); }
@@ -266,13 +302,10 @@ void Run::Evolved(uint64_t zealot)
         mech.Raise(MechId::ZealotsEvolved, static_cast<uint32_t>(evolved.size()));
 }
 
-void Run::Died(Who who, uint64_t nowMs)
+void Run::Died(Who who, uint64_t /*nowMs*/)
 {
     if (who.IsPlayer())
-    {
-        StopClock(who.guid, nowMs);
         return;
-    }
     switch (who.entry)
     {
         case Id::Chain:
@@ -280,7 +313,7 @@ void Run::Died(Who who, uint64_t nowMs)
             chainsDead.insert(who.guid);
             break;
         case Id::Warden:
-            ++wardensDead;
+            wardensDead.insert(who.guid);
             break;
         case Id::Romogg:
         {
@@ -303,7 +336,7 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
     {
         if (who.IsPlayer())
         {
-            mech.Add(MechId::BeamOnPlayer);
+            ++beamHits;
             StopClock(who.guid, nowMs);  // back in a beam
         }
         else if (who.entry == Id::Zealot)
@@ -326,8 +359,8 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
         if (who.entry == Id::Karsh)
         {
             if (stacks == 1)
-                mech.Add(MechId::KarshArmour);
-            mech.Raise(MechId::KarshStacksMax, stacks);
+                ++karshArmour;
+            karshStacks = std::max(karshStacks, stacks);
         }
     }
     else if (who.IsPlayer() && stacks == 1 &&

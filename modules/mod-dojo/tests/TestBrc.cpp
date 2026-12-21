@@ -336,14 +336,24 @@ std::vector<std::string> Pull(Run& run, Boss boss, uint64_t startMs, uint64_t en
 }
 }  // namespace
 
+DOJO_TEST(BrcOthersRemainOnlyWhileAnotherPlayerIsInTheWorld)
+{
+    CHECK(!OthersRemain({ { P1, true } }, P1));                                  // the last one
+    CHECK(!OthersRemain({ { P1, false }, { P2, false }, { Bot, true } }, Bot));  // the rest left, not yet acknowledged
+    CHECK(OthersRemain({ { P1, true }, { P2, false } }, P2));
+    CHECK(OthersRemain({ { P1, false }, { P2, true } }, P1));  // the leaver, listed or not, is never one of them
+    CHECK(!OthersRemain({ { P1, false } }, P1));
+    CHECK(!OthersRemain({}, P1));
+}
+
 DOJO_TEST(BrcRunWritesAFightLinePerPullAndTheMechLineAtClose)
 {
     Run run(Instance);
     CHECK_EQ(run.Instance(), Instance);
     CHECK(run.Tick(Quiet(), 0, false, 0).empty());
     CHECK(run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000).empty());
-    run.TankDamage(50, 1000);   // 5% of the tank's health
-    run.TankDamage(100, 2000);  // 5% more
+    run.TankDamage(50, 1000, 1000);   // 5% of the tank's health
+    run.TankDamage(100, 2000, 2000);  // 5% more
     std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Done), 0, false, 11000);
     CHECK_EQ(lines.size(), std::size_t(1));
     std::map<std::string, std::string> const fight = Fields(lines.empty() ? std::string() : lines[0]);
@@ -362,16 +372,26 @@ DOJO_TEST(BrcRunCountsTankLossOnlyInsideAPull)
 {
     Run run(Instance);
     run.Tick(Quiet(), 0, false, 0);
-    run.TankDamage(500, 1000);  // before the pull: not this fight's
+    run.TankDamage(500, 1000, 1000);  // before the pull: not this fight's
     run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
-    run.TankDamage(100, 1000);
+    run.TankDamage(100, 1000, 1000);
     std::vector<std::string> lines = run.Tick(With(Boss::Corla, Fail), 0, false, 11000);
     CHECK(!lines.empty() && Fields(lines[0]).at("tank_loss_pct_s") == "1.00");
     CHECK(!lines.empty() && Fields(lines[0]).at("result") == "wipe");
-    run.TankDamage(500, 1000);  // between pulls
+    run.TankDamage(500, 1000, 1000);  // between pulls
     lines = Pull(run, Boss::Corla, 20000, 30000, Done);
     CHECK(!lines.empty() && Fields(lines[0]).at("tank_loss_pct_s") == "0.00");
     CHECK(!lines.empty() && Fields(lines[0]).at("pull") == "2");
+}
+
+DOJO_TEST(BrcRunCountsATanksLossOnlyUpToItsHealth)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    run.TankDamage(800, 300, 1000);  // the killing blow: its overkill is no loss
+    std::vector<std::string> const lines = run.Tick(With(Boss::Karsh, Fail), 0, false, 11000);
+    CHECK(!lines.empty() && Fields(lines[0]).at("tank_loss_pct_s") == "3.00");
 }
 
 DOJO_TEST(BrcRunLosesAPullStillOpenWhenThePartyLeaves)
@@ -484,45 +504,129 @@ DOJO_TEST(BrcRunCountsEachMindControl)
     CHECK_EQ(Closed(run).at("mind_controlled"), std::string("3"));
 }
 
-DOJO_TEST(BrcRunTracksKarshsArmour)
+namespace
 {
-    Run run(Instance);
-    for (uint32_t stacks = 1; stacks <= 5; ++stacks)
-        run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, stacks, {}, 1000 * stacks);
-    run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, 1, {}, 20000);  // broken again after it fell off
-    run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, 2, {}, 21000);
-    run.AuraApplied(Player(P1), Id::SuperheatedArmour, 9, {}, 22000);
-    run.AuraApplied(Creature(Z1, Id::Zealot), Id::SuperheatedArmour, 9, {}, 22000);
-    std::map<std::string, std::string> const mech = Closed(run);
-    CHECK_EQ(mech.at("karsh_armour"), std::string("2"));
-    CHECK_EQ(mech.at("karsh_stacks_max"), std::string("5"));
+void KarshStacks(Run& run, uint32_t from, uint32_t to, uint64_t atMs)
+{
+    for (uint32_t stacks = from; stacks <= to; ++stacks)
+        run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, stacks, {}, atMs + 1000 * stacks);
+}
+}  // namespace
+
+DOJO_TEST(BrcRunTakesKarshsArmourFromHisKillPull)
+{
+    {
+        Run run(Instance);  // broken and five stacks in a wipe, none in the kill
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+        KarshStacks(run, 1, 5, 2000);
+        run.Tick(With(Boss::Karsh, Fail), 0, false, 30000);
+        Pull(run, Boss::Karsh, 40000, 90000, Done);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("karsh_armour"), std::string("0"));
+        CHECK_EQ(mech.at("karsh_stacks_max"), std::string("0"));
+    }
+    {
+        Run run(Instance);  // the kill's own: broken twice, three stacks at most, after a wipe with five
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+        KarshStacks(run, 1, 5, 2000);
+        run.Tick(With(Boss::Karsh, Fail), 0, false, 30000);
+        run.Tick(With(Boss::Karsh, InProgress), 0, false, 40000);
+        KarshStacks(run, 1, 3, 41000);
+        KarshStacks(run, 1, 2, 50000);  // broken again after it fell off
+        run.AuraApplied(Player(P1), Id::SuperheatedArmour, 9, {}, 60000);
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::SuperheatedArmour, 9, {}, 60000);
+        run.Tick(With(Boss::Karsh, Done), 0, false, 90000);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("karsh_armour"), std::string("2"));
+        CHECK_EQ(mech.at("karsh_stacks_max"), std::string("3"));
+    }
+    {
+        Run run(Instance);  // a pull the party leaves is no kill
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+        KarshStacks(run, 1, 5, 2000);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("karsh_armour"), std::string("0"));
+        CHECK_EQ(mech.at("karsh_stacks_max"), std::string("0"));
+    }
 }
 
-DOJO_TEST(BrcRunCountsObsidiussTransformationsByPull)
+DOJO_TEST(BrcRunTakesObsidiussTransformationsFromHisKillPull)
 {
-    Run run(Instance);
-    run.Tick(Quiet(), 0, false, 0);
-    run.Tick(With(Boss::Obsidius, InProgress), 0, false, 1000);
-    run.Cast(Id::Obsidius, Id::Transformation);
-    run.Cast(Id::Obsidius, Id::Transformation);
-    run.Cast(Id::Obsidius, Id::Transformation);  // a third is no threshold of his
-    run.Cast(Id::Karsh, Id::Transformation);
-    run.Tick(With(Boss::Obsidius, Fail), 0, false, 60000);
-    run.Tick(With(Boss::Obsidius, InProgress), 0, false, 70000);
-    run.Cast(Id::Obsidius, Id::Transformation);  // the next pull starts again at 69%
-    std::map<std::string, std::string> const mech = Closed(run);
-    CHECK_EQ(mech.at("obsidius_69"), std::string("2"));
-    CHECK_EQ(mech.at("obsidius_34"), std::string("1"));
+    {
+        Run run(Instance);  // both in a wipe, only the first in the kill
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Obsidius, InProgress), 0, false, 1000);
+        run.Cast(Id::Obsidius, Id::Transformation);
+        run.Cast(Id::Obsidius, Id::Transformation);
+        run.Tick(With(Boss::Obsidius, Fail), 0, false, 60000);
+        run.Tick(With(Boss::Obsidius, InProgress), 0, false, 70000);
+        run.Cast(Id::Obsidius, Id::Transformation);  // the next pull starts again at 69%
+        run.Tick(With(Boss::Obsidius, Done), 0, false, 120000);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("obsidius_69"), std::string("1"));
+        CHECK_EQ(mech.at("obsidius_34"), std::string("0"));
+    }
+    {
+        Run run(Instance);  // none in a wipe, both in the kill
+        run.Tick(Quiet(), 0, false, 0);
+        Pull(run, Boss::Obsidius, 1000, 30000, Fail);
+        run.Tick(With(Boss::Obsidius, InProgress), 0, false, 40000);
+        run.Cast(Id::Obsidius, Id::Transformation);
+        run.Cast(Id::Obsidius, Id::Transformation);
+        run.Cast(Id::Obsidius, Id::Transformation);  // a third is no threshold of his
+        run.Cast(Id::Karsh, Id::Transformation);
+        run.Tick(With(Boss::Obsidius, Done), 0, false, 90000);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("obsidius_69"), std::string("1"));
+        CHECK_EQ(mech.at("obsidius_34"), std::string("1"));
+    }
+    {
+        Run run(Instance);  // both in a pull the party leaves
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Obsidius, InProgress), 0, false, 1000);
+        run.Cast(Id::Obsidius, Id::Transformation);
+        run.Cast(Id::Obsidius, Id::Transformation);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("obsidius_69"), std::string("0"));
+        CHECK_EQ(mech.at("obsidius_34"), std::string("0"));
+    }
 }
 
-DOJO_TEST(BrcRunCountsDarkCommandInterrupts)
+DOJO_TEST(BrcRunTakesDarkCommandKicksFromCorlasKillPull)
 {
-    Run run(Instance);
-    run.Interrupted(Id::Corla, Id::DarkCommand);
-    run.Interrupted(Id::Corla, Id::DarkCommand);
-    run.Interrupted(Id::Corla, Id::Skullcracker);
-    run.Interrupted(Id::Romogg, Id::DarkCommand);
-    CHECK_EQ(Closed(run).at("dark_command_interrupts"), std::string("2"));
+    {
+        Run run(Instance);  // a kick in a wipe, none in the kill
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.Interrupted(Id::Corla, Id::DarkCommand);
+        run.Tick(With(Boss::Corla, Fail), 0, false, 30000);
+        Pull(run, Boss::Corla, 40000, 90000, Done);
+        CHECK_EQ(Closed(run).at("dark_command_interrupts"), std::string("0"));
+    }
+    {
+        Run run(Instance);  // the kill's own two
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.Interrupted(Id::Corla, Id::DarkCommand);
+        run.Tick(With(Boss::Corla, Fail), 0, false, 30000);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 40000);
+        run.Interrupted(Id::Corla, Id::DarkCommand);
+        run.Interrupted(Id::Corla, Id::DarkCommand);
+        run.Interrupted(Id::Corla, Id::Skullcracker);
+        run.Interrupted(Id::Romogg, Id::DarkCommand);
+        run.Tick(With(Boss::Corla, Done), 0, false, 90000);
+        CHECK_EQ(Closed(run).at("dark_command_interrupts"), std::string("2"));
+    }
+    {
+        Run run(Instance);  // kicks in a pull the party leaves
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.Interrupted(Id::Corla, Id::DarkCommand);
+        CHECK_EQ(Closed(run).at("dark_command_interrupts"), std::string("0"));
+    }
 }
 
 DOJO_TEST(BrcRunReadsRazAndTheWardensAtObsidiussFirstEngage)
@@ -532,6 +636,7 @@ DOJO_TEST(BrcRunReadsRazAndTheWardensAtObsidiussFirstEngage)
         run.Tick(Quiet(), 0, false, 0);
         for (uint64_t warden = 1; warden <= 7; ++warden)
             run.Died(Creature(3000 + warden, Id::Warden), 1000 * warden);
+        run.Died(Creature(3001, Id::Warden), 7500);  // respawned and dead again: still one warden
         run.Died(Creature(3100, Id::Zealot), 8000);
         Pull(run, Boss::Obsidius, 10000, 50000, Fail, Id::RazAreaObsidius);
         run.Died(Creature(3008, Id::Warden), 55000);
@@ -560,13 +665,38 @@ DOJO_TEST(BrcRunCountsStalledSecondsBesideRaz)
     CHECK_EQ(Closed(run).at("raz_stall_near"), std::string("2"));
 }
 
-DOJO_TEST(BrcRunCountsBeamHitsOnPlayers)
+DOJO_TEST(BrcRunTakesBeamHitsFromCorlasKillPull)
 {
-    Run run(Instance);
-    for (uint32_t stacks = 1; stacks <= 3; ++stacks)
-        run.AuraApplied(Player(P1), Id::Evolution, stacks, {}, 400 * stacks);
-    run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, 2000);
-    CHECK_EQ(Closed(run).at("beam_on_player"), std::string("3"));
+    {
+        Run run(Instance);  // hits in a wipe, none in the kill
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        for (uint32_t stacks = 1; stacks <= 3; ++stacks)
+            run.AuraApplied(Player(P1), Id::Evolution, stacks, {}, 1000 + 400 * stacks);
+        run.Tick(With(Boss::Corla, Fail), 0, false, 30000);
+        Pull(run, Boss::Corla, 40000, 90000, Done);
+        CHECK_EQ(Closed(run).at("beam_on_player"), std::string("0"));
+    }
+    {
+        Run run(Instance);  // the kill's own three
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.AuraApplied(Player(P2), Id::Evolution, 1, {}, 2000);
+        run.Tick(With(Boss::Corla, Fail), 0, false, 30000);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 40000);
+        for (uint32_t stacks = 1; stacks <= 3; ++stacks)
+            run.AuraApplied(Player(P1), Id::Evolution, stacks, {}, 40000 + 400 * stacks);
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, 42000);
+        run.Tick(With(Boss::Corla, Done), 0, false, 90000);
+        CHECK_EQ(Closed(run).at("beam_on_player"), std::string("3"));
+    }
+    {
+        Run run(Instance);  // hits in a pull the party leaves
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 2000);
+        CHECK_EQ(Closed(run).at("beam_on_player"), std::string("0"));
+    }
 }
 
 DOJO_TEST(BrcRunTimesABotsWayBackToItsBeam)
@@ -585,13 +715,19 @@ DOJO_TEST(BrcRunTimesABotsWayBackToItsBeam)
         CHECK_EQ(mech.at("beam_return_s_max"), std::string("13"));
     }
     {
-        Run run(Instance);  // never back: its death stops the clock
+        Run run(Instance);  // a death is not back: the clock runs on to its next stack
         run.AuraRemoved(Player(P1), Id::Evolution, 70, true, 30000);
         run.Died(Player(P1), 51000);
-        run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 90000);  // after its clock stopped: no new time
+        run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 90000);  // revived and back in a beam
         std::map<std::string, std::string> const mech = Closed(run, 100000);
         CHECK_EQ(mech.at("beam_left"), std::string("1"));
-        CHECK_EQ(mech.at("beam_return_s_max"), std::string("21"));
+        CHECK_EQ(mech.at("beam_return_s_max"), std::string("60"));
+    }
+    {
+        Run run(Instance);  // or, dead and never back, to the close
+        run.AuraRemoved(Player(P1), Id::Evolution, 70, true, 30000);
+        run.Died(Player(P1), 51000);
+        CHECK_EQ(Closed(run, 100000).at("beam_return_s_max"), std::string("70"));
     }
     {
         Run run(Instance);  // so does Corla's end, kill or wipe
@@ -622,6 +758,26 @@ DOJO_TEST(BrcRunMeasuresTheLongestAZealotFedItself)
         run.AuraApplied(Creature(K, Id::Karsh), Id::Evolution, 1, {}, t);
     std::map<std::string, std::string> const mech = Closed(run);
     CHECK_EQ(mech.at("zealot_unbeamed_s_max"), std::string("20"));
+}
+
+DOJO_TEST(BrcRunEndsAZealotsStretchAtAGapOfExactlyOneSecond)
+{
+    Run run(Instance);
+    for (uint64_t t = 0; t <= 4000; t += 400)  // 4 s
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, t);
+    for (uint64_t t = 5000; t <= 7000; t += 400)  // 1000 ms after the last: a fresh stretch of 2 s
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, t);
+    CHECK_EQ(Closed(run).at("zealot_unbeamed_s_max"), std::string("4"));
+}
+
+DOJO_TEST(BrcRunStartsAZealotsStretchAgainWhenTheClockGoesBack)
+{
+    Run run(Instance);
+    for (uint64_t t = 10000; t <= 13000; t += 500)  // 3 s
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, t);
+    for (uint64_t t = 9000; t <= 10600; t += 400)  // earlier than its last stack: a fresh stretch, 1.6 s
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, t);
+    CHECK_EQ(Closed(run).at("zealot_unbeamed_s_max"), std::string("3"));
 }
 
 DOJO_TEST(BrcRunWritesEachFlatAmountOnce)

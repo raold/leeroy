@@ -216,6 +216,17 @@ private:
     std::array<bool, BossCount> ignoring{};
 };
 
+// A player on the map's list when one leaves. A far teleport takes a player out of the world before the leave hook,
+// but its map reference is dropped only when the teleport is acknowledged, so dungeon-clear's five, sent home in one
+// loop, are all still listed at each leave.
+struct Present
+{
+    uint64_t guid;
+    bool inWorld;
+};
+// Whether anyone but the leaving player is still in the instance: listed and in the world.
+bool OthersRemain(std::vector<Present> const& present, uint64_t leaving);
+
 // A unit as the run sees it; a player has no entry.
 struct Who
 {
@@ -225,7 +236,10 @@ struct Who
 };
 
 // One map 645 instance, from its pool lines to its mech line: the runtime feeds it the world's events and logs the
-// lines it returns. Every counter covers the whole run but the chain flags, which come from the pull Rom'ogg died in.
+// lines it returns. The counters the bars word "in every X kill" come from that boss's kill pull: the chain flags,
+// Karsh's armour and stacks, Obsidius' transformations, Dark Command's kicks and the beam's hits on players. Each starts
+// afresh at its boss's engage and is kept at its kill, so a wiped pull, or one the party leaves, gives nothing. Every
+// other counter covers the whole run.
 class Run
 {
 public:
@@ -234,17 +248,18 @@ public:
 
     // Each second: the bosses' encounter states, where Raz is, and whether dungeon-clear's leader is stalled with Raz
     // within 15 yd. Each pull that ends gives its fight line. Obsidius' first engage takes Raz's area and the wardens
-    // dead so far; an engage of Rom'ogg or Obsidius starts that pull's chains or transformations afresh; Corla's end
-    // stops every beam clock.
+    // dead so far; an engage starts that boss's pull counters afresh and a kill keeps them; Corla's end stops every
+    // beam clock.
     std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, uint32_t razArea, bool stallBesideRaz,
                                   uint64_t nowMs);
-    void TankDamage(uint32_t damage, uint32_t maxHealth);  // counted in every open pull
+    // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
+    void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell);        // a cast that went off
-    void Interrupted(uint32_t casterEntry, uint32_t spell);
+    void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: the runtime passes only casts locked out by one
     void SkullHit();               // a player hit by The Skullcracker's blow
     void ChainUp(uint64_t chain);  // a Chains of Woe seen alive
     void Evolved(uint64_t zealot);  // an evolved zealot seen, alive or not
-    void Died(Who who, uint64_t nowMs);
+    void Died(Who who, uint64_t nowMs);  // a player's death stops no beam clock: dying is not back
     // An aura applied or stacked (stacks: after it), with each aura effect's amount. A FLAT spell's first stack on a
     // player gives a flat line for each amount not seen before; nothing else gives a line.
     std::vector<std::string> AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
@@ -262,6 +277,7 @@ private:
         uint64_t start;
         uint64_t last;
     };
+    void KeepKillPull(Boss boss);
     void StopClock(uint64_t player, uint64_t nowMs);
     void StopClocks(uint64_t nowMs);
 
@@ -274,8 +290,12 @@ private:
     std::set<uint64_t> chainsUp;    // this Rom'ogg pull's
     std::set<uint64_t> chainsDead;
     uint32_t transformations = 0;   // this Obsidius pull's
+    uint32_t karshArmour = 0;       // this Karsh pull's
+    uint32_t karshStacks = 0;
+    uint32_t kicks = 0;             // this Corla pull's
+    uint32_t beamHits = 0;
     bool obsidiusEngaged = false;
-    uint32_t wardensDead = 0;
+    std::set<uint64_t> wardensDead;
     std::set<uint64_t> evolved;
     std::set<uint64_t> controlled;
     std::map<uint64_t, uint64_t> clocks;     // a player who left its beam at 70 stacks: when its Evolution ran out
