@@ -1,0 +1,174 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+
+// The Blackrock Caverns stimuli's pure parts (brc-dojo-gate S1-S4): what `dojo brc start` accepts, the quick kill's
+// clock, the auras a quick kill leaves, where a puppy can be pulled alone and what the puppy's pulls saw.
+
+#include "DojoBrcStim.h"
+#include "TestHarness.h"
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+using namespace Dojo::BrcStim;
+using Dojo::Brc::Boss;
+
+DOJO_TEST(BrcStimParsesEachStimulus)
+{
+    Parsed wipe = ParseStart("wipe brc-wipe-1");
+    CHECK(wipe.start.has_value());
+    CHECK(wipe.refusal.empty());
+    CHECK(wipe.start && wipe.start->kind == Kind::Wipe);
+    CHECK(wipe.start && wipe.start->token == "brc-wipe-1");
+
+    Parsed prep = ParseStart("restart-prep t");
+    CHECK(prep.start && prep.start->kind == Kind::RestartPrep);
+
+    Parsed restart = ParseStart("restart t 4294967295");
+    CHECK(restart.start && restart.start->kind == Kind::Restart);
+    CHECK(restart.start && restart.start->instance == 4294967295u);
+
+    Parsed kill = ParseStart("quickkill t obsidius");
+    CHECK(kill.start && kill.start->kind == Kind::QuickKill);
+    CHECK(kill.start && kill.start->boss == Boss::Obsidius);
+
+    Parsed puppy = ParseStart("  puppy   t  ");
+    CHECK(puppy.start && puppy.start->kind == Kind::Puppy);
+
+    for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill, Kind::Puppy })
+    {
+        std::string const extra = kind == Kind::Restart ? " 7" : kind == Kind::QuickKill ? " corla" : "";
+        Parsed back = ParseStart(std::string(KindName(kind)) + " t" + extra);
+        CHECK_MSG(back.start && back.start->kind == kind, KindName(kind));
+    }
+}
+
+DOJO_TEST(BrcStimRefusesWhatItDoesNotKnow)
+{
+    auto refusal = [](std::string const& args) { return ParseStart(args).refusal; };
+    CHECK_EQ(refusal(""), std::string("unknown_stimulus"));
+    CHECK_EQ(refusal("xp t"), std::string("unknown_stimulus"));
+    CHECK_EQ(refusal("Wipe t"), std::string("unknown_stimulus"));
+    CHECK_EQ(refusal("wipe"), std::string("invalid_token"));
+    CHECK_EQ(refusal("wipe T"), std::string("invalid_token"));
+    CHECK_EQ(refusal("wipe a_b"), std::string("invalid_token"));
+    CHECK_EQ(refusal("wipe " + std::string(65, 'a')), std::string("invalid_token"));
+    CHECK(ParseStart("wipe " + std::string(64, 'a')).start.has_value());
+    CHECK_EQ(refusal("wipe t extra"), std::string("invalid_arguments"));
+    CHECK_EQ(refusal("puppy t 1"), std::string("invalid_arguments"));
+    CHECK_EQ(refusal("restart-prep t 1"), std::string("invalid_arguments"));
+    CHECK_EQ(refusal("quickkill t"), std::string("invalid_arguments"));
+    CHECK_EQ(refusal("quickkill t romogg corla"), std::string("invalid_arguments"));
+    CHECK_EQ(refusal("quickkill t raz"), std::string("unknown_boss"));
+    CHECK_EQ(refusal("restart t"), std::string("invalid_arguments"));
+    CHECK_EQ(refusal("restart t 0"), std::string("invalid_instance"));
+    CHECK_EQ(refusal("restart t -1"), std::string("invalid_instance"));
+    CHECK_EQ(refusal("restart t 12a"), std::string("invalid_instance"));
+    CHECK_EQ(refusal("restart t 4294967296"), std::string("invalid_instance"));
+    CHECK(!ParseStart("restart t 0").start.has_value());
+}
+
+DOJO_TEST(BrcStimKillsTwoSecondsIntoThePullAndSamplesOneSecondLater)
+{
+    static_assert(QuickKillAfterMs == 2000 && QuickKillLimitMs == 5000, "two seconds in, inside the registered 5 s");
+    static_assert(QuickSampleMs == 1000, "the auras are counted one second after the kill");
+
+    QuickKill clock;
+    CHECK(!clock.KillDue(100000));
+    clock.Engaged(10000);
+    clock.Engaged(11000);  // only the first sight of the pull counts
+    CHECK(!clock.KillDue(10000 + QuickKillAfterMs - 1));
+    CHECK(clock.KillDue(10000 + QuickKillAfterMs));
+    CHECK(!clock.SampleDue(20000));
+    clock.Killed(12000);
+    CHECK(!clock.KillDue(13000));
+    CHECK(clock.InTime());
+    CHECK(!clock.SampleDue(12000 + QuickSampleMs - 1));
+    CHECK(clock.SampleDue(12000 + QuickSampleMs));
+
+    QuickKill late;
+    late.Engaged(0);
+    late.Killed(QuickKillLimitMs);
+    CHECK(late.InTime());
+    QuickKill tooLate;
+    tooLate.Engaged(0);
+    tooLate.Killed(QuickKillLimitMs + 1);
+    CHECK(!tooLate.InTime());
+    QuickKill never;
+    CHECK(!never.InTime());
+    QuickKill backwards;
+    backwards.Engaged(5000);
+    backwards.Killed(4000);  // a clock that went back is no kill in time
+    CHECK(!backwards.InTime());
+}
+
+DOJO_TEST(BrcStimCountsEachBossAuraEachPlayerStillHas)
+{
+    std::vector<uint32_t> const corla = { 75697, 75732, 75823 };
+    CHECK_EQ(AurasLeft({}, corla), 0u);
+    CHECK_EQ(AurasLeft({ { 1, 2, 3 } }, corla), 0u);
+    CHECK_EQ(AurasLeft({ { 75697 } }, corla), 1u);
+    CHECK_EQ(AurasLeft({ { 75697, 75697, 75732 } }, corla), 2u);  // a player's aura counts once, however many times
+    CHECK_EQ(AurasLeft({ { 75697 }, { 75697, 75823 }, {} }, corla), 3u);
+    CHECK_EQ(AurasLeft({ { 75697 } }, {}), 0u);  // Karsh leaves none
+}
+
+DOJO_TEST(BrcStimRingsSpotsAroundTheirCentre)
+{
+    std::vector<Spot> const ring = Ring({ 10.0f, 20.0f, 5.0f }, 25.0f, 16);
+    CHECK_EQ(ring.size(), std::size_t(16));
+    if (ring.size() != 16)
+        return;
+    for (Spot const& s : ring)
+    {
+        CHECK(std::fabs(std::hypot(s.x - 10.0f, s.y - 20.0f) - 25.0f) < 0.01f);
+        CHECK_EQ(s.z, 5.0f);
+    }
+    CHECK(std::fabs(ring[0].x - 35.0f) < 0.01f);
+    CHECK(std::fabs(ring[0].y - 20.0f) < 0.01f);
+    CHECK(std::fabs(ring[4].x - 10.0f) < 0.01f);
+    CHECK(std::fabs(ring[4].y - 45.0f) < 0.01f);
+    CHECK(Ring({}, 5.0f, 0).empty());
+}
+
+DOJO_TEST(BrcStimPullsAPuppyFromTheFirstReachableSpotNobodyElseWouldSee)
+{
+    std::vector<Watcher> const others = { { { 0.0f, 0.0f, 0.0f }, 20.0f }, { { 100.0f, 0.0f, 0.0f }, 10.0f } };
+    // Beauty at the origin sees 20 yd, so with the 8 yd margin a spot must be more than 28 yd from her.
+    std::vector<Candidate> const candidates = {
+        { { 28.0f, 0.0f, 0.0f }, true },   // exactly aggro + margin: not clear
+        { { 40.0f, 0.0f, 0.0f }, false },  // clear, but the puppy has no path there
+        { { 0.0f, 29.0f, 0.0f }, true },   // clear of both
+        { { 0.0f, 50.0f, 0.0f }, true },
+    };
+    std::optional<std::size_t> const spot = PullSpot(candidates, others);
+    CHECK(spot.has_value());
+    CHECK_EQ(spot.value_or(99), std::size_t(2));
+
+    // Height counts: a spot right above a watcher is no further from it than its height.
+    CHECK(!PullSpot({ { { 0.0f, 0.0f, 27.0f }, true } }, others).has_value());
+    CHECK(PullSpot({ { { 0.0f, 0.0f, 29.0f }, true } }, others).has_value());
+    // Near the second watcher (10 yd + 8).
+    CHECK(!PullSpot({ { { 85.0f, 0.0f, 0.0f }, true } }, others).has_value());
+    CHECK(PullSpot({ { { 85.0f, 0.0f, 0.0f }, true } }, others, 4.0f).has_value());
+    CHECK(!PullSpot({}, others).has_value());
+    CHECK(PullSpot({ { { 1.0f, 1.0f, 1.0f }, true } }, {}).has_value());
+}
+
+DOJO_TEST(BrcStimKeepsBeautyOutOnlyIfSheNeverJoins)
+{
+    PuppyWatch watch;
+    CHECK(watch.BeautyOut());
+    CHECK_EQ(watch.Pulls(), 0u);
+    watch.SawBeauty(false);
+    watch.Pulled(true);
+    watch.Pulled(false);  // a pull the puppy never answered is no pull
+    watch.SawBeauty(false);
+    CHECK(watch.BeautyOut());
+    CHECK_EQ(watch.Pulls(), 1u);
+    watch.Pulled(true);
+    CHECK_EQ(watch.Pulls(), 2u);
+    watch.SawBeauty(true);
+    watch.SawBeauty(false);  // once in, she stays counted in
+    CHECK(!watch.BeautyOut());
+}
