@@ -36,9 +36,10 @@ def add_parser(sub) -> None:
     offline.add_argument("--baseline", action="store_true",
                          help="naxx-poison-hall only, on a build without the fix: the red receipt, passed only if a "
                               "member was hit by Living Poison or died in the hall")
-    offline.add_argument("--reference", type=Path,
-                         help="naxx-poison-hall candidate runs: the red baseline run's report.json, whose Grobbulus "
-                              "engagement + 45 s bounds the candidate's")
+    offline.add_argument("--reference", type=Path, nargs="+",
+                         help="naxx-poison-hall candidate runs: the red baseline runs' report.json files (1-3); the "
+                              "earliest Grobbulus engagement among them + 45 s bounds the candidate's, or 600 s from "
+                              "ready when none of three valid red runs engaged")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))

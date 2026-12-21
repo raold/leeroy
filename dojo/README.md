@@ -67,12 +67,19 @@ hall: the corridor box), whether each member inside the hall is hazard-aware
 (every 500 ms, from the hazard job's last pass) and Grobbulus' engagement; the
 run stops at the engagement, a wipe or 15 minutes. After teardown it counts
 members still carrying non-combat avoid aoe. `--baseline`, on a build without
-the fix, is the red receipt: a hit (the larger of the fixture's count and
-`living_poison_minute`) or a death in the hall. A candidate run needs
-`--reference <the red run's report.json>` and passes with no hit, no death in
-the hall, every inside sample aware, Grobbulus engaged no later than the red
-run's engagement + 45 s, cleanup, and no non-combat avoid aoe after teardown;
-three consecutive passing runs are the receipt. The humanizer's world-thread
+the fix, is the red receipt: a valid run with a hit (the larger of the
+fixture's count and `living_poison_minute`) or a death in the hall, whether or
+not it went on to engage Grobbulus. A candidate run needs `--reference` with
+the red runs' `report.json` files and passes with no hit, no death in the
+hall, every inside sample aware, Grobbulus engaged in time, cleanup, and no
+non-combat avoid aoe after teardown; three consecutive passing runs are the
+receipt. The timing bar was pre-registered with the PM (2026-12-21). Red is
+run up to three times. The reference is the earliest engagement among the valid
+red runs that engaged, and a candidate must engage no later than it + 45 s. If
+three valid red runs all failed to engage (unaware members can die in the hall
+first), the bound falls back to Grobbulus engaged within 600 s of ready. Fewer
+red runs without an engagement are refused (run red again), and with no valid
+red run at all the case is reworked before any candidate counts. The humanizer's world-thread
 time (`humanizer_minute world_us`) is reported, not judged; add `--profile` for
 pmon timings.
 

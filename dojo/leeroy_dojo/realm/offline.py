@@ -327,17 +327,18 @@ def prepare_fixture(layout, log=print):
 def run(layout, *, target, toc_worm_support=False, profile=False, baseline=False, reference=None, log=print):
     if target not in TARGETS:
         raise LayoutError("unsupported offline target")
-    reference_ms = None
+    hall_timing = None
     if target != HALL and (baseline or reference is not None):
         raise LayoutError("--baseline and --reference are for naxx-poison-hall")
     if baseline and reference is not None:
         raise LayoutError("a red baseline is judged on its own; --reference is for candidate runs")
     if target == HALL and not baseline:
-        # A candidate is judged against the red run's own engagement: refuse before spending a run without one.
-        from .offline_hall import reference_ms as hall_reference
-        reference_ms = hall_reference(Path(reference)) if reference is not None else None
-        if reference_ms is None:
-            raise LayoutError("naxx-poison-hall candidate runs need --reference <an engaged red run's report.json>")
+        # A candidate's engagement bound comes from the red runs (offline_hall.timing): refuse before spending a run
+        # without one.
+        from .offline_hall import timing
+        hall_timing, why = timing([Path(path) for path in reference or []])
+        if hall_timing is None:
+            raise LayoutError(f"naxx-poison-hall candidate runs need --reference <1-3 red runs' report.json>: {why}")
     if toc_worm_support and TARGETS[target][0] not in {"toc", "toc-full"}:
         raise LayoutError("worm support requires a ToC encounter target")
     if world.running(layout):
@@ -361,7 +362,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, baseline=False
     report["profile_requested"] = profile
     if target == HALL:
         report["hall_baseline"] = baseline
-        report["hall_reference_ms"] = reference_ms
+        report["hall_timing"] = hall_timing
     if target in FULL_ROUTES:
         count, required = FULL_ROUTES[target]
         report["route"] = dict(required_bosses=required, unverified_bosses=[i for i in range(count) if i not in required],
@@ -598,8 +599,10 @@ def run(layout, *, target, toc_worm_support=False, profile=False, baseline=False
             if target == HALL:
                 # Judged whatever the run's outcome: a red receipt is the hits and deaths, even when the run timed out.
                 from .offline_hall import judge as hall_judge
-                hall_ok = hall_judge(report, out, baseline=baseline, reference_ms=reference_ms)
-                report["ok"] = report["ok"] and hall_ok
+                hall_ok = hall_judge(report, out, baseline=baseline, timing=hall_timing)
+                # Red is proven engaged or not: a baseline run passes on its own verdict (which needs cleanup) and a
+                # clean run; a candidate also needs Grobbulus reached.
+                report["ok"] = (hall_ok and "error" not in report) if baseline else (report["ok"] and hall_ok)
             if target in ANCHOR_TARGETS:
                 # Judged whatever the run's outcome: a baseline's fan-out is the receipt's point even when it timed out.
                 from .offline_anchor import judge as anchor_judge
