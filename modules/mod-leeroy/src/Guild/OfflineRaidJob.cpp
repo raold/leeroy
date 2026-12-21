@@ -2572,6 +2572,8 @@ OfflineFighters OfflineRaidFighters()
     if (!active || active->mode != RaidJobMode::Offline || active->stage != Stage::Running || !active->event.instanceId)
         return out;
     out.leader = active->command.leaderGuid;
+    out.map = active->command.mapId;
+    out.instance = active->event.instanceId;
     for (Member const& member : active->members)
     {
         if (member.finished || member.abandoned)
