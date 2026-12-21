@@ -39,9 +39,11 @@ only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
-import re
-import statistics
 from dataclasses import dataclass, field
+
+from . import gates as g
+from .gates import (COUNT, FIELD, IDS, INT, NUMBER, RATE, WORLD_READY, Boot, Gate, LoadIds,  # noqa: F401
+                    Malformed, Run, map_line)
 
 BOSSES = ("romogg", "corla", "karsh", "beauty", "obsidius")
 WINDOWS_MS = {"romogg": (40000, 100000), "corla": (40000, 100000), "karsh": (45000, 120000),
@@ -72,95 +74,19 @@ STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag"},
         "puppy": {"beauty_out": "flag", "pulls": "count"},
         "xp": {"level": "count", "gained": "count", "needed": "count1"}}
 
-FIELD = re.compile(r"(\w+)=(\S*)")
-COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
-RATE, IDS = re.compile(r"\d+(?:\.\d+)?"), re.compile(r"(?:\d+(?:,\d+)*)?")
-NUMBER = re.compile(r"\b\d+\b")
-WORLD_READY = re.compile(r"WORLD: World Initialized In \d+ Minutes \d+ Seconds")
-MAP_LINE = re.compile(r"\bmap(?:\W|_){0,3}(?:id(?:\W|_){0,3})?645\b", re.IGNORECASE)
+MAP_LINE = map_line(645)
 
 
-class Malformed(ValueError):
-    """A line or record that does not meet the contract. Its message names only contract fields."""
-
-
-@dataclass
-class Run:
-    record: dict | None
-    lines: list[str]
-    manual: bool = False
-    crashed: bool = False
-    no_lines: str | None = None  # why the runner could not assemble its lines (brc_runs), ids and counts only
-
-
-@dataclass(frozen=True)
-class LoadIds:
-    entries: frozenset[int]
-    guids: frozenset[int]
-    spells: frozenset[int]
-    scripts: frozenset[str]
-
-
-@dataclass(frozen=True)
-class Boot:
-    lines: tuple[str, ...]   # the boot log from the world's start to the first run
-    errors: tuple[str, ...]  # its error and warning lines
-
-
-@dataclass
-class Gate:
-    name: str
-    verdict: str  # pass, fail, no data, report
-    detail: str
-
-
-def _raw(lines, tag: str) -> list[dict[str, str]]:
-    """The key=value fields after `tag`, one dict per line that carries it; a key twice on a line is malformed."""
-    marker = re.compile(rf"(?:^|\s){re.escape(tag)}(?:\s|$)")
-    out = []
-    for line in lines:
-        m = marker.search(line)
-        if not m:
-            continue
-        pairs = FIELD.findall(line[m.end():])
-        fields = dict(pairs)
-        if len(fields) != len(pairs):
-            raise Malformed(f"{tag}: a field twice")
-        out.append(fields)
-    return out
+_raw = g.raw
+_whole = g.whole
 
 
 def _typed(raw: dict[str, str], schema: dict, tag: str) -> dict:
-    out = {}
-    for name, kind in schema.items():
-        if name not in raw:
-            raise Malformed(f"{tag}: no {name}")
-        v = raw[name]
-        if kind in ("count", "count1") and COUNT.fullmatch(v) and (kind == "count" or int(v) >= 1):
-            out[name] = int(v)
-        elif kind == "int" and INT.fullmatch(v):
-            out[name] = int(v)
-        elif kind == "flag" and v in ("0", "1"):
-            out[name] = int(v)
-        elif kind == "rate" and RATE.fullmatch(v):
-            out[name] = float(v)
-        elif kind == "ids" and IDS.fullmatch(v):
-            out[name] = tuple(int(x) for x in v.split(",")) if v else ()
-        elif kind == "boss" and v in BOSSES:
-            out[name] = v
-        elif isinstance(kind, tuple) and v in kind:
-            out[name] = v
-        else:
-            raise Malformed(f"{tag}: bad {name}")
-    return out
+    return g.typed(raw, schema, tag, BOSSES)
 
 
 def _rows(lines, tag: str, schema: dict) -> list[dict]:
-    return [_typed(raw, schema, tag) for raw in _raw(lines, tag)]
-
-
-def _whole(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return g.rows(lines, tag, schema, BOSSES)
 
 
 @dataclass
@@ -193,19 +119,9 @@ class _Parsed:
         return p
 
     def _record(self):
-        rec = self.run.record
-        if rec is None and self.run.crashed:
-            return
-        if not isinstance(rec, dict):
-            raise Malformed("record: missing")
-        killed, duration, deaths = rec.get("bossesKilled"), rec.get("durationS"), rec.get("deaths")
-        if not _whole(killed) or not _whole(duration):
-            raise Malformed("record: bad bossesKilled or durationS")
-        if isinstance(deaths, list):
-            deaths = len(deaths)
-        if not _whole(deaths):
-            raise Malformed("record: bad deaths")
-        self.killed, self.duration, self.deaths = killed, duration, deaths
+        got = g.read_record(self.run)
+        if got is not None:
+            self.killed, self.duration, self.deaths = got
 
     def _encounter(self):
         rows = _rows(self.run.lines, "brc_encounter", ENCOUNTER)
@@ -261,121 +177,35 @@ class _Parsed:
             return None
         return self.killed == 5 and self.duration <= CLEAR_LIMIT_S
 
-
-def _problem(runs: list[_Parsed], size: int, kinds: tuple[str, ...]) -> str | None:
-    if len(runs) != size:
-        return f"{len(runs)} runs; the bar needs {size}"
-    for i, p in enumerate(runs, 1):
-        for kind in kinds:
-            if kind in p.bad:
-                return f"run {i}: {p.bad[kind]}"
-    return None
+    def clear_problem(self) -> str:
+        return self.bad["record"]
 
 
-def _ratio(runs: list[_Parsed], ok, need: int, label: str):
-    good = sum(1 for p in runs if ok(p))
-    return good >= need, f"{label} {good}/{len(runs)} (needs {need})"
-
-
-def _every(population: list[_Parsed], ok, label: str):
-    if not population:
-        return None, f"{label}: no runs to judge"
-    bad = sum(1 for p in population if not ok(p))
-    return bad == 0, f"{label} {len(population) - bad}/{len(population)}"
-
-
-def _gate(name: str, parts: list) -> Gate:
-    detail = "; ".join(d for _, d in parts)
-    if any(ok is None for ok, _ in parts):
-        return Gate(name, "no data", detail)
-    return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
+_problem, _ratio, _every, _gate = g.problem, g.ratio, g.every, g.gate
 
 
 def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of) -> Gate:
-    problem = _problem(runs, SET_82, kinds)
-    if problem:
-        return Gate(name, "no data", problem)
-    return _gate(name, parts_of(runs))
+    return g.set_gate(name, runs, SET_82, kinds, parts_of)
 
 
 def _load(boot, ids: LoadIds) -> Gate:
-    sizes = {"entries": len(ids.entries), "guids": len(ids.guids), "spells": len(ids.spells)}
-    if sizes != LOAD_COUNTS or not ids.scripts:
-        return Gate("G1", "no data", "Blackrock Caverns ids " + " ".join(f"{k}={v}/{LOAD_COUNTS[k]}"
-                                                                       for k, v in sizes.items())
-                    + f" scripts={len(ids.scripts)}")
-    if boot is None:
-        return Gate("G1", "no data", "no boot log")
-    if not any(WORLD_READY.search(line) for line in boot.lines):
-        return Gate("G1", "no data", f"the boot log ({len(boot.lines)} lines) never reached World Initialized")
-    numbered = ids.entries | ids.guids | ids.spells
-    named: set[str] = set()
-    hits = 0
-    for line in boot.errors:
-        line_ids = {str(n) for n in {int(x) for x in NUMBER.findall(line)} & numbered}
-        if MAP_LINE.search(line):
-            line_ids.add("map 645")
-        line_ids |= {f"script {i}" for i, s in enumerate(sorted(ids.scripts)) if s in line}
-        if line_ids:
-            hits += 1
-            named |= line_ids
-    if hits:
-        return Gate("G1", "fail", f"{hits} boot lines name Blackrock Caverns ids: {', '.join(sorted(named))}")
-    return Gate("G1", "pass", f"{len(boot.errors)} error and warning lines, none names a Blackrock Caverns id")
+    return g.load(boot, ids, LOAD_COUNTS, 645, "Blackrock Caverns")
 
 
 def _clears(name: str, runs: list[_Parsed], size: int, need: int) -> Gate:
-    if len(runs) != size:
-        return Gate(name, "no data", f"{len(runs)} runs; the bar needs {size}")
-    states = [p.cleared() for p in runs]
-    if None in states:
-        return Gate(name, "no data", f"run {states.index(None) + 1}: {runs[states.index(None)].bad['record']}")
-    cleared = sum(states)
-    crashed = sum(1 for p in runs if p.run.crashed)
-    manual = sum(1 for p in runs if p.run.manual)
-    return Gate(name, "pass" if cleared >= need else "fail",
-                f"{cleared}/{size} cleared (needs {need}); crashed {crashed}, manual {manual}")
+    return g.clears(name, runs, size, need)
 
 
 def _fight_length(runs: list[_Parsed]):
-    parts = []
-    for boss in BOSSES:
-        kills = [p.done[boss]["ms"] for p in runs if boss in p.done]
-        if not kills:
-            parts.append((None, f"{boss}: no kills"))
-            continue
-        lo, hi = WINDOWS_MS[boss]
-        median, fastest = statistics.median(kills), min(kills)
-        parts.append((lo <= median <= hi and fastest >= MIN_KILL_MS,
-                      f"{boss} median {median / 1000:.3f} s ({lo // 1000}-{hi // 1000}), fastest "
-                      f"{fastest / 1000:.3f} s, kills {len(kills)}"))
-    return parts
+    return g.fight_length(runs, BOSSES, WINDOWS_MS, MIN_KILL_MS)
 
 
 def _deaths(runs: list[_Parsed]):
-    cleared = [p.deaths for p in runs if p.cleared()]
-    parts = [(statistics.median(cleared) <= 2, f"median deaths a clear {statistics.median(cleared):g} (max 2)")
-             if cleared else (None, "deaths a clear: no cleared run")]
-    for boss in BOSSES:
-        kill_deaths = [p.done[boss]["deaths"] for p in runs if boss in p.done]
-        parts.append((statistics.median(kill_deaths) <= 1,
-                      f"{boss} kill-pull deaths median {statistics.median(kill_deaths):g} (max 1)")
-                     if kill_deaths else (None, f"{boss}: no kills"))
-        wipes = sum(1 for p in runs if boss in p.wiped)
-        parts.append((wipes <= 2, f"{boss} wiped in {wipes}/{len(runs)} runs (max 2)"))
-    return parts
+    return g.deaths(runs, BOSSES)
 
 
 def _not_trivial(runs: list[_Parsed]):
-    medians = {}
-    for boss in BOSSES:
-        rates = [p.kills[boss]["tank_loss_pct_s"] for p in runs if boss in p.kills]
-        if not rates:
-            return [(None, f"{boss}: no kill lines")]
-        medians[boss] = statistics.median(rates)
-    hard = [b for b, m in medians.items() if m >= 2.0]
-    return [(len(hard) >= 3, f"{len(hard)} bosses at 2%/s or more (needs 3): "
-                             + " ".join(f"{b}={m:.2f}" for b, m in medians.items()))]
+    return g.not_trivial(runs, BOSSES, 3)
 
 
 def _mechanics(runs: list[_Parsed]):
@@ -401,17 +231,7 @@ def _mechanics(runs: list[_Parsed]):
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
     """Every line given for one stimulus, typed; a line naming another stimulus (or none), or an xp line at any level
     but XP_LEVEL, is malformed."""
-    try:
-        rows = []
-        for raw in _raw(stimuli.get(name, []), "dojo_brc_stim"):
-            if raw.get("name") != name:
-                raise Malformed(f"stimulus {name}: a line of another stimulus")
-            rows.append(_typed(raw, STIM[name], f"stimulus {name}"))
-            if name == "xp" and rows[-1]["level"] != XP_LEVEL:
-                raise Malformed(f"stimulus xp: level {rows[-1]['level']}, not {XP_LEVEL}")
-    except Malformed as e:
-        return None, str(e)
-    return (rows, "") if rows else (None, f"no {name} stimulus")
+    return g.stim(stimuli, name, "dojo_brc_stim", STIM, XP_LEVEL, BOSSES)
 
 
 def _wipe_restart(stimuli: dict) -> Gate:
@@ -439,11 +259,7 @@ def _quick_kill(stimuli: dict) -> Gate:
 
 def _xp(stimuli: dict) -> Gate:
     rows, why = _stim(stimuli, "xp")
-    if rows is None:
-        return Gate("G10", "no data", why)
-    inside = [30 * s["needed"] <= 100 * s["gained"] <= 36 * s["needed"] for s in rows]
-    shares = " ".join(f"{100 * s['gained'] / s['needed']:.3f}%" for s in rows)
-    return Gate("G10", "pass" if all(inside) else "fail", f"{sum(inside)}/{len(rows)} inside 30-36%: {shares}")
+    return g.xp(rows, why, "G10")
 
 
 def _puppy(stimuli: dict) -> Gate:
@@ -464,19 +280,7 @@ def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
     entered at XP_LEVEL, before the mech line), and why there are none. Below cap XP_LEVEL + 1 a clear at XP_LEVEL gains
     nothing to judge: no lines, so G10 is no data, never a fail. A line the contract refuses is kept, so the judge
     refuses it in turn."""
-    if cap <= XP_LEVEL:
-        return [], f"cap {cap}: S5 needs a cap of {XP_LEVEL + 1} or more"
-    out = []
-    for run in runs:
-        for line in run.lines:
-            try:
-                raw = _raw([line], "dojo_brc_stim")
-            except Malformed:
-                out.append(line)
-                continue
-            if raw and raw[0].get("name") == "xp":
-                out.append(line)
-    return out, ""
+    return g.xp_lines(runs, cap, "dojo_brc_stim", XP_LEVEL)
 
 
 def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
@@ -555,5 +359,4 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     return [gates[n] for n in ORDER]
 
 
-def summary(gates: list[Gate]) -> str:
-    return "\n".join(f"{g.name} {g.verdict}: {g.detail}" for g in gates)
+summary = g.summary
