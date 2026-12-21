@@ -320,6 +320,59 @@ enum class SlotRelease { Keep, Wait, Release };
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,
     std::uint32_t heldMembers);
 
+// A member heroic's teardown waits until every body it holds is in its copy or back at its origin. A held body that
+// wandered off by itself (live 2026-12-20: guid 363 within 1.5 s of grouping, three more within hours) never comes
+// back on its own: the job holds it, so nothing else moves it, and DecideSlotRelease keeps the slot because it is held
+// (15 h, and every cast body fenced busy:training_cleanup meanwhile). So once that rule's ten minutes have run, the
+// job returns such a body to the origin it recorded, as its teardown returns the bodies it sent in, and the teardown
+// then finishes on its own proofs (disband checkpoint, handback, settled receipt). Never a body with a training
+// journal (left as it is), another owner as well, or one between maps. Ordinary offline raids and benchmarks keep
+// the rule above. A body busy with someone (a fight, a duel or other PvP, a trade or invite, a pending bind, a queue) is
+// skipped for that tick, and a body that keeps leaving is returned at most StrayReturnLimit times.
+struct HeldBody
+{
+    bool placed = false; // In the job's copy or at its recorded origin.
+    bool trainingJournal = false;
+    bool otherOwner = false;
+    bool teleporting = false;
+    bool busy = false;
+    std::uint32_t returns = 0;
+};
+inline constexpr std::uint32_t StrayReturnLimit = 20;
+bool ReturnHeldBody(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body);
+// The body ReturnHeldBody would return but for its StrayReturnLimit: log cleanup_return_exhausted once.
+bool StrayReturnsExhausted(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body);
+
+// What the game sees of one held body, before it is reduced to the facts above.
+struct StrayObservation
+{
+    bool inCopy = false, atOrigin = false;
+    bool journal = false, runTouched = false; // A run that touched the roster's settings is restored only in place.
+    bool realmOwner = false, dummyTrial = false, trainingDc = false;
+    bool teleporting = false;
+    bool combat = false, pvp = false, dealing = false, pendingBind = false, queued = false;
+    std::uint32_t returns = 0;
+};
+HeldBody StrayReturnFacts(StrayObservation const& seen);
+
+// Past its disband a member heroic still has to hand each body back and persist that. Releasing its slot meanwhile
+// hands the rest to recovery, which accepts a body only where it stands, so one that walked off would fence the
+// roster for good. Keep the slot while a handback is pending, for at most OfflineSlotReleaseMs after the disband.
+bool HoldSlotForHandbacks(bool memberDungeon, bool disbanded, bool handbackPending, std::uint32_t sinceDisbandMs);
+
+// Whether a job may end its leader's training-run registration. The leader must be its body under the driver, in
+// the copy. A member heroic's leader may also be back at its recorded origin in the job's group (its teardown
+// returns it there), and a member heroic that is giving its slot back may end its own registration outright: no
+// training handle is ever admitted to one, so ending it restores at most the leader's DC run it adopted at start
+// (live: training_run_cleared=false).
+bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool atOriginInGroup);
+
+// Whether an offline job's pending training cleanup fences a body. A member heroic's fence is its own roster: no
+// other body carries its training state (live 2026-12-20: every cast body fenced busy:training_cleanup for 15 h).
+bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster);
+// What a pending training cleanup keeps the death-loop rescue from: a member heroic's five only, or every body.
+char const* TrainingCleanupSkipScope(bool controllerPending, bool rosterOnly);
+
 // Configuration may release the cast pins while a job is running. These checks also apply during setup/restarts,
 // before the running-only policy can meaningfully count members or inspect encounter state.
 std::string OfflineRaidStopReason(bool humanOnline, bool moduleEnabled, bool keepCast,

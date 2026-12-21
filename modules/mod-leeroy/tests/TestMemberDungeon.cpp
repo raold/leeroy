@@ -244,6 +244,40 @@ LEEROY_TEST(MemberDungeonHandbacksBelongToOneStartAndSurviveOnlyAsVerifiedEviden
     CHECK(!DungeonStoredEvidence("original",10,1,0,unknown));
 }
 
+// Live 2026-12-21: heroic 87ab1cfe's five were abandoned when its group was disbanded under it, and the receipt could
+// never settle, since every changed body still needed a handback. An abandoned body has none to wait for. Abandoning
+// a body in the same write as the settle stays refused.
+LEEROY_TEST(MemberDungeonAbandonedBodiesNeedNoHandbackToSettle)
+{
+    using Json=nlohmann::json;
+    Json failure={{"type","job"},{"id","lost"},{"kind","member_dungeon"},{"state","failed"},
+        {"reason","cleanup_failed:setup:teleporting:entry_refused"},{"guids",{101,102,103,104,105}},
+        {"instance_id",47},{"kills",0},{"wipes",0}};
+    Json row={{"version",1},{"map",602},{"difficulty",1},{"stage","tearing_down"},{"slot",false},
+        {"settled",false},{"guild",21},{"human",1},{"leader",101},{"roster",{101,102,103,104,105}},
+        {"bodies",Json::array()},{"group",90},{"instance",47},{"issued_ms",1},{"terminal",failure},
+        {"terminal_ms",60000},{"failure_verified_ms",70000},{"handbacks",Json::object()}};
+    for (unsigned guid=101; guid<=105; ++guid)
+        row["bodies"].push_back({{"guid",guid},{"map",1},{"x",10},{"y",2},{"z",8},{"o",0},
+            {"raid",0},{"dungeon",0},{"leader",false},{"changed",true},{"moved",guid==101},
+            {"returned",false},{"abandoned",true}});
+    CHECK(DungeonStoredEvidence("lost",19,0,0,row));
+    auto settled=DungeonTerminalUpdate(row,nullptr,true,800000);
+    CHECK(settled["settled"]==true && settled["slot"]==false && settled["terminal"]==failure);
+    CHECK(DungeonWriteAllowed("lost",19,row,settled,800000));
+    CHECK(DungeonStoredEvidence("lost",20,0,1,settled));
+    // A changed body that is not abandoned still needs its own handback.
+    auto kept=row;
+    kept["bodies"][1]["abandoned"]=false;
+    CHECK(DungeonStoredEvidence("lost",19,0,0,kept));
+    auto early=DungeonTerminalUpdate(kept,nullptr,true,800000);
+    CHECK(!DungeonWriteAllowed("lost",19,kept,early,800000));
+    CHECK(!DungeonStoredEvidence("lost",20,0,1,early));
+    auto abandoning=early;
+    abandoning["bodies"][1]["abandoned"]=true;
+    CHECK(!DungeonWriteAllowed("lost",19,kept,abandoning,800000));
+}
+
 LEEROY_TEST(MemberDungeonFailedTerminalMustBeVerifiedBeforeItsSlotClockStarts)
 {
     using Json=nlohmann::json;

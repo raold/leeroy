@@ -98,7 +98,7 @@ bool Busy(Player* bot)
     return Realm::RealmOwns(guid) || Guild::GroupHasRealmOwner(bot->GetGroup())
         || Guild::OfflineRaidOwns(guid) || Training::DummyTrialOwns(guid)
         || Training::TrainingDcOwns(guid) || Training::HasTrainingJournal(guid)
-        || Training::TrainingCleanupPending() || Guild::OfflineTrainingCleanupPending();
+        || Training::TrainingCleanupPending() || Guild::OfflineTrainingCleanupFences(guid);
 }
 Facts ReadFacts(Player* bot)
 {
