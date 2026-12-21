@@ -1074,6 +1074,40 @@ holds one case per line kind and stimulus: the native tests format each case byt
 and `dojo/tests/test_brc_lines_golden.py` reads each line back through the judge's own
 parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
 
+### Blackrock Caverns gate: the observer
+
+`src/Runtime/DojoBrcObserver.cpp` (training builds with offline acceptance only, so dungeon-clear is in the core;
+it needs playerbots' production patch 0092 and the dojo's 0005, which every dojo checkout of main carries) writes
+those lines to `Server.log` under `module.dojo`. It keeps one run (`Dojo::Brc::Run`, in the Lib with native tests) for
+each map 645 instance: the instance's creation opens it with a pool line for each pool that has a creature spawn on map
+645 (spawned count, `max_limit`, the entries spawned), and its last player leaving closes it with the fight line of
+each pull still open (a wipe) and then the mech line. A party back in a closed instance opens a second span for the
+same instance, which the runner calls no data rather than merging. Each second on the instance's own map update it
+reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose run is enabled)
+and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every hook returns at
+once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
+them. Ids it cannot include from mod-leeroy (a dojo core may build without it) are in `Dojo::Brc::Id`, which
+`dojo/tests/test_brc_ids.py` checks against mod-leeroy's scripts, patch 0092 and the judge.
+
+Every counter covers the whole run except the chain flags. `chain_up` and `chain_first` come from the pull Rom'ogg
+died in: a chain (40447) seen alive or dying in it, and every such chain dead before him. `skull_casts` counts his
+Skullcracker casts that went off, `skull_hits` the hits on players with damage by it or the spell it triggers.
+`zealots_evolved` counts zealots seen as 39987, `mind_controlled` each Twilight Evolution on a player (a refresh is
+the same control), `karsh_armour` each fresh 75846 on Karsh and `karsh_stacks_max` its most stacks. `obsidius_69`
+and `obsidius_34` are the first and second Transformation casts of each Obsidius pull. `dark_command_interrupts`
+counts Dark Command cut short while Corla is alive, in combat and not evading and its target lives (an interrupt, a
+stun or a silence): its spell row's school mask is 0, so the interrupt's school lockout locks nothing and cannot tell
+an interrupt apart. `raz_area2` and `wardens_dead_at_engage` are read at Obsidius' first engage; `raz_stall_near`
+counts the seconds dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run
+uncleared, which C1 does not read). `beam_on_player` counts Evolution stacks landing on players. `beam_left` counts a
+player's Evolution running out at 70 stacks or more (taken at death or at 100 is not leaving); its clock stops at the
+player's next stack, its death, Corla's end or the party leaving, and `beam_return_s_max` is the longest. A zealot's
+own stacks come every 0.4 s while nobody stands in its beam; a gap of 1 s or more ends a stretch, and
+`zealot_unbeamed_s_max` is the longest stretch. Both are whole seconds rounded up, so a bar on them never passes a time
+over it. `flicker_max_10s` comes from the plan hook, credited to the one open run (with none or two open, a plan is
+nobody's), and `tank_released` counts Karsh tank plans turning Stuck (the first plan a bot has is no change, as the
+hook defines it). A flat line is written once a run for each amount a FLAT spell's first stack on a player shows.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
