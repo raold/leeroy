@@ -151,6 +151,7 @@ struct Member
     uint32 returnRetryAt = 0;
     uint32 masterRepairs = 0;
     uint32 strayReturns = 0;
+    bool strayExhausted = false;
     OfflineRecall recall{};
 };
 
@@ -2087,17 +2088,27 @@ void ReturnStrayHeld(Job& job, bool reported, uint32 since)
         auto const queue = sLFGMgr->GetState(player->GetGUID());
         seen.queued = queue != lfg::LFG_STATE_NONE && queue != lfg::LFG_STATE_RAIDBROWSER;
         seen.returns = member.strayReturns;
+        auto const body = StrayReturnFacts(seen);
         // Skipped bodies keep their retry clock: a busy one is tried again on the next tick.
-        if (!ReturnHeldBody(Dungeon(job), reported, since, StrayReturnFacts(seen))
-            || !RaidReturnReady(true, member.returnIssued, job.stageElapsed, member.returnRetryAt)) continue;
+        if (!ReturnHeldBody(Dungeon(job), reported, since, body))
+        {
+            if (!member.strayExhausted && StrayReturnsExhausted(Dungeon(job), reported, since, body))
+            {
+                member.strayExhausted = true; // From here cleanup_held, as for any other held body.
+                LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_return_exhausted guid={} returns={} after_ms={}",
+                    job.event.id, member.guid, member.strayReturns, since);
+            }
+            continue;
+        }
+        if (!RaidReturnReady(true, member.returnIssued, job.stageElapsed, member.returnRetryAt)) continue;
         if (!Checkpoint(job, "return_member", member.guid)) return;
         Revive(player);
         member.returnIssued = player->TeleportTo(member.origin);
         // Not the teardown's 5 s: a body that keeps wandering must not cost a receipt write every few seconds.
         member.returnRetryAt = AdvanceElapsed(job.stageElapsed, 30000);
-        if (++member.strayReturns == 1 || member.strayReturns % 50 == 0)
-            LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_return guid={} issued={} returns={} after_ms={}",
-                job.event.id, member.guid, member.returnIssued, member.strayReturns, since);
+        ++member.strayReturns; // At most StrayReturnLimit lines per body.
+        LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_return guid={} issued={} returns={} after_ms={}",
+            job.event.id, member.guid, member.returnIssued, member.strayReturns, since);
     }
 }
 

@@ -207,12 +207,15 @@ SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t
 bool ReturnHeldBody(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body)
 {
     return memberDungeon && !body.placed && !body.trainingJournal && !body.otherOwner && !body.teleporting
-        && !body.busy && DecideSlotRelease(false, failedReported, sinceReportMs, 0) == SlotRelease::Release;
+        && !body.busy && body.returns < StrayReturnLimit
+        && DecideSlotRelease(false, failedReported, sinceReportMs, 0) == SlotRelease::Release;
 }
 
-bool StrayReturnsExhausted(bool, bool, std::uint32_t, HeldBody const&)
+bool StrayReturnsExhausted(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body)
 {
-    return false;
+    HeldBody fresh = body;
+    fresh.returns = 0;
+    return body.returns >= StrayReturnLimit && ReturnHeldBody(memberDungeon, failedReported, sinceReportMs, fresh);
 }
 
 HeldBody StrayReturnFacts(StrayObservation const& seen)
