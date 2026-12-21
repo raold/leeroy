@@ -242,7 +242,10 @@ def _has(clauses, alts):
 def game_names() -> frozenset:
     """The bosses, raids, dungeons, battlegrounds and arenas the code knows (talk/wow.py), as
     folded word tuples with and without a leading "the": a name typed in lowercase ("the lich
-    king") is as much a name as a capitalised one."""
+    king") is as much a name as a capitalised one. A one-word name that is an everyday word
+    (Blackrock Caverns' Beauty) is left out: "hey beauty" stays a phrase, and a "he" by it is
+    still checked."""
+    from leeroy_mind.talk.everyday import is_everyday
     from leeroy_mind.wow import (ARENAS, BATTLEGROUNDS, BOSS_NAMES, DUNGEON_BOSS_NAMES, DUNGEONS,
                                  ENCOUNTER_MEMBERS, RAID_INSTANCES)
     raw = [*BOSS_NAMES.values(), *DUNGEON_BOSS_NAMES.values(), *RAID_INSTANCES.values(),
@@ -251,6 +254,8 @@ def game_names() -> frozenset:
     found = set()
     for name in raw:
         words = _words(name) if isinstance(name, str) else ()
+        if len(words) == 1 and is_everyday(words[0]):
+            continue
         if words:
             found.add(words)
             if words[0] == 'the' and len(words) > 1:

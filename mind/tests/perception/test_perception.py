@@ -228,6 +228,15 @@ def test_location_contradiction():
     assert not location_contradiction("- Location: Somewhere, Northrend", maps)
 
 
+def test_the_ported_dungeons_lie_where_their_entrances_are():
+    """Throne of the Tides is entered by its portal in Dalaran, Blackrock Caverns in Blackrock
+    Mountain: a stale continent is Northrend for one and the Eastern Kingdoms for the other."""
+    maps = {"Throne of the Tides": "Throne of the Tides", "Blackrock Caverns": "Blackrock Caverns"}
+    assert not location_contradiction("Location: Throne of the Tides, Northrend", maps)
+    assert not location_contradiction("Location: Blackrock Caverns, Eastern Kingdoms", maps)
+    assert location_contradiction("Location: Blackrock Caverns, Northrend", maps)
+
+
 def test_zone_maps_take_the_bridges_pairs_over_the_minds_stale_map(db):
     maps = zone_maps(db)
     assert maps["Orgrimmar"] == "Kalimdor"  # one game line against three stale mind lines
