@@ -441,6 +441,43 @@ def test_released_slot_preserves_unreturned_bodies_and_permits_a_disjoint_propos
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("saw_failure", [True, False])
+def test_settled_failed_heroic_ends_the_hold_and_credits_nothing(tmp_path, store, clock, saw_failure):
+    """Live 87ab1cfe: failed at setup, released its slot, and settles only once recovery resolves its
+    abandoned bodies. returned=True then ends the mind's hold on the five; it is no result: no kills,
+    no game event, memory or seed, no attendance and no DKP, whether or not the failure was seen first."""
+    import asyncio
+
+    async def go():
+        rig = Rig(tmp_path, store, clock)
+        await rig.connect()
+        await rig.agree()
+        await rig.h.tick()
+        puts = []
+        rig.app.writer.put = lambda row, **kw: puts.append(row)
+        reason = "cleanup_failed:setup:teleporting:entry_refused"
+        if saw_failure:
+            await rig.app.event(rig.event("failed", reason=reason, map_id=602, returned=False, slot_held=True,
+                                         revision=12))
+            await rig.app.event(rig.event("failed", reason=reason, map_id=602, returned=False, slot_held=False,
+                                         revision=13))
+            assert heroics.holds(store.conn)[0].guids == frozenset(range(11, 16))
+        await rig.app.event(rig.event("failed", reason=reason, map_id=602, returned=True, slot_held=False,
+                                     revision=20))
+        r = rig.h.row(rig.ident)
+        assert (r["terminal"], r["reason"], r["returned"], r["kills"], r["wipes"], r["slot_held"]) == (
+            "failed", reason, 1, 0, 0, 0)
+        assert not heroics.holds(store.conn)
+        count = lambda table, where="1": store.conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}").fetchone()[0]
+        assert count("game_event", "type='member_dungeon'") == 0
+        assert count("member_heroic_encounter") == 0
+        assert count("guild_attendance") == 0 and count("dkp_ledger") == 0
+        assert puts == []
+        assert not [s for s in heroics.seeds(store.conn, clock.now(), 3, 1) if s.kind == "heroic_result"]
+
+    asyncio.run(go())
+
+
 def test_driver_waits_one_minute_eight_times_without_cast_reservation(tmp_path, store, clock):
     import asyncio
 

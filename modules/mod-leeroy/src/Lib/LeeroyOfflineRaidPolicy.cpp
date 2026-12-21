@@ -225,8 +225,9 @@ bool HoldSlotForHandbacks(bool, bool, bool, std::uint32_t)
     return false;
 }
 
-bool JobTrainingClearProved(bool, bool, bool masterIsDriver, bool inCopy, bool)
+bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool)
 {
+    if (memberDungeon && releasing) return true;
     return masterIsDriver && inCopy;
 }
 

@@ -2406,13 +2406,22 @@ void TickOfflineRaid([[maybe_unused]] uint32 diffMs)
                 auto const leader = job.command.leaderGuid;
                 auto const token = job.trainingToken;
                 auto const id = job.event.id;
-                if (!Dungeon(job)) lastFinishedOffline = id;
+                bool const dungeon = Dungeon(job);
+                bool cleared = false;
+                if (dungeon && token)
+                {
+                    // A member heroic's receipt keeps its five fenced after the job is gone, so only the job's own
+                    // proof can end its leader's registration (live: training_run_cleared=false). No training
+                    // handle is admitted to a heroic, so nothing is restored on a body here.
+                    job.releasing = true;
+                    cleared = Training::ClearTrainingRun(leader, token);
+                }
+                if (!dungeon) lastFinishedOffline = id;
                 active.reset(); // job is gone from here on.
-                // The leader's DC training-run receipt needs the job's proof while it is
-                // active; released, it can restore its own per-leader settings.
+                // An ordinary raid's leader, released, restores its own per-leader settings.
+                if (token && !dungeon) cleared = Training::ClearTrainingRun(leader, token);
                 if (token)
-                    LOG_INFO("module.leeroy", "leeroy: raid {} cleanup_released training_run_cleared={}",
-                        id, Training::ClearTrainingRun(leader, token));
+                    LOG_INFO("module.leeroy", "leeroy: raid {} cleanup_released training_run_cleared={}", id, cleared);
             }
             break;
     }
