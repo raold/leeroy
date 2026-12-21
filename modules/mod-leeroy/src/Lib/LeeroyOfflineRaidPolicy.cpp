@@ -208,10 +208,25 @@ std::uint32_t LostFor(bool lost, std::uint32_t stageElapsedMs, std::optional<std
 }
 
 EntryHold DecideEntryHold(bool memberDungeon, bool settingUp, bool sent, bool fighting, bool alive, bool teleporting,
-    bool held)
+    bool, bool held)
 {
     if (memberDungeon && settingUp && !sent && !fighting && alive && !teleporting) return EntryHold::Hold;
     return held ? EntryHold::Release : EntryHold::None;
+}
+
+bool EntryHoldOwns(bool controlled, bool inJobGroup, bool, bool)
+{
+    return controlled && inJobGroup;
+}
+
+bool EntryHoldStops(bool held, bool)
+{
+    return !held;
+}
+
+bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool, bool foreignMaster)
+{
+    return !controlled || (grouped ? !inJobGroup : !groupReleased) || foreignMaster;
 }
 
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,

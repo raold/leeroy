@@ -754,21 +754,85 @@ LEEROY_TEST(OfflineRaid_HeroicTrainingCleanupFencesOnlyItsOwnFive)
 // check refused it. A member heroic holds its grouped, unsent bodies where they stand.
 LEEROY_TEST(OfflineRaid_HeroicHoldsItsGroupedBodiesUntilSent)
 {
-    // DecideEntryHold(memberDungeon, settingUp, sent, fighting, alive, teleporting, held)
-    CHECK(DecideEntryHold(true, true, false, false, true, false, false) == EntryHold::Hold);
-    CHECK(DecideEntryHold(true, true, false, false, true, false, true) == EntryHold::Hold); // Renewed every tick.
+    // DecideEntryHold(memberDungeon, settingUp, sent, fighting, alive, teleporting, riding, held)
+    CHECK(DecideEntryHold(true, true, false, false, true, false, false, false) == EntryHold::Hold);
+    CHECK(DecideEntryHold(true, true, false, false, true, false, false, true) == EntryHold::Hold); // Renewed every tick.
     // PM: a held body that enters a fight is let go at once, not frozen in it.
-    CHECK(DecideEntryHold(true, true, false, true, true, false, true) == EntryHold::Release);
-    CHECK(DecideEntryHold(true, true, false, false, false, false, true) == EntryHold::Release); // Dead.
-    CHECK(DecideEntryHold(true, true, false, false, true, true, true) == EntryHold::Release);  // On its way.
-    CHECK(DecideEntryHold(true, true, true, false, true, false, true) == EntryHold::Release);  // Sent.
+    CHECK(DecideEntryHold(true, true, false, true, true, false, false, true) == EntryHold::Release);
+    CHECK(DecideEntryHold(true, true, false, false, false, false, false, true) == EntryHold::Release); // Dead.
+    CHECK(DecideEntryHold(true, true, false, false, true, true, false, true) == EntryHold::Release);  // On its way.
+    CHECK(DecideEntryHold(true, true, true, false, true, false, false, true) == EntryHold::Release);  // Sent.
     // A stop or a teardown (no longer setting up) lifts every hold: a failed setup leaves no AI delayed.
-    CHECK(DecideEntryHold(true, false, false, false, true, false, true) == EntryHold::Release);
+    CHECK(DecideEntryHold(true, false, false, false, true, false, false, true) == EntryHold::Release);
     // Nothing to undo for a body never held, and no hold outside setup.
-    CHECK(DecideEntryHold(true, true, false, true, true, false, false) == EntryHold::None);
-    CHECK(DecideEntryHold(true, false, false, false, true, false, false) == EntryHold::None);
+    CHECK(DecideEntryHold(true, true, false, true, true, false, false, false) == EntryHold::None);
+    CHECK(DecideEntryHold(true, false, false, false, true, false, false, false) == EntryHold::None);
     // Offline raids and benchmarks walk their own entry: never held.
-    CHECK(DecideEntryHold(false, true, false, false, true, false, false) == EntryHold::None);
+    CHECK(DecideEntryHold(false, true, false, false, true, false, false, false) == EntryHold::None);
+}
+
+// Review r1 I1: Grouping records every body's origin on its first tick, then waits on seven receipt checkpoints (each
+// an async commit and readback) before its last loop assigns the masters. A body walking at the start had nothing
+// holding it all that time. It is held from the tick its origin is recorded: untouched and in no group is the job's.
+LEEROY_TEST(OfflineRaid_HeroicHoldsABodyFromItsOriginRecording)
+{
+    // EntryHoldOwns(controlled, inJobGroup, touched, grouped)
+    CHECK(EntryHoldOwns(true, false, false, false)); // Origin just recorded: untouched, in no group.
+    CHECK(EntryHoldOwns(true, true, true, true));    // Added to the job's group.
+    CHECK(!EntryHoldOwns(true, false, false, true)); // In someone else's group before ours took it.
+    CHECK(!EntryHoldOwns(true, false, true, false)); // Touched, then out of the job's group again.
+    CHECK(!EntryHoldOwns(true, false, true, true));
+    CHECK(!EntryHoldOwns(false, false, false, false)); // The job no longer controls it.
+    CHECK(!EntryHoldOwns(false, true, true, true));
+    // So a body still walking when its origin is recorded is held, and stopped, on that very tick.
+    bool const ours = EntryHoldOwns(true, false, false, false);
+    CHECK(DecideEntryHold(true, ours, false, false, true, false, false, false) == EntryHold::Hold);
+    CHECK(EntryHoldStops(false, true));
+}
+
+// Review r1 M1: a receipt wait can let the AI start a move between renewals; renewing only the AI delay left its spline
+// carrying the "held" body away.
+LEEROY_TEST(OfflineRaid_EachRenewalStopsAMovingHeldBody)
+{
+    // EntryHoldStops(held, moving)
+    CHECK(EntryHoldStops(false, false)); // The first hold always stops it.
+    CHECK(EntryHoldStops(false, true));
+    CHECK(EntryHoldStops(true, true));   // A renewal finds it moving: stopped again.
+    CHECK(!EntryHoldStops(true, false)); // A renewal finds it standing: the AI delay alone.
+}
+
+// Review r1 M3: clearing the MotionMaster of a body in a taxi flight ends the flight in mid-air. A riding body is
+// never held, and a held one that rides is let go; the stage's own entry checks refuse it.
+LEEROY_TEST(OfflineRaid_HoldNeverTouchesARidingBody)
+{
+    CHECK(DecideEntryHold(true, true, false, false, true, false, true, false) == EntryHold::None);
+    CHECK(DecideEntryHold(true, true, false, false, true, false, true, true) == EntryHold::Release);
+}
+
+// Review r1 M2: the job's own per-member removal (not the exact disband) left a body groupless with groupReleased
+// unset, so O1 counted it lost and abandoned it after 60 s while the job was still returning it.
+LEEROY_TEST(OfflineRaid_JobsOwnRemovalIsNotALostBody)
+{
+    // HandbackBodyLost(controlled, grouped, inJobGroup, groupReleased, masterReleased, foreignMaster)
+    CHECK(!HandbackBodyLost(true, true, true, false, false, false));  // In the job's group.
+    CHECK(!HandbackBodyLost(true, false, false, true, false, false)); // The job's exact disband.
+    CHECK(!HandbackBodyLost(true, false, false, false, true, false)); // The job's own removal: its master released.
+    CHECK(HandbackBodyLost(true, false, false, false, false, false));  // The core's dissolve: a wanderer, lost.
+    CHECK(HandbackBodyLost(true, true, false, false, true, false));    // In another group.
+    CHECK(HandbackBodyLost(false, true, true, false, false, false));   // The job no longer controls it.
+    CHECK(HandbackBodyLost(true, true, true, false, false, true));     // Another master.
+}
+
+// Review r1 M5: a body's lost clock is a stage time; when a new stage restarts that clock, its grace restarts from the
+// new clock instead of underflowing.
+LEEROY_TEST(OfflineRaid_LostClockRestartsWithItsStage)
+{
+    std::optional<std::uint32_t> since;
+    CHECK_EQ(LostFor(true, 50000, since), 0u);
+    CHECK_EQ(LostFor(true, 59000, since), 9000u);
+    CHECK_EQ(LostFor(true, 1000, since), 0u); // The stage clock restarted.
+    CHECK(since.has_value() && *since == 1000u);
+    CHECK_EQ(LostFor(true, 1000 + OfflineCleanupFailMs, since), OfflineCleanupFailMs);
 }
 
 // Review O2: abandonment counted the teardown's stage clock, so a body first lost a minute into the teardown was
@@ -820,6 +884,18 @@ std::string FunctionText(std::string const& text, char const* head)
     while (end != std::string::npos && end + 2 < text.size() && text[end + 2] != '\n' && text[end + 2] != '\r')
         end = text.find("\n}", end + 1);
     return text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+}
+
+std::string Squash(std::string const& text)
+{
+    std::string out;
+    for (char c : text)
+    {
+        bool const space = c == ' ' || c == '\n' || c == '\r' || c == '\t';
+        if (space && (out.empty() || out.back() == ' ')) continue;
+        out.push_back(space ? ' ' : c);
+    }
+    return out;
 }
 }
 
@@ -915,13 +991,30 @@ LEEROY_TEST(OfflineRaid_HeroicFollowUpWiringStaysInPlace)
     auto const delay = hold.find("ai->SetNextCheckDelay(EntryHoldMs);", decide);
     CHECK(stop != std::string::npos && clear != std::string::npos && delay != std::string::npos);
     CHECK(hold.find("ai->SetNextCheckDelay(0);", decide) != std::string::npos);
+    // Review r1 I1, M3, M5: held from the origin's tick, never while riding, with the decision's arguments in order.
+    auto const holdText = Squash(hold);
+    CHECK(holdText.find("bool const ours = ai && EntryHoldOwns(Controlled(job, player), InJobGroup(job, player), "
+        "member.changed, player->GetGroup() != nullptr);") != std::string::npos);
+    CHECK(holdText.find("bool const riding = ours && (player->IsInFlight() || player->GetTransport() || "
+        "player->GetVehicle());") != std::string::npos);
+    CHECK(holdText.find("DecideEntryHold(true, settingUp && ours, member.moved, ours && player->IsInCombat(), "
+        "ours && player->IsAlive(), ours && player->IsBeingTeleported(), riding, member.entryHeld)")
+        != std::string::npos);
+    // Review r1 M1: every renewal that finds the body moving stops it again.
+    auto const stops = holdText.find("if (EntryHoldStops(member.entryHeld, player->isMoving()))");
+    CHECK(stops != std::string::npos && stops < holdText.find("player->StopMoving();"));
     auto const tick = FunctionText(job, "void TickOfflineRaid(");
     CHECK(tick.find("case Stage::Grouping: Grouping(job); KeepEntryHolds(job); break;") != std::string::npos);
     CHECK(tick.find("case Stage::Teleporting: Teleporting(job); KeepEntryHolds(job); break;") != std::string::npos);
+    // Review r1 M1, M4: renewed, or released once setup has ended, on the job's own tick before a receipt wait.
+    auto const await = tick.find("auto const ready = AwaitDungeonPersistence(job);");
+    auto const renew = tick.find("KeepEntryHolds(job);", await);
+    auto const wait = tick.find("if (!ready) return;", await);
+    CHECK(await != std::string::npos && renew != std::string::npos && wait != std::string::npos && renew < wait);
+    // Review r1 M4: Stop can run in a bot's logout on its map thread, so it never touches the bodies.
     auto const stopping = FunctionText(job, "void Stop(Job& job");
-    auto const enter = stopping.find("Enter(job, Stage::TearingDown);");
-    auto const lift = stopping.find("KeepEntryHolds(job);");
-    CHECK(enter != std::string::npos && lift != std::string::npos && enter < lift);
+    CHECK(stopping.find("Enter(job, Stage::TearingDown);") != std::string::npos);
+    CHECK(stopping.find("KeepEntryHolds") == std::string::npos);
 
     // O2: every abandonment counts the body's own lost clock, never the stage clock.
     auto const teardown = FunctionText(job, "bool Teardown(Job& job)");
@@ -934,17 +1027,28 @@ LEEROY_TEST(OfflineRaid_HeroicFollowUpWiringStaysInPlace)
         CHECK(call.find("job.stageElapsed") == std::string::npos);
         CHECK(call.find("lostFor") != std::string::npos);
     }
-    CHECK_EQ(abandons, 2u); // The restore block's, and O1's in the handback loop.
+    CHECK_EQ(abandons, 1u); // The restore block's; O1's is HandbackLost's, below.
     CHECK(teardown.find("LostFor(lost, job.stageElapsed, member.lostSince)") != std::string::npos);
 
     // O1: in the handback loop a lost dungeon body is abandoned before it can be held as handback_unproved forever.
     auto const loop = teardown.find("for (Member& member : job.members)", teardown.find("group->Disband();"));
     CHECK(loop != std::string::npos);
-    auto const lost = teardown.find("reason=handback_lost", loop);
+    auto const lost = teardown.find("if (Dungeon(job) && HandbackLost(job, member, player))", loop);
     auto const unproved = teardown.find("\"handback_unproved\"", loop);
     auto const changed = teardown.find("\"ownership_changed\"", loop);
     CHECK(lost != std::string::npos && unproved != std::string::npos && changed != std::string::npos);
     CHECK(lost < changed && lost < unproved);
+    // Review r1 M2, M5: O1's lost check, whole, and its own grace.
+    auto const handback = Squash(FunctionText(job, "bool HandbackLost(Job& job"));
+    CHECK(handback.find("bool const foreign = member.masterAssigned && !member.masterReleased && "
+        "Identity(GET_PLAYERBOT_AI(player)->GetMaster()) != job.driverBody.player;") != std::string::npos);
+    CHECK(handback.find("bool const lost = HandbackBodyLost(Controlled(job, player), now != nullptr, "
+        "now && now->GetGUID() == job.group, job.groupReleased, member.masterReleased, foreign);")
+        != std::string::npos);
+    CHECK(handback.find("auto const lostFor = LostFor(lost, job.stageElapsed, member.lostSince);") != std::string::npos);
+    CHECK(handback.find("AbandonLostMember(false, lost, Training::HasTrainingJournal(member.guid), lostFor)")
+        != std::string::npos);
+    CHECK(handback.find("reason=handback_lost") != std::string::npos);
 
     // N4: the clear proof's receipt check lets a releasing heroic past a revoked receipt.
     auto const proof = FunctionText(job, "bool OfflineRaidCanClearTraining(");

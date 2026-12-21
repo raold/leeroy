@@ -528,7 +528,7 @@ void KeepEntryHolds(Job& job)
         PlayerbotAI* ai = player ? GET_PLAYERBOT_AI(player) : nullptr;
         bool const ours = ai && member.masterAssigned && Controlled(job, player) && InJobGroup(job, player);
         switch (DecideEntryHold(true, settingUp && ours, member.moved, ours && player->IsInCombat(),
-            ours && player->IsAlive(), ours && player->IsBeingTeleported(), member.entryHeld))
+            ours && player->IsAlive(), ours && player->IsBeingTeleported(), false, member.entryHeld))
         {
             case EntryHold::Hold:
                 if (!member.entryHeld)
@@ -1694,6 +1694,27 @@ bool RestoreWaitOverride(Job& job)
     return true;
 }
 
+// Review O1: a heroic that failed before its leader entered skipped the restore block, the only other place a lost
+// body is abandoned. A body that wandered off its origin, then lost our group (the core dissolves it as the others
+// leave) or its master, was held as handback_unproved forever. Abandon it after its own grace unless it carries a
+// journal: once its group is gone, recovery frees it (#679's rule for abandoned bodies). Our own disband, or our own
+// removal of the body, leaves it groupless without losing it.
+bool HandbackLost(Job& job, Member& member, Player* player)
+{
+    Group* now = player->GetGroup();
+    bool const foreign = member.masterAssigned && !member.masterReleased
+        && Identity(GET_PLAYERBOT_AI(player)->GetMaster()) != job.driverBody.player;
+    bool const lost = HandbackBodyLost(Controlled(job, player), now != nullptr, now && now->GetGUID() == job.group,
+        job.groupReleased, member.masterReleased, foreign);
+    auto const lostFor = LostFor(lost, job.stageElapsed, member.lostSince);
+    if (!AbandonLostMember(false, lost, Training::HasTrainingJournal(member.guid), lostFor)) return false;
+    CleanupFailure(job, member, "handback_lost", true);
+    member.finished = member.abandoned = true;
+    LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_abandoned guid={} reason=handback_lost", job.event.id,
+        member.guid);
+    return true;
+}
+
 bool Teardown(Job& job)
 {
     job.trainingSealed = true;
@@ -1864,27 +1885,8 @@ bool Teardown(Job& job)
                 CleanupFailure(job, member, "offline");
             continue;
         }
-        if (Dungeon(job))
-        {
-            // Review O1: a heroic that failed before its leader entered skipped the restore block above, the only
-            // other place a lost body is abandoned. A body that wandered off its origin, then lost our group (the
-            // core dissolves it as the others leave) or its master, was held here as handback_unproved forever.
-            // Abandon it after its own grace unless it carries a journal: once its group is gone, recovery frees it
-            // (#679's rule for abandoned bodies). Our own disband leaves a body groupless without losing it.
-            Group* now = player->GetGroup();
-            bool const lost = !Controlled(job, player) || (now ? now->GetGUID() != job.group : !job.groupReleased)
-                || (member.masterAssigned && !member.masterReleased
-                    && Identity(GET_PLAYERBOT_AI(player)->GetMaster()) != job.driverBody.player);
-            auto const lostFor = LostFor(lost, job.stageElapsed, member.lostSince);
-            if (AbandonLostMember(false, lost, Training::HasTrainingJournal(member.guid), lostFor))
-            {
-                CleanupFailure(job, member, "handback_lost", true);
-                member.finished = member.abandoned = true;
-                LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_abandoned guid={} reason=handback_lost",
-                    job.event.id, member.guid);
-                continue;
-            }
-        }
+        if (Dungeon(job) && HandbackLost(job, member, player))
+            continue;
         if (!Controlled(job, player) || (player->GetGroup() && player->GetGroup()->GetGUID() != job.group))
         {
             CleanupFailure(job, member, "ownership_changed");

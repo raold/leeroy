@@ -321,8 +321,22 @@ std::uint32_t LostFor(bool lost, std::uint32_t stageElapsedMs, std::optional<std
 // no longer setting up: a stop or a teardown never leaves an AI delayed.
 inline constexpr std::uint32_t EntryHoldMs = 1000;
 enum class EntryHold { None, Hold, Release };
+// Review r1 M3: `riding` is a taxi flight, a transport or a vehicle; clearing its MotionMaster would end a flight in
+// mid-air, so such a body is never held, and let go if it was.
 EntryHold DecideEntryHold(bool memberDungeon, bool settingUp, bool sent, bool fighting, bool alive, bool teleporting,
-    bool held);
+    bool riding, bool held);
+// Review r1 I1: which bodies a heroic's setup holds. Its origin is recorded on Grouping's first tick, so a body is held
+// from then: one the job controls that is in the job's group, or that the job has not touched yet and is in no group
+// (admission took it groupless and masterless).
+bool EntryHoldOwns(bool controlled, bool inJobGroup, bool touched, bool grouped);
+// Review r1 M1: a hold stops the body when it first holds it, and again whenever it is moving: renewing only the AI's
+// delay would let a spline it started carry it on.
+bool EntryHoldStops(bool held, bool moving);
+// Review O1 and r1 M2: a heroic's body has lost the job in its handback when the job no longer controls it, when it is
+// in another group, when it is groupless though neither the job's disband nor the job's own removal (its master
+// released) put it there, or when its master was assigned and is now someone other than the job's driver.
+bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool masterReleased,
+    bool foreignMaster);
 
 // After cleanup_failed was reported, an ordinary offline raid keeps its native slot
 // for this long, then releases it unless a member is still provably held (connected,
