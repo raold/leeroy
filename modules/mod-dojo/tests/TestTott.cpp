@@ -452,6 +452,7 @@ DOJO_TEST(TottRunReadsOzumatsEndFromTheSecondBeforeHisBeatenBlow)
     CHECK_EQ(mech.at("surge_all"), std::string("1"));
     CHECK_EQ(mech.at("sappers_killed"), std::string("3"));
     CHECK_EQ(mech.at("p3_dealers"), std::string("3"));
+    CHECK_EQ(mech.at("p3_ms"), std::string("1000"));  // phase 3 ends at the blow; the outro is not his
 
     Run lost(TottInstance);  // no blow seen: the last second before his done; Neptulon dead, someone without the surge
     sample = Sample{};
@@ -489,7 +490,7 @@ DOJO_TEST(TottRunMeasuresPhaseThree)
     sample.ozumatAttackable = false;  // despawned with his done
     sample.ozumatReach = 0.0;
     sample.dealers = {};
-    run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 81000);
+    run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 81000);  // no beaten blow seen: phase 3 ends at his done
     run.Damage(C, Id::Ozumat);  // after his done
     std::map<std::string, std::string> const mech = MechOf(run);
     CHECK_EQ(mech.at("p3_ms"), std::string("31000"));
