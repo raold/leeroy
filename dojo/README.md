@@ -1477,7 +1477,10 @@ SOAP off and no raised process priority for the worldserver, and live's
 `Death.CorpseReclaimDelay.PvE = 0` (core #28716 holds a rez accept for the
 delay, which live never has; PvP keeps the stock delay; an instance provisioned
 before that rule fails the preflight until `provision --configs-only --only
-worldserver.conf` rewrites its config); for playerbots,
+worldserver.conf` rewrites its config), and `AccountInstancesPerHour = 1000` (the core
+refuses a sixth new non-raid instance in an hour, stock 5, with no GM bypass, and a fixture
+enters a fresh Blackrock Caverns instance for every stimulus and clear; raid maps never
+count); for playerbots,
 no random-bot population, accounts, guilds or arena teams, no queues and no
 cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every
