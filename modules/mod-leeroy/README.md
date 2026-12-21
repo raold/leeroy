@@ -2230,10 +2230,14 @@ command has `ms=0`.
 - Naz'jar holds still at the centre while her shield is up (3.3.5a's Waterspout does not root), and counts her two
   shields again after a wipe.
 - Squeeze and Enslave take an engaged member who is not the tank, alive and not charmed. Enslave also needs another
-  member to stay free, and lets go after 20 seconds or at half health.
+  member to stay free, and lets go after 20 seconds or at half health. Nobody takes the charm or its strength into or
+  out of the instance.
 - Erunak Stonespeaker and Mindbender Ghur'sha are ours: CPP has no script for them. Ghur'sha waits hidden on Erunak
   until Erunak is down to half his health, then lets him go and fights. A wipe on Ghur'sha brings both back and starts
   over; once Ghur'sha is dead, Erunak stays friendly, also after a restart.
+- TDB keeps Ghur'sha, Neptulon, Ozumat and the Faceless Sappers out of combat (`CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT`).
+  Ghur'sha's release and Neptulon's reset lift it, so Ghur'sha fights and Ozumat's adds go for Neptulon. Ozumat and the
+  sappers keep it, as in CPP: they are never in combat, which their spells and the players' damage do not need.
 - Agony is no channel in 3.3.5a: Ghur'sha holds it for six seconds, and any spell that interrupts ends it. Absorb Magic
   heals him by the magic damage it takes. Mind Fog sits under a random member for a minute.
 - Ozumat holds still where CPP's vehicle held him, within reach of the floor, and cannot be targeted until the waters
@@ -2241,7 +2245,8 @@ command has `ms=0`.
   no kill XP (the dungeon's XP is tuned on the three bosses who die). Neptulon then leaves for good.
 - Neptulon's gossip is in the script. If he dies, or every player does, everything goes and he is back 30 seconds later.
 - The Behemoth's Shadow Blast is a jump.
-- A boss that wins or dies takes its lasting auras off the players (`Leeroy::Tott::PlayerAuras`).
+- A boss that wins or dies takes its lasting auras off the players (`Leeroy::Tott::PlayerAuras`); Ozumat's go with the
+  blow that beats him.
 - Left out: the vehicles (Ozumat's, Squeeze's, Neptulon's grab), the camera, the teleporters, the falling rocks, the
   heroic waterspouts and achievements, Ulthok's whispers and voice spells, and the paths of the floor adds.
 
