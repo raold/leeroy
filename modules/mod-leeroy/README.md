@@ -2235,9 +2235,10 @@ command has `ms=0`.
 - Erunak Stonespeaker and Mindbender Ghur'sha are ours: CPP has no script for them. Ghur'sha waits hidden on Erunak
   until Erunak is down to half his health, then lets him go and fights. A wipe on Ghur'sha brings both back and starts
   over; once Ghur'sha is dead, Erunak stays friendly, also after a restart.
-- TDB keeps Ghur'sha, Neptulon, Ozumat and the Faceless Sappers out of combat (`CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT`).
-  Ghur'sha's release and Neptulon's reset lift it, so Ghur'sha fights and Ozumat's adds go for Neptulon. Ozumat and the
-  sappers keep it, as in CPP: they are never in combat, which their spells and the players' damage do not need.
+- TDB keeps Ghur'sha, Neptulon, Ozumat and the Faceless Sappers out of combat
+  (`CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT`). Ghur'sha's release and Neptulon's reset lift it, so Ghur'sha fights and
+  Ozumat's adds go for Neptulon. Ozumat and the sappers keep it, as in CPP: they are never in combat, which their spells
+  and the players' damage do not need.
 - Agony is no channel in 3.3.5a: Ghur'sha holds it for six seconds, and any spell that interrupts ends it. Absorb Magic
   heals him by the magic damage it takes. Mind Fog sits under a random member for a minute.
 - Ozumat holds still where CPP's vehicle held him, within reach of the floor, and cannot be targeted until the waters
