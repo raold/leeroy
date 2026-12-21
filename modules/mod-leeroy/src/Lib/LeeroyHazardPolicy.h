@@ -468,15 +468,18 @@ enum class HazardExitPlan : std::uint8_t
 };
 HazardExitPlan HazardExitPlanFor(HazardEntry entry, bool movingThreat);
 
-// A body the tick looks at: one of the owner's group, or one whose non-combat avoid aoe it added.
+// A body the tick looks at: one of the owner's group, one of the running offline raid's fighters, or one whose
+// non-combat avoid aoe it added.
 struct HazardMemberFacts
 {
-    bool enabled = false;     // Leeroy.Hazards.Enable and the module on
-    bool cast = false;        // a cast member, never the owner
-    bool bot = false;         // a playerbot, not a self-bot
-    bool ownerGroup = false;  // in the owner's group (no battleground or battlefield group)
-    bool ownerMaster = false; // the owner is its master
-    bool fenced = false;      // a Realm lease, offline raid, training or pending bot command holds it
+    bool enabled = false;        // Leeroy.Hazards.Enable and the module on
+    bool cast = false;           // a cast member, never the owner
+    bool bot = false;            // a playerbot, not a self-bot
+    bool ownerGroup = false;     // in the owner's group (no battleground or battlefield group)
+    bool ownerMaster = false;    // the owner is its master
+    bool fenced = false;         // a Realm lease, offline raid, training or pending bot command holds it
+    bool offlineFighter = false; // one of the running offline raid's fighters (its group, inside its instance)
+    bool driverMaster = false;   // that raid's driver is its master
 };
 
 // What the tick knows of the strategy on that body.
@@ -495,9 +498,14 @@ enum class HazardStep : std::uint8_t
     Forget, // a reset or a new life dropped it already: forget it
 };
 
+// His group's path: the tick may add (and later remove) its non-combat avoid aoe.
 bool HazardEligible(HazardMemberFacts const& facts);
-// Eligible and not fenced: its follow spots and exits use the zones.
+// Its follow spots and exits use the zones: eligible and not fenced, or an offline raid's fighter under its driver
+// (whose strategies stay its job's: the offline job adds non-combat avoid aoe itself, and its teardown resets it).
 bool HazardAware(HazardMemberFacts const& facts);
+// Map threads: a bot whose master is one the last pass served (the owner, or the running offline raid's driver; 0 is
+// none) may be aware, so ask the snapshot; every other bot is turned away at once.
+bool HazardAwareMaster(std::uint32_t master, std::uint32_t owner, std::uint32_t driver);
 // A fenced body is left to its owner; a strategy the tick did not add is never removed.
 HazardStep DecideHazardStrategy(HazardMemberFacts const& facts, HazardHold const& hold);
 // Why an addition was removed, for the log: off, not_cast, not_bot, not_in_group or master.

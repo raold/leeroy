@@ -25,6 +25,14 @@ HazardMemberFacts Member()
     return f;
 }
 
+// One of a running offline raid's fighters: fenced by its job, its driver as master, in none of his groups.
+HazardMemberFacts Fighter()
+{
+    HazardMemberFacts f;
+    f.enabled = f.cast = f.bot = f.offlineFighter = f.driverMaster = f.fenced = true;
+    return f;
+}
+
 HazardHold Hold(bool journaled, bool present, bool sameLife = true)
 {
     HazardHold h;
@@ -189,6 +197,44 @@ LEEROY_TEST(Hazard_OnlyHisGroupsCastBotsWithHimAsMasterQualify)
     fenced.fenced = true;
     CHECK(HazardEligible(fenced));
     CHECK(!HazardAware(fenced));
+}
+
+LEEROY_TEST(Hazard_AnOfflineRaidsFighterSeesTheZonesButItsStrategiesStayItsJobs)
+{
+    CHECK(HazardAware(Fighter()));
+    CHECK(!HazardEligible(Fighter())); // the strategy is the offline job's, never this tick's
+    CHECK(DecideHazardStrategy(Fighter(), Hold(false, false)) == HazardStep::None);
+    CHECK(DecideHazardStrategy(Fighter(), Hold(false, true)) == HazardStep::None);
+    auto unfenced = Fighter();
+    unfenced.fenced = false;
+    CHECK(HazardAware(unfenced));
+    CHECK(DecideHazardStrategy(unfenced, Hold(false, false)) == HazardStep::None);
+    auto both = Member(); // his group's path still answers for his members, as before
+    both.offlineFighter = true;
+    CHECK(HazardAware(both));
+    CHECK(DecideHazardStrategy(both, Hold(false, false)) == HazardStep::Add);
+}
+
+LEEROY_TEST(Hazard_AnOfflineFighterNeedsTheSwitchACastBotAndItsDriverAsMaster)
+{
+    for (auto field : {&HazardMemberFacts::enabled, &HazardMemberFacts::cast, &HazardMemberFacts::bot,
+             &HazardMemberFacts::offlineFighter, &HazardMemberFacts::driverMaster})
+    {
+        auto f = Fighter();
+        f.*field = false;
+        CHECK(!HazardAware(f));
+        CHECK(DecideHazardStrategy(f, Hold(false, false)) == HazardStep::None);
+    }
+}
+
+LEEROY_TEST(Hazard_MapThreadsAdmitOnlyTheMastersTheLastPassServed)
+{
+    CHECK(HazardAwareMaster(7, 7, 0));  // the owner
+    CHECK(HazardAwareMaster(9, 7, 9));  // the running offline raid's driver
+    CHECK(HazardAwareMaster(9, 0, 9));  // while he is offline
+    CHECK(!HazardAwareMaster(8, 7, 9)); // anyone else
+    CHECK(!HazardAwareMaster(0, 0, 0)); // no master matches nothing served
+    CHECK(!HazardAwareMaster(0, 7, 9));
 }
 
 LEEROY_TEST(Hazard_AddsOnlyWhereAbsentAndNeverTakesOverAnotherOwnersStrategy)

@@ -1063,7 +1063,13 @@ bool HazardEligible(HazardMemberFacts const& facts)
 
 bool HazardAware(HazardMemberFacts const& facts)
 {
-    return HazardEligible(facts) && !facts.fenced;
+    bool const offline = facts.enabled && facts.cast && facts.bot && facts.offlineFighter && facts.driverMaster;
+    return (HazardEligible(facts) && !facts.fenced) || offline;
+}
+
+bool HazardAwareMaster(std::uint32_t master, std::uint32_t owner, std::uint32_t driver)
+{
+    return master && (master == owner || master == driver);
 }
 
 HazardStep DecideHazardStrategy(HazardMemberFacts const& facts, HazardHold const& hold)
