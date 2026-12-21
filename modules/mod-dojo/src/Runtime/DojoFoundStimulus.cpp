@@ -57,7 +57,11 @@ constexpr uint32 kRequiredLevel = 85; // F6: the test item's RequiredLevel
 constexpr std::array<uint32, 2> kRegenLevels{83, 84};
 constexpr uint32 kLiftMap = 645; // Blackrock Caverns, in Leeroy.LevelFollow.Maps' default
 Position const LiftPoint(209.9f, 1133.0f, 205.6f, 0.f); // its arrival point
+Position const HomePoint(-8833.0f, 626.0f, 94.0f, 0.f);  // map 0: where the fixture's preparation leaves its bodies
 constexpr uint32 kTrialMs = 180000, kLiftMs = 30000, kBotSignMs = 15000, kReadyMs = 120000, kLogoutMs = 60000;
+// F7's after shot waits this long past the lift: playerbots answers a level-up with its upkeep (talents, gear, a
+// teleport for the level) on a later AI update, and a far teleport holds the AI 2-5 s first.
+constexpr uint32 kLiftSettleMs = 15000, kHomeMs = 30000;
 constexpr uint32 kFriendlyToAll = 35;
 char const* const kTeamName = "Dojofoundtwo";
 char const* const kSecondName = "Dojofoundthree";
@@ -335,6 +339,7 @@ struct Trial
         elapsed += diff; phaseMs += diff;
         if (state == "cleanup") { Cleanup(); return; }
         if (state == "logout") { Logout(); return; }
+        if (state == "lift_home") { LiftHome(); return; }
         if (elapsed > kTrialMs && state != "ready") { Fail("found_deadline"); return; }
         if (state == "login") { Login(); return; }
         if (!AllPresent()) { Fail("found_body_changed"); return; }
@@ -443,19 +448,30 @@ struct Trial
         {
             if (h->IsBeingTeleported() || p->IsBeingTeleported()) return;
             if (h->GetMapId() != kLiftMap || p->GetMap() != h->GetMap()) { Fail("lift_destination_mismatch"); return; }
+            // The teleport's ack reset her AI: Reset(true) builds each engine again from the strategies it has, and
+            // ApplyInstanceStrategies takes off only instance strategies, so both should be on still. Set again all
+            // the same, so a move of hers is never one she was free to make.
+            GET_PLAYERBOT_AI(p)->ChangeStrategy("+stay,+passive", BOT_STATE_NON_COMBAT);
             before = LiftShot(p);
             h->GiveLevel(uint8(kHighLevel));
             Phase("lift_observe");
         }
         else if (state == "lift_observe")
         {
-            if (p->IsBeingTeleported() || !p->GetGroup() || p->GetGroup()->GetGUID() != group) { Fail("lift_body_changed"); return; }
+            if (p->IsBeingTeleported() || !InLiftGroup(p)) { Fail("lift_body_changed"); return; }
             if (p->GetLevel() == kFixtureLevel)
             {
                 before = LiftShot(p);
                 if (phaseMs >= kLiftMs) Fail("no_lift");
                 return;
             }
+            Phase("lift_settle");
+        }
+        else if (state == "lift_settle")
+        {
+            if (!InLiftGroup(p)) { Fail("lift_body_changed"); return; }
+            if (phaseMs < kLiftSettleMs || p->IsBeingTeleported()) return;
+            if (p->GetLevel() != kHighLevel) { Fail("lift_level_changed"); return; }
             F::LiftSnapshot const after = LiftShot(p);
             bool journal = false;
             if (QueryResult row = CharacterDatabase.Query(
@@ -470,6 +486,8 @@ struct Trial
             Phase("cleanup");
         }
     }
+
+    bool InLiftGroup(Player* p) const { return p->GetGroup() && p->GetGroup()->GetGUID() == group; }
 
     // F8: a regear asked for at 81 by the fake mind; the before and after of what she wears and her mail.
     void Regear()
@@ -697,6 +715,37 @@ struct Trial
             for (auto* p : Present())
                 if (p->GetLevel() != kFixtureLevel)
                     p->GiveLevel(uint8(kFixtureLevel));
+        if (spec->kind == Kind::Lift)
+        {
+            // Neither is saved in Blackrock Caverns, where he would log in to the next stimulus alone in a 645 instance.
+            float offset = 0.f;
+            for (auto* p : Present())
+            {
+                if (!p->IsBeingTeleported() && p->GetMapId() != 0)
+                    p->TeleportTo(0, HomePoint.GetPositionX() + offset, HomePoint.GetPositionY(),
+                        HomePoint.GetPositionZ(), 0.f);
+                offset += 1.f;
+            }
+            Phase("lift_home");
+            return;
+        }
+        Release();
+    }
+
+    // The lift's bodies log out once both are back on map 0, or after kHomeMs with a note.
+    void LiftHome()
+    {
+        bool home = true;
+        for (ObjectGuid guid : {human, members[0]})
+            if (auto* p = ObjectAccessor::FindConnectedPlayer(guid))
+                home = home && !p->IsBeingTeleported() && p->GetMapId() == 0;
+        if (!home && phaseMs < kHomeMs) return;
+        if (!home) notes.push_back("lift_home_unfinished");
+        Release();
+    }
+
+    void Release()
+    {
         for (auto guid : members) Dojo::LogoutRaidFixture(guid);
         if (spec->human && !Dojo::EndHumanFixture(token)) failure += "; human_cleanup_failed";
         Phase("logout");
