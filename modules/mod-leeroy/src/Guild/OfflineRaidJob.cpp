@@ -150,6 +150,8 @@ struct Member
     bool abandoned = false;
     uint32 returnRetryAt = 0;
     uint32 masterRepairs = 0;
+    uint32 strayReturns = 0;
+    bool strayExhausted = false;
     OfflineRecall recall{};
 };
 
@@ -204,6 +206,9 @@ struct Job
     DungeonReturnProof dungeonReturn;
     bool waitOverrideInstalled = false, previousWaitOverride = false, previousWaitValue = false;
     bool trainingSealed = false, trainingRestored = false, trainingTouched = false, proofPublished = false;
+    bool releasing = false; // A member heroic giving its slot back: it may end its own training registration.
+    uint32 disbandedAt = 0; // stageElapsed when the teardown disbanded its group.
+    bool handbackHoldNoted = false;
     std::string terminalReason, terminalState = "done";
 };
 
@@ -1792,6 +1797,7 @@ bool Teardown(Job& job)
         {
             group->Disband(); // Disband deletes the Group; no pointer to it is used below.
             job.groupReleased = true;
+            job.disbandedAt = job.stageElapsed;
         }
     }
 
@@ -2040,18 +2046,73 @@ bool RunTeardown(Job& job)
     return complete; // A failed terminal never releases a still-owned recovery reservation.
 }
 
+// A member this job still provably holds: connected, same body, in its group, its driver as master.
+Player* HeldPlayer(Job const& job, Member const& member)
+{
+    if (member.finished || !member.masterAssigned || member.masterReleased) return nullptr;
+    Player* player = ObjectAccessor::FindConnectedPlayer(Guid(member.guid));
+    PlayerbotAI* ai = Controlled(job, player) ? GET_PLAYERBOT_AI(player) : nullptr;
+    return ai && player->GetGroup() && player->GetGroup()->GetGUID() == job.group
+        && Identity(ai->GetMaster()) == job.driverBody.player ? player : nullptr;
+}
+
 uint32 HeldMembers(Job const& job)
 {
-    uint32 held = 0;
-    for (auto const& member : job.members)
+    return uint32(std::count_if(job.members.begin(), job.members.end(),
+        [&job](Member const& member) { return HeldPlayer(job, member) != nullptr; }));
+}
+
+// A member heroic whose cleanup failed waits for every body it holds to be in its copy or back at its origin. One
+// that wandered off while held never comes back by itself (live 2026-12-20: 15 h), so once the slot rule's ten
+// minutes have run the job returns it to the origin it recorded, as its teardown returns the bodies it sent in
+// (ReturnHeldBody). Group, masters and journals stay as they are, so the teardown then finishes on its own proofs:
+// the disband checkpoint that authorizes recovery, each handback, the settled receipt and the slot.
+void ReturnStrayHeld(Job& job, bool reported, uint32 since)
+{
+    // The job moves a body only while it still holds it: its driver and its own group, however incomplete.
+    if (!Driver(job) || !OwnsGroup(job, FindGroup(job), false)) return;
+    for (Member& member : job.members)
     {
-        if (member.finished || !member.masterAssigned || member.masterReleased) continue;
-        Player* player = ObjectAccessor::FindConnectedPlayer(Guid(member.guid));
-        PlayerbotAI* ai = Controlled(job, player) ? GET_PLAYERBOT_AI(player) : nullptr;
-        if (ai && player->GetGroup() && player->GetGroup()->GetGUID() == job.group
-            && Identity(ai->GetMaster()) == job.driverBody.player) ++held;
+        Player* player = HeldPlayer(job, member);
+        if (!player) continue;
+        StrayObservation seen;
+        seen.inCopy = Present(job, player);
+        seen.atOrigin = AtOrigin(member, player);
+        seen.journal = Training::HasTrainingJournal(member.guid);
+        seen.runTouched = job.trainingTouched;
+        seen.realmOwner = Realm::RealmOwns(member.guid);
+        seen.dummyTrial = Training::DummyTrialOwns(member.guid);
+        seen.trainingDc = Training::TrainingDcOwns(member.guid, job.command.leaderGuid, job.trainingToken);
+        seen.teleporting = player->IsBeingTeleported();
+        seen.combat = player->IsInCombat();
+        seen.pvp = RecallPvpBusy(ReadRecallPvp(player));
+        seen.dealing = player->GetTradeData() || player->GetGroupInvite();
+        seen.pendingBind = player->HasPendingBind();
+        auto const queue = sLFGMgr->GetState(player->GetGUID());
+        seen.queued = queue != lfg::LFG_STATE_NONE && queue != lfg::LFG_STATE_RAIDBROWSER;
+        seen.returns = member.strayReturns;
+        auto const body = StrayReturnFacts(seen);
+        // Skipped bodies keep their retry clock: a busy one is tried again on the next tick.
+        if (!ReturnHeldBody(Dungeon(job), reported, since, body))
+        {
+            if (!member.strayExhausted && StrayReturnsExhausted(Dungeon(job), reported, since, body))
+            {
+                member.strayExhausted = true; // From here cleanup_held, as for any other held body.
+                LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_return_exhausted guid={} returns={} after_ms={}",
+                    job.event.id, member.guid, member.strayReturns, since);
+            }
+            continue;
+        }
+        if (!RaidReturnReady(true, member.returnIssued, job.stageElapsed, member.returnRetryAt)) continue;
+        if (!Checkpoint(job, "return_member", member.guid)) return;
+        Revive(player);
+        member.returnIssued = player->TeleportTo(member.origin);
+        // Not the teardown's 5 s: a body that keeps wandering must not cost a receipt write every few seconds.
+        member.returnRetryAt = AdvanceElapsed(job.stageElapsed, 30000);
+        ++member.strayReturns; // At most StrayReturnLimit lines per body.
+        LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_return guid={} issued={} returns={} after_ms={}",
+            job.event.id, member.guid, member.returnIssued, member.strayReturns, since);
     }
-    return held;
 }
 
 // Ten minutes after cleanup_failed, an ordinary offline raid gives its native slot
@@ -2068,6 +2129,7 @@ bool ReleaseStuckSlot(Job& job)
         if (!age) return false;
         reported = true;
         since = uint32(std::min<std::uint64_t>(*age,UINT32_MAX));
+        ReturnStrayHeld(job, reported, since);
     }
     uint32 const held = HeldMembers(job);
     auto const decision = DecideSlotRelease(Benchmark(job), reported, since, held);
@@ -2080,6 +2142,26 @@ bool ReleaseStuckSlot(Job& job)
     if (decision != SlotRelease::Release) return false;
     if (Dungeon(job))
     {
+        std::string waiting;
+        uint32 waitingCount = 0;
+        for (auto const& member : job.members)
+            if (member.changed && !member.abandoned
+                && !DungeonHandbackRecorded(job.receipt.data, job.receipt.id, member.guid))
+            {
+                waiting += (waiting.empty() ? "" : ",") + std::to_string(member.guid);
+                ++waitingCount;
+            }
+        bool const pending = waitingCount != 0;
+        if (HoldSlotForHandbacks(true, job.groupReleased, pending, job.stageElapsed - job.disbandedAt))
+        {
+            if (!job.handbackHoldNoted)
+            {
+                job.handbackHoldNoted = true;
+                LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_slot_waits_handbacks guid={} pending={} after_ms={}",
+                    job.event.id, waiting, waitingCount, job.stageElapsed - job.disbandedAt);
+            }
+            return false;
+        }
         auto next = job.receipt.data;
         next["slot"] = false;
         if (!SaveDungeonReceipt(job.receipt, next)) return false;
@@ -2364,13 +2446,23 @@ void TickOfflineRaid([[maybe_unused]] uint32 diffMs)
                 auto const leader = job.command.leaderGuid;
                 auto const token = job.trainingToken;
                 auto const id = job.event.id;
-                if (!Dungeon(job)) lastFinishedOffline = id;
+                bool const dungeon = Dungeon(job);
+                bool cleared = false;
+                if (dungeon && token)
+                {
+                    // A member heroic's receipt keeps its five fenced after the job is gone, so only the job's own
+                    // proof can end its leader's registration (live: training_run_cleared=false). No training
+                    // handle is admitted to a heroic: this restores at most the leader's DC run it adopted at start,
+                    // as an ordinary raid's release does.
+                    job.releasing = true;
+                    cleared = Training::ClearTrainingRun(leader, token);
+                }
+                if (!dungeon) lastFinishedOffline = id;
                 active.reset(); // job is gone from here on.
-                // The leader's DC training-run receipt needs the job's proof while it is
-                // active; released, it can restore its own per-leader settings.
+                // An ordinary raid's leader, released, restores its own per-leader settings.
+                if (token && !dungeon) cleared = Training::ClearTrainingRun(leader, token);
                 if (token)
-                    LOG_INFO("module.leeroy", "leeroy: raid {} cleanup_released training_run_cleared={}",
-                        id, Training::ClearTrainingRun(leader, token));
+                    LOG_INFO("module.leeroy", "leeroy: raid {} cleanup_released training_run_cleared={}", id, cleared);
             }
             break;
     }
@@ -2390,6 +2482,41 @@ std::string MemberDungeonFor([[maybe_unused]] uint32 guid)
         return active->event.id;
 #endif
     return {};
+}
+
+// Not once it is tearing down: Stop is a no-op there, so the add or string that stopped it would wait for a return
+// that never comes (live 2026-12-21, every add25 for 15 h). Its members keep their own fences instead.
+std::string StoppableMemberDungeonFor([[maybe_unused]] uint32 guid)
+{
+#if LEEROY_HAS_DUNGEON_CLEAR
+    if (active && active->stage != Stage::TearingDown) return MemberDungeonFor(guid);
+#endif
+    return {};
+}
+
+// Whether an offline job's pending training cleanup fences this body (CleanupFencesBody): a member heroic's fences
+// its own roster only, any other job's every body.
+bool OfflineTrainingCleanupFences([[maybe_unused]] uint32 guid)
+{
+#if LEEROY_HAS_DUNGEON_CLEAR
+    if (!active) return false;
+    bool const pending = active->trainingSealed && !active->trainingRestored && !active->event.trainingRun.empty();
+    auto const& roster = active->event.guids;
+    return CleanupFencesBody(pending, Dungeon(*active), std::find(roster.begin(), roster.end(), guid) != roster.end());
+#else
+    return false;
+#endif
+}
+
+// Whether the pending offline training cleanup is a member heroic's, which fences only its five.
+bool OfflineTrainingCleanupRosterOnly()
+{
+#if LEEROY_HAS_DUNGEON_CLEAR
+    return active && Dungeon(*active) && active->trainingSealed && !active->trainingRestored
+        && !active->event.trainingRun.empty();
+#else
+    return false;
+#endif
 }
 
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
@@ -2505,7 +2632,7 @@ bool DojoStopOffline(std::string const& id)
 bool CanProjectDungeonBody([[maybe_unused]] std::string const& start, [[maybe_unused]] uint32 guid)
 {
 #if LEEROY_HAS_DUNGEON_CLEAR
-    if (start.empty() || MemberDungeonFor(guid) != start) return false;
+    if (start.empty() || StoppableMemberDungeonFor(guid) != start) return false;
     auto& job = *active;
     auto* player = ObjectAccessor::FindConnectedPlayer(Guid(guid));
     if (!Controlled(job, player) || player->GetOriginalGroup() ||
@@ -2572,6 +2699,8 @@ OfflineFighters OfflineRaidFighters()
     if (!active || active->mode != RaidJobMode::Offline || active->stage != Stage::Running || !active->event.instanceId)
         return out;
     out.leader = active->command.leaderGuid;
+    out.map = active->command.mapId;
+    out.instance = active->event.instanceId;
     for (Member const& member : active->members)
     {
         if (member.finished || member.abandoned)
@@ -2644,9 +2773,14 @@ bool OfflineRaidCanClearTraining([[maybe_unused]] uint32 leader, [[maybe_unused]
     if (Benchmark(job)) return BenchmarkCanClearRun(leader, token);
     auto* player = FindOnline(leader);
     auto* receipt = CleanupProofs().Find(job.event.trainingRun);
-    return (job.event.trainingRun.empty() || (receipt && !receipt->revoked && receipt->token == token)) && Driver(job)
-        && job.guild == LeeroyModule::Instance().GuildId() && job.human == HumanGuid()
-        && Present(job, player) && Identity(GET_PLAYERBOT_AI(player)->GetMaster()) == job.driverBody.player;
+    if (!(job.event.trainingRun.empty() || (receipt && !receipt->revoked && receipt->token == token))
+        || job.guild != LeeroyModule::Instance().GuildId() || job.human != HumanGuid()) return false;
+    PlayerbotAI* ai = player ? GET_PLAYERBOT_AI(player) : nullptr;
+    auto member = std::find_if(job.members.begin(), job.members.end(),
+        [leader](Member const& candidate) { return candidate.guid == leader; });
+    bool const atOriginInGroup = member != job.members.end() && AtOrigin(*member, player) && InJobGroup(job, player);
+    return JobTrainingClearProved(Dungeon(job), job.releasing,
+        Driver(job) && ai && Identity(ai->GetMaster()) == job.driverBody.player, Present(job, player), atOriginInGroup);
 #else
     return false;
 #endif

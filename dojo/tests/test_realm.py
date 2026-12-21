@@ -88,6 +88,21 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("acore_playerbots", lay.live_schemas)   # read from PlayerbotsDatabaseInfo
         self.assertNotIn(LIVE_PW, repr(lay))
 
+    def test_the_mind_voice_and_console_ports_are_live_even_when_unlisted(self):
+        lay = self.s.load()   # its production ports name none of them
+        for port in (7879, 7880, 7881):
+            with self.subTest(port=port):
+                self.assertIn(port, lay.live_ports)
+                with self.assertRaises(layout.LayoutError):
+                    self.s.load(ports__leeroy=port)
+
+    def test_a_layout_names_at_most_one_rules_overlay(self):
+        self.assertIsNone(self.s.load().rules_overlay)
+        self.assertEqual(self.s.load(rules_overlay="brc-foundation").rules_overlay, "brc-foundation")
+        for bad in ("", "Two Words", 7, ["brc-foundation"], "../x"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(layout.LayoutError, "rules_overlay"):
+                self.s.load(rules_overlay=bad)
+
     def test_refuses_what_would_reach_the_live_server(self):
         bad = {
             "database__port": 3306,
@@ -236,6 +251,68 @@ class RulesTest(unittest.TestCase):
             for key, entry in spec["training"].items():
                 self.assertTrue(entry["why"], key)
 
+    def overlay_rules(self, overlays) -> Path:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        data = {"kind": "leeroy-dojo-training-rules", "format": 1,
+                "files": {"w.conf": {"dist": "w.conf.dist", "isolation": ["Port"],
+                                     "training": {"Threads": {"value": "0", "why": "one thread"}},
+                                     "ordinary": {"MaxPlayerLevel": "80"}}}}
+        if overlays is not None:
+            data["overlays"] = overlays
+        path = tmp / "rules.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_a_named_overlay_holds_its_keys_to_their_reviewed_values(self):
+        path = self.overlay_rules({"cap": {"about": "a level cap", "files": {"w.conf": {
+            "MaxPlayerLevel": {"value": "90", "why": "the level 90 foundation"},
+            "Other": {"value": "y", "why": "a stock key"}}}}})
+        dist = {"Threads": "1", "MaxPlayerLevel": "80", "Port": "8085", "Other": "x"}
+        base = conf.load_rules(path)["w.conf"]
+        lifted = conf.load_rules(path, "cap")["w.conf"]
+        self.assertEqual(base.ordinary, {"MaxPlayerLevel": "80"})
+        self.assertEqual(base.training, {"Threads": "0"})
+        self.assertEqual(lifted.ordinary, {})
+        self.assertEqual(lifted.training, {"Threads": "0", "MaxPlayerLevel": "90", "Other": "y"})
+        at_90 = {"Threads": "0", "MaxPlayerLevel": "90", "Port": "18085", "Other": "y"}
+        self.assertEqual(conf.check(lifted, at_90, dist), [])
+        self.assertTrue(conf.check(base, at_90, dist))
+        for value in ("80", "85"):
+            with self.subTest(value=value):
+                self.assertTrue(conf.check(lifted, {**at_90, "MaxPlayerLevel": value}, dist))
+
+    def test_an_unknown_or_unreviewed_overlay_is_refused(self):
+        good = {"value": "90", "why": "the level 90 foundation"}
+        cases = (
+            ("unknown name", {"cap": {"files": {"w.conf": {"MaxPlayerLevel": good}}}}, "nope", "no overlay 'nope'"),
+            ("no overlays at all", None, "cap", "no overlay 'cap'"),
+            ("no reason", {"cap": {"files": {"w.conf": {"MaxPlayerLevel": {"value": "90"}}}}}, "cap", "reason"),
+            ("blank reason", {"cap": {"files": {"w.conf": {"MaxPlayerLevel": {"value": "90", "why": " "}}}}},
+             "cap", "reason"),
+            ("isolation key", {"cap": {"files": {"w.conf": {"Port": good}}}}, "cap", "isolation"),
+            ("unknown file", {"cap": {"files": {"x.conf": {"MaxPlayerLevel": good}}}}, "cap", "x.conf"),
+            ("empty overlay", {"cap": {"files": {"w.conf": {}}}}, "cap", "no keys"),
+            ("bad name", {"Cap Two": {"files": {"w.conf": {"MaxPlayerLevel": good}}}}, "Cap Two", "name"),
+        )
+        for name, overlays, chosen, words in cases:
+            with self.subTest(name), self.assertRaisesRegex(conf.ConfError, words):
+                conf.load_rules(self.overlay_rules(overlays), chosen)
+        broken = self.overlay_rules({"cap": {"files": {"w.conf": {"MaxPlayerLevel": {"value": "90"}}}}})
+        with self.assertRaisesRegex(conf.ConfError, "reason"):
+            conf.load_rules(broken)
+
+    def test_the_brc_foundation_overlay_lifts_only_the_level_cap(self):
+        base = conf.load_rules(RULES)
+        lifted = conf.load_rules(RULES, "brc-foundation")
+        self.assertEqual(base["worldserver.conf"].ordinary["MaxPlayerLevel"], "80")
+        self.assertEqual(lifted["worldserver.conf"].training["MaxPlayerLevel"], "90")
+        for name in base:
+            b, after = base[name], lifted[name]
+            changed = {k for k in set(b.training) | set(after.training) if b.training.get(k) != after.training.get(k)}
+            changed |= set(b.ordinary) - set(after.ordinary)
+            self.assertEqual(changed, {"MaxPlayerLevel"} if name == "worldserver.conf" else set(), name)
+
     def test_pve_corpse_reclaim_delay_is_live_s_and_the_stock_one_is_refused(self):
         """Core #28716 holds a rez accept for the corpse-reclaim delay; the dojo runs live's PvE 0 so a rez gate sees
         what live sees. PvP stays at its stock value, and a config left at the stock PvE 1 no longer passes."""
@@ -251,6 +328,20 @@ class RulesTest(unittest.TestCase):
                       conf.check(world_rules, {**rendered, "Death.CorpseReclaimDelay.PvE": "1"}, dist))
         self.assertIn("Death.CorpseReclaimDelay.PvP is '0', not the stock '1'",
                       conf.check(world_rules, {**rendered, "Death.CorpseReclaimDelay.PvP": "0"}, dist))
+
+    def test_account_instances_per_hour_is_raised_and_the_stock_five_is_refused(self):
+        """The core refuses a non-GM, such as the SEC_PLAYER fixture or a bot, a sixth new non-raid instance in an hour
+        (MapMgr, Player::CheckInstanceCount against AccountInstancesPerHour, stock 5; only a GM is let through). The
+        Blackrock Caverns stimuli take one fixture into eight fresh instances and its sets clear it ten times, so the
+        dojo raises the limit; a config left at 5 no longer passes. Raid maps never count."""
+        world_rules = conf.load_rules(RULES)["worldserver.conf"]
+        self.assertEqual(world_rules.training["AccountInstancesPerHour"], "1000")
+        self.assertNotIn("AccountInstancesPerHour", world_rules.ordinary)
+        dist = {**world_rules.ordinary, **world_rules.training, "AccountInstancesPerHour": "5"}
+        rendered = {**dist, **world_rules.training, **dict.fromkeys(world_rules.isolation, "")}
+        self.assertEqual(conf.check(world_rules, rendered, dist), [])
+        self.assertIn("AccountInstancesPerHour is '5', not the training '1000'",
+                      conf.check(world_rules, {**rendered, "AccountInstancesPerHour": "5"}, dist))
 
     def test_render_and_check(self):
         rules = conf.FileRules("w.conf", "w.conf.dist", frozenset({"Port"}), {"Threads": "0", "Cheats": ""},
@@ -338,6 +429,32 @@ class LogProvisionTest(unittest.TestCase):
                                           if not line.startswith("BindIP =")), encoding="utf-8")
                 with self.assertRaisesRegex(conf.ConfError, "BindIP"):
                     provision.write_configs(lay, only={"worldserver.conf"}, log=lambda _: None)
+        finally:
+            synthetic.close()
+
+
+class OverlayProvisionTest(unittest.TestCase):
+    def test_provision_writes_the_layout_s_overlay_and_refuses_an_unknown_one(self):
+        synthetic = Synthetic()
+        try:
+            def provision_world(lay):
+                rules_file = Path(lay.roots["source"]) / provision.RULES
+                rules_file.parent.mkdir(parents=True, exist_ok=True)
+                rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
+                rules = conf.load_rules(rules_file)["worldserver.conf"]
+                values = {**dict.fromkeys(rules.isolation, ""), **rules.ordinary, **rules.training}
+                dist = lay.build_bin / "configs" / rules.dist
+                dist.parent.mkdir(parents=True, exist_ok=True)
+                dist.write_text("".join(f'{k} = "{v}"\n' for k, v in values.items()), encoding="utf-8")
+                with mock.patch.object(mysql, "read_client_cnf", return_value={"password": "fixture-only"}), \
+                        mock.patch.object(mysql, "restrict_to_owner", return_value="fixture ACL"):
+                    provision.write_configs(lay, only={"worldserver.conf"}, log=lambda _: None)
+                return conf.parse((lay.configs / "worldserver.conf").read_text(encoding="utf-8"))
+
+            self.assertEqual(provision_world(synthetic.load())["MaxPlayerLevel"], "80")
+            self.assertEqual(provision_world(synthetic.load(rules_overlay="brc-foundation"))["MaxPlayerLevel"], "90")
+            with self.assertRaisesRegex(conf.ConfError, "no overlay 'nope'"):
+                provision_world(synthetic.load(rules_overlay="nope"))
         finally:
             synthetic.close()
 

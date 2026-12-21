@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .conf import OVERLAY_NAME
+
 MARKER = "leeroy-dojo-training"
 INSTANCE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 SCHEMA_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
@@ -17,9 +19,11 @@ SCHEMA_KINDS = ("auth", "characters", "world", "playerbots")
 # world schema and never updates it.
 HARNESS_KINDS = ("auth", "characters", "playerbots")
 HARNESS_SUFFIX = "_pbtest"
-# AzerothCore's compiled-in ports, which a live server binds when its .conf leaves a key out.
+# AzerothCore's compiled-in ports, which a live server binds when its .conf leaves a key out, and the guild's own
+# loopback services: 7878 is also mod-leeroy's bridge, 7879 and 7880 the voice service, 7881 the guild console.
 DEFAULT_LIVE_PORTS = {3306: "MySQL default", 33060: "MySQL X default", 3724: "authserver default",
-                      8085: "worldserver default", 3443: "RA default", 7878: "SOAP default"}
+                      8085: "worldserver default", 3443: "RA default", 7878: "SOAP default", 7879: "voice service",
+                      7880: "voice browser UI", 7881: "guild console"}
 # Keys whose value is host;port;user;password;schema. The password is dropped as soon as a line is split.
 DB_INFO_KEYS = ("LoginDatabaseInfo", "WorldDatabaseInfo", "CharacterDatabaseInfo", "PlayerbotsDatabaseInfo",
                 "Playerbots.DatabaseInfo", "AiPlayerbot.DatabaseInfo")
@@ -159,6 +163,7 @@ class Layout:
     live_ports: dict[int, str] = field(default_factory=dict)
     live_schemas: frozenset[str] = frozenset()
     protected: tuple[str, ...] = ()
+    rules_overlay: str | None = None
 
     @property
     def runtime(self) -> Path:
@@ -337,7 +342,11 @@ def load(path: str | os.PathLike) -> Layout:
     if len(used) != len(set(used)):
         raise LayoutError("the layout's ports must all differ")
     toolchain = {k: norm(v) for k, v in (data.get("toolchain") or {}).items() if isinstance(v, str)}
+    rules_overlay = data.get("rules_overlay")
+    if rules_overlay is not None and (not isinstance(rules_overlay, str) or not OVERLAY_NAME.match(rules_overlay)):
+        raise LayoutError(f"rules_overlay {rules_overlay!r} must name one overlay in training-rules.json "
+                          "(lower-case letters, digits and dashes)")
     return Layout(path=path, instance=instance, roots=roots, host=host, db_port=db_port, db_user=user,
                   schemas=schemas, server=server, ports=ports, assets=_abs(data.get("assets"), "assets"),
                   toolchain=toolchain, production=production, live_ports=live_ports, live_schemas=live_schemas,
-                  protected=protected)
+                  protected=protected, rules_overlay=rules_overlay)

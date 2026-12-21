@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import conf, mysql, srp6
-from .layout import Layout, LayoutError, norm, same, under
+from .layout import Layout, LayoutError, live_endpoints, norm, read_conf, same, under
 
 RULES = "scripts/dojo/training-rules.json"
 # E-cores 16-23 of the 14900KS (Windows lists P-core threads first): the training worker stays off the cores the
@@ -129,12 +129,68 @@ def isolation_values(layout: Layout, manifest: tuple[Path, str] | None) -> dict[
             "modules/mod_dojo.conf": dojo}
 
 
+def fixture_identity(layout: Layout) -> dict[str, str]:
+    """The synthetic guild's human and guild as the dojo's own schemas have them, by fixture name: the only values an
+    overlay's fill takes."""
+    client = mysql.Client(layout, layout.server.root_cnf)
+    mysql.verify_identity(layout, client)
+    accounts = client.query(f"SELECT id FROM account WHERE username = {mysql.sql_literal('DOJORAID')};",
+                            database=layout.schemas["auth"])
+    if len(accounts) != 1:
+        raise LayoutError("the dojo has no single DOJORAID account; prepare the synthetic guild first")
+    owners = client.query(f"SELECT guid, account FROM characters WHERE name = {mysql.sql_literal('Dojomaster')};",
+                          database=layout.schemas["characters"])
+    if len(owners) != 1 or not str(owners[0][0]).isdigit() or int(owners[0][0]) <= 0:
+        raise LayoutError("the dojo has no single Dojomaster; prepare the synthetic guild first")
+    if str(owners[0][1]) != str(accounts[0][0]):
+        raise LayoutError("Dojomaster is not on DOJORAID")
+    guilds = client.query(f"SELECT guildid, leaderguid FROM guild WHERE name = {mysql.sql_literal('Dojo Acceptance')};",
+                          database=layout.schemas["characters"])
+    if len(guilds) != 1 or not str(guilds[0][0]).isdigit() or int(guilds[0][0]) <= 0:
+        raise LayoutError("the dojo has no single Dojo Acceptance guild; prepare the synthetic guild first")
+    if str(guilds[0][1]) != str(owners[0][0]):
+        raise LayoutError("Dojo Acceptance's leader is not Dojomaster")
+    return {"fixture-owner": str(int(owners[0][0])), "fixture-guild": str(int(guilds[0][0]))}
+
+
+def refuse_live_identity(layout: Layout, identity: dict[str, str]) -> None:
+    """Refuses a synthetic identity equal to the live install's, read only from its mod_leeroy.conf."""
+    configs = layout.production.get("configs")
+    path = Path(configs) / "modules" / "mod_leeroy.conf" if isinstance(configs, str) else None
+    if path is None or not path.is_file():
+        raise LayoutError("cannot read the live mod_leeroy.conf, so the live install's identity cannot be ruled out")
+    live = read_conf(path)
+    for key, marker in (("Leeroy.HumanGuid", "fixture-owner"), ("Leeroy.GuildId", "fixture-guild")):
+        value = live.get(key, "").strip()
+        if value.isdigit() and int(value) == int(identity[marker]):
+            raise LayoutError(f"the synthetic guild's {marker} is the live install's {key.split('.')[-1]} ({key}); "
+                              "change the fixture")
+
+
+def bridge_refusal(layout: Layout, values: dict[str, str]) -> str | None:
+    """Why a mod_leeroy.conf that leaves mod-leeroy on may not run here: its bridge must be on loopback, on the
+    dojo's own ports.leeroy, which is no live port. None when it is off or safe."""
+    if values.get("Leeroy.Enable", "1") == "0":
+        return None
+    port = layout.ports.get("leeroy")
+    if not port:
+        return "mod-leeroy on needs the layout's own ports.leeroy"
+    live_ports, _ = live_endpoints(layout.production)
+    if port == 7878 or port in live_ports:
+        return "ports.leeroy is a live port"
+    if values.get("Leeroy.Bridge.Host") != "127.0.0.1":
+        return "mod-leeroy on with its bridge off loopback"
+    if values.get("Leeroy.Bridge.Port") != str(port):
+        return "mod-leeroy on with its bridge off ports.leeroy"
+    return None
+
+
 def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only: set[str] | None = None,
                   log=print) -> list[str]:
     """Writes the instance's training configs from the dojo build's .dist files and checks each against the rules."""
     if "world" not in layout.ports or "ra" not in layout.ports:
         raise LayoutError("the layout needs ports.world and ports.ra")
-    rules = conf.load_rules(rules_path(layout))
+    rules = conf.load_rules(rules_path(layout), layout.rules_overlay)
     values = isolation_values(layout, manifest)
     dist_dir = layout.build_bin / "configs"
     written = []
@@ -200,6 +256,23 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
             target.write_text(conf.render(template.read_text(encoding="utf-8"), overrides), encoding="utf-8")
             if norm(target) not in written:
                 written.append(norm(target))
+    for name, entries in conf.overlay_extras(rules_path(layout), layout.rules_overlay).items():
+        if only is not None and name not in only:
+            continue
+        if not (configure.is_file() and json.loads(configure.read_text(encoding="utf-8")).get("offline_acceptance")):
+            raise LayoutError(f"overlay {layout.rules_overlay!r} sets {name}, which needs the OfflineAcceptance build "
+                              "and its ports.leeroy bridge")
+        identity = fixture_identity(layout)
+        refuse_live_identity(layout, identity)
+        values = {key: identity[v.marker] if isinstance(v, conf.Fill) else v for key, v in entries.items()}
+        target = layout.configs / name
+        text = conf.render(target.read_text(encoding="utf-8"), values)
+        refusal = bridge_refusal(layout, conf.parse(text))
+        if refusal:
+            raise LayoutError(f"{name}: {refusal}")
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
     mysql.restrict_to_owner(layout.secrets)
     mysql.restrict_to_owner(layout.tmp)
     note = mysql.restrict_to_owner(layout.configs)
@@ -261,3 +334,104 @@ def set_realm(layout: Layout, log=print) -> None:
     root.query(f"UPDATE realmlist SET name = {name}, address = '127.0.0.1', localAddress = '127.0.0.1', "
                f"port = {layout.ports['world']} WHERE id = 1;", database=layout.schemas["auth"])
     log(f"realm 1 is now {name[1:-1]} on 127.0.0.1:{layout.ports['world']}")
+
+
+LIVE_SCHEMA_REF = re.compile(r"`?acore_\w*`?\s*\.", re.IGNORECASE)
+CLIENT_COMMANDS = {"connect", "source", "system", "tee", "delimiter", "charset"}
+
+
+def sql_code(text: str) -> str:
+    """The text as MySQL runs it: comments blanked, string contents emptied, an executable comment's body kept as
+    code. An unterminated quote or comment raises, so the guards never scan a text they misread."""
+    out, i, n, executable = [], 0, len(text), False
+    while i < n:
+        c, two = text[i], text[i:i + 2]
+        if text.startswith("/*!", i):
+            i += 3
+            while i < n and text[i].isdigit():
+                i += 1
+            executable = True
+            out.append(" ")
+        elif two == "/*":
+            end = text.find("*/", i + 2)
+            if end < 0:
+                raise mysql.MysqlError("unterminated comment")
+            out.append(" ")
+            i = end + 2
+        elif two == "*/" and executable:
+            executable = False
+            out.append(" ")
+            i += 2
+        elif c == "#" or (two == "--" and (i + 2 == n or text[i + 2] in " \t\r\n")):
+            end = text.find("\n", i)
+            out.append("\n")
+            i = n if end < 0 else end + 1
+        elif c in "'\"`":
+            j = i + 1
+            while True:
+                if j >= n:
+                    raise mysql.MysqlError("unterminated quote")
+                if text[j] == "\\" and c != "`":
+                    j += 2
+                elif text[j] == c:
+                    break
+                else:
+                    j += 1
+            out.append(text[i:j + 1] if c == "`" else c + c)
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    if executable:
+        raise mysql.MysqlError("unterminated comment")
+    return "".join(out)
+
+
+def sql_refusal(text: str, own: str, others: list[str]) -> str | None:
+    """Why the text could leave its own schema, if it could: a USE, a mysql client command (`connect`, `source`, a
+    backslash command), or a name in another dojo schema. Names in strings and comments are not read; failing closed
+    is fine."""
+    try:
+        code = sql_code(text)
+    except mysql.MysqlError as e:
+        return f"has an {e}"
+    if "\\" in code:
+        return "has a mysql client command (a backslash outside a string)"
+    for statement in code.split(";"):
+        head = re.match(r"\s*([A-Za-z_]+)", statement)
+        word = head.group(1).lower() if head else ""
+        if word == "use":
+            return f"switches schema with USE; it loads into {own} only"
+        if word in CLIENT_COMMANDS:
+            return f"runs the mysql client command {word}"
+    for other in others:
+        if re.search(rf"`?\b{re.escape(other)}\b`?\s*\.", code, re.IGNORECASE):
+            return f"names another dojo schema, {other}; it loads into {own} only"
+    return None
+
+
+def load_sql(layout: Layout, path: Path, schema: str = "world", log=print) -> None:
+    """Loads one .sql file into one dojo schema as the restricted dojo user, once the server on the dojo port has
+    shown it is the dojo instance. A file that names a live schema, switches schema (USE or a client command) or
+    names another dojo schema is refused unread by MySQL."""
+    path = Path(path)
+    if not path.is_file():
+        raise mysql.MysqlError(f"no file {norm(path)}")
+    if path.suffix.lower() != ".sql":
+        raise mysql.MysqlError(f"{path.name} is not a .sql file")
+    if schema not in layout.schemas:
+        raise mysql.MysqlError(f"{schema!r} is not a dojo schema kind ({', '.join(sorted(layout.schemas))})")
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise mysql.MysqlError(f"{path.name} is empty")
+    if LIVE_SCHEMA_REF.search(text):
+        raise mysql.MysqlError(f"{path.name} names a live acore_ schema")
+    own = layout.schemas[schema]
+    refusal = sql_refusal(text, own, [name for name in layout.schemas.values() if name != own])
+    if refusal:
+        raise mysql.MysqlError(f"{path.name} {refusal}")
+    client = mysql.Client(layout, layout.server.dojo_cnf)
+    mysql.verify_identity(layout, client)
+    client.query(text, database=layout.schemas[schema], timeout=1800)
+    log(f"loaded {path.name} ({len(text.encode('utf-8'))} bytes) into {layout.schemas[schema]}")
+

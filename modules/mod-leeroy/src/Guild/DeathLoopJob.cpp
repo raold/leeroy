@@ -2,6 +2,7 @@
 #include "DeathLoopJob.h"
 #include "GuildPorts.h"
 #include "LeeroyDeathLoopPolicy.h"
+#include "LeeroyOfflineRaidPolicy.h"
 #include "Realm/RealmModule.h"
 #include "Training/TrainingCommands.h"
 #include "OfflineRaidJob.h"
@@ -63,7 +64,8 @@ void TickDeathLoop(std::uint32_t diffMs)
         std::chrono::steady_clock::now().time_since_epoch()).count());
     bool const trainingFence = Training::TrainingCleanupPending() || OfflineTrainingCleanupPending();
     if (trainingFence && !trainingReported)
-        LOG_INFO("module.leeroy", "cast_death_loop_skipped reason=training_cleanup");
+        LOG_INFO("module.leeroy", "cast_death_loop_skipped reason=training_cleanup scope={}",
+            TrainingCleanupSkipScope(Training::TrainingCleanupPending(), OfflineTrainingCleanupRosterOnly()));
     trainingReported = trainingFence;
     for (auto guid : members)
     {

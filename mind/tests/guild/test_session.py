@@ -69,6 +69,9 @@ def drop(*, instance=77, map_id=631, ts=0, index=0, item=50001):
     return LootDrop(ts, map_id, instance, 36597, (LootItem(item, "Testblade", 4, index),))
 
 
+WINDOW = GuildConfig().dkp.claim_window_s
+
+
 async def advance(ports, seconds):
     await ports.clock.advance(seconds, step=max(seconds, 1))
 
@@ -168,7 +171,7 @@ async def test_instance_only_binds_from_validated_member_boss_or_explicit_input(
     await session.on_loot_drop(drop(instance=78))
     assert not armory.calls
     await session.on_loot_drop(drop())
-    assert ports.said[-1] == (104, "raid", "Testblade: bids to me")
+    assert ports.said[-1] == (104, "raid", "Testblade: bids to me. link it or say need")
 
 
 @_run_async
@@ -189,7 +192,7 @@ async def test_loot_flow_awards_and_charges_after_matching_ack(setup):
     set_balance(ports, 105, 100)
     set_balance(ports, 106, 40)
     await session.on_loot_drop(drop())
-    await advance(ports, 19)
+    await advance(ports, WINDOW - 1)
     await session.tick()
     assert ports.sent == [] and items_charged(ports) == []
     await advance(ports, 1)
@@ -210,7 +213,7 @@ async def test_failed_give_charges_nothing_and_no_loser_notice(setup):
     set_balance(ports, 105, 100)
     ports.acks["give_loot"].append((False, "no_item"))
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert items_charged(ports) == [] and ports.lost == []
     assert ports.said[-1] == (104, "raid", "Testblade: couldn't hand that out (no_item)")
@@ -230,7 +233,7 @@ async def test_success_for_wrong_command_id_never_charges(setup):
         return Ack(0, "another-command", True, "")
     ports.send = wrong
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert items_charged(ports) == [] and ports.said[-1] == (104, "raid", template("loot_give_unknown", item="Testblade"))
     await advance(ports, RETRY_AFTER_S)
@@ -248,7 +251,7 @@ async def test_human_claim_wins_only_in_correct_chat_context(setup):
     session = await opened(setup)
     await session.on_loot_drop(drop())
     await session.on_chat(Chat(0, "whisper", 1, "Testmage", 104, "mine", 631, 4812))
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert ports.sent[-1].to_guid == 1 and items_charged(ports) == [(1, -80.0, 50001)]
 
@@ -265,7 +268,7 @@ async def test_nonclaims_do_not_override_award(setup, guid, channel, to_guid, te
     set_balance(ports, 105, 100)
     await session.on_loot_drop(drop())
     await session.on_chat(Chat(0, channel, guid, "Speaker", to_guid, text, 631, 4812, via_bridge))
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert ports.sent[-1].to_guid == 105
 
@@ -277,7 +280,7 @@ async def test_out_of_map_human_claim_and_changed_loot_context_do_not_issue_give
     set_balance(ports, 105, 100)
     await session.on_loot_drop(drop())
     await session.on_chat(Chat(0, "guild", 1, "Testmage", 0, "mine", 1, 1637))
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     session.ctx.instance_id = 78
     await session.tick()
     assert ports.sent == [] and items_charged(ports) == []
@@ -293,7 +296,7 @@ async def test_close_loser_gets_one_notification_after_ack(setup):
     set_balance(ports, 105, 100)
     set_balance(ports, 106, 95)
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     await session.tick()
     assert items_charged(ports) == [(105, -96.0, 50001)]
@@ -310,12 +313,12 @@ async def test_no_candidates_or_unknown_item_is_not_given_even_if_claimed(setup)
     session = await RaidSession.open(ports, cfg, armory, plan)
     session.bind_instance(77)
     await session.on_loot_drop(drop(item=50002))
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert ports.sent == [] and ports.said[-1][2] == "Testrobe: no takers"
     await session.on_loot_drop(drop(item=59999, index=1))
     session.loot.on_human_chat("mine")
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert ports.sent == []
 
@@ -346,12 +349,11 @@ async def test_due_items_refresh_balances_and_human_claim_targets_oldest(setup):
     await session.on_loot_drop(drop(index=5))
     await session.on_loot_drop(drop(index=0))
     session.loot.on_human_chat("mine")
-    session.loot.on_human_chat("mine")
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert [(c.index, c.to_guid) for c in ports.sent] == [(5, 1), (0, 105)]
     await session.on_loot_drop(drop(index=1))
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert ports.sent[-1].to_guid == 106
 
@@ -368,7 +370,7 @@ async def test_concurrent_ticks_never_give_one_item_twice(setup):
         return await original(command)
     ports.send = delayed
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     first = asyncio.create_task(session.tick())
     await entered.wait()
     second = asyncio.create_task(session.tick())
@@ -393,7 +395,7 @@ async def test_cancel_during_remote_give_is_uncertain_and_resent_once_only_after
         await asyncio.Event().wait()
     ports.send = interrupted
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     task = asyncio.create_task(session.tick())
     await entered.wait()
     task.cancel()
@@ -421,7 +423,7 @@ async def test_acknowledged_award_survives_local_ledger_failure_without_resend(s
     session = await opened(setup)
     await session.on_loot_drop(drop())
     ports.conn.execute("CREATE TRIGGER fail_item BEFORE INSERT ON dkp_ledger WHEN NEW.reason='item' BEGIN SELECT RAISE(ABORT,'test'); END")
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     with pytest.raises(sqlite3.IntegrityError):
         await session.tick()
     assert len(ports.sent) == 1 and items_charged(ports) == []
@@ -440,7 +442,7 @@ async def test_close_cancels_pending_loot_and_is_idempotent(setup):
     assert await session.close("cleared") is None
     before = (list(ports.said), list(ports.proposed), len(ports.memories))
     assert await session.close("different outcome") is None
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     await session.on_boss(Boss(0, 631, 77, 0, "Testboss", "killed", (101,)))
     row = ports.conn.execute("SELECT ended,outcome,kills FROM guild_raid WHERE raid_id=?", (session.raid_id,)).fetchone()
@@ -672,7 +674,7 @@ async def test_an_unknown_give_is_told_logged_by_code_and_resent_once(setup, err
         raise error
     ports.send = lost
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     with caplog.at_level("WARNING", logger="leeroy_mind.guild.loot"):
         await session.tick()
     assert items_charged(ports) == [] and loot_states(ports) == ["uncertain"]
@@ -703,7 +705,7 @@ async def test_a_resent_give_that_finds_the_slot_empty_charges_nobody(setup, err
         raise AckTimeout("no ack")
     ports.send = timeout
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     ports.send = original
     ports.acks["give_loot"].append((False, error))
@@ -724,7 +726,7 @@ async def test_a_first_give_refused_is_failed_not_resent(setup):
     set_balance(ports, 106, 40)
     ports.acks["give_loot"].append((False, "no_item"))
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     await advance(ports, RETRY_AFTER_S)
     await session.tick()
@@ -744,7 +746,7 @@ async def test_a_give_refused_before_it_left_the_mind_goes_again_unannounced(set
         raise error
     ports.send = down
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     said = len(ports.said)
     await session.tick()
     assert loot_states(ports) == ["pending"] and len(ports.said) == said and items_charged(ports) == []
@@ -767,7 +769,7 @@ async def test_a_resend_refused_before_it_left_the_mind_keeps_its_one_retry(setu
         raise AckTimeout("no ack")
     ports.send = timeout
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     async def down(command):
         raise NotConnected("down")
@@ -807,7 +809,7 @@ async def test_a_give_left_sending_by_an_earlier_process_is_resent_once(setup):
         raise SystemExit  # the process dies mid-send: the receipt stays "sending"
     ports.send = crash
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     with pytest.raises(SystemExit):
         await session.tick()
     assert loot_states(ports) == ["sending"]
@@ -830,7 +832,7 @@ async def test_a_tier_mark_draws_bids_from_its_classes_and_is_handed_out(setup):
     bidding = {b["guid"] for b in record["bidders"] if b["gain"]}
     assert bidding == {103, 104, 106}  # the mages and the death knight; no warrior, priest or hunter
     assert record["price"] == item_price(mark, cfg.dkp.prices)
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert [c.item_id for c in ports.sent] == [52025] and ports.sent[0].to_guid == 106
     assert loot_states(ports) == ["charged"]
@@ -848,11 +850,12 @@ async def test_an_unsettled_award_holds_its_dkp_from_later_bids(setup):
         raise AckTimeout("no ack")
     ports.send = timeout
     await session.on_loot_drop(drop(index=0))
-    await advance(ports, 20)
+    await advance(ports, 10)
+    await session.on_loot_drop(drop(index=1))  # due before the first one's resend
+    await advance(ports, WINDOW - 10)
     await session.tick()  # 105 wins at 80; unknown, held
     ports.send = original
-    await session.on_loot_drop(drop(index=1))
-    await advance(ports, 20)
+    await advance(ports, 10)
     await session.tick()  # 105's 80 is held from the second drop's bids: 106 wins it
     second = [c for c in ports.sent if c.index == 1]
     assert len(second) == 1 and second[0].to_guid == 106 and items_charged(ports) == [(106, -40.0, 50001)]

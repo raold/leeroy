@@ -33,6 +33,8 @@ def add_parser(sub) -> None:
     offline.add_argument("--toc-worm-support", action="store_true", help="measure the candidate worm support in this isolated run")
     offline.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")
+    cmds.add_parser("found", help="the level 90 foundation's in-world stimuli (F4, F6-F10) under brc-foundation-stim")
+    cmds.add_parser("brc-stim", help="the Blackrock Caverns gate's in-world stimuli (S1-S4: G8, G9, C8), mod-leeroy off")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "
@@ -113,6 +115,10 @@ def add_parser(sub) -> None:
     prov.add_argument("--configs-only", action="store_true", help="rewrite the configs, keep the staged binaries")
     prov.add_argument("--only", action="append", help="write only this config (repeatable), e.g. worldserver.conf")
     cmds.add_parser("schema-build", help="build or update the dojo schemas with the core's auto-setup (dry run)")
+    load_sql = cmds.add_parser("sql-load", help="load one .sql file into a dojo schema as the restricted dojo user")
+    load_sql.add_argument("--file", type=Path, required=True)
+    load_sql.add_argument("--schema", default="world", help="the dojo schema kind: world (default), characters, auth "
+                          "or playerbots")
     acc = cmds.add_parser("accounts", help="create the RA admin and the fixture account; point realm 1 at the dojo")
     acc.add_argument("--fixture-account", default="DOJOFIXTURE")
     cmds.add_parser("world-start", help="start the dojo worldserver (preflight first) and wait for RA")
@@ -221,6 +227,20 @@ def run(args: argparse.Namespace) -> int:
             report = run_lead(layout)
             print(f"Lead acceptance: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             return 0 if report["ok"] else 1
+        elif command == "found":
+            from . import found_run
+            report = found_run.run(layout)
+            print(f"Foundation stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            for gate in report.get("gates", []):
+                print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
+            return 0 if report["ok"] else 1
+        elif command == "brc-stim":
+            from . import brc_stim
+            report = brc_stim.run(layout)
+            print(f"BRC stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            for gate in report.get("gates", []):
+                print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
+            return 0 if report["ok"] else 1
         elif command == "vehicle-acceptance":
             from .vehicles import run as run_vehicles
             report = run_vehicles(layout, scenarios=tuple(args.scenario) if args.scenario else ("leviathan", "malygos"))
@@ -316,6 +336,8 @@ def run(args: argparse.Namespace) -> int:
             if not args.configs_only:
                 provision.stage_binaries(layout)
             provision.write_configs(layout, manifest, only=set(args.only) if args.only else None)
+        elif command == "sql-load":
+            provision.load_sql(layout, args.file, args.schema)
         elif command == "schema-build":
             return 0 if world.dry_run(layout) == 0 else 1
         elif command == "accounts":

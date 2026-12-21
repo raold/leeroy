@@ -24,6 +24,7 @@ namespace
 {
 bool Owned(uint32 low) { return low && (low == HumanGuid() || IsCast(low)); }
 LeeroyCommandResult Fail(std::string error) { return {false, std::move(error)}; }
+static_assert(LOOT_NONE == 0 && LOOT_CORPSE == 1 && LOOT_SKINNING == 6, "GivableLootType copies these values");
 
 bool OwnedGroup(Group const* group)
 {
@@ -173,7 +174,7 @@ LeeroyCommandResult TransferLoot(nlohmann::json const& message, CharacterDatabas
         return Fail("no_source");
 
     Loot& loot = creature ? creature->loot : object->loot;
-    if (loot.sourceWorldObjectGUID != sourceGuid || (loot.loot_type != LOOT_NONE && loot.loot_type != LOOT_CORPSE))
+    if (loot.sourceWorldObjectGUID != sourceGuid || !GivableLootType(loot.loot_type, object != nullptr))
         return Fail("no_source");
     // P1a publishes positions in loot.items only. Quest/FFA loot has per-player slots, counters and notifications;
     // it cannot be transferred using the shared master-loot bookkeeping below.
@@ -187,23 +188,29 @@ LeeroyCommandResult TransferLoot(nlohmann::json const& message, CharacterDatabas
 
     Player* target = FindOnline(cmd->toGuid);
     if (Realm::RealmOwns(cmd->toGuid)) return Fail("busy:realm_owner");
-    Group* group = target ? target->GetGroup() : nullptr;
-    if (!target || target->GetMap() != map || target->IsBeingTeleported() || target->HasPendingBind()
-        || target->HasPlayerFlag(PLAYER_FLAGS_NO_PLAY_TIME) || !OwnedGroup(group)
-        || group != sourceGroup || group->GetLootMethod() != MASTER_LOOT)
-        return Fail("not_eligible");
+    if (!target)
+        return Fail("offline");
+    if (target->GetMap() != map || target->IsBeingTeleported() || target->HasPendingBind()
+        || target->HasPlayerFlag(PLAYER_FLAGS_NO_PLAY_TIME))
+        return Fail("not_ready");
+    Group* group = target->GetGroup();
+    if (!OwnedGroup(group) || group != sourceGroup)
+        return Fail("not_in_group");
+    if (group->GetLootMethod() != MASTER_LOOT)
+        return Fail("not_master_loot");
     ObjectGuid const masterGuid = group->GetMasterLooterGuid();
     Player* master = Owned(masterGuid.GetCounter()) ? FindOnline(masterGuid.GetCounter()) : nullptr;
     if (!master || master->GetGUID() != masterGuid || master->GetGroup() != group || master->GetMap() != map
         || master->IsBeingTeleported() || master->HasPendingBind())
-        return Fail("not_eligible");
+        return Fail("no_loot_master");
     if (object && (!object->IsLootAllowedFor(master) || !object->IsLootAllowedFor(target)))
-        return Fail("not_eligible");
+        return Fail("not_allowed");
     if (item.GetAllowedLooters().find(target->GetGUID()) == item.GetAllowedLooters().end()
         || !item.AllowedForPlayer(target, loot.sourceWorldObjectGUID)
-        || !sScriptMgr->OnAllowedToLootContainerCheck(master, sourceGuid)
-        || item.rollWinnerGUID || InMatchingRoll(group, loot, cmd->index))
-        return Fail("not_eligible");
+        || !sScriptMgr->OnAllowedToLootContainerCheck(master, sourceGuid))
+        return Fail("not_allowed");
+    if (item.rollWinnerGUID || InMatchingRoll(group, loot, cmd->index))
+        return Fail("on_a_roll");
 
     ItemPosCountVec dest;
     InventoryResult const result = target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item.itemid, item.count);
@@ -213,7 +220,7 @@ LeeroyCommandResult TransferLoot(nlohmann::json const& message, CharacterDatabas
             return Fail("unique");
         if (result == EQUIP_ERR_INVENTORY_FULL)
             return Fail("bags_full");
-        return Fail("not_eligible");
+        return Fail("cannot_store");
     }
 
     AllowedLooterSet allowed = item.GetAllowedLooters();
@@ -221,7 +228,7 @@ LeeroyCommandResult TransferLoot(nlohmann::json const& message, CharacterDatabas
     if (Realm::RealmOwns(cmd->toGuid)) return Fail("busy:realm_owner");
     Item* awarded = target->StoreNewItem(dest, item.itemid, true, item.randomPropertyId, allowed);
     if (!awarded)
-        return Fail("not_eligible");
+        return Fail("cannot_store");
     // Same Characters transaction as the receipt; never acknowledge just the in-memory item.
     if (transaction) target->SaveInventoryAndGoldToDB(transaction);
     target->SendNewItem(awarded, count, false, false, true);

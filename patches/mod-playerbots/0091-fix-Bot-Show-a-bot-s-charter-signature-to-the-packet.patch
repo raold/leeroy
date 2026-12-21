@@ -1,0 +1,39 @@
+From 294264a9f8ff2d7ad3c47f48323ebf148739a786 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 11:01:48 -0500
+Subject: [PATCH] fix(Bot): Show a bot's charter signature to the packet
+ scripts
+
+HandleBotPackets hands a bot's queued packets straight to the core's handlers, so a ServerScript that uses
+CanPacketReceive never sees them. mod-leeroy uses that hook to let level 80 sign arena charters while the server's
+level cap is higher, which a bot could then not do.
+
+Only CMSG_PETITION_SIGN goes past the scripts. Scripts refuse other packets for reasons that fit a client: one that
+refused a bot's way out of a finished battleground would leave it stuck there.
+---
+ src/Bot/PlayerbotMgr.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/Bot/PlayerbotMgr.cpp b/src/Bot/PlayerbotMgr.cpp
+index 3ac7b8b1..0f25af41 100644
+--- a/src/Bot/PlayerbotMgr.cpp
++++ b/src/Bot/PlayerbotMgr.cpp
+@@ -29,6 +29,7 @@
+ #include "PlayerbotWorldThreadProcessor.h"
+ #include "Playerbots.h"
+ #include "RandomPlayerbotMgr.h"
++#include "ScriptMgr.h"
+ #include "SharedDefines.h"
+ #include "StringFormat.h"
+ #include "WorldSession.h"
+@@ -338,6 +339,10 @@ void PlayerbotHolder::HandleBotPackets(WorldSession* session)
+             LOG_ERROR("playerbots", "Unhandled opcode {} queued for bot session {}. Packet dropped.", static_cast<uint32>(opcode), session->GetAccountId());
+             continue;
+         }
++        // A charter signature goes past the packet scripts first, as a client's does. No other packet may: a script
++        // that refuses one, such as the way out of a finished battleground, would leave the bot stuck.
++        if (opcode == CMSG_PETITION_SIGN && !sScriptMgr->CanPacketReceive(session, *packet))
++            continue;
+         opHandle->Call(session, *packet);
+     }
+ }

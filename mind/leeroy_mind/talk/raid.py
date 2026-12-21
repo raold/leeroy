@@ -12,7 +12,7 @@ from leeroy_mind.personas.schema import Persona
 from leeroy_mind.protocol import Boss, Group
 from leeroy_mind.talk.turns import TurnKind
 from leeroy_mind.talk.world import WorldView
-from leeroy_mind.wow import is_raid_fight
+from leeroy_mind.wow import NON_FIGHT_STEPS, is_raid_fight
 
 WIPE_SILENCE_S = 10.0
 WIPE_DEBRIEF_S = 60.0
@@ -50,11 +50,16 @@ class RaidState:
         self._fights: dict[tuple[int, int], tuple[str, float | None]] = {}  # last_fight
         self._lead_override: int | None = None
         self._designated: int | None = None
+        # every instance's boss fight in progress, a dungeon's too: (map, instance, boss) ->
+        # (start, who was in the instance); fighting() reads it against his group of the moment
+        self._encounters: dict[tuple[int, int, int], tuple[float, frozenset[int]]] = {}
 
     def on_group(self, ev: Group) -> None:
         old = self._world.group
         self._world.set_group(ev)
         g = self._world.group
+        if g is None:
+            self._encounters.clear()
         if g is None or not g.raid:
             self._engaged.clear()
             self._ended = None
@@ -67,15 +72,22 @@ class RaidState:
         has one, so a backlog replayed after a restart counts when it happened: last night's
         wipes are last night's, and a replayed pull whose end was lost is long over
         (correctness M2). `now` stands in for an event without one."""
-        if not is_raid_fight(ev.map, ev.boss_id):
-            return
         if ev.state not in ("engaged", "wiped", "killed"):
+            return
+        at = ev.ts / 1000 if ev.ts > 0 else now
+        key = (ev.map, ev.instance_id, ev.boss_id)
+        if (ev.map, ev.boss_id) not in NON_FIGHT_STEPS:
+            if ev.state == "engaged":  # the members' own dungeons and offline raids come too
+                self._encounters = {k: v for k, v in self._encounters.items()
+                                    if at - v[0] < MAX_FIGHT_S}
+                self._encounters[key] = (at, frozenset(ev.members))
+            else:
+                self._encounters.pop(key, None)
+        if not is_raid_fight(ev.map, ev.boss_id):
             return
         g = self._world.group
         if g is not None and g.raid and not set(ev.members) & _guids(g):
             return  # another group's fight
-        at = ev.ts / 1000 if ev.ts > 0 else now
-        key = (ev.map, ev.instance_id, ev.boss_id)
         if ev.state == "engaged":
             self._engaged[key] = (at, frozenset(ev.members))
             self._ended = None
@@ -105,6 +117,19 @@ class RaidState:
             elif age < KILL_S:
                 return RaidPhase.KILL
         return RaidPhase.TRASH
+
+    def fighting(self, now: float) -> bool:
+        """His group is in a boss fight now ([talk] fight_silence, talk/fight.py): his raid in
+        COMBAT, or a boss of any instance, a dungeon's too, engaged and not yet killed or wiped
+        with someone of his group inside, for MAX_FIGHT_S at most. Boss events only: trash
+        combat is the bridge's to see at the send (talk/fight.py)."""
+        if self.phase(now) is RaidPhase.COMBAT:
+            return True
+        g = self._world.group
+        if g is None:
+            return False
+        mine = _guids(g)
+        return any(now - at < MAX_FIGHT_S and who & mine for at, who in self._encounters.values())
 
     def set_lead(self, guid: int | None) -> None:
         """The P1d extension point: an explicit lead wins over the group's."""

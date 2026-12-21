@@ -861,10 +861,16 @@ class Extractor:
         return ExtractReport(written, merged, len(result.nudges), "extracted")
 
     async def run(self, queue: "asyncio.Queue[ClosedThread]") -> None:
+        """Extract the queue's threads, one at a time. A queue with an `admit()` (the app's) has it
+        awaited before each try at a thread, a try after a GPU pause included: it returns once the
+        live model may be used."""
+        admit = getattr(queue, "admit", None)
         while True:
             t = await queue.get()
             try:
                 while True:
+                    if admit is not None:
+                        await admit()
                     try:
                         await self.extract(t)
                         break

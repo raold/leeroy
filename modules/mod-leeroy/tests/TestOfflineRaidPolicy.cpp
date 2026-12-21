@@ -4,6 +4,8 @@
 #include "LeeroyRealmCleanup.h"
 #include "TestHarness.h"
 
+#include <fstream>
+#include <iterator>
 #include <limits>
 
 using namespace Leeroy::Guild;
@@ -603,6 +605,289 @@ LEEROY_TEST(OfflineRaid_StuckSlotStaysWhileAMemberIsProvablyHeld)
     CHECK(DecideSlotRelease(false, true, OfflineSlotReleaseMs, 1) == SlotRelease::Keep);
     CHECK(DecideSlotRelease(false, true, std::numeric_limits<std::uint32_t>::max(), 3) == SlotRelease::Keep);
     CHECK(DecideSlotRelease(true, true, OfflineSlotReleaseMs * 10, 0) == SlotRelease::Keep); // Never a benchmark.
+}
+
+// Live 2026-12-20 15:45:56: heroic 87ab1cfe logged cleanup_held held=5 after_ms=600045 and kept its slot for 15 h,
+// its teardown waiting on guid 363, which had wandered off its origin while held and never came back by itself.
+LEEROY_TEST(OfflineRaid_FailedHeroicReturnsAWanderedBodyOnceTheSlotWouldRelease)
+{
+    HeldBody const wandered{};
+    CHECK(ReturnHeldBody(true, true, 600045, wandered));
+    CHECK(ReturnHeldBody(true, true, OfflineSlotReleaseMs, wandered));
+    CHECK(DecideSlotRelease(false, true, 600045, 0) == SlotRelease::Release); // Once its teardown finishes.
+}
+
+LEEROY_TEST(OfflineRaid_FailedHeroicLeavesItsBodiesUntilTheSameTenMinutes)
+{
+    HeldBody const wandered{};
+    CHECK(!ReturnHeldBody(true, true, OfflineSlotReleaseMs - 1, wandered));
+    CHECK(!ReturnHeldBody(true, false, OfflineSlotReleaseMs * 10, wandered)); // No cleanup_failed yet.
+}
+
+LEEROY_TEST(OfflineRaid_HeldBodyReturnNeverMovesAPlacedJournaledOrOwnedBody)
+{
+    HeldBody body{};
+    body.placed = true; // In the copy or at its origin: the teardown already accepts it where it is.
+    CHECK(!ReturnHeldBody(true, true, OfflineSlotReleaseMs * 10, body));
+    body = {};
+    body.trainingJournal = true; // Only a restore in place may clear it.
+    CHECK(!ReturnHeldBody(true, true, OfflineSlotReleaseMs * 10, body));
+    body = {};
+    body.otherOwner = true;
+    CHECK(!ReturnHeldBody(true, true, OfflineSlotReleaseMs * 10, body));
+    body = {};
+    body.teleporting = true; // Between maps: try again on a later tick.
+    CHECK(!ReturnHeldBody(true, true, OfflineSlotReleaseMs * 10, body));
+    body = {};
+    CHECK(ReturnHeldBody(true, true, OfflineSlotReleaseMs * 10, body));
+}
+
+LEEROY_TEST(OfflineRaid_OnlyMemberHeroicsReturnHeldBodies)
+{
+    // Ordinary offline raids and benchmarks keep cleanup_held as it is.
+    CHECK(!ReturnHeldBody(false, true, OfflineSlotReleaseMs * 10, HeldBody{}));
+}
+
+LEEROY_TEST(OfflineRaid_HeldBodyReturnSkipsABodyBusyWithSomeone)
+{
+    // A fight, a duel or other PvP, a trade or invite, a pending bind or a queue: not now, the next tick again.
+    for (auto busy : {&StrayObservation::combat, &StrayObservation::pvp, &StrayObservation::dealing,
+             &StrayObservation::pendingBind, &StrayObservation::queued})
+    {
+        StrayObservation seen;
+        seen.*busy = true;
+        auto const body = StrayReturnFacts(seen);
+        CHECK(body.busy);
+        CHECK(!ReturnHeldBody(true, true, OfflineSlotReleaseMs * 10, body));
+    }
+    CHECK(!StrayReturnFacts(StrayObservation{}).busy);
+}
+
+LEEROY_TEST(OfflineRaid_HeldBodyReturnStopsAfterTwentyReturns)
+{
+    HeldBody body{};
+    body.returns = StrayReturnLimit - 1;
+    CHECK(ReturnHeldBody(true, true, OfflineSlotReleaseMs * 10, body));
+    CHECK(!StrayReturnsExhausted(true, true, OfflineSlotReleaseMs * 10, body));
+    body.returns = StrayReturnLimit;
+    CHECK(!ReturnHeldBody(true, true, OfflineSlotReleaseMs * 10, body));
+    CHECK(StrayReturnsExhausted(true, true, OfflineSlotReleaseMs * 10, body)); // Logged once, then cleanup_held.
+    CHECK_EQ(StrayReturnLimit, 20u);
+    // Exhausted only for a body the rule would otherwise return.
+    body.placed = true;
+    CHECK(!StrayReturnsExhausted(true, true, OfflineSlotReleaseMs * 10, body));
+    body = {};
+    body.returns = StrayReturnLimit;
+    body.busy = true;
+    CHECK(!StrayReturnsExhausted(true, true, OfflineSlotReleaseMs * 10, body));
+    body.busy = false;
+    CHECK(!StrayReturnsExhausted(true, true, OfflineSlotReleaseMs - 1, body));
+    CHECK(!StrayReturnsExhausted(false, true, OfflineSlotReleaseMs * 10, body));
+}
+
+LEEROY_TEST(OfflineRaid_StrayReturnFactsReduceWhatTheGameSees)
+{
+    StrayObservation seen;
+    seen.returns = 7;
+    auto body = StrayReturnFacts(seen);
+    CHECK(!body.placed && !body.trainingJournal && !body.otherOwner && !body.teleporting && !body.busy);
+    CHECK_EQ(body.returns, 7u);
+    for (auto place : {&StrayObservation::inCopy, &StrayObservation::atOrigin})
+    {
+        StrayObservation placed;
+        placed.*place = true;
+        CHECK(StrayReturnFacts(placed).placed);
+    }
+    for (auto journal : {&StrayObservation::journal, &StrayObservation::runTouched})
+    {
+        StrayObservation journaled;
+        journaled.*journal = true; // A run that touched the roster's settings counts as a journal on every body.
+        CHECK(StrayReturnFacts(journaled).trainingJournal);
+    }
+    for (auto owner : {&StrayObservation::realmOwner, &StrayObservation::dummyTrial, &StrayObservation::trainingDc})
+    {
+        StrayObservation owned;
+        owned.*owner = true;
+        CHECK(StrayReturnFacts(owned).otherOwner);
+    }
+    StrayObservation moving;
+    moving.teleporting = true;
+    CHECK(StrayReturnFacts(moving).teleporting);
+}
+
+LEEROY_TEST(OfflineRaid_FailedHeroicKeepsItsSlotWhileAHandbackIsPending)
+{
+    // Past its disband, a handback still unfinished or unpersisted keeps the slot, for at most ten more minutes.
+    CHECK(HoldSlotForHandbacks(true, true, true, 0));
+    CHECK(HoldSlotForHandbacks(true, true, true, OfflineSlotReleaseMs - 1));
+    CHECK(!HoldSlotForHandbacks(true, true, true, OfflineSlotReleaseMs));
+    CHECK(!HoldSlotForHandbacks(true, true, false, 0)); // Every handback persisted.
+    CHECK(!HoldSlotForHandbacks(true, false, true, 0)); // Never disbanded: recovery owns the rest, as today.
+    CHECK(!HoldSlotForHandbacks(false, true, true, 0)); // Ordinary offline raids and benchmarks keep their rule.
+}
+
+LEEROY_TEST(OfflineRaid_HeroicLeaderBackAtItsOriginStillClearsItsTrainingRun)
+{
+    // JobTrainingClearProved(memberDungeon, releasing, masterIsDriver, inCopy, atOriginInGroup)
+    CHECK(JobTrainingClearProved(true, false, true, true, false));
+    CHECK(JobTrainingClearProved(true, false, true, false, true));  // Its teardown returned it there.
+    CHECK(!JobTrainingClearProved(true, false, false, false, true)); // Someone else's bot by now.
+    CHECK(!JobTrainingClearProved(true, false, true, false, false)); // Anywhere else.
+    CHECK(!JobTrainingClearProved(false, false, true, false, true)); // Raids and benchmarks: in the copy only.
+    CHECK(JobTrainingClearProved(false, false, true, true, false));
+    // A member heroic giving its slot back ends its own registration: no training handle was ever admitted to it.
+    CHECK(JobTrainingClearProved(true, true, false, false, false));
+    CHECK(!JobTrainingClearProved(false, true, false, false, false));
+}
+
+LEEROY_TEST(OfflineRaid_HeroicTrainingCleanupFencesOnlyItsOwnFive)
+{
+    CHECK(CleanupFencesBody(true, true, true));
+    CHECK(!CleanupFencesBody(true, true, false)); // Live 2026-12-20: every cast body was fenced for 15 h.
+    CHECK(CleanupFencesBody(true, false, false)); // Offline raids and benchmarks: every body, as today.
+    CHECK(CleanupFencesBody(true, false, true));
+    CHECK(!CleanupFencesBody(false, true, true));
+    CHECK(!CleanupFencesBody(false, false, false));
+}
+
+namespace
+{
+std::string ReadSource(char const* file)
+{
+    std::ifstream in(std::string(LEEROY_SOURCE "/") + file);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+std::string FunctionText(std::string const& text, char const* head)
+{
+    auto const at = text.find(head);
+    if (at == std::string::npos) return {};
+    auto end = text.find("\n}", at); // The closing brace in column one, with either line ending.
+    while (end != std::string::npos && end + 2 < text.size() && text[end + 2] != '\n' && text[end + 2] != '\r')
+        end = text.find("\n}", end + 1);
+    return text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+}
+}
+
+// The wiring the policies above rely on. Each line here was a live bug or a review finding on #679.
+LEEROY_TEST(OfflineRaid_StuckHeroicWiringStaysInPlace)
+{
+    auto const add = ReadSource("Guild/GuildAdd.cpp");
+    CHECK(!add.empty());
+    std::size_t lookups = 0;
+    for (auto at = add.find("MemberDungeonFor("); at != std::string::npos; at = add.find("MemberDungeonFor(", at + 1))
+    {
+        ++lookups;
+        CHECK(at >= 9 && add.compare(at - 9, 9, "Stoppable") == 0); // A tearing-down heroic is no add handoff.
+    }
+    CHECK_EQ(lookups, 2u);
+
+    auto const job = ReadSource("Guild/OfflineRaidJob.cpp");
+    auto const project = FunctionText(job, "bool CanProjectDungeonBody(");
+    auto const first = project.substr(0, project.find(';'));
+    CHECK(first.find("StoppableMemberDungeonFor(guid) != start") != std::string::npos);
+
+    auto const stray = FunctionText(job, "void ReturnStrayHeld(Job& job");
+    auto const loop = stray.find("for (Member& member");
+    CHECK(loop != std::string::npos);
+    auto const guard = stray.find("if (!Driver(job) || !OwnsGroup(job, FindGroup(job), false)) return;");
+    CHECK(guard != std::string::npos && guard < loop);
+    auto const facts = stray.find("StrayReturnFacts(");
+    auto const decide = stray.find("ReturnHeldBody(");
+    CHECK(facts != std::string::npos && facts < decide);
+    auto const checkpoint = stray.find("Checkpoint(job, \"return_member\", member.guid)");
+    auto const teleport = stray.find("TeleportTo(");
+    CHECK(checkpoint != std::string::npos && teleport != std::string::npos && checkpoint < teleport);
+
+    auto const tick = FunctionText(job, "void TickOfflineRaid(");
+    auto const release = tick.find("ReleaseStuckSlot(job)");
+    CHECK(release != std::string::npos);
+    auto const clear = tick.find("ClearTrainingRun(", release);
+    auto const reset = tick.find("active.reset()", release);
+    CHECK(clear != std::string::npos && reset != std::string::npos && clear < reset); // While the job can prove it.
+
+    for (char const* fence : {"Realm/RealmPorts.h", "Guild/PlayStyle.cpp"})
+    {
+        auto const text = ReadSource(fence);
+        CHECK(text.find("OfflineTrainingCleanupFences(guid)") != std::string::npos);
+        CHECK(text.find("OfflineTrainingCleanupPending()") == std::string::npos);
+    }
+}
+
+// Review r2 (N3): each wiring line below could be reverted with every policy test still green.
+LEEROY_TEST(OfflineRaid_HeroicClearProofIsWiredWithItsOriginAndRelease)
+{
+    auto const clear = FunctionText(ReadSource("Guild/OfflineRaidJob.cpp"), "bool OfflineRaidCanClearTraining(");
+    CHECK(clear.find("bool const atOriginInGroup = member != job.members.end() && AtOrigin(*member, player)"
+        " && InJobGroup(job, player);") != std::string::npos);
+    auto const call = clear.find("JobTrainingClearProved(Dungeon(job), job.releasing,");
+    CHECK(call != std::string::npos);
+    CHECK(clear.find("Driver(job) && ai && Identity(ai->GetMaster()) == job.driverBody.player, Present(job, player),"
+        " atOriginInGroup);", call) != std::string::npos);
+}
+
+LEEROY_TEST(OfflineRaid_HandbackSlotHoldIsWiredFromTheDisband)
+{
+    auto const job = ReadSource("Guild/OfflineRaidJob.cpp");
+    auto const teardown = FunctionText(job, "bool Teardown(Job& job)");
+    auto const released = teardown.find("job.groupReleased = true;");
+    CHECK(released != std::string::npos);
+    auto const stamp = teardown.find("job.disbandedAt = job.stageElapsed;", released);
+    CHECK(stamp != std::string::npos && stamp - released < 80); // Stamped at the disband itself.
+    auto const release = FunctionText(job, "bool ReleaseStuckSlot(Job& job)");
+    auto const pending = release.find("member.changed && !member.abandoned");
+    CHECK(pending != std::string::npos);
+    CHECK(release.find("!DungeonHandbackRecorded(job.receipt.data, job.receipt.id, member.guid)", pending)
+        != std::string::npos);
+    auto const hold = release.find(
+        "HoldSlotForHandbacks(true, job.groupReleased, pending, job.stageElapsed - job.disbandedAt)");
+    auto const slot = release.find("next[\"slot\"] = false;");
+    CHECK(hold != std::string::npos && slot != std::string::npos && hold < slot);
+}
+
+LEEROY_TEST(OfflineRaid_ReleasingHeroicMarksItselfBeforeItsClear)
+{
+    auto const tick = FunctionText(ReadSource("Guild/OfflineRaidJob.cpp"), "void TickOfflineRaid(");
+    auto const release = tick.find("ReleaseStuckSlot(job)");
+    CHECK(release != std::string::npos);
+    auto const mark = tick.find("job.releasing = true;", release);
+    auto const clear = tick.find("ClearTrainingRun(", release);
+    CHECK(mark != std::string::npos && clear != std::string::npos && mark < clear);
+}
+
+LEEROY_TEST(OfflineRaid_StrayReturnCountFeedsItsCap)
+{
+    auto const stray = FunctionText(ReadSource("Guild/OfflineRaidJob.cpp"), "void ReturnStrayHeld(Job& job");
+    auto const feed = stray.find("seen.returns = member.strayReturns;");
+    auto const facts = stray.find("StrayReturnFacts(seen)");
+    CHECK(feed != std::string::npos && facts != std::string::npos && feed < facts);
+    auto const teleport = stray.find("TeleportTo(");
+    auto const count = stray.find("++member.strayReturns;");
+    CHECK(teleport != std::string::npos && count != std::string::npos && teleport < count);
+}
+
+// Review r2 (N1): a slot held for pending handbacks says so, once.
+LEEROY_TEST(OfflineRaid_HandbackSlotHoldIsLoggedOnce)
+{
+    auto const release = FunctionText(ReadSource("Guild/OfflineRaidJob.cpp"), "bool ReleaseStuckSlot(Job& job)");
+    auto const hold = release.find("HoldSlotForHandbacks(");
+    auto const once = release.find("if (!job.handbackHoldNoted)", hold);
+    auto const line = release.find("cleanup_slot_waits_handbacks guid={} pending={}", hold);
+    CHECK(hold != std::string::npos && once != std::string::npos && line != std::string::npos && once < line);
+    CHECK(release.find("job.handbackHoldNoted = true;", once) != std::string::npos);
+}
+
+// Review r2 (N2): the death-loop line names what a pending training cleanup actually skips.
+LEEROY_TEST(OfflineRaid_DeathLoopSaysWhatATrainingCleanupSkips)
+{
+    CHECK_EQ(std::string(TrainingCleanupSkipScope(false, true)), "heroic_roster"); // Only a heroic's five.
+    CHECK_EQ(std::string(TrainingCleanupSkipScope(true, true)), "all"); // The training controller's own cleanup.
+    CHECK_EQ(std::string(TrainingCleanupSkipScope(false, false)), "all"); // An offline raid's or a benchmark's.
+    CHECK_EQ(std::string(TrainingCleanupSkipScope(true, false)), "all");
+    auto const loop = ReadSource("Guild/DeathLoopJob.cpp");
+    CHECK(loop.find("cast_death_loop_skipped reason=training_cleanup scope={}") != std::string::npos);
+    CHECK(loop.find("TrainingCleanupSkipScope(Training::TrainingCleanupPending(), OfflineTrainingCleanupRosterOnly())")
+        != std::string::npos);
 }
 
 LEEROY_TEST(OfflineRaid_EmptyDcRosterIsRefusedByNameNotByTimeout)

@@ -445,6 +445,41 @@ def test_a_hung_async_unload_is_cut_off_and_the_others_still_run(tmp_path, fake_
     assert "gpu_unload_failed: holder=a error=TimeoutError" in caplog.text
 
 
+class Unloads(set):
+    """The guard's unload tasks, failing a settle() that reads them over and over without the
+    loop running: such a loop starves every timer, so no timeout could end the test."""
+
+    def __init__(self):
+        super().__init__()
+        self.reads = 0
+
+    def __iter__(self):
+        self.reads += 1
+        if self.reads > 50:
+            raise AssertionError("settle() spun without letting the event loop run")
+        return super().__iter__()
+
+
+def test_settle_ends_when_an_unload_has_finished_but_not_yet_left_the_set(tmp_path, fake_bank):
+    """A finished unload leaves the set on the loop's next turn, by its done callback. A
+    settle() that met it in between spun for good, and the service never stopped: the voice
+    job's 15-minute CI stalls of 2026-12-21."""
+    w, whisper = World(), Whisper()
+
+    async def body(rig):
+        await rig.snapshot()
+        rig.guard._unloading = Unloads()
+        stopped = asyncio.get_running_loop().create_future()
+        stopped.set_result(None)  # shield() hands back a stop that has already finished
+        rig.guard.hold("worker", lambda: stopped)
+        rig.guard.release_all("test")
+        await asyncio.sleep(0)  # the unload runs and finishes; its done callback waits a turn
+        assert [task.done() for task in rig.guard._unloading] == [True]
+        await rig.guard.settle()
+        assert rig.guard.holders == {}
+    go(tmp_path, fake_bank, w, whisper, body, mode="parakeet")
+
+
 def test_two_loads_cannot_both_be_admitted_on_the_same_gigabytes(tmp_path, fake_bank):
     """Free 5.0, margin 1.0: one load of 3.0 fits, a second of 3.0 at the same moment does not,
     because the first has reserved its need though the card has not moved yet."""

@@ -246,7 +246,23 @@ members meet the minimum (`restart_dropped`), else stops `too_few`. Once cleanup
 failed, a member no longer held and without a training journal is abandoned
 (`cleanup_abandoned`). Ten minutes after `cleanup_failed`, an ordinary offline raid
 releases its slot (`cleanup_released`) unless a member is still held (`cleanup_held`);
-journals and the cleanup receipt are retained. `Leeroy.CastArenaTeams.Leave` (default 1)
+journals and the cleanup receipt are retained. A member heroic first returns each body
+it still holds that wandered off, neither in its copy nor at its origin, to the origin it
+recorded (`cleanup_return guid= issued= returns= after_ms=`, retried every 30 s, at most
+20 times a body, then `cleanup_return_exhausted guid=` once and `cleanup_held`), so its
+teardown finishes on its own proofs. It does so only while it still has its driver and
+its own group, and never for a body with a training journal, another owner, between maps,
+or busy that tick (a fight, a duel or other PvP, a trade or invite, a pending bind, a
+queue). Past its disband it keeps its slot while a body's handback is unfinished or
+unpersisted, for at most ten minutes (`cleanup_slot_waits_handbacks guid= pending=`, once),
+and on release it ends its leader's training-run registration before the job goes
+(`training_run_cleared=`). Its pending training cleanup fences only its own five
+(`busy:training_cleanup`), not the whole cast; the death-loop rescue's
+`cast_death_loop_skipped reason=training_cleanup` line says which (`scope=heroic_roster` or `all`). Recovery settles a
+receipt whose bodies were abandoned once their group is gone, unless one carries a
+training journal. A heroic that is already
+tearing down is never a guild add's or string's handoff: a stop cannot end it, so its
+members keep their own fences and the add fills from others. `Leeroy.CastArenaTeams.Leave` (default 1)
 takes pinned cast members out of rated teams the owner does not captain
 (`cast_arena_team_left`); a cast captain of a bot team is kept (`cast_arena_team_kept`).
 Logs carry raid ids, guids, team ids and counts only. **Native rebuild required.**
@@ -696,9 +712,12 @@ and the mind never sees it (commands are consumed before any chat hook).
   targeted, or him with nothing targeted) and otherwise shows "waiting". A passive aura is never
   sent to the client and logout drops it, so it is applied once and again after each loading
   screen, a pet resummon, or the unit leaving sight and coming back. An autocast pauses after 3 refusals in a row (the server's words in chat) or 5 accepted
-  sends the aura never showed after; untick and tick it to retry. "Autocast on" stops all of them.
+  sends the aura never showed after; untick and tick it to retry. "Autocast on" pauses all of them (the boxes stay ticked).
   Unlike `Leeroy.OwnerAuras` this also works in battlegrounds and arenas, and only while he is
   online with the addon.
+- **Uncheck all.** The bottom-bar button asks once, naming the count by recipient, then unticks every autocast on
+  every recipient. It sends no `.unaura`, so auras already up stay and run out by themselves, and "Autocast on" is left
+  as it is.
 - **Used up.** An aura with charges or an absorb ("used up": Presence of Mind, Combustion, the wards
   and shields) is put back each time it is spent, at most once every 4 s (the retry spacing after
   every send), and never pauses as "never showed": the server accepting it counts as seen, because
@@ -770,6 +789,9 @@ Shirt and tabard are never touched. Only the cast's bots (pure policy `RegearRef
 (`owner:<guid>`), anyone outside the cast (`not_cast:<guid>`) or a character on a player's account
 (`not_bot:<guid>`) refuses the whole command before anything moves. A regear while he is online is
 refused `owner_online`, and his login mid-job ends it `owner_online`. Members log `regear_member`.
+A member above level 80 is never regeared, since what she has won there is above any cap the regear
+has: she is skipped with `above_80`, and the rest of the batch goes on. So is a member back at 80 who still
+wears or carries weapons or armour above her level (`gear_above_level`): the regear would destroy them.
 
 Fences, in every mode (`SkipFor`): each member is checked just before it is touched. It is skipped
 for the body checks (grouped, battleground or queue, instance, teleport, dead, combat, flight,
@@ -781,14 +803,14 @@ rebuild required.**
 The mind sends the regear once per value of `[guild] regear_to` (0 = never), meta
 `guild:regear:<ilvl>`, only in gear-up's windows (he has been offline 10 minutes, no raid night or
 offline raid).
-- **Who and when.** The cast's members at 80 and above at its start (145 live). Theorycrafters go to
+- **Who and when.** The cast's members at level 80 at its start (145 live). Theorycrafters go to
   `theorycrafter_ilvl` when that is higher. Batches of 40, two minutes apart.
 - **Landing.** A member lands when its average is within 20 under and 6 over its target; its
   `geared`/`tc_geared` flags are replaced.
 - **Retries.** Skipped members wait 30 minutes. Three landings out of bounds (or failures) give a
   member up and clear its `geared` flag, so gear-up revisits it by its average. Members still
-  pending three days after the start are given up and reported. Members who leave the cast are
-  dropped. With nobody eligible the regear is done at once.
+  pending three days after the start are given up and reported. Members who leave the cast or go
+  past level 80 are dropped. With nobody eligible the regear is done at once.
 - **Gear-up meanwhile.** It goes on for everyone the regear is not still holding.
 - **Receipts.** Ordinary gear-ups take a floor of ilvl - 20 and no ceiling, since kept loot can lift
   the average. An older native keeps the old floors.
@@ -800,6 +822,48 @@ offline raid).
 - **Logs.** `regear_started`, `regear_batch`, `regear_member`, `regear_out_of_bounds`,
   `regear_dropped`, `regear_gave_up reason=tries|deadline`, `regear_batch_done`,
   `regear_done ilvl= guids= avg= gave_up= dropped= kept=`.
+
+# His group follows his level (`Leeroy.LevelFollow.*`)
+
+While he is on a listed map past level 80, the guild members in his group are raised to his level, and
+again whenever he levels up there. `Leeroy.LevelFollow.Enable` (default 1) and `Leeroy.LevelFollow.Maps`
+(default `"960,645"`) apply on `.reload config`. Pure policy is `Lib/LeeroyLevelFollowPolicy.*` (unit tests
+`TestLevelFollowPolicy.cpp`); the world-thread side is `Guild/LevelFollow.cpp`, once a second and at most
+five members a pass. `TestLevelFollowAdapter.cpp` runs that file's rule, journal, restore and commands.
+
+- **Who.** The cast only (level 80 and above, in his guild), in his group and in the same copy of the
+  map. Never a random bot outside his guild, a rival, a character on a player's account or anyone a
+  person plays.
+- **What.** `Player::GiveLevel` to his level, up to the server's `MaxPlayerLevel`, then weapon and defence
+  skills to the new level's maximum. Never lower, and nothing is re-rolled. `GiveLevel` fills health and
+  mana, so it waits until she is alive, out of combat and not teleporting.
+- **The upkeep is held off.** Playerbots answers a level-up by picking talents, purging consumables and
+  equipping upgrades. Playerbots patch 0090 stops that past 80, and when a level is lowered. Without
+  the patch a lifted member could lose what she won to the upkeep's own picks.
+- **Journal.** Her level before the first lift goes into `leeroy_level_journal` (characters database, made on
+  first use) and is read back before anything changes. Without that receipt nobody is lifted.
+- **Putting levels back.** `.leeroy level list` and `.leeroy level restore <name|all>` (GM 2 and above, also in the
+  console and over SOAP). A member still with him on a listed map is refused (`with_him`), as the rule
+  would lift her again; so is one who is offline, dead, in combat or teleporting. Gear that needs the
+  higher level stays on until her next login, when the core mails it to her. Her journal row goes in the same
+  transaction as her save, so a crash in between keeps it.
+- **Her talents on the way back.** A build that spent points past 80 (`maintenance` does) costs more than level 80
+  has, and the core then takes every talent. A bot on a random-bot account gets playerbots' template for the tree
+  she was in, so a tank stays a tank, but a build of her own is not rebuilt. One that still fits is left alone.
+  Only the active spec is looked at.
+- **Regear after a restore.** She keeps what she won past 80, and the regear skips her while she wears or carries it
+  (`gear_above_level`). Once it is in the bank or the mail, the regear treats her as any level-80 member.
+- **Elsewhere she keeps the level.** Offline Wrath raids take level-80 members first
+  (`mind/leeroy_mind/guild/README.md`), the regear skips her, and the food top-up gives her what a level-80
+  member gets. Member heroics still take level-80 members only.
+- **Keep off.** Playerbots' `ResetBotLevel` and `LevelBrackets` change bots' levels by their own rules; with
+  either on, a lifted member can lose hers. A reload warns about `ResetBotLevel.Enabled`, unless
+  `ResetBotLevel.IgnoreGuildBotsWithRealPlayers` spares his guild.
+- **Logs.** `level_follow_lifted guid= from= to= map=`, `level_follow_restored guid= from= to=`,
+  `level_follow_talents guid= spec=` (the template she got back), `level_follow_conflict key=`,
+  `level_follow_unrecorded guid= from= to=`, `level_follow_journal_unreadable`,
+  `level_follow_refused guid= level=` (another module's hook refused it, and no record is kept; asked again after a reload),
+  `level_follow_invalid reason=switch_not_boolean` (`Enable` holds no boolean: off).
 
 # The raid lead (his orders to his own group)
 
@@ -1065,10 +1129,15 @@ training state or pending bot command leaves the body to its owner (nothing adde
   off and stalls no crossing. Moving npcs elsewhere (Yogg-Saron's Ominous Clouds) now move bots out of their way
   before they arrive, too.
 - Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
-  escape_members= interrupt_members= wake_members=` (escapes from moving npcs; casts they would have outlasted; members
-  whose real hold a pass ended: seated while its master is not, an interrupted cast, or held 5 s or more).
-- Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=`
-  for the hazard-aware bots of the owner's group, including zero-hit windows with observed poison. Counts come
+  escape_members= interrupt_members= wake_members= offline=` (escapes from moving npcs; casts they would have outlasted;
+  members whose real hold a pass ended: seated while its master is not, an interrupted cast, or held 5 s or more;
+  `offline=` is the running offline raid's fighters in its instance, whom the tick does not cover yet).
+- Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=
+  all_hit_events= offline_members=`. `hit_events` and the samples are for the hazard-aware bots of the owner's group,
+  including zero-hit windows with observed poison. `all_hit_events` counts every player hit in that instance, aware
+  or not (the owner and offline raid members included), so an instance where only uncovered players are hit gets its
+  own line with `bot_samples=0`. `offline_members` is how many of the running offline raid's fighters are in that
+  instance at the minute's end (0 elsewhere, and in the shutdown flush). Counts come
   from positive native damage events by creature 16027, before final health application; they are not damage
   totals or proof of a lethal hit. Fully absorbed/immune events and god-mode actors do not count. Exposure is
   sampled by the existing 500 ms hazard scan; a zero without exposure does not prove a safe crossing. Counters
@@ -1644,7 +1713,7 @@ a member whose own step already changed something keeps the old rule (unproved, 
 
 The same skip covers every other refusal of a leave member's own (`SkipsLeaveMember`,
 `MemberSkipReason`, an allow-list in `LeeroyRealmFailure.h` of the member's own fences, state and
-closure; anything else, such as `busy:training_cleanup`, which is pending for every body at once,
+closure; anything else, such as `busy:training_cleanup`, which an offline raid's cleanup holds on every body at once,
 `realm_off`, `busy:operation_identity`, `busy:realm_owner`, `lfg_cleanup_disabled` or a reason added
 later, keeps the old rule), only while its step's `changed` flag is unset, its step recorded no LFG group
 receipt and no shared cleanup touched it: its original raid group (`busy:raid_owner`),
@@ -1834,6 +1903,28 @@ skill was not one native knows), `mod-leeroy:
 playstyle_table dropped styles=N why=mind|off`, and at most once a minute, when a style was added or
 the styled count moved, `mod-leeroy: playstyle_table styles= styled= tried= applied=
 refused=<code=n,...>`; counts and codes only. **Native rebuild required.**
+
+# Arena sign-up at level 80 (`Leeroy.ArenaSignup.Enable`)
+
+The core lets nobody below `MaxPlayerLevel` buy, offer or sign an arena charter or be invited to an arena team. With
+the cap above 80 that shuts out every level-80 bot. With `Leeroy.ArenaSignup.Enable` (default 1, `.reload config`; a
+value that is no boolean is off and logs `arena_signup_invalid`) the floor for those four stays at 80, and 79 and
+below are refused as before. While the cap is 80 or less nothing changes.
+
+- **How.** `LeeroyArenaSignup.cpp` takes the four packets (`CMSG_PETITION_BUY`, `CMSG_PETITION_SIGN`,
+  `CMSG_OFFER_PETITION`, `CMSG_ARENA_TEAM_INVITE`) in `CanPacketReceive`, reads the cap as 80 for that one call, runs the
+  core's own handler on a copy and returns false, so the core does not run it again. Names, money, signatures and
+  messages stay the core's. The guard (`Lib/LeeroyArenaSignupPolicy.h`) puts the cap back on every way out, a malformed
+  packet's exception included.
+- **Threads.** The cap is the whole server's, so it may only be lowered while nothing else can read it. The core runs
+  these four handlers on the world thread, while the map threads are idle. The hook remembers the thread of the first
+  world update and leaves a packet alone on any other, so a sign-up handled there is refused by the core as before.
+- **Order.** It is registered after the Realm's PvP fence and the queue fence. Either may refuse one of these packets,
+  and hooks run in the order they were registered.
+- **Bots.** A bot's packets skip this hook. Playerbots patch 0091 sends its charter signature through it, and only that:
+  the Realm's fence would refuse a held bot's way out of a battleground. An invite needs no patch.
+- **Ratings** are never written here. A new team starts at the core's start rating.
+- **Tests.** `TestArenaSignup.cpp` runs the real hook; `patches/mod-playerbots/tests/BotPetitionSign.cpp` the bots' line.
 
 # Vanilla PvP ranks by standing (`Leeroy.PvpStanding.Enable`)
 
@@ -2042,3 +2133,140 @@ member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`b
   the core's class: game code in `namespace Leeroy` that means the class writes `::Battleground` (none does today).
 
 **Native rebuild required.** Add both keys to the live `mod_leeroy.conf`, then run `scripts/ac-snapshot.sh`.
+
+# Levels 81-90 in the client
+
+## The Dungeon Finder and Raid Browser above 83
+
+Northrend's dungeons, heroics, raids and the two random Lich King entries end at level 80 or 83 in `LFGDungeons.dbc`.
+`data/sql/db-world/leeroy_level90_lfg.sql` ends those 54 at 90 through `lfgdungeons_dbc`. Nothing else in them changes.
+
+- **It acts at the next worldserver start, whatever the level cap is:** the finder compares with the character's own
+  level. It only gives entries back to characters above 80.
+- **The client needs the same maximum levels** in its own `LFGDungeons.dbc`, or it hides the entries. That patch is
+  built from this file and stays local, because the rest of the table is Blizzard's.
+- **Change it** in `tools/level90_lfg.py <LFGDungeons.dbc>`; `--check` says whether the committed files are current.
+- **Undo it** with the worldserver stopped: remove the file from `data/sql/db-world/`, then run
+  `data/rollback/leeroy_level90_lfg_rollback.sql` on `acore_world` by hand.
+
+## The client's XP bar
+
+Blizzard's UI has the level cap written in and hides the XP bar at 80. The client addon `addon/LeeroyFixes` raises that
+cap to 90. (It also guards the Dungeon Finder against a `UNIT_AURA` event without a unit.)
+
+- **Install it together with the server's `MaxPlayerLevel = 90`, not before.** With the cap still at 80, every level-80
+  character would get an XP bar that never fills. Copy `LeeroyFixes.toc` and `LeeroyFixes.lua` into
+  `Interface/AddOns/LeeroyFixes` with the client closed.
+- **Undo it** by putting the earlier two files back.
+- **Tests:** `lua5.1 modules/mod-leeroy/addon/LeeroyFixes/tests/test_fixes.lua`, with the client's globals stubbed.
+
+# Level data for 81-90
+
+`data/sql/db-world/leeroy_level90_data.sql` gives `acore_world` the rows a level cap of 90 needs: XP per level,
+class and pet stats, creature stats for 84-93, and the spirit regen and melee crit rates. The worldserver applies it by
+itself at its next start, as it does every `.sql` under a module's `data/sql/`. It does not raise the cap.
+
+- **Change it** in `tools/level90_data.py` and run that; it needs no database. `--check` says whether the committed
+  files are current. It grows every value from `tools/level90_seeds.json`, the rows up to 80 (creatures: 83).
+- **Undo it** with the worldserver stopped: remove the file from `data/sql/db-world/`, then run
+  `data/rollback/leeroy_level90_data_rollback.sql` on `acore_world` by hand.
+- **At cap 80** the XP, class and pet rows are ignored and no spawned creature is above 83. The crit rows do act at
+  once: the core looks crit and dodge per Agility up by the character's own level, so a druid, shaman, warlock, priest
+  or hunter already above 80 drops to the rate its level 80 row implies.
+
+**Items.** `leeroy_level90_items_<dungeon>.sql` holds a dungeon's items, first Blackrock Caverns' 29 normal-mode ones,
+then Throne of the Tides' 21 (its three trinkets have no main stat, which the rules refuse, so they are left out).
+They keep their real ids, names and item levels, but their stats, damage and armour follow our own curve
+(`tools/level90_items.py`), and each looks like a stock item. The rows alone drop nowhere: the dungeon needs loot rows.
+
+- **Add a dungeon** as a batch file in `tools/level90_items/` (bosses and their drops, each item's role and look), then
+  run the tool. It needs MoP Classic's own tables, which are not in this repo. It refuses what it has no rule for, such
+  as sockets, and any id already taken.
+- **The client** needs the same `item_dbc` rows in its own `Item.dbc`, or the items show as question marks.
+- **Never delete an item's rows** once somebody owns one. Stop the loot instead.
+
+**Battleground and arena brackets.** Levels 80 to 90 share one bracket on every map, so he can queue with a level-80
+group. The rows are mod-individual-progression's (`pvp_brackets.sql`, `patches/mod-individual-progression/0003`). That
+file no longer drops `pvpdifficulty_dbc`, only its own rows 1 to 113, so Slavery Valley's rows 114 and 115 survive when
+it runs again. Those two were added to the live database by hand and are in no SQL file: a new database has no Slavery
+Valley bracket. `data/sql/db-world/leeroy_level90_brackets.sql` widens row 115 where it exists. It runs once, so an SQL
+file that adds the row later must give it a maximum of 90 itself. `scripts/tests/test_pvp_brackets.py` runs all of it.
+
+# Cataclysm dungeon scripts (`src/Dungeons`)
+
+Scripts for Cataclysm's 5-mans, ported from the Cataclysm Preservation Project (GPL-2.0-or-later, based on TrinityCore).
+The maps, creatures and spells they need are local data and not in this repo, so without them the scripts do nothing:
+they are bound by name to rows of `acore_world`. **Until those rows are installed, every worldserver start logs one
+`Script named '...' is not assigned in the database` error per script.** That is expected.
+
+- **`CppCompat.h`** holds what CPP's core has and ours does not. Use it for the next dungeon. Its `Appearing` runs
+  CPP's `JustAppeared()` once in each life (`src/Lib/LeeroyCppAppear.h`): our core calls both `InitializeAI()` and
+  `JustRespawned()` for a creature that enters the world.
+- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy` and `src/Lib/LeeroyTottPolicy` and are
+  unit-tested.
+
+**Blackrock Caverns** (map 645, `src/Dungeons/BlackrockCaverns`), normal mode. Where it differs from CPP on purpose:
+
+- The Torturer, Sadist, Mad Prisoner and Crazed Mage cast their spells at an enemy. CPP casts them at the creature itself,
+  which an enemy-only spell refuses, and never handles the Sadist's own events. Their two thrown spells look for somebody
+  5 to 15 (10) yards away. The Crazed Mage keeps the Mad Prisoner's spells: no source names its own.
+- Trash stops channelling when it is pulled. The 4.3.4 interrupt flag that did this does not exist in 3.3.5a.
+- The instance decides when Raz the Crazed appears. Our core resets a boss on every wipe, and CPP's Rom'ogg would call
+  another Raz each time.
+- The quest triggers and the shortcut portals are left out.
+- A boss calls its helpers (Corla's zealots, Beauty's puppies, Obsidius's shadows) once when it appears, not at each
+  reset: our core also resets a boss as it leaves after a wipe.
+- Corla's beam hits the player nearest to her source in it (1.5 yards either side of the line to the zealot), else the
+  zealot. Our core has no 4.3.4 cone for it.
+- Obsidius can be fought once the seven wardens around him are dead, or once Raz has reached him. CPP counts the deaths
+  and forgets them at each reset, so one wipe or a restart locked him for good. He looks a second after he appears,
+  and again at each warden's death.
+- Karsh throws Burning Metal at whoever he fights when his armour cools, instead of the lava spouts 3.3.5a cannot show.
+  It cools only in the fight, not at his death or as he leaves.
+- Beauty's puppies never call her in on normal, also after a wipe (CPP sets that once; our core clears it after every
+  fight). A Magma Spit taken off when the fight ends does not splash.
+- A boss that wins or dies takes its lasting auras off the players (`Leeroy::Brc::PlayerAuras`).
+- Left out: the heroic achievements with Crepuscular Veil, and the sounds and spell visuals 3.3.5a does not have. The
+  heroic branches are ported but nothing reaches them.
+
+**The encounter record.** Each pull, wipe and kill logs one line, with players alive and player deaths since the pull:
+`brc_encounter boss=romogg|corla|karsh|beauty|obsidius event=engage|wipe|done ms= alive= deaths=`. A boss finished by a
+command has `ms=0`.
+
+**Throne of the Tides** (map 643, `src/Dungeons/ThroneOfTheTides`), normal mode. Where it differs from CPP on purpose:
+
+- The instance saves how far the opening events have gone and how many Tainted Sentries are dead. After a restart the
+  corridor, the broken coral, door 4 and a living Commander Ulthok come back as they were.
+- The instance kills each Unstable Corruption itself (CPP's Quiet Suicide has no 3.3.5a spell): 1 to 60 seconds after
+  its first spawn, then 60 seconds into each life. The fourth sentry's death opens door 4 and ends the group's respawns.
+  The corruptions still alive stay, as in CPP.
+- The scripts ask the instance to move the opening events on, and the instance alone decides whether they may.
+- Ulthok, a summon, comes back at home 30 seconds after a wipe through the core's own evade, so the instance does not
+  summon a second. His phases are 1 and 2: CPP's phase 0 matched every phase.
+- Naz'jar holds still at the centre while her shield is up (3.3.5a's Waterspout does not root), and counts her two
+  shields again after a wipe.
+- Squeeze and Enslave take an engaged member who is not the tank, alive and not charmed. Enslave also needs another
+  member to stay free, and lets go after 20 seconds or at half health. Nobody takes the charm or its strength into or
+  out of the instance, nor through a logout: a login outside it takes them off.
+- Erunak Stonespeaker and Mindbender Ghur'sha are ours: CPP has no script for them. Ghur'sha waits hidden on Erunak
+  until Erunak is down to half his health, then lets him go and fights. A wipe on Ghur'sha brings both back and starts
+  over; once Ghur'sha is dead, Erunak stays friendly, also after a restart.
+- TDB keeps Ghur'sha, Neptulon, Ozumat and the Faceless Sappers out of combat
+  (`CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT`). Ghur'sha's release and Neptulon's reset lift it, so Ghur'sha fights and
+  Ozumat's adds go for Neptulon. Ozumat and the sappers keep it, as in CPP: they are never in combat, which their spells
+  and the players' damage do not need.
+- Agony is no channel in 3.3.5a: Ghur'sha holds it for six seconds, and any spell that interrupts ends it. Absorb Magic
+  heals him by the magic damage it takes. Mind Fog sits under a random member for a minute.
+- Ozumat holds still where CPP's vehicle held him, within reach of the floor, and cannot be targeted until the waters
+  are cleansed. The blow that would kill him ends the encounter instead, as in CPP: the cache, the encounter credit, and
+  no kill XP (the dungeon's XP is tuned on the three bosses who die). Neptulon then leaves for good.
+- Neptulon's gossip is in the script. If he dies, or every player does, everything goes and he is back 30 seconds later.
+- The Behemoth's Shadow Blast is a jump.
+- A boss that wins or dies takes its lasting auras off the players (`Leeroy::Tott::PlayerAuras`); Ozumat's go with the
+  blow that beats him.
+- Left out: the vehicles (Ozumat's, Squeeze's, Neptulon's grab), the camera, the teleporters, the falling rocks, the
+  heroic waterspouts and achievements, Ulthok's whispers and voice spells, and the paths of the floor adds.
+
+**The encounter record.** As Blackrock Caverns': `tott_encounter boss=nazjar|ulthok|ghursha|ozumat
+event=engage|wipe|done ms= alive= deaths=`. Also `tott_progress from= to=` (the opening events), `tott_sentry dead=`,
+`tott_enslave player=`, `tott_enslave_end player= ms=` and `tott_agony_interrupted spell=`, with ids and counts only.

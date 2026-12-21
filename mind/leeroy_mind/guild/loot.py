@@ -5,6 +5,7 @@ from dataclasses import asdict
 import hashlib
 import json
 import logging
+import re
 from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 from uuid import uuid4
@@ -13,7 +14,7 @@ from leeroy_mind.bridge import NotConnected, valid_preserved_id
 
 from .dkp import Award, Bidder, LedgerEntry, award
 from .lines import member_name, public_text, template
-from .pick import is_claim
+from .pick import claim
 from .ports import TransportUnavailable
 from .protocol import GiveLoot, GetLootReceipt
 from .roles import role_of, stat_family
@@ -35,11 +36,29 @@ _LOCKS: WeakValueDictionary = WeakValueDictionary()
 # copy: a give that went through left its slot looted, so the second answers `no_item`.
 RETRY_AFTER_S = 30
 MAX_ATTEMPT = 1
+REPEAT_S = 5  # a bare claim this soon after his last claim is him saying it twice
 
 # The core distributes currency tokens per eligible player. Keep the known Wrath
 # raid currencies out even if a template lookup failed or an older server sent them.
 RAID_CURRENCIES = frozenset({29434, 40752, 40753, 45624, 47241, 49426})
 CURRENCY_BAG_FAMILY = 0x2000
+
+
+# Native's answer once its own receipt row says the give was refused, read back from the database:
+# nothing moved. A newer native adds why ("loot_receipt_rejected:bags_full").
+REJECTED = "loot_receipt_rejected"
+NOT_MASTER_LOOT = "not_master_loot"
+
+
+def _rejection(error) -> str | None:
+    """Why native refused a give with a receipt, or None when its answer proves no refusal."""
+    head, _, why = (error or "").partition(":")
+    return (why or head) if head == REJECTED else None
+
+
+def _code(error, default) -> str:
+    """Native's own error as a log code; `default` for anything that is not one."""
+    return error if re.fullmatch(r"[a-z][a-z0-9_:]{0,63}", error or "") else default
 
 
 def command_id(raid_id, key, attempt=0) -> str:
@@ -142,8 +161,8 @@ async def reconcile_receipts(ports):
                 continue
             if ack.ok is True:
                 current.update(state="acknowledged", award=current["intent"])
-            elif ack.error == "loot_receipt_rejected":
-                current.update(state="failed", error="loot_receipt_rejected")
+            elif (why := _rejection(ack.error)) is not None:
+                current.update(state="failed", error=_code(why, REJECTED))
             else:
                 continue
             with ports.conn:
@@ -151,6 +170,15 @@ async def reconcile_receipts(ports):
             if ack.ok is True:
                 _charge(ports.conn, key, raid_id, ports.clock.now())
                 log.info("guild_loot_receipt_recovered raid=%d item=%d", raid_id, current["item_id"])
+            else:
+                _log_refused(raid_id, current, current["command_id"], current.get("attempt", 0), False,
+                             current["error"])
+
+
+def _log_refused(raid_id, record, command, attempt, gone, code):
+    # Ids and a code only: no item or member text
+    log.info("guild_loot_give_refused raid=%d item=%d command=%s attempt=%d gone=%s code=%s", raid_id,
+             record["item_id"], command, attempt, gone, code)
 
 
 def price_category(item) -> str:
@@ -181,6 +209,7 @@ class LootMaster:
         self.ports, self.cfg, self.armory, self.ctx = ports, cfg, armory, ctx
         self._members = tuple(dict.fromkeys(ctx.plan.members))
         self._prefix = f"guild:loot:{ctx.raid_id}:"
+        self._rolls_key = f"guild:loot_rolls:{ctx.raid_id}"
         lock_key = (id(ports.conn), ctx.raid_id)
         self._lock = _LOCKS.get(lock_key)
         if self._lock is None:
@@ -205,6 +234,16 @@ class LootMaster:
     def _active(self):
         row = self.ports.conn.execute("SELECT ended FROM guild_raid WHERE raid_id=?", (self.ctx.raid_id,)).fetchone()
         return not self._closed and row is not None and row[0] is None
+
+    async def _off_master_loot(self):
+        """His group's loot is off master loot, which only he as its leader changes: nothing can be
+        handed out, so no bids are called. Said once, and again only after master loot came back."""
+        if _get(self.ports.conn, self._rolls_key) is True:
+            return
+        with self.ports.conn:
+            _put(self.ports.conn, self._rolls_key, True)
+        log.info("guild_loot_off_master raid=%d", self.ctx.raid_id)
+        await self.ports.say(self.ctx.plan.loot_guid, "raid", template("loot_rolls"), window_exempt=True)
 
     async def on_loot_drop(self, ev):
         # A LootDrop has no participant GUIDs. It cannot establish instance ownership.
@@ -233,6 +272,12 @@ class LootMaster:
                     break
             if not fresh or pending_n >= 128:
                 return
+            if ev.master_loot is False:
+                await self._off_master_loot()
+                return
+            if ev.master_loot is True and _get(self.ports.conn, self._rolls_key) is True:
+                with self.ports.conn:
+                    _put(self.ports.conn, self._rolls_key, False)
             members = tuple(g for g in self._members if g != self.ports.human_guid)
             items, equipment = await asyncio.gather(
                 asyncio.to_thread(self.armory.items, tuple(slot.item_id for _, slot in fresh)),
@@ -287,16 +332,53 @@ class LootMaster:
                 if inserted:
                     await self.ports.say(self.ctx.plan.loot_guid, "raid", template("loot_call", item=record["name"]), window_exempt=True)
 
-    def on_human_chat(self, text):
-        if not self._active() or not self.ctx.plan.human_in_raid or not is_claim(text):
-            return
-        now = self.ports.clock.now()
-        pending = [(key, row) for key, row in self._records() if row["state"] == "pending" and now < row["due"]]
-        if pending:
-            key, row = min(pending, key=lambda pair: (pair[1]["received"], pair[1]["ordinal"]))
-            row["human_claimed"] = True
+    def on_human_chat(self, text) -> list[str]:
+        """His claim: a linked item picks its own open slot, a bare claim the oldest he has not
+        claimed. A number without a claim word is about the drop he claimed last (of the item, when
+        he links one) and claims only when he holds none. He pays the list price; the number is kept
+        on the slot (`human_bid`). Returns the names of the drops he newly claimed."""
+        if not self._active() or not self.ctx.plan.human_in_raid or (called := claim(text)) is None:
+            return []
+        now, records, claimed = self.ports.clock.now(), self._records(), []
+        pending = sorted(((key, row) for key, row in records if row["state"] == "pending" and now < row["due"]),
+                         key=lambda pair: (pair[1]["received"], pair[1]["ordinal"]))
+        last = max((row.get("claimed_at", 0) for _, row in records), default=0)
+        # "need", said twice to be sure, is one claim; a drop called since is still his to claim
+        again = called.word and not called.items and now - last < REPEAT_S
+        for item in called.items or (None,):
+            slots = [(key, row) for key, row in pending if item is None or row["item_id"] == item]
+            his = max((slot for slot in slots if slot[1]["human_claimed"]), default=None,
+                      key=lambda pair: (pair[1].get("claimed_at", 0), pair[1]["ordinal"]))
+            free = next((slot for slot in slots if not slot[1]["human_claimed"]
+                         and not (again and slot[1]["received"] <= last)), None)
+            found = free if called.word or his is None else his
+            if found is None and (again or called.bid is not None):
+                found = his
+            # Ids and counts only: a claim that matched no open slot is the one worth finding later
+            log.info("guild_loot_claim raid=%d item=%d open=%d matched=%s", self.ctx.raid_id,
+                     found[1]["item_id"] if found else item or 0, len(pending), found is not None)
+            if found is None:
+                continue
+            key, row = found
+            if not row["human_claimed"]:
+                row.update(human_claimed=True, claimed_at=now)
+                claimed.append(row["name"])
+            if called.bid is not None:
+                row["human_bid"] = called.bid
             with self.ports.conn:
                 _put(self.ports.conn, key, row)
+        return claimed
+
+    async def note_claims(self, names, *, whispered=False):
+        """One line for each drop he just claimed, so he knows it was heard: in raid chat, or only
+        to him when he whispered the claim. His whisper is private; the award is the raid's."""
+        for name in names:
+            line = template("loot_noted", item=name)
+            if whispered:  # the barrier keeps it typed, as his claim was, with the loot master on voice
+                await self.ports.say(self.ctx.plan.loot_guid, "whisper", line, to_guid=self.ports.human_guid,
+                                     before_transport=lambda: True, window_exempt=True)
+            else:
+                await self.ports.say(self.ctx.plan.loot_guid, "raid", line, window_exempt=True)
 
     async def _finish(self, key, record):
         result = Award(**record["award"])
@@ -465,17 +547,21 @@ class LootMaster:
                 _put(self.ports.conn, key, record)
             await self._finish(key, record)
             return False
-        if record.get("receipt") and ack.error not in {"loot_receipt_disabled", "loot_receipt_busy"}:
-            self._unknown(key, record, command, attempt, "receipt_unproven")
+        why = _rejection(ack.error)
+        if record.get("receipt") and why is None and ack.error not in {"loot_receipt_disabled", "loot_receipt_busy"}:
+            self._unknown(key, record, command, attempt, _code(ack.error, "receipt_unproven"))
             return False
+        error = ack.error if why is None else why
         # After an unknown first give, an empty slot (or a corpse with nothing left to loot) is most
         # likely that give: nobody is charged
-        gone = attempt > 0 and ack.error in {"no_item", "no_source"}
-        record.update(state="gone" if gone else "failed", error=public_text(self.ports, ack.error)[:80])
+        gone = attempt > 0 and error in {"no_item", "no_source"}
+        record.update(state="gone" if gone else "failed", error=public_text(self.ports, error)[:80])
         with self.ports.conn:
             _put(self.ports.conn, key, record)
-        log.info("guild_loot_give_refused raid=%d item=%d command=%s attempt=%d gone=%s", self.ctx.raid_id,
-                 record["item_id"], command.id, attempt, gone)
+        _log_refused(self.ctx.raid_id, record, command.id, attempt, gone, _code(error, "other"))
+        if error == NOT_MASTER_LOOT:
+            await self._off_master_loot()
+            return False
         line = (template("loot_give_gone", item=record["name"]) if gone
                 else template("loot_give_failed", item=record["name"], error=record["error"]))
         await self.ports.say(self.ctx.plan.loot_guid, "raid", line, window_exempt=True)

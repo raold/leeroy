@@ -38,6 +38,16 @@ string(FIND "${instance_map_text}" "namespace Leeroy::InstanceMap" instance_map_
 string(SUBSTRING "${instance_map_text}" ${instance_map_begin} -1 instance_map_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/InstanceMap.inc" "${instance_map_body}")
 
+# Run the actual arena sign-up packet hook against a fake world, opcode table and handler.
+set(arena_signup_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyArenaSignup.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${arena_signup_source}")
+file(READ "${arena_signup_source}" arena_signup_text)
+string(FIND "${arena_signup_text}" "namespace\n{" arena_signup_begin)
+string(FIND "${arena_signup_text}" "void AddSC_leeroy_arena_signup()" arena_signup_end)
+math(EXPR arena_signup_size "${arena_signup_end}-${arena_signup_begin}")
+string(SUBSTRING "${arena_signup_text}" ${arena_signup_begin} ${arena_signup_size} arena_signup_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ArenaSignup.inc" "${arena_signup_body}")
+
 # Exercise the actual damage hook with strict unit/ownership boundaries.
 set(hazard_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/HazardJob.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hazard_source}")
@@ -57,6 +67,26 @@ string(SUBSTRING "${mechanic_text}" ${mechanic_begin} -1 mechanic_tail)
 string(FIND "${mechanic_tail}" "\nnamespace" mechanic_size)
 string(SUBSTRING "${mechanic_tail}" 0 ${mechanic_size} mechanic_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MechanicTables.inc" "${mechanic_body}")
+
+# Run the real journal, restore, commands and tick: everything in LevelFollow.cpp but the command table. The database
+# commits its transactions later, as the core's does.
+set(level_follow_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/LevelFollow.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${level_follow_source}")
+file(READ "${level_follow_source}" level_follow_text)
+foreach(part Rule Commands)
+    if(part STREQUAL "Rule")
+        set(part_start "constexpr std::uint32_t kPassMs")
+        set(part_end "std::string NameOf(")
+    else()
+        set(part_start "static bool HandleList(")
+        set(part_end "void AddLevelFollowScripts()")
+    endif()
+    string(FIND "${level_follow_text}" "${part_start}" part_begin)
+    string(FIND "${level_follow_text}" "${part_end}" part_finish)
+    math(EXPR part_size "${part_finish}-${part_begin}")
+    string(SUBSTRING "${level_follow_text}" ${part_begin} ${part_size} part_body)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/LevelFollow${part}.inc" "${part_body}")
+endforeach()
 
 # Exercise the production loot receipt adapter with delayed database/bridge boundaries.
 set(loot_receipt_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Guild/LootReceipts.cpp")
@@ -113,6 +143,12 @@ foreach(part Admission Replay Stop Tick Disable)
     string(SUBSTRING "${raid_text}" ${part_begin} ${part_size} part_body)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MemberDungeon${part}.inc" "${part_body}")
 endforeach()
+# Which heroic the owner's add may wait for: from MemberDungeonFor to the dojo-only block after it.
+string(FIND "${raid_text}" "std::string MemberDungeonFor(" handoff_begin)
+string(SUBSTRING "${raid_text}" ${handoff_begin} -1 handoff_rest)
+string(FIND "${handoff_rest}" "#if defined(DOJO_OFFLINE_ACCEPTANCE)" handoff_size)
+string(SUBSTRING "${handoff_rest}" 0 ${handoff_size} handoff_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MemberDungeonHandoff.inc" "${handoff_body}")
 set(command_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyCommands.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${command_source}")
 file(READ "${command_source}" command_text)
@@ -151,6 +187,7 @@ endif()
 
 target_compile_definitions(leeroy_tests PRIVATE BOOST_ASIO_NO_DEPRECATED)
 target_compile_definitions(leeroy_tests PRIVATE LEEROY_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+target_compile_definitions(leeroy_tests PRIVATE LEEROY_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/../src")
 
 find_package(Threads REQUIRED)
 target_link_libraries(leeroy_tests PRIVATE Threads::Threads)

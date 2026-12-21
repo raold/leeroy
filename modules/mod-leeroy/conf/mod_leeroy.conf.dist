@@ -252,6 +252,18 @@ Leeroy.Lead.Enable = 1
 Leeroy.InstanceMap.Enable = 1
 Leeroy.InstanceMap.IntervalMs = 500
 
+# His group follows his level on the maps past level 80: while the owner's character (Leeroy.HumanGuid) is on one of
+# Maps, each member of his guild in his group and in the same copy of that map who is below his level is raised to it,
+# and again whenever he levels up there. Nobody is ever lowered, nor raised past the server's MaxPlayerLevel; a random
+# bot outside his guild, a rival and a character on a player's account are left alone. It waits until she is alive
+# and out of combat. She keeps the level, her gear and her talents everywhere afterwards. Each member's old level is
+# kept in the characters database (leeroy_level_journal); the GM command ".leeroy level list" shows them and
+# ".leeroy level restore <name|all>" puts them back. Needs playerbots patch 0090, which keeps the bots' level-up upkeep
+# off her gear and talents past 80. Maps is a list of map ids split by commas or spaces: 960 is Temple of the Jade
+# Serpent, 645 Blackrock Caverns. Both apply on .reload config; 0 raises nobody (the commands still work).
+Leeroy.LevelFollow.Enable = 1
+Leeroy.LevelFollow.Maps = "960,645"
+
 # Pin every cast member as an online random bot.
 Leeroy.BringCastOnline = 1
 
@@ -261,6 +273,12 @@ Leeroy.ExcludeFromOllamaChat = 1
 # Refuse random queues while a cast member is held or in the owner's instance group.
 # Applies on .reload config; 0 disables both refusal and safe queue withdrawal.
 Leeroy.QueueFence.Enable = 1
+
+# With MaxPlayerLevel above 80 the core lets nobody below it buy, offer or sign an arena charter or be invited to an
+# arena team, which shuts out every level-80 bot. 1 keeps the floor for those at 80; 79 and below are refused as
+# before. Nothing changes while MaxPlayerLevel is 80 or less. Bots sign only with playerbots patch 0091. Ratings are
+# never touched. Applies on .reload config; 0 leaves the core's rule alone.
+Leeroy.ArenaSignup.Enable = 1
 
 # Vanilla PvP ranks by standing, for players and bots alike: the honor each character earns (as the core awards it)
 # and its honorable kills are recorded per character and day, and once a day when the clock passes ResetHour (local

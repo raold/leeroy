@@ -9,6 +9,8 @@ void RegisterMemberDungeon();
 bool MemberDungeonEnabled();
 LeeroyCommandResult StopMemberDungeon(std::string const& start, bool ownerRequest = false);
 std::string MemberDungeonFor(std::uint32_t guid);
+// The heroic the owner's add or string can take this member from by stopping it.
+std::string StoppableMemberDungeonFor(std::uint32_t guid);
 // Exact owned origin/group/copy and all independent fences, for a validated higher-owner preview.
 bool CanProjectDungeonBody(std::string const& start, std::uint32_t guid);
 }

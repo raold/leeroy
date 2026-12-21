@@ -418,11 +418,38 @@ output in `patches/`:
   hold a few seconds into a pull so the tank gets threat.
 - **Bots past level 80**: bots that take the level of a master above 80 get the
   level-80 premade talents instead of none.
+- **Equipment past level 80** (playerbots patch 0089): a bot above 80 is offered
+  equipment up to the server's `MaxPlayerLevel`, and quest rewards above 80
+  count too. Both stopped at 80. Ammo, potions, food and trade goods still do,
+  and level-80 bots pick from the same items as before.
+- **Bots sign arena charters under a higher level cap** (playerbots patch 0091):
+  a bot's charter signature now goes past the server's packet scripts, as a
+  client's does. mod-leeroy uses them to let level 80 sign up for arena teams
+  while `MaxPlayerLevel` is above 80 ([details](modules/mod-leeroy/README.md)).
+- **Blackrock Caverns** (playerbots patch 0092): a `cata-brc` strategy for the
+  Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts. Damage
+  dealers break Rom'ogg's Chains of Woe and run from The Skullcracker, bot
+  damage dealers hold Corla's beams and step out at 70 stacks of Evolution,
+  Karsh's tank walks him through the lava to heat his armour, ranged bots
+  spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
+  shadows ([details](patches/mod-playerbots/BRC.md)).
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen
   random bots permanent and online, never re-rolled, teleported or pulled out
   of their group, and never logged out to meet the online bot count. A pinned
   bot revives in place, skips playerbots' canned status and hello whispers,
   and stays out of random bot arena teams. mod-leeroy pins the guild with it.
+- **No level-up upkeep past 80** (playerbots patch 0090): when a bot levels up,
+  playerbots picks its talents, purges its consumables and equips upgrades. Past
+  level 80 that stops, as there is nothing to learn and it could equip over what
+  the bot has won. It also stops when a level is lowered, which used to count as
+  a level-up. mod-leeroy raises his group to his level on the maps past 80 and
+  relies on it ([details](modules/mod-leeroy/README.md)).
+- **No second login for a connected bot** (playerbots patch 0088): a bot that
+  logs in inside a raid without its group is teleported straight out, and while
+  it was out of the world the login scheduler could load it again. The server
+  then held two copies of one character, and a battleground invite that reached
+  the wrong copy stopped it. A connected bot is now always refused; refusing one
+  that is out of the world logs `bot_add_refused`, at most once a minute.
 - **Random bots give up trips they never finish** (playerbots patch 0070): a
   random bot heading for a grind spot or a camp (RPG `GO_GRIND`/`GO_CAMP`)
   picks something else to do after 15 minutes, or at its third death since it
@@ -484,6 +511,24 @@ output in `patches/`:
   topping up at 85% (`AlmostFullHealth`). Healers now top up raiders with it in
   that gap only, spread across healers and within their focus list and mana
   floor, below every ordinary party heal ([details](patches/mod-playerbots/LICH_KING.md#heroic-infest-patch-0085)).
+- **Lich King's phase 2: Defile and the Val'kyrs** (playerbots patch 0086):
+  bots with a stay or passive order used to drop out of the Lich King
+  mechanics silently, so nobody ran out of Defile or attacked a Val'kyr. Now
+  every bot dodges (real players and self-bots are still left out); a combat
+  stay or passive only gives up its attack and heal slots, and
+  `lk_mechanic_inactive` logs who is left out and why. All rescuers focus one
+  Val'kyr, the savable one with the least time to spare (else the one nearest
+  the center), until it dies, and stun or slow any carrier in reach. While
+  Defile is cast, the raid keeps off its target and stops stacking, a refused
+  dodge is retried, the target runs one line out, and a boxed-in bot steps out
+  as far as it can. A phase-2 puddle no longer holds the second winter's
+  escape, and a bot whose winter spot or way a puddle covers goes to the
+  nearest clear place, or walks round the puddle, instead of circling, looping
+  or standing in the winter. Every winter step, its end and each yard of its
+  line, keeps to the platform's own floor, where the bot would otherwise drop
+  through the platform or down the stairs past its edge; a ring walk goes the
+  long way round the throne stairs, and a walk round a puddle that runs out of
+  floor holds outside the winter ([details](patches/mod-playerbots/LICH_KING.md#phase-2-defile-and-the-valkyrs-patch-0086)).
 - **Valithria's healers** (playerbots): the one or two raid healers heal the
   dragon whenever nobody in range of them is below 80% and they keep 40% mana,
   a healer on the dragon
@@ -557,6 +602,21 @@ output in `patches/`:
   responder, which runs for his group and offline raids. Nothing removes an
   aura or teleports anyone. `0` turns the cure and spacing actions off. Notes
   and limits: `patches/mod-playerbots/TOC_WORMS.md`.
+- **Yogg-Saron's Guardians** (playerbots patch 0087): in phase 1 Sara takes
+  damage only from the Shadow Nova a dying Guardian of Yogg-Saron casts 15
+  yards round it, and it takes eight; every timed Guardian spawns at least 20
+  yards from her. Bots killed them where they spawned, so she never changed.
+  Now damage dealers, healers and their pets stop attacking a Guardian more
+  than 10 yards from her (damage already on it, such as a DoT, still runs;
+  tanks still fetch them), a non-tank a Guardian attacks walks to her so it
+  follows, and a ranged bot or healer that walked one in goes back out to 28
+  yards once a tank has it. A tank that holds a Guardian stays on her spot;
+  the tanks that hold none split the loose Guardians, nearest first, and when
+  none is free, the holding tank nearest a loose Guardian inside 10 yards
+  taunts it from where it stands. The main tank puts the skull on the Guardian
+  inside 10 yards nearest her. Each Guardian death logs `yogg_guardian_died`
+  with its distance from her, and `yogg_sara_transformed` counts them when she
+  changes ([details](patches/mod-playerbots/YOGG.md#guardians-next-to-sara-patch-0087)).
 - **Speaker filter** (mod-ollama-chat): lets another module keep chosen bots
   out of the LLM chat, so the guild speaks only through its own mind. A queued
   reply asks the filter again before it is delivered, and the LLM autopilot
@@ -600,8 +660,8 @@ Apply them to a checkout of each module with
 | `patches/mod-playerbots/` | Local playerbots commits, as `git format-patch` output |
 | `patches/mod-ollama-chat/` | Local mod-ollama-chat commits, same format |
 | `patches/mod-dungeon-clear/` | Local mod-dungeon-clear commits, same format |
-| `patches/mod-individual-progression/` | Local mod-individual-progression commits (level 80 and above enter WotLK Onyxia; `IndividualProgression.VanillaPvpRanks.Enable` turns its kill-count PvP rank titles off, so mod-leeroy's weekly standing owns them), same format |
-| `patches/dojo/mod-playerbots/` | The dojo's own playerbots commit (an external-controller hook), applied on top of the local commits in the dojo's isolated checkout only |
+| `patches/mod-individual-progression/` | Local mod-individual-progression commits (level 80 and above enter WotLK Onyxia; `IndividualProgression.VanillaPvpRanks.Enable` turns its kill-count PvP rank titles off, so mod-leeroy's weekly standing owns them; levels 80 to 90 share one battleground and arena bracket), same format |
+| `patches/dojo/mod-playerbots/` | The dojo's own playerbots commits (an external-controller hook, upstream's integration-test harness, the Blackrock Caverns plan hook) and their tests, applied on top of the local commits in the dojo's isolated checkout only |
 | `modules/mod-leeroy/` | The guild module and its bridge, with unit tests and a smoke test in `tools/` |
 | `modules/mod-dojo/` | The dojo's native module, built only into the dojo's isolated core (the CI build compiles its disabled variant) |
 | `mind/` | The mind (`python -m leeroy_mind run`) and the guild console (`python -m leeroy_mind console`) |
@@ -677,6 +737,8 @@ service. `.github/` and `mind/tests/` are accepted, and conflicts in those paths
 take the version from the main tip captured at the start of the release. Runtime
 conflicts still refuse the release. Changes under `scripts/` require
 `--allow-scripts`; native modules, config and patches require `--native`.
+The dojo's paths (`patches/dojo/`, `modules/mod-dojo/`, `scripts/dojo/`) are
+refused whatever the flags, since the live branch carries no dojo.
 Both flags acquire the native-build lock, so scripts cannot be replaced during
 a separate native build.
 Commits already in the live branch and confirmed empty cherry-picks are skipped,
@@ -731,9 +793,9 @@ temporary repositories, synthetic databases and stub services.
 | Workflow | When | What |
 |---|---|---|
 | `ci` | main pushes and pull requests | shellcheck on `scripts/`, gitleaks over each push's and pull request's commits, the mod-leeroy and mod-dojo unit tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice and selfie Python 3.12 suites, the dojo's suite and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
-| `patches` | patch changes, nightly | applies the patches to the newest upstream mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check), to mod-ollama-chat, and to mod-dungeon-clear (plus its lints); a nightly failure opens a `patch-drift` issue |
+| `patches` | patch changes, nightly | applies the patches to the newest upstream mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check), to mod-ollama-chat, and to mod-dungeon-clear (plus its lints); a nightly failure opens a `patch-drift` issue; the nightly-only `upstream-tip` job also runs `scripts/verify/run.sh`'s patch check (pin guard included) on the newest upstream tips of mod-playerbots, mod-dungeon-clear and mod-individual-progression, and opens its own issue |
 | `build` | patch or module changes, weekly | compiles the fork core with the patched playerbots, patched mod-dungeon-clear, mod-leeroy and mod-dojo's disabled variant (clang, `-Werror`, ccache), then runs dungeon-clear's suites for the raids its patches add |
-| `verify` | pull requests | observe mode: the portable parts of `scripts/verify/run.sh` (macro names, the patch series on upstream with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; it reports in the job summary and fails nothing yet |
+| `verify` | pull requests | observe mode: the portable parts of `scripts/verify/run.sh` (macro names, the patch series on the live install's pinned upstream bases with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; it reports in the job summary and fails nothing yet |
 | `release` | `v*` tag | GitHub release with the patches, modules, configs and scripts |
 
 There is no deploy job: the server runs on one PC and is updated with the

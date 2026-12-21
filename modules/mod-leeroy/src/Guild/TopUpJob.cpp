@@ -136,7 +136,7 @@ void AddFood(Player* bot)
             if (info->Class != ITEM_CLASS_CONSUMABLE || info->SubClass != ITEM_SUBCLASS_FOOD
                 || info->Spells[0].SpellCategory != category || info->Bonding != NO_BIND
                 || info->RequiredLevel > bot->GetLevel()
-                || static_cast<int32>(info->RequiredLevel) < static_cast<int32>(bot->GetLevel()) - 9
+                || info->RequiredLevel < TopUpFoodFloor(bot->GetLevel())
                 || info->Area || info->Map || info->RequiredCityRank || info->RequiredHonorRank
                 || Alcohol(info) || bot->CanUseItem(info) != EQUIP_ERR_OK)
                 continue;

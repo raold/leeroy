@@ -16,6 +16,7 @@
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -52,6 +53,35 @@ bool InOwnedGuild(uint32 guid, uint32 guildId, uint32 human)
     return guild && guild->GetMember(ObjectGuid::Create<HighGuid::Player>(guid));
 }
 
+// The backpack and the four bags; never the bank.
+template <typename Visit>
+void ForBagSlots(Player* bot, Visit&& visit)
+{
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        visit(uint8(INVENTORY_SLOT_BAG_0), slot);
+    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+        if (Bag* container = bot->GetBagByPos(bag))
+            for (uint32 slot = 0; slot < container->GetBagSize(); ++slot)
+                visit(bag, static_cast<uint8>(slot));
+}
+
+// The highest level that a weapon or piece of armour within a regear's reach asks for.
+uint32 GearLevel(Player* bot)
+{
+    uint32 level = 0;
+    auto const check = [&](uint8 bag, uint8 slot)
+    {
+        Item* item = bot->GetItemByPos(bag, slot);
+        ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+        if (proto && (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR))
+            level = std::max<uint32>(level, proto->RequiredLevel);
+    };
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        check(INVENTORY_SLOT_BAG_0, slot);
+    ForBagSlots(bot, check);
+    return level;
+}
+
 GearUpState StateFor(uint32 guid, GearJob const& job, Player* bot)
 {
     GearUpState state;
@@ -82,6 +112,8 @@ std::string SkipFor(uint32 guid, GearJob const& job, Player* bot)
     target.human = guid == job.human || guid == HumanGuid();
     target.cast = IsCast(guid);
     target.randomAccount = Realm::IsOnRandomBotAccount(guid);
+    target.level = bot ? bot->GetLevel() : 0;
+    target.gearLevel = bot ? GearLevel(bot) : 0;
     return std::string(RegearSkipReason(target, FindOnline(job.human) != nullptr, StateFor(guid, job, bot), fence));
 }
 
@@ -106,11 +138,10 @@ std::array<ObjectGuid, kRegearSlots> EquippedGuids(Player* bot)
     return guids;
 }
 
-// The backpack and the four bags; never the bank.
 uint32 DestroyBagItemsAbove(Player* bot, uint32 cap)
 {
     uint32 destroyed = 0;
-    auto const check = [&](uint8 bag, uint8 slot)
+    ForBagSlots(bot, [&](uint8 bag, uint8 slot)
     {
         Item* item = bot->GetItemByPos(bag, slot);
         ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
@@ -120,13 +151,7 @@ uint32 DestroyBagItemsAbove(Player* bot, uint32 cap)
             bot->DestroyItem(bag, slot, true);
             ++destroyed;
         }
-    };
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        check(INVENTORY_SLOT_BAG_0, slot);
-    for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
-        if (Bag* container = bot->GetBagByPos(bag))
-            for (uint32 slot = 0; slot < container->GetBagSize(); ++slot)
-                check(bag, static_cast<uint8>(slot));
+    });
     return destroyed;
 }
 
@@ -265,7 +290,8 @@ LeeroyCommandResult HandleGearUp(nlohmann::json const& message)
         return {false, "owner_online"};
     // IsCast is level-80-only. Gear-up must also accept under-level members of this same owned guild; a regear takes
     // only the cast's bots. Validate who each member is before queuing; a non-bot never reaches a factory. A member a
-    // Realm lease or a training fence holds is skipped by the tick (SkipFor), never a reason to refuse the batch.
+    // Realm lease or a training fence holds is skipped by the tick (SkipFor), never a reason to refuse the batch; so
+    // is one above level 80, whom a regear never touches.
     for (uint32 guid : command->guids)
     {
         if (command->regear)

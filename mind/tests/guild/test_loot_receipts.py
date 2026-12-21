@@ -12,7 +12,7 @@ from leeroy_mind.guild.session import RaidSession
 from leeroy_mind.guild.upgrades import ItemInfo
 from leeroy_mind.protocol import Ack, LootDrop, LootItem, encode_command
 
-from .test_loot_wire import _setup
+from .test_loot_wire import WINDOW, _setup
 
 
 async def session_for(fake, *, receipts=True):
@@ -29,7 +29,7 @@ async def unknown(fake, clock):
     session, _ = await session_for(fake)
     await session.on_loot_drop(LootDrop(0, 631, 77, 36597, (LootItem(50001, "Testblade", 4, 0),)))
     fake.acks["give_loot"].append((False, "loot_receipt_pending"))
-    await clock.advance(20, step=20)
+    await clock.advance(WINDOW, step=WINDOW)
     await session.tick()
     key, record = session.loot._records()[0]
     assert record["state"] == "uncertain"
@@ -148,7 +148,7 @@ def test_without_native_receipts_the_award_is_given_as_with_receipts_off(fake, c
         assert session.loot.cfg.loot_receipts is True
         fake.loot_receipts = False
         await session.on_loot_drop(LootDrop(0, 631, 77, 36597, (LootItem(50001, "Testblade", 4, 0),)))
-        await clock.advance(20, step=20)
+        await clock.advance(WINDOW, step=WINDOW)
         await session.tick()
         [give] = [cmd for cmd in fake.sent if isinstance(cmd, GiveLoot)]
         assert give.receipt is False and "receipt" not in json.loads(encode_command(give, 0))
@@ -197,7 +197,7 @@ def test_real_bridge_recovers_a_lost_award_ack_with_a_read_only_status(fake, clo
         try:
             session, _ = await session_for(fake)
             await session.on_loot_drop(LootDrop(0, 631, 77, 36597, (LootItem(50001, "Testblade", 4, 0),)))
-            await clock.advance(20, step=20)
+            await clock.advance(WINDOW, step=WINDOW)
             await session.tick()
             assert session.loot._records()[0][1]["state"] == "uncertain"
             await session.close("done", raided=False)
@@ -226,7 +226,7 @@ def test_proven_unsent_give_can_restart_with_receipts_disabled(fake, clock):
         async def disconnected(cmd):
             raise NotConnected("synthetic disconnect")
         fake.send = disconnected
-        await clock.advance(20, step=20)
+        await clock.advance(WINDOW, step=WINDOW)
         await session.tick()
         key, record = session.loot._records()[0]
         assert record["state"] == "pending"

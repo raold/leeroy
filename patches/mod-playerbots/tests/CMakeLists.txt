@@ -31,6 +31,9 @@ extract_method("${icc}/Action/ICCActions_GSB.cpp" "Item* IccGunshipRocketPackSet
 extract_method("${icc}/Action/ICCActions_GSB.cpp" "bool IccGunshipRocketPackSetupAction::EquipRocketPack()" Equip)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "bool AvoidAoeAction::AvoidFilteredHazard()"
     AvoidFilteredHazard)
+# Patch 0090: the level-up upkeep stops at 80, and a lowered level is no level-up.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/AutoMaintenanceOnLevelupAction.cpp"
+    "bool AutoMaintenanceOnLevelupAction::Execute(" LevelUpExecute)
 # Patch 0070: GO_GRIND/GO_CAMP end at a time or death limit, not only on arrival.
 set(rpg "${PLAYERBOTS_SOURCE}/src/Ai/World/Rpg")
 extract_method("${rpg}/NewRpgInfo.h" "struct NewRpgInfo" RpgInfo)
@@ -65,14 +68,44 @@ if(combat_edge LESS 0 OR NOT combat_edge LESS note_combat OR NOT note_combat LES
    OR NOT note_combat_end LESS reaction OR NOT direct_stuck EQUAL -1 OR NOT direct_progress EQUAL -1)
     message(FATAL_ERROR "PlayerbotAI::UpdateAI must pause the RPG stuck clock through rpgInfo.NoteCombat and NoteCombatEnd")
 endif()
+# Patch 0088: a connected bot is never loaded a second time, in the world or not.
+set(bot "${PLAYERBOTS_SOURCE}/src/Bot")
+extract_method("${bot}/PlayerbotMgr.h" "struct PendingBotLogin" PendingBotLogin)
+extract_method("${bot}/PlayerbotMgr.cpp" "void PlayerbotHolder::AddPlayerBot(" AddPlayerBot)
+# Patch 0089: equipment follows the server's level cap; ammo, potions, food and trade goods stay at 80.
+set(items "${PLAYERBOTS_SOURCE}/src/Mgr/Item/RandomItemMgr.cpp")
+extract_method("${items}" "RandomItemList const& RandomItemMgr::GetEquipmentNew(" EquipGetEquipmentNew)
+foreach(method GetAmmo GetRandomPotion GetRandomFood GetRandomTrade NormalizeLevel)
+    extract_method("${items}" "uint32 RandomItemMgr::${method}(" Equip${method})
+endforeach()
+extract_method("${items}" "void RandomItemMgr::BuildCacheEquipNew()" EquipBuildCacheEquipNew)
+# Patch 0091: a bot's charter signature goes past the packet scripts first; no other packet of its does.
+extract_method("${bot}/PlayerbotMgr.cpp" "void PlayerbotHolder::HandleBotPackets(" BotHandlePackets)
 add_executable(rocket_pack_test RocketPack.cpp)
 target_include_directories(rocket_pack_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(hazard_exit_tick_test HazardExitTick.cpp)
 target_include_directories(hazard_exit_tick_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(level_up_upkeep_test LevelUpUpkeep.cpp)
+target_include_directories(level_up_upkeep_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(rpg_travel_give_up_test RpgTravelGiveUp.cpp)
 target_include_directories(rpg_travel_give_up_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(rpg_pvp_stuck_test RpgPvpStuck.cpp)
 target_include_directories(rpg_pvp_stuck_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(add_bot_connected_test AddBotConnected.cpp)
+target_include_directories(add_bot_connected_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(equipment_level_cap_test EquipmentLevelCap.cpp)
+target_include_directories(equipment_level_cap_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+set_target_properties(equipment_level_cap_test PROPERTIES CXX_STANDARD 20)  # unordered_set::contains
+add_executable(bot_petition_sign_test BotPetitionSign.cpp)
+target_include_directories(bot_petition_sign_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0092: Blackrock Caverns' bot rules live in their own header.
+add_executable(brc_rules_test BrcRules.cpp)
+target_include_directories(brc_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+# ... and the position multiplier holds stock moves on what its triggers say.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
+    "float BrcPositionMultiplier::GetValue(Action* action)" BrcPositionMultiplier)
+add_executable(brc_position_multiplier_test BrcPositionMultiplier.cpp)
+target_include_directories(brc_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0072: the pure Strand of the Ancients planner, compiled whole; it may include only standard headers.
 set(sota "${PLAYERBOTS_SOURCE}/src/Ai/Base/Sota")
 foreach(file SotaPlan.h SotaPlan.cpp)
@@ -342,6 +375,12 @@ endforeach()
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
+add_test(NAME level_up_upkeep_test COMMAND level_up_upkeep_test)
 add_test(NAME rpg_travel_give_up_test COMMAND rpg_travel_give_up_test)
 add_test(NAME rpg_pvp_stuck_test COMMAND rpg_pvp_stuck_test)
+add_test(NAME add_bot_connected_test COMMAND add_bot_connected_test)
+add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
+add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
+add_test(NAME brc_rules_test COMMAND brc_rules_test)
+add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
 add_test(NAME sota_plan_test COMMAND sota_plan_test)

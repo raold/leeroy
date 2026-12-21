@@ -34,7 +34,7 @@ steps = st.lists(st.one_of(
     st.tuples(st.just("credit"), st.sampled_from(MEMBERS), st.integers(1, 120)),
     st.tuples(st.just("drop"), st.integers(1, 3)),
     st.tuples(st.just("claim")),
-    st.tuples(st.just("wait"), st.sampled_from((1, 5, 20, RETRY_AFTER_S, 120))),
+    st.tuples(st.just("wait"), st.sampled_from((1, 5, 60, RETRY_AFTER_S, 120))),
     st.tuples(st.just("tick"), st.lists(st.sampled_from(OUTCOMES), max_size=4)),
 ), max_size=30)
 

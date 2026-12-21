@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import json
 
-from leeroy_mind.discord.channels import is_group, is_private
+from leeroy_mind.discord.channels import is_discord, is_group, is_private
 
 
 def parse_readers(raw):
@@ -45,8 +45,8 @@ def visible(source_readers, target, *, speaker, to_guid, readers=()):
     prior = parse_readers(source_readers)
     if is_private(target):
         from leeroy_mind.discord.layout import dm_peer
-        peer = dm_peer(target)
-        if peer is not None and peer not in {speaker,to_guid}:
+        # a DM is its member's own, and one whose member cannot be read is nobody's
+        if is_discord(target) and dm_peer(target) not in {speaker,to_guid}:
             return False
         current = frozenset({speaker,to_guid}) if speaker and to_guid and speaker != to_guid else frozenset()
     elif is_group(target):

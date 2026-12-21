@@ -676,7 +676,8 @@ class RaidLeadService:
             log_event("raidlead_unclear", reason="confidence")
             if speaker is not None:
                 self.app.signal_his_line(held.ev, held.line_id, command=True)
-                self._propose(speaker, C.clarify(self.app.guild.ports.human_name()), held.line_id)
+                self._propose(speaker, C.clarify(self.app.guild.ports.human_name()), held.line_id,
+                              owed=True)
             else:
                 await self.app.release_to_talk(held.ev, held.line_id)
             return
@@ -736,7 +737,7 @@ class RaidLeadService:
             return
         if speaker is not None:
             self._propose(speaker, C.ready(self.app.guild.ports.human_name()), line_id,
-                          kind=TurnKind.CALLOUT)
+                          kind=TurnKind.CALLOUT, pre_pull=True)
 
     def _start_countdown(self, intent: Countdown):
         speaker = intent.member if self._speakable(intent.member) else (
@@ -750,11 +751,12 @@ class RaidLeadService:
 
     async def _count(self, speaker, seconds):
         ports, channel = self.app.guild.ports, self._channel()
-        if not await ports.say(speaker, channel, C.COUNTDOWN.format(seconds=seconds), kind=TurnKind.CALLOUT):
+        if not await ports.say(speaker, channel, C.COUNTDOWN.format(seconds=seconds), kind=TurnKind.CALLOUT,
+                               pre_pull=True):
             return
         await self.app.clock.sleep(seconds)
         if self.blocked() is None:
-            await ports.say(speaker, channel, C.GO, kind=TurnKind.CALLOUT)
+            await ports.say(speaker, channel, C.GO, kind=TurnKind.CALLOUT, pre_pull=True)
 
     def _plan(self, intent: AskPlan, line_id):
         speaker = intent.member if self._speakable(intent.member) else (
@@ -790,7 +792,7 @@ class RaidLeadService:
                              else f"The boss here is {boss[2]}; there is no plan on file for it.")
         else:
             facts.append("No boss plan on file for here yet.")
-        self._propose(speaker, C.plan(human, facts), line_id)
+        self._propose(speaker, C.plan(human, facts), line_id, owed=True)
 
     # -- the boss briefs ([raidlead] briefs) --------------------------------------------------------
 
@@ -842,7 +844,7 @@ class RaidLeadService:
         said = 0
         for text in lines:
             if not still() or not await ports.say(speaker, channel, text, kind=TurnKind.CALLOUT,
-                                                  before_transport=still):
+                                                  before_transport=still, pre_pull=True):
                 break
             said += 1
         log_event("raidlead_brief", context=context.context_id, lines=said, via="question",
@@ -850,18 +852,22 @@ class RaidLeadService:
         if not still():
             return
         if said:
-            self._propose(speaker, C.briefed(human, context.boss_name, facts), line_id)
+            self._propose(speaker, C.briefed(human, context.boss_name, facts), line_id, owed=True)
             return
         plan = C.boss_plan(context)  # nothing of it went out: the standing call answers instead
         facts.append(f"The plan for {context.boss_name}: {plan}." if plan
                      else f"There is no plan on file for {context.boss_name}.")
-        self._propose(speaker, C.plan(human, facts), line_id)
+        self._propose(speaker, C.plan(human, facts), line_id, owed=True)
 
     # -- speech and the bridge --------------------------------------------------------------------
 
-    def _propose(self, guid, instruction, line_id, *, kind=None):
+    def _propose(self, guid, instruction, line_id, *, kind=None, owed=False, pre_pull=False):
         """A model-written line in her voice around code-built facts, through guild life's speech
-        lane (its GPU lease and the talk pipeline's guards, raid rules and typing)."""
+        lane (its GPU lease and the talk pipeline's guards, raid rules and typing). `owed`: her
+        answer to a question of his (the plan, a brief's answer, asking him to say an order
+        again), which [talk] fight_silence holds through a fight rather than ends, as every
+        answer he is owed; an order's ack is not. `pre_pull`: the ready check's line, which
+        native's combat fence never refuses (talk/fight.py)."""
         if not self._speakable(guid):
             return False
         if kind is None:
@@ -873,7 +879,7 @@ class RaidLeadService:
                     priority=Priority.REPLY_HUMAN if reply else Priority.RAID_LEAD,
                     deadline=self.app.clock.now() + SPEECH_S, max_lines=1,
                     trigger_line=line_id if reply else None)
-        self.app.guild.source.add(turn)
+        self.app.guild.source.add(turn, owed=owed, pre_pull=pre_pull)
         return True
 
     async def _refuse(self, guid, code, *, name=""):

@@ -13,6 +13,7 @@ from .roles import is_loot_officer, is_raid_lead, role_of
 TARGETS = {10: (2, 3, 5), 25: (3, 6, 16)}
 _ROLES = ("tank", "healer", "damage")
 _RANK = {"officer": 0, "raider": 1, "social": 2}
+WRATH_LEVEL = 80
 _BATTLEGROUNDS = frozenset({30, 489, 529, 559, 562, 566, 572, 607, 617, 618, 628})
 
 
@@ -30,6 +31,7 @@ class Candidate:
     attended_30d: int
     available: bool
     ilvl: int = 0  # average item level from the armory; 0 when unread (a lineup reads it)
+    level: int = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,8 +80,12 @@ def coverage(size: int, chosen: Iterable[Candidate]) -> list[str]:
     return [buff if have[buff] >= wanted_sources(buff, size) else "no_" + buff for buff in RAID_BUFFS]
 
 
-def _priority(candidate: Candidate) -> tuple[int, int, int]:
-    return (_RANK.get(candidate.guild_role, 2), -candidate.bench_streak,
+def _lifted(candidate: Candidate, level_80_first: bool) -> bool:
+    return level_80_first and candidate.level > WRATH_LEVEL
+
+
+def _priority(candidate: Candidate, level_80_first: bool = False) -> tuple[bool, int, int, int]:
+    return (_lifted(candidate, level_80_first), _RANK.get(candidate.guild_role, 2), -candidate.bench_streak,
             candidate.attended_30d)
 
 
@@ -98,7 +104,8 @@ def _unique(cands: Iterable[Candidate]) -> dict[int, Candidate]:
 
 
 def select_comp(size: int, cands: Iterable[Candidate], *, must_include: Iterable[int],
-                human_in_raid: bool, seed: int, buff_ties: bool = False) -> Comp:
+                human_in_raid: bool, seed: int, buff_ties: bool = False,
+                level_80_first: bool = False) -> Comp:
     """Keep mandatory members, then fill role targets fairly without overbooking.
 
     Mandatory members may exceed role targets or soft class caps, but not total
@@ -107,6 +114,8 @@ def select_comp(size: int, cands: Iterable[Candidate], *, must_include: Iterable
     damage seat and is not included in the returned bot GUIDs or role mapping.
     buff_ties (a posted lineup, decisions.lineup): among candidates of equal priority, one adding
     a Bloodlust or Replenishment source the picks still lack comes first, then the better gear.
+    level_80_first (an offline Wrath raid): members past level 80 take only the seats, and the places
+    on the bench, that no level-80 member of the role can.
     """
     if type(size) is not int or size not in TARGETS:
         raise ValueError("raid size must be 10 or 25")
@@ -128,7 +137,7 @@ def select_comp(size: int, cands: Iterable[Candidate], *, must_include: Iterable
     # Assign ties in GUID order so a reordered cast response does not change a
     # seeded decision. GUID is a final tie-breaker even if random values collide.
     ties = {guid: rng.random() for guid in sorted(available)}
-    ranked = sorted(available.values(), key=lambda c: (*_priority(c), ties[c.guid], c.guid))
+    ranked = sorted(available.values(), key=lambda c: (*_priority(c, level_80_first), ties[c.guid], c.guid))
     chosen = [available[guid] for guid in required]
     selected = set(required)
     counts = Counter(candidate.role for candidate in chosen)
@@ -150,6 +159,7 @@ def select_comp(size: int, cands: Iterable[Candidate], *, must_include: Iterable
 
     def next_of(role: str) -> Candidate | None:
         remaining = [c for c in ranked if c.guid not in selected and c.role == role]
+        remaining = [c for c in remaining if not _lifted(c, level_80_first)] or remaining
         if role == "damage":
             diverse = [c for c in remaining if damage_classes[c.cls] < class_cap]
             if diverse:
@@ -185,17 +195,20 @@ def select_comp(size: int, cands: Iterable[Candidate], *, must_include: Iterable
 
 def choose_leads(cands: Iterable[Candidate], *, requested: int | None, rotate: bool = False,
                  human_leads: bool, human_guid: int,
-                 last_led: dict[int, float] | None = None, speaker: int | None = None) -> Leads:
+                 last_led: dict[int, float] | None = None, speaker: int | None = None,
+                 level_80_first: bool = False) -> Leads:
     """Resolve leadership separately from the actual tank and loot responsibilities.
 
     speaker: the member he named to lead his own group (raidlead). When he leads, an available
     speaker becomes the raid's lead (lead_guid: who calls it) while he stays the game's leader;
-    otherwise, as without one, lead_guid is his."""
+    otherwise, as without one, lead_guid is his.
+    level_80_first: a level-80 tank and loot officer come before any past level 80 (select_comp)."""
     if type(human_guid) is not int or human_guid <= 0:
         raise ValueError("human GUID must be a positive integer")
     available = [c for c in _unique(cands).values() if c.available is True and c.guid != human_guid]
-    ranked = sorted(available, key=lambda c: (*_priority(c), c.guid))
+    ranked = sorted(available, key=lambda c: (*_priority(c, level_80_first), c.guid))
     tanks = [c for c in ranked if c.role == "tank" and c.dc_tank]
+    tanks = [c for c in tanks if not _lifted(c, level_80_first)] or tanks
     if not tanks:
         raise NoTankError("no available dungeon-clear tank")
     raid_leads = [c for c in ranked if is_raid_lead(SimpleNamespace(play=c))]
@@ -242,6 +255,6 @@ def candidates_from(members, personas, streaks, attended, away) -> list[Candidat
             persona.play.guild_role, persona.play.officer_title,
             streaks.get(member.guid, 0), attended.get(member.guid, 0),
             member.online is True and member.level >= 80 and member.map not in _BATTLEGROUNDS
-            and member.guid not in away,
+            and member.guid not in away, level=member.level,
         ))
     return sorted(_unique(candidates).values(), key=lambda c: c.guid)

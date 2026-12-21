@@ -295,9 +295,11 @@ class GpuGuard:
             log("gpu_unload_failed", level=logging.WARNING, holder=name, error=type(e).__name__)
 
     async def settle(self) -> None:
-        """Until every asynchronous unload has finished (or timed out)."""
-        while self._unloading:
-            await asyncio.gather(*list(self._unloading), return_exceptions=True)
+        """Until every asynchronous unload has finished (or timed out). A finished task leaves
+        _unloading only on the loop's next turn, and gather() of finished tasks returns without
+        yielding: wait on the unfinished ones, or the loop spins with the event loop starved."""
+        while pending := [task for task in self._unloading if not task.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     # -- the loop -------------------------------------------------------------------------
 

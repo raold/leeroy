@@ -103,6 +103,7 @@ OFFLINE_WAIT_S = 60.0  # the offline hooks wait this long, at most, for the sess
 CANCEL_WAIT_S = 5.0
 LIST_MODELS_S = 10.0
 HEALTH_S = 60.0  # how often the silent latch looks for the live model again
+ADMIT_RETRY_S = 5.0  # extraction asks for the live model again this long after it was refused
 STATS_S = 900.0  # one stats line this often (liveops M5)
 # the stats line's replies to him: the kinds talk.select.plan_reply_turns gives the answers to
 # his lines (his goodbye gets goodnight turns); a greeting answers his login, not a line
@@ -1435,25 +1436,40 @@ class MindApp:
         any ordinary extraction already in flight when the night began; later queued work
         must not reload the live model during reflection. Keep the normal extractor loop's
         failure handling and queue accounting, including cancellation during this wait.
+
+        Live admission raises for a GPU pause or a live model that did not load, so that a turn
+        can be dropped and no one waits holding the arbiter's lock. This loop has no turn to drop,
+        and the mind stops when it ends: it keeps the thread and waits instead.
         """
         app = self
 
         class Queue:
             async def get(self):
-                closed = await app._extract_queue.get()
-                try:
-                    if (gpu := getattr(app, 'gpu', None)) is not None:
-                        await gpu.gate.wait()
-                    await app.nightly.wait_idle()
-                    if (admit := getattr(app.engine, "live_admission", None)) is not None:
-                        await admit()
-                except BaseException:
-                    app._extract_queue.task_done()
-                    raise
-                return closed
+                return await app._extract_queue.get()
 
             def task_done(self):
                 app._extract_queue.task_done()
+
+            async def admit(self):
+                gate, told = getattr(getattr(app, 'gpu', None), 'gate', None), False
+                while True:
+                    if gate is not None:
+                        await gate.wait()
+                    await app.nightly.wait_idle()
+                    try:
+                        if (ready := getattr(app.engine, "live_admission", None)) is not None:
+                            await ready()
+                    except Exception as e:
+                        if gate is not None and gate.paused:
+                            continue
+                        if not told:
+                            told = True
+                            log_event("extraction_admission_failed", level=logging.WARNING,
+                                      error=type(e).__name__)
+                        await app.clock.sleep(ADMIT_RETRY_S)
+                    else:
+                        if gate is None or not gate.paused:
+                            return
 
         await self.extractor.run(Queue())
 

@@ -24,6 +24,65 @@ Gunship rocket-pack equip whisper at its source.
 
 Run `python -m pytest -q tests/test_combat_quiet.py` for the fake-only checks.
 
+# Quiet fights
+
+`[talk] fight_silence = true` (default true; anything but true is off; read at mind start and each
+login; Ops: **No party or raid chat during his fights**) follows the owner's ruling of 2026-12-19:
+the bots know what to do and say nothing in a fight. While his group is in a boss fight, nothing
+the mind sends goes to party, raid or raid warning, typed or moved into a voice room, and nothing
+is spoken in the raid voice rooms: the raid lead's callouts, orders, acks and refusals, guild
+life's calls (marks, soulstone, lust, brez), the training voice lead's urgent callouts, banter,
+openers and reactions. The actions behind the calls still happen. Code: `talk/fight.py`.
+
+- **The fight** is `RaidState.fighting`: his raid in COMBAT, or a boss of any instance (a
+  dungeon's too, which the raid rules never see) engaged and not yet killed or wiped with someone of
+  his group inside. It comes from native's `boss` events as they arrive (SetBossState: IN_PROGRESS
+  engaged, DONE killed, IN_PROGRESS to NOT_STARTED or FAIL wiped), so it is as fresh as the
+  bridge; a fight whose end was lost counts 20 minutes at most.
+- **Where it is checked**: `Pipeline._blocked`, before a line is composed and again before each
+  fragment is sent, so a pull mid-line ends the rest. The drop reason is `fight_silence`, after
+  the raid rules' own `raid`.
+- **His answer waits, never ends**: an answer he is owed (`owes_him`) is held
+  (`Pipeline._fight_waits`, `_fight_hold`) before it is composed, before a fragment typed before
+  the pull, and at the send lock when the pull lands while it waits for it; it is said once the
+  fight is over and the raid rules let it (the wipe silence, and the debrief, which belongs to the
+  lead and officers), its deadline moved on by the wait (25 minutes in all at most). The pull's
+  own cancel (`Reactions._on_boss` -> `Pipeline._cancel_refused`, which ends the turns the raid
+  rules refuse in a fight, such as a member's reply) spares it: an answer already composing or
+  typing when the boss engages waits like the rest. The raid
+  lead's answers to his questions are owed too: a line it claims never reaches talk or the owed
+  watch, so `RaidLeadService` marks its answer (the plan, a brief's answer around its lines, asking
+  him to say an order again) through `GuildTurnSource.add(owed=True)`. His raid orders and addon
+  pastes are not owed, so their acks end like any other line; the order is still carried out.
+  While a raid lead answer waits, guild life's one speech lane (`GuildLife.speech_tick`) waits
+  with it. Another answer he is owed queued behind it keeps the time it waited in the queue (25
+  minutes at most) and is said after it, in order. Other turns behind it keep their own 20-30 s
+  deadline: most are party or raid lines the fight ends anyway, but a guild-chat proposal that
+  falls in the window (a lab result, a raid call) is lost too. Every turn that ends in the lane
+  unsaid logs `guild_speech_expired guid= kind= owed= where=queue|lane|owner`.
+- **Trash**: the mind sees no combat outside boss fights. With native's `combat_quiet` feature,
+  group callouts and urgent turns also carry `quiet_in_combat`, so native refuses them while the
+  speaker or he is in combat; `[talk] combat_quiet` already marks the ambient kinds. Not the loot
+  master's or DKP officer's lines (their auction runs across trash pulls), not post-fight lines,
+  not pre-pull lines and never his answers. Without the native feature only boss fights are
+  silent.
+- **Pre-pull lines are marked** (`TurnMeta.pre_pull`, `say(..., pre_pull=True)`,
+  `GuildTurnSource.add(pre_pull=True)`): the raid lead's ready check, countdown and go and its
+  brief's lines; guild life's marks, soulstone, countdown and go, pre-pull call and brief; raid
+  night's ready check. A bot's combat flag sticks in dungeons, and guild calls spend their
+  once-only receipt before the say, so a fenced refusal there would lose them for good. Every
+  other group callout and urgent turn keeps the fence.
+- **Stays**: pre-pull lines and post-fight lines (kill cheer, gz, wipe debrief), which are said
+  outside the fight. Whispers, say/yell and Discord are untouched.
+- **Logs**: `say_held_fight guid= kind= channel= source= waited_s=` once per held answer;
+  `say_spared_pull guid= kind= channel=` once per answer the pull's cancel spared;
+  `say_dropped_fight guid= kind= channel= source= layer=encounter|combat` once per line ended
+  (beside `say_dropped reason=fight_silence|combat_quiet`). Codes only, never a text.
+- **Rollback**: `fight_silence = false` restores the raid rules as they were; no migration, no
+  native change. Older code ignores the key with an unknown-key warning.
+
+Run `python -m pytest -q tests/test_fight_silence.py` for the fake-only checks.
+
 # Optional typing cadence
 
 `[talk] realism = true` enables bounded cadence for generated typed member turns.

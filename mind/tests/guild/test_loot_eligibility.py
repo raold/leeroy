@@ -10,7 +10,7 @@ from leeroy_mind.guild.armory import parse_items
 from leeroy_mind.guild.upgrades import ItemInfo, can_use
 
 from .fakes import FakeArmory
-from .test_session import _run_async, advance, drop, items_charged, loot_states, opened, set_balance, setup  # noqa: F401
+from .test_session import WINDOW, _run_async, advance, drop, items_charged, loot_states, opened, set_balance, setup  # noqa: F401
 
 ALLIANCE = 1101  # human, dwarf, night elf, gnome, draenei
 
@@ -41,7 +41,7 @@ async def test_alliance_only_item_is_never_offered_to_a_horde_bidder(setup):
     session = await opened(setup)
     await session.on_loot_drop(drop())
     assert 105 not in _bidders(ports)[0] and 106 in _bidders(ports)[0]
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert [c.to_guid for c in ports.sent] == [106]
 
@@ -54,7 +54,7 @@ async def test_alliance_only_item_with_only_horde_bidders_ends_unclaimed(setup):
         ports.members[guid] = replace(ports.members[guid], race=2)
     session = await opened(setup)
     await session.on_loot_drop(drop())
-    await advance(ports, 20)
+    await advance(ports, WINDOW)
     await session.tick()
     assert loot_states(ports) == ["unclaimed"] and ports.sent == [] and items_charged(ports) == []
 

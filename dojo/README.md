@@ -922,6 +922,39 @@ This checks native command handling and game behaviour; it does not exercise
 Discord or the mind's natural-language recognition. Reports and timestamped
 observations are saved under `<data>/runs/*-lead-*/`.
 
+### The level 90 foundation's in-world checks
+
+`realm --layout <layout> found` runs phase 0's in-world stimuli (brc-dojo-gate
+2b: F4 in world, F6, F7, F8, F9's in-world half and F10) on the OfflineAcceptance
+build, with the layout under the `brc-foundation-stim` overlay (the level 90 cap
+and mod-leeroy on for the synthetic guild; see the rules overlay above). The world
+must be stopped. It switches mod-leeroy off, restores or prepares the synthetic
+guild's checkpoint, has `provision` fill mod-leeroy's identity from that guild's
+rows (and refuses the run unless they name the guild it prepared, and unless
+mod-leeroy's follow rule on map 645 and its arena sign-up are on), loads F6's
+dojo-only item with `load_sql` (`dojo/sql/found_f6_item.sql`, entry 990085), then
+boots the world. It runs each stimulus in turn through the native
+`dojo found start <stimulus> <token> [item]`, polling `dojo found status` (one
+`dojo-found {json}` line) to `done`: `regen`, `equip` (with 990085), `regear`,
+`arena`, `lift`, `charter`. The regear waits at `ready` while a fake mind sends one
+`gear_up` with `"regear": true` through the dojo's own bridge (127.0.0.1 on
+`ports.leeroy`, never 7878), then `dojo found finish <token>` lets it record. A
+failure inside a stimulus is kept and the next one runs; a refused start, a lost
+token, a stimulus past 300 s (`dojo found abort`, then up to 60 s for the trial's
+cleanup and logout before the world is stopped) or an unproved cleanup stops the
+run. The lift's after shot waits 15 s past the level change, for the level-up
+upkeep playerbots runs on a later AI update (after a far teleport's 2-5 s hold),
+and its two bodies go back to the preparation point on map 0 before they log out.
+The packets the stimuli hand to the core are built in the Lib, field for field as
+each handler reads them; a handler that reads past one anyway is caught and noted
+`packet_parse`, as the core's own session update does. `found.judge` reads the stimuli's `dojo_found_*` lines and the regear job's
+events; the run passes only if all six gates pass, every stimulus ended clean
+with no failure, and the world stopped. mod-leeroy is switched off again after.
+Each stimulus's status trace, the native logs and `report.json` are saved under
+`<data>/runs/*-found-*/`. The native trials refuse unless the cap is 90, the
+playerbots level reset is off and mod-leeroy answers to Dojomaster's Dojo
+Acceptance.
+
 The separate raid acceptance build exercises the real playerbots strategies,
 core encounter scripts and mod-leeroy hazard filter. It uses a dedicated dojo
 layout, MySQL instance, synthetic `DOJORAID` account and two fixture characters.
@@ -1115,6 +1148,182 @@ CI tests the verdict contract and the ordinary disabled build. A green unit test
 job is **not** a running-world acceptance receipt: the private extracted game
 assets and dedicated realm are required to run this gate before a raid release.
 
+### Blackrock Caverns gate: the judge
+
+`realm/brc.py` judges the Blackrock Caverns dungeon gate from pre-registered bars: G1-G10
+(no error or warning line from the world's start to the first run names a Blackrock Caverns id; 9 of 10 dungeon-clear test runs at level 82
+clear within 45 minutes, with no crash and no hand on the wheel; 3 of 5 at level 80; each
+boss's median kill inside its window, 45-120 s for Karsh and 40-100 s for the others, and
+no kill under 30 s; deaths and wipes; the tank losing at least 2% of its health a second on
+three bosses; the mechanics bars; wipe and restart; quick kills; 30-36% of a level from a
+clear at 81) and the checklist C1-C9. `judge(set_82, set_80, stimuli, boot, ids)` takes
+each run's `dc_testruns.jsonl` record and the Server.log lines it wrote: mod-leeroy's
+`brc_encounter` and the training observer's `dojo_brc_fight`, `dojo_brc_mech`,
+`dojo_brc_flat`, `dojo_brc_pool` and `dojo_brc_stim` lines, whose fields and field types
+(counts, flags, rates) the module's docstring fixes. It fails closed: a set of the wrong
+size, a run missing or duplicating a line it must carry, a malformed field (a fraction
+where a count belongs, `nan`, a key twice on a line) or a bar over an empty population
+reads `no data`, never a pass. Ratio bars count over the registered ten runs, so a run
+that never reached the boss counts against them, and every stimulus line is judged and must
+name its own stimulus (the xp stimulus runs at level 81). G1 reads the boot log, which must
+reach `WORLD: World Initialized`, and its error and warning lines. A run whose beams never
+sent anyone away at 70 stacks leaves C4 without data. A
+crashed run without a record counts as a failed run. The flat-amount check (C6) is
+reported, not judged. Verdicts carry ids and counts only, never a log line's text or a
+raw value.
+
+mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observer: one
+formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or
+Karsh plan made in any 10 s, a change exactly 10 s earlier being outside) and the pull
+tracker (each boss's pulls numbered from 1, the tank's loss in percent of its maximum health
+per second of the pull), and the boss watch, which turns each boss's encounter state, read on the map's
+update, into engage, wipe and kill (the first reading is the starting point: a pull already under way then is
+ignored until it ends, so no pull starts mid-fight, and a boss done without a pull it saw start is no
+event, never an invented fight). A rate below zero, not finite or too large is written
+`invalid`, so the judge reads no data. The pool and mech lines, which open and close a run's span, also
+name the instance (`instance=`): the runner pairs each span with the dc record of that `instanceId`, and
+the judge does not read the field. The shared fixture `modules/mod-dojo/tests/fixtures/brc_lines.jsonl`
+holds one case per line kind and stimulus: the native tests format each case byte for byte,
+and `dojo/tests/test_brc_lines_golden.py` reads each line back through the judge's own
+parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
+
+### Blackrock Caverns gate: the observer
+
+`src/Runtime/DojoBrcObserver.cpp` (training builds with offline acceptance only, so dungeon-clear is in the core;
+it needs playerbots' production patch 0092 and the dojo's 0005, which every dojo checkout of main carries) writes
+those lines to `Server.log` under `module.dojo`. It keeps one run (`Dojo::Brc::Run`, in the Lib with native tests) for
+each map 645 instance: its first player entering opens it with a pool line for each pool that has a creature spawn on
+map 645 (spawned count, `max_limit`, the entries spawned; the pools roll in the map's constructor, so an instance made
+and never entered opens nothing), and its last player leaving closes it. A player counts as gone once out of the world:
+a far teleport leaves the player on the map's list until it is acknowledged, and dungeon-clear sends its five home in
+one loop. The close reads the five encounter states once more (a boss dead in the second before is a kill), then writes
+the fight line of each pull still open (a wipe) and the mech line. A run still open when its map unloads is closed then,
+with a plain `module.dojo` warning, since that means its leave was missed. A party back in a closed instance opens a
+second span for the same instance, which the runner calls no data rather than merging. Each second on the instance's own map update it
+reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose run is enabled)
+and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every hook returns at
+once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
+them. Its ids are in `Dojo::Brc::Id` in the Lib, which the native tests build without the core (mod-leeroy's
+`BlackrockCaverns.h` pulls in core headers); `dojo/tests/test_brc_ids.py` checks the copy against mod-leeroy's scripts,
+patch 0092 and the judge.
+
+The counters whose bars read "in every X kill" (or "in X kills") come from that boss's kill pull: each starts afresh
+at the boss's engage and is kept at its kill, so a wiped pull, or one the party leaves, adds nothing. They are
+`chain_up` and `chain_first` (Rom'ogg: a chain (40447) seen alive or dying in the pull, sampled each second while he
+fights and once more as he dies, and every such chain dead before him), `karsh_armour` (each fresh 75846 on Karsh) and
+`karsh_stacks_max` (his most stacks), `obsidius_69` and `obsidius_34` (the pull's first and second Transformation
+casts), and `dark_command_interrupts` and `beam_on_player` (Corla). Every other counter covers the whole run.
+`skull_casts` counts Rom'ogg's Skullcracker casts that went off, `skull_hits` the hits on players with damage by it or
+the spell it triggers. `zealots_evolved` counts zealots that evolved: each one whose Evolution reaches the spell's
+stack cap (Corla's evolution script turns it into 39987 on that hit), with the second's scan for 39987 near Corla as a
+backstop, so an evolution counts even if Corla's evade despawns the zealot first. Its bar reads "no zealot evolved in
+>= 8/10", not per kill, so it covers the whole run and a wiped pull's evolution counts against the run.
+`mind_controlled` counts each Twilight Evolution on a player (a refresh is the same control).
+`dark_command_interrupts` counts Dark Command (school mask 32, shadow) cancelled while Corla's shadow school is locked
+out: an interrupt locks the cast's school before it cancels the cast (`Spell::EffectInterruptCast`), so only a kick
+counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a respawned warden
+dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds dungeon-clear's
+leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not read).
+`beam_on_player` counts Evolution stacks landing on players. `beam_left` counts a player's Evolution running out at 70
+stacks or more (taken at death or at 100 is not leaving). Its clock stops at the player's next stack, Corla's end or
+the party leaving, never at a death (dying is not back), and `beam_return_s_max` is the longest. A zealot's own stacks
+come every 0.4 s while nobody stands in its beam; a gap of 1 s or more ends a stretch, and a stack timed before the
+last one starts a fresh one; `zealot_unbeamed_s_max` is the longest stretch. Both are whole seconds rounded up, so a
+bar on them never passes a time over it. A tank's loss counts each hit only up to the health it had, so a killing
+blow's overkill is no loss. Two of these are looser than their bars and fail closed: `tank_released` counts every turn
+of a Karsh tank plan into Stuck, so one release with flicker counts more than once (it is report-only), and
+`beam_left` counts anyone at 70 stacks leaving, though only a post holder has a post to return to, so a tank or healer
+at 70 runs its clock to Corla's end. The tick throws away what runs over each second, so under load ticks drift longer
+than 1 s (only `raz_stall_near`'s zero or not matters), and a server hitch over 1 s between a zealot's own stacks ends
+its stretch early, which can only make C4 more lenient. `flicker_max_10s` comes from the plan hook, credited to the
+one open run (with none or two open, a plan is nobody's), and `tank_released` counts Karsh tank plans turning Stuck
+(the first plan a bot has is no change, as the hook defines it). A flat line is written once a run for each amount a
+FLAT spell's first stack on a player shows.
+
+The observer also writes S5's xp line when a run closes: one `dojo_brc_stim name=xp` for each player who entered the
+instance at level 81 (`Dojo::Brc::XpStimLevel`, which `test_brc_ids.py` checks against the judge's `XP_LEVEL`) below
+the cap, with `needed` that level's XP and `gained` the kill XP the core then gave that player (`OnPlayerGiveXP` with
+a kill source, counting only what `Player::GiveXP` keeps: not dead, no XP-gain flag off, under the cap, a victim
+with a loot recipient; the rested bonus is added after the hook and is not counted). A player's first entry stands,
+and a tally past the largest count is capped there. At a cap of 81 or less no line is written, and
+`brc.xp_lines(runs, cap)`, which takes the xp lines from a set's runs for the judge's `stimuli["xp"]`, refuses below
+cap 82 with the reason, so G10 reads no data, never a fail.
+
+### Blackrock Caverns gate: the stimuli
+
+`realm --layout <layout> brc-stim` runs the gate's in-world stimuli S1-S4 (G8, G9 and C8) on the OfflineAcceptance
+build with mod-leeroy off: its Blackrock Caverns scripts are registered whatever `Leeroy.Enable` says, and the human
+fixture, Dojomaster at level 80, goes in alone. It refuses the `brc-foundation-stim` overlay or a rendered
+`mod_leeroy.conf` that leaves mod-leeroy on, and a running world. It restores or prepares the synthetic checkpoint
+(the whole characters schema, so a run that died between restart-prep and restart leaves nothing behind), boots the
+world and runs each stimulus through the native `dojo brc start <stimulus> <token> [boss | instance]`, polling
+`dojo brc status` (one `dojo-brc {json}` line: `stimulus`, `token`, `state`, `failure`, `notes`, `lines`, `facts`,
+`elapsed_ms`, `cleanup`) to `done`: `wipe`, `quickkill` for each of `romogg`, `corla`, `karsh`, `beauty` and
+`obsidius`, `puppy`, then `restart-prep`. It stops and boots the world again and runs `restart <instance>`, the
+instance restart-prep reported in `facts.instance` (a restart-prep that failed is never restarted into: its cleanup
+unbound the fixture). Before each boot the live realm must read 0 players (`presence.owner_offline`, as the A/B
+wrappers ask); a player there refuses the run before any change, or stops it before the second boot. Each stimulus
+enters a fresh normal instance through map 645's entrance area trigger (`brc_entrance_missing` without one; any old
+bind on map 645 is dropped first, noted `unbound_old_instance`) and ends with the fixture home on map 0 and unbound,
+except restart-prep, which logs him out where he stands; a fixture not home in 30 s is the stimulus's failure
+`home_unfinished`. A failure inside a stimulus is kept and the next one runs; a refused start, a lost token, a stimulus
+past 300 s (`dojo brc abort`, then up to 60 s for its cleanup) or an unproved cleanup stops the run.
+`brc.stimulus_gates` judges the lines exactly as `judge()` does; the run passes only if G8, G9 and C8 pass, every
+stimulus ended clean with no failure (notes do not fail it) and the world stopped. G10 is S5's clear in the sets,
+above. Each stimulus's status trace and `report.json` are saved under `<data>/runs/*-brc-stim-*/`, and each session's
+native logs in its `before-restart/` and `after-restart/`, kept before the next boot rewrites `Server.log`.
+
+A setup that could not measure its bar ends in a failure and no line, so the judge reads no data, never a fail or a
+pass: `DojoBrcStim`'s `PullFailure`, `ReturnFailure`, `HomeFailure`, `PuppyPullFailure` and `KillFailure` make those
+calls, and its native tests pin them.
+
+- **Wardens.** Obsidius stays immune until his seven wardens are dead: each warden's own SmartAI death row sets data
+  on his spawn, and he frees himself when his 60 yd scan finds none alive. The stimulus loads his grid and every
+  warden's, then kills each warden (a self-kill runs the death row like any other). The instance keeps no warden
+  count, so the facts carry `wardens_spawned`, `wardens_alive_before`, `wardens_killed`, `wardens_alive_after`,
+  `obsidius_free_after_unlock` and `raz_area`: a death row that never landed reads as no warden alive with Obsidius
+  still not free, not as a silent G8 fail.
+- **S1 wipe and S2 restart.** From a spot 35-40 yd from Obsidius that he can reach and no hostile sees, the facts take
+  `wardens_alive`, `obsidius_free`, `raz_area` and `attackable` (`_after_wipe` the second time). The fixture steps up
+  beside him, 4 yd past both reaches; if Obsidius doesn't engage within 3 s, the fixture steps inside his melee range
+  (0.5 yd past both reaches), faces him and swings, and the pull waits up to 10 s (`first_pull_engaged`,
+  `first_pull_ms`). `first_pull_forced` is written only once that swing put them in combat or he engaged after it;
+  without it the reading is proximity's alone. The wipe kills the fixture by Obsidius' hand, waits for him to leave
+  and come back to his post (`obsidius_gone`, `obsidius_back`), revives the fixture at the staging spot and pulls
+  again; that second pull's
+  reading is the wipe line. Restart-prep kills the wardens and logs the fixture out bound to that instance; after the
+  world restart, `restart` checks that he is still bound there, logs him back in where he stood, loads the wardens'
+  grids (one warden stands across a grid line from Obsidius) and pulls once. A first wipe pull that never engaged ends
+  `first_pull_failed`, since there is no wipe to read after it, and a reset that did not complete in 45 s (Obsidius
+  gone at his evade, back, and in no fight) ends `obsidius_not_back`, since the second pull would read the first
+  fight; the second pull's and restart's readings are lines engaged or not.
+- **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
+  (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
+  first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
+  or move him first and the boss gets no update in between: Corla's 75732 Twilight Evolution charms him, a charmed
+  fixture is no enemy of hers, and on her next update she would evade and despawn. `auras` reports each one on him at
+  the kill or not, and `charmed` the charm. Beauty's 76628 Lava Drool is a persistent area aura, which `AddAura` cannot
+  place, so it lands as in her fight: at the engage one of her puppies (`drool_caster`, `drool_cast_ok`) stands behind
+  the fixture facing him and casts it, and its pool (2 yd ahead of the caster, 5 yd across) takes him in at the next
+  map update. A boss out of its fight before the kill ends `boss_left_before_kill` and an aura not on him at the kill
+  `aura_not_landed`, both with no line; a charmed fixture keeps his line. In the kill's tick he then leaves every pool
+  of a persistent area aura a creature cast, since a pool puts its aura back on whoever stands in it (Lava Drool's
+  within half a second): G9 counts what the kill leaves on a player standing in no live hazard. He stays if his spot
+  is at least each pool's radius plus 5 yd from its centre, else he is moved to the first such spot on the ground and
+  in sight on rings about him (`pools_at_kill`, `left_pool`); none ends `no_pool_exit` with no line. 1 s after the
+  kill the line counts each of that boss's auras each player in the instance still has; a 76628 still on him then is
+  a stuck aura. `pool_alive_at_count` and `in_pool_at_count` say whether a pool still stood then and whether he was in
+  one, reported, not judged. `boss_state_after` is the instance's encounter state then.
+- **S4 puppy.** Lucky is pulled to a spot 20-30 yd away that the fixture can reach and nothing else would see
+  (`spot_from_lucky`, `spot_from_beauty`); the first pull ends with the fixture killed, Lucky goes home, the fixture
+  is revived there and pulls again. Beauty must not join at any time across both pulls and the 10 s after; the line
+  counts the pulls Lucky answered (`pull1_answered`, `pull2_answered`), and is written only when he answered both: an
+  unanswered pull ends `puppy_pull1_unanswered` or `puppy_pull2_unanswered`, and Lucky not home, out of his fight and
+  done evading, within 20 s of the wipe ends `lucky_not_home`, so a second pull never counts the first fight still
+  going. Each pull is Lucky's own `AI()->AttackStart` on the fixture rather than the approved `EngageWithTarget`: for a
+  creature it engages through `EngageWithTarget` too, and adds only `CallAssistance`, which the puppies'
+  `CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE` blocks, so the reading is the same.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
@@ -1236,8 +1445,10 @@ also reads `<runtime>/secrets/test_env` whenever it exists and refuses a databas
 dojo instance's port or not the matching harness schema, a live schema, endpoint or user, a missing database or
 updates key, an updates mask with the world bit, and any other key (ports and paths stay in the training configs); a
 malformed line is refused without being echoed. For every job it also refuses a training `mod_leeroy.conf` that leaves
-the guild bridge on at a host off loopback or on a live port (mod-leeroy's default 7878 and the live install's own
-`Leeroy.Bridge.Port` included). It cannot judge a missing `mod_leeroy.conf`, because whether the staged worldserver
+the guild bridge on anywhere but `127.0.0.1` and the layout's own `ports.leeroy` (so a layout without one cannot leave
+it on), and on a live port (mod-leeroy's default 7878 and the live install's own `Leeroy.Bridge.Port` included). The
+guild's other loopback services, 7879 and 7880 (the voice service) and 7881 (the console), are live ports to the
+preflight and to the Python layout alike, whether or not the layout's production ports list them. It cannot judge a missing `mod_leeroy.conf`, because whether the staged worldserver
 carries mod-leeroy is in the build receipts; the jobs that start that world check those. `realm db-check` counts the
 three harness schemas and the user's grants on them once they exist, and ignores harness names a layout cannot have
 (a 42-48 character schema leaves no room for `_pbtest`).
@@ -1419,6 +1630,7 @@ command line or a log.
 | `db-check` | the instance's identity and options, its schema set, its users, the restricted user's exact grants and four refusals (create a schema, read `mysql.user`, grant itself more, drop another schema's table) |
 | `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json` and links `bin/configs` to it (below); `--scenario` pins a manifest's hash in `mod_dojo.conf` |
 | `schema-build` | runs the staged worldserver with `--dry-run`: the core's own auto-setup builds and updates the dojo schemas from the dojo core's SQL (`SourceDirectory`), the playerbots module's included, then loads the world once and exits |
+| `sql-load --file <path> [--schema world]` | loads one `.sql` file into one dojo schema (world by default) as the restricted dojo user, once the server on the dojo port has shown it is the dojo instance; a file that names a live `acore_` schema or another dojo schema, switches schema with `USE` at any statement's start (after a `;`, a comment, or inside an executable `/*! */` comment), uses a mysql client command (`connect`, `source`, a backslash command) or leaves a quote or comment unterminated is refused before MySQL sees it; names inside strings and comments are not read. For rows the core's SQL does not carry, such as an installer's `--sql-out` file or another module's data |
 | `accounts` | creates the RA admin (gm level 3, password kept in `secrets/ra.json`) and the fixture account (its password discarded) and points realm 1 at the dojo world port |
 | `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment, `bin/configs` linked first), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
 | `acceptance --scenario <json>` | opens the training arena, verifies both actors, closes it and compares the fixture rows before and after (see below) |
@@ -1429,7 +1641,12 @@ SOAP off and no raised process priority for the worldserver, and live's
 `Death.CorpseReclaimDelay.PvE = 0` (core #28716 holds a rez accept for the
 delay, which live never has; PvP keeps the stock delay; an instance provisioned
 before that rule fails the preflight until `provision --configs-only --only
-worldserver.conf` rewrites its config); for playerbots,
+worldserver.conf` rewrites its config), and `AccountInstancesPerHour = 1000` (the core
+refuses a non-GM, such as the SEC_PLAYER fixture or a bot, a sixth new non-raid instance in
+an hour, stock 5; only a GM is let through, `MapMgr::PlayerCannotEnter`; a fixture enters a
+fresh Blackrock Caverns instance for every stimulus and clear; raid maps never count; an
+instance provisioned before that rule fails the preflight until the same `provision
+--configs-only --only worldserver.conf` rewrites its config); for playerbots,
 no random-bot population, accounts, guilds or arena teams, no queues and no
 cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every
@@ -1438,6 +1655,38 @@ so no compiled-in default can differ unseen. The preflight enforces the rules
 before any start, and the armed worker checks the effective values again
 (rates, expansion, level cap, arena preparation, map threads, bot cheat mask,
 world buffs, random-bot settings) and refuses its scenario if any differs.
+
+A layout may opt into one named overlay from the rules file's `overlays`
+section with `"rules_overlay": "<name>"`: a reviewed exception where each key
+has its own value and reason, held to that value instead of its stock or
+training one. `provision` writes it and the preflight checks it like any
+training value. An unknown name, a key without a value and a reason, a file
+the rules do not cover and an isolation key are all refused, and every overlay
+in the file is checked on each load whether a layout names it or not.
+`brc-foundation` (`MaxPlayerLevel = 90`) is the level 90 foundation's boot
+test, the first phase of the Blackrock Caverns gate. The armed worker still
+refuses a scenario at any cap but 80. A layout that switches overlays needs
+`provision --configs-only` before its next start.
+`brc-foundation-stim` is the same cap plus mod-leeroy on, for the foundation's
+in-world stimuli (`dojo found`, below) on the OfflineAcceptance build. An
+overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but
+never its bridge (that stays on `ports.leeroy`), and its `Leeroy.HumanGuid` and
+`Leeroy.GuildId` only as the fill markers `fixture-owner` and `fixture-guild`:
+`provision` reads them from the dojo's own schemas by fixture name (Dojomaster
+on DOJORAID, leader of Dojo Acceptance; exactly one row each) and refuses them
+if either equals the live install's own value, read only from the live
+`mod_leeroy.conf`. On a collision, change the fixture. It and the preflight
+both refuse mod-leeroy on with its bridge anywhere but
+`127.0.0.1:<ports.leeroy>`, and the preflight refuses a training
+`mod_leeroy.conf` that leaves mod-leeroy on for the live install's human or
+guild, overlay or not. Because the fill reads the synthetic guild's rows,
+`provision --configs-only` under this overlay needs the dojo's mysqld up and the
+guild prepared: on a fresh realm it stops at `mod_leeroy.conf` with "prepare the
+synthetic guild first", the other configs already written and `mod_leeroy.conf`
+as it was. `realm found` needs no such step, since it prepares the guild with
+mod-leeroy off and fills after. Under the overlay it takes
+mod-leeroy off (the synthetic guild's preparation boot, before the fill), or on
+at the overlay's value with both ids filled.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
 
@@ -1571,6 +1820,15 @@ failure names the first differing patch with both ids.
 It also checks the gate's place in `UpdateAI` on every run, as the pin
 guard check does. The nightly `patches` workflow applies the series on top of
 `patches/mod-playerbots` and runs the playerbots codestyle check.
+
+0005 is the Blackrock Caverns plan hook. Production patch 0092 decides each bot's Corla beam and Karsh tank moves as a
+plan (Stay, Go or Stuck) that its public queries reduce to yes or no. 0005 adds `BrcPlanHook::Plans()`
+(`src/Ai/Dungeon/BRC/BRCPlanHook.h`), which remembers each bot's last plan of each kind and calls the observer a caller
+sets with the plan before and after whenever one changes; `BRCTriggers.cpp` notes the plan at all four places it reads
+one. The first plan after an observer is set, or after `Clear()`, is no change, and with no observer nothing is
+remembered or called. The gate's C5 counts Go/Stuck changes from it. Its tests are in
+`patches/dojo/mod-playerbots/tests` (the tracker, and a check that all four reads are noted), built against a checkout
+with both series applied.
 
 ### The controller and its executor
 

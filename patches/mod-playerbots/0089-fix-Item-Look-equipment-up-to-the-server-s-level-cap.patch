@@ -1,0 +1,66 @@
+From 9515cbb9e7be38c9549d559d43eddefe0eaa2352 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 10:13:31 -0500
+Subject: [PATCH] fix(Item): Look equipment up to the server's level cap
+
+Every RandomItemMgr lookup was clamped to the lower of RandomBotMaxLevel
+and 80, so on a server with a higher MaxPlayerLevel a bot above 80 was
+only ever offered level-80 equipment, and quest rewards above 80 were
+left out of the cache.
+
+GetEquipmentNew, the one equipment lookup in use, now clamps to
+MaxPlayerLevel, and quest rewards are cached up to it. That bound never
+drops below 80: a reward of a skipped quest is picked up again under the
+item's own required level, which can be lower than the quest's.
+
+Ammo, potions, food and trade goods still stop at 80, where their caches
+end. At a cap of 80 nothing changes, and a level-80 bot picks from the
+same items at any cap. An added character above RandomBotMaxLevel is now
+offered equipment for its own level.
+---
+ src/Mgr/Item/RandomItemMgr.cpp | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/src/Mgr/Item/RandomItemMgr.cpp b/src/Mgr/Item/RandomItemMgr.cpp
+index c9c7e267..3c6e60c0 100644
+--- a/src/Mgr/Item/RandomItemMgr.cpp
++++ b/src/Mgr/Item/RandomItemMgr.cpp
+@@ -9,6 +9,7 @@
+ #include "DBCStores.h"
+ #include "ItemTemplate.h"
+ #include "Playerbots.h"
++#include "World.h"
+ 
+ std::unordered_set<uint32> RandomItemMgr::itemCache;
+ 
+@@ -931,7 +932,8 @@ RandomItemList const& RandomItemMgr::GetEquipmentNew(uint32 level, InventoryType
+ {
+     static RandomItemList const empty;
+ 
+-    level = NormalizeLevel(level);
++    // equipment goes up to the server's level cap; NormalizeLevel stops at 80, where the consumable caches end
++    level = std::min(level, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+ 
+     auto const levelItr = equipCacheNew.find(level);
+     if (levelItr == equipCacheNew.end())
+@@ -1969,7 +1971,10 @@ void RandomItemMgr::BuildCacheEquipNew()
+ {
+     uint32 const oldMSTime = getMSTime();
+ 
+-    LOG_INFO("server.loading", "Building equipment cache (new) for {} levels...", DEFAULT_MAX_LEVEL);
++    // never below 80: a reward of a skipped quest is cached again under the item's own, lower required level
++    uint32 const maxQuestLevel = std::max<uint32>(DEFAULT_MAX_LEVEL, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
++
++    LOG_INFO("server.loading", "Building equipment cache (new) for {} levels...", maxQuestLevel);
+ 
+     std::unordered_set<uint32> questItemIds;
+     uint32 count = 0;
+@@ -2017,7 +2022,7 @@ void RandomItemMgr::BuildCacheEquipNew()
+ 
+         // skip quests with invalid or out-of-range level
+         int32 const questLevel = quest->GetQuestLevel();
+-        if (questLevel <= 0 || static_cast<uint32>(questLevel) > DEFAULT_MAX_LEVEL)
++        if (questLevel <= 0 || static_cast<uint32>(questLevel) > maxQuestLevel)
+             continue;
+ 
+         // skip class-restricted quests

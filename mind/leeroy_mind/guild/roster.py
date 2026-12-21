@@ -9,7 +9,8 @@ owner's existing friends; AddFriend's idempotent ack alone cannot do that.
 The regear ([guild] regear_to) takes the cast's bots down to an item level once
 per value (meta guild:regear:<ilvl>), in the same windows as gear-up, through
 gear_up's regear mode (native, LeeroyGearUpPolicy.h). Never the owner, never a
-member outside the cast (under 80, rank 0, left the guild), never a character
+member outside the cast (under 80, rank 0, left the guild), never one past 80
+(her gear there is above any cap the regear has), never a character
 native finds on a player's account. The regear alone removes gear above its
 cap; its receipt is a band, ilvl - REGEAR_BELOW to ilvl + REGEAR_ABOVE. A native
 whose hello lists "regear" runs every other gear-up as a capped incremental pass
@@ -42,14 +43,15 @@ FRIEND_PERIOD = 1800
 MAX_SPECS = 10
 MAX_BATCH = 40
 REGEAR_FEATURE = "regear"  # mod-leeroy's hello: gear_up understands "regear"; other gear-ups keep loot, capped
-REGEAR_LEVEL = 80          # native's cast: guild members at 80 and above, the owner excluded
+REGEAR_LEVEL = 80          # native's cast starts here; a member past it keeps her gear (native: above_80)
 REGEAR_GAP = 120           # seconds between regear batches
 REGEAR_WAIT = 1800         # a member native skipped, or regeared out of bounds, waits this long
 REGEAR_TRIES = 3           # regeared out of bounds (or failed) this often: given up, reported
 REGEAR_BELOW = 20          # a regeared average may land this far under the target
 REGEAR_ABOVE = 6           # and no further above it (a slot kept above the cap adds about 1)
 REGEAR_DEADLINE = 3 * 86400  # members still pending this long after the start are given up, reported
-REGEAR_DROP = frozenset({"owner", "not_cast", "not_bot"})  # native's refusals of who a member is
+# Native's refusals of who a member is. gear_above_level: back at 80 with what she won past it, which a regear destroys.
+REGEAR_DROP = frozenset({"owner", "not_cast", "not_bot", "above_80", "gear_above_level"})
 _LOCKS = WeakValueDictionary()
 
 
@@ -83,9 +85,9 @@ def regear_key(ilvl):
 
 
 def regear_members(members, human_guid):
-    """Whom a regear may take: the cast's members, never the owner, a rank-0 row or anyone under 80."""
+    """Whom a regear may take: the cast's members at 80, never the owner, a rank-0 row or anyone under or past it."""
     return sorted(m.guid for m in _members(members)
-                  if m.guid != human_guid and m.rank != 0 and m.level >= REGEAR_LEVEL)
+                  if m.guid != human_guid and m.rank != 0 and m.level == REGEAR_LEVEL)
 
 
 def regear_target(persona, cfg):
@@ -491,9 +493,10 @@ class Roster:
             cast = self._cast()
             for guid in regear_pending(state):
                 m = cast.get(guid)
-                if m is None or m.level < REGEAR_LEVEL or guid == self._human:
-                    state["dropped"].append(guid)  # left the cast: the regear never reaches past it
-                    log.info("regear_dropped guid=%d reason=not_cast", guid)
+                if m is None or m.level != REGEAR_LEVEL or guid == self._human:
+                    state["dropped"].append(guid)  # left the cast, or went past 80: the regear never reaches there
+                    lifted = m is not None and m.level > REGEAR_LEVEL
+                    log.info("regear_dropped guid=%d reason=%s", guid, "above_80" if lifted else "not_cast")
                 elif state["tries"].get(str(guid), 0) >= REGEAR_TRIES:
                     state["gave_up"].append(guid)
                     # Its gear is whatever the last pass left: gear-up looks at it again, by its average.
