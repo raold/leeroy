@@ -11,11 +11,46 @@
 #include <map>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 using namespace Leeroy::Tott;
+
+namespace
+{
+// The core's persistent data, as InstanceScript keeps it (InstanceScript.h: a store past the count is refused, a read
+// past it is 0), writes it (each number and a space) and reads it back (as many numbers as the count).
+struct CoreSave
+{
+    std::vector<std::uint32_t> data;
+
+    void SetPersistentDataCount(std::uint32_t count) { data.resize(count); }
+    std::uint32_t GetPersistentData(std::uint32_t index) const { return index < data.size() ? data[index] : 0; }
+
+    void StorePersistentData(std::uint32_t index, std::uint32_t value)
+    {
+        if (index < data.size())
+            data[index] = value;
+    }
+
+    std::string Write() const
+    {
+        std::ostringstream out;
+        for (std::uint32_t value : data)
+            out << value << ' ';
+        return out.str();
+    }
+
+    void Read(std::string const& text)
+    {
+        std::istringstream in(text);
+        for (std::uint32_t& value : data)
+            in >> value;
+    }
+};
+}
 
 LEEROY_TEST(TottPolicy_EncounterLine)
 {
@@ -73,9 +108,41 @@ LEEROY_TEST(TottPolicy_DoorFourOpensAtTheFourthSentry)
     CHECK_EQ(SentryDied(4294967295u), 4u);
 }
 
+// The instance's save, written and read back the way the core does: each event's progress and each count of dead
+// sentries comes back as it went in, and the save holds the progress first.
+LEEROY_TEST(TottPolicy_SaveDataRoundTrips)
+{
+    for (Progress progress : { Progress::None, Progress::FirstInvaders, Progress::Gauntlet, Progress::DefenseSystem,
+        Progress::UlthokArrived, Progress::NeptulonIntro })
+        for (std::uint32_t dead = 0; dead <= 4; ++dead)
+        {
+            CoreSave before;
+            DeclareSave(before);
+            SaveProgress(before, progress);
+            SaveSentriesDead(before, dead);
+
+            CoreSave after;
+            DeclareSave(after);
+            after.Read(before.Write());
+            CHECK(SavedProgress(after) == progress);
+            CHECK_EQ(SavedSentriesDead(after), dead);
+        }
+
+    CoreSave save;
+    DeclareSave(save);
+    SaveProgress(save, Progress::DefenseSystem);
+    SaveSentriesDead(save, 4);
+    CHECK_EQ(save.Write(), std::string("3 4 "));
+
+    // A store that has not declared its count keeps nothing.
+    CoreSave undeclared;
+    SaveProgress(undeclared, Progress::Gauntlet);
+    CHECK(SavedProgress(undeclared) == Progress::None);
+}
+
 // What a restart puts back from the save: the event index and the dead sentries go in as the numbers the instance
 // stores, the boss states as they load.
-LEEROY_TEST(TottPolicy_SaveDataRoundTrips)
+LEEROY_TEST(TottPolicy_RestartPutsBackTheLayout)
 {
     auto restart = [](Progress progress, bool nazjarDone, bool ulthokDone, bool ozumatDone, std::uint32_t sentries)
     {
@@ -275,4 +342,14 @@ LEEROY_TEST(TottPolicy_QuickKillFreesEveryone)
     CHECK(has(3, 76155)); // Tidal Surge
     CHECK(PlayerAuras(4).empty());
     CHECK(PlayerAuras(99).empty());
+}
+
+// What Enslave leaves on a player, which the instance takes off whoever comes in or goes out: the charm and its
+// strength, both among Ghur'sha's auras.
+LEEROY_TEST(TottPolicy_EnslaveAurasAreTheCharmAndItsStrength)
+{
+    CHECK(EnslaveAuras() == std::vector<std::uint32_t>({ 76207, 76213 }));
+    std::vector<std::uint32_t> const& ghursha = PlayerAuras(2);
+    for (std::uint32_t aura : EnslaveAuras())
+        CHECK(std::find(ghursha.begin(), ghursha.end(), aura) != ghursha.end());
 }

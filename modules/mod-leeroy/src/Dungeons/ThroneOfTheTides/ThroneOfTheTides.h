@@ -54,7 +54,8 @@ enum DataId : uint32
     DATA_ABYSSAL_CORAL_CHUNK,
     DATA_NEPTULON,
     DATA_LADY_NAZJAR_GEYSERS,
-    DATA_ERUNAK_STONESPEAKER
+    DATA_ERUNAK_STONESPEAKER,
+    DATA_GHURSHA_ENSLAVED // the player Ghur'sha holds, from his AI's GetGUID
 };
 
 enum CreatureId : uint32

@@ -10,6 +10,40 @@
 #include <sstream>
 #include <string>
 
+namespace
+{
+std::string ReadTott(char const* file)
+{
+    std::ifstream in(std::string(LEEROY_SOURCE "/Dungeons/ThroneOfTheTides/") + file);
+    return std::string{std::istreambuf_iterator<char>(in), {}};
+}
+
+// The braces after the first `head` in `text`, with what they hold; empty when there is no such head.
+std::string Block(std::string const& text, std::string const& head)
+{
+    std::size_t const at = text.find(head);
+    std::size_t const open = at == std::string::npos ? at : text.find('{', at);
+    int depth = 0;
+    for (std::size_t i = open; i < text.size(); ++i)
+    {
+        if (text[i] == '{')
+            ++depth;
+        else if (text[i] == '}' && --depth == 0)
+            return text.substr(open, i - open + 1);
+    }
+
+    return std::string();
+}
+
+// Whether `first` comes before `then` in `text`, both being there.
+bool Before(std::string const& text, std::string const& first, std::string const& then)
+{
+    std::size_t const a = text.find(first);
+    std::size_t const b = text.find(then);
+    return a != std::string::npos && b != std::string::npos && a < b;
+}
+}
+
 // The script names Throne of the Tides' rows give its creatures, objects, triggers, spells and instance: our sources
 // register each of them, and nothing else.
 LEEROY_TEST(TottScripts_RegisterEveryNameTheRowsUse)
@@ -95,4 +129,86 @@ LEEROY_TEST(TottScripts_TheLoaderReachesEveryFile)
     }
     CHECK_EQ(definitions.size(), std::size_t(6));
     CHECK(calls == definitions);
+}
+
+// TDB keeps Ghur'sha out of combat (CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT) for the hidden phase: his release must
+// lift that before it puts him in combat, or he never fights.
+LEEROY_TEST(TottScripts_GhurshaFightsOnceReleased)
+{
+    std::string const ghursha = Block(ReadTott("ErunakGhursha.cpp"), "struct boss_mindbender_ghursha");
+    std::string const release = Block(ghursha, "void DoAction(int32 action) override");
+    CHECK(Before(release, "me->SetIsCombatDisallowed(false);", "DoZoneInCombat();"));
+}
+
+// Earth Shards cast at the players around them, which no stalker immune to players may (Unit::_IsValidAttackTarget).
+LEEROY_TEST(TottScripts_EarthShardsCanHitPlayers)
+{
+    std::string const shards = Block(ReadTott("ErunakGhursha.cpp"), "void EarthShards(Unit* target)");
+    CHECK(shards.find("SummonCreature(NPC_WORLD_TRIGGER_NOT_IMMUNE_PC,") != std::string::npos);
+    CHECK(shards.find("SummonCreature(NPC_WORLD_TRIGGER,") == std::string::npos);
+}
+
+// Neptulon can be fought, so Ozumat's adds go for him; Ozumat keeps TDB's flag and never fights, as in CPP.
+LEEROY_TEST(TottScripts_NeptulonCanBeFoughtOzumatCannot)
+{
+    std::string const text = ReadTott("Ozumat.cpp");
+    std::string const neptulon = Block(Block(text, "struct npc_ozumat_neptulonAI"), "void Reset() override");
+    CHECK(neptulon.find("me->SetIsCombatDisallowed(false);") != std::string::npos);
+    std::string const ozumat = Block(text, "struct boss_ozumat");
+    CHECK(!ozumat.empty());
+    CHECK(ozumat.find("DoZoneInCombat") == std::string::npos);
+    CHECK(ozumat.find("SetIsCombatDisallowed") == std::string::npos);
+}
+
+// The blow that beats Ozumat frees the players at once, not at DONE three seconds on.
+LEEROY_TEST(TottScripts_OzumatsLastBlowFreesEveryone)
+{
+    std::string const hit = Block(Block(ReadTott("Ozumat.cpp"), "struct boss_ozumat"), "void DamageTaken(");
+    std::size_t const beaten = hit.find("_beaten = true;");
+    CHECK(beaten != std::string::npos);
+    std::string const branch = hit.substr(beaten == std::string::npos ? hit.size() : beaten);
+    CHECK(Before(branch, "PlayerAuras(DATA_OZUMAT)", "EVENT_COMPLETE_ENCOUNTER"));
+    CHECK(branch.find("DoRemoveAurasDueToSpellOnPlayers(") != std::string::npos);
+}
+
+// Enslave's strength is a savable aura: a player who comes in or goes out takes neither it nor the charm along,
+// unless they come in as the one Ghur'sha holds right now.
+LEEROY_TEST(TottScripts_EnslaveStaysInTheFight)
+{
+    std::string const instance = ReadTott("Instance.cpp");
+    std::string const enter = Block(instance, "void OnPlayerEnter(Player* player) override");
+    std::string const leave = Block(instance, "void OnPlayerLeave(Player* player) override");
+    CHECK(enter.find("EnslaveAuras()") != std::string::npos);
+    CHECK(enter.find("GetGUID(DATA_GHURSHA_ENSLAVED)") != std::string::npos);
+    CHECK(leave.find("EnslaveAuras()") != std::string::npos);
+    std::string const ghursha = Block(ReadTott("ErunakGhursha.cpp"), "struct boss_mindbender_ghursha");
+    std::string const held = Block(ghursha, "ObjectGuid GetGUID(int32 type) const override");
+    CHECK(held.find("DATA_GHURSHA_ENSLAVED") != std::string::npos);
+    CHECK(held.find("_enslaved") != std::string::npos);
+}
+
+// The charm ends on time whether or not Ghur'sha has a victim this update.
+LEEROY_TEST(TottScripts_EnslaveEndsWithoutAVictim)
+{
+    std::string const ghursha = Block(ReadTott("ErunakGhursha.cpp"), "struct boss_mindbender_ghursha");
+    std::string const update = Block(ghursha, "void UpdateAI(uint32 diff) override");
+    CHECK(Before(update, "if (!_released)", "WatchEnslaved(diff);"));
+    CHECK(Before(update, "WatchEnslaved(diff);", "UpdateVictim()"));
+}
+
+// The instance saves through the policy's helpers, which TottPolicy_SaveDataRoundTrips round-trips, and reads every
+// part of the layout it restarts with.
+LEEROY_TEST(TottScripts_InstanceSavesThroughThePolicy)
+{
+    std::string const instance = ReadTott("Instance.cpp");
+    std::string const made = Block(instance, "explicit instance_throne_of_the_tides(Map* map) : InstanceScript(map)");
+    CHECK(made.find("DeclareSave(*this);") != std::string::npos);
+    CHECK(instance.find("GetPersistentData(") == std::string::npos);
+    CHECK(instance.find("StorePersistentData(") == std::string::npos);
+    CHECK(instance.find("SetPersistentDataCount(") == std::string::npos);
+    for (char const* part : { ".defenseUsable", ".corridorOpen", ".coralBroken", ".ulthokAtHome", ".wingSpawned",
+        ".doorFourOpen" })
+        CHECK(instance.find(part) != std::string::npos);
+    std::string const load = Block(instance, "void Load(char const* data) override");
+    CHECK(Before(load, "wingSpawned", "SpawnGroupDespawn(SpawnGroupOzumatWing)"));
 }

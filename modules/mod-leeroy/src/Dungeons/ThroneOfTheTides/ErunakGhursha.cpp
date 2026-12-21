@@ -215,7 +215,9 @@ private:
         for (uint8 i = 1; i <= EarthShardCount; ++i)
         {
             Position const pos = me->GetNearPosition(EarthShardSpacing * i, angle);
-            Creature* shard = me->SummonCreature(NPC_WORLD_TRIGGER, pos, TEMPSUMMON_TIMED_DESPAWN, 4 * IN_MILLISECONDS);
+            // A stalker immune to players could pick none of them as a target (Unit::_IsValidAttackTarget).
+            Creature* shard = me->SummonCreature(NPC_WORLD_TRIGGER_NOT_IMMUNE_PC, pos, TEMPSUMMON_TIMED_DESPAWN,
+                4 * IN_MILLISECONDS);
             if (!shard)
                 continue;
 
@@ -289,7 +291,15 @@ struct boss_mindbender_ghursha : public TidesBossAI
         events.ScheduleEvent(EVENT_ABSORB_MAGIC, 20s, 25s);
         events.ScheduleEvent(EVENT_MIND_FOG, 15s, 18s);
         events.ScheduleEvent(EVENT_UNRELENTING_AGONY, 25s);
+        // TDB's template keeps him out of combat (CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT), as the hidden phase wants;
+        // a respawn brings that back.
+        me->SetIsCombatDisallowed(false);
         DoZoneInCombat();
+    }
+
+    ObjectGuid GetGUID(int32 type) const override
+    {
+        return type == DATA_GHURSHA_ENSLAVED ? _enslaved : ObjectGuid::Empty;
     }
 
     void EnterEvadeMode(EvadeReason why) override
@@ -351,14 +361,18 @@ struct boss_mindbender_ghursha : public TidesBossAI
 
     void UpdateAI(uint32 diff) override
     {
-        // His template carries Unrelenting Agony as a standing aura: it only runs when he casts it.
+        // Unrelenting Agony runs only when he casts it, whatever aura his template row gives him.
         if (!_agonyRunning && me->HasAura(SPELL_UNRELENTING_AGONY))
             me->RemoveAurasDueToSpell(SPELL_UNRELENTING_AGONY);
 
-        if (!_released || !UpdateVictim())
+        if (!_released)
             return;
 
+        // Ahead of UpdateVictim: the charm ends on time even in an update without a victim.
         WatchEnslaved(diff);
+        if (!UpdateVictim())
+            return;
+
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))

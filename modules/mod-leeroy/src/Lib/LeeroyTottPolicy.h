@@ -30,6 +30,43 @@ enum class Progress : std::uint32_t
 // A saved number past the last event reads as none.
 Progress ProgressOf(std::uint32_t saved);
 
+// What the instance saves beside its boss states, in this order.
+inline constexpr std::uint32_t SavedProgressAt = 0;
+inline constexpr std::uint32_t SavedSentriesAt = 1;
+inline constexpr std::uint32_t SavedCount = 2;
+
+// The instance saves only through these, with itself as the store (its InstanceScript's persistent data), so the
+// tests can round-trip the same calls on a store that behaves like the core's.
+template <typename Store>
+void DeclareSave(Store& store)
+{
+    store.SetPersistentDataCount(SavedCount);
+}
+
+template <typename Store>
+Progress SavedProgress(Store const& store)
+{
+    return ProgressOf(store.GetPersistentData(SavedProgressAt));
+}
+
+template <typename Store>
+void SaveProgress(Store& store, Progress progress)
+{
+    store.StorePersistentData(SavedProgressAt, static_cast<std::uint32_t>(progress));
+}
+
+template <typename Store>
+std::uint32_t SavedSentriesDead(Store const& store)
+{
+    return store.GetPersistentData(SavedSentriesAt);
+}
+
+template <typename Store>
+void SaveSentriesDead(Store& store, std::uint32_t dead)
+{
+    store.StorePersistentData(SavedSentriesAt, dead);
+}
+
 // Each event only moves the progress forward, and Ulthok arrives only right after the defense system.
 bool ProgressMayMove(Progress from, Progress to);
 
@@ -118,6 +155,9 @@ float MeleeRangeTo(float reach);
 
 // The auras a boss can leave on players, to take off when the fight ends. By the boss's number in the instance.
 std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
+
+// What Enslave leaves on a player: the charm and its strength.
+std::vector<std::uint32_t> const& EnslaveAuras();
 }
 
 #endif

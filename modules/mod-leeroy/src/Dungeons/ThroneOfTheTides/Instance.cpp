@@ -49,9 +49,6 @@ namespace Leeroy::Tott
 namespace
 {
 constexpr char const* SaveHeader = "TOTT";
-constexpr uint32 PERSISTENT_PROGRESS = 0;
-constexpr uint32 PERSISTENT_SENTRIES_DEAD = 1;
-constexpr uint32 PERSISTENT_COUNT = 2;
 
 enum Spells : uint32
 {
@@ -233,11 +230,13 @@ void JumpThroughWindow(Creature* invader, Position const& movePos, Position cons
 
 struct instance_throne_of_the_tides : public InstanceScript
 {
+    using InstanceScript::SetPersistentDataCount; // for DeclareSave
+
     explicit instance_throne_of_the_tides(Map* map) : InstanceScript(map)
     {
         SetHeaders(SaveHeader);
         SetBossNumber(ENCOUNTER_COUNT);
-        SetPersistentDataCount(PERSISTENT_COUNT);
+        DeclareSave(*this);
         LoadObjectData(creatureData, gameobjectData);
         LoadDoorData(doorData);
     }
@@ -254,7 +253,7 @@ struct instance_throne_of_the_tides : public InstanceScript
         InstanceScript::Load(data);
 
         // Nothing of the group is in the world yet: this only keeps it from spawning.
-        if (CurrentLayout().doorFourOpen)
+        if (!CurrentLayout().wingSpawned)
             instance->SpawnGroupDespawn(SpawnGroupOzumatWing);
 
         // Summoned at the first update, once the map is fully up.
@@ -264,6 +263,28 @@ struct instance_throne_of_the_tides : public InstanceScript
                 if (!GetCreature(DATA_COMMANDER_ULTHOK) && GetBossState(DATA_COMMANDER_ULTHOK) != DONE)
                     instance->SummonCreature(BOSS_COMMANDER_ULTHOK, CommanderUlthokRespawnPos);
             });
+    }
+
+    // Enslave's strength is a savable aura: nobody takes it or the charm out of the map, nor brings them back in,
+    // except the player Ghur'sha holds right now.
+    void OnPlayerEnter(Player* player) override
+    {
+        InstanceScript::OnPlayerEnter(player);
+        ObjectGuid held;
+        if (Creature* ghursha = GetCreature(DATA_MINDBENDER_GHURSHA))
+            if (ghursha->IsAIEnabled)
+                held = ghursha->AI()->GetGUID(DATA_GHURSHA_ENSLAVED);
+
+        if (player->GetGUID() != held)
+            for (uint32 aura : EnslaveAuras())
+                player->RemoveAurasDueToSpell(aura);
+    }
+
+    void OnPlayerLeave(Player* player) override
+    {
+        InstanceScript::OnPlayerLeave(player);
+        for (uint32 aura : EnslaveAuras())
+            player->RemoveAurasDueToSpell(aura);
     }
 
     bool SetBossState(uint32 type, EncounterState state) override
@@ -377,7 +398,7 @@ struct instance_throne_of_the_tides : public InstanceScript
 
     uint32 GetData(uint32 type) const override
     {
-        return type == DATA_CURRENT_EVENT_PROGRESS ? GetPersistentData(PERSISTENT_PROGRESS) : 0;
+        return type == DATA_CURRENT_EVENT_PROGRESS ? static_cast<uint32>(SavedProgress(*this)) : 0;
     }
 
     void SetData(uint32 type, uint32 data) override
@@ -461,14 +482,14 @@ private:
 
     Progress CurrentProgress() const
     {
-        return ProgressOf(GetPersistentData(PERSISTENT_PROGRESS));
+        return SavedProgress(*this);
     }
 
     Layout CurrentLayout() const
     {
         return Restart(CurrentProgress(), GetBossState(DATA_LADY_NAZJAR) == DONE,
             GetBossState(DATA_COMMANDER_ULTHOK) == DONE, GetBossState(DATA_OZUMAT) == DONE,
-            GetPersistentData(PERSISTENT_SENTRIES_DEAD));
+            SavedSentriesDead(*this));
     }
 
     void AdvanceTo(Progress to)
@@ -483,7 +504,7 @@ private:
         if (to == Progress::UlthokArrived && !CanSummonUlthok(GetBossState(DATA_LADY_NAZJAR) == DONE, from))
             return;
 
-        StorePersistentData(PERSISTENT_PROGRESS, static_cast<uint32>(to));
+        SaveProgress(*this, to);
         LOG_INFO("module.leeroy", "tott_progress from={} to={}", static_cast<uint32>(from), static_cast<uint32>(to));
 
         switch (to)
@@ -604,9 +625,9 @@ private:
     // the dead stay dead.
     void SentryKilled()
     {
-        uint32 const before = GetPersistentData(PERSISTENT_SENTRIES_DEAD);
+        uint32 const before = SavedSentriesDead(*this);
         uint32 const after = SentryDied(before);
-        StorePersistentData(PERSISTENT_SENTRIES_DEAD, after);
+        SaveSentriesDead(*this, after);
         LOG_INFO("module.leeroy", "tott_sentry dead={}", after);
         if (DoorFourOpen(before) || !DoorFourOpen(after))
             return;

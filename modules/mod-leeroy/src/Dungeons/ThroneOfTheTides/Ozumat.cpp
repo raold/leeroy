@@ -212,6 +212,8 @@ void AttackNeptulon(Creature* add)
 
 // Ozumat never fights in reach of melee nor dies: he holds at O1, untouchable until the waters are cleansed, and the
 // blow that would kill him ends the encounter.
+// He keeps TDB's CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT, as in CPP: never in combat, while his spells and the players'
+// damage need none.
 struct boss_ozumat : public BossAI
 {
     explicit boss_ozumat(Creature* creature) : BossAI(creature, DATA_OZUMAT) { }
@@ -243,6 +245,10 @@ struct boss_ozumat : public BossAI
 
         _beaten = true;
         me->InterruptNonMeleeSpells(false);
+        // The players go free with this blow, not at DONE three seconds on.
+        for (uint32 aura : PlayerAuras(DATA_OZUMAT))
+            instance->DoRemoveAurasDueToSpellOnPlayers(aura);
+
         if (Creature* neptulon = instance->GetCreature(DATA_NEPTULON))
             if (neptulon->IsAIEnabled)
                 neptulon->AI()->DoAction(ACTION_COMPLETE_ENCOUNTER);
@@ -270,7 +276,6 @@ struct boss_ozumat : public BossAI
                     DoCastSelf(SPELL_OZUMAT_GLOBE_IMPACT_PERIODIC);
                     break;
                 case EVENT_BLIGHT_OF_OZUMAT:
-                    DoZoneInCombat();
                     DoCastSelf(SPELL_BLIGHT_OF_OZUMAT);
                     break;
                 case EVENT_COMPLETE_ENCOUNTER:
@@ -321,6 +326,8 @@ struct npc_ozumat_neptulonAI : public ScriptedAI
 
     void Reset() override
     {
+        // TDB's template keeps him out of combat: Ozumat's adds must be able to fight him.
+        me->SetIsCombatDisallowed(false);
         _events.Reset();
         _deadSappers = 0;
         _friendlyTrigger.Clear();

@@ -173,4 +173,10 @@ std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss)
     static std::vector<std::uint32_t> const none;
     return boss < auras.size() ? auras[boss] : none;
 }
+
+std::vector<std::uint32_t> const& EnslaveAuras()
+{
+    static std::vector<std::uint32_t> const auras = { 76207, 76213 };
+    return auras;
+}
 }
