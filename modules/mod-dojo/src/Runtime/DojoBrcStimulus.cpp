@@ -7,8 +7,8 @@
 //   wipe          S1: Obsidius' seven wardens killed, a pull, the fixture killed, Obsidius gone and back, a pull.
 //   restart-prep  S2: the wardens killed, then the fixture logged out inside, saved in that instance.
 //   restart       S2: after the worldserver restarted, the fixture back in that instance, then a pull.
-//   quickkill     S3: one boss killed two seconds into its pull, with each of its PlayerAuras on the fixture at the kill,
-//                 and the boss's auras the fixture still has one second later.
+//   quickkill     S3: one boss killed two seconds into its pull, with each of its PlayerAuras on the fixture at the
+//                 kill, and the boss's auras the fixture still has one second later.
 //   puppy         S4: Lucky, one of Beauty's puppies, pulled alone from a spot no other hostile would see, a wipe, Lucky
 //                 home again, a second pull, and whether Beauty joined.
 // Each ends in one dojo_brc_stim line (restart-prep in none). A stimulus that cannot set its case up ends in a failure
@@ -171,8 +171,8 @@ bool Engaged(Creature* boss, Map* map, Boss which)
         (boss->IsEngaged() || (script && script->GetBossState(BossIndex(which)) == IN_PROGRESS));
 }
 
-// The wardens' grids, which Obsidius' own scan and the watchers' visits see only once loaded: one warden stands across a
-// grid line from him.
+// The wardens' grids, which Obsidius' own scan and the watchers' visits see only once loaded: one warden stands
+// across a grid line from him.
 void LoadWardens(Map* map)
 {
     for (SpawnRef const& warden : Table().wardens)
@@ -232,7 +232,8 @@ struct Trial
     // S1 and S2
     S::Spot stage{};
     std::string afterRevive;
-    bool wiped = false, gone = false, back = false, forced = false, attackable = false, pressing = false, pressed = false;
+    bool wiped = false, gone = false, back = false, forced = false, attackable = false;
+    bool pressing = false, pressed = false;  // the press: the fixture inside his melee range, then its swing
     uint32 backMs = 0;
     // S3
     S::QuickKill clock;
@@ -494,7 +495,8 @@ struct Trial
                 // No swing reaches him from the pull spot: in first, facing him.
                 pressing = true;
                 float x, y, z;
-                obsidius->GetNearPoint(player, x, y, z, player->GetCombatReach(), MeleeYards, obsidius->GetOrientation());
+                obsidius->GetNearPoint(player, x, y, z, player->GetCombatReach(), MeleeYards,
+                    obsidius->GetOrientation());
                 player->NearTeleportTo(x, y, z, obsidius->GetAngle(x, y) + Pi);
             }
             else if (pressing && !pressed)
@@ -600,8 +602,8 @@ struct Trial
         Phase("kill");
     }
 
-    // Lava Drool lands as in her fight: a puppy of hers casts it, standing behind the fixture and facing him, so its pool
-    // (2 yd ahead of the caster, 5 yd across) takes him in at the next map update, well before the kill.
+    // Lava Drool lands as in her fight: a puppy of hers casts it, standing behind the fixture and facing him, so its
+    // pool (2 yd ahead of the caster, 5 yd across) takes him in at the next map update, well before the kill.
     bool Drool(Player* player, Creature* beauty)
     {
         std::list<Creature*> puppies;

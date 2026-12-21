@@ -26,7 +26,7 @@
         "ProcessPriority": {"value": "0", "why": "never raise the training worker above the owner's game"},
         "MinWorldUpdateTime": {"value": "10", "why": "at most one world update per 10 ms, the substep D07 fixes for the step driver; at the stock 1 ms an idle worker spends most of a core polling beside the owner's game"},
         "Death.CorpseReclaimDelay.PvE": {"value": "0", "why": "live's value: from core #28716 a rez accept waits out the corpse-reclaim delay (playerbots #3116 holds it), so the stock 1 held every PvE rez accept until about 29 s after the death, which the live realm (0) never does; PvP keeps the stock delay"},
-        "AccountInstancesPerHour": {"value": "1000", "why": "the core refuses a sixth new non-raid instance in an hour (stock 5, no GM bypass); a fixture enters a fresh Blackrock Caverns instance for each stimulus and clear, so a refused entry would read as a failed run. Raid maps never count"}
+        "AccountInstancesPerHour": {"value": "1000", "why": "the core refuses a non-GM (the SEC_PLAYER fixture, the bots) a sixth new non-raid instance in an hour (stock 5; only a GM is let through); a fixture enters a fresh Blackrock Caverns instance for each stimulus and clear, so a refused entry would read as a failed run. Raid maps never count"}
       },
       "ordinary": {
         "Expansion": "2",

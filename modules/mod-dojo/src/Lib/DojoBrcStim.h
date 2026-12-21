@@ -115,8 +115,8 @@ inline constexpr uint64_t EngageWaitMs = 10000;
 
 // The calls between a stimulus's line and a failure with none, which the judge reads as no data. Each gives the
 // failure, or an empty view to go on.
-// S1 and S2: a pull that engaged or whose wait ran out. Wipe's first pull must engage, or there is no wipe to read after
-// (first_pull_failed); wipe's second pull and restart's pull are the reading itself, engaged or not.
+// S1 and S2: a pull that engaged or whose wait ran out. Wipe's first pull must engage, or there is no wipe to read
+// after (first_pull_failed); wipe's second pull and restart's pull are the reading itself, engaged or not.
 std::string_view PullFailure(Kind kind, bool wiped, bool engaged);
 // S1: Obsidius after the wipe, read once he stands again or the wait ran out. The second pull counts only after a
 // completed reset: gone at his evade, back at his post with OnAppear's second over (`settled`) and in no fight, or it

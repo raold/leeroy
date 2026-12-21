@@ -330,10 +330,10 @@ class RulesTest(unittest.TestCase):
                       conf.check(world_rules, {**rendered, "Death.CorpseReclaimDelay.PvP": "0"}, dist))
 
     def test_account_instances_per_hour_is_raised_and_the_stock_five_is_refused(self):
-        """The core refuses a sixth new non-raid instance in an hour (MapMgr, Player::CheckInstanceCount against
-        AccountInstancesPerHour, stock 5) with no GM bypass. The Blackrock Caverns stimuli take one fixture into eight
-        fresh instances and its sets clear it ten times, so the dojo raises the limit; a config left at 5 no longer
-        passes. Raid maps never count."""
+        """The core refuses a non-GM, such as the SEC_PLAYER fixture or a bot, a sixth new non-raid instance in an hour
+        (MapMgr, Player::CheckInstanceCount against AccountInstancesPerHour, stock 5; only a GM is let through). The
+        Blackrock Caverns stimuli take one fixture into eight fresh instances and its sets clear it ten times, so the
+        dojo raises the limit; a config left at 5 no longer passes. Raid maps never count."""
         world_rules = conf.load_rules(RULES)["worldserver.conf"]
         self.assertEqual(world_rules.training["AccountInstancesPerHour"], "1000")
         self.assertNotIn("AccountInstancesPerHour", world_rules.ordinary)
