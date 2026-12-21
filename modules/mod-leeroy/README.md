@@ -1111,6 +1111,16 @@ training state or pending bot command leaves the body to its owner (nothing adde
   it (the moving ones, and those within 20 yards on its floor, the moving leg's condition) beside a blaster scan made
   then. `beyond`, `phase`, `friendly` and `standing` count the proximity npcs a
   scan passed over, by why. Counts only.
+  Every other rez asks before it starts (playerbots patch 0093, `PlayerbotHazardFilter::RezStartRefused`):
+  playerbots' own resurrect (redemption, resurrection, ancestral spirit, revive, rebirth) asks before its cast and
+  holds on a refusal; dungeon-clear's rez rung (dc 0014) asks once in range and walks to the cast spot it is given,
+  inside its own 20 yards. `RezStartVerdictFor` refuses while group rez holds the body (a rezzer chosen for it, a rez
+  under way, or a cast refused for a moment, through that rezzer's 3 s pass-over: in 5 of 6 dojo rez runs on
+  2026-12-20 playerbots' own rez started on the body after group rez's first cast was refused for the global cooldown),
+  and, for his group's cast bots, where group rez's own start rule refuses the caster's spot on a scan made then, with
+  a spot from the same search (`CastSpot`) when one exists. `group_rez_start_refused caster= body=
+  verdict=claimed|hazard spot=` comes once a minute per rezzer and verdict. Offline raids are not served: the hazard
+  filter and group rez serve his online group only.
   A replay of the dungeon-clear
   rest (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a
   rezzer and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught;
