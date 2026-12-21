@@ -566,6 +566,7 @@ bool ClearTrainingRun(uint32,uint64){return true;}
 struct Proofs {void Seal(std::string const&) {}} proofs;
 auto& CleanupProofs(){return proofs;}
 void Enter(Job& job,Stage stage){job.stage=stage;job.stageElapsed=0;job.announced=false;++job.stops;}
+void KeepEntryHolds(Job&){}
 LeeroyCommandResult Fail(std::string const& error){return {false,error};}
 using Leeroy::EncodeAck;
 #include "MemberDungeonStop.inc"
