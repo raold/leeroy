@@ -196,15 +196,22 @@ bool AbandonLostMember(bool benchmark, bool lost, bool trainingJournal, std::uin
     return !benchmark && lost && !trainingJournal && stageElapsedMs >= OfflineCleanupFailMs;
 }
 
-std::uint32_t LostFor(bool /*lost*/, std::uint32_t stageElapsedMs, std::optional<std::uint32_t>& /*lostSince*/)
+std::uint32_t LostFor(bool lost, std::uint32_t stageElapsedMs, std::optional<std::uint32_t>& lostSince)
 {
-    return stageElapsedMs; // red: still the teardown's stage clock
+    if (!lost)
+    {
+        lostSince.reset();
+        return 0;
+    }
+    if (!lostSince || *lostSince > stageElapsedMs) lostSince = stageElapsedMs;
+    return stageElapsedMs - *lostSince;
 }
 
-EntryHold DecideEntryHold(bool /*memberDungeon*/, bool /*settingUp*/, bool /*sent*/, bool /*fighting*/,
-    bool /*alive*/, bool /*teleporting*/, bool /*held*/)
+EntryHold DecideEntryHold(bool memberDungeon, bool settingUp, bool sent, bool fighting, bool alive, bool teleporting,
+    bool held)
 {
-    return EntryHold::None; // red: nothing is held
+    if (memberDungeon && settingUp && !sent && !fighting && alive && !teleporting) return EntryHold::Hold;
+    return held ? EntryHold::Release : EntryHold::None;
 }
 
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,
@@ -254,9 +261,9 @@ bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDri
     return masterIsDriver && (inCopy || (memberDungeon && atOriginInGroup));
 }
 
-bool TrainingReceiptAccepted(bool exists, bool revoked, bool ownToken, bool /*memberDungeon*/, bool /*releasing*/)
+bool TrainingReceiptAccepted(bool exists, bool revoked, bool ownToken, bool memberDungeon, bool releasing)
 {
-    return exists && !revoked && ownToken; // red: today's rule
+    return exists && ownToken && (!revoked || (memberDungeon && releasing));
 }
 
 bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster)

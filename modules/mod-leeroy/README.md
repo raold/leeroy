@@ -242,9 +242,11 @@ master), and a failed teardown ownership proof. Each world tick native restores 
 driver for a member it still holds whose master is empty (`master_reasserted`).
 
 A restart drops a member still absent after 30 s from its gate when the present
-members meet the minimum (`restart_dropped`), else stops `too_few`. Once cleanup has
-failed, a member no longer held and without a training journal is abandoned
-(`cleanup_abandoned`). Ten minutes after `cleanup_failed`, an ordinary offline raid
+members meet the minimum (`restart_dropped`), else stops `too_few`. A member no longer
+held and without a training journal is abandoned 60 s after it was first found lost, each
+body on its own clock (`cleanup_abandoned reason=restore_ownership`). A member heroic also
+abandons a body it lost in its handback, such as one that wandered off before its leader
+entered and then lost the group (`cleanup_abandoned reason=handback_lost`). Ten minutes after `cleanup_failed`, an ordinary offline raid
 releases its slot (`cleanup_released`) unless a member is still held (`cleanup_held`);
 journals and the cleanup receipt are retained. A member heroic first returns each body
 it still holds that wandered off, neither in its copy nor at its origin, to the origin it
@@ -255,12 +257,15 @@ its own group, and never for a body with a training journal, another owner, betw
 or busy that tick (a fight, a duel or other PvP, a trade or invite, a pending bind, a
 queue). Past its disband it keeps its slot while a body's handback is unfinished or
 unpersisted, for at most ten minutes (`cleanup_slot_waits_handbacks guid= pending=`, once),
-and on release it ends its leader's training-run registration before the job goes
-(`training_run_cleared=`). Its pending training cleanup fences only its own five
+and on release it ends its leader's training-run registration before the job goes, even
+past a cleanup receipt a logout revoked (`training_run_cleared=`). Its pending training cleanup fences only its own five
 (`busy:training_cleanup`), not the whole cast; the death-loop rescue's
 `cast_death_loop_skipped reason=training_cleanup` line says which (`scope=heroic_roster` or `all`). Recovery settles a
 receipt whose bodies were abandoned once their group is gone, unless one carries a
-training journal. A heroic that is already
+training journal. A member heroic holds
+each body it has grouped but not yet sent where it stands, its AI paused a second at a time
+and renewed each tick, so the entry check finds it at its origin. It lets a body go at once
+when it fights, dies or is on its way, and every body when setup ends. A heroic that is already
 tearing down is never a guild add's or string's handoff: a stop cannot end it, so its
 members keep their own fences and the add fills from others. `Leeroy.CastArenaTeams.Leave` (default 1)
 takes pinned cast members out of rated teams the owner does not captain
