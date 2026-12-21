@@ -35,6 +35,7 @@ Neptulon's gossip).
             defense_used          the defense system (203199) used
             ulthok_summoned, ulthok_after_defense_ms, stalls_before_ulthok   Ulthok summoned after its use, how long
                                   after, and dc stalls between them
+            sentry4_dead          the fourth Tainted Sentry (40925) died
             door4_opened, door4_after_ms   door 4 (204341) opened, and how long after the fourth sentry's death
             corruptions_65s, corruptions_120s, corruptions_new   Unstable Corruptions alive 65 s and 120 s after door 4
                                   opened, and new corruption guids seen after it
@@ -51,8 +52,9 @@ Neptulon's gossip).
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a count). A clear is
 the instance's own four boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts objectives
 (#682 review r1 I2). An "every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all ten runs,
-a run without the kill counting against it, as BRC's do. C2 reads the runs that used the defense system, C3 the runs
-that engaged Ozumat (door 4 stands before him). Verdicts carry ids and counts only."""
+a run without the kill counting against it, as BRC's do. C1, C2 and C3 are registered for every run: a run with no
+door 1 sample, lost before the defense system was used or before the fourth sentry died has no reading, and makes the
+bar no data, never a pass (PM, 2026-12-21). Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -91,8 +93,8 @@ MECH_FIELDS = (
     ("neptulon_alive", "flag"), ("sappers_killed", "count"), ("surge_all", "flag"), ("p3_ms", "count"),
     ("p3_dealers", "count"), ("p3_dealers_hit", "count"), ("ozumat_reach", "rate"), ("door1_samples", "count"),
     ("door1_shut", "count"), ("defense_used", "flag"), ("ulthok_summoned", "flag"),
-    ("ulthok_after_defense_ms", "count"), ("stalls_before_ulthok", "count"), ("door4_opened", "flag"),
-    ("door4_after_ms", "count"), ("corruptions_65s", "count"), ("corruptions_120s", "count"),
+    ("ulthok_after_defense_ms", "count"), ("stalls_before_ulthok", "count"), ("sentry4_dead", "flag"),
+    ("door4_opened", "flag"), ("door4_after_ms", "count"), ("corruptions_65s", "count"), ("corruptions_120s", "count"),
     ("corruptions_new", "count"), ("charm_after_ms_max", "count"))
 MECH = dict(MECH_FIELDS)
 FLAT = {"spell": "count", "amount": "int"}
@@ -250,28 +252,34 @@ def _reach(runs: list[_Parsed]):
     return [(misses == 0, detail)]
 
 
+def _unread(runs: list[_Parsed], key: str, why: str):
+    """A bar registered for every run needs every run's reading: the first run without one (its `key` 0) makes it no
+    data, never a pass."""
+    missing = [i for i, p in enumerate(runs, 1) if _m(p, key) == 0]
+    return [(None, f"run {missing[0]}: {why}, no reading")] if missing else None
+
+
 def _door1(runs: list[_Parsed]):
-    unsampled = [i for i, p in enumerate(runs, 1) if _m(p, "door1_samples") == 0]
-    if unsampled:
-        return [(None, f"run {unsampled[0]}: no door 1 sample")]
-    return [g.every(runs, lambda p: _m(p, "door1_shut") == 0, "door 1 open at every sample")]
+    return _unread(runs, "door1_samples", "no door 1 sample") or [
+        g.every(runs, lambda p: _m(p, "door1_shut") == 0, "door 1 open at every sample")]
 
 
 def _ulthok(runs: list[_Parsed]):
-    return [g.every([p for p in runs if _m(p, "defense_used") == 1],
-                    lambda p: (_m(p, "ulthok_summoned") == 1 and _m(p, "ulthok_after_defense_ms") <= 60000
-                               and _m(p, "stalls_before_ulthok") == 0),
-                    "Ulthok summoned within 60 s of the defense system, no dc stall between")]
+    def ok(p):
+        return (_m(p, "ulthok_summoned") == 1 and _m(p, "ulthok_after_defense_ms") <= 60000
+                and _m(p, "stalls_before_ulthok") == 0)
+    return _unread(runs, "defense_used", "the defense system never used") or [
+        g.every(runs, ok, "Ulthok summoned within 60 s of the defense system, no dc stall between")]
 
 
 def _door4(stimuli: dict):
     def parts(runs: list[_Parsed]):
-        reached = [p for p in runs if "ozumat" in p.engaged]
-        return [g.every(reached, lambda p: (_m(p, "door4_opened") == 1 and _m(p, "door4_after_ms") <= 2000
-                                            and _m(p, "corruptions_65s") == 0 and _m(p, "corruptions_120s") == 0
-                                            and _m(p, "corruptions_new") == 0),
-                        "door 4 open on the fourth sentry, no corruption left or new"),
-                _sentries(stimuli)]
+        def ok(p):
+            return (_m(p, "door4_opened") == 1 and _m(p, "door4_after_ms") <= 2000 and _m(p, "corruptions_65s") == 0
+                    and _m(p, "corruptions_120s") == 0 and _m(p, "corruptions_new") == 0)
+        runs_part = _unread(runs, "sentry4_dead", "the fourth sentry never died") or [
+            g.every(runs, ok, "door 4 open on the fourth sentry, no corruption left or new")]
+        return runs_part + [_sentries(stimuli)]
     return parts
 
 

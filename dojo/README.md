@@ -1254,9 +1254,10 @@ mod-leeroy's `tott_encounter` lines and the observer's `dojo_tott_fight`, `dojo_
 `dojo_tott_flat` and `dojo_tott_stim` lines, whose fields the module's docstring fixes. A clear is the instance's own
 four boss states done (the mech line's `done_mask`), never dungeon-clear's `bossesKilled`, which counts objectives.
 G1's `counts` are the installed rows' sizes the dry run printed; without them G1 is `no data`. Ozumat has his own
-floor (no kill under 110 s: his first phase is fixed at 96 s), G12 names O2 once three set A kills miss it, C2 judges
-the runs that used the defense system and C3 the runs that engaged Ozumat, with S4's restart line. It fails closed
-the same way, and C6 (Tidal Surge's flat amounts) and C7 (Ozumat's reach) are reported, not judged.
+floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 once three set A kills miss it. C1,
+C2 and C3 are registered for every run: a run with no door 1 sample, lost before the defense system was used or before
+the fourth sentry died has no reading and makes the bar `no data`, never a pass; C3 also takes S4's restart line. It
+fails closed the same way, and C6 (Tidal Surge's flat amounts) and C7 (Ozumat's reach) are reported, not judged.
 
 ## Playerbots integration tests
 
