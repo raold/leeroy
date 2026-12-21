@@ -225,7 +225,7 @@ bool EntryHoldStops(bool held, bool moving)
 }
 
 bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool masterReleased,
-    bool foreignMaster)
+    bool, bool foreignMaster)
 {
     return !controlled || (grouped ? !inJobGroup : !(groupReleased || masterReleased)) || foreignMaster;
 }

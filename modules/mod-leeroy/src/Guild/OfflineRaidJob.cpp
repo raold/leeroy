@@ -153,6 +153,7 @@ struct Member
     uint32 strayReturns = 0;
     bool strayExhausted = false;
     bool entryHeld = false;              // its AI is held where it stands until it is sent (KeepEntryHolds)
+    bool removedByJob = false;           // the teardown took it out of the group itself (HandbackLost)
     std::optional<uint32> lostSince{};   // the stage time it first failed the ownership proof (LostFor)
     OfflineRecall recall{};
 };
@@ -1708,7 +1709,7 @@ bool HandbackLost(Job& job, Member& member, Player* player)
     bool const foreign = member.masterAssigned && !member.masterReleased
         && Identity(GET_PLAYERBOT_AI(player)->GetMaster()) != job.driverBody.player;
     bool const lost = HandbackBodyLost(Controlled(job, player), now != nullptr, now && now->GetGUID() == job.group,
-        job.groupReleased, member.masterReleased, foreign);
+        job.groupReleased, member.masterReleased, member.removedByJob, foreign);
     auto const lostFor = LostFor(lost, job.stageElapsed, member.lostSince);
     if (!AbandonLostMember(false, lost, Training::HasTrainingJournal(member.guid), lostFor)) return false;
     CleanupFailure(job, member, "handback_lost", true);
@@ -1926,6 +1927,7 @@ bool Teardown(Job& job)
         {
             // An outsider joined our group: remove only this job's members, re-resolving after each removal.
             player->RemoveFromGroup();
+            member.removedByJob = true;
             if (player->GetGroup())
             {
                 if (job.stageElapsed >= CleanupMs)

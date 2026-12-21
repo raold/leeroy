@@ -331,11 +331,12 @@ bool EntryHoldOwns(bool controlled, bool inJobGroup, bool touched, bool grouped)
 // Review r1 M1: a hold stops the body when it first holds it, and again whenever it is moving: renewing only the AI's
 // delay would let a spline it started carry it on.
 bool EntryHoldStops(bool held, bool moving);
-// Review O1 and r1 M2: a heroic's body has lost the job in its handback when the job no longer controls it, when it is
-// in another group, when it is groupless though neither the job's disband nor the job's own removal (its master
-// released) put it there, or when its master was assigned and is now someone other than the job's driver.
+// Review O1, r1 M2 and r2 N3: a heroic's body has lost the job in its handback when the job no longer controls it, when
+// it is in another group, when it is groupless though neither the job's disband nor the job's own removal (the job
+// took it out of the group, or released its master) put it there, or when its master was assigned and is now someone
+// other than the job's driver.
 bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool masterReleased,
-    bool foreignMaster);
+    bool removedByJob, bool foreignMaster);
 
 // After cleanup_failed was reported, an ordinary offline raid keeps its native slot
 // for this long, then releases it unless a member is still provably held (connected,

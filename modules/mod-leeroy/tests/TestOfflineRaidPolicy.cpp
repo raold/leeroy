@@ -813,14 +813,23 @@ LEEROY_TEST(OfflineRaid_HoldNeverTouchesARidingBody)
 // unset, so O1 counted it lost and abandoned it after 60 s while the job was still returning it.
 LEEROY_TEST(OfflineRaid_JobsOwnRemovalIsNotALostBody)
 {
-    // HandbackBodyLost(controlled, grouped, inJobGroup, groupReleased, masterReleased, foreignMaster)
-    CHECK(!HandbackBodyLost(true, true, true, false, false, false));  // In the job's group.
-    CHECK(!HandbackBodyLost(true, false, false, true, false, false)); // The job's exact disband.
-    CHECK(!HandbackBodyLost(true, false, false, false, true, false)); // The job's own removal: its master released.
-    CHECK(HandbackBodyLost(true, false, false, false, false, false));  // The core's dissolve: a wanderer, lost.
-    CHECK(HandbackBodyLost(true, true, false, false, true, false));    // In another group.
-    CHECK(HandbackBodyLost(false, true, true, false, false, false));   // The job no longer controls it.
-    CHECK(HandbackBodyLost(true, true, true, false, false, true));     // Another master.
+    // HandbackBodyLost(controlled, grouped, inJobGroup, groupReleased, masterReleased, removedByJob, foreignMaster)
+    CHECK(!HandbackBodyLost(true, true, true, false, false, false, false));  // In the job's group.
+    CHECK(!HandbackBodyLost(true, false, false, true, false, false, false)); // The job's exact disband.
+    CHECK(!HandbackBodyLost(true, false, false, false, true, false, false)); // The job's own removal: master released.
+    CHECK(HandbackBodyLost(true, false, false, false, false, false, false));  // The core's dissolve: a wanderer, lost.
+    CHECK(HandbackBodyLost(true, true, false, false, true, true, false));     // In another group.
+    CHECK(HandbackBodyLost(false, true, true, false, false, false, false));   // The job no longer controls it.
+    CHECK(HandbackBodyLost(false, false, false, false, true, true, false));   // ...whoever left it groupless.
+    CHECK(HandbackBodyLost(true, true, true, false, false, false, true));     // Another master.
+}
+
+// Review r2 N3: a setup that failed mid-Grouping leaves bodies whose master was never assigned. The teardown removes
+// each from the group itself, but no master is released for it, so the body looked dissolved out from under the job.
+LEEROY_TEST(OfflineRaid_JobsOwnRemovalWithNoMasterIsNotALostBody)
+{
+    CHECK(!HandbackBodyLost(true, false, false, false, false, true, false));
+    CHECK(HandbackBodyLost(true, false, false, false, false, false, false)); // Not removed by the job: still lost.
 }
 
 // Review r1 M5: a body's lost clock is a stage time; when a new stage restarts that clock, its grace restarts from the
@@ -982,7 +991,10 @@ LEEROY_TEST(OfflineRaid_HeroicFollowUpWiringStaysInPlace)
 
     // Root cause: grouped, unsent bodies are stopped and held, and every hold is lifted when setup ends.
     auto const hold = FunctionText(job, "void KeepEntryHolds(Job& job)");
-    CHECK(hold.find("bool const settingUp = job.stage == Stage::Grouping || job.stage == Stage::Teleporting;")
+    // Review r2 N2: a stalled receipt write keeps the tick from reaching Grouping's or Teleporting's own SetupMs bound;
+    // the holds end at that bound anyway, not at the job's timeout.
+    CHECK(Squash(hold).find("bool const settingUp = (job.stage == Stage::Grouping || job.stage == Stage::Teleporting) "
+        "&& job.stageElapsed < SetupMs;")
         != std::string::npos);
     auto const decide = hold.find("DecideEntryHold(");
     CHECK(decide != std::string::npos);
@@ -1040,11 +1052,15 @@ LEEROY_TEST(OfflineRaid_HeroicFollowUpWiringStaysInPlace)
     CHECK(lost < changed && lost < unproved);
     // Review r1 M2, M5: O1's lost check, whole, and its own grace.
     auto const handback = Squash(FunctionText(job, "bool HandbackLost(Job& job"));
-    CHECK(handback.find("bool const foreign = member.masterAssigned && !member.masterReleased && "
-        "Identity(GET_PLAYERBOT_AI(player)->GetMaster()) != job.driverBody.player;") != std::string::npos);
+    // Review r2 N1: a body that lost its AI is not foreign but lost through Controlled; its master is never read.
+    CHECK(handback.find("PlayerbotAI* ai = GET_PLAYERBOT_AI(player); bool const foreign = ai && member.masterAssigned "
+        "&& !member.masterReleased && Identity(ai->GetMaster()) != job.driverBody.player;") != std::string::npos);
+    CHECK(handback.find("GET_PLAYERBOT_AI(player)->") == std::string::npos);
     CHECK(handback.find("bool const lost = HandbackBodyLost(Controlled(job, player), now != nullptr, "
-        "now && now->GetGUID() == job.group, job.groupReleased, member.masterReleased, foreign);")
+        "now && now->GetGUID() == job.group, job.groupReleased, member.masterReleased, member.removedByJob, foreign);")
         != std::string::npos);
+    // Review r2 N3: the teardown's own removal marks the body.
+    CHECK(Squash(teardown).find("player->RemoveFromGroup(); member.removedByJob = true;") != std::string::npos);
     CHECK(handback.find("auto const lostFor = LostFor(lost, job.stageElapsed, member.lostSince);") != std::string::npos);
     CHECK(handback.find("AbandonLostMember(false, lost, Training::HasTrainingJournal(member.guid), lostFor)")
         != std::string::npos);
