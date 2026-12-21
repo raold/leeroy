@@ -25,10 +25,12 @@ Neptulon's gossip).
             absorb_heal_pct       kill pull: Absorb Magic's heals (76308) in % of Ghur'sha's maximum health
             enslave_ms_max        the longest Enslave (76207) on a player
             agony_interrupts      kill pull: Unrelenting Agony (76339) interrupted
-            neptulon_alive, sappers_killed, surge_all   at Ozumat's done: Neptulon alive, Faceless Sappers killed in the
-                                  kill pull, Tidal Surge (76155) on every living member
+            neptulon_alive, sappers_killed, surge_all   Neptulon alive and Tidal Surge (76155) on every living member at
+                                  the last second before Ozumat's done (his Complete clears the surge and despawns
+                                  Neptulon as it sets done), and Faceless Sappers killed in the kill pull
             p3_ms                 kill pull: Ozumat attackable until done
-            p3_dealers, p3_dealers_hit   the damage dealers present in phase 3, and those who damaged Ozumat in it
+            p3_dealers, p3_dealers_hit   the damage dealers alive at phase 3's last second, and those of them who
+                                  damaged Ozumat in the kill pull
             ozumat_reach          his combat reach seen in phase 3
             door1_samples, door1_shut   samples of door 1 (204338) from the first event progress to Ulthok's engage and
                                   after his done, and those that found it shut
@@ -37,8 +39,9 @@ Neptulon's gossip).
                                   after, and dc stalls between them
             sentry4_dead          the fourth Tainted Sentry (40925) died
             door4_opened, door4_after_ms   door 4 (204341) opened, and how long after the fourth sentry's death
+            corruptions_read      both corruption readings taken: the run lasted 120 s past door 4's opening
             corruptions_65s, corruptions_120s, corruptions_new   Unstable Corruptions alive 65 s and 120 s after door 4
-                                  opened, and new corruption guids seen after it
+                                  opened, and corruption lives begun after it (alive, and not at the second before)
             charm_after_ms_max    the longest a player stayed charmed after Ghur'sha's death, a wipe or an evade
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
@@ -53,8 +56,9 @@ The record needs `bossesKilled` and `durationS` (non-negative integers) and `dea
 the instance's own four boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts objectives
 (#682 review r1 I2). An "every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all ten runs,
 a run without the kill counting against it, as BRC's do. C1, C2 and C3 are registered for every run: a run with no
-door 1 sample, lost before the defense system was used or before the fourth sentry died has no reading, and makes the
-bar no data, never a pass (PM, 2026-12-21). Verdicts carry ids and counts only."""
+door 1 sample, lost before the defense system was used or before the fourth sentry died, or closed before the
+corruptions' 120 s reading after door 4 opened, has no reading, and makes the bar no data, never a pass (PM,
+2026-12-21). Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -94,8 +98,8 @@ MECH_FIELDS = (
     ("p3_dealers", "count"), ("p3_dealers_hit", "count"), ("ozumat_reach", "rate"), ("door1_samples", "count"),
     ("door1_shut", "count"), ("defense_used", "flag"), ("ulthok_summoned", "flag"),
     ("ulthok_after_defense_ms", "count"), ("stalls_before_ulthok", "count"), ("sentry4_dead", "flag"),
-    ("door4_opened", "flag"), ("door4_after_ms", "count"), ("corruptions_65s", "count"), ("corruptions_120s", "count"),
-    ("corruptions_new", "count"), ("charm_after_ms_max", "count"))
+    ("door4_opened", "flag"), ("door4_after_ms", "count"), ("corruptions_read", "flag"), ("corruptions_65s", "count"),
+    ("corruptions_120s", "count"), ("corruptions_new", "count"), ("charm_after_ms_max", "count"))
 MECH = dict(MECH_FIELDS)
 FLAT = {"spell": "count", "amount": "int"}
 STIM_TAG = "dojo_tott_stim"
@@ -252,15 +256,22 @@ def _reach(runs: list[_Parsed]):
     return [(misses == 0, detail)]
 
 
-def _unread(runs: list[_Parsed], key: str, why: str):
-    """A bar registered for every run needs every run's reading: the first run without one (its `key` 0) makes it no
-    data, never a pass."""
-    missing = [i for i, p in enumerate(runs, 1) if _m(p, key) == 0]
-    return [(None, f"run {missing[0]}: {why}, no reading")] if missing else None
+def _unread(runs: list[_Parsed], *checks):
+    """A bar registered for every run needs every run's reading: the first run without one makes it no data, never a
+    pass. Each check is (missing(run), why)."""
+    for i, p in enumerate(runs, 1):
+        for missing, why in checks:
+            if missing(p):
+                return [(None, f"run {i}: {why}, no reading")]
+    return None
+
+
+def _never(key: str):
+    return lambda p: _m(p, key) == 0
 
 
 def _door1(runs: list[_Parsed]):
-    return _unread(runs, "door1_samples", "no door 1 sample") or [
+    return _unread(runs, (_never("door1_samples"), "no door 1 sample")) or [
         g.every(runs, lambda p: _m(p, "door1_shut") == 0, "door 1 open at every sample")]
 
 
@@ -268,7 +279,7 @@ def _ulthok(runs: list[_Parsed]):
     def ok(p):
         return (_m(p, "ulthok_summoned") == 1 and _m(p, "ulthok_after_defense_ms") <= 60000
                 and _m(p, "stalls_before_ulthok") == 0)
-    return _unread(runs, "defense_used", "the defense system never used") or [
+    return _unread(runs, (_never("defense_used"), "the defense system never used")) or [
         g.every(runs, ok, "Ulthok summoned within 60 s of the defense system, no dc stall between")]
 
 
@@ -277,7 +288,10 @@ def _door4(stimuli: dict):
         def ok(p):
             return (_m(p, "door4_opened") == 1 and _m(p, "door4_after_ms") <= 2000 and _m(p, "corruptions_65s") == 0
                     and _m(p, "corruptions_120s") == 0 and _m(p, "corruptions_new") == 0)
-        runs_part = _unread(runs, "sentry4_dead", "the fourth sentry never died") or [
+        runs_part = _unread(
+            runs, (_never("sentry4_dead"), "the fourth sentry never died"),
+            (lambda p: _m(p, "door4_opened") == 1 and _m(p, "corruptions_read") == 0,
+             "closed before the corruptions' 120 s reading")) or [
             g.every(runs, ok, "door 4 open on the fourth sentry, no corruption left or new")]
         return runs_part + [_sentries(stimuli)]
     return parts
