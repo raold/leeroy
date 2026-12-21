@@ -357,6 +357,48 @@ class StimuliTest(unittest.TestCase):
             self.assertEqual(verdict("C8", stimuli=self.stim(puppy=puppy)), want, line)
         self.assertEqual(verdict("C8", stimuli=self.stim(puppy=[])), "no data")
 
+    def test_the_stimulus_gates_alone_are_judge_s(self):
+        """The stimulus runner judges G8, G9, G10 and C8 from its lines alone, exactly as judge() does."""
+        alone = brc.stimulus_gates(STIMULI)
+        self.assertEqual([g.name for g in alone], ["G8", "G9", "G10", "C8"])
+        whole = gates()
+        for g in alone:
+            self.assertEqual(g, whole[g.name], g.name)
+        bad = self.stim(puppy=["dojo_brc_stim name=puppy beauty_out=0 pulls=2"])
+        self.assertEqual({g.name: g.verdict for g in brc.stimulus_gates(bad)}["C8"], "fail")
+        self.assertEqual([g.verdict for g in brc.stimulus_gates({})], ["no data"] * 4)
+
+
+class XpLinesTest(unittest.TestCase):
+    XP = "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400"
+
+    def runs(self):
+        mech = "dojo_brc_mech instance=7 " + " ".join(f"{k}={v}" for k, v in GOOD_MECH.items())
+        return [brc.Run(record={"instanceId": 7}, lines=[POOLS[0], self.XP, mech]),
+                brc.Run(record=None, lines=[], crashed=True),
+                brc.Run(record={"instanceId": 8}, lines=["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1",
+                                                         "dojo_brc_stim name=xp level=81 gained=5 needed=9"])]
+
+    def test_s5_s_lines_come_from_the_runs_spans(self):
+        got, why = brc.xp_lines(self.runs(), cap=90)
+        self.assertEqual(got, [self.XP, "dojo_brc_stim name=xp level=81 gained=5 needed=9"])
+        self.assertEqual(why, "")
+        self.assertEqual(brc.xp_lines([], cap=82), ([], ""))
+
+    def test_below_cap_82_a_clear_at_81_is_no_data_never_a_fail(self):
+        for cap in (80, 81):
+            got, why = brc.xp_lines(self.runs(), cap=cap)
+            self.assertEqual(got, [], cap)
+            self.assertIn("82", why)
+            self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": got}), "no data")
+        self.assertEqual(brc.xp_lines(self.runs(), cap=82)[1], "")
+
+    def test_a_malformed_xp_line_is_kept_for_the_judge_to_refuse(self):
+        twice = "dojo_brc_stim name=xp level=81 gained=1 gained=2 needed=9"
+        got, _ = brc.xp_lines([brc.Run(record={}, lines=[twice])], cap=90)
+        self.assertEqual(got, [twice])
+        self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": got}), "no data")
+
 
 class LoadTest(unittest.TestCase):
     def test_a_boot_line_naming_a_brc_id_fails_the_load_gate(self):
