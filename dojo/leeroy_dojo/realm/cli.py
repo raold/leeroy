@@ -34,6 +34,7 @@ def add_parser(sub) -> None:
     offline.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")
     cmds.add_parser("found", help="the level 90 foundation's in-world stimuli (F4, F6-F10) under brc-foundation-stim")
+    cmds.add_parser("brc-stim", help="the Blackrock Caverns gate's in-world stimuli (S1-S4: G8, G9, C8), mod-leeroy off")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     yogg = cmds.add_parser("yogg-acceptance", help="observe one real Yogg brain-team wave and its actual illusion")
@@ -223,6 +224,13 @@ def run(args: argparse.Namespace) -> int:
             from . import found_run
             report = found_run.run(layout)
             print(f"Foundation stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            for gate in report.get("gates", []):
+                print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
+            return 0 if report["ok"] else 1
+        elif command == "brc-stim":
+            from . import brc_stim
+            report = brc_stim.run(layout)
+            print(f"BRC stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1

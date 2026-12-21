@@ -1160,6 +1160,59 @@ one open run (with none or two open, a plan is nobody's), and `tank_released` co
 (the first plan a bot has is no change, as the hook defines it). A flat line is written once a run for each amount a
 FLAT spell's first stack on a player shows.
 
+The observer also writes S5's xp line when a run closes: one `dojo_brc_stim name=xp` for each player who entered the
+instance at level 81 (`Dojo::Brc::XpStimLevel`, which `test_brc_ids.py` checks against the judge's `XP_LEVEL`) below
+the cap, with `needed` that level's XP and `gained` the kill XP the core then gave that player (`OnPlayerGiveXP` with
+a kill source, counting only what `Player::GiveXP` keeps: not dead, no XP-gain flag off, under the cap, a victim
+with a loot recipient; the rested bonus is added after the hook and is not counted). A player's first entry stands,
+and a tally past the largest count is capped there. At a cap of 81 or less no line is written, and
+`brc.xp_lines(runs, cap)`, which takes the xp lines from a set's runs for the judge's `stimuli["xp"]`, refuses below
+cap 82 with the reason, so G10 reads no data, never a fail.
+
+### Blackrock Caverns gate: the stimuli
+
+`realm --layout <layout> brc-stim` runs the gate's in-world stimuli S1-S4 (G8, G9 and C8) on the OfflineAcceptance
+build with mod-leeroy off: its Blackrock Caverns scripts are registered whatever `Leeroy.Enable` says, and the human
+fixture, Dojomaster at level 80, goes in alone. It refuses the `brc-foundation-stim` overlay or a rendered
+`mod_leeroy.conf` that leaves mod-leeroy on, and a running world. It restores or prepares the synthetic checkpoint
+(the whole characters schema, so a run that died between restart-prep and restart leaves nothing behind), boots the
+world and runs each stimulus through the native `dojo brc start <stimulus> <token> [boss | instance]`, polling
+`dojo brc status` (one `dojo-brc {json}` line: `stimulus`, `token`, `state`, `failure`, `notes`, `lines`, `facts`,
+`elapsed_ms`, `cleanup`) to `done`: `wipe`, `quickkill` for each of `romogg`, `corla`, `karsh`, `beauty` and
+`obsidius`, `puppy`, then `restart-prep`. It stops and boots the world again and runs `restart <instance>`, the
+instance restart-prep reported in `facts.instance`. Each stimulus enters a fresh normal instance (any old bind on map
+645 is dropped first, noted `unbound_old_instance`) and ends with the fixture home on map 0 and unbound, except
+restart-prep, which logs him out where he stands. A failure inside a stimulus is kept and the next one runs; a refused
+start, a lost token, a stimulus past 300 s (`dojo brc abort`, then up to 60 s for its cleanup) or an unproved cleanup
+stops the run. `brc.stimulus_gates` judges the lines exactly as `judge()` does; the run passes only if G8, G9 and C8
+pass, every stimulus ended clean with no failure (notes do not fail it) and the world stopped. G10 is S5's clear in the
+sets, above. Each stimulus's status trace, the native logs and `report.json` are saved under `<data>/runs/*-brc-stim-*/`.
+
+- **Wardens.** Obsidius stays immune until his seven wardens are dead: each warden's own SmartAI death row sets data
+  on his spawn, and he frees himself when his 60 yd scan finds none alive. The stimulus loads his grid and every
+  warden's, then kills each warden (a self-kill runs the death row like any other). The instance keeps no warden
+  count, so the facts carry `wardens_spawned`, `wardens_alive_before`, `wardens_killed`, `wardens_alive_after`,
+  `obsidius_free_after_unlock` and `raz_area`: a death row that never landed reads as no warden alive with Obsidius
+  still not free, not as a silent G8 fail.
+- **S1 wipe and S2 restart.** From a spot 35-40 yd from Obsidius that he can reach and no hostile sees, the facts take
+  `wardens_alive`, `obsidius_free`, `raz_area` and `attackable` (`_after_wipe` the second time). The fixture steps up
+  beside him; if Obsidius doesn't engage within 3 s, the fixture presses with its own melee
+  (`first_pull_forced`), and the pull waits up to 10 s (`first_pull_engaged`, `first_pull_ms`). The wipe kills the
+  fixture by Obsidius' hand, waits for him to leave and come back to his post (`obsidius_gone`, `obsidius_back`;
+  `obsidius_not_back` after 45 s), revives the fixture at the staging spot and pulls again; that second pull's
+  reading is the wipe line. Restart-prep kills the wardens and logs the fixture out bound to that instance; after the
+  world restart, `restart` checks that he is still bound there, logs him back in where he stood, and pulls once.
+- **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
+  (`forced_pull`); each of the boss's `PlayerAuras` (mod-leeroy's list, Corla's 75732 included) is cast on the fixture
+  by the boss and reported landed or not (`auras`), and `charmed` records a control. The fixture kills the boss 2 s
+  into the pull (refused past 5 s, `quick_kill_late`), and 1 s later the line counts each of that boss's auras each
+  player in the instance still has; the line is written whether or not he is charmed. `boss_state_after` is the
+  instance's encounter state then.
+- **S4 puppy.** Lucky is pulled to a spot 20-30 yd away that the fixture can reach and nothing else would see
+  (`spot_from_lucky`, `spot_from_beauty`); the first pull ends with the fixture killed, Lucky goes home, the fixture
+  is revived there and pulls again. Beauty must not join at any time across both pulls and the 10 s after; the line
+  counts the pulls Lucky answered (`pull1_answered`, `pull2_answered`).
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
