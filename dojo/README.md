@@ -860,8 +860,14 @@ boots the world. It runs each stimulus in turn through the native
 `gear_up` with `"regear": true` through the dojo's own bridge (127.0.0.1 on
 `ports.leeroy`, never 7878), then `dojo found finish <token>` lets it record. A
 failure inside a stimulus is kept and the next one runs; a refused start, a lost
-token, a stimulus past 300 s (`dojo found abort`) or an unproved cleanup stops the
-run. `found.judge` reads the stimuli's `dojo_found_*` lines and the regear job's
+token, a stimulus past 300 s (`dojo found abort`, then up to 60 s for the trial's
+cleanup and logout before the world is stopped) or an unproved cleanup stops the
+run. The lift's after shot waits 15 s past the level change, for the level-up
+upkeep playerbots runs on a later AI update (after a far teleport's 2-5 s hold),
+and its two bodies go back to the preparation point on map 0 before they log out.
+The packets the stimuli hand to the core are built in the Lib, field for field as
+each handler reads them; a handler that reads past one anyway is caught and noted
+`packet_parse`, as the core's own session update does. `found.judge` reads the stimuli's `dojo_found_*` lines and the regear job's
 events; the run passes only if all six gates pass, every stimulus ended clean
 with no failure, and the world stopped. mod-leeroy is switched off again after.
 Each stimulus's status trace, the native logs and `report.json` are saved under
@@ -1222,8 +1228,10 @@ also reads `<runtime>/secrets/test_env` whenever it exists and refuses a databas
 dojo instance's port or not the matching harness schema, a live schema, endpoint or user, a missing database or
 updates key, an updates mask with the world bit, and any other key (ports and paths stay in the training configs); a
 malformed line is refused without being echoed. For every job it also refuses a training `mod_leeroy.conf` that leaves
-the guild bridge on at a host off loopback or on a live port (mod-leeroy's default 7878 and the live install's own
-`Leeroy.Bridge.Port` included). It cannot judge a missing `mod_leeroy.conf`, because whether the staged worldserver
+the guild bridge on anywhere but `127.0.0.1` and the layout's own `ports.leeroy` (so a layout without one cannot leave
+it on), and on a live port (mod-leeroy's default 7878 and the live install's own `Leeroy.Bridge.Port` included). The
+guild's other loopback services, 7879 and 7880 (the voice service) and 7881 (the console), are live ports to the
+preflight and to the Python layout alike, whether or not the layout's production ports list them. It cannot judge a missing `mod_leeroy.conf`, because whether the staged worldserver
 carries mod-leeroy is in the build receipts; the jobs that start that world check those. `realm db-check` counts the
 three harness schemas and the user's grants on them once they exist, and ignores harness names a layout cannot have
 (a 42-48 character schema leaves no room for `_pbtest`).
@@ -1445,10 +1453,16 @@ never its bridge (that stays on `ports.leeroy`), and its `Leeroy.HumanGuid` and
 `provision` reads them from the dojo's own schemas by fixture name (Dojomaster
 on DOJORAID, leader of Dojo Acceptance; exactly one row each) and refuses them
 if either equals the live install's own value, read only from the live
-`mod_leeroy.conf`. On a collision, change the fixture. It also refuses
-mod-leeroy on with its bridge anywhere but `127.0.0.1:<ports.leeroy>`, and the
-preflight refuses a training `mod_leeroy.conf` that leaves mod-leeroy on for
-the live install's human or guild, overlay or not. Under the overlay it takes
+`mod_leeroy.conf`. On a collision, change the fixture. It and the preflight
+both refuse mod-leeroy on with its bridge anywhere but
+`127.0.0.1:<ports.leeroy>`, and the preflight refuses a training
+`mod_leeroy.conf` that leaves mod-leeroy on for the live install's human or
+guild, overlay or not. Because the fill reads the synthetic guild's rows,
+`provision --configs-only` under this overlay needs the dojo's mysqld up and the
+guild prepared: on a fresh realm it stops at `mod_leeroy.conf` with "prepare the
+synthetic guild first", the other configs already written and `mod_leeroy.conf`
+as it was. `realm found` needs no such step, since it prepares the guild with
+mod-leeroy off and fills after. Under the overlay it takes
 mod-leeroy off (the synthetic guild's preparation boot, before the fill), or on
 at the overlay's value with both ids filled.
 `TempDir` stays inside the instance, because the core's updater writes its
