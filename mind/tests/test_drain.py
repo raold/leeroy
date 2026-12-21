@@ -1,6 +1,8 @@
 """conftest.drain(): until a live task set, which done callbacks shrink, has finished."""
 import asyncio
 
+import pytest
+
 from conftest import drain, run
 
 
@@ -27,6 +29,36 @@ def test_drain_ends_when_a_finished_task_has_not_yet_left_its_set():
         finished.set_result(None)
         await drain(Tasks(finished))
     run(go())
+
+
+async def met_after_it_ended(work, *, return_exceptions):
+    """A task in a set with its done callback, drained after it has ended but before that
+    callback has run (the loop has not had its next turn yet)."""
+    tasks = set()
+    task = asyncio.create_task(work())
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    await asyncio.sleep(0)  # it runs and ends; its done callback waits a turn
+    assert task.done() and task in tasks
+    await drain(tasks, return_exceptions=return_exceptions)
+
+
+def test_drain_raises_a_failure_that_ended_before_its_callback_ran():
+    """As gather() would: a task that failed is a failure while its callback waits (Codex, #673)."""
+    async def fails():
+        raise ValueError("boom")
+    with pytest.raises(ValueError, match="boom"):
+        run(met_after_it_ended(fails, return_exceptions=False))
+    run(met_after_it_ended(fails, return_exceptions=True))
+
+
+def test_drain_raises_a_cancellation_that_ended_before_its_callback_ran():
+    """As gather() would: a cancelled task raises its CancelledError, unless return_exceptions."""
+    async def cancelled():
+        raise asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        run(met_after_it_ended(cancelled, return_exceptions=False))
+    run(met_after_it_ended(cancelled, return_exceptions=True))
 
 
 def test_drain_waits_for_the_unfinished_and_the_tasks_they_start():

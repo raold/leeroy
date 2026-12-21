@@ -25,9 +25,18 @@ async def drain(tasks, *, return_exceptions=False):
     """Until every task in `tasks`, a live set that done callbacks shrink, has finished. A
     finished task leaves such a set only on the loop's next turn, and gather() of finished
     tasks returns without yielding: wait on the unfinished ones, or re-reading the set spins
-    with the event loop starved."""
-    while pending := [task for task in tasks if not task.done()]:
-        await asyncio.gather(*pending, return_exceptions=return_exceptions)
+    with the event loop starved. Every task met is judged at the end, a finished one too: as
+    gather() would, the first that failed or was cancelled raises, unless return_exceptions."""
+    met = {}
+    while True:
+        current = list(tasks)
+        met.update(dict.fromkeys(current))
+        if not (pending := [task for task in current if not task.done()]):
+            break
+        await asyncio.gather(*pending, return_exceptions=True)
+    for task in met:
+        if (task.cancelled() or task.exception() is not None) and not return_exceptions:
+            task.result()  # its CancelledError or its exception
 
 
 _live_guard.install()
