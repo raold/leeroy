@@ -113,6 +113,14 @@
           "Leeroy.GuildId": {"fill": "fixture-guild", "why": "the synthetic guild, Dojo Acceptance, as the dojo's characters schema has it"}
         }
       }
+    },
+    "sota-switch-off": {
+      "about": "SotA acceptance's switch-off control (PR #593, M3; review r2, Codex P1): one match with the SotA tactics off, the pre-PR state, which must leave the bots idle. `sota-acceptance` boots that case alone from a copy of the layout naming this overlay, beside the case's records, and puts the stock 1 back after; the layout itself never names it.",
+      "files": {
+        "modules/playerbots.conf": {
+          "Playerbots.SotaTactics": {"value": "0", "why": "the control's single change: neither battleground nor strand plays SotA, as before the PR"}
+        }
+      }
     }
   }
 }

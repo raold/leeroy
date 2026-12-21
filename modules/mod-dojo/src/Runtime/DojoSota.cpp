@@ -5,6 +5,7 @@
 #include "DojoHuman.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
+#include "DojoSotaRules.h"
 #include "AccountMgr.h"
 #include "AllBattlegroundScript.h"
 #include "AllGameObjectScript.h"
@@ -19,6 +20,7 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "GameObject.h"
+#include "Group.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -124,6 +126,24 @@ constexpr uint32 BoatSpell = 12438;  // the core casts it on every attacker it p
 // The east boat sails from y -830 to the east dock, the west one from y +980: a body at sea is on the east boat's side
 // when y < 0.
 std::size_t BoatSide(float y) { return y < 0.f ? 0 : 1; }
+// On a hull and not seated, as Seated() counts aboard: the core's transport GUID, never the transport object.
+bool Aboard(Player const* p) { return !p->GetVehicle() && !p->GetTransGUID().IsEmpty(); }
+// #593 review r2, N4: a body's boat in a warmup, its side while it is aboard or at sea; -1 ashore.
+int8 BoatOf(Player const* p)
+{
+    return Aboard(p) || p->GetPositionX() > AtSeaX ? int8(BoatSide(p->GetPositionY())) : int8(-1);
+}
+json BoatName(int8 side) { return side < 0 ? json() : json(side == 0 ? "east" : "west"); }
+// The receipts' pure rules (DojoSotaRules.h, TestSotaRules.cpp) number the sides as the core does.
+static_assert(AtSeaX == Dojo::SotaRules::AtSeaX && TEAM_ALLIANCE == Dojo::SotaRules::Alliance
+    && TEAM_HORDE == Dojo::SotaRules::Horde && TEAM_NEUTRAL == Dojo::SotaRules::NoSide);
+using Dojo::SotaRules::CheckHuman;
+using Dojo::SotaRules::Credit;
+using Dojo::SotaRules::FallbackTeleport;
+using Dojo::SotaRules::FoldPending;
+using Dojo::SotaRules::HumanStart;
+using Dojo::SotaRules::NoSide;
+using Dojo::SotaRules::TeleportCredit;
 
 TeamId SideOf(std::size_t row) { return row < SideSlots ? TEAM_ALLIANCE : TEAM_HORDE; }
 char const* SideName(TeamId team) { return team == TEAM_ALLIANCE ? "alliance" : team == TEAM_HORDE ? "horde" : ""; }
@@ -332,6 +352,7 @@ struct Round
     // The led case's receipts for this round (all zero outside it).
     bool ledAttacking = false, ledTeleported = false, humanAshore = false;
     int32 ledAshoreMs = -1;
+    int8 ledBotBoat = -1, ledHumanBoat = -1;  // N4: the boat each was on at the warmup's last sample
     uint32 ledSeated = 0, ledCharges = 0, ledCasts = 0, ledFollowSamples = 0, ledFollowNear = 0, ledMasterLost = 0;
 
     json Json() const
@@ -353,7 +374,8 @@ struct Round
             {"led", {{"attacking", ledAttacking}, {"ashore_ms", ledAshoreMs}, {"teleported", ledTeleported},
                 {"seated_samples", ledSeated}, {"charge_samples", ledCharges}, {"objective_casts", ledCasts},
                 {"follow_samples", ledFollowSamples}, {"follow_near", ledFollowNear},
-                {"master_lost_samples", ledMasterLost}, {"human_ashore", humanAshore}}}};
+                {"master_lost_samples", ledMasterLost}, {"human_ashore", humanAshore},
+                {"bot_boat", BoatName(ledBotBoat)}, {"human_boat", BoatName(ledHumanBoat)}}}};
     }
 };
 
@@ -379,6 +401,10 @@ struct Trial
     bool led = false, humanJoined = false, humanArrived = false, humanEnded = false;
     int ledIndex = -1;
     uint32 masterMoves = 0;
+    // N4: the boat the led bot and he were on at the last warmup sample (BoatOf), for the round that opens next.
+    int8 warmBotBoat = -1, warmHumanBoat = -1;
+    // Codex P2, N7: fallbacks outside the open round's clock, by fixture: the side it played (NoSide for none).
+    std::vector<uint8> pendingSide;
     std::vector<Round> rounds;
     std::array<uint32, GateCount> gateHealth{};
     std::array<int32, GateCount> gateDropMs{};
@@ -454,6 +480,8 @@ struct Trial
         endInVehicle = endAboard = endOnMap = instantInVehicle = instantAboard = -1;
         ended = endSeen = cleanup = inRound = probeDone = gridsLoaded = false;
         led = humanJoined = humanArrived = humanEnded = false; ledIndex = -1; masterMoves = 0;
+        warmBotBoat = warmHumanBoat = -1;
+        pendingSide.clear();
         rounds.clear(); bodies.clear(); fixtures = json::array(); probe = json::array(); walls = json::array();
     }
     Player* Human() const { return led ? Dojo::HumanFixture(token) : nullptr; }
@@ -567,6 +595,7 @@ struct Trial
             fixtures.push_back({{"slot", row % SideSlots}, {"side", SideName(SideOf(row))},
                 {"guid", all[row].GetCounter()}, {"cls", Fixtures[row].cls}});
         }
+        pendingSide.assign(guids.size(), NoSide);
         active = true;
         for (auto guid : guids) Dojo::LoginRaidFixture(guid);
         Phase("starting", "login");
@@ -646,8 +675,18 @@ struct Trial
                     return;
                 }
                 if (human->GetTeamId() != TEAM_ALLIANCE) { Fail("human_on_wrong_side"); return; }
-                if (human->GetGroup() || human->InBattleground() || human->InBattlegroundQueue())
-                { Fail("unclean_human"); return; }
+                // Review r2, N9 (PM): a party a killed poison, lead or vehicle run left him in comes back with every
+                // checkpoint restore. He leaves it, as his level, health and deserter are reset below; a battleground,
+                // its group or its queue stays unclean.
+                Group* party = human->GetGroup();
+                HumanStart start = CheckHuman(party != nullptr, party && (party->isBGGroup() || party->isBFGroup()),
+                    human->InBattleground(), human->InBattlegroundQueue());
+                if (start == HumanStart::LeaveParty)
+                {
+                    human->RemoveFromGroup();
+                    start = human->GetGroup() ? HumanStart::Unclean : HumanStart::Clean;
+                }
+                if (start != HumanStart::Clean) { Fail("unclean_human"); return; }
                 if (!human->IsAlive()) { Fail("human_dead"); return; }
                 // The battleground's bracket is 71-80; the scripted master is only a body to follow.
                 if (human->GetLevel() < 80) human->GiveLevel(80);
@@ -683,9 +722,12 @@ struct Trial
             if (mode == "negative") Strip(bg);
             if (led && !humanArrived)
             {
+                // Review r2, N9: between maps Human() is null, as a fixture's Actor() is, so he is waited for until
+                // ArriveMs like them, whichever world script ticks first; a failed or closed session still fails here.
+                if (auto why = Dojo::HumanFixtureError(token); !why.empty()) { Fail(why); return; }
                 auto* human = Human();
-                if (!human) { Fail("human_lost"); return; }
-                if (human->IsBeingTeleported() || human->GetBattleground() != bg || human->GetMap() != bg->FindBgMap())
+                if (!human || human->IsBeingTeleported() || human->GetBattleground() != bg
+                    || human->GetMap() != bg->FindBgMap())
                     everyone = false;
                 else if (human->GetBgTeamId() != TEAM_ALLIANCE) { Fail("human_on_wrong_side"); return; }
                 else humanArrived = true;
@@ -761,6 +803,14 @@ struct Trial
         nextLeaveMs = 0;
         Phase("cleanup", "leave");
     }
+    // Invited but never entered: release the invite, or the battleground is never deleted. The factory's invite fills
+    // no queue slot: test it as the worldport ack does.
+    static void ReleaseInvite(Player* p, Battleground* in)
+    {
+        if (p->IsInvitedForBattlegroundInstance() && p->GetBattlegroundId() == in->GetInstanceID())
+            in->DecreaseInvitedCount(p->GetBgTeamId());
+        p->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false, TEAM_NEUTRAL);
+    }
     void Cleaning()
     {
         if (step == "leave")
@@ -774,16 +824,17 @@ struct Trial
                 Battleground* in = p->GetBattleground(true);
                 if (!in) continue;
                 left = false;
-                if (!in->GetPlayers().count(p->GetGUID()))
-                {
-                    // Invited but never entered: release the invite, or the battleground is never deleted.
-                    // The factory's invite fills no queue slot: test it as the worldport ack does.
-                    if (p->IsInvitedForBattlegroundInstance() && p->GetBattlegroundId() == in->GetInstanceID())
-                        in->DecreaseInvitedCount(p->GetBgTeamId());
-                    p->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false,
-                        TEAM_NEUTRAL);
-                }
+                if (!in->GetPlayers().count(p->GetGUID())) ReleaseInvite(p, in);
                 else if (phaseMs >= nextLeaveMs) { p->LeaveBattleground(in); sent = true; }
+            }
+            // Review r2, N9: his own invite too, when a failure came before he entered (his logout takes him out of a
+            // battleground he did enter), and his teleport is waited for like a fixture's.
+            if (auto* human = Human())
+            {
+                if (human->IsBeingTeleported()) left = false;
+                else if (Battleground* in = human->GetBattleground(true);
+                         in && !in->GetPlayers().count(human->GetGUID()))
+                    ReleaseInvite(human, in);
             }
             if (sent) nextLeaveMs = phaseMs + LeaveRetryMs;
             if (left || phaseMs >= LeaveMs)
@@ -861,6 +912,9 @@ struct Trial
         r.unknownMs.assign(guids.size(), 0);
         r.mismatchMs.assign(guids.size(), 0);
         r.teleported.assign(guids.size(), false);
+        r.ledBotBoat = warmBotBoat;
+        r.ledHumanBoat = warmHumanBoat;
+        warmBotBoat = warmHumanBoat = -1;
         for (uint32 g = 0; g < GateCount && IsSota(); ++g)
         {
             auto* go = SlotObject(bg, BG_SA_GREEN_GATE + g);
@@ -906,6 +960,11 @@ struct Trial
         uint32 const t = elapsed - r.startMs;
         if (r.attackers == TEAM_NEUTRAL) r.attackers = RelicAttackers(bg);
         if (r.attackers == TEAM_NEUTRAL) return;
+        // Codex P2, N7: the fallbacks outside this round's clock that its attackers made (its warmup, or its first live
+        // tick before this sample), each fixture once.
+        r.teleportedAshore += FoldPending(pendingSide, r.teleported, uint8(r.attackers));
+        if (ledIndex >= 0 && std::size_t(ledIndex) < r.teleported.size() && r.teleported[std::size_t(ledIndex)])
+            r.ledTeleported = true;
         if (led) LeadLive(r, t, map);
         auto attacking = [&](Body const& b) { return b.p->GetBgTeamId() == r.attackers; };
         if (!r.counted)
@@ -1002,6 +1061,9 @@ struct Trial
         if (!human || human->GetMap() != map) { Fail("human_lost"); return; }
         auto* bot = LedBot();
         if (!bot || bot->GetMap() != map || bot->IsBeingTeleported() || human->IsBeingTeleported()) return;
+        // N4: where each is at this sample; the last warmup sample's go into the round that opens next.
+        warmBotBoat = BoatOf(bot);
+        warmHumanBoat = BoatOf(human);
         if (bot->GetPositionX() <= AtSeaX || human->GetPositionX() <= AtSeaX
             || BoatSide(bot->GetPositionY()) != BoatSide(human->GetPositionY())) return;
         auto const& start = BoatStarts[1 - BoatSide(bot->GetPositionY())];
@@ -1180,27 +1242,38 @@ public:
         if (objective && index == trial.ledIndex) ++r.ledCasts;
     }
 };
-// teleported_ashore (review B M1): R9's straggler teleport as the core carries it out. Player::TeleportTo calls this
-// hook before it moves anyone, so the position is still the one the teleport leaves: a live attacking fixture taken
-// from the sea (x > AtSeaX) to the shore. Release-spirit and graveyard moves are of the dead; round 2's boat placement
-// goes from the shore to the sea; a late joiner's spot is not a fixture's.
+// teleported_ashore (review B M1): a landing's fallback teleport as the core carries it out, R9's straggler teleport or
+// the jump's own. Player::TeleportTo calls this hook before it moves anyone, so the position is still the one the
+// teleport leaves: a living attacking fixture taken to the shore from a boat, docked or not, or from the sea (#593
+// review r2, N3; DojoSotaRules.h). It counts for the round whose clock it fell in (N7): the open round's while the
+// battleground is live, else the next round whose attackers are known, which folds in its own side's (Codex P2:
+// warmup included). A late joiner's spot is not a fixture's.
 class Teleports : public PlayerScript
 {
 public:
     Teleports() : PlayerScript("DojoSotaTeleports", {PLAYERHOOK_ON_BEFORE_TELEPORT}) { }
     bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float x, float, float, float, uint32, Unit*) override
     {
-        if (!player || mapid != SotaMap || player->GetMapId() != SotaMap || !player->IsAlive()) return true;
+        if (!player || mapid != SotaMap || player->GetMapId() != SotaMap) return true;
+        if (!FallbackTeleport(player->IsAlive(), Aboard(player), player->GetPositionX(), x))
+            return true;
         std::lock_guard<std::recursive_mutex> lock(trial.mutex);
-        if (!trial.Here(player) || !trial.inRound) return true;
-        Round& r = trial.rounds.back();
+        if (!trial.Here(player)) return true;
         int const index = trial.Index(player->GetGUID());
-        if (index < 0 || std::size_t(index) >= r.teleported.size() || r.attackers == TEAM_NEUTRAL
-            || player->GetBgTeamId() != r.attackers || player->GetPositionX() <= AtSeaX || x > AtSeaX
-            || r.teleported[std::size_t(index)]) return true;
-        r.teleported[std::size_t(index)] = true;
-        ++r.teleportedAshore;
-        if (index == trial.ledIndex) r.ledTeleported = true;
+        if (index < 0 || std::size_t(index) >= trial.pendingSide.size()) return true;
+        Battleground* bg = trial.Bg();
+        bool const live = bg && bg->GetStatus() == STATUS_IN_PROGRESS;
+        Round* open = trial.rounds.empty() ? nullptr : &trial.rounds.back();
+        if (TeleportCredit(live, trial.inRound, open && open->attackers != TEAM_NEUTRAL) == Credit::Open)
+        {
+            Round& r = *open;
+            if (std::size_t(index) >= r.teleported.size() || player->GetBgTeamId() != r.attackers
+                || r.teleported[std::size_t(index)]) return true;
+            r.teleported[std::size_t(index)] = true;
+            ++r.teleportedAshore;
+            if (index == trial.ledIndex) r.ledTeleported = true;
+        }
+        else trial.pendingSide[std::size_t(index)] = uint8(player->GetBgTeamId());
         return true;
     }
 };

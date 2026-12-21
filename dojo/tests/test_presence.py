@@ -33,10 +33,12 @@ class PresenceTest(unittest.TestCase):
                 raise AssertionError("an unbounded retry loop")
             return None
 
-        with patch.object(presence, "connected_players", side_effect=unanswered),                 patch.object(presence, "_now", return_value=0.0), patch.object(presence, "_sleep"):
+        with patch.object(presence, "connected_players", side_effect=unanswered), \
+                patch.object(presence, "_now", return_value=0.0), patch.object(presence, "_sleep"):
             stopped = presence.owner_offline(layout, log=lambda *_: None)
         self.assertLessEqual(len(asked), presence.GUARD_WAIT_S // presence.GUARD_RETRY_S + 2)
         self.assertEqual(stopped, f"the live realm did not answer for {presence.GUARD_WAIT_S // 60} min")
         asked.clear()
-        with patch.object(presence, "connected_players", side_effect=[None, None, 0]),                 patch.object(presence, "_now", return_value=0.0), patch.object(presence, "_sleep"):
+        with patch.object(presence, "connected_players", side_effect=[None, None, 0]), \
+                patch.object(presence, "_now", return_value=0.0), patch.object(presence, "_sleep"):
             self.assertIsNone(presence.owner_offline(layout, log=lambda *_: None))

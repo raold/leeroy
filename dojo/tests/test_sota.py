@@ -29,6 +29,11 @@ def read(name: str) -> str:
     return (RUNTIME / name).read_text(encoding="utf-8")
 
 
+def flat(text: str) -> str:
+    """The text with each run of whitespace as one space, so a pin survives a line wrap."""
+    return re.sub(r"\s+", " ", text)
+
+
 def function_body(text: str, signature: str) -> str:
     """The braces-balanced body of the first definition that starts with signature."""
     start = text.index(signature)
@@ -174,9 +179,12 @@ class FactoryTest(unittest.TestCase):
 
     def test_an_invite_that_never_entered_is_released(self):
         """The factory fills no queue slot, so only the no-argument overload sees its invite (as the worldport ack)."""
-        cleaning = function_body(read("DojoSota.cpp"), "void Cleaning()")
-        self.assertIn("p->IsInvitedForBattlegroundInstance() && p->GetBattlegroundId() == in->GetInstanceID()", cleaning)
-        self.assertNotIn("IsInvitedForBattlegroundInstance(in", cleaning)
+        sota = read("DojoSota.cpp")
+        release = function_body(sota, "static void ReleaseInvite(")
+        self.assertIn("p->IsInvitedForBattlegroundInstance() && p->GetBattlegroundId() == in->GetInstanceID()", release)
+        self.assertNotIn("IsInvitedForBattlegroundInstance(in", release)
+        self.assertIn("if (!in->GetPlayers().count(p->GetGUID())) ReleaseInvite(p, in);",
+                      function_body(sota, "void Cleaning()"))
 
     def test_ab_runs_only_at_15_and_each_match_starts_clean(self):
         sota = read("DojoSota.cpp")
@@ -210,11 +218,12 @@ class ReviewRoundOneNativeTest(unittest.TestCase):
         sota = read("DojoSota.cpp")
         self.assertIn('PlayerScript("DojoSotaTeleports", {PLAYERHOOK_ON_BEFORE_TELEPORT})', sota)
         self.assertIn("new Teleports();", function_body(sota, "void AddSC_dojo_sota()"))
+        sota = flat(sota)
         hook = function_body(sota, "bool OnPlayerBeforeTeleport(")
         # #593 review r2: a living fixture's fallback from a boat (a docked deck too, N3) or the sea, warmup included
         # (Codex P2), counted for the round whose clock it fell in, the status read at the teleport (N7). The rules
         # themselves are DojoSotaRules.h's (TestSotaRules.cpp).
-        for clause in ("FallbackTeleport(player->IsAlive(), player->GetTransport() != nullptr, player->GetPositionX(), "
+        for clause in ("FallbackTeleport(player->IsAlive(), Aboard(player), player->GetPositionX(), "
                        "x)", "bool const live = bg && bg->GetStatus() == STATUS_IN_PROGRESS;",
                        "TeleportCredit(live, trial.inRound, open && open->attackers != TEAM_NEUTRAL) == Credit::Open",
                        "player->GetBgTeamId() != r.attackers", "r.teleported[std::size_t(index)]",
@@ -241,7 +250,7 @@ class ReviewRoundOneNativeTest(unittest.TestCase):
 
     def test_the_led_receipt_says_which_boat_each_was_on(self):
         """#593 review r2, N4: the boat each was on at the warmup's last sample, carried into the round it opens."""
-        sota = read("DojoSota.cpp")
+        sota = flat(read("DojoSota.cpp"))
         warmup = function_body(sota, "void LeadWarmup(")
         self.assertIn("warmBotBoat = BoatOf(bot);", warmup)
         self.assertIn("warmHumanBoat = BoatOf(human);", warmup)
@@ -252,13 +261,15 @@ class ReviewRoundOneNativeTest(unittest.TestCase):
         self.assertIn("warmBotBoat = warmHumanBoat = -1;", begin)
         self.assertIn('{"bot_boat", BoatName(ledBotBoat)}, {"human_boat", BoatName(ledHumanBoat)}', sota)
         self.assertIn("warmBotBoat = warmHumanBoat = -1;", function_body(sota, "void ClearMatch()"))
-        self.assertIn("p->GetTransport() || p->GetPositionX() > AtSeaX ? int8(BoatSide(p->GetPositionY())) : int8(-1)",
+        self.assertIn("Aboard(p) || p->GetPositionX() > AtSeaX ? int8(BoatSide(p->GetPositionY())) : int8(-1)",
                       function_body(sota, "int8 BoatOf("))
+        self.assertIn("return !p->GetVehicle() && !p->GetTransGUID().IsEmpty();",
+                      function_body(sota, "bool Aboard(Player const* p)"))
 
     def test_the_led_case_waits_for_him_between_maps_and_releases_his_invite(self):
         """#593 review r2, N9: a null Human() while he changes maps is waited for until ArriveMs, as a fixture is, so
         the case does not depend on which world script ticks first; an invite he never used is released."""
-        sota = read("DojoSota.cpp")
+        sota = flat(read("DojoSota.cpp"))
         starting = function_body(sota, "void Starting()")
         arrive = starting[starting.index("if (led && !humanArrived)"):]
         self.assertIn("if (auto why = Dojo::HumanFixtureError(token); !why.empty()) { Fail(why); return; }", arrive)
@@ -280,7 +291,7 @@ class ReviewRoundOneNativeTest(unittest.TestCase):
         killed poison, lead or vehicle run left Dojomaster in returns with every restore. The led start has him leave
         it, as his level, health and deserter are reset; a battleground, its party or its queue stays unclean
         (CheckHuman, TestSotaRules.cpp)."""
-        sota = read("DojoSota.cpp")
+        sota = flat(read("DojoSota.cpp"))
         starting = function_body(sota, "void Starting()")
         check = ("CheckHuman(party != nullptr, party && (party->isBGGroup() || party->isBFGroup()), "
                  "human->InBattleground(), human->InBattlegroundQueue())")
@@ -1160,7 +1171,8 @@ class RunCaseTest(unittest.TestCase):
                 patch.object(sota.world, "start"), patch.object(sota.world, "stop", side_effect=stop), \
                 patch.object(sota.world, "ra", return_value=client), \
                 patch.object(sota, "read_conf",
-                             return_value={} if pmon is None else {"Playerbots.PerfMonEnabled": pmon}), \
+                             return_value={SWITCH: "1"} if pmon is None
+                             else {SWITCH: "1", "Playerbots.PerfMonEnabled": pmon}), \
                 patch.object(sota.mysql, "Client") as database, patch.object(sota.time, "sleep"), \
                 patch.object(sota.presence, "owner_offline", return_value=None):
             database.return_value.query.return_value = [["100", "1", "2"], ["999", "5", "5"]]

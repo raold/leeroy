@@ -13,6 +13,7 @@ import uuid
 
 from . import conf, mysql, offline, presence, raids, world
 from .layout import LayoutError, read_conf
+from .layout import load as load_layout
 from .offline_fixture import FixtureCheckpoint
 from .ra import RaError
 
@@ -54,6 +55,11 @@ POLL_MARGIN = 20        # review B R1: every poll loop also stops after its time
 TRACE_EVERY = 10        # review B R2: the case trace keeps every tenth poll, each change of state and the last
 PLAYERBOTS_CONF = "modules/playerbots.conf"
 SWITCH = "Playerbots.SotaTactics"
+SWITCH_ON = "1"         # the .dist's stock value; the switch-off control writes "0" and nothing else
+# #593 review r2, Codex P1: the reviewed exception in training-rules.json the switch-off control boots under. The
+# preflight refuses any non-stock key the rules do not cover, so the control boots from a copy of the layout that opts
+# into it; the layout itself is never edited.
+CONTROL_OVERLAY = "sota-switch-off"
 # Review B M1, registered 2026-12-21 before any receipt run: nobody at sea at 15 s is no proof of boat work while R9
 # teleports the stragglers. In every round the tactics play, at most a fifth of the attackers may reach the shore by
 # that teleport (teleported_ashore, which the observer takes from Player::TeleportTo itself): 3 of 15, 1 of 7.
@@ -69,6 +75,9 @@ FOLLOW_GRACE_MS = 20000
 FOLLOW_SHARE = 0.8
 FOLLOW_MIN_SAMPLES = 300
 LED_FLAGS = ("attacking", "teleported", "human_ashore")
+# #593 review r2, N4: the boat each was on at the warmup's last sample; in the Alliance attack they must differ.
+LED_BOATS = ("bot_boat", "human_boat")
+BOATS = ("east", "west")
 LED_COUNTS = dict(ashore_ms=-1, seated_samples=0, charge_samples=0, objective_casts=0, follow_samples=0, follow_near=0,
                   master_lost_samples=0)
 ROUND_COUNTS = dict(start_ms=0, end_ms=-1, relic_ms=-1, at_sea_15s=-1, defenders_at_spawn=-1,
@@ -179,6 +188,7 @@ def _led_plumbing(o, rounds):
         n, led = f"round {r['round']}", r.get("led")
         if (not isinstance(led, dict) or any(type(led.get(key)) is not bool for key in LED_FLAGS)
                 or not all(_count(led.get(key), low) for key, low in LED_COUNTS.items())
+                or any(key not in led or (led[key] is not None and led[key] not in BOATS) for key in LED_BOATS)
                 or led["follow_near"] > led["follow_samples"]):
             problems.append(f"{n}: invalid led receipts")
         else:
@@ -191,6 +201,11 @@ def _led_plumbing(o, rounds):
     for n, led in receipts:
         if led["attacking"] and not led["human_ashore"]:
             problems.append(f"{n}: Dojomaster was not put ashore")
+        if led["attacking"] and (led["bot_boat"] is None or led["human_boat"] is None):
+            problems.append(f"{n}: the warmup did not see the led bot and Dojomaster each on a boat")
+        elif led["attacking"] and led["bot_boat"] == led["human_boat"]:
+            problems.append(f"{n}: Dojomaster and the led bot were both on the {led['bot_boat']} boat "
+                            "at the warmup's end")
         if led["master_lost_samples"]:
             problems.append(f"{n}: the led bot lost its master in {led['master_lost_samples']} samples")
         landed = not led["attacking"] or led["ashore_ms"] >= 0
@@ -786,6 +801,31 @@ def native_bool(value, default=False):
     return default
 
 
+def switch_on(layout, log):
+    """#593 review r2, N2: Playerbots.SotaTactics reads its stock 1 before a case boots anything. A hard kill skips the
+    switch-off control's `finally` and leaves the 0 it wrote: that is put back. Any other value stops the case."""
+    value = read_conf(layout.configs / PLAYERBOTS_CONF).get(SWITCH)
+    if value == "0":
+        offline._set(layout, PLAYERBOTS_CONF, {SWITCH: SWITCH_ON})
+        log(f"sota: {SWITCH} was 0, as an interrupted switch-off control leaves it; restored to {SWITCH_ON}")
+        value = read_conf(layout.configs / PLAYERBOTS_CONF).get(SWITCH)
+    if value != SWITCH_ON:
+        raise LayoutError(f"{SWITCH} is {value!r}, not the stock {SWITCH_ON!r}: run `realm provision --configs-only` "
+                          "to put the dojo's rendered configs back")
+
+
+def control_layout(layout, path):
+    """Codex P1: the switch-off control's layout, a copy of the case's that opts into CONTROL_OVERLAY, written to `path`
+    beside the case's records. A layout with its own overlay cannot host it."""
+    if layout.rules_overlay is not None:
+        raise LayoutError(f"the switch-off control boots under the {CONTROL_OVERLAY!r} rules_overlay, but this layout "
+                          f"already names {layout.rules_overlay!r}; run it with --no-switch-control")
+    data = json.loads(Path(layout.path).read_text(encoding="utf-8"))
+    data["rules_overlay"] = CONTROL_OVERLAY
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return load_layout(path)
+
+
 def owner_offline(layout, log):
     """Review B I1: each boot of the dojo's realm waits for a live realm with nobody on it, as brc_stim's does."""
     if stopped := presence.owner_offline(layout, log, label="SotA acceptance"):
@@ -819,17 +859,19 @@ def _observe(client, token, name, seconds, trace_path):
 
 def _case(layout, spec, size, out, log):
     """One case on a freshly restored checkpoint and a fresh world, with pmon on from the start command to the end.
-    Both boots (the checkpoint's, which may prepare, and the case's) wait for the owner to be offline. The switch-off
-    control boots with Playerbots.SotaTactics = 0 and puts the prior value back whatever happens."""
+    Both boots (the checkpoint's, which may prepare, and the case's) wait for the owner to be offline, and the switch
+    reads its stock 1 before either (N2). The switch-off control boots with Playerbots.SotaTactics = 0 under its
+    reviewed overlay (Codex P1) and puts the stock 1 back whatever happens."""
+    switch_on(layout, log)
+    name, bg, mode = spec["name"], spec["bg"], spec["mode"]
+    control = spec.get("control") == "off"
+    booted = control_layout(layout, out / f"{name}-layout.json") if control else layout
     owner_offline(layout, log)
     _, digest = prepare_fixture(layout, log)
     candidate = raids.provenance(layout)
-    name, bg, mode = spec["name"], spec["bg"], spec["mode"]
-    control = spec.get("control") == "off"
     case_size = 15 if bg == "ab" else size
     token = uuid.uuid4().hex
     playerbots = layout.configs / PLAYERBOTS_CONF
-    prior = read_conf(playerbots).get(SWITCH) if control else None
     try:
         if control:
             offline._set(layout, PLAYERBOTS_CONF, {SWITCH: "0"})
@@ -837,7 +879,7 @@ def _case(layout, spec, size, out, log):
                 raise LayoutError("the switch-off control could not set Playerbots.SotaTactics = 0")
         owner_offline(layout, log)
         started_at = time.time()
-        world.start(layout, log=log)
+        world.start(booted, log=log)
         # `pmon toggle` flips the monitor: read its state first (ruling F7) and only ever switch it on.
         # Its compiled default is off (PlayerbotAIConfig.cpp).
         pmon_on = native_bool(read_conf(playerbots).get("Playerbots.PerfMonEnabled"))
@@ -852,10 +894,10 @@ def _case(layout, spec, size, out, log):
             observed = _observe(client, token, name, DEADLINE_S["probe" if mode == "probe" else bg],
                                 out / f"{name}.jsonl")
             client.command("playerbots pmon stack")
-        world.stop(layout, log=log)
+        world.stop(booted, log=log)
     finally:
-        if control and prior is not None:
-            offline._set(layout, PLAYERBOTS_CONF, {SWITCH: prior})
+        if control:
+            offline._set(layout, PLAYERBOTS_CONF, {SWITCH: SWITCH_ON})
     logs = {}
     for filename in ("Server.log", "Playerbots.log", "pmon_total.json"):
         path = layout.logs / filename

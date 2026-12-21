@@ -1,4 +1,4 @@
-From 4a549231c869cdf6f3c99946d172dd7e6c2d7c9a Mon Sep 17 00:00:00 2001
+From a19617398a95d23729fa9f7a73f927b338a40d48 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 95/96] feat(Battleground/SotA): Add a pure Strand of the
@@ -38,18 +38,18 @@ Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit
 mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd017) was reviewed as prior art; no code
 is taken from it.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2446 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.cpp | 2454 +++++++++++++++++++++++++++++++++
  src/Ai/Base/Sota/SotaPlan.h   |  651 +++++++++
- 2 files changed, 3097 insertions(+)
+ 2 files changed, 3105 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..c20846e4
+index 00000000..c742e15c
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2446 @@
+@@ -0,0 +1,2454 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1741,8 +1741,8 @@ index 00000000..c20846e4
 +        return o;
 +    if (led)
 +    {
-+        // R-d as amended (review round 1, I-1): an attacker does its boat work until it is ashore, with the R11 hold and
-+        // the R9 teleport, then follows. The core seats joining attackers on alternate boats about 1810 yd apart.
++        // R-d as amended (review round 1, I-1): an attacker does its boat work until it is ashore, with the R11 hold
++        // and the R9 teleport, then follows. The core seats joining attackers on alternate boats about 1810 yd apart.
 +        if (m->side == s.attackers && Land(s, *m, o))
 +            o.follow = false;
 +        // M-5: a seat keeps its bot in combat, and the follow trigger waits for combat to end.
@@ -1750,6 +1750,14 @@ index 00000000..c20846e4
 +        {
 +            o.act = Act::Leave;
 +            o.follow = false;
++        }
++        // Review round 2, N1: ashore while he is still aboard (at sea or docked) or in the water, it holds ashore.
++        // Following him would walk it into the sea, where R9 teleports it back ashore, again and again.
++        else if (m->side == s.attackers)
++        {
++            Member const* master = FindMember(s, m->master);
++            if (master->boat >= 0 || master->pos.x > AtSeaX)
++                o.follow = false;
 +        }
 +        return o;
 +    }

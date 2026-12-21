@@ -372,9 +372,14 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
 
 - **15v15, every round:**
   - nobody is at sea 15 s after the start, and at least 80% of the attackers are 100 yd from the docks at 90 s;
-  - at most a fifth of the attackers (3 of 15) reach the shore by the R9 straggler teleport (`teleported_ashore`,
+  - at most a fifth of the attackers (3 of 15) reach the shore by a fallback teleport (`teleported_ashore`,
     counted by the observer from `Player::TeleportTo`'s hook, not from the planner's own lines). Registered
-    2026-12-21 before any receipt run: without it, the at-sea bar would pass on the teleport alone;
+    2026-12-21 before any receipt run: without it, the at-sea bar would pass on the teleport alone. A fallback is
+    any teleport of a living attacker to the shore from a boat, docked or not, or from the sea: R9's straggler
+    teleport and the jump's own fallback when it finds no dry step (review r2, Codex P2 and N3). It counts for the
+    round whose clock it fell in: one in the warm-up, or on the tick that opens the round before the observer's first
+    sample, is carried into that round; one on the tick a round ends belongs to the next round's warm-up, never to
+    the round that ended (N7). The rules are `DojoSotaRules.h`'s, tested in `TestSotaRules.cpp`;
   - no non-healer defender is at the spawn at the start;
   - at least 3 beach demolishers are driven by 30 s, and an outer gate takes damage within 60 s;
   - an outer gate falls, and the graveyard behind the first one to fall is taken by 90 s after the fall (West
@@ -391,8 +396,14 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   show the bug". It keeps `battleground`, so it is not quite the state before the tactics.
 - **The switch-off control** (`sa-off`) is a normal match on a world booted with `Playerbots.SotaTactics = 0`, the
   state before the tactics (AiFactory gives Strand neither `battleground` nor `strand`). The run sets the key in the
-  instance's `playerbots.conf`, checks it, and puts the prior value back after the case, even when the case fails.
-  It is judged like the no-`strand` control and fails with "switch-off control did not show the bug".
+  instance's `playerbots.conf`, checks it, and puts the stock 1 back after the case, even when the case fails.
+  The preflight refuses a non-stock key the rules do not cover, so this case alone boots from a copy of the layout,
+  `sa-off-layout.json` beside its records, that names the reviewed overlay `sota-switch-off`
+  (`training-rules.json`); the layout itself is never edited, and a layout that names its own `rules_overlay`
+  cannot host the control (run it with `--no-switch-control`). A hard kill during the control skips that restore:
+  every case first puts a 0 left there back to 1, and any other value stops it with the fix,
+  `realm provision --configs-only`. It is judged like the no-`strand` control and fails with "switch-off control
+  did not show the bug".
 - **The led match** (`sa-led`, mode `led`, SotA only) exercises spec point 4. Dojomaster, mod-dojo's scripted human
   (`DojoHuman`, account `DOJORAID`), takes the last Alliance slot, and the trial makes him the master of the first
   Alliance fixture. In the Alliance's attack warm-up the trial moves him to the start of the boat the bot is not on;
@@ -404,8 +415,11 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   - it is never seated, never carries a seaforium charge and never casts an objective spell;
   - every other round bar except the spread, the beach demolishers, the gates, the graveyards and the defence
     (his side is one bot short and he holds the beach) still applies, the teleport share included.
-  Plumbing: Dojomaster joins, the bot attacks in exactly one round, he is put ashore in it, and the bot's master
-  never changes.
+  Plumbing: Dojomaster joins, the bot attacks in exactly one round, he is put ashore in it, the bot's master
+  never changes, and at the warm-up's last sample the bot and he were on different boats (`bot_boat` and
+  `human_boat` in the round's `led` receipts, review r2 N4). A party an interrupted case left him in comes back with
+  the checkpoint, so the led start has him leave it, as it resets his level, health and deserter; a battleground or
+  its queue still fails the case as `unclean_human` (N9).
 - **The AB baseline** needs at least 2 minutes of live match and a cleanup. Its 14 min cap may stop it before a
   side wins.
 - **The probe:** every planner route (`probe`, `Sota::ProbeRoutes`) is a `PATHFIND_NORMAL` path that reaches its
@@ -452,8 +466,11 @@ Run notes:
   `stay`/`follow`/`guard`/`runaway` command exemption (the planner's `TestLed` covers it); and the order in
   which the gates fall (a graveyard taken before its gate fell passes, so a bot that skipped the gates for the
   graveyards would too).
-- The plan's commands: the probe is `--probe --size 7 --matches 0 --no-negative --no-ab-baseline`, the smoke
-  `--size 7 --matches 1 --no-ab-baseline`, and the receipts `--size 15 --matches 3`.
+- The plan's commands, each with the cases it plans: the probe
+  `--probe --size 7 --matches 0 --no-negative --no-ab-baseline --no-switch-control --no-led` (probe), the smoke
+  `--size 7 --matches 1 --no-ab-baseline` (sa-normal-1, sa-negative, sa-off, sa-led), and the receipts
+  `--size 15 --matches 3` (sa-normal-1, sa-normal-2, sa-normal-3, sa-negative, sa-off, sa-led, ab-normal). The
+  smoke runs both controls and the led case at 7v7.
 
 ### Yogg brain teams
 
