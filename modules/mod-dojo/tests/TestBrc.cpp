@@ -202,7 +202,7 @@ namespace
 {
 using States = std::array<uint8_t, BossCount>;
 using Events = std::vector<std::pair<Boss, BossEvent>>;
-constexpr uint8_t NotStarted = 0, InProgress = 1, Fail = 2, Done = 3, Special = 4;
+constexpr uint8_t NotStarted = 0, InProgress = 1, Fail = 2, Done = 3, Special = 4, ToBeDecided = 5;
 
 Events One(Boss boss, BossEvent event) { return Events{ std::make_pair(boss, event) }; }
 }  // namespace
@@ -213,6 +213,32 @@ DOJO_TEST(BrcBossWatchStartsFromItsFirstReading)
     CHECK(watch.Observe(States{ Done, InProgress, NotStarted, NotStarted, NotStarted }).empty());
     // A pull already under way when the watch began is not one it saw start: its end is no event either.
     CHECK(watch.Observe(States{ Done, Done, NotStarted, NotStarted, NotStarted }).empty());
+}
+
+DOJO_TEST(BrcBossWatchNeverStartsAPullMidFight)
+{
+    BossWatch watch;
+    watch.Observe(States{ InProgress, NotStarted, NotStarted, NotStarted, NotStarted });
+    CHECK(watch.Observe(States{ InProgress, NotStarted, NotStarted, NotStarted, NotStarted }).empty());
+    CHECK(watch.Observe(States{ Done, NotStarted, NotStarted, NotStarted, NotStarted }).empty());
+}
+
+DOJO_TEST(BrcBossWatchIgnoresAPullUnderWayAtItsFirstReadingUntilItEnds)
+{
+    BossWatch watch;
+    watch.Observe(States{ InProgress, Special, ToBeDecided, NotStarted, NotStarted });
+    // However a pull already under way moves between its states, and however it ends, it is no event.
+    CHECK(watch.Observe(States{ InProgress, InProgress, Special, NotStarted, NotStarted }).empty());
+    CHECK(watch.Observe(States{ Done, Fail, InProgress, NotStarted, NotStarted }).empty());
+    // Once it has ended, a later pull counts.
+    Events got = watch.Observe(States{ Done, InProgress, NotStarted, NotStarted, NotStarted });
+    CHECK(got == One(Boss::Corla, BossEvent::Engage));
+    got = watch.Observe(States{ Done, Done, InProgress, NotStarted, NotStarted });
+    Events want = One(Boss::Corla, BossEvent::Kill);
+    want.emplace_back(Boss::Karsh, BossEvent::Engage);
+    CHECK(got == want);
+    got = watch.Observe(States{ Done, Done, NotStarted, NotStarted, NotStarted });
+    CHECK(got == One(Boss::Karsh, BossEvent::Wipe));
 }
 
 DOJO_TEST(BrcBossWatchTurnsStatesIntoPulls)

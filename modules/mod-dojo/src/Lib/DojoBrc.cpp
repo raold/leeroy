@@ -149,13 +149,17 @@ std::vector<std::pair<Boss, BossEvent>> BossWatch::Observe(std::array<uint8_t, B
     if (!started)
     {
         started = true;
+        for (std::size_t i = 0; i < BossCount; ++i)
+            ignoring[i] = states[i] != NotStarted && states[i] != Fail && states[i] != Done;
         return events;
     }
     for (std::size_t i = 0; i < BossCount; ++i)
     {
         Boss const boss = static_cast<Boss>(i);
         uint8_t const state = states[i];
-        if (!open[i])
+        if (ignoring[i])
+            ignoring[i] = state != NotStarted && state != Fail && state != Done;
+        else if (!open[i])
         {
             if (state == InProgress)
             {
@@ -181,5 +185,6 @@ void BossWatch::Clear()
 {
     started = false;
     open = {};
+    ignoring = {};
 }
 }  // namespace Dojo::Brc
