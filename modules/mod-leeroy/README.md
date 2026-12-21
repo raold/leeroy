@@ -2186,7 +2186,8 @@ they are bound by name to rows of `acore_world`. **Until those rows are installe
 - **`CppCompat.h`** holds what CPP's core has and ours does not. Use it for the next dungeon. Its `Appearing` runs
   CPP's `JustAppeared()` once in each life (`src/Lib/LeeroyCppAppear.h`): our core calls both `InitializeAI()` and
   `JustRespawned()` for a creature that enters the world.
-- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy` and are unit-tested.
+- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy` and `src/Lib/LeeroyTottPolicy` and are
+  unit-tested.
 
 **Blackrock Caverns** (map 645, `src/Dungeons/BlackrockCaverns`), normal mode. Where it differs from CPP on purpose:
 
@@ -2215,3 +2216,41 @@ they are bound by name to rows of `acore_world`. **Until those rows are installe
 **The encounter record.** Each pull, wipe and kill logs one line, with players alive and player deaths since the pull:
 `brc_encounter boss=romogg|corla|karsh|beauty|obsidius event=engage|wipe|done ms= alive= deaths=`. A boss finished by a
 command has `ms=0`.
+
+**Throne of the Tides** (map 643, `src/Dungeons/ThroneOfTheTides`), normal mode. Where it differs from CPP on purpose:
+
+- The instance saves how far the opening events have gone and how many Tainted Sentries are dead. After a restart the
+  corridor, the broken coral, door 4 and a living Commander Ulthok come back as they were.
+- The instance kills each Unstable Corruption itself (CPP's Quiet Suicide has no 3.3.5a spell): 1 to 60 seconds after
+  its first spawn, then 60 seconds into each life. The fourth sentry's death opens door 4 and ends the group's respawns.
+  The corruptions still alive stay, as in CPP.
+- The scripts ask the instance to move the opening events on, and the instance alone decides whether they may.
+- Ulthok, a summon, comes back at home 30 seconds after a wipe through the core's own evade, so the instance does not
+  summon a second. His phases are 1 and 2: CPP's phase 0 matched every phase.
+- Naz'jar holds still at the centre while her shield is up (3.3.5a's Waterspout does not root), and counts her two
+  shields again after a wipe.
+- Squeeze and Enslave take an engaged member who is not the tank, alive and not charmed. Enslave also needs another
+  member to stay free, and lets go after 20 seconds or at half health. Nobody takes the charm or its strength into or
+  out of the instance, nor through a logout: a login outside it takes them off.
+- Erunak Stonespeaker and Mindbender Ghur'sha are ours: CPP has no script for them. Ghur'sha waits hidden on Erunak
+  until Erunak is down to half his health, then lets him go and fights. A wipe on Ghur'sha brings both back and starts
+  over; once Ghur'sha is dead, Erunak stays friendly, also after a restart.
+- TDB keeps Ghur'sha, Neptulon, Ozumat and the Faceless Sappers out of combat
+  (`CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT`). Ghur'sha's release and Neptulon's reset lift it, so Ghur'sha fights and
+  Ozumat's adds go for Neptulon. Ozumat and the sappers keep it, as in CPP: they are never in combat, which their spells
+  and the players' damage do not need.
+- Agony is no channel in 3.3.5a: Ghur'sha holds it for six seconds, and any spell that interrupts ends it. Absorb Magic
+  heals him by the magic damage it takes. Mind Fog sits under a random member for a minute.
+- Ozumat holds still where CPP's vehicle held him, within reach of the floor, and cannot be targeted until the waters
+  are cleansed. The blow that would kill him ends the encounter instead, as in CPP: the cache, the encounter credit, and
+  no kill XP (the dungeon's XP is tuned on the three bosses who die). Neptulon then leaves for good.
+- Neptulon's gossip is in the script. If he dies, or every player does, everything goes and he is back 30 seconds later.
+- The Behemoth's Shadow Blast is a jump.
+- A boss that wins or dies takes its lasting auras off the players (`Leeroy::Tott::PlayerAuras`); Ozumat's go with the
+  blow that beats him.
+- Left out: the vehicles (Ozumat's, Squeeze's, Neptulon's grab), the camera, the teleporters, the falling rocks, the
+  heroic waterspouts and achievements, Ulthok's whispers and voice spells, and the paths of the floor adds.
+
+**The encounter record.** As Blackrock Caverns': `tott_encounter boss=nazjar|ulthok|ghursha|ozumat
+event=engage|wipe|done ms= alive= deaths=`. Also `tott_progress from= to=` (the opening events), `tott_sentry dead=`,
+`tott_enslave player=`, `tott_enslave_end player= ms=` and `tott_agony_interrupted spell=`, with ids and counts only.
