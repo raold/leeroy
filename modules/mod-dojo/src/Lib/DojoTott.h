@@ -39,6 +39,11 @@ namespace Id
 {
 inline constexpr uint32_t Map = 643;
 inline constexpr uint32_t ProgressData = 4;  // DATA_CURRENT_EVENT_PROGRESS: Progress, LeeroyTottPolicy.h
+inline constexpr uint32_t DoorOneData = 6;   // the instance data a sample reads its objects by
+inline constexpr uint32_t DoorFourData = 8;
+inline constexpr uint32_t NeptulonData = 15;
+inline constexpr uint32_t ErunakData = 17;
+inline constexpr uint32_t OzumatData = 3;
 inline constexpr uint32_t FirstInvaders = 1;
 inline constexpr uint32_t DefenseSystemUsed = 3;
 inline constexpr uint32_t UlthokArrived = 4;
