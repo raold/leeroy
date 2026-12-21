@@ -141,20 +141,31 @@ def problem(runs: list, size: int, kinds: tuple[str, ...]) -> str | None:
     return None
 
 
-def ratio(runs: list, ok, need: int, label: str):
+def ratio(runs: list, ok, need: int, label: str, unread: int = 0):
+    """`need` of the runs, and `unread` more without a reading: a fail they could not rescue is known, anything else
+    with one unread is no data."""
     good = sum(1 for p in runs if ok(p))
-    return good >= need, f"{label} {good}/{len(runs)} (needs {need})"
+    detail = f"{label} {good}/{len(runs)} (needs {need})"
+    if not unread:
+        return good >= need, detail
+    return (False if good + unread < need else None), f"{detail}, {unread} unread"
 
 
-def every(population: list, ok, label: str):
-    if not population:
-        return None, f"{label}: no runs to judge"
+def every(population: list, ok, label: str, unread: int = 0):
+    """Every run of the population, and `unread` more without a reading: one that fails is a known fail."""
     bad = sum(1 for p in population if not ok(p))
-    return bad == 0, f"{label} {len(population) - bad}/{len(population)}"
+    more = f", {unread} unread" if unread else ""
+    if not population:
+        return None, f"{label}: no runs to judge{more}"
+    detail = f"{label} {len(population) - bad}/{len(population)}{more}"
+    return (bad == 0 if bad or not unread else None), detail
 
 
-def gate(name: str, parts: list) -> Gate:
+def gate(name: str, parts: list, fail_first: bool = False) -> Gate:
+    """With fail_first, a part that fails makes the bar fail whatever another part could not read."""
     detail = "; ".join(d for _, d in parts)
+    if fail_first and any(ok is False for ok, _ in parts):
+        return Gate(name, "fail", detail)
     if any(ok is None for ok, _ in parts):
         return Gate(name, "no data", detail)
     return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
@@ -197,14 +208,19 @@ def load(boot: Boot | None, ids: LoadIds, counts: dict[str, int] | None, map_id:
     return Gate("G1", "pass", f"{len(boot.errors)} error and warning lines, none names a {label} id")
 
 
-def clears(name: str, runs: list, size: int, need: int) -> Gate:
-    """`need` of `size` runs cleared, each run's cleared() deciding; one it cannot judge is no data, with its reason."""
+def clears(name: str, runs: list, size: int, need: int, fail_first: bool = False) -> Gate:
+    """`need` of `size` runs cleared, each run's cleared() deciding; one it cannot judge is no data, with its reason.
+    With fail_first, too few clears for the unjudged runs to rescue is a fail."""
     if len(runs) != size:
         return Gate(name, "no data", f"{len(runs)} runs; the bar needs {size}")
     states = [p.cleared() for p in runs]
     if None in states:
         i = states.index(None)
-        return Gate(name, "no data", f"run {i + 1}: {runs[i].clear_problem()}")
+        why = f"run {i + 1}: {runs[i].clear_problem()}"
+        if fail_first and states.count(True) + states.count(None) < need:
+            return Gate(name, "fail", f"{states.count(True)}/{size} cleared (needs {need}), "
+                                      f"{states.count(None)} unread; {why}")
+        return Gate(name, "no data", why)
     cleared = sum(states)
     crashed = sum(1 for p in runs if p.run.crashed)
     manual = sum(1 for p in runs if p.run.manual)

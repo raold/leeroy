@@ -435,7 +435,7 @@ class StimulusTest(unittest.TestCase):
         again = "dojo_tott_stim name=quickkill boss=ulthok kill_ms=2000 auras_left=0"
         g = gates(stimuli=stim(again))["G9"]
         self.assertEqual(g.verdict, "no data")
-        self.assertIn("5", g.detail)
+        self.assertIn("4 in all", g.detail)
 
     def test_the_quick_kill_auras_are_the_plan_s(self):
         """The plan's G9 row, as re-registered 2026-12-21."""

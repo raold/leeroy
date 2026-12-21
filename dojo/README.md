@@ -1257,8 +1257,14 @@ G1's `counts` are the installed rows' sizes the dry run printed; without them G1
 floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 once three set A kills miss it. C1,
 C2 and C3 are registered for every run: a run with no door 1 sample, lost before the defense system was used or before
 the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading and makes
-the bar `no data`, never a pass; C3 also takes S4's restart line. It fails closed the same way, and C6 (Tidal Surge's
-flat amounts) and C7 (Ozumat's reach) are reported, not judged.
+the bar `no data`, never a pass; C3 also takes S4's restart line. A run whose lines a bar needs are unusable is unread
+the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
+a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
+no data fails the bar; the median bars (G4-G6) stay `no data`. A run's `done_mask` must name exactly the bosses with
+done lines, and Ozumat needs a fight line for each engage. G12 reads no reach in a kill with no damage dealer left, but
+still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
+kill reads nothing. It fails closed the same way, and C6 (Tidal Surge's flat amounts) and C7 (Ozumat's reach) are
+reported, not judged.
 
 ## Playerbots integration tests
 
